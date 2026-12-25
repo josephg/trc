@@ -4,6 +4,8 @@
     tools/cratetests.py COMPILER [CRATE..]     crates of tests/cratetests.txt, or these
         -O            with --release
         --target wasm32-wasip1    the tests in src/ and tests/, run by wasmtime; the list is about the host and not read
+        --lints FLAGS what RUSTFLAGS is instead of --cap-lints=allow: `--lints=` for the levels of the crate itself,
+                      `--lints=-Dwarnings`; what rustc then denies does not count
         -j N          crates at the same time (4)
         -v            each test that fails, with the end of what it said
         --quick       only the crates that the list marks with `quick`
@@ -168,7 +170,7 @@ class Project:
             "CARGO_PROFILE_DEV_DEBUG": "0",
             "CARGO_PROFILE_TEST_DEBUG": "0",
             # On wasm cargo wants to read the warnings about kinds of crates that there are not.
-            "RUSTFLAGS": "" if self.wasm else "--cap-lints=allow",
+            "RUSTFLAGS": args.lints or "" if self.wasm or args.lints is not None else "--cap-lints=allow",
             "RUSTUP_AUTO_INSTALL": "0",
             "DERUST": compiler,
             "RUSTC": "rustc" if compiler == "rustc" else wrapper,
@@ -438,6 +440,7 @@ def parse():
     parser.add_argument("crates", nargs="*")
     parser.add_argument("-O", action="store_true")
     parser.add_argument("--target")
+    parser.add_argument("--lints")
     parser.add_argument("-j", type=int, default=4)
     parser.add_argument("-v", dest="verbose", action="store_true")
     parser.add_argument("--quick", action="store_true")
@@ -470,11 +473,11 @@ def main():
     good = every = 0
     try:
         for (name, version), result in zip(crates, run_crates(["-".join(x) for x in crates], args, base)):
-            values = [0, 0, 0, 0] if args.target else known.get((name, version), [0, 0, 0, 0])
+            values = [0, 0, 0, 0] if args.target or args.lints is not None else known.get((name, version), [0, 0, 0, 0])
             good, every = good + result.good, every + result.all
             if result.all and result.good < min(values[column + 1], result.all):
                 worse.append(f"{name}: {result.good} of {result.all}, it was {values[column + 1]}")
-            if result.all and not args.target and (args.update or args.list):
+            if result.all and not args.target and args.lints is None and (args.update or args.list):
                 values[column:column + 2] = result.all, result.good
                 known[name, version] = values
                 write_list(known)

@@ -88,7 +88,11 @@ impl Scan<'_> {
         self.items.push(Item { kind, name, tok: at, up, module, public: false, root: false, uses: vec![], parts: vec![], live: false });
         let i = self.items.len() - 1;
         // In the text or the arguments of a macro it may be anything.
-        self.items[i].root = self.groups.iter().any(|x| x.what == In::Macro);
+        if self.groups.iter().any(|x| x.what == In::Macro) {
+            self.items[i].root = true;
+            // Also a name for something else.
+            if name != NONE && !matches!(kind, Kind::Place | Kind::Impl) { self.items[0].uses.push(name); self.made.insert(name); self.read.insert(name); }
+        }
         i as u32
     }
     fn group(&self) -> &Group { self.groups.last().unwrap() }
@@ -104,7 +108,7 @@ impl Scan<'_> {
         let mut q = a;
         while q < b {
             while self.groups.len() > 1 && self.group().end <= q { self.groups.pop(); }
-            q = self.token(q, b);
+            q = self.token(q, b).max(q + 1);
         }
     }
     /// Reads the token at `q`. Returns where to go on.
@@ -115,7 +119,8 @@ impl Scan<'_> {
         match t & 63 {
             k::GAP => return q + (t >> 6),
             k::HASH if n & 63 == k::LB => {
-                if let Some(e) = cut_out(g, q, self.group().end) { return e.max(q + 1); }
+                // In the arguments of a macro it need not be before an item.
+                if what != In::Macro { if let Some(e) = cut_out(g, q, self.group().end) { return e.max(q + 1); } }
                 return close(g, q + 1) + 1;
             }
             k::HASH if n == k::BANG && g.tok(q + 2) & 63 == k::LB => return close(g, q + 2) + 1,
@@ -187,7 +192,7 @@ impl Scan<'_> {
         let mut q = a;
         while q < b {
             while self.groups.len() > depth && self.group().end <= q { self.groups.pop(); }
-            q = self.token(q, end);
+            q = self.token(q, end).max(q + 1);
         }
         self.groups.truncate(depth);
     }
@@ -448,6 +453,8 @@ impl Scan<'_> {
     /// The next field of a tuple struct or variant.
     fn place(&mut self, q: u32, of: u32, _end: u32) -> u32 {
         let g = self.g;
+        // The end of a tuple within the type: `X((A, B,),)`.
+        if matches!(g.tok(q) & 63, k::RP | k::RB | k::RC) { return q + 1; }
         let first = self.group().end;
         let from = open(g, first);
         if q != from + 1 && g.tok(q - 1) != k::COMMA && g.tok(q - 1) & 63 != k::RB { if g.tok(q) & 63 == k::IDENT { self.name(g.tok(q) >> 6, q); } return q + 1; }
@@ -502,8 +509,11 @@ impl Scan<'_> {
     fn seen_outside(&self, i: usize) -> bool {
         let x = &self.items[i];
         if matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant) || x.up != 0 && self.items[x.up as usize].kind == Kind::Impl {
-            let of = match self.items[x.up as usize].kind { Kind::Impl => self.items.iter().position(|y| y.name == self.items[x.up as usize].name && matches!(y.kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait)), _ => Some(x.up as usize) };
-            return of.is_none_or(|i| self.items[i].public && self.seen_outside(i));
+            if self.items[x.up as usize].kind != Kind::Impl { return self.items[x.up as usize].public && self.seen_outside(x.up as usize); }
+            // Several may have the name, in other modules or in the arguments of macros.
+            let name = self.items[x.up as usize].name;
+            let mut types = self.items.iter().enumerate().filter(|y| y.1.name == name && matches!(y.1.kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait)).peekable();
+            return types.peek().is_none() || types.any(|y| y.1.public && self.seen_outside(y.0));
         }
         if x.up != 0 { return false; }
         self.outside(x.module) || self.open.contains(&x.name)

@@ -99,7 +99,8 @@ impl Facts {
     /// The variable with number `i` begins. If its name `sym` is not the last, the program does not name it.
     pub fn var(&mut self, i: usize, sym: u32) { if self.names.len() <= i { self.names.resize(i + 1, 0); } let (q, n) = std::mem::take(&mut self.last); self.names[i] = if n == sym { q } else { 0 }; if self.names[i] != 0 { self.vars.entry(q).or_insert(0); } }
     /// Variable `i` is named at `q`.
-    pub fn used(&mut self, g: &G, i: usize, q: u32) {
+    /// `owner`: it is no reference or pointer, so what `*` finds is a part of it.
+    pub fn used(&mut self, g: &G, i: usize, q: u32, owner: bool) {
         let Some(n) = self.names.get(i).filter(|n| **n != 0) else { return };
         let prev = |mut p: u32| { p -= 1; while g.tok(p) & 63 == k::NTO { p -= 1; } g.tok(p) };
         let mut z = q + 1;
@@ -108,7 +109,7 @@ impl Facts {
         let to = next & 63 == k::EQ && matches!(prev(q) & 63, k::SEMI | k::LC | k::RC | k::FATARROW);
         // Which method takes `&mut self` is not looked at.
         // Nor whether what is called is `FnMut`.
-        let changed = matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP) || prev(q) == kw(s::MUT) || matches!(prev(q) & 63, k::LP) || written_to(g, q) || lent(g, q) || g.tok(q) == kw(s::SELF);
+        let changed = matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP) || prev(q) == kw(s::MUT) || matches!(prev(q) & 63, k::LP) || written_to(g, q) || lent(g, q) || owner && g.tok(q - 1) == k::STAR && starred(g, q) || g.tok(q) == kw(s::SELF);
         *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ } | if changed { CHANGED } else { 0 };
     }
     /// An `unsafe` block at `q` begins. Returns what is around it.
@@ -120,8 +121,8 @@ impl Facts {
     /// Node `i` of a pattern is made at `q`.
     pub fn node(&mut self, i: usize, q: u32) { self.at.truncate(i); self.at.resize(i, 0); self.at.push(q); }
     pub fn dead_pattern(&mut self, q: u32) { self.idle.push(q); }
-    /// What is at `q` leaves. The arguments of a macro are looked at where they are written.
-    pub fn leaves(&mut self, g: &G, q: u32) { self.gone.extend(g.given(q)); }
+    /// What is at `q` leaves. The arguments of a macro are looked at where they are written. What a macro that is a program makes is something else than what is there.
+    pub fn leaves(&mut self, g: &G, q: u32) { self.gone.extend(g.given(q).filter(|p| g.tok(*p) & 63 == g.tok(q) & 63)); }
     pub fn unreached(&mut self, q: u32) { self.dead.push(q); }
     /// The body is done, however often it was read.
     fn done(&mut self, g: &G) {
@@ -263,6 +264,8 @@ pub fn start(g: &'static G, lib: bool) {
         if *lvl != ALLOW && among(REMOVED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, format!("lint `{n}` has been removed"))); }
         if *lvl != ALLOW && among(RENAMED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, format!("lint `{n}` has been renamed"))); }
     }
+    // Of a crate that cargo has from elsewhere only what is forced can be told.
+    if said.cap == ALLOW { lint.want &= lint.forced; lint.on = lint.want != 0; return; }
     if !said.levels.iter().any(|x| x.0 >= WARN) && SEEN.load(Relaxed) == 0 && !said.all { return; }
     if said.all { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { lint.want |= 1u128 << i; } } }
     let l = levels(g, false);
@@ -352,12 +355,13 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
                     let mut z = q;
                     while g.tok(z) == k::HASH && g.tok(z + 1) & 63 == k::LB { z = close(g, z + 1) + 1; }
                     let mut e = 0;
-                    while q < z { let c = close(g, q + 1); let n = l.len(); let _ = guard(|| attr(g, q + 2, c, &mut l)); if l.len() > n { if e == 0 { e = extent(g, z, up.last().unwrap().1); } for r in &mut l[n..] { (r.a, r.b) = (q, e); } } q = c + 1; }
+                    let known = !up[1..].iter().any(|x| g.tok(x.0 - 1) == k::BANG && g.tok(x.0 - 2) & 63 == k::MACID);
+                    while q < z { let c = close(g, q + 1); let n = l.len(); let _ = guard(|| attr(g, q + 2, c, known, &mut l)); if l.len() > n { if e == 0 { e = extent(g, z, up.last().unwrap().1); } for r in &mut l[n..] { (r.a, r.b) = (q, e); } } q = c + 1; }
                     continue;
                 }
                 k::HASH if g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB => {
                     let (c, n) = (close(g, q + 2), l.len());
-                    let _ = guard(|| attr(g, q + 3, c, &mut l));
+                    let _ = guard(|| attr(g, q + 3, c, true, &mut l));
                     let x = *up.last().unwrap();
                     let from = if x.0 == a { a } else { head(g, x.0) };
                     for r in &mut l[n..] { (r.a, r.b) = (from, x.1); }
@@ -371,9 +375,9 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
     }
     l
 }
-/// The levels in the attribute at `p..end`.
-fn attr(g: &G, p: u32, end: u32, l: &mut Vec<Rule>) {
-    if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) { return crate::collect::each_cfg_attr(g, p, |a, e| attr(g, a, e, l)); }
+/// The levels in the attribute at `p..end`. Not in the arguments of a macro, `known`, it must name lints that there are.
+fn attr(g: &G, p: u32, end: u32, known: bool, l: &mut Vec<Rule>) {
+    if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) { return crate::collect::each_cfg_attr(g, p, |a, e| attr(g, a, e, known, l)); }
     if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) & 63 != k::LP { return; }
     let lvl = match g.name(g.tok(p) >> 6) { "allow" | "expect" => ALLOW, "warn" => WARN, "deny" => DENY, "forbid" => FORBID, _ => return };
     let mut q = p + 2;
@@ -384,7 +388,7 @@ fn attr(g: &G, p: u32, end: u32, l: &mut Vec<Rule>) {
             let m = members(n); let one = m.len() == 1 && NAMES[m[0] as usize].0 == n;
             l.extend(m.iter().map(|x| Rule { a: 0, b: 0, lint: *x, lvl: if one { lvl } else { lvl.min(DENY) } }));
             let say = |l, m| g.lint.get_mut().found.get_mut().unwrap().push((q, l, m));
-            if q >= X0 {} else if among(RENAMED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been renamed")) } else if among(REMOVED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been removed")) }
+            if q >= X0 || !known {} else if among(RENAMED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been renamed")) } else if among(REMOVED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been removed")) }
             else if !NAMES.iter().any(|x| x.0 == n) && !among(OTHERS, n) { say(l::unknown_lints, format!("unknown lint: `{n}`")) }
         }
         while q < end - 1 && g.tok(q) != k::COMMA { q += 1; }
@@ -417,7 +421,13 @@ impl G {
             for x in rules { if x.lint == l && x.a <= q && q < x.b { if x.a >= a { (a, near) = (x.a, x.lvl); } if x.lvl == FORBID { hard = FORBID; } } }
             if r == 0 { r = near; }
             // To the call that made it, or the `mod` that names the file.
-            if q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; continue; }
+            // What counts is what it is within, not who wrote it: another macro may pass it on.
+            if q >= X0 {
+                let call = self.head_of(q).map_or(0, |h| self.tok(h));
+                let w = self.sidew(q);
+                q = if call != 0 && call < q { call } else if w & CTX == 0 { w } else { self.tok(w & !CTX) };
+                continue;
+            }
             let Some(c) = self.cut(q) else { break };
             q = if c.file.at != 0 { c.file.at } else { c.file.by };
             if q == 0 { break; }
@@ -619,6 +629,12 @@ fn lent(g: &G, q: u32) -> bool {
     while a > 0 && g.tok(a) != kw(s::LET) && !matches!(g.tok(a) & 63, k::SEMI | k::EOF) { a -= 1; }
     borrows(a, q)
 }
+/// Is what `*` finds in the variable at `q` borrowed for a change, or `(*x)` followed by a method or an assignment?
+fn starred(g: &G, q: u32) -> bool {
+    let mut p = q - 1;
+    while g.tok(p) == k::STAR { p -= 1; }
+    g.tok(p) == kw(s::MUT) || g.tok(p) & 63 == k::LP && g.tok(q + 1) & 63 == k::RP && matches!(g.tok(q + 2) & 63, k::EQ..=k::OREQ | k::DOT | k::LB) || lent(g, p + 1)
+}
 /// Is the variable at `q` an operand of `asm!` that is written, or one of several that are assigned: `(a, b) = ..`?
 fn written_to(g: &G, q: u32) -> bool {
     if g.tok(q - 1) & 63 == k::RP { let w = g.tok(open(g, q - 1) - 1); if w & 63 == k::IDENT && matches!(g.name(w >> 6), "out" | "lateout" | "inout" | "inlateout") { return true; } }
@@ -649,16 +665,19 @@ pub fn open(g: &G, mut q: u32) -> u32 {
     loop { match g.tok(q) & 63 { k::RP | k::RB | k::RC => d += 1, k::LP | k::LB | k::LC => { d -= 1; if d == 0 { return q; } } k::EOF => return q, _ => {} } q -= 1; }
 }
 /// The expression at `a..=z` only computes something.
-fn operation(g: &G, a: u32, z: u32) -> Option<&'static str> {
+fn operation(g: &G, mut a: u32, z: u32) -> Option<&'static str> {
+    while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB { a = close(g, a + 1) + 1; }
     let t = g.tok(a);
     if t & 63 == k::KW && t >> 6 != s::SELF && t >> 6 != s::TRUE && t >> 6 != s::FALSE { return None; }
     let (mut q, mut due, mut r) = (a, true, None);
-    let unary = match t & 63 { k::AND | k::ANDAND => Some("borrow"), k::BANG | k::MINUS => Some("unary operation"), _ => None };
+    let mut unary = match t & 63 { k::AND | k::ANDAND => Some("borrow"), k::BANG | k::MINUS => Some("unary operation"), _ => None };
     while q <= z {
         let t = g.tok(q);
         match t & 63 {
             k::EQ..=k::OREQ => return None,
             k::KW if matches!(t >> 6, s::RETURN | s::BREAK | s::MOVE) && r.is_none() => return None,
+            // A cast is not looked at.
+            k::KW if t >> 6 == s::AS => { unary = None; due = true; q += 1; continue; }
             k::OR | k::OROR if due => return None,
             k::LT if due => { q = angles(g, q); due = false; continue; }
             k::ANDAND | k::OROR if !due => r = Some("logical operation"),
@@ -758,6 +777,7 @@ impl Text {
                     if t & 63 == k::LC && (body || !matches!(what, In::Else | In::Extern) && me != In::Enum) { (body, item) = (false, close(g, q)); }
                     if what != In::Else { (mangle, reprc) = (false, false); }
                 }
+                k::SEMI if g.tok(up.last().map_or(q, |x| x.0)) & 63 == k::RB => {}
                 k::SEMI => { body = false; if q < X0 && (n == k::SEMI || g.tok(q - 1) & 63 == k::LC || q == item + 1) { self.say(if n == k::SEMI { q + 1 } else { q }, l::redundant_semicolons, "unnecessary trailing semicolon".into()); while g.tok(q + 1) == k::SEMI { q += 1; } } (mangle, reprc, next) = (false, false, In::Else); }
                 k::IDENT if me == In::Enum => {
                     let mut p = q - 1;
@@ -788,7 +808,7 @@ impl Text {
                     s::CONST if n & 63 == k::IDENT && matches!(g.tok(q + 2), k::COLON) => { if me != In::ImplOf { self.case(q + 1, l::non_upper_case_globals, if me == In::Else { "constant" } else { "associated constant" }); } q += 1; }
                     s::STATIC if n & 63 == k::IDENT || n == kw(s::MUT) && g.tok(q + 2) & 63 == k::IDENT => { q += 1 + (n == kw(s::MUT)) as u32; if !mangle && me != In::Extern { self.case(q, l::non_upper_case_globals, "static variable"); } mangle = false; }
                     s::EXTERN if n & 63 == k::LC || n & 63 == k::STR && g.tok(q + 2) & 63 == k::LC => { if g.tok(q - 1) == kw(s::UNSAFE) { self.say(q - 1, l::unsafe_code, "usage of an `unsafe extern` block".into()); } next = In::Extern; }
-                    s::IMPL if g.item_at(q) && matches!(g.tok(q - 1) & 63, k::RC | k::SEMI | k::LC | k::RB | k::EOF | k::GAP) || t >> 6 == s::IMPL && g.tok(q - 1) == kw(s::UNSAFE) || q == a => {
+                    s::IMPL if g.item_at(q) && matches!(g.tok(q - 1) & 63, k::RC | k::SEMI | k::LC | k::RB | k::EOF | k::GAP | 63) || t >> 6 == s::IMPL && g.tok(q - 1) == kw(s::UNSAFE) || q == a => {
                         if g.tok(q - 1) == kw(s::UNSAFE) { self.say(q - 1, l::unsafe_code, "implementation of an `unsafe` trait".into()); }
                         self.generics(q + 1);
                         let mut p = if n == k::LT { angles(g, q + 1) } else { q + 1 };
