@@ -129,6 +129,8 @@ pub trait Emit: Sized {
     fn wide(&mut self, _store: bool, _v: u32, _n: u32, _off: i32) { unreachable!() }
     fn objaddr(&mut self, r: u32, o: u32);
     fn codeaddr(&mut self, r: u32, target: u32);
+    /// The address of the copy that this thread has of static `o`. Leaves all registers but `r` and scratch ones as they are.
+    fn threadaddr(&mut self, r: u32, o: u32);
     /// Jumps are patched later: those to labels are in `fix`, to the end in `rets`, to the panic routine in `cold`.
     fn jump(&mut self, b: &Ir, l: u32);
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst);
@@ -700,6 +702,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     if let Some(o) = vt { self.objaddr(d, o); } else { let target = RADDR | g.code_of(t, self.depth + 1); self.codeaddr(d, target); }
                     self.fin(b, i, d);
                 },
+                op::THREAD => if ins.uses != 0 { let d = self.dst(b, i); self.threadaddr(d, ri(ins.a) as u32); self.fin(b, i, d); },
                 op::RET => {
                     if b.cabi && ins.a != NOREF && self.k(g, b, b.ret) & FL != 0 { let r = self.reg(b, ins.a, 32); if r != 32 { self.mov(32, r); } } else if ins.a != NOREF { self.give(b, *ins); }
                     returns = true;

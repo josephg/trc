@@ -218,6 +218,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         }
         // The one named `prelude`, see `prelude_of`.
         "prelude_import" if lib || g.core.1 == u32::MAX => {}
+        // How a type is written in checks of calls that we do not make.
+        "cfi_encoding" if lib => {}
         "register_tool" | "register_attribute_tool" | "register_lint_tool" => g.needs(p, crate::mac::TOOL),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
         "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
