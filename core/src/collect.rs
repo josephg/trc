@@ -1680,9 +1680,10 @@ pub fn by_hand(g: &G, q: u32) -> bool {
     if crate::inside() || g.core.1 == u32::MAX || !g.own(q) { return false; }
     let mut w = q;
     while w >= crate::load::X0 {
-        // `proc_macro::quote!` is a program, but one of the library.
+        // A crate of macros has no text here. Its macros may have been given features by `allow_internal_unstable`, as `proc_macro::quote!` has, which is one of the library.
+        // What it says is from the call itself is noted as the first token there, and differs from it.
         let c = g.ctx(w);
-        if c != 0 && g.tok(g.tok(c & !crate::mac::CTX)) & 63 == k::MACID && matches!(g.name(g.tok(g.tok(c & !crate::mac::CTX)) >> 6), "quote" | "quote_spanned") && g.sidew((c & !crate::mac::CTX) + 1) & !crate::mac::INNER == 0 { return false; }
+        if if c != 0 { g.sidew((c & !crate::mac::CTX) + 1) & !crate::mac::INNER == 0 } else { g.tok(g.sidew(w)) != g.tok(w) } { return false; }
         w = g.writer(w);
     }
     g.mine(w) && !crate::mac::in_prelude(w)

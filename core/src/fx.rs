@@ -407,6 +407,8 @@ pub struct Fx<'g> {
     pub sized: bool, // `Sized` was asked of the first parameter
     pub rlx: u64, // parameters with `?Sized`
     foreign: bool, // are there extern types?
+    /// By the number of a fn modulo 256: that fn, and what `relaxed_read` says of it.
+    rlx_read: std::cell::Cell<Vec<(usize, u64, u64)>>,
     own_rlx: (u32, u64), // the same of the fn whose body this is, once it was asked for, and which fn that was
     pub szd: u64, // and with `Sized`
     /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references without. See life.rs.
@@ -504,7 +506,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], odds: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, cparq: vec![], spec: false,
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, loose: (0, vec![]), behind: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
+            bhd: 0, loose: (0, vec![]), behind: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), rlx_read: Default::default(), szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], tried: vec![], never: NONE, risk: (std::cell::Cell::new(NONE), Default::default()), mwant: NONE, counted: (0, 0), hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, ends: vec![], ln: 0, cmode: false, kclo: false, inner: false, kctx: false,
@@ -2995,12 +2997,24 @@ impl<'g> Fx<'g> {
             let tail = g.adts[a as usize].tail.wrapping_sub(t::PARAM0);
             (0..fun.np as u32).fold(0, |r, i| r | ((self.relaxed(a, i) && i != tail) as u64) << i)
         } else { 0 }; }
-        let mut r = 0;
-        let mut l = vec![];
-        if let Some(t) = fun.of_trait() { l.push(s::SELFTY); if !fun.sized && !g.self_sized(t) { r = 1; } }
+        // These two may not be known yet when it is asked for the first time. The rest is in the text.
+        let known = match fun.of_trait() { Some(t) => (!fun.sized && !g.self_sized(t)) as u64, None if fun.tr & IMPLF != 0 => g.timpls[(fun.tr & !IMPLF) as usize].rlx, None => 0 };
+        let mut kept = self.rlx_read.take();
+        if kept.is_empty() { kept.resize(256, (0, 0, 0)); }
+        let k = &mut kept[f % 256];
+        if k.0 != f { let (r, szd) = self.relaxed_read(fun); *k = (f, r, szd); }
+        let r = (known | k.1) & !k.2;
+        self.rlx_read.set(kept);
+        r
+    }
+    /// What the text of fn `fun` says of its parameters: which are `?Sized`, and which `Sized`. Each argument of a call may ask, hence `rlx_read`.
+    fn relaxed_read(&self, fun: &Func) -> (u64, u64) {
+        let g = self.g;
+        let (mut r, mut l) = (0, vec![]);
+        if fun.of_trait().is_some() { l.push(s::SELFTY); }
         for q in [fun.igt, fun.gt] { if q != 0 { g.generics(q, |n, _| l.push(n)); } }
         // The head of a trait impl has been read.
-        let head = if fun.tr & IMPLF != 0 { r = g.timpls[(fun.tr & !IMPLF) as usize].rlx; 0 } else { fun.igt & !GC };
+        let head = if fun.tr & IMPLF != 0 { 0 } else { fun.igt & !GC };
         // Parameters that are `Sized` elsewhere, which outdoes `?Sized`.
         let mut szd = 0;
         // What follows the signature, up to the body.
@@ -3018,7 +3032,7 @@ impl<'g> Fx<'g> {
         self.relaxed_in(&l, &[(head, 0), (iw, u32::MAX), (own, u32::MAX), (fun.gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
         if alias { szd = szd & !(1 << n) | (szd >> n & 1) << me; }
         if fun.anon { self.relaxed_impls(fun, n as u32, &mut r, &mut szd); }
-        r & !szd
+        (r, szd)
     }
     /// What the bounds in `at` (from, to: 0 for the end of the list in `<>`, `u32::MAX` for a body) say of the parameters `l`: which are `?Sized`, which `Sized`.
     fn relaxed_in(&self, l: &[u32], at: &[(u32, u32)], r: &mut u64, szd: &mut u64) {

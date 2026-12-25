@@ -119,7 +119,7 @@ fn drive(o: &opts::Opts) -> i32 {
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
         let spare = std::mem::take(&mut *SPARE.lock().unwrap());
         if !spare.is_empty() { o.to_mut().externs.retain(|e| !spare.contains(&e.0)); }
-        let r = r.and_then(|r| { for n in l.into_iter().filter(|_| r == MORE) { o.to_mut().externs.push((n.into(), realstd::more(n)?)); } Ok(r) });
+        let r = r.and_then(|r| { for n in l.into_iter().filter(|_| r == MORE) { o.to_mut().externs.push((n.into(), realstd::more(n)?)); if let Some(b) = realstd::base_with(n) { o.to_mut().base = Some(b?); } } Ok(r) });
         match r { Ok(MORE) => {} Ok(r) => return r, Err(e) => { if !e.is_empty() { opts::error(&e, ""); } return 1; } }
     }
 }
@@ -254,10 +254,12 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
             // One of the library may do what others may not, also here.
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
-            // There may be hundreds of them, and each needs some 40 MB.
-            let r = util::lend(|| run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false }));
+            let maps = util::maps();
+            let r = run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
-            if r == 0 { found = settled(&o.rlib, &p, &good); }
+            // A large program does this for a hundred crates.
+            util::give_back(maps);
+            if r == 0 { found = settled(&o.rlib, &p, &good); subt("image opened"); }
             if found.is_some() { break; }
         }
         cur = found.ok_or_else(|| format!("cannot put crate `{}` and `{}` together", c.name, cur.path))?;
@@ -836,7 +838,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
     // A part of the library: with its code, which is made for the usual options. Nobody has it with others.
-    let making = o.lib && if base.is_none() { o.name == "core" } else { inside() && matches!(&o.name[..], "alloc" | "std") } && !o.rlib.is_empty() && o.loud && o.libopt;
+    // One that is only there to join others has none: that would be made anew each time, and of all below it.
+    let making = !trusted && o.lib && if base.is_none() { o.name == "core" } else { inside() && realstd::with_code(&o.name) } && !o.rlib.is_empty() && o.loud && o.libopt;
     // For the images of the library the tables are to be small and in order, as every program reads them.
     let one = trusted || making || o.repro && o.lib;
     let wanted = if making && more { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
@@ -1086,8 +1089,10 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if base.is_some() { *g.mac.log.get_mut() = vec![(g.base.tok, 0), (g.base.xtok, 0)]; }
     });
     mark!("setup");
+    subt("setup");
     let r = guard(|| load::load(g, rest, at, len, if base.is_none() && inside() { concat!(include_str!("lib/intrins.rs"), include_str!("lib/simd.rs"), "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, prelude::v1::*};\n", include_str!("lib/pers.rs"), "}\n") } else { "" }, &mut threads, more && !one));
     mark!("lex");
+    subt("lex");
     let r = r.and_then(|r| r).and_then(|chunks| guard(|| {
         subt("-");
         if g.syms.macs.load(Relaxed) {
@@ -1166,7 +1171,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 });
                 if std::env::var_os("PRE").is_some() { eprintln!("{} instances, {} not made:", g.insts.len(), errs.len()); for e in &errs { report(g, e); } }
             }
-            lib = image::save(g, base.as_ref(), threads, trusted || o.repro);
+            lib = image::save(g, base.as_ref(), threads, trusted || o.repro, trusted);
+            subt("image");
             if let (true, Some(b)) = (g.all_of_std(), &base) { lib = image::bundle(lib, b, threads); }
             // What opaque types are is forgotten: these bodies are read again.
             *g.reading.lock().unwrap() = Default::default(); g.lates.lock().unwrap().clear();
@@ -1174,7 +1180,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         mark!("image");
         // Upstream has checked its bodies, and what cannot be compiled is told where it is used. `PRE=1` checks them.
         if inside() && std::env::var_os("PRE").is_none() && !o.rlib.is_empty() { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(e) => { opts::error(&format!("cannot write `{}`: {e}", o.rlib), ""); 1 } }; }
-        if trusted { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(_) => 1 }; }
+        if trusted { let r = image::write(&o.rlib, lib, false).is_err(); subt("image written"); return r as i32; }
     }
     // Without a program to write, bodies are only checked.
     let check = o.bin.is_empty();
