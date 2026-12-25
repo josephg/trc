@@ -120,7 +120,7 @@ struct LoopCx { due: usize, broken: bool /* there is a `break`, not counting tho
 const TRY: u32 = u32::MAX;
 const TRYBIKE: u32 = u32::MAX - 1;
 impl LoopCx {
-    fn sofar(&self) -> Merge { Merge { out: self.brk, back: false, code: false, ty: self.res.ty(), want: self.want, hint: self.hint, dst: self.dst, slot: self.slot, any: self.res.v() != Unit, mem: self.mem, never: self.never } }
+    fn sofar(&self) -> Merge { Merge { out: self.brk, back: false, code: false, ty: self.res.ty(), want: self.want, hint: self.hint, dst: self.dst, slot: self.slot, any: self.res.v() != Unit, mem: self.mem, never: self.never, at: 0 } }
 }
 /// A place to go back to (`rewind`).
 struct Mark { p: u32, n: u32, x: usize, bs: u32, dead: bool, due: usize, recs: usize, drops: u32, trail: usize }
@@ -129,7 +129,7 @@ struct Mark { p: u32, n: u32, x: usize, bs: u32, dead: bool, due: usize, recs: u
 /// An arm of a `match` whose guard has a `let`, with alternatives of which a value may match several: `A | B if let P = x => y` is read as `A if let P = x => y, B if let P = x => y`.
 /// `at`: the next alternative; `choice`: the one within it, see `Fx::pick_alt`; `names`: what the first one binds.
 struct Again { guard: u32, nested: bool, at: u32, choice: Vec<(u32, u32)>, names: Option<Vec<(u32, Ty)>> }
-struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms may still be converted */ back: bool, /* all arms are fn items or closures */ code: bool, ty: Ty, want: Ty, hint: Ty, dst: Dst, slot: u32, any: bool, mem: bool, never: bool /* an arm of type `!` */ }
+struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms may still be converted */ back: bool, /* all arms are fn items or closures */ code: bool, ty: Ty, want: Ty, hint: Ty, dst: Dst, slot: u32, any: bool, mem: bool, never: bool /* an arm of type `!` */, /** Its place, see `Fx::widen`. */ at: u32 }
 /// `Mac`: the path names a macro; the cursor is back at its start.
 enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A const parameter and its type. */ Par(Ty, Ty), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
@@ -450,6 +450,8 @@ pub const OPQ: u32 = BIND | 1 << 29;
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
 const FUEL: u32 = 20000;
+/// With the place of a `match` or the like in `castv`: the type of its arms.
+const ARMS: u32 = 1 << 31;
 /// Of associated types of more associated types than this no bounds are known. With `trait Native { type Ty: Num; }` and `trait Num { type Native: Native; }`
 /// those of each name two more, without end.
 const DEEP: u32 = 8;
@@ -6394,13 +6396,29 @@ impl<'g> Fx<'g> {
         // Two fresh locals: a scalar uses the first, a fat pointer both, an aggregate the first as memory.
         let hint = want;
         let want = if self.unsized_(want) || want & LOCAL != 0 && self.is_var(want) { NONE } else { want };
-        if dst.p != NOREF || want == t::UNIT { return Merge { out: 0, back: true, code: true, ty: t::NEVER, want, hint, dst, slot: NOREF, any: false, mem: false, never: false }; }
+        let at = self.p | ARMS;
+        let (want, hint) = if want == NONE && !self.castv.is_empty() { self.castv.iter().find(|x| x.0 == at).map_or((want, hint), |x| (x.1, x.1)) } else { (want, hint) };
+        if dst.p != NOREF || want == t::UNIT { return Merge { out: 0, back: true, code: true, ty: t::NEVER, want, hint, dst, slot: NOREF, any: false, mem: false, never: false, at }; }
         let l = self.newlocal(NONE, 0); self.newlocal(NONE, 0);
-        Merge { out: 0, back: true, code: true, ty: t::NEVER, want, hint, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, mem: false, never: false }
+        Merge { out: 0, back: true, code: true, ty: t::NEVER, want, hint, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, mem: false, never: false, at }
+    }
+    /// The arms so far are a `Box<u8>` and `e` is a `Box<dyn Debug>`: they are to become one, too. The body is read once more with that as what is wanted, see `late_cast`.
+    #[inline]
+    fn widen(&mut self, m: &mut Merge, e: &E) { let (w, f) = (self.sh(m.ty), self.sh(e.ty())); if w != f && mods(f) == 0 && self.of_unsized(f) && !self.of_unsized(w) && self.adt_of(f).is_some() && self.adt_of(f) == self.adt_of(w) { self.widen_to(m, w, f); } }
+    #[cold]
+    #[inline(never)]
+    fn widen_to(&mut self, m: &mut Merge, w: Ty, f: Ty) {
+        let f = self.norm(f, false);
+        if f & LOCAL != 0 || m.at == 0 || self.castv.iter().any(|x| x.0 == m.at) { return; }
+        let v = self.poison(w);
+        self.coerce(E::new(w, v), f);
+        self.casts.push((f, m.at));
+        m.ty = f;
     }
     fn join(&mut self, m: &mut Merge, e: E) {
         if self.sh(e.ty()) == t::NEVER { if self.tl_on { self.tl_ends(t::NEVER); } m.never = true; return; }
         if m.want == NONE && m.code { self.raise(m, &e); }
+        if m.want == NONE && m.any && mods(m.ty) == 0 && m.ty >= t::NPRIM { self.widen(m, &e); }
         let w = if m.want != NONE { m.want } else if m.any { m.ty } else { NONE };
         let e = if w == NONE { self.decay(e) } else if m.want == NONE && mods(self.sh(w)) != 0 && mods(self.sh(e.ty())) != 0 { self.lub(m, e) } else { self.coerce(e, w) };
         if !m.any { m.any = true; m.ty = if w != NONE { w } else { e.ty() }; }
@@ -6985,7 +7003,7 @@ impl<'g> Fx<'g> {
         (self.dead, self.ghost) = (true, false);
         self.div = div | !c.broken;
         self.bind(c.brk);
-        let e = self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
+        let e = self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never, at: 0 }, dst);
         if !lab { self.leave(due); } else if tail != drops::LABT { self.outlive(self.cx.len()); }
         (self.d.tail, self.d.out) = (tail, old);
         e
@@ -6999,7 +7017,7 @@ impl<'g> Fx<'g> {
         let head = self.label();
         if !self.dead { self.b.labels[head as usize].refs += 1; self.bind(head); }
         let (brk, cont) = (self.label(), if is_loop { head } else { self.label() });
-        let m = if is_loop { self.merge(want, dst) } else { Merge { out: 0, back: true, code: true, ty: t::NEVER, want: t::UNIT, hint: t::UNIT, dst: ND, slot: NOREF, any: false, mem: false, never: false } };
+        let m = if is_loop { self.merge(want, dst) } else { Merge { out: 0, back: true, code: true, ty: t::NEVER, want: t::UNIT, hint: t::UNIT, dst: ND, slot: NOREF, any: false, mem: false, never: false, at: 0 } };
         if self.tl_on { self.tl.put(trail::K::Loop, 0, self.p, 0, 0); }
         self.cx.push(LoopCx { cond: false, due: self.due(), broken: false, label, brk, cont, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop, mem: false, never: false });
         head
@@ -7027,7 +7045,7 @@ impl<'g> Fx<'g> {
             (self.dead, self.ghost) = (true, false);
             self.div = div | !c.broken;
             self.bind(c.brk);
-            return self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
+            return self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never, at: 0 }, dst);
         }
         if t == kw(s::WHILE) {
             let head = self.enter_loop(label, t::UNIT, ND, false);
