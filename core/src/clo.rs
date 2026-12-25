@@ -1177,7 +1177,9 @@ impl Fx<'_> {
             for u in us { let k = items[k0..].iter().position(|i| self.covers(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
             let whole = us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE);
             if asks && !whole {
-                let parts: Vec<Part> = items[k0..].iter().map(|i| Part { ty: self.norm(i.at.ty, true), off: i.at.off as u64, mode: if i.val { MOVE_ } else { i.mode } }).collect();
+                // Parts without a size may be at the same place, and are one item then: each time that one is moved it is another.
+                let small = us.iter().filter(|u| u.it.val && u.it.at.size == 0).map(|u| &u.it);
+                let parts: Vec<Part> = items[k0..].iter().filter(|i| !i.val || i.at.size != 0).chain(small).map(|i| Part { ty: self.norm(i.at.ty, true), off: i.at.off as u64, mode: if i.val { MOVE_ } else { i.mode } }).collect();
                 if items[k0..].iter().all(|i| !i.val || nodes[i.at.node as usize].par == NONE) { notes.changes |= self.capture_changes(self.vars[v as usize].ty(), &parts, mv); }
             }
             if whole || old || twins.contains(&v) {

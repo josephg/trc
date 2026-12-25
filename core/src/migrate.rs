@@ -13,18 +13,22 @@ pub struct Part { pub ty: Ty, pub off: u64, pub mode: u8 }
 
 impl Fx<'_> {
     /// Does it matter when a value of type `t` is dropped?
-    fn drop_matters(&self, t: Ty) -> bool { self.drops_in(t) != 0 }
-    /// How many of the values in one of type `t`, itself or what can be moved out of it, have a `drop` for which it matters when it is called.
-    fn drops_in(&self, t: Ty) -> u32 {
+    fn drop_matters(&self, t: Ty) -> bool { let mut l = vec![]; self.drops_in(t, 0, &mut l); !l.is_empty() }
+    /// The values in one of type `t` at `at`, itself or what can be moved out of it, that have a `drop` for which it matters when it is called: where they are and their types.
+    fn drops_in(&self, t: Ty, at: u64, l: &mut Vec<(u64, Ty)>) {
         let g = self.g;
-        if !g.needs_drop(t) { return 0; }
-        let fields = || g.drop_fields(t).iter().fold(0u32, |n, x| n.saturating_add(self.drops_in(x.2)));
-        let Some(a) = g.adt(t) else { return if g.drop_fields(t).is_empty() { 1 } else { fields() } };
-        let marked = || g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH && g.feat(crate::mac::RUSTC);
-        if g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked() {
-            return matches!(g.tys[t as usize], Tk::App(_, s, n) if g.tylist.slice(s as usize, n as usize).iter().any(|x| self.drop_matters(*x))) as u32;
-        }
-        if a.drop != 0 { 1 } else { fields() }
+        if !g.needs_drop(t) { return; }
+        let fields = g.drop_fields(t);
+        let own = if let Some(a) = g.adt(t) {
+            let marked = || g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH && g.feat(crate::mac::RUSTC);
+            if g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked() {
+                if matches!(g.tys[t as usize], Tk::App(_, s, n) if g.tylist.slice(s as usize, n as usize).iter().any(|x| self.drop_matters(*x))) { l.push((at, t)); }
+                return;
+            }
+            a.drop != 0
+        } else { fields.is_empty() };
+        if own { return l.push((at, t)); }
+        for (_, i, f) in fields { self.drops_in(f, at + g.field_off(t, i), l); }
     }
     /// Which of `Clone` and the auto traits that a closure may have does type `t` have? A bit for each; the second number has those that it may have.
     fn traits_kept(&mut self, t: Ty) -> (u8, u8) {
@@ -48,11 +52,13 @@ impl Fx<'_> {
         // Not used at all, as in `let _ = x`.
         if parts.is_empty() { return if mv && self.drop_matters(t) { DROPS } else { 0 }; }
         if parts.iter().any(|x| x.ty == NONE || x.ty == t && x.off == 0 || !self.conc(x.ty)) { return 0; }
-        let by_value: Vec<&Part> = parts.iter().filter(|x| x.mode == MOVE_).collect();
-        // No part is within another one, so something is left behind if they have fewer than all.
-        let moved = by_value.iter().fold(0u32, |n, x| n.saturating_add(self.drops_in(x.ty)));
+        // What is left behind if the parts that are moved go. Of several without a size at the same place it is known how many are.
+        let (mut due, mut moved) = (vec![], vec![]);
+        for x in parts.iter().filter(|x| x.mode == MOVE_) { self.drops_in(x.ty, x.off, &mut moved); }
+        if parts.iter().any(|x| x.mode == MOVE_) { self.drops_in(t, 0, &mut due); }
         let mut changes = 0;
-        if !by_value.is_empty() && self.drops_in(t) > moved { changes |= DROPS; }
+        for x in moved { if let Some(i) = due.iter().position(|y| *y == x) { due.swap_remove(i); } }
+        if !due.is_empty() { changes |= DROPS; }
         let how = |fx: &Self, t: Ty, mode: u8| match mode { MOVE_ => t, WRITE => fx.ptr_to(t, MUTREF), _ => fx.ptr_to(t, REF) };
         let all = how(self, t, parts.iter().map(|x| x.mode).max().unwrap());
         let had = self.traits_kept(all).0;
