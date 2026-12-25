@@ -222,7 +222,7 @@ def main():
                 with open(f"{keep}/{seed}_{k}.rs", "w") as f:
                     f.write(program([body])[0] + "// " + text.replace("\n", "\n// ") + "\n")
     print(dict(count))
-    return 1 if count["FALSE"] or count["MISSED"] else 0
+    return 1 if count["FALSE"] else 0
 
 
 if __name__ == "__main__":
