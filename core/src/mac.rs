@@ -1409,7 +1409,7 @@ impl<'g> X<'g> {
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item && self.g.name(unsafe { &*m }.name) != "iter" { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
     #[cold]
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => { if self.g.name(name) == "quote" { crate::realstd::want("<quote>"); } self.no_macro(q, self.g.name(name)) } x => self.g.mac_of(di(x)) } }
-    /// The macro of this crate called at `p`, by its name at `q`, that is defined in the body of a fn or in a constant: with `#[macro_export]` it is one of the root as well.
+    /// The macro called at `p`, by its name at `q`, that is defined in the body of a fn or in a constant: with `#[macro_export]` it is one of the root as well. The root is that of the crate which wrote the call: a library's bodies are compiled here, too.
     #[cold]
     #[inline(never)]
     fn tucked(&self, p: u32, q: u32) -> *const Macro {
@@ -1418,7 +1418,7 @@ impl<'g> X<'g> {
         let ours = p == q || p + 2 == q && g.tok(p) == kw(s::CRATE);
         let is = |i: u32| g.tok(i) == tok(k::MACID, s::MACRO_RULES) && g.tok(i + 2) == tok(k::IDENT, sym);
         let own = g.crate_at(q).root;
-        let mut at = g.files.own().into_iter().flat_map(|c| c.base..c.base + c.n).filter(|i| ours && own == *g.root && is(*i) && crate::collect::item_attr(g, *i, "macro_export").is_some());
+        let mut at = g.files.all().into_iter().filter(|c| ours && g.crate_at(c.base).root == own).flat_map(|c| c.base..c.base + c.n).filter(|i| is(*i) && crate::collect::item_attr(g, *i, "macro_export").is_some());
         let Some(i) = at.next() else { self.missing(q) };
         Box::leak(Box::new(define(g, sym, rules(g, i).1, GLOBAL, 0)))
     }
