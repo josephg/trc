@@ -337,8 +337,6 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
     }
 }
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
-/// So many pieces of code are linked by several threads, however small the program's own source is.
-const MANY: usize = 256;
 /// Generates code for every requested instance, including those requested while doing so. `next`: the first one that is not done yet. The threads
 /// give up once there is work for more of them, if `more` says that there may be; returns whether they did.
 fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<link::Batch>, next: &AtomicUsize, more: bool, errs: &Mutex<Vec<CompileError>>) -> bool {
@@ -1077,7 +1075,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         link::show_all(g, &cgs, &order, &fnpos, batches.len());
     }
     // How much there is to link shows only now: the program itself may be small, and what it uses of other crates large.
-    let threads = if more && order.all.len() >= MANY { threads.max(8) } else { threads };
+    // Waking them takes a tenth of a millisecond or two, for which there must be tables to write (`-g`) or much code.
+    let threads = if more && order.all.len() >= if g.lines { 256 } else { 4096 } { threads.max(8) } else { threads };
     let (p, n) = match guard(|| C::link(g, &cgs, done.slice(0, batches.len()), &fnpos, order, threads)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
     mark!("link");
     if o.map {

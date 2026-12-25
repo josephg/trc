@@ -33,10 +33,10 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         with open(f"{directory}/a.rs", "w") as f:
             f.write(SOURCE)
-        for more in ([], ["-g"], ["-g", "-O"]):
+        for more in (["-g"], ["-g", "-O"], []):
             first, said = compiled(compiler, directory, more)
             found = re.search(r"(\d+) threads", said)
-            if not found or int(found[1]) < 2:
+            if "-g" in more and (not found or int(found[1]) < 2):
                 sys.exit(f"FAIL threads: linked by {found[1] if found else '?'} without -j, options {more}")
             for n in ("1", "2", "3", "8"):
                 if compiled(compiler, directory, [*more, "-j", n])[0] != first:
