@@ -139,8 +139,8 @@ impl Maker<'_, '_> {
         k.danger.clear();
         k.cause.clear();
         if self.accesses(&l, gr, &mut k) {
-            self.trees(&l, gr, &mut k);
-            self.meet(&mut k);
+            let st = super::borrowck::stage();
+            if st != 20 { self.trees(&l, gr, &mut k); if st != 21 { self.meet(&mut k); } }
         }
         if let Some(gr) = gr { for x in &mut k.danger { *x = gr.sts[*x as usize - 1].node; } }
         let r = !k.danger.is_empty();
@@ -336,7 +336,7 @@ impl Maker<'_, '_> {
                     if one == NONE { one = r; }
                     if e.k == K::ClosureEnd || !me.apart_in(f, i as u32) { k.ways.push((me.outer(n), one)); }
                     if to.is_some() && me.one_way(n) { k.ways.push((r, one)); } else { k.tie(one, r); }
-                    if e.k == K::Call && *forever.get_or_insert_with(|| f == NONE || !me.fn_is_calm(f)) { out.extend([r, me.outer(n)]); }
+                    if e.k == K::Call && *forever.get_or_insert_with(|| f == NONE || me.asks_ever(f)) { out.extend([r, me.outer(n)]); }
                 }
             }
             K::Told => if me.living(e.node) { out.extend([me.root(e.node), me.outer(e.node)]); },

@@ -151,6 +151,17 @@ impl Maker<'_, '_> {
         self.fx.tl.known.calm.insert(f, r);
         r
     }
+    /// Does fn `f` ask that something lives for ever?
+    pub(super) fn asks_ever(&mut self, f: u32) -> bool {
+        if let Some(r) = self.fx.tl.known.ever.get(&f) { return *r; }
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
+        let r = bounds.iter().any(|b| b.tr & BIND == 0 && self.fx.trait_lives(b.tr, 0) == 1)
+            || !self.says_little(f) && self.fx.known_sig(f).is_none_or(|s| s.params.iter().any(|p| p.l.contains(&STATIC)) || s.outlives.iter().chain(&s.types).any(|x| x.1 == STATIC));
+        self.fx.tl.known.ever.insert(f, r);
+        r
+    }
     /// The same without a look at the lifetimes of the signature: no `'static` stands there, nor in what it uses.
     fn says_little(&mut self, f: u32) -> bool {
         let g = self.g;

@@ -50,7 +50,7 @@ impl Maker<'_, '_> {
             let risky = self.risky(None);
             if self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }
             if risky && self.g.bck >= SHOW { self.why_risky(); }
-            if !risky || super::borrowck::stage() == 2 { return out; }
+            if !risky || super::borrowck::stage() == 2 || super::borrowck::stage() > 19 { return out; }
             self.read_again();
             if super::borrowck::stage() == 3 || !self.gaps.is_empty() { return out; }
         }
