@@ -4,7 +4,7 @@
 . "$(dirname "$0")/rustversion.sh"
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 cd "$(dirname "$0")/.." || exit 2; [ $# -ge 1 ] || { sed -n 2p tools/realtests.sh; exit 2; }
-export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=$FLAGS; . tests/oracle.sh; export A=$(checks $X); shift; trap 'rm -rf "$T"' EXIT; ulimit -t 20 -c 0
+export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=$FLAGS; . tests/oracle.sh; export A=$(checks $X); shift; trap 'rm -rf "$T"' EXIT; ulimit -t 20
 [ $# != 0 ] || set -- tests/realstd/*.rs tests/core/*.rs
 [[ " $* " != *" tests/realstd/"* ]] || {
     n=0 bad=; while read -r l; do

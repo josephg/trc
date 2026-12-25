@@ -6,7 +6,7 @@ compiler=$1; shift
 work=$(mktemp -d) || exit 2
 trap 'rm -rf "$work"' EXIT
 cd "$work" || exit 2
-ulimit -t 20 -c 0
+ulimit -t 20
 cat > p.rs <<'R'
 static mut N: [u64; 100] = [0; 100];
 static TEXT: &str = "static";

@@ -159,8 +159,8 @@ def annotations(src, rev):
     return lines, free
 
 # --- running
-LIMIT = ['/bin/sh', '-c', 'echo 0 > /proc/self/coredump_filter; ulimit -c 0 -t "$0" -f 131072; exec "$@"'] if sys.platform == 'linux' else ['/bin/sh', '-c', 'ulimit -c 0; ulimit -t "$0"; ulimit -f 131072; exec "$@"']
-if sys.platform == 'linux': LIMIT[2] = LIMIT[2].replace('ulimit -c 0 -t "$0" -f 131072', 'ulimit -c 0; ulimit -t "$0"; ulimit -f 131072') # dash; the filter: a core dump of the compiler's reserved memory takes minutes
+LIMIT = ['/bin/sh', '-c', 'echo 0 > /proc/self/coredump_filter; ulimit -t "$0" -f 131072; exec "$@"'] if sys.platform == 'linux' else ['/bin/sh', '-c', 'ulimit -t "$0"; ulimit -f 131072; exec "$@"']
+if sys.platform == 'linux': LIMIT[2] = LIMIT[2].replace('ulimit -t "$0" -f 131072', 'ulimit -t "$0"; ulimit -f 131072') # dash; the filter: a core dump of the compiler's reserved memory takes minutes
 def run(cmd, cwd, sec, env=None):
     """(exit code, negative for signals, None for a hang; stdout; stderr)"""
     sec *= getattr(A, 'patience', 1)
