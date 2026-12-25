@@ -1050,6 +1050,7 @@ impl G {
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         let i = self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || self.push_inst(f, args, depth));
         let i = if i < self.base.insts && self.insts[i as usize].depth & (crate::pre::LAX | crate::pre::STRICT) != 0 || self.twins() { self.twin(i) } else { i };
+        let i = if !self.old.odd.is_empty() && crate::pre::quiet() { self.odd_one(i, depth) } else { i };
         if i < self.base.insts && self.unfit(i) { self.again(i, depth) } else { i }
     }
     /// Its number, if there is one.
@@ -1330,7 +1331,7 @@ impl G {
             intr::CONSTS => 0,
             intr::VARIANTS => self.adt(t).map_or(0, |a| if a.kind == 3 { a.nvariants as i64 } else { 0 }),
             intr::OFLOW => 0,
-            intr::UB => (self.ub && !crate::pre::quiet()) as i64,
+            intr::UB => (self.ub != crate::pre::quiet()) as i64,
             intr::LANES => self.lanes(t),
             intr::THIN => self.thin_end(t).is_some() as i64,
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
