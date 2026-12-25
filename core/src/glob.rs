@@ -28,7 +28,7 @@ pub mod t {
     /// After the result in the tuple of a `FnPtr`: the pointer is `extern "C"`. A result is never `str`.
     pub const CABI: u32 = STR;
     /// `PARAM0 + i` is generic parameter `i` of the enclosing item (impl parameters come first).
-    pub const PARAM0: u32 = NPRIM; pub const NPARAM: u32 = 64;
+    pub const PARAM0: u32 = NPRIM; /** More than 64, as `diesel` has 32 pairs and one; only the first 64 can be `?Sized`. */ pub const NPARAM: u32 = 72;
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 /// `App(adt, start, n)`: generic struct or enum applied to `tylist[start..start + n]`.
@@ -1034,7 +1034,7 @@ impl G {
             Tk::Closure(c, e) => self.intern(Tk::Closure(c, self.subst(e, args))),
             Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
             Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
-            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a)) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
+            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 1 && self.hasj(a) || *self.ready == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a)) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
             _ => t & BASE,
         };
         self.remod(r, mods(t))
@@ -1359,7 +1359,7 @@ impl G {
         let (e, n) = self.vector(t).unwrap_or((t, 1));
         let k = self.layout(e).kind;
         let to = if mods(e) != 0 { self.layout(self.deref(e).1).size } else { 0 };
-        ((k & 7) | if k & FL != 0 { 8 } else { 0 }) as i64 | (n as i64) << 8 | (to as i64) << 32
+        (if e == t::F16 { 9 } else { (k & 7) | if k & FL != 0 { 8 } else { 0 } }) as i64 | (n as i64) << 8 | (to as i64) << 32
     }
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
@@ -1762,7 +1762,7 @@ impl G {
         match self.tys[(t & BASE) as usize] { Tk::Closure(x, _) => x == c, Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.has_closure(e, c), _ => false }
     }
     /// Does a closure occur in `t` whose fn is still being read?
-    fn unread(&self, t: Ty) -> bool {
+    pub fn unread(&self, t: Ty) -> bool {
         if t & LOCAL != 0 || !self.hasc(t) { return false; }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.unread(*t));
         match self.tys[(t & BASE) as usize] { Tk::Closure(c, a) => self.clos[c as usize].kind == 0 || self.unread(a), Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => self.unread(e), _ => false }
@@ -1928,7 +1928,8 @@ impl G {
     pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
-        if !self.hasp(args) { return self.holds(tr, args, depth); }
+        // Of a closure that is still being read `env` tells.
+        if !self.hasp(args) && !(tr <= CLONE && self.unread(args)) { return self.holds(tr, args, depth); }
         if tr & BIND != 0 {
             let ((a, t), it) = (self.pair(args), tr & !BIND);
             return t & LOCAL == 0 && (self.output_of(it, a, env).is_some_and(|x| x == t || self.leads_to(x, t, env, depth)) || self.type_by_impl(it, a, env, depth + 1) == Some(t));
@@ -1946,6 +1947,7 @@ impl G {
                 Tk::Tuple(a, n) => all(a, n),
                 Tk::Array(e, _) => self.follows(tr, e, env, depth + 1),
                 Tk::FnDef(..) | Tk::FnPtr(_, _) => true,
+                Tk::Closure(c, a) if !self.unread(args) && self.coro(args).is_none() => { let c = &self.clos[c as usize]; let l = self.tuple_of(a); self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().all(|x| self.follows(tr, self.subst(*x, l), env, depth + 1)) }
                 _ => false,
             };
         }
@@ -2257,7 +2259,7 @@ impl G {
     pub fn holds_self(&self, t: Ty, top: bool) -> bool {
         if t == NONE || t & LOCAL != 0 || !self.hasp(t) { return false; }
         if t & BASE == t::PARAM0 { return top && mods(t) == 0; }
-        match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(d, a, n) => (0..n).any(|i| { let x = self.tylist[(a + i) as usize]; self.holds_self(x, true) && !(x == t::PARAM0 && crate::fx::relaxed(self, d, i)) }), Tk::Tuple(a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|t| self.holds_self(*t, true)), _ => false }
+        match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(d, a, n) => (0..n).any(|i| { let x = self.tylist[(a + i) as usize]; self.holds_self(x, false) || self.holds_self(x, true) && !crate::fx::relaxed(self, d, i) }), Tk::Tuple(a, n) => (0..n).any(|i| self.holds_self(self.tylist[(a + i) as usize], i + 1 != n || top && mods(t) == 0)), _ => false }
     }
     pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
         let (m, l) = self.resolved(f, args);
@@ -2832,14 +2834,29 @@ impl G {
             _ => None,
         }
     }
+    /// `v`, or the smallest area of a trait that an object in `t` is of.
+    #[cold]
+    fn dyn_area(&self, t: Ty, v: u32) -> u32 {
+        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM { return v; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().fold(v, |v, t| self.dyn_area(*t, v));
+        match self.tys[(t & BASE) as usize] {
+            Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
+            Tk::Dyn(..) => self.dyn_bounds(t & BASE).iter().filter(|b| b.tr & BIND == 0).fold(v, |v, b| { let t = &self.traits[b.tr as usize]; self.narrower(v, self.names.get(t.module, t.name).tvis) }),
+            _ => v,
+        }
+    }
     /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
     pub fn check_area(&self, tr: u32, args: Ty, ty: Ty, tk: u32) {
         let t = &self.traits[tr as usize];
-        if let Some(a) = self.not_pub(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none()) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); } }
+        if let Some(a) = self.not_pub(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none() && self.dyn_area(*t, 0) == 0) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); } }
         if self.hasj(ty) { if let Some(x) = self.private_proj(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none() && self.private_proj(*t).is_none()) { fail(tk, format!("private trait `{}` in public interface", self.name(x.name))); } } }
         if self.gp(ty & BASE) & 128 == 0 { return; }
         let v = self.trargs(tr, &args).iter().fold(if tr < NBT { 0 } else { self.names.get(t.module, t.name).tvis }, |v, t| self.area(*t, v));
-        if let Some(a) = self.hidden(ty, v) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); }
+        if let Some(a) = self.hidden(ty, v) {
+            let v = self.trargs(tr, &args).iter().fold(v, |v, t| self.dyn_area(*t, v));
+            if self.hidden(ty, v).is_some() { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); }
+        }
     }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
     #[inline]
@@ -2854,6 +2871,14 @@ impl G {
     // Not within `ty_unsized`, which each type goes through: few names come from globs.
     #[inline(never)]
     pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool { let e = self.names.get(m, sym); (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) && !self.lets_clash(m) }
+    /// Does a supertrait of `tr` name an associated type? `S: Send2<B>, B: Body` with `trait Send2<B: Body>: Up<B::Data>`.
+    pub fn names_types(&self, tr: u32, depth: u32) -> bool {
+        let t = &self.traits[(tr & !BIND) as usize];
+        t.np > 1 && depth < 8 && self.bounds.slice(t.b0 as usize, t.na as usize).iter().any(|s| self.hasj(s.args) || self.names_types(s.tr, depth + 1))
+    }
+    /// Does a name that is visible within `v` come to `m` through a glob in `cur`? That takes only what `cur` sees itself.
+    #[inline]
+    fn through_glob(&self, v: u32, cur: u32, m: u32) -> bool { self.is_visible(v, m) && (cur == m || self.is_visible(v, cur)) }
     /// In a module of another crate that is but a lint.
     #[cold]
     fn lets_clash(&self, m: u32) -> bool { m < *self.root && self.syms.find("ambiguous_glob_imports").is_some_and(|n| self.allows(n)) }
@@ -2875,7 +2900,7 @@ impl G {
                 let is_mod = dk(gb.target) == d::MOD;
                 let t = di(gb.target) as u32;
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
-                if r != 0 && if is_mod { self.is_visible(v, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
+                if r != 0 && if is_mod { self.through_glob(v, cur, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
                 // A name of its own hides what comes from globs there, seen or not.
                 else if is_mod && r == 0 && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
             }
@@ -2956,7 +2981,7 @@ impl G {
                 let e = self.names.get(own, sym);
                 // Variants are also types.
                 let (r, v) = if ns == 0 && tm != NONE { (e.ty, e.tvis) } else { (e.val, e.vvis) };
-                if r != 0 && dk(r) != d::IMPORT && (tm == NONE && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m)) || tm != NONE && self.is_visible(v, m)) {
+                if r != 0 && dk(r) != d::IMPORT && (tm == NONE && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m)) || tm != NONE && self.through_glob(v, cur, m)) {
                     // The list is the wrong way round, and the first counts where a clash is but a lint.
                     if !VIS { found = r; continue; }
                     let v = self.narrower(gv, if tm == NONE { self.adt(di(gb.target) as u32).unwrap().vis } else { v });

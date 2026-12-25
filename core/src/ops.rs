@@ -337,7 +337,7 @@ impl<'g> Fx<'g> {
         let (q, qo) = if self.plain_box(t) { (p, off) } else { let r = self.fplace1(t, p, off, self.g.adts[d as usize].fields); (r.1, r.2) };
         let x = self.ptr_to(i, MUTREF);
         let e = self.rv(E::new(x, L(q, qo)));
-        if self.incl { if let S(q) | F(q, _) = e.v() { self.note_box(q, t); } }
+        if self.incl { self.note_unboxed(e.v(), t); }
         // Every box needs drop: one without a path is behind a reference or an index. Without `dr` (core by itself) there are no paths to tell.
         if !self.dr || self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }
         let r = self.deref(e);
@@ -570,6 +570,7 @@ impl<'g> Fx<'g> {
         self.br(false, mk(LOC, more), brk);
         let item = self.item_ty(Bound { tr: self.lang(La::INTO_ITER), args: t }, s::ITEM, tk);
         let x = self.poison(item);
+        if self.tl_on { self.tl.val = NONE; self.tl_scrut(item, tk, false); }
         self.for_body(E::new(item, x), pat, mark, (m0, m), (head, brk), div)
     }
     /// The body of a `for` with `item` for the pattern at `pat`. What is to be dropped begins at `dues`, around the loop and in it.

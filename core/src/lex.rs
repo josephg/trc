@@ -279,7 +279,7 @@ pub struct LexErr(pub usize, pub &'static str);
 
 /// `}` and `{` tokens (local indices) whose partner is in another chunk.
 #[derive(Default)]
-pub struct Loose { pub close: Vec<u32>, pub open: Vec<u32>, /* `Syms::strict`, if the text is of another crate */ pub strict: Option<bool> }
+pub struct Loose { /** Every doc comment is an attribute, whatever follows: the text that a proc macro parses. */ pub docs: bool, pub close: Vec<u32>, pub open: Vec<u32>, /* `Syms::strict`, if the text is of another crate */ pub strict: Option<bool> }
 
 /// Character-class bitmaps for one 64-byte block.
 #[derive(Clone, Copy)]
@@ -472,10 +472,11 @@ fn lex1<const POS: bool, const AT: bool>(src: &[u8], begin: usize, end: usize, o
     macro_rules! stale { () => { if about.0 < n && unsafe { *out.add(about.0) } == k::SEMI { return Err(LexErr(about.1, NOTHING)); } }; }
     macro_rules! doc { ($s:expr, $e:expr) => {{
         let (l, e) = (open.len(), $e);
-        let inside = l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
+        let docs = loose.as_ref().is_some_and(|l| l.docs);
+        let inside = docs || l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
         // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
         let usual = at!($s + 2) != b'!' && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC) && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0)) && !(POS && src[$s..e].contains(&b'\r'));
-        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { stale!(); about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
+        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if docs { usize::MAX / 2 } else if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { stale!(); about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
     let mut base = begin;
     let mut b;
     // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where in it the next can start. Blocks within

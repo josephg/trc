@@ -159,6 +159,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => g.tests.lock().unwrap().push((p, 4)),
         "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => { if n == "proc_macro_derive" { mac_name(g, p); } else if p + 1 != end { malformed(g, p, end); } g.tests.lock().unwrap().push((p, match n { "proc_macro" => 16, "proc_macro_attribute" => 32, _ => 48 })); }
+        // The unit tests of such a crate are a program.
+        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.testing => {}
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => { if !lib { on_item(g, p, end, n); } *r |= OFF }
         "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
@@ -742,6 +744,13 @@ pub fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
         if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, p, |a, e| one(g, a, e, f)); } else if g.tok(p) & 63 == k::IDENT { f(p, end); }
     }
     while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, f); p = e + 1; }
+}
+/// Does a macro give the name for the linker in the attributes at `p..end`? Only who can call it may read the item.
+#[cold]
+pub fn named_by_macro(g: &G, p: u32, end: u32) -> bool {
+    let mut by = false;
+    each(g, p, end, &mut |p, end| by |= matches!(g.name(g.tok(p) >> 6), "export_name" | "link_name") && called(g, p, end).is_some());
+    by
 }
 /// The name for the linker that the attributes at `p..end` of an item give, if they do: `NONE` for its own name, or the symbol of a literal.
 /// `ext`: does the item stand for one from outside? `of`: what the macro called at a position gives.

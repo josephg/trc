@@ -223,6 +223,7 @@ pub fn parse(args: &[String]) -> Opts {
     if all("-C").contains(&"panic=immediate-abort") && !(unstable && all("-Z").contains(&"unstable-options")) { bad("`-Cpanic=immediate-abort` requires `-Zunstable-options` and a nightly compiler".into()) }
     // Names that rustc knows are taken, also those that change nothing here; `opt` is our own.
     if let Some(x) = all("-C").iter().map(|x| x.split('=').next().unwrap()).find(|x| !CODEGEN.split(' ').any(|n| n == x.replace('_', "-"))) { bad(format!("unknown codegen option: `{x}`")) }
+    if let Some(x) = all("--cap-lints").iter().find(|x| !matches!(**x, "allow" | "warn" | "deny" | "forbid")) { bad(format!("unknown lint level: `{x}`")) }
     if has("-h") || has("--help") { println!("{USAGE}\n-g, -C debuginfo=1|2 or -C strip=none: names of fns for backtraces and debuggers. Without them there are none, unlike with rustc.\ntargets: {}; without --target: {}", target::TARGETS.map(|t| t.name).join(", "), target::host().name); std::process::exit(0); }
     if has("-V") || has("--version") {
         let version = crate::realstd::head().0;
@@ -233,6 +234,8 @@ pub fn parse(args: &[String]) -> Opts {
     if has("--licenses") { use std::io::Write; let _ = std::io::stdout().write_all(&crate::realstd::licenses()); std::process::exit(0); }
     // Of processors for which we make no code, too: the build script of `cpufeatures` always asks about Linux.
     if last("--print") == Some("target-features") { if let Some(l) = crate::features::listed(last("--target").unwrap_or(target::host().name)) { print!("{l}"); std::process::exit(0); } }
+    // Who writes the program to a pipe must not find it closed, whatever goes wrong from here on: a build script that asks what compiles takes that for its own end.
+    if free[..] == ["-"] { crate::realstd::patched("-"); }
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); EXTERNS.store(all("--json").iter().any(|x| x.split(',').any(|x| x.starts_with("unused-externs"))), std::sync::atomic::Ordering::Relaxed); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());

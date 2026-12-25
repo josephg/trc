@@ -14,8 +14,6 @@ struct Leaf {
     old: u32,
     /// The last name of the path.
     tok: u32,
-    /// The name before that one, or 0.
-    of: u32,
 }
 /// `extern crate old as name;`
 struct Crate { at: u32, name: u32, old: u32, renamed: bool, attributes: bool, public: bool, /** Whether it has `#[macro_use]`. */ macros: bool, from: u32, to: u32, root: bool }
@@ -28,8 +26,10 @@ struct Scan<'a> {
     imports: Vec<Import>,
     crates: Vec<Crate>,
     stars: Vec<Star>,
+    /// What each `use` names, the last name of the path, where that is, and the name before it. Both lists are sorted if something was imported with `pub(crate)` or the like.
+    leaves: Vec<(u32, u32, u32)>,
     /// Names in the middle of the path of a `use`.
-    through: HashSet<u32>,
+    through: Vec<u32>,
     /// Where names occur: as the first of a path, and any other way.
     first: HashMap<u32, Vec<u32>>,
     other: HashMap<u32, Vec<u32>>,
@@ -91,11 +91,12 @@ pub fn crates(g: &G) -> Vec<(u32, String)> {
     found
 }
 fn scan(g: &G) -> Scan<'_> {
-    let mut s = Scan { g, imports: vec![], crates: vec![], stars: vec![], through: HashSet::new(), first: HashMap::new(), other: HashMap::new(), made: HashSet::new(), modules: HashSet::new(), methods: HashMap::new() };
+    let mut s = Scan { g, imports: vec![], crates: vec![], stars: vec![], leaves: vec![], through: vec![], first: HashMap::new(), other: HashMap::new(), made: HashSet::new(), modules: HashSet::new(), methods: HashMap::new() };
     let files = regions(g, false);
     for &(a, b) in &files { s.modules_of(a, b); }
     for &(a, b) in &files { s.file(a, b); }
     for &(a, b) in regions(g, true).iter().skip(files.len()) { s.expansions(a, b); }
+    if s.imports.iter().any(|i| i.shared) { s.leaves.sort_unstable(); s.through.sort_unstable(); }
     s
 }
 
@@ -212,11 +213,11 @@ impl Scan<'_> {
                     if t != kw(s::SELF) || q != at { (of, last) = (last, t >> 6); }
                     named = q;
                 }
-                k::PATH => { text += "::"; self.through.insert(last); }
+                k::PATH => { text += "::"; self.through.push(last); }
                 k::STAR => { self.stars.push(Star { of: last, public: false, from: 0, to: 0 }); return q + 1; }
                 k::LC => {
                     let end = close(g, q);
-                    if end == q + 1 { leaves.push(Leaf { at, text: text + "{}", name: 0, old: 0, tok: 0, of: 0 }); }
+                    if end == q + 1 { leaves.push(Leaf { at, text: text + "{}", name: 0, old: 0, tok: 0 }); }
                     let mut p = q + 1;
                     while p < end { p = self.tree(p, last, leaves); if g.tok(p) & 63 == k::COMMA { p += 1; } }
                     return end + 1;
@@ -233,7 +234,8 @@ impl Scan<'_> {
         }
         // Not to be understood: then nothing is said, and the reading goes on.
         if q == at { return q + 1; }
-        leaves.push(Leaf { at, text, name: last, old, tok: named, of });
+        self.leaves.push((old, named, of));
+        leaves.push(Leaf { at, text, name: last, old, tok: named });
         q
     }
 
@@ -255,12 +257,13 @@ impl Scan<'_> {
         let traits = || (0..g.traits.len()).map(|t| &g.traits[t]).filter(|t| t.name == l.old);
         // Without a name others can only use a trait.
         if i.public { return l.name != s::UNDERSCORE || traits().next().is_some(); }
-        if i.shared && (self.used_elsewhere(l, i) || !self.stars.is_empty() && traits().any(|t| self.names_of(t).any(|n| self.occurs(n)))) { return true; }
         // The `main` of a program may come from a module.
         if g.name(l.name) == "main" { return true; }
         if l.name != s::UNDERSCORE && (self.made.contains(&l.name) || self.seen(&self.first, l.name, i)) { return true; }
-        // A name of a macro and the like is not known here, so any trait of that name counts.
-        traits().any(|t| self.gives(t, i))
+        if i.shared && self.used_elsewhere(l, i) { return true; }
+        // A name of a macro and the like is not known here, so any trait of that name counts. A `*` elsewhere may bring a shared one.
+        let elsewhere = i.shared && !self.stars.is_empty();
+        traits().any(|t| self.gives(t, i) || elsewhere && self.names_of(t).any(|n| self.occurs(n)))
     }
     /// May another module of this crate use the import `i`, which it can see: by a path to it, or by a `*`?
     fn used_elsewhere(&self, l: &Leaf, i: &Import) -> bool {
@@ -269,8 +272,8 @@ impl Scan<'_> {
         // The module it is in, which is also in a file of its own.
         let home = if g.tok(i.from) & 63 == k::LC { g.tok(i.from - 1) } else { g.cut(i.from).map_or(0, |c| g.tok(c.file.at)) } >> 6;
         // The path of another `use` leads here, or it cannot be told.
-        let leads = |y: &Leaf| if word(y.of) { self.within(y.tok, i) } else { y.of == home || !self.modules.contains(&y.of) };
-        if self.through.contains(&l.name) || self.imports.iter().any(|x| x.leaves.iter().any(|y| y.old == l.name && y.tok != l.tok && leads(y))) { return true; }
+        let leads = |tok: u32, of: u32| if word(of) { self.within(tok, i) } else { of == home || !self.modules.contains(&of) };
+        if self.through.binary_search(&l.name).is_ok() || self.leaves[self.leaves.partition_point(|y| y.0 < l.name)..].iter().take_while(|y| y.0 == l.name).any(|y| y.1 != l.tok && leads(y.1, y.2)) { return true; }
         let brings = |s: &&Star| if word(s.of) { s.public } else { s.of == home || !self.modules.contains(&s.of) };
         let here = |q: u32| g.tok(q - 1) == k::PATH || self.stars.iter().filter(brings).any(|s| s.public || self.lies(q, s.from, s.to));
         [&self.first, &self.other].iter().filter_map(|x| x.get(&l.name)).flatten().any(|q| here(*q))

@@ -962,8 +962,13 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if b.extra[x] & GRET != 0 {
             // The result's class was unknown to the body, which expects it in memory. There it is already if a C fn got the address.
             if sret == NOREF { return; }
+            let fat = mods(rt) != 0 && g.is_fat(rt);
+            let k = if fat { KPTR } else { g.layout(rt).kind };
+            // In memory, where the call has put it. That may be any address: only of a local there is a `home`.
+            if k == 0 { return; }
             let h = !self.home[ri(sret)];
-            if mods(rt) != 0 && g.is_fat(rt) { self.mem(true, KPTR, Self::R0, Self::SP, h); self.mem(true, KPTR, Self::R1, Self::SP, h + 8); } else { let k = g.layout(rt).kind; if k != 0 { self.mem(true, k, if fl { 32 } else { Self::R0 }, Self::SP, h); } }
+            self.mem(true, k, if fl { 32 } else { Self::R0 }, Self::SP, h);
+            if fat { self.mem(true, KPTR, Self::R1, Self::SP, h + 8); }
             return;
         }
         if ins.uses != 0 || (i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2) {

@@ -424,8 +424,8 @@ fn literal(g: &G, t: &str) -> Result<Vec<u32>, String> {
 fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> {
     // Nobody writes behind it, where the lexer may look.
     let at = g.new_room(t);
-    let (mut b, mut pos) = (Vec::with_capacity(t.len() + 130), vec![]);
-    let mut loose = Loose { strict: (!edition.is_empty()).then_some(edition >= "2021"), ..Default::default() };
+    let (mut b, mut pos) = (Vec::with_capacity(2 * t.len() + 130), vec![]);
+    let mut loose = Loose { strict: (!edition.is_empty()).then_some(edition >= "2021"), docs: true, ..Default::default() };
     let n = lex(&g.src[..(at + t.len() + 128).min(g.src.len())], at, at + t.len(), b.as_mut_ptr(), &g.syms, Some(&mut pos), Some(&mut loose)).map_err(|e| if e.1 == UNMATCHED { format!("unexpected closing delimiter: `{}`", g.src[e.0] as char) } else { e.1.into() })?;
     unsafe { b.set_len(n); }
     let guarded = |i: usize| b[i] == k::HASH && matches!(g.src[pos[i] as usize + 1], b'"' | b'#');

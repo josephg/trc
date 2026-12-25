@@ -33,6 +33,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [('operandfuzz', 'P/operandfuzz.py --cc CC -j 1 -n N -s S', 30, DROP)] \
   + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros', '--drops --unwind', '--drops --closures --unwind', '--parts --drops', '--parts --drops --unwind', '--coroutines --drops', '--coroutines --drops --unwind')] \
   + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])),
+     ('armfuzz', 'P/armfuzz.py CC -j 1 -n N -s S', 30, LATE),
      ('laterfuzz', 'P/laterfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok'], ['DIFF', 'COMPILE'])),
      ('stdfuzz', 'P/stdfuzz.py CC -j 1 -n N -s S', 12, STD),
      ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD), ('checkfuzz', 'P/checkfuzz.py CC -j 1 -n N -s S --tmp TMP', 8, OKBAD), ('lockfuzz', 'P/lockfuzz.py CC -j 1 -n N -s S --tmp TMP', 4, OKBAD), ('loopfuzz', 'P/loopfuzz.py --cc CC -j 1 -n N -s S', 20, LOOP),
@@ -43,12 +44,13 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [(f'difftest --fuzz {m}'.strip(), f'DIFFTEST --cc CC -j 1 --fuzz N --seed S --tmp TMP --cache TMP/cache {m}', 24, DIFFT) for m in ('', '--panics', '--numbers', '--lines 900')] \
   + [('cratefuzz', 'P/cratefuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok', 'ok changed'], ['FAIL']))] \
   + [('borrowfuzz', 'P/borrowfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 12, counts(['valid', 'wrong'], ['FALSE', 'MISSED']))] \
+  + [('capfuzz', 'P/capfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 6, counts(['ok'], ['DIFF', 'COMPILE']))] \
   + [('lendfuzz', 'P/lendfuzz.py CC -j 1 -n N -s S --tmp TMP', 400, counts(['valid', 'wrong', 'MISSED'], ['FALSE']))] \
   + [('simdfuzz', 'P/simdfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 100, OKBAD)] \
   + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('abifuzz --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --win', 20, OKBAD), ('abifuzz --vectors', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors', 20, OKBAD), ('abifuzz --vectors --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors --win', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
 # Each mode whose programs run is there for wasm too, with a tenth of the time: with the option that the fuzzer has for it, or with a compiler, and a rustc, whose programs are scripts that call wasmtime.
-OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'cratefuzz': '--target', 'regfuzz': '-t', 'loopfuzz': '-t', 'largefuzz': '-t', 'placefuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'simdfuzz': '-t', 'abifuzz': '-t', 'ptrfuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'litfuzz' # not difftest: its programs have literals of 64 bits for `usize`
+OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'cratefuzz': '--target', 'regfuzz': '-t', 'loopfuzz': '-t', 'largefuzz': '-t', 'placefuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'simdfuzz': '-t', 'abifuzz': '-t', 'ptrfuzz': '-t', 'capfuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'litfuzz' # not difftest: its programs have literals of 64 bits for `usize`
 MODES += [(f'{m} (wasm)', f'{c} {OPT[f]} {W}' if f in OPT else c.replace(' CC ', ' WASMCC '), (n + 3) // 4, r) for m, c, n, r in MODES for f in [m.split()[0]] if (f in OPT or f in VIA) and '--unwind' not in m and '--win' not in m and '--vectors' not in m]
 WASMCC = f"""#!/bin/bash
 # The compiler for {W}; what it writes to -o FILE is a script.

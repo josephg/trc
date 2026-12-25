@@ -155,7 +155,7 @@ impl Fx<'_> {
     pub(super) fn at_carg(&self) -> bool {
         let t = self.t();
         const M: u64 = 1 << k::INT | 1 << k::INTBIG | 1 << k::CHAR | 1 << k::BYTE | 1 << k::MINUS | 1 << k::LC | 1 << k::STR | 1 << k::BSTR;
-        M >> (t & 63) & 1 != 0 || t == kw(s::TRUE) || t == kw(s::FALSE)
+        M >> (t & 63) & 1 != 0 || t == kw(s::TRUE) || t == kw(s::FALSE) || t & 63 == k::NTO && matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK)
     }
     /// The type that is argument `i` of `of`, as far as that is known: an item whose parameters have types.
     fn carg_ty(&mut self, of: Def, i: usize) -> Ty {

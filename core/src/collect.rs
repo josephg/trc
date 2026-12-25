@@ -310,7 +310,7 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
             if *r & OFF != 0 { continue; }
             if g.tok(q) == k::COMMA { if q == p + 2 || g.tok(q - 1) == k::COMMA { fail(q, "expected identifier, found `,`"); } continue; }
             if g.tok(q) & 63 == k::IDENT && g.tok(q - 1) & 63 == k::IDENT { fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q) >> 6))); }
-            if *g.mac.procs && g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::BANG { *r |= PROC; q += 1; continue; }
+            if *g.mac.procs && matches!(g.tok(q) & 63, k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG { *r |= PROC; q += 1; continue; }
             let mut lib = false;
             if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
                 const AT: [(&str, &str); 10] = [("marker", "ConstParamTy"), ("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
@@ -476,6 +476,7 @@ impl<'g> Collect<'g> {
         let start = self.p;
         if start != first { self.g.attributed(start, NONE); if flags & OFF != 0 { self.p = self.cut_out(start, Around::Module); return; } }
         if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() { if self.must_wait(start) { self.p = self.g.skip_item(start); return self.hole(first, false); } }
+        if self.name_waits(flags, first, start) { self.p = self.g.skip_item(start); return self.hole(first, false); }
         if flags & PROC != 0 {
             if self.x.is_none() { self.p = self.g.skip_item(start); return self.hole(first, false); }
             match self.foreign(first, start, &mut |c, e| c.items(e)) { Foreign::Done => return, Foreign::Later => { self.p = self.g.skip_item(start); return self.hole(first, false); } Foreign::Rest(b) => flags |= b }
@@ -823,6 +824,8 @@ impl<'g> Collect<'g> {
         }
         known
     }
+    /// Must the item at `start` wait until macros can be called, as one gives its name for the linker?
+    fn name_waits(&self, flags: u32, first: u32, start: u32) -> bool { flags & attr::SYMBOL != 0 && self.x.is_none() && attr::named_by_macro(self.g, first, start) }
     /// The rest of the items goes into a new piece, after what is at `p`.
     fn hole(&mut self, p: u32, rules: bool) {
         let depth = self.x.as_ref().map_or(0, |x| x.depth);
@@ -843,6 +846,7 @@ impl<'g> Collect<'g> {
             let first = self.p;
             let flags = self.attrs();
             if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Extern); continue; }
+            if self.name_waits(flags, first, self.p) { return false; }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
             if (self.t() & 63 != k::KW || self.g.tok(self.p + 1) == k::PATH) && !self.safety() && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }); continue; }
             let start = self.p;
@@ -889,6 +893,7 @@ impl<'g> Collect<'g> {
             let start = self.p;
             if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Impl); continue; }
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
+            if self.name_waits(flags, first, start) { return false; }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, start, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
             if tr && self.t() == kw(s::PUB) { fail(self.p, NOVIS); }
             let vis = self.vis();
@@ -1060,7 +1065,7 @@ impl<'g> Collect<'g> {
                 makes |= !m.0.is_null() && unsafe { &*m.0 }.rules();
                 if g.tok(q - 1) != k::PATH && !g.mac.last.load(Relaxed) && self.brings(sym, end) { return true; }
                 let x = self.x.as_ref().unwrap();
-                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.held(m) && !((globs || makes) && g.tok(q - 1) != k::PATH) && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true))) { return true; }
+                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.held(m) && !((globs || makes) && g.tok(q - 1) != k::PATH) && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true))) { if !m.0.is_null() || g.tok(q - 1) == k::PATH || !self.maker(start, q) { return true; } makes = true; }
             }
             // It may define macros by the names that it is given.
             else if opens(g.tok(open)) && g.tok(q - 1) != k::PATH && local.contains(&sym) { for q in open..open + (g.tok(open) >> 6) { if g.tok(q) & 63 == k::IDENT { local.push(g.tok(q) >> 6); } } }
@@ -1069,6 +1074,16 @@ impl<'g> Collect<'g> {
             q = open + if opens(g.tok(open)) && sym == s::MACRO_RULES { g.tok(open) >> 6 } else { 0 };
         }
         false
+    }
+    /// Is one of the calls in `a..e` that of a macro whose rules define others?
+    #[cold]
+    #[inline(never)]
+    fn maker(&mut self, a: u32, e: u32) -> bool {
+        let g = self.g;
+        (a..e).any(|q| g.tok(q) & 63 == k::MACID && g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && {
+            let m = self.x.as_ref().unwrap().find(call_start(g, q)).0;
+            !m.is_null() && unsafe { &*m }.rules()
+        })
     }
     /// Does the expansion that is read import `sym`, before the item that ends at `q` or behind it? That is not resolved yet, and must not leave the call to the library's macro.
     #[cold]

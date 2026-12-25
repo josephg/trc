@@ -669,10 +669,10 @@ impl crate::fx::Fx<'_> {
     }
 }
 impl crate::fx::Fx<'_> {
-    /// The null pointer is dereferenced at `q`, to something of type `ty`.
+    /// The null pointer is dereferenced at `q`, to something of type `ty`. While a cast waits for its type it stands for the value: the next reading knows.
     #[cold]
     #[inline(never)]
-    pub fn deref_null(&mut self, q: u32, ty: Ty) { if !self.dead && !self.cmode && !self.g.old.making && self.g.mine(q) { self.sures.push((q, NULL, ty, 0, 0)); } }
+    pub fn deref_null(&mut self, q: u32, ty: Ty) { if !self.dead && !self.cmode && !self.g.old.making && self.casts.is_empty() && self.g.mine(q) { self.sures.push((q, NULL, ty, 0, 0)); } }
     /// The same, when the type is known: nothing is read of what has no size.
     fn null(&self, q: u32, ty: Ty) {
         let ty = self.norm(ty, true);
@@ -733,7 +733,7 @@ impl crate::fx::Fx<'_> {
         let result = |f: &Func| { let e = f.sig + (g.tok(f.sig) >> 6) + 1; (g.tok(f.sig) & 63 == k::LP && g.tok(e) == k::ARROW).then_some(e + 1) };
         let Some(of) = result(tf).filter(|q| g.tok(*q) == kw(s::IMPL)) else { return };
         let same = match result(f) {
-            Some(q) if g.tok(q) == kw(s::IMPL) => bound_names(g, q).is_subset(&with_supers(g, bound_names(g, of))),
+            Some(q) if g.tok(q) == kw(s::IMPL) => { let (own, asked) = (bound_names(g, q), bound_names(g, of)); own.is_subset(&asked) || own.is_subset(&with_supers(g, asked)) }
             // Another way to write an opaque type.
             Some(_) => matches!(g.tys[(f.ret & BASE) as usize], Tk::Proj(..)),
             None => false,
