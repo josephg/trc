@@ -14,8 +14,6 @@ Several steps run at the same time, those that take longest first, each with a s
 The output of a step comes as a whole when it is done, and at the end the seconds of each.
 Expected results are kept in target/oracle of the main checkout. Nothing runs for FreeBSD here, only its hashes are
 compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD machine.
-
-Our own library, which goes away, is only looked after in the steps `own-..`; all others run with the real one.
 """
 import argparse
 import concurrent.futures
@@ -37,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3183, 'tests': 1215, 'wasm': 1198, 'cuts': 715}
+COUNTS = {'rejects': 3198, 'tests': 1222, 'wasm': 1205, 'cuts': 719}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -153,7 +151,6 @@ class Setup:
     def prepare(self):
         """Copies the compiler, so that a build meanwhile does no harm, and has all images of the library made before there is any limit."""
         shutil.copy("target/pgo/core/derust-pgo" if self.pgo else "core/target/release/derust", self.compiler)
-        write_own_core(f"{self.folder}/core.rs")
         self.targets = self.shell(f"{self.compiler} --print target-list").stdout.split()
         with_assertions = f"DERUST_CACHE={self.folder}/std-asserts core/target/asserts/debug/derust --make-std {HOST} {WASM}"
         done, seconds = self.timed(f"{self.compiler} --make-std {' '.join(self.targets)} && {with_assertions}")
@@ -174,21 +171,6 @@ def first_errors(text):
     return "\n".join(line for i in at[:3] for line in lines[i:i + 9]) or text[-2000:]
 
 
-def write_own_core(path):
-    """The whole of our own core library as one crate, also what no program uses."""
-    with open("core/src/main.rs") as f:
-        line = next(x for x in f if '"<core>"' in x)
-    parts = []
-    for name in re.findall(r"lib/[a-z]*\.rs", line):
-        with open(f"core/src/{name}") as f:
-            text = f.read()
-        if name == "lib/pers.rs":
-            text = '#[cfg(panic = "unwind")] mod pers_ { use crate::unwind_::imp::*;\n' + text + "}\n"
-        parts.append(text)
-    with open(path, "w") as f:
-        f.write("".join(parts))
-
-
 # ---- the steps ----
 
 class Steps:
@@ -205,7 +187,6 @@ class Steps:
         self.assertions()
         self.code_of_images()
         self.libraries()
-        self.own_library()
         self.single_scripts()
 
     def add(self, name, command, **environment):
@@ -217,6 +198,9 @@ class Steps:
         for name, options in [("", ""), ("-noopt", "-C opt=-all"), ("-O", "-O"), ("-asserts", ASSERTS)]:
             self.add(f"run{name}", f"tests/target.sh {self.compiler} {HOST} {here}", FLAGS=options)
             self.add(f"run-wasm{name}", f"tests/target.sh {self.compiler} {WASM} {wasm}", FLAGS=options)
+        # Without the places of panics, which on wasm are in globals. One reads them.
+        quiet = shlex.join(f for f in self.tests.wasm if f != "tests/run_bugs/derive_track.rs")
+        self.add("run-wasm-quiet", f"tests/target.sh {self.compiler} {WASM} {quiet}", FLAGS="--no-panic-messages")
         for name, options in [("", ""), ("-O", " -O"), ("-asserts", " " + ASSERTS)]:
             self.add(f"messages{name}", f"tests/messages.sh '{self.compiler}{options}'")
             self.add(f"messages-wasm{name}", f"tests/messages.sh '{self.compiler}{options}' {WASM} wasmtime")
@@ -271,6 +255,7 @@ class Steps:
             self.add(f"precompiled-{name}", command)
         for name, options in [("", ""), ("-O", PLAIN)]:
             self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.compiler} tests/realstd/*.rs -- {options}")
+        self.add("same-image", f"python3 tools/sameimage.py {self.compiler} tests/realstd/{{backtrace_lines,panic_parens,thread_locals}}.rs")
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
 
@@ -286,22 +271,15 @@ class Steps:
         self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.compiler} -n 150 -j {self.jobs}")
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
+        # Their own tests, of a few crates.
+        self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}")
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
-
-    def own_library(self):
-        """Until our own library goes away it must not break."""
-        for target in (HOST, WASM):
-            self.add(f"own-{target}", f"tests/target.sh {self.compiler} {target} tests/core/*.rs", FLAGS="--std own")
-        source = f"{self.setup.folder}/core.rs"
-        for target in self.setup.targets:
-            options = f"--target {target} --edition 2024 --crate-type lib --crate-name core"
-            self.add(f"own-core-{target}", f"{self.compiler} --std own {options} {source} -o {source}.{target}")
-        self.add("routines", f"tools/routines.sh {self.compiler} --check")
 
     def single_scripts(self):
         for name in ("races", "broken_pipe", "before_main", "volatile", "wasm_exports", "link"):
             self.add(name.replace("_", "-"), f"tests/{name}.sh {self.compiler}")
+        self.add("routines", f"tools/routines.sh {self.compiler} --check")
         self.add("names", f"python3 tests/names.py {self.compiler}")
         self.add("layout", f"python3 tests/layout.py {self.compiler}")
         self.add("harness", f"tests/harness/run.sh {self.compiler}")

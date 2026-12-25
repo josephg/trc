@@ -10,66 +10,6 @@ mod __derust_rt {
     struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
     fn __place(out: *mut At, at: *const At) { unsafe { if at as usize != 0 { (*out).file = (*at).file; (*out).n = (*at).n; (*out).line = (*at).line; (*out).col = (*at).col; } } }
 }
-//--- with WASI: a small libc for our own core. The real std gets that of wasi/libc.rs instead.
-#[allow(dead_code)]
-mod __derust_c {
-    struct Iov { p: *const u8, n: usize }
-    // `__trap` says where; `__stop` does not.
-    extern "C" { fn __place(out: *mut At, at: *const At); fn __stop() -> !; fn fd_write(fd: i32, v: *const Iov, n: i32, out: *mut usize) -> i32; fn proc_exit(c: i32) -> !; fn __memory_grow(pages: usize) -> usize; fn __memory_size() -> usize; fn __heap_base() -> usize; fn __memory_copy(d: *mut u8, s: *const u8, n: usize); fn __memory_fill(d: *mut u8, v: i32, n: usize); }
-    static mut BUF: [u8; 4096] = [0; 4096];
-    static mut LEN: usize = 0;
-    fn __out(fd: i32, p: *const u8, n: usize) -> isize { unsafe { let mut at = 0; while at < n { let v = Iov { p: p.add(at), n: n - at }; let mut w = 0; if fd_write(fd, &v, 1, &mut w) != 0 { return -1; } at += w; } n as isize } }
-    fn __flush() { unsafe { let n = LEN; LEN = 0; __out(1, &BUF[0], n); } }
-    fn putchar(c: i32) -> i32 { unsafe { if LEN == 4096 { __flush(); } BUF[LEN] = c as u8; LEN += 1; c & 255 } }
-    fn puts(p: *const u8) -> i32 { unsafe { let mut i = 0; while *p.add(i) != 0 { putchar(*p.add(i) as i32); i += 1; } putchar(10) } }
-    fn write(fd: i32, p: *const u8, n: usize) -> isize { if fd == 1 { __flush(); } __out(fd, p, n) }
-    fn __nothing(p: *mut u8) {}
-    static mut AT_EXIT: fn(*mut u8) = __nothing; // one is enough: that of `core::stdio`
-    fn __cxa_atexit(f: fn(*mut u8), p: *mut u8, d: *mut u8) -> i32 { unsafe { AT_EXIT = f; } 0 }
-    fn __end() { unsafe { AT_EXIT(0 as *mut u8); } __flush(); }
-    fn exit(c: i32) -> ! { __end(); unsafe { proc_exit(c) } }
-    fn __panic() -> ! { exit(101) }
-    // What a panic says, on standard error, in one go if it is short.
-    struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
-    static mut SAY: [u8; 1024] = [0; 1024];
-    static mut SAID: usize = 0;
-    static mut PANICS: bool = false;
-    fn __say(p: *const u8, n: usize) { unsafe { let mut i = 0; while i < n { if SAID == 1024 { SAID = 0; __out(2, &SAY[0], 1024); } SAY[SAID] = *p.add(i); SAID += 1; i += 1; } } }
-    fn __tell(s: &str) { __say(s as *const str as *const u8, unsafe { *(&s as *const &str as *const usize).add(1) }); }
-    fn __number(v: u64) { let mut b = [0u8; 20]; let mut i = 20; let mut v = v; loop { i -= 1; b[i] = 48 + (v % 10) as u8; v /= 10; if v == 0 { break; } } __say(&b[i], 20 - i); }
-    fn __where(at: *const At) { unsafe {
-        __flush();
-        if PANICS { __tell("\npanicked at "); } else { __tell("\nthread 'main' panicked at "); }
-        if at as usize != 0 { __say((*at).file, (*at).n); __tell(":"); __number((*at).line as u64); __tell(":"); __number((*at).col as u64); }
-        __tell(":\n");
-        if PANICS { __tell("\nthread panicked while processing panic. aborting.\n"); __out(2, &SAY[0], SAID); __stop(); }
-        PANICS = true;
-    } }
-    fn __locate(out: *mut At, at: *const At) { unsafe { if out as usize != 0 { __place(out, at); } else { __where(at); __out(2, &SAY[0], SAID); SAID = 0; } } }
-    fn __report(what: *const At, at: *const At, x: i64, y: i64) -> ! { unsafe {
-        let (mut what, mut x, mut y) = (what, x, y);
-        // Overflow in a routine.
-        if x == 1 && (*what).ty == 0 { what = what.add(1); }
-        __where(at);
-        // See `places::pn::ALIGN`.
-        let null = (*what).ty == 65 && x & 0xffffffff == 0xffffffff;
-        if null { __tell(if y & 1 == 0 { "null pointer dereference occurred" } else { "null reference produced" }); }
-        if (*what).ty == 65 { let mut a = 1i64; x += 1; y |= 1; while y >> 31 == 0 { y = y << 1 | 1; x = (x << 1 | x >> 31) & 0xffffffff; a <<= 1; } y = a; }
-        let mut i = 0;
-        while !null && i < (*what).len {
-            let p = (*what).text.add(i); let t = (*what).ty;
-            if t != 0 && *p < 3 { let v = if *p == 1 { x } else { y }; if t >= 64 { __hex(v as u64); } else if t == 2 { __tell(if v & 1 != 0 { "true" } else { "false" }); } else if t < 10 && v < 0 { __tell("-"); __number(0u64.wrapping_sub(v as u64)); } else { __number(v as u64); } } else { __say(p, 1); }
-            i += 1;
-        }
-        __tell("\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n");
-        __out(2, &SAY[0], SAID);
-        // Nobody can catch it.
-        if (*what).ty >= 64 { SAID = 0; __tell("thread caused non-unwinding panic. aborting.\n"); __out(2, &SAY[0], SAID); __stop(); }
-        exit(101)
-    } }
-    fn __hex(v: u64) { unsafe { if v > 15 { __hex(v >> 4); } let c = (v & 15) as u8; let c = if c < 10 { c | 48 } else { c + 87 }; __say(&c, 1); } }
-    fn __fail(what: *const At) -> ! { __report(what, what, 0, 0) }
-}
 //--- memory
 #[allow(dead_code)]
 mod __derust_m {

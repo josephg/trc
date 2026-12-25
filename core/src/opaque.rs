@@ -157,7 +157,8 @@ impl Fx<'_> {
                     }
                     (Tk::Tuple(a, n), Tk::Tuple(b, m)) if n == m => todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied())),
                     (Tk::App(d, a, n), Tk::App(e, b, _)) if d == e => todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied())),
-                    (Tk::Array(a, _), Tk::Array(b, _)) | (Tk::Slice(a), Tk::Slice(b)) => todo.push((a, b)),
+                    (Tk::Array(a, _), Tk::Array(b, _)) | (Tk::Slice(a), Tk::Slice(b)) | (Tk::FnPtr(a), Tk::FnPtr(b)) => todo.push((a, b)),
+                    (Tk::Dyn(d, a), Tk::Dyn(e, b)) if d == e => todo.push((a, b)),
                     _ => {}
                 }
             }
@@ -354,19 +355,49 @@ impl Fx<'_> {
         if !self.hides || self.bare { return; }
         for t in [a, b] { let t = self.norm(t, false); for i in 0..self.hid.len() + self.defs.len() { let it = self.hid.get(i).map_or_else(|| self.defs[i - self.hid.len()], |h| h.0); if self.names_opaque(t, it) { fail(self.p.saturating_sub(1), OWN); } } }
     }
+    /// The associated type `it` of the trait whose fn this is, with arguments `a`: what `it` is in this body, if that is its `impl` in a result.
+    #[cold]
+    pub(super) fn own_rpitit(&self, it: u32, a: Ty) -> Option<Ty> {
+        let d = self.g.defined(it);
+        if d == it { return None; }
+        let (of, own) = self.own_split(it, a);
+        let alone = self.g.traits[self.g.atys[it as usize].tr as usize].np == 1;
+        if own.is_some() || !(if alone { self.sh(of) == t::PARAM0 } else { self.itself(of) }) { return None; }
+        self.hid.iter().find(|h| h.0 == d && h.2 == NONE).map(|h| self.own_type(d, h.1))
+    }
+    /// A bound on `a` is not met. Is that since the fn itself is a part of it, whose result has opaque types? What these are may help.
+    #[cold]
+    pub(super) fn uncover_fn(&self, a: Ty) {
+        if !self.hides || self.bare || self.cur == u32::MAX || !self.names_fn(a) { return; }
+        fail(self.p.saturating_sub(1), OWN);
+    }
+    /// Is the item of the fn whose body this is a part of `t`?
+    fn names_fn(&self, t: Ty) -> bool {
+        let t = self.sh(t);
+        if mods(t) != 0 { return self.names_fn(self.deref_ty(t).1); }
+        match self.lk_any(t) {
+            Lt::FnDef(f, a) => f == self.cur || self.names_fn(a),
+            Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_fn(self.telem(t, s, i))),
+            _ => false,
+        }
+    }
     /// Is opaque type `it` a part of `t`?
     fn names_opaque(&self, t: Ty, it: u32) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 { return self.names_opaque(self.deref_ty(t).1, it); }
         match self.lk_any(t) {
-            Lt::Opq(i, a) => i == it || self.names_opaque(a, it),
+            Lt::Opq(i, a) => self.g.defined(i) == it || self.names_opaque(a, it),
             Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_opaque(self.telem(t, s, i), it)),
             Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e) | Lt::FnDef(_, e) | Lt::Dyn(_, e) => self.names_opaque(e, it),
-            _ => false,
+            // The `impl` in the result of a trait's fn, before an impl is known.
+            _ => t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Proj(i, _) if self.g.defined(i) == it),
         }
     }
     /// Are the arguments `a` the parameters of the fn itself?
-    fn itself(&self, a: Ty) -> bool { a & LOCAL == 0 && self.g.tuple_of(a).iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32) }
+    fn itself(&self, a: Ty) -> bool {
+        if a & LOCAL != 0 { return self.elems(a).iter().enumerate().all(|(i, t)| self.sh(*t) == t::PARAM0 + i as u32); }
+        self.g.tuple_of(a).iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32)
+    }
     /// `unify` where one side may be an opaque type of the fn whose body this is, as after a call of itself.
     #[cold]
     pub(super) fn own_opaque(&mut self, a: Ty, b: Ty) -> Option<bool> {
@@ -377,6 +408,9 @@ impl Fx<'_> {
         // Another reading, with the opaque types of aliases uncovered, tells.
         if !self.defs.is_empty() && !self.bare { for (x, y) in [(a, b), (b, a)] { if mods(x) == 0 { if let Lt::Opq(it, _) = self.lk_any(x) { if self.defs.contains(&it) && !self.is_var(y) { fail(self.p.saturating_sub(1), OWN); } } } } }
         let (i, x) = match (of(self, a), of(self, b)) { (Some(i), None) => (i, b), (None, Some(i)) => (i, a), _ => return None };
+        // Only the arguments of a call told that it is one of this fn itself. Its value was made as one of a type that is not known yet.
+        let me = if x == a { b } else { a };
+        if self.bare && me & LOCAL != 0 { self.lt[(me & (LOCAL - 1)) as usize] = Lt::Link(self.hid[i].1); return Some(self.unify(a, b)); }
         // Its values have another form than those of the type it is. If that is not known yet it can be returned as it is: that says nothing new.
         if self.is_var(x) { (self.sh(self.hid[i].1) == x).then_some(true) } else { fail(self.p.saturating_sub(1), OWN) }
     }

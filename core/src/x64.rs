@@ -442,7 +442,7 @@ impl Emit for Cg<X64> {
         let n = self.reg(b, ins.a, A);
         let s = self.src(b, ins.b, k, B);
         self.opnds = (Opnd::Reg(n), match s { Src::I(v) => Opnd::Imm(v as i64), Src::R(r) => Opnd::Reg(r), Src::M(o) => Opnd::Slot(o) });
-        if let Src::I(0) = s { self.rr(wd(k), 0x85, n, n); } else { self.alu(7, k, false, n, s); } self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, op::CHKEQ => NE, _ => EQ }); }
+        if let Src::I(0) = s { self.rr(wd(k), 0x85, n, n); } else { self.alu(7, k, false, n, s); } self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, _ => EQ }); }
     fn enter(&mut self) {
         let mut m = self.saved; while m != 0 { let r = m.trailing_zeros(); m &= m - 1; self.push(r); }
         let f = self.adj();

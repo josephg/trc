@@ -109,8 +109,8 @@ file() { case $1 in minigen/*) echo "$out/in/${1#*/}.rs";; *) echo "$R/tests/$1.
 lap programs; raws=() par=() i=0; : > "$out/rejects.new"
 # Compilers from before the optimisations do not know -O (creep.sh still builds one).
 echo 'fn main() {}' > "$out/in/none.rs"; LLVM_PROFILE_FILE=$out/exe/none.profraw limited "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" -O > /dev/null 2>&1 || { echo "pgo.sh: no -O here: not trained with it" >&2; RUNS=$(printf '%s\n' $RUNS | grep -v -- -O | tr '\n' ' '); }
-# With the real library, as programs are compiled today. Its images are made here, before there is a limit of time, and are no part of the profile.
-# Compilers from before it are trained with their own library.
+# With the real library, which old compilers have to be told. Its images are made here, before there is a limit of time, and are no part of the profile.
+# Those from before it are trained with their own.
 LIB=("--std" "real"); export DERUST_CACHE=$out/std
 for o in "" -O; do for T in ${tlist//,/ }; do t=; [ "$T" = default ] || t="--target $T"
   LLVM_PROFILE_FILE=$out/exe/none.profraw "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" "${LIB[@]}" $o $t > "$out/run.log" 2>&1 || { echo "pgo.sh: not trained with the real library: $(head -1 "$out/run.log" | cut -c1-200)" >&2; LIB=(); break 2; }; done; done

@@ -6,5 +6,4 @@ fn main() {
     for p in l { for b in std::fs::read(&p).unwrap().into_iter().chain([0]) { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); } }
     println!("cargo:rustc-env=DERUST_ID={h}");
     println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-env-changed=DERUST_IMAGES");
 }

@@ -75,8 +75,6 @@ pub struct Files {
     fixed: std::sync::atomic::AtomicBool, pub known: Phase<Vec<String>>,
     /// Once this much text is taken, the crate is a large one.
     large: Phase<usize>,
-    /// The module with what the target adds to each program, or `NONE`.
-    pub rt: Phase<u32>,
 }
 
 /// Is this an image that all programs read? As few pieces as can be, since each is a mapping of its own: so one thread takes them all.
@@ -428,7 +426,17 @@ impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
     pub fn new(at: crate::image::Free, len: usize) -> Files {
         let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
-        Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX), rt: Phase::new(NONE) }
+        Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX) }
+    }
+    /// For files, each by where its text begins: its path and a token of it.
+    #[cold]
+    pub fn named(&self, files: &[u32]) -> Vec<(&'static str, u32)> {
+        let nth: HashMap<u32, usize> = files.iter().enumerate().map(|(i, f)| (*f, i)).collect();
+        let mut r = vec![("", 0); files.len()];
+        let mut set = |s: usize, path: &'static str, q: u32| if let Some(i) = nth.get(&(s as u32)) { r[*i] = (path, q); };
+        for o in self.old.iter() { for c in o.l.cuts { let f = c[4] as usize; set(o.l.files[f][1] as usize, o.l.path(f), c[2] as u32); } }
+        for c in self.cuts.iter().chain(self.late.lock().unwrap().iter()) { set(c.file.s, c.file.path, c.base); }
+        r
     }
     /// Those of all crates, in the order of these and then of the source.
     pub fn all(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().chain(self.old.iter().flat_map(|o| o.all())).collect(); l.sort_by_key(|c| c.base); l }
@@ -457,9 +465,9 @@ pub fn dep_info(g: &G, out: &str) -> String {
     env.sort(); if !env.is_empty() { env.insert(0, "\n".into()); }
     format!("{}: {}\n\n{}{}", out.replace(' ', "\\ "), l.join(" "), l.iter().map(|f| format!("{f}:\n")).collect::<String>(), env.concat())
 }
-/// Loads the crate: `len` bytes of the root file are in place. `rt`: what the target adds. `threads`: how many there are; if `more`, they may be more, depending on the size.
+/// Loads the crate: `len` bytes of the root file are in place. `rt`: what the compiler adds to core. `threads`: how many there are; if `more`, they may be more, depending on the size.
 /// `first`: see `lex_all`.
-pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: crate::image::Free, len: usize, (rt, start): (&str, u8), threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
+pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: crate::image::Free, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
     if at.text.max(at.toks) + len > X0 as usize - mac::PTOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
     let end = at.text + len;
     let (s, p) = head(g, at.text, end);
@@ -505,11 +513,11 @@ pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: 
         let mut got: Vec<Option<Got>> = got.into_iter().map(|x| Some(x.1)).collect();
         chunks = in_order(g, chunks, 0, &mut got)?;
     }
-    if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, RUNTIME, start)?); }
+    if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, RUNTIME)?); }
     Ok(chunks)
 }
 /// A file that comes with the compiler.
-fn own_file(g: &G, name: &str, text: &str, rank: u32, start: u8) -> Result<Vec<Chunk>, CompileError> {
+fn own_file(g: &G, name: &str, text: &str, rank: u32) -> Result<Vec<Chunk>, CompileError> {
     let mut room = Room::new(g, text.len() + PAD);
     let (s, e) = (room.s, room.s + text.len());
     unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len()); }
@@ -517,7 +525,7 @@ fn own_file(g: &G, name: &str, text: &str, rank: u32, start: u8) -> Result<Vec<C
     let c = lex_whole(g, file, s, &mut room)?;
     let all = g.files.cuts.get_mut();
     all.push(c); all.sort_unstable_by_key(|c| c.base);
-    Ok(collect::walk(g, c.base, c.base + c.n, start))
+    Ok(collect::walk(g, c.base, c.base + c.n, collect::MIDDLE))
 }
 /// Puts the chunks of all files in the order of the source, or returns the first error in it. `first`: the number of the first file that `chunks` name.
 fn in_order(g: &G, chunks: Vec<Chunk>, first: usize, got: &mut [Option<Got>]) -> Result<Vec<Chunk>, CompileError> {

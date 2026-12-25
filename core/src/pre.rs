@@ -39,6 +39,10 @@ pub struct Part {
     pub raw: Raw,
 }
 impl Part { fn end(&self) -> [u32; 4] { std::array::from_fn(|i| self.from[i] + if i == 0 { self.heads.len() } else { self.irs[i - 1].len() } as u32) } }
+impl Old {
+    /// How many fns the images have.
+    pub fn fns(&self) -> u32 { self.parts.last().map_or(0, |p| p.end()[1]) }
+}
 #[derive(Default)]
 pub struct Old {
     pub mask: AtomicU32,
@@ -64,7 +68,7 @@ pub struct Old {
 }
 /// What a code generator had made. `sigs`, `isigs`: for wasm; `unw`: the lists of `Unw`.
 #[derive(Clone, Copy)]
-pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8], pub unw: [&'static [u8]; 3], /** `Ir::lines` and `Ir::into` of the bodies, then what `Lines` has. */ pub lines: [&'static [u8]; 3] }
+pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8], pub unw: [&'static [u8]; 3], /** `Ir::lines` and `Ir::into` of the bodies, `lines::Ready`, the fns that `Known` looks at, and `G::bodies`. */ pub lines: [&'static [u8]; 4] }
 /// A list that lies in an image. Never to be dropped or changed.
 pub fn lent<T>(b: &'static [T]) -> Vec<T> { if b.is_empty() { vec![] } else { unsafe { Vec::from_raw_parts(b.as_ptr() as *mut T, b.len(), b.len()) } } }
 pub fn bytes<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
@@ -210,14 +214,12 @@ impl G {
     pub fn again(&self, i: u32, depth: u32) -> u32 {
         if let Some(j) = self.again_of(i) { return if j < self.base.insts && self.unfit(j) { self.again(j, depth) } else { j }; }
         let x = self.insts[i as usize];
-        let f = if x.depth & GALLOC != 0 && self.galloc.load(Relaxed) != 0 { self.to_galloc(x.f) } else { x.f };
-        // What the real alloc declares stays itself, but has another body now.
-        let own = if f != x.f { Some(self.instance(f, t::UNIT, depth)) } else { None };
+        // What alloc declares stays itself, but may have another body now.
         let mut l = self.old.again.lock().unwrap();
         if let Some(j) = l.0.get(&i) { return *j; }
         // Another worker may take the new one at once and ask whose it is: then it has to wait for the lock.
         self.old.some.store(true, Release);
-        let j = own.unwrap_or_else(|| self.push_inst(x.f, x.args, depth));
+        let j = self.push_inst(x.f, x.args, depth);
         l.0.insert(i, j); l.1.insert(j, i);
         j
     }
@@ -431,13 +433,13 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, threads: usize, c: C, ru
     crate::subt("packing");
     let c: &'static C = Box::leak(Box::new(c));
     let n = g.insts.len(); g.pbatch.set_len(n);
-    let galloc = |f: u32| f != 0 && (0..4).any(|k| g.lang[La::RALLOC as usize + k] == f) || f >= NBF && f & CLOF == 0 && g.fns[f as usize].body == g.fns[f as usize].sig && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3);
+    let galloc = |f: u32| f >= NBF && f & CLOF == 0 && g.fns[f as usize].body == g.fns[f as usize].sig && matches!(g.fns[f as usize].import, crate::attr::TOALLOC..=crate::attr::TOALLOC3);
     for i in i0..n { let x = g.insts.at(i); x.depth = ALL | (g.pbatch[i].f1 != 0) as u32 * FAILED | galloc(x.f) as u32 * GALLOC; let b = g.pbatch.at(i); (b.f0, b.f1) = (0, 0); }
     for (i, f) in g.old.notes.lock().unwrap().iter() { g.insts.at(*i as usize).depth |= f; }
     let (parts, rec, files) = c.sites().raw();
     let (sigs, isigs) = c.raw_sigs();
-    let [rows, into] = c.lines().raw();
-    g.old.get_mut().new = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs, unw: { let u = c.unw(); [bytes(&u.frs), &u.rows, bytes(&u.rel)] }, lines: [bytes(notes.leak()), rows, into] });
+    let ready = crate::lines::Ready::make(g, c, i0, threads);
+    g.old.get_mut().new = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs, unw: { let u = c.unw(); [bytes(&u.frs), &u.rows, bytes(&u.rel)] }, lines: [bytes(notes.leak()), ready.leak(), bytes(g.asked(from[1]).leak()), bytes(g.starts(from[1]).leak())] });
     *g.base.get_mut() = base; *g.direct.get_mut() = direct;
     errs
 }

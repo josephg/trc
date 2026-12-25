@@ -103,7 +103,7 @@ All threads must take part even if the program is one line, since the work is in
 - `Info` holds what is not a table: crates, files, cuts, macro scopes, C names, the lang items and the prelude of our core.
 - Bodies: `G::plain_fn` turns a reference to a fn of another crate, or to one that a derive made, into an instance; `dep_body` checks a generic one for all threads. Constants with IR and scalars are treated the same (`ceval::need`).
 - Damage: head and `Info` are always checked; the whole file (hash over parts of 1 MB, by all threads) if its time is not the one noted in it. A library of another version of the compiler or for another target is an error that says so.
-- **Our core** is an ordinary crate below all others. Its image is inside the compiler (`tools/embed.sh OUT`), or made on first use as `derust-core-<hash of the compiler>-<target>.img` next to it (or in the temporary directory, if it belongs to the user). `--no-core` goes without.
+- **The library** is ordinary crates below all others, whose images are made on first use (docs/design/shipping-std.md). `--no-core` goes without.
 - What it costs when nothing of it is used: a program must not pay for what core contains. Whether there are destructors is asked of all crates together, and bounds of structs outside of bodies are only checked if a type that has some is applied.
 - **Weak points:** a set is made one crate after the other (64 crates of 600 lines: 160 ms, once); to find what a crate changed below, `save` compares all tables below with their files.
 
