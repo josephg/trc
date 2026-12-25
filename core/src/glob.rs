@@ -447,7 +447,7 @@ pub struct G {
     /// Bounds on the parameters of associated types in impls: impl, item.
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
     /// Bounds written with `for<'a>`.
-    pub binders: Mutex<Vec<Bound>>, /** see cond.rs */ pub cmarks: Mutex<Vec<(u32, bool, Bound)>>, /** What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since when, or that; where. */ /** The attributes about lints: name and end. */ pub lintat: Mutex<Vec<(u32, u32)>>, /** The names of macros in `#[doc = name!()]`. */ pub docmacs: Mutex<Vec<u32>>, pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
+    pub binders: Mutex<Vec<(Bound, u32)>>, /** see cond.rs */ pub cmarks: Mutex<Vec<(u32, bool, Bound)>>, /** What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since when, or that; where. */ /** The attributes about lints: name and end. */ pub lintat: Mutex<Vec<(u32, u32)>>, /** The names of macros in `#[doc = name!()]`. */ pub docmacs: Mutex<Vec<u32>>, pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
     /// Bounds on types without parameters, see `Fx::closed_bounds`.
     pub flats: Mutex<Vec<(u32, Bound)>>,
     /// With `--test`; then: the attributes `test` (0), `ignore` (1) and `should_panic` (2), and where they are.
@@ -1941,7 +1941,7 @@ impl G {
     }
     /// The arguments with which impl `im` is one for `args`.
     #[inline]
-    fn fit(&self, im: &TImpl, args: Ty, depth: u32) -> Option<Vec<Ty>> {
+    pub fn fit(&self, im: &TImpl, args: Ty, depth: u32) -> Option<Vec<Ty>> {
         let mut b = vec![NONE; im.np as usize];
         (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[])) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1))).then_some(b)
     }
@@ -1985,7 +1985,11 @@ impl G {
             while let Some((c, im)) = l.next(self) {
                 if let Some(b) = self.fit(&im, args, depth) {
                     // Of several the one that specializes the others.
-                    if r.im != 0 && self.traits[tr as usize].spec & 4 == 0 && !self.descends(c, r.im) && !self.descends(r.im, c) { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
+                    if r.im != 0 && self.traits[tr as usize].spec & 4 == 0 && !self.descends(c, r.im) && !self.descends(r.im, c) {
+                        if self.leaks(&im, args, depth) { continue; }
+                        if self.leaks(&self.timpls[r.im as usize - 1], args, depth) { (r.im, r.iargs) = (c, self.intern_tuple(&b)); continue; }
+                        fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args)));
+                    }
                     if r.im == 0 || self.descends(c, r.im) { (r.im, r.iargs) = (c, self.intern_tuple(&b)); }
                 }
             }

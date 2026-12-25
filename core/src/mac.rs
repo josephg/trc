@@ -705,6 +705,8 @@ impl G {
     /// The end of the pattern at `q`, without alternatives.
     pub fn skip_pat(&self, q: u32) -> u32 { skim(self).pat(q, false) }
     pub fn skip_expr(&self, q: u32) -> u32 { skim(self).expr(q, false) }
+    /// The next token, or the one behind the brackets that open at `q`.
+    pub fn behind_tree(&self, q: u32) -> u32 { q + if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1 }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
         let mut x = skim(self);
