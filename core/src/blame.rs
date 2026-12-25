@@ -23,7 +23,19 @@ struct Writer {
     /// The closures that are values here, and their variables.
     clos: Vec<(Ty, u32)>,
     loans: Vec<Loaned>,
+    /// Per root its first loan, and per loan the next one of the same root.
+    first: Vec<u32>,
+    next: Vec<u32>,
+    /// The regions that a loan may come to, and per root whether one of them is in its type.
+    reached: Vec<bool>,
+    holds: Vec<bool>,
     hits: Vec<Hit>,
+}
+impl Writer {
+    fn loans_in(&self, root: u32) -> impl Iterator<Item = u32> + '_ {
+        let mut i = self.first[root as usize];
+        std::iter::from_fn(move || { let r = i; if r != NONE { i = self.next[r as usize]; } (r != NONE).then_some(r) })
+    }
 }
 
 impl Maker<'_, '_> {
@@ -52,6 +64,7 @@ impl Maker<'_, '_> {
             }
             self.done[i] = gr;
         }
+        self.lives = lives;
         out
     }
     /// The place `n` of an own `Index`, whose index the events from .. to read: if it is changed, its base is borrowed for that before these.
@@ -93,6 +106,7 @@ impl Maker<'_, '_> {
         let l = std::mem::take(&mut self.fx.tl.l);
         self.blocks(gr, &l, w, log);
         self.loans_of(s, gr, &l, w, log);
+        self.reached(s, w, log);
         self.variables(s, gr, &l, w, log);
         self.conflicts(gr, &l, w, log);
         self.related(s, gr, &l, w, log);
@@ -181,13 +195,23 @@ impl Maker<'_, '_> {
             }
         }
     }
+    /// To which regions the loans may come; all else has nothing to do with them.
+    fn reached(&mut self, s: &Lives, w: &mut Writer, log: &Log) {
+        (w.first, w.next) = (vec![NONE; self.nodes.len()], vec![NONE; w.loans.len()]);
+        for (i, l) in w.loans.iter().enumerate().rev() { w.next[i] = std::mem::replace(&mut w.first[self.root(l.of) as usize], i as u32); }
+        w.reached = s.reached(log.loans.iter().map(|l| l.region));
+        w.holds = s.of.iter().map(|x| x.as_ref().and_then(|x| x.as_ref()).is_some_and(|x| x.l.iter().any(|r| w.reached.get(*r as usize).is_some_and(|x| *x)))).collect();
+        // What is in a closure is not in its type.
+        if !s.clos.is_empty() { for (i, x) in self.nodes.iter().enumerate() { w.holds[i] |= x.way & OPENS != 0; } }
+    }
     /// Variables, their lifetimes, and where they are used.
     fn variables(&mut self, s: &mut Lives, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
         log.regions.extend((0..s.n).map(|_| Region { rel: NONE, vars: [NONE; 2], flags: (FORWARD | BACKWARD) as u32 }));
         for r in 0..s.sig.as_ref().map_or(0, |s| s.n) { log.regions[r as usize].flags = (UNIVERSAL | FORWARD) as u32; }
         w.var.resize(self.nodes.len(), NONE);
         w.drop.resize(self.nodes.len(), NONE);
-        let (drops, gone) = self.drop_points(gr);
+        let mut named = vec![];
+        let (drops, gone) = self.drop_points(gr, &w.holds);
         w.drops = drops;
         if !gone.is_empty() {
             for (i, b) in gr.order.iter().filter(|b| gr.blocks[**b as usize].seen).enumerate() {
@@ -200,6 +224,7 @@ impl Maker<'_, '_> {
             let x = gr.sts[st as usize];
             if x.what != Do::Note {
                 let root = self.root(x.node);
+                if !w.holds[root as usize] { continue; }
                 let new = x.node == root && matches!(x.what, Do::Let | Do::Live | Do::Set | Do::Dead);
                 // The value that a pattern takes apart was given to its place before.
                 if x.what == Do::Let && self.nodes[root as usize].el == El::Value { continue; }
@@ -213,12 +238,13 @@ impl Maker<'_, '_> {
                 continue;
             }
             let e = &l[x.node as usize];
-            let mut l = vec![];
-            self.names(e, &mut |n| l.push(n));
+            named.clear();
+            self.names(e, &mut |n| named.push(n));
             let to = self.made_in(e);
-            for n in l {
+            for &n in &named {
                 if n == NONE { continue; }
                 let root = self.root(n);
+                if !w.holds[root as usize] { continue; }
                 let first = w.var[root as usize] == NONE;
                 // The parts of a value come one after the other.
                 self.mentioned(s, gr, w, log, root, at, n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))));
@@ -282,18 +308,16 @@ impl Maker<'_, '_> {
     /// Conflicts, and what ends loans.
     fn conflicts(&mut self, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
         let mut hits = std::mem::take(&mut w.hits);
+        hits.retain(|h| w.first[self.root(h.of) as usize] != NONE);
         hits.sort_by_key(|h| h.at);
-        let mut of_root: std::collections::HashMap<u32, Vec<u32>> = Default::default();
-        for (i, l) in w.loans.iter().enumerate() { of_root.entry(self.root(l.of)).or_default().push(i as u32); }
         for h in &hits {
-            let Some(all) = of_root.get(&self.root(h.of)) else { continue };
-            for i in all {
-                let l = &w.loans[*i as usize];
-                let again = log.loop_around(l.at, |x| x.0 <= h.at && h.at <= x.1).is_some() || log.loops.iter().any(|x| x.0 <= l.at.min(h.at) && l.at.max(h.at) <= x.1);
-                if h.at <= l.at && !again || h.by == l.ev || !h.way.against(l.change) { continue; }
+            for i in w.loans_in(self.root(h.of)) {
+                let l = &w.loans[i as usize];
+                if !h.way.against(l.change) || h.by == l.ev { continue; }
                 // Before its change begins it is like a `&`.
                 if h.at > l.at && h.at < l.begins && l.begins != NONE && !h.way.against(false) { continue; }
-                if self.meets(l.of, h.of, h.way.depth()) { log.conflict(*i, h.at); }
+                if h.at <= l.at && !log.loops.iter().any(|x| x.0 <= h.at && l.at <= x.1) { continue; }
+                if self.meets(l.of, h.of, h.way.depth()) { log.conflict(i, h.at); }
             }
         }
         w.hits = hits;
@@ -302,12 +326,11 @@ impl Maker<'_, '_> {
             if x.what == Do::Note {
                 // A value without a name is a new one each time.
                 let to = self.made_in(&l[x.node as usize]);
-                if to != NONE && self.nodes[to as usize].el == El::Temp && self.nodes[to as usize].par == NONE { for i in of_root.get(&to).into_iter().flatten() { log.kill(*i, at); } }
+                if to != NONE && self.nodes[to as usize].el == El::Temp && self.nodes[to as usize].par == NONE { for i in w.loans_in(to) { log.kill(i, at); } }
                 continue;
             }
             if !matches!(x.what, Do::Let | Do::Live | Do::Set | Do::Dead) { continue; }
-            let Some(l) = of_root.get(&self.root(x.node)) else { continue };
-            for i in l { if self.nodes[x.node as usize].par == NONE || self.ends_loan(w.loans[*i as usize].of, x.node) { log.kill(*i, at); } }
+            for i in w.loans_in(self.root(x.node)) { if self.nodes[x.node as usize].par == NONE || self.ends_loan(w.loans[i as usize].of, x.node) { log.kill(i, at); } }
         }
     }
     /// Is a loan of `of` over when the place `n` gets a new value? Two elements by an index may be different ones.
@@ -321,7 +344,7 @@ impl Maker<'_, '_> {
     }
     fn related(&mut self, s: &Lives, gr: &Graph, l: &[Ev], w: &Writer, log: &mut Log) {
         for e in &s.edges {
-            if e.long >= s.n || e.short >= s.n { continue; }
+            if e.long >= s.n || e.short >= s.n || !w.reached[e.long as usize] { continue; }
             let at = if e.ev == EVERYWHERE || l[e.ev as usize].k == K::Told && self.nodes[l[e.ev as usize].node as usize].own == gr.id { EVERYWHERE } else { w.of_event[e.ev as usize] };
             if at == NONE && e.ev != EVERYWHERE && l[e.ev as usize].k != K::Told { continue; }
             log.relate(e.long, e.short, at);

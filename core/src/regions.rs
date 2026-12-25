@@ -84,6 +84,21 @@ impl Lives {
         let next = std::mem::replace(&mut self.first[long as usize], self.edges.len() as u32);
         self.edges.push(Edge { long, short, ev: self.at, tk, why, next });
     }
+    /// Which ones those of `from` have to outlive in the end, and these themselves.
+    pub(super) fn reached(&self, from: impl Iterator<Item = u32>) -> Vec<bool> {
+        let mut r = vec![false; self.n as usize];
+        let mut todo: Vec<u32> = from.collect();
+        while let Some(x) = todo.pop() {
+            if std::mem::replace(&mut r[x as usize], true) { continue; }
+            let mut e = self.first[x as usize];
+            while e != NONE {
+                let to = &self.edges[e as usize];
+                if to.short < self.n && !r[to.short as usize] { todo.push(to.short); }
+                e = to.next;
+            }
+        }
+        r
+    }
     /// The edges on the shortest way from `a` to each one that it has to outlive, as the last edge of the way.
     fn reach(&self, a: u32) -> Vec<u32> {
         let mut by = vec![NONE; self.n as usize];
@@ -124,7 +139,7 @@ impl Maker<'_, '_> {
         let Some(sig) = self.fx.known_sig(f) else { return vec![] };
         // `'static` alone outlives all; a type may not.
         if sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 { return vec![]; }
-        let s = self.relations(&sig);
+        let s = match self.lives.take() { Some(s) => s, None => self.relations(&sig) };
         if self.g.bck >= borrowck::SHOW { for e in &s.edges { eprintln!("  '{} : '{} {:?} at {}", e.long, e.short, e.why, self.g.written(e.tk)); } eprintln!("  lost {}", s.lost); }
         let params = std::mem::take(&mut self.fx.tl.params);
         let r = self.unproven(&s, &sig, &params);

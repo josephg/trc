@@ -143,11 +143,11 @@ impl Bits {
     }
 }
 impl Maker<'_, '_> {
-    /// The statements where a drop uses lifetimes: at the end of a variable and where it gets another value, if it may have one then. In order.
+    /// Of the variables that `holds` names, the statements where a drop uses lifetimes: at the end of a variable and where it gets another value, if it may have one then. In order.
     /// And the blocks at the end of which one has none, but where they lead to it may have one, by another way: block and variable.
-    pub(super) fn drop_points(&mut self, gr: &Graph) -> (Vec<u32>, Vec<(u32, u32)>) {
+    pub(super) fn drop_points(&mut self, gr: &Graph, holds: &[bool]) -> (Vec<u32>, Vec<(u32, u32)>) {
         let mut roots: Vec<u32> = vec![];
-        for x in &gr.sts { if matches!(x.what, Do::Dead | Do::Set) && self.nodes[x.node as usize].par == NONE && !roots.contains(&x.node) { roots.push(x.node); } }
+        for x in &gr.sts { if matches!(x.what, Do::Dead | Do::Set) && holds[x.node as usize] && self.nodes[x.node as usize].par == NONE && !roots.contains(&x.node) { roots.push(x.node); } }
         roots.retain(|n| self.drop_uses(*n));
         if roots.is_empty() { return Default::default(); }
         let mut n = 0;

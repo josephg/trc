@@ -146,6 +146,9 @@ pub const LATE: u8 = 4;
 pub const GONE: u8 = 8;
 /// It is one of `Trail::brief`.
 pub const PASSING: u8 = 16;
+/// There are lifetimes in its type; or there may be some that are not said, see `calm::OPEN`.
+pub const LIVING: u8 = 64;
+pub const OPENS: u8 = 128;
 /// Of such a value while the trail is written: it has ended on all ways.
 const ENDED: u8 = 32;
 

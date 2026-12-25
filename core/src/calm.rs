@@ -112,9 +112,8 @@ impl Maker<'_, '_> {
         let known = outlived(sig);
         (1..sig.n).all(|b| !to[b as usize] || (1..sig.n).all(|a| a == b || known[a as usize][b as usize]) && (0..fun.np as u32).all(|i| self.lives(sig, &known, t::PARAM0 + i, b)))
     }
-    /// Does the place `x`, of type `ty`, ask for `'static`?
-    pub(super) fn place_asks(&self, x: &Place, ty: Ty) -> bool {
-        let of = self.about(ty);
+    /// Does the place `x`, of whose type `of` is known, ask for `'static`?
+    pub(super) fn place_asks(&self, x: &Place, of: u32) -> bool {
         of & OBJECT != 0 || of & LIVES != 0 && match x.el { El::Static => true, El::Field(f) if f & PART == 0 => self.names_static(self.ty(x.par)), _ => false }
     }
     /// Does nothing in the body ask for `'static`, or for a lifetime by its name?
