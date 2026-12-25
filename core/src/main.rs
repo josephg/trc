@@ -812,7 +812,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let mut last = t0;
     macro_rules! mark { ($n:expr) => {{ let n = Instant::now(); marks.push(($n, (n - last).as_secs_f64() * 1e3)); last = n; }}; }
     // Read.
-    let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, X0 as usize + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
+    let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, load::MADE + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, load::MADE + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, load::MADE + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
     if len < util::MUCH { util::huge_pages(false); }
     let more = threads == 0;
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
@@ -827,7 +827,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     mark!("read");
     // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on one huge page.
     // Behind those of the root file is room for other files, the macros of `core` and expansions.
-    let (own, room) = (len * 4, (2 * lex::XMAX - len + (X0 as usize + mac::TEXT >> 6)) * 4);
+    let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
     let toks = if threads > 1 { reserve(own + room) } else { reserve_more(at.toks * 4, own, len / 2, room) } as *mut u32;
     let nsym = base.as_ref().map_or(0, |b| b.nsym());
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
@@ -995,7 +995,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         told: Default::default(),
         bodies: Default::default(),
         ready_lines: Default::default(),
-        mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
+        mac: Box::new(mac::Shared::new(load::MADE + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(),
         root: Phase::new(0),
         base: Default::default(),
@@ -1077,7 +1077,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             if g.lines { *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32; }
             if !*g.mac.core {
                 let p = X0 as usize - mac::PTOKS;
-                let n = mac::lex_prelude(src.as_ptr(), X0 as usize, unsafe { toks.add(p) }, &g.syms);
+                let n = mac::lex_prelude(src.as_ptr(), load::MADE, unsafe { toks.add(p) }, &g.syms);
                 mac::prelude(g, p as u32, n as u32);
             }
         }
