@@ -1759,6 +1759,10 @@ impl G {
     pub fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
         self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
     }
+    /// Does associated type `it`, of any type, occur in `t`?
+    pub fn names_type(&self, t: Ty, it: u32) -> bool {
+        self.hasj(t) && match self.tys[(t & BASE) as usize] { Tk::Proj(i, e) => i == it || self.names_type(e, it), Tk::Array(e, n) => self.names_type(e, it) || n >= LEN && self.names_type(n & !LEN, it), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.names_type(e, it), Tk::FnDef(_, e) | Tk::Closure(_, e) => self.names_type(e, it), Tk::Tuple(a, l) | Tk::App(_, a, l) => self.tylist.slice(a as usize, l as usize).iter().any(|e| self.names_type(*e, it)), _ => true }
+    }
     /// Is there an associated type of an associated type in `t`, and so on, more than `n` times?
     pub fn projects(&self, t: Ty, n: u32) -> bool {
         self.hasj(t) && match self.tys[(t & BASE) as usize] { Tk::Proj(_, e) => n == 0 || self.projects(e, n - 1), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.projects(e, n), Tk::Tuple(a, l) | Tk::App(_, a, l) => self.tylist.slice(a as usize, l as usize).iter().any(|e| self.projects(*e, n)), _ => false }

@@ -431,6 +431,7 @@ pub struct Fx<'g> {
     /// Of an operand that `apart` reads: 1 a place behind a pointer in a constant is to be left as its address, 2 it was one.
     bhd: u8,
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
+    nest: u32, // how many of them are being told what they are, one within the other
     pub(super) said: bool, saids: Vec<u32>, // the places in `env` of what is not a bound of the fn, but what a trait says of its associated type; is `assume` adding such?
     pub implied: Vec<Bound>, // those of `binds` on types of the first parameter: in a trait they hold for all that is one
     binds: Vec<(u32, Ty, Ty, u32)>, // set by `trait_ref`: `Item = Type`, `Item<Own..> = Type`; of `Item: Bounds` where these are, else 0
@@ -538,7 +539,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], odds: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, dfl: (0, 0), cparq: vec![], spec: false,
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, loose: (0, vec![]), behind: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), rlx_read: Default::default(), szd: 0, lf: 0, forever: false, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
+            bhd: 0, loose: (0, vec![]), behind: 0, within: None, seenp: vec![], nest: 0, said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), rlx_read: Default::default(), szd: 0, lf: 0, forever: false, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], tried: vec![], never: NONE, risk: (std::cell::Cell::new(NONE), Default::default()), mwant: NONE, counted: (0, 0), hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, ends: vec![], ln: 0, cmode: false, kclo: false, inner: false, kctx: false,
@@ -1288,7 +1289,7 @@ impl<'g> Fx<'g> {
         if self.said || !self.saids.is_empty() { let n = self.env.len() as u32; while self.saids.last().is_some_and(|x| *x >= n) { self.saids.pop(); } if self.said { self.saids.push(n); } }
         self.env.push(b);
         // What an associated type is may say more about the bounds before, as in `trait A: B<Self::T>` with `X: A<T = u8>`.
-        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if a & LOCAL == 0 && self.g.hasj(a) { self.env[i].args = self.nz(a); } } return None; }
+        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if a & LOCAL == 0 && self.g.names_type(a, b.tr & !BIND) { self.env[i].args = self.nz(a); } } return None; }
         Some(b)
     }
     fn assume_implied(&mut self, b: Bound) {
@@ -1316,7 +1317,12 @@ impl<'g> Fx<'g> {
             for b in plain().filter(|b| b.tr & BIND != 0) { self.assume(*b); }
             let new: Vec<Bound> = plain().filter(|b| b.tr & BIND == 0).filter_map(|b| self.assume_only(*b)).collect();
             for b in new { self.assume_implied(b); }
-        } else { for b in plain() { self.assume(*b); } }
+        } else {
+            // All before what follows from them: with `V: Has<Key<K>>, K: Tr` what `Has` asks of `Key<K>` needs the second.
+            let from = self.env.len();
+            for b in plain() { self.assume_only(*b); }
+            for i in from..self.env.len() { let b = self.env[i]; if b.tr & BIND == 0 { self.assume_implied(b); } }
+        }
         let mut left: Vec<Bound> = l.iter().copied().filter(|b| g.hasj(b.args)).collect();
         let mut again = true;
         while !left.is_empty() {
@@ -1333,9 +1339,12 @@ impl<'g> Fx<'g> {
     /// A global type, with its associated types replaced as far as the bounds in scope allow.
     pub fn nz(&mut self, t: Ty) -> Ty {
         if t == NONE || t & LOCAL != 0 || !self.g.hasj(t) { return t; }
-        let gv = self.ltl.len() as u32;
+        let (gv, lv) = (self.ltl.len(), self.lt.len());
         self.ltl.extend((0..t::NPARAM).map(|i| t::PARAM0 + i));
-        self.inst(t, gv)
+        let r = self.inst(t, gv as u32);
+        // Bounds that name one another ask for this millions of times.
+        if self.lt.len() == lv && self.ltl.len() == gv + t::NPARAM as usize { self.ltl.truncate(gv); }
+        r
     }
     /// A trait applied to its own parameters.
     pub fn identity(&mut self, tr: u32) -> Ty { let np = self.g.traits[tr as usize].np; if np == 1 { t::PARAM0 } else { let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect(); self.intern_tuple(&l) } }
@@ -1705,8 +1714,10 @@ impl<'g> Fx<'g> {
     fn opaque(&mut self, it: u32, a: Ty) -> Ty {
         let g = self.g;
         let t = g.intern(Tk::Proj(it, a));
-        if !self.seenp.contains(&t) && !g.projects(t, DEEP) {
+        // Where each brings ten more, as those of ndarray's `Dimension`: the bounds of a far one when it turns up by itself.
+        if (self.seenp.len() < 40 || self.nest < 2) && !self.seenp.contains(&t) && !g.projects(t, DEEP) {
             self.seenp.push(t);
+            self.nest += 1;
             let x = &g.atys[it as usize];
             let (a, o) = g.own_split(it, a);
             let l = if o == t::UNIT { g.trargs(x.tr, &a).to_vec() } else { [g.trargs(x.tr, &a), g.tuple_of(o)].concat() };
@@ -1714,6 +1725,7 @@ impl<'g> Fx<'g> {
             // First what its associated types are: supertraits may name them, and so on without end if they are not known.
             for bind in [true, false] { for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { if (b.tr & BIND != 0) == bind { let args = g.subst(b.args, &l); self.assume(Bound { tr: b.tr, args }); } } }
             self.said = old;
+            self.nest -= 1;
         }
         t
     }
@@ -4041,7 +4053,7 @@ impl<'g> Fx<'g> {
                     // `p as *mut _` that has turned out to be a `*mut dyn Trait`: `settle_anys`.
                     if let Some(x) = self.castv.iter().find(|x| x.0 == self.p - 1) { let to = x.1; self.unify(ty, to); return self.cast(e, ty); }
                     let w = if want == NONE { NONE } else { self.sh(want) };
-                    if w != NONE && mods(w) != 0 && k >= CPTR && self.der(w).0 == k && !self.is_var(self.der(w).1) && !self.is_open_ptr(w) && alone { self.hinted += 1; self.unify(ty, w); }
+                    if w != NONE && mods(w) != 0 && self.der(w).0 == k && !self.is_var(self.der(w).1) && !self.is_open_ptr(w) && alone { self.hinted += 1; self.unify(ty, w); }
                     // `null() as *const _`: perhaps nothing else tells what the first pointer is to, and it does not matter.
                     let f = self.sh(e.ty());
                     if mods(f) != 0 {
@@ -4049,6 +4061,8 @@ impl<'g> Fx<'g> {
                         if j >= CPTR && self.is_var(f1) { self.divs.push(f1); }
                         // A `*mut [u8]` may become a `*mut [MaybeUninit<u8>]`.
                         if k >= CPTR && j >= CPTR && self.is_var(i) && !self.is_open_ptr(f) && self.cls(f) == Cls::Fat { return self.late_cast(e, ty); }
+                        // `r as &_`: perhaps a `&dyn Trait`, as rustc looks at casts last.
+                        if k < CPTR && j == k && self.is_var(i) && !self.is_var(f1) { return self.late_cast(e, ty); }
                     }
                 }
             }
@@ -4080,7 +4094,8 @@ impl<'g> Fx<'g> {
         // A thin raw pointer may become another one, or a number.
         let raw = mods(from) != 0 && self.der(from).0 >= CPTR && !self.is_open_ptr(from) && self.cls(from) == Cls::Scalar;
         let fat = mods(from) != 0 && self.der(from).0 >= CPTR && self.cls(from) == Cls::Fat;
-        if self.is_var(from) { return self.cast(e, ty); }
+        // `|v| v as _`: neither is known yet.
+        if self.is_var(from) { return if matches!(self.lk_any(from), Lt::IntVar | Lt::FloatVar) { self.cast(e, ty) } else { self.late_cast(e, ty) }; }
         // `&x as _` may be a `&dyn Trait`.
         if mods(from) != 0 && !raw && !fat { return self.late_cast(e, ty); }
         // What is done with it later on tells the number that it is.
@@ -8858,7 +8873,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         if g.lint.on || g.fns[f].unsaf && g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn) { self.begin_facts(f); }
         let fun = &g.fns[f];
-        let mut fret = fun.ret;
+        let (mut fret, mut me) = (fun.ret, fun.self_ty);
         (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf && !fun.feat);
         if let Some(l) = &mut self.lnt { l.open = self.uns && self.g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn); self.uns &= !l.open; }
         (self.gener, self.ghost) = (fun.np != 0, false);
@@ -8870,10 +8885,10 @@ impl<'g> Fx<'g> {
         if fun.tr | fun.nb as u32 != 0 { if fun.tr & IMPLF != 0 { self.check_impl_fn(fun); } self.assume_fn(fun); }
         let mut ptys = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let mut nptys: Vec<Ty>;
-        if fun.np != 0 { fret = self.nz(fret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } if !self.defs.is_empty() && fun.self_ty != NONE { self.self_ty = self.nz(fun.self_ty); } }
+        if fun.np != 0 { fret = self.nz(fret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } if fun.self_ty != NONE && (!self.defs.is_empty() || g.hasj(fun.self_ty)) { me = self.nz(fun.self_ty); self.self_ty = me; } }
         else if fun.opaques != 0 { fret = self.nz(fret); }
         (self.inner, self.kctx) = (fun.inner, fun.konst && !(self.g.feat(crate::mac::RUSTC) && crate::collect::fn_attr(self.g, f as u32, "rustc_do_not_const_check").is_some()));
-        (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fret);
+        (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, me, fret);
         if fun.opaques != 0 { self.ret = self.hide(f); if !self.defs.is_empty() && ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
         self.b.ret = fret; (self.b.cabi, self.b.win) = (fun.cabi, fun.win); self.b.track = fun.track; let core = g.in_lib(fun.module); self.ub = g.ub && !core; if core { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; } else if fun.module < *g.root { self.b.lib = self.checks(fun); } if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
         self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
