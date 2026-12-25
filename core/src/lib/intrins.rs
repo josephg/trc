@@ -193,43 +193,6 @@ fn no_offset<T: crate::marker::PointeeSized>() {
     crate::panicking::panic_nounwind_fmt(format_args!("attempted to compute the size or alignment of extern type `{}`", type_name::<T>().split_once("::").map_or("", |x| x.1)), false)
 }
 
-/// Where this thread has its copy of the `#[thread_local]` static at `from`, made when it asks first. The copies are in a list behind one key of pthread.
-#[cfg(not(target_family = "wasm"))]
-fn thread_copy(from: usize, size: usize, align: usize) -> usize {
-    use crate::sync::atomic::AtomicUsize;
-    #[cfg(target_vendor = "apple")] type Key = usize;
-    #[cfg(not(target_vendor = "apple"))] type Key = u32;
-    unsafe extern "C" {
-        fn pthread_key_create(k: *mut Key, f: Option<unsafe extern "C" fn(*mut Copy)>) -> i32; fn pthread_key_delete(k: Key) -> i32;
-        fn pthread_getspecific(k: Key) -> *mut Copy; fn pthread_setspecific(k: Key, v: *mut Copy) -> i32;
-        fn posix_memalign(p: *mut *mut u8, align: usize, size: usize) -> i32; fn free(p: *mut Copy);
-    }
-    struct Copy { next: *mut Copy, of: usize }
-    unsafe extern "C" fn forget(mut p: *mut Copy) { unsafe { while !p.is_null() { let next = (*p).next; free(p); p = next; } } }
-    /// The key, + 1.
-    static KEY: AtomicUsize = AtomicUsize::new(0);
-    unsafe {
-        let mut key = KEY.load(Acquire);
-        if key == 0 {
-            let mut k: Key = 0;
-            if pthread_key_create(&mut k, Some(forget)) != 0 { stop(); }
-            key = match KEY.compare_exchange(0, k as usize + 1, Release, Acquire) { Ok(_) => k as usize + 1, Err(x) => { pthread_key_delete(k); x } };
-        }
-        let key = (key - 1) as Key;
-        let head = if align > 16 { align } else { 16 };
-        let all = pthread_getspecific(key);
-        let mut p = all;
-        while !p.is_null() { if (*p).of == from { return p as usize + head; } p = (*p).next; }
-        let mut new = ptr::null_mut();
-        if posix_memalign(&mut new, head, head + size) != 0 { stop(); }
-        let p = new as *mut Copy;
-        p.write(Copy { next: all, of: from });
-        ptr::copy_nonoverlapping(from as *const u8, new.add(head), size);
-        if pthread_setspecific(key, p) != 0 { stop(); }
-        new as usize + head
-    }
-}
-
 // Places.
 /// Those that `caller_location` was asked for, by a hash of where they are. When there is no more room it says nothing about others.
 #[cfg(not(target_family = "wasm"))] const PLACES: usize = 4096;

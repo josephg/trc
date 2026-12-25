@@ -41,6 +41,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let strong = imp_names.len();
     let cells = cells(g, cgs, &o, &mut imp_names);
     let weak = if cells.is_empty() { vec![] } else { weak(g, &cells, strong) };
+    let boot = has_copies(g, &o).then(|| { imp_names.push("_tlv_bootstrap"); imp_names.len() - 1 });
     let mut pan = Panics::new(g, cgs, &o, &mut imp_names);
     let (natives, archives) = natives(g, &id);
     // What the unwinder reads comes behind the code around, and has a frame more for each part of that and one for the end.
@@ -52,12 +53,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut libs = W(vec![]);
     for l in &natives { let n = a(l.len() + 1, 8); for v in [0xC, 24 + n as u32, 24, 2, 0x10000, 0x10000] { libs.u32(v); } libs.0.extend(l.as_bytes()); libs.0.resize(libs.0.len() + n - l.len(), 0); }
     // Without other libraries there is room for all in front of the code where that is made.
-    let hdr = a(HDR + libs.0.len() + if c.calls[0].1 != 0 { 160 } else { 0 }, HDR);
+    let hdr = a(HDR + libs.0.len() + if c.calls[0].1 != 0 { 160 } else { 0 } + if boot.is_some() && g.lines { 160 } else { 0 }, HDR);
     let ni = imp_names.len();
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
     let (code_n, ptrs) = (around + uw.as_ref().map_or(if tries || full { AROUND } else { 0 }, |t| (AROUND + t.room(5)).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + unw as usize * 8);
-    let Place { objs, batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
+    let Place { objs, thread, batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE, desc: 24 });
     // The loader moves a program by any number of pages.
     if most > PAGE { fail(0, "unsupported: a static with an alignment of more than a page"); }
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
@@ -87,11 +88,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, bind(i, 0))).collect();
     for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as usize; if at % 4 != 0 { fail(0, "unsupported: pointer in a C library that is not aligned"); }
         slots.push((at, match r.to { To::Import(i) => bind(i, r.add), To::At(Spot::Sec(s, o)) => (c.at(s, o) + r.add) as u64, To::At(Spot::Own(f)) => (own(f) + r.add) as u64, To::At(Spot::Zero) => fail(0, "unsupported: symbol with a fixed address in a C library") })); }
-    for &i in &objs { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs {
+    if let Some(b) = boot { for x in &thread.objs { slots.push((oaddr[x.0] as usize, bind(b, 0))); numbers.push((oaddr[x.0] as usize + 16, (x.1 - thread.at) as u64)); } }
+    for &i in &objs { if oaddr[i] == 0 { continue; } let from = thread.bytes(i, oaddr[i]); for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) {
-            slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i32 as i64))); continue;
+            slots.push((from + o as usize, bind(c.1, add as i32 as i64))); continue;
         }
-        let (at, to) = (oaddr[i] as usize + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
+        let (at, to) = (from + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
         match number(oaddr[t as usize]) { None => slots.push((at, to(oaddr[t as usize]))), Some(n) => numbers.push((at, to(n))) } } }
     let (around, pers, starts_at) = (stubs + around, got + ni * 8 + pan.is_some() as usize * 8, |i: usize| code(RINST | g.uws[i].load(Relaxed)));
     if unw { slots.push((pers, starts_at(2) as u64)); }
@@ -128,6 +130,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut h = W(vec![]);
     let nlibs = natives.len() as u32;
     for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32 + lines.is_some() as u32, 0, 0x00200085, 0] { h.u32(v); }
+    // MH_HAS_TLV_DESCRIPTORS
+    if boot.is_some() { let n = h.0.len() - 8; h.0[n..n + 4].copy_from_slice(&0x00A0_0085u32.to_le_bytes()); }
     let main = if unw { around } else { code(*g.main) };
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2 + uw.is_some() as u32);
@@ -135,10 +139,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     h.sect("__text", "__TEXT", BASE + hdr as u64, (if uw.is_some() { around + AROUND } else { cstart } - hdr) as u64, hdr as u32, 2, 0x80000400);
     h.sect("__const", "__TEXT", BASE + cstart as u64, (at - cstart) as u64, cstart as u32, 0, 0);
     if let Some(t) = &uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, t.room(5) as u64, (around + AROUND) as u32, 2, 0); }
-    h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, if c.calls[0].1 != 0 { 3 } else { 1 });
+    h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, if c.calls[0].1 != 0 { 3 } else { 1 } + if boot.is_some() { 2 } else { 0 });
     // The loader calls what is in the second.
     let (from, size) = c.calls[0];
-    for (name, from, to, kind) in if size != 0 { vec![("__data", text, c.db + from, 0), ("__mod_init_func", c.db + from, c.db + from + size, 9), ("__rest", c.db + from + size, dat, 0)] } else { vec![("__data", text, dat, 0)] } { h.sect(name, "__DATA", BASE + from as u64, (to - from) as u64, from as u32, 3, kind); }
+    let first = thread.objs.iter().map(|x| oaddr[x.0] as usize).min().unwrap_or(dat);
+    for (name, from, to, kind) in if size != 0 { vec![("__data", text, c.db + from, 0), ("__mod_init_func", c.db + from, c.db + from + size, 9), ("__rest", c.db + from + size, first, 0)] } else { vec![("__data", text, first, 0)] } { h.sect(name, "__DATA", BASE + from as u64, (to - from) as u64, from as u32, 3, kind); }
+    if boot.is_some() { for (name, from, size, kind) in [("__thread_vars", first, thread.objs.len() * 24, 0x13), ("__thread_data", thread.at, thread.size, 0x11)] { h.sect(name, "__DATA", BASE + from as u64, size as u64, from as u32, if kind == 0x11 { thread.align.trailing_zeros() } else { 3 }, kind); } }
     if let Some(l) = &lines {
         let (va, mut from) = (BASE + vend as u64 - dend as u64, dend);
         h.seg("__DWARF", va + dend as u64, (le - dend) as u64, dend as u64, (le - dend) as u64, 1, 3);
@@ -211,7 +217,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         if b.len() > room { fail(0, "internal: tables for the unwinder"); }
         put(around + AROUND, &b);
     }
-    for &i in &objs { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); } }
+    for &i in &objs { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(thread.bytes(i, oaddr[i]), &ob(i).bytes); } }
     for (at, n) in &numbers { put(*at, &n.to_le_bytes()); }
     c.put(img.0, &own, &|i| (stubs + i * 12) as i64, &|i| (got + i * 8) as i64);
     for (p, v) in &slots { put(*p, &v.to_le_bytes()); }

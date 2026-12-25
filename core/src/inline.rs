@@ -42,9 +42,9 @@ static READS: [u8; 256] = { let mut t = [0; 256]; let mut o = 0; while o < 256 {
 /// See `READS`.
 #[inline]
 pub fn reads(o: u8) -> u8 { READS[o as usize] }
-const fn pure_(o: u8) -> bool { matches!(o, op::UMULH | op::UN | op::ROR | op::BITS | op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::FCONST | op::ISVAR | op::DISC | op::PICK) }
+const fn pure_(o: u8) -> bool { matches!(o, op::UMULH | op::UN | op::ROR | op::BITS | op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::THREAD | op::FCONST | op::ISVAR | op::DISC | op::PICK) }
 const fn has_b(o: u8) -> bool { matches!(o, op::MUL..=op::GE | op::STORE | op::ELEM | op::CHKIDX..=op::CHKNE | op::SET | op::RET | op::RETG | op::UMULH | op::ROR | op::PICK | op::ASTORE..=op::AMIN) }
-const fn has_a(o: u8) -> bool { !matches!(o, op::LABEL | op::JMP | op::CALL | op::CALLG | op::SET | op::COPY | op::FILL | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::TRAP | op::NOP | op::FENCE | op::FCONST | op::RET2 | op::INITP | op::MOVEP | op::VARP | op::DSET) }
+const fn has_a(o: u8) -> bool { !matches!(o, op::LABEL | op::JMP | op::CALL | op::CALLG | op::SET | op::COPY | op::FILL | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::THREAD | op::TRAP | op::NOP | op::FENCE | op::FCONST | op::RET2 | op::INITP | op::MOVEP | op::VARP | op::DSET) }
 fn is_ref(t: Ty) -> bool { let m = mods(t); t != NONE && matches!(if m >> 3 != 0 { m >> 3 } else { m }, 1..=2) }
 /// Are values of these types the same bits in a register? Not those smaller than a word, which are extended by their sign.
 fn alike(g: &G, s: Ty, t: Ty) -> bool {
@@ -632,6 +632,7 @@ impl Inl {
                     self.u(a); (self.put(op::CAST, 0, ty, a, from), 0) }
                 op::ACONST => { let t = rt(i.b); let v = crate::ceval::inst(g, i.a, t); let v = &g.kinsts[v as usize]; if v.over { self.put(op::TRAP, 0, 0, 0, 0); self.s.dead = true; continue; } let v = self.imm(v.val); (v, 0) }
                 op::ACADDR | op::FNADDR => { let t = rt(i.b); if i.op == op::ACADDR && g.kinsts[crate::ceval::inst(g, i.a, t) as usize].over { self.put(op::TRAP, 0, 0, 0, 0); self.s.dead = true; continue; } (self.put(i.op, 0, ty, i.a, t), 0) }
+                op::THREAD => (self.put(op::THREAD, 0, ty, i.a, 0), 0),
                 op::FCONST => { let v = b.cval(if kind(g, ty) == KF32 { i.b } else { i.a }).unwrap(); (self.imm(v), 0) }
                 op::SIZEOF => { if i.uses != 0 { let v = g.about(i.a, ty); (self.imm(v), 0) } else { continue } }
                 op::NOP | op::INITP | op::MOVEP | op::VARP => continue,

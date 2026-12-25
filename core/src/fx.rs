@@ -5657,13 +5657,9 @@ impl<'g> Fx<'g> {
         let k = &self.g.consts[c];
         let p = mk(OBJ, k.obj);
         let y = self.g.layout(k.ty);
-        // One without size may be where another static begins, and the copies are found by their addresses.
+        // One without size is the same for all.
         if self.g.target.arch == crate::target::Arch::Wasm32 || y.size == 0 { return E::new(k.ty, L(p, 0)); }
-        let Some(f) = self.g.core_fn_at("intrinsics_", "thread_copy") else { self.err("unsupported attribute `thread_local` without the core of Rust") };
-        let base = self.args.len();
-        for v in [p, self.imm(y.size as i64), self.imm(y.align() as i64)] { self.push_arg(E::new(t::USIZE, S(v))); }
-        let e = self.call_end(f as usize, base, ND, 0, t::USIZE);
-        let p = self.s(e);
+        let p = self.raw(op::THREAD, 0, t::USIZE, k.obj, 0);
         E::new(k.ty, L(p, 0))
     }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
