@@ -91,6 +91,8 @@ pub struct Lives {
     given_types: Vec<(Ty, u32)>,
     /// Those that stand for several others, of which each has to outlive them: what these have to outlive is not known by them.
     vague: Vec<u32>,
+    /// The call that is read is in code that cannot be reached.
+    dead: bool,
     /// The lifetimes of calls of closures that change what they capture.
     during: Vec<u32>,
     /// The closures around the event, and those that are done, by their types.
@@ -266,7 +268,9 @@ impl Maker<'_, '_> {
                 K::Stop | K::Break | K::Continue => dead = true,
                 K::Closure => around.push(std::mem::take(&mut dead)),
                 K::ClosureEnd => dead = around.pop().unwrap_or(false),
-                K::Give | K::Lend | K::Call | K::Bind | K::Item => if dead { continue; },
+                K::Give | K::Lend | K::Bind | K::Item => if dead { continue; },
+                // `f::<&'a u8>(x)`: that asks of `'a` what `f` does, but not of `x`.
+                K::Call => if dead && self.fx.tl.calls[e.node as usize].said == 0 { continue; } else { s.dead = dead; },
                 K::Told | K::Let | K::Unset | K::Dead | K::Param | K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change | K::Nothing => {}
                 _ => dead = false,
             }
@@ -1124,13 +1128,14 @@ impl Maker<'_, '_> {
         }
         let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
         for (i, n) in given.iter().enumerate() {
+            if s.dead { break; }
             let (Some(p), Some(t)) = (sig.params.get(i), types.get(i)) else { break };
             let Some(a) = self.held(s, *n) else { continue };
             if let Some(b) = self.asked(s, p, *t, &own, &parts, &args) { self.relate(s, &a, &b, CO, tk, Why::Argument); }
         }
         let mut ret = self.asked(s, &sig.ret, fun.ret, &own, &parts, &args);
         if let (Some(a), true) = (&mut ret, sig.hides.is_some() || sig.out.is_some()) { self.captured_by(s, &sig, &own, a, tk); }
-        if let (Some(a), Some(b)) = (ret, self.held(s, c.to)) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
+        if let (Some(a), Some(b), false) = (ret, self.held(s, c.to), s.dead) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
         let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         for b in bounds {
             if !(s.clos.is_empty() && args.iter().all(|t| mods(*t) != 0 || !matches!(self.g.tys[*t as usize], Tk::FnDef(..)))) && !self.called_as(s, b, bounds, &sig, &own, &parts, &args, tk) { self.called_back(s, b, &own, &parts, &args, tk); }
