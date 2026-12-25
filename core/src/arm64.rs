@@ -201,6 +201,7 @@ impl Emit for Cg<Arm64> {
     #[inline]
     fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.w(0xaa0003e0 | d | s << 16); } }
     fn or(&mut self, d: u32, s: u32) { self.w(0xaa000000 | d | d << 5 | s << 16); }
+    fn mix(&mut self, d: u32, s: u32) { self.w(0xca000000 | d | d << 5 | s << 16); self.w(ror(1 << 31, s, s, 7)); for n in [0, 12] { self.w(0xca400000 | d | d << 5 | n << 10 | s << 16); } }
     /// d = n + imm (n may be SP).
     fn addi(&mut self, d: u32, n: u32, v: i64) {
         let (op, a) = if v < 0 { (0xd1000000, v.unsigned_abs()) } else { (0x91000000u32, v as u64) };

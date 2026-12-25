@@ -40,7 +40,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
             // Around a niche: that is in the largest variant.
             if a.repr & attr::SIMD != 0 { return f(off, VEC | l.size.trailing_zeros() as u8); }
             let e = g.enc(t);
-            if a.kind == 3 && e.one == NONE && e.big == NONE { f(off, e.kind); }
+            if a.kind == 3 && e.one == NONE && e.big == NONE { if e.kind & MIXW != 0 { f(off, KPTR); f(off + 8, KPTR); } else { f(off, e.kind); } }
             for i in a.f0..a.f0 + a.nf { leaves(g, g.subst(g.fields[i as usize].ty, args), off + g.field_off(t, i) as u32, f); }
         }
     }
@@ -63,6 +63,17 @@ fn sysv_vectors(g: &G, t: Ty, l: Layout) -> (By, u8, u32) {
     if n > 1 && cls[0] == 2 && cls[1] == 3 { return (By::Wide, 0, l.size); }
     let sse = (0..n).map(|i| ((cls[i] | 1 == 3) as u8) << i).sum::<u8>();
     (By::Bytes, sse, if n == 2 && cls[1] == 4 { 8 } else { l.size })
+}
+/// The first of these types that goes in a vector register of 32 or 64 bytes for C, for which `f` does not have the feature, and that. Those with parameters are left out.
+#[cold]
+pub fn lacking(g: &G, l: &[Ty], ret: Ty, f: u32) -> Option<(Ty, &'static str)> {
+    if g.target.arch != Arch::X64 { return None; }
+    l.iter().copied().chain([ret]).filter(|t| t & LOCAL == 0 && !g.hasp(*t) && !g.no_size(*t)).find_map(|t| {
+        let l = g.layout(t);
+        if l.size <= 16 || !vectors(g, t, l) || sysv_vectors(g, t, l).0 != By::Wide { return None; }
+        let n = if l.size <= 32 { "avx" } else { "avx512f" };
+        (!g.has_feature(f, n)).then_some((t, n))
+    })
 }
 /// In C it is an array there, which goes as its address.
 fn valist(g: &G, t: Ty) -> bool { mods(t) == 0 && g.adt(t).is_some_and(|a| a.ty == g.adts[g.lang[La::VALIST as usize] as usize].ty) }

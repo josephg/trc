@@ -58,6 +58,9 @@ impl Layout {
 pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3; /** Only for `fold` and `fcast`: the layout of `f16` says that it is an integer. */ pub const KF16: u8 = FL | 8 | 1;
 /// Of the tag of an enum: it is 0 if both words are, `Is::In(.., 0, 1)` or `Is::Out(.., 0, 1)`.
 pub const BOTHW: u8 = 1 << 5;
+/** Of the tag of an enum with `repr(i128)` or `repr(u128)`: 16 bytes are read, and `mixed` tells. */ pub const MIXW: u8 = 1 << 6;
+/// One number for the two halves of a discriminant of 128 bits: another one for each variant of an enum, which `discs` checks.
+pub fn mixed(v: i128) -> i64 { let (lo, hi) = (v as u64, (v >> 64) as u64); let x = hi.rotate_right(7); (lo ^ hi ^ x ^ x >> 12) as i64 }
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
 const UNSET: Layout = Layout { size: u32::MAX, lg: 0, kind: 0 };
 /// No type may have so many bytes. While the body of a generic fn is checked that is no error: impls by macro for arrays of all lengths are never used.
@@ -176,7 +179,7 @@ pub struct Adt { pub tail: Ty /* `G::tail_type`, in terms of its own parameters:
 pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3; pub const DYN_TAIL: u8 = 4; /// A type of an `extern` block: it has no size, but pointers to it have nothing more.
 pub const THIN_TAIL: u8 = 5;
 #[derive(Clone, Copy)]
-pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */, pub open: bool /* `#[non_exhaustive]` */ }
+pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known, 3 known and of 128 bits: `disc` is the type that stands for the number */, pub dflt: bool /* that of `derive(Default)` */, pub open: bool /* `#[non_exhaustive]` */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
     pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub nib: u16 /* of an inherent impl: how many of the bounds are its own */, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub win: bool /* `cabi`, but as Windows has it, see `G::win_abi` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub feat: bool /* safe, but with features: a call needs these, or `unsafe` */, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub inl: u8 /* `inline::HINT_` or `NEVER` */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
@@ -420,7 +423,7 @@ pub struct G {
     /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
     /// See `mention::strict` and `mention::note`.
-    pub strict: Phase<bool>, pub said: Mutex<Vec<crate::mention::Item>>, /** Instances that need a constant without a value, and the error: it is one if the program needs them. */ pub unsure: Mutex<Vec<(u32, CompileError)>>,
+    pub strict: Phase<bool>, pub said: Mutex<Vec<crate::mention::Item>>, /** Instances (with `RINST`) that need a constant without a value, and fns that lack a feature, and the error: it is one if the program needs them. */ pub unsure: Mutex<Vec<(u32, CompileError)>>,
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
@@ -2293,21 +2296,24 @@ impl G {
         if e.big == NONE { return Is::In(e.off, e.kind, wrap(self.disc(v as usize), e.kind), 1); }
         if e.big == i { Is::Out(e.off, e.kind, e.start, e.n) } else if i.wrapping_sub(e.from) < e.n { Is::In(e.off, e.kind, wrap(e.start.wrapping_add((i - e.from) as i64), e.kind), 1) } else { Is::Never }
     }
-    /// What to write so that an enum of concrete type `t` is of variant `v`, if anything: where, of which kind, the value, and whether 8 more bytes of its sign follow.
-    pub fn says(&self, t: Ty, v: u32) -> Option<(u32, u8, i64, bool)> {
+    /// What to write so that an enum of concrete type `t` is of variant `v`, if anything: where, of which kind, the value, and what 8 more bytes behind it get.
+    pub fn says(&self, t: Ty, v: u32) -> Option<(u32, u8, i64, Option<i64>)> {
         let e = self.enc(t);
         let i = v - self.adt(t).unwrap().variants;
         if e.one != NONE || e.big == i { return None; }
-        if e.big == NONE { return Some((e.off, e.kind, wrap(self.disc(v as usize), e.kind), e.wide)); }
+        if e.kind & MIXW != 0 { let d = self.disc128(v as usize); return Some((e.off, KPTR, d as i64, Some((d >> 64) as i64))); }
+        let say = |k: u8, v: i64| Some((e.off, k, v, e.wide.then_some(v >> 63)));
+        if e.big == NONE { return say(e.kind, wrap(self.disc(v as usize), e.kind)); }
         // One that cannot be needs none.
         if i.wrapping_sub(e.from) >= e.n { return None; }
-        Some((e.off, e.kind & !BOTHW, wrap(e.start.wrapping_add((i - e.from) as i64), e.kind), e.wide))
+        say(e.kind & !BOTHW, wrap(e.start.wrapping_add((i - e.from) as i64), e.kind))
     }
     /// The variant of an enum of concrete type `t`, by what is at an offset in it: `None` is an address, which is not 0.
     pub fn variant_of(&self, t: Ty, at: impl Fn(u32, u8) -> Option<i64>) -> Option<u32> {
         let (e, a) = (self.enc(t), self.adt(t).unwrap());
         if e.one != NONE { return Some(a.variants + e.one); }
-        let x = if e.kind & BOTHW == 0 { at(e.off, e.kind) } else { at(e.off, KPTR).and_then(|x| Some(x | at(e.off + 8, KPTR)?)) };
+        let two = || Some((at(e.off, KPTR)?, at(e.off + 8, KPTR)?));
+        let x = if e.kind & (BOTHW | MIXW) == 0 { at(e.off, e.kind) } else if e.kind & MIXW != 0 { two().map(|(x, y)| mixed(x as u64 as i128 | (y as i128) << 64)) } else { two().map(|(x, y)| x | y) };
         (a.variants..a.variants + a.nvariants).find(|v| match (self.is_variant(t, *v), x) { (Is::In(.., s, n), Some(x)) => holds(e.kind, x, s, n), (Is::Out(.., s, n), Some(x)) => !holds(e.kind, x, s, n), (Is::Out(.., 0, 1), None) => true, _ => false })
     }
     fn part(&self, t: Ty) -> Part { let l = self.layout(t); let x = self.lx(t); Part::new(l.size as u64, l.lg, x.un, x.niche) }
@@ -2395,6 +2401,9 @@ impl G {
         if l.size as u64 != TOO_LARGE { self.lay.publish(i, l.pack()); }
         l
     }
+    /// All bits of the discriminant of variant `v`, of which `disc` tells one of 128 bits only as `mixed`.
+    #[cold]
+    pub fn disc128(&self, v: usize) -> i128 { let d = self.disc(v); let x = &self.variants[v]; if x.state == 3 { crate::ceval::wide_of(self, x.disc as Ty) as i128 } else { d as i128 } }
     /// The discriminant of variant `v`. Those that a constant asks for before all are known are evaluated then.
     #[inline]
     pub fn disc(&self, v: usize) -> i64 { let x = &self.variants[v]; if x.state == 2 { x.disc } else { crate::ceval::disc(self, v) } }
@@ -2405,7 +2414,7 @@ impl G {
     fn unit_only(&self, a: u32) -> bool {
         let vs = || { let a = &self.adts[a as usize]; self.variants.slice(a.variants as usize, a.nvariants as usize).iter() };
         if vs().any(|v| v.kind != 2) { crate::ceval::fields(self, a); }
-        self.adts[a as usize].drop == 0 && self.adts[a as usize].repr & attr::ALIGNED == 0 && self.adts[a as usize].np == 0 && vs().all(|v| v.nfields == 0) && (vs().len() > 1 || self.adts[a as usize].repr & attr::C != 0 || self.adts[a as usize].repr >> 8 != 0)
+        self.adts[a as usize].drop == 0 && !crate::fx::wide::is_wide(self.adts[a as usize].repr >> attr::INT) && self.adts[a as usize].repr & attr::ALIGNED == 0 && self.adts[a as usize].np == 0 && vs().all(|v| v.nfields == 0) && (vs().len() > 1 || self.adts[a as usize].repr & attr::C != 0 || self.adts[a as usize].repr >> 8 != 0)
     }
     /// What a constructor of `a` needs, if constants are evaluated before all fields and discriminants are known.
     #[cold]
@@ -2464,9 +2473,11 @@ impl G {
         let ps: Vec<&[Part]> = vs.iter().map(|v| &p[(v.fields - ad.f0) as usize..][..v.nfields as usize]).collect();
         // The only one may ask for the size of its own type.
         let ds: Vec<i64> = if ad.nvariants == 1 && ad.repr & !attr::ALIGNED & !attr::LOG == 0 { vec![0] } else { (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).collect() };
-        let (l, x) = layout::variants(&ps, &ds, ad.repr, if ad.repr >> attr::INT != 0 { self.layout(ad.repr >> attr::INT).kind } else { 0 }, of);
+        let int = ad.repr >> attr::INT;
+        let int = if int == 0 { 0 } else if !crate::fx::wide::is_wide(int) { self.layout(int).kind } else { let small = |v| self.disc128(v as usize).unsigned_abs() < 1 << 62; MIXW | ((ad.variants..ad.variants + ad.nvariants).all(small) as u8) << 3 };
+        let (l, x) = layout::variants(&ps, &ds, ad.repr, int, of);
         let mut y = self.lay_ok(ty, l.size, l.lg);
-        if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 && ad.repr & attr::ALIGNED == 0 { y.kind = x.enc.kind; }
+        if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 && ad.repr & attr::ALIGNED == 0 && x.enc.kind & MIXW == 0 { y.kind = x.enc.kind; }
         (y, x)
     }
     #[inline]

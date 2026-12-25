@@ -797,9 +797,8 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 _ if arg.is_some() => fail(at, "unrecognized representation hint"),
                 "C" => r |= C, "Rust" => rust = true, "transparent" => r |= TRANSPARENT,
                 "simd" => { if a.kind == 3 { fail(at, "attribute should be applied to a struct"); } g.needs(at, crate::mac::SIMDR); r |= SIMD; }
-                "u128" | "i128" => fail(at, format!("unsupported: `repr({n})`")),
                 _ => {
-                    let x = match n { "u8" => t::U8, "u16" => t::U8 + 1, "u32" => t::U8 + 2, "u64" => t::U8 + 3, "usize" => t::USIZE, "i8" => t::I8, "i16" => t::I8 + 1, "i32" => t::I32, "i64" => t::I8 + 3, "isize" => t::ISIZE, _ => fail(at, "unrecognized representation hint") };
+                    let x = match n { "u128" => t::U128, "i128" => t::I128, "u8" => t::U8, "u16" => t::U8 + 1, "u32" => t::U8 + 2, "u64" => t::U8 + 3, "usize" => t::USIZE, "i8" => t::I8, "i16" => t::I8 + 1, "i32" => t::I32, "i64" => t::I8 + 3, "isize" => t::ISIZE, _ => fail(at, "unrecognized representation hint") };
                     if !en { fail(at, "attribute should be applied to an enum"); }
                     if r >> INT != 0 && r >> INT != x { fail(at, "conflicting representation hints"); }
                     r |= x << INT;
