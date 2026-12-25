@@ -38,4 +38,10 @@ warning: unexpected `cfg` condition name: `in_body` [unexpected_cfgs]
  --> cfgs.rs:20:11
 warning: unexpected `cfg` condition name: `in_arm` [unexpected_cfgs]
  --> cfgs.rs:21:21
+warning: unexpected `cfg` condition name: `no` [unexpected_cfgs]
+ --> cfgs.rs:26:36
+  = in the macro call at cfgs.rs:27:1
+warning: unexpected `cfg` condition name: `no` [unexpected_cfgs]
+ --> cfgs.rs:26:65
+  = in the macro call at cfgs.rs:27:1
 exit 0
