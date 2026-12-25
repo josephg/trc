@@ -2105,7 +2105,7 @@ impl<'g> Fx<'g> {
         if n > 1 && !self.saids.is_empty() { if let Some(i) = self.asked(tr, args) { return Pick::Env(i); } }
         if n != 0 { return if n == 1 { hit } else { Pick::Maybe }; }
         if g.traits[tr as usize].lang != 0 && mods(me) == 0 && me & LOCAL == 0 { if let Some((kind, r, _)) = self.flows(tr, args) { return if kind >= COR && { let l = self.pair(args).1; self.same(r, l) == 0 } { Pick::No } else { Pick::Builtin }; } }
-        if tr <= FN && !(tr <= CLONE && *g.hc && self.adt_of(me).is_some_and(|a| g.adts[a as usize].derive >> (HAND + tr) & 1 != 0)) { return if tr <= CLONE { match self.builtin(tr, me) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin } } else { match self.fn_sel(tr, me, args) { Pick::No if self.may_impl_fn(me) => self.select_impl(tr, args, me, depth), p => p } }; }
+        if tr <= FN && !(tr <= CLONE && *g.hc && self.by_hand(tr, me)) { return if tr <= CLONE { match self.builtin(tr, me) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin } } else { match self.fn_sel(tr, me, args) { Pick::No if self.may_impl_fn(me) => self.select_impl(tr, args, me, depth), p => p } }; }
         if g.is_auto(tr) {
             match self.auto(tr, args) { 0 => return Pick::No, 1 => return Pick::Maybe, _ => {} }
             let left = LEFT.take();
@@ -2256,11 +2256,17 @@ impl<'g> Fx<'g> {
             }
         }
     }
+    /// `G::by_hand` with inference variables.
+    fn by_hand(&self, tr: u32, t: Ty) -> bool {
+        let Some(a) = self.adt_of(t) else { return false };
+        let d = self.g.adts[a as usize].derive;
+        d >> (HAND + tr) & 1 != 0 && (d >> tr & 1 == 0 || { let Lt::App(_, s, n) = self.lk(t) else { return false }; (0..n).any(|i| { let x = self.sh(self.telem(t, s, i)); x == t::STR || mods(x) == 0 && matches!(self.lk_any(x), Lt::Slice(_) | Lt::Dyn(..)) }) })
+    }
     /// `G::builtin` with inference variables and parameters: 0 no, 1 maybe, 2 yes.
     pub fn builtin(&self, tr: u32, t: Ty) -> u8 {
         let t = self.sh(t);
         if mods(t) != 0 { return (self.der(t).0 != MUTREF) as u8 * 2; }
-        if *self.g.hc && self.adt_of(t).is_some_and(|a| self.g.adts[a as usize].derive >> (HAND + tr) & 1 != 0) { let t = self.norm(t, false); return if t & LOCAL != 0 { 1 } else { self.g.follows(tr, t, &self.env, 0) as u8 * 2 }; }
+        if *self.g.hc && self.by_hand(tr, t) { let t = self.norm(t, false); return if t & LOCAL != 0 { 1 } else { self.g.follows(tr, t, &self.env, 0) as u8 * 2 }; }
         let list = |s: u32, n: u32| (0..n).map(|i| self.builtin(tr, self.telem(t, s, i))).min().unwrap_or(2);
         match self.lk(t) {
             Lt::Ptr(_) => unreachable!(), Lt::Var => 1, Lt::IntVar | Lt::FloatVar => 2, Lt::Slice(_) | Lt::Dyn(..) => 0,
@@ -3506,6 +3512,7 @@ impl<'g> Fx<'g> {
                 S(mk(ADDR, l))
             }
             F(a, b) if mods(self.sh(e.ty())) == 0 => if self.wide { self.pack_ref(e) } else { F(a, b) },
+            Unit | Done if self.cmode && self.g.tok(self.p - 1) & 63 == k::IDENT && self.g.tok(self.p) & 63 != k::PATH && matches!(self.g.tok(self.p - 2), k::AND) && self.scope[(self.g.tok(self.p - 1) >> 6) as usize] != 0 && !self.of_lib() => { let d = self.memlocal(e.ty()); if let ADDR = rk(d.p) { self.b.locals[ri(d.p)].flags |= NAMED; } S(d.p) }
             Unit | Done => { let one = self.sh(e.ty()) == t::UNIT; S(self.imm(if one { 1 } else { 8 })) }
             _ => { let d = self.memlocal(e.ty()); self.put(d, e); S(d.p) }
         }
@@ -4232,6 +4239,8 @@ impl<'g> Fx<'g> {
                 if raw && !self.raw_place(q) { fail(q, "cannot take address of a temporary"); }
                 let e = if m && self.on() { self.own(e) } else { e };
                 if self.pk && !raw { self.aligned(e); }
+                // A place that is lent is not read.
+                if self.cmode && self.g.tok(self.p - 2) == k::DOT { if let Some(i) = self.b.insts.last_mut().filter(|i| i.op == op::TRAP && i.x == 2) { *i = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }; } }
                 if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
                 if raw && !self.is_place(e) && e.v() != Unit && self.sh(e.ty()) != t::NEVER { self.p = q; self.err("cannot take address of a temporary"); }
                 let v = if raw { self.addr_of0(e) } else { self.addr_of(e) };
@@ -4552,6 +4561,12 @@ impl<'g> Fx<'g> {
         self.untold(ty, self.p);
         let m = format!("no field `{}` on type `{}`", if idx { name.to_string() } else { self.g.name(name).to_string() }, self.tn(ty)); self.err(m)
     }
+    /// In a constant: a value of type `ty` is made of something else. If there are none, that is an error as it runs.
+    #[cold]
+    pub(super) fn never_read(&mut self, ty: Ty) {
+        let ty = self.sh(ty);
+        if !self.dead && !self.of_lib() && self.conc(ty) && mods(ty) == 0 && self.g.lx(ty).un { self.raw(op::TRAP, 2, 0, 0, 0); }
+    }
     /// Field `fi` of the union of type `ty` at `p + off`. To read it is unsafe, not to assign to it or to a field of it, nor to take its raw address.
     #[cold]
     fn union_field(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> E {
@@ -4563,6 +4578,7 @@ impl<'g> Fx<'g> {
         // Only what is written, or a variable, counts as the union itself, not what a reference or box leads to.
         let direct = self.behind != tk + 1;
         self.ufld.0 = if direct { self.p } else { 0 };
+        if self.cmode && !matches!(self.t(), k::EQ | k::DOT) { self.never_read(ty); }
         if self.uns { return e; }
         self.see_field(&self.g.fields[fi as usize], tk);
         let g = self.g;
@@ -5015,14 +5031,14 @@ impl<'g> Fx<'g> {
         if let Some(l) = &mut self.lnt { l.call(self.g, f, self.p - 1); self.advise_call(f, fun, gv); }
         if fun.inl & crate::inline::LOOK != 0 { self.looked(fun, base, gv); }
         if (f as u32) < NBF || fun.tr == DROP + 1 && !(if self.g.in_core(self.module) { self.trown == DROP } else { self.of_lib() }) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
-        if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return if fun.intr == intr::TRANSMUTE && self.ub { self.enum_ok(e, ND, gv) } else { e }; } if fun.body == 0 && !self.has_simd(fun) { return self.no_body(fun, ret, base); } }
+        if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return if fun.intr == intr::TRANSMUTE && (self.ub || self.cmode) { self.enum_ok(e, ND, gv) } else { e }; } if fun.body == 0 && !self.has_simd(fun) { return self.no_body(fun, ret, base); } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let how = if fun.cabi { self.g.no_custom(fun, self.p - 1); CCALL | self.c_open(fun) as u32 | self.c_fats(fun, base, ret, gv) } else if fun.intr == intr::OTHER && self.g.in_vectors(fun) { SIMDC | self.level() } else { 0 };
         // Which fn of a trait it is may only be known later.
         let track = self.g.loud && (fun.track || fun.tr != 0 && fun.tr & IMPLF == 0);
         let e = self.emit_call(target, ret, base, dst, how);
         if track { let i = self.last_call; self.tell_at(i, if fun.track { pn::CALL } else { pn::MAY }); }
-        if fun.intr == intr::TRANSMUTE && self.ub { return self.enum_ok(e, dst, gv); }
+        if fun.intr == intr::TRANSMUTE && (self.ub || self.cmode) { return self.enum_ok(e, dst, gv); }
         e
     }
     /// Gets a call of the C fn `fun` ready, for which a pointer of two words is a struct. Returns 2 if the result is one.
@@ -7014,6 +7030,7 @@ impl<'g> Fx<'g> {
         if self.t() & 63 != k::LC { self.err("expected `{`"); }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
+        if e.ty() & LOCAL != 0 { self.pats_ahead(e, end); }
         let mut m = self.merge(want, dst);
         // As in `if_`.
         if m.want == NONE && want != NONE && self.is_var(want) && self.hint(want, 0) == NONE { m.hint = NONE; }
@@ -7130,6 +7147,49 @@ impl<'g> Fx<'g> {
         self.div = div | all;
         self.bind(m.out);
         self.merged(m, dst)
+    }
+    /// Something in the type of `e`, matched with the arms up to `end`, is open, and an arm has a guard: the patterns behind it may tell what the guard asks for.
+    #[inline(never)]
+    fn pats_ahead(&mut self, e: E, end: u32) {
+        if !self.any_open(e.ty()) || !(self.p..end).any(|q| self.g.tok(q) == kw(s::IF)) { return; }
+        let old = (self.p, self.dead, self.undo.len(), self.pn.len(), self.pends());
+        let (lnt, mut guards) = (self.lnt.take(), false);
+        // What this makes is dropped.
+        let (n, x, bs) = (self.pos(), self.b.extra.len(), self.block_start);
+        self.tl.quiet += 1;
+        while self.p < end && self.any_open(e.ty()) {
+            if self.t() == k::HASH { if self.peek(1) == k::BANG { self.p = crate::collect::inner(self.g, self.p).0; continue; } self.p = self.g.present(self.p, end, |q| self.g.skip_arm(q, end)); continue; }
+            let next = self.g.skip_arm(self.p, end);
+            // Behind the first guard, and it: those before it are read as ever.
+            guards = guards || self.g.tok(self.g.skip_alts(self.p)) == kw(s::IF);
+            if guards {
+                self.dead = true;
+                let f = self.label();
+                self.bind_base = old.2;
+                self.tagc = NOTAG;
+                self.pattern(e, 0, f);
+                self.pn.truncate(old.3); self.unpend(old.4);
+                self.pop_scope(old.2);
+            }
+            self.p = next;
+        }
+        self.tl.quiet -= 1;
+        self.lnt = lnt;
+        self.tagc = NOTAG;
+        if self.pos() != n {
+            if !self.raws.is_empty() || !self.unal.is_empty() { self.cut_notes(n); }
+            self.b.cut(n); self.again_due(); self.b.extra.truncate(x); self.block_start = bs;
+            (self.last_call, self.last_side) = (self.last_call.min(n), self.last_side.min(n));
+            if self.incl { self.trim(n); }
+        }
+        (self.p, self.dead) = (old.0, old.1);
+    }
+    /// Is there something in `t` of which nothing is known? A number whose size is open is not.
+    fn any_open(&self, t: Ty) -> bool {
+        let t = self.sh(t);
+        if t & LOCAL == 0 { return false; }
+        if mods(t) != 0 { return self.any_open(self.der(t).1); }
+        match self.lk(t) { Lt::Var => true, Lt::App(_, a, n) | Lt::Tuple(a, n) => (0..n).any(|i| self.any_open(self.telem(t, a, i))), Lt::Array(e, _) | Lt::Slice(e) => self.any_open(e), _ => false }
     }
     /// Is it known that `t` is neither `()` nor `!`?
     #[inline]

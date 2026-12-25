@@ -143,8 +143,10 @@ pub fn method(g: &G, f: &Func) {
     let close = f.sig + (g.tok(f.sig) >> 6);
     let stop = (close..mine.end).find(|q| g.tok(*q) == kw(s::WHERE)).unwrap_or(mine.end);
     let mut types = parts(g, f.sig + 1, close);
-    types.push((close + 1, stop));
-    stricter(g, im, mine, Item::func(g, tf), types, g.bounds.slice(tf.b0 as usize, tf.nb as usize));
+    // What an `impl Trait` of the trait hides is not known to who calls it.
+    let theirs = Item::func(g, tf);
+    if !(tf.sig + (g.tok(tf.sig) >> 6)..theirs.end).any(|q| g.tok(q) == kw(s::IMPL)) { types.push((close + 1, stop)); }
+    stricter(g, im, mine, theirs, types, g.bounds.slice(tf.b0 as usize, tf.nb as usize));
 }
 /// The associated type of impl `im` whose name is before `at`.
 #[cold]

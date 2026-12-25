@@ -34,7 +34,7 @@ impl Fx<'_> {
     }
     /// Rejects arguments `l` of associated type `x` that have no size and need one.
     fn own_sized(&mut self, x: &AType, l: &[Ty], tk: u32, at: u32) {
-        let bad = |t: &Ty| { let t = self.sh(*t); t & LOCAL == 0 && self.g.no_size(t) };
+        let bad = |t: &Ty| { let t = self.sh(*t); t & LOCAL == 0 && self.g.no_size(t) || self.inbody && self.may_open(t) && !self.g.asks_size(t, &self.env) };
         if let Some(i) = l.iter().position(bad) { if self.own_open(x) >> i & 1 == 0 && !self.binds_life(at) { self.no_size_here(l[i], tk); } }
     }
     /// Is a lifetime in the arguments from `at` on one of a `for<..>` before them? rustc does not look at the bounds then.
