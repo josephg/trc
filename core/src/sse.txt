@@ -67,6 +67,10 @@ x86.sse2.packsswb.128 vv>v . 0 660f63c1
 x86.sse2.packssdw.128 vv>v . 0 660f6bc1
 x86.sse2.packuswb.128 vv>v . 0 660f67c1
 x86.sse2.cvtsd2ss vv>v . 0 f20f5ac1
+x86.sse2.pavg.b vv>v . 0 660fe0c1
+x86.sse2.pavg.w vv>v . 0 660fe3c1
+x86.sse2.pmulh.w vv>v . 0 660fe5c1
+x86.sse2.pmulhu.w vv>v . 0 660fe4c1
 x86.ssse3.pshuf.b.128 vv>v . 0 660f3800c1
 x86.ssse3.pmadd.ub.sw.128 vv>v . 0 660f3804c1
 x86.ssse3.pmul.hr.sw.128 vv>v . 0 660f380bc1
@@ -97,6 +101,10 @@ x86.avx2.packssdw vv>v . 0y c5fd6bc1
 x86.avx2.packuswb vv>v . 0y c5fd67c1
 x86.avx2.packusdw vv>v . 0y c4e27d2bc1
 x86.avx2.psad.bw vv>v . 0y c5fdf6c1
+x86.avx2.pavg.b vv>v . 0y c5fde0c1
+x86.avx2.pavg.w vv>v . 0y c5fde3c1
+x86.avx2.pmulh.w vv>v . 0y c5fde5c1
+x86.avx2.pmulhu.w vv>v . 0y c5fde4c1
 x86.avx2.psign.b vv>v . 0y c4e27d08c1
 x86.avx2.psign.w vv>v . 0y c4e27d09c1
 x86.avx2.psign.d vv>v . 0y c4e27d0ac1

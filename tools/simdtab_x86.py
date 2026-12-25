@@ -160,10 +160,10 @@ def op(n):
     p = [x for x in n.split('.')[1:] if x not in ('128', '256')]
     return ''.join(p)
 two = lambda n: f'{op(n)} 0 1'; one = lambda n: f'={op(n)} 0 0'; num = lambda n: f'{op(n)} 0 1 II'
-llvm('sse.min.ss sse.min.ps sse.max.ss sse.max.ps sse2.max.sd sse2.max.pd sse2.min.sd sse2.min.pd sse2.pmadd.wd sse2.psad.bw sse2.psll.w sse2.psll.d sse2.psll.q sse2.psra.w sse2.psra.d sse2.psrl.w sse2.psrl.d sse2.psrl.q sse2.packsswb.128 sse2.packssdw.128 sse2.packuswb.128 sse2.cvtsd2ss '
+llvm('sse.min.ss sse.min.ps sse.max.ss sse.max.ps sse2.max.sd sse2.max.pd sse2.min.sd sse2.min.pd sse2.pmadd.wd sse2.psad.bw sse2.psll.w sse2.psll.d sse2.psll.q sse2.psra.w sse2.psra.d sse2.psrl.w sse2.psrl.d sse2.psrl.q sse2.packsswb.128 sse2.packssdw.128 sse2.packuswb.128 sse2.cvtsd2ss sse2.pavg.b sse2.pavg.w sse2.pmulh.w sse2.pmulhu.w '
      'ssse3.pshuf.b.128 ssse3.pmadd.ub.sw.128 ssse3.pmul.hr.sw.128 ssse3.psign.b.128 ssse3.psign.w.128 ssse3.psign.d.128 sse41.packusdw aesni.aesdec aesni.aesdeclast aesni.aesenc aesni.aesenclast', 'vv>v', lambda n: two(n).replace('pmaddubsw', 'pmaddubsw'))
 llvm('sha1msg1 sha1msg2 sha1nexte sha256msg1 sha256msg2', 'vv>v', lambda n: f'{n} 0 1'); llvm('sha1rnds4', 'vvi>v', 'sha1rnds4 0 1 II'); llvm('sha256rnds2', 'vvv>v', '=movaps 3 0; =movaps 0 2; !sha256rnds2 xmm3, xmm1, xmm0; =movaps 0 3')
-llvm('avx.min.ps.256 avx.max.ps.256 avx.min.pd.256 avx.max.pd.256 avx2.pmadd.wd avx2.pmadd.ub.sw avx2.pmul.hr.sw avx2.packsswb avx2.packssdw avx2.packuswb avx2.packusdw avx2.psad.bw avx2.psign.b avx2.psign.w avx2.psign.d avx2.psllv.d.256 avx2.psllv.q.256 avx2.psrav.d.256 avx2.psrlv.d.256 avx2.psrlv.q.256 avx2.pshuf.b aesni.aesenc.256 aesni.aesenclast.256 aesni.aesdec.256 aesni.aesdeclast.256', 'vv>v', two, 2)
+llvm('avx.min.ps.256 avx.max.ps.256 avx.min.pd.256 avx.max.pd.256 avx2.pmadd.wd avx2.pmadd.ub.sw avx2.pmul.hr.sw avx2.packsswb avx2.packssdw avx2.packuswb avx2.packusdw avx2.psad.bw avx2.pavg.b avx2.pavg.w avx2.pmulh.w avx2.pmulhu.w avx2.psign.b avx2.psign.w avx2.psign.d avx2.psllv.d.256 avx2.psllv.q.256 avx2.psrav.d.256 avx2.psrlv.d.256 avx2.psrlv.q.256 avx2.pshuf.b aesni.aesenc.256 aesni.aesenclast.256 aesni.aesdec.256 aesni.aesdeclast.256', 'vv>v', two, 2)
 llvm('avx2.psllv.d avx2.psllv.q avx2.psrav.d avx2.psrlv.d avx2.psrlv.q', 'vv>v', two, 1)
 llvm('avx2.psll.w avx2.psll.d avx2.psll.q avx2.psra.w avx2.psra.d avx2.psrl.w avx2.psrl.d avx2.psrl.q', 'vv>v', lambda n: f'!v{op(n)} ymm0, ymm0, xmm1', 2)
 llvm('avx2.permd avx2.permps', 'vv>v', lambda n: f'!v{op(n)} ymm0, ymm1, ymm0', 2)

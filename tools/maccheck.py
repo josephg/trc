@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a batch must pass on this Mac, besides tools/check.sh on Linux: real crates with their trees, and three fuzzers.
+"""What a batch must pass on this Mac, besides tools/check.sh on Linux: real crates with their trees, and four fuzzers.
 
     tools/maccheck.py [TREE]      default: this worktree; about ten minutes
 
@@ -23,6 +23,7 @@ def steps(compiler):
     return [
         ("trees of real crates", ["python3", "tools/realcrates.py", compiler, "--trees", "-j", "4"], False),
         ("latefuzz -g", ["python3", "tools/latefuzz.py", compiler, "-j", "4", "-n", "100", "-s", SEED, "-g"], True),
+        ("simdfuzz", ["python3", "tools/simdfuzz.py", "--cc", compiler, "-n", "1500", "-s", "1"], True),
         ("placefuzz", ["python3", "tools/placefuzz.py", "--cc", compiler, "-j", "4", "-n", "40", "-s", SEED], True),
     ]
 
