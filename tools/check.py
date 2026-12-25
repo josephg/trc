@@ -205,6 +205,7 @@ class Steps:
         self.code_of_images()
         self.libraries()
         self.single_scripts()
+        self.fuzzers()
 
     def add(self, name, command, **environment):
         self.list.append((name, command, environment))
