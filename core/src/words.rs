@@ -68,6 +68,7 @@ impl Reader<'_> {
                 let e = close(g, body);
                 self.defined.push(q + 2);
                 for p in q + 2..e { if matches!(g.tok(p) & 63, k::IDENT | k::MACID | k::LIFE) { self.keyword(p, old, true); } }
+                if old < "2021" { for p in body + 1..e { if self.before_or(p, e) { self.say(p, l::rust_2021_incompatible_or_patterns, "the meaning of the `pat` fragment specifier is changing in Rust 2021, which may affect this macro".into()); } } }
                 q = e;
             } else if t & 63 == k::MACID && n == k::BANG {
                 let p = collect::call_group(g, q);
@@ -91,6 +92,19 @@ impl Reader<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Is there a `$x:pat` at `q` that a `|` may follow? Since 2021 this is part of the pattern.
+    fn before_or(&self, q: u32, end: u32) -> bool {
+        let g = self.g;
+        let is_pat = g.tok(q) == odd::DOLLAR && g.tok(q + 2) == k::COLON && g.tok(q + 3) & 63 == k::IDENT && g.name(g.tok(q + 3) >> 6) == "pat";
+        if !is_pat { return false; }
+        let mut p = q + 4;
+        while p < end && g.tok(p) & 63 == k::RP {
+            p += 1;
+            if matches!(g.tok(p), k::PLUS | k::STAR | odd::QUEST) { p += 1; }
+        }
+        p < end && g.tok(p) == k::OR
     }
 
     /// An `extern` at `q`.

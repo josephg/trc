@@ -128,13 +128,20 @@ pub struct Drops {
     test: (u32, u32, u32),
     /// How high the stack was after the last condition, without what its pattern binds.
     pub scr: usize,
+    /// How high it was after the expression of the last `let` in a condition.
+    pub temps: usize,
     /// Before a pattern is read: nothing after its last alternative can fail.
     pub top: bool,
     pub(super) roots: Vec<(u32, u32)>, // in a closure: variables of enclosing bodies and their paths
     /// How to get from the variable to the path of each captured value.
     pub chains: Vec<Vec<(u32, Ty)>>,
 }
-impl Drops { /** The values that are due, and their places if it is not certain that they are used. */ pub fn owed(&self) -> impl Iterator<Item = (Ty, V)> + '_ { self.sch.iter().filter(|s| s.ty != NONE).map(|s| (s.ty, if s.own == Own::Part { Unit } else { L(s.p, s.off) })) } }
+impl Drops {
+    /// The types of the temporaries that the last `let` in a condition left on top of the first `due` values.
+    pub(super) fn temporaries(&self, due: usize) -> impl Iterator<Item = Ty> + '_ { self.sch.iter().take(self.temps).skip(due).map(|s| s.ty).filter(|t| *t != NONE) }
+    /// The values that are due, and their places if it is not certain that they are used.
+    pub fn owed(&self) -> impl Iterator<Item = (Ty, V)> + '_ { self.sch.iter().filter(|s| s.ty != NONE).map(|s| (s.ty, if s.own == Own::Part { Unit } else { L(s.p, s.off) })) }
+}
 /// `Drops::tail` in the last expression of a labelled block before edition 2024.
 pub const LABT: u32 = 1 << 30;
 const LIVE_IN: u32 = 1; // `Path::fld` of a root: there from the start

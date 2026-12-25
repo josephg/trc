@@ -985,7 +985,7 @@ impl Vm<'_> {
         let g: &'static G = unsafe { &*(self.g as *const G) };
         if f & CLOF != 0 {
             let x = &g.clos[(f & !CLOF) as usize];
-            if g.tok(x.tok) != kw(s::CONST) && !routine(g, x.tok) { self.bad("cannot call non-const closure in constants"); }
+            if !x.konst && !routine(g, x.tok) { self.bad("cannot call non-const closure in constants"); }
             let mut own = Box::new(Own::default());
             let ir = unsafe { &*g.clo_ir(f & !CLOF, &mut None) }.instance(g, args, unsafe { &mut *(&mut *own as *mut Own) });
             let c = std::rc::Rc::new((Code::new(g, ir), own));
