@@ -514,7 +514,9 @@ class Fuzzer:
         if got == want:
             return "ok changed" if crates[0].name == "fz_helpers" else "ok", ""
         rustc = self.rustc_output(crates, directory, levels)
-        if got in (rustc, self.rustc_output(crates, directory, levels, RUSTC_KEEPS, "rustc_keeps")):
+        # The libc of rustc for WASI keeps what `putchar` writes, and an abort loses it.
+        lost = "wasm" in (self.args.target or "") and rustc[0] == got[0] == 101 and got[1].startswith(rustc[1])
+        if lost or got in (rustc, self.rustc_output(crates, directory, levels, RUSTC_KEEPS, "rustc_keeps")):
             return "rustc differs too", f"{want} {rustc}"
         return "FAIL", f"one file: {want[0]} {want[1][:60]}, split: {got[0]} {got[1][:60]}, rustc's: {str(rustc)[:80]}"
 

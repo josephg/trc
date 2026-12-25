@@ -276,7 +276,7 @@ class Steps:
             for folder in ("crates", "crates_err"):
                 command = f"python3 tests/crates.py tests/{folder} -j {self.jobs} --target {target} {self.compiler}"
                 self.add(f"{folder}{name}", command)
-            self.add(f"split{name}", f"python3 tools/split.py {self.compiler} --target {target} -j {self.jobs} {shlex.join(tests)}")
+            self.add(f"split{name}", f"python3 tools/split.py {self.compiler} --target {target} -j {self.jobs} {shlex.join(tests)}", limit=False)
         self.add("procmac", f"python3 tests/procmac.py {self.compiler}")
         self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.compiler} -n 150 -j {self.jobs}")
         # Those whose sources are in the registry of cargo.

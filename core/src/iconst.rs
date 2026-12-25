@@ -129,13 +129,24 @@ impl Fx<'_> {
             _ => false,
         }
     }
-    /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0` and `T::LIST[1..]`?
-    fn in_const(&self, mut q: u32) -> bool {
+    /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0` and `T::LIST[1..]`? Or one of a list, `([1, 2][i])`?
+    fn in_const(&mut self, mut q: u32) -> bool {
         let g = self.g;
         let mut open = 0;
         while matches!(g.tok(q) & 63, k::LP | k::NTO) { (q, open) = (q + 1, open + 1); }
-        let Some(&(_, end)) = self.tl.consts.iter().rev().find(|c| c.0 == q) else { return false };
-        q = end;
+        let end = self.tl.consts.iter().rev().find(|c| c.0 == q).map(|c| c.1);
+        q = match end {
+            Some(end) => end,
+            None if open > 0 && g.tok(q) & 63 == k::LB => {
+                let p = self.p;
+                self.unsure = false;
+                let r = self.ahead(|s| s.prom_primary(q));
+                self.p = p;
+                let Some(end) = r else { return false };
+                end
+            }
+            None => return false,
+        };
         loop {
             q = match g.tok(q) & 63 {
                 k::RP | k::NTC if open > 0 => { open -= 1; q + 1 }
@@ -384,7 +395,7 @@ impl Fx<'_> {
         // A name in a text with `{name}` counts, too.
         let taken = |s: &Self, q: u32| match g.tok(q) & 63 {
             k::IDENT | k::KW => { let n = g.tok(q) >> 6; g.tok(q - 1) != k::DOT && g.tok(q + 1) != k::PATH && s.var_at(q, n) != 0 && !own(n) }
-            k::STR => String::from_utf8_lossy(g.lit(g.tok(q) >> 6)).split('{').skip(1).any(|x| {
+            k::STR => g.lit_str(q).split('{').skip(1).any(|x| {
                 let x = &x[..x.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(x.len())];
                 g.syms.find(x).is_some_and(|n| s.scope.get(n as usize).is_some_and(|v| *v != 0) && !own(n))
             }),

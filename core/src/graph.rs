@@ -816,7 +816,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             if matches!(x.what, Do::Note | Do::Dead) || x.what == Do::Look && self.nothing_read(x.node) { continue; }
             let root = &self.nodes[self.nodes[x.node as usize].root as usize];
             if !matches!(root.el, El::Var(_)) || root.own >= gr.id { continue; }
-            let how = match x.what { Do::Let | Do::Live => continue, _ if gr.mv || gr.asy && root.own == self.gr.id => 2, Do::Move => 2, Do::Mut | Do::Set => 1, _ => 0 };
+            let how = match x.what { Do::Let | Do::Live => continue, _ if gr.mv || gr.asy && root.own == self.gr.id => 2, Do::Move => 2, Do::Mut | Do::Set if !self.behind_raw(x.node) => 1, _ => 0 };
             let n = self.captured(x.node, how == 2, whole);
             if how == 1 && self.frozen(x.node).is_some_and(|w| w != n && self.is_in(w, n)) { gr.behind.push(x.node); }
             match l.iter_mut().find(|y| y.0 == n) { Some(y) => y.1 = y.1.max(how), None => l.push((n, how)) }
@@ -850,6 +850,15 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub(super) fn is_in(&self, mut n: u32, up: u32) -> bool {
         while n != up && n != NONE { n = self.nodes[n as usize].par; }
         n != NONE
+    }
+    /// Does the way to `n` lead through a raw pointer? That is only read by whoever changes the place.
+    fn behind_raw(&self, mut n: u32) -> bool {
+        while self.nodes[n as usize].par != NONE {
+            let (x, up) = (&self.nodes[n as usize], self.ty(self.nodes[n as usize].par));
+            if x.el == El::Deref && up != NONE && mods(up) != 0 && self.g.deref(up).0 > MUTREF { return true; }
+            n = x.par;
+        }
+        false
     }
     /// As much of the way to `n` as a closure captures.
     pub(super) fn captured(&mut self, n: u32, value: bool, whole: bool) -> u32 {

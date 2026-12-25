@@ -823,6 +823,8 @@ impl Fx<'_> {
         let mut all = |l: &[u32], y: u32| for x in l {
             match slot(*x) { Slot::Region(BOUND | UNKNOWN | STATIC) => {} Slot::Region(x) => out.push((x, y)), Slot::Param(i) => types.push((t::PARAM0 + i, y)), Slot::Proj(i) => types.push((tys.get(i as usize).copied().unwrap_or(NONE), y)) }
         };
+        // An `impl Trait` that says how long it lives asks nothing of what it captures, and what one that does not would ask is not to be assumed.
+        if mods(t) != 0 && matches!(self.g.tys[(o.parts[0] & BASE) as usize], Tk::Proj(it, _) if mods(o.parts[0]) == 0 && self.g.opaque(it)) { return; }
         if mods(t) != 0 { if let ([y], true) = (own, !matches!(own, [BOUND])) { all(parts[0], *y); } return; }
         // What the trait asks of its arguments is not read.
         if matches!(self.g.tys[(t & BASE) as usize], Tk::Dyn(..)) && own.len() > 1 { return parts.iter().for_each(|p| all(p, UNKNOWN)); }
