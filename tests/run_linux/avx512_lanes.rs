@@ -1,0 +1,29 @@
+// Instructions of AVX-512 that do the same in each lane of 16 bytes.
+#[cfg(target_arch = "x86_64")]
+mod x {
+    use std::arch::x86_64::*;
+    type L = [[u64; 2]; 4];
+    #[target_feature(enable = "avx512f,vpclmulqdq,vaes,pclmulqdq,aes")]
+    fn all(a: &L, b: &L) -> [(L, L); 4] {
+        let load = |l: &L| unsafe { _mm512_loadu_si512(l.as_ptr().cast()) };
+        let store = |v: __m512i| { let mut l = L::default(); unsafe { _mm512_storeu_si512(l.as_mut_ptr().cast(), v) }; l };
+        let one = |f: fn(__m128i, __m128i) -> __m128i| { let mut l = L::default(); for i in 0..4 { unsafe { _mm_storeu_si128(l[i].as_mut_ptr().cast(), f(_mm_loadu_si128(a[i].as_ptr().cast()), _mm_loadu_si128(b[i].as_ptr().cast()))) } } l };
+        let (x, y) = (load(a), load(b));
+        [
+            (store(_mm512_clmulepi64_epi128::<0x10>(x, y)), one(|x, y| unsafe { _mm_clmulepi64_si128::<0x10>(x, y) })),
+            (store(_mm512_clmulepi64_epi128::<0>(_mm512_clmulepi64_epi128::<0x11>(x, y), y)), one(|x, y| unsafe { _mm_clmulepi64_si128::<0>(_mm_clmulepi64_si128::<0x11>(x, y), y) })),
+            (store(_mm512_aesenc_epi128(x, y)), one(|x, y| unsafe { _mm_aesenc_si128(x, y) })),
+            (store(_mm512_aesdeclast_epi128(x, y)), one(|x, y| unsafe { _mm_aesdeclast_si128(x, y) })),
+        ]
+    }
+    pub fn show() {
+        if !["avx512f", "vpclmulqdq", "vaes"].iter().zip([is_x86_feature_detected!("avx512f"), is_x86_feature_detected!("vpclmulqdq"), is_x86_feature_detected!("vaes")]).all(|x| x.1) { return; }
+        let (mut a, mut b, mut n) = (L::default(), L::default(), 1u64);
+        for x in a.iter_mut().chain(&mut b).flatten() { n = n.wrapping_mul(0x5851f42d4c957f2d).wrapping_add(0x14057b7ef767814f); *x = n; }
+        for (all, lanes) in unsafe { super::x::all(&a, &b) } { assert!(all == lanes, "{all:x?} {lanes:x?}"); assert!(all[0] != all[1]); }
+    }
+}
+#[cfg(target_arch = "x86_64")]
+fn main() { x::show(); println!("ok"); }
+#[cfg(not(target_arch = "x86_64"))]
+fn main() { println!("ok"); }

@@ -74,7 +74,7 @@ impl Fx<'_> {
                             let mut s = vec![];
                             let q = self.p;
                             self.p = self.x.piece(self.p, false, &mut s);
-                            if !matches!(&s[..], b"C" | b"system" | b"efiapi" | b"aapcs") { fail(q, "invalid ABI for `clobber_abi`"); }
+                            if !(matches!(&s[..], b"C" | b"system" | b"efiapi") || matches!(&s[..], b"win64" | b"sysv64") && g.target.arch == crate::target::Arch::X64) { fail(q, "invalid ABI for `clobber_abi`"); }
                             abi = true;
                         }
                         if self.p != e { self.want(k::COMMA, "`,`"); }
@@ -238,7 +238,7 @@ impl Fx<'_> {
     }
     fn asm_place(&self, e: E, q: u32) { if !matches!(e.v(), Var(_) | L(..)) && !(matches!(e.v(), F(..)) && self.is_fat(e.ty())) && self.sh(e.ty()) != t::NEVER { fail(q, "invalid asm output"); } }
     /// May `a` go in and `b` come out of one register?
-    fn asm_like(&self, a: Ty, b: Ty) -> bool { let f = |t: Ty| if mods(t) != 0 || matches!(self.g.tys[t as usize], Tk::FnPtr(_)) || t == t::USIZE || t == t::ISIZE { t::USIZE } else { t }; (a | b) & LOCAL != 0 || a == b || f(a) == f(b) || { let n = |t: Ty| self.g.layout(t); f(a) == t::USIZE && f(b) == t::USIZE || is_int(a) && is_int(b) && n(a).size == n(b).size } }
+    fn asm_like(&self, a: Ty, b: Ty) -> bool { let f = |t: Ty| if mods(t) != 0 || matches!(self.g.tys[t as usize], Tk::FnPtr(_, _)) || t == t::USIZE || t == t::ISIZE { t::USIZE } else { t }; (a | b) & LOCAL != 0 || a == b || f(a) == f(b) || { let n = |t: Ty| self.g.layout(t); f(a) == t::USIZE && f(b) == t::USIZE || is_int(a) && is_int(b) && n(a).size == n(b).size } }
     /// The type of an operand, if it may be one. It may be known only at the end of the body.
     fn asm_type(&mut self, t: Ty, c: Class, q: u32, input: bool) -> Ty {
         let ty = self.norm(t, false);
@@ -260,7 +260,7 @@ impl Fx<'_> {
         let mut x = ty;
         if let Tk::App(a, l, _) = g.tys[(x & BASE) as usize] { if mods(x) == 0 && a == g.lang[La::MAYBE_UNINIT as usize] { x = g.tylist[l as usize]; } }
         let v = g.vector(x);
-        let ok = if mods(x) != 0 { !g.is_fat(x) && (input || matches!(g.deref(x).0, CPTR | MPTR)) } else { is_int(x) || matches!(x, t::F32 | t::F64) || v.is_some() || matches!(g.tys[x as usize], Tk::FnPtr(_)) };
+        let ok = if mods(x) != 0 { !g.is_fat(x) && (input || matches!(g.deref(x).0, CPTR | MPTR)) } else { is_int(x) || matches!(x, t::F32 | t::F64) || v.is_some() || matches!(g.tys[x as usize], Tk::FnPtr(_, _)) };
         if !ok { fail(q, format!("cannot use value of type `{}` for inline assembly", g.tyname(ty))); }
         let z = g.layout(x).size;
         let x86 = g.target.arch == Arch::X64;

@@ -18,7 +18,7 @@ fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
         op::COPY | op::FILL => { let e = &mut extra[x.a as usize..]; f(&mut e[0]); f(&mut e[2]); }
         op::CALL | op::CALLG => { let e = &mut extra[x.b as usize..]; let n = (e[0] & NARGS) as usize; if e[1] != NOREF { f(&mut e[1]); } for r in &mut e[2..2 + n] { f(r); } }
         op::ACAS => { f(&mut x.a); let e = &mut extra[x.b as usize..]; f(&mut e[0]); f(&mut e[1]); }
-        op::RET2 | op::LABEL | op::JMP | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::TRAP | op::NOP | op::FCONST | op::FENCE | op::DSET | op::YIELD | op::INITP | op::MOVEP | op::VARP => {}
+        op::RET2 | op::LABEL | op::JMP | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::THREAD | op::TRAP | op::NOP | op::FCONST | op::FENCE | op::DSET | op::YIELD | op::INITP | op::MOVEP | op::VARP => {}
         // A new one must be in a list here.
         o => unreachable!("operands of {}", OPS[o as usize]),
     }
@@ -126,7 +126,8 @@ impl Fx<'_> {
             s.coro.end = s.p + (s.t() >> 6);
             let ends = kind == GENR || kind == AGEN;
             if ends { s.coro.none = s.label(); s.b.labels[s.coro.none as usize].refs = 1; }
-            let e = if asy.is_none() && kind < COR { s.block(out, ND) } else {
+            let simple = asy.is_none() && kind < COR;
+            let e = if simple { s.block(out, ND) } else {
                 // With a return type its body is a block, and what follows that belongs to the closure.
                 let past = s.past_closure((tk..).find(|q| matches!(s.g.tok(*q), k::OR | k::OROR)).unwrap());
                 s.coro.end = if past != 0 { past } else { s.expr_end() };
@@ -135,7 +136,11 @@ impl Fx<'_> {
             };
             // As in `closure_with`: the target of the jump is not dead.
             let e = if let J(..) = e.v() { s.rv(e) } else { e };
+            // If it does not fit, that is an error of the tail.
+            let p = s.p;
+            if simple { s.p = s.tail; }
             if !s.dead { s.ret_(e); } else { s.coerce(e, out); }
+            s.p = p;
             if ends { let l = s.coro.none; s.bind(l); let div = s.div; s.unowing(|s| s.ready(STOP, None)); (s.dead, s.div) = (true, div); }
             Self::never()
         });

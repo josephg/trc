@@ -59,6 +59,7 @@ impl Scan<'_> {
                 k::HASH if g.tok(q + 1) & 63 == k::LB => {
                     if let Some(e) = crate::lint::cut_out(g, q, around.last().unwrap().1) { q = e.max(q + 1); continue; }
                 }
+                k::LC if q >= inside && crate::lint::hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LC => around.push((q, close(g, q))),
                 k::IDENT | k::MACID => {
                     self.name(t >> 6, q);

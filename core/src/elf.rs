@@ -28,6 +28,8 @@ const fn count(t: &str) -> usize { let (t, mut n, mut i) = (t.as_bytes(), 0, 0);
 const fn lines<const N: usize>(t: &str) -> [u32; N] { let (t, mut l, mut n, mut i) = (t.as_bytes(), [0; N], 0, 0); while i < t.len() { if t[i] == b'\n' { l[n] = i as u32 + 1; n += 1; } i += 1; } l }
 /// File and version of a name. `None` if it is newer than the table or not of the system's libraries: then any library that the program has at the start will do.
 /// `list`: that table, for FreeBSD 14.4 by tools/fbsd.py.
+/// Does the C library of the system have `name`? Most who import it are in std, which linkers find behind the static libraries: so it takes no object file out of one of these.
+pub fn of_system(g: &G, name: &str) -> bool { match g.target.os { "linux" => version(&GLIBC, name).is_some(), "freebsd" => version(&FBSD, name).is_some(), _ => false } }
 fn version(list: &'static Names, name: &str) -> Option<(&'static str, &'static str)> {
     let s = list.text.as_bytes();
     let (mut lo, mut hi) = (0, list.lines.len() - 1);
@@ -69,7 +71,7 @@ const AROUND: usize = 96;
 /// The numbers of the sections `.dynsym` and `.dynstr`.
 const DYNSYM: u64 = 8; const DYNSTR: u64 = 9;
 /// Every part that is loaded has a section: `strip` leaves out what has none.
-const SECTIONS: &[u8] = b"\0.text\0.rodata\0.got\0.dynamic\0.data\0.bss\0.interp\0.dynsym\0.dynstr\0.rela.dyn\0.gnu.version_r\0.gnu.version\0.note.tag\0.hash\0.eh_frame_hdr\0.eh_frame\0.gcc_except_table\0.symtab\0.strtab\0.shstrtab\0"; const DEBUG: &[u8] = b".debug_abbrev\0.debug_info\0.debug_line\0.debug_str\0";
+const SECTIONS: &[u8] = b"\0.text\0.rodata\0.got\0.dynamic\0.data\0.bss\0.interp\0.dynsym\0.dynstr\0.rela.dyn\0.gnu.version_r\0.gnu.version\0.note.tag\0.hash\0.eh_frame_hdr\0.eh_frame\0.gcc_except_table\0.tdata\0.tbss\0.symtab\0.strtab\0.shstrtab\0"; const DEBUG: &[u8] = b".debug_abbrev\0.debug_info\0.debug_line\0.debug_str\0";
 pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let fnobjs = std::mem::take(&mut o.fnobjs);
@@ -84,7 +86,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut weak = if cells.is_empty() { vec![] } else { weak(g, &cells, strong) };
     let (mut libs, archives) = natives(g, &soname);
     let (tries, full, unw, tables) = (o.tries, o.full, o.unw, o.unw || o.walk);
-    let mut c = Objects::load(g, &archives, &mut names, &|n| version(os.libs, n).is_some());
+    let copied = copies(g, &o);
+    let mut c = Objects::load(g, &archives, &mut names, most(g, &copied), &|n| version(os.libs, n).is_some());
     let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
     let vars: Vec<usize> = os.vars.iter().map(|n| import(n)).collect();
     let start = import(os.start);
@@ -111,7 +114,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for &i in &weak { known[i] = None; }
     for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == os.libc) == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
-    let ndyn = 12 + files.len() + bsd as usize + libs.len() + 2 * c.calls.iter().filter(|x| x.1 != 0).count();
+    let ndyn = 12 + files.len() + bsd as usize + libs.len() + 2 * c.calls[..3].iter().filter(|x| x.1 != 0).count();
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`; what `AROUND` is for.
     let (panic, entry) = (n * 6, (n * 6 + 16 + pan.as_ref().map_or(0, |p| p.size(TELL))).next_multiple_of(8));
     // The state of the panic routine comes last in front of the data.
@@ -119,7 +122,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let ptrs = state + pan.is_some() as usize * 8;
     let around = entry + 48 + parts.len() * 24;
     let own_n = around + if tries || full { AROUND } else { 0 };
-    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: own_n + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
+    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: own_n + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE, desc: 0, each: copied, theirs: (c.calls[3].1, c.tls) });
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(p.extra + own_n, c.align), p.text + a(ptrs, c.align));
     for &(o, i) in &cells { p.oaddr[o] = (p.text + i * 8) as u64; }
@@ -147,8 +150,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for v in &vers { versym.extend((v.map_or(1, |(f, i)| first[f] + i) as u16).to_le_bytes()); }
     let (mut need, mut dynamic): (Vec<u8>, Vec<u64>) = (vec![], vec![]);
     for l in &libs { dynamic.extend([1, str(l.as_bytes(), &mut strs) as u64]); }
-    // INIT_ARRAY and INIT_ARRAYSZ, FINI_ARRAY and FINI_ARRAYSZ
-    for (&(at, size), tags) in c.calls.iter().zip([[25, 27], [26, 28]]) { if size != 0 { dynamic.extend([tags[0], (c.db + at) as u64, tags[1], size as u64]); } }
+    // INIT_ARRAY and INIT_ARRAYSZ, the same of FINI and PREINIT
+    for (&(at, size), tags) in c.calls.iter().zip([[25, 27], [26, 28], [32, 33]]) { if size != 0 { dynamic.extend([tags[0], (c.db + at) as u64, tags[1], size as u64]); } }
     for (i, (f, vs)) in files.iter().enumerate() {
         let (f, last) = (str(f.as_bytes(), &mut strs), i + 1 == files.len());
         dynamic.extend([1, f as u64]);
@@ -165,9 +168,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as u64; rela.extend(match &r.to { To::Import(i) => bind(at, *i, r.add as u64), To::At(Spot::Zero) => [at, 0, 0], To::At(l) => [at, 8, (place(l) as i64 + r.add) as u64] }); }
     let mut slots: Vec<(usize, u64)> = vec![];
     let mut numbers: Vec<(usize, u64)> = vec![];
-    for &i in &p.objs { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
-        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as i32 as i64 as u64)); continue; }
-        let (at, to) = (p.oaddr[i] as usize + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
+    for &i in &p.objs { if p.oaddr[i] != 0 { let from = p.thread.bytes(i, p.oaddr[i]); for &(o, t, add) in &ob(i).relocs {
+        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(from as u64 + o as u64, c.1, add as i32 as i64 as u64)); continue; }
+        let (at, to) = (from + o as usize, |a: u64| a.wrapping_add_signed(add as i32 as i64));
         match number(p.oaddr[t as usize]) { None => slots.push((at, to(p.oaddr[t as usize]))), Some(n) => numbers.push((at, to(n))) } } } }
     slots.sort_unstable(); slots.dedup();
     for s in &slots { rela.extend([s.0 as u64, 8, s.1]); }
@@ -204,7 +207,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     });
     // And with `-g` four more, with the lines.
     let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, 0, true, threads));
-    let sections = 13 + bsd as usize * 2 + if tables { 3 } else { 0 };
+    let (thread, many) = (&p.thread, p.thread.size != 0);
+    let sections = 13 + bsd as usize * 2 + if tables { 3 } else { 0 } + many as usize * 3;
     let heads = sections + 3 + if lines.is_some() { 4 } else { 0 };
     let snames = [SECTIONS, if lines.is_some() { DEBUG } else { &[] }].concat();
     let loaded = mfile + msize;
@@ -217,12 +221,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // Headers.
     let mut h: Vec<u8> = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0".to_vec();
     if bsd { h[7] = 9; }
-    let nph = 7 + bsd as usize + tables as usize;
+    let nph = 7 + bsd as usize + tables as usize + many as usize;
     let mut phdrs: Vec<(u32, u32, usize, usize, usize, usize, usize)> = vec![ // type, flags, file offset, address, size in the file, in memory, alignment
         (6, 4, 64, 64, 56 * nph, 56 * nph, 8), (3, 4, mfile, maddr, os.interp.len(), os.interp.len(), 1),
         (1, 5, 0, 0, p.at, p.at, PAGE), (1, 6, p.text, p.text, p.dat - p.text, p.vend - p.text, PAGE.max(p.most)), (1, 4, mfile, maddr, msize, msize, PAGE),
         (2, 6, got + n * 8, got + n * 8, ndyn * 16, ndyn * 16, 8), (0x6474_e551, 6, 0, 0, 0, 0, 16),
     ];
+    if many { phdrs.push((7, 4, thread.at, thread.at, thread.file, thread.size, thread.align)); }
     if bsd { phdrs.push((4, 4, mfile + note, maddr + note, 24, 24, 4)); }
     if tables { phdrs.push((0x6474_e550, 4, mfile + ehf.start, maddr + ehf.start, ehf.len(), ehf.len(), 4)); }
     h.extend(3u16.to_le_bytes()); h.extend(62u16.to_le_bytes()); h.extend(1u32.to_le_bytes());
@@ -282,8 +287,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     put(entry, &[0x31, 0xed, 0x49, 0x89, 0xd1, 0x5e, 0x48, 0x89, 0xe2, 0x48, 0x83, 0xe4, 0xf0, 0x50, 0x54, 0x45, 0x31, 0xc0, 0x31, 0xc9, 0x48, 0x8d, 0x3d]);
     rel(entry + 23, main); put(entry + 27, &[0xff, 0x15]); rel(entry + 29, got + start * 8); put(entry + 33, &[0xf4]);
     }
+    (c.calls[3].1, c.tls) = (thread.size, thread.align);
     c.put(img.0, &ours, &|i| (stubs + i * 6) as i64, &|i| (got + i * 8) as i64);
     for &i in &p.objs { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); } }
+    for &(i, at) in thread.objs.iter().filter(|x| x.1 < thread.at + thread.file) { put(at, &ob(i).bytes); }
     for (at, n) in &numbers { put(*at, &n.to_le_bytes()); }
     let m = maddr as u64;
     // After the files: STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), VERSYM, VERNEED, VERNEEDNUM, NULL
@@ -316,7 +323,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let (dyns, data) = (got + n * 8, got + n * 8 + ndyn * 16);
         heads.extend([own(b".got", 1), 3, got as u64, got as u64, n as u64 * 8, 0, 8, 8]);
         heads.extend([own(b".dynamic", 6), 3, dyns as u64, dyns as u64, ndyn as u64 * 16, DYNSTR, 8, 16]);
-        heads.extend([own(b".data", 1), 3, data as u64, data as u64, (p.dat - data) as u64, 0, 1, 0]);
+        heads.extend([own(b".data", 1), 3, data as u64, data as u64, (if many { thread.at } else { p.dat } - data) as u64, 0, 1, 0]);
         heads.extend([own(b".bss", 8), 3, p.dat as u64, p.dat as u64, (p.vend - p.dat) as u64, 0, 1, 0]);
         // What the loader and the unwinder read: begins and ends there, the other section and a number of its own, alignment, size of an entry.
         let mut read = |name: &[u8], kind: u64, from: usize, to: usize, other: u64, align: u64, entry: u64| heads.extend([own(name, kind), 2, (maddr + from) as u64, (mfile + from) as u64, (to - from) as u64, other, align, entry]);
@@ -333,6 +340,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             read(b".eh_frame", 1, at + head, at + size - t.rows(), 0, 4, 0);
             read(b".gcc_except_table", 1, at + size - t.rows(), at + size, 0, 1, 0);
         }
+        // Also SHF_TLS. Then the rest of the data.
+        if many { let end = (thread.at + thread.file) as u64; for (n, kind, from, size) in [(&b".tdata"[..], 1, thread.at as u64, thread.file), (b".tbss", 8, end, thread.size - thread.file)] { heads.extend([own(n, kind), 0x403, from, from, size as u64, 0, thread.align as u64, 0]); } heads.extend([own(b".data", 1), 3, end, end, p.dat as u64 - end, 0, 1, 0]); }
         debug_assert_eq!(heads.len(), sections * 8);
         heads.extend([own(b".symtab", 2), 0, 0, syms_at as u64, 24 + s.n as u64 * 24, (sections as u64 + 1) | (s.n as u64 + 1) << 32, 8, 24]);
         heads.extend([own(b".strtab", 3), 0, 0, names as u64, s.text as u64, 0, 1, 0]);
@@ -361,7 +370,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                 unsafe { let p = o.add(w - 2); if *p == 0xff && *p.add(1) == 0x15 { *p = 0x67; *p.add(1) = 0xe8; } else if *p == 0x8b && *p.add(1) & 0xc7 == 5 { *p = 0x8d; } }
             }
             // `lea r, [rip + n]` becomes `mov r, n`.
-            if let (1, Some(n)) = (r.target >> 30, number(t as u64)) { unsafe { let p = o.add(w - 3); let q = *p.add(2) >> 3 & 7; (*p, *p.add(1), *p.add(2)) = (0x48 | *p >> 2 & 1, 0xc7, 0xc0 | q); (o.add(w) as *mut i32).write_unaligned(n as i32); } continue; }
+            if let (1, Some(n)) = (r.target >> 30, number(t as u64)) { if n & THREAD != 0 { unsafe { (o.add(w) as *mut i32).write_unaligned(n as i32); } continue; } unsafe { let p = o.add(w - 3); let q = *p.add(2) >> 3 & 7; (*p, *p.add(1), *p.add(2)) = (0x48 | *p >> 2 & 1, 0xc7, 0xc0 | q); (o.add(w) as *mut i32).write_unaligned(n as i32); } continue; }
             unsafe { (o.add(w) as *mut i32).write_unaligned(t as i32 - (bases[i] + w + 4) as i32); }
         }
     });

@@ -194,7 +194,7 @@ fn close(g: &G) {
             Tk::App(a, s, n) => adt(a) | list(s, n),
             Tk::Tuple(s, n) => list(s, n),
             Tk::Array(e, n) => gp(e) | if n >= LEN { gp(n & !LEN) } else { 0 },
-            Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Proj(_, e) | Tk::FnDef(_, e) | Tk::Closure(_, e) | Tk::Dyn(_, e) => gp(e),
+            Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Proj(_, e) | Tk::FnDef(_, e) | Tk::Closure(_, e) | Tk::Dyn(_, e, _) => gp(e),
             _ => 0,
         };
         g.gp.set(t, g.gp.raw_get(t as u32) & !(128 | 4 | 8 | 16) | h);
@@ -206,7 +206,7 @@ fn close(g: &G) {
 fn plain(l: &mut [Tk]) {
     const { assert!(std::mem::size_of::<Tk>() == 16) };
     for t in l {
-        let n = match t { Tk::Prim => 1, Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) | Tk::FnPtr(_) => 2, Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) | Tk::Dyn(..) => 3, Tk::App(..) | Tk::Val(..) => 4 };
+        let n = match t { Tk::Prim => 1, Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) => 2, Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) | Tk::FnPtr(..) => 3, Tk::App(..) | Tk::Val(..) | Tk::Dyn(..) => 4 };
         unsafe { std::ptr::write_bytes((t as *mut Tk as *mut u32).add(n), 0, 4 - n); }
     }
 }
@@ -223,10 +223,10 @@ fn no_holes(g: &G) {
         Module { block veiled bare name tok parent globs open }
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh b0 nb drop vis }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self sized cabi vari unsaf asyn inner konst track anon opaques intr inl gives vis feat }
+        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self sized cabi win vari unsaf asyn inner konst track anon opaques intr inl gives vis feat }
         Clo { tok st caps inner at real ncaps kind params ret kept up asy own nth lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }
-        Alias { module tok ty state gt lt np }
+        Alias { module tok ty state gt lt np bad }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
         AType { name tr tok b0 nb hid gt np w0 nw rlx sized al }
         TImpl { tr args np b0 nb items next tok neg part konst rlx dfl par }
