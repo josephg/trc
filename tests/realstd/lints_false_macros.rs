@@ -1,6 +1,6 @@
 // What lints must not find: casts that begin with `&`, calls behind an attribute, what `allow` in a macro is about, places of boxes that are lent, names in
 // impls and in the arguments of macros.
-#![deny(warnings)]
+#![deny(warnings, unused_macro_rules)]
 use std::fmt::{Display, Formatter};
 use std::ops::{Deref, DerefMut};
 
@@ -78,8 +78,32 @@ fn main() {
 
     println!("{} {}", quote! { #[allow(unused_import)] use a as _; }, codes!(#[custom] fence: 4 plain: 3));
 
+    rules_in_a_library_macro();
+    rules_behind_many_calls();
     // A tuple with a `,` at its end within a variant.
     println!("{}", match Nested::A(((1, 2,),),) { Nested::A(((a, b),)) => a + b, Nested::B(c) => c });
     println!("{}", match Nested::B(5) { Nested::A(((a, b),)) => a + b, Nested::B(c) => c });
 }
 enum Nested { A(((u8, u8,),),), B(u8) }
+
+// Rules that are taken in the arguments of the last macro of a body, which is one of the library.
+macro_rules! sum { ($a:tt) => { sum!(@ $a, Some(1)) }; (@ $a:tt, $b:expr) => { add($a, $b) }; }
+fn add(a: u8, b: Option<u8>) -> u8 { a + b.unwrap_or(0) }
+fn rules_in_a_library_macro() { assert_eq!(sum!(3), 4); }
+// Each call here has another place modulo 64: what stands in front of an expansion is no token, whatever it looks like.
+macro_rules! no { () => {}; }
+macro_rules! late { ($a:tt) => { late!(@ $a, 1) }; (@ $a:tt, $b:expr) => { $a + $b }; }
+fn rules_behind_many_calls() {
+    no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!();
+    no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!();
+    no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!();
+    no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!(); no!();
+    println!("{}", late!(3));
+}
+// Not there without `--test`.
+#[cfg(test)]
+mod tests {
+    macro_rules! late { ($a:tt) => { late!(@ $a, 1) }; (@ $a:tt, $b:expr) => { $a + $b }; (never) => { 0 }; }
+    #[test]
+    fn t() { assert_eq!(late!(3), 4); }
+}

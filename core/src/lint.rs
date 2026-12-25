@@ -301,7 +301,7 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
 /// `skip_angles`, for tokens that macros have made: there may be a piece that was given up half way, and it is no error.
 pub fn angles(g: &G, q: u32) -> u32 { guard(|| g.skip_angles(q)).unwrap_or(q + 1) }
 /// Is there one of the pairs at `q` that an expansion begins with, see `X::begin`? They are no tokens.
-fn context(g: &G, q: u32) -> bool { q >= X0 && g.tok(q + 1) & 63 == 63 }
+pub fn context(g: &G, q: u32) -> bool { q >= X0 && g.tok(q + 1) & 63 == 63 }
 /// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out all of it?
 pub fn hollow(g: &G, q: u32) -> bool { g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && guard(|| crate::collect::hollow(g, q)).unwrap_or(false) }
 /// If the attributes at `q` cut out what is behind them: where that ends. Not only in bodies.

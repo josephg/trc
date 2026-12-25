@@ -1081,7 +1081,7 @@ impl<'g> X<'g> {
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
-    fn keep(&mut self) { /* the last call may be in a macro of a library */ if self.g.mine(self.g.srcpos(self.call)) { self.base = self.pos; } }
+    fn keep(&mut self) { /* not the last call, which may be in a macro of a library */ if self.module >= *self.g.root { self.base = self.pos; } }
     /// The same body is read again: what is known of it is by the places of tokens, so that its expansions must come to where they were.
     #[inline]
     pub fn again(&mut self) { self.pos = self.base; }

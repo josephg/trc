@@ -1,7 +1,7 @@
 //! The lint `unused_macro_rules`: the rules of a `macro_rules!` that no call takes. Only read if something asks for it, see lint.rs.
 //! Then all is known that the macros made: each call is matched once more.
 use super::*;
-use crate::{collect, lint::{close, regions}};
+use crate::{collect, lint::{close, context, cut_out, regions}};
 
 struct Defined {
     macro_: Macro,
@@ -10,9 +10,9 @@ struct Defined {
     called: bool,
 }
 
-/// The places and messages, for all macros of this crate that others cannot see.
-pub fn unused(g: &G) -> Vec<(u32, String)> {
-    let mut all: Vec<Defined> = definitions(g).into_iter().filter_map(|(name, open)| defined(g, name, open)).collect();
+/// The places and messages, for all macros of this crate that others cannot see. `names`: where they are defined, but for what `#[cfg]` cuts out.
+pub fn unused(g: &G, names: &[u32]) -> Vec<(u32, String)> {
+    let mut all: Vec<Defined> = definitions(g, names).into_iter().filter_map(|(name, open)| defined(g, name, open)).collect();
     calls(g, &mut all);
     let mut found = vec![];
     // One that is never called has a lint of its own.
@@ -24,16 +24,13 @@ pub fn unused(g: &G) -> Vec<(u32, String)> {
     found
 }
 
-/// The macros in the files: the name and the bracket that opens the rules.
-fn definitions(g: &G) -> Vec<(u32, u32)> {
+/// The macros with their names at `names`: the name and the bracket that opens the rules.
+fn definitions(g: &G, names: &[u32]) -> Vec<(u32, u32)> {
     let mut list = vec![];
-    for (a, b) in regions(g, false) {
-        for q in a..b {
-            if g.tok(q) != tok(k::MACID, s::MACRO_RULES) || g.tok(q + 1) != k::BANG || g.tok(q + 2) & 63 != k::IDENT { continue; }
-            let open = collect::call_group(g, q);
-            let name = g.tok(q + 2) >> 6;
-            if opens(g.tok(open)) && !g.name(name).starts_with('_') && collect::item_attr(g, q, "macro_export").is_none() { list.push((name, open)); }
-        }
+    for &q in names {
+        let open = collect::call_group(g, q - 2);
+        let name = g.tok(q) >> 6;
+        if g.tok(q) & 63 == k::IDENT && opens(g.tok(open)) && !g.name(name).starts_with('_') && collect::item_attr(g, q - 2, "macro_export").is_none() { list.push((name, open)); }
     }
     list
 }
@@ -57,16 +54,20 @@ fn tells_error(g: &G, open: u32) -> bool {
 fn calls(g: &G, all: &mut [Defined]) {
     let mut x = X::new(g);
     for (a, b) in regions(g, true) {
-        let mut q = a;
+        // `given`: the end of what the last macro is given, where attributes may belong to anything.
+        let (mut q, mut given) = (a, a);
         while q < b {
+            if context(g, q) { q += 2; continue; }
             let t = g.tok(q);
+            if t == k::HASH && q < X0 && q >= given && g.tok(q + 1) & 63 == k::LB { if let Some(e) = cut_out(g, q, b) { q = e.max(q + 1); continue; } }
             if t & 63 != k::MACID || g.tok(q + 1) != k::BANG { q += if t & 63 == k::GAP { (t >> 6).max(1) } else { 1 }; continue; }
             let open = collect::call_group(g, q);
             if !opens(g.tok(open)) { q += 1; continue; }
             // What is in rules is no call yet.
             if t >> 6 == s::MACRO_RULES { q = close(g, open) + 1; continue; }
+            let end = close(g, open);
+            given = given.max(end);
             for d in all.iter_mut().filter(|d| d.macro_.name == t >> 6) {
-                let end = close(g, open);
                 let taken = d.macro_.arms.iter().position(|arm| guard(|| x.run(arm, open + 1, end, q)).unwrap_or(false));
                 if let Some(i) = taken { (d.rules[i].1, d.called) = (true, true); }
             }
