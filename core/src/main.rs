@@ -183,6 +183,18 @@ fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     extern "C" { fn geteuid() -> u32; }
     [std::path::Path::new(dir).join(name), std::env::temp_dir().join(name)].into_iter().filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == unsafe { geteuid() }))
 }
+/// Gives the image `new` the name `p`, or takes what another compiler has put there meanwhile: a library may already stand on that one, and threads make each a little different.
+fn settled(new: &str, p: &std::path::Path, good: impl Fn(&std::path::Path) -> Option<Arc<Image>>) -> Option<Arc<Image>> {
+    use std::os::fd::AsRawFd;
+    extern "C" { fn flock(f: i32, how: i32) -> i32; }
+    // One at a time in this directory, for as long as it takes to look; where that does not work it goes without.
+    let dir = p.parent().and_then(|d| std::fs::File::open(if d.as_os_str().is_empty() { std::path::Path::new(".") } else { d }).ok());
+    if let Some(d) = &dir { unsafe { flock(d.as_raw_fd(), 2) }; }
+    if let Some(x) = good(p) { let _ = std::fs::remove_file(new); return Some(x); }
+    image::renamed(new);
+    if std::fs::rename(new, p).is_err() { let _ = std::fs::remove_file(new); return None; }
+    good(p)
+}
 /// The message for two libraries that stand on different versions of `name`, at the `extern crate` of one of them if there is one.
 #[cold]
 fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
@@ -194,7 +206,8 @@ fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
     match text.lines().position(named) { Some(i) => format!("{what}\n --> {}:{}:1", o.input, i + 1), None => what }
 }
 /// The image that has all crates that this one may use, and their names and ids. If there is none yet, it is made: on that with the most crates, the others are
-/// compiled again, up to their signatures, from the text in the other images. It stays next to the libraries for the next time.
+/// compiled again, up to their signatures, from the text in the other images. It stays next to the libraries for the next time: those of the user, as what lies beside
+/// the library of Rust is there for all projects, and one would replace what the libraries of another stand on.
 /// Crates of macros are in none, they come as they are.
 #[allow(clippy::type_complexity)]
 fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<pm::Lib>), String> {
@@ -220,7 +233,8 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
     } }
     let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();
     if cur.count() == all.len() { return Ok((Some(cur), externs, procs)); }
-    let dir = std::path::Path::new(&cur.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
+    let dir = l.iter().filter(|m| m.krate().metadata != "std").max_by_key(|m| m.count()).unwrap_or(&cur);
+    let dir = std::path::Path::new(&dir.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
     let line = |c: &Crate| format!("{} {}{}\n", c.name, c.metadata, c.procs.iter().map(|x| format!(" {}", x.1)).collect::<String>());
     let mut names: Vec<String> = cur.row().iter().map(|m| line(m.krate())).collect();
     let mut ids: std::collections::HashSet<u64> = cur.row().iter().map(|m| m.krate().id).collect();
@@ -236,13 +250,13 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             found = good(&p);
             if found.is_some() { break; }
             let (input, given) = m.sources();
-            let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs().map(String::from).collect(), remap: c.remap.clone(), libs: c.libs.clone(), lib: true, procmac: false, test: false, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
+            let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs().map(String::from).collect(), remap: c.remap.clone(), libs: c.libs.clone(), lib: true, procmac: false, test: false, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: format!("{}.{}-0", p.display(), std::process::id()), ..o.clone() };
             let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
             // One of the library may do what others may not, also here.
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
             let r = run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
-            if r == 0 { found = good(&p); }
+            if r == 0 { found = settled(&o.rlib, &p, &good); }
             if found.is_some() { break; }
         }
         cur = found.ok_or_else(|| format!("cannot put crate `{}` and `{}` together", c.name, cur.path))?;

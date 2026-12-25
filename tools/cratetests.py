@@ -79,6 +79,10 @@ os.execv(os.environ["DERUST"], ["derust", *arguments])
 """
 BUILD_SECONDS = 900
 RUN_SECONDS = 120
+# A Mac is somebody's desk: less at once there, and tests that never end stop sooner.
+MAC = sys.platform == "darwin"
+CPU_SECONDS = 20 if MAC else 300
+CARGO_JOBS = "1" if MAC else "4"
 MEMORY = 8 << 30
 DOC = "documentation"
 WASMTIME = shutil.which("wasmtime")
@@ -86,7 +90,7 @@ MANY = 40  # so many tests at most are run by themselves
 
 
 def limits(memory=MEMORY):
-    resource.setrlimit(resource.RLIMIT_CPU, (300, 300))
+    resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
@@ -229,7 +233,7 @@ class Project:
 
     def build(self):
         """{name of the target: program} of the tests, and {target or crate: its first error}."""
-        _, out, said = self.cargo("build", "--keep-going", "--lib", "--bins", "--tests", "--message-format=json", "-j", "4", *self.options)
+        _, out, said = self.cargo("build", "--keep-going", "--lib", "--bins", "--tests", "--message-format=json", "-j", CARGO_JOBS, *self.options)
         programs, errors, self.libraries = {}, {}, {}
         for line in out.splitlines():
             if not line.startswith("{"):
@@ -389,12 +393,16 @@ def compare(crate, args, directory):
 # ---- the list ----
 
 def read_list():
-    """{(name, version): [with rustc, with derust, the same with -O, `quick` or nothing]}"""
+    """{(name, version): [with rustc, with derust, the same with -O, `quick` or nothing, a note or nothing]}"""
     if not os.path.exists(LIST):
         return {}
     with open(LIST) as f:
-        lines = [line.split() for line in f if line.strip() and line[0] != "#"]
-    return {(x[0], x[1]): [*map(int, x[2:6]), *x[6:]] for x in lines}
+        lines = [line.partition(" # ") for line in f if line.strip() and line[0] != "#"]
+    known = {}
+    for line, _, why in lines:
+        x = line.split()
+        known[x[0], x[1]] = [*map(int, x[2:6]), *x[6:], *(["# " + why.strip()] if why else [])]
+    return known
 
 
 def write_list(known):
