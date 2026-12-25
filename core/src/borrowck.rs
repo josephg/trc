@@ -78,6 +78,8 @@ impl Maker<'_, '_> {
             self.done[i] = gr;
         }
         // rustc looks at all lifetimes first.
+        let risky = self.risky();
+        if self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }
         l.extend(self.outlives().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.into_iter().min_by_key(|e| self.g.written(e.tk))
     }

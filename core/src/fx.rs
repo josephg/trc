@@ -57,6 +57,7 @@ pub mod calm;
 pub mod trail;
 #[path = "graph.rs"]
 mod graph;
+pub mod loans;
 #[path = "denied.rs"]
 pub mod denied;
 #[path = "advice.rs"]

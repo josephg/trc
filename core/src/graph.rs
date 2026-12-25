@@ -67,6 +67,7 @@ pub struct Spare {
     frames: Vec<Frame>,
     bound: Vec<u32>,
     pub flow: Flows,
+    pub look: loans::Look,
 }
 /// What `Maker::flow` works with.
 #[derive(Default)]
@@ -147,6 +148,7 @@ pub struct Maker<'a, 'g> {
     pub guard: Vec<u32>,
     pub done: Vec<Graph>,
     pub flow: Flows,
+    pub look: loans::Look,
     /// Does a pattern name elements of an array?
     parts: bool,
     /// Errors that depend on nothing that comes before them: where and what.
@@ -161,7 +163,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, parts: false, early: vec![], gaps: vec![], deep: 0 };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, parts: false, early: vec![], gaps: vec![], deep: 0 };
         m.types();
         m
     }
@@ -178,7 +180,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         self.frames.clear();
         let gr = self.done.pop().unwrap_or_default();
         self.done.clear();
-        self.fx.tl.spare = Spare { gr, done: self.done, frames: self.frames, bound: self.bound, flow: self.flow };
+        self.fx.tl.spare = Spare { gr, done: self.done, frames: self.frames, bound: self.bound, flow: self.flow, look: self.look };
         self.fx.tl.nodes = self.nodes;
         self.fx.tl.clear();
     }
@@ -246,7 +248,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         self.g.is_box(ty).then(|| self.g.boxed(ty))
     }
     pub fn pointer(&self, ty: Ty) -> bool { ty != NONE && mods(ty) != 0 }
-    fn moves(&mut self, n: u32) -> bool { self.fx.moves_out(self.nodes[n as usize].ty) }
+    pub fn moves(&mut self, n: u32) -> bool { self.fx.moves_out(self.nodes[n as usize].ty) }
 
     // ------------------------------------------------------------ the graph
     fn label(&mut self) -> u32 {
@@ -303,7 +305,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     }
     /// What stands before the first own `Deref` or `Index` on the way to `n`: that is borrowed for it. And does what that leads to hold a raw
     /// pointer that is followed? To find that nothing changes.
-    fn lent(&self, n: u32) -> (u32, bool) {
+    pub fn lent(&self, n: u32) -> (u32, bool) {
         let (mut i, mut raw, mut read) = (n, false, false);
         while self.nodes[i as usize].over {
             let x = &self.nodes[i as usize];
