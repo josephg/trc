@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as T:
     if run(*three, '-o', 'q2')[0] != 0 or open(f'{T}/q1', 'rb').read() != open(f'{T}/q2', 'rb').read(): bad.append('a damaged set is not made again')
     if [f for f in os.listdir(T) if '.' in f and f.split('.')[-1][:1].isdigit()]: bad.append('files left over')
     # Compilers that want the same set at the same time, which each makes a little different, as cargo gives a library the .rmeta of others and a test the .rlib: all of their libraries are to stand on the one that stays.
-    w('c.rs', A.replace('macro_rules! m ', 'macro_rules! n ')); w('user.rs', 'pub fn u() -> i32 { a::f() + c::f() }'); w('uses.rs', 'fn main() { assert_eq!(user::u(), 2); }')
+    w('c.rs', A.replace('macro_rules! m ', 'macro_rules! n ')); w('user.rs', "pub fn u() -> i32 { a::f() + c::f() } pub struct L<'a: 'b, 'b>(&'a str, &'b str); pub fn first<'a: 'b, 'b>(l: L<'a, 'b>, m: &'b mut L<'a, 'b>) -> &'b str { m.1 = l.0; l.1 }"); w('uses.rs', 'fn main() { assert_eq!(user::u(), 2); }')
     for turn in range(6):
         assert lib('a')[0] == 0 and lib('c')[0] == 0
         for x in 'ac': w(f'lib{x}.rmeta', open(f'{T}/lib{x}', 'rb').read())

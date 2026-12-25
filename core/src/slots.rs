@@ -215,7 +215,8 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn binder(&mut self, object: bool) {
         let first = if self.marking { self.slo.binders.last().unwrap().first } else { self.slo.binders.len() };
-        let start = self.p - (self.g.tok(self.p - 1) == kw(s::DYN)) as u32;
+        // Only for an object is the cursor somewhere in a type.
+        let start = if object { self.p - (self.g.tok(self.p - 1) == kw(s::DYN)) as u32 } else { 0 };
         let near = self.slo.near.take().filter(|n| self.marking && object && n.0 == start);
         // The lifetime of an object comes before all else in it.
         self.slo.binders.push(Binder { was: self.marking, first, base: object as u32, ..Default::default() });

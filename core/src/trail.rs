@@ -199,7 +199,7 @@ pub struct Trail {
     /// Places of an own `Index`, and from which event to which its index is read.
     pub within: Vec<(u32, u32, u32)>,
     /// Those that a `let` keeps until its block ends, and its `init`.
-    longer: Vec<(u32, (u32, u32))>,
+    pub longer: Vec<(u32, (u32, u32))>,
     /// From which of `brief` on those of the last end of a block are, which live on. `NONE`: there was none.
     pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
@@ -335,6 +335,15 @@ impl Trail {
     pub fn lasts(&mut self, n: u32) {
         let root = self.nodes[n as usize].root;
         if !self.longer.iter().any(|x| x.0 == root) { self.longer.push((root, self.init)); }
+    }
+    /// Those that a `super let` keeps, from number `from` on: they end with the `let` around it if that keeps them (`ext`), or with the statement.
+    /// Where it is not known which, never.
+    pub fn longer_than_block(&mut self, from: usize, ext: Option<bool>) {
+        for i in from..self.longer.len() {
+            let n = self.longer[i].0;
+            match ext { Some(true) => self.longer[i].1 = self.init, Some(false) => self.brief.push(n), None => self.kept.push(n) }
+        }
+        if ext != Some(true) { self.longer.truncate(from); }
     }
     /// Is `n` in a value without a name of which nobody has said yet when it ends?
     pub fn passes(&self, n: u32) -> bool {
@@ -796,7 +805,7 @@ impl Fx<'_> {
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
-        let made = self.nd(was) || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived()));
+        let made = self.nd(was) || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived())) && !self.size_called(self.tl.val_tk);
         self.tl_way(was, to);
         if self.tl.pend.is_some() { self.tl_relent(by == MUTREF, false); } else {
             let t = self.sh(to);

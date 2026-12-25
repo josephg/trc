@@ -623,11 +623,13 @@ impl Fx<'_> {
         let (a, labs) = (self.due(), self.b.labels.len() as u32);
         let first = self.b.locals.len() as u32;
         let node = self.tl.nodes.len() as u32;
-        if !self.dr { self.let_::<false>(); self.tl.keep(node); return self.outlives(first); }
+        let more = self.tl.longer.len();
+        if !self.dr { self.let_::<false>(); self.tl.keep(node); self.tl.longer_than_block(more, None); return self.outlives(first); }
         let (labs, lab) = (if ext { self.d.labs } else { labs }, under == LABT);
         self.d.sup = true;
         self.let_::<true>();
         self.tl.keep(node);
+        self.tl.longer_than_block(more, Some(ext));
         self.outlives(first);
         for i in a..self.due() {
             let mut s = self.d.sch[i];
