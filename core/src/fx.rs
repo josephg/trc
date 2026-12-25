@@ -5493,11 +5493,12 @@ impl<'g> Fx<'g> {
                             let f = &self.g.fns[di(m)];
                             if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || odd && self.g.odd_self(f) || adj | rm == 0 && tr == self.lang(La::INTO_ITER) && self.by_ref_before(x, nt) || !self.applies(tr, x, env) { continue; }
                             if self.passed_over(di(m), name, x) { continue; }
-                            if let Some((old, _)) = hit { let o = self.g.fns[old].of_trait().unwrap_or(0); if self.shadows(tr, o) { hit = Some((di(m), x)); } else if !self.shadows(o, tr) { fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name))); } continue; }
+                            if let Some((old, _)) = hit { let o = self.g.fns[old].of_trait().unwrap_or(0); if o == tr && !env { continue; } if self.shadows(tr, o) { hit = Some((di(m), x)); } else if !self.shadows(o, tr) { fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name))); } continue; }
                             hit = Some((di(m), x));
                         }
                     }
-                    if hit.is_some() { break; }
+                    // What bounds say of a parameter goes before all else, but not what they say of an associated or opaque type.
+                    if hit.is_some_and(|h| !self.g.is_proj(h.1) && !(h.1 & LOCAL != 0 && mods(h.1) == 0 && matches!(self.lk(h.1), Lt::Opq(..)))) { break; }
                 }
                 if hit.is_none() && odd { if let Some((f, x)) = self.odd_method(c, adj, name, nt, false) { if self.tl_on { self.tl_recv(adj, e0, e.typed(c)); } let e = self.receiver(e, c, adj); return self.odd_call(f, x, e, nt); }
                     // `*mut T` will do for `*const T`.

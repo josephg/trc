@@ -370,6 +370,7 @@ impl Fx<'_> {
     /// Fails if `t` is a keyword that no pattern begins with.
     fn keyword(&self, t: u32) {
         if matches!(t >> 6, s::TRUE | s::FALSE) || t == kw(s::CONST) && self.peek(1) & 63 == k::LC { return; }
+        if t == kw(s::CONST) && self.peek(1) & 63 == k::IDENT && self.peek(2) == k::COLON { self.err("function arg const generics are experimental"); }
         let name = self.g.name(t >> 6);
         let reserved = matches!(name, "abstract" | "become" | "do" | "final" | "macro" | "override" | "priv" | "try" | "typeof" | "unsized" | "virtual" | "yield");
         self.err(format!("expected identifier, found {}keyword `{name}`", if reserved { "reserved " } else { "" }));
@@ -618,6 +619,7 @@ impl Fx<'_> {
     }
     /// Is what the reference `e` points to, a `str`, `[u8]` or array, `b`?
     fn bytes_pat(&mut self, e: E, b: &[u8], text: bool, fl: u32) {
+        if text && (self.kctx || self.cmode) && !self.g.in_lib(self.module) && !self.g.feature("const_cmp") { self.err("cannot match on `str` in constant functions: `PartialEq` is not yet stable as a const trait"); }
         let e = self.deref(e);
         let p = match e.v() {
             F(p, n) => { let [p, n] = [p, n].map(|r| if rk(r) == TMP { let l = self.newlocal(t::USIZE, 0); self.set(l, r); mk(LOC, l) } else { r }); let k = self.imm(b.len() as i64); self.test(op::EQ, t::USIZE, n, k, fl); p }

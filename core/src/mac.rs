@@ -1029,7 +1029,12 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         let mut d = Def_ { g, arm: Def_::new_arm(), uses: vec![], open: 0 };
         if !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
             let kind = [("attr", "macro_attr", "attributes"), ("derive", "macro_derive", "derives")].into_iter().find(|x| g.tok(p) & 63 == k::IDENT && g.name(g.tok(p) >> 6) == x.0);
-            fail(p, match kind { None => "expected macro matcher".into(), Some(x) if g.feature(x.1) => format!("unsupported: `macro_rules!` {}", x.2), Some(x) => format!("`macro_rules!` {} are unstable", x.2) });
+            match kind { None => fail(p, "expected macro matcher"), Some(x) if g.feature(x.1) => {} Some(x) => fail(p, format!("`macro_rules!` {} are unstable", x.2)) }
+            // No attribute finds such a rule, so its use is an error. `attr(..) {..} => {..}`
+            p += 1;
+            while p < end && g.tok(p) != k::SEMI { p += if opens(g.tok(p)) { g.tok(p) >> 6 } else { 0 } + 1; }
+            p += 1;
+            continue;
         }
         let e = p + (g.tok(p) >> 6);
         d.matcher(p + 1, e, &mut vec![]);

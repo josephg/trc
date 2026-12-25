@@ -562,7 +562,7 @@ pub struct G {
     /// `#[rustc_dump_layout(..)]`: the attribute, the item.
     pub dumps: Mutex<Vec<(u32, u32)>>,
     /// Where the bodies of naked fns begin.
-    pub nakeds: Mutex<Vec<u32>>,
+    pub nakeds: Mutex<Vec<u32>>, /** Associated types outside of bodies with arguments without parameters: item, arguments, where. */ pub gats: Mutex<Vec<(u32, Ty, u32)>>,
     /// `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null.
     pub weaks: Mutex<Vec<u32>>,
     /// Attributes that `attrform::later` looks at, from the name to the end.
@@ -1694,6 +1694,8 @@ impl G {
     pub fn bself(&self, b: &Bound) -> Ty { if b.tr & BIND != 0 { let it = b.tr & !BIND; let a = self.own_split(it, self.pair(b.args).0).0; self.trargs(self.atys[it as usize].tr, &a)[0] } else { self.trargs(b.tr, &b.args)[0] } }
     /// The next `where` before a body or `;`, or 0.
     pub fn find_where(&self, mut q: u32) -> u32 { loop { let t = self.tok(q); if t == kw(s::WHERE) { return q; } match t & 63 { /* a constant as an argument */ k::LC if matches!(self.tok(q - 1), k::COMMA | k::LT | k::EQ) => q += t >> 6, k::LC | k::SEMI | k::EOF => return 0, k::LP | k::LB => q += t >> 6, _ => {} } q += 1; } }
+    /// Is it an associated or opaque type, itself?
+    pub fn is_proj(&self, t: Ty) -> bool { (t as usize) < self.tys.len() && matches!(self.tys[t as usize], Tk::Proj(..)) }
     /// The outermost constructor of a type.
     pub fn head(&self, t: Ty) -> u32 {
         if mods(t) != 0 { return 1 << 25 | 2 + self.deref(t).0; }

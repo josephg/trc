@@ -30,6 +30,7 @@ impl Fx<'_> {
         let own = self.tuple(&l);
         let r = self.tuple(&[a, own]);
         if self.inbody { self.own_where(it, r, tk); }
+        else if x.nw != 0 && r & LOCAL == 0 && !g.hasp(r) && g.own(tk) && !self.binds_life(at) { g.gats.lock().unwrap().push((it, r, tk)); }
         r
     }
     /// Rejects arguments `l` of associated type `x` that have no size and need one.
@@ -62,12 +63,30 @@ impl Fx<'_> {
     /// Requires what the `where` of associated type `it` says; `a`: as in `Tk::Proj`.
     #[cold]
     #[inline(never)]
-    pub(super) fn own_where(&mut self, it: u32, a: Ty, tk: u32) {
+    pub fn own_where(&mut self, it: u32, a: Ty, tk: u32) {
         let g = self.g;
         let x = g.atys[it as usize];
         let gv = self.gat_args(it, a);
         for b in g.bounds.slice(x.w0 as usize, x.nw as usize) { let args = self.inst(b.args, gv); self.oblige(b.tr, args, tk); }
         if x.sized { let t = self.inst(t::PARAM0, gv); let t = self.sh(t); if self.lacking(t) || self.may_open(t) && !g.asks_size(t, &self.env) { self.no_size(t, tk); } }
+    }
+    /// The same for all associated types with parameters in `t`, as it is written: when they are known nothing tells of them any more.
+    /// What is behind a `for<..>` is not looked at.
+    pub fn wf_own(&mut self, t: Ty, tk: u32) {
+        let g = self.g;
+        if t == NONE || t & LOCAL != 0 || !g.hasj(t) { return; }
+        let mut t = t;
+        while mods(t) != 0 { t = g.deref(t).1; }
+        match g.tys[t as usize] {
+            Tk::App(_, s, n) | Tk::Tuple(s, n) => for i in s..s + n { self.wf_own(g.tylist[i as usize], tk); },
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.wf_own(e, tk),
+            Tk::Proj(it, a) => {
+                self.wf_own(a, tk);
+                let x = &g.atys[it as usize];
+                if x.np != 0 && x.nw != 0 && !g.opaque(it) { let a = self.nz(a); self.own_where(it, a, tk); }
+            }
+            _ => {}
+        }
     }
     /// The arguments of the trait and the type's own.
     pub(super) fn own_split(&self, it: u32, a: Ty) -> (Ty, Option<Ty>) { if self.g.atys[it as usize].np == 0 { (a, None) } else { let (a, o) = self.pair(a); (a, Some(o)) } }

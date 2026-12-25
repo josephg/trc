@@ -253,14 +253,33 @@ fn unknown(g: &G, mut p: u32) {
 fn twin(g: &G, a: u32) -> bool { g.tok(a + 1) != k::PATH && g.tok(a) & 63 == k::IDENT && { let n = g.name(g.tok(a) >> 6); !matches!(n, "test" | "bench" | "test_case" | "derive") && g.mac.attrs.iter().any(|x| x == n) } }
 /// `n`: 2 with `!`, or 1.
 fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
+    let first = p;
     while g.tok(p) == k::HASH && (g.tok(p + 1) == k::BANG) as u32 == n - 1 {
         p += n;
         if g.tok(p) & 63 != k::LB { fail(p, "expected `[`"); }
         let end = p + (g.tok(p) >> 6);
+        let old = r;
         attr(g, p + 1, end, &mut r);
+        if n == 2 { unstable_inner(g, first, p + 1, (r & !old) & PROC != 0); }
         p = end + 1;
     }
     (p, r)
+}
+/// Inner attributes of tools, and those that are macros (`proc`: of another crate), need a feature. `first`: where the attributes start.
+#[cold]
+#[inline(never)]
+fn unstable_inner(g: &G, first: u32, a: u32, proc: bool) {
+    let mut q = a;
+    while g.tok(q + 1) == k::PATH { q += 2; }
+    let name = |q: u32| if g.tok(q) & 63 == k::IDENT { g.name(g.tok(q) >> 6) } else { "" };
+    let tool = q != a && matches!(name(a), "rustfmt" | "clippy" | "miri" | "rust_analyzer");
+    if !tool && !proc && !matches!(name(q), "test" | "bench") || !g.own(a) || g.feature("custom_inner_attributes") { return; }
+    let mut p = first;
+    while p < a {
+        if g.tok(p + 3) == tok(k::IDENT, s::CFG) && !g.cfg(&mut (p + 5)) { return; }
+        p += 3 + (g.tok(p + 2) >> 6);
+    }
+    fail(a, if tool { "custom inner attributes are unstable" } else { "inner macro attributes are unstable" });
 }
 /// The attribute at `p`, which ends before `end`.
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {

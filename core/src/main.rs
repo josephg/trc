@@ -870,7 +870,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         opt: if making { opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt } } else { o.opt },
         short: if o.opt.has(opt::INLINE) && !o.bin.is_empty() { 8 * o.opt.limit } else { 0 },
         done: Default::default(),
-        nakeds: Default::default(),
+        nakeds: Default::default(), gats: Default::default(),
         target,
         features: o.features.clone(),
         pw,
@@ -2270,7 +2270,8 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
         let one = |fx: &mut fx::Fx, specs: &mut Vec<(usize, usize)>, j: usize| if !g.timpls[j].part { test(fx, specs, i, j) };
         let mut l = g.rivals(i, many);
         while let Some((c, _)) = l.next(g) { one(fx, &mut specs, c as usize - 1); }
-        if g.aliased.load(Relaxed) && matches!(g.tys[(head(&a) & BASE) as usize % g.tys.len()], Tk::Proj(..)) && !a.neg { for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == a.tr && !b.neg { one(fx, &mut specs, j); } } }
+        // An associated type may be any type.
+        if g.is_proj(head(&a)) && !a.neg { for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == a.tr && !b.neg { one(fx, &mut specs, j); } } }
         // Those for all types in this crate test this one; those of other crates do not.
         if g.base.timpls != 0 && head(&a) != ANY {
             let mut c = g.names.get(TROWN | a.tr, HEAD | ANY).val;
@@ -2330,6 +2331,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
     let more = full || g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize).iter().any(ask) || g.bounds.slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize).iter().any(|b| b.tr & BIND == 0 && (ask(&g.traits[b.tr as usize]) || knot(b)));
     let j = |t: &Ty| *t != NONE && g.hasj(*t);
     let own = g.atys.slice(0, g.atys.len()).iter().any(|x| x.sized || x.nw != 0);
+    for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) { fx.enter_wf(0, 0, None, tk); let a = fx.nz(a); fx.own_where(it, a, tk); }
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
@@ -2338,7 +2340,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         let b = more && f.nb != 0;
         if !(a || b) { continue; }
         fx.enter_wf(0, 0, Some(f), f.sig); fx.cur = i as u32;
-        if a { for t in l.iter().chain([&f.ret]) { if *t != NONE { let t = fx.nz(*t); fx.wf(t, f.sig); } } }
+        if a { for t in l.iter().chain([&f.ret]) { if *t != NONE { fx.wf_own(*t, f.sig); let t = fx.nz(*t); fx.wf(t, f.sig); } } }
         let around = || g.impls.slice(0, g.impls.len()).iter().find(|m| g.items(m).iter().any(|x| x.1 == mkdef(d::FN, i as u32))).map_or(f.sig, |m| m.ty_tok);
         if a && f.self_ty != NONE { glob::moved(f.sig, around, || { let t = fx.nz(f.self_ty); fx.wf(t, f.sig); }); }
         if b { fx.wf_bounds(f.b0, f.nb as u32, f.sig); }
@@ -2347,9 +2349,9 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         let a = &g.adts[i];
         let l = g.fields.slice(a.f0 as usize, a.nf as usize);
         if a.np == 0 && a.wh != 0 && l.iter().any(|f| j(&f.ty)) { continue; } // its bounds never hold
-        if !(full || more && a.nb != 0 || a.np != 0 && l.iter().any(|f| j(&f.ty))) { continue; }
+        if !(full || more && a.nb != 0 || l.iter().any(|f| j(&f.ty))) { continue; }
         fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-        attr::each_field(g, a, true, |f| { let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); });
+        attr::each_field(g, a, true, |f| { fx.wf_own(f.ty, a.tok - 1); let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); });
         if more { fx.wf_bounds(a.b0, a.nb, a.tok - 1); }
     }
     if full { for i in g.base.consts as usize..g.consts.len() { let c = &g.consts[i]; if c.kind == 1 && c.ty != NONE { fx.enter_wf(0, 0, None, c.tok + 1); fx.wf(c.ty, c.tok + 1); } } }
