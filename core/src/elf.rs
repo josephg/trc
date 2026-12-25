@@ -144,8 +144,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for v in &vers { versym.extend((v.map_or(1, |(f, i)| first[f] + i) as u16).to_le_bytes()); }
     let (mut need, mut dynamic): (Vec<u8>, Vec<u64>) = (vec![], vec![]);
     for l in &libs { dynamic.extend([1, str(l.as_bytes(), &mut strs) as u64]); }
-    // INIT_ARRAY and INIT_ARRAYSZ, FINI_ARRAY and FINI_ARRAYSZ
-    for (&(at, size), tags) in c.calls.iter().zip([[25, 27], [26, 28]]) { if size != 0 { dynamic.extend([tags[0], (c.db + at) as u64, tags[1], size as u64]); } }
+    // INIT_ARRAY and INIT_ARRAYSZ, the same of FINI and PREINIT
+    for (&(at, size), tags) in c.calls.iter().zip([[25, 27], [26, 28], [32, 33]]) { if size != 0 { dynamic.extend([tags[0], (c.db + at) as u64, tags[1], size as u64]); } }
     for (i, (f, vs)) in files.iter().enumerate() {
         let (f, last) = (str(f.as_bytes(), &mut strs), i + 1 == files.len());
         dynamic.extend([1, f as u64]);

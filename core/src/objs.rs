@@ -15,11 +15,11 @@ pub enum K { Abs, Rel, Rel8, Got, Branch, Page, Off, GotPage, GotOff, /* S + A m
 /// The symbol that is subtracted: section and offset.
 pub type To2 = (usize, i64);
 pub struct Rel { pub sec: usize, pub at: usize, pub kind: K, pub to: To, pub add: i64 }
-struct Sec { bytes: &'static [u8], size: usize, align: usize, data: bool, at: usize, /** A list of fns that the loader calls: before `main` or at the end, and which come first. */ calls: Option<(bool, u32)> }
+struct Sec { bytes: &'static [u8], size: usize, align: usize, data: bool, at: usize, /** A list of fns that the loader calls: before `main` (0), at the end (1) or before all of the first (2), and which come first. */ calls: Option<(u8, u32)> }
 #[derive(Default)]
 pub struct Objects { secs: Vec<Sec>, pub rels: Vec<Rel>, /* sizes and alignment of the two parts, and where they are */ pub text: usize, pub data: usize, pub align: usize, pub tb: usize, pub db: usize,
-    /// The lists of fns to call before `main` and at the end: where in the data and the size, 0 if there are none.
-    pub calls: [(usize, usize); 2],
+    /// The lists of fns to call, see `Sec::calls`: where in the data and the size, 0 if there are none.
+    pub calls: [(usize, usize); 3],
     /// Imports that are in the program.
     pub local: HashMap<usize, Spot> }
 
@@ -48,8 +48,8 @@ fn elf(path: String, b: &'static [u8], bsd: bool) -> File {
         let nm = text(b, names + nm);
         let keep = fl & 2 != 0 && size != 0 && nm != ".eh_frame" && !nm.starts_with(".note");
         if keep && fl & 0x400 != 0 { no(&f.path, "thread-local data"); }
-        let calls = (matches!(ty, 14 | 15) && !bsd).then(|| (ty == 15, nm.rsplit('.').next().unwrap().parse().unwrap_or(1 << 16)));
-        if keep && (ty == 16 || ty == 14 && bsd) { no(&f.path, "code that runs before `main`"); }
+        let calls = (matches!(ty, 14..=16) && !bsd).then(|| ([0, 1, 2][ty - 14], nm.rsplit('.').next().unwrap().parse().unwrap_or(1 << 16)));
+        if keep && bsd && matches!(ty, 14 | 16) { no(&f.path, "code that runs before `main`"); }
         if keep && calls.is_some() && size % 8 != 0 { no(&f.path, "an odd list of fns"); }
         f.secs.push(keep.then(|| Sec { bytes: if ty == 8 { &[] } else { &b[off..off + size] }, size, align: al.max(1), data: fl & 1 != 0, at: 0, calls }));
     }
@@ -91,7 +91,7 @@ fn macho(path: String, b: &'static [u8]) -> File {
             if keep && matches!(fl & 255, 10 | 22) { no(&f.path, "code that runs before `main`"); }
             if keep && matches!(fl & 255, 17..=21) { no(&f.path, "thread-local data"); }
             let zero = matches!(fl & 255, 1 | 12);
-            f.secs.push(keep.then(|| Sec { bytes: if zero { &[] } else { &b[off..off + size] }, size, align: 1 << n32(b, p + 52), data: seg != "__TEXT", at: 0, calls: (fl & 255 == 9).then_some((false, 0)) }));
+            f.secs.push(keep.then(|| Sec { bytes: if zero { &[] } else { &b[off..off + size] }, size, align: 1 << n32(b, p + 52), data: seg != "__TEXT", at: 0, calls: (fl & 255 == 9).then_some((0, 0)) }));
         } }
         if n32(b, at) == 2 { tab = (n32(b, at + 8), n32(b, at + 12), n32(b, at + 16)); }
         at += n32(b, at + 4);
@@ -187,7 +187,7 @@ impl Objects {
         for (n, size, align) in commons { if defs.contains_key(n) || own.contains_key(n) { continue; } defs.insert(n, (Spot::Sec(secs.len(), 0), false)); secs.push((Some(Sec { bytes: &[], size, align: align.max(1), data: true, at: 0, calls: None }), String::new())); }
         for (s, _) in &mut secs { if let Some(s) = s.as_mut().filter(|s| s.calls.is_none()) { o.align = o.align.max(s.align); let end = if s.data { &mut o.data } else { &mut o.text }; s.at = a(*end, s.align); *end = s.at + s.size; } }
         // The lists of all files one behind the other, as the linker script of a C compiler has it.
-        for end in [false, true] {
+        for end in 0..3 {
             let mut l: Vec<_> = secs.iter_mut().filter_map(|s| s.0.as_mut()).filter(|s| s.calls.is_some_and(|c| c.0 == end)).collect();
             if l.is_empty() { continue; }
             l.sort_by_key(|s| s.calls);
