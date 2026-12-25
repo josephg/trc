@@ -13,8 +13,8 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
     let files = regions(g, false);
     if g.lint.wants(l::absolute_paths_not_starting_with_crate) { r.crates = crates(g, &files); }
     for &(a, b) in &files { r.file(a, b); }
+    if g.lint.wants(l::unused_macro_rules) { r.found.extend(crate::mac::rules::unused(g, &r.defined).into_iter().map(|(q, m)| (q, l::unused_macro_rules, m))); }
     if g.lint.wants(l::unused_macros) { r.macros(); }
-    if g.lint.wants(l::unused_macro_rules) { r.found.extend(crate::mac::rules::unused(g).into_iter().map(|(q, m)| (q, l::unused_macro_rules, m))); }
     if g.lint.wants(l::meta_variable_misuse) { r.found.extend(crate::metavars::read(g).into_iter().map(|(q, m)| (q, l::meta_variable_misuse, m))); }
     if g.lint.wants(l::break_with_label_and_loop) { r.breaks(); }
     if r.own_drop { r.found.retain(|x| x.1 != l::drop_bounds && x.1 != l::dyn_drop); }

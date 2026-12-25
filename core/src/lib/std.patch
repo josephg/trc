@@ -68,6 +68,8 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 6bbf58ec3bcfe6ac
 74-75
 = portable-simd/crates/std_float/src/lib.rs
 163-168
+= std_detect/src/detect/os/x86.rs
+93 51 0  && !matches!(f, Feature::avx512f | Feature::avx512dq | Feature::avx512ifma | Feature::avx512pf | Feature::avx512er | Feature::avx512cd | Feature::avx512bw | Feature::avx512vl | Feature::avx512vbmi | Feature::avx512vbmi2 | Feature::avx512vnni | Feature::avx512bitalg | Feature::avx512vpopcntdq | Feature::avx512vp2intersect | Feature::avx512fp16 | Feature::avx512bf16 | Feature::avx10_1 | Feature::avxvnni | Feature::avxifma | Feature::avxvnniint8 | Feature::avxneconvert | Feature::avxvnniint16 | Feature::sha512 | Feature::sm3 | Feature::sm4 | Feature::kl | Feature::widekl)
 = stdarch/crates/core_arch/src/aarch64/neon/generated.rs
 212-221
 741-772

@@ -220,12 +220,13 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
     let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();
     if cur.count() == all.len() { return Ok((Some(cur), externs, procs)); }
     let dir = std::path::Path::new(&cur.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
-    let mut names: Vec<String> = cur.row().iter().map(|m| format!("{} {}\n", m.krate().name, m.krate().metadata)).collect();
+    let line = |c: &Crate| format!("{} {}{}\n", c.name, c.metadata, c.procs.iter().map(|x| format!(" {}", x.1)).collect::<String>());
+    let mut names: Vec<String> = cur.row().iter().map(|m| line(m.krate())).collect();
     let mut ids: std::collections::HashSet<u64> = cur.row().iter().map(|m| m.krate().id).collect();
     for (m, _) in &all {
         let c = m.krate();
         if !ids.insert(c.id) { continue; }
-        names.push(format!("{} {}\n", c.name, c.metadata));
+        names.push(line(c));
         // An older one, of crates with these names, is replaced.
         let name = format!("derust-set-{:016x}.img", image::hash(names.concat().as_bytes()));
         let good = |p: &std::path::Path| image::open(&p.to_string_lossy(), o.target).ok().filter(|x| x.krate().id == c.id && x.is_on(&cur));
@@ -794,7 +795,8 @@ fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> 
     for (n, k) in libs { s(n); s(&k.to_string()); }
     s("");
     for (n, id) in &c.externs { s(n); s(&id.to_string()); }
-    for (n, p) in &c.procs { s(n); s(&std::fs::read(p).map_or(0, |b| image::hash(&b)).to_string()); }
+    // A set of libraries lies where other projects find it: the macros that it asks must be those of this one.
+    for (n, p) in &c.procs { s(n); s(p); s(&std::fs::read(p).map_or(0, |b| image::hash(&b)).to_string()); }
     for f in files { s(&f.path); s(&image::hash(&g.src[f.s..f.e]).to_string()); }
     image::hash(&b)
 }

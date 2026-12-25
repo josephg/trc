@@ -139,6 +139,9 @@ impl Fx<'_> {
     /// `Box::new(x).len()`: a reference to `x` does.
     fn boxed_in_vain(&mut self, fun: &Func, from: u32, gv: u32) {
         let g = self.g;
+        if g.tok(from - 2) != k::DOT || g.tok(from - 3) & 63 != k::RP { return; }
+        let a = open(g, from - 3);
+        if g.name_at(a - 1) != Some("new") || g.tok(a - 2) != k::PATH || g.name_at(a - 3) != Some("Box") { return; }
         let me = g.tylist[fun.params as usize];
         let me = if fun.np != 0 { self.inst(me, gv) } else { me };
         let me = self.norm(me, true);
@@ -146,22 +149,19 @@ impl Fx<'_> {
         let (outer, inner) = self.der(me);
         // One that takes the `Box` itself needs it.
         let inner = self.sh(inner);
-        if !matches!(outer, REF | MUTREF) || inner & LOCAL == 0 && g.is_box(inner) || g.tok(from - 2) != k::DOT || g.tok(from - 3) & 63 != k::RP { return; }
-        let a = open(g, from - 3);
-        if g.name_at(a - 1) == Some("new") && g.tok(a - 2) == k::PATH && g.name_at(a - 3) == Some("Box") {
-            denied::found(g, a - 3, l::unused_allocation, "unnecessary allocation, use `&` instead");
-        }
+        if !matches!(outer, REF | MUTREF) || inner & LOCAL == 0 && g.is_box(inner) { return; }
+        denied::found(g, a - 3, l::unused_allocation, "unnecessary allocation, use `&` instead");
     }
     fn deprecated(&mut self, f: usize, fun: &Func, from: u32) {
         let g = self.g;
         let own = crate::collect::fn_attr(g, f as u32, "deprecated");
         let by_item = if g.mine(fun.sig) { g.deprecated_by(fun.sig) } else { None };
         let Some((a, b)) = own.or(by_item) else { return };
-        let text = |name: &str| (a..b).find(|q| g.name_at(*q) == Some(name) && g.tok(q + 1) == k::EQ && g.tok(q + 2) & 63 == k::STR).map(|q| g.lit_str(q + 2));
+        let text = |name: &str| (a..b).find(|q| g.name_at(*q) == Some(name) && g.tok(q + 1) == k::EQ && g.tok(q + 2) & 63 == k::STR).map(|q| g.lit_str(q + 2).trim_matches('"').to_string());
         if g.in_lib(fun.module) && text("since").is_some_and(|s| to_come(&s)) || by_item.is_some() && by_item == g.deprecated_by(from) { return; }
         let what = if fun.has_self { "method" } else if fun.tr != 0 || fun.self_ty != NONE { "associated function" } else { "function" };
         let note = text("note").map_or(String::new(), |n| format!(": {n}"));
-        denied::found(g, g.srcpos(from - 1), l::deprecated, format!("use of deprecated {what} `{}`{note}", g.name(fun.name)));
+        denied::found(g, from - 1, l::deprecated, format!("use of deprecated {what} `{}`{note}", g.name(fun.name)));
     }
     /// The method whose name is at `q` was called for a value of type `ty`; the cursor is behind the call.
     #[cold]

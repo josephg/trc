@@ -39,4 +39,11 @@ fn main() {
 }
 R
 for o in "" -O; do $D --target $t --edition 2024 $o $T/ends.rs -o $T/ends.wasm; ok "$(perl -e 'alarm 10; exec @ARGV' $W run $T/ends.wasm)" "true true true 0 [1, 2, 3, 4]"; done
+# What only code calls that never runs is not asked for: the module would not start.
+cat > $T/nowhere.rs <<'R'
+extern "C" { fn nowhere(x: u32, y: f64) -> u64; }
+pub unsafe fn unused() -> u64 { nowhere(3, 1.0) }
+fn main() { println!("{}", std::env::args().count()); }
+R
+for o in "" -O; do $D --target $t $o $T/nowhere.rs -o $T/nowhere.wasm; ok "$(perl -e 'alarm 10; exec @ARGV' $W run $T/nowhere.wasm 2>&1)" 1; done
 rm -rf "$T"; [ $bad = 0 ] && echo "wasm exports: $n ok"

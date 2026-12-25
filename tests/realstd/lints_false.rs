@@ -47,4 +47,6 @@ fn main() {
     let kind = |_: ()| -> Result<State, State> { Err(State::End) };
     println!("{lo} {hi} {n} {held:?} {} {} {} {}", t.n, Two.one() + Two.two(), sum((1, 2, 3)), unwrap(Ok(4)));
     println!("{} {} {} {}", name(Ordering::SeqCst), last(None), last(Some(2)), matches!(kind(()), Err(State::End)));
+    // These are to be deprecated in a version that is not known yet.
+    println!("{:?} {:?}", std::char::from_u32(65), std::char::from_digit(4, 10));
 }
