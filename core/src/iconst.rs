@@ -393,7 +393,7 @@ impl Fx<'_> {
         // A name in a text with `{name}` counts, too.
         let taken = |s: &Self, q: u32| match g.tok(q) & 63 {
             k::IDENT | k::KW => { let n = g.tok(q) >> 6; g.tok(q - 1) != k::DOT && g.tok(q + 1) != k::PATH && s.var_at(q, n) != 0 && !own(n) }
-            k::STR => String::from_utf8_lossy(g.lit(g.tok(q) >> 6)).split('{').skip(1).any(|x| {
+            k::STR => g.lit_str(q).split('{').skip(1).any(|x| {
                 let x = &x[..x.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(x.len())];
                 g.syms.find(x).is_some_and(|n| s.scope.get(n as usize).is_some_and(|v| *v != 0) && !own(n))
             }),
