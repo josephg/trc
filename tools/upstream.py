@@ -420,7 +420,7 @@ def start(a):
 def baseline_write(p, res, head):
     by = collections.defaultdict(lambda: collections.defaultdict(list))
     for n, st, *_ in res:
-        if st not in ('gap', 'skip'): d, _, f = n.rpartition('/'); by[st][d].append(f)
+        if st != 'skip': d, _, f = n.rpartition('/'); by[st][d].append(f)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, 'w') as f:
         f.write(head)
@@ -651,7 +651,7 @@ def suite(a, s):
     if a.mutate: return
     p = os.path.join(a.baseline, label + '-real.txt') # with the real library, unlike those before it
     if a.update:
-        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" with helpers" if a.lib else ""} {RULES}, {tests_version(a)}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
+        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" with helpers" if a.lib else ""} {RULES}, {tests_version(a)}, target {a.target}. Tests that are not here are not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
     elif os.path.exists(p):
         old, rank = baseline_read(p), {'pass': 2, 'weak': 1}
         said = re.search(r'\btests-[\w.]+\w', open(p).readline())

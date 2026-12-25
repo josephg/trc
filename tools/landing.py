@@ -81,7 +81,8 @@ def go(args):
 def after_landing(landed, before):
     tools = os.path.join(landed.tree, "tools")
     report = [("fuzzer", *logged(landed, "fuzzloop", ["tools/fuzzloop.sh", "main"], landed.tree)),
-              ("next batch", *logged(landed, "new", ["python3", f"{tools}/batch.py", "next"], landed.tree))]
+              ("next batch", *logged(landed, "new", ["python3", f"{tools}/batch.py", "next"], landed.tree)),
+              ("tests that do not pass", *logged(landed, "triage", ["python3", f"{tools}/triage.py", "--line"], landed.tree))]
     jobs = {"main folder, FreeBSD": main_folder_and_freebsd, "compile time": compile_time, "tidying up": tidy}
     with ThreadPoolExecutor() as pool:
         running = {name: pool.submit(job, landed, before) for name, job in jobs.items()}
