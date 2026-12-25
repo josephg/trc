@@ -158,8 +158,7 @@ impl G {
             let k = next(CLO);
             let Some(i) = self.made(k).or_else(|| self.made_now(k)) else { break k };
             // One that is in the message of a panic is not read if there are none.
-            let (a, b) = (self.clos[i as usize].tok, c.tok); let copy = |t: u32| t >= crate::load::X0;
-            if !self.loud && (copy(a) != copy(b) || !copy(a) && a != b) { continue; }
+            if !self.loud && self.clos[i as usize].tok != c.tok { continue; }
             return i;
         };
         let i = self.clos.extend(&[c]);

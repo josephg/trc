@@ -1,6 +1,6 @@
 //! The lint `unused_imports`, from the tokens of the program: only read if something asks for it, see lint.rs.
 //! An import is used if its name occurs where it can be seen, or a name that a trait gives. So one may be missed whose name also means
-//! something else, but none is reported that is used. Nothing is said of `*` and of what others can see.
+//! something else, but none is reported that is used. Nothing is said of what others can see, and of `*` only if there is nothing to import.
 use crate::{glob::*, lex::{k, kw, s}, lint::{close, regions}};
 use std::collections::{HashMap, HashSet};
 
@@ -38,7 +38,26 @@ struct Scan<'a> {
 pub fn unused(g: &G, methods: &[(u32, u32)]) -> Vec<(u32, String)> {
     let mut s = scan(g);
     for (q, t) in methods { s.methods.entry(*q).or_default().insert(if *t == NONE { NONE } else { g.traits[*t as usize].name }); }
-    s.imports.iter().filter_map(|i| s.report(i)).collect()
+    s.imports.iter().filter_map(|i| s.report(i)).chain(nothing(g)).chain(s.idle_macros()).collect()
+}
+/// Each `use m::*` of a module that has nothing to be seen from there.
+fn nothing(g: &G) -> Vec<(u32, String)> {
+    let modules = |m: u32| {
+        let mut next = g.modules[m as usize].globs;
+        std::iter::from_fn(move || { if next == 0 { return None; } let x = g.globs[next as usize - 1]; next = x.next; Some(x.target) })
+    };
+    // Where the `*` is told of, the module with the `use`, and the one that it names.
+    let mut l: Vec<(u32, u32, u32)> = vec![];
+    for im in (0..g.imports.len()).map(|i| &g.imports[i]).filter(|im| im.flags & GLOB != 0 && g.mine(im.tok)) {
+        let target = modules(im.module).find(|x| dk(*x) == d::MOD && g.modules[di(*x)].name == im.sym).map(|x| di(x) as u32);
+        if let Some(m) = target.filter(|m| g.own(g.modules[*m as usize].tok) && g.modules[*m as usize].globs == 0) { l.push((im.tok, im.module, m)); }
+    }
+    if l.is_empty() { return vec![]; }
+    g.names.each(|e| {
+        let m = (e.key >> 32) as u32;
+        l.retain(|x| x.2 != m || !(e.ty != 0 && g.sees(e.tvis, x.1) || e.val != 0 && g.sees(e.vvis, x.1)));
+    });
+    l.into_iter().map(|x| (x.0, format!("unused import: `{}::*`", g.name(g.modules[x.2 as usize].name)))).collect()
 }
 /// Imports of what their names mean without them.
 pub fn redundant(g: &G) -> Vec<(u32, String)> {
@@ -274,6 +293,25 @@ impl Scan<'_> {
     }
     /// Was the crate given by an option, or is it always there?
     fn by_option(&self, name: u32) -> bool { let n = self.g.name(name); n == "core" || n == "std" && !self.g.feat(crate::mac::NOSTD) || self.g.crates.last().is_some_and(|c| c.externs.iter().any(|x| x.0 == n)) }
+    /// `#[macro_use]` of an `extern crate` of whose macros none is named, or those named in it that nothing else names.
+    fn idle_macros(&self) -> Vec<(u32, String)> {
+        let g = self.g;
+        let attributes: Vec<(u32, u32, &Crate)> = self.crates.iter().filter(|c| c.macros).filter_map(|c| crate::collect::item_attr(g, c.at, "macro_use").map(|(a, b)| (a, b, c))).collect();
+        let used = |n: u32| {
+            let other = |l: &Vec<u32>| l.iter().any(|q| !attributes.iter().any(|a| a.0 <= *q && *q < a.1));
+            self.made.contains(&n) || [&self.first, &self.other].iter().any(|x| x.get(&n).is_some_and(other))
+        };
+        let mut idle = vec![];
+        for &(a, b, c) in &attributes {
+            let listed: Vec<u32> = (a + 1..b).filter(|q| g.tok(*q) & 63 == k::IDENT).collect();
+            if !listed.is_empty() { idle.extend(listed.into_iter().filter(|q| !used(g.tok(*q) >> 6))); continue; }
+            let krate = g.outside(*g.root, c.old);
+            let macros = if krate == 0 { vec![] } else { crate::collect::macros_of(g, di(krate) as u32) };
+            // Those of a proc macro crate are not known here.
+            if !macros.is_empty() && !macros.iter().any(|m| used(m.0 & !crate::mac::MACSYM)) { idle.push(a); }
+        }
+        idle.into_iter().map(|q| (q, "unused `#[macro_use]` import".into())).collect()
+    }
     /// Is an `extern crate` that others cannot see never used?
     fn needless(&self, c: &Crate) -> bool {
         let g = self.g;

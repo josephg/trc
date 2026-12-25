@@ -224,7 +224,7 @@ fn no_holes(g: &G) {
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh b0 nb drop vis }
         Variant { name adt disc fields nfields tok kind state dflt open }
         Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self sized cabi win vari unsaf asyn inner konst track anon opaques intr inl gives vis feat }
-        Clo { tok st caps inner at real ncaps kind params ret kept up asy own nth lends }
+        Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
@@ -312,7 +312,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     let (mactext, xnext) = (g.mac.text.0.load(Relaxed), g.mac.xnext.0.load(Relaxed));
     let macs = g.syms.macs.load(Relaxed);
     let part = |b: *const u8, (s, e): (usize, usize)| (s, unsafe { std::slice::from_raw_parts(b.add(s), e - s) });
-    let text = pages(info.files.files.iter().map(|f| (f[1] as usize, f[2] as usize + PAD)).chain([(base.map_or(X0 as usize, |b| b.head.mactext as usize), mactext + 1)]).chain(taken(TEXT)));
+    let text = pages(info.files.files.iter().map(|f| (f[1] as usize, f[2] as usize + PAD)).chain([(base.map_or(crate::load::MADE, |b| b.head.mactext as usize), mactext + 1)]).chain(taken(TEXT)));
     let toks = pages(info.files.cuts.iter().map(|c| (c[2] as usize * 4, (c[2] + c[3] + 2) as usize * 4)).chain(if macs { [((X0 as usize - mac::PTOKS) * 4, X0 as usize * 4), (base.map_or(X0 as usize, |b| b.head.xnext as usize) * 4, xnext * 4 + 256)] } else { [(0, 0); 2] }).chain(taken(TEXT + 1)));
     for s in text { let (at, b) = part(g.src.as_ptr(), s); l.push((TEXT as u32, at, b)); }
     for s in &toks { let (at, b) = part(g.toks as *const u8, *s); l.push((TEXT as u32 + 1, at, b)); }

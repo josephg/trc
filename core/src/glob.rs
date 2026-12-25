@@ -310,7 +310,7 @@ pub struct Sel { pub tr: u32, pub args: Ty, pub im: u32, pub iargs: Ty }
 /// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: `ncaps` types in `tylist`.
 /// `params` is a tuple. `kind`: 1 `FnOnce` only, 2 `FnMut` too, 3 `Fn` too. Complete once that fn has been checked.
 #[derive(Clone, Copy)]
-pub struct Clo { pub tok: u32, pub st: u32 /* `CORO`: the field with its state, behind the captures */, pub caps: u32, pub inner: (u32, u32) /* `CORO`: what is there at some `.await`, in `tylist` */, pub at: u32 /* and for each field behind the state the only state that needs it, or `NONE` */, pub real: u32 /* the same with what a captured reference points to: `caps` has `&()` for it */, pub ncaps: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub kept: *const crate::ir::Kept, pub up: u32 /* the closure around it, or `NONE` */, pub asy: bool /* the future of an `async` closure */, pub own: u32 /* the fn it is in, `NOWN` in a second body */, pub nth: u32 /* of the closures there */, pub lends: u32 /* of an `async` closure: does its future refer to what it holds? Of the future: that closure + 1, for which there is room behind the fields (`G::room`) */ }
+pub struct Clo { /** In the source: the memory of what macros make is used again for the next body. */ pub tok: u32, pub st: u32 /* `CORO`: the field with its state, behind the captures */, pub caps: u32, pub inner: (u32, u32) /* `CORO`: what is there at some `.await`, in `tylist` */, pub at: u32 /* and for each field behind the state the only state that needs it, or `NONE` */, pub real: u32 /* the same with what a captured reference points to: `caps` has `&()` for it */, pub ncaps: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub kept: *const crate::ir::Kept, pub konst: bool /* `const || ..` */, pub up: u32 /* the closure around it, or `NONE` */, pub asy: bool /* the future of an `async` closure */, pub own: u32 /* the fn it is in, `NOWN` in a second body */, pub nth: u32 /* of the closures there */, pub lends: u32 /* of an `async` closure: does its future refer to what it holds? Of the future: that closure + 1, for which there is room behind the fields (`G::room`) */ }
 pub const NOWN: u32 = !0;
 /// `Clo::kind` of an async block, which is no closure: `caps` has the captures, the state, and what lives across an `.await`. `ret`: the value.
 pub const CORO: u8 = 9;
@@ -1706,8 +1706,8 @@ impl G {
         self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
     }
     /// Is there an associated type of an associated type in `t`, and so on, more than `n` times?
-    pub fn nested(&self, t: Ty, n: u32) -> bool {
-        self.hasj(t) && match self.tys[(t & BASE) as usize] { Tk::Proj(_, e) => n == 0 || self.nested(e, n - 1), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.nested(e, n), Tk::Tuple(a, l) | Tk::App(_, a, l) => self.tylist.slice(a as usize, l as usize).iter().any(|e| self.nested(*e, n)), _ => false }
+    pub fn projects(&self, t: Ty, n: u32) -> bool {
+        self.hasj(t) && match self.tys[(t & BASE) as usize] { Tk::Proj(_, e) => n == 0 || self.projects(e, n - 1), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.projects(e, n), Tk::Tuple(a, l) | Tk::App(_, a, l) => self.tylist.slice(a as usize, l as usize).iter().any(|e| self.projects(*e, n)), _ => false }
     }
     /// Is every parameter of an impl settled by its header `args`, or by what its bounds say about those that are?
     pub fn settled(&self, args: Ty, np: u32, l: &[Bound]) -> bool {
@@ -2100,7 +2100,7 @@ impl G {
         let mut b = vec![NONE; im.np as usize];
         // An associated type, also one in the header, is there only if the other bounds hold.
         let holds = |b: &[Ty], assoc: bool| self.bounds.slice(im.b0 as usize, im.nb as usize).iter().filter(|x| self.hasj(x.args) == assoc).all(|x| self.holds(x.tr, self.subst(x.args, b), depth + 1));
-        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[], depth)) && (!self.hasj(im.args) || holds(&b, false) && (!self.nested(im.args, 1) || holds(&b, true)) && self.subst(im.args, &b) == args) && holds(&b, false) && holds(&b, true)).then_some(b)
+        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[], depth)) && (!self.hasj(im.args) || holds(&b, false) && (!self.projects(im.args, 1) || holds(&b, true)) && self.subst(im.args, &b) == args) && holds(&b, false) && holds(&b, true)).then_some(b)
     }
     /// Does impl `c` specialize impl `p` (numbers + 1)?
     #[cold]
@@ -2615,7 +2615,13 @@ impl G {
         if ad.kind != 3 {
             // The order is the same for all arguments, so that one with a size can be seen as one without.
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
-            if ad.repr & attr::SIMD != 0 && !GENERIC.get() { let n = p.first().map_or(0, |p| p.size); self.lay_vector(ad, ty, n); l.size = if ad.repr & attr::PACKED != 0 { n } else { n.next_power_of_two() }; l.lg = l.size.trailing_zeros().min(7) as u8; }
+            if ad.repr & attr::SIMD != 0 {
+                let n = p.first().map_or(0, |p| p.size);
+                // Who asks first says for all what the layout is: only the check waits for code with that type.
+                if !GENERIC.get() { self.lay_vector(ad, ty, n); }
+                l.size = if ad.repr & attr::PACKED != 0 { n } else { n.checked_next_power_of_two().unwrap_or(n) };
+                l.lg = l.size.trailing_zeros().min(7) as u8;
+            }
             // Without a size: where the elements of its last field begin.
             if self.no_size(ty) { l.size = of[of.len() - 1] as u64 + p[p.len() - 1].size; }
             let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
@@ -2963,9 +2969,9 @@ impl G {
     /// Is the lint `n` named anywhere but in `deny` and `forbid`?
     #[cold]
     pub fn allows(&self, n: u32) -> bool {
-        self.files.cuts.iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
+        self.files.own().iter().any(|c| { let l = self.toks_at(c.base, c.base + c.n); (0..l.len()).any(|i| l[i] == tok(k::IDENT, n) && match l[..i].iter().rposition(|t| t & 63 == k::LP) { Some(p) if p != 0 && l[p - 1] & 63 == k::IDENT => !matches!(self.name(l[p - 1] >> 6), "deny" | "forbid"), _ => true }) })
     }
-    pub fn wrote(&self, n: u32) -> bool { self.files.cuts.iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
+    pub fn wrote(&self, n: u32) -> bool { self.files.own().iter().any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n))) }
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
     #[inline]

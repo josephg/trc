@@ -79,7 +79,24 @@ with tempfile.TemporaryDirectory() as T:
     for f in l: b = bytearray(open(f'{T}/{f}', 'rb').read()); b[20000] ^= 1; w(f, b)
     if run(*three, '-o', 'q2')[0] != 0 or open(f'{T}/q1', 'rb').read() != open(f'{T}/q2', 'rb').read(): bad.append('a damaged set is not made again')
     if [f for f in os.listdir(T) if '.' in f and f.split('.')[-1][:1].isdigit()]: bad.append('files left over')
-    # The set for tests lies beside the library of Rust, for all projects: it must not ask the macros of one that is gone.
+    # Compilers that want the same set at the same time, which each makes a little different, as cargo gives a library the .rmeta of others and a test the .rlib: all of their libraries are to stand on the one that stays.
+    w('c.rs', A.replace('macro_rules! m ', 'macro_rules! n ')); w('user.rs', 'pub fn u() -> i32 { a::f() + c::f() }'); w('uses.rs', 'fn main() { assert_eq!(user::u(), 2); }')
+    for turn in range(6):
+        assert lib('a')[0] == 0 and lib('c')[0] == 0
+        for x in 'ac': w(f'lib{x}.rmeta', open(f'{T}/lib{x}', 'rb').read())
+        for f in os.listdir(T):
+            if f.startswith('derust-set-'): os.remove(f'{T}/{f}')
+        make = lambda i: run('user.rs', '--crate-type', 'lib', '-j', '8', *[y for x in 'ac' for y in ('--extern', f'{x}=lib{x}' + '.rmeta' * (i % 2))], '-o', f'libuser{i}', **many)
+        with ThreadPoolExecutor(8) as ex: made = list(ex.map(make, range(8)))
+        lost = [i for i in range(8) if made[i][0] != 0 or run('uses.rs', '--extern', f'user=libuser{i}', '-o', 'uses')[0] != 0]
+        if lost: bad.append(f'{len(lost)} of 8 libraries have lost the set they stand on'); break
+    if [f for f in os.listdir(T) if f.startswith('derust-set-') and not f.endswith('.img')]: bad.append('parts of sets left over')
+    # Sets lie beside the libraries of the user, also those for tests: beside the library of Rust one project would replace what stands under another.
+    os.mkdir(f'{T}/cache'); w('tests.rs', '#[test] fn t() { assert_eq!(a::f() + c::f(), 2); }')
+    r, e = run('--test', 'tests.rs', '--extern', 'a=liba', '--extern', 'c=libc', '-o', 'tests', DERUST_CACHE=f'{T}/cache')
+    if r != 0: bad.append(f'--test: {e[:300]}')
+    if [f for _, _, l in os.walk(f'{T}/cache') for f in l if f.startswith('derust-set-')]: bad.append('a set of the user beside the library of Rust')
+    # Such a set must not ask the macros of a project that is gone.
     MACROS = 'extern crate proc_macro; #[proc_macro] pub fn seven(_: proc_macro::TokenStream) -> proc_macro::TokenStream { "7".parse().unwrap() }'
     USER = '#[macro_export] macro_rules! add { ($e:expr) => { $e + $crate::seven!() } } pub use macros::seven; pub fn f() -> i32 { seven!() }'
     TESTS = '#[test] fn t() { assert_eq!(user::f() + user::add!(1) + user::seven!(), 22); } #[test] fn again() { #[derive(Debug, Default)] struct S { _a: i32 } println!("{:?}", S::default()); }'

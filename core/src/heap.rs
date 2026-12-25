@@ -27,7 +27,7 @@ impl Heap {
         // A free block starts with the address of the next.
         if !p.is_null() { f.set(unsafe { *(p as *mut *mut u8) }); return (p, false); }
         let mut p = self.at.get();
-        if p + n > self.end.get() { p = crate::util::reserve(CHUNK) as usize; self.end.set(p + CHUNK); }
+        if p + n > self.end.get() { p = crate::util::reserve_kept(CHUNK) as usize; self.end.set(p + CHUNK); }
         self.at.set(p + n);
         (p as *mut u8, true)
     }

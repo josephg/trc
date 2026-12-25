@@ -147,7 +147,7 @@ fn test_named(g: &G) {
 #[cold]
 fn named(g: &G) -> bool {
     use lex::{k, kw, s};
-    for c in g.files.cuts.iter() {
+    for c in g.files.own() {
         let l = g.toks_at(c.base, c.base + c.n);
         for w in l.windows(3) { if w[0] == kw(s::EXTERN) && w[1] == kw(s::CRATE) && w[2] & 63 == k::IDENT && g.krate(*g.root, w[2] >> 6) == 0 { realstd::want(g.name(w[2] >> 6)); } }
     }
@@ -166,7 +166,7 @@ fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     if names.is_empty() { return false; }
     let mut open: Vec<(u32, &String)> = names.into_iter().map(|n| (g.sym_of(n, false) << 6 | lex::k::IDENT, n)).collect();
     let mut look = |a: u32, b: u32| for t in g.toks_at(a, b) { if let Some(i) = open.iter().position(|x| x.0 == *t) { open.swap_remove(i); } };
-    for c in g.files.cuts.iter().filter(|c| c.base >= krate.tok) { look(c.base, c.base + c.n); }
+    for c in g.files.own().iter().filter(|c| c.base >= krate.tok) { look(c.base, c.base + c.n); }
     look(krate.xtok, (g.mac.xnext.0.load(Relaxed) as u32).max(krate.xtok));
     *SPARE.lock().unwrap() = open.into_iter().map(|x| x.1.clone()).collect();
     !SPARE.lock().unwrap().is_empty()
@@ -184,6 +184,18 @@ fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     extern "C" { fn geteuid() -> u32; }
     [std::path::Path::new(dir).join(name), std::env::temp_dir().join(name)].into_iter().filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == unsafe { geteuid() }))
 }
+/// Gives the image `new` the name `p`, or takes what another compiler has put there meanwhile: a library may already stand on that one, and threads make each a little different.
+fn settled(new: &str, p: &std::path::Path, good: impl Fn(&std::path::Path) -> Option<Arc<Image>>) -> Option<Arc<Image>> {
+    use std::os::fd::AsRawFd;
+    extern "C" { fn flock(f: i32, how: i32) -> i32; }
+    // One at a time in this directory, for as long as it takes to look; where that does not work it goes without.
+    let dir = p.parent().and_then(|d| std::fs::File::open(if d.as_os_str().is_empty() { std::path::Path::new(".") } else { d }).ok());
+    if let Some(d) = &dir { unsafe { flock(d.as_raw_fd(), 2) }; }
+    if let Some(x) = good(p) { let _ = std::fs::remove_file(new); return Some(x); }
+    image::renamed(new);
+    if std::fs::rename(new, p).is_err() { let _ = std::fs::remove_file(new); return None; }
+    good(p)
+}
 /// The message for two libraries that stand on different versions of `name`, at the `extern crate` of one of them if there is one.
 #[cold]
 fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
@@ -195,7 +207,8 @@ fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
     match text.lines().position(named) { Some(i) => format!("{what}\n --> {}:{}:1", o.input, i + 1), None => what }
 }
 /// The image that has all crates that this one may use, and their names and ids. If there is none yet, it is made: on that with the most crates, the others are
-/// compiled again, up to their signatures, from the text in the other images. It stays next to the libraries for the next time.
+/// compiled again, up to their signatures, from the text in the other images. It stays next to the libraries for the next time: those of the user, as what lies beside
+/// the library of Rust is there for all projects, and one would replace what the libraries of another stand on.
 /// Crates of macros are in none, they come as they are.
 #[allow(clippy::type_complexity)]
 fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<pm::Lib>), String> {
@@ -221,7 +234,8 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
     } }
     let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();
     if cur.count() == all.len() { return Ok((Some(cur), externs, procs)); }
-    let dir = std::path::Path::new(&cur.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
+    let dir = l.iter().filter(|m| m.krate().metadata != "std").max_by_key(|m| m.count()).unwrap_or(&cur);
+    let dir = std::path::Path::new(&dir.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
     let line = |c: &Crate| format!("{} {}{}\n", c.name, c.metadata, c.procs.iter().map(|x| format!(" {}", x.1)).collect::<String>());
     let mut names: Vec<String> = cur.row().iter().map(|m| line(m.krate())).collect();
     let mut ids: std::collections::HashSet<u64> = cur.row().iter().map(|m| m.krate().id).collect();
@@ -237,13 +251,14 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             found = good(&p);
             if found.is_some() { break; }
             let (input, given) = m.sources();
-            let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs().map(String::from).collect(), remap: c.remap.clone(), libs: c.libs.clone(), lib: true, procmac: false, test: false, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
+            let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs().map(String::from).collect(), remap: c.remap.clone(), libs: c.libs.clone(), lib: true, procmac: false, test: false, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: format!("{}.{}-0", p.display(), std::process::id()), ..o.clone() };
             let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
             // One of the library may do what others may not, also here.
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
-            let r = run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false });
+            // There may be hundreds of them, and each needs some 40 MB.
+            let r = util::lend(|| run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false }));
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
-            if r == 0 { found = good(&p); }
+            if r == 0 { found = settled(&o.rlib, &p, &good); }
             if found.is_some() { break; }
         }
         cur = found.ok_or_else(|| format!("cannot put crate `{}` and `{}` together", c.name, cur.path))?;
@@ -816,7 +831,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let mut last = t0;
     macro_rules! mark { ($n:expr) => {{ let n = Instant::now(); marks.push(($n, (n - last).as_secs_f64() * 1e3)); last = n; }}; }
     // Read.
-    let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, X0 as usize + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
+    let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, load::MADE + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, load::MADE + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, load::MADE + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
     if len < util::MUCH { util::huge_pages(false); }
     let more = threads == 0;
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
@@ -831,7 +846,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     mark!("read");
     // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on one huge page.
     // Behind those of the root file is room for other files, the macros of `core` and expansions.
-    let (own, room) = (len * 4, (2 * lex::XMAX - len + (X0 as usize + mac::TEXT >> 6)) * 4);
+    let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
     let toks = if threads > 1 { reserve(own + room) } else { reserve_more(at.toks * 4, own, len / 2, room) } as *mut u32;
     let nsym = base.as_ref().map_or(0, |b| b.nsym());
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
@@ -999,7 +1014,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         told: Default::default(),
         bodies: Default::default(),
         ready_lines: Default::default(),
-        mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
+        mac: Box::new(mac::Shared::new(load::MADE + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(),
         root: Phase::new(0),
         base: Default::default(),
@@ -1081,7 +1096,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             if g.lines { *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32; }
             if !*g.mac.core {
                 let p = X0 as usize - mac::PTOKS;
-                let n = mac::lex_prelude(src.as_ptr(), X0 as usize, unsafe { toks.add(p) }, &g.syms);
+                let n = mac::lex_prelude(src.as_ptr(), load::MADE, unsafe { toks.add(p) }, &g.syms);
                 mac::prelude(g, p as u32, n as u32);
             }
         }
@@ -1181,6 +1196,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let done: VArr<link::Batch> = VArr::new(batches.len() + 1);
     done.set_len(batches.len());
     let next = AtomicUsize::new(0);
+    let (cut, next_cut) = (g.cut_items(), AtomicUsize::new(0));
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
     // What `type A = impl Tr` is must be known before a type with it in a field is used.
     let defs: Vec<u32> = if g.aliased.load(Relaxed) { (g.base.fns..g.fns.len() as u32).filter(|f| fx::opaque::defines(g, *f)).collect() } else { vec![] };
@@ -1254,6 +1270,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             }
             (b.end, b.r1, b.u1, b.p1, b.fit) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count(), c.need());
             done.set(i, b);
+        }
+        while let Some(x) = cut.get(next_cut.fetch_add(1, Relaxed)) {
+            if let Err(mut e) = guard(|| g.check_cut(*x)) { g.blame(&mut e); errs.lock().unwrap().push(e); }
         }
         cgs.lock().unwrap().push((w, c));
     });
@@ -1984,7 +2003,7 @@ fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
             // As in `derived_bounds`.
             let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
-            if a.np != 0 { for f in fs { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } }
+            for (k, f) in fs.iter().enumerate().filter(|_| a.np != 0) { let mut told = None; projs(g, f.ty, &mut |t| if *told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) { l.push(Bound { tr, args: t }); }); }
             fx.assume_all(&l);
             attr::each_field(g, a, false, |f| { if easy(f.ty, d) { return; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok - 1, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } });
         }
