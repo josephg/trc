@@ -2,7 +2,7 @@
 //! Every item has the names that occur in it. From the roots (`main`, what others can see, tests, what `allow` is said of) one gets to
 //! all items with a name that occurs in one that is reached. Two items with one name are used together: so an unused one may be missed,
 //! but none is reported that is used.
-use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{angles, close, cut_out, extent, open, regions}, mac};
+use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{angles, close, cut_out, extent, hollow, open, regions}, mac};
 use std::collections::{HashMap, HashSet};
 
 #[path = "public.rs"] pub mod public;
@@ -141,6 +141,8 @@ impl Scan<'_> {
                 self.push(close(g, p), In::Macro, owner, module);
                 return p + 1;
             }
+            // Such a fn is not there, so that nothing is said of it.
+            k::LC if what != In::Macro && hollow(g, q) => { self.items[owner as usize].root = true; return close(g, q) + 1; }
             k::LP | k::LB | k::LC => {
                 let e = close(g, q);
                 // The parts of a pattern are patterns; a block in one is not looked at closer.

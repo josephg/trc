@@ -159,7 +159,13 @@ What keeps programs small (tools/wasmsize.py shows what is in one, also beside a
 - wasmlink.rs, `shrink`: numbers of fns and types and addresses take as few bytes as they need; `merge`: with `-O`, instances with the same code are one.
 - Bodies of up to 60 instructions are taken in, not 100 as elsewhere (`WASM`), with `opt-level=s` and `z` 40 if they are marked `#[inline]` and 16 if not. A longer one is taken in if constants decide what it does, as in
   `atomic_compare_exchange` (`Ir::least`, for all targets).
-- std gets `target_thread_local` on WASI: `thread_local!` is a static then and no key of the system.
+- `thread_local!` is an ordinary static (`target_thread_local` for std, as on the other systems).
+
+### Thread locals
+`op::THREAD` is the address of the copy that this thread has of a static with `#[thread_local]`; a body asks for it once, before a loop. What the copies begin with comes first in the data (`link::threads`), and is the
+template that the loader copies for each thread. On Linux and FreeBSD (`PT_TLS`) the copies of the program itself end where `fs:0` points to, so that the linker knows how far each is from there (local exec): `mov r, fs:0; lea r, [r - n]`.
+On macOS each static has a descriptor in `__thread_vars`, whose fn gives the address in x0 and leaves all but x16, x17 and x30 as they are: `threadaddr` saves x0 and x30 itself, so for the registers it is no call.
+Destructors are the affair of std: `__cxa_thread_atexit_impl`, `_tlv_atexit`, on FreeBSD a key, which nobody asks at the end of `main`.
 
 ### C ABI
 `cabi.rs`: `classify` says for a signature where each parameter and the result goes; `c_args`, `c_result`, `c_params` and `c_give` are for the two register machines, `wasm.rs` asks `classify` itself.

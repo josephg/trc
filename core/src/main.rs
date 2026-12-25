@@ -87,7 +87,8 @@ static SPARE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 /// rustc does not even load such a crate. Then another go is without these. `<test>` and the like are for what the compiler adds.
 #[cold]
 fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
-    if !errs.iter().any(|e| e.msg.contains("type annotations needed")) { return false; }
+    // An open type may also have become one that a literal has by default, which then lacks a trait.
+    if !errs.iter().any(|e| ["type annotations needed", "the trait bound"].iter().any(|m| e.msg.contains(m))) { return false; }
     let krate = g.crates.last().unwrap();
     let names: Vec<&String> = krate.externs.iter().map(|e| &e.0).filter(|n| !n.starts_with('<') && o.externs.iter().any(|e| e.0 == **n)).collect();
     if names.is_empty() { return false; }
@@ -1369,7 +1370,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     // Associated types keep their token until `impl_types`.
     for x in &mut items[(t.nf + t.nc) as usize..(t.nf + t.nc + t.nt) as usize] { *x = 0; }
     fx.rlx &= !fx.szd;
-    if fx.rlx != 0 { for t in g.trargs(tr, &args) { fx.sized_args(*t, &l, im.ty_tok, true); } }
+    if fx.rlx != 0 { let l1 = g.trargs(tr, &args); for t in l1 { fx.sized_args(*t, &l, im.ty_tok, true); } if !inside() { fx.open_head(tr, l1, &l, im.ty_tok); } }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
     g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, part: im.part, konst: im.konst || g.in_core(im.module) && !inside(), rlx: fx.rlx, dfl, par: 0 });
 }
@@ -2150,7 +2151,7 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if im.gt != 0 { fx.impl_bounds(im.gt, &mut l); } else { fx.where_bounds(&mut vec![]); }
     if fx.deferred { return; }
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
-    if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..))) && !object { fail(im.ty_tok, "impl target must be a struct or enum"); }
+    if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..) | Tk::Tuple(..) | Tk::FnPtr(..))) && !object { fail(im.ty_tok, "impl target must be a struct or enum"); }
     if !own && g.adt(ty).is_some_and(|a| a.ty < g.base.tys) { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); }
     if np != 0 && !g.settled(ty, np, &l) { fail(im.gt & !GC, "an impl's type parameter must appear in its type"); }
     fx.rlx &= !fx.szd;

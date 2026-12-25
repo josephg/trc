@@ -2719,7 +2719,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
     for i in 0..g.imports.len() {
         let im = &g.imports[i];
         let (sym, tk) = (im.sym, im.tok);
-        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && (im.up != 0 || im.name == sym) { continue; }
+        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && im.up != 0 { continue; }
         let (mut v, mut new) = (0, false);
         let x = if im.up == 0 {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);

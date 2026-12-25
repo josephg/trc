@@ -1,0 +1,1 @@
+#![repr(C)] fn main() {}

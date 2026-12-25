@@ -417,6 +417,8 @@ pub fn marked_main(g: &G) -> Option<Def> {
     if let Some(x) = l.next() { fail(x.0, "multiple functions with a `#[rustc_main]` attribute"); }
     Some(mkdef(d::FN, f.1))
 }
+/// Is `#[thread_local]` among the attributes from `a` to `b`? `later` comes too soon for items that macros in bodies make.
+pub fn per_thread(g: &G, a: u32, b: u32) -> bool { a != b && g.marks.lock().unwrap().iter().any(|x| (a..b).contains(&x.0) && word(g, x.0) == "thread_local") }
 /// What `attr::other` has marked, now that all signatures are known.
 #[cold]
 #[inline(never)]

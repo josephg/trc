@@ -1,19 +1,19 @@
 //! Lints that are read from the tokens alone, as they stand in the files: only if something asks for one, see lint.rs.
-use crate::{collect, glob::*, lex::{k, kw, odd, s, tok}, lint::{angles, close, cut_out, extent, l, open, regions}};
+use crate::{collect, glob::*, lex::{k, kw, odd, s}, lint::{angles, close, cut_out, extent, hollow, l, open, regions}};
 use std::collections::{HashMap, HashSet};
 
 /// Attributes that are only for a whole crate.
 const CRATE_ONLY: &[&str] = &["crate_name", "crate_type", "recursion_limit", "type_length_limit", "no_std", "no_core", "no_main", "feature", "reexport_test_harness_main", "windows_subsystem"];
 
-pub(crate) struct Reader<'a> { pub(crate) g: &'a G, found: Vec<(u32, u8, String)>, /** What `extern crate` names, and those that are always there. */ crates: HashSet<u32>,
+pub(crate) struct Reader<'a> { pub(crate) g: &'a G, found: Vec<(u32, u8, String)>, /** Where the names of macros are defined that are not cut out. */ defined: Vec<u32>, /** What `extern crate` names, and those that are always there. */ crates: HashSet<u32>,
     /** See spelling.rs: names with other letters that were told, where the head of the last item ends, and whether the program has a trait `Drop` of its own. */ pub(crate) told: HashSet<u32>, pub(crate) head: u32, pub(crate) own_drop: bool }
 
 pub fn read(g: &G) -> Vec<(u32, u8, String)> {
-    let mut r = Reader { g, found: vec![], crates: HashSet::new(), told: HashSet::new(), head: 0, own_drop: false };
+    let mut r = Reader { g, found: vec![], defined: vec![], crates: HashSet::new(), told: HashSet::new(), head: 0, own_drop: false };
     let files = regions(g, false);
     if g.lint.wants(l::absolute_paths_not_starting_with_crate) { r.crates = crates(g, &files); }
     for &(a, b) in &files { r.file(a, b); }
-    if g.lint.wants(l::unused_macros) { r.macros(&files); }
+    if g.lint.wants(l::unused_macros) { r.macros(); }
     if g.lint.wants(l::unused_macro_rules) { r.found.extend(crate::mac::rules::unused(g).into_iter().map(|(q, m)| (q, l::unused_macro_rules, m))); }
     if g.lint.wants(l::meta_variable_misuse) { r.found.extend(crate::metavars::read(g).into_iter().map(|(q, m)| (q, l::meta_variable_misuse, m))); }
     if g.lint.wants(l::break_with_label_and_loop) { r.breaks(); }
@@ -55,6 +55,7 @@ impl Reader<'_> {
                     }
                     if q >= given { self.attribute(q, root && around.is_empty()); }
                 }
+                k::LC if q >= given && hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LP | k::LB | k::LC => around.push(close(g, q)),
                 k::IDENT | k::MACID | k::LIFE => self.keyword(q, old),
                 k::PATH if old == "2015" && g.tok(q + 1) & 63 == k::IDENT => self.absolute(q, q + 1),
@@ -65,6 +66,7 @@ impl Reader<'_> {
             if t & 63 == k::MACID && t >> 6 == s::MACRO_RULES && n == k::BANG {
                 let body = collect::call_group(g, q);
                 let e = close(g, body);
+                self.defined.push(q + 2);
                 for p in q + 2..e { if matches!(g.tok(p) & 63, k::IDENT | k::MACID | k::LIFE) { self.keyword(p, old); } }
                 q = e;
             } else if t & 63 == k::MACID && n == k::BANG {
@@ -216,9 +218,8 @@ impl Reader<'_> {
     }
 
     // ------------------------------------------------------------ macros
-    fn macros(&mut self, files: &[(u32, u32)]) {
+    fn macros(&mut self) {
         let g = self.g;
-        let mut defined = vec![];
         // How often a name occurs, in the files and in what macros have made.
         let mut names: HashMap<u32, u32> = HashMap::new();
         for (a, b) in regions(g, true) {
@@ -226,10 +227,9 @@ impl Reader<'_> {
                 let t = g.tok(q);
                 if !matches!(t & 63, k::IDENT | k::MACID) { continue; }
                 *names.entry(t >> 6).or_default() += 1;
-                let written = files.iter().any(|f| f.0 <= q && q < f.1);
-                if written && t == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 1) == k::BANG { defined.push(q + 2); }
             }
         }
+        let defined = std::mem::take(&mut self.defined);
         let mut times: HashMap<u32, u32> = HashMap::new();
         for q in &defined { *times.entry(g.tok(*q) >> 6).or_default() += 1; }
         for q in defined {

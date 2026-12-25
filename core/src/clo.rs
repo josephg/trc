@@ -172,6 +172,7 @@ impl Fx<'_> {
             return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E::new(u, v[0])); let a = s.args.len(); s.push_arg(e); s.clone_(a, t, ND) });
         }
         let a = self.tuple(&l);
+        self.sized_named(f as u32, a);
         E::new(self.mkfndef(f as u32, a), Unit)
     }
     /// A builtin method as a fn, which has no code: `|a, b| a.name(b)`, or the call of one, `T::name(a, b)`.
@@ -860,6 +861,7 @@ impl Fx<'_> {
         // `true || x`: what follows the jump is dead, its target is not.
         if let J(..) = e.v() { e = self.rv(e); }
         if !self.dead { self.ret_(e); } else { let e = self.coerce(e, ret); let e = self.pre(e); self.note_moved(match e.v() { M(p, o) => E::new(e.ty(), L(p, o)), _ => e }); }
+        self.far_ends();
         self.pop_scope(mark);
         if self.tl_on { self.tl.put(trail::K::ClosureEnd, 0, self.p.max(1) - 1, 0, 0); }
         (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own) = was;
@@ -877,7 +879,7 @@ impl Fx<'_> {
         // The copy of a pointer in a box refers to what is the closure's, too.
         let lends = if asy && mv && items.iter().any(|i| !i.val || i.bx != NONE) { 1 } else if asy && items.iter().any(|i| i.mode == WRITE && (!i.val || i.reborrow)) { NONE } else { 0 };
         if self.odds.len() > n1 { self.settle_odds(n1); }
-        if self.dr { self.elab(); }
+        if self.dr { self.elab(); self.share_ends(); }
         if !items.is_empty() && !coro { self.b.params.insert(0, env); }
         // `pre` marked the loads of fat pointers for `captures`.
         for i in 0..self.b.insts.len() { let x = self.b.insts[i]; if x.op == op::LOAD && mods(x.ty) != 0 && self.is_fat(x.ty) { self.b.insts[i].ty = t::USIZE; } }
@@ -916,7 +918,7 @@ impl Fx<'_> {
         let rt = self.sh(self.ret);
         match self.cls(rt) {
             Cls::Agg if self.regs(rt) => { let d = self.memlocal(rt); self.put(d, e); self.exit_to(0); self.u(d.p); let p = self.b.sret; self.u(p); self.raw(op::RETG, 0, rt, d.p, p); }
-            Cls::Agg => { let d = Dst { p: self.b.sret, off: 0 }; self.put(d, e); self.exit_to(0); self.raw(op::RET, 0, 0, NOREF, NOREF); }
+            Cls::Agg => { let d = Dst { p: self.b.sret, off: 0 }; self.put(d, e); if self.far() && self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: 0, a: NOREF, b: NOREF }) { self.ghost = false; return; } self.exit_to(0); self.raw(op::RET, 0, 0, NOREF, NOREF); }
             _ => {
                 let e = self.rv(e);
                 let (a, b) = match e.v() { S(a) => (a, NOREF), F(a, b) => (a, b), _ => (NOREF, NOREF) };

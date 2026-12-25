@@ -13,7 +13,7 @@ mod coro;
 #[path = "object.rs"]
 pub mod object;
 #[path = "drops.rs"]
-mod drops;
+pub mod drops;
 #[path = "assign.rs"]
 mod assign;
 #[path = "fxmac.rs"]
@@ -49,6 +49,8 @@ pub mod cond;
 mod ops;
 #[path = "slots.rs"]
 pub mod slots;
+#[path = "tails.rs"]
+mod tails;
 #[path = "trail.rs"]
 pub mod trail;
 #[path = "graph.rs"]
@@ -842,8 +844,20 @@ impl<'g> Fx<'g> {
             Tk::App(a, s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if open(x) && !self.relaxed(a, i) { self.no_size(x, tk); } self.sized_args(x, l, tk, head); },
             Tk::Tuple(s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if open(x) && !(head && i + 1 == n) { self.no_size(x, tk); } self.sized_args(x, l, tk, head); },
             Tk::Array(e, _) | Tk::Slice(e) => { if open(e) { self.no_size(e, tk); } self.sized_args(e, l, tk, head) }
+            // What it takes and gives is looked at where one is called.
+            Tk::FnPtr(e, _) => for i in g.tuple_of(e) { self.sized_args(*i, l, tk, head); },
             _ => {}
         }
+    }
+    /// Rejects parameters that may have no size as arguments of the trait in the head of an impl, unless that says `?Sized` of its own.
+    #[cold]
+    pub fn open_head(&self, tr: u32, args: &[Ty], l: &[Bound], tk: u32) {
+        let g = self.g;
+        let t = &g.traits[tr as usize];
+        let is = |t: &Ty| t.wrapping_sub(t::PARAM0) < 64 && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(*t, l);
+        if t.tok == 0 || !args.iter().any(is) { return; }
+        let r = if t.gt == 0 { 0 } else { self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) };
+        for (i, t) in args.iter().enumerate().filter(|x| is(x.1)) { if if i == 0 { g.self_sized(tr) } else { r >> i & 1 == 0 } { self.no_size(*t, tk); } }
     }
     /// The type `ty` that an impl gives the associated type `it`, whose size must be known unless that is `?Sized`.
     #[cold]
@@ -2893,6 +2907,19 @@ impl<'g> Fx<'g> {
         if self.g.asks_size(t, &self.env) { return; }
         self.no_size(t, self.p.saturating_sub(1));
     }
+    /// Rejects `r` as argument `i` of fn `f` if that needs a size and `r` has none.
+    #[inline]
+    fn sized_arg(&self, f: u32, i: u32, r: Ty, own: &mut Option<u64>) {
+        if r.wrapping_sub(t::PARAM0) < 64 || self.g.open_proj(r) { self.passes(r, f, i, own); }
+        if self.g.lacking(r) && (i > 63 || self.relaxed_of(f as usize) >> i & 1 == 0 || !self.g.no_size(r) && f >= NBF && !self.g.any_pointee(&self.g.fns[f as usize])) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); }
+    }
+    /// The same for all arguments `e` of a fn that is only named.
+    pub(super) fn sized_named(&self, f: u32, e: Ty) {
+        if e & LOCAL != 0 || e == t::UNIT || !self.inbody { return; }
+        let x = &self.g.fns[f as usize];
+        let (skip, mut own) = ((x.of_trait().is_some() && !x.sized) as usize, None);
+        for (i, r) in self.g.tuple_of(e).iter().enumerate().skip(skip) { self.sized_arg(f, i as u32, *r, &mut own); }
+    }
     /// Which parameters of fn `f` may stand for types without a size?
     #[cold]
     #[inline(never)]
@@ -2902,7 +2929,9 @@ impl<'g> Fx<'g> {
         let fun = &g.fns[f];
         if fun.derived() { return if fun.tr & IMPLF != 0 { g.timpls[(fun.tr & !IMPLF) as usize].rlx } else if let (0, Some(a)) = (fun.tr, self.adt_of(fun.self_ty)) {
             // A tuple struct or variant as a fn.
-            (0..fun.np as u32).fold(0, |r, i| r | (self.relaxed(a, i) as u64) << i)
+            // What a field ends in has to be a value.
+            let tail = g.adts[a as usize].tail.wrapping_sub(t::PARAM0);
+            (0..fun.np as u32).fold(0, |r, i| r | ((self.relaxed(a, i) && i != tail) as u64) << i)
         } else { 0 }; }
         let mut r = 0;
         let mut l = vec![];
@@ -5674,13 +5703,9 @@ impl<'g> Fx<'g> {
         let k = &self.g.consts[c];
         let p = mk(OBJ, k.obj);
         let y = self.g.layout(k.ty);
-        // One without size may be where another static begins, and the copies are found by their addresses.
+        // One without size is the same for all.
         if self.g.target.arch == crate::target::Arch::Wasm32 || y.size == 0 { return E::new(k.ty, L(p, 0)); }
-        let Some(f) = self.g.core_fn_at("intrinsics_", "thread_copy") else { self.err("unsupported attribute `thread_local` without the core of Rust") };
-        let base = self.args.len();
-        for v in [p, self.imm(y.size as i64), self.imm(y.align() as i64)] { self.push_arg(E::new(t::USIZE, S(v))); }
-        let e = self.call_end(f as usize, base, ND, 0, t::USIZE);
-        let p = self.s(e);
+        let p = self.raw(op::THREAD, 0, t::USIZE, p, NOREF);
         E::new(k.ty, L(p, 0))
     }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
@@ -5823,10 +5848,11 @@ impl<'g> Fx<'g> {
     fn ret1(&mut self, e: E) {
         let rt = self.ret;
         if self.incl { return self.clo_ret(e); }
-        if self.gret != NOREF { let (d, p) = (self.rdst, self.gret); self.put(d, e); self.exit_to(0); self.u(d.p); self.u(p); self.raw(op::RETG, 0, rt, d.p, p); }
-        else if self.rdst.p != NOREF { let d = self.rdst; self.put(d, e); self.exit_to(0); self.raw(op::RET, 0, 0, NOREF, NOREF); } else {
+        if self.gret != NOREF { let (d, p) = (self.rdst, self.gret); self.put(d, e); if self.far() && self.to_far(Inst { op: op::RETG, uses: 0, x: 0, ty: rt, a: d.p, b: p }) { self.ghost = false; return; } self.exit_to(0); self.u(d.p); self.u(p); self.raw(op::RETG, 0, rt, d.p, p); }
+        else if self.rdst.p != NOREF { let d = self.rdst; self.put(d, e); if self.far() && self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: 0, a: NOREF, b: NOREF }) { self.ghost = false; return; } self.exit_to(0); self.raw(op::RET, 0, 0, NOREF, NOREF); } else {
             let e = self.rv(e);
-            let (a, b) = match e.v() { S(a) => (a, NOREF), F(a, b) => (a, b), _ => (NOREF, NOREF) };
+            let (mut a, mut b) = match e.v() { S(a) => (a, NOREF), F(a, b) => (a, b), _ => (NOREF, NOREF) };
+            if self.far() { (a, b) = self.far_gives(rt, matches!(e.v(), F(..)), a, b); if self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: 0, a, b }) { self.ghost = false; return; } }
             if rk(a) == TMP && self.b.insts[ri(a)].uses == 0 && self.b.insts[ri(a)].x == 0 { self.b.insts[ri(a)].x = HARG; }
             self.exit_to(0);
             if a != NOREF { self.u(a); } if b != NOREF { self.u(b); }
@@ -7379,7 +7405,10 @@ impl<'g> Fx<'g> {
         if simple { self.p = q + 1; } else { while !matches!(self.t(), k::EQ | k::COLON | k::SEMI) { if matches!(self.t() & 63, k::LP | k::LC | k::LB) { self.p += self.t() >> 6; } else if matches!(self.t() & 63, k::EOF | k::RC) { if self.g.tok(pat + 1) == k::LT { fail(pat + 1, "generic args in patterns require the turbofish syntax"); } self.err("expected `=`, `:` or `;`"); } self.p += 1; } }
         let pe = self.p;
         let mut ty = NONE;
-        if self.eat(k::COLON) { ty = self.ty(); }
+        if self.eat(k::COLON) {
+            // `let _: str;`: there is no place that would need a size.
+            if nt == kw(s::UNDERSCORE) && pe == pat + 1 { let at = self.p; ty = self.ty_unsized(); if self.t() != k::SEMI { ty = self.with_size(ty, at); } } else { ty = self.ty(); }
+        }
         if self.eat(k::SEMI) {
             if !simple { let end = std::mem::replace(&mut self.p, pat); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); } return; }
             if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, Var(l)); if self.tl_on { let q = self.bound_at; self.tl_let(q, ty, trail::K::Unset); } self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
@@ -7663,7 +7692,10 @@ impl<'g> Fx<'g> {
     pub fn resolve_aliases(&mut self) { for a in self.g.base.aliases as usize..self.g.aliases.len() { if self.g.aliases[a].state != 2 { self.reset(); (self.p, self.module) = (self.g.aliases[a].tok, self.g.aliases[a].module); self.alias_ty(a); } } }
     /// A type of which there can be values.
     #[inline]
-    pub fn ty(&mut self) -> Ty { let q = self.p; let t = self.ty_unsized(); if t >= t::STR && mods(t) == 0 && self.lacking(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { fail(q, format!("recursive type `{}` has infinite size", self.tn(t))); } t }
+    pub fn ty(&mut self) -> Ty { let q = self.p; let t = self.ty_unsized(); self.with_size(t, q) }
+    /// `t`, which was read at `q`, if it has a size.
+    #[inline]
+    fn with_size(&mut self, t: Ty, q: u32) -> Ty { if t >= t::STR && mods(t) == 0 && self.lacking(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { fail(q, format!("recursive type `{}` has infinite size", self.tn(t))); } t }
     /// In a signature: does a `where` there or of the impl say `args: tr`, though it is wrong?
     #[cold]
     fn granted(&mut self, tr: u32, args: Ty) -> bool {
@@ -8168,6 +8200,7 @@ impl<'g> Fx<'g> {
     pub fn store_init(&mut self, ty: Ty) { let v = self.cinit; self.put(Dst { p: mk(ADDR, 0), off: 0 }, E::new(ty, v)); }
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
+        self.far_ends();
         self.b.ltres.clear();
         if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() || self.hides || !self.reps.is_empty() || !self.anys.is_empty() { self.drain(); }
         if !self.lt.is_empty() {
@@ -8183,7 +8216,7 @@ impl<'g> Fx<'g> {
         for &(ty, v, tk) in &self.lits { let t = self.norm(ty, true); if is_int(t) { self.fits(t, v, tk); } }
         if !self.chk.is_empty() { self.check_matches(); }
         if !self.odds.is_empty() { self.settle_odds(0); }
-        if self.dr { self.elab(); }
+        if self.dr { self.elab(); self.share_ends(); }
         if !self.later.is_empty() { self.check_later(); }
         if !self.trans.is_empty() { self.check_trans(); }
         if !self.simds.is_empty() { self.check_simds(); }
@@ -8212,7 +8245,7 @@ impl<'g> Fx<'g> {
                 let f = &self.g.fns[c.0 as usize];
                 let skip = (f.of_trait().is_some() && !f.sized) as u32;
                 if skip != 0 && c.0 >= NBF && f.has_self && self.g.has_dyn() && self.g.tylist[f.params as usize] == t::PARAM0 && self.g.no_size(self.b.gargs[c.1 as usize]) { fail(self.p.saturating_sub(1), format!("cannot move a value of type `{}`", self.g.tyname(self.b.gargs[c.1 as usize]))); }
-                for i in c.1 + skip..c.1 + c.2 { let r = self.b.gargs[i as usize]; if r.wrapping_sub(t::PARAM0) < 64 || self.g.open_proj(r) { self.passes(r, c.0, i - c.1, &mut own); } if self.g.lacking(r) && (i - c.1 > 63 || self.relaxed_of(c.0 as usize) >> (i - c.1) & 1 == 0 || !self.g.no_size(r) && c.0 >= NBF && !self.g.any_pointee(f)) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); } }
+                for i in c.1 + skip..c.1 + c.2 { self.sized_arg(c.0, i - c.1, self.b.gargs[i as usize], &mut own); }
             }
     }
 }
