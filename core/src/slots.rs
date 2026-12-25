@@ -192,6 +192,10 @@ impl G {
     }
 }
 
+impl Slots {
+    /// Is an object being read?
+    pub(super) fn in_object(&self) -> bool { self.binders.last().is_some_and(|b| b.base != 0) }
+}
 impl Fx<'_> {
     /// `G::life_slots`, also of what is not known yet.
     pub(super) fn life_slots(&self, t: Ty) -> u32 { count(t, &|t| self.opened(t)) }

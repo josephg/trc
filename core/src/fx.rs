@@ -1620,7 +1620,7 @@ impl<'g> Fx<'g> {
                     // Another impl may say otherwise for some of the types.
                     if g.is_default(&im, k) { self.projd -= 1; let a = self.norm(a, false); return if a & LOCAL != 0 { None } else if self.conc(a) { g.try_proj(it, a) } else { Some(self.opaque(it, a)) }; }
                 }
-                if v == 0 { if g.skips(&im, k) { fail(tk, "the size for values of type `Self` cannot be known: the associated type is `where Self: Sized`"); } fail(im.tok, "unsupported: a constant used in an associated type depends on that type"); }
+                if v == 0 { if g.skips(&im, k) { fail(tk, "the size for values of type `Self` cannot be known: the associated type is `where Self: Sized`"); } g.no_type_of(&im, k) }
                 let gw = if let Some(o) = own { self.with_own(gv, im.np, o) } else { gv };
                 // A parameter that only a bound of the impl settles; first if the type is one of what it stands for.
                 let settle = |f: &mut Self| for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { if b.tr & BIND != 0 { let a = f.inst(b.args, gv); f.oblige(b.tr, a, tk); } };
@@ -3249,6 +3249,13 @@ impl<'g> Fx<'g> {
         let psc = std::mem::replace(&mut self.psc, psc);
         let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
         (self.module, self.self_ty, self.half, self.halfo) = (module, NONE, false, false);
+        if me == Some(t::NEVER) && self.slo.in_object() {
+            // In an object: what names `Self` cannot be left out.
+            for i in l.len()..names.len() {
+                let to = vals[i + 1..].iter().copied().find(|v| *v != 0).unwrap_or(end);
+                if vals[i] != 0 && (vals[i]..to).any(|q| g.tok(q) == kw(s::SELFTY)) { fail(save.0.saturating_sub(1), format!("the type parameter `{}` must be explicitly specified", g.name(names[i].0))); }
+            }
+        }
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
         while l.len() < names.len() && vals[l.len()] != 0 { self.p = vals[l.len()]; let (n, c) = names[l.len()]; let i = l.len(); let t = if c { self.carg_as(|f| f.cpars(all, module).get(i).copied().filter(|t| *t != 0).unwrap_or(NONE)) } else { self.ty_unsized() }; self.psc.push((n, t, c as Ty)); l.push(t); }
         self.dfl = dfl;

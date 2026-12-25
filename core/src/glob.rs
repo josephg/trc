@@ -1383,6 +1383,11 @@ impl G {
         size(self, t, &mut HashMap::default());
         fail(0, format!("unsupported: `{}`, a type of 2 GiB or more", self.tyname(t)))
     }
+    /// Item `k` of the impl is a type that is not known.
+    #[cold]
+    pub fn no_type_of(&self, im: &TImpl, k: u32) -> ! {
+        fail(im.tok, if self.iitems[(im.items + k) as usize] == 0 { "not all trait items implemented" } else { "unsupported: a constant used in an associated type depends on that type" })
+    }
     #[cold]
     pub fn unlike(&self, a: Ty, b: Ty) -> String { format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(a), self.tyname(b)) }
     /// `needs_drop` in a program where no drop does anything, see `drop_impl`.
@@ -1571,7 +1576,7 @@ impl G {
         let (v, iargs) = self.slot(&s, self.iitem(mkdef(d::ATYPE, it), tr));
         // An impl whose types are yet to be read: it stays as it is until then.
         if v == 0 && *self.ready == 1 { return Some(p); }
-        if v == 0 { fail(self.timpls[s.im as usize - 1].tok, "unsupported: a constant used in an associated type depends on that type"); }
+        if v == 0 { self.no_type_of(&self.timpls[s.im as usize - 1], self.iitem(mkdef(d::ATYPE, it), tr)); }
         DEPTH.set(DEPTH.get() + 1);
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else { unreachable!() };
         let l = self.tylist.slice(a as usize, n as usize);
