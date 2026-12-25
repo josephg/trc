@@ -11,7 +11,9 @@ fn e() -> &'static i32 { let ref x = P.l[0]; x }
 fn f(i: usize) -> &'static i32 { let ref x = KA[i]; x }
 fn g(i: usize) -> &'static i32 { match [1, K][i] { ref x => x } }
 fn h() -> &'static [i32] { match KA[..] { ref x => x } }
+fn i(i: usize) -> &'static i32 { &([1, 2, K][i]) }
+fn j(i: usize) -> &'static i32 { match ([5; 3][K as usize - i]) { ref x => x } }
 fn main() {
-    assert_eq!([a(), b(), c(), d(), e(), f(0), g(1)], [&2, &2, &5, &4, &5, &1, &5]);
+    assert_eq!([a(), b(), c(), d(), e(), f(0), g(1), i(2), j(3)], [&2, &2, &5, &4, &5, &1, &5, &5, &5]);
     assert_eq!(h(), [1, 2]);
 }

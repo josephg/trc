@@ -129,13 +129,24 @@ impl Fx<'_> {
             _ => false,
         }
     }
-    /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0` and `T::LIST[1..]`?
-    fn in_const(&self, mut q: u32) -> bool {
+    /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0` and `T::LIST[1..]`? Or one of a list, `([1, 2][i])`?
+    fn in_const(&mut self, mut q: u32) -> bool {
         let g = self.g;
         let mut open = 0;
         while matches!(g.tok(q) & 63, k::LP | k::NTO) { (q, open) = (q + 1, open + 1); }
-        let Some(&(_, end)) = self.tl.consts.iter().rev().find(|c| c.0 == q) else { return false };
-        q = end;
+        let end = self.tl.consts.iter().rev().find(|c| c.0 == q).map(|c| c.1);
+        q = match end {
+            Some(end) => end,
+            None if open > 0 && g.tok(q) & 63 == k::LB => {
+                let p = self.p;
+                self.unsure = false;
+                let r = self.ahead(|s| s.prom_primary(q));
+                self.p = p;
+                let Some(end) = r else { return false };
+                end
+            }
+            None => return false,
+        };
         loop {
             q = match g.tok(q) & 63 {
                 k::RP | k::NTC if open > 0 => { open -= 1; q + 1 }
