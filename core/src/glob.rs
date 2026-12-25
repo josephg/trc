@@ -1969,14 +1969,14 @@ impl G {
         }
         t
     }
-    /// Is associated type `x`, which has parameters in it, `t` by the impls that fit?
+    /// Is associated type `x`, which has parameters in it, `t` by `env` and the impls that fit?
     #[cold]
     fn leads_to(&self, mut x: Ty, t: Ty, env: &[Bound], depth: u32) -> bool {
         for depth in depth..32 {
             let (0, Tk::Proj(it, a)) = (mods(x), self.tys[(x & BASE) as usize]) else { return false };
             let Some(y) = self.type_by_impl(it, a, env, depth + 1) else { return false };
-            if y == t { return true; }
-            x = y;
+            x = if y == t { y } else { self.told(y, env) };
+            if x == t { return true; }
         }
         false
     }
@@ -2051,9 +2051,9 @@ impl G {
             // What its trait says of it, or else what it is by an impl.
             Tk::Proj(it, whole) => {
                 if self.item_says(it, whole, tr, t) { return 2; }
-                // What a bound says that it is: `S: Service<R, Future = F>` with `F: Send`.
-                let named = env.iter().filter(|b| b.tr == BIND | it && b.args & LOCAL == 0).map(|b| self.pair(b.args)).find(|x| x.0 == whole && x.1 != t);
-                if let Some((_, t)) = named { return self.auto(tr, t, env, caps, seen); }
+                // What bounds say that it is, or a type in it: `S: Service<R, Future = F>` with `F: Send`.
+                let said = self.told(t, env);
+                if said != t { return self.auto(tr, said, env, caps, seen); }
                 if let Some(t) = self.type_by_impl(it, whole, env, 1) { return self.auto(tr, t, env, caps, seen); }
                 // Of one that names an opaque type, once it is known what that is.
                 let own: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
