@@ -95,10 +95,12 @@ impl Maker<'_, '_> {
     pub(super) fn needed(&self, n: u32) -> (u32, bool) { if self.nodes[n as usize].over { let (base, read) = self.lent(n); (base, !read) } else { (n, false) } }
     /// Is the place `to`, to which a pointer goes, one for a change?
     pub(super) fn for_change(&self, to: u32) -> bool { let t = self.ty(to); self.pointer(t) && self.g.deref(t).0 == MUTREF }
+    /// Asks a pattern nothing that is read there? Not how many elements there are, nor which variant if there is one.
+    pub(super) fn nothing_read(&self, n: u32) -> bool { let t = self.ty(n); t != NONE && mods(t) == 0 && (matches!(self.g.tys[t as usize], Tk::Slice(_) | Tk::Array(..)) || self.g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants == 1 && a.der & crate::attr::OPEN == 0)) }
     fn drops(&self, n: u32) -> bool { let t = self.ty(n); self.about(t) & OPEN == 0 && self.g.needs_drop(t) }
     /// What the statement does to its place, if that matters to a borrow.
     pub(super) fn way_of(&self, x: &St) -> Option<Way> {
-        Some(match x.what { Do::Look => Way::Peek, Do::Copy => Way::Read, Do::Ref => Way::Share, Do::Mut if x.two => Way::Hold, Do::Mut => Way::Lend, Do::Set => Way::Set, Do::Move => Way::Move, Do::Dead => if self.drops(x.node) { Way::Drop } else { Way::Dead }, _ => return None })
+        Some(match x.what { Do::Look if self.nothing_read(x.node) => return None, Do::Look => Way::Peek, Do::Copy => Way::Read, Do::Ref => Way::Share, Do::Mut if x.two => Way::Hold, Do::Mut => Way::Lend, Do::Set => Way::Set, Do::Move => Way::Move, Do::Dead => if self.drops(x.node) { Way::Drop } else { Way::Dead }, _ => return None })
     }
 
     /// Can it be that something conflicts with a borrow while that is in use? If not, there is nothing more to do. Without a graph the trail itself is looked at.
@@ -149,7 +151,7 @@ impl Maker<'_, '_> {
                 K::Use => { let way = if self.moves(e.node) { Way::Move } else { Way::Read }; act(self, e.node, way); }
                 K::Look => act(self, e.node, Way::Read),
                 K::Scrut => met = NONE,
-                K::Test => if !self.met(&mut met, e.node) { act(self, e.node, Way::Peek); },
+                K::Test => if !self.met(&mut met, e.node) && !self.nothing_read(e.node) { act(self, e.node, Way::Peek); },
                 K::Ref => act(self, e.node, Way::Share),
                 K::Mut => act(self, e.node, if e.x != 0 { Way::Hold } else { Way::Lend }),
                 K::Set => act(self, e.node, Way::Set),
@@ -247,7 +249,7 @@ impl Maker<'_, '_> {
         borrows.retain_mut(|b| {
             if b.own {
                 let of = self.root(b.of);
-                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| e.1 <= of && of < e.2) { b.dead = e.0; }
+                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| e.1 <= of && of < e.2 && !self.fx.tl.kept.contains(&of)) { b.dead = e.0; }
                 return true;
             }
             let round = loops.iter().any(|l| l.0 < b.at && b.at < l.1);
@@ -380,6 +382,11 @@ impl Maker<'_, '_> {
             }
             // By the start and by the end: two parts of one pattern.
             (El::At(i), El::At(j)) => (i != j).then_some(true),
+            (El::Tail(_), El::Tail(_)) => None,
+            (El::Tail(r), El::At(i)) | (El::At(i), El::Tail(r)) => {
+                let (from, end) = self.fx.tl.ranges[r as usize];
+                (if i & 1 == 0 { i / 2 < from } else { i / 2 <= end }).then_some(true)
+            }
             (El::At(_) | El::Rest(_), El::At(_) | El::Rest(_)) => { let (Some(a), Some(b)) = (range(x.el), range(y.el)) else { return Some(true) }; (a.0 >= b.1 || b.0 >= a.1).then_some(true) }
             _ => None,
         }

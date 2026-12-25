@@ -3653,7 +3653,7 @@ impl<'g> Fx<'g> {
         r
     }
     fn cast(&mut self, e: E, to: Ty) -> E {
-        if self.tl_on { self.tl_coerce(to); self.tl.flush(); }
+        if self.tl_on { self.tl_coerce(to); self.tl_value(e.ty()); }
         let e = self.rv(e);
         let from = self.sh(e.ty());
         let to = self.sh(to);
@@ -7330,7 +7330,7 @@ impl<'g> Fx<'g> {
             self.discard::<DR>(e);
         }
         if up != 0 { let f = self.leave_mac(up); (want, dst) = (f.want, f.dst); }
-        if self.tl_on { if tail { self.tl_coerce(want); self.tl_ends(r.ty()); } else { self.tl.flush(); self.tl.val = NONE; if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } } }
+        if self.tl_on { if tail { self.tl_coerce(want); self.tl_value(r.ty()); self.tl_ends(r.ty()); } else { self.tl.flush(); self.tl.val = NONE; if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } } }
         if DR && !tail { self.end_stmt(s0); s0 = self.due(); }
         if tail {
             // The value of a block is not the place its tail names: copy unless the consumer is about to.

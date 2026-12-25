@@ -254,7 +254,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 let Some(a) = (if f & PART == 0 { self.g.adt(up) } else { None }) else { return was };
                 return (was | if a.kind != 3 && a.repr & crate::attr::UNION != 0 { UNION } else { 0 }) & if a.drop != 0 { !MINE } else { !0 };
             }
-            El::At(_) | El::Rest(_) => !inside && matches!(self.g.tys[up as usize], Tk::Array(..)),
+            El::At(_) | El::Rest(_) | El::Tail(_) => !inside && matches!(self.g.tys[up as usize], Tk::Array(..)),
             _ => false,
         };
         (if owned { was } else { was & !MINE }) & if x.el == El::Deref { !UNION } else { !0 }
@@ -272,6 +272,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         if mods(up) != 0 { return NONE; }
         match (x.el, self.g.tys[up as usize]) {
             (El::Index | El::At(_), Tk::Array(t, _) | Tk::Slice(t)) => t,
+            (El::Tail(_), _) => up,
             (El::Rest(i), Tk::Array(t, _)) => { let (a, b) = self.fx.tl.ranges[i as usize]; self.g.intern(Tk::Array(t, b - a)) }
             (El::Field(f), Tk::Tuple(..)) => self.g.tuple_of(up).get((f & !PART) as usize).copied().unwrap_or(NONE),
             (El::Field(f), Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) if f & PART == 0 => self.field_ty(up, f),
@@ -342,7 +343,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     /// The way from here leaves the block in which the variables from number `n` on are.
     fn leaves(&mut self, tk: u32, n: usize) {
         if !self.notes { return; }
-        for i in (n..self.scope.len()).rev() { let n = self.scope[i]; self.push(tk, Do::Dead, n); }
+        for i in (n..self.scope.len()).rev() { let x = self.scope[i]; if n == 0 || !self.fx.tl.kept.contains(&x) { self.push(tk, Do::Dead, x); } }
     }
     fn push(&mut self, tk: u32, what: Do, node: u32) {
         if self.notes && matches!(what, Do::Let | Do::Live) && self.nodes[node as usize].par == NONE && !self.scope.contains(&node) { self.scope.push(node); }
@@ -734,7 +735,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         // Place, and how: 0 by reference, 1 by one to change it, 2 by value.
         let mut l: Vec<(u32, u8)> = vec![];
         for x in &gr.sts {
-            if matches!(x.what, Do::Note | Do::Dead) { continue; }
+            if matches!(x.what, Do::Note | Do::Dead) || x.what == Do::Look && self.nothing_read(x.node) { continue; }
             let root = &self.nodes[self.nodes[x.node as usize].root as usize];
             if !matches!(root.el, El::Var(_)) || root.own >= gr.id { continue; }
             let how = match x.what { Do::Let | Do::Live => continue, _ if gr.mv => 2, Do::Move => 2, Do::Mut | Do::Set => 1, _ => 0 };

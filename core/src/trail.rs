@@ -111,6 +111,8 @@ pub enum El {
     At(u32),
     /// Those that `x @ ..` stands for in an array of known length: number of a range in `Trail::ranges`. It has elements in common with others.
     Rest(u32),
+    /// The same in a slice: from which element to which from the end, in `Trail::ranges`.
+    Tail(u32),
 }
 /// So many places in another one are looked at one by one.
 const FEW: u32 = 16;
@@ -177,6 +179,8 @@ pub struct Trail {
     pub ranges: Vec<(u32, u32)>,
     /// Those places.
     pub rests: Vec<u32>,
+    /// Variables of `super let`: they do not end with their block.
+    pub kept: Vec<u32>,
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -228,6 +232,7 @@ impl Trail {
         self.wide.clear();
         self.ranges.clear();
         self.rests.clear();
+        self.kept.clear();
         self.vars.clear();
         self.calls.clear();
         self.args.clear();
@@ -285,6 +290,8 @@ impl Trail {
         let (from, tk) = (std::mem::replace(&mut self.val, NONE), self.val_tk);
         if from != NONE && from != to { self.put(Give, 0, tk, to, from); }
     }
+    /// The variables among the places from `n` on do not end with their block.
+    pub fn keep(&mut self, n: u32) { for i in n..self.nodes.len() as u32 { if matches!(self.nodes[i as usize].el, El::Var(_)) { self.kept.push(i); } } }
     /// The type at `q` was written for the place `n`. 0: none was, or it names no lifetimes.
     pub fn told(&mut self, n: u32, q: u32) { if q != 0 { self.put(Told, 0, q, n, q); } }
     /// A pointer of type `ty` to the place `n` is made at `tk`.
@@ -495,13 +502,27 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_coerce(&mut self, w: Ty) {
         if w == NONE || mods(w) == 0 { return; }
-        let Some(p) = self.tl.pend else { return };
-        let t = self.sh(p.ty);
-        if mods(t) == 0 || self.der(t).0 != MUTREF { return; }
         let k = self.der(w).0;
+        let Some(p) = self.tl.pend else { return if k > MUTREF { self.tl_raw() } };
+        let t = self.sh(p.ty);
+        if mods(t) == 0 || self.der(t).0 != MUTREF { return if k > MUTREF { self.tl.flush(); self.tl_raw() } }
         let m = matches!(k, MUTREF | MPTR);
         self.tl_deref(t);
         self.tl_relent(m, k > MUTREF);
+    }
+    /// The value read last becomes a raw pointer: what it points to may end now.
+    fn tl_raw(&mut self) {
+        let Some(ty) = self.tl.nodes.get(self.tl.val as usize).map(|n| self.sh(n.ty)) else { return };
+        if ty != NONE && mods(ty) != 0 && self.der(ty).0 <= MUTREF { self.tl.val = NONE; }
+    }
+    /// The value read last, of type `ty`, is a value of its own from here on, if it was that of a place.
+    pub(super) fn tl_value(&mut self, ty: Ty) {
+        self.tl.flush();
+        if self.tl.val == NONE || self.tl.is_temp(self.tl.val) { return; }
+        let n = self.tl.root(El::Temp, ty);
+        let tk = self.tl.val_tk;
+        self.tl.give(n);
+        self.tl.made(n, tk);
     }
     /// A pointer to the operand is made without a `&` that says so. `raw`: one without a lifetime.
     pub(super) fn tl_relent(&mut self, m: bool, raw: bool) {
@@ -676,8 +697,11 @@ impl Fx<'_> {
     /// The name that a slice pattern has at the cursor is for these elements of an array, or for some of a slice.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_rest(&mut self, l: Option<std::ops::Range<u32>>) {
-        let Some(l) = l else { return self.tl.part(El::Index) };
+    pub(super) fn tl_rest(&mut self, l: Option<std::ops::Range<u32>>, i: u32, others: u32) {
+        let Some(l) = l else {
+            self.tl.ranges.push((i, others - i));
+            return self.tl.part(El::Tail(self.tl.ranges.len() as u32 - 1));
+        };
         self.tl.ranges.push((l.start, l.end));
         self.tl.part(El::Rest(self.tl.ranges.len() as u32 - 1));
         self.tl.rests.push(self.tl.pp);

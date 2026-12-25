@@ -285,7 +285,7 @@ impl Maker<'_, '_> {
     fn part(&mut self, s: &mut Lives, up: &Full, el: El, ty: Ty) -> Option<Full> {
         let (own, parts) = self.segments(up);
         let l: Rc<[u32]> = match el {
-            El::Deref | El::Index | El::At(_) | El::Rest(_) => (*parts.first()?).into(),
+            El::Deref | El::Index | El::At(_) | El::Rest(_) | El::Tail(_) => (*parts.first()?).into(),
             El::Field(f) if f & PART != 0 => (*parts.get((f & !PART) as usize)?).into(),
             El::Field(f) => {
                 let a = self.g.adt(up.ty)?;
@@ -490,7 +490,9 @@ impl Maker<'_, '_> {
             let to = sub(bt[0], ys[0]);
             if let (Some(l), Some(by)) = (self.follow(s, a, bt[0]), y.first()) {
                 for x in l.1 { s.edge(x, *by, tk, Why::Boring); }
-                return self.relate(s, &l.0, &to, if self.g.deref(b.ty).0 == MUTREF { INV } else { CO }, tk, Why::Boring);
+                // An object is coerced once more, to one that lives shorter.
+                let object = mods(to.ty) == 0 && matches!(self.g.tys[to.ty as usize], Tk::Dyn(..));
+                return self.relate(s, &l.0, &to, if self.g.deref(b.ty).0 == MUTREF && !object { INV } else { CO }, tk, Why::Boring);
             }
             if let (Some(x), Some(y)) = (x.first(), y.first()) { s.edge(*x, *y, tk, Why::Cast); }
             let inner = if self.g.deref(b.ty).0 == MUTREF { INV } else { CO };
@@ -737,6 +739,7 @@ impl Maker<'_, '_> {
         // The trait and its `Output` come one after the other: both are done with the trait.
         if b.tr & BIND != 0 { return true; }
         let Some(c) = args.get((ask.who - t::PARAM0) as usize).and_then(|t| s.clos.get(t)).cloned() else { return true };
+        if l[1] != t::UNIT && (mods(l[1]) != 0 || !matches!(g.tys[l[1] as usize], Tk::Tuple(..))) { return true; }
         let params: Vec<_> = g.tuple_of(l[1]).to_vec().into_iter().zip(&ask.args).map(|(t, p)| self.asked(s, p, t, own, parts, args)).collect();
         let out = bounds.iter().filter(|b| b.tr == BIND | once).map(|b| g.tuple_of(b.args)).find(|x| g.trargs(FNONCE, &x[0])[0] == l[0]).map(|x| x[1]);
         let ret = if let (Some((_, p)), Some(t)) = (ask.items.first(), out) { self.asked(s, p, t, own, parts, args) } else { None };

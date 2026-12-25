@@ -283,7 +283,7 @@ impl Maker<'_, '_> {
                     why = Some(if named { format!("cannot move out of `{}` which is behind {kind}", self.name_of(n)) } else { format!("cannot move out of {kind}") });
                 }
                 El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop != 0) && !g.is_box(up) => why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up))),
-                El::Index | El::At(_) | El::Rest(_) if mods(up) == 0 => match g.tys[up as usize] {
+                El::Index | El::At(_) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up as usize] {
                     Tk::Slice(_) => why = Some(format!("cannot move out of type `{}`, a non-copy slice", g.tyname(up))),
                     Tk::Array(..) if x.el == El::Index => why = Some(format!("cannot move out of type `{}`, a non-copy array", g.tyname(up))),
                     _ => {}
@@ -419,11 +419,11 @@ impl Maker<'_, '_> {
             El::Deref => format!("*{}", up()),
             El::Over => up(),
             // `a.b` where `*a` has the field
-            El::Field(_) | El::Index | El::At(_) | El::Rest(_) if self.nodes[x.par as usize].el == El::Deref && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp => {
+            El::Field(_) | El::Index | El::At(_) | El::Rest(_) | El::Tail(_) if self.nodes[x.par as usize].el == El::Deref && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp => {
                 let whole = self.piece(x);
                 format!("{}{whole}", self.name_of(self.nodes[x.par as usize].par))
             }
-            El::Field(_) | El::Index | El::At(_) | El::Rest(_) => format!("{}{}", up(), self.piece(x)),
+            El::Field(_) | El::Index | El::At(_) | El::Rest(_) | El::Tail(_) => format!("{}{}", up(), self.piece(x)),
         }
     }
     /// How one element is written behind what it is in.

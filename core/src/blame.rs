@@ -69,7 +69,7 @@ impl Maker<'_, '_> {
         self.blocks(gr, &l, w, log);
         self.loans_of(s, gr, &l, w, log);
         self.variables(s, gr, &l, w, log);
-        self.conflicts(gr, w, log);
+        self.conflicts(gr, &l, w, log);
         self.related(s, gr, &l, w, log);
         self.fx.tl.l = l;
     }
@@ -174,7 +174,7 @@ impl Maker<'_, '_> {
             let e = &l[x.node as usize];
             let mut l = vec![];
             self.names(e, &mut |n| l.push(n));
-            let to = match e.k { K::Call => self.fx.tl.calls[e.node as usize].to, K::Told => NONE, _ => e.node };
+            let to = self.made_in(e);
             for n in l {
                 if n == NONE { continue; }
                 let root = self.root(n);
@@ -184,6 +184,8 @@ impl Maker<'_, '_> {
             }
         }
     }
+    /// The place that gets a value by the event.
+    fn made_in(&self, e: &Ev) -> u32 { match e.k { K::Call => self.fx.tl.calls[e.node as usize].to, K::Told => NONE, _ => e.node } }
     fn mentioned(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32, new: bool) {
         if w.var[root as usize] == NONE { self.variable(s, gr, w, log, root, at); }
         let v = w.var[root as usize];
@@ -228,14 +230,14 @@ impl Maker<'_, '_> {
         }
     }
     /// Conflicts, and what ends loans.
-    fn conflicts(&mut self, gr: &Graph, w: &mut Writer, log: &mut Log) {
+    fn conflicts(&mut self, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
         let mut hits = std::mem::take(&mut w.hits);
         hits.sort_by_key(|h| h.at);
         let mut of_root: std::collections::HashMap<u32, Vec<u32>> = Default::default();
         for (i, l) in w.loans.iter().enumerate() { of_root.entry(self.root(l.of)).or_default().push(i as u32); }
         for h in &hits {
-            let Some(l) = of_root.get(&self.root(h.of)) else { continue };
-            for i in l {
+            let Some(all) = of_root.get(&self.root(h.of)) else { continue };
+            for i in all {
                 let l = &w.loans[*i as usize];
                 let again = log.loop_around(l.at, |x| x.0 <= h.at && h.at <= x.1).is_some() || log.loops.iter().any(|x| x.0 <= l.at.min(h.at) && l.at.max(h.at) <= x.1);
                 if h.at <= l.at && !again || h.by == l.ev || !h.way.against(l.change) { continue; }
@@ -247,6 +249,12 @@ impl Maker<'_, '_> {
         w.hits = hits;
         for (st, at) in Self::places(gr) {
             let x = &gr.sts[st as usize];
+            if x.what == Do::Note {
+                // A value without a name is a new one each time.
+                let to = self.made_in(&l[x.node as usize]);
+                if to != NONE && self.nodes[to as usize].el == El::Temp && self.nodes[to as usize].par == NONE { for i in of_root.get(&to).into_iter().flatten() { log.kill(*i, at); } }
+                continue;
+            }
             if !matches!(x.what, Do::Let | Do::Live | Do::Set | Do::Dead) { continue; }
             let Some(l) = of_root.get(&self.root(x.node)) else { continue };
             for i in l { if self.nodes[x.node as usize].par == NONE || self.ends_loan(w.loans[*i as usize].of, x.node) { log.kill(*i, at); } }
@@ -256,7 +264,7 @@ impl Maker<'_, '_> {
     fn ends_loan(&self, of: u32, n: u32) -> bool {
         let mut i = n;
         while self.nodes[i as usize].par != NONE {
-            if matches!(self.nodes[i as usize].el, El::Index | El::Over | El::Rest(_) | El::At(_)) { return false; }
+            if matches!(self.nodes[i as usize].el, El::Index | El::Over | El::Rest(_) | El::Tail(_) | El::At(_)) { return false; }
             i = self.nodes[i as usize].par;
         }
         self.is_in(of, n)

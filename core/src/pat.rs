@@ -540,7 +540,7 @@ impl Fx<'_> {
                     self.p = a;
                     let mut m = mode;
                     if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else if self.eat(kw(s::MUT)) { m = 0; }
-                    if self.tl_on { self.tl_rest(len.map(|n| i as u32..i as u32 + n - k)); }
+                    if self.tl_on { self.tl_rest(len.map(|n| i as u32..i as u32 + n - k), i as u32, k as u32); }
                     let q = self.p; let name = self.ident(); let name = self.bsym(q, name);
                     if self.p + 2 != b { self.err("unexpected token in pattern"); }
                     let (q, off) = at(self, i as u32, false);
