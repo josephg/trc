@@ -17,6 +17,12 @@ pub const PROJ: u32 = 3 << 30;
 /// The lifetimes of a type in terms of the lifetimes and types that an item has as parameters.
 #[derive(Clone, Default, Debug)]
 pub struct Pat { pub l: Vec<u32>, pub tys: Vec<Ty> }
+/// Puts `p` behind `l`, a list with the types `tys`.
+fn put_behind(l: &mut Vec<u32>, tys: &mut Vec<Ty>, p: &Pat) {
+    let n = tys.len() as u32;
+    l.extend(p.l.iter().map(|x| if matches!(slot(*x), Slot::Proj(_)) { x + n } else { *x }));
+    tys.extend(&p.tys);
+}
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Slot { Region(u32), Param(u32), Proj(u32) }
 pub fn slot(x: u32) -> Slot { if x == UNKNOWN || x & PARAM == 0 { Slot::Region(x) } else if x & BOUND != 0 { Slot::Proj(x & !PROJ) } else { Slot::Param(x & !PARAM) } }
@@ -54,7 +60,7 @@ pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: 
 
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 #[derive(Default)]
-pub struct Known { /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>> }
+pub struct Known { /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, /** What stands for a parameter of an ADT that is left out. */ defaults: HashMap<(u32, u32), Option<Rc<Pat>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>> }
 
 impl Record {
     fn put(&mut self, x: u32) { self.l.push(x); }
@@ -94,6 +100,7 @@ impl Fx<'_> {
         if let (false, Some(tr)) = (written, self.object_of(t)) {
             match self.trait_lives(tr, 0) { 0 => {} n => if let Some(y) = self.slo.rec.as_mut().unwrap().l.get_mut(at) { *y = if n == 1 { STATIC } else { UNKNOWN }; } }
         }
+        if plain { self.record_defaults(t, at); }
         let c = self.slo.rec.as_mut().unwrap();
         if !plain || regions(&c.l[at..]) != n {
             let said = c.l.split_off(at);
@@ -109,6 +116,68 @@ impl Fx<'_> {
         let c = self.slo.rec.as_mut().unwrap();
         c.segs.retain(|x| x.0 <= deep);
         c.segs.push((deep, at, c.l.len()));
+    }
+    /// What stands for the last arguments of `t` if the text at `at` leaves them out: the defaults, with the lifetimes and the arguments that are there.
+    fn record_defaults(&mut self, t: Ty, at: usize) {
+        let o = self.opened(t);
+        if o.parts.is_empty() || o.open { return; }
+        let Some(a) = self.adt_of(t) else { return };
+        let mut said = self.slo.rec.as_ref().unwrap().l[at..].to_vec();
+        // Where each argument begins.
+        let mut starts = vec![o.n as usize];
+        for t in &o.parts { starts.push(starts.last().unwrap() + self.entries(*t)); }
+        let Some(n) = starts[..o.parts.len()].iter().position(|x| *x == said.len()) else { return };
+        for i in n..o.parts.len() {
+            let mut l = vec![];
+            for x in self.known_default(a, i as u32).iter().flat_map(|p| &p.l) {
+                match slot(*x) {
+                    Slot::Region(STATIC) => l.push(STATIC),
+                    Slot::Region(x) => l.push(said[..o.n as usize].get((x as usize).wrapping_sub(1)).copied().unwrap_or(UNKNOWN)),
+                    Slot::Param(j) if (j as usize) < i => l.extend_from_slice(&said[starts[j as usize]..starts[j as usize + 1]]),
+                    _ => l.push(UNKNOWN),
+                }
+            }
+            if l.len() != starts[i + 1] - starts[i] {
+                l.clear();
+                let mut tys = std::mem::take(&mut self.slo.rec.as_mut().unwrap().tys);
+                self.unknown(o.parts[i], &mut l, &mut tys);
+                self.slo.rec.as_mut().unwrap().tys = tys;
+            }
+            said.extend(l);
+        }
+        let c = self.slo.rec.as_mut().unwrap();
+        c.l.truncate(at);
+        c.l.extend(said);
+    }
+    /// What the list of ADT `a` says that parameter `i` of its types is if it is left out. `None`: nothing, or what is not known.
+    fn known_default(&mut self, a: u32, i: u32) -> Option<Rc<Pat>> {
+        if let Some(x) = self.tl.known.defaults.get(&(a, i)) { return x.clone(); }
+        self.tl.known.defaults.insert((a, i), None);
+        let r = self.default_at(self.g.adts[a as usize].gt, i).and_then(|q| self.read(|fx| {
+            fx.enter_adt(&fx.g.adts[a as usize]);
+            fx.item_names(fx.g.adts[a as usize].lt);
+            fx.p = q;
+            fx.ty_unsized();
+            let p = fx.recorded();
+            fx.end_record();
+            p
+        })).filter(|p| p.tys.is_empty()).map(Rc::new);
+        self.tl.known.defaults.insert((a, i), r.clone());
+        r
+    }
+    /// Behind the `=` of parameter `i` in the list at `gt`.
+    fn default_at(&self, gt: u32, i: u32) -> Option<u32> {
+        let g = self.g;
+        let mut names = vec![];
+        g.generics(gt, |_, q| names.push(q));
+        let (mut q, mut deep) = (*names.get(i as usize)? + 1, 0);
+        if g.tok(q - 2) == kw(s::CONST) { return None; }
+        loop {
+            match g.tok(q) { k::LT => deep += 1, k::SHL => deep += 2, k::GT | k::GE => deep -= 1, k::SHR | k::SHREQ => deep -= 2, k::EOF => return None, t if matches!(t & 63, k::LP | k::LB | k::LC) => q += t >> 6, _ => {} }
+            if deep < 0 || deep == 0 && g.tok(q) == k::COMMA { return None; }
+            q += 1;
+            if deep == 0 && matches!(g.tok(q - 1), k::EQ | k::GE | k::SHREQ) { return Some(q); }
+        }
     }
     /// The trait of an object.
     fn object_of(&self, t: Ty) -> Option<u32> {
@@ -171,12 +240,13 @@ impl Fx<'_> {
         let g = self.g;
         if g.tok(start) == kw(s::SELFTY) {
             let im = self.slo.rec.as_ref().unwrap().item?;
-            if self.p == start + 1 { return self.own_header(im); }
+            if self.p == start + 1 { let p = self.own_header(im)?; return Some(self.said_here(&p)); }
             if self.p != start + 3 { return None; }
             let name = g.tok(start + 2) >> 6;
             let q = self.item_type(im, name)?;
             if g.tok(q) != k::EQ { return None; }
-            let (r, l) = self.read_at(q + 1)?;
+            let (r, p) = self.read_at(q + 1)?;
+            let l = self.said_here(&p);
             if t != r && t < LOCAL && mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) { self.slo.rec.as_mut().unwrap().items.push((t, r)); }
             return Some(l);
         }
@@ -194,28 +264,35 @@ impl Fx<'_> {
         Some(l)
     }
     /// The lifetimes of the type in the header of impl `im`.
-    fn own_header(&mut self, im: usize) -> Option<Vec<u32>> {
+    fn own_header(&mut self, im: usize) -> Option<Pat> {
         if self.slo.rec.as_ref().unwrap().me.is_none() {
             let x = self.g.impl_at(im);
-            let (_, l) = self.read_at(if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok })?;
-            self.slo.rec.as_mut().unwrap().me = Some(Pat { l, tys: vec![] });
+            let (_, p) = self.read_at(if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok })?;
+            self.slo.rec.as_mut().unwrap().me = Some(p);
         }
-        Some(self.slo.rec.as_ref().unwrap().me.as_ref().unwrap().l.clone())
+        self.slo.rec.as_ref().unwrap().me.clone()
+    }
+    /// The list of `p` for the type that is being read, which gets its types.
+    fn said_here(&mut self, p: &Pat) -> Vec<u32> {
+        let mut l = vec![];
+        put_behind(&mut l, &mut self.slo.rec.as_mut().unwrap().tys, p);
+        l
     }
     /// What the type at `q` says, outside of the text that is being read.
-    fn read_at(&mut self, q: u32) -> Option<(Ty, Vec<u32>)> {
+    fn read_at(&mut self, q: u32) -> Option<(Ty, Pat)> {
         let p = std::mem::replace(&mut self.p, q);
         let b = &mut self.slo.binders[0];
         let (inputs, elides) = (b.inputs.clone(), std::mem::replace(&mut b.elides, ARGS));
         let was = std::mem::replace(&mut self.marking, true);
-        let n = self.slo.rec.as_ref().unwrap().l.len();
+        let c = self.slo.rec.as_mut().unwrap();
+        let (n, tys) = (c.l.len(), std::mem::take(&mut c.tys));
         let t = self.ty_unsized();
         self.p = p;
         self.marking = was;
         let b = &mut self.slo.binders[0];
         (b.inputs, b.elides) = (inputs, elides);
         let c = self.slo.rec.as_mut().unwrap();
-        Some((t, c.l.split_off(n)))
+        Some((t, Pat { l: c.l.split_off(n), tys: std::mem::replace(&mut c.tys, tys) }))
     }
 
     // ------------------------------------------------------------ items
@@ -226,6 +303,12 @@ impl Fx<'_> {
         self.binder(false);
         for q in lists { if *q & !GC != 0 { self.bind_names(*q & !GC); } }
         self.slo.rec = Some(Box::new(Record { item, ..Default::default() }));
+    }
+    /// The same for an ADT with the lifetimes at `lt`, with numbers in the order of the list, so that they are those of the arguments.
+    fn item_names(&mut self, lt: u32) {
+        self.start_record(&[lt], None);
+        for (i, n) in self.slo.binders[0].names.iter_mut().enumerate() { n.1 = i as u32; }
+        self.slo.binders[0].n = self.slo.binders[0].names.len() as u32;
     }
     /// The type at `q` in the body of a fn with these lifetimes.
     /// `own`: one that is left out gets a number of its own, behind those of the fn.
@@ -340,7 +423,7 @@ impl Fx<'_> {
                 if !self.eat(kw(s::SELF)) { return None; }
                 let p = if self.eat(k::COLON) { self.recorded(); self.ty_unsized(); self.recorded() } else {
                     let mut p = self.recorded();
-                    if im.is_some() { p.l.extend(self.own_header(im?)?); } else { self.unknown(fun.self_ty, &mut p.l, &mut p.tys); }
+                    if im.is_some() { let me = self.own_header(im?)?; put_behind(&mut p.l, &mut p.tys, &me); } else { self.unknown(fun.self_ty, &mut p.l, &mut p.tys); }
                     p
                 };
                 self.slo.rec.as_mut().unwrap().starts.clear();
@@ -368,7 +451,7 @@ impl Fx<'_> {
         self.read_bounds(&heads, &mut r.outlives, &mut r.types, Some(&mut r.asks));
         self.by_traits(fun, &mut r.types);
         // Of what the impl is for holds what its type asks, even if no parameter has it.
-        if let Some(l) = im.and_then(|i| self.own_header(i)) { self.implied(fun.self_ty, &l, &[], &mut r.outlives, &mut r.types); }
+        if let Some(p) = im.and_then(|i| self.own_header(i)) { self.implied(fun.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types); }
         r.n = self.slo.binders[0].n + 1;
         r.names = self.slo.binders[0].names.iter().filter(|n| n.1 != NONE).map(|n| (n.0, n.1 + 1)).collect();
         r.late = self.late(&r, mine & !GC, heads[3]);
@@ -588,10 +671,7 @@ impl Fx<'_> {
         let g = self.g;
         let a = g.adts[id as usize];
         self.enter_adt(&a);
-        self.start_record(&[a.lt], None);
-        // Numbers in the order of the list, so that they are those of the arguments.
-        for (i, n) in self.slo.binders[0].names.iter_mut().enumerate() { n.1 = i as u32; }
-        self.slo.binders[0].n = self.slo.binders[0].names.len() as u32;
+        self.item_names(a.lt);
         let own: Vec<u32> = (0..self.slo.binders[0].n).map(|i| i + 1).chain((0..a.np).map(|i| PARAM | i)).collect();
         self.slo.rec.as_mut().unwrap().me = Some(Pat { l: own, tys: vec![] });
         self.slo.rec.as_mut().unwrap().item = Some(0);
