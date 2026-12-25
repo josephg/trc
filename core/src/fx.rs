@@ -1269,7 +1269,8 @@ impl<'g> Fx<'g> {
     /// Those about associated types come after the ones that say what these are.
     pub fn assume_all(&mut self, l: &[Bound]) {
         let g = self.g;
-        for b in l { if !g.hasj(b.args) { self.assume(*b); } }
+        // What an associated type is comes first: supertraits may name it.
+        for bind in [true, false] { for b in l { if (b.tr & BIND != 0) == bind && !g.hasj(b.args) { self.assume(*b); } } }
         let mut left: Vec<Bound> = l.iter().copied().filter(|b| g.hasj(b.args)).collect();
         let mut again = true;
         while !left.is_empty() {
@@ -2006,8 +2007,15 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let t = &g.traits[tr as usize];
         let l = g.bounds.slice(t.b0 as usize, t.nb as usize);
-        if t.np > 1 && l[..t.ns as usize].iter().any(|b| g.hasj(b.args)) { for b in &l[t.ns as usize..] { if !g.hasj(b.args) { self.assume(*b); } } }
-        let args = self.identity(tr); self.assume(Bound { tr, args });
+        let me = Bound { tr, args: self.identity(tr) };
+        let (sup, rest) = l.split_at(t.ns as usize);
+        if !sup.iter().any(|b| g.hasj(b.args)) { return self.assume(me); }
+        for b in rest { if !g.hasj(b.args) { self.assume(*b); } }
+        if !rest.iter().any(|b| g.hasj(b.args)) || self.env.contains(&me) { return self.assume(me); }
+        // And others about its own: `trait A: B<<(Self::T,) as C>::D> where (Self::T,): C`. What needs a supertrait comes later.
+        self.env.push(me); self.used = true;
+        for b in rest { if g.hasj(b.args) { let old = std::mem::replace(&mut self.missed, 1); let args = self.nz(b.args); if std::mem::replace(&mut self.missed, old) == 1 { self.assume(Bound { tr: b.tr, args }); } } }
+        for b in &l[..t.na as usize] { self.assume(*b); }
     }
     /// The bounds a fn may rely on.
     fn assume_fn(&mut self, f: &Func) {

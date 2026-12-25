@@ -19,7 +19,7 @@ lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints 
     unused_parens WARN true while_true WARN false redundant_semicolons WARN true unsafe_code ALLOW false
     unused_variables WARN true unused_unsafe WARN true unused_mut WARN true unreachable_code WARN true unused_must_use WARN true unreachable_patterns WARN true unused_imports WARN true dead_code WARN true dead_code_pub_in_binary ALLOW false
     arithmetic_overflow DENY false overflowing_literals DENY false unconditional_panic DENY false deref_nullptr DENY false mutable_transmutes DENY false
-    undropped_manually_drops DENY false enum_intrinsics_non_enums DENY false let_underscore_lock DENY false invalid_reference_casting DENY false invalid_null_arguments DENY false dangerous_implicit_autorefs DENY false static_mut_refs DENY false
+    undropped_manually_drops DENY false enum_intrinsics_non_enums DENY false let_underscore_lock DENY false let_underscore_drop_guard DENY false invalid_reference_casting DENY false invalid_null_arguments DENY false dangerous_implicit_autorefs DENY false static_mut_refs DENY false
     no_mangle_const_items DENY false ill_formed_attribute_input DENY false aligned_fields_in_packed DENY false ambiguous_associated_items DENY false bindings_with_variant_name DENY false invalid_atomic_ordering DENY false unstable_imports DENY false macro_expanded_macro_exports_accessed_by_absolute_paths DENY false text_direction_codepoint_in_literal DENY false text_direction_codepoint_in_comment DENY false
     path_statements WARN true unused_comparisons WARN false unnameable_test_items WARN false
     unused_lifetimes ALLOW false single_use_lifetimes ALLOW false keyword_idents_2018 ALLOW false keyword_idents_2024 ALLOW false absolute_paths_not_starting_with_crate ALLOW false unused_attributes WARN true unused_macros WARN true improper_ctypes WARN false improper_ctypes_definitions WARN false
@@ -48,7 +48,7 @@ fn members(n: &str) -> Vec<u8> {
     match n { "unused" => of(&|x| x.2), "nonstandard_style" | "bad_style" => of(&|x| matches!(x.0, "non_snake_case" | "non_upper_case_globals" | "non_camel_case_types")),
         "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs" | "missing_unsafe_on_extern" | "unsafe_attr_outside_unsafe" | "rust_2024_prelude_collisions" | "deprecated_safe_2024" | "if_let_rescope")),
         "rust_2018_idioms" => of(&|x| x.0 == "unused_extern_crates"),
-        "future_incompatible" => of(&|x| matches!(x.0, "unstable_imports" | "ambiguous_associated_items" | "aligned_fields_in_packed" | "macro_expanded_macro_exports_accessed_by_absolute_paths")), "let_underscore" => of(&|x| x.0.starts_with(n)),
+        "future_incompatible" => of(&|x| matches!(x.0, "unstable_imports" | "ambiguous_associated_items" | "aligned_fields_in_packed" | "macro_expanded_macro_exports_accessed_by_absolute_paths")), "let_underscore" => of(&|x| matches!(x.0, "let_underscore_drop" | "let_underscore_lock")),
         "rust_2021_compatibility" => of(&|x| x.0.starts_with("rust_2021_incompatible")),
         "rust_2018_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2018" | "absolute_paths_not_starting_with_crate")), _ => of(&|x| x.0 == n) }
 }
