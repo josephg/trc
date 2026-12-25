@@ -896,6 +896,8 @@ impl Fx<'_> {
         self.start_record(&[x.lt], Some(i));
         let mut r = Head::default();
         self.p = x.for_tok + 1;
+        // Each lifetime that is left out is one of its own, and that of `&dyn Tr` is the object's, too.
+        self.slot_args();
         let me = self.ty_unsized();
         self.self_ty = me;
         r.args.push(self.recorded());
@@ -917,6 +919,7 @@ impl Fx<'_> {
             // Those that are left out have defaults.
             if r.args.len() != g.traits[tr as usize].np as usize { return None; }
         }
+        self.slot_done();
         let t = &g.traits[tr as usize];
         for a in g.atys.slice(t.t0 as usize, t.nt as usize) {
             let Some(q) = self.item_type(i, a.name) else { continue };
