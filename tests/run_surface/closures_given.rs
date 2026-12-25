@@ -1,4 +1,4 @@
-// Closures of real crates (sqlparser, toml-span, zerovec, wasmi_core, rustix, rayon, bit-vec): each is valid, and was rejected once.
+// Closures of real crates (sqlparser, toml-span, zerovec, wasmi_core, rustix, rayon, bit-vec, pyo3): each is valid, and was rejected once.
 #![allow(warnings)]
 mod sql {
 pub struct Parser<'a> { d: &'a str }
@@ -71,4 +71,17 @@ pub struct Map<V> { slots: Vec<usize>, values: Vec<V> }
 impl<V> Map<V> { pub fn get_mut(&mut self, key: usize) -> Option<&mut V> { self.slots.get(key).map(|s| *s).map(move |i| unsafe { self.values.get_unchecked_mut(i) }) } }
 pub fn main() { let mut m = Map { slots: vec![1, 0], values: vec!['a', 'b'] }; *m.get_mut(0).unwrap() = 'c'; println!("{:?}", m.values); }
 }
-fn main() { sql::main(); toml::main(); zv::main(); wasmi::main(); rustix::main(); ray::main(); mapped::main(); }
+mod pyo {
+    use std::io::Write;
+    pub struct W<'p> { v: Vec<u8>, p: &'p u8 }
+    impl<'p> Write for W<'p> { fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.v.extend(b); Ok(b.len()) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
+    pub struct B<'p>(pub Vec<u8>, pub &'p u8);
+    impl<'p> TryFrom<W<'p>> for B<'p> { type Error = (); fn try_from(w: W<'p>) -> Result<Self, ()> { Ok(B(w.v, w.p)) } }
+    // `&mut W<'_>` has as many lifetimes as `&mut dyn Write`, but is another type.
+    pub fn made<F>(p: &u8, f: F) -> Result<B<'_>, ()> where F: FnOnce(&mut dyn Write) -> Result<(), ()> {
+        let mut w = W { v: vec![], p };
+        f(&mut w)?;
+        w.try_into()
+    }
+}
+fn main() { sql::main(); assert!(pyo::made(&7, |w| w.write_all(b"ab").map_err(|_| ())).is_ok_and(|b| b.0 == b"ab" && *b.1 == 7)); toml::main(); zv::main(); wasmi::main(); rustix::main(); ray::main(); mapped::main(); }

@@ -951,6 +951,19 @@ impl Maker<'_, '_> {
         let Some(c) = s.clos.get(&a).cloned() else { return };
         if let Some((l, ret)) = self.fn_type(b) { self.closure_as(s, &c, l, ret, tk); }
     }
+    /// What the bound `Fn(..)` of the parameter `t` takes.
+    fn asks_of(&mut self, t: Ty) -> Vec<Ty> {
+        let g = self.g;
+        for i in 0..self.fx.env.len() {
+            let b = self.fx.env[i];
+            if !(FNONCE..=FN).contains(&b.tr) { continue; }
+            let of = self.full(b.args);
+            if of == NONE { continue; }
+            let l = g.trargs(FNONCE, &of);
+            if l[0] == t && mods(l[1]) == 0 && matches!(g.tys[l[1] as usize], Tk::Tuple(..)) { return g.tuple_of(l[1]).iter().map(|t| guard(|| self.fx.nz(*t)).unwrap_or(*t)).collect(); }
+        }
+        vec![]
+    }
     /// A call of a closure, of a pointer to a fn, or of an object.
     fn called_value(&mut self, s: &mut Lives, sig: &Sig, c: &Called, tk: u32) {
         let given = self.fx.tl.args_of(c);
@@ -966,17 +979,18 @@ impl Maker<'_, '_> {
             let l: Vec<_> = to.into_iter().map(|n| self.held(s, n).map(|a| s.any_of(x.own, a))).collect();
             (l, self.held(s, x.ret).map(|a| s.any_of(x.own, a)))
         } else if let Some(ask) = sig.asks.iter().find(|a| a.who == f.ty && (FNONCE..=FN).contains(&a.tr)) {
-            // A parameter: what its bound says, with new lifetimes for those that are any.
+            // A parameter: what its bound says, with new lifetimes for those that are any. The types are those of the bound too: an argument may still have to
+            // become one of them, as `&mut W<'_>` a `&mut dyn Write`, with as many lifetimes.
+            let types = self.asks_of(f.ty);
             let mut own: HashMap<u32, u32> = HashMap::default();
-            let mut now = |me: &Self, s: &mut Lives, p: &Pat, n: u32| {
-                let ty = if n == NONE { NONE } else { me.ty(n) };
+            let mut now = |me: &Self, s: &mut Lives, p: &Pat, ty: Ty| {
                 if ty == NONE { return None; }
                 let mut a = me.said(p, ty)?;
                 a.l = a.l.iter().map(|x| if *x <= BOUND || *x == UNKNOWN { *x } else { *own.entry(*x).or_insert_with(|| s.fresh()) }).collect();
                 Some(a)
             };
-            let l: Vec<_> = ask.args.iter().zip(&given[1..]).map(|(p, n)| now(self, s, p, *n)).collect();
-            let ret = ask.items.first().and_then(|x| now(self, s, &x.1, c.to));
+            let l: Vec<_> = ask.args.iter().enumerate().map(|(i, p)| now(self, s, p, types.get(i).copied().unwrap_or(NONE))).collect();
+            let ret = ask.items.first().and_then(|x| now(self, s, &x.1, if c.to == NONE { NONE } else { self.ty(c.to) }));
             (l, ret)
         } else {
             let Some((l, ret)) = self.fn_type(&f) else { return s.lost += 1 };
