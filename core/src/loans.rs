@@ -224,6 +224,8 @@ impl Maker<'_, '_> {
     /// The borrow that event `e` makes: of which place, and where the pointer goes.
     pub(super) fn made_by(&self, e: &Ev) -> Option<(u32, u32)> {
         if e.k != K::Lend && !(e.k == K::Bind && matches!((e.x & !OF_PARAM) as u32, REF | MUTREF)) { return None; }
+        // Also behind an own `Deref`: `&(*x)[1..]` of a `Pin<&mut &[T]>` does not need the `Pin`.
+        if self.forgotten(e.ty) { return None; }
         let of = self.needed(e.ty).0;
         (!self.forgotten(of)).then_some((of, e.node))
     }

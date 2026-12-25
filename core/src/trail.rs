@@ -789,8 +789,11 @@ impl Fx<'_> {
     /// The place that the operand is in, or its value: a pointer to it is made. One without lifetimes that nobody has given a place gets it here.
     pub(super) fn tl_placed(&mut self, ty: Ty) -> u32 {
         let n = self.tl.here();
-        if n != NONE { return n; }
+        let place = self.tl.pend.is_some();
+        if n != NONE && (place || self.tl.is_temp(n)) { return n; }
         let ty = self.sh(ty);
+        // What was read from a place last, as in `&(x + 1)` and `&{ x }`, is not in it any more.
+        if n != NONE && self.life_slots(ty) != 0 { self.tl_value(ty); return self.tl.val; }
         // Else something would be missing in what is known of them.
         if self.life_slots(ty) != 0 { return NONE; }
         self.tl.root(El::Temp, ty)
