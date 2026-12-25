@@ -373,6 +373,7 @@ pub struct Fx<'g> {
     pub wide: bool, /** A `const fn`, for constants. */ pub cread: bool,
     /// May this body have parameters without a size, and pass on such values?
     unsz: bool,
+    pub trial: bool, // only to see whether the types fit, see `misfit`
     pub thunk: bool, // not the body of the fn of a trait, but one that calls it, for an object
     pub cur: u32, // the fn that is read, or `u32::MAX`
     openp: u64,
@@ -533,7 +534,7 @@ impl<'g> Fx<'g> {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx { g, opat: 0, huge: false, own_adt: NONE, tl_on: false, marking: false, nominal_ty: false, exact: false, slo: Default::default(), tl: Default::default(), readers: vec![], bound_at: 0, lents: vec![], named: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, branch: (0, 0), p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: { let mut v = vec![0; *g.nsym + 1 + (1 << 13)]; v.truncate(*g.nsym + 1); v }, // Room for `own_sym`: the first push would copy all of it.
             undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, listed: 0, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], numeq: vec![], bad: 0, gat: 0, cargs: false,
+            cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), trial: false, wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, listed: 0, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], numeq: vec![], bad: 0, gat: 0, cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, aldyn: vec![], opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], odds: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -2095,9 +2096,23 @@ impl<'g> Fx<'g> {
         let g = self.g;
         g.bounds.slice(f.b0 as usize, f.nb as usize).iter().any(|b| {
             if b.tr & BIND != 0 || b.args & LOCAL != 0 { return false; }
-            if b.tr == self.lang(La::TSIZED) { return mods(b.args) == 0 && matches!(g.tys[b.args as usize], Tk::Dyn(..) | Tk::Slice(_)) || b.args == t::STR; }
+            if b.tr == self.lang(La::TSIZED) { return self.never_sized(b.args); }
             g.plain(b.args) && !g.hasj(b.args) && !g.holds(b.tr, b.args, 0)
         })
+    }
+    fn never_sized(&self, t: Ty) -> bool { mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Dyn(..) | Tk::Slice(_)) || t == t::STR }
+    #[cold]
+    fn unsized_there(&self, f: &Func) -> bool {
+        let sized = self.lang(La::TSIZED);
+        self.g.bounds.slice(f.b0 as usize, f.nb as usize).iter().any(|b| b.tr == sized && b.args & LOCAL == 0 && self.never_sized(b.args))
+    }
+    /// The body of fn `f`, that nobody can call, is of no use, but its types have to fit. With what it asks for beyond that a wrong error could come,
+    /// and also a right one that is another than that of rustc.
+    #[cold]
+    fn misfit(&self, f: usize) {
+        let mut fx = Fx::new(self.g);
+        fx.trial = true;
+        if let Err(e) = crate::glob::guard(|| fx.func(f)) { if e.msg.starts_with("mismatched types") { std::panic::resume_unwind(Box::new(e)); } }
     }
     /// What item belongs to: `Func::tr`.
     fn scope_item(&mut self, tr: u32) { self.used = true; if tr & IMPLF != 0 { let im = &self.g.timpls[(tr & !IMPLF) as usize]; (self.own, self.owna) = (im.tr, im.args); } else if tr != 0 { self.trown = tr - 1; } }
@@ -6376,7 +6391,10 @@ impl<'g> Fx<'g> {
         self.newvar(true)
     }
     fn ret_(&mut self, e: E) {
-        if self.tl_on { self.tl_coerce(self.ret); self.tl.give(NONE); let mut n = std::mem::replace(&mut self.tl.rest, NONE); self.tl.passed(&mut n, self.p.max(1) - 1); self.tl.put(trail::K::Stop, 1, self.p.max(1) - 1, 0, 0); }
+        if self.tl_on {
+            let at = self.last_token();
+            self.tl_coerce(self.ret); self.tl.give(NONE); let mut n = std::mem::replace(&mut self.tl.rest, NONE); self.tl.passed(&mut n, at); self.tl.put(trail::K::Stop, 1, at, 0, 0);
+        }
         if self.coro.out != NONE { return self.ready(coro::DONE, Some(e)); }
         let rt = self.ret;
         let e = self.coerce(e, rt);
@@ -8808,7 +8826,7 @@ impl<'g> Fx<'g> {
     pub fn func(&mut self, f: usize) {
         let _reading = if f < self.g.base.fns as usize { Some(crate::pre::Reading::body(f as u32, if self.thunk { 4 } else { self.wide as u32 | (self.cread as u32) << 1 })) } else { None };
         let generic = self.g.fns[f].np != 0;
-        if generic { crate::glob::GENERIC.set(true); }
+        crate::glob::GENERIC.set(generic);
         self.retry(|s| if s.g.fns[f].opaques == 0 { s.func_(f) } else { s.uncover(f) });
         if self.tl_on { self.check_trail(self.g.fns[f].name); }
         if generic { crate::glob::GENERIC.set(false); }
@@ -8904,7 +8922,7 @@ impl<'g> Fx<'g> {
         self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
         if g.unwinds && fun.cabi && !fun.derived() { self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] { crate::unwind::kind::DROP } else if !g.lets_out(fun.sig) && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module) { crate::unwind::kind::ABORT } else { 0 }; }
         // It is read if it says what an opaque type is.
-        if fun.nb != 0 && fun.opaques == 0 && !fun.derived() && self.vain(fun) { self.b.ret = t::UNIT; self.p = fun.body; self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; return self.finish(); }
+        if fun.nb != 0 && fun.opaques == 0 && !fun.derived() && !self.trial && self.vain(fun) { if g.own(fun.sig) && self.unsized_there(fun) { self.misfit(f); } self.b.ret = t::UNIT; self.p = fun.body; self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; return self.finish(); }
         if fun.cabi && !fun.win && !fun.derived() { self.c_vectors(ptys, fret, fun.sig - 1, false); }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }

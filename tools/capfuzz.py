@@ -46,7 +46,7 @@ fn same<X: ?Sized>(x: &X) -> &X { x }
 struct Y(u8);
 impl Future for Y { type Output = (); fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> { if self.0 == 0 { return Poll::Ready(()); } self.0 -= 1; Poll::Pending } }
 fn run<F: Future>(f: F) -> F::Output { let mut f = Box::pin(f); clobber(9); loop { if let Poll::Ready(x) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return x; } clobber(3); } }
-#[inline(never)] fn clobber(n: usize) -> usize { let a = [n.wrapping_mul(0x0101_0101_0101); 300]; std::hint::black_box(&a).iter().fold(0, |x, y| x ^ y) }
+#[inline(never)] fn clobber(n: usize) -> usize { let a = [n.wrapping_mul(0x0101_0101_0101u64 as usize); 300]; std::hint::black_box(&a).iter().fold(0, |x, y| x ^ y) }
 """
 
 # The type, a value of a type with a size that a reference to can become one to it, and whether it is `str`, which is in no struct.

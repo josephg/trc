@@ -68,6 +68,16 @@ pub const TOO_LARGE: u64 = (1 << 31) - (1 << 16);
 thread_local!(pub static GENERIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 thread_local!(static LAYING: std::cell::RefCell<Vec<Ty>> = const { std::cell::RefCell::new(vec![]) });
 thread_local!(static GOALS: std::cell::RefCell<Goals> = const { std::cell::RefCell::new(Goals { l: vec![], low: usize::MAX, n: 0 }) });
+/// One level more in what a thread counts, until it is dropped: also if an error leaves it that is caught.
+pub struct Nest(&'static std::thread::LocalKey<std::cell::Cell<u32>>);
+impl Nest {
+    #[inline]
+    pub fn on(of: &'static std::thread::LocalKey<std::cell::Cell<u32>>) -> Nest { of.set(of.get() + 1); Nest(of) }
+}
+impl Drop for Nest {
+    #[inline]
+    fn drop(&mut self) { self.0.set(self.0.get() - 1); }
+}
 /// The bounds that this thread looks for impls for, each needed by the one before, the first of them on which an answer that is not final depends, and how many of these there were.
 struct Goals { l: Vec<(u32, Ty)>, low: usize, n: u32 }
 impl Goals {
@@ -1024,8 +1034,7 @@ impl G {
     pub fn subst(&self, t: Ty, args: &[Ty]) -> Ty {
         if !self.hasv(t) { return t; }
         let r = match self.tys[(t & BASE) as usize] {
-            // Without any it is only for opaque types, see `known`: the parameters of the fn that is read stay.
-            Tk::Param(i) => if args.is_empty() { t & BASE } else { args[i as usize] },
+            Tk::Param(i) => args[i as usize],
             Tk::Array(e, n) => { let e = self.subst(e, args); if n < LEN { self.intern(Tk::Array(e, n)) } else { self.array(e, self.subst(n & !LEN, args)) } }
             Tk::Slice(e) => self.intern(Tk::Slice(self.subst(e, args))),
             Tk::Ptr(e) => self.intern(Tk::Ptr(self.subst(e, args))),
@@ -1287,8 +1296,8 @@ impl G {
     #[inline(never)]
     fn find_nd(&self, t: Ty) -> u8 {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        if DEPTH.get() > 200 { DEPTH.set(0); if let Tk::Closure(..) = self.tys[t as usize] { endless_closure(self, &[t]); } fail(self.adt(t).map_or(0, |a| crate::attr::head_of(self, a.tok - 1)), format!("recursive type `{}` has infinite size", self.tyname(t))); }
-        DEPTH.set(DEPTH.get() + 1);
+        if DEPTH.get() > 200 { if let Tk::Closure(..) = self.tys[t as usize] { endless_closure(self, &[t]); } fail(self.adt(t).map_or(0, |a| crate::attr::head_of(self, a.tok - 1)), format!("recursive type `{}` has infinite size", self.tyname(t))); }
+        let level = Nest::on(&DEPTH);
         let r = if !*self.dr { 0 } else { match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => 1,
             Tk::Dyn(..) => 2,
@@ -1299,7 +1308,7 @@ impl G {
             Tk::App(a, ..) if a == self.lang[La::MAYBE_UNINIT as usize] => 0,
             _ => self.drop_fields(t).iter().map(|x| self.nd(x.2)).max().unwrap_or(0),
         } };
-        DEPTH.set(DEPTH.get() - 1);
+        drop(level);
         // A closure may hold an opaque type, which is known only later.
         if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)).fetch_or(r + 1, Relaxed); } }
         r
@@ -1566,24 +1575,24 @@ impl G {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let (tr, whole) = (self.atys[it as usize].tr, args);
         let args = self.own_split(it, args).0;
-        if DEPTH.get() > self.deep() { DEPTH.set(0); self.too_deep(tr, args); }
+        if DEPTH.get() > self.deep() { self.too_deep(tr, args); }
         if it == OUTPUT { let (f, a) = self.pair(args); if let Some((_, q, r)) = self.callable(f) { if q != a { return None; } self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); } }
         if self.virt(tr, args) { let r = self.dyn_bounds(self.trargs(tr, &args)[0]).iter().find_map(|b| if b.tr == BIND | it { let (a, t) = self.pair(b.args); (a == args).then_some(t) } else { None })?; self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         if let Some(l) = self.innate(tr) { let r = self.innate_type(l, args); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
-        DEPTH.set(DEPTH.get() + 1);
-        if let Some((c, a)) = self.flows(tr, args) { let x = &self.clos[c as usize]; let r = self.subst(self.flow_ty(x.kind, x.ret, tr, it), self.tuple_of(a)); DEPTH.set(DEPTH.get() - 1); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
+        let level = Nest::on(&DEPTH);
+        if let Some((c, a)) = self.flows(tr, args) { let x = &self.clos[c as usize]; let r = self.subst(self.flow_ty(x.kind, x.ret, tr, it), self.tuple_of(a)); drop(level); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         let s = self.select(tr, args, 0);
-        DEPTH.set(DEPTH.get() - 1);
+        drop(level);
         let s = s?;
         let (v, iargs) = self.slot(&s, self.iitem(mkdef(d::ATYPE, it), tr));
         // An impl whose types are yet to be read: it stays as it is until then.
         if v == 0 && *self.ready == 1 { return Some(p); }
         if v == 0 { self.no_type(it, &self.timpls[s.im as usize - 1]) }
-        DEPTH.set(DEPTH.get() + 1);
+        let level = Nest::on(&DEPTH);
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else { unreachable!() };
         let l = self.tylist.slice(a as usize, n as usize);
         let r = if whole == args { self.subst(v - 1, l) } else { self.subst(v - 1, &[l, self.tuple_of(self.own_split(it, whole).1)].concat()) };
-        DEPTH.set(DEPTH.get() - 1);
+        drop(level);
         // Nor is it noted if a part of it stays as it is.
         if *self.ready != 1 || !self.hasj(r) { self.appoff.publish(p as usize, r + 1); }
         Some(self.known(r))
@@ -1608,7 +1617,11 @@ impl G {
     pub fn opaque(&self, it: u32) -> bool { self.atys[it as usize].tr & OPAQUE != 0 }
     /// `t`, with opaque types replaced by what they are if this thread may know. All that is memoised while bodies were checked may have some.
     #[inline]
-    fn known(&self, t: Ty) -> Ty { if self.hasp(t) && shown() { self.subst(t, &[]) } else { t } }
+    fn known(&self, t: Ty) -> Ty {
+        // The parameters of the fn that is read stay.
+        const OWN: [Ty; t::NPARAM as usize] = { let mut l = [0; t::NPARAM as usize]; let mut i = 0; while i < l.len() { l[i] = t::PARAM0 + i as u32; i += 1; } l };
+        if self.hasp(t) && shown() { self.subst(t, &OWN) } else { t }
+    }
     /// The type behind an opaque type with known arguments.
     #[cold]
     fn reveal(&self, it: u32, a: Ty) -> Ty {
@@ -1617,15 +1630,15 @@ impl G {
         let r = self.appoff.read(p);
         if r != 0 { return r - 1; }
         let x = &self.atys[it as usize];
-        if DEPTH.get() > 100 { DEPTH.set(0); fail(x.tok, "cannot resolve opaque type"); }
+        if DEPTH.get() > 100 { fail(x.tok, "cannot resolve opaque type"); }
         let f = x.tr & !OPAQUE;
         // That of another crate is found when it is needed; `reveal` runs only after all bodies of this one were checked.
         if f < self.base.fns { crate::ask_body(self, f); }
         if x.hid == 0 { crate::ask_own(self, it); }
         if self.atys[it as usize].hid == 0 { fail(x.tok, "cannot resolve opaque type"); }
-        DEPTH.set(DEPTH.get() + 1);
+        let level = Nest::on(&DEPTH);
         let r = self.subst(self.atys[it as usize].hid - 1, self.tuple_of(a));
-        DEPTH.set(DEPTH.get() - 1);
+        drop(level);
         self.appoff.publish(p as usize, r + 1);
         r
     }
