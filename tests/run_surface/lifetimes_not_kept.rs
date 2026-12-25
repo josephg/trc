@@ -36,3 +36,4 @@ fn main() {
 }
 fn shown<T: std::fmt::Display>(x: T) -> &'static (impl Sized + 'static) { &() }
 fn of_a_temporary() { let l = shown(String::from("a").as_str()); let m = l; }
+fn first<'a>(x: impl 'a + Fn(&'a str) + Send) -> Box<dyn Send + 'a> { Box::new(x) }

@@ -428,7 +428,11 @@ impl Trail {
             n += 1;
             let x = &self.nodes[i as usize];
             // `Deref` leads to different types when a method goes on by it more than once.
-            if x.el == el && (el != El::Over || x.ty == ty) { return i; }
+            if x.el == el && (el != El::Over || x.ty == ty) {
+                // Where a value was made of its parts, their types were not said.
+                if x.ty == NONE { self.nodes[i as usize].ty = ty; }
+                return i;
+            }
             i = x.next;
         }
         let i = self.nodes.len() as u32;

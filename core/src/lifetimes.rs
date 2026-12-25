@@ -676,10 +676,12 @@ impl Fx<'_> {
             let end = if list { g.skip_angles(q) } else { NONE };
             // `item`: in `Trait<Item: ..>`. `own`: it is said of `Self` in an impl.
             let mut own = false;
-            let (mut p, mut deep, mut who, mut head, mut item) = (q + 1, 0, param.map(Ok), true, false);
+            let (mut p, mut deep, mut who, mut head, mut item) = (q + 1, 0, param.map(Ok), param.is_none(), false);
             while p < end {
                 let t = g.tok(p);
-                if let (0, Some(Ok(who)), Some(asks), k::COLON | k::PLUS) = (deep, who, &mut asks, if param.is_some() && p == q + 1 { k::PLUS } else { g.tok(p - 1) }) { asks.extend(self.read_ask(p, who)); }
+                // The first bound of an `impl Trait` stands behind the `impl`.
+                let before = if param.is_some() && p == q + 1 { k::PLUS } else { g.tok(p - 1) };
+                if let (0, Some(Ok(who)), Some(asks), k::COLON | k::PLUS) = (deep, who, &mut asks, before) { asks.extend(self.read_ask(p, who)); }
                 match t & 63 {
                     k::COMMA | k::RP | k::RB | k::GT | k::SHR | k::GE | k::SHREQ if param.is_some() && deep <= 0 => break,
                     k::KW if param.is_some() && t == kw(s::WHERE) => break,
@@ -699,7 +701,7 @@ impl Fx<'_> {
                     }
                     k::LIFE if deep == 0 && head => who = Some(Err(t >> 6)),
                     // Not that of a pointer, as in `F: Fn() -> &'static T`.
-                    k::LIFE if deep == 0 && matches!(g.tok(p - 1), k::COLON | k::PLUS) => {
+                    k::LIFE if deep == 0 && matches!(before, k::COLON | k::PLUS) => {
                         let to = self.bound_by(t >> 6);
                         let to = self.slo.rec.as_ref().unwrap().region(to, t >> 6);
                         match who { Some(Err(a)) => { let a = self.bound_by(a); if let Some((0, a)) = a { out.push((a + 1, to)); } } Some(Ok(i)) => types.push((i, to)), None if own => self.own_outlives(to, out, types), None => types.push((NONE, to)) }
@@ -830,7 +832,7 @@ impl Fx<'_> {
         if matches!(self.g.tys[(t & BASE) as usize], Tk::Dyn(..)) && own.len() > 1 { return parts.iter().for_each(|p| all(p, UNKNOWN)); }
         let Some(a) = self.adt_of(t) else { return };
         let Some(f) = self.known_fields(a) else { return };
-        let to = |y: u32| if y & !PERHAPS == STATIC { Some(y) } else { own.get((y & !PERHAPS) as usize - 1).copied().filter(|x| *x < BOUND || *x == UNKNOWN).map(|x| x | y & PERHAPS) };
+        let to = |y: u32| if y == UNKNOWN || y & !PERHAPS == STATIC { Some(y) } else { own.get((y & !PERHAPS) as usize - 1).copied().filter(|x| *x < BOUND || *x == UNKNOWN).map(|x| x | y & PERHAPS) };
         for (x, y) in &f.outlives { if let (Some(x), Some(y)) = (to(*x), to(*y)) { all(&[x], y); } }
         for (i, y) in &f.types { if let Some(y) = to(*y) { match parts.get(i.wrapping_sub(t::PARAM0) as usize) { Some(x) => all(x, y), None => { all(&[PROJ | tys.len() as u32], y); /* An associated type of the arguments: which lifetimes it has is not known. */ for x in parts.iter().flat_map(|x| *x).filter(|x| **x < BOUND) { all(&[*x], y | PERHAPS); } } } } }
     }
