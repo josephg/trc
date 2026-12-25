@@ -145,6 +145,8 @@ def all_steps(setup, changed):
     for target in setup.shell(f"{compiler} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)}", {}))
+    steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
+    steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below no_room", {}))
     # One process makes the images of several libraries: what is kept of one must not be taken for the next.
     steps.append(("images-asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM}",

@@ -541,7 +541,8 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
 /// The names of lints in the attribute at `p`: `(a, b::c, reason = "..")`.
 #[inline(never)]
 pub fn lints(g: &G, p: u32, end: u32) {
-    if !crate::inside() { g.lintat.lock().unwrap().push((p, end)); if g.tok(p) & 63 == k::IDENT && matches!(g.name(g.tok(p) >> 6), "warn" | "deny" | "forbid") { crate::lint::seen(); } }
+    // Those of a dependency, in a body that is read again, are not for this crate.
+    if !crate::inside() && g.own(p) { g.lintat.lock().unwrap().push((p, end)); if g.tok(p) & 63 == k::IDENT && matches!(g.name(g.tok(p) >> 6), "warn" | "deny" | "forbid") { crate::lint::seen(); } }
     if p + 1 == end || g.tok(p + 1) & 63 != k::LP { if g.tok(p + 1) & 63 != k::NTO { malformed(g, p, end); } return; }
     let (mut q, e) = (p + 2, end - 1);
     while q < e {
@@ -1110,11 +1111,11 @@ impl G {
             if g.real(x.module) != x.module { if g.lint.wants(crate::lint::l::unnameable_test_items) { crate::fx::denied::found(g, p, crate::lint::l::unnameable_test_items, "cannot test inner items"); } continue; }
             if l.iter().any(|t| t.f == f) { continue; }
             let path = g.module_path(x.module);
-            let name = path.split_once("::").map_or(String::new(), |x| format!("{}::", x.1)) + g.name(x.name);
+            let name = path.split_once("::").map_or(String::new(), |x| format!("{}::", x.1)) + &g.raw(x.name);
             let mut n = q - 1; while g.tok(n - 1) != kw(s::FN) { n -= 1; }
             let n = g.srcpos(n);
             let (line, col) = g.place(n);
-            l.push(TestFn { f, at: p, name, flags: what, why: vec![], expected: vec![], file: g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n).to_string(), line, col, end: col + g.name(x.name).chars().count() });
+            l.push(TestFn { f, at: p, name, flags: what, why: vec![], expected: vec![], file: g.shown_path(g.cut(n).map_or(&g.path, |c| &c.file.path), n).to_string(), line, col, end: col + g.raw(x.name).chars().count() });
         }
         for &(p, what) in at.iter().filter(|x| x.1 & 3 != 0) {
             let Some(q) = fn_behind(g, p) else { continue }; let Some(t) = l.iter_mut().find(|t| g.fns[t.f as usize].sig == q) else { continue };
@@ -1133,7 +1134,7 @@ impl G {
 /// `unit` says that there is none; of the block of a fn with a return type then that type.
 #[cold]
 pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
-    if !unit && g.tok(p - 1) & 63 == k::RC {
+    if g.tok(p - 1) & 63 == k::RC && (!unit || !matches!(g.tok(p - 2) & 63, k::SEMI | k::LC | k::RC) && !cut_off(g, start_of(g, p))) {
         // The bracket that it belongs to.
         let (mut q, mut depth) = (p, 0);
         loop { q -= 1; match g.tok(q) & 63 { k::RC | k::RP | k::RB | k::NTC => depth += 1, k::EOF | k::GAP => return p - 1, t if t == k::LC || crate::mac::opens(g.tok(q)) => depth -= 1, _ => {} } if depth == 0 { break; } }

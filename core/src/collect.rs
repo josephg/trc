@@ -90,7 +90,7 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2;
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Mark::Uses` */ uses: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
+pub struct Collect<'g> { g: &'g G, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* where the expansion being read ends */ rest: u32, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 const WEAK: u8 = 16;
@@ -117,6 +117,18 @@ fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else 
 
 pub use attr::{BARE, OFF, PROC};
 use attr::{DERIVED, HINT, NEVER};
+/// The file that `q` is in, as far as it is read: other files are not known yet.
+fn around(g: &G, q: u32) -> (u32, u32) {
+    let ends = |i: &u32| *i == 0 || g.tok(*i) & 63 == k::EOF;
+    ((0..q).rev().find(ends).unwrap(), (q..).find(ends).unwrap())
+}
+/// The bit of the trait of the library that a `use` in this file gives the name in the `derive` at `q`.
+#[cold]
+fn renamed_derive(g: &G, q: u32) -> Option<u32> {
+    let (from, to) = around(g, q);
+    let i = (from + 3..to).find(|&i| g.tok(i) == g.tok(q) && g.tok(i - 1) == kw(s::AS) && g.tok(i - 2) & 63 == k::IDENT && (g.tok(i - 3) & 63 == k::LC || matches!(g.tok(i - 3), k::PATH | k::COMMA)))?;
+    derive_bit(g, g.tok(i - 2) >> 6)
+}
 /// Says what is wrong with the entry of a `derive` at `q`.
 #[cold]
 fn no_derive(g: &G, q: u32) -> ! {
@@ -127,9 +139,7 @@ fn no_derive(g: &G, q: u32) -> ! {
     if t & 63 == k::KW { fail(q, format!("expected identifier, found keyword `{}`", g.name(t >> 6))); }
     if t & 63 != k::IDENT { fail(q, "expected identifier"); }
     let name = g.name(t >> 6);
-    // In this file, as far as it is read: other files are not known yet.
-    let ends = |i: &u32| *i == 0 || g.tok(*i) & 63 == k::EOF;
-    let (from, to) = ((0..q).rev().find(ends).unwrap(), (q..).find(ends).unwrap());
+    let (from, to) = around(g, q);
     let written = |after: u32| (from + 1..to).any(|i| i != q && g.tok(i) == t && g.tok(i - 1) == after);
     if let Some(f) = [("From", "derive_from"), ("CoercePointee", "derive_coerce_pointee"), ("Reborrow", "reborrow"), ("CoerceShared", "reborrow")].iter().find(|x| x.0 == name) {
         if !g.feature(f.1) && (g.tok(q - 1) == k::PATH || written(k::PATH)) { fail(q, format!("use of unstable library feature `{}`", f.1)); }
@@ -249,7 +259,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
                 match attr::lib_path(g, q, end - 1) { Some((e, m)) if AT.iter().any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) => (q, lib) = (e, true), _ if *g.mac.procs => { *r |= PROC; while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end { q += 1; } continue; } _ => { while g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH { q += 1; } no_derive(g, q) } }
             }
             let t = g.tok(q);
-            let bit = match (t & 63 == k::IDENT).then(|| derive_bit(g, t >> 6)).flatten() { Some(i) => i, None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue, None if *g.mac.procs && t & 63 == k::IDENT => { *r |= PROC; continue; } _ => no_derive(g, q) };
+            let bit = match (t & 63 == k::IDENT).then(|| derive_bit(g, t >> 6)).flatten() { Some(i) => i, None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue, None if *g.mac.procs && t & 63 == k::IDENT => { *r |= PROC; continue; } _ => renamed_derive(g, q).unwrap_or_else(|| no_derive(g, q)) };
             // It may be a foreign one with the same name.
             if !lib && *g.mac.shadow >> bit & 1 != 0 { *r |= PROC; continue; }
             if *r >> bit & 1 != 0 { fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6))); }
@@ -301,7 +311,7 @@ impl<'g> Collect<'g> {
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
-    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, rest: 0, sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -932,6 +942,8 @@ impl<'g> Collect<'g> {
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
                 let m = x.find(call_start(g, q));
                 makes |= !m.0.is_null() && unsafe { &*m.0 }.rules();
+                if g.tok(q - 1) != k::PATH && !g.mac.last.load(Relaxed) && self.brings(sym, end) { return true; }
+                let x = self.x.as_ref().unwrap();
                 if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.held(m) && !((globs || makes) && g.tok(q - 1) != k::PATH) && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true))) { return true; }
             }
             // It may define macros by the names that it is given.
@@ -939,6 +951,21 @@ impl<'g> Collect<'g> {
             // There may be more of them in the arguments.
             if opens(g.tok(open)) { args = args.max(open + (g.tok(open) >> 6)); }
             q = open + if opens(g.tok(open)) && sym == s::MACRO_RULES { g.tok(open) >> 6 } else { 0 };
+        }
+        false
+    }
+    /// Does the expansion that is read import `sym`, before the item that ends at `q` or behind it? That is not resolved yet, and must not leave the call to the library's macro.
+    #[cold]
+    #[inline(never)]
+    fn brings(&self, sym: u32, mut q: u32) -> bool {
+        let g = self.g;
+        if self.done.iter().chain([&self.o]).any(|p| p.imports.iter().any(|i| i.name == sym)) { return true; }
+        let mut on = false;
+        while q < self.rest {
+            let t = g.tok(q);
+            if t == kw(s::USE) { on = true; } else if t == k::SEMI { on = false; }
+            if on && t & 63 == k::IDENT && t >> 6 == sym { return true; }
+            q += 1;
         }
         false
     }
@@ -1178,7 +1205,9 @@ impl<'g> Collect<'g> {
         x.depth += 1;
         self.p = s;
         self.sc.log(s);
+        let rest = std::mem::replace(&mut self.rest, e);
         f(self, e);
+        self.rest = rest;
         self.x.as_mut().unwrap().depth -= 1;
         self.p = end;
         self.sc.log(end);
@@ -1222,7 +1251,7 @@ impl<'g> Collect<'g> {
                     let at = name(q, n);
                     let bit = if at == q { derive_bit(g, g.tok(q) >> 6) } else { None };
                     if bit.is_none_or(|b| *g.mac.shadow >> b & 1 != 0) && !(at == q && g.name(g.tok(q) >> 6) == "ConstParamTy") {
-                        match (x.named(q, at), bit) { (Some(m), _) if m.native == crate::mac::Native::Derive => ds.push((i, at, m)), (m, Some(b)) if m.is_some() || !x.may_import(q) => bits |= 1 << b, _ => { lost.get_or_insert((i, at, "derive macro")); } }
+                        match (x.named(q, at), bit) { (Some(m), _) if m.native == crate::mac::Native::Derive => ds.push((i, at, m)), (m, Some(b)) if m.is_some() || !x.may_import(q) => bits |= 1 << b, _ => if let Some(b) = renamed_derive(g, at) { bits |= 1 << b; } else { lost.get_or_insert((i, at, "derive macro")); } }
                     }
                 }
                 q = n + 1;
@@ -1295,7 +1324,9 @@ impl<'g> Collect<'g> {
         self.x.as_mut().unwrap().depth += 1;
         self.p = r.0;
         self.sc.log(r.0);
+        let rest = std::mem::replace(&mut self.rest, r.1);
         f(self, r.1);
+        self.rest = rest;
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }

@@ -262,6 +262,8 @@ pub struct Fx<'g> {
     ncache: Vec<std::cell::Cell<(u64, [Def; 2])>>,
     tagc: (Ref, u32, Ref, bool, Ty),
     bind_base: usize,
+    /** The pattern of an arm of a `match` is read. */ arm: bool,
+    /** See `Fx::lend`: variable, the local with the address, the place of its own. */ lent: Vec<(u32, u32, E)>,
     negs: Vec<(Ty, u32)>, /** See `cast_later`. */ ptr_casts: Vec<(Ty, Ty, Ty, Ty, u32)>,
     /// See `wide`: type variables that are, and are next, known to be wide; the halves of the last value; variables that must not be.
     wides: Vec<(bool, u32, Ty)>, wat: usize, wnext: u32, whalf: (Ref, Ref, Ref, u32), narrow: Vec<u32>, /** Variables taken for objects, because one was expected where a pointer to them is: that, and the first linked to it. */ dyns: Vec<(u32, u32)>, rewide: bool,
@@ -471,7 +473,7 @@ impl<'g> Fx<'g> {
             need_safe: false, hints: vec![], mwant: NONE, counted: (0, 0), hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, ends: vec![], ln: 0, cmode: false, kclo: false, inner: false, kctx: false,
             nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
-            ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
+            ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0, arm: false, lent: vec![],
             negs: vec![], ptr_casts: vec![], dyns: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
             rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(),
             scratch: Default::default(), npool: vec![], dr: false, bdr: false, unw: false, d: Default::default(), pclos: vec![],
@@ -624,7 +626,7 @@ impl<'g> Fx<'g> {
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.late.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.ptr_casts.clear(); self.dyns.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.ltat = 0; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.raws.clear(); self.good.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
+        self.arm = false; self.lent.clear(); self.raws.clear(); self.good.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -997,7 +999,7 @@ impl<'g> Fx<'g> {
         let l = if self.at_lt(0) { if fns && !value && !self.g.in_core(self.module) { self.g.needs(start, crate::mac::UNBOXED); } self.argof = cur; self.targ_list() } else if fns && self.t() & 63 == k::LP {
             let im = std::mem::replace(&mut self.impls, 0);
             let a = self.ty_list(false);
-            let r = if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT };
+            let r = if self.eat(k::ARROW) { self.lf |= 1; self.ty_unsized() } else { t::UNIT };
             self.impls = im;
             self.used = true; self.binds.push((s::OUTPUT, r, t::UNIT, 0));
             vec![self.plist(&a)]
@@ -2851,7 +2853,7 @@ impl<'g> Fx<'g> {
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.binds.len() != nb { self.err("generic arguments must come before the first constraint") } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
+            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im | self.impls & opaque::MET; self.binds.push((n, t, own, 0)); } else if self.binds.len() != nb { self.err("generic arguments must come before the first constraint") } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -4798,7 +4800,7 @@ impl<'g> Fx<'g> {
             // What has no size is not passed.
             if self.cls(t) == Cls::Unit { if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); } continue; }
             if let Lt::FnDef(..) = self.lk_any(t) { fail(at, "can't pass a function item to a variadic function"); }
-            if t != t::NEVER && (self.is_open(t) && !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) || self.cls(t) != Cls::Scalar && !(self.conc(t) && { let k = self.g.layout(self.g.c_inner(t)).kind; k != 0 && k & FL == 0 || crate::fx::wide::is_wide(t) && self.g.target.arch != crate::target::Arch::Wasm32 })) { fail(at, format!("unsupported: `{}` as a variadic argument", n)); }
+            if t != t::NEVER && !self.is_param(t) && (self.is_open(t) && !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) || self.cls(t) != Cls::Scalar && !(self.conc(t) && { let k = self.g.layout(self.g.c_inner(t)).kind; k != 0 && k & FL == 0 || crate::fx::wide::is_wide(t) && self.g.target.arch != crate::target::Arch::Wasm32 })) { fail(at, format!("unsupported: `{}` as a variadic argument", n)); }
             l.push(e.ty());
             if self.cls(e.ty()) == Cls::Agg { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } else { self.push_arg(e); }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
@@ -6746,7 +6748,7 @@ impl<'g> Fx<'g> {
             let mark = self.undo.len();
             self.bind_base = mark;
             self.tagc = tagc;
-            self.div = false;
+            (self.div, self.arm) = (false, true);
             let (b0, k1, first) = (self.pends(), self.pn.len(), self.p);
             let alts = if again.is_some() { None } else { self.guarded_alts() };
             if let Some((guard, nested)) = alts.filter(|a| self.let_ahead(a.0 + 1)) { self.eat(k::OR); again = Some(Box::new(Again { guard, nested, at: self.p, choice: vec![], names: None })); }
@@ -6768,7 +6770,7 @@ impl<'g> Fx<'g> {
                 if self.tl_on { self.tl.put(trail::K::Alts, 1, self.p, 0, 0); }
                 loop {
                     let next = self.label();
-                    self.tagc = tagc;
+                    (self.tagc, self.arm) = (tagc, true);
                     if n != usize::MAX { self.alt_lo = mark; self.bind_base = mark; }
                     (self.choosing, self.choice, self.chosen) = (nested, choice, 0);
                     self.pat1(e, 0, next);
@@ -6814,6 +6816,7 @@ impl<'g> Fx<'g> {
                 }
                 self.matched(b0);
             }
+            self.arm = false;
             self.want(k::FATARROW, "`=>`");
             let (w, d) = self.mw(&m);
             // As a statement, such a body ends with its block, whatever comes next.
@@ -6865,6 +6868,36 @@ impl<'g> Fx<'g> {
     /// Compiles the condition of a guard; returns the label to go to if it fails.
     #[inline]
     fn guard(&mut self) -> u32 {
+        self.arm = false;
+        if !self.lent.is_empty() { return self.guard_lent(); }
+        self.guard1()
+    }
+    /// In a guard, a variable that is bound by value is still where the matched value is: what the guard changes in it, the next arms see.
+    /// Only where there may be a `Cell` in it can one tell; elsewhere the guard has the copy. Notes this for variable `name`, bound to `e`.
+    #[inline(never)]
+    fn lend(&mut self, name: u32, e: E) {
+        if !self.may_change(e.ty()) { return; }
+        if self.pk { self.aligned(e); }
+        let mut q = self.p;
+        loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::FATARROW | k::EOF => return, k::KW if t == kw(s::IF) => break, _ => {} } q += 1; }
+        let S(a) = self.addr_of(e) else { return };
+        let i = self.scope[name as usize] - 1;
+        let l = match self.lent.iter().find(|x| x.0 == i) { Some(x) => x.1, None => { let l = self.newlocal(t::USIZE, 0); self.lent.push((i, l, self.vars[i as usize])); l } };
+        self.set(l, a);
+    }
+    fn may_change(&mut self, t: Ty) -> bool { if mods(t) != 0 || t < t::NPRIM { return false; } let t = self.norm(t, false); mods(t) == 0 && t >= t::NPRIM && if t & LOCAL != 0 { !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) } else { self.g.cells(t) } }
+    #[cold]
+    #[inline(never)]
+    fn guard_lent(&mut self) -> u32 {
+        let lent = std::mem::take(&mut self.lent);
+        for &(i, l, own) in &lent { self.vars[i as usize] = E::new(own.ty(), L(mk(LOC, l), 0)); }
+        let f = self.guard1();
+        self.tl.quiet += 1;
+        for &(i, l, own) in &lent { self.vars[i as usize] = own; if !self.dead { let e = self.pre0::<false>(E::new(own.ty(), L(mk(LOC, l), 0))); self.assign(own, e); } }
+        self.tl.quiet -= 1;
+        f
+    }
+    fn guard1(&mut self) -> u32 {
         if self.tl_on { let from = self.tl.at(); self.tl.put(trail::K::Guard, 0, self.p, 0, 0); self.tl.fork = NONE; let f = self.guard0(); let x = std::mem::replace(&mut self.tl.fork, NONE) != NONE; self.tl.put(trail::K::GuardEnd, x as u8, self.p, 0, from); return f; }
         self.guard0()
     }
@@ -7692,7 +7725,9 @@ impl<'g> Fx<'g> {
                 let mut l = self.ty_list(true);
                 let v = { let e = end - (self.g.tok(end - 1) == k::COMMA) as u32; self.g.tok(e - 1) == k::DOT && self.g.tok(e - 2) == k::DOT2 };
                 if v && !c { fail(end - 1, "C-variadic functions must have a compatible calling convention, like `C`"); }
-                l.push(if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT }); let n = l.len() + c as usize + 2 * u as usize + 4 * v as usize + if c { no } else { 0 }; l.resize(n, t::CABI);
+                let ret = self.p + 1;
+                // `str` there is one of the marks behind the result.
+                l.push(if self.eat(k::ARROW) { self.lf |= 1; let r = self.ty_unsized(); if r == t::CABI { self.no_size(r, ret); } r } else { t::UNIT }); let n = l.len() + c as usize + 2 * u as usize + 4 * v as usize + if c { no } else { 0 }; l.resize(n, t::CABI);
                 self.impls = im;
                 let l = self.tuple(&l); self.mkfnptr(l)
             }

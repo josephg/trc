@@ -66,8 +66,10 @@ fn main() {
     p(inner::X.debug());
     let a = A { a: 1, b: None }; let b = a; p(a.a + b.a); let _ = (b.b, inner::Y);
     let e = E::P(1); if let E::P(x) = e.clone() { p(x as u32); }
-    #[derive(Count, Clone)]
+    use std::cmp::PartialEq as Same;
+    #[derive(Count, Clone, Same)]
     struct Local(#[count] u8);
+    p((Local(1) == Local(1)) as u32);
     p(Local::count()); p(Local(9).clone().0 as u32);
     { #[derive(Names)] struct Block { q: u8 } p(Block { q: 5 }.q as u32); s(Block::FIELDS[0]); }
     unsafe { putchar(10); }

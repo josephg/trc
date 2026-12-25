@@ -13,7 +13,7 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
 | `finish` (C) | backwards: what nobody needs goes. Forwards: writes the result by the rules of ir.rs (uses, ranges, what crosses labels and calls, hints), so the back ends need not know of the pass | two visits |
 
 ## Within `values`
-- **Nothing twice** (`cse`): a table of 256 places, by operation and operands, holds the last instruction of each kind. It counts if the operands have not
+- **Nothing twice** (`cse`): a table by operation and operands (256 chains) holds every instruction so far; nothing is pushed out of it, so what is found does not depend on numbers of temporaries. It counts if the operands have not
   changed since (`ver` counts changes per local) and if it is *before* this place on every way here: `runs` is a tree of stretches of code without a label,
   each with the place that all jumps to it are behind. Loads also need that nothing wrote to memory since: any store, copy or call may write anywhere.
   A loop that writes counts as a write at its start. A store passes its value on to loads of the same place and type.
@@ -30,6 +30,30 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
   test. A jump that leads there because of what is known counts too, so `checked_add(1).unwrap_unchecked()` is an addition. A short fn that is taken in keeps the test for its caller, at no cost.
 - **`Ordering`**: the library makes that of two integers as `(a > b) - (a < b)`; a test of it for -1, 0 or 1 becomes one comparison of `a` and `b` (`ordering`).
 - References are never 0: a store of a value of type `&T` notes that. Copies of parts have the type `usize`, since a part of an `Option<&T>` may be 0.
+
+## What each brings
+
+25 Dec 2026, compiler 8e207d87, x86-64, the 21 programs of `bench/runtime`: how much more it takes with `-O -C opt=-NAME`, geometric means of counts. One layout, so cycles only where they
+are over 5 %. The compiler: instructions of `-O -j 1` for r100 without the pass; a pass that leaves less to do pays for itself. All against `-place`: with any
+flag the images are not used, which costs the compiler 19 % here (and sieve takes 10 % more, not looked into). What `place` brings is in docs/research/layout-noise.md.
+
+| off | instructions | cycles | compiler | most |
+|---|---|---|---|---|
+| inline | 4.13 | 5.58 | 0.61 | vec_matrix 14.86, print 12.88, iter 11.00, grid 8.86 |
+| values | 1.71 | 1.48 | 1.15 | print 3.93, vec_matrix 3.42, iter 3.28, format 2.68 |
+| split | 1.51 | 2.37 | 0.98 | grid 2.75, iter 2.46, print 2.32, trace 2.22 |
+| drops | 1.11 | 1.13 | 1.00 | vec_matrix 2.23, print 1.67, vec_sort 1.67, vec_map 1.29 |
+| jumps | 1.08 | - | 1.01 | iter 1.23, print 1.22, matmul 1.16, sieve 1.14 |
+| cse | 1.06 | - | 0.99 | nbody 1.55, sieve 1.15, parse 1.15, modular 1.08 |
+| modes | 1.04 | - | 1.01 | sha 1.23, sieve 1.17, matmul 1.11, vec_sort 1.06 |
+| loops | 1.02 | - | 1.00 | sieve 1.26, matmul 1.20, vec_matrix 1.12 |
+| floats | 1.01 | - | 1.00 | trace 1.16, vec_matrix 1.07 |
+| fills | 1.00 | - | 1.00 | sieve 1.15 |
+| arrays | 1.00 | - | 1.00 |  |
+| select | 0.99 | - | 1.00 |  |
+| div | 0.99 | - | 1.00 |  |
+
+`div`, `arrays`, `select` and `fills` help few programs, those much (docs/PASSES.md); here they do not show in the mean.
 
 ## Who is taken in
 - The finished body of a small fn (`callee`) is made once, by the thread that asks first, and kept in `g.done`. Nobody takes in a fn that calls itself, directly
