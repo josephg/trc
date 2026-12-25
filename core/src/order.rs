@@ -43,7 +43,7 @@ impl<'g> Walk<'g> {
             self.idle = !own.any(|c| self.used(c));
             if !self.idle { self.file(&mut c, *g.root); }
         }
-        for (m, x) in named { if self.used(x) { self.idle = false; self.files.push((m, x.base)); self.file(&mut c, m); } }
+        for (m, x) in named { if self.used(x) { self.idle = false; self.live = 0; self.files.push((m, x.base)); self.file(&mut c, m); } }
         if self.idle { return false; }
         // rustc takes them from the end of its list.
         for mut t in old.into_iter().rev() {
