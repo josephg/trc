@@ -961,6 +961,9 @@ impl Fx<'_> {
     }
     /// The place at `r + off` is used, by means of the reference `by`.
     fn note(&mut self, r: Ref, off: u32, mode: u8, ty: Ty, by: Ref) { if self.incl { self.notes.uses.push((r, off, mode, ty)); if rk(by) == TMP { self.notes.taken.push(ri(by) as u32); } } }
+    /// A reference that was taken to read at `r` is one to change it with.
+    #[cold]
+    pub(super) fn note_changed(&mut self, r: Ref) { for u in &mut self.notes.uses { if u.0 == r && u.2 == READ { u.2 = WRITE; } } }
     /// The value `e` is used, even if nothing comes of it.
     #[cold]
     pub(super) fn note_value(&mut self, e: E) {

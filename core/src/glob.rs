@@ -1624,6 +1624,16 @@ impl G {
         if self.hasp(a) { return Some(self.told(self.intern(Tk::Proj(it, a)), env)); }
         self.try_proj(it, a)
     }
+    /// The associated type `it` of `a` if that is an `impl Iterator<Item = u8>`, which says so.
+    #[cold]
+    fn opaque_says(&self, it: u32, a: Ty) -> Option<Ty> {
+        let me = self.trargs(self.atys[it as usize].tr, &a)[0];
+        let Tk::Proj(o, own) = self.tys[(me & BASE) as usize] else { return None };
+        if mods(me) != 0 || !self.opaque(o) { return None; }
+        let (x, own) = (&self.atys[o as usize], self.tuple_of(own));
+        // The bounds are about the opaque type, not about what it is.
+        showing(false, || self.bounds.slice(x.b0 as usize, x.nb as usize).iter().filter(|b| b.tr == BIND | it).map(|b| self.pair(self.subst(b.args, own))).find(|b| b.0 == a).map(|b| b.1))
+    }
     /// The associated type `it` of `a`, which has parameters in it, if the only impl that fits gives it.
     #[cold]
     fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
@@ -1632,6 +1642,7 @@ impl G {
         let tr = self.atys[it as usize].tr;
         if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
         if let Some(t) = self.body_gives(it, a) { return Some(t); }
+        if let Some(t) = self.opaque_says(it, a) { return Some(t); }
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
