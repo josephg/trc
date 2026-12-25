@@ -352,7 +352,8 @@ pub struct NameSlot { pub key: u64, pub ty: Def, pub tvis: u32, pub val: Def, pu
 pub struct G {
     pub opt: crate::opt::Opt,
     /// Bodies of up to so many tokens are read first and only get code if a call of them is left; 0: none.
-    pub short: u32, pub done: [crate::inline::Done; 4],
+    pub short: u32,
+    pub done: [crate::inline::Done; 4],
     pub target: &'static crate::target::Target,
     /// What the target has, or the options say.
     pub features: Vec<String>,
@@ -383,9 +384,14 @@ pub struct G {
     /// See object.rs.
     /// Shapes the text names, where, and which have been checked: before the signatures are known they can only be noted.
     pub dynuse: Mutex<(bool, Vec<(u32, u32)>, std::collections::HashSet<u32>)>,
-    pub shapes: VArr<u32>, pub shapemap: Mutex<HashMap<Vec<u32>, u32>>, /** Per type, memoised: the address of the list `dyn_bounds`. */ pub dynb: VArr<u64>, pub vtabs: Mutex<HashMap<(Ty, u32, Ty), u32>>,
+    pub shapes: VArr<u32>,
+    pub shapemap: Mutex<HashMap<Vec<u32>, u32>>,
+    /// Per type, memoised: the address of the list `dyn_bounds`.
+    pub dynb: VArr<u64>,
+    pub vtabs: Mutex<HashMap<(Ty, u32, Ty), u32>>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
-    pub lxi: VArr<u32>, pub lxs: VArr<LxKept>,
+    pub lxi: VArr<u32>,
+    pub lxs: VArr<LxKept>,
     pub insts: VArr<Instance>,
     /// The code of each instance, by its number.
     pub pbatch: VArr<crate::link::Batch>,
@@ -413,14 +419,18 @@ pub struct G {
     pub prel: Phase<u32>,
     /// The preludes of all editions: bodies of other crates are compiled here too.
     /// The preludes of core and of std, by edition; the same if std is a part of core.
-    pub prelc: Phase<[u32; 4]>, pub prels: Phase<[u32; 4]>,
+    pub prelc: Phase<[u32; 4]>,
+    pub prels: Phase<[u32; 4]>,
     /// `core::intrinsics`, which other crates may not use without its feature; else `NONE`.
     pub intrm: Phase<u32>,
     pub lang: Phase<[u32; LANGS.len()]>,
     /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
     /// See `mention::strict` and `mention::note`.
-    pub strict: Phase<bool>, pub said: Mutex<Vec<crate::mention::Item>>, /** Instances that need a constant without a value, and the error: it is one if the program needs them. */ pub unsure: Mutex<Vec<(u32, CompileError)>>,
+    pub strict: Phase<bool>,
+    pub said: Mutex<Vec<crate::mention::Item>>,
+    /// Instances that need a constant without a value, and the error: it is one if the program needs them.
+    pub unsure: Mutex<Vec<(u32, CompileError)>>,
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
@@ -449,11 +459,23 @@ pub struct G {
     /// Bounds on the parameters of associated types in impls: impl, item.
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
     /// Bounds written with `for<'a>`.
-    pub binders: Mutex<Vec<(Bound, u32)>>, /** see cond.rs */ pub cmarks: Mutex<Vec<(u32, bool, Bound)>>, /** What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since when, or that; where. */ /** The attributes about lints: name and end. */ pub lintat: Mutex<Vec<(u32, u32)>>, /** The names of macros in `#[doc = name!()]`. */ pub docmacs: Mutex<Vec<u32>>, pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
+    pub binders: Mutex<Vec<(Bound, u32)>>,
+    /// see cond.rs
+    pub cmarks: Mutex<Vec<(u32, bool, Bound)>>,
+    /// The attributes about lints: name and end.
+    pub lintat: Mutex<Vec<(u32, u32)>>,
+    /// The names of macros in `#[doc = name!()]`.
+    pub docmacs: Mutex<Vec<u32>>,
+    /// What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since when, or that; where.
+    pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
     /// Bounds on types without parameters, see `Fx::closed_bounds`.
     pub flats: Mutex<Vec<(u32, Bound)>>,
     /// With `--test`; then: the attributes `test` (0), `ignore` (1) and `should_panic` (2), and where they are.
-    /** `--crate-type proc-macro` */ pub procmac: Phase<bool>, pub testing: Phase<bool>, /** Attributes of tests, and of macros: see `mac_fns` */ pub tests: Mutex<Vec<(u32, u32)>>,
+    /// `--crate-type proc-macro`
+    pub procmac: Phase<bool>,
+    pub testing: Phase<bool>,
+    /// Attributes of tests, and of macros: see `mac_fns`
+    pub tests: Mutex<Vec<(u32, u32)>>,
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
     /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies the bits.
     pub hc: Phase<bool>,
@@ -498,17 +520,46 @@ pub struct G {
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
     pub cells: Mutex<Vec<(u32, u32)>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`, and whether there were some.
-    pub bare: Mutex<Vec<u32>>, pub owned: AtomicBool,
+    pub bare: Mutex<Vec<u32>>,
+    pub owned: AtomicBool,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
     /** Errors that rustc only looks for if there are no others. */ pub lasts: Mutex<Vec<CompileError>>,
     /** Is a struct or enum of this crate too big to have values? */ pub bigs: AtomicBool,
-    pub galloc: std::sync::atomic::AtomicU32, /** Does this crate write `extern "custom"`? */ pub customs: AtomicBool, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>,
+    pub galloc: std::sync::atomic::AtomicU32,
+    /// Does this crate write `extern "custom"`?
+    pub customs: AtomicBool,
+    /// The parameter lists of fns with `#[rustc_force_inline]`.
+    pub forced: Mutex<Vec<u32>>,
+    /// `#[define_opaque(..)]`: where what is in the brackets begins.
+    pub definers: Mutex<Vec<u32>>,
+    /// Is there an `impl Trait` in an alias or an associated type of an impl?
+    pub aliased: std::sync::atomic::AtomicBool,
+    /// The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for.
+    pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>,
+    /// Which consts and statics define which opaque types.
+    pub kdefs: Mutex<Vec<(u32, u32)>>,
+    /// Fns with an alias that they name in `#[define_opaque(..)]`, by its name.
+    pub uses: Mutex<Vec<(u32, u32)>>,
+    /// The impls of other crates for opaque types of aliases.
+    pub oimpls: Mutex<Vec<u32>>,
+    /// `#[rustc_dump_layout(..)]`: the attribute, the item.
+    pub dumps: Mutex<Vec<(u32, u32)>>,
+    /// Where the bodies of naked fns begin.
+    pub nakeds: Mutex<Vec<u32>>,
+    /// `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null.
+    pub weaks: Mutex<Vec<u32>>,
+    /// Attributes that `attrform::later` looks at, from the name to the end.
+    pub marks: Mutex<Vec<(u32, u32)>>,
+    /// Types with a value of an opaque type in them that a fn defines: laid out after the bodies.
+    pub later: Mutex<Vec<Ty>>,
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
-    pub has_static: Phase<bool>, /** see lint.rs */ pub lint: Phase<crate::lint::Lints>,
+    pub has_static: Phase<bool>,
+    /// see lint.rs
+    pub lint: Phase<crate::lint::Lints>,
     /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
     pub others: Phase<bool>,
     /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`; those in other sections, and the bounds of these.
@@ -546,21 +597,51 @@ pub struct G {
     /// Number of symbols in the source.
     pub nsym: Phase<usize>,
     /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
-    pub side: Phase<*mut u32>, /** With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0. */ pub sources: Phase<*mut u32>, /** See `G::of_core`. */ pub told: std::sync::OnceLock<Box<crate::lines::Known>>, /** With `lines`: where the bodies of fns begin that are in no image, in order, and whose they are. */ pub bodies: std::sync::OnceLock<Vec<(u32, u32)>>, /** With `lines`: of the images. */ pub ready_lines: std::sync::OnceLock<Vec<crate::lines::Ready>>,
+    pub side: Phase<*mut u32>,
+    /// With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0.
+    pub sources: Phase<*mut u32>,
+    /// See `G::of_core`.
+    pub told: std::sync::OnceLock<Box<crate::lines::Known>>,
+    /// With `lines`: where the bodies of fns begin that are in no image, in order, and whose they are.
+    pub bodies: std::sync::OnceLock<Vec<(u32, u32)>>,
+    /// With `lines`: of the images.
+    pub ready_lines: std::sync::OnceLock<Vec<crate::lines::Ready>>,
     pub mac: Box<Shared>,
     pub cfg: crate::cfg::Cfg,
     /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
     pub root: Phase<u32>,
     /// What was there before this crate.
-    pub base: Phase<crate::image::Base>, /** See `Fx::lax`. */ pub lax: std::sync::OnceLock<bool>,
+    pub base: Phase<crate::image::Base>,
+    /// See `Fx::lax`.
+    pub lax: std::sync::OnceLock<bool>,
     /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block for another one of the program.
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
-    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 4],
+    pub unwind: bool,
+    /// Could it be, on this target?
+    pub unwinds: bool,
+    /// `Opts::aborts`.
+    pub aborts: bool,
+    pub uws: [AtomicU32; 4],
     /// The program has a table with the names of its fns, see `symbols.rs`.
-    pub symbols: bool, /** And one with its lines, see `lines.rs`. */ pub lines: bool,
-    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C borrowck`, see `fx::borrowck` */ pub bck: u8, /** `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub symbols: bool,
+    /// And one with its lines, see `lines.rs`.
+    pub lines: bool,
+    pub loud: bool,
+    /// Is the library made with the optimisations of `-O`?
+    pub libopt: bool,
+    /// `-C borrowck`, see `fx::borrowck`
+    pub bck: u8,
+    /// `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`.
+    pub ub: bool,
+    /// The routines of the runtime are made, which may have no objects.
+    pub rt: bool,
+    /// The instance of `routines::REPORT`, if any code may need it.
+    pub report: AtomicU32,
+    pub paths: Mutex<HashMap<u64, u32>>,
+    /// See `places::record`.
+    pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
