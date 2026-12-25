@@ -159,6 +159,8 @@ def all_steps(setup, changed):
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)} {for_linux}", {}))
     steps.append(("lists", "python3 tools/check.py --faults", {}))
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
+    steps.append(("loans", f"python3 tests/loans.py {compiler}", {}))
+    steps.append(("polonius", f"python3 tests/polonius.py {compiler}", {}))
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     steps.append(("many-crates", f"python3 tests/many_crates.py {compiler}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below library_stands_on_gone no_room", {}))
@@ -200,9 +202,11 @@ def run_step(setup, step):
     """(name, passed, seconds, output)"""
     name, command, environment = step
     started = time.time()
+    file = os.path.abspath(f"target/crashes-{name}")
     try:
-        done = setup.shell(command, **environment)
-        passed, output = done.returncode == 0, done.stdout
+        done = setup.shell(command, **{"DERUST_STRICT": file, **environment})
+        crashed = check.crashes(file)
+        passed, output = done.returncode == 0 and not crashed, crashed + done.stdout
     except subprocess.TimeoutExpired:
         passed, output = False, f"no end after {STEP_SECONDS} s"
     return name, passed, time.time() - started, output

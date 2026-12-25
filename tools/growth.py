@@ -5,10 +5,12 @@
     tools/growth.py DERUST -v          every kind with its numbers
 
 What takes n times n steps is not seen in tests, which are small, and then a table or generated code of a user takes seconds.
-Counted is the time of the processor, the best of some runs, less that of an empty program. For a program FACTOR times as large
-it may be LIMIT times as long (SQUARE_LIMIT where n times n is known); a kind that is fast enough at the larger size (QUICK) passes whatever it does.
+Counted are the instructions of the compiler, less those of an empty program: they do not depend on what else the machine does, as even
+the time of the processor does. Where there is no `perf` it is that time, the best of some runs. For a program FACTOR times as large
+it may be LIMIT times as much (SQUARE_LIMIT where n times n is known); a kind that is fast enough at the larger size (QUICK) passes whatever it does.
 """
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,8 @@ LIMIT = 8.0
 SQUARE_LIMIT = 28.0
 QUICK = 0.060
 RUNS = 3
+# Instructions are shown as the time that they take at this rate, that of tight loops: those are what grows.
+PER_SECOND = 8e9
 
 
 def lines(n, f):
@@ -156,12 +160,43 @@ def macro_made(n):
     return main_of("m!(" + " ".join(f"x{i}" for i in range(n)) + ");", "macro_rules! m { ($($x:ident)*) => { $(let mut $x = String::new(); $x.push('a'); let $x = $x;)* } }")
 
 
+def items_cut_out(n):
+    """The lints step over these; see LINTED."""
+    return lines(n, lambda i: f'#[cfg(feature = "no{i % 7}")]\npub fn f{i}(a: u32, b: &str) -> u32 {{ a }}') + "\nfn main() {}\n"
+
+
+def parts_cut_out(n):
+    """Fields, arms, statements and items of a body."""
+    cut = lambda text: lines(n, lambda i: f'#[cfg(feature = "no{i % 7}")] ' + text.replace("#", str(i)))
+    return (f"pub struct S {{ {cut('pub f#: u32,')} pub last: u32 }}\npub fn arms(x: u32) -> u32 {{ match x {{ {cut('# => 1,')} _ => 0 }} }}\n"
+            f"pub fn body() {{ {cut('let x = #;')} {cut('fn f#() {}')} {cut('arms(#);')} }}\nfn main() {{ body(); arms(S {{ {cut('f#: 1,')} last: 1 }}.last); }}\n")
+
+
 # Each with its smaller size: at FACTOR times that it takes some tens of milliseconds.
 KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
          set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
-         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750}
+         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000}
 # After each arm other values are left to be dropped; at each `?` a temporary is due below the variables, and their list is gone through again.
-SQUARE = {arms_that_move, questions}
+# The next three go through a set of all variables for each block or capture: ten to twenty milliseconds of time for thousands in one fn.
+SQUARE = {arms_that_move, questions, captures, moves_in_ways, set_later}
+# With the warnings that rustc gives without being asked.
+LINTED = {items_cut_out, parts_cut_out}
+
+
+def has_perf():
+    if not shutil.which("perf"):
+        return False
+    return subprocess.run(["perf", "stat", "-e", "instructions:u", "true"], capture_output=True).returncode == 0
+
+
+def instructions(command, folder):
+    """What it takes, in seconds at PER_SECOND."""
+    counted = os.path.join(folder, "counted")
+    r = subprocess.run(["perf", "stat", "-x", ",", "-o", counted, "-e", "instructions:u", *command], capture_output=True, text=True, timeout=120)
+    if r.returncode:
+        raise SystemExit(f"growth: {command[1]} does not compile: {r.stderr[:400]}")
+    with open(counted) as f:
+        return next(int(line.split(",")[0]) for line in f if "instructions" in line) / PER_SECOND
 
 
 def seconds(command):
@@ -181,17 +216,20 @@ def seconds(command):
 class Meter:
     def __init__(self, compiler, options, folder):
         self.compiler, self.options, self.folder = compiler, options, folder
+        self.counts = has_perf()
         self.empty = self.time("empty", "fn main() {}")
 
-    def time(self, name, text):
+    def time(self, name, text, options=()):
         path = os.path.join(self.folder, name + ".rs")
         with open(path, "w") as f:
             f.write(text)
-        return seconds([self.compiler, path, "-o", os.path.join(self.folder, "out"), "-j", "1", *self.options])
+        command = [self.compiler, path, "-o", os.path.join(self.folder, "out"), "-j", "1", *self.options, *options]
+        return instructions(command, self.folder) if self.counts else seconds(command)
 
     def grows(self, kind, small):
         """The time at both sizes."""
-        a, b = (max(0.0005, self.time(kind.__name__, kind(n)) - self.empty) for n in (small, small * FACTOR))
+        options = ["--warnings"] if kind in LINTED else []
+        a, b = (max(0.0005, self.time(kind.__name__, kind(n), options) - self.empty) for n in (small, small * FACTOR))
         return a, b
 
 

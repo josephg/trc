@@ -1,5 +1,5 @@
 // lifetimes
 #![allow(warnings)]
-struct C<'a>(&'a u8);
-fn f<'a>(c: C<'a>) { let _: C<'static> = c; } //~ ERROR
+trait Tr {}
+fn f<'a>(a: &'a (dyn Tr + 'a)) -> *const (dyn Tr + 'static) { a as *const _ } //~ ERROR
 fn main() {}

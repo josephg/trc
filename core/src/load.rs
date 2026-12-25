@@ -181,11 +181,24 @@ fn open(g: &G, t: &Task) -> (From, String, u32) {
         Err(e) => miss(&a, e),
     }
 }
+/// The file at `path` is among those around `t`.
+#[cold]
+fn circular(t: &Task, path: &str) -> ! {
+    let mut way = vec![path.to_string()];
+    let mut u = Some(t.up);
+    while let Some(x) = u {
+        way.push(x.path.to_string());
+        if Path::new(&x.path) == Path::new(path) { break; }
+        u = x.up;
+    }
+    way.reverse();
+    fail(t.tok, format!("circular modules: {}", way.join(" -> ")))
+}
 /// Reads the file of a module into `room`. Also returns where its tokens start.
 fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
     let (mut f, path, rel) = open(g, t);
     let mut u = Some(t.up);
-    while let Some(x) = u { if Path::new(&x.path) == Path::new(&path) { fail(t.tok, format!("circular modules: \"{path}\" contains itself")); } u = x.up; }
+    while let Some(x) = u { if Path::new(&x.path) == Path::new(&path) { circular(t, &path); } u = x.up; }
     if t.up.deep >= DEEP { fail(t.tok, "modules in files are nested too deeply"); }
     let (at, e) = fill(g, &mut f, room).unwrap_or_else(|e| fail(t.tok, format!("couldn't read `{path}`: {e}")));
     let (s, p) = head(g, at, e);
@@ -457,6 +470,8 @@ impl Files {
     }
     /// Those of this crate, in the order of the source, and of the macros that name them. (Those of the library are thousands, which `all` reads in.)
     pub fn own(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().collect(); l.sort_by_key(|c| c.base); l }
+    /// The same in any order.
+    pub fn mine(&self) -> impl Iterator<Item = &'static Cut> + '_ { self.cuts.iter().copied().chain(self.late.lock().unwrap().clone()) }
     /// Those of all crates, in the order of these and then of the source.
     pub fn all(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().chain(self.old.iter().flat_map(|o| o.all())).collect(); l.sort_by_key(|c| c.base); l }
     /// The last of those that were there before bodies are compiled that begins at most at token `q`. `before`: before it.

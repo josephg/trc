@@ -78,6 +78,28 @@ Whoever takes the operand says where it goes: into a variable, a field, an argum
 Only values whose type can have slots are noted. A type that is still open counts as one that can; it is looked at again when the body is done.
 A temporary that carries a loan is a variable for the solver, with its uses, as the lab demands.
 
+## Loans that go a long way
+
+Tests of valid programs do not show where a loan is lost on its way, so `tools/loanfuzz.py` makes programs whose loans go through closures, adaptors, `impl Trait`, async blocks, objects
+and fields before they count, and rustc judges them (nightly with `-Zpolonius=next`, or 1.100.1 with `--nll`). `tests/loans/ways.txt` keeps what it found, with the verdicts of rustc.
+What it needed:
+
+- An `impl Trait` and the future of an async fn have two slots of their own: one for all that it captures, one for the lifetimes in its associated types. Both are invariant, and its drop uses
+  them. Of several captured lifetimes nothing is said: a miss rather than a false error. An impl for a type with an `impl Trait` in it is chosen by the inference (`Fx::impl_for`), as `G::select`
+  does not know its associated types.
+- What a closure captures goes into it where it is made (`K::ClosureEnd`), each closure for itself. A pointer that it makes to a place outside goes to its result (`Inner::lent`), and that is
+  outside of the closure. An `async move` block owns what it captures: that ends with the block (`Graph::keeps`).
+- The drop of a closure uses what it has captured if the drop of each of these does; there is one lifetime for all, so with others among them nothing is said. An async block that holds
+  something to be dropped at some `.await` uses all, as in rustc.
+- `x = value` drops what was in `x`: a use of its lifetimes, also in the next round of a loop, but not of those of the new value.
+- `.await` has an event (`K::Item` with 1), and an object says the associated types that are written in its type.
+- Constructors of tuple structs and fn items given as callbacks have signatures as other fns.
+- An `impl Trait + 'static`, or `for<'a> Tr<'a>` with `trait Tr<'a>: 'a`, keeps nothing of what it captures alive.
+- `G::select` must never be asked for an auto trait or one that the compiler answers itself (`G::is_auto`): it keeps "no impl" as the answer for all, and code generation then finds no `Drop`.
+
+What is still accepted wrongly, from 3,600 fns (6 of 1,913 that rustc rejects): what a `move` closure owns and lends to its result when it is called once (`s.spawn(move || w.as_ref().unwrap())`, E0515), a
+`&mut` that it has captured and gives away (E0507), a value without a name that goes through two calls (`Edit { r }.short()`, E0716), and in a loop a loan that an adaptor holds in `l` of the round before.
+
 ## Checks of a body
 
 1. Lifetimes of the signature are *universal*. If one flows into another and no bound allows it: "lifetime may not live long enough" (or E0521, E0621). This needs no places and no solver: a search
@@ -94,6 +116,31 @@ the other side new ones; then `sub` as always. A flow out of such an unknown lif
 
 Without bodies, on patterns alone: a method of an impl against the one of the trait (E0195, and mismatches of lifetimes), types whose bounds do not hold (E0491, E0309, E0310, E0478), and hidden types of `impl Trait` that hold a lifetime
 which is not captured (E0700). They come last in this step, each a small fn on what is there by then.
+
+`formed.rs` looks at the fields of structs and enums and at the associated types of impls: does the type there ask for something that is not known (E0309, E0310, E0478, E0491), and does it live as long as the trait says of its item (E0477)?
+In a field only what has to live for ever counts; the rest rustc adds to the struct by itself. What a type asks for is `Fx::implied`, the same that a signature may assume.
+
+**Not checked yet**, with tests of rustc that need it:
+- A fn that becomes a `fn(_) -> _` (`nll/mir_check_cast_*`), and what the type of a fn item implies (`wf/wf-fn-def-check-sig-*`).
+- Bounds that an object has to fulfil: `dyn Wedding<'kiss> + 'SnowWhite` (E0478).
+- Lifetimes in what a coroutine is resumed with, and in types behind `type X = impl Tr`.
+
+## "Implementation is not general enough"
+
+*How rustc 1.100.1 decides.* It has two places. When it chooses an impl it takes the lifetimes as equal and looks only whether a bound one leaks (`leak_check`), which gives errors of type checking. The rest is left to the borrow checker
+(`relate_tys.rs`, `handle_placeholders.rs`): for `for<'a> T: Foo<'a>` each `'a` becomes a *placeholder*, a lifetime that nothing is known of. What the impl takes (its header and its `where`s, and those of the impls that these need) becomes relations
+with it. Then two rules decide:
+- What a placeholder has to outlive must be itself. Anything else is this error: `impl Foo<&'static u8> for X` with `for<'a> X: Foo<&'a u8>`, or `impl<'a> Foo<(&'a u8, &'a u8)>` with two bound ones.
+- What has to outlive a placeholder is not in its scope, so it has to be `'static`: that may be an ordinary "lifetime may not live long enough" somewhere else.
+
+*Closures* are the most frequent case. A closure is for any lifetime where its own text has a `&` or `'_` in a parameter, or where the place it goes to says so while it is read (an argument of a fn with the bound `F: Fn(&u8)`). If neither is so, as in
+`let f = |_| (); thing(f)`, each lifetime in its parameters is a single one, and `for<'a> F: Fn(&'a u8)` fails by the first rule.
+
+*What we have.* Bound lifetimes are numbers above `BOUND` in the bounds of a signature (`Ask`), what a bound of the caller gives is compared with them (`for_any_life`), and `closure_as` gives a closure one fresh lifetime for each bound one. Missing are
+the placeholders for impls, and whether a closure was told its type.
+
+*What is built.* `general.rs`: for a bound with bound lifetimes that a call has to fulfil, a placeholder for each, the impl that the main pass finds, and its header as relations; then the same for the `where`s of that impl, up to a depth. The rules above are
+applied to that small graph alone. If anything in it is not known (an associated type, a parameter that only a bound tells), nothing is said.
 
 ## Is `for<'a> fn(&'a T)` another type than `fn(&'x T)`?
 

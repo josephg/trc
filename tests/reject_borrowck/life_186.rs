@@ -1,7 +1,8 @@
-// lifetimes
+// E0521
 #![allow(warnings)]
-pub trait F<'a, 'b, T> {
-fn e(u: &'b u32) -> &'a u32; }
-impl<'a, 'b> F<'a, 'b, ()> for () {
-fn e(u: &'b u32) -> &'a u32 { u } } //~ ERROR
+pub trait T {
+fn s(&self) -> u8 where Self: 'static; }
+impl<'a> T for &'a u8 {
+fn s(&self) -> u8 where Self: 'static { 1 } }
+fn f<'a>(x: &'a u8) { (&x).s(); } //~ ERROR
 fn main() {}

@@ -21,6 +21,7 @@ Every program and compiler runs with limits of time and file size, in an own dir
 import argparse, collections, glob, json, multiprocessing, os, re, shutil, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import upstream_features as uf
+os.environ.setdefault('DERUST_STRICT', '1') # a crash that is caught is a crash
 os.environ['RUSTC_BOOTSTRAP'] = '1' # as compiletest does
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -75,12 +76,12 @@ def flags(t):
         if x.startswith('--cfg'): out += ['--cfg', x[6:].strip("'").replace("\\\"", '"')]
         elif x.startswith('--crate-type'):
             if x[13:] in ('lib', 'rlib'): out += ['--crate-type', 'lib']
-            elif x[13:] == 'proc-macro': out += ['--crate-type', 'proc-macro']
+            elif x[13:] in ('proc-macro', 'sdylib'): out += ['--crate-type', x[13:]]
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name') or LINTS.match(x): out.append(x)
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
-        elif x == '--test': out.append(x)
+        elif x in ('--test', '-Ztiny-const-eval-limit', '-Zunstable-options'): out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
         elif x == '-Zpolonius=legacy': t.skip = 'the first Polonius'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x) or x == '-Cpanic=unwind' and unwinds(): out.append(x)
@@ -106,7 +107,7 @@ def gates(t, un, acc, std):
         if m.group(1) and t.rev and m.group(1).strip() != t.rev and re.fullmatch(r'\w+', m.group(1).strip()): continue
         for x in re.findall(r'\w+', re.sub(r'//[^\n]*', '', m.group(2))):
             if x in acc: continue
-            if x in ('specialization', 'coroutines', 'gen_blocks', 'yield_expr'): continue # derust has them
+            if x in ('specialization', 'coroutines', 'gen_blocks', 'yield_expr', 'associated_type_defaults'): continue # derust has them
             if x in std: t.need.add('nightly, used by the real std: ' + x)
             elif x in un: t.skip = t.skip or 'nightly: ' + x
             else: t.need.add('unstable library')
@@ -229,7 +230,7 @@ def auxiliary(t):
                     for old in [o for o, v in done.items() if v and v[0] == name]: gone.add(done[old][1])
                 done[p] = (name, lib)
             if done[p] is None: return ('gap', 'crates in a circle')
-            out += ['--extern', f'{alias or done[p][0]}={done[p][1]}']
+            out += ['--extern', f'{"nounused:" if "nounused" in x.split(":")[0] else ""}{alias or done[p][0]}={done[p][1]}']
         return [y for i in range(0, len(out), 2) if out[i + 1].split('=')[1] not in gone for y in out[i:i + 2]]
     try: r = build(t, os.path.join(os.path.dirname(t.path), 'auxiliary'))
     except (OSError, IndexError) as e: return None, ('gap', f'other crates: {e}')
@@ -277,6 +278,7 @@ def lines_in_stderr(t):
         except ValueError: continue
         if said.get('level') == 'error': found.update(x['line_start'] for x in said['spans'] if x['is_primary'])
     return found
+ENDLESS = re.compile(r'^(recursive type|cycle (detected|in)|overflow evaluating|reached the recursion limit)')
 def judge(t, src, args):
     """(status, message)"""
     if t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']:
@@ -284,12 +286,14 @@ def judge(t, src, args):
         if bad: t.where = (None, 0); return bad
         args = args + ext
     kind, msg, line, col, file = compile_(t, src, args)
+    if msg: msg = msg.replace(os.path.dirname(t.path), '$DIR')
     t.where = (line, col)
     if kind == 'crash': return 'wrong-crash', msg
     if kind == 'hang': return 'wrong-hang', msg
     if t.mode in ('check-fail', 'build-fail'):
         ex = expected(t); lines, free = annotations(t.src, t.rev)
         late = {c for c, _, _ in ex or []}
+        errors = [x for x in ex or [] if x[0] == 'error' and not x[2].startswith('aborting')]
         if any(CLI.search(m) or c in ('E0602',) for _, c, m in ex or []): return 'skip', 'command line of rustc'
         if kind == 'ok':
             codes = ' '.join(sorted({c or m for k, c, m in ex or [] if k == 'error'}))[:160]
@@ -311,6 +315,8 @@ def judge(t, src, args):
             return 'pass', msg
         # Found where an instance is compiled, far from the line that rustc names: the same error.
         if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
+        # Types or impls that lead back to themselves: which one of the circle is named differs.
+        if ENDLESS.search(msg) and errors and all(c in ('E0072', 'E0275', 'E0391') or ENDLESS.search(m) for _, c, m in errors): return 'pass', msg
         # The only thing wrong is a type that nothing tells; which of the places without it is named differs.
         if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
         # Tests of the formats of messages have no marked lines. That a macro of the test panicked is no error that rustc tells.
@@ -423,7 +429,7 @@ def start(a):
 def baseline_write(p, res, head):
     by = collections.defaultdict(lambda: collections.defaultdict(list))
     for n, st, *_ in res:
-        if st not in ('gap', 'skip'): d, _, f = n.rpartition('/'); by[st][d].append(f)
+        if st != 'skip': d, _, f = n.rpartition('/'); by[st][d].append(f)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, 'w') as f:
         f.write(head)
@@ -654,7 +660,7 @@ def suite(a, s):
     if a.mutate: return
     p = os.path.join(a.baseline, label + '-real.txt') # with the real library, unlike those before it
     if a.update:
-        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" with helpers" if a.lib else ""} {RULES}, {tests_version(a)}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
+        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" with helpers" if a.lib else ""} {RULES}, {tests_version(a)}, target {a.target}. Tests that are not here are not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
     elif os.path.exists(p):
         old, rank = baseline_read(p), {'pass': 2, 'weak': 1}
         said = re.search(r'\btests-[\w.]+\w', open(p).readline())

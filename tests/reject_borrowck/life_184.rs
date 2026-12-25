@@ -1,7 +1,5 @@
 // lifetimes
 #![allow(warnings)]
-pub trait T {
-fn s(&self) -> &'static u8; }
-impl<'a> T for &'a u8 {
-fn s(&self) -> &'static u8 { *self } } //~ ERROR
+fn lt<'a: 'a>() -> &'a () { &() }
+fn f<'a, 'b, 'u>(v: bool) where 'u: 'a, 'u: 'b { let _: &'u () = match v { true => lt::<'a>(), false => lt::<'b>() }; } //~ ERROR
 fn main() {}

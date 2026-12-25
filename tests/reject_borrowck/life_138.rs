@@ -1,5 +1,5 @@
 // lifetimes
 #![allow(warnings)]
-trait T {}
-fn g<'a>(x: &'a mut Box<dyn T + 'static>) -> &'a mut Box<dyn T + 'a> { x } //~ ERROR
+fn o<T, F: FnOnce() -> T>(f: F) -> T { f() }
+fn f(x: &mut u8) -> &mut u8 { let c = || &mut *x; o(c) } //~ ERROR
 fn main() {}

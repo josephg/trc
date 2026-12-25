@@ -53,6 +53,8 @@ pub struct Scratch { im: Vec<Addr>, lm: Vec<Addr>, nset: Vec<u8>, peek: Vec<bool
 fn blank<T: Clone>(v: &mut Vec<T>, n: usize, x: T) { v.clear(); v.resize(n, x); }
 const INF: u64 = 1 << 40;
 
+/// Is the closure at `tk` that of an `iter!`?
+pub(super) fn of_iter(g: &G, tk: u32) -> bool { g.tok(tk - 2) == k::BANG && g.tok(tk - 3) & 63 == k::MACID && g.name(g.tok(tk - 3) >> 6) == "iter" }
 impl Fx<'_> {
     // ------------------------------------------------------------ callable types
     pub(super) fn clo_of(&self, t: Ty) -> &PClo {
@@ -203,7 +205,7 @@ impl Fx<'_> {
             self.p += 1;
             let mut t0 = 0;
             for (i, &p) in ps.iter().enumerate() {
-                if self.t() == k::RP { self.call_err(format!("this function takes {} arguments", ps.len())); }
+                if self.t() == k::RP { self.arity(ps.len() as u32); }
                 let e = self.expr(p, ND); let e = self.coerce(e, p); let e = self.rv(e);
                 l[i] = if i + 1 < ps.len() { self.over_left(e) } else { e };
                 if i == 0 { t0 = self.pos(); }
@@ -211,7 +213,7 @@ impl Fx<'_> {
             }
             self.hzv(l[0].v(), t0);
             if self.t() == k::HASH { self.elem(); }
-            if !self.eat(k::RP) { self.call_err(format!("this function takes {} arguments", ps.len())); }
+            if !self.eat(k::RP) { self.arity(ps.len() as u32); }
             self.nostruct = ns;
             return self.calc(name, ty, l[0], l[1]);
         }
@@ -516,7 +518,7 @@ impl Fx<'_> {
         self.hints.truncate(h);
         let rest = if vari { self.c_rest() } else { vec![] };
         if self.t() == k::HASH { self.elem(); }
-        if self.p != end { self.call_err(format!("this function takes {} arguments", ps.len())); }
+        if self.p != end { self.arity(ps.len() as u32); }
         self.p += 1;
         self.nostruct = ns;
         if c { self.fat_args(&ps, base + 1, false); }
@@ -747,7 +749,7 @@ impl Fx<'_> {
         let flow = g.tok(tk - 1) & 63 == k::RB && self.marked(tk);
         if fixed && !flow { fail(tk, "closures cannot be static"); }
         // In `iter!` it makes a `gen` block as an `async` one makes a future.
-        let iter = g.tok(tk - 2) == k::BANG && g.tok(tk - 3) & 63 == k::MACID && g.name(g.tok(tk - 3) >> 6) == "iter";
+        let iter = of_iter(g, tk);
         let asy = self.eat(kw(s::ASYNC)) || iter;
         let mv = self.eat(kw(s::MOVE));
         let mut yt = NONE;
@@ -775,6 +777,10 @@ impl Fx<'_> {
                 tys.push(t);
                 if !self.eat(k::COMMA) && !matches!(self.t(), k::OR | k::OROR) { self.err("expected `,` or `|`"); }
             }
+        }
+        if let Some(l) = eps.as_ref().filter(|l| !flow && l.len() != tys.len()) {
+            let count = |n: usize| format!("{n} argument{}", if n == 1 { "" } else { "s" });
+            fail(tk, format!("closure is expected to take {}, but it takes {}", count(l.len()), count(tys.len())));
         }
         let block = self.t() == k::ARROW;
         let ret = if self.eat(k::ARROW) { let t = self.ty(); if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, false)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
@@ -889,8 +895,8 @@ impl Fx<'_> {
                 if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
-                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bound_at = q; s.push_var(n, ptys[i], vals[i]); if s.tl_on { s.tl_let(q, ptys[i], trail::K::Param); s.tl.asked.push((s.tl.own, s.tl.nodes.len() as u32 - 1, if free && g.tok(q + 1) == k::COLON { q + 2 } else { 0 })); } }
-                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); s.tl.asked.push((s.tl.own, s.tl.sc.node, 0)); } s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
+                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bound_at = q; s.push_var(n, ptys[i], vals[i]); if s.tl_on { s.tl_let(q, ptys[i], trail::K::Param); s.tl.asked.push((s.tl.own, s.tl.nodes.len() as u32 - 1, if !free { 0 } else if g.tok(q + 1) == k::COLON { q + 2 } else { trail::ALONE })); } }
+                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); s.tl.asked.push((s.tl.own, s.tl.sc.node, 0)); } let (own, node) = (s.tl.own, s.tl.sc.node); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if s.tl_on && free && s.t() != k::COLON { if let Some(x) = s.tl.asked.iter_mut().rev().find(|x| x.0 == own && x.1 == node) { x.2 = trail::ALONE; } } if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
@@ -906,7 +912,7 @@ impl Fx<'_> {
         use std::mem::{replace, take};
         let g = self.g;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
-        if self.tl_on { self.tl.flush(); self.tl.rest = self.tl.brief.len() as u32; let to = self.tl.root(trail::El::Temp, ret); self.tl.clos += 1; self.tl.own = self.tl.clos; if std::mem::take(&mut self.tl.only) { self.tl.once.push(self.tl.own); } self.tl.put(trail::K::Closure, if self.is_coro && self.coro.asy { trail::OF_ASYNC } else { mv as u8 }, tk, self.tl.own, to); }
+        if self.tl_on { self.tl.flush(); /* An `async` block gives a `Poll` of that. */ let to = self.tl.root(trail::El::Temp, if self.is_coro && self.coro.kind == CORO { self.coro.out } else { ret }); self.tl.clos += 1; self.tl.own = self.tl.clos; /* That of a block before it. */ self.tl.rest = NONE; if std::mem::take(&mut self.tl.only) { self.tl.once.push(self.tl.own); } self.tl.put(trail::K::Closure, if self.is_coro && self.coro.asy { trail::OF_ASYNC } else { mv as u8 }, tk, self.tl.own, to); }
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         self.whalf.0 = NOREF;
@@ -1531,6 +1537,7 @@ impl Fx<'_> {
             let (a, b) = (own(a), own(b));
             if a == b || (a | b) & LOCAL != 0 { continue; }
             self.made_mutable(a, b, tk);
+            if self.cmode { self.address_in_const(a, b, tk); }
             self.vain_transmute(a, b, tk);
             if !self.same_skel(a, b) { fail(tk, g.unlike(a, b)); }
         }

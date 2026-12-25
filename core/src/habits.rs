@@ -91,7 +91,8 @@ impl Fx<'_> {
         let Some(tr) = of(callee) else { return callee == f };
         // Within its trait: for the same types.
         if callee == f { return (0..g.traits[tr as usize].np).all(|i| args[i as usize] == t::PARAM0 + i as u32); }
-        if of(f).is_some() || args.iter().any(|t| g.hasp(*t)) || args.first().is_some_and(|t| g.is_dyn(*t)) { return false; }
+        // A call of a closure has fewer.
+        if args.len() < g.traits[tr as usize].np as usize || of(f).is_some() || args.iter().any(|t| g.hasp(*t)) || args.first().is_some_and(|t| g.is_dyn(*t)) { return false; }
         guard(|| g.resolved(callee, g.intern_tuple(&args)).0 == f).unwrap_or(false)
     }
     /// Is there a way through the body that calls nothing named `f`?

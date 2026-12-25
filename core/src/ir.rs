@@ -462,6 +462,30 @@ pub fn fcast(v: i64, from: u8, to: u8) -> i64 {
     if to & FL != 0 { return bits(x, to); }
     match to & 7 { 0 => x as u8 as i64, 1 => x as u16 as i64, 2 => x as u32 as i64, 3 => x as u64 as i64, 4 => x as i8 as i64, 5 => x as i16 as i64, 6 => x as i32 as i64, _ => x as i64 }
 }
+/// Why `fold` gives nothing for these operands of type `ty`, in the words of rustc.
+#[cold]
+pub fn unfolded(o: u8, a: i64, b: i64, k: u8, ty: &str) -> String {
+    let signed = k & 4 != 0;
+    let bits = 8u32 << (k & 3);
+    let value = |v: i64| {
+        let v = if signed { v as i128 } else { v as u64 as i128 & ((1i128 << bits) - 1) };
+        let (min, max) = if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) };
+        if v == max { format!("`{ty}::MAX`") } else if signed && v == min { format!("`{ty}::MIN`") } else { format!("`{v}_{ty}`") }
+    };
+    let (x, y) = (value(a), value(b));
+    match o {
+        op::DIV if b == 0 => format!("attempt to divide {x} by zero"),
+        op::REM if b == 0 => format!("attempt to calculate the remainder of {x} with a divisor of zero"),
+        op::SUB if signed && a == 0 && b < 0 => format!("attempt to negate {y}, which would overflow"),
+        op::NEG => format!("attempt to negate {x}, which would overflow"),
+        op::SHL => format!("attempt to shift left by `{b}`, which would overflow"),
+        op::SHR => format!("attempt to shift right by `{b}`, which would overflow"),
+        _ => {
+            let sign = match o { op::MUL => "*", op::ADD => "+", op::SUB => "-", op::DIV => "/", op::REM => "%", _ => return "constant evaluation overflows or panics".into() };
+            format!("attempt to compute `{} {sign} {}`, which would overflow", x.trim_matches('`'), y.trim_matches('`'))
+        }
+    }
+}
 /// Folds a checked integer operation, or one on floats; None if it would panic.
 pub fn fold(o: u8, a: i64, b: i64, k: u8) -> Option<i64> {
     if k & FL != 0 { return ffold(o, a, b, k); }

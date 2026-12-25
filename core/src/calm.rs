@@ -34,7 +34,7 @@ impl Fx<'_> {
         let old = self.tl.known.about.borrow().get(t as usize).copied().unwrap_or(0);
         if old != 0 { return old; }
         let o = self.g.opened(t);
-        let own = match self.g.tys[t as usize] { Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 }, Tk::FnPtr(_, m) if m != 0 => MARKED, Tk::Param(_) => OPEN, Tk::Closure(..) | Tk::Proj(..) => OPEN | HIDDEN, Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) if self.adt_forever(a) => FOREVER, _ => 0 };
+        let own = match self.g.tys[t as usize] { Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 }, Tk::FnPtr(_, m) if m != 0 => MARKED, Tk::Proj(it, _) if self.g.opaque(it) => HIDDEN, Tk::Param(_) => OPEN, Tk::Closure(..) | Tk::Proj(..) => OPEN | HIDDEN, Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) if self.adt_forever(a) => FOREVER, _ => 0 };
         let mut r = SEEN | own | if o.n != 0 { LIVES } else { 0 } | o.n << COUNT;
         for t in o.parts { let x = self.tl_about(t); r = r + (x >> COUNT << COUNT) | x & ((1 << COUNT) - 1) & !OWN; }
         let mut l = self.tl.known.about.borrow_mut();
@@ -72,13 +72,13 @@ impl Fx<'_> {
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         if params.iter().chain([&fun.ret]).any(|t| self.tl_about(*t) & (OBJECT | FOREVER) != 0) { return false; }
         if fun.of_trait().is_some_and(|t| self.trait_lives(t, 0) == 1) { return false; }
-        g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().all(|b| if b.tr & BIND != 0 { b.tr == BIND | g.traits[FNONCE as usize].t0 } else { (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 && self.trait_lives(b.tr, 0) != 1 })
+        g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().all(|b| if b.tr & BIND != 0 { b.tr == BIND | g.traits[FNONCE as usize].t0 } else { (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 && g.traits[b.tr as usize].lt == 0 && self.trait_lives(b.tr, 0) != 1 })
     }
     /// Does fn `f` ask nothing of the lifetimes of its arguments, and say so itself?
     pub(super) fn asks_little(&mut self, f: usize) -> bool {
         match self.tl.known.little.get(f) { Some(1) => return true, Some(2) => return false, _ => {} }
         let (g, fun) = (self.g, &self.g.fns[f]);
-        let r = fun.opaques == 0 && !fun.vari && !fun.asyn && fun.of_trait().is_none_or(|t| g.traits[t as usize].lt == 0) && self.says_little(f as u32)
+        let r = fun.opaques == 0 && !fun.vari && !fun.asyn && fun.of_trait().is_none_or(|t| g.traits[t as usize].lt == 0) && self.says_little(f as u32) && !self.asks_any(f as u32)
             && !g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().any(|b| b.tr & BIND == 0 && self.trait_lives(b.tr, 0) == 1);
         let l = &mut self.tl.known.little;
         if l.len() <= f { l.resize(f + 1024, 0); }
@@ -113,7 +113,7 @@ impl Maker<'_, '_> {
         let some = params.iter().any(|t| self.about(*t) & LIVES != 0);
         // Without lifetimes of its own nothing outside can be asked for.
         let named = fun.gt != 0 || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) || fun.imp != 0 && g.impl_at(fun.imp as usize - 1).lt != 0;
-        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return !named || self.quiet; }
+        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return (!named || self.quiet) && !self.asks_any_here(); }
         let still = self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)));
         still && self.quiet
     }
@@ -180,10 +180,10 @@ impl Maker<'_, '_> {
     pub(super) fn asks_not(&mut self, e: &Ev, generic: bool) -> bool {
         match e.k {
             K::Give if e.node != NONE && matches!(self.nodes[e.ty as usize].el, El::Temp) => { let t = self.ty(e.ty); self.slots(t) < 2 || !self.has_bounds(t) }
-            K::Told => !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE)),
+            K::Told => e.x != constlife::CONSTANT && !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE)),
             K::Call => {
                 let c = self.fx.tl.calls[e.node as usize];
-                if c.said != 0 { return false; }
+                if c.said != 0 || c.f != NONE && self.asks_any(c.f) { return false; }
                 // Those of a trait may be known from a bound.
                 if c.f != NONE && self.g.fns[c.f as usize].of_trait().is_some_and(|t| self.g.traits[t as usize].lt != 0) { return false; }
                 // A closure and an `impl Trait` do not say what is in them: they are OPENS.
@@ -205,6 +205,7 @@ impl Maker<'_, '_> {
             let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
             let own = |b: &Bound| if b.tr & BIND != 0 { b.tr != BIND | self.g.traits[FNONCE as usize].t0 } else { !(FNONCE..=FN).contains(&b.tr) && self.g.traits[b.tr as usize].np > 1 };
             !s.params.iter().any(|p| p.l.contains(&STATIC)) && !s.outlives.iter().any(|x| x.1 == STATIC) && !s.types.iter().any(|x| x.1 == STATIC && x.0 != NONE) && (!s.ret.l.contains(&STATIC) || self.takes_only(&[fun.ret], t::UNIT)) && !bounds.iter().any(own)
+                && !s.asks.iter().any(|a| a.lifes.iter().any(|x| *x >= BOUND && *x != UNKNOWN))
         });
         if little && !r { eprintln!("WRONG: calm: fn {} asks for something", self.g.name(self.g.fns[f as usize].name)); }
         self.fx.tl.known.calm.insert(f, r);

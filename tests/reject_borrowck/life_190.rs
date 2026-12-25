@@ -1,5 +1,5 @@
-// lifetimes
+// E0700
 #![allow(warnings)]
-fn f<'a, 'b>(x: &'a u8, y: &'b u8) ->
-impl Copy + 'a { y } //~ ERROR
+fn f(x: &Vec<u8>) ->
+impl Iterator<Item = u8> { x.iter().map(|x| *x) } //~ ERROR
 fn main() {}

@@ -19,6 +19,7 @@ import collections, glob, json, os, re, resource, shutil, subprocess, sys, tempf
 from concurrent.futures import ThreadPoolExecutor
 import rustversion  # rustc of the version that we follow
 os.environ.pop('RUSTC_BOOTSTRAP', None) # build scripts look at it
+os.environ.setdefault('DERUST_STRICT', '1')  # a crash that is caught is a crash
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = os.path.join(ROOT, 'tests/realcrates.txt')
@@ -63,6 +64,8 @@ def run(cc, d, tmp, more=()):
     if not s: return 'cannot stand alone', ''
     o, root, env = s
     out = os.path.join(tmp, os.path.basename(d) + '.rlib')
+    # With the lints, which catch crashes of their own.
+    if cc != 'rustc': more = ['--warnings', '--cap-lints=warn']
     try: r = subprocess.run([*compiler(cc), *o, *more, root, '-o', out], capture_output=True, text=True, errors='replace', timeout=60, env={**os.environ, **env}, cwd=tmp, preexec_fn=limits)
     except subprocess.TimeoutExpired: return 'more than 60 s', ''
     if os.path.exists(out): os.remove(out)

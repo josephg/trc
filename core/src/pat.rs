@@ -172,7 +172,9 @@ impl Fx<'_> {
                     let own = self.pty;
                     if self.g.consts[di(v)].kind != 0 { fail(q, "statics cannot be referenced in patterns"); }
                     self.learn(ty);
-                    let (t, v) = self.const_val(di(v), own, self.p - 1, ty);
+                    let c = di(v);
+                    let (t, v) = self.const_val(c, own, self.p - 1, ty);
+                    if self.tl_on { let args = self.tl.of_const; self.tl_constant(c, q, args, t, NONE); }
                     self.must(ty, t);
                     let v = if self.wide(ty) { self.wide_cv(v) } else { v };
                     let Cv::Num(v) = v else { fail(q, "only `char` and numeric types are allowed in range patterns") };
@@ -293,6 +295,7 @@ impl Fx<'_> {
             }
             k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
+                self.tl.path = start;
                 let (td, mut vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => self.not_pat(start) };
                 let nx = self.t() & 63;
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
@@ -370,6 +373,7 @@ impl Fx<'_> {
     /// Fails if `t` is a keyword that no pattern begins with.
     fn keyword(&self, t: u32) {
         if matches!(t >> 6, s::TRUE | s::FALSE) || t == kw(s::CONST) && self.peek(1) & 63 == k::LC { return; }
+        if t == kw(s::CONST) && self.peek(1) & 63 == k::IDENT && self.peek(2) == k::COLON { self.err("function arg const generics are experimental"); }
         let name = self.g.name(t >> 6);
         let reserved = matches!(name, "abstract" | "become" | "do" | "final" | "macro" | "override" | "priv" | "try" | "typeof" | "unsized" | "virtual" | "yield");
         self.err(format!("expected identifier, found {}keyword `{name}`", if reserved { "reserved " } else { "" }));
@@ -618,13 +622,14 @@ impl Fx<'_> {
     }
     /// Is what the reference `e` points to, a `str`, `[u8]` or array, `b`?
     fn bytes_pat(&mut self, e: E, b: &[u8], text: bool, fl: u32) {
+        if text && (self.kctx || self.cmode) && !self.g.in_lib(self.module) && !self.g.feature("const_cmp") { self.err("cannot match on `str` in constant functions: `PartialEq` is not yet stable as a const trait"); }
         let e = self.deref(e);
         let p = match e.v() {
             F(p, n) => { let [p, n] = [p, n].map(|r| if rk(r) == TMP { let l = self.newlocal(t::USIZE, 0); self.set(l, r); mk(LOC, l) } else { r }); let k = self.imm(b.len() as i64); self.test(op::EQ, t::USIZE, n, k, fl); p }
             _ => { let (p, o) = self.place(e); self.addr(p, o) }
         };
         self.test_bytes(p, b, fl);
-        if text { let nd = self.pnote(pn::STR, t::STR, hash(b) as i128, b.len() as i128); self.noted(nd); return; }
+        if text { if self.kctx && !self.g.feature("const_cmp") { self.gated("a pattern that is a `str`"); } let nd = self.pnote(pn::STR, t::STR, hash(b) as i128, b.len() as i128); self.noted(nd); return; }
         let nd = self.pnote(pn::SEQ, e.ty(), b.len() as i128, 0);
         for (i, &x) in b.iter().enumerate() { self.part_of(i as u32); let nd = self.pnote(pn::NUM, t::U8, x as i128, x as i128); self.noted(nd); }
         self.noted(nd);
@@ -635,10 +640,12 @@ impl Fx<'_> {
         if self.tl_on { self.tl_look(); }
         let (own, tk) = (self.pty, self.p - 1);
         if self.g.consts[c].kind != 0 { fail(tk, "match bindings cannot shadow statics"); }
+        if self.lnt.is_some() { self.constant_as_pattern(tk); }
         self.learn(e.ty());
         let (ty, v) = self.const_val(c, own, tk, e.ty());
         self.must(e.ty(), ty);
         let ty = self.norm(ty, true);
+        if self.tl_on { let (from, args, at) = (self.tl.path, self.tl.of_const, self.tl.pp); self.tl_constant(c, from, args, ty, at); }
         if self.g.hasj(ty) && ty & LOCAL == 0 && matches!(self.g.tys[(ty & BASE) as usize], Tk::Proj(it, _) if self.g.opaque(it)) { fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty))); }
         if !self.matchable(ty) { fail(tk, format!("constant of non-structural type `{}` in a pattern: it must be annotated with `#[derive(PartialEq)]`", self.g.tyname(ty))); }
         self.cpat(e.typed(self.sh(e.ty())), ty, v, fl, tk);

@@ -6,16 +6,17 @@ use crate::{attr, glob::{d, di, dk, Adt, Def, La, COPY}, lint::l, load::X0};
 /// The largest type for which rustc says that it could be `Copy`.
 const LARGEST: u32 = 256;
 
-pub fn read(g: &G) -> Vec<(u32, u8, String)> {
-    let mut s = scan(g, &[]);
-    let reach = Reach::new(&s);
+pub fn read(g: &G, items: &mut Items) -> Vec<(u32, u8, String)> {
+    let s = &mut items.0;
+    let reach = Reach::new(s);
     let mut found = vec![];
     if g.lint.wants(l::missing_docs) { s.undocumented(&reach, &mut found); }
     if g.lint.wants(l::async_fn_in_trait) { s.async_traits(&reach, &mut found); }
-    if g.lint.wants(l::missing_debug_implementations) || g.lint.wants(l::missing_copy_implementations) {
-        s.find_reachable(&reach);
-        s.without_impl(&reach, &mut found);
-    }
+    let bare = g.lint.wants(l::missing_debug_implementations) || g.lint.wants(l::missing_copy_implementations);
+    if !bare && !g.lint.wants(l::unnameable_types) { return found; }
+    s.find_reachable(&reach);
+    if bare { s.without_impl(&reach, &mut found); }
+    if g.lint.wants(l::unnameable_types) { s.unnameable(&reach, &mut found); }
     found
 }
 
@@ -49,11 +50,13 @@ impl Reach {
         }
         reach
     }
+    fn module(&self, s: &Scan, x: &Item) -> Option<u32> {
+        if x.module == 0 || x.module == NONE { Some(self.root) } else { self.modules.get(&s.items[x.module as usize].tok).copied() }
+    }
     /// Is the item in a module, no part of another one, in there?
     fn has(&self, s: &Scan, x: &Item) -> bool {
-        let of = if x.module == 0 || x.module == NONE { Some(self.root) } else { self.modules.get(&s.items[x.module as usize].tok).copied() };
         // What cannot be found is not told.
-        let Some(m) = of else { return false };
+        let Some(m) = self.module(s, x) else { return false };
         let e = s.g.names.get(m, x.name);
         // The value that is there under the name of a struct is only its constructor.
         let x = if matches!(x.kind, Kind::Fn | Kind::Const | Kind::Static) { e.val } else { e.ty };
@@ -188,7 +191,7 @@ impl Scan<'_> {
         let g = self.g;
         let open = self.until(x.tok, |t| t & 63 == k::LC || t == k::SEMI);
         if g.tok(open) & 63 == k::LC { return hides(g, open + 1); }
-        g.files.all().into_iter().any(|c| c.file.at == x.tok && c.s == c.file.s && hides(g, c.base))
+        g.files.mine().any(|c| c.file.at == x.tok && c.s == c.file.s && hides(g, c.base))
     }
     /// Can others name it? Not known of what is in the arguments of a macro.
     fn exported(&self, reach: &Reach, i: usize) -> bool {
@@ -269,12 +272,45 @@ impl Scan<'_> {
     /// Finds what other crates can get from what they can name.
     fn find_reachable(&mut self, reach: &Reach) {
         self.open = self.items.iter().filter(|x| x.public && x.up == 0 && x.kind != Kind::Mod && reach.has(self, x)).map(|x| x.name).collect();
+        let own: HashSet<u32> = self.items.iter().filter(|x| x.up == 0 && matches!(x.kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait | Kind::Alias)).map(|x| x.name).collect();
+        let shown: Vec<Vec<u32>> = self.items.iter().map(|x| self.shown(x)).collect();
         loop {
             let before = self.open.len();
-            for x in &self.items {
-                if x.public && x.up == 0 && x.kind != Kind::Mod && self.open.contains(&x.name) { self.open.extend(&x.uses); }
+            for (x, names) in self.items.iter().zip(&shown) {
+                let known = |n: &u32| self.open.contains(n) || !own.contains(n);
+                let up = self.items.get(x.up as usize);
+                let there = match x.kind {
+                    Kind::Mod => false,
+                    // Others can use one of a trait if they know the trait and the outermost type.
+                    Kind::Impl => !x.parts.is_empty() && x.name != NONE && known(&x.name) && x.parts.first().is_some_and(known),
+                    Kind::Fn | Kind::Const if x.up != 0 => x.public && up.is_some_and(|y| y.kind == Kind::Impl && self.open.contains(&y.name)),
+                    _ => x.public && x.up == 0 && self.open.contains(&x.name),
+                };
+                if there { self.open.extend(names); }
             }
             if self.open.len() == before { return; }
+        }
+    }
+    /// The names in what others see of an item: not those in the body of a fn or the value of a constant.
+    fn shown(&self, x: &Item) -> Vec<u32> {
+        let g = self.g;
+        let end = match x.kind {
+            Kind::Fn | Kind::Impl => self.until(x.tok, |t| t & 63 == k::LC || t == k::SEMI),
+            Kind::Const | Kind::Static => self.until(x.tok, |t| t == k::EQ || t == k::SEMI),
+            _ => return x.uses.clone(),
+        };
+        (x.tok + 1..end).filter(|q| g.tok(*q) & 63 == k::IDENT).map(|q| g.tok(q) >> 6).collect()
+    }
+    /// Types and traits that others get values of, or the methods of, but have no path to.
+    fn unnameable(&self, reach: &Reach, found: &mut Vec<(u32, u8, String)>) {
+        let named = |x: &&Item| x.up == 0 && matches!(x.kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait);
+        let mut count: HashMap<u32, u32> = HashMap::new();
+        for x in self.items.iter().filter(named) { *count.entry(x.name).or_default() += 1; }
+        for x in self.items.iter().filter(named) {
+            // Of several with one name it is not known which is meant.
+            if !x.public || x.tok >= X0 || count[&x.name] > 1 || !self.open.contains(&x.name) || reach.module(self, x).is_none() || reach.has(self, x) { continue; }
+            let what = match x.kind { Kind::Struct => "struct", Kind::Enum => "enum", Kind::Union => "union", _ => "trait" };
+            found.push((x.tok, l::unnameable_types, format!("{what} `{}` is reachable but cannot be named", self.g.name(x.name))));
         }
     }
     fn without_impl(&self, reach: &Reach, found: &mut Vec<(u32, u8, String)>) {
@@ -296,7 +332,7 @@ impl Scan<'_> {
 
 /// Does the module whose name is at `q` have documentation in a file of its own?
 fn documented_in_file(g: &G, q: u32) -> bool {
-    g.files.all().into_iter().any(|c| c.file.at == q && c.s == c.file.s && (documented_inside(g, c.base) || allows_none(g, c.base)))
+    g.files.mine().any(|c| c.file.at == q && c.s == c.file.s && (documented_inside(g, c.base) || allows_none(g, c.base)))
 }
 /// Do the attributes at `q`, the first in the file of a module, say that nothing in it needs documentation? That is also for the module.
 fn allows_none(g: &G, mut q: u32) -> bool {

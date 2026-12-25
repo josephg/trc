@@ -71,7 +71,7 @@ pub enum K {
     Call,
     /// The type at the token `ty` was written for the place `node`.
     Told,
-    /// The value `node` is one that the iterator `ty` gives.
+    /// The value `node` is one that the iterator `ty` gives, or with `x` the future `ty`.
     Item,
     /// A block ends: the variables among the places from `node` to `ty`. `x`: a statement, and the values in `Trail::brief` from .. to.
     Dead,
@@ -182,6 +182,9 @@ pub struct Sc {
     param: bool,
 }
 
+/// See `Trail::asked`: no token of a type.
+pub const ALONE: u32 = 1;
+
 #[derive(Default)]
 pub struct Trail {
     pub l: Vec<Ev>,
@@ -240,11 +243,17 @@ pub struct Trail {
     /// Of such calls that change what they are given a pointer to: where that is made, and the call. The change begins with the call.
     pub begun: Vec<(u32, u32)>,
     pub calls: Vec<Called>,
+    /// Uses of constants of impls and traits; what the last such constant was given for its parameters; where the path of the pattern at the cursor begins.
+    pub named: Vec<super::constlife::Named>,
+    pub of_const: Ty,
+    pub path: u32,
     pub args: Vec<u32>,
     /// Which parameter is in which place.
     pub params: Vec<(u32, u32)>,
-    /// The same of closures: which closure, the place, and the type that was written, or 0.
+    /// The same of closures: which closure, the place, and the type that was written, or 0. `ALONE`: nothing says its type, neither the text nor what the closure is for.
     pub asked: Vec<(u32, u32, u32)>,
+    /// Blocks with items of their own that have been read, the inner ones first: from where, to where, and their module.
+    pub mods: Vec<(u32, u32, u32)>,
     /// The closures of which only `FnOnce` is asked where they stand.
     pub once: Vec<u32>,
     /// Is the next closure such a one?
@@ -279,9 +288,11 @@ impl Trail {
         self.came = (0, 0);
         self.begun.clear();
         self.calls.clear();
+        self.named.clear();
         self.args.clear();
         self.params.clear();
         self.asked.clear();
+        self.mods.clear();
         self.once.clear();
         self.only = false;
         self.given.clear();
@@ -341,6 +352,15 @@ impl Trail {
     /// A pointer was made to the place `n`: if that is in a value without a name, this ends with the statement.
     pub fn passing(&mut self, n: u32) {
         if self.passes(n) { self.brief.push(self.nodes[n as usize].root); }
+    }
+    /// Was `n`, a value without a name that was read just now, made of parts one of which is a variable or a pointer to one? Then it is no constant.
+    fn holds_local(&self, n: u32) -> bool {
+        let named = |n: u32| matches!(self.nodes[self.nodes[n as usize].root as usize].el, El::Var(_));
+        let begin = self.l.iter().rposition(|e| e.k == Give && e.node != NONE && self.nodes[e.node as usize].root != n && named(e.node)).unwrap_or(0);
+        self.l[begin..].iter().any(|e| {
+            let part = e.k == Give && e.node != NONE && e.node != n && self.nodes[e.node as usize].root == n;
+            part && (named(e.ty) || self.l[begin..].iter().any(|b| b.k == Lend && b.node == e.ty && named(b.ty)))
+        })
     }
     /// The same for one that the `let` being read keeps: it ends with the block of that.
     pub fn lasts(&mut self, n: u32) {
@@ -422,7 +442,11 @@ impl Trail {
             n += 1;
             let x = &self.nodes[i as usize];
             // `Deref` leads to different types when a method goes on by it more than once.
-            if x.el == el && (el != El::Over || x.ty == ty) { return i; }
+            if x.el == el && (el != El::Over || x.ty == ty) {
+                // Where a value was made of its parts, their types were not said.
+                if x.ty == NONE { self.nodes[i as usize].ty = ty; }
+                return i;
+            }
             i = x.next;
         }
         let i = self.nodes.len() as u32;
@@ -839,7 +863,7 @@ impl Fx<'_> {
             let ty = self.ptr_to(t, by);
             self.tl.point(n, self.tl.val_tk, ty);
         }
-        if made { if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) { let of = e.ty; self.tl.passing(of); } }
+        if made || self.tl.holds_local(n) { if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) { let of = e.ty; self.tl.passing(of); } }
     }
     /// The operand, a value of type `was`, was followed to one of type `to`, for which a method is looked for once more.
     #[cold]
@@ -980,6 +1004,14 @@ impl Fx<'_> {
         let n = self.tl.root(El::Temp, ty);
         if let Some(e) = self.tl.l.get_mut(end).filter(|e| e.k == ClosureEnd) { (e.node, e.ty) = (n, ty); }
         self.tl.made(n, tk);
+    }
+    /// The closure that has just been read, if it is one, is told its type by a cast.
+    pub(super) fn tl_clo_told(&mut self) {
+        if self.tl.l.last().is_none_or(|e| e.k != ClosureEnd) { return; }
+        let mut deep = 0;
+        let begin = self.tl.l.iter().rev().find(|e| { deep += (e.k == ClosureEnd) as i32 - (e.k == Closure) as i32; deep == 0 });
+        let Some(own) = begin.map(|e| e.node) else { return };
+        for a in self.tl.asked.iter_mut().filter(|a| a.0 == own && a.2 == ALONE) { a.2 = 0; }
     }
     /// The value read last becomes one of type `ty`, which is written at `q` if that names lifetimes.
     pub(super) fn tl_cast(&mut self, ty: Ty, q: u32) {

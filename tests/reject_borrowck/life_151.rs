@@ -1,5 +1,5 @@
-// E0310
+// lifetimes
 #![allow(warnings)]
-fn s<T: 'static>() {}
-fn f<A: Iterator<Item: Copy>>() { s::<A::Item>() } //~ ERROR
+trait U<'a> {}
+fn f(x: &dyn for<'a> U<'a>, y: &u8) -> &'static u8 { y } //~ ERROR
 fn main() {}

@@ -27,6 +27,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import together
 import rustversion  # rustc of the version that we follow
 
 LINUX = "x86_64-unknown-linux-gnu"
@@ -36,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3420, 'tests': 1295, 'wasm': 1278, 'cuts': 724}
+COUNTS = {'rejects': 3779, 'tests': 1328, 'wasm': 1311, 'cuts': 724}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -102,7 +104,7 @@ class Tests:
 
     def directories_without_a_step(self):
         """Every directory of tests must be in a list, or be named here because a step of its own has it."""
-        own = {"bigtree", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream", "polonius"}
+        own = {"bigtree", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream", "said_warnings", "polonius", "loans"}
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
         # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.
@@ -141,15 +143,15 @@ class Setup:
         compiler = "tools/pgo.sh" if self.pgo else "cd core && cargo build --release"
         builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
-        good = True
-        with concurrent.futures.ThreadPoolExecutor(len(builds)) as pool:
-            for (name, _), (done, seconds) in zip(builds, pool.map(lambda b: self.timed(b[1]), builds)):
-                failed = done.returncode != 0 or "warning: unused" in done.stdout
-                print(f"{'BUILD FAILED: ' if failed else 'built: '}{name}, {seconds:.0f} s", flush=True)
-                if failed:
-                    print(first_errors(done.stdout))
-                good = good and not failed
-        return good
+        # In a new tree each cargo would make this folder and move it over that of the others.
+        os.makedirs("core/target", exist_ok=True)
+        commands = [together.Command(name, ["bash", "-c", text], f"{self.folder}/build-{i}.txt", environment=self.environment)
+                    for i, (name, text) in enumerate(builds)]
+        # Without a compiler nothing can go on, so the first that fails ends the others.
+        failed = together.run(commands, is_built, tell_build)
+        if failed:
+            print(first_errors(failed.output()))
+        return failed is None
 
     def timed(self, command):
         started = time.time()
@@ -165,6 +167,14 @@ class Setup:
         if done.returncode != 0:
             print(done.stdout[-3000:])
         return done.returncode == 0
+
+
+def is_built(command):
+    return together.ended_well(command) and "warning: unused" not in command.output()
+
+
+def tell_build(command, good):
+    print(f"{'built: ' if good else 'BUILD FAILED: '}{command.name}, {command.seconds:.0f} s", flush=True)
 
 
 def main_checkout():
@@ -265,6 +275,8 @@ class Steps:
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
         self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
+        self.add("loans", f"python3 tests/loans.py {self.compiler}")
+        self.add("polonius", f"python3 tests/polonius.py {self.compiler}")
         self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
         self.add("many-crates", f"python3 tests/many_crates.py {self.compiler}")
 
@@ -314,11 +326,25 @@ def rank(name):
     return next((i for i, begin in enumerate(LONG) if name.startswith(begin)), len(LONG))
 
 
+def crashes(file):
+    """What compilers with DERUST_STRICT have written there."""
+    if not os.path.exists(file):
+        return ""
+    with open(file, errors="replace") as f:
+        text = f.read()
+    os.remove(file)
+    return f"FAILED: the compiler has crashed {text.count('CRASH ')} times, which it may have hidden\n{text[:3000]}\n"
+
+
 def run_step(setup, step):
     """(name, passed, seconds, output)"""
     name, command, environment = step
     started = time.time()
-    done = setup.shell(command, **environment)
+    file = os.path.abspath(f"{setup.folder}/crashes-{name}")
+    done = setup.shell(command, **{"DERUST_STRICT": file, **environment})
+    crashed = crashes(file)
+    if crashed:
+        done = subprocess.CompletedProcess(done.args, 1, crashed + done.stdout)
     seconds = time.time() - started
     print(f"{name}: {'ok' if done.returncode == 0 else 'FAILED'}, {seconds:.0f} s\n{shorter(done)}", end="", flush=True)
     return name, done.returncode == 0, seconds, done.stdout
