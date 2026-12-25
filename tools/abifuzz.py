@@ -4,17 +4,24 @@ Random signatures with structs, unions, arrays and many arguments, called in bot
 pointers and from generic fns. Each side checks every field it gets. `--cc rustc` tests the generator. For wasm32-wasip1 also
 rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`.
 Transparent structs stand for what is in them; a fn pointer transmuted to a type where the others are wrapped must work the same, also with our own convention.
-Variadic C fns too; on macOS that is `snprintf`. `--win`: with the convention of Windows, on x86-64 Linux."""
-import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile
+Variadic C fns too; on macOS that is `snprintf`. `--win`: with the convention of Windows, on x86-64 Linux.
+`--vectors`: also with vectors of 16 bytes, and with more alignment; `--avx`: also those of 32 and 64, on a processor that has AVX-512."""
+import argparse, glob, os, platform, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ("Option<&'static u8>", 'const uint8_t *', 0), ('Option<std::ptr::NonNull<u8>>', 'const uint8_t *', 0), ('Option<extern "C" fn()>', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
 FLOATS = [('f32', 'float', 4), ('f64', 'double', 8)]
 class T: pass
-C_REP = {'': '', 'packed': '__attribute__((packed))', 'align(16)': '__attribute__((aligned(16)))'}
+VECTORS = [('__m128i', 16), ('__m128', 16), ('__m128d', 16)] if platform.machine() == 'x86_64' else [('int32x4_t', 16), ('float32x4_t', 16), ('uint8x8_t', 8), ('float32x2_t', 8)]
+AVX = [('__m256i', 32), ('__m256', 32), ('__m512i', 64), ('__m512d', 64)]
+C_REP = {'': '', 'packed': '__attribute__((packed))', 'align(16)': '__attribute__((aligned(16)))', 'align(32)': '__attribute__((aligned(32)))', 'align(64)': '__attribute__((aligned(64)))'}
 WRAPS = [('W', 'W(', ')', '.0'), ('V', 'V { z: (), w: W(', '), p: PhantomData }', '.w.0'), ('U', 'U(PhantomData, V { z: (), w: W(', '), p: PhantomData }, [])', '.1.w.0'),
   ('ManuallyDrop', 'ManuallyDrop::new(', ')', '.un()'), ('MaybeUninit', 'MaybeUninit::new(', ')', '.un()'), ('Reverse', 'Reverse(', ')', '.un()'), ('X', 'X::X(', ')', '.un()')]
 # Enums around what may be null: they do not travel like `Option<&str>`.
 HID = {'mu': ("Option<MaybeUninit<&'static str>>", 'Some(MaybeUninit::new(@))', '@.unwrap().un()'), 'wmu': ("Option<W<MaybeUninit<&'static str>>>", 'Some(W(MaybeUninit::new(@)))', '@.unwrap().0.un()'), 'uni': ("Option<Uni>", 'Some(Uni { s: @ })', 'unsafe { @.unwrap().s }')}
+def wide(t):
+    if t.k in ('st', 'un'): return any(wide(f) for _, f in t.f)
+    inner = getattr(t, 'i', None) if t.k == 'tr' else t.e if t.k == 'arr' else None
+    return wide(inner) if inner else t.k == 'vec' and t.size > 16
 class Gen:
     def __init__(s, seed, wide):
         s.r, s.pw, s.structs, s.fl = random.Random(seed), 8 if wide else 4, [], [0, .3, .5, .8][seed % 4]
@@ -23,7 +30,11 @@ class Gen:
         s.vs = [s.vari(i) for i in range(8)]
     def scalar(s, small=False):
         t = T(); t.k, (t.rs, t.c, z) = 'int', s.r.choice([x for x in INTS if not small or x[2] in (1, 2)] if s.r.random() >= s.fl else FLOATS); t.size = t.al = z or s.pw; return t
+    def vector(s): t = T(); t.k = 'vec'; t.rs, t.size = s.r.choice(VECTORS); t.c, t.al = t.rs, t.size; return t
     def field(s, room, small):
+        if OPT.vectors and s.r.random() < .4:
+            t = s.vector()
+            if t.size <= room: return t
         x = s.r.random()
         if x < .15 and s.structs: t = s.r.choice(s.structs); return t if t.size <= room else s.scalar(small)
         if x < .35:
@@ -37,16 +48,16 @@ class Gen:
             t.al = max(f.al for _, f in t.f); t.size = (max(f.size for _, f in t.f) + t.al - 1) // t.al * t.al; return t
         at = 0
         # Without padding, or aligned to more than its fields.
-        t.rep = s.r.choice([''] * 8 + ['packed', 'align(16)'])
+        t.rep = s.r.choice([''] * 8 + ['packed', 'align(16)'] + ['align(32)', 'align(64)'] * OPT.vectors)
         while at < want:
             f = s.field(want, small); al = 1 if t.rep == 'packed' else f.al
             if al < f.al and s.strict(f): continue
             at = (at + al - 1) // al * al; t.f.append((f'f{len(t.f)}', f)); at += f.size
-        s.fl = fl; t.al = 1 if t.rep == 'packed' else 16 if t.rep else max(f.al for _, f in t.f); t.size = (at + t.al - 1) // t.al * t.al; return t
+        s.fl = fl; t.al = 1 if t.rep == 'packed' else max([int(t.rep[6:-1]) if t.rep else 1] + [f.al for _, f in t.f]); t.size = (at + t.al - 1) // t.al * t.al; return t
     def strict(s, t):
         """Has it a struct in it that says how it is aligned? No packed one may have that in it."""
-        return getattr(t, 'rep', '') == 'align(16)' or t.k in ('st', 'un') and any(s.strict(f) for _, f in t.f)
-    def ty(s): t = s.r.choice(s.structs) if s.r.random() < .5 else s.scalar(); return s.wrap(t) if s.r.random() < .15 else t
+        return getattr(t, 'rep', '').startswith('align') or t.k in ('st', 'un') and any(s.strict(f) for _, f in t.f)
+    def ty(s): t = s.r.choice(s.structs) if s.r.random() < .5 else s.vector() if OPT.vectors and s.r.random() < .5 else s.scalar(); return s.wrap(t) if s.r.random() < .15 else t
     def wrap(s, i): t = T(); (n, t.pre, t.post, t.at), t.k, t.i, t.c, t.size, t.al = s.r.choice(WRAPS), 'tr', i, i.c, i.size, i.al; t.rs = f'{n}<{i.rs}>'; return t
     def other(s, t):
         """A type that is passed like `t`."""
@@ -66,6 +77,8 @@ class Gen:
     def odd(s, k): t = T(); t.k, t.rs = k, HID[k][0] if k in HID else "&'static str" if k == 'str' else "Option<&'static str>" if k == 'ostr' else '()'; t.c = t.size = t.al = None; return t
     def vari(s, i):
         f = T(); f.i, f.p, f.ret = i, [s.ty() for _ in range(s.r.choice([1, 1, 2, 3, 5, 8, 10]))], s.ty() if s.r.random() < .8 else None; f.x = []
+        # In front of `...` gcc and we pass vectors above 16 bytes in registers, as the ABI says, LLVM in memory.
+        if OPT.avx: f.p = [t for t in f.p if not wide(t)] or [s.scalar()]
         n = s.r.choice([0, 1, 2, 3, 6, 9, 14])
         while len(f.x) < n:
             t = s.scalar()
@@ -77,6 +90,7 @@ class Gen:
         # Of a union one field is set and looked at.
         if t.k == 'un': i = s.r.randrange(len(t.f)); return i, s.val(t.f[i][1])
         if t.k == 'arr': return [s.val(t.e) for _ in range(t.n)]
+        if t.k == 'vec': return [s.r.getrandbits(64) for _ in range(t.size // 8)]
         if t.rs == 'bool': return s.r.randint(0, 1)
         if t.rs[0] == 'f': return s.r.choice([-3, 7, 1 << 20, 12345, -999999]) / 4 + s.r.randint(0, 99)
         n = 8 * t.size; v = s.r.choice([0] * (t.rs[0] == 'O') + [s.r.getrandbits(n), s.r.getrandbits(n), (1 << n) - 1, 1 << n - 1]); return v - (1 << n) if t.rs[0] == 'i' and v >> n - 1 else v
@@ -90,6 +104,7 @@ class Gen:
         if t.k == 'un': n, f = t.f[v[0]]; x = s.lit(f, v[1], rs); return f'{t.rs} {{ {n}: {x} }}' if rs else f'({t.c}){{.{n} = {x}}}'
         if t.k == 'st': a = [s.lit(f, x, rs) for (_, f), x in zip(t.f, v)]; return f'{t.rs} {{ ' + ', '.join(f'{n}: {x}' for (n, _), x in zip(t.f, a)) + ' }' if rs else f'({t.c}){{' + ', '.join(a) + '}'
         if t.k == 'arr': a = ', '.join(s.lit(t.e, x, rs) for x in v); return f'[{a}]' if rs else f'{{{a}}}'
+        if t.k == 'vec': w = ', '.join(f'{x}u64' if rs else f'{x:#x}ull' for x in v); return f'unsafe {{ transmute::<[u64; {len(v)}], {t.rs}>([{w}]) }}' if rs else f'(({t.c})({s.words(t)}){{{w}}})'
         if t.rs[0] == 'f': return f'{v}{t.rs if rs else "f" if t.rs == "f32" else ""}'
         if rs and t.rs[0] == 'O': return f'opt::<{t.rs}>({v})'
         if rs: return ['false', 'true'][v] if t.rs == 'bool' else f'{v}usize as *const u8' if t.rs[0] == '*' else f'{v}'
@@ -105,12 +120,15 @@ class Gen:
         if t.k == 'un': n, f = t.f[v[0]]; l = s.checks(f, v[1], f'{at}.{n}', rs); return [c if c.startswith('unsafe') else f'unsafe {{ {c} }}' for c in l] if rs else l
         if t.k == 'st': return [c for (n, f), x in zip(t.f, v) for c in s.checks(f, x, f'{at}.{n}', rs)]
         if t.k == 'arr': return [c for i, x in enumerate(v) for c in s.checks(t.e, x, f'{at}[{i}]', rs)]
+        if t.k == 'vec': return [f'if unsafe {{ transmute::<{t.rs}, [u64; {len(v)}]>({at}) }}[{i}] != {x}u64 {{ bad(@); }}' if rs else f'if ((({s.words(t)}){at})[{i}] != {x:#x}ull) bad(@);' for i, x in enumerate(v)]
         if rs and t.rs[0] == 'O': return [f'if usz({at}) != {v} {{ bad(@); }} if ({{ {at} }}).is_none() != {["false", "true"][v == 0]} {{ bad(@); }}']
         return [f'if {at} != {"(" + s.lit(t, v, 1) + ")" if t.rs[0] == "*" else s.lit(t, v, 1)} {{ bad(@); }}' if rs else f'if ({at} != {s.lit(t, v, 0)}) bad(@);']
+    def words(s, t): return f'V{t.size}'
     def body(s, l, i): return ' '.join(x.replace('@', str(i)) for x in l)
     def cdecl(s, t, n): return f'{t.e.c} {n}[{t.n}]' if t.k == 'arr' else f'{t.c} {n}'
     def c(s):
         o = ['#include <stdint.h>\n#include <stddef.h>\n#include <stdarg.h>\nstatic int nbad; static void bad(int i) { if (!nbad) nbad = i; }\nint c_bad(void) { return nbad; }']
+        if OPT.vectors: o.append(f'#include <{"immintrin" if VECTORS[0][0][0] == "_" else "arm_neon"}.h>\n' + '\n'.join(f'typedef unsigned long long V{z} __attribute__((vector_size({z})));' for z in (8, 16, 32, 64)))
         for t in s.structs: o.append(f'typedef {"union" if t.k == "un" else "struct"} {{ ' + ' '.join(s.cdecl(f, n) + ';' for n, f in t.f) + f' }} {C_REP[getattr(t, "rep", "")]} {t.c}; _Static_assert(sizeof({t.c}) == {t.size}, "");')
         for f in s.fns:
             r, ps = f.ret.c if f.ret else 'void', ', '.join(f'{t.c} a{j}' for j, t in enumerate(f.p)) or 'void'
@@ -125,7 +143,7 @@ class Gen:
             o.append(f'{f.ret.c if f.ret else "void"} c_v{f.i}({ps}, ...) {{ va_list l; va_start(l, a{len(f.p) - 1}); {ck} va_end(l); {"return " + s.lit(f.ret, f.rv, 0) + ";" if f.ret else ""} }}')
         return '\n'.join(o) + '\n'
     def rs(s, dl):
-        o = ['#![allow(warnings)]\nuse std::{cmp::Reverse, marker::PhantomData, mem::{transmute, ManuallyDrop, MaybeUninit}, num::NonZero, ptr::NonNull};\n#[repr(transparent)] #[derive(Clone, Copy)] enum X<T> { X(T) }\n#[derive(Clone, Copy)] union Uni { s: &\'static str }\ntrait Un<T> { fn un(&self) -> T; } impl<T: Copy> Un<T> for ManuallyDrop<T> { fn un(&self) -> T { **self } } impl<T: Copy> Un<T> for MaybeUninit<T> { fn un(&self) -> T { unsafe { self.assume_init() } } } impl<T: Copy> Un<T> for Reverse<T> { fn un(&self) -> T { self.0 } } impl<T: Copy> Un<T> for X<T> { fn un(&self) -> T { let X::X(x) = *self; x } }\nfn cv<A, B>(x: A) -> B { unsafe { std::mem::transmute_copy(&x) } }\n#[repr(transparent)] #[derive(Clone, Copy)] struct W<T>(T);\n#[repr(transparent)] #[derive(Clone, Copy)] struct V<T> { z: (), w: W<T>, p: PhantomData<u64> }\n#[repr(transparent)] #[derive(Clone, Copy)] struct U<T>(PhantomData<T>, V<T>, [u8; 0]);\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn opt<T>(x: usize) -> T { unsafe { std::mem::transmute_copy(&x) } } fn usz<T>(x: T) -> usize { unsafe { std::mem::transmute_copy(&x) } }\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
+        o = ['#![allow(warnings)]\n' + ('#![feature(simd_ffi)]\nuse std::arch::' + ('x86_64' if VECTORS[0][0][0] == '_' else 'aarch64') + '::*;\n' if OPT.vectors else '') + 'use std::{cmp::Reverse, marker::PhantomData, mem::{transmute, ManuallyDrop, MaybeUninit}, num::NonZero, ptr::NonNull};\n#[repr(transparent)] #[derive(Clone, Copy)] enum X<T> { X(T) }\n#[derive(Clone, Copy)] union Uni { s: &\'static str }\ntrait Un<T> { fn un(&self) -> T; } impl<T: Copy> Un<T> for ManuallyDrop<T> { fn un(&self) -> T { **self } } impl<T: Copy> Un<T> for MaybeUninit<T> { fn un(&self) -> T { unsafe { self.assume_init() } } } impl<T: Copy> Un<T> for Reverse<T> { fn un(&self) -> T { self.0 } } impl<T: Copy> Un<T> for X<T> { fn un(&self) -> T { let X::X(x) = *self; x } }\nfn cv<A, B>(x: A) -> B { unsafe { std::mem::transmute_copy(&x) } }\n#[repr(transparent)] #[derive(Clone, Copy)] struct W<T>(T);\n#[repr(transparent)] #[derive(Clone, Copy)] struct V<T> { z: (), w: W<T>, p: PhantomData<u64> }\n#[repr(transparent)] #[derive(Clone, Copy)] struct U<T>(PhantomData<T>, V<T>, [u8; 0]);\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn opt<T>(x: usize) -> T { unsafe { std::mem::transmute_copy(&x) } } fn usz<T>(x: T) -> usize { unsafe { std::mem::transmute_copy(&x) } }\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
         if dl: o.append('extern "C" { fn dlopen(p: *const u8, f: i32) -> *mut u8; fn dlsym(h: *mut u8, p: *const u8) -> *mut u8; }')
         for t in s.structs: rep = getattr(t, 'rep', ''); o.append(f'#[repr(C{", " + rep if rep else ""})] #[derive(Clone, Copy)] {"union" if t.k == "un" else "struct"} {t.rs} {{ ' + ', '.join(f'{n}: {f.rs}' for n, f in t.f) + ' }')
         d, m = ['fn c_bad() -> i32;'], ['fn main() { unsafe {']
@@ -178,10 +196,14 @@ class Gen:
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('--cc', required=True); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=4)
-ap.add_argument('-t', default=''); ap.add_argument('--tmp'); ap.add_argument('--keep', action='store_true'); ap.add_argument('--win', action='store_true'); a = ap.parse_args()
+ap.add_argument('-t', default=''); ap.add_argument('--tmp'); ap.add_argument('--keep', action='store_true'); ap.add_argument('--win', action='store_true')
+ap.add_argument('--vectors', action='store_true'); ap.add_argument('--avx', action='store_true'); a = OPT = ap.parse_args()
+if a.avx: a.vectors = True; VECTORS += AVX
+if a.vectors: os.environ['RUSTC_BOOTSTRAP'] = '1' # for vectors in foreign declarations
+FEATURES = ['-C', 'target-feature=+avx512f'] if a.avx else []
 wasm, mac = 'wasm' in a.t, sys.platform == 'darwin'
 a.t and not wasm and ('apple' in a.t) != mac and sys.exit('cannot run programs for this target here')
-CC = 'clang' if wasm else 'gcc' if sys.platform == 'linux' else 'cc' # clang 18 passes what follows a 128-bit integer that found one register left on x86-64 unlike gcc and rustc
+CC = 'clang' if wasm else 'clang' if a.avx and a.win else 'gcc' if sys.platform == 'linux' else 'cc' # clang 18 passes what follows a 128-bit integer that found one register left on x86-64 unlike gcc and rustc; gcc does not align the stack for wide vectors in calls of Windows
 D = a.tmp or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
 def sh(*c, **k): return subprocess.run(['sh', '-c', 'ulimit -t 20; exec "$@"', 'sh', *c], capture_output=True, text=True, timeout=60, **k)
 if wasm: root = sh('rustc', '--print', 'sysroot').stdout.strip(); lld = glob.glob(root + '/lib/rustlib/*/bin/rust-lld')[0]
@@ -198,11 +220,11 @@ def one(seed):
     open(d + '/c.c', 'w').write(c); open(d + '/r.rs', 'w').write(rs)
     def fail(what, r): return f'seed {seed}: {what}: {(r.stderr or r.stdout)[:400]}' if r.returncode else None
     opt = ['-O0', '-O2'][seed & 1]
-    r = sh(CC, *(['--target=wasm32', '-nostdlib', '-c', '-ffreestanding', '-mbulk-memory'] if wasm else ['-shared', '-fPIC']), opt, '-w', d + '/c.c', '-o', d + ('/c.o' if wasm else '/c.lib'))
+    r = sh(CC, *(['--target=wasm32', '-nostdlib', '-c', '-ffreestanding', '-mbulk-memory'] if wasm else ['-shared', '-fPIC', *['-mavx512f'] * a.avx]), opt, '-w', d + '/c.c', '-o', d + ('/c.o' if wasm else '/c.lib'))
     if r.returncode: return fail('clang', r)
     t = ['--target', a.t] if a.t else []
-    if a.cc.endswith('rustc'): r = sh(a.cc, '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on', *t, *(['-C', 'link-arg=' + d + '/c.o'] if wasm else [] if dl else ['-C', 'link-arg=' + d + '/c.lib']), d + '/r.rs', '-o', d + '/r')
-    else: r = sh(a.cc, *t, d + '/r.rs', '-o', d + '/r')
+    if a.cc.endswith('rustc'): r = sh(a.cc, '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on', *FEATURES, *t, *(['-C', 'link-arg=' + d + '/c.o'] if wasm else [] if dl else ['-C', 'link-arg=' + d + '/c.lib']), d + '/r.rs', '-o', d + '/r')
+    else: r = sh(a.cc, *FEATURES, *t, d + '/r.rs', '-o', d + '/r')
     if r.returncode: return fail('compile', r)
     if wasm and not a.cc.endswith('rustc'):
         # C's own stack and data go below the part of our stack that these programs use.

@@ -1,34 +1,47 @@
 # What the tests that do not pass would take
 
-tests/ui of rustc 1.100.1 with derust 0fa8f098 (places13) and the real library, x86_64 Linux, 2026-12-25. Of 22,404 tests 4,060 are skipped; of the
-other 18,344, 15,934 pass and **2,410 do not**. Each of these is in one row, by what would make it pass, not by how it fails.
+tests/ui of rustc 1.100.1 with derust b5c5057f (syntax79) and the real library, x86_64 Linux, 2026-12-25. Of 22,404 tests 4,060 are skipped and 3
+are only about the size of a future; of the others 16,089 pass and **2,252 do not**. Each of these is in one row, by what would make it pass, not by
+how it fails. Sorted by a script from the flags, the features, the first error that rustc names and the names of the tests, so a single test may be in
+the wrong row.
 
-Sorted by a script from the flags, the features and the first error that rustc names; groups (c), (d), (f) and (g) were read through, of the others a
-sample. So single tests may be in the wrong row, mostly between (b), (e) and (h).
+## Others bring it, or nobody
 
-| | What it takes | Tests | Of these |
-|---|---|---|---|
-| a | Borrow checker: what bodies borrow, and bounds on lifetimes | 976 | 949 wait for it by decision; 27 are lifetimes that an `impl Trait` hides (E0700 and the like) |
-| a2 | Lifetimes within types, compared outside of bodies: impl against trait, `for<'a>` against another, invariance | 87 | E0308 37, E0276 7, E0283 7, E0803 7, E0599 5, E0367 4 |
-| b | Unstable features: reject them as rustc does, or stay without | 263 | `type_alias_impl_trait` 56, `unboxed_closures` 14, `const_trait_impl` 16, `ergonomic_clones` 10, `decl_macro` 10; 56 name no feature and want E0658 or the like |
-| c | Lints that are not there, or miss a case | 238 | about 110 lints; the largest have 5 to 8 tests |
-| d | Errors that we do not find | 155 | without a code 62 (most of the parser and macros), E0277 15, E0582 8, E0080 8, E0195 5, E0228 5; 30 more codes with 1 to 4 |
-| e | Error found, but told at another place, or a different one first | 253 | without a code 112, E0308 20, E0277 17, E0080 11, E0658 10, E0432 8, E0391 8, E0275 8, E0282 7 |
-| f | Valid programs that we reject | 74 | `for<'a> fn` types as different types 15, `eii` in a helper crate 10, hygiene across crates 5, layouts and ABIs 5, types of 2 GiB 3; the rest single |
-| g | Compiled, and does the wrong thing | 8 | 5 are the identity of types with lifetimes (a2); backtrace of a dylib, `#[track_caller]` over FFI, overflow of a range from two crates |
-| h | What no user of stable can meet | 356 | `rustc_attrs` 140, the next solver 69, `staged_api` 31, `core_intrinsics` 12, symbol names 11, the form of rustc's messages |
+| What it takes | Tests |
+|---|---|
+| Borrow checker: what bodies borrow, and bounds on lifetimes | 960 |
+| Lifetimes within types, compared outside of bodies | 83 |
+| Unstable features | 258 |
+| What no user of stable can meet: `rustc_attrs`, the next solver, `staged_api`, the form of rustc's messages | 356 |
 
-So 1,063 of the 2,410 (44 %) need lifetimes in types or the borrow checker, and 356 (15 %) are of no use to anyone. Without (a), (a2), (b) and (h)
-**728 are left**, and a third of these are places of errors.
+## What is left: 595
 
-## What is worth it, by tests for the work
+| Cause | Tests | Of these |
+|---|---|---|
+| Lints that miss a case | 104 | `unreachable_code` 6, `redundant_imports` 4, `unused_parens` 4, `improper_ctypes` 6, `dead_code` 7, diagnostic attributes 6, `unused_extern_crates` 2; some 50 others with one to three |
+| Another error first, or at another line: types | 42 | what follows an expression that never returns 7; one trait bound named for another 12 |
+| Another error first: imports and macros | 40 | unresolved imports 7; the rest single |
+| Recursion limits, cycles and overflow, told in rustc's words | 38 | E0391 9, E0275 9, too deep instances 4 |
+| Lints for a move to a newer edition | 36 | closures of 2021 8, drop order of 2024 6, `rust_2024_prelude_collisions` 4, outlives 3 |
+| Constants: what may be in one, what their evaluation finds | 29 | cells in promoted temporaries (E0492) 3, dangling and invalid values 9 |
+| Syntax | 28 | 16 are only wrong within `#[cfg(false)]`, which stays by decision |
+| Lints that are unstable, or about unstable things | 26 | `must_not_suspend` 7, `exported_private_dependencies` 5, `staged_api` 5 |
+| Layouts and ABIs, types of 2 GiB, inline assembly | 25 | 2 GiB 10 |
+| Places and words of rustc's own output, its options | 24 | |
+| Valid: `for<'a>` in inference, leak check | 15 | |
+| Libraries that only the compiler may have (panic runtimes, allocators), linking | 14 | |
+| Lifetime of a trait object that nothing says (E0228), and other rules on names of lifetimes | 12 | E0228 5 |
+| `T: Sized` of opaque types, bounds that only a drop needs | 10 | opaque types 4, drop 4 |
+| Valid: `eii` in a helper crate | 10 | |
+| Names of other crates' macros (hygiene) | 8 | |
+| Nothing to gain: missing MIR, depth of queries | 5 | |
+| Single cases | 129 | wrong place 60, accepted 40, valid and rejected 25, wrong result 4 |
 
-1. **Checks on the names of lifetimes** (d): E0582 and E0581, a lifetime in a result or a binding that no parameter names; E0195, another number
-   of lifetimes than in the trait; E0726 and E0226. 16 tests, done on branch left77; none needs lifetimes in types.
-2. **Syntax that we let through** (d): 62 have no code. About 16 of them are wrong only within items that `#[cfg(false)]` takes out, which are
-   not parsed, by decision: every program with such items would pay for it. The rest is a line or two each.
-3. **Lints** (c): done on branch left77, about 45 tests: `mismatched_lifetime_syntaxes`, `dangling_pointers_from_temporaries`, `unused_must_use` for traits
-   and closures, `deprecated` for calls, `meta_variable_misuse`, `invalid_doc_attributes`, `dropping_*` and `forgetting_*`, and a dozen small ones. What is
-   left has one to four tests each: `unreachable_code` of operands, `missing_docs`, `unused_macro_rules`, `redundant_imports`, `trivial_casts`. Those for old
-   editions (`rust_2021_*`, `rust_2024_*`, `if_let_rescope`, `tail_expr_drop_order`) come last: whoever has no old code never sees them.
-4. **Valid programs** (f): what is left is single, except for `for<'a> fn` types, which wait for (a2).
+## In order of tests for the work
+
+1. Opaque types without `Sized`, and the bounds that a drop needs: 8 tests, two checks; both accept wrong programs today.
+2. What follows an expression that never returns: `unreachable_code` for operands 6 tests, and types at the right line 7.
+3. Imports: `redundant_imports` and `unused_extern_crates` 8 with the editions, unresolved ones at the right place 7.
+4. `unused_parens`, `rust_2024_prelude_collisions`, `deprecated_safe_2024`: 10 tests, each a small list or one more place.
+5. Cells in promoted temporaries of constants 3, and too deep instances 4.
+6. The rest has one or two tests for each cause. More than half of the 595 is places and words of errors, or lints that few people turn on.

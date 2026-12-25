@@ -487,12 +487,12 @@ impl Fx<'_> {
         let e = self.call_end(di(g.real_std("rt", "lang_start", 1).unwrap()), base, ND, gv, NONE);
         self.ret_(e)
     }
-    /// The program of `--test`, with the crate `test` of the library: what is called here is at its end, see `lib/std.patch`.
+    /// The program of `--test`, with the crate `test` of the library: what is called here is in `lib/test_main.rs`.
     pub(super) fn tests(&mut self, args: &[E]) {
         let (g, base) = (self.g, self.args.len());
         if !g.firsts.lock().unwrap().is_empty() { self.before_main(args); }
         let (l, start) = (g.test_fns(), di(g.real_std("rt", "lang_start", 1).unwrap()));
-        let m = g.crates.iter().find(|c| c.name == "test" && c.metadata == "std").map_or(0, |c| c.root);
+        let m = g.crates.iter().find(|c| c.name == "derust_tests" && c.metadata == "std").map_or(0, |c| c.root);
         let of = |n: &str| di(g.syms.find(n).map_or(0, |n| g.lookup(m, n, 1)));
         for t in &l {
             let f = &g.fns[t.f as usize];
@@ -504,9 +504,9 @@ impl Fx<'_> {
             self.text_arg(&t.why); self.text_arg(&t.expected); self.text_arg(t.file.as_bytes());
             for n in [t.line, t.col, t.end] { let n = self.imm(n as i64); self.push_arg(E::new(t::USIZE, S(n))); }
             let gv = self.fresh_on(f.ret, 1);
-            self.call_end(of(if t.flags & 4 != 0 { "derust_bench" } else { "derust_test" }), base, ND, gv, NONE);
+            self.call_end(of(if t.flags & 4 != 0 { "bench" } else { "add" }), base, ND, gv, NONE);
         }
-        self.start_with(of("derust_run"), args, start);
+        self.start_with(of("run"), args, start);
     }
     fn text_arg(&mut self, b: &[u8]) {
         let n = self.imm(b.len() as i64);
