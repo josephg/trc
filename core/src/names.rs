@@ -64,8 +64,7 @@ impl G {
     pub fn by_default(&self, a: u32, l: &[Ty]) -> usize {
         let x = &self.adts[a as usize];
         if l.is_empty() || !(x.gt & !GC..self.skip_angles(x.gt & !GC)).any(|q| self.tok(q) == k::EQ) { return 0; }
-        let mut fx = crate::fx::Fx::new(self);
-        (0..l.len()).take_while(|n| { let k = l.len() - 1 - n; let mut v = l[..k].to_vec(); fx.defaults(x.gt, x.module, None, &mut v); v.get(k) == Some(&l[k]) }).count()
+        crate::fx::with_kept(self, false, |fx| (0..l.len()).take_while(|n| { let k = l.len() - 1 - n; let mut v = l[..k].to_vec(); fx.defaults(x.gt, x.module, None, &mut v); v.get(k) == Some(&l[k]) }).count())
     }
     /// Path of an item of module `m` with a token at `tok`.
     fn item_path(&self, m: u32, tok: u32, name: u32) -> String {

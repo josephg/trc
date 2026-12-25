@@ -344,7 +344,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
     let (next, busy) = (&next.0, &busy.0);
     let done: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let n = cgs.lock().unwrap().len();
-    let left = std::sync::atomic::AtomicBool::new(false);
+    let (left, since) = (std::sync::atomic::AtomicBool::new(false), Instant::now());
     par(n, |_| {
         let Some((w, mut c)) = cgs.lock().unwrap().pop() else { return };
         let mut own = ir::Own::default();
@@ -358,7 +358,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
             busy.fetch_add(1, SeqCst);
             let i = next.load(SeqCst);
             let len = g.insts.len();
-            if more && len > i + 64 { left.store(true, Relaxed); break; }
+            if more && (len > i + 64 || len > i + 8 && since.elapsed().as_micros() > 500) { left.store(true, Relaxed); break; }
             if i < len {
                 // Several at a time while there are plenty: most instances are tiny.
                 let k = ((len - i) / (2 * n)).clamp(1, 32);
@@ -577,7 +577,7 @@ fn seen(g: &G) -> bool {
 }
 pub fn ask_body(g: &G, f: u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
-    dep_body(g, f, &mut fx::Fx::new(g));
+    fx::with_kept(g, true, |fx| { dep_body(g, f, fx); });
 }
 
 /// Reads the body of `f` of this crate, which defines opaque types, unless that was done; what waits for these types waits for it. Compiled is it last.
