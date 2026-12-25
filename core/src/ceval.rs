@@ -157,6 +157,7 @@ pub fn eval(g: &G, c: usize) {
     if kc.import != 0 { state(g, c).store(2, Release); done(fx); return; }
     let kd = g.layout(ty).kind;
     // The value may be known, but what was computed on the way can still fail.
+    if fx.cmut { held_cell(g, kc); }
     if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) { fx.store_init(ty); let o = run(g, &body(g, &mut fx), &fx.marks, kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE }); valid(g, ty, o, kc.tok); if fx.cmut { legit(g, kc.kind, ty, o, kc.tok); } }
     if let (Some(v), true) = (v, kd != 0) {
         kc.scalar = true; kc.val = v;
@@ -173,6 +174,43 @@ pub fn eval(g: &G, c: usize) {
     state(g, c).store(2, Release);
     done(fx);
 }
+const CELL_LENT: &str = "interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed";
+/// The `&` that begins the value of the constant whose name is before `tk`, if its value is a block that ends in that.
+#[cold]
+fn lent_at(g: &G, tk: u32) -> Option<u32> {
+    let mut q = tk;
+    while !matches!(g.tok(q) & 63, k::EQ | k::SEMI | k::EOF) { q += 1; }
+    if g.tok(q + 1) & 63 != k::LC { return None; }
+    let at = crate::attr::start_of(g, q + 1 + (g.tok(q + 1) >> 6));
+    (g.tok(at) == k::AND).then_some(at)
+}
+/// Is `x` a type with a cell in it, whatever its parameters are?
+fn holds_cell(g: &G, x: Def) -> bool {
+    if dk(x) != d::TYPE || di(x) < t::NPRIM as usize { return false; }
+    let (Tk::Struct(a) | Tk::Enum(a)) = g.tys[di(x)] else { return false };
+    let np = g.adts[a as usize].np as usize;
+    g.cells(if np == 0 { di(x) as Ty } else { g.intern_app(a, &vec![t::U8; np]) })
+}
+/// `{ let mut a = Some(Cell::new(0)); a = None; &{a} }`: rustc goes by what `a` ever was, not by the value at the end.
+#[cold]
+fn held_cell(g: &G, c: &Konst) {
+    if mods(c.ty) == 0 || { let (k, to) = g.deref(c.ty); k != REF || !g.cells(to) } { return; }
+    let Some(at) = lent_at(g, c.tok) else { return };
+    if g.tok(at + 1) & 63 != k::LC || g.tok(at + 2) & 63 != k::IDENT { return; }
+    let var = g.tok(at + 2);
+    // Does `Cell::new(..)` begin at `q`?
+    let cell = |q: u32| g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::PATH && g.tok(q + 3) & 63 == k::LP && { holds_cell(g, g.lookup(c.module, g.tok(q) >> 6, 0)) };
+    let mut q = c.tok;
+    while g.tok(q) & 63 != k::LC { q += 1; }
+    q += 1;
+    while q < at {
+        let mut end = q;
+        while end < at && g.tok(end) != k::SEMI { end = g.behind_tree(end); }
+        let name = q + (g.tok(q) == kw(s::LET)) as u32 + (g.tok(q + 1) == kw(s::MUT)) as u32;
+        if g.tok(name) == var && (q..end).any(cell) { fail(at, CELL_LENT); }
+        q = end + 1;
+    }
+}
 /// The value in `o` of a const or static (`kind`) must not contain a `&mut` or `*mut` to a temporary, but in a `static mut`, and no `&` to one with a cell in it.
 /// (Of `*const T` nobody knows what was borrowed.)
 #[cold]
@@ -183,7 +221,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
     let (mut todo, mut seen) = (vec![(ty, o, 0u32, false)], std::collections::HashSet::new());
     while let Some((t, o, off, lent)) = todo.pop() {
         let ob = g.ob(o as usize);
-        if lent && holds(g, t, o, off) & 1 != 0 { fail(tk, "interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
+        if lent && holds(g, t, o, off) & 1 != 0 { fail(lent_at(g, tk).unwrap_or(tk), CELL_LENT); }
         if mods(t) != 0 {
             let (k, to) = g.deref(t);
             let Some(r) = ob.reloc(off as usize) else { continue };
@@ -439,29 +477,31 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
 /// See `G::disc`. Serial, like `fields`: later on all are known.
 #[cold]
 pub fn disc(g: &G, v: usize) -> i64 {
+    if g.variants[v].state == 3 { return mixed(wide_of(g, g.variants[v].disc as Ty) as i128); }
     let a = g.adts[g.variants[v].adt as usize];
     let cycle = |v: usize| fail(g.variants[v].tok.max(a.tok), format!("cycle detected when evaluating the discriminant of `{}::{}`", g.name(a.name), g.name(g.variants[v].name)));
     let ty = if a.repr >> crate::attr::INT != 0 { a.repr >> crate::attr::INT } else { t::ISIZE };
     // The last one at or before `v` that is known or written.
     let mut i = v;
-    while g.variants[i].state != 2 && g.variants[i].tok == 0 && i > a.variants as usize { i -= 1; }
+    let wide = wide::is_wide(ty);
+    let give = |v: usize, d: i128| { let x = g.variants.at(v); (x.disc, x.state) = if wide { (g.val128(ty, d as u128) as i64, 3) } else { (d as i64, 2) }; };
+    while g.variants[i].state < 2 && g.variants[i].tok == 0 && i > a.variants as usize { i -= 1; }
     let x = g.variants.at(i);
     if x.state == 1 { cycle(i); }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon(g, x.tok, a.module, (a.ty, NONE, NONE), ty, false);
+        let (d, p) = anon128(g, x.tok, a.module, (a.ty, NONE, NONE), ty, false);
         if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC { fail(p, "expected one of `,` or `}`"); }
-        x.disc = d;
+        give(i, d);
     }
-    x.state = 2;
-    let (mut d, top) = (x.disc, { let kd = g.layout(ty).kind; let n = 8 << (kd & 3); if kd & 4 != 0 { i64::MAX >> (64 - n) } else { (u64::MAX >> (64 - n)) as i64 } });
+    if x.state < 2 { give(i, 0); }
+    let (mut d, top) = (g.disc128(i), if wide { if ty == t::I128 { i128::MAX } else { -1 } } else { let kd = g.layout(ty).kind; let n = 8 << (kd & 3); (if kd & 4 != 0 { i64::MAX >> (64 - n) } else { (u64::MAX >> (64 - n)) as i64 }) as i128 });
     for j in i + 1..=v {
         if d == top { fail(crate::attr::variant_at(g, &a, j as u32 - a.variants), format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name))); }
-        d += 1;
-        let x = g.variants.at(j);
-        (x.disc, x.state) = (d, 2);
+        d = if wide { d.wrapping_add(1) } else { (d as i64).wrapping_add(1) as i128 };
+        give(j, d);
     }
-    d
+    if wide { mixed(d) } else { d as i64 }
 }
 /// Reads the signature of `f`, for a constant that comes before all are read. That happens again later, with the same result.
 #[cold]
@@ -479,11 +519,27 @@ pub fn early_sig(g: &G, f: usize) {
 /// Reads the fields of `adt`, unless that is done. Serial until all are read.
 #[inline]
 pub fn fields(g: &G, adt: u32) { if g.adts[adt as usize].state != 2 { read_fields(g, adt); } }
+/// The length of an array in `a`, which is being read, needs `a`.
+#[cold]
+fn cyclic(g: &G, a: &Adt) -> ! {
+    let mut q = a.tok;
+    while !matches!(g.tok(q) & 63, k::LC | k::LP | k::SEMI) { q += 1; }
+    let end = q + if g.tok(q) == k::SEMI { 0 } else { g.tok(q) >> 6 };
+    // The `[` around, or 0.
+    let mut len = 0;
+    while q < end {
+        let t = g.tok(q);
+        if t & 63 == k::LB { len = q + (t >> 6); }
+        if q < len && t >> 6 == a.name && t & 63 == k::IDENT { fail(q, "cycle detected when evaluating type-level constant"); }
+        q += 1;
+    }
+    fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name)))
+}
 #[inline(never)]
 fn read_fields(g: &G, adt: u32) {
     let x = g.adts.at(adt as usize);
     let a = *x;
-    if a.state == 1 { fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name))); }
+    if a.state == 1 { cyclic(g, &a); }
     x.state = 1;
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
@@ -647,7 +703,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     let _none = crate::pre::Reading::none();
     let eq = |i: u32| { let x = &g.kinsts[i as usize]; (x.c, x.args) == (c, args) };
     let add = |r: KInst| g.kmap.get(h, eq, || g.kinsts.extend(&[r]));
-    if depth > 128 || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { cycle(g, c); }
+    if depth > 2 * g.deep() as usize || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { cycle(g, c); }
     struct Pop;
     impl Drop for Pop { fn drop(&mut self) { ACTIVE.with(|a| a.borrow_mut().pop()); } }
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
@@ -1074,7 +1130,7 @@ impl Vm<'_> {
                 op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
                 op::ISVAR => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 }; }
                 op::DISC => { let v = if g.no_enum(ty) { 0 } else { let v = self.variant(val!(i.a), ty); g.disc(v as usize) }; tmp[pc] = Cv { v, obj: 0, un: 0 }; }
-                op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if wide { self.put(p, o + 8, 8, Cv { v: v >> 63, obj: 0, un: 0 }); } },
+                op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if let Some(v) = wide { self.put(p, o + 8, 8, Cv { v, obj: 0, un: 0 }); } },
                 op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 || i.a == intr::OFLOW as u32 { 1 } else if i.a == intr::UB as u32 { g.ub as i64 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }

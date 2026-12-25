@@ -143,6 +143,21 @@ impl Fx<'_> {
                 self.args.truncate(base);
                 if self.dead { return Some(E::new(ret, self.poison(ret))); }
                 self.hz(p, t0);
+                if let Some(w) = self.wide_disc(ty) { let d = self.memlocal(w); self.copy(w, d.p, 0, p, 0); return Some(E::new(w, M(d.p, 0))); }
+                // 16 bytes are the enum's first. That is known in an instance.
+                if !self.conc(ty) {
+                    let d = self.memlocal(ret);
+                    let size = self.raw(op::SIZEOF, 0, ret, intr::SIZE as u32, 0);
+                    let (n, few, end) = (self.imm(16), self.label(), self.label());
+                    let c = self.bin(op::EQ, t::USIZE, size, n); self.br(false, c, few);
+                    self.copy(ret, d.p, 0, p, 0); self.jmp(end);
+                    self.bind(few);
+                    let r = self.e1(op::DISC, ty, p, 0);
+                    let r = if self.g.pw == 4 { self.e1(op::CAST, ret, r, t::I8 + 3) } else { r };
+                    self.store(ret, d.p, 0, r);
+                    self.bind(end);
+                    return Some(E::new(ret, M(d.p, 0)));
+                }
                 let r = self.e1(op::DISC, ty, p, 0);
                 // That has 64 bits, which only matters where registers are typed.
                 if self.g.pw == 4 { self.e1(op::CAST, ret, r, t::I8 + 3) } else { r }

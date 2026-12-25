@@ -118,6 +118,8 @@ pub trait Emit: Sized {
     fn addi(&mut self, d: u32, n: u32, v: i64);
     /// 64 bits, not of vector registers.
     fn or(&mut self, d: u32, s: u32);
+    /// `mixed` of `d` and `s`, which is lost.
+    fn mix(&mut self, d: u32, s: u32);
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32);
     /// The same at `n + (index << shift) + off`.
     fn memx(&mut self, store: bool, k: u8, r: u32, n: u32, ix: Option<(u32, u32)>, off: i32);
@@ -1207,7 +1209,11 @@ impl<I> Cg<I> where Cg<I>: Emit {
         }
     }
     /// Loads what tells the variant of an enum.
-    fn tag(&mut self, k: u8, r: u32, n: u32, off: i32) { if k & BOTHW != 0 { self.mem(false, KPTR, Self::B, n, off + 8); } self.mem(false, k, r, n, off); if k & BOTHW != 0 { self.or(r, Self::B); } }
+    fn tag(&mut self, k: u8, r: u32, n: u32, off: i32) {
+        if k & (BOTHW | MIXW) != 0 { self.mem(false, KPTR, Self::B, n, off + 8); }
+        self.mem(false, k & !MIXW, r, n, off);
+        if k & BOTHW != 0 { self.or(r, Self::B); } else if k & MIXW != 0 { self.mix(r, Self::B); }
+    }
     /// Skips what follows unless `r` says so.
     fn unless(&mut self, r: u32, is: Is) -> Option<usize> { match is { Is::In(_, k, v, n) => { let c = self.among(k, r, v, n); Some(self.skip_if(c ^ 1)) } Is::Out(_, k, v, n) => { let c = self.among(k, r, v, n); Some(self.skip_if(c)) } _ => None } }
     /// `ISVAR`: known for all values, or the condition.
@@ -1260,7 +1266,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 let at = off + ins.x as i32 + o as i32;
                 // As a `STORE` of this: which of the two it is may depend on what impls there are.
                 if self.modes && self.fits(k, v) { self.store_i(k, v, n, None, at); } else { self.movi(Self::A, v); self.mem(true, k, Self::A, n, at); }
-                if wide { self.movi(Self::A, v >> 63); self.mem(true, 11, Self::A, n, off + ins.x as i32 + o as i32 + 8); }
+                if let Some(v) = wide { self.movi(Self::A, v); self.mem(true, 11, Self::A, n, off + ins.x as i32 + o as i32 + 8); }
             }
             _ => {
                 if g.no_enum(t) { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, 0); return self.fin(b, i, d); }

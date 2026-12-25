@@ -89,7 +89,7 @@ def after_landing(landed, before):
     print("\nafter the landing:")
     for name, passed, lines in report:
         print(f"  {'ok' if passed else 'FAILED'}: {name}")
-        print("\n".join("      " + x[:220] for x in lines[-30 if name == "compile time" else -3:]))
+        print("\n".join("      " + x[:220] for x in lines[-40 if name == "compile time" else -3:]))
 
 
 def main_folder_and_freebsd(landed, _):
@@ -112,7 +112,10 @@ def compile_time(landed, before):
     with open(PENDING_ROWS, "a") as f:
         f.writelines(x + "\n" for x in added)
     git("checkout", "--", "docs/CREEP.md", cwd=landed.tree)
-    return passed, [x[:70] for x in lines if re.match(r"\w+ +-j\d|  M instr|  +before the features", x)] if passed else lines
+    if not passed:
+        return passed, lines
+    grew = [f"!!! {x}: find out why before the next landing" for x in lines if x.startswith("GREW")]
+    return not grew, [x[:70] for x in lines if re.match(r"\w+ +-j\d|  M instr|  +before the features|  real ", x)] + grew
 
 
 def commit_pending_rows(target):

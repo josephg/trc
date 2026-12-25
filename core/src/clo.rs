@@ -408,7 +408,7 @@ impl Fx<'_> {
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
             let x = self.g.adts[a as usize];
-            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let (v, ty) = self.disc_at(from, p, o); return self.cast(E::new(ty, S(v)), to); }
+            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); if let Some(w) = self.wide_disc(from) { return self.wcast(E::new(w, V::M(p, o)), w, to); } let (v, ty) = self.disc_at(from, p, o); return self.cast(E::new(ty, S(v)), to); }
         }
         if self.lnt.is_some() && is_int(to) && matches!(self.lk_any(from), Lt::FnDef(..)) { self.advise_cast(); }
         let e = self.decay(e);
@@ -490,6 +490,7 @@ impl Fx<'_> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ps = self.elems(ps);
+        if c && !self.is_win(ty) { self.c_vectors(&ps, ret, tk, true); }
         let h = self.hints.len();
         if want != NONE { self.expect_val(&ps, ret, want); }
         self.args_from(&ps, h, None);
@@ -601,7 +602,8 @@ impl Fx<'_> {
         // What is asked of the closure says what its parameters are.
         self.oblige_call(f, gv);
         let fun = self.g.fns[f];
-        let ps: Vec<Ty> = (i..fun.nparams).map(|i| { let t = self.g.tylist[(fun.params + i) as usize]; self.inst(t, gv) }).collect();
+        let mut ps: Vec<Ty> = (i..fun.nparams).map(|i| { let t = self.g.tylist[(fun.params + i) as usize]; self.inst(t, gv) }).collect();
+        if self.hints.len() > h { self.told_by_result(f, &mut ps, h); }
         self.args_from(&ps, h, Some((f as u32, gv)));
     }
     /// Evaluates arguments up to the `)`. `callee`: the fn and where its types are, if its bounds may settle some.
@@ -703,6 +705,20 @@ impl Fx<'_> {
     }
 
     // ------------------------------------------------------------ closures
+    /// Reads the attributes of a parameter of a closure. If they switch it off, it is skipped.
+    #[cold]
+    fn param_off(&mut self) -> bool {
+        let (q, r) = crate::collect::attrs(self.g, self.p);
+        self.p = q;
+        if matches!(self.t() & 63, k::OR | k::COMMA) { self.err("expected something after this attribute"); }
+        if r & crate::collect::OFF == 0 { return false; }
+        while !matches!(self.t() & 63, k::OR | k::COMMA | k::EOF) {
+            match self.t() & 63 { k::LP | k::LB | k::LC | k::NTO => self.p += self.t() >> 6, k::PATH if self.at_lt(1) => { self.p = self.g.skip_angles(self.p + 1); continue; } k::LT => { self.p = self.g.skip_angles(self.p); continue; } _ => {} }
+            self.p += 1;
+        }
+        self.eat(k::COMMA);
+        true
+    }
     pub(super) fn closure(&mut self, want: Ty, dst: Dst) -> E {
         let tk = self.p;
         let g = self.g;
@@ -727,7 +743,7 @@ impl Fx<'_> {
             if self.half_or == self.p { self.p += 1; } else { if self.t() & 63 == k::LP && self.g.tok(self.p - 1) == kw(s::MOVE) { self.err(if self.g.feature("move_expr") { "unsupported: `move(..)` as an expression" } else { "`move(expr)` syntax is experimental" }); } self.want(k::OR, "`|`"); }
             while !self.eat(k::OR) {
                 if self.t() == k::OROR && !pats.is_empty() { half = true; break; }
-                if self.t() == k::HASH { self.elem(); }
+                if self.t() == k::HASH && self.param_off() { continue; }
                 pats.push(self.p);
                 loop { let t = self.t(); match t & 63 { k::COLON | k::COMMA | k::OR | k::OROR => break, k::LP | k::LB | k::LC => { self.group_skip(); } k::PATH if self.at_lt(1) => self.p = g.skip_angles(self.p + 1), k::EOF | k::SEMI | k::RP | k::RC | k::RB => self.err("expected `|`"), _ => self.p += 1 } }
                 let e = eps.as_ref().and_then(|l| l.get(tys.len()).copied());
@@ -962,7 +978,7 @@ impl Fx<'_> {
     /// Variable `i`, if it is one of an enclosing body or its type was not known when it was declared.
     #[cold]
     pub(super) fn slow_var(&mut self, i: u32) -> E {
-        if let Some(l) = &mut self.lnt { l.used(self.g, i as usize, self.p - 1); }
+        if self.lnt.is_some() { let owner = mods(self.sh(self.vars[i as usize].ty())) == 0; if let Some(l) = &mut self.lnt { l.used(self.g, i as usize, self.p - 1, owner); } }
         let mut x = self.vars[i as usize];
         if i < self.vbase {
             if x.v() == Unit { return E::new(x.ty(), Unit); }
@@ -1456,6 +1472,9 @@ impl Fx<'_> {
         let g = self.g;
         for (a, b, tk) in std::mem::take(&mut self.trans) {
             let (a, b) = (self.norm(a, true), self.norm(b, true));
+            // An opaque type of this fn is what the body gives it.
+            let own = |t: Ty| if t & LOCAL != 0 || mods(t) != 0 || self.hid.is_empty() { t } else if let Tk::Proj(it, _) = g.tys[t as usize] { self.hid.iter().find(|h| h.0 == it && h.2 == NONE).map(|h| self.norm(h.1, true)).filter(|t| t & LOCAL == 0).unwrap_or(t) } else { t };
+            let (a, b) = (own(a), own(b));
             if a == b || (a | b) & LOCAL != 0 { continue; }
             self.made_mutable(a, b, tk);
             if !self.same_skel(a, b) { fail(tk, g.unlike(a, b)); }
