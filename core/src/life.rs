@@ -147,7 +147,7 @@ impl W<'_> {
         self.cand.clear();
         r == Some(true)
     }
-    /// The same for the type of `self`: only references to `Self` in it count.
+    /// The same for the type of `self`: only references in it count that have `Self` anywhere behind them, as in `&Arc<Self>`.
     fn of_self(&mut self, a: u32, b: u32) -> Option<bool> {
         let mut l = vec![];
         for q in a..b {
@@ -155,9 +155,11 @@ impl W<'_> {
             let mut i = q + 1;
             let mut l1 = u32::MAX - q;
             if self.t(i) & 63 == k::LIFE { if self.t(i) >> 6 != s::UNDERSCORE { l1 = self.t(i) >> 6; } i += 1; }
-            if self.t(i) == kw(s::MUT) { i += 1; }
-            while self.t(i + 1) == k::PATH { i += 2; }
-            if self.t(i) == kw(s::SELFTY) || self.t(i) & 63 == k::IDENT && self.t(i) >> 6 == self.me { l.push(l1); }
+            let end = self.ext(i, b, false);
+            if !(i..end).any(|i| self.t(i) == kw(s::SELFTY) || self.t(i) & 63 == k::IDENT && self.t(i) >> 6 == self.me && self.t(i + 1) != k::PATH) { continue; }
+            l.push(l1);
+            // The first of `&&` never has a name.
+            if self.t(q) == k::ANDAND { l.push(u32::MAX / 2 - q); }
         }
         if l.is_empty() { None } else { Some(l.iter().all(|x| *x == l[0])) }
     }

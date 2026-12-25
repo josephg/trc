@@ -159,6 +159,9 @@ def all_steps(setup, changed):
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)} {for_linux}", {}))
     steps.append(("lists", "python3 tools/check.py --faults", {}))
+    # The compiler has to compile itself. What check.py does with the result, `selfhost`, takes minutes.
+    steps.append(("itself", "cargo build --offline --manifest-path core/Cargo.toml && target/itself/debug/derust --version",
+                  {"RUSTC": compiler, "CARGO_TARGET_DIR": os.path.abspath("target/itself")}))
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
     steps.append(("loans", f"python3 tests/loans.py {compiler}", {}))
     steps.append(("polonius", f"python3 tests/polonius.py {compiler}", {}))
