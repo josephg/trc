@@ -115,7 +115,7 @@ impl Maker<'_, '_> {
             K::Guard => { self.ways.guard = true; true }
             K::GuardEnd => { self.ways.guard = false; self.ways.part(); true }
             K::Closure | K::ClosureEnd => false,
-            K::Scrut | K::Let | K::Param | K::Not | K::Give | K::Lend | K::Call | K::Told | K::Item | K::Nothing => true,
+            K::Scrut | K::Let | K::Param | K::Not | K::Give | K::Lend | K::Call | K::Told | K::Item | K::Dead | K::Nothing => true,
         }
     }
     fn begone(&mut self, n: u32) {

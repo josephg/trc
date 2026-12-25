@@ -25,7 +25,7 @@ pub enum K {
     Scrut,
     /// There is a value of type `ty`: if that has none, nothing goes on from here.
     Ends,
-    /// Nothing goes on from here.
+    /// Nothing goes on from here. `x`: this is a `return`.
     Stop,
     /// Here one of several conditions may fail: what comes after it has not happened then.
     Fails,
@@ -73,6 +73,8 @@ pub enum K {
     Told,
     /// The value `node` is one that the iterator `ty` gives.
     Item,
+    /// A block ends: the variables among the places from `node` to `ty`.
+    Dead,
     /// Taken back.
     Nothing,
 }
@@ -643,6 +645,18 @@ impl Fx<'_> {
         let node = self.tl.var(i, tk, ty);
         self.tl.put(k, 0, tk, node, ty);
         if k == Let { self.tl.give(node); }
+    }
+    /// The variables bound since `mark` are at their end.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_dead(&mut self, mark: usize) {
+        // The first one: what its name stood for before the next one of that name, or stands for now.
+        let bound = |i: usize| { let sym = self.undo[i].0; self.undo[i + 1..].iter().find(|x| x.0 == sym).map_or(self.scope[sym as usize], |x| x.1) };
+        let Some(v) = (mark..self.undo.len()).map(bound).find(|v| *v != 0) else { return };
+        let Some(&from) = self.tl.vars.get(v as usize - 1).filter(|n| **n != NONE) else { return };
+        self.tl.flush();
+        let to = self.tl.nodes.len() as u32;
+        self.tl.put(Dead, 0, self.p.max(1) - 1, from, to);
     }
     /// The pattern before the cursor binds `name`.
     #[cold]

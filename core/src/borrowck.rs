@@ -166,7 +166,7 @@ impl Maker<'_, '_> {
         let w = self.bits(gr, &mut of);
         if w != 0 {
             self.flow(&mut f, gr, 2 * w, |x, now| self.apply(x, &of, w, now), |_, x, now| {
-                if of[x.node as usize] == NONE { return; }
+                if matches!(x.what, Do::Note | Do::Dead) || of[x.node as usize] == NONE { return; }
                 if let Some(msg) = self.wrong(x, &of, w, now) { out.push(Error { tk: x.tk, msg, of: NONE }); }
             });
         }

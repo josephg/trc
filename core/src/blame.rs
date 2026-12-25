@@ -58,7 +58,7 @@ impl Maker<'_, '_> {
         if self.g.bck >= SHOW { eprintln!("  solved {} loans, {} conflicts, {} wrong", log.loans.len(), log.conflicts.len(), solver.guilty.len()); }
         for (l, at) in &solver.guilty {
             let l = &w.loans[*l as usize];
-            if let Some(h) = w.hits.iter().find(|h| h.at == *at && h.by != l.ev && h.way.against(l.change) && self.meets(l.of, h.of, h.way.depth())) { out.push((gr.sts[h.st as usize].tk, self.conflict_of(l, h))); }
+            if let Some(h) = w.hits.iter().find(|h| h.at == *at && h.by != l.ev && h.way.against(l.change) && self.meets(l.of, h.of, h.way.depth())) { let tk = if matches!(h.way, Way::Dead | Way::Drop) { self.fx.tl.l[l.ev as usize].tk } else { gr.sts[h.st as usize].tk }; out.push((tk, self.conflict_of(l, h))); }
         }
         self.fx.tl.solver = both;
     }
@@ -127,7 +127,7 @@ impl Maker<'_, '_> {
         let mut held = false;
         for (st, at) in Self::places(gr) {
             let x = gr.sts[st as usize];
-            if let Some(way) = Self::way_of(&x) { w.hits.push(Hit { st, at, of: x.node, way, by: NONE }); }
+            if let Some(way) = self.way_of(&x) { w.hits.push(Hit { st, at, of: x.node, way, by: NONE }); }
             if x.clo && matches!(x.what, Do::Ref | Do::Mut) { caught.push((x.node, x.what == Do::Mut)); }
             let was = std::mem::replace(&mut held, x.two);
             if x.what != Do::Note { continue; }
@@ -163,7 +163,9 @@ impl Maker<'_, '_> {
             let x = gr.sts[st as usize];
             if x.what != Do::Note {
                 let root = self.root(x.node);
-                let new = x.node == root && matches!(x.what, Do::Let | Do::Live | Do::Set);
+                let new = x.node == root && matches!(x.what, Do::Let | Do::Live | Do::Set | Do::Dead);
+                // Its end is not the first that is seen of a variable.
+                if x.what == Do::Dead && w.var[root as usize] == NONE { continue; }
                 self.mentioned(s, gr, w, log, root, at, new);
                 continue;
             }
@@ -243,7 +245,7 @@ impl Maker<'_, '_> {
         w.hits = hits;
         for (st, at) in Self::places(gr) {
             let x = &gr.sts[st as usize];
-            if !matches!(x.what, Do::Let | Do::Live | Do::Set) { continue; }
+            if !matches!(x.what, Do::Let | Do::Live | Do::Set | Do::Dead) { continue; }
             let Some(l) = of_root.get(&self.root(x.node)) else { continue };
             for i in l { if self.nodes[x.node as usize].par == NONE || self.ends_loan(w.loans[*i as usize].of, x.node) { log.kill(*i, at); } }
         }
@@ -271,6 +273,8 @@ impl Maker<'_, '_> {
     fn conflict_of(&self, l: &Loaned, h: &Hit) -> String {
         let n = self.name_of(h.of);
         match h.way {
+            Way::Dead => return format!("`{}` does not live long enough", self.name_of(l.of)),
+            Way::Drop => return format!("`{}` does not live long enough", self.name_of(l.of)),
             Way::Set => format!("cannot assign to `{n}` because it is borrowed"),
             Way::Move => format!("cannot move out of `{n}` because it is borrowed"),
             Way::Read | Way::Peek => format!("cannot use `{n}` because it was mutably borrowed"),

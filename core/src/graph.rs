@@ -16,6 +16,8 @@ pub enum Do {
     Set,
     /// The event `node` of the trail happens, if `Maker::notes` is set: values go from one place to another.
     Note,
+    /// The variable is at its end.
+    Dead,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct St {
@@ -111,6 +113,8 @@ struct Frame {
     from: Vec<u32>,
     /// Something in the loop leaves it.
     left: bool,
+    /// How many variables there were in `Maker::scope`.
+    vars: usize,
 }
 /// A condition was read up to the event `at`: the blocks from which it goes on if it holds, and if not.
 #[derive(Default)]
@@ -126,6 +130,7 @@ struct Out {
     dead: bool,
     frames: Vec<Frame>,
     exits: Vec<usize>,
+    scope: Vec<u32>,
     tk: u32,
 }
 
@@ -176,15 +181,17 @@ pub struct Maker<'a, 'g> {
     pub gaps: Vec<(u32, &'static str)>,
     /// How many associated types are being looked up, one in another.
     pub deep: u32,
-    /// Are the ways of values written too?
+    /// Are the ways of values written too, and the ends of variables?
     pub notes: bool,
+    /// With `notes`: the variables that there are now.
+    scope: Vec<u32>,
 }
 
 impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false, scope: vec![] };
         m.types();
         m.notes = m.fx.tl.clos != 0;
         m
@@ -192,7 +199,10 @@ impl<'a, 'g> Maker<'a, 'g> {
     /// Reads the whole trail.
     pub fn read(&mut self) {
         let l = std::mem::take(&mut self.fx.tl.l);
+        self.scope.clear();
+        if self.notes { for i in 0..self.fx.tl.params.len() { let n = self.root(self.fx.tl.params[i].1); self.scope.push(n); } }
         for (i, e) in l.iter().enumerate() { self.event(i as u32, *e); }
+        self.leaves(l.last().map_or(0, |e| e.tk), 0);
         self.close();
         self.done.push(std::mem::take(&mut self.gr));
         self.fx.tl.l = l;
@@ -327,7 +337,15 @@ impl<'a, 'g> Maker<'a, 'g> {
         for b in l { self.edge(*b, n); }
         self.start(n);
     }
-    fn push(&mut self, tk: u32, what: Do, node: u32) { if !self.dead { self.gr.sts.push(St { tk, what, node, clo: false, two: false }); } }
+    /// The way from here leaves the block in which the variables from number `n` on are.
+    fn leaves(&mut self, tk: u32, n: usize) {
+        if !self.notes { return; }
+        for i in (n..self.scope.len()).rev() { let n = self.scope[i]; self.push(tk, Do::Dead, n); }
+    }
+    fn push(&mut self, tk: u32, what: Do, node: u32) {
+        if self.notes && matches!(what, Do::Let | Do::Live) && self.nodes[node as usize].par == NONE && !self.scope.contains(&node) { self.scope.push(node); }
+        if !self.dead { self.gr.sts.push(St { tk, what, node, clo: false, two: false }); }
+    }
     /// If `n` is in a union, that: what moves out of a field, or is put there, counts for all of it.
     pub(super) fn union_of(&self, n: u32) -> u32 {
         let (mut i, mut r) = (n, n);
@@ -491,7 +509,15 @@ impl<'a, 'g> Maker<'a, 'g> {
                 let t = self.full(e.ty);
                 if t != NONE && self.fx.valueless(t) { self.dead = true; }
             }
-            K::Stop => self.dead = true,
+            K::Stop => {
+                if e.x != 0 { self.leaves(tk, 0); }
+                self.dead = true;
+            }
+            K::Dead => if self.notes {
+                let i = self.scope.partition_point(|x| *x < n);
+                self.leaves(tk, i);
+                self.scope.truncate(i);
+            },
             K::Fails => {
                 let c = self.ways(i);
                 self.fails.push((i, c.no));
@@ -576,14 +602,14 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::Block => {
                 let end = self.label();
                 self.exits.push(self.frames.len());
-                self.frames.push(Frame { end, ..Default::default() });
+                self.frames.push(Frame { end, vars: self.scope.len(), ..Default::default() });
             }
             K::Loop => {
                 let (head, end) = (self.label(), self.label());
                 self.join(head);
                 self.next();
                 self.exits.push(self.frames.len());
-                self.frames.push(Frame { end, head, ..Default::default() });
+                self.frames.push(Frame { end, head, vars: self.scope.len(), ..Default::default() });
             }
             K::Back => {
                 self.exits.pop();
@@ -594,7 +620,9 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Break | K::Continue => {
                 let Some(f) = self.exits.get(n as usize).map(|c| &self.frames[*c]) else { return self.gap(tk, "leaves no loop that is known") };
-                self.jump(if e.k == K::Break { f.end } else { f.head });
+                let (f, vars) = (if e.k == K::Break { f.end } else { f.head }, f.vars);
+                self.leaves(tk, vars);
+                self.jump(f);
             }
             K::May => {
                 let Some(f) = self.exits.get(n as usize).map(|c| self.frames[*c].end) else { return self.gap(tk, "leaves no loop that is known") };
@@ -604,13 +632,13 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Closure => {
                 let gr = std::mem::replace(&mut self.gr, Graph::new(n, e.x != 0));
-                self.outs.push(Out { gr, cur: std::mem::take(&mut self.cur), dead: std::mem::take(&mut self.dead), frames: std::mem::take(&mut self.frames), exits: std::mem::take(&mut self.exits), tk });
+                self.outs.push(Out { gr, cur: std::mem::take(&mut self.cur), dead: std::mem::take(&mut self.dead), frames: std::mem::take(&mut self.frames), exits: std::mem::take(&mut self.exits), scope: std::mem::take(&mut self.scope), tk });
             }
             K::ClosureEnd => {
                 let Some(o) = self.outs.pop() else { return self.gap(tk, "the end of no closure") };
                 self.close();
                 let mut gr = std::mem::replace(&mut self.gr, o.gr);
-                (self.cur, self.dead, self.frames, self.exits) = (o.cur, o.dead, o.frames, o.exits);
+                (self.cur, self.dead, self.frames, self.exits, self.scope) = (o.cur, o.dead, o.frames, o.exits, o.scope);
                 self.capture(&mut gr, o.tk);
                 self.done.push(gr);
                 if self.notes { self.push(tk, Do::Note, i); }

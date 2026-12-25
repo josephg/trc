@@ -22,18 +22,21 @@ pub(super) enum Way {
     Hold,
     Set,
     Move,
+    /// It is at its end; `Drop`: and is dropped then.
+    Dead,
+    Drop,
 }
 impl Way {
-    pub(super) fn depth(self) -> Depth { if matches!(self, Way::Set | Way::Peek) { Depth::Shallow } else { Depth::Deep } }
+    pub(super) fn depth(self) -> Depth { match self { Way::Set | Way::Peek | Way::Dead => Depth::Shallow, Way::Drop => Depth::Drop, _ => Depth::Deep } }
     /// Does it conflict with a borrow of the same memory, which is for a `change`?
     pub(super) fn against(self, change: bool) -> bool { change || !matches!(self, Way::Peek | Way::Read | Way::Share | Way::Hold) }
 }
 /// A borrow: the number of its event, the place that is borrowed, for a change?, the place of the pointer. `two`: the change begins later, at `from`.
-struct Borrow { at: u32, of: u32, change: bool, two: bool, to: u32, from: u32 }
+struct Borrow { at: u32, /** The place is on the stack; and where it ends, if a borrow must not outlive that. */ own: bool, dead: u32, of: u32, change: bool, two: bool, to: u32, from: u32 }
 /// An access: the number of its event, the place, what it does, the borrow whose change begins with it, and the next one of the same root.
 struct Access { at: u32, of: u32, way: Way, by: u32, next: u32 }
 /// A step through a body.
-enum Step<'a> { Access(u32, Way), Event(&'a Ev), Loop, Back }
+enum Step<'a> { Access(u32, Way), Event(&'a Ev), Loop, Back, Dead(u32, u32) }
 
 /// Memory for the short look, by places.
 #[derive(Default)]
@@ -49,6 +52,8 @@ pub struct Look {
     accesses: Vec<Access>,
     borrows: Vec<Borrow>,
     loops: Vec<(u32, u32)>,
+    /// The ends of blocks: event, and which places are in them.
+    ends: Vec<(u32, u32, u32)>,
     /// The borrows that are in danger: their events, in order.
     pub danger: Vec<u32>,
 }
@@ -90,9 +95,10 @@ impl Maker<'_, '_> {
     pub(super) fn needed(&self, n: u32) -> (u32, bool) { if self.nodes[n as usize].over { let (base, read) = self.lent(n); (base, !read) } else { (n, false) } }
     /// Is the place `to`, to which a pointer goes, one for a change?
     pub(super) fn for_change(&self, to: u32) -> bool { let t = self.ty(to); self.pointer(t) && self.g.deref(t).0 == MUTREF }
+    fn drops(&self, n: u32) -> bool { let t = self.ty(n); t != NONE && t < LOCAL && self.g.needs_drop(t) }
     /// What the statement does to its place, if that matters to a borrow.
-    pub(super) fn way_of(x: &St) -> Option<Way> {
-        Some(match x.what { Do::Look => Way::Peek, Do::Copy => Way::Read, Do::Ref => Way::Share, Do::Mut if x.two => Way::Hold, Do::Mut => Way::Lend, Do::Set => Way::Set, Do::Move => Way::Move, _ => return None })
+    pub(super) fn way_of(&self, x: &St) -> Option<Way> {
+        Some(match x.what { Do::Look => Way::Peek, Do::Copy => Way::Read, Do::Ref => Way::Share, Do::Mut if x.two => Way::Hold, Do::Mut => Way::Lend, Do::Set => Way::Set, Do::Move => Way::Move, Do::Dead => if self.drops(x.node) { Way::Drop } else { Way::Dead }, _ => return None })
     }
 
     /// Can it be that something conflicts with a borrow while that is in use? If not, there is nothing more to do. Without a graph the trail itself is looked at.
@@ -117,7 +123,7 @@ impl Maker<'_, '_> {
         if let Some(gr) = gr {
             for (i, x) in gr.sts.iter().enumerate() {
                 let i = i as u32 + 1;
-                if x.what == Do::Note { f(self, i, Step::Event(&l[x.node as usize])); } else if let Some(way) = Self::way_of(x) { f(self, i, Step::Access(x.node, way)); }
+                if x.what == Do::Note { f(self, i, Step::Event(&l[x.node as usize])); } else if let Some(way) = self.way_of(x) { f(self, i, Step::Access(x.node, way)); }
             }
             return;
         }
@@ -141,6 +147,7 @@ impl Maker<'_, '_> {
                     act(self, e.ty, way);
                     f(self, i, Step::Event(e));
                 }
+                K::Dead => f(self, i, Step::Dead(e.node, e.ty)),
                 K::Loop => f(self, i, Step::Loop),
                 K::Back => f(self, i, Step::Back),
                 K::Give | K::Lend | K::Call | K::Told | K::Item => f(self, i, Step::Event(e)),
@@ -173,14 +180,14 @@ impl Maker<'_, '_> {
         let mut held = false;
         let mut caught = vec![];
         let borrow = |me: &Self, i: u32, e: &Ev, two: bool, k: &mut Look| {
-            if let Some((of, to)) = me.made_by(e) { k.borrows.push(Borrow { at: i, of, change: me.for_change(to), two, to, from: i + 1 }); }
+            if let Some((of, to)) = me.made_by(e) { k.borrows.push(Borrow { at: i, own: me.on_stack(of), dead: ALWAYS - 1, of, change: me.for_change(to), two, to, from: i + 1 }); }
         };
         if let Some(gr) = gr {
             for (i, x) in gr.sts.iter().enumerate() {
                 if x.clo && matches!(x.what, Do::Ref | Do::Mut) { caught.push((x.node, x.what == Do::Mut)); }
                 if x.what != Do::Note { continue; }
                 let e = &l[x.node as usize];
-                if e.k == K::ClosureEnd { for (of, change) in caught.drain(..) { if !self.forgotten(of) { k.borrows.push(Borrow { at: i as u32 + 1, of, change, two: false, to: e.node, from: i as u32 + 2 }); } } }
+                if e.k == K::ClosureEnd { for (of, change) in caught.drain(..) { if !self.forgotten(of) { k.borrows.push(Borrow { at: i as u32 + 1, own: self.on_stack(of), dead: ALWAYS - 1, of, change, two: false, to: e.node, from: i as u32 + 2 }); } } }
                 borrow(self, i as u32 + 1, e, i > 0 && gr.sts[i - 1].two, k);
             }
         } else {
@@ -194,6 +201,7 @@ impl Maker<'_, '_> {
         }
         if k.borrows.is_empty() { return false; }
         k.accesses.clear();
+        k.ends.clear();
         k.loops.clear();
         k.list.clear();
         k.list.resize(self.nodes.len(), NONE);
@@ -207,6 +215,7 @@ impl Maker<'_, '_> {
         self.walk(l, gr, |me, i, s| match s {
             Step::Loop => { open.push(k.loops.len()); k.loops.push((i, NONE)) }
             Step::Back => if let Some(o) = open.pop() { k.loops[o].1 = i; },
+            Step::Dead(from, to) => k.ends.push((i, from, to)),
             Step::Access(n, way) => if k.list[me.root(n) as usize] != NONE { k.add(i, me.root(n), n, way, NONE); },
             Step::Event(e) => {
                 if !wait.is_empty() {
@@ -222,8 +231,13 @@ impl Maker<'_, '_> {
             }
         });
         for l in &mut k.loops { if l.1 == NONE { l.1 = ALWAYS; } }
-        let Look { borrows, accesses, list, loops, .. } = &mut *k;
-        borrows.retain(|b| {
+        let Look { borrows, accesses, list, loops, ends, .. } = &mut *k;
+        borrows.retain_mut(|b| {
+            if b.own {
+                let of = self.root(b.of);
+                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| e.1 <= of && of < e.2) { b.dead = e.0; }
+                return true;
+            }
             let round = loops.iter().any(|l| l.0 < b.at && b.at < l.1);
             let mut at = list[self.root(b.of) as usize];
             while let Some(a) = accesses.get(at as usize) {
@@ -284,9 +298,17 @@ impl Maker<'_, '_> {
                 k.first[t] = k.first[t].min(i);
                 k.last[t] = i;
             };
-            match s { Step::Access(n, _) => see(n), Step::Event(e) => me.names(e, &mut see), _ => {} }
+            match s { Step::Access(_, Way::Dead | Way::Drop) => {} Step::Access(n, _) => see(n), Step::Event(e) => me.names(e, &mut see), _ => {} }
         });
         if always != NONE { let t = k.find(always) as usize; (k.first[t], k.last[t]) = (0, ALWAYS); }
+    }
+    /// Is the place in a variable, not behind a pointer? A borrow must not outlive it then.
+    fn on_stack(&self, mut n: u32) -> bool {
+        while self.nodes[n as usize].par != NONE {
+            if self.nodes[n as usize].el == El::Deref { return false; }
+            n = self.nodes[n as usize].par;
+        }
+        matches!(self.nodes[n as usize].el, El::Var(_) | El::Value)
     }
     /// Is there a closure or a parameter in the type of the place, in which borrows may be?
     fn open(&self, n: u32) -> bool { n != NONE && self.fx.tl.clos != 0 && self.about(self.ty(n)) & OPEN != 0 }
@@ -298,6 +320,7 @@ impl Maker<'_, '_> {
             let b = &k.borrows[i];
             let (mut from, mut end) = (b.at + 1, k.last[t]);
             for l in &k.loops { if l.0 < b.at && b.at < l.1 && k.first[t] <= l.0 { (from, end) = (from.min(l.0), end.max(l.1)); } }
+            if b.own && end > b.dead { k.danger.push(b.at); continue; }
             let mut at = k.list[self.root(b.of) as usize];
             while let Some(a) = k.accesses.get(at as usize) {
                 if a.at > end { break; }

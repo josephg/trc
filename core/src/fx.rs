@@ -5869,7 +5869,7 @@ impl<'g> Fx<'g> {
         self.newvar(true)
     }
     fn ret_(&mut self, e: E) {
-        if self.tl_on { self.tl_coerce(self.ret); self.tl.give(NONE); self.tl.put(trail::K::Stop, 0, self.p.max(1) - 1, 0, 0); }
+        if self.tl_on { self.tl_coerce(self.ret); self.tl.give(NONE); self.tl.put(trail::K::Stop, 1, self.p.max(1) - 1, 0, 0); }
         if self.coro.out != NONE { return self.ready(coro::DONE, Some(e)); }
         let rt = self.ret;
         let e = self.coerce(e, rt);
@@ -7222,7 +7222,7 @@ impl<'g> Fx<'g> {
         self.e2(op::WADD, t::CHAR, n, gap)
     }
     fn need_int_or_char(&mut self, t: Ty) { if self.sh(t) != t::CHAR { self.need_num(t, false); } }
-    pub fn pop_scope(&mut self, mark: usize) { if self.coro.out != NONE { self.scope_ends(mark); } while self.undo.len() > mark { let (s, o) = self.undo.pop().unwrap(); self.scope[s as usize] = o; } }
+    pub fn pop_scope(&mut self, mark: usize) { if self.coro.out != NONE { self.scope_ends(mark); } if self.tl_on && self.undo.len() > mark { self.tl_dead(mark); } while self.undo.len() > mark { let (s, o) = self.undo.pop().unwrap(); self.scope[s as usize] = o; } }
     #[cold]
     fn name_local(&mut self, v: V) {
         let l = match v { Var(l) => l as usize, L(r, _) | M(r, _) if rk(r) == ADDR => ri(r), _ => return };
