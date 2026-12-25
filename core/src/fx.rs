@@ -1242,15 +1242,20 @@ impl<'g> Fx<'g> {
         g.flats.lock().unwrap().extend(l.iter().filter(|b| b.args & LOCAL == 0 && !g.hasp(b.args)).map(|b| (q, *b)));
     }
     /// Adds a bound to those in scope, with the supertraits it implies.
-    pub fn assume(&mut self, b: Bound) {
+    pub fn assume(&mut self, b: Bound) { if let Some(b) = self.assume_only(b) { self.assume_implied(b); } }
+    /// The bound itself, if it is new, without what follows from it.
+    fn assume_only(&mut self, b: Bound) -> Option<Bound> {
         if b.tr & BIND == 0 && b.args & LOCAL == 0 && self.g.hasj(b.args) { self.assume_first(b); }
         let b = Bound { tr: b.tr, args: self.nz(b.args) };
-        if self.env.contains(&b) { return; }
+        if self.env.contains(&b) { return None; }
         self.used = true;
         if self.said || !self.saids.is_empty() { let n = self.env.len() as u32; while self.saids.last().is_some_and(|x| *x >= n) { self.saids.pop(); } if self.said { self.saids.push(n); } }
         self.env.push(b);
         // What an associated type is may say more about the bounds before, as in `trait A: B<Self::T>` with `X: A<T = u8>`.
-        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if a & LOCAL == 0 && self.g.hasj(a) { self.env[i].args = self.nz(a); } } return; }
+        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if a & LOCAL == 0 && self.g.hasj(a) { self.env[i].args = self.nz(a); } } return None; }
+        Some(b)
+    }
+    fn assume_implied(&mut self, b: Bound) {
         let g = self.g;
         let t = g.traits[b.tr as usize];
         if b.args & LOCAL != 0 { return self.assume_more(b); }
@@ -1269,8 +1274,13 @@ impl<'g> Fx<'g> {
     /// Those about associated types come after the ones that say what these are.
     pub fn assume_all(&mut self, l: &[Bound]) {
         let g = self.g;
-        // What an associated type is comes first: supertraits may name it.
-        for bind in [true, false] { for b in l { if (b.tr & BIND != 0) == bind && !g.hasj(b.args) { self.assume(*b); } } }
+        let plain = || l.iter().filter(|b| !g.hasj(b.args));
+        if plain().any(|b| b.tr & BIND != 0) {
+            // What an associated type is comes first: supertraits may name it. Then all bounds, before what follows from them: that of `T: Foo<Iter = J>` may need `J: It`.
+            for b in plain().filter(|b| b.tr & BIND != 0) { self.assume(*b); }
+            let new: Vec<Bound> = plain().filter(|b| b.tr & BIND == 0).filter_map(|b| self.assume_only(*b)).collect();
+            for b in new { self.assume_implied(b); }
+        } else { for b in plain() { self.assume(*b); } }
         let mut left: Vec<Bound> = l.iter().copied().filter(|b| g.hasj(b.args)).collect();
         let mut again = true;
         while !left.is_empty() {

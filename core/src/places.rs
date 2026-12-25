@@ -145,6 +145,9 @@ pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
 /// What `Location::caller` returns for that at `q`.
 #[cold]
 pub fn caller(g: &G, q: u32) -> u32 { let (bytes, file) = location(g, q); g.obj(Obj { unset: vec![], bytes, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false, val: false }) }
+/// What `__dso_handle` stands for: one for all, kept among the paths, of which none has such a number.
+#[cold]
+pub fn dso_handle(g: &G) -> u32 { *g.paths.lock().unwrap().entry(1 << 32).or_insert_with(|| g.made([crate::pre::PATH, 1, 0, 0]).unwrap_or_else(|| text(g, vec![0; 8]))) }
 fn text(g: &G, bytes: Vec<u8>) -> u32 { g.new_obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }) }
 /// What wasm has in place of the table, where no program sees its return address: an object with the place of instruction `i`, and unless that is a call what it says when
 /// it panics: the text, its length, and in the upper bits the type of the operands in it, 0 if there are none. A routine that is called for the instruction has two such messages: also

@@ -1,4 +1,5 @@
 // `f16` and `f128`: literals, arithmetic, comparisons, casts, constants, patterns, layout, calls, methods; bits as rustc's program has them.
+// other bytes without images: `f128::floor` calls `floorf128` of a crate that is made after core, so its image has the longer form of the call.
 #![feature(f16, f128, core_intrinsics, core_float_math)] #![allow(internal_features)]
 use std::hint::black_box as bb;
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Default)] struct P { a: u8, h: f16, q: f128, b: f16 }

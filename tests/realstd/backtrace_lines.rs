@@ -271,7 +271,7 @@ fn show(text: &str) {
         let Some(place) = lines.next_if(|l| l.starts_with("at ")) else { continue };
         let place = place.rsplit_once("library/").or(place.rsplit_once('/')).map_or(place, |x| x.1);
         // What rustc's std is compiled with leaves these out.
-        if ["do_panic", "assert_failed_inner", "slice_error_fail_rt"].iter().any(|x| name.contains(x)) { continue; }
+        if ["do_panic", "assert_failed_inner", "slice_error_fail_rt"].iter().any(|x| name.contains(x)) || name == "core::fmt::write" { continue; }
         println!("  {name} at {place}");
         // Behind this is what a short backtrace leaves out.
         if name.ends_with("::main") || name.contains("__rust_begin_short_backtrace") { break; }
