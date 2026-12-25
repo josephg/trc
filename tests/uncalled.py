@@ -41,6 +41,7 @@ PROGRAMS = {
     "a method": ('struct S; impl S { fn no() { println!("MARK"); } } fn main() { let _ = S; println!("1"); }', [], False),
     "with an opaque type": ('async fn no() -> u8 { println!("MARK"); 1 } fn also() -> impl Sized { println!("MARK"); 1 } fn main() { println!("1"); }', [], False),
     "by a pointer": ('fn no() { println!("MARK"); } static F: [fn(); 1] = [no]; fn main() { F[0]() }', [], True),
+    "by a pointer in a constant, by one that nobody calls": ('trait Op { fn op(&self); } impl<F: Fn()> Op for F { fn op(&self) { self() } } fn no() { println!("MARK"); } fn also() { (no as fn()).op() } fn main() { println!("1"); }', [], False),
     "by a macro": ('macro_rules! m { () => { no() } } fn no() { println!("MARK"); } fn main() { m!() }', [], True),
     "by a macro of another crate": ('far::call_it!(); fn deep() { println!("MARK"); } fn no() { deep() } fn main() { far::calls!() }', ["far"], True),
     "from outside": ('#[unsafe(no_mangle)] extern "C" fn no() { println!("MARK"); } fn main() { println!("1"); }', [], True),

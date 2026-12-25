@@ -555,7 +555,9 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let mut oaddr = vec![0u64; g.objs.len()];
     let ob = |i: usize| g.ob(i);
     let cstart = at;
-    for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
+    // Code that only fns nobody calls take the address of is not there.
+    let there = |t: u32| if t & RINST == 0 { fnpos[t as usize] != (LATE, UNMADE) } else { ipos[(t & (RINST - 1)) as usize] != u32::MAX };
+    for x in fnobjs.iter() { if there(x.1) { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
     let same = twins(g, (first..lit).chain(lits.iter().copied()));
     for x in &same { oaddr[x.0] = 1; }
     // Those have their place at the start of the data.
