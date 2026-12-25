@@ -1597,10 +1597,10 @@ impl G {
     }
     /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold. `env`: bounds in scope.
     #[cold]
-    fn bind_rest(&self, l: &[Bound], b: &mut [Ty], env: &[Bound]) -> bool {
+    fn bind_rest(&self, l: &[Bound], b: &mut [Ty], env: &[Bound], depth: u32) -> bool {
         while b.contains(&NONE) {
             let n = b.iter().filter(|x| **x == NONE).count();
-            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.output_of(x.tr & !BIND, self.subst(a, b), env) else { return false }; if !self.mat(t, r, b) { return false; } } } }
+            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.output_of(x.tr & !BIND, self.subst(a, b), env) else { return false }; let r = if self.hasj(r) && depth < 32 { self.led(r, env, depth) } else { r }; if !self.mat(t, r, b) { return false; } } } }
             if n == b.iter().filter(|x| **x == NONE).count() { return false; }
         }
         true
@@ -1664,7 +1664,7 @@ impl G {
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if im.par != 0 { return None; }
                 // Of impls only one holds for a type.
-                if !self.bind_rest(l, &mut b, env) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth)) { continue; }
+                if !self.bind_rest(l, &mut b, env, depth) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth)) { continue; }
                 if r.im != 0 { return None; }
                 (r.im, r.iargs) = (c, self.intern_tuple(&b));
             }
@@ -1770,10 +1770,21 @@ impl G {
             while let Some((_, im)) = l.next(self) {
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
-                if self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(l, &mut b, env)) && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
+                if self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(l, &mut b, env, depth)) && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
             }
             false
         })
+    }
+    /// What associated type `t`, which has parameters in it, is by `env` and the impls that fit.
+    #[cold]
+    fn led(&self, mut t: Ty, env: &[Bound], depth: u32) -> Ty {
+        for depth in depth..32 {
+            t = self.told(t, env);
+            let (0, Tk::Proj(it, a)) = (mods(t), self.tys[(t & BASE) as usize]) else { break };
+            let Some(y) = self.type_by_impl(it, a, env, depth + 1) else { break };
+            t = y;
+        }
+        t
     }
     /// Is associated type `x`, which has parameters in it, `t` by the impls that fit?
     #[cold]
@@ -1836,7 +1847,7 @@ impl G {
                 if !self.matr(im.args, t, &mut b, im.rlx) { c = im.next; continue; }
                 // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer would be kept. `Fx` does it, see `LEFT`.
                 if !im.neg && l.iter().any(|x| matches!(x.tr & !BIND, FNONCE..=FN) || x.tr == BIND | OUTPUT) && b.iter().any(|t| *t != NONE && self.unread(*t)) { LEFT.with_borrow_mut(|l| if !l.contains(&(tr, t)) { l.push((tr, t)); }); r = 2; }
-                else if !b.contains(&NONE) || self.bind_rest(l, &mut b, env) {
+                else if !b.contains(&NONE) || self.bind_rest(l, &mut b, env, 0) {
                     let x = if im.neg { 0 } else { l.iter().map(|x| { let a = self.subst(x.args, &b); if self.is_auto(x.tr) { self.auto(x.tr, a, env, caps, seen) } else if a & LOCAL != 0 { 1 } else { self.follows(x.tr, a, env, 0) as u8 * 2 } }).min().unwrap_or(2) };
                     // One that says no is not outdone by another.
                     if im.neg { return 0; }
@@ -1953,7 +1964,7 @@ impl G {
         let mut b = vec![NONE; im.np as usize];
         // An associated type, also one in the header, is there only if the other bounds hold.
         let holds = |b: &[Ty], assoc: bool| self.bounds.slice(im.b0 as usize, im.nb as usize).iter().filter(|x| self.hasj(x.args) == assoc).all(|x| self.holds(x.tr, self.subst(x.args, b), depth + 1));
-        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[])) && (!self.hasj(im.args) || holds(&b, false) && (!self.nested(im.args, 1) || holds(&b, true)) && self.subst(im.args, &b) == args) && holds(&b, false) && holds(&b, true)).then_some(b)
+        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[], depth)) && (!self.hasj(im.args) || holds(&b, false) && (!self.nested(im.args, 1) || holds(&b, true)) && self.subst(im.args, &b) == args) && holds(&b, false) && holds(&b, true)).then_some(b)
     }
     /// Does impl `c` specialize impl `p` (numbers + 1)?
     #[cold]

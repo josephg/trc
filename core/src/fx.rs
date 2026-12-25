@@ -6404,7 +6404,19 @@ impl<'g> Fx<'g> {
     }
     /// The arms so far are a `Box<u8>` and `e` is a `Box<dyn Debug>`: they are to become one, too. The body is read once more with that as what is wanted, see `late_cast`.
     #[inline]
-    fn widen(&mut self, m: &mut Merge, e: &E) { let (w, f) = (self.sh(m.ty), self.sh(e.ty())); if w != f && mods(f) == 0 && self.of_unsized(f) && !self.of_unsized(w) && self.adt_of(f).is_some() && self.adt_of(f) == self.adt_of(w) { self.widen_to(m, w, f); } }
+    fn widen(&mut self, m: &mut Merge, e: &E) {
+        let (w, f) = (self.sh(m.ty), self.sh(e.ty()));
+        if w == f || mods(f) != 0 { return; }
+        // What they are pointers to, also within a `Pin`.
+        let (mut x, mut y) = (w, f);
+        while let (0, 0, Some(a), Some(b)) = (mods(x), mods(y), self.adt_of(x), self.adt_of(y)) {
+            let (Lt::App(_, s, _), Lt::App(_, r, _)) = (self.lk(x), self.lk(y)) else { break };
+            if a != b { break; }
+            (x, y) = (self.telem(x, s, 0), self.telem(y, r, 0));
+            (x, y) = (self.sh(x), self.sh(y));
+        }
+        if y != f && self.unsized_(y) && !self.unsized_(x) && !self.is_var(x) { self.widen_to(m, w, f); }
+    }
     #[cold]
     #[inline(never)]
     fn widen_to(&mut self, m: &mut Merge, w: Ty, f: Ty) {
