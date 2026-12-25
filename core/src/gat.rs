@@ -19,6 +19,8 @@ impl Fx<'_> {
         if turbo { self.p += 1; }
         let old = self.binds.len();
         let at = self.p;
+        // Of `T::Item<'a>` only what is in its own list has slots.
+        if std::mem::take(&mut self.slo.own_args) { self.marking = true; }
         let mut l = if self.at_lt(0) { self.argof = 0; self.targ_list() } else { vec![] };
         if self.binds.len() != old { fail(tk, "associated item constraints are not allowed here"); }
         // `T::Item::new()`: they are found out, as those of `Vec::new()`.

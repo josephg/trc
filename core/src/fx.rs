@@ -1396,6 +1396,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn assoc_ty(&mut self, ty: Ty, sym: u32, kwself: bool, tk: u32) -> Ty {
         let ty = self.sh(ty);
+        let marking = std::mem::take(&mut self.slo.own_args);
         let mut l: Vec<(u32, Ty)> = vec![];
         if self.dfl.0 != 0 { self.in_default(ty, sym, tk, &mut l); }
         if kwself && self.own != NONE {
@@ -1406,6 +1407,7 @@ impl<'g> Fx<'g> {
             if self.inbody { for i in 0..self.env.len() { let b = self.env[i]; if b.tr & BIND == 0 && self.trself(b.tr, b.args) == ty { let e = self.g.names.get(TROWN | b.tr, sym).ty; if e != 0 { l.push((di(e) as u32, b.args)); } } } } else { self.anylf = false; self.scan(ty, sym, &mut l); if self.anylf { self.anylf = false; fail(tk, "cannot use the associated type of a trait with uninferred generic parameters"); } }
         }
         l.sort_unstable(); l.dedup();
+        self.slo.own_args = marking;
         match l[..] { [(it, a)] => { let a = self.own_args(it, a, tk); self.proj(it, a, tk) } [] => fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.tn(ty))), _ => fail(tk, format!("ambiguous associated type `{}` in bounds of `{}`", self.g.name(sym), self.tn(ty))) }
     }
     /// `T::sym` in the default of a type parameter: `T` stands for `ty` already, but its bounds are those in the list that the default is in, or in the `where` behind that.
@@ -8571,10 +8573,10 @@ impl<'g> Fx<'g> {
                 self.open_lt();
                 let at = std::mem::take(&mut self.impls);
                 let q = self.p;
-                self.marking = false;
+                let marking = std::mem::take(&mut self.marking);
                 let me = self.ty_unsized();
                 let own = self.just_self(q);
-                let r = if self.eat(kw(s::AS)) { let n = self.binds.len(); let b = self.trait_ref(me); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.item_ty(b, n, self.p - 1) } else { self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.assoc_ty(me, n, own, self.p - 1) };
+                let r = if self.eat(kw(s::AS)) { let n = self.binds.len(); let b = self.trait_ref(me); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.slo.own_args = marking; self.item_ty(b, n, self.p - 1) } else { self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.slo.own_args = marking; self.assoc_ty(me, n, own, self.p - 1) };
                 if self.t() == k::PATH { self.err("ambiguous associated type"); }
                 r
             }
@@ -8619,7 +8621,7 @@ impl<'g> Fx<'g> {
                     }
                 } else {
                     let me = if sym == s::SELFTY && self.self_ty != NONE { Some(self.self_ty) } else { self.psc.iter().rev().find(|x| x.0 == sym && x.2 == 0).map(|x| x.1) };
-                    if let Some(me) = me { self.marking = false; self.p += 1; let n = self.ident(); let r = self.assoc_ty(me, n, sym == s::SELFTY, self.p - 1); if self.t() == k::PATH { self.err("ambiguous associated type"); } return r; }
+                    if let Some(me) = me { self.slo.own_args = std::mem::take(&mut self.marking); self.p += 1; let n = self.ident(); let r = self.assoc_ty(me, n, sym == s::SELFTY, self.p - 1); if self.t() == k::PATH { self.err("ambiguous associated type"); } return r; }
                 }
                 if sym == s::DYN && self.ident_dyn(start) { self.p = start; let near = matches!(self.g.tok(start - 1) & 63, k::AND | k::ANDAND | k::LIFE) || self.g.tok(start - 1) == kw(s::MUT); return self.dyn_ty(near); }
                 let cur = self.tpath(t);

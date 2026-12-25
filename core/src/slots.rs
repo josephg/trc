@@ -38,12 +38,12 @@ pub struct Binder {
 }
 impl Binder { fn to_arg(&mut self, i: u32) { (self.arg, self.base, self.off) = (i, self.base + self.off, 0); } }
 pub const ARGS: u8 = 1;
-const OUT: u8 = 2;
+pub const OUT: u8 = 2;
 /// The argument, the slot in it, the lifetime.
 pub type Marks = Vec<(u32, u32, u32)>;
 /// The state of the reader; `binders` is empty outside of such types.
 #[derive(Default)]
-pub struct Slots { pub binders: Vec<Binder>, /** `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of its lifetimes. */ near: Option<(u32, usize, u32)>, /** What lifetimes.rs reads. */ pub rec: Option<Box<Record>>, /** The alias that the path before the cursor names. */ pub alias: Option<usize> }
+pub struct Slots { /** The list of an associated type that may come next is read with `marking`. */ pub own_args: bool, /** Behind the last `+ 'a`. */ bound_at: u32, pub binders: Vec<Binder>, /** `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of its lifetimes. */ near: Option<(u32, usize, u32)>, /** What lifetimes.rs reads. */ pub rec: Option<Box<Record>>, /** The alias that the path before the cursor names. */ pub alias: Option<usize> }
 
 /// Goes over the slots of a type, to say which are bound. `up`: the same for what it is in; `base`: how many slots came before this argument.
 #[derive(Default)]
@@ -128,12 +128,23 @@ impl G {
             Tk::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => Open { n: 0, parts: vec![e], open: false },
             Tk::Dyn(d, e, _) => Open { n: 1 + self.object_lifes(d), parts: vec![e], open: false },
-            // `impl Trait`: one for all that it captures, and one for the lifetimes in its associated types.
-            Tk::Proj(it, a) if self.opaque(it) => Open { n: 2, parts: if a == t::UNIT { vec![] } else { self.tuple_of(a).to_vec() }, open: false },
-            Tk::Param(_) | Tk::Proj(..) => open(true),
+            // `impl Trait`: one for all that it captures, and those in its associated types, or one if there are none.
+            Tk::Proj(it, a) if self.opaque(it) => Open { n: 1 + self.item_types(it).map(|x| self.life_slots(x.1)).sum::<u32>().max(1), parts: if a == t::UNIT { vec![] } else { self.tuple_of(a).to_vec() }, open: false },
+            // `T::Item<'a>` holds what its own lifetimes say, whatever it is.
+            Tk::Proj(it, _) => Open { n: self.own_life_count(it), parts: vec![], open: true },
+            Tk::Param(_) => open(true),
             _ => open(false),
         }
     }
+    /// What the `impl Trait` numbered `it` says that associated types are, as `impl Iterator<Item = T>`.
+    pub fn item_types(&self, it: u32) -> impl Iterator<Item = (u32, Ty)> + '_ {
+        let x = &self.atys[it as usize];
+        self.bounds.slice(x.b0 as usize, x.nb as usize).iter().filter(|b| b.tr & BIND != 0).map(|b| (b.tr & !BIND, self.tuple_of(b.args)[1]))
+    }
+    /// How many lifetimes the associated type `it` has as parameters.
+    pub fn own_life_count(&self, it: u32) -> u32 { let lt = self.own_life_list(it); if lt == 0 { 0 } else { self.lifes_of(lt).len() as u32 } }
+    /// Where the `<` of its list is, or 0: `AType::gt` tells only of one with types in it.
+    pub fn own_life_list(&self, it: u32) -> u32 { let x = &self.atys[it as usize]; if self.opaque(it) || x.name == s::IMPL || x.tok == 0 { 0 } else { super::lifetimes::own_list(self, x.tok) } }
     fn adt_lifes(&self, a: u32) -> u32 { let lt = self.adts[a as usize].lt; if lt == 0 { 0 } else { self.lifes_of(lt).len() as u32 } }
     fn object_lifes(&self, d: u32) -> u32 { let tr = self.shape(d).0; if tr == NONE { 0 } else { self.lifes_of(self.traits[tr as usize].lt).len() as u32 } }
     /// The mark `m` of a pointer or an object with the content `old`, for `new` where types have come in for parameters: what is behind them has other places now.
@@ -227,9 +238,11 @@ impl Fx<'_> {
         if let Some((_, k, i)) = near { self.mark_own(Some((k, i))); }
     }
     /// The object that is being read lives as long as this lifetime.
-    fn mark_own(&mut self, by: Option<(usize, u32)>) {
-        let d = self.slo.binders.len() - 1;
-        for k in self.slo.binders[d].first..d {
+    fn mark_own(&mut self, by: Option<(usize, u32)>) { self.mark_object(self.slo.binders.len() - 1, by) }
+    /// The same for one that begins at the cursor of binder `d - 1`.
+    fn mark_object(&mut self, d: usize, by: Option<(usize, u32)>) {
+        let first = self.slo.binders[d.min(self.slo.binders.len() - 1)].first;
+        for k in first..d {
             let at = self.slot_in(k, d);
             self.slo.binders[k].marks.retain(|m| (m.0, m.1) != at);
             if let Some((_, i)) = by.filter(|b| b.0 == k) { self.slo.binders[k].marks.push((at.0, at.1, i)); }
@@ -318,11 +331,18 @@ impl Fx<'_> {
         let name = self.g.tok(self.p - 1) >> 6;
         let r = self.bound_by(name);
         if self.slo.rec.is_some() { self.record_bound(r, name); }
+        self.slo.bound_at = self.p;
         self.mark_own(r);
     }
     /// Lifetimes that a path leaves out, of a type or trait with the parameters `lt`.
     #[cold]
     pub(super) fn slots_left_out(&mut self, lt: u32) { if lt != 0 { for _ in self.g.lifes_of(lt) { self.slot(s::UNDERSCORE); } } }
+    /// The associated type that `t` is, if it has lifetimes of its own and is not known here.
+    pub(super) fn gat(&self, t: Ty) -> Option<u32> {
+        if t >= LOCAL || mods(t) != 0 { return None; }
+        let Tk::Proj(it, _) = self.g.tys[t as usize] else { return None };
+        (self.g.own_life_count(it) != 0).then_some(it)
+    }
     /// Where the type at the cursor begins, for `slot_type`.
     #[cold]
     pub(super) fn slot_here(&mut self) -> (u32, Vec<usize>) { if self.slo.rec.is_some() { self.record_here(); } (self.slo.binders.last().unwrap().off, self.slo.binders.iter().map(|b| b.marks.len()).collect()) }
@@ -330,8 +350,14 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn slot_type(&mut self, at: (u32, Vec<usize>), t: Ty, plain: bool) {
         let n = self.life_slots(t);
+        let own = if n != 0 && !plain { self.gat(t) } else { None };
+        if let Some(it) = own { if self.slo.binders.last().unwrap().off < at.0 + n { self.slots_left_out(self.g.own_life_list(it)); } }
+        let whole = own.is_some() && self.slo.binders.last().unwrap().off == at.0 + n;
         if self.slo.rec.is_some() { self.record_type(t, n, plain); }
-        if !plain { for (b, n) in self.slo.binders.iter_mut().zip(at.1) { b.marks.truncate(n); } }
+        if !plain && !whole { for (b, n) in self.slo.binders.iter_mut().zip(at.1) { b.marks.truncate(n); } }
+        self.slo.binders.last_mut().unwrap().off = at.0;
+        // What the trait asks of all its types comes before what is around the object: in `Fn(&dyn Any)` it lives for ever.
+        if let Some(tr) = self.object_of(t) { if self.slo.bound_at != self.p && self.trait_lives(tr, 0) != 0 { self.mark_object(self.slo.binders.len(), None); } }
         self.slo.binders.last_mut().unwrap().off = at.0 + n;
     }
     /// The mark of a pointer to fn `f`, where the text does not give a type for it: the lifetimes of its signature that its own `<..>` has, or that are left out.
