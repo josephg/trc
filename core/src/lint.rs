@@ -335,14 +335,17 @@ pub fn start(g: &'static G, lib: bool) {
         if !n.contains("::") && ![RENAMED, REMOVED, OTHERS].iter().any(|l| among(l, &n)) && !NAMES.iter().any(|x| x.0 == n) { lint.found.get_mut().unwrap().push((0, l::unknown_lints, format!("unknown lint: `{n}`"))); }
     }
     // Of a crate that cargo has from elsewhere only what is forced can be told.
-    if said.cap == ALLOW { lint.want &= lint.forced; lint.on = lint.want != 0; return; }
-    if !said.levels.iter().any(|x| x.0 >= WARN) && SEEN.load(Relaxed) == 0 && !said.all { return; }
+    // Cargo forces this one for most crates. It needs nothing of what the others do. Nor does the other: only the bodies of unsafe fns are asked.
+    let only = 1u128 << l::unused_crate_dependencies;
+    let few = only | 1u128 << l::unsafe_op_in_unsafe_fn;
+    if said.cap == ALLOW { lint.want &= lint.forced; lint.on = lint.want & !few != 0; if lint.want & only != 0 { unused_crates(g); } return; }
+    if !said.levels.iter().any(|x| x.0 >= WARN && x.1.replace('-', "_") != "unused_crate_dependencies") && SEEN.load(Relaxed) == 0 && !said.all { lint.want &= only; if lint.want != 0 { unused_crates(g); } return; }
     if said.all { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { lint.want |= 1u128 << i; } } }
     lint.looked = true;
     let l = levels(g, false);
     for r in &l { lint.wanted(r.lint, r.lvl); }
     lint.rules = Mutex::new(l);
-    lint.on = lint.want != 0;
+    lint.on = lint.want & !few != 0;
     if lint.wants(l::unused_crate_dependencies) { unused_crates(g); }
 }
 /// Crates given with `--extern nounused:NAME=FILE`: that nothing names them is no lint.
@@ -545,7 +548,7 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     if !lint.on && found.is_empty() && turned.is_empty() { return vec![]; }
     let mut rules = lint.rules.lock().unwrap();
     // What is denied without being asked for may be all that was found: then the levels matter only now.
-    if !lint.on { rules.extend(levels(g, false)); }
+    if !lint.on && !lint.looked { rules.extend(levels(g, false)); }
     rules.extend(levels(g, true));
     if lint.on { asked(g, &rules, &mut found); }
     // Mostly not what a macro of another crate writes; `deprecated` counts there, too.
@@ -558,12 +561,20 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     let named = |l: u8, msg: String| format!("{msg} [{}]", NAMES[l as usize].0);
     // Where a level is said nowhere the usual one holds, and what warns then is only told if all is asked for.
     let level = |l: u8, tk: u32| {
+        if lint.forced >> l & 1 != 0 { return WARN; }
         let mut lvl = g.said(&rules, l, tk);
         let plain = lvl == 0;
         if plain { lvl = NAMES[l as usize].1; }
         if lvl == WARN && l != l::forbidden_lint_groups { let w = g.said(&rules, l::warnings, tk); if w != 0 { lvl = w; } else if plain && !lint.all { return ALLOW; } }
         lvl.min(if lint.cap == 0 { FORBID } else { lint.cap })
     };
+    if crate::opts::EXTERNS.load(Relaxed) && found.iter().any(|x| x.1 == l::unused_crate_dependencies) {
+        let names: Vec<String> = found.iter().filter(|x| x.1 == l::unused_crate_dependencies).filter_map(|x| x.2.split('`').nth(1)).map(|n| n.into()).collect();
+        let lvl = level(l::unused_crate_dependencies, g.crates.last().unwrap().tok);
+        let how = if lint.forced >> l::unused_crate_dependencies & 1 != 0 { "force-warn" } else { match lvl { WARN => "warn", DENY => "deny", _ => "forbid" } };
+        if lvl >= WARN { crate::opts::unused(how, &names); }
+        found.retain(|x| x.1 != l::unused_crate_dependencies);
+    }
     for (tk, l, msg) in found { let lvl = level(l, tk); if lvl >= WARN { r.push((CompileError { tok: tk, msg: named(l, msg), at: None }, lvl > WARN)); } }
     for (tk, l, msg, at) in std::mem::take(&mut *lint.placed.lock().unwrap()) { let lvl = level(l, tk); if lvl >= WARN { r.push((CompileError { tok: if at.is_some() { 0 } else { tk }, msg: named(l, msg), at }, lvl > WARN)); } }
     for (tk, l, at) in turned { let lvl = level(l, tk); if lvl >= WARN { r.push((CompileError { tok: 0, msg: named(l, "unicode codepoint changing visible direction of text present".into()), at: Some(at) }, lvl > WARN)); } }
