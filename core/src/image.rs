@@ -506,7 +506,8 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
     let size = h.size.saturating_add(h.tail);
     if left != size { return Err(bad("the file is damaged")); }
     let time = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
-    let sure = time == h.mtime;
+    // `cargo check` sets the time of a library back to when the call began that made it. Who damages a file makes it newer.
+    let sure = h.mtime.checked_sub(time).is_some_and(|d| d < 600_000_000_000);
     if sure { if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == h.sum) { return Ok(m.1.clone()); } }
     let map = map_shared(&file, 0, size as usize).map_err(io)?;
     if !sure && whole_sum(map) != h.sum { return Err(bad("the file is damaged")); }

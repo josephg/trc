@@ -20,7 +20,7 @@ Wishes of the user of 2026-12-25, in their order. What stands under "Thoughts" i
 
    *Now.* We have no separate linker: elf.rs, macho.rs and wasm.rs write the finished program from memory, on all threads (4 to 10 ms for real programs). objs.rs reads object files of C in static
    libraries (ELF x86-64, Mach-O arm64). We write no object files, so no `staticlib`, and no `cdylib` or `dylib` but for wasm. Libraries are images of our own form, not rustc's.
-   Kept code of dependencies: docs/research/cached-code.md.
+   Kept code of dependencies: docs/research/cached-code.md. Measured, with an order of steps: docs/research/builds.md.
 
    *Thoughts.* Keep the direct way as the default. Object files as a second output, in the usual formats and with the C ABI, for `staticlib`, `--emit=obj` and foreign linkers; LLVM bitcode
    and rustc's own rlibs are not worth it, as their form changes with each version. To look into for incremental builds: what macros made, kept by the hash of their input (half of the time of

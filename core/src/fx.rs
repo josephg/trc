@@ -8624,6 +8624,8 @@ impl<'g> Fx<'g> {
     fn leak(&self, fun: &mut Func, l: &[Ty]) {
         let g = self.g;
         let v = match fun.of_trait() { Some(t) => { let t = &g.traits[t as usize]; g.names.get(t.module, t.name).tvis } _ if fun.tr != 0 => return, _ if fun.self_ty != NONE => fun.vis, _ => g.names.get(fun.module, fun.name).vvis };
+        // As a module this would be one far behind the table.
+        assert!(v & LEAK == 0);
         if l.iter().chain([&fun.ret]).any(|t| g.hidden(*t, v).is_some()) { fun.vis |= LEAK; }
     }
     /// Appends the fn's own bounds to those of its impl.
