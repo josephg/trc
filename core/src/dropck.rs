@@ -144,11 +144,12 @@ impl Bits {
 }
 impl Maker<'_, '_> {
     /// The statements where a drop uses lifetimes: at the end of a variable and where it gets another value, if it may have one then. In order.
-    pub(super) fn drop_points(&mut self, gr: &Graph) -> Vec<u32> {
+    /// And the blocks at the end of which one has none, but where they lead to it may have one, by another way: block and variable.
+    pub(super) fn drop_points(&mut self, gr: &Graph) -> (Vec<u32>, Vec<(u32, u32)>) {
         let mut roots: Vec<u32> = vec![];
         for x in &gr.sts { if matches!(x.what, Do::Dead | Do::Set) && self.nodes[x.node as usize].par == NONE && !roots.contains(&x.node) { roots.push(x.node); } }
         roots.retain(|n| self.drop_uses(*n));
-        if roots.is_empty() { return vec![]; }
+        if roots.is_empty() { return Default::default(); }
         let mut n = 0;
         let of = self.nodes.iter().map(|x| if roots.contains(&x.root) { n += 1; n - 1 } else { NONE }).collect();
         let bits = Bits { of, words: (n as usize).div_ceil(64) };
@@ -157,13 +158,24 @@ impl Maker<'_, '_> {
         for r in &roots { if self.nodes[*r as usize].own != gr.id || self.fx.tl.params.iter().any(|p| self.root(p.1) == *r) || !gr.sts.iter().any(|x| x.node == *r && matches!(x.what, Do::Let | Do::Live)) { self.within(*r, &mut |n| bits.put(n, true, &mut start)); } }
         let mut f = std::mem::take(&mut self.flow);
         let mut l = vec![];
-        self.flow_from(&mut f, gr, bits.words, &start, |x, now| {
+        let step = |x: &St, now: &mut [u64]| {
             let on = match x.what { Do::Let | Do::Set => true, Do::Live | Do::Dead => false, Do::Move if self.owned(x.node) => false, _ => return };
             self.within(x.node, &mut |n| bits.put(n, on, now));
-        }, |i, x, now| if matches!(x.what, Do::Dead | Do::Set) && self.nodes[x.node as usize].par == NONE && self.valued(x.node, &bits, now) { l.push(i); });
+        };
+        self.flow_from(&mut f, gr, bits.words, &start, step, |i, x, now| if matches!(x.what, Do::Dead | Do::Set) && self.nodes[x.node as usize].par == NONE && self.valued(x.node, &bits, now) { l.push(i); });
+        let (w, mut gone, mut ends) = (bits.words, vec![], (NONE, vec![]));
+        for &(from, to) in &gr.edges {
+            if !gr.blocks[from as usize].seen || !gr.blocks[to as usize].seen { continue; }
+            if ends.0 != from {
+                ends = (from, f.states[from as usize * w..][..w].to_vec());
+                for x in self.of_block(gr, from as usize) { step(x, &mut ends.1); }
+            }
+            let there = &f.states[to as usize * w..][..w];
+            for r in &roots { if !bits.has(*r, &ends.1) && bits.has(*r, there) && !gone.contains(&(from, *r)) { gone.push((from, *r)); } }
+        }
         self.flow = f;
         l.sort();
-        l
+        (l, gone)
     }
     /// May there be something in `n` that a drop has to do with? Of what has moved in part, only the places that are named.
     fn valued(&self, n: u32, bits: &Bits, now: &[u64]) -> bool {

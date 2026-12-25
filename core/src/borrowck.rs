@@ -369,7 +369,7 @@ impl Maker<'_, '_> {
             }
         }
     }
-    fn of_block<'a>(&self, gr: &'a Graph, i: usize) -> &'a [St] {
+    pub(super) fn of_block<'a>(&self, gr: &'a Graph, i: usize) -> &'a [St] {
         let b = gr.blocks[i];
         &gr.sts[b.start as usize..(b.end.max(b.start) as usize).min(gr.sts.len())]
     }

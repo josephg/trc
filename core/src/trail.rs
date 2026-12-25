@@ -528,7 +528,8 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_index(&mut self, p: Option<Pend>, val: (u32, u32), was: Ty, ty: Ty, n: usize, lb: u32) {
         // Behind a `Deref` of the operand, which has no place, it was said already.
-        if p.is_none() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node)) { return; }
+        let inside = lb + 1..=lb + (self.g.tok(lb) >> 6);
+        if p.is_none() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node) && !inside.contains(&x.tk)) { return; }
         // What was read on the way to the brackets is said by the place itself.
         if p.is_some() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node)) { self.tl.pend = None; }
         self.tl.flush();

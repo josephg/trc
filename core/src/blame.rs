@@ -18,6 +18,8 @@ struct Writer {
     drop: Vec<u32>,
     /// The statements where that is, see `dropck.rs`.
     drops: Vec<u32>,
+    /// The places after which a variable has no value, while it may have one further on by another way.
+    gone: Vec<(u32, u32)>,
     /// The closures that are values here, and their variables.
     clos: Vec<(Ty, u32)>,
     loans: Vec<Loaned>,
@@ -183,8 +185,16 @@ impl Maker<'_, '_> {
         for r in 0..s.sig.as_ref().map_or(0, |s| s.n) { log.regions[r as usize].flags = (UNIVERSAL | FORWARD) as u32; }
         w.var.resize(self.nodes.len(), NONE);
         w.drop.resize(self.nodes.len(), NONE);
-        w.drops = self.drop_points(gr);
+        let (drops, gone) = self.drop_points(gr);
+        w.drops = drops;
+        if !gone.is_empty() {
+            for (i, b) in gr.order.iter().filter(|b| gr.blocks[**b as usize].seen).enumerate() {
+                for x in gone.iter().filter(|x| x.0 == *b) { w.gone.push((log.blocks[i + 1].at - 1, x.1)); }
+            }
+            w.gone.reverse();
+        }
         for (st, at) in Self::places(gr) {
+            while let Some((p, root)) = w.gone.pop_if(|x| x.0 < at) { if w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], p, true); } }
             let x = gr.sts[st as usize];
             if x.what != Do::Note {
                 let root = self.root(x.node);
@@ -212,6 +222,7 @@ impl Maker<'_, '_> {
                 self.mentioned(s, gr, w, log, root, at, n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))));
             }
         }
+        while let Some((p, root)) = w.gone.pop() { if w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], p, true); } }
     }
     /// The place that gets a value by the event.
     fn made_in(&self, e: &Ev) -> u32 { match e.k { K::Call => self.fx.tl.calls[e.node as usize].to, K::Told => NONE, _ => e.node } }
