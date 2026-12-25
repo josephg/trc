@@ -33,6 +33,14 @@ impl<'g> Fx<'g> {
         self.opat = 0;
         e
     }
+    /// The same for the operator of the trait `tr` at `at`, which these types may not have at all.
+    #[cold]
+    fn gated_op(&mut self, at: u32, tr: u32, a: Ty, b: Ty) {
+        let l = self.tuple(&[a, b]);
+        self.fuel = FUEL;
+        if !self.may(tr, l, 0) { fail(at, format!("there is no such operator for `{}` and `{}`", self.tn(a), self.tn(b))); }
+        self.gated("this operator");
+    }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty()) == Cls::Agg { match e.v() { M(..) | L(..) => { let e = self.temp(e); if let L(p, _) = e.v() { self.push_mem(p, e.ty()); } } _ => { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } } } else { self.push_arg(e); } }
     fn push_ref(&mut self, e: E) { let v = self.addr_of(e); if self.incl { self.note_ref(v, REF, e.ty()); } let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
@@ -43,8 +51,8 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_bin(&mut self, (tk, at): (u32, u32), l: E, r: E, t0: u32) -> E {
-        self.gated("this operator");
         let o = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+        if self.kctx { self.gated_op(at, self.lang(o[(tk - k::STAR) as usize]), l.ty(), r.ty()); }
         if let Some((l, r)) = self.lit_refs(tk, l, r) { return self.arith(tk, l, r, t0); }
         self.hzv(l.v(), t0);
         let r = if self.sh(r.ty()) == t::NEVER { let t = self.newvar(false); self.coerce(r, t).typed(t) } else { r };

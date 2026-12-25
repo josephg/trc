@@ -3806,6 +3806,7 @@ impl<'g> Fx<'g> {
     fn fcast(&mut self, e: E, from: Ty, to: Ty) -> E {
         if is_soft(from) || is_soft(to) { return self.soft_cast(e, from, to); }
         let (int, var) = (matches!(self.lk_any(from), Lt::IntVar), self.is_var(from));
+        if to == t::NEVER && (from == to || self.divs.iter().any(|d| self.sh(*d) == from)) { self.unify(from, to); return E::new(to, e.v()); }
         if !(int || var || is_int(from) || self.is_flo(from)) || !(is_int(to) || self.is_flo(to)) { return self.bad_cast(from, to); }
         if var { self.narrow_(from); self.later.push((from, self.p - 1, 1)); }
         let r = self.s(e);
@@ -8537,7 +8538,7 @@ impl<'g> Fx<'g> {
         fun.params = base as u32;
         let hid = |t: &Ty| t & LOCAL == 0 && g.gp(t & BASE) & 128 != 0;
         if hid(&fun.ret) || out[base..].iter().any(hid) { self.leak(fun, &out[base..]); }
-        if fun.body != 0 && self.t() & 63 != k::LC && self.t() != kw(s::WHERE) { if self.t() & 63 == k::IDENT && g.name(self.t() >> 6).starts_with("contract_") { self.gate("contracts_internals", "contract internal machinery"); } self.err("expected function body"); }
+        if fun.body != 0 && self.t() & 63 != k::LC && self.t() != kw(s::WHERE) { if self.t() & 63 == k::IDENT && g.name(self.t() >> 6).starts_with("contract_") { self.gate("contracts_internals", "contract internal machinery"); } if self.t() == k::LT && self.peek(2) == k::EQ { fail(self.p + 1, "associated item constraints are not allowed here"); } self.err("expected function body"); }
         if fun.body == 0 && fun.import == 0 && self.t() != k::SEMI && self.t() != kw(s::WHERE) { self.err("expected one of `;`, `where`, or `{`"); }
         if self.lf == 2 && fun.has_self && g.tok(fun.sig + 1) == k::AND { self.lf = 0; }
         if fun.gt != 0 || fun.anon || self.t() == kw(s::WHERE) { self.fn_bounds(f, &out[base..]); }

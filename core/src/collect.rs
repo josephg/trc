@@ -806,7 +806,7 @@ impl<'g> Collect<'g> {
     }
     /// Reads the `{..}` at the cursor of the item that starts at `first`. If there are macros in it that are not known yet, the whole item becomes a hole: false.
     fn block(&mut self, first: u32, f: impl FnOnce(&mut Self, u32) -> bool) -> bool {
-        if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
+        if self.t() & 63 != k::LC { fail((self.p.saturating_sub(2)..self.p + 3).find(|q| self.g.tok(*q) == odd::SUFFIX).unwrap_or(self.p), "expected `{`"); }
         let end = self.p + (self.t() >> 6);
         let nb = self.bodies.len();
         let l = (self.o.names.len(), self.o.fns.len(), self.o.consts.len(), self.o.atys.len(), self.o.titems.len(), self.o.assoc.len(), self.o.exports.len());
