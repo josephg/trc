@@ -29,30 +29,24 @@ impl Reach {
     fn new(s: &Scan) -> Reach {
         let g = s.g;
         let root = *g.root;
-        let mut names: HashMap<u32, Vec<Def>> = HashMap::new();
-        for e in g.names.new_ones() {
-            let list = names.entry((e.key >> 32) as u32).or_default();
-            for (x, vis) in [(e.ty, e.tvis), (e.val, e.vvis)] { if x != 0 && vis == 0 && dk(x) != d::IMPORT { list.push(x); } }
-        }
+        let mut names: HashMap<u32, Vec<u32>> = HashMap::new();
+        for e in g.names.new_ones() { names.entry((e.key >> 32) as u32).or_default().push(e.key as u32 - 1); }
         let modules = (root..g.modules.len() as u32).map(|m| (g.modules[m as usize].tok, m)).collect();
         let mut reach = Reach { given: HashSet::new(), modules, root };
         let mut open = vec![root];
         let mut seen = HashSet::from([root]);
         while let Some(m) = open.pop() {
-            for x in names.get(&m).into_iter().flatten() { reach.give(*x, &mut seen, &mut open); }
-            let mut next = g.modules[m as usize].globs;
-            while next != 0 {
-                let glob = g.globs[next as usize - 1];
-                next = glob.next;
-                // The names in it, but not itself.
-                if glob.vis == 0 && dk(glob.target) == d::MOD { visit(di(glob.target) as u32, root, &mut seen, &mut open); }
+            // A name of its own hides what a `*` brings.
+            for name in given_names(g, m, &names) {
+                for ns in 0..2 {
+                    let (x, vis) = g.lookup_vis(m, name, ns, 0);
+                    if x == 0 || vis != 0 { continue; }
+                    reach.given.insert(x);
+                    if dk(x) == d::MOD && di(x) as u32 >= root && seen.insert(di(x) as u32) { open.push(di(x) as u32); }
+                }
             }
         }
         reach
-    }
-    fn give(&mut self, x: Def, seen: &mut HashSet<u32>, open: &mut Vec<u32>) {
-        self.given.insert(x);
-        if dk(x) == d::MOD { visit(di(x) as u32, self.root, seen, open); }
     }
     /// Is the item in a module, no part of another one, in there?
     fn has(&self, s: &Scan, x: &Item) -> bool {
@@ -60,11 +54,26 @@ impl Reach {
         // What cannot be found is not told.
         let Some(m) = of else { return false };
         let e = s.g.names.get(m, x.name);
-        [e.ty, e.val].iter().any(|x| *x != 0 && self.given.contains(x))
+        // The value that is there under the name of a struct is only its constructor.
+        let x = if matches!(x.kind, Kind::Fn | Kind::Const | Kind::Static) { e.val } else { e.ty };
+        x != 0 && self.given.contains(&x)
     }
 }
-/// Notes module `m`, if it is one of this crate, once.
-fn visit(m: u32, root: u32, seen: &mut HashSet<u32>, open: &mut Vec<u32>) { if m >= root && seen.insert(m) { open.push(m); } }
+/// The names in module `m` and in those of this crate that it takes all from.
+fn given_names(g: &G, m: u32, names: &HashMap<u32, Vec<u32>>) -> HashSet<u32> {
+    let (mut from, mut i) = (vec![m], 0);
+    while i < from.len() {
+        let mut next = g.modules[from[i] as usize].globs;
+        i += 1;
+        while next != 0 {
+            let glob = g.globs[next as usize - 1];
+            next = glob.next;
+            let of = di(glob.target) as u32;
+            if dk(glob.target) == d::MOD && of >= *g.root && !from.contains(&of) { from.push(of); }
+        }
+    }
+    from.iter().filter_map(|m| names.get(m)).flatten().copied().collect()
+}
 
 /// What the attributes before an item say about its documentation.
 #[derive(PartialEq)]

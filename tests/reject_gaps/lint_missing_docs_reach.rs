@@ -21,6 +21,14 @@ mod all {
     struct Own;
 }
 pub use all::*;
+mod hidden {
+    pub struct Shadowed;
+    impl Shadowed { pub fn f(&self) {} }
+}
+/// Hides the type, but not its constructor.
+mod shadow { mod Shadowed {} pub use super::hidden::*; }
+pub use shadow::*;
+mod Shadowed {}
 /// Documented.
 pub enum Error { /** One. */ A }
 #[doc(hidden)]
