@@ -1034,7 +1034,8 @@ impl G {
     pub fn subst(&self, t: Ty, args: &[Ty]) -> Ty {
         if !self.hasv(t) { return t; }
         let r = match self.tys[(t & BASE) as usize] {
-            Tk::Param(i) => args[i as usize],
+            // Without any it is only for opaque types, see `known`: the parameters of the fn that is read stay.
+            Tk::Param(i) => if args.is_empty() { t & BASE } else { args[i as usize] },
             Tk::Array(e, n) => { let e = self.subst(e, args); if n < LEN { self.intern(Tk::Array(e, n)) } else { self.array(e, self.subst(n & !LEN, args)) } }
             Tk::Slice(e) => self.intern(Tk::Slice(self.subst(e, args))),
             Tk::Ptr(e) => self.intern(Tk::Ptr(self.subst(e, args))),

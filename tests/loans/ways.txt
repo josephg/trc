@@ -230,3 +230,6 @@ valid: let l; { let mut w: String = any();  l = Some(&w).map(|x| x).cloned(); } 
 valid: let l; { let mut w: String = any();  l = vec![&w].drain(..).map(|x| x).count(); } eat(l);
 valid: let l; { let mut w: String = any();  l = vec![&w].drain(..).next().map(|x| x.len()); } eat(l);
 valid: trait Tr { fn m(&self) -> impl Future<Output = &String>; fn n(&self) -> impl Iterator<Item = &String>; } async fn g<T: Tr>(t: T) { let x = t.m().await; for y in t.n() { eat(y); } eat(x); let l = t.n().map(|x| x).next(); drop(t); }
+valid: let mut w: String = any(); let mut f; loop { w.push('a'); let l = &w; f = move || eat(l); f(); }
+valid: let mut w: String = any(); let mut f; loop { w.push('a'); let l = &w; f = move || eat(l); let g = f; if any() { g(); } }
+valid: let mut w: String = any(); let mut f = None; loop { f = None; w.push('a'); let l = &w; f = Some(move || eat(l)); f.unwrap()(); }

@@ -213,7 +213,7 @@ impl Solver {
             if region.flags & UNIVERSAL as u32 != 0 {
                 return true;
             }
-            self.suspects.extend(region.vars.iter().filter(|v| **v != NONE));
+            self.suspects.extend(region.vars.iter().filter(|v| **v != NONE).chain(log.more_of(region)));
             let mut at = region.rel;
             while at != NONE {
                 let x = &log.rels[at as usize];

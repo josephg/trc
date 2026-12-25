@@ -57,6 +57,7 @@ pub enum K {
     Block,
     Exit,
     /// To the end or the head of what is number `node` of those that can be left.
+    /// `x`: at the end of a block with a label, whose values without a name live on.
     Break,
     Continue,
     /// Perhaps to the end of that: a `?` in a `try` block.

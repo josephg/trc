@@ -275,6 +275,13 @@ impl Live {
         if !lists[1].is_empty() {
             merge_runs(lists);
         }
+        for v in log.more_of(region) {
+            lists[1].clear();
+            self.runs_of_var(log, *v, &mut lists[1]);
+            if !lists[1].is_empty() {
+                merge_runs(lists);
+            }
+        }
     }
 
     fn runs_of_var(&mut self, log: &Log, v: u32, out: &mut Vec<Run>) {

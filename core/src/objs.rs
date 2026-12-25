@@ -190,7 +190,7 @@ impl Objects {
         if l.is_empty() { return o; }
         let files = std::mem::take(&mut *READ.lock().unwrap());
         let files = if files.is_empty() { read(g, l) } else { files };
-        let own: HashMap<String, u32> = { let l: Vec<u32> = g.exports.lock().unwrap().iter().map(|x| x.0).collect(); l }.into_iter().filter(|f| if f & crate::attr::OWN != 0 { g.consts[(f & !crate::attr::OWN) as usize].import == 0 } else { g.fns[*f as usize].body != 0 }).map(|f| (g.exported_name(f).to_string(), f)).collect();
+        let own: HashMap<String, u32> = { let l: Vec<u32> = g.exports.lock().unwrap().iter().filter(|x| x.1 != crate::attr::ALLOCATOR).map(|x| x.0).collect(); l }.into_iter().filter(|f| if f & crate::attr::OWN != 0 { g.consts[(f & !crate::attr::OWN) as usize].import == 0 } else { g.fns[*f as usize].body != 0 }).map(|f| (g.exported_name(f).to_string(), f)).collect();
         let mut has: HashMap<Name, usize> = HashMap::new();
         for (i, f) in files.iter().enumerate() { for s in &f.syms { if s.global && !matches!(s.def, Def::None { .. }) { has.entry(s.name).or_insert(i); } } }
         // What is needed, in the order in which that is found.
