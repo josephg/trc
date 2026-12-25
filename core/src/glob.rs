@@ -1809,6 +1809,35 @@ impl G {
         show(old);
         r
     }
+    /// `t` with the associated types replaced that the bounds of others tell: with `trait Filter { type Future: Try<Ok = Self::Extract>; .. }`
+    /// `<T::Future as Try>::Ok` is `T::Extract`.
+    fn told_by_items(&self, mut t: Ty) -> Ty {
+        for _ in 0..8 { let Some((from, to)) = self.told_by_item(t) else { break }; t = self.swap(t, from, to); }
+        t
+    }
+    /// One of those in `t`, and what it is.
+    fn told_by_item(&self, t: Ty) -> Option<(Ty, Ty)> {
+        let t = t & BASE;
+        if t & LOCAL != 0 { return None; }
+        match self.tys[t as usize] {
+            Tk::Proj(it, a) => self.item_gives(it, a).filter(|x| *x != t).map(|x| (t, x)).or_else(|| self.told_by_item(a)),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnDef(_, e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.told_by_item(e),
+            Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().find_map(|x| self.told_by_item(*x)),
+            _ => None,
+        }
+    }
+    /// The associated type `it` of `a` if that is one of a trait whose bounds there say it.
+    fn item_gives(&self, it: u32, a: Ty) -> Option<Ty> {
+        if self.opaque(it) { return None; }
+        let me = self.trargs(self.atys[it as usize].tr, &a)[0];
+        let (0, Tk::Proj(of, whole)) = (mods(me), self.tys[(me & BASE) as usize]) else { return None };
+        if self.opaque(of) { return None; }
+        let x = &self.atys[of as usize];
+        let (args, own) = self.own_split(of, whole);
+        let mut l = self.trargs(x.tr, &args).to_vec();
+        if own != t::UNIT { l.extend(self.tuple_of(own)); }
+        self.bounds.slice(x.b0 as usize, x.nb as usize).iter().filter(|b| b.tr == BIND | it).map(|b| self.pair(self.subst(b.args, &l))).find(|b| b.0 == a).map(|b| b.1)
+    }
     /// The associated type `it` of `a`, which has parameters in it, if the only impl that fits gives it.
     #[cold]
     pub fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
@@ -1945,6 +1974,8 @@ impl G {
                 Tk::Tuple(a, n) => all(a, n),
                 Tk::Array(e, _) => self.follows(tr, e, env, depth + 1),
                 Tk::FnDef(..) | Tk::FnPtr(_, _) => true,
+                // As what it captures; a coroutine never.
+                Tk::Closure(c, a) if self.coro(args).is_none() && !self.unread(args) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().all(|x| self.follows(tr, self.subst(*x, a), env, depth + 1)) }
                 _ => false,
             };
         }
@@ -1969,14 +2000,14 @@ impl G {
         }
         t
     }
-    /// Is associated type `x`, which has parameters in it, `t` by the impls that fit?
+    /// Is associated type `x`, which has parameters in it, `t` by `env` and the impls that fit?
     #[cold]
     fn leads_to(&self, mut x: Ty, t: Ty, env: &[Bound], depth: u32) -> bool {
         for depth in depth..32 {
             let (0, Tk::Proj(it, a)) = (mods(x), self.tys[(x & BASE) as usize]) else { return false };
             let Some(y) = self.type_by_impl(it, a, env, depth + 1) else { return false };
-            if y == t { return true; }
-            x = y;
+            x = if y == t { y } else { self.told(y, env) };
+            if x == t { return true; }
         }
         false
     }
@@ -2051,9 +2082,9 @@ impl G {
             // What its trait says of it, or else what it is by an impl.
             Tk::Proj(it, whole) => {
                 if self.item_says(it, whole, tr, t) { return 2; }
-                // What a bound says that it is: `S: Service<R, Future = F>` with `F: Send`.
-                let named = env.iter().filter(|b| b.tr == BIND | it && b.args & LOCAL == 0).map(|b| self.pair(b.args)).find(|x| x.0 == whole && x.1 != t);
-                if let Some((_, t)) = named { return self.auto(tr, t, env, caps, seen); }
+                // What bounds say that it is, or a type in it: `S: Service<R, Future = F>` with `F: Send`.
+                let said = self.told_by_items(self.told(t, env));
+                if said != t { return self.auto(tr, said, env, caps, seen); }
                 if let Some(t) = self.type_by_impl(it, whole, env, 1) { return self.auto(tr, t, env, caps, seen); }
                 // Of one that names an opaque type, once it is known what that is.
                 let own: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
