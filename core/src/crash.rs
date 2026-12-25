@@ -10,16 +10,33 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::Relaxed};
 #[cfg(target_os = "linux")]
 mod system {
     #[repr(C)]
-    pub struct Action { pub handler: usize, pub mask: [u64; 16], pub flags: i32, pub restorer: usize }
-    pub const NONE: Action = Action { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+    pub struct Action {
+        pub handler: usize,
+        pub mask: [u64; 16],
+        pub flags: i32,
+        pub restorer: usize,
+    }
+    pub const NONE: Action = Action {
+        handler: 0,
+        mask: [0; 16],
+        flags: 0,
+        restorer: 0,
+    };
     /// `SA_SIGINFO | SA_ONSTACK`: the stack may be what is full.
     pub const FLAGS: i32 = 4 | 0x0800_0000;
     pub const SIGNALS: [i32; 1] = [11];
     pub const ADDRESS: usize = 16;
-    unsafe extern "C" { #[link_name = "__ehdr_start"] pub static START: u8; }
+    unsafe extern "C" {
+        #[link_name = "__ehdr_start"]
+        pub static START: u8;
+    }
     /// The place in the code, and the stack pointer.
     pub unsafe fn place(context: *const u8) -> (usize, usize) {
-        let (ip, sp) = if cfg!(target_arch = "x86_64") { (168, 160) } else { (440, 432) };
+        let (ip, sp) = if cfg!(target_arch = "x86_64") {
+            (168, 160)
+        } else {
+            (440, 432)
+        };
         unsafe { (*(context.add(ip) as *const usize), *(context.add(sp) as *const usize)) }
     }
     pub const LOOK_UP: [&std::ffi::CStr; 3] = [c"addr2line", c"-Cfipe", c""];
@@ -27,16 +44,34 @@ mod system {
 #[cfg(target_os = "macos")]
 mod system {
     #[repr(C)]
-    pub struct Action { pub handler: usize, pub mask: u32, pub flags: i32 }
-    pub const NONE: Action = Action { handler: 0, mask: 0, flags: 0 };
+    pub struct Action {
+        pub handler: usize,
+        pub mask: u32,
+        pub flags: i32,
+    }
+    pub const NONE: Action = Action {
+        handler: 0,
+        mask: 0,
+        flags: 0,
+    };
     pub const FLAGS: i32 = 0x40 | 1;
     /// It may also be SIGBUS there.
     pub const SIGNALS: [i32; 2] = [11, 10];
     pub const ADDRESS: usize = 24;
-    unsafe extern "C" { #[link_name = "_mh_execute_header"] pub static START: u8; }
+    unsafe extern "C" {
+        #[link_name = "_mh_execute_header"]
+        pub static START: u8;
+    }
     pub unsafe fn place(context: *const u8) -> (usize, usize) {
-        let (ip, sp) = if cfg!(target_arch = "x86_64") { (144, 72) } else { (272, 264) };
-        unsafe { let m = *(context.add(48) as *const *const u8); (*(m.add(ip) as *const usize), *(m.add(sp) as *const usize)) }
+        let (ip, sp) = if cfg!(target_arch = "x86_64") {
+            (144, 72)
+        } else {
+            (272, 264)
+        };
+        unsafe {
+            let m = *(context.add(48) as *const *const u8);
+            (*(m.add(ip) as *const usize), *(m.add(sp) as *const usize))
+        }
     }
     pub const LOOK_UP: [&std::ffi::CStr; 3] = [c"atos", c"-offset", c"-o"];
 }
@@ -71,37 +106,66 @@ const CODE: usize = 1 << 26;
 pub fn explain(args: &'static [String]) {
     ARGS.store(args.as_ptr().cast_mut(), Relaxed);
     COUNT.store(args.len(), Relaxed);
-    let new = Action { handler: handler as *const () as usize, flags: FLAGS, ..NONE };
+    let new = Action {
+        handler: handler as *const () as usize,
+        flags: FLAGS,
+        ..NONE
+    };
     for s in SIGNALS {
         let mut old = NONE;
-        unsafe { sigaction(s, &new, &mut old); }
-        if s == SIGNALS[0] { LIBRARY.store(old.handler, Relaxed); }
+        unsafe {
+            sigaction(s, &new, &mut old);
+        }
+        if s == SIGNALS[0] {
+            LIBRARY.store(old.handler, Relaxed);
+        }
     }
-    if TOUCH.load(Relaxed) { touch(); }
+    if TOUCH.load(Relaxed) {
+        touch();
+    }
 }
 /// The place in the code is to be looked up, and the crash noted in the file `notes`, if that is a path. `touch` asks for a crash.
 pub fn look_up(notes: &str) {
     let text = |s: &str| CString::new(s).map_or(std::ptr::null_mut(), |s| s.into_raw() as *mut i8);
-    if let Some(p) = std::env::current_exe().ok().as_ref().and_then(|p| p.to_str()) { PROGRAM.store(text(p), Relaxed); }
-    if notes == "touch" { TOUCH.store(true, Relaxed); }
-    if notes.contains('/') { NOTES.store(text(notes), Relaxed); }
+    if let Some(p) = std::env::current_exe().ok().as_ref().and_then(|p| p.to_str()) {
+        PROGRAM.store(text(p), Relaxed);
+    }
+    if notes == "touch" {
+        TOUCH.store(true, Relaxed);
+    }
+    if notes.contains('/') {
+        NOTES.store(text(notes), Relaxed);
+    }
 }
 
 /// What this file is about, for its test.
 #[cold]
 #[inline(never)]
-fn touch() { unsafe { std::ptr::read_volatile(0x7000_1000 as *const u8); } }
+fn touch() {
+    unsafe {
+        std::ptr::read_volatile(0x7000_1000 as *const u8);
+    }
+}
 
 struct Out(i32);
 impl Out {
-    fn text(&self, s: &str) { unsafe { write(self.0, s.as_ptr() as *const c_void, s.len()); } }
-    fn hex(&self, n: usize) { let mut b = [0; 20]; self.text(hex(n, &mut b)); }
+    fn text(&self, s: &str) {
+        unsafe {
+            write(self.0, s.as_ptr() as *const c_void, s.len());
+        }
+    }
+    fn hex(&self, n: usize) {
+        let mut b = [0; 20];
+        self.text(hex(n, &mut b));
+    }
 }
 /// `n` as `0x..`, with a zero behind it for C.
 fn hex(n: usize, b: &mut [u8; 20]) -> &str {
     let digits = (n.max(1).ilog2() / 4 + 1) as usize;
     b[..2].copy_from_slice(b"0x");
-    for i in 0..digits { b[2 + i] = b"0123456789abcdef"[n >> (4 * (digits - 1 - i)) & 15]; }
+    for i in 0..digits {
+        b[2 + i] = b"0123456789abcdef"[n >> (4 * (digits - 1 - i)) & 15];
+    }
     std::str::from_utf8(&b[..2 + digits]).unwrap_or("")
 }
 
@@ -115,17 +179,36 @@ extern "C" fn handler(signal: i32, info: *const u8, context: *const u8) {
         let library: extern "C" fn(i32, *const u8, *const u8) = unsafe { std::mem::transmute(library) };
         return library(signal, info, context);
     }
-    if SAID.swap(1, Relaxed) != 0 { loop { unsafe { pause(); } } }
+    if SAID.swap(1, Relaxed) != 0 {
+        loop {
+            unsafe {
+                pause();
+            }
+        }
+    }
     // Whatever goes wrong from here on, the program ends.
-    for s in SIGNALS { unsafe { sigaction(s, &NONE, std::ptr::null_mut()); } }
-    unsafe { alarm(20); }
+    for s in SIGNALS {
+        unsafe {
+            sigaction(s, &NONE, std::ptr::null_mut());
+        }
+    }
+    unsafe {
+        alarm(20);
+    }
     let place = ip.wrapping_sub(&raw const START as usize);
     say(&Out(2), "\nerror: internal compiler error: ", address, place);
     let notes = NOTES.load(Relaxed);
     if !notes.is_null() {
-        const APPEND: i32 = if cfg!(target_os = "linux") { 1 | 0x400 | 0x40 } else { 1 | 8 | 0x200 };
+        const APPEND: i32 = if cfg!(target_os = "linux") {
+            1 | 0x400 | 0x40
+        } else {
+            1 | 8 | 0x200
+        };
         let f = unsafe { open(notes, APPEND, 0o644) };
-        if f >= 0 { say(&Out(f), "CRASH ", address, place); name(f, place); }
+        if f >= 0 {
+            say(&Out(f), "CRASH ", address, place);
+            name(f, place);
+        }
     }
     name(2, place);
     // The same happens again when this returns, and ends the program as if nobody had listened.
@@ -134,25 +217,45 @@ fn say(to: &Out, what: &str, address: usize, place: usize) {
     to.text(what);
     to.text("memory was touched that is not there, at ");
     to.hex(address);
-    if place < CODE { to.text(", by the code at derust+"); to.hex(place); } else { to.text(", by a library of the system"); }
+    if place < CODE {
+        to.text(", by the code at derust+");
+        to.hex(place);
+    } else {
+        to.text(", by a library of the system");
+    }
     to.text(concat!(", build ", env!("DERUST_ID"), "\n   "));
     let args = unsafe { std::slice::from_raw_parts(ARGS.load(Relaxed), COUNT.load(Relaxed)) };
-    for a in args { to.text(" "); to.text(a); }
+    for a in args {
+        to.text(" ");
+        to.text(a);
+    }
     to.text("\n");
 }
 /// Has another program write which fn that is, to the file `to`.
 fn name(to: i32, place: usize) {
     let program = PROGRAM.load(Relaxed);
-    if program.is_null() || place >= CODE { return; }
+    if program.is_null() || place >= CODE {
+        return;
+    }
     let mut b = [0; 20];
     let place = hex(place, &mut b).as_ptr() as *const i8;
     let [tool, option, before] = LOOK_UP.map(|s| s.as_ptr() as *const i8);
-    let args = if cfg!(target_os = "linux") { [tool, option, program, place, std::ptr::null(), std::ptr::null()] } else { [tool, option, before, program, place, std::ptr::null()] };
+    let args = if cfg!(target_os = "linux") {
+        [tool, option, program, place, std::ptr::null(), std::ptr::null()]
+    } else {
+        [tool, option, before, program, place, std::ptr::null()]
+    };
     unsafe {
         match fork() {
-            0 => { dup2(to, 1); execvp(tool, args.as_ptr()); _exit(127) }
+            0 => {
+                dup2(to, 1);
+                execvp(tool, args.as_ptr());
+                _exit(127)
+            }
             -1 => {}
-            child => { waitpid(child, &mut 0, 0); }
+            child => {
+                waitpid(child, &mut 0, 0);
+            }
         }
     }
 }

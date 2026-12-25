@@ -12,7 +12,14 @@ mod cfg;
 mod checkcfg;
 mod cg;
 mod collect;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod crash;
+/// Elsewhere a crash explains nothing.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod crash {
+    pub fn explain(_: &[String]) {}
+    pub fn look_up(_: &str) {}
+}
 mod crowd;
 mod ctypes;
 mod cycles;
