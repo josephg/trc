@@ -79,7 +79,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     pub fn no_range(&self, mut q: u32, end: u32) {
         if self.t(q) == k::DOT2 && !self.bound_starts(q + 1) { return; }
         while q < end && self.t(q) != k::AT {
-            if matches!(self.t(q), k::DOT2 | k::DOT2EQ) { fail(q, "the range pattern here has ambiguous interpretation"); }
+            if matches!(self.t(q), k::DOT2 | k::DOT2EQ) && self.t(q + 1) != k::DOT { fail(q, "the range pattern here has ambiguous interpretation"); }
             q = if opens(self.t(q)) { self.group(q) } else { q + 1 };
         }
     }
@@ -341,7 +341,6 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if matches!(t & 63, k::MACID | k::PATH) || t & 63 == k::IDENT && self.t(q + 1) == k::PATH || path_kw(t) { return self.item_call(q); }
         if !self.item_at(q) { self.no_item(q); }
         if self.is(q, s::EXTERN) && self.is(q + 1, s::CRATE) { return self.extern_crate(q + 2); }
-        if self.is(q, s::USE) || self.is(q, s::MOD) { self.belongs(q, self.t(q) >> 6, around); }
         // `const` names a constant, unless another word of a fn or trait follows.
         let start = q;
         loop {
@@ -359,8 +358,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
         let t = self.t(q);
         if t & 63 != k::KW && t != UNI { self.wrong(q, if q > start { "`fn`" } else { "item" }); }
-        self.belongs(q, t >> 6, around);
-        match t >> 6 {
+        let end = match t >> 6 {
             s::FN => self.function(q + 1, around),
             s::STRUCT | s::UNION => self.structure(q + 1),
             s::ENUM => self.enumeration(q + 1),
@@ -372,7 +370,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             s::IMPL => self.implementation(q + 1),
             s::MACRO => { let mut q = self.name(q + 1); if self.t(q) & 63 == k::LP { q = self.group(q); } if self.t(q) & 63 != k::LC { self.wrong(q, "one of `(` or `{`"); } self.group(q) }
             _ => self.wrong(q, "item"),
-        }
+        };
+        // The rest of it has to be right first.
+        self.belongs(q, t >> 6, around);
+        end
     }
     /// Only some items may be `default`.
     fn no_default(&self, q: u32) {
