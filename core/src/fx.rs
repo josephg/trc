@@ -423,6 +423,7 @@ pub struct Fx<'g> {
     /// The opaque types of the fn whose body this is, with the variables for what they are; in the end that, for `publish`; do they stand for these in `inst`? Was one of them returned?
     hid: Vec<(u32, Ty, Ty)>, hidt: Vec<(u32, Ty)>, hiding: bool, bare: bool, // see `uncover`
     /// Is there anything in `hid` or `defs`? The opaque types of aliases that the body defines; what they are, if that is known: arguments, type. Whose alias is read.
+    /** See `widens_later`. */ unlike: Vec<(u32, Ty, Ty, u32)>,
     hides: bool, defs: Vec<u32>, known: Vec<(u32, Ty, Ty)>, pub al: u32, alw: u32, /** The `dyn` types in the alias that is being read. */ aldyn: Vec<u32>,
     /// Is there an opaque type in this body? The fn whose signature is read, and its last one, + 1.
     pub opqs: bool, chain: (u32, u32),
@@ -533,7 +534,7 @@ impl<'g> Fx<'g> {
         Fx { g, opat: 0, huge: false, own_adt: NONE, tl_on: false, marking: false, nominal_ty: false, exact: false, slo: Default::default(), tl: Default::default(), readers: vec![], bound_at: 0, lents: vec![], named: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, branch: (0, 0), p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: { let mut v = vec![0; *g.nsym + 1 + (1 << 13)]; v.truncate(*g.nsym + 1); v }, // Room for `own_sym`: the first push would copy all of it.
             undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, listed: 0, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], numeq: vec![], bad: 0, gat: 0, cargs: false,
-            impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, aldyn: vec![], opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
+            impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, unlike: vec![], defs: vec![], known: vec![], al: 0, alw: 0, aldyn: vec![], opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], odds: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, dfl: (0, 0), cparq: vec![], spec: false,
@@ -702,7 +703,7 @@ impl<'g> Fx<'g> {
         self.named.clear();
         if self.tl_on { self.tl.clear(); }
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
-        self.cur = u32::MAX; self.asked.get_mut().clear(); self.casts.clear(); self.binops.clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cparq.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
+        self.cur = u32::MAX; self.asked.get_mut().clear(); self.casts.clear(); self.unlike.clear(); self.binops.clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cparq.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.foreign = self.g.feat(crate::mac::EXTTY); self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.late.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.ptr_casts.clear(); self.dyns.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
@@ -7030,14 +7031,36 @@ impl<'g> Fx<'g> {
     }
     /// The arms so far are a `Box<u8>` and `e` is a `Box<dyn Debug>`: they are to become one, too. The body is read once more with that as what is wanted, see `late_cast`.
     #[inline]
-    fn widen(&mut self, m: &mut Merge, e: &E) {
+    fn widen(&mut self, m: &mut Merge, e: &mut E) {
         let (w, f) = (self.sh(m.ty), self.sh(e.ty()));
-        if self.widens(w, f) { self.widen_to(m, w, f); }
+        if self.widens(w, f) { self.widen_to(m, w, f); } else if w != f && self.t() == kw(s::ELSE) { self.widens_later(m, e, w, f); }
+    }
+    /// `if a { Box::new(1u8) } else if b { Box::new('a') } else { x as Box<dyn Debug> }`: the inner `if` alone is an object, and then the first branch becomes one, too.
+    /// So nothing is said of the second one until the last was seen.
+    #[cold]
+    #[inline(never)]
+    fn widens_later(&mut self, m: &Merge, e: &mut E, w: Ty, f: Ty) {
+        let (x, y) = self.pointees(w, f);
+        if y == f || m.at == 0 || self.unsized_(x) || self.unsized_(y) { return; }
+        let odd = match (self.adt_of(x), self.adt_of(y)) { (Some(a), Some(b)) => a != b, _ => x != y && self.is_closure(x) && self.is_closure(y) };
+        if !odd { return; }
+        self.unlike.push((m.at, w, f, self.p));
+        *e = E::new(w, self.poison(w));
+    }
+    /// The branches of the `if` at `at` are all read: was there one for `widens_later`, and none that is an object?
+    #[cold]
+    #[inline(never)]
+    fn stay_unlike(&mut self, at: u32) {
+        if let Some(x) = self.unlike.iter().find(|x| x.0 == at).copied() { let p = std::mem::replace(&mut self.p, x.3); self.must(x.1, x.2); self.p = p; }
     }
     /// Is `w` a `Box<u8>` and `f` a `Box<dyn Debug>`, or another pointer of the library?
     fn widens(&self, w: Ty, f: Ty) -> bool {
         if w == f || mods(f) != 0 { return false; }
-        // What they are pointers to, also within a `Pin`.
+        let (x, y) = self.pointees(w, f);
+        y != f && self.unsized_(y) && !self.unsized_(x) && !self.is_var(x)
+    }
+    /// What two pointers of a kind point to, also within a `Pin`.
+    fn pointees(&self, w: Ty, f: Ty) -> (Ty, Ty) {
         let (mut x, mut y) = (w, f);
         while let (0, 0, Some(a), Some(b)) = (mods(x), mods(y), self.adt_of(x), self.adt_of(y)) {
             let (Lt::App(_, s, _), Lt::App(_, r, _)) = (self.lk(x), self.lk(y)) else { break };
@@ -7045,22 +7068,26 @@ impl<'g> Fx<'g> {
             (x, y) = (self.telem(x, s, 0), self.telem(y, r, 0));
             (x, y) = (self.sh(x), self.sh(y));
         }
-        y != f && self.unsized_(y) && !self.unsized_(x) && !self.is_var(x)
+        (x, y)
     }
     #[cold]
     #[inline(never)]
     fn widen_to(&mut self, m: &mut Merge, w: Ty, f: Ty) {
-        let f = self.norm(f, false);
-        if f & LOCAL != 0 || m.at == 0 || self.castv.iter().any(|x| x.0 == m.at) { return; }
+        if m.at == 0 || self.castv.iter().any(|x| x.0 == m.at) { return; }
         let v = self.poison(w);
         self.coerce(E::new(w, v), f);
+        // The first may tell what the object leaves open: `Box<dyn Iterator<Item = _>>`.
+        let f = self.norm(f, false);
+        if f & LOCAL != 0 { return; }
+        self.unlike.retain(|x| x.0 != m.at);
         self.casts.push((f, m.at, NONE));
         m.ty = f;
     }
     fn join(&mut self, m: &mut Merge, e: E) {
         if self.sh(e.ty()) == t::NEVER { if self.tl_on { self.tl_ends(t::NEVER); } m.never = true; return; }
         if m.want == NONE && m.code { self.raise(m, &e); }
-        if m.want == NONE && m.any && mods(m.ty) == 0 && m.ty >= t::NPRIM { self.widen(m, &e); }
+        let mut e = e;
+        if m.want == NONE && m.any && mods(m.ty) == 0 && m.ty >= t::NPRIM { self.widen(m, &mut e); }
         let w = if m.want != NONE { m.want } else if m.any { m.ty } else { NONE };
         let e = if w == NONE { self.decay(e) } else if m.want == NONE && mods(self.sh(w)) != 0 && mods(self.sh(e.ty())) != 0 { self.lub(m, e) } else { self.coerce(e, w) };
         if !m.any { m.any = true; m.ty = if w != NONE { w } else { e.ty() }; }
@@ -7335,6 +7362,7 @@ impl<'g> Fx<'g> {
             self.leave(scr); self.exit_to(base);
             break;
         }
+        if !self.unlike.is_empty() { self.stay_unlike(m.at); }
         self.forget(base);
         self.d.tail = tail;
         if self.tl_on { for _ in 0..ifs { self.tl.put(trail::K::Join, 0, self.p, 0, 0); } }
@@ -9032,7 +9060,7 @@ impl<'g> Fx<'g> {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }
             // It is read again, see `late_cast`.
-            if !self.casts.is_empty() { self.pclos.clear(); self.later.clear(); self.trans.clear(); self.simds.clear(); return; }
+            if !self.casts.is_empty() { self.pclos.clear(); self.unlike.clear(); self.later.clear(); self.trans.clear(); self.simds.clear(); return; }
             if un & LOCAL != 0 { self.unsolved(); }
             if !self.asms.is_empty() { self.asm_settle(); }
             for &(v, _) in &self.late { if self.norm(self.vars[v as usize].ty(), true) & LOCAL != 0 { fail(self.p - 1, "type annotations needed"); } }

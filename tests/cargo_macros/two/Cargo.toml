@@ -3,4 +3,4 @@ name = "two"
 version = "0.1.0"
 edition = "2021"
 [dependencies]
-names = { path = "../names" }
+passes = { path = "../passes" }

@@ -23,8 +23,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "two"
+name = "passes"
 version = "0.1.0"
 dependencies = [
  "names",
+]
+
+[[package]]
+name = "two"
+version = "0.1.0"
+dependencies = [
+ "passes",
 ]

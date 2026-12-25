@@ -10,6 +10,7 @@
     tools/apps.py show [-O] [-v]         the table of the last results, and the failures by their cause
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
     tools/apps.py why COMPILER NAME [-O]  builds one app with COMPILER in work/why-NAME, which stays, and prints all that it says
+    tools/apps.py again COMPILER NAME [CRATE..]  after `why`: only the crates that failed, each by itself
     tools/apps.py one ..                 one program: what `run` starts, through `busy` where there is that
 
 For the machine for tests. Each is built with all its programs, examples and tests, once with rustc and once with COMPILER. What
@@ -54,6 +55,17 @@ BUILD_SECONDS = 1800
 ONE_SECONDS = 2 * 3600
 JOBS = "8"
 WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', '"$DERUST" $DERUST_FLAGS "$@"')
+# For `why`: what failed can be called again, by `again`.
+KEEPER = WRAPPER.replace('exec "$DERUST" $DERUST_FLAGS "$@"', '''"$DERUST" $DERUST_FLAGS "$@" && exit
+code=$?
+again="$(dirname "$0")/failed/$2-$$.sh"
+{
+    printf 'cd %q || exit 1\\n' "$PWD"
+    export -p | grep -E '^declare -x (CARGO|OUT_DIR)'
+    printf '"$DERUST" '
+    printf '%q ' "$@"
+} > "$again"
+exit $code''')
 
 App = collections.namedtuple("App", "name version features commands")
 
@@ -298,10 +310,29 @@ def why(args):
     if problem:
         sys.exit(problem)
     project.flags = args.flags
+    os.makedirs(f"{directory}/failed")
+    with open(f"{directory}/wrapper", "w") as f:
+        f.write(KEEPER)
     _, _, said = project.cargo("build", "--keep-going", *project.library(), "--bins", "--examples", "--tests", "-j", JOBS, *project.options, *project.asked)
     for part in re.split(r"\n(?=error)", said):
         if part.startswith("error"):
             print(part[: args.length], end="\n\n")
+
+
+def again(args):
+    """Compiles the crates that failed in `why` once more, without cargo and what it builds before them. `args.crates`: only these."""
+    directory = f"{APPS}/work/why-{args.name}"
+    compiler = os.path.abspath(args.compiler)
+    environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": f"{directory}/tmp", "TMPDIR": f"{directory}/tmp", "DERUST": compiler}
+    for name in sorted(os.listdir(f"{directory}/failed")):
+        crate = name.rsplit("-", 1)[0]
+        if args.crates and crate not in args.crates:
+            continue
+        with open(f"{directory}/failed/{name}") as f:
+            script = re.sub(r"--(error-format|json)=\S+ ", "", f.read())
+        command = cratetests.sandboxed(["bash", "-c", script], directory, [cratetests.CARGO_HOME, cratetests.CACHE, os.path.dirname(compiler)])
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace", env=environment, timeout=cratetests.RUN_SECONDS, stdin=subprocess.DEVNULL)
+        print(f"-- {name}: {done.returncode}\n{(done.stdout + done.stderr)[: args.length]}", flush=True)
 
 
 # ---- all of them ----
@@ -484,6 +515,11 @@ def parse():
     asking.add_argument("--flags", default="")
     asking.add_argument("--length", type=int, default=3000)
     asking.add_argument("-O", action="store_true")
+    repeating = actions.add_parser("again")
+    repeating.add_argument("compiler")
+    repeating.add_argument("name")
+    repeating.add_argument("crates", nargs="*")
+    repeating.add_argument("--length", type=int, default=3000)
     for each in (running, single):
         each.add_argument("--keep", action="store_true")
     for each in (running, showing, writing, single):
@@ -499,7 +535,7 @@ def main():
         os.makedirs(f"{APPS}/work", exist_ok=True)
         add(args.names)
     else:
-        {"run": run, "one": one, "show": show, "table": write_table, "why": why}[args.action](args)
+        {"run": run, "one": one, "show": show, "table": write_table, "why": why, "again": again}[args.action](args)
 
 
 if __name__ == "__main__":
