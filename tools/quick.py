@@ -155,7 +155,7 @@ def all_steps(setup, changed):
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     steps.append(("many-crates", f"python3 tests/many_crates.py {compiler}", {}))
-    steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below no_room", {}))
+    steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below library_stands_on_gone no_room", {}))
     # One process makes the images of several libraries: what is kept of one must not be taken for the next.
     # Then the changed tests with that compiler: what its assertions find shows nowhere else.
     with_asserts = shlex.join(f for f in changed if "/run_freebsd/" not in f)
