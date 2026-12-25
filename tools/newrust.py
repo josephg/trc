@@ -3,7 +3,8 @@
 
     tools/newrust.py VERSION             does what is left to do, step by step; stops with what a person has to do
     tools/newrust.py VERSION --ui        tests/ui on the test machine with the tests of both versions and the compiler
-                                         of HEAD, and what differs, by name
+                                         of HEAD, and what differs, by name; with --here on this machine, with
+                                         the compiler that is built in core/target/release
     tools/newrust.py --compare OLD NEW FILE FILE   the same from two results that are there (upstream.py --json)
 
 The steps:
@@ -415,12 +416,18 @@ def run_program(version):
 
 # ---- tests/ui with the tests of both versions ----
 
-def test_results(version, folder):
-    """Runs tests/ui of `version` with the compiler of HEAD on the test machine."""
+def test_results(version, folder, here):
+    """Runs tests/ui of `version` with the compiler of HEAD on the test machine, or with core/target/release/derust `here`."""
     file = folder / f"ui-{version}.json"
     environment = dict(os.environ, RUST_TESTS=version, RESULTS=str(file))
     print(f"\n==== tests of {version}", flush=True)
-    subprocess.run(["tools/upstream_leaf.sh", "HEAD"], cwd=ROOT, env=environment, check=True)
+    command = ["tools/upstream_leaf.sh", "HEAD"]
+    if here:
+        # The history has only runs of the test machine.
+        environment["UPSTREAM_LOG"] = str(folder / "runs-here.tsv")
+        command = [sys.executable, "tools/upstream.py", "--cc", "core/target/release/derust", "--rust",
+                   output(sys.executable, "tools/rusttests.py", version).strip(), "--json", str(file), "-j", "6"]
+    subprocess.run(command, cwd=ROOT, env=environment, check=True)
     return file
 
 
@@ -497,6 +504,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("version", nargs="?")
     parser.add_argument("--ui", action="store_true")
+    parser.add_argument("--here", action="store_true")
     parser.add_argument("--compare", nargs=4, metavar=("OLD", "NEW", "FILE", "FILE"))
     args = parser.parse_args()
     if args.compare:
@@ -506,7 +514,7 @@ def main():
     if not args.ui:
         return all_steps(args.version)
     old, folder = previous_version(args.version), work_folder(args.version)
-    compare(old, args.version, test_results(old, folder), test_results(args.version, folder))
+    compare(old, args.version, test_results(old, folder, args.here), test_results(args.version, folder, args.here))
 
 
 if __name__ == "__main__":

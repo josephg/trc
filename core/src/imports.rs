@@ -276,6 +276,12 @@ impl Imports {
             let x = last.1;
             if dk(x) == d::MOD && g.modules[di(x)].globs != 0 && (0..2).any(|ns| g.clash(di(x) as u32, im.sym, ns)) { fail(im.tok, format!("`{}` is ambiguous: several glob imports have the name", g.name(im.sym))); }
         }
+        // A `use` may bring a module with the name of a tool.
+        let tools = ["rustfmt", "clippy", "diagnostic", "miri", "rust_analyzer"].map(|n| g.syms.find(n));
+        for im in (0..g.imports.len()).map(|i| &g.imports[i]).filter(|im| tools.contains(&Some(im.name)) && im.module >= *g.root && im.flags & (GLOB | XCRATE) == 0) {
+            if dk(g.names.get(im.module, im.name).ty) != d::MOD { continue; }
+            if let Some(at) = [im.tok, im.tok + 2].into_iter().find(|p| g.tok(*p) == tok(k::IDENT, im.name)) { crate::attrform::hidden_tool(g, at); }
+        }
         // A macro of the name may be as public as that.
         let left = self.more.iter().filter(|o| !o.ok).map(|o| o.i);
         if let Some(i) = left.chain(self.wide.iter().chain(&self.none).copied()).filter(|i| { let im = &g.imports[*i as usize]; let e = g.names.get(im.module, MACSYM | im.name); (if im.name == s::UNDERSCORE { !unnamed_macro(g, im) } else { e.ty == 0 || !g.is_visible(e.tvis, im.vis) }) && !attribute(g, im) }).min() {
