@@ -2054,12 +2054,10 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         }
     }
 }
-/// Enters the macros of a `#[macro_use] extern crate`, see `Mark::Uses`.
-fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
-    let x = g.outside(*g.root, sym);
-    if x == 0 { return; }
+/// The macros that the crate with this root offers: `MACSYM` | name, what it is, and how far from the root.
+pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
     // Its root, and what that hands on by `pub use m::*`: a name nearer to the root counts.
-    let mut mods = vec![di(x) as u32];
+    let mut mods = vec![root];
     let mut i = 0;
     while i < mods.len() {
         let mut n = g.modules[mods[i] as usize].globs;
@@ -2078,6 +2076,13 @@ fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
     });
     l.sort_unstable_by_key(|x| (x.0, x.2));
     l.dedup_by_key(|x| x.0);
+    l
+}
+/// Enters the macros of a `#[macro_use] extern crate`, see `Mark::Uses`.
+fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
+    let x = g.outside(*g.root, sym);
+    if x == 0 { return; }
+    let mut l = macros_of(g, di(x) as u32);
     // `#[macro_use(a, b)]` takes these only.
     if let Some(only) = attr::uses(g, first, start) {
         if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q) >> 6)) { fail(*q, "imported macro not found"); }

@@ -31,7 +31,7 @@ one() {
     n=$T/$(echo "$1" | tr / _); p=; ! grep -q "catch_unwind\|spawn" "$1" || p="-C panic=unwind"
     e=$(sed -n "s|^// edition: ||p" "$1"); e=${e:-2021}
     f=$(sed -n '1s,^// flags: ,,p' "$1") # for both compilers
-    RUSTC_BOOTSTRAP=1 rustc --edition $e $f -A warnings $A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }
+    RUSTC_BOOTSTRAP=1 rustc --edition $e $f -A warnings $A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "FAIL $1: rustc rejects it"; return; }
     "$D" $X --edition $e $f ${p:--C panic=abort} "$1" -o "$n.d" 2> "$n.err" || { echo "FAIL $1: $(head -1 "$n.err")"; return; }
     "$D" $X --edition $e $f --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p" 2>/dev/null
     # Lines within macros of the library only its image knows exactly.

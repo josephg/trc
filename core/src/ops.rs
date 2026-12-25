@@ -252,7 +252,13 @@ impl<'g> Fx<'g> {
         if t == t::STR && l as u32 == La::INDEX as u32 { return true; }
         if let Some(a) = self.adt_of(t) { return self.g.names.get(TROWN | tr, HEAD | self.g.adts[a as usize].ty).val != 0; }
         if matches!(self.lk_any(t), Lt::Opq(..)) { self.know(t); }
-        if self.dynamic(t) { self.know_dyn(t); }
+        if let (true, Lt::Dyn(d, ..)) = (self.dynamic(t), self.lk_any(t)) {
+            self.know_dyn(t);
+            // All objects have one head.
+            let (g, mut l) = (self.g, self.g.impls_for(tr, self.head(t), || None));
+            while let Some((_, im)) = l.next(g) { if matches!(g.tys[(g.trargs(tr, &im.args)[0] & BASE) as usize], Tk::Dyn(e, ..) if e == d) { return true; } }
+            return self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2);
+        }
         self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2) || { let h = self.head(t); h != ANY && !self.is_var(t) && self.g.impls_for(tr, h, || None).next(self.g).is_some() }
     }
     /// Does `t` implement `Index`? Where there is a `Deref` too, only if the bounds of an impl hold.

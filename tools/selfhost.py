@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """derust compiled by derust must be the same compiler as derust compiled by rustc.
 
-    tools/selfhost.py COMPILER [-j N] [--all | --only FILE..]
+    tools/selfhost.py COMPILER [-j N] [--all | --part K | --only FILE..]
 
 COMPILER, made by rustc, compiles core/ twice, without and with -O. Each of the two then compiles the tests, with and without -O
 and for wasm, and has to make the same bytes and to say the same as COMPILER does.
-Of the tests every sixteenth is taken; --all: all of them, four minutes on a machine with 16 cores that does nothing else; FILE..: only these.
+The tests are in PARTS parts, and one is taken, which takes about a minute on a machine that does nothing else. Which one depends on the source of the compiler: so each
+commit has its own, on any machine, and in time all have their turn. --part: that one; --all: all of them, four minutes on a machine
+with 16 cores that does nothing else; FILE..: only these.
 """
 import argparse
 import concurrent.futures
@@ -15,6 +17,8 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WASM = "wasm32-wasip1"
@@ -24,7 +28,7 @@ TESTS = ["tests/run*/*.rs", "tests/core/*.rs", "tests/panic/*.rs", "tests/realst
 # How many seconds one compilation of a test may take, and one of core/.
 SECONDS, SECONDS_CORE = 60, 600
 SHOWN = 10
-SAMPLE = 16
+PARTS = 16
 NAMES = ["derust-debug", "derust-O"]
 
 
@@ -80,18 +84,33 @@ def difference(expected, found):
     return None
 
 
+def part_of_commit():
+    """Which part this commit has: from the text of the compiler, as where the tests run there may be no git."""
+    seed = 0
+    for path in sorted(glob.glob("core/src/*.rs")):
+        with open(path, "rb") as f:
+            seed = zlib.crc32(f.read(), seed)
+    return seed % PARTS
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("compiler")
     parser.add_argument("-j", type=int, default=int(os.environ.get("JOBS", "4")))
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--part", type=int)
     parser.add_argument("--only", nargs="+")
     arguments = parser.parse_args()
     os.chdir(ROOT)
     compiler = os.path.abspath(arguments.compiler)
-    tests = arguments.only or sorted(f for pattern in TESTS for f in glob.glob(pattern))[::1 if arguments.all else SAMPLE]
+    tests, which = arguments.only or sorted(f for pattern in TESTS for f in glob.glob(pattern)), ""
+    if not arguments.only and not arguments.all:
+        part = part_of_commit() if arguments.part is None else arguments.part % PARTS
+        tests, which = tests[part::PARTS], f" (--part {part} of {PARTS})"
     with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(arguments.j) as pool:
+        start = time.time()
         made = [build(compiler, folder, optimised) for optimised in (False, True)]
+        built = time.time()
         jobs = [(file, options) for options in OPTIONS for file in tests]
 
         def outputs(who, number):
@@ -110,7 +129,7 @@ def main():
                     bad.append(f"BAD {name}: {file} {' '.join(options)}: {fault}")
     for line in bad[:SHOWN]:
         print(line)
-    print(f"selfhost: {len(jobs)} programs, two compilers, {len(bad)} faults")
+    print(f"selfhost: {len(jobs)} programs{which}, two compilers, {len(bad)} faults; {built - start:.0f} s for these and {time.time() - built:.0f} s for the tests")
     sys.exit(bool(bad))
 
 
