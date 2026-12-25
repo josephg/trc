@@ -7924,7 +7924,8 @@ impl<'g> Fx<'g> {
         if fun.asyn { self.err("functions cannot be both `async` and C-variadic"); }
         if !fun.unsaf { self.err("functions with a C variable argument list must be unsafe"); }
         if fun.konst && !self.g.writes("const_c_variadic") { self.err("c-variadic const function definitions are unstable"); }
-        if self.g.fn_marks(fun) > 7 && !self.g.lets_out(fun.sig) { self.err("unsupported: a C-variadic function with this ABI"); }
+        let abi = ABIS[self.g.fn_marks(fun) >> 3];
+        if !matches!(abi, "C" | "C-unwind") && !self.g.nakeds.lock().unwrap().contains(&fun.body) { self.err(format!("`...` is not supported for `extern \"{abi}\"` functions")); }
         if self.g.lang[La::VALIST as usize] == 0 { self.err("unsupported: C-variadic functions without the core of Rust"); }
     }
     /// Gives what `...` stands for in a body its name: the parameter is at the cursor.
@@ -8020,7 +8021,7 @@ impl<'g> Fx<'g> {
         pls.clear();
         for &ty in ptys {
             if self.unsz && self.unsized_(ty) { let v = self.unsized_param(ty); pls.push(v); continue; }
-            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg | Cls::Fat if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            let v = match self.cls(ty) { Cls::Unit => { if self.b.win { let l = self.newlocal(ty, 0); self.b.params.push(l); } /* it takes a place */ Unit } Cls::Agg | Cls::Fat if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         pls

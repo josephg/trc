@@ -6,8 +6,11 @@ static TABLE: &str = include_str!("sse.txt");
 /// Has a call of LLVM's `n` code here?
 pub fn knows(n: &str) -> bool {
     let n = n.strip_prefix("llvm.").unwrap_or(n);
+    let n = by_lanes(n).unwrap_or(n);
     matches!(n, "asm_" | "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn") || TABLE.lines().any(|l| l.strip_prefix(n).is_some_and(|r| r.starts_with(' ')))
 }
+/// Of an instruction of AVX-512 that does the same with each 16 bytes: the name of the one for 16.
+fn by_lanes(n: &str) -> Option<&str> { n.strip_suffix(".512").filter(|n| n.starts_with("x86.pclmulqdq") || n.starts_with("x86.aesni.")) }
 /// Kinds of operands and result, level, bytes: all that `name` has for `types`.
 fn rows<'a>(name: &'a str, types: &'a str) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + 'a {
     TABLE.lines().filter(move |l| l.strip_prefix(name).is_some_and(|r| r.starts_with(' '))).flat_map(move |l| {
@@ -56,7 +59,7 @@ impl Cg<X64> {
         };
         let name = llvm.map_or(name, |n| n.strip_prefix("llvm.").unwrap_or(n));
         // The first row whose numbers are there.
-        let look = |key: &str| rows(name, key).find_map(|(kinds, need, code)| {
+        let look = |name: &str, key: &str| rows(name, key).find_map(|(kinds, need, code)| {
             let y = need.ends_with('y');
             let need: u32 = need.trim_end_matches('y').parse().unwrap();
             if llvm.is_none() && if need == 6 { level & 8 == 0 } else { level & 7 < need && !(need == 4 && level & 8 != 0) } { return None; }
@@ -76,13 +79,14 @@ impl Cg<X64> {
         });
         // One that is too large for the features, or for any we know, in pieces of 16 bytes: lane by lane it is the same.
         let mut parts = 1;
-        let found = look(&key).or_else(|| {
+        let found = look(name, &key).or_else(|| {
             let most = ps.iter().map(|p| g.layout(*p).size).max()?.max(g.layout(ret).size);
-            if llvm.is_some() || !matches!(most, 32 | 64) || number(ret) != 0 || sret == NOREF { return None; }
+            let lanes = llvm.and(by_lanes(name));
+            if llvm.is_some() && lanes.is_none() || !matches!(most, 32 | 64) || number(ret) != 0 || sret == NOREF { return None; }
             parts = most / 16;
-            let mut small = String::new();
+            let mut small = if lanes.is_some() { key.clone() } else { String::new() };
             for t in key.split(".v").skip(1) { let at = t.find(|c: char| !c.is_ascii_digit())?; let m: u32 = t[..at].parse().ok()?; if m % parts != 0 { return None; } small += &format!(".v{}{}", m / parts, &t[at..]); }
-            look(&small).filter(|r| r.0.ends_with(">v") && r.0.bytes().filter(|c| *c == b'v').count() < 5 && (rk(sret) == ADDR || n < 3))
+            look(lanes.unwrap_or(name), &small).filter(|r| r.0.ends_with(">v") && r.0.bytes().filter(|c| *c == b'v').count() < 5 && (rk(sret) == ADDR || r.0.bytes().filter(|c| matches!(c, b'v' | b'u' | b'x')).count() < 4))
         });
         let Some((kinds, code, y, num)) = found else { return false };
         let (kinds, to) = kinds.split_once('>').unwrap();
