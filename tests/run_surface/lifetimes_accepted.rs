@@ -1667,4 +1667,11 @@ struct S<'a: 'd, 'o, 'd> { o: &'o u8, p: (&'a (), &'d ()) }
 impl<'a, 'o, 'd> S<'a, 'o, 'd> { fn new(o: &'o u8) -> Self { let mut s = S { o, p: (&(), &()) }; s } }
 fn f<'a: 'd, 'o, 'd>(o: &'o u8, a: &'a u8, d: &'d u8) -> S<'a, 'o, 'd> { S { o, p: (&(), &()) } }
 }
+// tonic: what a closure within a closure gives back stays in the outer one.
+mod m382 {
+struct W(u8); impl Drop for W { fn drop(&mut self) {} } trait Tr {} impl<T: ?Sized> Tr for &mut T {}
+fn changed<'a>(w: &'a mut W) -> impl Tr + use<'a> { w }
+fn f<S>(s: S) { let _ = move || { let mut w = W(1); let mut g = Some(&mut w).map(|w| changed(w)); let mut c = s; let f = (&mut c, &mut g); }; }
+fn g<S>(s: S) { let _ = move || { let mut w = Some(W(1)); { let mut g = w.as_mut().map(|w| changed(w)); let mut c = vec![s]; let f = (&mut c, &mut g); } drop(w); }; }
+}
 fn main() {}
