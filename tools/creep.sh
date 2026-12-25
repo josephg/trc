@@ -10,6 +10,7 @@
 # without the pause a build differed from itself by up to 7 % at -j 8 (docs/EXPERIMENTS.md, "The clock"). The clock of base and new is printed beside the times: if they differ, the times say little.
 # Then the stack that one call of each fn takes that expressions, statements, blocks and types go through: it grows when the compiler puts a large, rare part into such a fn, and every nested
 # expression pays for that. For information; `#[inline(never)]` on the part takes it out again.
+# Last the instructions for three real crates. `GREW ..` is printed for each program or crate that needs more than 5 % more instructions than with BASE.
 # Each commit is built once, so this compares one layout of the code with one other: a difference in time below 5% is not resolved, however many runs agree (tools/stats.py), and is
 # marked with a `~`. Instructions are good to 0.5%, but do not say what a change costs in time: most of the time goes to fetching code. For ordinary landings they are what counts.
 set -e; cd "$(dirname "$0")/.."
@@ -73,6 +74,7 @@ for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100', 'n100l']:
         ghz = [statistics.median(clocks[x, f, j]) for x in exe[1:]]
         print(f'{name:6} -j{j}{a:20.2f}{b:9.2f}{c:9.2f}{timed(c, b):>9}{timed(c, a):>9}  {ghz[0]:.2f}, {ghz[1]:.2f}{"" if abs(ghz[1] / ghz[0] - 1) < .01 else "!"}   {grew}')
         if j == 1: i = [x['instr'] / 1e6 for x in l]; print(f'  M instr.{i[0]:20.1f}{i[1]:9.1f}{i[2]:9.1f}{pc(i[2], i[1]):>9}{pc(i[2], i[0]):>9}'); ins = pc(i[2], i[0]); bare(f, l, i)
+        if j == 1 and i[2] > 1.05 * i[1]: print(f'GREW {name}: {pc(i[2], i[1])} instructions since the last landing')
         if new: continue
         row.append(f'{c:.2f} ({pc(c, a)})')
         if j == 8: row.append(ins)
@@ -96,3 +98,7 @@ P
 )
 grep -v '^ROW ' <<< "$r"
 [ -z "$note" ] || echo "| $(git log -1 --format=%cs $new) | $(git rev-parse --short=8 $new) ($host) | $note | $(sed -n 's/^ROW //p' <<< "$r") |" >> docs/CREEP.md
+# Real crates, instructions only (tools/realcost.py): what the programs above do not have, macros in expansions above all.
+python3 tools/bigtree.py --send $host
+tar c tests/bigtree | ssh $host "mkdir -p ~/src/derust/target/realcost && tar x -C ~/src/derust/target/realcost --strip-components 1"
+ssh $host "cd ~/src/derust && ./quiet timeout 400 python3 - ${exe[1]} ${exe[2]}" < tools/realcost.py
