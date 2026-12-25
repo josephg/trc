@@ -39,7 +39,7 @@ pub struct Sig {
     pub names: Vec<(u32, u32)>,
     /// Which of them a caller cannot name: those that are left out, and those of the fn in the types of parameters that nothing is asked of.
     pub late: Vec<bool>,
-    /// `'a: 'b`, also those that the types of the parameters imply, and `T: 'a`, where `NONE` stands for types that are not known.
+    /// `'a: 'b`, also those that the types of the parameters imply (`UNKNOWN`: it may outlive any), and `T: 'a`, where `NONE` stands for types that are not known.
     pub outlives: Vec<(u32, u32)>,
     pub types: Vec<(Ty, u32)>,
     pub asks: Vec<Ask>,
@@ -431,10 +431,15 @@ impl Fx<'_> {
                 if !self.eat(kw(s::SELF)) { return None; }
                 let p = if self.eat(k::COLON) {
                     self.recorded();
+                    let from = self.p;
                     let t = self.ty_unsized();
                     let p = self.recorded();
                     let mut l = vec![];
-                    self.refs_to_self(t, &p.l, fun.self_ty, &mut l);
+                    // Under the name of an alias it does not count as `self`.
+                    let name = self.adt_of(fun.self_ty).map(|a| g.adts[a as usize].name);
+                    if name.is_none() || (from..self.p).any(|q| g.tok(q) == kw(s::SELFTY) || Some(g.tok(q) >> 6) == name && g.tok(q) & 63 == k::IDENT) { self.refs_to_self(t, &p.l, fun.self_ty, &mut l); }
+                    // Else only the other parameters count.
+                    if l.is_empty() { self.slo.binders[0].inputs.clear(); }
                     if let [x] = l[..] { if slot(x) == Slot::Region(x) && x != STATIC && x < BOUND { me = Some((0, x - 1)); } }
                     p
                 } else {
@@ -740,10 +745,12 @@ impl Fx<'_> {
         let mut all = |l: &[u32], y: u32| for x in l {
             match slot(*x) { Slot::Region(BOUND | UNKNOWN | STATIC) => {} Slot::Region(x) => out.push((x, y)), Slot::Param(i) => types.push((t::PARAM0 + i, y)), Slot::Proj(i) => types.push((tys.get(i as usize).copied().unwrap_or(NONE), y)) }
         };
-        if mods(t) != 0 { if let ([y], true) = (own, !matches!(own, [BOUND | UNKNOWN])) { all(parts[0], *y); } return; }
+        if mods(t) != 0 { if let ([y], true) = (own, !matches!(own, [BOUND])) { all(parts[0], *y); } return; }
+        // What the trait asks of its arguments is not read.
+        if matches!(self.g.tys[(t & BASE) as usize], Tk::Dyn(..)) && own.len() > 1 { return parts.iter().for_each(|p| all(p, UNKNOWN)); }
         let Some(a) = self.adt_of(t) else { return };
         let Some(f) = self.known_fields(a) else { return };
-        let to = |y: u32| if y & !PERHAPS == STATIC { Some(y) } else { own.get((y & !PERHAPS) as usize - 1).copied().filter(|x| *x < BOUND).map(|x| x | y & PERHAPS) };
+        let to = |y: u32| if y & !PERHAPS == STATIC { Some(y) } else { own.get((y & !PERHAPS) as usize - 1).copied().filter(|x| *x < BOUND || *x == UNKNOWN).map(|x| x | y & PERHAPS) };
         for (x, y) in &f.outlives { if let (Some(x), Some(y)) = (to(*x), to(*y)) { all(&[x], y); } }
         for (i, y) in &f.types { if let Some(y) = to(*y) { match parts.get(i.wrapping_sub(t::PARAM0) as usize) { Some(x) => all(x, y), None => { all(&[PROJ | tys.len() as u32], y); /* An associated type of the arguments: which lifetimes it has is not known. */ for x in parts.iter().flat_map(|x| *x).filter(|x| **x < BOUND) { all(&[*x], y | PERHAPS); } } } } }
     }

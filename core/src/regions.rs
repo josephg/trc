@@ -1143,7 +1143,7 @@ pub(super) fn outlived(sig: &Sig) -> Vec<Vec<bool>> {
     let mut r = vec![vec![false; n]; n];
     r[0].fill(true);
     for i in 0..n { r[i][i] = true; }
-    for (a, b) in &sig.outlives { let b = b & !PERHAPS; if (*a as usize) < n && (b as usize) < n { r[*a as usize][b as usize] = true; } }
+    for (a, b) in &sig.outlives { if *b == UNKNOWN && *a < sig.n { r[*a as usize].fill(true); continue; } let b = b & !PERHAPS; if (*a as usize) < n && (b as usize) < n { r[*a as usize][b as usize] = true; } }
     for k in 0..n { for i in 0..n { if r[i][k] { for j in 0..n { if r[k][j] { r[i][j] = true; } } } } }
     r
 }
