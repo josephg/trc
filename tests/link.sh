@@ -51,6 +51,21 @@ for o in "-O2" "-O0" "-Os -fcommon"; do
   cc -fPIC $o -c s1.c s2.c s3.c && rm -f libst.a && ar rcs libst.a s3.o s2.o s1.o 2> /dev/null || { echo "BAD link: cc $o"; bad=1; }
   $D s.rs -L native=$T -o s; ok "static, $o" "$(./s)" "three two"
 done
+# The global allocator of a program with a static library: its entry among the exports has no name. That it was looked up is only seen for sure by a compiler with assertions.
+echo '#include <stdlib.h>
+void *get(size_t n) { return malloc(n); } void drop_it(void *p) { free(p); }' > h.c; cc -c h.c && ar rcs libheap.a h.o 2> /dev/null
+cat > h.rs <<'R'
+use std::alloc::{GlobalAlloc, Layout};
+#[link(name = "heap", kind = "static")] extern "C" { fn get(n: usize) -> *mut u8; fn drop_it(p: *mut u8); }
+struct Heap;
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 { unsafe { get(l.size()) } }
+    unsafe fn dealloc(&self, p: *mut u8, _: Layout) { unsafe { drop_it(p) } }
+}
+#[global_allocator] static HEAP: Heap = Heap;
+fn main() { let l: Vec<u32> = (1..4).collect(); println!("{l:?}"); }
+R
+$D h.rs --edition 2021 -L native=$T -o h; ok "allocator from a static library" "$(./h)" "[1, 2, 3]"
 # Fns of a static library that the loader calls before `main`, by their numbers, some before all of these on Linux, and at the end; beside constants and data with pointers.
 cat > c1.c <<'C'
 #include <stdio.h>
