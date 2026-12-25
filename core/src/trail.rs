@@ -599,9 +599,9 @@ impl Fx<'_> {
     pub(super) fn tl_coerce(&mut self, w: Ty) {
         if w == NONE || mods(w) == 0 { return; }
         let k = self.der(w).0;
-        let Some(p) = self.tl.pend else { return if k > MUTREF { self.tl_raw() } else { self.tl_behind(w) } };
+        let Some(p) = self.tl.pend else { return if k > MUTREF { self.tl_raw(w) } else { self.tl_behind(w) } };
         let t = self.sh(p.ty);
-        if mods(t) == 0 || self.der(t).0 != MUTREF { return if k > MUTREF { self.tl.flush(); self.tl_raw() } }
+        if mods(t) == 0 || self.der(t).0 != MUTREF { return if k > MUTREF { self.tl.flush(); self.tl_raw(w) } }
         let m = matches!(k, MUTREF | MPTR);
         self.tl_deref(t);
         // `&mut &mut T` to `&mut T` is one step.
@@ -662,10 +662,25 @@ impl Fx<'_> {
         if v == NONE || v == t || mods(v) == 0 || self.derefs_to(v, t).is_none() { return self.tl.temp(self.p, t); }
         self.tl_way(v, t);
     }
-    /// The value read last becomes a raw pointer: what it points to may end now.
-    fn tl_raw(&mut self) {
+    /// The value read last becomes a raw pointer, of type `w`: what it points to may end now, but lifetimes in that are the same.
+    fn tl_raw(&mut self, w: Ty) {
         let Some(ty) = self.tl.nodes.get(self.tl.val as usize).map(|n| self.sh(n.ty)) else { return };
-        if ty != NONE && mods(ty) != 0 && self.der(ty).0 <= MUTREF { self.tl.val = NONE; }
+        if ty == NONE || mods(ty) == 0 || self.der(ty).0 > MUTREF { return; }
+        let from = std::mem::replace(&mut self.tl.val, NONE);
+        let (to, w) = (self.sh(self.der(ty).1), self.sh(w));
+        if to & LOCAL != 0 || w & LOCAL != 0 || self.g.life_slots(to) == 0 { return; }
+        let (n, tk) = (self.tl.root(El::Temp, w), self.tl.val_tk);
+        self.tl.put(Give, 1, tk, n, from);
+        self.tl.made(n, tk);
+    }
+    /// Nobody uses the value read last. If it is a struct, the bounds of that must hold all the same.
+    pub(super) fn tl_unused(&mut self) {
+        let v = std::mem::replace(&mut self.tl.val, NONE);
+        if v == NONE || !self.tl.is_temp(v) { return; }
+        let t = self.sh(self.tl.nodes[v as usize].ty);
+        if t == NONE || t & LOCAL != 0 || mods(t) != 0 || self.g.adt(t).is_none_or(|a| a.lt == 0) || self.g.life_slots(t) < 2 { return; }
+        let n = self.tl.root(El::Temp, t);
+        self.tl.put(Give, 0, self.tl.val_tk, n, v);
     }
     /// The value read last, of type `ty`, is a value of its own from here on, if it was that of a place.
     pub(super) fn tl_value(&mut self, ty: Ty) {
