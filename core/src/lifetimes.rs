@@ -474,7 +474,9 @@ impl Fx<'_> {
                     if im.is_some() { let me = self.own_header(im?)?; put_behind(&mut p.l, &mut p.tys, &me); } else { self.unknown(fun.self_ty, &mut p.l, &mut p.tys); }
                     p
                 };
-                self.slo.rec.as_mut().unwrap().starts.clear();
+                let c = self.slo.rec.as_mut().unwrap();
+                c.starts.clear();
+                c.segs.clear();
                 r.params.push(p);
             } else {
                 if !g.colon(self.p, end) { return None; }
@@ -693,6 +695,7 @@ impl Fx<'_> {
                     k::KW if param.is_some() && t == kw(s::WHERE) => break,
                     k::LC | k::SEMI | k::EOF if !list => break,
                     k::LP | k::LB | k::LC | k::NTO => { p += (t >> 6) + 1; head = false; continue; }
+                    k::HASH if deep == 0 && head => { p = g.generic_attrs(p); continue; }
                     k::LT => deep += 1,
                     k::SHL => deep += 2,
                     k::GT => deep -= 1,
@@ -1012,6 +1015,7 @@ pub(super) fn own_lifes(g: &G, q: u32) -> Vec<u32> {
     loop {
         match g.tok(q) {
             k::COMMA => head = true,
+            k::HASH if head => { q = g.generic_attrs(q); continue; }
             t if t & 63 == k::LIFE => if std::mem::take(&mut head) { l.push(t >> 6); },
             k::COLON | k::PLUS => {}
             _ => return l,

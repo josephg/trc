@@ -136,7 +136,19 @@ impl Maker<'_, '_> {
             n = x.par;
             if x.el == El::Deref && self.pointer(self.ty(n)) && self.g.deref(self.ty(n)).0 != MUTREF { return true; }
         }
-        !self.named(n)
+        !self.named(n) || self.inner.as_ref().is_some_and(|(id, but)| self.nodes[n as usize].own < *id && !but.contains(&n))
+    }
+    /// Which variables of others the closure `gr` has as its own or for a change. All other ones that it captures are behind a `&`: that to the
+    /// closure, or the one by which it captures. So a borrow of these is forgotten in it, though a raw pointer in there may be used to write.
+    pub(super) fn kept_by(&self, gr: &Graph) -> Option<(u32, Vec<u32>)> {
+        if gr.id == 0 || gr.asy { return None; }
+        let outer = |n: u32| { let r = self.root(n); let x = &self.nodes[r as usize]; (matches!(x.el, El::Var(_)) && x.own < gr.id).then_some(r) };
+        let mut l: Vec<u32> = gr.sts.iter().filter(|x| matches!(x.what, Do::Mut | Do::Set | Do::Move) && !self.behind_raw(x.node)).filter_map(|x| outer(x.node)).collect();
+        // With `move` it has them all: by `&` only if it is an `Fn`. That an `FnMut` was asked for is not known here.
+        if gr.mv {
+            if !l.is_empty() || self.fx.tl.once.contains(&gr.id) { return None; }
+        } else { l.sort_unstable(); l.dedup(); }
+        Some((gr.id, l))
     }
     /// The place that the operand needs: as `act` does it.
     pub(super) fn needed(&self, n: u32) -> (u32, bool) { if self.nodes[n as usize].over { let (base, read) = self.lent(n); (base, !read) } else { (n, false) } }

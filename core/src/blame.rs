@@ -59,6 +59,7 @@ impl Maker<'_, '_> {
         let mut lives: Option<Lives> = None;
         for i in 0..self.done.len() {
             let gr = std::mem::take(&mut self.done[i]);
+            self.inner = self.kept_by(&gr);
             let risky = !closures || self.risky(Some(&gr));
             if closures && self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }
             if risky {
@@ -67,6 +68,7 @@ impl Maker<'_, '_> {
             }
             self.done[i] = gr;
         }
+        self.inner = None;
         self.lives = lives;
         out
     }

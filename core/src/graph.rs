@@ -196,6 +196,8 @@ pub struct Maker<'a, 'g> {
     pub deep: u32,
     /// Are the ways of values written too, and the ends of variables?
     pub notes: bool,
+    /// While a closure is looked at: `Maker::kept_by`.
+    pub inner: Option<(u32, Vec<u32>)>,
     /// See `Maker::met`.
     met: u32,
     /// With `notes`: the variables that there are now.
@@ -208,7 +210,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], opening: None, guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, asks: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![], brief: vec![], lives: None };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], opening: None, guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, asks: false, early: vec![], gaps: vec![], deep: 0, notes: false, inner: None, met: NONE, scope: vec![], brief: vec![], lives: None };
         m.types();
         m.notes = m.fx.tl.clos != 0;
         m
@@ -852,7 +854,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         n != NONE
     }
     /// Does the way to `n` lead through a raw pointer? That is only read by whoever changes the place.
-    fn behind_raw(&self, mut n: u32) -> bool {
+    pub(super) fn behind_raw(&self, mut n: u32) -> bool {
         while self.nodes[n as usize].par != NONE {
             let (x, up) = (&self.nodes[n as usize], self.ty(self.nodes[n as usize].par));
             if x.el == El::Deref && up != NONE && mods(up) != 0 && self.g.deref(up).0 > MUTREF { return true; }

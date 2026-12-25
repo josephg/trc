@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""lendfuzz.py COMPILER [-n FNS] [-s SEED] [-j JOBS] [--tmp DIR] : random fns for the borrow checker, of two kinds.
+"""lendfuzz.py COMPILER [-n FNS] [-s SEED] [-j JOBS] [--tmp DIR] : random fns for the borrow checker, of three kinds.
 
 Pointers to the values of expressions, whose operands change while the pointer lives; the expressions are made of all operators, casts, blocks, calls
-and places. And assignments to elements of a `Vec`, a slice, an array or a map, whose right side uses the same. rustc says which fns are wrong. The right ones must compile together,
+and places. And assignments to elements of a `Vec`, a slice, an array or a map, whose right side uses the same.
+And closures that use a reference or a raw pointer, and outlive the variable or live while that is changed. rustc says which fns are wrong. The right ones must compile together,
 and each wrong one must be rejected by itself. Prints how many fns were what:
   valid, wrong   rustc and derust agree
   FALSE          only derust rejects it
@@ -47,6 +48,9 @@ impl S {
     fn at(&mut self, i: usize) -> &mut usize { &mut self.v[i] } fn all(&mut self) -> &mut Vec<usize> { &mut self.v }
 }
 fn len(l: &[usize]) -> usize { l.len() }
+trait Show { fn show(&self) -> usize { 1 } } impl<T: ?Sized> Show for T {}
+struct Wrap<'a, T: ?Sized>(&'a T); struct Named<'a, T: ?Sized> { x: &'a T }
+fn take<T: ?Sized>(t: &T) -> usize { 1 } fn id<T>(t: T) -> T { t } fn raw<T>(t: *const T) -> usize { 1 } fn txt(t: &str) -> usize { 1 } fn list(t: &[u8]) -> usize { 1 }
 """
 VARIABLES = """    let (mut i, mut j, mut w, mut f, mut b, mut c) = (1i32, 2i32, 3u128, 4.0f64, true, false);
     let (mut n, mut m, mut a, mut p) = (N(1), N(2), [1i32, 2, 3], (1i32, true));
@@ -137,7 +141,7 @@ class Maker:
         """A whole fn on one line; `@` is its number."""
         if self.rng.random() < 0.5:
             return f"unsafe fn f@() {{ {VARIABLES.replace(chr(10), ' ')} {self.body()} }}"
-        return Elements(self.rng).fn()
+        return self.rng.choice([Elements, Elements, Captured])(self.rng).fn()
 
     def body(self):
         pointer, change = self.pointer(), self.change()
@@ -210,6 +214,33 @@ class Elements:
         forms += ["let mut k = |i: usize| { {B} }; k(1);", "match {V} { 1 => { {B} } i => {} }", "for i in self.v.clone() { if i == {V} { continue; } {B} }"]
         body = self.rng.choice(forms).replace("{V}", self.value(1)).replace("{B}", body)
         return "impl S { fn f@(&mut self, o: &mut S, a: &mut Vec<usize>, s: &mut [usize], mut r: [usize; 4], i: usize, j: usize) { let mut l = vec![i, j]; " + body + " } }"
+
+
+class Captured:
+    """Writes one fn with a closure that uses `x`, `y` and the raw pointer `p`."""
+
+    ALL = ["take({X})", "id({X}).show()", "{X}.show()", "Show::show({X})", "Show::show(&{X})", "take(Wrap({X}).0)", "take(Named { x: {X} }.x)", "({ let t = {X}; take(t) })"]
+    ALL += ["({ let t: &{T} = {X}; take(t) })", "take(&*{X})", "take(&{X})", "(std::ptr::eq({X}, {X}) as usize)", "take(({X}, 1).0)", "[{X}][0].show()", "take(if n == 1 { {X} } else { {X} })"]
+    ALL += ["(|| take({X}))()", "Some({X}).map_or(0, |t| take(t))", "(match {X} { t => take(t) })", "({ let t; t = {X}; take(t) })", "take({ {X} })"]
+    MORE = {"str": ["txt({X})", "{X}.len()"], "String": ["txt({X})", "{X}.len()", "raw({X})"], "[u8; 3]": ["list({X})", "raw({X})", "{X}.len()", "({X}[0] as usize)"], "u8": ["raw({X})", "(*{X} as usize)"], "T": []}
+    POINTER = ["(unsafe { (*p).0 })", "({ let q = unsafe { &(*p).1 }; *q })", "({ let r = &p; unsafe { *p = (4, 2); } unsafe { (**r).0 } })", "({ unsafe { (*p).0 = 1; } 1 })"]
+    CHANGES = ["x = y;", "y = x;", "p = &raw mut m;", "unsafe { *p = (1, 2); }", "n += 1;", "m = (3, 3);", "take(x);"]
+
+    def __init__(self, rng):
+        self.rng = rng
+
+    def fn(self):
+        ty = self.rng.choice(list(self.MORE))
+        uses = [self.rng.choice(self.ALL + self.MORE[ty] * 4 + self.POINTER * (self.rng.random() < 0.3)) for _ in range(self.rng.choice([1, 1, 2]))]
+        body = " + ".join(uses).replace("{X}", self.rng.choice(["x", "x", "x", "y"])).replace("{T}", ty)
+        if self.rng.random() < 0.15:
+            body = f"{{ {self.rng.choice(self.CHANGES)} {body} }}"
+        closure = f"{self.rng.choice(['', '', '', 'move '])}|| {body}"
+        change = self.rng.choice(self.CHANGES)
+        forms = [f"return Box::new({closure});"] * 3 + [f"let mut c = {closure}; {change} c();"] * 4
+        forms += [f"let mut c = {closure}; c(); {change}", f"let mut c = {closure}; (c(), {{ {change} 0 }}, c());", f"let mut c = {{ let x = x; {closure} }}; c();"]
+        head = "mut x: &'a {T}, mut y: &'a {T}, mut m: (usize, usize), mut n: usize".replace("{T}", ty)
+        return f"fn f@<'a, T: ?Sized>({head}) -> Box<dyn FnMut() -> usize + 'a> {{ let mut p = &raw mut m; {self.rng.choice(forms)} Box::new(|| 1) }}"
 
 
 def program(bodies):

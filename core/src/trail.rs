@@ -630,7 +630,7 @@ impl Fx<'_> {
         if self.tl.none.get(ty as usize) == Some(&1) || ty >= LOCAL && matches!(self.lk_any(self.sh(ty)), Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_, _) | Lt::FnDef(..)) { return; }
         self.tl.put(Ends, 0, self.p.max(1) - 1, 0, ty);
     }
-    /// The operand becomes a value of type `w`: a `&mut` is lent on.
+    /// The operand becomes a value of type `w`: a `&mut` is lent on, in a closure a `&` as well.
     #[cold]
     #[inline(never)]
     pub(super) fn tl_coerce(&mut self, w: Ty) {
@@ -638,7 +638,9 @@ impl Fx<'_> {
         let k = self.der(w).0;
         let Some(p) = self.tl.pend else { return if k > MUTREF { self.tl_raw(w) } else { self.tl_behind(w) } };
         let t = self.sh(p.ty);
-        if mods(t) == 0 || self.der(t).0 != MUTREF { return if k > MUTREF { self.tl.flush(); self.tl_raw(w) } }
+        // In a closure a `&` is lent on too: what is captured is then what it points to, not the variable.
+        let on = mods(t) != 0 && match self.der(t).0 { MUTREF => true, REF => self.tl.own != 0, _ => false };
+        if !on { return if k > MUTREF { self.tl.flush(); self.tl_raw(w) } }
         let m = matches!(k, MUTREF | MPTR);
         self.tl_deref(t);
         // `&mut &mut T` to `&mut T` is one step.
