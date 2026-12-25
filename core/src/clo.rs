@@ -172,6 +172,7 @@ impl Fx<'_> {
             return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E::new(u, v[0])); let a = s.args.len(); s.push_arg(e); s.clone_(a, t, ND) });
         }
         let a = self.tuple(&l);
+        self.sized_named(f as u32, a);
         E::new(self.mkfndef(f as u32, a), Unit)
     }
     /// A builtin method as a fn, which has no code: `|a, b| a.name(b)`, or the call of one, `T::name(a, b)`.

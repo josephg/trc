@@ -289,7 +289,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
                 _ => malformed(g, p, end),
             }
         }
-        "link_section" if !lib => section(g, p, end, r),
+        "link_section" => section(g, p, end, r),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
         "lang" if lib => {}
         "thread_local" => { g.needs(p, crate::mac::TLS); placed(g, p, end, STATIC); mark(g, p, end); }
@@ -297,8 +297,27 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, missing(g, n)),
         // Of a derive, or a macro.
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
-        _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
+        _ => match renamed(g, p).map(|s| (s, g.name(s))) {
+            Some((s, "derive")) => crate::collect::attr_as(g, p, end, r, s),
+            Some((_, n @ ("test" | "bench" | "global_allocator" | "cfg_eval"))) => plain(g, p, end, n, r),
+            _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
+        }
     }
+}
+/// What of the library the name at `p`, of an attribute, stands for by a `use X as name;` in this file: the nearest one before it, or else behind it.
+#[cold]
+pub fn renamed(g: &G, p: u32) -> Option<u32> {
+    let t = g.tok(p);
+    let ends = |i: &u32| *i == 0 || g.tok(*i) & 63 == k::EOF;
+    let of = |i: &u32| {
+        if g.tok(*i) != t || g.tok(*i - 1) != kw(s::AS) || g.tok(*i - 2) & 63 != k::IDENT { return None; }
+        let mut q = *i - 2;
+        while !matches!(g.tok(q), k::SEMI | k::EOF) && g.tok(q) != kw(s::USE) { q -= 1; }
+        if g.tok(q) != kw(s::USE) { return None; }
+        q += 1 + (g.tok(q + 1) == k::PATH) as u32;
+        (q == *i - 2 || g.tok(q) & 63 == k::LC || matches!(g.name(g.tok(q) >> 6), "core" | "std")).then(|| g.tok(*i - 2) >> 6)
+    };
+    (4..p).rev().take_while(|i| !ends(i)).find_map(|i| of(&i)).or_else(|| (p..).take_while(|i| !ends(i)).find_map(|i| of(&i)))
 }
 /// Is there a closure at `q`, behind other attributes?
 #[cold]

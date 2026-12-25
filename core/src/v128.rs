@@ -6,6 +6,8 @@ use crate::{glob::*, ir::*, neon::*, wasm::{od, wt, Opd, Wasm, I32}};
 type Row = (&'static [(char, usize)], u32);
 const V: &[(char, usize)] = &[('v', 0)]; const VV: &[(char, usize)] = &[('v', 0), ('v', 1)]; const VVV: &[(char, usize)] = &[('v', 0), ('v', 1), ('v', 2)];
 const H: &[(char, usize)] = &[('h', 0)]; const N: &[(char, usize)] = &[('n', 0)]; const VS: &[(char, usize)] = &[('v', 0), ('s', 1)];
+/// An instruction of the first memory, not of vectors.
+const PLAIN: u32 = 1 << 16;
 const SEL: &[(char, usize)] = &[('v', 1), ('v', 2), ('v', 0)];
 
 /// A name of LLVM's.
@@ -18,6 +20,7 @@ fn llvm(n: &str) -> Option<Row> {
         "extadd.pairwise.signed" => (V, 122 + 2 * lg), "extadd.pairwise.unsigned" => (V, 123 + 2 * lg),
         "relaxed.swizzle" => (VV, 0x100), "relaxed.trunc.signed" => (V, 0x101), "relaxed.trunc.unsigned" => (V, 0x102), "relaxed.trunc.signed.zero" => (V, 0x103), "relaxed.trunc.unsigned.zero" => (V, 0x104),
         "relaxed.madd" => (VVV, 0x101 + 2 * lg), "relaxed.nmadd" => (VVV, 0x102 + 2 * lg), "relaxed.laneselect" => (VVV, 0x109 + lg), "relaxed.min" => (VV, 0x109 + 2 * lg), "relaxed.max" => (VV, 0x10a + 2 * lg),
+        "memory.size.i32" => (&[], PLAIN | 0x3f), "memory.grow.i32" => (&[('n', 1)], PLAIN | 0x40),
         "relaxed.q15mulr.signed" => (VV, 0x111), "relaxed.dot.i8x16.i7x16.signed" => (VV, 0x112), "relaxed.dot.i8x16.i7x16.add.signed" => (VVV, 0x113),
         _ => return None,
     })
@@ -129,7 +132,7 @@ impl Wasm {
                 Some((j, z, None)) => { let o = self.push(b, od(args[j].0, I32), true); self.mem(false, z.trailing_zeros().min(2) as u8, o); }
                 None => {}
             }
-            self.v(code);
+            if code & PLAIN != 0 { self.op(code as u8); self.op(0); } else { self.v(code); }
             if let Some(l) = mask { for b in l { self.op(b); } }
             if let Some(l) = lane { self.op(l as u8); }
             // `i64.extend_i32_u`: a mask of bits may go into a `u64`.
