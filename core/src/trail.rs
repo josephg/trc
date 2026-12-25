@@ -189,6 +189,8 @@ pub struct Trail {
     pub within: Vec<(u32, u32, u32)>,
     /// Those that a `let` keeps until its block ends, and how many names there were.
     longer: Vec<(u32, u32)>,
+    /// From which of `brief` on those of the last end of a block are, which live on. `NONE`: there was none.
+    pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0.
     pub init: u32,
     /// Per variable of the main pass its place.
@@ -245,6 +247,7 @@ impl Trail {
         self.kept.clear();
         self.brief.clear();
         self.longer.clear();
+        self.rest = NONE;
         self.within.clear();
         self.init = 0;
         self.vars.clear();
@@ -698,7 +701,7 @@ impl Fx<'_> {
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
-        let made = self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived()));
+        let made = self.nd(was) || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived()));
         self.tl_way(was, to);
         if self.tl.pend.is_some() { self.tl_relent(by == MUTREF, false); } else {
             let t = self.sh(to);

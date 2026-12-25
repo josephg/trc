@@ -5901,7 +5901,7 @@ impl<'g> Fx<'g> {
         self.newvar(true)
     }
     fn ret_(&mut self, e: E) {
-        if self.tl_on { self.tl_coerce(self.ret); self.tl.give(NONE); self.tl.put(trail::K::Stop, 1, self.p.max(1) - 1, 0, 0); }
+        if self.tl_on { self.tl_coerce(self.ret); self.tl.give(NONE); let mut n = std::mem::replace(&mut self.tl.rest, NONE); self.tl.passed(&mut n, self.p.max(1) - 1); self.tl.put(trail::K::Stop, 1, self.p.max(1) - 1, 0, 0); }
         if self.coro.out != NONE { return self.ready(coro::DONE, Some(e)); }
         let rt = self.ret;
         let e = self.coerce(e, rt);
@@ -7365,7 +7365,7 @@ impl<'g> Fx<'g> {
             self.discard::<DR>(e);
         }
         if up != 0 { let f = self.leave_mac(up); (want, dst) = (f.want, f.dst); }
-        if self.tl_on { if tail { self.tl_coerce(want); self.tl_value(r.ty()); self.tl_ends(r.ty()); if y24 { self.tl.passed(&mut passing, self.p); } } else { self.tl.flush(); self.tl.val = NONE; self.tl.passed(&mut passing, self.p); if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } } }
+        if self.tl_on { if tail { self.tl_coerce(want); self.tl_value(r.ty()); self.tl_ends(r.ty()); if y24 { self.tl.passed(&mut passing, self.p); } else { self.tl.rest = passing; } } else { self.tl.flush(); self.tl.val = NONE; self.tl.passed(&mut passing, self.p); if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } } }
         if DR && !tail { self.end_stmt(s0); s0 = self.due(); }
         if tail {
             // The value of a block is not the place its tail names: copy unless the consumer is about to.
