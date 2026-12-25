@@ -1,6 +1,6 @@
 //! The lint `unexpected_cfgs`: names and values in a `cfg` that nobody expects, by the options `--check-cfg` and by what rustc knows itself.
 //! Without such an option all is expected, as in rustc, and nothing is done; cargo always gives some.
-use crate::{glob::G, lex::str_bytes, lint::l};
+use crate::{glob::G, lex::{str_bytes, NKW, PRE}, lint::l};
 use std::{collections::{HashMap, HashSet}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, Mutex, OnceLock}};
 
 /// What rustc knows, written by tools/knowncfgs.py: names, each with its values; `-`: without a value; `""`: the empty one.
@@ -96,8 +96,10 @@ fn pieces(o: &str) -> Option<Vec<Piece>> {
             _ if word(c) && !c.is_numeric() => {
                 let raw = if rest.starts_with("r#") { 2 } else { 0 };
                 let n = rest[raw..].find(|c| !word(c)).unwrap_or(rest.len() - raw);
-                if n == 0 { return None; }
-                l.push(Piece::Name(rest[raw..raw + n].into()));
+                let name = &rest[raw..raw + n];
+                // A keyword has to be raw, but for those that are none in edition 2015.
+                if n == 0 || raw == 0 && PRE[..NKW as usize].contains(&name) && !matches!(name, "async" | "await" | "dyn" | "try") { return None; }
+                l.push(Piece::Name(name.into()));
                 raw + n
             }
             _ => return None,

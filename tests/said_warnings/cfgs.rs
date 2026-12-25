@@ -1,4 +1,4 @@
-// options: --check-cfg=cfg(docsrs,test) --check-cfg=cfg(feature,values("std","a\\"b")) --check-cfg=cfg(any_value,values(any())) --check-cfg=cfg(maybe,values(none(),"x")) --cfg=active
+// options: --check-cfg=cfg(docsrs,test) '--check-cfg=cfg(feature,values("std","a\"b"))' '--check-cfg=cfg(any_value,values(any()))' '--check-cfg=cfg(maybe,values(none(),"x"))' --cfg=active
 // Expected: nothing is said.
 #[cfg(any(docsrs, test, unix, windows, debug_assertions, panic = "unwind", target_os = "linux", target_arch = "wasm32", target_pointer_width = "16"))] pub fn a() {}
 #[cfg(any(feature = "std", feature = "a\"b", any_value, any_value = "z", maybe, maybe = "x", target_feature = "avx2", r#test))] pub fn b() {}
