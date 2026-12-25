@@ -15,7 +15,7 @@ ok() { n=$((n+1)); [ "$1" = "$2" ] || { echo "BAD wasm_exports, $t: '$1', not '$
 for t in wasm32-unknown-unknown wasm32-wasip1; do
   $D --target $t --crate-type cdylib $T/js.rs -o $T/js.wasm && $D --target $t --crate-type cdylib --crate-name lib_a --out-dir $T $T/a.rs && $D --target $t $T/m.rs -o $T/m.wasm || { echo "BAD wasm_exports: does not compile"; exit 1; }
   for p in lib_a m; do ok "$(perl -e 'alarm 10; exec @ARGV' $W run --preload js=$T/js.wasm --invoke b $T/$p.wasm 3 2>/dev/null)" 10; ok "$(perl -e 'alarm 10; exec @ARGV' $W run --preload js=$T/js.wasm --invoke zz $T/$p.wasm 2>/dev/null)" 47; done
-  ok "$($D --target $t --crate-name x --crate-type cdylib --print file-names -)" x.wasm
+  ok "$($D --target $t --crate-name x --crate-type cdylib --print file-names - < /dev/null)" x.wasm
 done
 # What nobody calls is not in a module: the code for panics only if something can panic, and none if that is only a trap.
 t=wasm32-unknown-unknown

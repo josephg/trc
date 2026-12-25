@@ -71,6 +71,8 @@ pub mod trail;
 mod graph;
 #[path = "loans.rs"]
 pub mod loans;
+#[path = "short.rs"]
+pub mod short;
 #[path = "dropck.rs"]
 mod dropck;
 #[path = "blame.rs"]
@@ -421,7 +423,7 @@ pub struct Fx<'g> {
     /// The opaque types of the fn whose body this is, with the variables for what they are; in the end that, for `publish`; do they stand for these in `inst`? Was one of them returned?
     hid: Vec<(u32, Ty, Ty)>, hidt: Vec<(u32, Ty)>, hiding: bool, bare: bool, // see `uncover`
     /// Is there anything in `hid` or `defs`? The opaque types of aliases that the body defines; what they are, if that is known: arguments, type. Whose alias is read.
-    hides: bool, defs: Vec<u32>, known: Vec<(u32, Ty, Ty)>, pub al: u32, alw: u32,
+    hides: bool, defs: Vec<u32>, known: Vec<(u32, Ty, Ty)>, pub al: u32, alw: u32, /** The `dyn` types in the alias that is being read. */ aldyn: Vec<u32>,
     /// Is there an opaque type in this body? The fn whose signature is read, and its last one, + 1.
     pub opqs: bool, chain: (u32, u32),
     /// The fields of types that hold closures of this body, and the types whose fields `auto` would have needed: see `auto_in`.
@@ -531,7 +533,7 @@ impl<'g> Fx<'g> {
         Fx { g, opat: 0, huge: false, own_adt: NONE, tl_on: false, marking: false, nominal_ty: false, exact: false, slo: Default::default(), tl: Default::default(), readers: vec![], bound_at: 0, lents: vec![], named: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, branch: (0, 0), p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: { let mut v = vec![0; *g.nsym + 1 + (1 << 13)]; v.truncate(*g.nsym + 1); v }, // Room for `own_sym`: the first push would copy all of it.
             undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, listed: 0, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], numeq: vec![], bad: 0, gat: 0, cargs: false,
-            impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
+            impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, aldyn: vec![], opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], odds: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, dfl: (0, 0), cparq: vec![], spec: false,
@@ -905,19 +907,25 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// Rejects parameters of this fn or impl that may have no size where the parts of `t` need one. `l`: its bounds. `head`: of an impl, where tuples may end in one.
-    pub fn sized_args(&self, mut t: Ty, l: &[Bound], tk: u32, head: bool) {
+    /// Rejects parameters of this fn or impl that may have no size where the parts of `t` need one: only the last of a tuple does not. `l`: its bounds. `value`: a value of the type is passed.
+    pub fn sized_args(&self, mut t: Ty, l: &[Bound], tk: u32, value: bool) {
         let g = self.g;
+        let value = value && mods(t) == 0;
         while mods(t) != 0 { t = g.deref(t).1; }
         if !g.hasp(t) || self.rlx == 0 && !g.hasj(t) { return; }
-        let open = |t: Ty| if t.wrapping_sub(t::PARAM0) < t::NPARAM { self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l) } else { g.open_proj(t) && !g.proj_size(t, l) };
+        let own = |t: Ty| if t.wrapping_sub(t::PARAM0) < t::NPARAM { self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l) } else { g.open_proj(t) && !g.proj_size(t, l) };
+        // A tuple or struct has no size if its last field has none.
+        let end = |mut t: Ty| loop { if mods(t) != 0 || t < t::NPRIM { return t::UNIT; } if let Tk::Tuple(a, n) = g.tys[t as usize] { if n == 0 { return t::UNIT; } t = g.tylist[(a + n - 1) as usize]; continue; } match g.tail_type(t) { t::UNIT => return t, x => t = x } };
+        let open = |t: Ty| own(end(t));
+        // What a projection stands for is looked at where a value of it is used.
+        if value && end(t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) { self.no_size(t, tk); }
         match g.tys[t as usize] {
-            Tk::App(a, s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if open(x) && !self.relaxed(a, i) { self.no_size(x, tk); } self.sized_args(x, l, tk, head); },
-            Tk::Tuple(s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if open(x) && !(head && i + 1 == n) { self.no_size(x, tk); } self.sized_args(x, l, tk, head); },
-            Tk::Array(e, _) | Tk::Slice(e) => { if open(e) { self.no_size(e, tk); } self.sized_args(e, l, tk, head) }
+            Tk::App(a, s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if !self.relaxed(a, i) && open(x) { self.no_size(x, tk); } self.sized_args(x, l, tk, false); },
+            Tk::Tuple(s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if i + 1 != n && open(x) { self.no_size(x, tk); } self.sized_args(x, l, tk, false); },
+            Tk::Array(e, _) | Tk::Slice(e) => { if open(e) { self.no_size(e, tk); } self.sized_args(e, l, tk, false) }
             // What it takes and gives is looked at where one is called.
-            Tk::FnPtr(e, _) => for i in g.tuple_of(e) { self.sized_args(*i, l, tk, head); },
-            Tk::Proj(it, a) if !g.opaque(it) && g.atys[it as usize].np != 0 => for (i, x) in g.tuple_of(self.own_split(it, a).1.unwrap()).iter().enumerate() { if open(*x) && self.own_open(&g.atys[it as usize]) >> i & 1 == 0 { self.no_size(*x, tk); } self.sized_args(*x, l, tk, head); },
+            Tk::FnPtr(e, _) => for i in g.tuple_of(e) { self.sized_args(*i, l, tk, false); },
+            Tk::Proj(it, a) if !g.opaque(it) && g.atys[it as usize].np != 0 => for (i, x) in g.tuple_of(self.own_split(it, a).1.unwrap()).iter().enumerate() { if open(*x) && self.own_open(&g.atys[it as usize]) >> i & 1 == 0 { self.no_size(*x, tk); } self.sized_args(*x, l, tk, false); },
             _ => {}
         }
     }
@@ -940,7 +948,7 @@ impl<'g> Fx<'g> {
         let mut end = ty;
         while mods(end) == 0 && g.tail_type(end) != t::UNIT { end = g.tail_type(end); }
         if !g.atys[it as usize].rlx && end.wrapping_sub(t::PARAM0) < 64 && self.rlx >> (end - t::PARAM0) & 1 != 0 && !g.asks_size(end, l) { self.no_size(ty, self.p - 1); }
-        self.sized_args(ty, l, self.p - 1, true);
+        self.sized_args(ty, l, self.p - 1, false);
         self.rlx = was;
     }
     /// The type `ty` of a const of trait `tr`.
@@ -950,7 +958,7 @@ impl<'g> Fx<'g> {
         let t = &g.traits[tr as usize];
         if t.gt == 0 || !g.hasp(ty) { return; }
         self.rlx = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok);
-        if self.rlx != 0 { self.sized_args(ty, g.bounds.slice(t.b0 as usize, t.nb as usize), tk, true); }
+        if self.rlx != 0 { self.sized_args(ty, g.bounds.slice(t.b0 as usize, t.nb as usize), tk, false); }
         self.rlx = was;
     }
     /// The same for what is applied in the fields of types and in the signatures of traits.
@@ -961,7 +969,7 @@ impl<'g> Fx<'g> {
             if a.np == 0 { continue; }
             self.rlx = self.open_params(&mut vec![], a.gt, a.wh);
             let l = g.bounds.slice(a.b0 as usize, a.nb as usize);
-            crate::attr::each_field(g, a, true, |f| self.sized_args(f.ty, l, a.tok - 1, true));
+            crate::attr::each_field(g, a, true, |f| self.sized_args(f.ty, l, a.tok - 1, false));
         }
         for t in g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize) {
             // `Self` is looked at by `self_by_value`, and those of the fn itself were by `fn_bounds`.
@@ -3235,6 +3243,16 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(crate) fn defaults(&mut self, gt: u32, module: u32, me: Option<Ty>, l: &mut Vec<Ty>) {
+        if me != Some(t::NEVER) { return self.defaults1(gt, module, me, l); }
+        // It stands for the `Self` that a trait object hides, see `dyn_ty`.
+        let (at, n) = (self.p - 1, l.len());
+        let Err(e) = guard(|| self.defaults1(gt, module, me, l)) else { return };
+        if !e.msg.starts_with("the trait bound `!:") { std::panic::resume_unwind(Box::new(e)); }
+        let (mut i, mut name) = (0, s::SELFTY);
+        self.g.generics(gt, |sym, _| { if i == n { name = sym; } i += 1; });
+        fail(at, format!("the type parameter `{}` must be explicitly specified", self.g.name(name)))
+    }
+    fn defaults1(&mut self, gt: u32, module: u32, me: Option<Ty>, l: &mut Vec<Ty>) {
         let g = self.g;
         let (all, gt) = (gt, gt & !GC);
         let (mut names, mut vals) = (vec![], vec![]);
@@ -3855,7 +3873,7 @@ impl<'g> Fx<'g> {
         let e = self.rv(e);
         let from = self.sh(e.ty());
         let to = self.sh(to);
-        if from == t::NEVER { return E::new(to, self.poison(to)); }
+        if from == t::NEVER || to == t::NEVER && self.is_var(from) && self.unify(from, to) { return E::new(to, self.poison(to)); }
         if is_wide(from) || is_wide(to) { return self.wcast(e, from, to); }
         if self.is_flo(to) || self.is_flo(from) { return self.fcast(e, from, to); }
         if from & LOCAL != 0 && mods(from) == 0 { if let Lt::IntVar = self.lk(from) {
@@ -5605,7 +5623,8 @@ impl<'g> Fx<'g> {
         }
         self.untold(e0.ty(), nt);
         self.untold(e.ty(), nt);
-        fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty())))
+        let of = self.tn(e0.ty());
+        fail(nt, if of == "_" { "type annotations needed".into() } else { format!("no method named `{}` found for type `{of}` in the current scope", self.g.name(name)) })
     }
     /// Does `.into_iter()` at `tk` not know that `x` is an iterator by value, as that came later: for arrays in 2021, for boxed slices in 2024?
     #[cold]
@@ -8096,7 +8115,7 @@ impl<'g> Fx<'g> {
         if t & 63 == k::NTO && { self.p -= 1; let x = self.nt_kind(); self.p += 1; x } == fr::PATH || t & 63 != k::LP && matches!(self.t() & 63, k::PATH | k::LC | k::LP) { self.p -= 1; return self.let_fields(dr, alt, old); }
         let by = if t == kw(s::REF) { if self.eat(kw(s::MUT)) { MUTREF } else { REF } } else { 0 };
         let n = if t == kw(s::MUT) || by != 0 { self.p += 1; self.g.tok(self.p - 1) } else { t };
-        if t == k::DOT2 && matches!(self.t() & 63, k::COLON | k::SEMI | k::EQ | k::RP | k::EOF) { fail(self.p - 1, "`..` patterns are not allowed here"); }
+        if t == k::DOT2 && !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::MINUS | k::IDENT | k::PATH | k::KW) { fail(self.p - 1, "`..` patterns are not allowed here"); }
         if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) & 1 != 0 && matches!(dk(self.scoped(self.module, n >> 6, 1)), d::CONST | d::CTOR | d::VARIANT) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RC | k::RB | k::COLON | k::SEMI | k::AT | k::OR) { self.err("a pattern of this kind needs an initialiser"); }
         let of = self.newvar(false);
         let ty = if by != 0 { self.ptr_to(of, by) } else { of };
@@ -8221,7 +8240,10 @@ impl<'g> Fx<'g> {
         (self.module, self.holes, self.inbody) = (al.module, false, false);
         // What is not there for its trait is an error only where the alias is used.
         let (missed, bad) = (std::mem::replace(&mut self.missed, 1), std::mem::take(&mut self.bad));
+        let dyns = std::mem::take(&mut self.aldyn);
         let ty = self.read_alias(a);
+        let dyns = std::mem::replace(&mut self.aldyn, dyns);
+        if !dyns.is_empty() { al.dy = true; self.g.aldyns.lock().unwrap().extend(dyns.iter().map(|d| (a as u32, *d))); }
         (self.missed, al.bad) = (missed, std::mem::replace(&mut self.bad, bad));
         (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), self.psc) = save;
         (self.half, self.halfo, self.eqp) = half;
@@ -8273,8 +8295,16 @@ impl<'g> Fx<'g> {
         if self.inbody && *self.g.adtb { self.wf(t, tk); }
         t
     }
+    /// Alias `a`, used at `tk`, names `dyn` types.
+    #[cold]
+    #[inline(never)]
+    fn alias_dyns(&mut self, a: usize, tk: u32) {
+        let l: Vec<u32> = self.g.aldyns.lock().unwrap().iter().filter(|x| x.0 == a as u32).map(|x| x.1).collect();
+        if self.al == opaque::ALIAS { self.aldyn.extend(l); } else { for d in l { self.g.see_shape(d, tk); } }
+    }
     fn applied_alias1(&mut self, a: usize, mut l: Vec<Ty>, tk: u32, open: bool) -> Ty {
         let ty = self.alias_ty(a);
+        if self.g.aliases[a].dy { self.alias_dyns(a, tk); }
         if ty & LOCAL != 0 || self.g.life_slots(ty) != 0 { self.forever = true; }
         let np = { let x = &self.g.aliases[a]; if x.lt != 0 { self.lf |= 1; } x.np };
         if np == 0 && l.is_empty() { let ty = if ty & LOCAL == 0 && self.g.hasj(ty) && *self.g.ready >= 2 { self.nz(ty) } else { ty }; if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
@@ -8627,8 +8657,9 @@ impl<'g> Fx<'g> {
         if self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
-        if self.rlx != 0 { let sig = if self.has_feat(crate::mac::UNSZ) { &[] } else { sig }; if let Some(t) = sig.iter().chain([&fun.ret]).filter(|_| fun.body != 0).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } }
-        for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig, false); }
+        let (value, unsz) = (fun.body != 0, self.rlx != 0 && self.has_feat(crate::mac::UNSZ));
+        for t in sig { self.sized_args(*t, &l, fun.sig, value && !unsz); }
+        self.sized_args(fun.ret, &l, fun.sig, value);
         if l.len() == fun.nb as usize { return; }
         self.sigf.push((f as u32, self.sigb.len() as u32, l.len() as u32));
         self.sigb.extend(l);

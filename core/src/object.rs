@@ -2,6 +2,8 @@
 //! The type is `Tk::Dyn(shape, types, _)`. The shape says which trait, which of its associated types are given and which auto traits are there; `types` is a
 //! tuple of the trait's arguments behind `Self` and then the associated types.
 use super::*;
+/// With a shape: it is named in an alias, see `see_shape`.
+const IN_ALIAS: u32 = 1 << 31;
 
 /// What a slot of a vtable behind the first three holds.
 #[derive(Clone, Copy, PartialEq)]
@@ -83,8 +85,8 @@ impl G {
     /// What stands for all types of one trait, where inherent impls are looked up.
     #[cold]
     pub fn dyn_owner(&self, d: u32) -> Ty { let d = self.mkshape(self.shape(d).0, &[], &[]); self.intern(Tk::Dyn(d, t::UNIT, 0)) }
-    /// `tok`: where the text has a type of shape `d`.
-    fn see_shape(&self, d: u32, tok: u32) {
+    /// `tok`: where the text has a type of shape `d`; with `IN_ALIAS` only what an alias has to say as well is checked.
+    pub fn see_shape(&self, d: u32, tok: u32) {
         let mut l = self.dynuse.lock().unwrap();
         if !l.0 { l.1.push((d, tok)); } else if l.2.insert(d) { drop(l); self.check_shape(d, tok); }
     }
@@ -120,13 +122,14 @@ impl G {
     }
     #[cold]
     fn check_shape(&self, d: u32, tok: u32) {
+        let (alias, d) = (d & IN_ALIAS != 0, d & !IN_ALIAS);
         let (tr, items, _) = self.shape(d);
         if tr == NONE { return; }
         let np = self.traits[tr as usize].np;
         let me = if np == 1 { t::PARAM0 } else { self.intern_tuple(&(0..np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
         let mut l = vec![Bound { tr, args: me }];
         self.supers(&mut l);
-        for b in l.iter().filter(|b| b.tr & BIND == 0) { if let Some(why) = self.no_dyn(b.tr) { fail(tok, format!("the trait `{}` is not dyn compatible: {why}", self.name(self.traits[tr as usize].name))); } }
+        for b in l.iter().filter(|b| !alias && b.tr & BIND == 0) { if let Some(why) = self.no_dyn(b.tr) { fail(tok, format!("the trait `{}` is not dyn compatible: {why}", self.name(self.traits[tr as usize].name))); } }
         // What a supertrait says of a type counts, unless it names `Self`, which the object hides.
         for b in l.iter().filter(|b| b.tr & BIND == 0) {
             let x = &self.traits[b.tr as usize];
@@ -503,7 +506,7 @@ impl Fx<'_> {
         if l.contains(&t::NEVER) && me.is_some_and(lacks) { fail(start, "a type parameter whose default is `Self` must be given in a trait object"); }
         l.extend(items.iter().map(|x| x.1));
         let d = g.mkshape(me.map_or(NONE, |b| b.tr), &items.iter().map(|x| x.0).collect::<Vec<_>>(), &autos);
-        g.see_shape(d, start);
+        if self.al == super::opaque::ALIAS && g.own(start) { self.aldyn.push(d); g.see_shape(d | IN_ALIAS, start); } else { g.see_shape(d, start); }
         let l = self.tuple(&l);
         self.mkdyn(d, l, mark)
     }

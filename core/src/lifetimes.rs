@@ -72,7 +72,7 @@ pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: 
 
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 #[derive(Default)]
-pub struct Known { /** See `dropck.rs`: per type, and per struct or enum. */ pub drops: HashMap<Ty, Option<Rc<[bool]>>>, /** Per type: does its drop use what closures in it have captured? */ pub inner_drops: HashMap<Ty, bool>, pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, pub consts: HashMap<u32, Option<Rc<Sig>>>, /** Per fn: `Maker::asks_ever`. */ pub ever: HashMap<u32, bool>, /** See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else. */ pub apart: HashMap<u32, u64>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, /** What stands for a parameter of an ADT that is left out. */ defaults: HashMap<(u32, u32), Option<Rc<Pat>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>>, needs: HashMap<u32, Option<Rc<Needs>>>, /** Per fn: `Maker::asks_any`; 0: not looked at, 1: no, 2: yes. */ pub ranks: Vec<u8> }
+pub struct Known { /** See `dropck.rs`: per type, and per struct or enum. */ pub drops: HashMap<Ty, Option<Rc<[bool]>>>, /** Per type: does its drop use what closures in it have captured? */ pub inner_drops: HashMap<Ty, bool>, pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, pub consts: HashMap<u32, Option<Rc<Sig>>>, /** Per fn: 1 if `Fx::asks_little`, 2 if not. */ pub little: Vec<u8>, /** Per fn: `Maker::asks_ever`. */ pub ever: HashMap<u32, bool>, /** See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else. */ pub apart: HashMap<u32, u64>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, /** What stands for a parameter of an ADT that is left out. */ defaults: HashMap<(u32, u32), Option<Rc<Pat>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>>, needs: HashMap<u32, Option<Rc<Needs>>>, /** Per fn: `Fx::asks_any`; 0: not looked at, 1: no, 2: yes. */ pub ranks: Vec<u8> }
 
 impl Record {
     fn put(&mut self, x: u32) { self.l.push(x); }
@@ -813,8 +813,10 @@ impl Fx<'_> {
         if o.open && t & LOCAL == 0 && matches!(self.g.tys[(t & BASE) as usize], Tk::Proj(..)) {
             // Outside of bodies it would be left as it stands.
             let (inbody, waiting) = (std::mem::replace(&mut self.inbody, true), self.pending.len());
-            let u = guard(|| self.nz(t)).map_or(t, |u| self.norm(u, false));
-            self.inbody = inbody;
+            // Mostly its bound is one of another fn, and cannot be proved here: that is no error, which would cost much to throw and to catch.
+            let missed = std::mem::replace(&mut self.missed, 1);
+            let u = guard(|| self.nz(t)).ok().filter(|_| self.missed == 1).map_or(t, |u| self.norm(u, false));
+            (self.inbody, self.missed) = (inbody, missed);
             self.pending.truncate(waiting);
             if u != t && u & LOCAL == 0 && !self.opened(u).open {
                 let (mut l, mut tys) = (vec![], vec![]);
