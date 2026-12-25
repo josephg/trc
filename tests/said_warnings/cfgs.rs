@@ -22,3 +22,8 @@ pub fn k(e: E) -> u8 {
 }
 // Allowed.
 #[allow(unexpected_cfgs)] pub mod quiet { #[cfg(gone)] pub fn l() {} pub fn m() -> bool { cfg!(gone) } }
+// The same name twice in one macro, and in arguments that a macro drops.
+macro_rules! twice { () => { #[cfg(no)] pub fn n() {} #[cfg(not(no))] pub fn n() {} }; }
+twice! {}
+macro_rules! drops { ({ #[$a:meta] $($t:tt)* }) => { $($t)* }; ($($t:tt)*) => { drops!({ $($t)* }); }; }
+drops! { #[cfg(not(dropped))] pub fn o() {} }

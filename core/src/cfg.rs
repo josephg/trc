@@ -37,19 +37,22 @@ impl G {
         Set { l: c.cfgs().map(|x| x.strip_prefix("r#").unwrap_or(x)).map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: c.cfgs.contains('\\') }
     }
     /// The value of the predicate at `*q`, which moves past it.
-    pub fn cfg(&self, q: &mut u32) -> bool {
+    pub fn cfg(&self, q: &mut u32) -> bool { self.cfg_value(q, true) }
+    /// The same for one that is met elsewhere too, or in the arguments of a macro that may drop it: no lint is told here.
+    pub fn cfg_ahead(&self, q: &mut u32) -> bool { self.cfg_value(q, false) }
+    fn cfg_value(&self, q: &mut u32, tell: bool) -> bool {
         let t = self.tok(*q);
         *q += 1;
         if t == kw(s::TRUE) || t == kw(s::FALSE) { return t == kw(s::TRUE); }
         // `$e:expr` of a macro.
-        if t & 63 == k::NTO { let e = *q - 1 + (t >> 6); let r = self.cfg(q); if *q != e { fail(*q, "expected a `cfg` predicate"); } *q += 1; return r; }
+        if t & 63 == k::NTO { let e = *q - 1 + (t >> 6); let r = self.cfg_value(q, tell); if *q != e { fail(*q, "expected a `cfg` predicate"); } *q += 1; return r; }
         if t & 63 != k::IDENT { fail(*q - 1, "expected a `cfg` predicate"); }
         if self.tok(*q) & 63 == k::LP {
             let e = *q + (self.tok(*q) >> 6);
             if !matches!(t >> 6, s::ALL | s::ANY | s::NOT) { self.no_predicate(t >> 6, *q - 1); }
             *q += 1;
             let (mut all, mut any, mut n) = (true, false, 0);
-            while *q < e { let r = self.cfg(q); all &= r; any |= r; n += 1; if *q < e { if self.tok(*q) != k::COMMA { fail(*q, if self.tok(*q) == k::PATH { "malformed `cfg` attribute input: this is no name" } else { "expected `,`" }); } *q += 1; } }
+            while *q < e { let r = self.cfg_value(q, tell); all &= r; any |= r; n += 1; if *q < e { if self.tok(*q) != k::COMMA { fail(*q, if self.tok(*q) == k::PATH { "malformed `cfg` attribute input: this is no name" } else { "expected `,`" }); } *q += 1; } }
             *q = e + 1;
             return match t >> 6 { s::ALL => all, s::ANY => any, s::NOT if n == 1 => !any, _ => fail(e, "invalid `cfg` predicate") };
         }
@@ -64,7 +67,7 @@ impl G {
             *q = at + 1 + inner;
         }
         else if self.name(t >> 6).starts_with("target_has_reliable_f") { self.needs(at0, crate::mac::RELY); }
-        if self.own(at0) { let n = self.name(t >> 6); if let Some(x) = crate::mac::CFGS.iter().find(|x| x.0 == n) { self.gate(at0, x.1); } self.expects(at0, v); }
+        if self.own(at0) { let n = self.name(t >> 6); if let Some(x) = crate::mac::CFGS.iter().find(|x| x.0 == n) { self.gate(at0, x.1); } if tell { self.expects(at0, v); } }
         let set = self.cfgs();
         if set.l.contains(&(t >> 6, v)) { return true; }
         // The same value written in another way.

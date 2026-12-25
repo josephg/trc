@@ -553,7 +553,7 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     found.retain(|x| (lint.wants(x.1) || NAMES[x.1 as usize].1 == DENY) && (x.0 == 0 || ours(x.0, x.1)));
     found.sort_by_key(|x| (g.order(g.srcpos(x.0)), x.0, x.1));
     // What a macro made several times is said once.
-    found.dedup_by(|x, y| x.1 == y.1 && g.srcpos(x.0) == g.srcpos(y.0) && x.2 == y.2);
+    found.dedup_by(|x, y| x.1 == y.1 && g.srcpos(x.0) == g.srcpos(y.0) && x.2 == y.2 && g.written(x.0) == g.written(y.0));
     let mut r = vec![];
     let named = |l: u8, msg: String| format!("{msg} [{}]", NAMES[l as usize].0);
     // Where a level is said nowhere the usual one holds, and what warns then is only told if all is asked for.

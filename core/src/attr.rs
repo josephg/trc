@@ -472,7 +472,7 @@ pub fn stays(g: &G, end: u32, p: u32) -> bool {
     let end = end + (g.tok(end) & 63 == k::RP && g.tok(end + 1) & 63 == k::RB) as u32;
     let (mut q, on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
     while on && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
-        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP && !g.cfg(&mut (q + 4)) { return false; }
+        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP && !g.cfg_ahead(&mut (q + 4)) { return false; }
         q += 2 + (g.tok(q + 1) >> 6);
     }
     true
@@ -1217,7 +1217,7 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
 fn cut_off(g: &G, mut q: u32) -> bool {
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
         let mut a = q + 3;
-        if g.tok(q + 2) >> 6 == s::CFG && g.tok(a) & 63 == k::LP { a += 1; if !g.cfg(&mut a) { return true; } }
+        if g.tok(q + 2) >> 6 == s::CFG && g.tok(a) & 63 == k::LP { a += 1; if !g.cfg_ahead(&mut a) { return true; } }
         q += 2 + (g.tok(q + 1) >> 6);
     }
     false
