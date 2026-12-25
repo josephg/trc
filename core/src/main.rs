@@ -87,7 +87,8 @@ static SPARE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 /// rustc does not even load such a crate. Then another go is without these. `<test>` and the like are for what the compiler adds.
 #[cold]
 fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
-    if !errs.iter().any(|e| e.msg.contains("type annotations needed")) { return false; }
+    // An open type may also have become one that a literal has by default, which then lacks a trait.
+    if !errs.iter().any(|e| ["type annotations needed", "the trait bound"].iter().any(|m| e.msg.contains(m))) { return false; }
     let krate = g.crates.last().unwrap();
     let names: Vec<&String> = krate.externs.iter().map(|e| &e.0).filter(|n| !n.starts_with('<') && o.externs.iter().any(|e| e.0 == **n)).collect();
     if names.is_empty() { return false; }
@@ -262,7 +263,7 @@ fn derives(g: &'static G) {
                 let r = ty | REF << 24;
                 let lt = |l: La| g.adts[g.lang[l as usize] as usize].ty;
                 let (ps, ret) = match lang { La::DEFAULT => (vec![], ty), La::HASH => (vec![r, (t::PARAM0 + a.np) | MUTREF << 24], t::UNIT), La::DEBUG => (vec![r, lt(La::FORMATTER) | MUTREF << 24], g.intern_app(g.lang[La::RESULT as usize], &[t::UNIT, lt(La::FMT_ERROR)])), _ => (vec![r, r], if lang == La::EQ { t::BOOL } else { let o = g.adts[g.lang[La::ORDERING as usize] as usize].ty; if lang == La::ORD { o } else { g.intern_app(g.lang[La::OPTION as usize], &[o]) } }) };
-                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, nib: 0, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, track: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: dconst, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 };
+                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, nib: 0, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, win: false, track: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: dconst, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 };
                 items[0] = mkdef(d::FN, g.fns.push(f));
             }
             let head = HEAD | g.head(ty);
@@ -275,7 +276,7 @@ fn derives(g: &'static G) {
 fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
     match g.tys[(t & BASE) as usize] {
         Tk::Proj(_, e) => { if g.hasp(t) { f(t & BASE); } projs(g, e, f) }
-        Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => projs(g, e, f),
+        Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => projs(g, e, f),
         Tk::Tuple(a, n) | Tk::App(_, a, n) => for e in g.tylist.slice(a as usize, n as usize) { projs(g, *e, f); },
         _ => {}
     }
@@ -698,7 +699,7 @@ fn builtin(g: &G) {
     g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
     let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false, al: 0 }));
     g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
-    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, nib: 0, np: 1, has_self: true, sized: true, cabi: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: false, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 }));
+    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, nib: 0, np: 1, has_self: true, sized: true, cabi: false, win: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: false, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 }));
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
     for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, sized: false, ..g.fns[FCLONE as usize] }); }
     g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
@@ -1271,7 +1272,7 @@ fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
         if mods(t) != 0 { continue; }
         match g.tys[t as usize] {
             _ if adt(t).is_some_and(|a| a >= g.base.adts) => return,
-            Tk::Dyn(d, _) if g.shape(d).0 != NONE && g.shape(d).0 >= g.base.traits => return,
+            Tk::Dyn(d, _, _) if g.shape(d).0 != NONE && g.shape(d).0 >= g.base.traits => return,
             // What it is may be the parameter itself.
             Tk::Proj(it, a) if g.opaque(it) && g.hasp(a) => fail(tk, "type parameter of an opaque type must be covered by another type when it appears before the first local type"),
             Tk::Param(i) if !consts(i) => fail(tk, format!("type parameter {} must be used as the type parameter for some local type: only traits defined in the current crate can be implemented for a type parameter", i + 1)),
@@ -1369,7 +1370,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     // Associated types keep their token until `impl_types`.
     for x in &mut items[(t.nf + t.nc) as usize..(t.nf + t.nc + t.nt) as usize] { *x = 0; }
     fx.rlx &= !fx.szd;
-    if fx.rlx != 0 { for t in g.trargs(tr, &args) { fx.sized_args(*t, &l, im.ty_tok, true); } }
+    if fx.rlx != 0 { let l1 = g.trargs(tr, &args); for t in l1 { fx.sized_args(*t, &l, im.ty_tok, true); } if !inside() { fx.open_head(tr, l1, &l, im.ty_tok); } }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
     g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, part: im.part, konst: im.konst || g.in_core(im.module) && !inside(), rlx: fx.rlx, dfl, par: 0 });
 }
@@ -1493,7 +1494,7 @@ fn names_that_drop(g: &'static G) {
             Tk::App(a, s, n) => own[a as usize] || any(s, n),
             Tk::Tuple(s, n) => any(s, n),
             Tk::Proj(i, e) => items[i as usize] || within(g, own, items, e),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => within(g, own, items, e),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => within(g, own, items, e),
             _ => false,
         }
     }
@@ -1759,8 +1760,8 @@ fn occur(g: &G) {
             Tk::Param(i) => 1 << i,
             Tk::App(d, a, n) if d >= g.base.adts && !inv => (0..n).filter(|i| seen[(d - g.base.adts) as usize] >> i & 1 != 0).fold(0, |m, i| m | of(g, seen, g.tylist[(a + i) as usize], false)),
             Tk::App(_, a, n) | Tk::Tuple(a, n) => all(a, n, inv),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) => of(g, seen, e, inv),
-            Tk::Proj(_, e) | Tk::Dyn(_, e) => of(g, seen, e, true),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) => of(g, seen, e, inv),
+            Tk::Proj(_, e) | Tk::Dyn(_, e, _) => of(g, seen, e, true),
             _ => 0,
         }
     }
@@ -1923,6 +1924,9 @@ impl G {
         false
     }
 }
+/// `Fx::denied`, by impls that ask for no lifetime: whether `impl<'a, T: 'a> !Tr for &'a T` is for all `&T` is not known.
+#[cold]
+fn denied_for_all(g: &'static G, fx: &mut fx::Fx, a: &TImpl, b: &TImpl) -> bool { fx.denied(a, b) && !(g.base.timpls as usize..g.timpls.len()).any(|i| g.timpls[i].neg && g.head_lifes(g.timpls[i].tok) & 4 != 0) }
 fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
     let spec = g.feat(mac::SPECIAL);
@@ -1948,7 +1952,11 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             g.lint.note(at, lint::l::coherence_leak_check, told());
             return;
         }
-        fail(at, told()); } };
+        fail(at, told()); } else if g.traits[a.tr as usize].spec & 4 == 0 && fx.near(&a, &b) && !denied_for_all(g, fx, &a, &b) {
+            // rustc only warns: types that bind other lifetimes are different ones.
+            let l = &g.timpls[i.max(j)];
+            g.lint.note(l.tok, lint::l::coherence_leak_check, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &l.args)[0])));
+        } };
     let many = (g.base.timpls as usize..g.timpls.len()).filter(|i| head(&g.timpls[*i]) == ANY).nth(g.crowds.limits.1 as usize).is_some();
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
@@ -2134,16 +2142,16 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     let mut own = g.core.0 == *g.root || g.feat(mac::RUSTC) && allowed(g, im);
     let ty = if own || g.feat(mac::EXTTY) || g.edition(fx.p) < "2021" || g.tok(fx.p) == lex::kw(lex::s::DYN) || g.tok(fx.p) & 63 == lex::k::LP { fx.ty_unsized() } else { fx.ty() };
     let object = mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Dyn(..));
-    if own && g.core.0 != *g.root && mods(ty) == 0 { if let Some((n, q)) = match g.tys[ty as usize] { Tk::Dyn(d, _) => (g.shape(d).0 != NONE).then(|| { let t = &g.traits[g.shape(d).0 as usize]; (t.name, t.tok) }), _ => g.adt(ty).map(|a| (a.name, a.tok)) } { own = open_to(g, n, q); } }
-    if object && matches!(g.tys[ty as usize], Tk::Dyn(d, _) if g.shape(d).0 == NONE) { fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait"); }
-    if let Tk::Dyn(d, _) = g.tys[(ty & glob::BASE) as usize] { if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); } }
+    if own && g.core.0 != *g.root && mods(ty) == 0 { if let Some((n, q)) = match g.tys[ty as usize] { Tk::Dyn(d, _, _) => (g.shape(d).0 != NONE).then(|| { let t = &g.traits[g.shape(d).0 as usize]; (t.name, t.tok) }), _ => g.adt(ty).map(|a| (a.name, a.tok)) } { own = open_to(g, n, q); } }
+    if object && matches!(g.tys[ty as usize], Tk::Dyn(d, _, _) if g.shape(d).0 == NONE) { fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait"); }
+    if let Tk::Dyn(d, _, _) = g.tys[(ty & glob::BASE) as usize] { if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); } }
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
     let mut l = vec![];
     fx.self_ty = ty;
     if im.gt != 0 { fx.impl_bounds(im.gt, &mut l); } else { fx.where_bounds(&mut vec![]); }
     if fx.deferred { return; }
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
-    if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..))) && !object { fail(im.ty_tok, "impl target must be a struct or enum"); }
+    if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..) | Tk::Tuple(..) | Tk::FnPtr(..))) && !object { fail(im.ty_tok, "impl target must be a struct or enum"); }
     if !own && g.adt(ty).is_some_and(|a| a.ty < g.base.tys) { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); }
     if np != 0 && !g.settled(ty, np, &l) { fail(im.gt & !GC, "an impl's type parameter must appear in its type"); }
     fx.rlx &= !fx.szd;
@@ -2215,7 +2223,7 @@ fn twice_at(g: &G, p: u32, n: u32) -> u32 {
 fn twins(g: &'static G, fx: &mut fx::Fx, l: &[(Def, Def, u32)]) {
     // What each stands for, as an impl of a trait that has the type as its argument.
     let of = |x: Def| { let (args, np, b0, nb, tok) = if dk(x) == d::FN { let f = &g.fns[di(x)]; (f.self_ty, f.np as u32, f.b0, f.nib as u32, f.sig) } else { let c = &g.consts[di(x)]; (c.self_ty, c.np, c.b0, c.nb, c.tok) }; TImpl { args, np, b0, nb, tok, rlx: u64::MAX, ..Default::default() } };
-    let bad = l.iter().filter_map(|&(x, y, n)| { let (a, b) = (of(x), of(y)); fx.conflict(&a, &b).then(|| { let q = which(g, a.tok, b.tok); (g.order(q), n, q) }) }).min_by_key(|x| x.0);
+    let bad = l.iter().filter_map(|&(x, y, n)| { let (a, b) = (of(x), of(y)); (fx.conflict(&a, &b) || fx.near(&a, &b)).then(|| { let q = which(g, a.tok, b.tok); (g.order(q), n, q) }) }).min_by_key(|x| x.0);
     if let Some((_, n, q)) = bad { fail(q, format!("duplicate definitions with name `{}`", g.name(n))); }
 }
 /// `f(fx, i, out)` for all `i < n`, by several threads in batches of `N`, each with a list `out`; these in order. What needs a constant evaluated or an

@@ -632,6 +632,7 @@ impl G {
     /// Reads all that can be seen to be needed in bodies, once the items are known: names in included files must have their numbers before any body is read, and an image is made
     /// before that.
     pub fn assets(&self) {
+        if self.given.is_none() && self.syms.occurs("include_str") { crate::attrform::files_of_docs(self); }
         let get = |q: u32, n: &str| { let _ = guard(|| self.asset(q, n, NONE)); };
         let root = self.cut(self.base.tok).map_or(0, |c| c.base);
         for n in self.files.known.iter() { get(root, n); }

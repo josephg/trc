@@ -265,7 +265,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             Tk::Slice(el) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n as u32 } { todo.push((el, ob, off + i * z, loose, 0)); } } }
             // One from a library is checked there, and its type not known here.
             Tk::Dyn(..) => { if let Some(c) = g.vtable_of(n as u32) { todo.push((c, ob, off, loose, 0)); } }
-            Tk::FnPtr(_) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
+            Tk::FnPtr(_, _) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
             _ if g.is_union(t) => {}
             Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {}
             _ => {
@@ -1001,6 +1001,7 @@ impl Vm<'_> {
             // Here a transparent struct goes by address, as others do: parts of it may be unset.
             let whole = p >> 30 != PM_REG && g.by_addr(ty);
             if whole && p >> 30 == PM_HI && !b.cabi { continue; }
+            if b.win && g.is_unit(ty) { continue; }
             let Some(&a) = args.next() else { break };
             if b.cabi && p >> 30 == PM_HI { if b.locals[l].flags & MEM != 0 { self.put(mem(l), 0, 8, a); self.put(mem(l), 8, 8, Cv::default()); } else { set!(l, a); } continue; }
             match p >> 30 {
@@ -1180,7 +1181,7 @@ impl Vm<'_> {
                         let t = rt(t);
                         if mods(t) != 0 && g.is_fat(t) { for o in [0, g.pw] { l.push(self.get(a, o as usize, g.pw as usize, false)); } } else { let k = kd(t); if k != 0 { l.push(self.get(a, 0, 1 << (k & 3), k & 4 != 0)); } else if !g.is_unit(g.inner(t)) { l.push(a); } }
                     }
-                    if f & CLOF == 0 && g.fns[f as usize].vari && i.a & GENF != 0 { let (p, _, n) = crate::cabi::callee(g, b, i.a); self.variadic(&mut l, &p, n as usize); targs = if g.fns[f as usize].np == 0 { NONE } else { g.own_args(f, targs) }; }
+                    if f & CLOF == 0 && g.fns[f as usize].vari && i.a & GENF != 0 { let (p, _, n, _) = crate::cabi::callee(g, b, i.a); self.variadic(&mut l, &p, n as usize); targs = if g.fns[f as usize].np == 0 { NONE } else { g.own_args(f, targs) }; }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };
                     let at = b.at.binary_search_by_key(&(pc as u32), |a| a.i).ok().map(|a| b.at[a]);

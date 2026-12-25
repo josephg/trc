@@ -20,10 +20,10 @@ struct Name { m: u32, sym: u32, ty: Def, val: Def, vis: u32, tok: u32 }
 struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32, inl: u8 }
 const NOCONST: &str = "functions in traits and their impls cannot be declared const";
 /// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block; there are items in the body; a `const fn`; an intrinsic; an `unsafe fn`.
-const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29; const INTRF: u32 = 1 << 28; const UNSAFE: u32 = 1 << 27; const ASYNC: u32 = 1 << 25; /** In a block that is `extern "Rust"`. */ const RUST: u32 = 1 << 26; const TRACKED: u32 = 1 << 24; /** `#[target_feature]`. */ const FEATF: u32 = 1 << 23;
+const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29; const INTRF: u32 = 1 << 28; const UNSAFE: u32 = 1 << 27; const ASYNC: u32 = 1 << 25; /** In a block that is `extern "Rust"`. */ const RUST: u32 = 1 << 26; const TRACKED: u32 = 1 << 24; /** `#[target_feature]`. */ const FEATF: u32 = 1 << 23; /** `Func::win`. */ const WIN: u32 = 1 << 22;
 /// In `Func::inl`, next to those of inline.rs: a fn of a library that may need a feature, see `mark`.
 pub const NEWFN: u8 = 16;
-const _: () = assert!(attr::apart(&[CDEF, INNER, KONST, INTRF, UNSAFE, RUST, ASYNC, TRACKED, FEATF]));
+const _: () = assert!(attr::apart(&[CDEF, INNER, KONST, INTRF, UNSAFE, RUST, ASYNC, TRACKED, FEATF, WIN]));
 #[derive(Clone, Copy)]
 struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of modules from that of the
@@ -90,7 +90,7 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2;
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Mark::Uses` */ uses: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* where the expansion being read ends */ rest: u32, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
+pub struct Collect<'g> { g: &'g G, /* the fn just read has `#![cfg(..)]` in its body that cuts it out */ cut: bool, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* where the expansion being read ends */ rest: u32, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 const WEAK: u8 = 16;
@@ -126,7 +126,7 @@ fn around(g: &G, q: u32) -> (u32, u32) {
 #[cold]
 fn renamed_derive(g: &G, q: u32) -> Option<u32> {
     let (from, to) = around(g, q);
-    let i = (from + 3..to).find(|&i| g.tok(i) == g.tok(q) && g.tok(i - 1) == kw(s::AS) && g.tok(i - 2) & 63 == k::IDENT && (g.tok(i - 3) & 63 == k::LC || matches!(g.tok(i - 3), k::PATH | k::COMMA)))?;
+    let i = (from + 3..to).find(|&i| g.tok(i) == g.tok(q) && g.tok(i - 1) == kw(s::AS) && g.tok(i - 2) & 63 == k::IDENT && (g.tok(i - 3) & 63 == k::LC || matches!(g.tok(i - 3), k::PATH | k::COMMA) || g.tok(i - 3) == kw(s::USE)))?;
     derive_bit(g, g.tok(i - 2) >> 6)
 }
 /// Says what is wrong with the entry of a `derive` at `q`.
@@ -163,16 +163,26 @@ pub fn stmt_attrs(g: &G, p: u32) -> (u32, u32) { let r = item_attrs(g, p); if r.
 pub fn variant_attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } let r = attrs1(g, p, 1, attr::HELPER); if r.1 & PROC != 0 { unknown(g, p); } r }
 /// The same for those like `#![..]`, where a file or a block starts.
 pub fn inner(g: &G, p: u32) -> (u32, u32) { let r = attrs1(g, p, 2, 0); if r.1 & PROC != 0 { unknown(g, p); } r }
+/// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out the fn or module? Not if a macro is given it, for which `#![..]` may mean anything.
+#[inline]
+pub fn hollow(g: &G, q: u32) -> bool { g.tok(q) & 63 == k::LC && g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && g.tok(q - 1) != k::BANG && hollow1(g, q + 1) }
+#[cold]
+fn hollow1(g: &G, mut q: u32) -> bool {
+    let mut r = false;
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB { cuts(g, q + 3, &mut r); q += (g.tok(q + 2) >> 6) + 3; }
+    r
+}
+/// Sets `r` if the attribute at `a` is a `cfg` that does not hold, or a `cfg_attr` that gives one.
+fn cuts(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { if g.tok(a + 1) & 63 == k::LP && plain(g, a + 2, first_in(g, a + 1)) { each_cfg_attr(g, a, |a, _| cuts(g, a, r)); } } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1, a + 1 + (g.tok(a + 1) >> 6)) { *r |= !g.cfg(&mut (a + 2)); } }
+// Not in a macro's rule or in the arguments of `quote!`.
+fn plain(g: &G, a: u32, e: u32) -> bool { (a..e).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
+// Where the first of what is in the parentheses at `a` ends.
+fn first_in(g: &G, a: u32) -> u32 { let (mut q, e) = (a + 1, a + (g.tok(a) >> 6)); while q < e && g.tok(q) != k::COMMA { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; } q }
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
 pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
-    fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { if g.tok(a + 1) & 63 == k::LP && plain(g, a + 2, first(g, a + 1)) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1, a + 1 + (g.tok(a + 1) >> 6)) { *r |= !g.cfg(&mut (a + 2)); } }
-    // Not in a macro's rule or in the arguments of `quote!`.
-    fn plain(g: &G, a: u32, e: u32) -> bool { (a..e).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
-    // Where the first of what is in the parentheses at `a` ends.
-    fn first(g: &G, a: u32) -> u32 { let (mut q, e) = (a + 1, a + (g.tok(a) >> 6)); while q < e && g.tok(q) != k::COMMA { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; } q }
     let (mut r, first) = (false, q);
-    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { one(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { cuts(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
     if !r { return None; }
     // A statement that ends with its block.
     let t = g.tok(q);
@@ -232,8 +242,13 @@ fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
 /// The attribute at `p`, which ends before `end`.
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
     if g.tok(p) & 63 != k::IDENT { if *r & OFF == 0 { attr::other(g, p, end, r); } return; }
-    match g.tok(p) >> 6 {
+    attr_as(g, p, end, r, g.tok(p) >> 6)
+}
+/// The same for one that stands for `sym`.
+pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
+    match sym {
         s::REPR | s::INLINE if *r & attr::HELPER != 0 && !crate::inside() => crate::attrform::check(g, p, end, g.name(g.tok(p) >> 6), true),
+        s::REPR if g.tok(p - 2) == k::BANG && !crate::inside() => attr::refuse(g, end, p, "`repr` attribute cannot be used here: it belongs before a struct, enum or union"),
         s::REPR => { if g.tok(end + 1) == kw(s::FN) && !crate::inside() && crate::attrform::required(g, p, end) { fail(p, "the `repr` attribute cannot be used on required trait methods"); } attr::placed(g, p, end, attr::NO_MACRO); *r |= attr::REPR; }
         s::INLINE if p + 1 != end => if g.tok(p + 1) & 63 != k::LP || p + 4 != end && (p + 5 != end || g.tok(p + 3) != k::COMMA) || !matches!(g.name(g.tok(p + 2) >> 6), "always" | "never") { attr::malformed(g, p, end); } else { attr::placed(g, p, end, attr::FNS); *r |= if g.name(g.tok(p + 2) >> 6) == "never" { NEVER } else { HINT }; },
         s::INLINE => { attr::placed(g, p, end, attr::FNS); *r |= HINT; }
@@ -311,7 +326,7 @@ impl<'g> Collect<'g> {
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
-    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, rest: 0, sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, cut: false, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, rest: 0, sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -408,7 +423,7 @@ impl<'g> Collect<'g> {
         let g = self.g;
         let mut t = self.t();
         // `impl(crate) trait`: see `may_impl`.
-        if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP {
+        if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP && !(crate::inside() && g.tok(self.p + 2) == k::RP) {
             g.needs(self.p, IMPLR); self.p += 1; self.area(); t = self.t();
             let n = g.tok(self.p + 1);
             if !g.const_trait(self.p) && t != kw(s::TRAIT) && n != kw(s::TRAIT) && !(t == kw(s::UNSAFE) && n == tok(k::IDENT, s::AUTO)) { fail(self.p, "expected `trait`"); }
@@ -460,11 +475,11 @@ impl<'g> Collect<'g> {
             s::MACRO => self.decl(at - 1, vis, flags),
             s::USE => { self.use_tree(0, vis); self.want(k::SEMI, "`;`"); }
             s::UNSAFE | s::FN | s::EXTERN if t == kw(s::EXTERN) || self.t() == kw(s::EXTERN) => {
-                self.eat(kw(s::EXTERN)); let c; (self.p, c) = g.abi(self.p);
+                self.eat(kw(s::EXTERN)); let win = if g.is_win(self.p) { WIN } else { 0 }; let c; (self.p, c) = g.abi(self.p);
                 if konst && self.t() != kw(s::FN) { fail(self.p, "expected `fn`"); }
-                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= if c { CDEF } else { 0 } | if t == kw(s::UNSAFE) { UNSAFE } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } if t != kw(s::UNSAFE) && g.edition_of(at - 1) >= "2024" { fail(at - 1, "extern blocks must be unsafe"); } if first != start && g.target.arch == crate::target::Arch::Wasm32 { self.from = attr::import_module(g, first, start); } self.block(first, |x, e| x.extern_items(e, t == kw(s::UNSAFE), c)); self.from = None; }
+                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); if self.cut { return self.uncollect(); } self.o.fns[di(f)].tr |= if c { CDEF | win } else { 0 } | if t == kw(s::UNSAFE) { UNSAFE } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } if t != kw(s::UNSAFE) && g.edition_of(at - 1) >= "2024" { fail(at - 1, "extern blocks must be unsafe"); } if first != start && g.target.arch == crate::target::Arch::Wasm32 { self.from = attr::import_module(g, first, start); } self.block(first, |x, e| x.extern_items(e, t == kw(s::UNSAFE), if c { win } else { RUST })); self.from = None; }
             }
-            s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
+            s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if self.cut { return self.uncollect(); } if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) || self.t() & 63 == k::LP && g.tok(self.p + (self.t() >> 6) + 1) == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
@@ -567,7 +582,7 @@ impl<'g> Collect<'g> {
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }
             s::CONST => { if flags & attr::SYMBOL != 0 { attr::no_symbol(g, first, start, self.p - 1); } let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
-            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & (attr::GALLOC | attr::EARLY) != 0 { self.special(first, start, c, flags); } self.define(n, 0, c, vis, at); }
+            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8 | crate::attrform::per_thread(g, first, start) as u8 * WEAK); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & (attr::GALLOC | attr::EARLY) != 0 { self.special(first, start, c, flags); } self.define(n, 0, c, vis, at); }
             s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); self.to_eq(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at);
                 let q = self.p; self.skip_to_semi(); self.heads(start); if let Some(q) = (q..self.p).find(|q| g.tok(*q) == kw(s::WHERE)) { fail(q, "where clauses are not allowed after the type for type aliases"); } }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } if self.asyn(start) { fail(start, "expected `extern` or `fn`, found `async`"); } crate::fx::say::no_item(g, start) }
@@ -725,13 +740,13 @@ impl<'g> Collect<'g> {
     /// The linker gets the name of an item in an `extern` block.
     fn plain_name(&self, p: u32, n: u32) { if !self.g.name(n).is_ascii() { fail(p, "items in `extern` blocks cannot use non-ascii identifiers"); } }
     /// `un`: of an `unsafe extern` block, whose items may say `safe` or `unsafe`.
-    fn extern_items(&mut self, end: u32, un: bool, c: bool) -> bool {
+    fn extern_items(&mut self, end: u32, un: bool, abi: u32) -> bool {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
-            if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |x, e| if !x.extern_items(e, un, c) { x.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
-            if (self.t() & 63 != k::KW || self.g.tok(self.p + 1) == k::PATH) && !self.safety() && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |x, e| if !x.extern_items(e, un, c) { x.nobody() }); continue; }
+            if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
+            if (self.t() & 63 != k::KW || self.g.tok(self.p + 1) == k::PATH) && !self.safety() && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }); continue; }
             let start = self.p;
             let vis = self.vis(); let safe = self.safety();
             if self.t() == kw(s::UNSAFE) || safe {
@@ -745,7 +760,7 @@ impl<'g> Collect<'g> {
             }
             if self.t() == kw(s::TYPE) { self.extern_type(vis); continue; }
             if self.t() == kw(s::CONST) && matches!(self.g.tok(self.p + 1), t if t & 63 == k::IDENT || t == kw(s::UNDERSCORE)) { fail(self.p + 1, "extern items cannot be `const`"); }
-            self.no_item(); self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.plain_name(at, n); if self.g.name(n).starts_with("__enzyme_") { self.g.gate(at, "link_enzyme_intrinsics"); } self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
+            self.no_item(); self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.plain_name(at, n); if self.g.name(n).starts_with("__enzyme_") { self.g.gate(at, "link_enzyme_intrinsics"); } self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | abi | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
         }
         true
     }
@@ -791,6 +806,7 @@ impl<'g> Collect<'g> {
                 else if self.eat(kw(s::CONST)) { self.assoc_const() }
                 else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.g.tok(start) == kw(s::PUB) { fail(start, "can't qualify macro invocation with `pub`"); } if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }); continue; }
                 else { self.qualified(0) };
+            if self.cut { self.uncollect(); continue; }
             if konst { self.o.fns[di(x.1)].tr |= KONST; }
             if flags & attr::TRACK != 0 && dk(x.1) == d::FN { self.o.fns[di(x.1)].tr |= TRACKED; }
             if flags & attr::FEAT != 0 && dk(x.1) == d::FN { self.o.fns[di(x.1)].tr |= FEATF; }
@@ -847,10 +863,10 @@ impl<'g> Collect<'g> {
         if kind == 2 && self.t() == kw(s::PUB) { fail(self.p, NOVIS); }
         self.no_item();
         let u = self.eat(kw(s::UNSAFE));
-        let mut c = self.eat(kw(s::EXTERN)); if c { (self.p, c) = self.g.abi(self.p); }
+        let mut c = self.eat(kw(s::EXTERN)); let win = if c && self.g.is_win(self.p) { WIN } else { 0 }; if c { (self.p, c) = self.g.abi(self.p); }
         self.want(kw(s::FN), "`fn`");
         let r = self.func(kind);
-        self.o.fns[di(r.1)].tr |= if c { CDEF } else { 0 } | if u { UNSAFE } else { 0 };
+        self.o.fns[di(r.1)].tr |= if c { CDEF | win } else { 0 } | if u { UNSAFE } else { 0 };
         r
     }
     /// The module around the cursor that is not a block.
@@ -909,6 +925,7 @@ impl<'g> Collect<'g> {
         let start = q;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
+            if hollow(g, q) { q += g.tok(q) >> 6; continue; }
             // Imports in the body, also those behind a call, are not resolved before the items there are known. As if they were around it, for now.
             if g.tok(q) == kw(s::USE) {
                 let x = self.x.as_mut().unwrap();
@@ -933,6 +950,7 @@ impl<'g> Collect<'g> {
         let mut makes = false;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
+            if q >= args && hollow(g, q) { q += g.tok(q) >> 6; continue; }
             if g.tok(q) & 63 != k::MACID { q += 1; continue; }
             let sym = g.tok(q) >> 6;
             let open = call_group(g, q);
@@ -1089,7 +1107,7 @@ impl<'g> Collect<'g> {
             }
         }
     }
-    /// `kind`: that of `Konst`, and 4 in an `extern` block, 8 if it is safe there, `WEAK`.
+    /// `kind`: that of `Konst`, and 4 in an `extern` block, 8 if it is safe there, `WEAK`, which else is one with `#[thread_local]`.
     fn assoc_const(&mut self) -> (u32, Def) { if self.t() == kw(s::UNDERSCORE) { fail(self.p, "`const` items in this context need a name"); } self.konst(0) }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
         if self.t() & 63 == k::LC { fail(self.p - 1, if self.g.feature("const_block_items") { "unsupported: const block items" } else { "const block items are experimental" }); }
@@ -1110,10 +1128,13 @@ impl<'g> Collect<'g> {
         let body = if kind == 1 { loop { match self.t() & 63 { k::SEMI => break, k::LC if self.at_body() => fail(at, "incorrect function inside `extern` block: it cannot have a body"), k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p, "expected `;`"), _ => self.p += 1 } } self.heads(at); self.p += 1; 0 } else {
             loop { match self.t() & 63 { k::LC if self.at_body() => break, k::LC | k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind >= 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             self.heads(at);
-            if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.body(b, self.o.fns.len() as u32 + 1); b } };
+            if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.cut = kind == 0 && hollow(self.g, b); if !self.cut { self.body(b, self.o.fns.len() as u32 + 1); } b } };
         self.o.fns.push(Fun { name, module: self.m, sig, body, gt, tr: if self.g.is_async(at) { ASYNC } else { 0 }, inl });
         (name, mkdef(d::FN, self.o.fns.len() as u32 - 1))
     }
+    /// The fn that was read last is not there: `fn f() { #![cfg(off)] .. }`.
+    #[cold]
+    fn uncollect(&mut self) { self.cut = false; self.o.fns.pop(); }
     /// What follows in a `use` after the path that ends with step `up`.
     fn use_tree(&mut self, mut up: u32, vis: u32) {
         loop {
@@ -2170,12 +2191,12 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     let of = |tr: u32| if tr == 0 { (0, NONE, 0, 0) } else { let t = &p.traits[tr as usize - 1]; (tr + b.traits, t::PARAM0, t.gt, t.np) };
     for (i, x) in p.fns.iter().enumerate() {
         let c = x.tr & CDEF != 0;
-        let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF));
+        let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF | WIN));
         let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
         let has = |n| { let mut q = x.sig; while g.tok(q) != kw(s::FN) { q -= 1; } item_attr(g, q, n).is_some() };
         let new = staged && x.sig != 0 && (!has("stable") || has("rustc_const_unstable"));
         if feat && tr != 0 { fail(crate::attr::attr_of(g, x.sig - 1, "target_feature"), "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, inl: x.inl | if new { NEWFN } else { 0 }, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, win: x.tr & WIN != 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, inl: x.inl | if new { NEWFN } else { 0 }, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
     }
     let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
@@ -2186,7 +2207,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
-        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & WEAK != 0) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0, tls: false });
+        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & (WEAK | 4) == WEAK | 4) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0, tls: x.kind & (WEAK | 4) == WEAK });
     }
     for (i, x) in p.adts.iter().enumerate() {
         let (id, ty) = (b.adts + i as u32, b.ty + i as u32);

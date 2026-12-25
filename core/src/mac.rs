@@ -11,6 +11,8 @@ use syntax::In;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
 #[path = "syntax.rs"] pub mod syntax;
+#[path = "misfit.rs"] mod misfit;
+#[path = "rules.rs"] pub mod rules;
 
 pub const CTX: u32 = 1 << 31;
 /// Room for the text of literals made by macros, behind the source text.
@@ -78,6 +80,8 @@ impl Macro {
 const INARG: u32 = 1; const SAFE: u32 = 2; const STMT: u32 = 4; const WRAP: u32 = 8;
 /// Before a comparison; where rustc never takes one; before a `;`.
 const CMP: u32 = 16; const UNFIT: u32 = 32; const ENDED: u32 = 64;
+/// A pattern: a name alone is not the name of a new variable.
+const NAMED: u32 = 128;
 
 /// Is `p` in module or block `m`, and in no other module in that? Yes if that is not known, as for a module with a file of its own.
 #[cold]
@@ -716,7 +720,7 @@ impl G {
 }
 
 // ---------------------------------------------------------------- definitions
-struct Def_<'g> { g: &'g G, arm: Arm, uses: Vec<u32> }
+struct Def_<'g> { g: &'g G, arm: Arm, uses: Vec<u32>, /** The bracket that opens what is written. */ open: u32 }
 impl Def_<'_> {
     fn new_arm() -> Arm { Arm { ops: vec![], out: vec![], rvars: vec![], vars: vec![], reps: vec![], nlv: 0 } }
     /// `$( .. ) sep op` at `q`, the `$`: (position after it, separator or 0, operator).
@@ -847,7 +851,8 @@ impl Def_<'_> {
                         q = after; run = q;
                     } else if let (true, Some(v)) = (q + 1 < end, self.var(n)) {
                         flush!();
-                        self.arm.out.push(Out::Var(v, inarg as u32 * INARG));
+                        let mode = if inarg { INARG } else { misfit::mode(g, q, self.arm.vars[v as usize].kind, self.open) };
+                        self.arm.out.push(Out::Var(v, mode));
                         used.push(v);
                         q += 2; run = q;
                     } else if n == kw(s::CRATE) && q + 1 < end { flush!(); self.arm.out.push(Out::Crate(q + 1)); q += 2; run = q; }
@@ -995,7 +1000,7 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
     let (mut p, end) = if one { (q, q + (g.tok(q) >> 6) + 1) } else { (q + 1, q + (g.tok(q) >> 6)) };
     if p == end { fail(q, "macros must contain at least one rule"); }
     while p < end {
-        let mut d = Def_ { g, arm: Def_::new_arm(), uses: vec![] };
+        let mut d = Def_ { g, arm: Def_::new_arm(), uses: vec![], open: 0 };
         if !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
             let kind = [("attr", "macro_attr", "attributes"), ("derive", "macro_derive", "derives")].into_iter().find(|x| g.tok(p) & 63 == k::IDENT && g.name(g.tok(p) >> 6) == x.0);
             fail(p, match kind { None => "expected macro matcher".into(), Some(x) if g.feature(x.1) => format!("unsupported: `macro_rules!` {}", x.2), Some(x) => format!("`macro_rules!` {} are unstable", x.2) });
@@ -1009,6 +1014,7 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         if !one && b >= end || !matches!(g.tok(b) & 63, k::LP | k::LB | k::LC) { fail(b, "macro rhs must be delimited"); }
         let e = b + (g.tok(b) >> 6);
         let mut used = std::mem::take(&mut d.uses);
+        d.open = b;
         d.body(b + 1, e, false, &mut used);
         d.modes();
         m.arms.push(d.arm);
@@ -1582,7 +1588,11 @@ impl<'g> X<'g> {
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
                     if mode & UNFIT != 0 && mode & INARG == 0 {
                         // At the start it depends on what the call is.
-                        if i == 0 && x.kind == fr::PATH { self.unfit = (self.pos, self.spot(m, arm, i)); } else { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
+                        if i == 0 && x.kind == fr::PATH { self.unfit = (self.pos, self.spot(m, arm, i)); } else {
+                            let q = self.spot(m, arm, i);
+                            let known = if self.g.tok(q) == odd::DOLLAR { misfit::why(self.g, q, x.kind) } else { None };
+                            fail(q, known.unwrap_or_else(|| format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))));
+                        }
                     }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = skim(self.g); sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
@@ -1712,12 +1722,18 @@ impl<'g> X<'g> {
             if self.is_call(a, b) { return if a >= X0 { self.flat(a, b, None) } else { self.copy(a, b) }; }
         }
         if s >= X0 && (s..e).any(|q| g.tok(q) & 63 == k::NTO) {
+            if mode & NAMED != 0 {
+                let (mut a, mut b) = (s, e);
+                while a < b && g.tok(a) & 63 == k::NTO && a + (g.tok(a) >> 6) + 1 == b { a += 1; b -= 1; }
+                if b == a + 1 && g.tok(a) & 63 == k::IDENT { return self.wrapped(a, b, kind); }
+            }
             if whole(k::NTO) && (mode & WRAP != 0 || self.open_end(e, kind)) { return self.copy(s, e); }
             if raw || whole(k::NTO) { return self.flat(s, e, None); }
             let w = self.needs(s, e, kind, mode);
             if !w { return self.flat(s, e, None); }
             let at = self.pos - self.start; self.own1(k::NTO); self.flat(s, e, None); return self.close(at, tok(k::NTC, kind));
         }
+        if mode & NAMED != 0 && e == s + 1 && g.tok(s) & 63 == k::IDENT { return self.wrapped(s, e, kind); }
         if raw || !self.needs(s, e, kind, mode) { self.copy(s, e) } else { self.wrapped(s, e, kind) }
     }
     /// Is the statement at `q` a `let`?
@@ -2124,8 +2140,9 @@ pub fn in_prelude(q: u32) -> bool { (X0 - PTOKS as u32..X0).contains(&q) }
 // The word where `G::around` was last.
 thread_local! { static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl G {
-    /// The macro `sym` that module `m` has without a `use`: of the prelude or built in.
+    /// The macro `sym` that module `m` has without a `use`: by `#[macro_use] extern crate`, of the prelude or built in.
     fn global_mac(&self, m: u32, sym: u32) -> Def {
+        if *self.mac.uses { let x = self.names.get(*self.root, EXT | MACSYM | sym).ty; if x != 0 { return x; } }
         let p = self.prel_in(m);
         let x = if p != 0 && p != NONE { self.lookup(p, MACSYM | sym, 0) } else { 0 };
         if x != 0 { x } else { self.names.get(CORE, MACSYM | sym).ty }
@@ -2701,14 +2718,14 @@ fn imports_of(g: &G, prel: bool) -> bool {
     for i in 0..g.imports.len() {
         let im = &g.imports[i];
         let (sym, tk) = (im.sym, im.tok);
-        if im.flags & GLOB != 0 || im.name == s::UNDERSCORE || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && (im.up != 0 || im.name == sym) { continue; }
+        if im.flags & GLOB != 0 || im.name == s::UNDERSCORE || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && im.up != 0 { continue; }
         let (mut v, mut new) = (0, false);
         let x = if im.up == 0 {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
             new = x != 0;
             if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok }).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
-            // One that every module has.
-            if x == 0 && prel && g.root15(im.module).is_none() && macs.paths.raw_get(sym) != 0 && !g.in_core(im.module) && !g.bare(im.module) && g.lexical(im.module, MACSYM | sym, 0) == 0 { x = g.global_mac(im.module, sym); if x != 0 { (v, new) = (0, true); } }
+            // One that a block sees, and one that every module has.
+            if x == 0 && prel && g.root15(im.module).is_none() && (*macs.uses || macs.paths.raw_get(sym) != 0) && !g.in_core(im.module) && !g.bare(im.module) { x = g.lexical(im.module, MACSYM | sym, 0); if x == 0 { x = g.global_mac(im.module, sym); } else if !g.modules[im.module as usize].block { x = 0; } if x != 0 { (v, new) = (0, true); } }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);

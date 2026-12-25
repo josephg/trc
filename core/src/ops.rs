@@ -13,7 +13,7 @@ impl<'g> Fx<'g> {
     pub(super) fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
-    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR && t != t::UNIT || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar | Lt::FloatVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
+    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR && t != t::UNIT || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar | Lt::FloatVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_, _)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
         if self.tl_on { self.tl.flush(); }
@@ -75,9 +75,20 @@ impl<'g> Fx<'g> {
         if self.may(tr, a, 0) { return r; }
         let v = self.newvar(false);
         let a = self.tuple(&[l, v]);
-        let args = match self.select(tr, a, 0) { Pick::Impl(i, gv) => self.inst(self.g.timpls[i as usize].args, gv), Pick::Env(i) => self.env[i].args, _ => return r };
+        let args = match self.select(tr, a, 0) { Pick::Impl(i, gv) => { self.by_bounds(i, gv); self.inst(self.g.timpls[i as usize].args, gv) } Pick::Env(i) => self.env[i].args, _ => return r };
         let w = self.pair(args).1;
         self.coerce(r, w)
+    }
+    /// What the bounds of impl `i` say of its open parameters: with `K: Borrow<Q>` and a `K` that is borrowed only as itself, `Q` is that.
+    #[cold]
+    fn by_bounds(&mut self, i: u32, gv: u32) {
+        let im = self.g.timpls[i as usize];
+        for b in self.g.bounds.slice(im.b0 as usize, im.nb as usize) {
+            if b.tr & BIND != 0 { continue; }
+            let a = self.inst(b.args, gv);
+            self.fuel = FUEL;
+            if let Pick::Impl(j, gv) = self.select(b.tr, a, 0) { let x = self.inst(self.g.timpls[j as usize].args, gv); self.unify(a, x); }
+        }
     }
     /// Numbers of which one is behind a `&`: the operator is builtin (`enforce_builtin_binop_types`), which matters while the type of a literal is open.
     fn lit_refs(&mut self, tk: u32, l: E, r: E) -> Option<(E, E)> {
