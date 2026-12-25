@@ -194,7 +194,7 @@ impl Fx<'_> {
                 let e = self.expr(NONE, ND);
                 let e = self.rv(e);
                 let ty = self.sh(e.ty());
-                if self.cmode && ty != t::STR | REF << 24 { fail(tk, "argument to `panic!()` in a const context must have type `&str`"); }
+                if (self.cmode || self.kctx && !self.of_lib()) && ty != t::STR | REF << 24 { fail(tk, "argument to `panic!()` in a const context must have type `&str`"); }
                 if ty != t::STR | REF << 24 { text.extend(b"Box<dyn Any>"); (ty, NOREF) } else if !make || self.dead { (ty, NOREF) } else { let L(p, _) = self.temp(e).v() else { unreachable!() }; (ty, p) }
             };
             if self.t() == k::COMMA { self.p += 1; }
