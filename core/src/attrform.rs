@@ -382,7 +382,7 @@ pub fn doc(g: &G, p: u32, end: u32) {
         q = to + 1;
     }
 }
-/// The call at `q` of a macro of the compiler in `#[doc = ..]` must give a text. Of a file with a plain name that is not read.
+/// The call at `q` of `include_str!` or `env!` in `#[doc = ..]` must give a text. Not for `concat!`, of which a macro may write thousands: each takes room of its own. Of a file with a plain name that is not read.
 fn text_exists(g: &G, q: u32) {
     if g.tok(q) >> 6 == s::INCLUDE_STR && is_str(g, q + 3) {
         let name = String::from_utf8_lossy(&text(g, q + 3)).into_owned();
@@ -401,7 +401,7 @@ pub fn doc_macros(g: &G) {
     let named = |n: u32, (a, b): (u32, u32)| (a..b).any(|q| g.tok(q) >> 6 == n && matches!(g.tok(q) & 63, k::IDENT | k::MACID) && matches!(g.tok(q + 1) & 63, k::LP | k::LB | k::LC) && matches!(g.tok(q - 1) & 63, k::BANG | k::KW));
     for q in l {
         let n = g.tok(q) >> 6;
-        if matches!(g.name(n), "include_str" | "env" | "concat") && g.own(q) && g.tok(q + 1) == k::BANG && opens(g.tok(q + 2)) { text_exists(g, q); }
+        if matches!(g.name(n), "include_str" | "env") && g.own(q) && g.tok(q + 1) == k::BANG && opens(g.tok(q + 2)) { text_exists(g, q); }
         if known(n) || crate::lint::regions(g, true).into_iter().any(|x| named(n, x)) { continue; }
         fail(q, format!("cannot find macro `{}` in this scope", g.name(n)));
     }

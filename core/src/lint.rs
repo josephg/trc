@@ -557,7 +557,7 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     found.sort_by_key(|x| (g.order(g.srcpos(x.0)), x.0, x.1));
     // What a macro made several times is said once. Two places in one expansion may also be two in the macro; to know that takes another expansion.
     let mut looks = 0..100;
-    let mut apart = |a: u32, b: u32| a >= X0 && b >= X0 && a != b && g.sidew(a) == g.sidew(b) && looks.next().is_some() && g.text_of(a) != g.text_of(b);
+    let mut apart = |a: u32, b: u32| a >= X0 && b >= X0 && a != b && g.sidew(a) == g.sidew(b) && looks.next().is_some() && crate::glob::guard(|| g.text_of(a) != g.text_of(b)).unwrap_or(false);
     found.dedup_by(|x, y| x.1 == y.1 && g.srcpos(x.0) == g.srcpos(y.0) && x.2 == y.2 && !apart(x.0, y.0));
     let mut r = vec![];
     let named = |l: u8, msg: String| format!("{msg} [{}]", NAMES[l as usize].0);
