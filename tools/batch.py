@@ -233,6 +233,7 @@ def new(args):
     path = os.path.join(STATE_DIR, f"tree{batch.number}")
     git("worktree", "add", "-b", batch.branch, path, start, cwd=ROOT)
     note(f"batch {batch.number}: opened on {start}")
+    return batch.number
 
 
 # ---- add ----
@@ -504,7 +505,8 @@ def land(args):
 def next_batch(args):
     """After a landing: a batch that is open, with the baselines of the one that landed."""
     if not open_batches():
-        new(args)
+        # Until it has a commit of its own it looks landed, so its number has to be said.
+        args.batch = new(args)
     baselines(args)
 
 
