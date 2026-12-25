@@ -189,6 +189,8 @@ pub const ALONE: u32 = 1;
 #[derive(Default)]
 pub struct Trail {
     pub l: Vec<Ev>,
+    /// How many there were in `brief` before the `let` whose `else` comes now.
+    pub let_from: Option<u32>,
     pub nodes: Vec<Place>,
     /// Of places with many others in them: which those are.
     wide: std::collections::HashMap<u32, std::collections::HashMap<El, Vec<u32>>>,
