@@ -236,6 +236,8 @@ impl Fx<'_> {
         Some(e)
     }
     fn number_or_open(&self, t: Ty) -> bool { let t = self.sh(t); is_int(t) || t & LOCAL != 0 && matches!(self.lk_any(t), Lt::IntVar) }
+    /// Does a closure stand here, maybe in parentheses?
+    fn closure_at(&self, mut q: u32) -> bool { while self.g.tok(q) & 63 == k::LP { q += 1; } if self.g.tok(q) == kw(s::MOVE) { q += 1; } matches!(self.g.tok(q), k::OR | k::OROR) }
     /// An operand and the casts behind it.
     fn prom_cast(&mut self, q: u32) -> Option<u32> {
         let mut e = self.prom_unary(q)?;
@@ -245,8 +247,8 @@ impl Fx<'_> {
             let to = self.ty();
             // The address of something is not known.
             if to < t::NPRIM && !self.number() && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].kind == 3)) { return None; }
-            // What `_` stands for is not known yet; for an integer it does not matter.
-            if to & LOCAL != 0 && !self.number_or_open(from) && self.is_var(self.sh(to)) { return None; }
+            // What `_` stands for is not known yet; for an integer it does not matter, and from a closure it is a pointer to a fn.
+            if !self.closure_at(q) && to & LOCAL != 0 && !self.number_or_open(from) && self.is_var(self.sh(to)) { return None; }
             (self.pt, e) = (self.sh(to), self.p);
         }
         Some(e)

@@ -100,6 +100,7 @@ impl Maker<'_, '_> {
         log.clear();
         self.write(s, gr, &mut w, log);
         if self.g.bck >= TRAIL { for (a, l) in s.edges.iter().zip(1..) { eprintln!("  {l}: '{} : '{} {:?} at event {}", a.long, a.short, a.why, a.ev as i32); } for (n, l) in s.of.iter().enumerate() { if let Some(Some(l)) = l { eprintln!("  place {n} {} {:?}", self.name_of(n as u32), l.l); } } }
+        if self.g.bck >= TRAIL { eprintln!("  {log:?}"); }
         if self.g.bck >= SHOW { for x in log.broken() { eprintln!("  BROKEN: {x}"); } }
         solver.solve(log, if self.g.nll { Rules::Nll } else { Rules::Polonius });
         if self.g.bck >= SHOW { eprintln!("  solved {} loans, {} conflicts, {} wrong", log.loans.len(), log.conflicts.len(), solver.guilty.len()); }
