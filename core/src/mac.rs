@@ -1228,7 +1228,8 @@ impl<'g> X<'g> {
     /// Is `m`, called at `p`, one of the library, though an import that is not known yet has its name? One in the body that is being read is known, see `note_use`.
     pub fn hides(&self, (m, q, _): (*const Macro, u32, u32), p: u32) -> bool {
         let g = self.g;
-        if q != p || unsafe { (*m).open } != 0 && g.mine(unsafe { (*m).open }) { return false; }
+        let open = unsafe { (*m).open };
+        if q != p || open != 0 && !in_prelude(open) && g.mine(open) { return false; }
         let sym = g.tok(q) >> 6;
         g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0 && self.by_use(sym) == 0
     }
