@@ -349,7 +349,7 @@ pub struct Fx<'g> {
     mrlx: Option<u64>, // the parameters with `?Sized` of the impl that `mat` compares with
     opent: std::cell::Cell<u32>, // where a value of open type first appeared, or 0
     /// Bounds in scope, closed over supertraits.
-    env: Vec<Bound>,
+    pub(super) env: Vec<Bound>,
     /// The trait (and its arguments) whose impl the item is in: in scope there even if not imported.
     pub own: u32,
     pub owna: Ty,
@@ -7746,6 +7746,15 @@ impl<'g> Fx<'g> {
         self.slot_type(at, r, plain);
         r
     }
+    /// The object that a pointer leads to.
+    fn dyn_behind(&mut self) -> Ty {
+        if !self.marking { return self.dyn_ty(true); }
+        let at = self.slot_here();
+        let r = self.dyn_ty(true);
+        self.marking = true;
+        self.slot_type(at, r, true);
+        r
+    }
     fn ty_unsized1(&mut self) -> Ty {
         if crate::par::here() < self.low { self.deep(); }
         let t = self.t();
@@ -7758,12 +7767,12 @@ impl<'g> Fx<'g> {
                 if named { self.life(); } else { self.lf |= 2; }
                 if self.marking { self.slot_ref(named); }
                 let m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
-                let inner = if self.t() == kw(s::DYN) { self.dyn_ty(true) } else { self.ty_unsized() };
+                let inner = if self.t() == kw(s::DYN) { self.dyn_behind() } else { self.ty_unsized() };
                 let r = self.ptr_to(inner, m);
                 if t == k::ANDAND { self.ptr_to(r, REF) } else { r }
             }
             k::KW if t == kw(s::UNDERSCORE) => { if !self.holes { self.err("the placeholder `_` is not allowed here"); } self.p += 1; self.newvar(false) }
-            k::STAR => { self.p += 1; let m = if self.eat(kw(s::MUT)) { MPTR } else { self.want(kw(s::CONST), "`const` or `mut`"); CPTR }; let i = if self.t() == kw(s::DYN) { self.dyn_ty(true) } else { self.ty_unsized() }; self.ptr_to(i, m) }
+            k::STAR => { self.p += 1; let m = if self.eat(kw(s::MUT)) { MPTR } else { self.want(kw(s::CONST), "`const` or `mut`"); CPTR }; let i = if self.t() == kw(s::DYN) { self.dyn_behind() } else { self.ty_unsized() }; self.ptr_to(i, m) }
             k::LB => { self.p += 1; let e = self.ty(); if self.eat(k::RB) { return self.slice(e); } self.want(k::SEMI, "`;`"); self.marking = false; let n = self.const_usize(); self.want(k::RB, "`]`"); if e & LOCAL == 0 && !Self::ln_open(n) { self.intern(Tk::Array(e, n)) } else { self.mkarr(e, n) } }
             k::LP => {
                 let end = self.p + (t >> 6);

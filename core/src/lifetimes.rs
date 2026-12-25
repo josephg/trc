@@ -119,7 +119,7 @@ impl Fx<'_> {
         g.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr & BIND == 0 && self.trait_lives(b.tr, 0) != 0)
     }
     /// Does the trait, or one that comes with it, say how long its types live? 0: no, 1: for ever, 2: as long as something else.
-    fn trait_lives(&mut self, tr: u32, depth: u32) -> u8 {
+    pub(super) fn trait_lives(&mut self, tr: u32, depth: u32) -> u8 {
         if let Some(r) = self.tl.known.traits.get(&tr) { return *r; }
         let g = self.g;
         let x = &g.traits[tr as usize];

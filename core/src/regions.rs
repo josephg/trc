@@ -64,6 +64,11 @@ pub struct Lives {
 /// A closure. All that it captures outlives `all`, and `types` are the parameters and associated types in the types of that. Its results go to the place `ret`.
 struct Inner { own: u32, by_move: bool, all: u32, types: Vec<Ty>, ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
 impl Lives {
+    /// What stands for any lifetime in closure `c` is a new one with each call: not known here.
+    fn any_of(&self, c: u32, mut a: Full) -> Full {
+        if a.l.iter().any(|x| self.any.contains(&(*x, c))) { a.l = a.l.iter().map(|x| if self.any.contains(&(*x, c)) { UNKNOWN } else { *x }).collect(); }
+        a
+    }
     fn fresh(&mut self) -> u32 { self.first.push(NONE); self.own.push(self.cur); self.n += 1; self.n - 1 }
     fn edge(&mut self, long: u32, short: u32, tk: u32, why: Why) {
         if long >= BOUND || short >= BOUND || long == short || long == STATIC { return; }
@@ -376,10 +381,12 @@ impl Maker<'_, '_> {
         let mut l = vec![];
         self.variances(b.ty, var, &mut l);
         if l.len() != a.l.len() || l.len() != b.l.len() { s.lost += 1; return; }
-        // An object behind a `&mut` is coerced to one that lives shorter.
-        if mods(b.ty) != 0 {
-            let (k, to) = self.g.deref(b.ty);
-            if k == MUTREF && mods(to) == 0 && matches!(self.g.tys[to as usize], Tk::Dyn(..)) { if let Some(x) = l.get_mut(1) { *x = var; } }
+        // An object behind a `&mut` is coerced to one that lives shorter, also in a `Pin`.
+        let (mut at, mut t) = (0, b.ty);
+        while self.is_pin(t) { let o = self.g.opened(t); (at, t) = (at + o.n as usize, o.parts[0]); }
+        if mods(t) != 0 {
+            let (k, to) = self.g.deref(t);
+            if k == MUTREF && mods(to) == 0 && matches!(self.g.tys[to as usize], Tk::Dyn(..)) { if let Some(x) = l.get_mut(at + 1) { *x = var; } }
         }
         for ((x, y), v) in a.l.iter().zip(b.l.iter()).zip(l) {
             if v & CO != 0 { s.edge(*x, *y, tk, why); }
@@ -436,6 +443,7 @@ impl Maker<'_, '_> {
         let t = { let p = self.g.intern(Tk::Proj(it, t)); guard(|| self.fx.nz(p)).ok()? };
         (t < LOCAL && (mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Proj(..)))).then_some(t)
     }
+    fn is_pin(&self, t: Ty) -> bool { self.kind_of(t).is_some_and(|a| a != 0 && a == self.g.lang[La::PIN as usize]) }
     /// Which struct or enum is it?
     fn kind_of(&self, t: Ty) -> Option<u32> { if mods(t) != 0 { return None; } match self.g.tys[t as usize] { Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) => Some(a), _ => None } }
     fn pointee(&mut self, s: &mut Lives, a: &Full, b: &Full, var: u8, tk: u32) {
@@ -561,8 +569,9 @@ impl Maker<'_, '_> {
         let g = self.g;
         let out = b.tr == BIND | g.traits[FNONCE as usize].t0;
         if !out && !(FNONCE..=FN).contains(&b.tr) { return; }
-        let l = g.tuple_of(b.args).to_vec();
-        let (who, what) = if out { (g.tuple_of(l[0])[0], l[1]) } else { (l[0], l[1]) };
+        let list = |t: Ty| match g.tys[(t & BASE) as usize] { Tk::Tuple(..) if mods(t) == 0 => g.tuple_of(t).to_vec(), _ => vec![] };
+        let l = list(b.args);
+        let (who, what) = if out { (list(l[0])[0], l[1]) } else { (l[0], l[1]) };
         let Tk::Param(i) = (if mods(who) == 0 { g.tys[who as usize] } else { Tk::Prim }) else { return };
         let Some(c) = args.get(i as usize).and_then(|t| s.clos.get(t)).cloned() else { return };
         let part = |me: &mut Self, s: &mut Lives, t: Ty| {
@@ -571,12 +580,12 @@ impl Maker<'_, '_> {
             me.asked(s, &p, t, own, parts, args)
         };
         if out {
-            if let (Some(b), Some(a)) = (part(self, s, what), self.held(s, c.ret)) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
+            if let (Some(b), Some(a)) = (part(self, s, what), self.held(s, c.ret).map(|a| s.any_of(c.own, a))) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
             return;
         }
         let to: Vec<u32> = self.fx.tl.asked.iter().filter(|x| x.0 == c.own).map(|x| x.1).collect();
-        for (t, n) in g.tuple_of(what).to_vec().iter().zip(to) {
-            if let (Some(a), Some(b)) = (part(self, s, *t), self.held(s, n)) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
+        for (t, n) in list(what).iter().zip(to) {
+            if let (Some(a), Some(b)) = (part(self, s, *t), self.held(s, n).map(|a| s.any_of(c.own, a))) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
         }
     }
     /// A call of a closure, of a pointer to a fn, or of an object.
@@ -585,8 +594,8 @@ impl Maker<'_, '_> {
         while mods(f.ty) != 0 { let l = self.segments(&f).1[0].into(); f = Full { ty: self.g.deref(f.ty).1, l }; }
         let (tuple, ret) = if let Some(x) = s.clos.get(&f.ty).cloned() {
             let to: Vec<u32> = self.fx.tl.asked.iter().filter(|a| a.0 == x.own).map(|x| x.1).collect();
-            let l: Vec<_> = to.into_iter().map(|n| self.held(s, n)).collect();
-            (l, self.held(s, x.ret))
+            let l: Vec<_> = to.into_iter().map(|n| self.held(s, n).map(|a| s.any_of(x.own, a))).collect();
+            (l, self.held(s, x.ret).map(|a| s.any_of(x.own, a)))
         } else {
             let l = match self.g.tys[f.ty as usize] { Tk::FnPtr(e, _) => { let n = marks(self.g.tuple_of(e)).0; self.g.tuple_of(e)[..=n].to_vec() } Tk::Dyn(_, e, _) => { let l = self.g.tuple_of(e); if l.len() != 2 { return; } self.g.tuple_of(l[0]).iter().copied().chain([l[1]]).collect() } _ => return s.lost += 1 };
             let mut bound = vec![];
@@ -713,13 +722,20 @@ impl Maker<'_, '_> {
         }
         l
     }
+    /// Does a bound that holds here say how long the type lives? Nothing is asked of a constant.
+    fn by_env(&mut self, t: Ty) -> bool {
+        if self.fx.psc.iter().any(|x| x.1 == t && x.2 != 0) { return true; }
+        let l: Vec<u32> = self.fx.env.iter().filter(|b| b.tr & BIND == 0 && self.g.trargs(b.tr, &b.args)[0] == t).map(|b| b.tr).collect();
+        l.into_iter().any(|tr| self.fx.trait_lives(tr, 0) != 0)
+    }
     /// Is the parameter or associated type `t` known to live as long as `b`?
     fn lives(&mut self, sig: &Sig, known: &[Vec<bool>], t: Ty, b: u32) -> bool {
         let said = |t: Ty| sig.types.iter().any(|(u, x)| *u == t && (*x == UNKNOWN || *x < sig.n && known[*x as usize][b as usize]));
-        if said(t) { return true; }
+        // What the `where`s say of other types is not read.
+        if said(t) || said(NONE) || self.by_env(t) { return true; }
         let Tk::Proj(it, a) = self.g.tys[(t & BASE) as usize] else { return false };
         // As long as all that it is made of. What the lifetimes in that are is not known.
-        if said(NONE) || self.g.opaque(it) || self.g.life_slots(a) != 0 || self.fx.item_lives(it) { return true; }
+        if self.g.opaque(it) || self.g.life_slots(a) != 0 || self.fx.item_lives(it) { return true; }
         let mut l = vec![];
         self.all_open(a, &mut |t| l.push(t));
         l.into_iter().all(|t| self.lives(sig, known, t, b))
