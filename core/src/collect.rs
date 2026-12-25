@@ -1755,6 +1755,13 @@ fn find_attr(g: &G, mut q: u32, is: impl Fn(u32) -> bool) -> Option<(u32, u32)> 
     }
     None
 }
+/// Moves past the visibility at `*q`, also in the text of another crate, where `vis_at` would look for the modules of this one.
+pub fn past_vis(g: &G, q: &mut u32) {
+    if g.tok(*q) != kw(s::PUB) { return; }
+    *q += 1;
+    let (t, x) = (g.tok(*q), g.tok(*q + 1));
+    if t & 63 == k::LP && (x == kw(s::IN) || t >> 6 == 2 && (x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER) || crate::mac::dollar(x))) { *q += (t >> 6) + 1; }
+}
 /// The visibility at `*q` of something in module `m`, and moves past it.
 pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
     // What a `macro` makes in a block is seen there only: outside its tokens are elsewhere.
