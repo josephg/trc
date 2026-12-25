@@ -249,7 +249,7 @@ impl Fx<'_> {
             fail(i, "generic parameters may not be used in const operations");
         }
         // What is only computed has a value whoever uses it.
-        if (q + 1..self.p).all(|i| matches!(self.g.tok(i) & 63, k::INT | k::INTBIG | k::LP | k::RP | k::STAR..=k::OR)) && of & LOCAL == 0 {
+        if of & LOCAL == 0 && !self.psc.iter().any(|x| tok(k::IDENT, x.0) == self.g.tok(q + 1)) {
             let end = std::mem::replace(&mut self.p, q);
             self.const_num(of, true);
             self.p = end;
@@ -262,10 +262,16 @@ impl Fx<'_> {
         let of = self.sh(of);
         let fits = match self.t() {
             t if t == kw(s::TRUE) || t == kw(s::FALSE) => of == t::BOOL,
-            t => match t & 63 { k::INT | k::INTBIG => is_int(of), k::CHAR => of == t::CHAR, k::BYTE => of == t::U8, k::FLOAT | k::STR | k::BSTR => false, k::LP | k::LB => self.err("expressions must be enclosed in braces to be used as const generic arguments"), _ => return },
+            t => match t & 63 { k::INT | k::INTBIG => is_int(of), k::CHAR => of == t::CHAR, k::BYTE => of == t::U8, k::FLOAT | k::STR | k::BSTR => false, k::LP | k::LB => self.err("expressions must be enclosed in braces to be used as const generic arguments"), k::IDENT if !self.psc.iter().any(|x| tok(k::IDENT, x.0) == t) => true, _ => return },
         };
         if !fits { fail(self.p, format!("mismatched types: expected `{}`", self.tn(of))); }
         if neg && !is_signed(of) { fail(q, format!("cannot apply unary operator `-` to type `{}`", self.tn(of))); }
+        // What it is, and whether it fits, is seen by reading it.
+        if matches!(self.t() & 63, k::INT | k::INTBIG | k::IDENT) && of & LOCAL == 0 && !self.of_lib() && self.g.own(q) {
+            let end = std::mem::replace(&mut self.p, q);
+            self.const_num(of, true);
+            self.p = end;
+        }
     }
     /// The constant from `p` on names a lifetime from outside, or a `Self` with one?
     #[cold]

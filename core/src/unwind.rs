@@ -106,8 +106,8 @@ pub struct Tables { /** First address, `Emit::word` and offset of the rows or 0;
 const LSDA: u32 = 0x4000_0000; const PERS: u32 = 1 << 28;
 const PAGE: usize = 1021;
 impl Tables {
-    /// The addresses count from the start of each batch: `place` is to follow.
-    pub fn new<C: Gen>(cgs: &[C], batches: &[Batch]) -> Tables {
+    /// The addresses count from the start of each batch: `place` is to follow. `bare`: nothing is to be done in a frame.
+    pub fn new<C: Gen>(cgs: &[C], batches: &[Batch], bare: bool) -> Tables {
         let mut c = Tables { l: vec![], rows: vec![], rel: vec![], first: Vec::with_capacity(batches.len()), end: 0 };
         for b in batches {
             c.first.push(c.l.len() as u32);
@@ -116,7 +116,7 @@ impl Tables {
             for f in l {
                 let next = |x: Option<&Fr>, n: usize| x.map_or(n, |x| x.rel as usize);
                 let at = f.at - b.start;
-                if f.rows == NONE { c.push(at, f.word, 0); continue; }
+                if bare || f.rows == NONE { c.push(at, f.word, 0); continue; }
                 let k = (f as *const Fr as usize - u.frs.as_ptr() as usize) / std::mem::size_of::<Fr>();
                 let to = u.frs[k + 1..].iter().find(|x| x.rows != NONE).map_or(u.rows.len(), |x| x.rows as usize);
                 let o = c.rows.len();
@@ -190,7 +190,7 @@ impl Tables {
 
 /// The same for x86-64 ELF: `.eh_frame_hdr` with its sorted table, which `PT_GNU_EH_FRAME` points to, `.eh_frame`, the rows. First how much room each part of
 /// the batches takes, then all threads write.
-pub struct Eh<'a, C> { cgs: &'a [C], batches: &'a [Batch], bases: &'a [usize], extra: &'a [(u32, u32, Vec<u8>)], end: u32, /** Per part, and at last for `extra`, what is before it; then of all. */ at: Vec<Room>, /** The first address of each of them. */ first: Vec<u32> }
+pub struct Eh<'a, C> { cgs: &'a [C], batches: &'a [Batch], bases: &'a [usize], extra: &'a [(u32, u32, Vec<u8>)], end: u32, /** Nothing is to be done in a frame. */ bare: bool, /** Per part, and at last for `extra`, what is before it; then of all. */ at: Vec<Room>, /** The first address of each of them. */ first: Vec<u32> }
 /// Entries, bytes of their records, of rows.
 #[derive(Clone, Copy, Default)]
 struct Room { n: usize, recs: usize, rows: usize }
@@ -205,8 +205,8 @@ fn eh_len(word: u32, rows: bool) -> usize {
 }
 impl<'a, C: Gen> Eh<'a, C> {
     /// `extra` as for `Tables::place`; where the word is `NONE` there is no frame of ours.
-    pub fn new(cgs: &'a [C], batches: &'a [Batch], bases: &'a [usize], extra: &'a [(u32, u32, Vec<u8>)], end: u32, threads: usize) -> Self {
-        let mut e = Eh { cgs, batches, bases, extra, end, at: vec![], first: vec![] };
+    pub fn new(cgs: &'a [C], batches: &'a [Batch], bases: &'a [usize], extra: &'a [(u32, u32, Vec<u8>)], end: u32, bare: bool, threads: usize) -> Self {
+        let mut e = Eh { cgs, batches, bases, extra, end, bare, at: vec![], first: vec![] };
         let l = crate::par::map(threads, batches.len().div_ceil(PART) + 1, |_| (), |_, i| {
             let (mut r, mut first) = (Room::default(), NONE);
             e.each(i, |at, word, rows| { if first == NONE { first = at; } if word != NONE { r.n += 1; r.recs += eh_len(word, rows.is_some()); r.rows += rows.map_or(0, |r| r.0.len()); } });
@@ -218,6 +218,8 @@ impl<'a, C: Gen> Eh<'a, C> {
         e
     }
     fn all(&self) -> Room { self.at[self.at.len() - 1] }
+    /// How long the rows are, which come last.
+    pub fn rows(&self) -> usize { self.all().rows }
     /// Of the header with its table, and of all.
     pub fn sizes(&self) -> (usize, usize) { let r = self.all(); let h = 12 + 8 * r.n; (h, h + CIES + r.recs + 4 + r.rows) }
     /// The frames of part `i`, without those that say the same as the one before: address, word, rows with what they refer to and where that counts from.
@@ -225,7 +227,7 @@ impl<'a, C: Gen> Eh<'a, C> {
     #[allow(clippy::type_complexity)]
     fn each(&self, i: usize, mut f: impl FnMut(u32, u32, Option<(&[u8], &[(u32, u32)], u32)>)) {
         let from = i * PART;
-        if from >= self.batches.len() && i + 1 == self.batches.len().div_ceil(PART) + 1 { for (at, w, r) in self.extra { f(*at, *w, if r.is_empty() { None } else { Some((r, &[], 0)) }); } return; }
+        if from >= self.batches.len() && i + 1 == self.batches.len().div_ceil(PART) + 1 { for (at, w, r) in self.extra { f(*at, *w, if self.bare || r.is_empty() { None } else { Some((r, &[], 0)) }); } return; }
         // Word of the last one, if it has no rows.
         let mut last = NONE;
         for j in from..(from + PART).min(self.batches.len()) {
@@ -234,7 +236,7 @@ impl<'a, C: Gen> Eh<'a, C> {
             let add = (self.bases[j] as u32).wrapping_sub(b.start);
             for k in b.u0 as usize..b.u1 as usize {
                 let x = &u.frs[k];
-                if x.rows == NONE { if x.word != last { last = x.word; f(x.at.wrapping_add(add), x.word, None); } continue; }
+                if self.bare || x.rows == NONE { if x.word != last { last = x.word; f(x.at.wrapping_add(add), x.word, None); } continue; }
                 last = NONE;
                 let to = u.frs[k + 1..].iter().find(|x| x.rows != NONE).map_or(u.rows.len(), |x| x.rows as usize);
                 f(x.at.wrapping_add(add), x.word, Some((&u.rows[x.rows as usize..to], &u.rel[x.rel as usize..u.rel_at(k + 1)], x.rows)));

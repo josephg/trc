@@ -79,7 +79,7 @@ fn more_for(name: &str, from: &(&'static Target, Option<String>, bool)) -> Resul
         if to.exists() { return Ok(to.to_string_lossy().into_owned()); }
         let (new, text) = (d.join(format!("libquote.{}-0", std::process::id())), d.join(format!("libquote.{}-1", std::process::id())));
         std::fs::write(&text, "#![feature(proc_macro_quote)]\nextern crate proc_macro;\n#[proc_macro]\npub fn quote(t: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_macro::quote(t) }\n").map_err(|e| format!("cannot write to `{}`: {e}", text.display()))?;
-        let o = std::process::Command::new(&exe).args(["--std", "real"]).args(src.iter().flat_map(|s| ["--rust-src", s])).args(["--crate-type", "proc-macro", "--crate-name", "quote", "--edition", "2021", "-o"]).arg(&new).arg(&text).output();
+        let o = std::process::Command::new(&exe).env("RUSTC_BOOTSTRAP", "1").args(["--std", "real"]).args(src.iter().flat_map(|s| ["--rust-src", s])).args(["--crate-type", "proc-macro", "--crate-name", "quote", "--edition", "2021", "-o"]).arg(&new).arg(&text).output();
         let _ = std::fs::remove_file(&text);
         let o = o.map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
         if !o.status.success() { return Err(format!("`quote!` does not compile\n{}", String::from_utf8_lossy(&o.stderr))); }

@@ -14,6 +14,7 @@
 #   --seed N          first minigen seed (default 9000); only for measuring how much the choice of programs matters
 #   --recipe-id       print a hash of the recipe, its programs and the toolchain, for use as a cache key, and exit
 # LLVM_PROFDATA overrides the search for an llvm-profdata of rustc's LLVM version.
+export RUSTC_BOOTSTRAP=1 # some of our tests need a feature
 set -euo pipefail
 die() { echo "pgo.sh: $*" >&2; exit 1; }
 trap 'echo "pgo.sh: failed at line $LINENO, no binary was produced" >&2' ERR
@@ -52,7 +53,7 @@ real_m    --profile real --closures --drop --macros --lines 6000 --seed 9302
 modern    --profile modern --with lib,async --lines 6000 --seed 9400
 P
 }                                        # one minigen program per line: name, options. Seeds are consecutive from --seed, unless given (closures with seed 9017 do not compile).
-RUNS="1-O 1 4"                           # thread counts, one training run each; -O: with optimisations
+RUNS="1-O 1-g 1 4"                       # thread counts, one training run each; -O: with optimisations, -g: with lines, as cargo asks for
 # ---
 
 if [ -n "$id" ]; then cd "$R"; { cat tools/pgo.sh; for d in $TESTS; do find tests/$d -name '*.rs' | sort | xargs cat; done; cat tools/gen/Cargo.* tools/gen/src/*.rs tools/gen/src/modern/*; rustc -vV; } | git hash-object --stdin | cut -c1-8; exit; fi
@@ -107,8 +108,13 @@ done < <(programs)
 file() { case $1 in minigen/*) echo "$out/in/${1#*/}.rs";; *) echo "$R/tests/$1.rs";; esac; }
 
 lap programs; raws=() par=() i=0; : > "$out/rejects.new"
-# Compilers from before the optimisations do not know -O (creep.sh still builds one).
-echo 'fn main() {}' > "$out/in/none.rs"; LLVM_PROFILE_FILE=$out/exe/none.profraw limited "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" -O > /dev/null 2>&1 || { echo "pgo.sh: no -O here: not trained with it" >&2; RUNS=$(printf '%s\n' $RUNS | grep -v -- -O | tr '\n' ' '); }
+# Old compilers do not know -O or -g (creep.sh still builds one).
+echo 'fn main() {}' > "$out/in/none.rs"
+for o in -O -g; do
+  if ! LLVM_PROFILE_FILE=$out/exe/none.profraw limited "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" $o > /dev/null 2>&1; then
+    echo "pgo.sh: no $o here: not trained with it" >&2; RUNS=${RUNS/1$o /}
+  fi
+done
 # With the real library, which old compilers have to be told. Its images are made here, before there is a limit of time, and are no part of the profile.
 # Those from before it are trained with their own.
 LIB=("--std" "real"); export DERUST_CACHE=$out/std
@@ -118,7 +124,7 @@ lap images
 for n in "${names[@]}"; do
   f=$(file "$n") i=$((i + 1)) k=0
   for j in $RUNS; do for T in ${tlist//,/ }; do
-    t="-j ${j%-O}"; [ "$j" = "${j%-O}" ] || t="$t -O"; [ "$T" = default ] || t="$t --target $T"; [ $crate = core ] || t= # baseline has no -j
+    t="-j ${j%-*}"; case $j in *-*) t="$t -${j#*-}";; esac; [ "$T" = default ] || t="$t --target $T"; [ $crate = core ] || t= # baseline has no -j
     raw=$out/raw/$i.$k.profraw r=0
     LLVM_PROFILE_FILE=$raw limited "$out/instr/release/$name" "$f" -o "$out/exe/$i" $t ${LIB[@]+"${LIB[@]}"} > /dev/null 2> "$out/run.log" || r=$?
     case $r in 0) ;; 142) die "$n: the instrumented compiler took over 10 s ($t)";;

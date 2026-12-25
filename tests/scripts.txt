@@ -1,0 +1,18 @@
+# Tests that are one command each. tools/check.py runs all of them, tools/quick.py those with `quick`.
+# A line: quick or full, the name of the step, the command, with {cc} for the compiler. Order does not matter, and git
+# takes the new lines of both sides (tests/.gitattributes), so that two branches that add a test do not conflict.
+full races tests/races.sh {cc}
+full broken-pipe tests/broken_pipe.sh {cc}
+full before-main tests/before_main.sh {cc}
+full volatile tests/volatile.sh {cc}
+full link tests/link.sh {cc}
+full layout python3 tests/layout.py {cc}
+full harness tests/harness/run.sh {cc}
+full harness-wasm tests/harness/run.sh {cc} wasm32-wasip1 wasmtime
+quick wasm-exports bash tests/wasm_exports.sh {cc}
+quick strip bash tests/strip.sh {cc}
+quick routines tools/routines.sh {cc} --check
+quick names python3 tests/names.py {cc}
+quick stable python3 tests/stable.py {cc}
+quick growth python3 tools/growth.py {cc}
+quick same-image python3 tools/sameimage.py {cc} tests/realstd/backtrace_lines.rs tests/realstd/panic_parens.rs tests/realstd/thread_locals.rs

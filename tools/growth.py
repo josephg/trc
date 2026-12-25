@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Does the time for a program grow about as its size does? Programs of one kind each, at two sizes.
+
+    tools/growth.py DERUST [KIND..] [-- OPTIONS OF DERUST..]
+    tools/growth.py DERUST -v          every kind with its numbers
+
+What takes n times n steps is not seen in tests, which are small, and then a table or generated code of a user takes seconds.
+Counted is the time of the processor, the best of some runs, less that of an empty program. For a program FACTOR times as large
+it may be LIMIT times as long (SQUARE_LIMIT where n times n is known); a kind that is fast enough at the larger size (QUICK) passes whatever it does.
+"""
+import resource
+import subprocess
+import sys
+import tempfile
+import os
+
+FACTOR = 4
+LIMIT = 8.0
+# For those of SQUARE: about n times n is known, n times n times n is not.
+SQUARE_LIMIT = 28.0
+QUICK = 0.060
+RUNS = 3
+
+
+def lines(n, f):
+    """`f(i)` for each i below n."""
+    return "\n".join(f(i) for i in range(n))
+
+
+def commas(n, f):
+    return ", ".join(f(i) for i in range(n))
+
+
+def main_of(body, before=""):
+    return f"#![allow(warnings)]\n{before}\nfn main() {{\n{body}\n}}\n"
+
+
+def rest_pattern(n):
+    return main_of("big(&[0; %d]);" % n, "fn big(x: &[u8; %d]) -> i32 { match x { [1, ..] => 1, [.., 2] => 2, [r @ ..] => r.len() as i32 } }" % n)
+
+
+def rest_moved(n):
+    return main_of("let l: [String; %d] = [const { String::new() }; %d]; let [a, r @ .., b] = l; drop(r); drop(a); drop(b);" % (n, n))
+
+
+def long_pattern(n):
+    return main_of(f"f([1; {n}]);", f"fn f(l: [u32; {n}]) -> u32 {{ let [{commas(n, lambda i: f'a{i}')}] = l; a0 + a{n - 1} }}")
+
+
+def long_pattern_moved(n):
+    values = commas(n, lambda i: "String::new()")
+    return main_of(f"let l = [{values}]; let [{commas(n, lambda i: f'a{i}')}] = l; drop(a0);")
+
+
+def literals_in_pattern(n):
+    return main_of(f"f(&[1; {n}]);", f"fn f(l: &[u32; {n}]) -> bool {{ matches!(l, [{commas(n, lambda i: str(i))}]) }}")
+
+
+def fields(n):
+    names = commas(n, lambda i: f"f{i}: String")
+    made = commas(n, lambda i: f"f{i}: String::new()")
+    body = f"let s = S {{ {made} }};\n" + lines(n, lambda i: f"drop(s.f{i});")
+    return main_of(body, f"struct S {{ {names} }}")
+
+
+def fields_from_base(n):
+    names = commas(n, lambda i: f"f{i}: u32")
+    return main_of("let a = S::default(); let b = S { f0: 1, ..a }; let c = S { f1: b.f0, ..b };", f"#[derive(Default)] struct S {{ {names} }}")
+
+
+def fields_borrowed(n):
+    names = commas(n, lambda i: f"f{i}: u32")
+    return main_of("f(&mut S::default());", f"#[derive(Default)] struct S {{ {names} }}\nfn f(s: &mut S) {{ {lines(n, lambda i: f's.f{i} += 1;')} }}")
+
+
+def variables(n):
+    return main_of(lines(n, lambda i: f"let v{i} = String::new();") + "\n" + lines(n, lambda i: f"drop(v{i});"))
+
+
+def set_later(n):
+    return main_of("let b = std::env::args().count() > 1;\n" + lines(n, lambda i: f"let v{i}; if b {{ v{i} = 1u32; }} else {{ v{i} = 2; }}"))
+
+
+def changed(n):
+    return main_of("let mut s = 0u32;\n" + lines(n, lambda i: f"let mut v{i} = s; v{i} += {i}; s ^= v{i};"))
+
+
+def arms(n):
+    return main_of("f(3);", f"fn f(x: u32) -> u32 {{ match x {{ {lines(n, lambda i: f'{i} => {i * 7 % 1000},')} _ => 0 }} }}")
+
+
+def arms_with_guards(n):
+    return main_of("f(3, 4);", f"fn f(x: u32, y: u32) -> u32 {{ match x {{ {lines(n, lambda i: f'a if a + y == {i} => a,')} _ => 0 }} }}")
+
+
+def arms_that_move(n):
+    variants = commas(n, lambda i: f"V{i}(String)")
+    return main_of("f(E::V0(String::new()));", f"enum E {{ {variants} }}\nfn f(e: E) -> String {{ match e {{ {lines(n, lambda i: f'E::V{i}(s) => s,')} }} }}")
+
+
+def alternatives(n):
+    return main_of("f(Some(3));", f"fn f(x: Option<u32>) -> bool {{ match x {{ {' | '.join(f'Some({i})' for i in range(0, 2 * n, 2))} => true, _ => false }} }}")
+
+
+def conditions(n):
+    return main_of("f(3);", f"fn f(x: u32) -> bool {{ {' || '.join(f'x == {i}' for i in range(n))} }}\nfn g(x: u32) -> u32 {{ if {' && '.join(f'x != {i}' for i in range(n))} {{ 1 }} else {{ 2 }} }}")
+
+
+def captures(n):
+    body = lines(n, lambda i: f"let v{i} = String::new();") + "\nlet f = move || { let mut n = 0;\n" + lines(n, lambda i: f"n += v{i}.len();") + "\nn }; f();"
+    return main_of(body)
+
+
+def closures(n):
+    return main_of("let a = String::new();\n" + lines(n, lambda i: f"let f{i} = |x: usize| x + a.len() + {i}; f{i}(1);"))
+
+
+def blocks_in_blocks(n):
+    n //= 8
+    return main_of("let mut s = String::new();\n" + "if s.len() < 9 { s.push('a');\n" * n + "}" * n)
+
+
+def loops(n):
+    return main_of("let l = vec![String::new()];\n" + lines(n, lambda i: f"for x in &l {{ let y = x.clone(); if y.len() == {i} {{ break; }} drop(y); }}"))
+
+
+def calls(n):
+    return main_of("let mut v: Vec<usize> = Vec::new();\n" + lines(n, lambda i: f"v.push({i}); let n = v.len(); v.insert(n, {i});"))
+
+
+def static_table(n):
+    return main_of("T.len();", f"static A: u32 = 1; static T: [(&str, &u32, Option<&'static [u8]>); {n}] = [{commas(n, lambda i: f'({chr(34)}a{i}{chr(34)}, &A, Some(&[{i % 256}]))')}];")
+
+
+def tuple_pattern(n):
+    half = n // 40
+    row = "(" + commas(40, lambda i: "String::new()") + ")"
+    names = commas(half, lambda j: "(" + commas(40, lambda i: f"a{j}_{i}") + ")")
+    return main_of(f"let [{names}] = [{commas(half, lambda j: row)}]; drop(a0_0);")
+
+
+def questions(n):
+    body = lines(n, lambda i: f"let v{i} = g({i})?;")
+    return main_of("f();", f"fn g(x: u32) -> Option<String> {{ None }}\nfn f() -> Option<u32> {{ {body} None }}")
+
+
+def moves_in_ways(n):
+    return main_of("let c = std::env::args().count();\nlet mut s = String::new();\n" + lines(n, lambda i: f"if c == {i} {{ drop(s); s = String::new(); }}"))
+
+
+def refs_in_struct(n):
+    return main_of("let mut v = (0u32, 0u32);\n" + lines(n, lambda i: f"{{ let r = &mut v.0; *r += 1; let q = &v.1; v.0 += *q; }}"))
+
+
+def macro_made(n):
+    return main_of("m!(" + " ".join(f"x{i}" for i in range(n)) + ");", "macro_rules! m { ($($x:ident)*) => { $(let mut $x = String::new(); $x.push('a'); let $x = $x;)* } }")
+
+
+# Each with its smaller size: at FACTOR times that it takes some tens of milliseconds.
+KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
+         set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
+         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 200, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750}
+# After each call, and at each `?`, other values are left to be dropped: each has a list of its own.
+SQUARE = {fields, variables, arms_that_move, questions}
+
+
+def seconds(command):
+    """The time that the processor needs for it: the best of some runs."""
+    best = None
+    for _ in range(RUNS):
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        r = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        if r.returncode:
+            raise SystemExit(f"growth: {command[1]} does not compile: {r.stderr[:400]}")
+        used = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+        best = used if best is None else min(best, used)
+    return best
+
+
+class Meter:
+    def __init__(self, compiler, options, folder):
+        self.compiler, self.options, self.folder = compiler, options, folder
+        self.empty = self.time("empty", "fn main() {}")
+
+    def time(self, name, text):
+        path = os.path.join(self.folder, name + ".rs")
+        with open(path, "w") as f:
+            f.write(text)
+        return seconds([self.compiler, path, "-o", os.path.join(self.folder, "out"), "-j", "1", *self.options])
+
+    def grows(self, kind, small):
+        """The time at both sizes."""
+        a, b = (max(0.0005, self.time(kind.__name__, kind(n)) - self.empty) for n in (small, small * FACTOR))
+        return a, b
+
+
+def main():
+    words, options = sys.argv[1:], []
+    if "--" in words:
+        words, options = words[:words.index("--")], words[words.index("--") + 1:]
+    shows = "-v" in words
+    compiler, *names = [w for w in words if w != "-v"]
+    bad = 0
+    with tempfile.TemporaryDirectory(prefix="growth") as folder:
+        meter = Meter(compiler, options, folder)
+        for kind, small in KINDS.items():
+            if names and kind.__name__ not in names:
+                continue
+            a, b = meter.grows(kind, small)
+            wrong = b > QUICK and b > (SQUARE_LIMIT if kind in SQUARE else LIMIT) * a
+            bad += wrong
+            if wrong or shows:
+                print(f"{'GROWS' if wrong else 'ok':6}{kind.__name__:20} {small:6}: {a * 1000:7.1f} ms   {small * FACTOR:6}: {b * 1000:7.1f} ms   {b / a:5.1f} times", flush=True)
+    print(f"growth: {bad} of {len(names) or len(KINDS)} kinds of programs take much longer than their size says" if bad else "growth: ok")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

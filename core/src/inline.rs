@@ -1166,6 +1166,8 @@ impl Inl {
         let mut ms: Vec<M> = (0..self.s.locals.len()).map(|l| { let x = self.s.locals[l]; let ok = x.ty != NONE && x.flags & (PAIR | DFLAG) == 0 && !g.no_size(x.ty) && g.layout(x.ty).kind == 0 && (8..=64).contains(&g.layout(x.ty).size) && self.leaves(x.ty).is_none(); M { size: if ok { g.layout(x.ty).size } else { 0 }, leak: !ok, is: l as u32, ..M::default() } }).collect();
         // What comes in was written before the first instruction, and is left alone.
         for &p in params { ms[(p & 0x3fff_ffff) as usize].leak = true; }
+        // Neither is what a panic drops.
+        for x in &self.s.nodes { if rk(x.p) == ADDR { ms[ri(x.p)].leak = true; } }
         let (mut block, mut gone, mut same, mut cons) = (1, vec![], vec![], vec![]);
         let s = &mut *self.s;
         for (n, i) in s.ins.iter().enumerate() {
@@ -1275,7 +1277,7 @@ impl Inl {
                     // What it writes may be an argument too.
                     if rk(e[1]) == ADDR && e[1] != NOREF && e[2..2 + (e[0] & NARGS) as usize].contains(&e[1]) { ms[ri(e[1])].leak = true; }
                 }
-                o => far = writes(o) || matches!(o, op::ISVAR | op::DISC),
+                o => far = writes(o) || /* a `drop` looks at what is there by then */ throws(o) || matches!(o, op::ISVAR | op::DISC),
             }
             if far { wild = p; }
             let drop = matches!(i.op, op::DROP | op::DSET | op::SETVAR);
@@ -1734,8 +1736,8 @@ impl Inl {
         if self.s.cells.len() == 12 { self.s.cells.remove(0); }
         let c = Cell { a, o, z: self.g.layout(t).size, ty: t, v, va: self.ver(a), vv: self.ver(v) }; self.s.cells.push(c);
     }
-    /// The last instruction writes to memory, or may do so.
-    fn wrote(&mut self) { self.s.cells.clear(); debug_assert!(self.s.stack.iter().all(|x| x.0 != 0 || x.1 != 0), "a write that the loop does not know"); let n = self.s.ins.len() as u32; (self.s.mem, self.s.memory) = (n, n); }
+    /// The last instruction writes to memory, or may do so. What panics after it may not come before it.
+    fn wrote(&mut self) { self.s.sure = false; self.s.cells.clear(); debug_assert!(self.s.stack.iter().all(|x| x.0 != 0 || x.1 != 0), "a write that the loop does not know"); let n = self.s.ins.len() as u32; (self.s.mem, self.s.memory) = (n, n); }
     /// An address: one that is only computed goes into what uses it.
     fn place(&mut self, r: Ref, o: u32) -> (Ref, u32) {
         let a = self.now(r);
@@ -2157,8 +2159,9 @@ impl Inl {
                     }
                     self.put(MARK, 0, 0, 1, 0); self.begin();
                     // From here on memory may be as the loop leaves it.
-                    self.s.stack.last_mut().unwrap().1 = wrote as u32; (self.s.quiet, self.s.sure) = (!wrote, true);
+                    self.s.stack.last_mut().unwrap().1 = wrote as u32; self.s.quiet = !wrote;
                     if wrote { self.wrote(); }
+                    self.s.sure = true;
                     if let Some(t) = test {
                         let l = self.label(); self.s.pos.push(k as u32 + 1); self.s.jumps.push(Jump::default());
                         self.join(l); self.put(op::LABEL, 0, 0, l, 0);

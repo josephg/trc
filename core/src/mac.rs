@@ -185,7 +185,7 @@ pub struct Shared {
     /// Is there a `macro` that is not built in?
     pub decls: Phase<bool>,
     /// Nothing waits any more for names that a `use` in a body brings.
-    pub last: std::sync::atomic::AtomicBool,
+    pub last: std::sync::atomic::AtomicBool, /** The items and imports of the source are, those that macros make come later. */ pub entered: std::sync::atomic::AtomicBool,
     /// Items whose names a `macro` wrote: module, name; 0 for all that a glob import finds.
     pub own: Phase<std::collections::HashSet<(u32, u32)>>,
     /// Have the macros of `core` been entered?
@@ -217,7 +217,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), entered: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
@@ -1169,12 +1169,12 @@ impl<'g> X<'g> {
     /// Must the call at `p` wait? Its macro is not known, or one that has not been called there yet.
     pub fn waits(&self, p: u32) -> bool { self.held(self.find(p)) }
     pub fn held(&self, (m, q, _): (*const Macro, u32, u32)) -> bool { m.is_null() || !self.first && unsafe { (*m).native.foreign() } && !self.g.mac.last.load(Relaxed) && !crate::pm::answered(unsafe { &*m }, self.place(q)) }
-    /// Is `m`, called at `p`, one of the library, though an import that is not known yet has its name?
+    /// Is `m`, called at `p`, one of the library, though an import that is not known yet has its name? One in the body that is being read is known, see `note_use`.
     pub fn hides(&self, (m, q, _): (*const Macro, u32, u32), p: u32) -> bool {
         let g = self.g;
         if q != p || unsafe { (*m).open } != 0 && g.mine(unsafe { (*m).open }) { return false; }
         let sym = g.tok(q) >> 6;
-        g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0
+        g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0 && self.by_use(sym) == 0
     }
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is none.
     pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {
@@ -2361,8 +2361,8 @@ impl G {
         if let Some(v) = c.offs.get() { return v.get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
         let (n, s, m, e) = NEAR.with(|near| self.around(c, q - c.base, near));
         LAST.with_borrow_mut(|(of, first, l)| {
-            if *of != self.toks as usize || q < *first || q - *first >= l.len() as u32 {
-                (*of, *first) = (self.toks as usize, c.base + n); l.clear();
+            if *of != self.id || q < *first || q - *first >= l.len() as u32 {
+                (*of, *first) = (self.id, c.base + n); l.clear();
                 self.positions(c, s, e, l);
                 // A documentation comment in the arguments of a macro is an attribute there, which only shows from their start.
                 if l.len() as u32 != m - n { l.clear(); return c.offs.get_or_init(|| { let mut l = vec![]; self.positions(c, c.s, c.e, &mut l); l }).get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
@@ -2433,10 +2433,10 @@ impl G {
         type At = (u32, usize, (u32, usize), usize);
         thread_local! { static LAST: std::cell::Cell<(usize, [At; 2])> = const { std::cell::Cell::new((0, [(0, 0, (0, 0), 0); 2])) }; }
         let (of, last) = LAST.get();
-        let same = of == self.toks as usize;
+        let same = of == self.id;
         let (mut p, mut l) = (self.put(q), (0, 0));
         let near = if p != 0 {
-            let near = last.iter().find(|x| same && p.wrapping_sub(x.1) < 64);
+            let near = last.iter().find(|x| same && x.0 >= c.base && p.wrapping_sub(x.1) < 64);
             l = match near {
                 Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) { 0 => x.2, m => (x.2.0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize) },
                 None => self.line_in(c, p),
@@ -2454,7 +2454,8 @@ impl G {
         };
         let col = match near { Some(x) if x.2 == l => x.3 + self.chars(x.1, p), _ => 1 + self.chars(l.1, p) };
         let new = (q, p, l, col);
-        LAST.set((self.toks as usize, if same && p < last[0].1 { [last[0], new] } else { [new, last[0]] }));
+        // Those of another one must not stay: from now on they would count as ours.
+        LAST.set((self.id, if !same { [new; 2] } else if p < last[0].1 { [last[0], new] } else { [new, last[0]] }));
         (l.0 as usize, col)
     }
     /// Where the lexer has put the token at `q`, if it was told to keep that, or 0.
@@ -2538,15 +2539,18 @@ impl G {
         v.push(b'"');
         self.new_text(&v)
     }
+    /// `module_path!()`: a name that is a keyword is written `r#type`.
     pub fn module_path(&self, m: u32) -> String {
         let m = self.real(m);
         let x = &self.modules[m as usize];
-        if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
+        if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.raw(x.name)); }
         self.crates.iter().find(|c| c.root == m).map_or(String::new(), |c| c.name.clone())
     }
+    /// Name `n` as it has to be written.
+    pub fn raw(&self, n: u32) -> String { if n < NKW { format!("r#{}", self.name(n)) } else { self.name(n).into() } }
     pub fn tok_text(&self, t: u32) -> String {
         match t & 63 {
-            k::IDENT | k::MACID if t >> 6 < NKW => format!("r#{}", self.name(t >> 6)),
+            k::IDENT | k::MACID if t >> 6 < NKW => self.raw(t >> 6),
             k::KW if t >> 6 >= s::NPRE => "$crate".into(),
             k::IDENT | k::MACID | k::KW => self.name(t >> 6).into(),
             k::LIFE => format!("'{}", self.name(t >> 6)),

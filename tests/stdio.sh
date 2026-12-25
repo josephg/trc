@@ -1,6 +1,7 @@
 #!/bin/bash
 # tests/stdio.sh COMPILER: stdout and stderr as with rustc: what comes in which order into one file, what `exit`, `abort` and a panic do with a line that
 # has not ended, and what happens if nobody reads, nothing fits or the file is closed.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 ulimit -t 20 -c 0; cc=$1; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0 n=0
 cat > $d/s.rs <<'X'
 struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { print!("[in]"); f.write_str("S")?; println!("[line]"); f.write_str("T\n") } }

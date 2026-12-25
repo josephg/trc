@@ -1180,9 +1180,10 @@ impl Wasm {
     /// See `Cg::open`.
     #[allow(clippy::too_many_arguments)]
     fn rest(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: At, al: u8) {
-        let (path, own) = st[q];
+        let own = st[q].1;
         if !g.needs_drop(t) { return; }
-        if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) { if own != ST_DEAD { self.drop_at(g, t, own, at, al); } return; }
+        let kids = b.parts_of(st, q);
+        if kids.is_empty() { if own != ST_DEAD { self.drop_at(g, t, own, at, al); } return; }
         if g.is_box(t) {
             if own == ST_DEAD { return; }
             let l = self.local(I32);
@@ -1197,7 +1198,7 @@ impl Wasm {
             return;
         }
         let al = al.min(g.packed_to(t));
-        let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+        let kid = |i: u32| kids.binary_search_by_key(&i, |x| x.0).ok().map(|k| kids[k].1);
         for f in g.open_fields(t, |i| kid(i).is_some()).chunk_by(|x, y| x.0 == y.0) {
             if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
             self.if_variant(g, t, f[0].0, at);

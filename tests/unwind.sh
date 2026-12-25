@@ -1,6 +1,7 @@
 #!/bin/bash
 # tests/unwind.sh COMPILER [FILES..]: with `-C panic=unwind`, and with abort where the test says so, stdout, stderr and exit code of tests/unwind/*.rs (or FILES) are those with rustc, but for the number of the
 # thread, places within its library and its list of frames; the bytes are the same with one thread and with several. Only where that is supported: not on wasm. FLAGS: more options for ours.
+export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 cd "$(dirname "$0")/.."; ulimit -t 20 -c 0; export cc=$1 RUST_BACKTRACE=0; shift; [ $# != 0 ] || set -- tests/unwind/*.rs; export d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 . tests/oracle.sh; export on=$(checks $cc $FLAGS)
 norm() { sed -E "s/^thread 'main' \([0-9]+\)/thread 'main'/; s/panicked at (\/|library).*:\$/panicked at LIBRARY:/; /^stack backtrace:/d; /^ +[0-9]+: /d; /^ +at /d"; }
