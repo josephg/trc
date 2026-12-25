@@ -2534,8 +2534,13 @@ impl G {
     }
     /// The same for a byte string.
     fn new_bytes(&self, b: &[u8]) -> u32 {
-        let mut v = b"b\"".to_vec();
-        for c in b { match c { b'"' | b'\\' => v.extend([b'\\', *c]), b'\r' => v.extend(b"\\r"), 128.. => v.extend(format!("\\x{c:02x}").as_bytes()), _ => v.push(*c) } }
+        // Files of megabytes come here: no branches. Each byte as it is written, and in the last place how long that is.
+        const WRITTEN: [[u8; 5]; 256] = { let (mut l, mut c, hex) = ([[0; 5]; 256], 0, b"0123456789abcdef"); while c < 256 { let b = c as u8; l[c] = match b { b'"' | b'\\' => [b'\\', b, 0, 0, 2], b'\r' => [b'\\', b'r', 0, 0, 2], 128.. => [b'\\', b'x', hex[c >> 4], hex[c & 15], 4], _ => [b, 0, 0, 0, 1] }; c += 1; } l };
+        let mut v = vec![0; b.len() * 4 + 3];
+        v[..2].copy_from_slice(b"b\"");
+        let mut n = 2;
+        for &c in b { let w = &WRITTEN[c as usize]; v[n..n + 4].copy_from_slice(&w[..4]); n += w[4] as usize; }
+        v.truncate(n);
         v.push(b'"');
         self.new_text(&v)
     }
