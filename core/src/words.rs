@@ -55,7 +55,7 @@ impl Reader<'_> {
                     }
                     if q >= given { self.attribute(q, root && around.is_empty()); }
                 }
-                k::LC if hollow(g, q) => { q = close(g, q) + 1; continue; }
+                k::LC if q >= given && hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LP | k::LB | k::LC => around.push(close(g, q)),
                 k::IDENT | k::MACID | k::LIFE => self.keyword(q, old),
                 k::PATH if old == "2015" && g.tok(q + 1) & 63 == k::IDENT => self.absolute(q, q + 1),

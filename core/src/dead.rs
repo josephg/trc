@@ -142,7 +142,7 @@ impl Scan<'_> {
                 return p + 1;
             }
             // Such a fn is not there, so that nothing is said of it.
-            k::LC if hollow(g, q) => { self.items[owner as usize].root = true; return close(g, q) + 1; }
+            k::LC if what != In::Macro && hollow(g, q) => { self.items[owner as usize].root = true; return close(g, q) + 1; }
             k::LP | k::LB | k::LC => {
                 let e = close(g, q);
                 // The parts of a pattern are patterns; a block in one is not looked at closer.
