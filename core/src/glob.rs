@@ -1030,7 +1030,7 @@ impl G {
             Tk::Closure(c, e) => self.intern(Tk::Closure(c, self.subst(e, args))),
             Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
             Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
-            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a)) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
+            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 1 && self.hasj(a) || *self.ready == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a)) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
             _ => t & BASE,
         };
         self.remod(r, mods(t))
@@ -1355,7 +1355,7 @@ impl G {
         let (e, n) = self.vector(t).unwrap_or((t, 1));
         let k = self.layout(e).kind;
         let to = if mods(e) != 0 { self.layout(self.deref(e).1).size } else { 0 };
-        ((k & 7) | if k & FL != 0 { 8 } else { 0 }) as i64 | (n as i64) << 8 | (to as i64) << 32
+        (if e == t::F16 { 9 } else { (k & 7) | if k & FL != 0 { 8 } else { 0 } }) as i64 | (n as i64) << 8 | (to as i64) << 32
     }
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
@@ -1745,7 +1745,7 @@ impl G {
         match self.tys[(t & BASE) as usize] { Tk::Closure(x, _) => x == c, Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.has_closure(e, c), _ => false }
     }
     /// Does a closure occur in `t` whose fn is still being read?
-    fn unread(&self, t: Ty) -> bool {
+    pub fn unread(&self, t: Ty) -> bool {
         if t & LOCAL != 0 || !self.hasc(t) { return false; }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.unread(*t));
         match self.tys[(t & BASE) as usize] { Tk::Closure(c, a) => self.clos[c as usize].kind == 0 || self.unread(a), Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => self.unread(e), _ => false }
@@ -1910,7 +1910,8 @@ impl G {
     pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
-        if !self.hasp(args) { return self.holds(tr, args, depth); }
+        // Of a closure that is still being read `env` tells.
+        if !self.hasp(args) && !(tr <= CLONE && self.unread(args)) { return self.holds(tr, args, depth); }
         if tr & BIND != 0 {
             let ((a, t), it) = (self.pair(args), tr & !BIND);
             return t & LOCAL == 0 && (self.output_of(it, a, env).is_some_and(|x| x == t || self.leads_to(x, t, env, depth)) || self.type_by_impl(it, a, env, depth + 1) == Some(t));
@@ -1928,6 +1929,7 @@ impl G {
                 Tk::Tuple(a, n) => all(a, n),
                 Tk::Array(e, _) => self.follows(tr, e, env, depth + 1),
                 Tk::FnDef(..) | Tk::FnPtr(_, _) => true,
+                Tk::Closure(c, a) if !self.unread(args) && self.coro(args).is_none() => { let c = &self.clos[c as usize]; let l = self.tuple_of(a); self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().all(|x| self.follows(tr, self.subst(*x, l), env, depth + 1)) }
                 _ => false,
             };
         }

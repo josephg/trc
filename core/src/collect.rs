@@ -473,6 +473,7 @@ impl<'g> Collect<'g> {
         let start = self.p;
         if start != first { self.g.attributed(start, NONE); if flags & OFF != 0 { self.p = self.cut_out(start, Around::Module); return; } }
         if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() { if self.must_wait(start) { self.p = self.g.skip_item(start); return self.hole(first, false); } }
+        if self.name_waits(flags, first, start) { self.p = self.g.skip_item(start); return self.hole(first, false); }
         if flags & PROC != 0 {
             if self.x.is_none() { self.p = self.g.skip_item(start); return self.hole(first, false); }
             match self.foreign(first, start, &mut |c, e| c.items(e)) { Foreign::Done => return, Foreign::Later => { self.p = self.g.skip_item(start); return self.hole(first, false); } Foreign::Rest(b) => flags |= b }
@@ -820,6 +821,8 @@ impl<'g> Collect<'g> {
         }
         known
     }
+    /// Must the item at `start` wait until macros can be called, as one gives its name for the linker?
+    fn name_waits(&self, flags: u32, first: u32, start: u32) -> bool { flags & attr::SYMBOL != 0 && self.x.is_none() && attr::named_by_macro(self.g, first, start) }
     /// The rest of the items goes into a new piece, after what is at `p`.
     fn hole(&mut self, p: u32, rules: bool) {
         let depth = self.x.as_ref().map_or(0, |x| x.depth);
@@ -840,6 +843,7 @@ impl<'g> Collect<'g> {
             let first = self.p;
             let flags = self.attrs();
             if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Extern); continue; }
+            if self.name_waits(flags, first, self.p) { return false; }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
             if (self.t() & 63 != k::KW || self.g.tok(self.p + 1) == k::PATH) && !self.safety() && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }); continue; }
             let start = self.p;
@@ -886,6 +890,7 @@ impl<'g> Collect<'g> {
             let start = self.p;
             if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Impl); continue; }
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
+            if self.name_waits(flags, first, start) { return false; }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, start, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
             if tr && self.t() == kw(s::PUB) { fail(self.p, NOVIS); }
             let vis = self.vis();

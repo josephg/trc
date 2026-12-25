@@ -1,0 +1,165 @@
+# Programs and libraries that tools/apps.py builds: see there.
+aes-gcm 0.11.1
+argh 0.1.19
+argon2 0.6.0
+arrow-array 60.2.0
+askama 0.16.1
+async-channel 2.5.0
+async-std 1.13.2
+bat 0.27.0 $ bat --color always --style full Cargo.toml $ bat -p -l rust --color always $(find src -name '*.rs' | sort | head -5) $ bat --list-themes
+bevy_app 0.20.1
+bevy_ecs 0.20.1
+bevy_math 0.20.1
+bevy_reflect 0.20.1
+bevy_tasks 0.20.1
+bincode 3.0.0
+blake3 1.8.9
+boa_engine 0.22.0
+borsh 1.9.0
+bottom 0.16.0 $ btm --help
+broot 1.63.0 $ broot --help
+bson 3.1.0
+cargo-expand 1.0.130 $ cargo-expand expand --help
+cargo-nextest 0.9.154 $ cargo-nextest nextest --help
+chacha20poly1305 0.11.0
+choose 1.3.7 $ choose 0 2 -i Cargo.toml $ echo 'a:b:c' | choose -f : 1:2
+chumsky 0.14.2
+ciborium 0.2.2
+clap 4.6.10 features=derive
+comrak 1.4.0 $ comrak --help; echo '# a *b* ~~c~~ | d' | comrak -e strikethrough
+cranelift-codegen 0.139.1
+cranelift-jit 0.139.1
+crossbeam-channel 0.5.17
+crossterm 0.29.0
+csv 1.4.0
+datafusion-common 56.0.0
+diesel 2.4.1 features=sqlite
+diskonaut 0.11.0
+du-dust 1.2.8 $ dust --version; dust -c -b -n 5 -w 80 src
+ed25519-dalek 3.0.0
+egui 0.38.1
+embassy-futures 0.1.2
+embassy-sync 0.9.0
+embassy-time 0.5.2
+epaint 0.38.1
+eza 0.23.5 $ eza -1 --color=never $ eza -T --color=always src $ eza --help
+faer 0.24.4
+fd-find 10.5.2 $ fd . | sort $ fd -e rs -x wc -l | sort $ fd --help
+fjall 3.1.13
+flume 0.12.0
+fontdue 0.9.5
+futures-concurrency 7.7.1
+git-cliff 2.14.2 $ git-cliff --help
+git-delta 0.25.0 $ printf -- '--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,2 @@\n-let a = 1;\n+let b = 2;\n fn f() {}\n' | delta --width 80 $ delta --list-syntax-themes
+gitui 0.28.1 $ gitui --help
+glam 0.34.4
+glommio 0.9.0
+gluesql-core 0.21.0
+gluon 0.18.4
+grex 1.4.6 $ grex a b c abc a123 xyz-9 $ grex -d -w -r 'ab12 ab12' 'cd 34'
+handlebars 6.4.4
+hecs 0.11.4
+heed 0.23.1
+hexyl 0.17.0 $ hexyl -n 800 --color always Cargo.toml $ hexyl -b octal -n 99 Cargo.toml
+hyperfine 2.0.0 $ hyperfine -N -r 2 --export-json $TMPDIR/h.json true > /dev/null; grep -c mean $TMPDIR/h.json $ hyperfine --help
+image 0.25.10
+indicatif 0.18.6
+jaq 3.2.0 $ echo '{"a":[3,1,2],"b":"x"}' | jaq -c '.a|sort,map(.*2),add' $ jaq --help
+jql 9.0.6 $ echo '{"a":[1,2,{"b":null}]}' | jql '"a"[2]'
+just 1.60.0 $ printf 'x := "a"\nb: c\n  echo {{x + uppercase("q")}}\nc:\n  echo c\n' > $TMPDIR/justfile; just -f $TMPDIR/justfile b; just -f $TMPDIR/justfile --list; just -f $TMPDIR/justfile --dump
+k256 0.14.0
+kanal 0.1.1
+koto 0.16.1
+lalrpop 0.23.2 $ lalrpop --help
+linfa 0.9.0
+logos 0.16.2
+lyon 1.0.19
+macroquad 0.4.16
+mdbook 0.5.4 $ cd $TMPDIR && rm -rf k && mdbook init k --title t --ignore none && mdbook build k 2>&1 | grep -v INFO; cat k/book/chapter_1.html
+minicbor 2.3.1
+minijinja 3.1.0
+miniserve 0.35.0 $ miniserve --help
+mlua 0.12.3 features=lua54,vendored
+monoio 0.2.4
+naga 31.0.1
+nalgebra 0.35.0
+ndarray 0.17.2
+nom 8.0.0
+nu-parser 0.118.0
+num-bigint 0.5.1
+onefetch 3.5.0 $ onefetch --help; onefetch -l
+orion 0.18.2
+oxc_parser 0.164.0
+parquet 60.2.0
+parry3d 0.31.1
+persy 1.8.1
+pest 2.9.7
+pest_derive 2.9.7
+petgraph 0.8.3
+plotters 0.3.7
+polars-arrow 0.55.2
+polars-utils 0.55.2
+postcard 1.2.0
+procs 0.14.12 $ procs --version $ procs --help
+prost 0.14.6
+pulldown-cmark 0.13.6
+quick-xml 0.43.0
+rand_distr 0.6.0
+rapier3d 0.36.1
+ratatui 0.30.2
+rayon 1.12.0
+redb 5.0.1
+regex 1.13.2
+resvg 0.51.0
+rhai 1.27.0
+ring 0.17.14
+ripgrep 16.0.0 $ rg --sort path -n 'fn \w+' . $ rg --sort path -c -i -w error . ; rg --json -m2 use Cargo.toml | wc -l $ rg --help
+rkyv 0.8.18
+rmp-serde 1.3.1
+ron 0.12.3
+rsa 0.10.0
+rune 0.14.2
+rusqlite 0.44.0 features=bundled
+rust_decimal 1.43.0
+rustls 0.23.49
+rustpython-parser 0.4.0
+sd 1.0.0 $ sd -p 'fn (\w+)' 'fn x_$1' $(find src -name '*.rs' | sort)
+sea-query 1.0.2
+serde_with 3.25.0
+serde_yaml_ng 0.10.0
+sha2 0.11.3
+skim 5.9.0 $ ls / | sk -f us $ sk --help
+sled 0.34.7
+smol 2.0.2
+specs 0.20.0
+sqlparser 0.64.0
+sqlx-core 0.9.1
+starlark 0.14.3
+starship 1.28.1 $ starship print-config $ STARSHIP_SHELL=bash starship prompt $ starship preset -l
+statrs 0.19.1
+surrealkv 1.4.0
+swc_ecma_parser 48.1.1
+syn 3.0.10 features=full,visit,visit-mut,fold,extra-traits
+tantivy 0.27.0
+taplo-cli 0.10.0 $ taplo fmt - < Cargo.toml $ taplo get -o json < Cargo.toml
+tealdeer 1.9.1 $ tldr --help
+tera 2.4.0
+tiny-skia 0.12.0
+tokei 15.0.0 $ tokei . $ tokei -o json . | wc -c
+tokio-stream 0.1.19
+tokio-util 0.7.20 features=full
+toml 1.2.3+spec-1.1.0
+toml_edit 0.25.22+spec-1.1.0
+tracing-subscriber 0.3.24
+tree-sitter 0.27.3
+typos-cli 1.53.0 $ echo 'teh langauge recieve' | typos - $ typos --dump-config -
+wasm-encoder 0.264.0
+wasmi 2.0.6
+wasmparser 0.264.0
+wat 1.264.0
+watchexec-cli 2.9.1 $ watchexec --help
+wgpu 31.0.1
+winnow 1.0.5
+x25519-dalek 3.0.0
+xsv 0.13.0 $ printf 'a,b\n3,x\n1,y\n2,z\n' > $TMPDIR/t.csv; xsv sort -s a $TMPDIR/t.csv; xsv stats $TMPDIR/t.csv; xsv frequency $TMPDIR/t.csv; xsv table $TMPDIR/t.csv
+zoxide 0.11.0 $ zoxide init bash $ zoxide add / /usr; zoxide query -l -s | sort

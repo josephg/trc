@@ -18,10 +18,10 @@ const unsafe fn get(p: *const u8, k: u32, i: usize) -> i128 {
         4 => *(p as *const i8).add(i) as i128, 5 => *(p as *const i16).add(i) as i128, 6 => *(p as *const i32).add(i) as i128, _ => *(p as *const i64).add(i) as i128 }
 }
 const unsafe fn set(p: *mut u8, k: u32, i: usize, v: i128) { match k & 3 { 0 => *p.add(i) = v as u8, 1 => *(p as *mut u16).add(i) = v as u16, 2 => *(p as *mut u32).add(i) = v as u32, _ => *(p as *mut u64).add(i) = v as u64 } }
-const unsafe fn getf(p: *const u8, k: u32, i: usize) -> f64 { if k == 10 { *(p as *const f32).add(i) as f64 } else if k == 11 { *(p as *const f64).add(i) } else { stop() } }
-const unsafe fn setf(p: *mut u8, k: u32, i: usize, v: f64) { if k == 10 { *(p as *mut f32).add(i) = v as f32 } else if k == 11 { *(p as *mut f64).add(i) = v } else { stop() } }
+const unsafe fn getf(p: *const u8, k: u32, i: usize) -> f64 { if k == 10 { *(p as *const f32).add(i) as f64 } else if k == 11 { *(p as *const f64).add(i) } else if k == 9 { *(p as *const f16).add(i) as f64 } else { stop() } }
+const unsafe fn setf(p: *mut u8, k: u32, i: usize, v: f64) { if k == 10 { *(p as *mut f32).add(i) = v as f32 } else if k == 11 { *(p as *mut f64).add(i) = v } else if k == 9 { *(p as *mut f16).add(i) = v as f16 } else { stop() } }
 /// As the lanes hold it.
-const fn fit(k: u32, v: f64) -> f64 { if k == 10 { v as f32 as f64 } else { v } }
+const fn fit(k: u32, v: f64) -> f64 { if k == 10 { v as f32 as f64 } else if k == 9 { v as f16 as f64 } else { v } }
 /// In the lanes of this integer that may be too large.
 const fn clamp(k: u32, v: i128) -> i128 { if v < low(k) { low(k) } else if v > high(k) { high(k) } else { v } }
 const fn uns(k: u32, v: i128) -> u128 { v as u128 & high(k & 3) as u128 }

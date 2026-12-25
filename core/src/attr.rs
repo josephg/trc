@@ -737,6 +737,13 @@ pub fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
     }
     while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, f); p = e + 1; }
 }
+/// Does a macro give the name for the linker in the attributes at `p..end`? Only who can call it may read the item.
+#[cold]
+pub fn named_by_macro(g: &G, p: u32, end: u32) -> bool {
+    let mut by = false;
+    each(g, p, end, &mut |p, end| by |= matches!(g.name(g.tok(p) >> 6), "export_name" | "link_name") && called(g, p, end).is_some());
+    by
+}
 /// The name for the linker that the attributes at `p..end` of an item give, if they do: `NONE` for its own name, or the symbol of a literal.
 /// `ext`: does the item stand for one from outside? `of`: what the macro called at a position gives.
 #[cold]

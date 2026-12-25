@@ -33,7 +33,7 @@ pub fn types(g: &G, t: Ty) -> Option<String> {
     let (e, n) = g.vector(t)?;
     let k = g.layout(e).kind;
     if n as u64 * (8 << (k & 3)) != g.layout(t).size as u64 * 8 { return None; }
-    Some(format!(".v{n}{}{}", if k & FL != 0 { 'f' } else if k & 4 != 0 { 'i' } else { 'u' }, 8 << (k & 3)))
+    Some(format!(".v{n}{}{}", if e == t::F16 { 'h' } else if k & FL != 0 { 'f' } else if k & 4 != 0 { 'i' } else { 'u' }, 8 << (k & 3)))
 }
 const LQ: u32 = 0x3cc0_0000; const SQ: u32 = 0x3c80_0000;
 

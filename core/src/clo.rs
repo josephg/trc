@@ -394,7 +394,7 @@ impl Fx<'_> {
         if tr == 0 { return false; }
         let args = self.tuple(&[x, y]);
         let r = self.item_ty(Bound { tr, args }, s::OUTPUT, tk);
-        self.casts.push((x, at));
+        self.casts.push((x, at, NONE));
         self.unify(r, out)
     }
     /// The left operand of the operator at `at`, if an earlier reading of the body has found its type.

@@ -669,10 +669,10 @@ impl crate::fx::Fx<'_> {
     }
 }
 impl crate::fx::Fx<'_> {
-    /// The null pointer is dereferenced at `q`, to something of type `ty`.
+    /// The null pointer is dereferenced at `q`, to something of type `ty`. While a cast waits for its type it stands for the value: the next reading knows.
     #[cold]
     #[inline(never)]
-    pub fn deref_null(&mut self, q: u32, ty: Ty) { if !self.dead && !self.cmode && !self.g.old.making && self.g.mine(q) { self.sures.push((q, NULL, ty, 0, 0)); } }
+    pub fn deref_null(&mut self, q: u32, ty: Ty) { if !self.dead && !self.cmode && !self.g.old.making && self.casts.is_empty() && self.g.mine(q) { self.sures.push((q, NULL, ty, 0, 0)); } }
     /// The same, when the type is known: nothing is read of what has no size.
     fn null(&self, q: u32, ty: Ty) {
         let ty = self.norm(ty, true);
