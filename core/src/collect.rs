@@ -6,7 +6,8 @@
 //! 4. `enter`: copies the lists into the tables of `G`, now that all numbers are known, and enters names. In parallel.
 //! 5. `imports::resolve`. What waited for a macro that is imported goes through 3 and 4 afterwards.
 use crate::{attr, glob::*, imports, lex::*, mac::*, par, util::all_used};
-use std::{collections::{HashMap, HashSet}, sync::atomic::Ordering::*};
+use crate::mac::syntax::Around;
+use std::sync::atomic::Ordering::*;
 
 /// A module as the walk of a chunk knows it: a number that counts from the start of the chunk, or, by the top two bits:
 /// `UP | n`, `n` levels out from where the chunk starts; and for visibilities `AT | m`, module `m`, or `IN | p`, what the path at token `p` names.
@@ -38,6 +39,8 @@ struct Piece {
     macros: Vec<(&'static Macro, u32, u32, u32)>,
     /// The macro call that comes next.
     hole: Option<Hole>,
+    /// Those that a `cfg` cuts out: see `Shared::cut`.
+    cuts: Vec<(u32, Around)>,
 }
 impl Piece {
     /// With room for `n` fns: growing the lists step by step costs more than all else that a small macro does.
@@ -89,8 +92,24 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2;
 /// What became of a hole. `leaks`: it changes what macros the code after it sees.
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Mark::Uses` */ uses: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
+/// What is still to be read of an expansion: where it ends, and its `uses_behind`, once a call of a macro has asked for them. It is asked for each call, so it is kept.
+#[derive(Default)]
+struct Rest { end: u32, uses: Option<Vec<(u32, u32)>> }
+/// The names in each `use` at `q..end`, sorted, and the last place of each.
+fn uses_behind(g: &G, q: u32, end: u32) -> Vec<(u32, u32)> {
+    let (mut on, mut l) = (false, vec![]);
+    for q in q..end {
+        let t = g.tok(q);
+        if t == kw(s::USE) { on = true; } else if t == k::SEMI { on = false; }
+        if on && t & 63 == k::IDENT { l.push((t >> 6, q)); }
+    }
+    l.sort_unstable_by_key(|u| (u.0, !u.1));
+    l.dedup_by_key(|u| u.0);
+    l
+}
+
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, /* the fn just read has `#![cfg(..)]` in its body that cuts it out */ cut: bool, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* where the expansion being read ends */ rest: u32, /** The names in the `use` between a place and an end, which is the key, and where each is last: for `brings`. */ ahead: HashMap<u32, (u32, HashMap<u32, u32>)>, /** Of how many pieces and imports in the last one the names are known, and these: for `brings`. */ named: ((usize, usize), HashSet<u32>), /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
+pub struct Collect<'g> { g: &'g G, /* the fn just read has `#![cfg(..)]` in its body that cuts it out */ cut: bool, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* of the expansion being read */ rest: Rest, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 const WEAK: u8 = 16;
@@ -323,10 +342,17 @@ fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
 
 const NOVIS: &str = "visibility qualifiers are not permitted here";
 impl<'g> Collect<'g> {
+    /// Skips the item at `q` that a `cfg` cuts out. Its syntax is looked at later, when all is collected: a chunk may have to be read again.
+    #[cold]
+    fn cut_out(&mut self, q: u32, around: Around) -> u32 {
+        let end = self.g.skip_item(q);
+        if self.g.reads_cut(q) { self.o.cuts.push((q, around)); }
+        end
+    }
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
-    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, cut: false, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, rest: 0, ahead: HashMap::new(), named: Default::default(), sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, cut: false, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, rest: Default::default(), sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -412,12 +438,12 @@ impl<'g> Collect<'g> {
         let first = self.p;
         let mut flags = self.attrs();
         let start = self.p;
-        if start != first { self.g.attributed(start, NONE); if flags & OFF != 0 { self.p = self.g.skip_item(start); return; } }
+        if start != first { self.g.attributed(start, NONE); if flags & OFF != 0 { self.p = self.cut_out(start, Around::Module); return; } }
         if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() { if self.must_wait(start) { self.p = self.g.skip_item(start); return self.hole(first, false); } }
         if flags & PROC != 0 {
             if self.x.is_none() { self.p = self.g.skip_item(start); return self.hole(first, false); }
             match self.foreign(first, start, &mut |c, e| c.items(e)) { Foreign::Done => return, Foreign::Later => { self.p = self.g.skip_item(start); return self.hole(first, false); } Foreign::Rest(b) => flags |= b }
-            if flags & OFF != 0 { self.p = self.g.skip_item(start); return; }
+            if flags & OFF != 0 { self.p = self.cut_out(start, Around::Module); return; }
         }
         let vis = self.vis();
         let g = self.g;
@@ -583,7 +609,7 @@ impl<'g> Collect<'g> {
             }
             s::CONST => { if flags & attr::SYMBOL != 0 { attr::no_symbol(g, first, start, self.p - 1); } let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
             s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8 | crate::attrform::per_thread(g, first, start) as u8 * WEAK); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & (attr::GALLOC | attr::EARLY) != 0 { self.special(first, start, c, flags); } self.define(n, 0, c, vis, at); }
-            s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); self.to_eq(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at);
+            s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); self.to_eq(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np, bad: 0 }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at);
                 let q = self.p; self.skip_to_semi(); self.heads(start); if let Some(q) = (q..self.p).find(|q| g.tok(*q) == kw(s::WHERE)) { fail(q, "where clauses are not allowed after the type for type aliases"); } }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } if self.asyn(start) { fail(start, "expected `extern` or `fn`, found `async`"); } crate::fx::say::no_item(g, start) }
         }
@@ -731,7 +757,7 @@ impl<'g> Collect<'g> {
         self.sc.log(s);
         let depth = std::mem::take(&mut self.x.as_mut().unwrap().depth);
         (self.m, self.p) = (id, p);
-        self.items(e);
+        self.within(e, |c| c.items(e));
         self.x.as_mut().unwrap().depth = depth;
         (self.m, self.p) = (up, after);
         self.sc.leave(after);
@@ -740,7 +766,6 @@ impl<'g> Collect<'g> {
     /// Ends the chunk here, and starts another one.
     fn cut(&mut self, kid: Option<Kid>) {
         self.done.push(std::mem::take(&mut self.o));
-        self.named = Default::default();
         self.ended.push(Chunk { mods: std::mem::take(&mut self.mods), end: self.m, marks: std::mem::take(&mut self.marks), pieces: std::mem::take(&mut self.done), kid, paths: std::mem::take(&mut self.paths), from: (self.start, self.ended.len() as u32), calls: std::mem::take(&mut self.calls), ..Default::default() });
         self.m = UP;
     }
@@ -781,7 +806,7 @@ impl<'g> Collect<'g> {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
-            if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
+            if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Extern); continue; }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
             if (self.t() & 63 != k::KW || self.g.tok(self.p + 1) == k::PATH) && !self.safety() && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }); continue; }
             let start = self.p;
@@ -826,7 +851,7 @@ impl<'g> Collect<'g> {
             let first = self.p;
             let flags = self.attrs();
             let start = self.p;
-            if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
+            if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Impl); continue; }
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, start, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
             if tr && self.t() == kw(s::PUB) { fail(self.p, NOVIS); }
@@ -858,7 +883,7 @@ impl<'g> Collect<'g> {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
-            if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
+            if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Trait); continue; }
             if (flags >> 16) as u8 != 0 && flags & attr::LOOK != attr::LOOK { self.o.lang = (flags >> 16) as u8; }
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |c, e| if !c.trait_items(e, id) { c.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
@@ -1013,26 +1038,17 @@ impl<'g> Collect<'g> {
     #[cold]
     #[inline(never)]
     fn brings(&mut self, sym: u32, q: u32) -> bool {
-        let g = self.g;
-        // Those that have come since the last call. A piece that is done keeps what it had.
-        let (n, k) = self.named.0;
-        for (i, p) in self.done.iter().chain([&self.o]).enumerate().skip(n) { self.named.1.extend(p.imports.iter().skip(if i == n { k } else { 0 }).map(|i| i.name)); }
-        self.named.0 = (self.done.len(), self.o.imports.len());
-        if self.named.1.contains(&sym) { return true; }
-        // Read once: a large expansion has thousands of such calls.
-        // In a file that a macro has asked for, with `mod`, no more than that.
-        let end = if q < crate::load::X0 && self.rest != 0 { g.cut(q).map_or(q, |c| c.base + c.n) } else { self.rest };
-        let (from, l) = self.ahead.entry(end).or_insert((u32::MAX, HashMap::new()));
-        if q < *from {
-            let mut on = false;
-            for i in q..end.min(*from) {
-                let t = g.tok(i);
-                if t == kw(s::USE) { on = g.tok(i + 1) != k::LT; } else if t == k::SEMI { on = false; }
-                if on && t & 63 == k::IDENT { let last = l.entry(t >> 6).or_insert(i); *last = i.max(*last); }
-            }
-            *from = q;
-        }
-        l.get(&sym).is_some_and(|last| *last >= q)
+        if self.done.iter().chain([&self.o]).any(|p| p.imports.iter().any(|i| i.name == sym)) { return true; }
+        if self.rest.uses.is_none() { self.rest.uses = Some(uses_behind(self.g, q, self.rest.end)); }
+        let l = self.rest.uses.as_ref().unwrap();
+        l.binary_search_by_key(&sym, |u| u.0).is_ok_and(|i| l[i].1 >= q)
+    }
+    /// Reads with `f` what ends at `end`: an expansion, or the file that a `mod x;` in one asks for. Tables lie between the text of files and of expansions, so `end` must be the end of the same text.
+    fn within<R>(&mut self, end: u32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let rest = std::mem::replace(&mut self.rest, Rest { end, uses: None });
+        let r = f(self);
+        self.rest = rest;
+        r
     }
     /// Lists the items in the bodies of the item just read. A block with items is a module without a name, in which names are looked up before those in the
     /// module around it.
@@ -1060,7 +1076,9 @@ impl<'g> Collect<'g> {
         let n = self.made.len();
         self.made.push((p, s, e));
         self.sc.log(s);
-        if !self.stretch(s, e, None, true) { self.made.truncate(n); }
+        // In a file there is nothing around it that is asked.
+        let end = if self.rest.end == 0 { 0 } else { e };
+        if !self.within(end, |c| c.stretch(s, e, None, true)) { self.made.truncate(n); }
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }
@@ -1273,11 +1291,7 @@ impl<'g> Collect<'g> {
         x.depth += 1;
         self.p = s;
         self.sc.log(s);
-        // There may have been others in this place.
-        self.ahead.remove(&e);
-        let rest = std::mem::replace(&mut self.rest, e);
-        f(self, e);
-        self.rest = rest;
+        self.within(e, |c| f(c, e));
         self.x.as_mut().unwrap().depth -= 1;
         self.p = end;
         self.sc.log(end);
@@ -1394,10 +1408,7 @@ impl<'g> Collect<'g> {
         self.x.as_mut().unwrap().depth += 1;
         self.p = r.0;
         self.sc.log(r.0);
-        self.ahead.remove(&r.1);
-        let rest = std::mem::replace(&mut self.rest, r.1);
-        f(self, r.1);
-        self.rest = rest;
+        self.within(r.1, |c| f(c, r.1));
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }
@@ -1437,7 +1448,6 @@ impl<'g> Collect<'g> {
         let before = h.before(self.g);
         self.again = if h.own { (h.p, h.scope) } else { (0, 0) };
         self.sc = Scope::at(before);
-        (self.ahead, self.named) = Default::default();
         self.x.as_mut().unwrap().depth = h.depth;
         self.whole(h.p);
         self.done.push(std::mem::take(&mut self.o));
@@ -2060,12 +2070,10 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         }
     }
 }
-/// Enters the macros of a `#[macro_use] extern crate`, see `Mark::Uses`.
-fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
-    let x = g.outside(*g.root, sym);
-    if x == 0 { return; }
+/// The macros that the crate with this root offers: `MACSYM` | name, what it is, and how far from the root.
+pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
     // Its root, and what that hands on by `pub use m::*`: a name nearer to the root counts.
-    let mut mods = vec![di(x) as u32];
+    let mut mods = vec![root];
     let mut i = 0;
     while i < mods.len() {
         let mut n = g.modules[mods[i] as usize].globs;
@@ -2084,6 +2092,13 @@ fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
     });
     l.sort_unstable_by_key(|x| (x.0, x.2));
     l.dedup_by_key(|x| x.0);
+    l
+}
+/// Enters the macros of a `#[macro_use] extern crate`, see `Mark::Uses`.
+fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
+    let x = g.outside(*g.root, sym);
+    if x == 0 { return; }
+    let mut l = macros_of(g, di(x) as u32);
     // `#[macro_use(a, b)]` takes these only.
     if let Some(only) = attr::uses(g, first, start) {
         if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q) >> 6)) { fail(*q, "imported macro not found"); }
@@ -2175,6 +2190,7 @@ fn decls(g: &G, p: &Piece, mods: &Mods) {
 }
 /// Gives the items of `list`, pairs of a chunk and a piece, their numbers and enters them in the tables. Returns the holes left.
 fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<Hole> {
+    if list.iter().any(|p| !p.1.cuts.is_empty()) { g.mac.cut.lock().unwrap().extend(list.iter().flat_map(|p| &p.1.cuts)); }
     if list.is_empty() { return vec![]; }
     let mut b = Base { fns: g.fns.len() as u32, consts: g.consts.len() as u32, adts: g.adts.len() as u32, ty: g.tys.len() as u32, variants: g.variants.len() as u32, aliases: g.aliases.len() as u32, traits: g.traits.len() as u32, atys: g.atys.len() as u32, titems: g.titems.len() as u32, impls: g.impls.len() as u32, timpls: g.timpls.len() as u32, assoc: g.assoc.len() as u32, imports: g.imports.len() as u32, steps: g.steps.len() as u32 };
     let (mut names, t0) = (0, b.titems);
@@ -2360,5 +2376,6 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         }
     }
     if worst.1.is_empty() { let (o, sym) = bad[0]; let q = all.iter().find(|x| (x.0.0, x.0.1) == (o, sym)).map_or(0, |x| x.2); fail(q, format!("`{}` is defined multiple times", g.name(sym))) }
-    fail(worst.2, worst.1)
+    // rustc shows the whole head, with `pub`.
+    fail(if g.tok(worst.2 - 1) & 63 == k::KW { crate::attr::head_of(g, worst.2) } else { worst.2 }, worst.1)
 }

@@ -3,7 +3,7 @@
 
     tools/macspace.py              says what it would remove
     tools/macspace.py --go         removes it
-    tools/macspace.py --hours 48   only what was neither changed nor read for so long (default: 12)
+    tools/macspace.py --hours 48   only what was neither changed nor read for so long (default: 12, or 5 if less than 40 GB are free)
 
 It looks only into the worktrees of agents, the trees of batches, and the folder "scratch" of target/batch/local.json.
 Only two things are removed, which are made again when they are needed: folders with cargo's CACHEDIR.TAG,
@@ -19,6 +19,7 @@ import tidy
 
 CARGO_TAG = "CACHEDIR.TAG"
 SHOWN = 12
+PLENTY = 40 << 30
 
 
 def places():
@@ -68,7 +69,7 @@ def old_builds(hours):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--go", action="store_true", help="remove it")
-    parser.add_argument("--hours", type=int, default=12)
+    parser.add_argument("--hours", type=int, default=12 if shutil.disk_usage(batch.ROOT).free > PLENTY else 5)
     args = parser.parse_args()
     found = sorted(old_builds(args.hours), reverse=True)
     for size, path in found[:SHOWN]:

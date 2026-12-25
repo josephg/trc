@@ -71,6 +71,12 @@ impl G {
         let has = |n: &str| l.iter().any(|x| x == n);
         ["avx2", "avx", "sse4.2", "sse4.1", "ssse3"].iter().position(|n| has(n)).map_or(0, |i| 5 - i as u32) | (has("fma") as u32) << 3
     }
+    #[cold]
+    pub fn has_feature(&self, f: u32, n: &str) -> bool {
+        let mut l: Vec<String> = self.features.clone();
+        if f != u32::MAX { self.features_of(self.fns[f as usize].sig, &mut l); }
+        l.iter().any(|x| x == n)
+    }
     /// The features that the fn with parameters at `sig` says it has.
     fn features_of(&self, sig: u32, l: &mut Vec<String>) {
         // Back over the attributes, to where the item before ends.

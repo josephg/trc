@@ -44,6 +44,7 @@ mod objs;
 mod opt;
 mod opts;
 mod order;
+mod outlive;
 mod par;
 mod places;
 mod pm;
@@ -88,7 +89,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
-    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } c }).unwrap().join().unwrap_or(101);
+    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || -> i32 { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } util::end(c) }).unwrap().join().unwrap_or(101);
     std::process::exit(code);
 }
 /// For each fn `rt_..`: its name, code, signature on wasm, and relocations, whose targets are such fns too, or the panic routine.
@@ -145,7 +146,7 @@ fn test_named(g: &G) {
 #[cold]
 fn named(g: &G) -> bool {
     use lex::{k, kw, s};
-    for c in g.files.cuts.iter() {
+    for c in g.files.own() {
         let l = g.toks_at(c.base, c.base + c.n);
         for w in l.windows(3) { if w[0] == kw(s::EXTERN) && w[1] == kw(s::CRATE) && w[2] & 63 == k::IDENT && g.krate(*g.root, w[2] >> 6) == 0 { realstd::want(g.name(w[2] >> 6)); } }
     }
@@ -164,7 +165,7 @@ fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     if names.is_empty() { return false; }
     let mut open: Vec<(u32, &String)> = names.into_iter().map(|n| (g.sym_of(n, false) << 6 | lex::k::IDENT, n)).collect();
     let mut look = |a: u32, b: u32| for t in g.toks_at(a, b) { if let Some(i) = open.iter().position(|x| x.0 == *t) { open.swap_remove(i); } };
-    for c in g.files.cuts.iter().filter(|c| c.base >= krate.tok) { look(c.base, c.base + c.n); }
+    for c in g.files.own().iter().filter(|c| c.base >= krate.tok) { look(c.base, c.base + c.n); }
     look(krate.xtok, (g.mac.xnext.0.load(Relaxed) as u32).max(krate.xtok));
     *SPARE.lock().unwrap() = open.into_iter().map(|x| x.1.clone()).collect();
     !SPARE.lock().unwrap().is_empty()
@@ -253,7 +254,8 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
             // One of the library may do what others may not, also here.
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
-            let r = util::returned(|| run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false }));
+            // There may be hundreds of them, and each needs some 40 MB.
+            let r = util::lend(|| run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false }));
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             if r == 0 { found = settled(&o.rlib, &p, &good); }
             if found.is_some() { break; }
@@ -429,7 +431,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
     let (next, busy) = (&next.0, &busy.0);
     let done: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let n = cgs.lock().unwrap().len();
-    let left = std::sync::atomic::AtomicBool::new(false);
+    let (left, since) = (std::sync::atomic::AtomicBool::new(false), Instant::now());
     par(n, |_| {
         let Some((w, mut c)) = cgs.lock().unwrap().pop() else { return };
         let mut own = ir::Own::default();
@@ -443,7 +445,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
             busy.fetch_add(1, SeqCst);
             let i = next.load(SeqCst);
             let len = g.insts.len();
-            if more && len > i + 64 { left.store(true, Relaxed); break; }
+            if more && (len > i + 64 || len > i + 8 && since.elapsed().as_micros() > 500) { left.store(true, Relaxed); break; }
             if i < len {
                 // Several at a time while there are plenty: most instances are tiny.
                 let k = ((len - i) / (2 * n)).clamp(1, 32);
@@ -504,7 +506,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             if let Some(k) = &better { depends(k.lib); if *DUMP { k.dump(g, "better"); } }
                             c.func(g, better.as_ref().unwrap_or(&b), ins.f == *g.main);
                         });
-                        let e = match e { Err(e) if ceval::ran() && !g.old.making && *g.main != u32::MAX && ins.f >= NBF && stub(g, ins, &mut c, &mut r) => { let mut e = e; g.blame(&mut e); g.unsure.lock().unwrap().push((i as u32, e)); inl = None; fx = None; Ok(()) } e => e };
+                        let e = match e { Err(e) if ceval::ran() && !g.old.making && *g.main != u32::MAX && ins.f >= NBF && stub(g, ins, &mut c, &mut r) => { let mut e = e; g.blame(&mut e); g.unsure.lock().unwrap().push((glob::RINST | i as u32, e)); inl = None; fx = None; Ok(()) } e => e };
                         if let Err(mut e) = e { r.f1 = u32::MAX; fx = None; if e.tok == 0 { e.tok = g.ftok(ins.f); } g.blame(&mut e); errs.lock().unwrap().push(e); }
                         (r.end, r.r1, r.u1, r.p1, r.fit) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count(), c.need());
                         out.set(i, r);
@@ -662,7 +664,7 @@ fn seen(g: &G) -> bool {
 }
 pub fn ask_body(g: &G, f: u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
-    dep_body(g, f, &mut fx::Fx::new(g));
+    fx::with_kept(g, true, |fx| { dep_body(g, f, fx); });
 }
 
 /// Reads the body of `f` of this crate, which defines opaque types, unless that was done; what waits for these types waits for it. Compiled is it last.
@@ -828,7 +830,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let mut last = t0;
     macro_rules! mark { ($n:expr) => {{ let n = Instant::now(); marks.push(($n, (n - last).as_secs_f64() * 1e3)); last = n; }}; }
     // Read.
-    let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, X0 as usize + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
+    let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, load::MADE + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, load::MADE + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, load::MADE + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
     if len < util::MUCH { util::huge_pages(false); }
     let more = threads == 0;
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
@@ -843,7 +845,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     mark!("read");
     // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on one huge page.
     // Behind those of the root file is room for other files, the macros of `core` and expansions.
-    let (own, room) = (len * 4, (2 * lex::XMAX - len + (X0 as usize + mac::TEXT >> 6)) * 4);
+    let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
     let toks = if threads > 1 { reserve(own + room) } else { reserve_more(at.toks * 4, own, len / 2, room) } as *mut u32;
     let nsym = base.as_ref().map_or(0, |b| b.nsym());
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
@@ -1011,7 +1013,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         told: Default::default(),
         bodies: Default::default(),
         ready_lines: Default::default(),
-        mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
+        mac: Box::new(mac::Shared::new(load::MADE + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(),
         root: Phase::new(0),
         base: Default::default(),
@@ -1035,7 +1037,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
-        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015"; g.syms.get_mut().blocks = unsafe { toks.add(2 * lex::XMAX) };
+        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015"; g.syms.get_mut().e24 = o.edition == "2024"; g.syms.get_mut().blocks = unsafe { toks.add(2 * lex::XMAX) };
         if g.lines { g.syms.get_mut().places = (toks, util::reserve(X0 as usize * 4) as *mut u32); }
         // Before any name is seen: these have fixed numbers.
         match &base { Some(b) => b.load_syms(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))), None => g.syms.known() }
@@ -1093,7 +1095,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             if g.lines { *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32; }
             if !*g.mac.core {
                 let p = X0 as usize - mac::PTOKS;
-                let n = mac::lex_prelude(src.as_ptr(), X0 as usize, unsafe { toks.add(p) }, &g.syms);
+                let n = mac::lex_prelude(src.as_ptr(), load::MADE, unsafe { toks.add(p) }, &g.syms);
                 mac::prelude(g, p as u32, n as u32);
             }
         }
@@ -1193,6 +1195,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let done: VArr<link::Batch> = VArr::new(batches.len() + 1);
     done.set_len(batches.len());
     let next = AtomicUsize::new(0);
+    let (cut, next_cut) = (g.cut_items(), AtomicUsize::new(0));
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
     // What `type A = impl Tr` is must be known before a type with it in a field is used.
     let defs: Vec<u32> = if g.aliased.load(Relaxed) { (g.base.fns..g.fns.len() as u32).filter(|f| fx::opaque::defines(g, *f)).collect() } else { vec![] };
@@ -1267,6 +1270,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             (b.end, b.r1, b.u1, b.p1, b.fit) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count(), c.need());
             done.set(i, b);
         }
+        while let Some(x) = cut.get(next_cut.fetch_add(1, Relaxed)) {
+            if let Err(mut e) = guard(|| g.check_cut(*x)) { g.blame(&mut e); errs.lock().unwrap().push(e); }
+        }
         cgs.lock().unwrap().push((w, c));
     });
     subt("batches");
@@ -1300,7 +1306,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if again() || lint::late(g) { return AGAIN; }
     let mut warnings = vec![];
     if errs.lock().unwrap().is_empty() { for (e, hard) in lint::finish(g) { if hard { errs.lock().unwrap().push(e); } else { warnings.push(e); } } }
-    let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none()); for e in errs.iter().take(20) { report(g, e); } !errs.is_empty() };
+    let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none()); for e in errs.iter().take(200) { report(g, e); } !errs.is_empty() };
     if !errs.lock().unwrap().is_empty() && superfluous(g, o, &errs.lock().unwrap()) { return MORE; }
     let bad = failed(&errs);
     for e in &warnings { tell(g, "warning", e); }
@@ -1354,6 +1360,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if outputs(g, o, lib, img) != 0 { return 1; }
     mark!("write");
     if time {
+        subt(&format!("{} sets of tables,", fx::MADE.load(Relaxed)));
         let _ = last;
         let total = t0.elapsed().as_secs_f64() * 1e3;
         let lines: usize = g.files.cuts.iter().map(|c| g.src[c.s..c.e].iter().filter(|c| **c == b'\n').count()).sum();
@@ -1365,6 +1372,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
 
 fn times(marks: &[(&str, f64)]) -> String { marks.iter().map(|m| format!("{} {:.2}", m.0, m.1)).collect::<Vec<_>>().join("  ") }
 /// Writes all files that were asked for.
+/// Removes a file. While it is open its memory stays, and to give that back takes a third of the time that writing takes: a thread does it meanwhile, if the new file has `n` bytes and that is much.
+fn remove(path: &str, n: usize) {
+    let old = if cfg!(target_os = "linux") && n > 1 << 20 { std::fs::File::open(path).ok() } else { None };
+    let _ = std::fs::remove_file(path);
+    if let Some(f) = old { util::aside(move || drop(f)); }
+}
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r { Ok(()) => { opts::wrote(f, what); true } Err(e) => { opts::error(&format!("cannot write `{f}`: {e}"), ""); false } };
@@ -1385,7 +1398,7 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     }
     if !o.bin.is_empty() {
         let dev = image::special(&o.bin);
-        if !dev { let _ = std::fs::remove_file(&o.bin); }
+        if !dev { remove(&o.bin, bin.len()); }
         if !one(&o.bin, "link", if dev { std::fs::write(&o.bin, bin) } else { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| util::write_all(&mut f, bin)) }) { return 1; }
     }
     0
@@ -1989,7 +2002,7 @@ fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
             // As in `derived_bounds`.
             let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
-            if a.np != 0 { for f in fs { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } }
+            for (k, f) in fs.iter().enumerate().filter(|_| a.np != 0) { let mut told = None; projs(g, f.ty, &mut |t| if *told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) { l.push(Bound { tr, args: t }); }); }
             fx.assume_all(&l);
             attr::each_field(g, a, false, |f| { if easy(f.ty, d) { return; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok - 1, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } });
         }
@@ -2146,11 +2159,12 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         let ty = fx.ty_unsized();
         fx.impls = 0;
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
-        if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it as usize].rlx { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
-        if ti.rlx != 0 && ti.rlx != !0 { fx.open_value(&ti, it, ty); }
+        if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it as usize].rlx && !fx.granted(g.lang[glob::La::TSIZED as usize], ty) { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
+        let own = if plain { None } else { g.wheres.lock().unwrap().last().filter(|w| (w.0, w.1) == (id as u32, it) && w.3 != 0).map(|w| (w.3, w.2.clone())) };
+        if ti.rlx != 0 && ti.rlx != !0 || own.is_some() { let (r, l) = own.unwrap_or_default(); fx.open_value(&ti, it, ty, r, &l); }
         if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) { fx.p = di(x) as u32; fx.gat_value(im, id as u32, it); fx.ty_unsized(); }
         else if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
-        if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); }
+        if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); fx.gat = 0; }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
     }
 }
@@ -2547,9 +2561,21 @@ fn discs(g: &G, a: &Adt) {
     let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
     if a.repr & attr::C != 0 && a.repr >> attr::INT != 0 && vs.iter().all(|v| v.kind == 2) { fail(attr::attr_of(g, a.tok - 1, "repr"), "conflicting representation hints"); }
     if vs.iter().all(|v| v.tok == 0) { return; }
+    if vs[0].state == 3 { return wide_discs(g, a); }
     let mut l: Vec<(i64, u32)> = vs.iter().map(|v| (v.disc, v.tok)).collect();
     l.sort_unstable();
     for w in l.windows(2) { if w[0].0 == w[1].0 { fail(a.tok - 1, format!("discriminant value `{}` assigned more than once", w[0].0)); } }
+}
+/// The same for discriminants of 128 bits, which must also differ in what tells them apart.
+#[cold]
+fn wide_discs(g: &G, a: &Adt) {
+    let mut l: Vec<(i64, i128)> = (a.variants..a.variants + a.nvariants).map(|v| (g.disc(v as usize), g.disc128(v as usize))).collect();
+    l.sort_unstable();
+    for w in l.windows(2) {
+        let d = w[0].1;
+        if d == w[1].1 { let d = if a.repr >> attr::INT == t::U128 { (d as u128).to_string() } else { d.to_string() }; fail(a.tok - 1, format!("discriminant value `{d}` assigned more than once")); }
+        if w[0].0 == w[1].0 { fail(a.tok - 1, "unsupported: these discriminants of 128 bits, two of which look the same to us"); }
+    }
 }
 
 /// Resolves impl headers, field types, discriminants, signatures and constants.
@@ -2598,6 +2624,8 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         fx.param_bounds(a.gt, &mut l, true);
         if fx.lf != 0 { g.note_life(1, i); }
         if a.np != 0 && !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; g.wfs.store(true, Relaxed); }
+        // One that names a lifetime counts within the type, also if it never holds; any other is looked at by itself.
+        else if !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); }
     }
     // What a constant means may depend on it.
     let spec = tr && g.feat(mac::SPECIAL);
@@ -2654,6 +2682,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut flats = std::mem::take(&mut *g.flats.lock().unwrap());
     flats.sort_by_key(|x| x.0);
     for (q, b) in flats { fx.reset(); let a = fx.nz(b.args); if !g.holds(b.tr, a, 0) { fail(q, if b.tr & BIND != 0 { "type mismatch resolving an associated type in a bound".into() } else { g.unmet(b.tr, a) }); } }
+    if !inside() && *g.main != NONE && g.mac.limit.load(Relaxed) == 0 { fail(0, "queries overflow the depth limit!"); }
     if *g.procmac { macro_crate(g, &mut fx); }
     let mut nostd = false;
     if *g.procmac && !*g.testing {

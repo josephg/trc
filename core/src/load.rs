@@ -9,8 +9,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{atomic::{AtomicU32, AtomicUsize, Ordering::*}, Mutex, OnceLock};
 
-/// Text of files lies below this offset, and their tokens and those of `PRELUDE` below this position; behind it what macros make.
+/// Tokens of files and of `PRELUDE` lie below this position; behind it what macros make.
 pub const X0: u32 = 1 << 27;
+/// The same for text: literals that macros make lie behind this offset. There are some three to five bytes for a token, and only positions of tokens have to fit in 28 bits.
+pub const MADE: usize = 1 << 29;
+/// The end of the room for tokens of files.
+const TOKS: usize = X0 as usize - mac::PTOKS;
 /// The rank of the file with the runtime of a target.
 pub const RUNTIME: u32 = u32::MAX - 1;
 /// NUL bytes behind each file, see `lex`.
@@ -92,10 +96,10 @@ struct Room { s: usize, e: usize, t: usize, te: usize }
 impl Room {
     fn new(g: &G, n: usize) -> Room { let mut r = Room::default(); r.text(g, n); r.toks(g, n); r }
     /// `n` more, from a multiple of `n` on if that is `BIG`.
-    fn take(a: &AtomicUsize, n: usize) -> usize {
+    fn take(a: &AtomicUsize, n: usize, end: usize) -> usize {
         let at = |s: usize| if n == BIG { s.next_multiple_of(n) } else { s };
         let s = at(a.try_update(Relaxed, Relaxed, |s| Some(at(s) + n)).unwrap());
-        if s + n > X0 as usize - mac::PTOKS { fail(0, "too much source text"); }
+        if s + n > end { fail(0, "too much source text"); }
         s
     }
     /// An image that all programs read gets no more than it needs, since each gap in it is one mapping more.
@@ -107,7 +111,7 @@ impl Room {
     }
     fn text(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        let s = Room::take(&g.files.text, n);
+        let s = Room::take(&g.files.text, n, MADE);
         // If nobody else took any since, the rest of the last piece is not lost.
         if s != self.e { self.s = s; }
         self.e = s + n;
@@ -115,7 +119,7 @@ impl Room {
     }
     fn toks(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        let t = Room::take(&g.files.toks, n);
+        let t = Room::take(&g.files.toks, n, TOKS);
         if t != self.te { self.t = t; }
         self.te = t + n;
         if n == BIG { will_fill(unsafe { g.toks.add(t) } as *mut u8, n * 4); }
@@ -130,6 +134,8 @@ fn head(g: &G, s: usize, e: usize) -> (usize, usize) {
     let mut p = s + 2;
     loop {
         if t[p].is_ascii_whitespace() { p += 1; }
+        // One that documents something is a token.
+        else if matches!(&t[p..p + 3], b"//!" | b"/*!") || matches!(&t[p..p + 3], b"///" | b"/**") && !matches!(t[p + 3], b'/' | b'*') { break; }
         else if t[p..].starts_with(b"//") { while p < e && t[p] != b'\n' { p += 1; } }
         else if t[p..].starts_with(b"/*") { let mut d = 0; loop { if p >= e { break; } if t[p..].starts_with(b"/*") { d += 1; p += 2; } else if t[p..].starts_with(b"*/") { d -= 1; p += 2; if d == 0 { break; } } else { p += 1; } } }
         else { break; }
@@ -449,6 +455,8 @@ impl Files {
         for c in self.cuts.iter().chain(self.late.lock().unwrap().iter()) { set(c.file.s, c.file.path, c.base); }
         r
     }
+    /// Those of this crate, in the order of the source, and of the macros that name them. (Those of the library are thousands, which `all` reads in.)
+    pub fn own(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().collect(); l.sort_by_key(|c| c.base); l }
     /// Those of all crates, in the order of these and then of the source.
     pub fn all(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().chain(self.old.iter().flat_map(|o| o.all())).collect(); l.sort_by_key(|c| c.base); l }
     /// The last of those that were there before bodies are compiled that begins at most at token `q`. `before`: before it.
@@ -479,7 +487,7 @@ pub fn dep_info(g: &G, out: &str) -> String {
 /// Loads the crate: `len` bytes of the root file are in place. `rt`: what the compiler adds to core. `threads`: how many there are; if `more`, they may be more, depending on the size.
 /// `first`: see `lex_all`.
 pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: crate::image::Free, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
-    if at.text.max(at.toks) + len > X0 as usize - mac::PTOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
+    if at.toks.max((at.text + TOKS).saturating_sub(MADE)) + len > TOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
     let end = at.text + len;
     let (s, p) = head(g, at.text, end);
     let lone = lone(g);
@@ -511,7 +519,7 @@ pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: 
             let l = std::mem::take(&mut *w.large.lock().unwrap());
             if l.is_empty() { break; }
             for (id, file, p) in l {
-                let r = guard(|| { let base = Room::take(&g.files.toks, file.e - p + GAPS); if more { *threads = (*threads).max(8.min(1 + (file.e - p) / (32 << 10))); } base })
+                let r = guard(|| { let base = Room::take(&g.files.toks, file.e - p + GAPS, TOKS); if more { *threads = (*threads).max(8.min(1 + (file.e - p) / (32 << 10))); } base })
                     .and_then(|base| lex_all(g, || Ok(()), file, p, base, *threads, collect::FILE, all)).map(|l| { let k = w.kids(file, &l); (file, l, k) });
                 w.got.lock().unwrap().push((id, r));
             }

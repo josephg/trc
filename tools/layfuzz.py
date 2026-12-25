@@ -50,6 +50,7 @@ impl<T: Copy + PartialEq, const N: usize> PartialEq for V<T, N> { fn eq(&self, o
 """
 class Gen:
     def __init__(s, seed, simd=False):
+        s.big = False  # Are there discriminants from 2^62 on? They leave no niche with us, unlike rustc: then no layouts are told.
         s.r = random.Random(seed); s.simd = simd; s.defs, s.named, s.anon = [], [], []; s.n = 0
         for _ in range(26): s.item()
         for _ in range(12): s.anon.append(s.ty(2))
@@ -116,12 +117,13 @@ class Gen:
             t = T(n + (f'<{targ}>' if g else ''), val, lambda q: ' '.join(t.h(f'{q}.f{i}') for i, t in enumerate(fs)), cp, any(t.un for t in fs), all(t.st for t in fs)); t.off = len(fs)
         else:
             vs = [[s.ty() for _ in range(r.choice([0, 0, 1, 1, 1, 2, 3]))] for _ in range(r.choice([1, 2, 2, 3, 3, 4, 5, 9]))]; cp = all(t.cp for v in vs for t in v)
-            rep = r.choice([''] * 9 + ['C', 'u8', 'i16', 'C, u8', 'align(8)', 'align(64)'])
+            rep = r.choice([''] * 9 + ['C', 'u8', 'i16', 'C, u8', 'align(8)', 'align(64)', 'u128', 'i128'])
             unit = not any(vs)
             if unit and rep == 'C, u8': rep = 'u8'
             ds = [None] * len(vs)
             if rep not in ('', 'align(8)') and unit or unit and r.random() < .5: ds = [r.choice([None, 5 * i + 1]) for i in range(len(vs))]
             if any(d is not None for d in ds): ds = [5 * i + 1 for i in range(len(vs))]
+            if rep in ('u128', 'i128') and r.random() < .7: shift = r.choice([0, 40, 61, 64, 90]); s.big |= shift > 60; ds = [(5 * i + 1) << shift for i in range(len(vs))]
             s.defs.append((f'#[repr({rep})] ' if rep else '') + ('#[derive(Clone, Copy, PartialEq)] ' if cp else '') + f'enum {n} {{ ' + ', '.join(f'V{i}' + ('(' + ', '.join(t.rs for t in v) + ')' if v else '') + (f' = {ds[i]}' if ds[i] is not None else '') for i, v in enumerate(vs)) + ' }')
             def val(r):
                 l = []
@@ -135,12 +137,12 @@ class Gen:
         s.named.append(t)
     def program(s, sizes):
         o, b, r = ['#![feature(repr_simd)]\n' * s.simd + PRE + VPRE * s.simd] + s.defs, [], s.r
-        for d, f, c in s.tails: o += [d, f]; b.append(c)
+        for d, f, c in s.tails: o += [d, f]; s.big or b.append(c)
         l = s.named + s.anon
         for i, t in enumerate(l):
             x = f'out({i}); out(size_of::<{t.rs}>() as u64); out(align_of::<{t.rs}>() as u64); out(size_of::<Option<{t.rs}>>() as u64); out(size_of::<Option<Option<{t.rs}>>>() as u64);'
             if getattr(t, 'off', 0): x += f' {{ let m = MaybeUninit::<{t.rs}>::uninit(); let p = m.as_ptr(); ' + ' '.join(f'out(unsafe {{ &raw const (*p).f{k} }} as *const u8 as usize as u64 - p as usize as u64);' for k in range(t.off)) + ' }'
-            o.append(f'fn s{i}() {{ {x} nl(); }}'); b.append(f's{i}();')
+            o.append(f'fn s{i}() {{ {x} nl(); }}'); s.big or b.append(f's{i}();')
             if sizes or t.un: continue
             v, w = t.val(r), t.val(r)
             if v is None or w is None: continue

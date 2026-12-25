@@ -241,7 +241,9 @@ impl Imports {
             if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { if g.own(im.tok) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); } }
         } }
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
-        if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (if im.name == s::UNDERSCORE { !unnamed_macro(g, im) } else { g.names.get(im.module, MACSYM | im.name).ty == 0 }) && !attribute(g, im) }).chain(self.globs.iter().copied()).min() {
+        let bad: Vec<u32> = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (if im.name == s::UNDERSCORE { !unnamed_macro(g, im) } else { g.names.get(im.module, MACSYM | im.name).ty == 0 }) && !attribute(g, im) }).chain(self.globs.iter().copied()).collect();
+        if let Some(i) = bad.iter().copied().min() {
+            let i = cause(g, i, &bad);
             let im = &g.imports[i as usize];
             let x = if im.up == 0 { 0 } else { path(g, im.module, im.up, false) };
             if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) { fail(im.tok, format!("`{}` is private", g.name(im.sym))); }
@@ -280,6 +282,22 @@ impl Imports {
             fail(im.tok, format!("`{}` is not visible in all places where this import is, and cannot be re-exported", g.name(im.sym)));
         }
     }
+    /// The first of the imports that import `i` needs and that need it: `use ops::{self as std}; use std::collections::{self as ops};`.
+    #[cold]
+    fn first_around(&self, g: &G, i: usize) -> usize {
+        let (mut at, mut first) = (i, i);
+        for _ in 0..self.n {
+            let im = &g.imports[at];
+            let name = first_name(g, im);
+            let Some(j) = (0..self.n).find(|j| (g.imports[*j].module, g.imports[*j].name) == (im.module, name) && g.imports[*j].flags & GLOB == 0) else { return i };
+            if j == i { return first; }
+            // One that finds a value is right as far as that goes.
+            let x = &g.imports[j];
+            let value = x.up == 0 && { let v = g.names.get(x.module, x.sym).val; v != 0 && dk(v) != d::IMPORT };
+            (at, first) = (j, if value { first } else { first.min(j) });
+        }
+        i
+    }
     /// Do all imports still find what they have found, now that everything is known? If not, no order of them is right.
     #[cold]
     fn again(&self, g: &G) {
@@ -289,7 +307,7 @@ impl Imports {
             let im = &g.imports[i];
             if im.module < *g.root || im.flags & (GLOB | XCRATE) != 0 || none.contains(&(i as u32)) { continue; }
             let new = if im.up != 0 { without(g, im, &mut last) } else { find(g, im, false, &mut last) };
-            if new[0].0 == 0 && new[1].0 == 0 { fail(im.tok, format!("unresolved import `{}`: cannot determine resolution for the import", g.name(im.sym))); }
+            if new[0].0 == 0 && new[1].0 == 0 { let im = &g.imports[self.first_around(g, i)]; fail(im.tok, format!("unresolved import `{}`: cannot determine resolution for the import", g.name(im.sym))); }
             let e = g.names.get(im.module, im.name);
             for (ns, has) in [e.ty, e.val].into_iter().enumerate() {
                 if im.name != s::UNDERSCORE && new[ns].0 != 0 && has != 0 && dk(has) != d::IMPORT && has != new[ns].0 && !(ns == 1 && im.flags & TYPE_ONLY != 0) { fail(im.tok, format!("cannot determine resolution for the import `{}`", g.name(im.sym))); }
@@ -309,6 +327,25 @@ impl Imports {
         while at > crate::X0 && g.tok(at - 1) == crate::lex::k::PATH { at -= 2; }
         fail(at, format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
     }
+}
+/// Import `i` finds nothing. Perhaps only because its path names another one that finds nothing: rustc tells of that alone.
+#[cold]
+fn cause(g: &G, i: u32, bad: &[u32]) -> u32 {
+    let by_name = |m: u32, sym: u32| bad.iter().copied().find(|j| { let im = &g.imports[*j as usize]; (im.module, im.name) == (m, sym) && im.flags & GLOB == 0 });
+    let (mut at, mut met) = (i, vec![]);
+    while !met.contains(&at) {
+        met.push(at);
+        let im = &g.imports[at as usize];
+        let of = if im.up == 0 { by_name(g.root15(im.module).unwrap_or_else(|| g.near(im.tok, im.module, im.sym)), im.sym) } else {
+            let x = path(g, im.module, im.up, false);
+            let there = if dk(x) == d::MOD { by_name(di(x) as u32, im.sym) } else { None };
+            // The first name may also be that of another crate, but the import comes before that.
+            there.or_else(|| match first_name(g, im) { s::UNDERSCORE => None, sym => by_name(g.root15(im.module).unwrap_or(im.module), sym) })
+        };
+        match of { Some(j) => at = j, None => return at }
+    }
+    // Around in a circle: the first of those in it.
+    met[met.iter().position(|j| *j == at).unwrap()..].iter().copied().min().unwrap()
 }
 /// In edition 2015 a path begins in the root of the crate, which has other crates only by `extern crate`.
 #[cold]

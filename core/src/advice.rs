@@ -95,7 +95,11 @@ impl Fx<'_> {
         let (g, end) = (self.g, self.p - 1);
         if g.tok(end) & 63 != k::RP || !self.listens(end) { return; }
         let from = open(g, end);
-        if fun.has_self && fun.nparams != 0 { self.boxed_in_vain(fun, from, gv); }
+        if fun.has_self && fun.nparams != 0 {
+            self.boxed_in_vain(fun, from, gv);
+            let receiver = g.tylist[fun.params as usize];
+            if mods(receiver) != 0 { let receiver = self.inst(receiver, gv); self.advise_copied(from - 1, self.der(receiver).1); }
+        }
         if f >= g.base.fns as usize { self.in_later_prelude(fun, from, gv); return self.deprecated(f, fun, from); }
         let module = g.name(g.modules[fun.module as usize].name);
         match g.name(fun.name) {
@@ -129,12 +133,11 @@ impl Fx<'_> {
     }
     /// Fn `f` of the library, just called outside of `unsafe`, needs that since 2024.
     #[cold]
-    pub(super) fn safe_before(&self, f: usize, fun: &Func) {
+    pub(super) fn safe_before(&self, fun: &Func) {
         let g = self.g;
         let end = self.p - 1;
         if !g.lint.wants(l::deprecated_safe_2024) || !g.mine(end) { return; }
         let of = fun.of_trait().map_or(String::new(), |t| format!("{}::", g.name(g.traits[t as usize].name)));
-        let _ = f;
         g.lint.note(end, l::deprecated_safe_2024, format!("call to deprecated safe function `{}::{of}{}` is unsafe and requires unsafe block", g.module_path(fun.module), g.name(fun.name)));
     }
     /// `Box::new(x).len()`: a reference to `x` does.
@@ -265,6 +268,7 @@ impl Fx<'_> {
                 denied::found(g, q, l::for_loops_over_fallibles, format!("for loop over {what}. This is more readably written as an `if let` statement"));
             }
             CASTED => self.settle_cast(q, ty, x as Ty),
+            habits::DOUBLED => self.settle_double(q, ty, x as Ty),
             _ => if ty == t::UNIT { denied::found(g, q, l::map_unit_fn, "`Iterator::map` call that discard the iterator's values"); },
         }
     }

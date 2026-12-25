@@ -252,7 +252,13 @@ impl<'g> Fx<'g> {
         if t == t::STR && l as u32 == La::INDEX as u32 { return true; }
         if let Some(a) = self.adt_of(t) { return self.g.names.get(TROWN | tr, HEAD | self.g.adts[a as usize].ty).val != 0; }
         if matches!(self.lk_any(t), Lt::Opq(..)) { self.know(t); }
-        if self.dynamic(t) { self.know_dyn(t); }
+        if let (true, Lt::Dyn(d, ..)) = (self.dynamic(t), self.lk_any(t)) {
+            self.know_dyn(t);
+            // All objects have one head.
+            let (g, mut l) = (self.g, self.g.impls_for(tr, self.head(t), || None));
+            while let Some((_, im)) = l.next(g) { if matches!(g.tys[(g.trargs(tr, &im.args)[0] & BASE) as usize], Tk::Dyn(e, ..) if e == d) { return true; } }
+            return self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2);
+        }
         self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2) || { let h = self.head(t); h != ANY && !self.is_var(t) && self.g.impls_for(tr, h, || None).next(self.g).is_some() }
     }
     /// Does `t` implement `Index`? Where there is a `Deref` too, only if the bounds of an impl hold.
@@ -292,7 +298,7 @@ impl<'g> Fx<'g> {
         if !self.has_lang(La::DEREF, t) { return None; }
         // `deref` may lead to ever new types.
         self.derefs = if self.derefs.0 == self.p { (self.p, self.derefs.1 + 1) } else { (self.p, 0) };
-        if self.derefs.1 > 128 { self.err("reached the recursion limit while auto-dereferencing"); }
+        if self.derefs.1 > self.g.limit() { self.err("reached the recursion limit while auto-dereferencing"); }
         let base = self.args.len();
         self.push_ref(e);
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
@@ -560,7 +566,7 @@ impl<'g> Fx<'g> {
         let div = self.div;
         // The other variant.
         // Within a `try` block.
-        let rt = if self.is_var(whole) { let n = self.fresh(a.np); let l: Vec<Ty> = (n..n + a.np).map(|i| self.ltl[i as usize]).collect(); let t = self.apply(tk, a.ty, &l); self.unify(whole, t); t } else { self.sh(whole) };
+        let rt = if self.is_var(whole) { let n = self.fresh(a.np); let l: Vec<Ty> = (n..n + a.np).map(|i| self.ltl[i as usize]).collect(); let t = self.apply(tk, a.ty, &l); self.unify(whole, t); self.tried.push((t, tk)); t } else { self.sh(whole) };
         let bad = self.g.variants[(a.variants + 1 - good) as usize];
         let dst = if self.dr || self.incl || to.is_some() { ND } else { self.rdst };
         let (d, v) = self.aggdst(rt, dst);
@@ -624,7 +630,7 @@ impl<'g> Fx<'g> {
         let rty = self.sh(rty);
         let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
         let whole = to.map_or(self.ret, |i| self.cx[i].hint);
-        if self.is_var(whole) { let v = self.newvar(false); let a = self.tuple(&[rty, v]); let t = self.proj(self.g.traits[res as usize].t0, a, tk); self.unify(whole, t); }
+        if self.is_var(whole) { let v = self.newvar(false); let a = self.tuple(&[rty, v]); let t = self.proj(self.g.traits[res as usize].t0, a, tk); self.unify(whole, t); self.tried.push((t, tk)); }
         let rt = self.sh(whole);
         let args = self.tuple(&[rt, rty]);
         self.fuel = FUEL;
@@ -695,6 +701,7 @@ impl<'g> Fx<'g> {
             let h = g.deref(ptys[1]).1;
             let hash = |s: &mut Self, t: Ty, v: V| { let base = s.args.len(); s.push_arg(E::new(s.ptr_to(t, REF), v)); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
             self.variants(&ad, ty, a, &[], &mut |s, fi| {
+                if let (NONE, Some(w)) = (fi, s.wide_disc(ty)) { let e = s.temp(E::new(w, M(a.0, a.1))); let L(p, _) = e.v() else { unreachable!() }; hash(s, w, S(p)); return; }
                 if fi == NONE { let (x, tt) = s.disc_at(ty, a.0, a.1); let to = if ad.repr >> crate::attr::INT != 0 { ad.repr >> crate::attr::INT } else { t::ISIZE }; let c = s.e1(op::CAST, to, x, tt); let e = s.temp(E::new(to, S(c))); let L(p, _) = e.v() else { unreachable!() }; hash(s, to, S(p)); return; }
                 let (ft, v) = s.part_at(ty, a.0, a.1, fi, am);
                 let v = s.addr_of(E::new(ft, v)); hash(s, s.sh(ft), v);
@@ -731,11 +738,15 @@ impl<'g> Fx<'g> {
         } else { s.ret_(E::new(ot, S(v))) };
         self.variants(&ad, ty, a, &[], &mut |s, fi| {
             if fi == NONE {
-                let ((x, tt), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1));
+                let wide = s.wide_disc(ty);
+                let cmp = |s: &mut Self, o: u8| {
+                    if let Some(w) = wide { return s.wcmp(o, E::new(w, M(a.0, a.1)), E::new(w, M(b.0, b.1))); }
+                    let ((x, tt), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1));
+                    s.bin(o, tt, x, y)
+                };
                 let same = s.label(); let more = s.label();
-                let c = s.bin(op::EQ, tt, x, y); s.br(true, c, same);
-                let ((x, _), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1));
-                let c = s.bin(op::GT, tt, x, y); s.br(true, c, more);
+                let c = cmp(s, op::EQ); s.br(true, c, same);
+                let c = cmp(s, op::GT); s.br(true, c, more);
                 let v = s.imm(-1); give(s, v);
                 s.bind(more); let v = s.imm(1); give(s, v);
                 s.bind(same); return;
