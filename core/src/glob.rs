@@ -81,7 +81,7 @@ impl Goals {
             Some((x.l[k..].iter().all(|y| g.coind(y.0)), x.n > 20000))
         });
         if let Some((yes, many)) = again {
-            if many { GOALS.with_borrow_mut(|x| x.n = 0); fail(0, format!("overflow evaluating the requirement `{}`", g.brname(tr, args))); }
+            if many { GOALS.with_borrow_mut(|x| x.n = 0); g.too_deep(tr, args); }
             return (Sel { tr, args, im: if yes { VIRT } else { 0 }, iargs: 0 }, false);
         }
         let out = Out;
@@ -1049,7 +1049,7 @@ impl G {
     /// Its number, if there is one.
     pub fn peek(&self, f: u32, args: Ty) -> Option<u32> { self.instmap.find(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }) }
     pub fn push_inst(&self, f: u32, args: Ty, depth: u32) -> u32 {
-            if depth > 128.max(self.mac.limit.load(Relaxed)) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+            if depth > 128 && depth > self.limits_all() { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
             let x = self.insts.alloc(1);
             // `depth` is left alone until the end: another worker may be waiting for it.
             let i = unsafe { (&raw mut (*x).f).write(f); (&raw mut (*x).args).write(args); x.offset_from(self.insts.raw()) };
@@ -1541,7 +1541,7 @@ impl G {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let (tr, whole) = (self.atys[it as usize].tr, args);
         let args = self.own_split(it, args).0;
-        if DEPTH.get() > self.deep() { DEPTH.set(0); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
+        if DEPTH.get() > self.deep() { DEPTH.set(0); self.too_deep(tr, args); }
         if it == OUTPUT { let (f, a) = self.pair(args); if let Some((_, q, r)) = self.callable(f) { if q != a { return None; } self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); } }
         if self.virt(tr, args) { let r = self.dyn_bounds(self.trargs(tr, &args)[0]).iter().find_map(|b| if b.tr == BIND | it { let (a, t) = self.pair(b.args); (a == args).then_some(t) } else { None })?; self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         if let Some(l) = self.innate(tr) { let r = self.innate_type(l, args); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
@@ -2130,10 +2130,13 @@ impl G {
     pub fn climb(&self, mut p: u32, k: u32) -> (u32, Def) { loop { let im = &self.timpls[p as usize - 1]; let v = self.iitems[(im.items + k) as usize]; if v != 0 || im.par == 0 { return (p, v); } p = im.par; } }
     /// Is item `k` of an impl `default`?
     pub fn is_default(&self, im: &TImpl, k: u32) -> bool { im.part || im.dfl && { let t = &self.traits[im.tr as usize]; self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0 } }
+    /// A wrong object type may be why.
+    #[cold]
+    fn too_deep(&self, tr: u32, args: Ty) -> ! { self.check_dyns(); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))) }
     #[inline(never)]
     fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
         if self.flows(tr, args).is_some() { return Sel { tr, args, im: VIRT, iargs: NONE }; }
-        if depth > self.deep() { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
+        if depth > self.deep() { self.too_deep(tr, args); }
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
         if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) || self.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 && self.transmutes(args) || self.traits[tr as usize].lang == La::STRUCTEQ as u8 + 1 && mods(args) == 0 && self.adt(args).is_some_and(|a| a.der & 1 != 0) { r.im = VIRT; return r; }
@@ -2694,7 +2697,7 @@ impl G {
     /// Notes that life.rs must look at something: 0 impl, 1 struct or enum, 2 fn, 3 const.
     #[cold]
     pub fn note_life(&self, kind: usize, i: usize) { self.lifeq.lock().unwrap()[kind].push(i as u32); }
-    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE || n == crate::lex::GENI >> 6 && self.own(q) && self.edition_of(q) == "2024" && !self.src[self.offset(self.srcpos(q))..].starts_with(b"'r#") { fail(q, "lifetimes cannot use keyword names"); } }
+    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE || n == crate::lex::GENI >> 6 && self.own(q) && self.edition_of(q) == "2024" { fail(q, "lifetimes cannot use keyword names"); } }
     /// Walks a generic parameter list at `<`, reporting type parameter names: (count, token after `>`).
     /// The second argument of `f` is the token of the name; before that of a constant is `const`.
     pub fn generics(&self, q: u32, mut f: impl FnMut(u32, u32)) -> (u32, u32) {

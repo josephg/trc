@@ -93,6 +93,8 @@ pub struct Syms {
     pub strict: bool,
     /// Edition 2015: `async`, `await` and `try` are no keywords.
     pub e15: bool,
+    /// Edition 2024, where `'gen` is none.
+    pub e24: bool,
     /// For each 64 bytes of source what tells which token is where, see `lex1`.
     pub blocks: *mut u32,
     /// With `-g`: the tokens of the program, and for each of those where it is in the source, or 0 if it is in that of an image. Else null.
@@ -142,7 +144,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), spots: Default::default(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false, blocks: std::ptr::null_mut(), places: (std::ptr::null(), std::ptr::null_mut()) };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), spots: Default::default(), room: std::ptr::null(), text: 0, end: 0, strict: true, e24: false, e15: false, blocks: std::ptr::null_mut(), places: (std::ptr::null(), std::ptr::null_mut()) };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -444,7 +446,7 @@ fn unkey(l: &mut [u32], syms: &Syms) {
         if l[i] & 63 != k::KW || !matches!(l[i] >> 6, s::ASYNC | s::AWAIT | s::TRY | s::DYN) { continue; }
         // `dyn` is one only before a bound.
         if l[i] == kw(s::DYN) { if let Some(&n) = l.get(i + 1) {
-            if matches!(n & 63, k::IDENT | k::LIFE) || n == odd::DOLLAR || n == odd::QUEST || matches!(n, x if x == kw(s::FOR) || x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER) || x == kw(s::CONST)) || n & 63 == k::LP && i > 0 && (matches!(l[i - 1] & 63, k::AND | k::LT | k::LIFE | k::ARROW) || l[i - 1] == kw(s::MUT)) { continue; }
+            if matches!(n & 63, k::IDENT | k::LIFE) || n == odd::DOLLAR || n == odd::QUEST || matches!(n, x if x == kw(s::FOR) || x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER) || x == kw(s::CONST)) || n & 63 == k::LP && i > 0 && (matches!(l[i - 1] & 63, k::AND | k::LT | k::LIFE | k::ARROW) || l[i - 1] == kw(s::MUT) || l[i - 1] == kw(s::FOR)) { continue; }
         } }
         let mac = l.get(i + 1) == Some(&k::BANG);
         if mac { syms.macs.store(true, Relaxed); }
@@ -465,12 +467,14 @@ fn lex1<const POS: bool, const AT: bool>(src: &[u8], begin: usize, end: usize, o
     macro_rules! before { ($st:expr) => { if n > 0 && unsafe { *out.add(n - 1) } == odd::SUFFIX { None } else { prefix(src, begin, $st, n > 2 && unsafe { *out.add(n - 3) == odd::SUFFIX && *out.add(n - 2) == k::HASH }) } }; }
     let mut mac = (0u32, u32::MAX / 2); // the outermost `name!` that something open belongs to: how many brackets were open, and its token
     let mut about = (NONE, 0); // the number of tokens before the last doc comment, and where that is
+    // A `;` alone is nothing that a comment can be about. Looked at late, as there are many of them.
+    macro_rules! stale { () => { if about.0 < n && unsafe { *out.add(about.0) } == k::SEMI { return Err(LexErr(about.1, NOTHING)); } }; }
     macro_rules! doc { ($s:expr, $e:expr) => {{
         let (l, e) = (open.len(), $e);
         let inside = l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
         // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
         let usual = at!($s + 2) != b'!' && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC) && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0)) && !(POS && src[$s..e].contains(&b'\r'));
-        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
+        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { stale!(); about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
     let mut base = begin;
     let mut b;
     // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where in it the next can start. Blocks within
@@ -582,7 +586,7 @@ fn lex1<const POS: bool, const AT: bool>(src: &[u8], begin: usize, end: usize, o
                     while CLASS[at!(p) as usize] & 1 != 0 { p += 1; }
                     let mut sym = 0;
                     if matches!(at!(p), b'\'' | b'#' | 128..) && !(at!(p) == b'#' && !strict) {
-                        if at!(p) == b'#' && p == st + 2 && d == b'r' && named(src, p + 1) { (sym, p) = raw_name(src, p + 1, syms)?; if sym < NKW && sym != s::STATIC { sym = syms.intern(key_of(src, st + 1, p - st - 1), st as u32 + 1); } if at!(p) == b'\'' { return Err(LexErr(st, ONE)); } } // `'r#loop` is another than `'loop`, which nothing may be called
+                        if at!(p) == b'#' && p == st + 2 && d == b'r' && named(src, p + 1) { (sym, p) = raw_name(src, p + 1, syms)?; if sym < NKW && sym != s::STATIC || syms.e24 && sym == s::GEN { sym = syms.intern(key_of(src, st + 1, p - st - 1), st as u32 + 1); } if at!(p) == b'\'' { return Err(LexErr(st, ONE)); } } // `'r#loop` is another than `'loop`, which nothing may be called
                         else if at!(p) == b'#' { return Err(LexErr(st, PREFIX)); }
                         else if at!(p) == b'\'' { return Err(LexErr(st, ONE)); }
                         // Else the name goes on, see `wide`.
@@ -628,6 +632,7 @@ fn lex1<const POS: bool, const AT: bool>(src: &[u8], begin: usize, end: usize, o
         }
     }
     if about.0 == n { return Err(LexErr(about.1, NOTHING)); }
+    stale!();
     if tail > end { return Err(LexErr(end, "token straddles chunk")); }
     if let Some(l) = loose { l.open = open; } else if let Some(&o) = open.last() {
         let at = pos.map_or(end, |v| v[o as usize] as usize);

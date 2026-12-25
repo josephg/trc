@@ -2568,6 +2568,9 @@ impl G {
     pub fn deep(&self) -> u32 { self.limits().clamp(128, 2000) }
     /// For what may be of this crate or of that: the larger one.
     pub fn limits(&self) -> u32 { self.limit().max(self.mac.limit.load(Relaxed)) }
+    /// For chains of instances, which may begin in a library that raises its limit: the largest one of all crates.
+    #[cold]
+    pub fn limits_all(&self) -> u32 { self.crates.iter().map(|c| c.limit).fold(self.mac.limit.load(Relaxed), u32::max) }
     /// Does the crate have feature `f`?
     pub fn feat(&self, f: u64) -> bool { self.mac.feats.load(Relaxed) & f != 0 }
     /// Now it is known.

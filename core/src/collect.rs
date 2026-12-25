@@ -2353,5 +2353,6 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         }
     }
     if worst.1.is_empty() { let (o, sym) = bad[0]; let q = all.iter().find(|x| (x.0.0, x.0.1) == (o, sym)).map_or(0, |x| x.2); fail(q, format!("`{}` is defined multiple times", g.name(sym))) }
-    fail(worst.2, worst.1)
+    // rustc shows the whole head, with `pub`.
+    fail(if g.tok(worst.2 - 1) & 63 == k::KW { crate::attr::head_of(g, worst.2) } else { worst.2 }, worst.1)
 }

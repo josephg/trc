@@ -3028,7 +3028,8 @@ impl<'g> Fx<'g> {
         let (mut r, mut szd, mut l) = (0, 0, vec![s::SELFTY]);
         if t.gt != 0 { g.generics(t.gt, |n, _| l.push(n)); }
         self.relaxed_in(&l, &[(t.gt & !GC, 0), (t.tok, u32::MAX)], &mut r, &mut szd);
-        for i in i..args.len() { if g.lacking(args[i]) && if i == 0 { g.self_sized(im.tr) } else { r & !szd & 1 << i == 0 } { self.no_size(args[i], im.tok); } }
+        let own = g.bounds.slice(im.b0 as usize, im.nb as usize);
+        for i in i..args.len() { if g.lacking(args[i]) && !own.iter().any(|b| b.tr == self.lang(La::TSIZED) && b.args == args[i]) && if i == 0 { g.self_sized(im.tr) } else { r & !szd & 1 << i == 0 } { self.no_size(args[i], im.tok); } }
     }
     /// Those that `impl A + ?Sized` in the parameters at `sig` stands for, which are numbered from `i` on.
     fn relaxed_impls(&self, fun: &Func, mut i: u32, r: &mut u64, szd: &mut u64) {
@@ -4528,6 +4529,7 @@ impl<'g> Fx<'g> {
         let direct = self.behind != tk + 1;
         self.ufld.0 = if direct { self.p } else { 0 };
         if self.uns { return e; }
+        self.see_field(&self.g.fields[fi as usize], tk);
         let g = self.g;
         let raw = self.rawp < self.p && (self.rawp..self.p).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::DOT | k::INT) || g.tok(q) == kw(s::SELF));
         let mut q = self.p;
@@ -7667,11 +7669,17 @@ impl<'g> Fx<'g> {
             let ty = self.ptr_to(ty, to);
             return if t == k::AND { ty } else { self.ptr_to(ty, REF) };
         }
+        if t & 63 == k::LB {
+            let end = self.p + (t >> 6) - 1;
+            let (of, mut n) = (self.newvar(false), 0);
+            while self.p < end && self.t() != k::DOT2 { let t = self.let_alts(dr, alt, old); self.must(of, t); n += 1; if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `]`"); } }
+            if self.p == end { self.p += 1; return self.array_of(of, n); }
+        }
         if alt && matches!(t, x if x == kw(s::TRUE) || x == kw(s::FALSE)) { return t::BOOL; }
         if t & 63 == k::NTO && { self.p -= 1; let x = self.nt_kind(); self.p += 1; x } == fr::PATH || t & 63 != k::LP && matches!(self.t() & 63, k::PATH | k::LC | k::LP) { self.p -= 1; return self.let_fields(dr, alt, old); }
         let by = if t == kw(s::REF) { if self.eat(kw(s::MUT)) { MUTREF } else { REF } } else { 0 };
         let n = if t == kw(s::MUT) || by != 0 { self.p += 1; self.g.tok(self.p - 1) } else { t };
-        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) & 1 != 0 && matches!(dk(self.scoped(self.module, n >> 6, 1)), d::CONST | d::CTOR | d::VARIANT) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RC | k::COLON | k::SEMI | k::AT | k::OR) { self.err("a pattern of this kind needs an initialiser"); }
+        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) & 1 != 0 && matches!(dk(self.scoped(self.module, n >> 6, 1)), d::CONST | d::CTOR | d::VARIANT) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RC | k::RB | k::COLON | k::SEMI | k::AT | k::OR) { self.err("a pattern of this kind needs an initialiser"); }
         let of = self.newvar(false);
         let ty = if by != 0 { self.ptr_to(of, by) } else { of };
         let n = self.bsym(self.p - 1, n >> 6);
@@ -7719,7 +7727,7 @@ impl<'g> Fx<'g> {
             cnt += 1;
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }
         }
-        if cnt != n { fail(if nx == k::LC { start } else { self.p }, "pattern does not mention all fields"); }
+        if cnt != n { self.unnamed_fields(start, fields, n, &|i| seen.contains(&i)); }
         self.p += 1;
         ty
     }
@@ -7868,7 +7876,7 @@ impl<'g> Fx<'g> {
     fn with_size(&mut self, t: Ty, q: u32) -> Ty { if t >= t::STR && mods(t) == 0 && self.lacking(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { let at = self.g.adt(t).map_or(q, |a| crate::attr::head_of(self.g, a.tok - 1)); fail(at, format!("cycle detected when computing layout of `{}`", self.tn(t))); } t }
     /// In a signature: does a `where` there or of the impl say `args: tr`, though it is wrong?
     #[cold]
-    fn granted(&mut self, tr: u32, args: Ty) -> bool {
+    pub fn granted(&mut self, tr: u32, args: Ty) -> bool {
         if self.inbody || args & LOCAL != 0 || self.granting { return self.granting; }
         let g = self.g;
         let said = |l: &[Bound]| l.iter().any(|b| b.tr == tr && b.args == args);
@@ -7986,6 +7994,7 @@ impl<'g> Fx<'g> {
                     let me = if sym == s::SELFTY && self.self_ty != NONE { Some(self.self_ty) } else { self.psc.iter().rev().find(|x| x.0 == sym && x.2 == 0).map(|x| x.1) };
                     if let Some(me) = me { self.marking = false; self.p += 1; let n = self.ident(); let r = self.assoc_ty(me, n, sym == s::SELFTY, self.p - 1); if self.t() == k::PATH { self.err("ambiguous associated type"); } return r; }
                 }
+                if sym == s::DYN && self.ident_dyn(start) { self.p = start; let near = matches!(self.g.tok(start - 1) & 63, k::AND | k::ANDAND | k::LIFE) || self.g.tok(start - 1) == kw(s::MUT); return self.dyn_ty(near); }
                 let cur = self.tpath(t);
                 if self.t() == k::BANG && self.g.tok(self.p - 1) & 63 == k::MACID { self.p = start; return self.mac_ty(); }
                 if dk(cur) == d::TRAIT { return self.bare_dyn(start); }

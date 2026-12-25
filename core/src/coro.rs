@@ -135,7 +135,10 @@ impl Fx<'_> {
             };
             // As in `closure_with`: the target of the jump is not dead.
             let e = if let J(..) = e.v() { s.rv(e) } else { e };
-            if !s.dead { s.ret_(e); } else { s.coerce(e, out); }
+            let past = s.p;
+            if asy.is_none() && kind < COR { s.p = s.tail; }
+            if !s.dead { if s.sh(e.ty()) == t::UNIT && !s.is_var(out) { s.must(out, e.ty()); } s.ret_(e); } else { s.coerce(e, out); }
+            s.p = past;
             if ends { let l = s.coro.none; s.bind(l); let div = s.div; s.unowing(|s| s.ready(STOP, None)); (s.dead, s.div) = (true, div); }
             Self::never()
         });

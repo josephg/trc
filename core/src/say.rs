@@ -29,6 +29,14 @@ impl Fx<'_> {
             _ => self.err("expected expression"),
         }
     }
+    /// The pattern at `start` of what has `n` fields from `fields` on does not name all, `named` tells which, and the cursor is at its end.
+    #[cold]
+    pub(super) fn unnamed_fields(&self, start: u32, fields: u32, n: u32, named: &dyn Fn(u32) -> bool) -> ! {
+        let g = self.g;
+        if self.g.tok(self.p) & 63 != k::RC { self.err("pattern does not mention all fields"); }
+        let hidden = (0..n).filter(|i| !named(*i)).all(|i| !self.sees_at(g.real(g.fields[(fields + i) as usize].vis & !LEAK), start));
+        fail(start, if hidden { "pattern requires `..` due to inaccessible fields" } else { "pattern does not mention all fields" })
+    }
     /// No type begins at the cursor.
     #[cold]
     pub(super) fn no_type(&self) -> ! {

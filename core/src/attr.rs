@@ -160,7 +160,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => g.tests.lock().unwrap().push((p, 4)),
         "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => { if n == "proc_macro_derive" { mac_name(g, p); } else if p + 1 != end { malformed(g, p, end); } g.tests.lock().unwrap().push((p, match n { "proc_macro" => 16, "proc_macro_attribute" => 32, _ => 48 })); }
         // Without `--test` these fns do not exist.
-        "test" | "bench" | "test_case" => *r |= OFF,
+        "test" | "bench" | "test_case" => { if !lib { on_item(g, p, end, n); } *r |= OFF }
         "no_mangle" | "export_name" | "link_section" if !lib && g.edition_of(p) >= "2024" && !(g.tok(p - 1) & 63 == k::LP && g.tok(p - 2) == kw(s::UNSAFE)) => fail(p, "unsafe attribute used without unsafe"),
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && called(g, p, end).is_none() && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => {
@@ -487,6 +487,12 @@ pub fn malformed(g: &G, p: u32, end: u32) {
     // Another one behind a value.
     if let Some(q) = (p + 3..end).find(|q| g.tok(*q - 1) == k::EQ && g.tok(*q) & 63 == k::STR && g.tok(*q + 1) & 63 == k::IDENT) { refuse(g, end, q, "attribute items not separated with `,`"); }
     refuse(g, end, p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
+/// `#[test]` cuts off an item, but nothing else: a field, a variant, an arm.
+#[cold]
+fn on_item(g: &G, p: u32, end: u32, n: &str) {
+    let q = crate::attrform::item(g, end);
+    if (g.tok(q) & 63 == k::IDENT || g.tok(q) == kw(s::UNDERSCORE)) && matches!(g.tok(q + 1) & 63, k::COLON | k::COMMA | k::LP | k::LC | k::RC | k::EQ | k::FATARROW | k::OR) { fail(p, format!("expected non-macro attribute, found attribute macro `{n}`")); }
+}
 /// What an attribute may be before.
 pub const PLACES: [&str; 14] = ["structs", "enums", "traits", "modules", "functions", "statics", "constants", "type aliases", "use statements", "unions", "macro defs", "impl blocks", "extern crates", "foreign modules"];
 pub const STRUCT: u32 = 1; pub const ENUM: u32 = 2; pub const TRAIT: u32 = 4; pub const MODULE: u32 = 8; pub const IMPL: u32 = 1 << 11; pub const STATIC: u32 = 32; pub const CONST: u32 = 64; pub const TYPE: u32 = 128; pub const UNIONS: u32 = 1 << 9; pub const MACRO: u32 = 1 << 10; pub const CRATE: u32 = 1 << 12;
@@ -703,8 +709,8 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
 fn link(g: &G, p: u32, end: u32) {
     // Many old crates have this one, which does nothing.
     if g.tok(p + 1) == k::EQ && str_bytes(g.lit(value(g, p, end)), 0)[..] == *b"dl" {
-        if !g.own(p) { return; }
-        fail(p, "valid forms for the attribute are `#[link(name = \"...\")]` and those with more arguments");
+        if g.own(p) { crate::fx::denied::found(g, p, crate::lint::l::ill_formed_attribute_input, "valid forms for the attribute are `#[link(name = \"...\")]` and those with more arguments"); }
+        return;
     }
     if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `link` attribute input"); }
     let (mut q, mut name, mut wasm, mut kind, mut on) = (p + 2, None, false, 0, true);
