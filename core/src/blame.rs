@@ -258,8 +258,8 @@ impl Maker<'_, '_> {
                 if n == NONE { continue; }
                 let root = self.root(n);
                 if !w.holds[root as usize] { continue; }
-                // It was read before.
-                if n != to && self.pointed(n) && self.copied(s, w, log, n, at, false) { continue; }
+                // It was read before; what borrows from there needs the pointer.
+                if n != to && !matches!(e.k, K::Lend | K::Bind) && self.pointed(n) && self.copied(s, w, log, n, at, false) { continue; }
                 let first = w.var[root as usize] == NONE;
                 // The parts of a value come one after the other.
                 self.mentioned(s, gr, w, log, root, at, n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))));
