@@ -354,6 +354,14 @@ impl<'a, 'g> Maker<'a, 'g> {
         if all { for i in (0..self.brief.len()).rev() { let x = self.brief[i]; self.push(tk, Do::Dead, x); } }
         for i in (n..self.scope.len()).rev() { let x = self.scope[i]; if all || !self.fx.tl.kept.contains(&x) { self.push(tk, Do::Dead, x); } }
     }
+    /// The values number `from` to `to` of `Trail::brief` end, the last one first.
+    fn brief_ends(&mut self, tk: u32, from: u32, to: u32) {
+        for i in (from..to).rev() {
+            let x = self.fx.tl.brief[i as usize];
+            self.brief.retain(|y| *y != x);
+            self.push(tk, Do::Dead, x);
+        }
+    }
     fn push(&mut self, tk: u32, what: Do, node: u32) {
         if self.notes && matches!(what, Do::Let | Do::Live) && self.nodes[node as usize].par == NONE && !self.scope.contains(&node) { self.scope.push(node); }
         if !self.dead { self.gr.sts.push(St { tk, what, node, clo: false, two: false }); }
@@ -532,9 +540,19 @@ impl<'a, 'g> Maker<'a, 'g> {
                 if e.x != 0 { self.leaves(tk, 0, true); }
                 self.dead = true;
             }
-            K::Dead if e.x != 0 => if self.notes {
-                for i in (n..e.ty).rev() { let x = self.fx.tl.brief[i as usize]; self.brief.retain(|y| *y != x); self.push(tk, Do::Dead, x); }
-            },
+            K::Dead if e.x != 0 => {
+                // Behind a condition it is on both ways.
+                let cond = self.cond.at == i && i != 0;
+                if !self.notes { self.cond.at += cond as u32; return; }
+                if !cond { return self.brief_ends(tk, n, e.ty); }
+                let c = self.ways(i);
+                let [yes, no] = [&c.yes, &c.no].map(|l| {
+                    self.next_from(l);
+                    self.brief_ends(tk, n, e.ty);
+                    if self.dead { vec![] } else { vec![self.cur] }
+                });
+                self.cond = Cond { yes, no, at: i + 1 };
+            }
             K::Dead => if self.notes {
                 let i = self.scope.partition_point(|x| *x < n);
                 self.leaves(tk, i, false);

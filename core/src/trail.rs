@@ -146,6 +146,8 @@ pub const LATE: u8 = 4;
 pub const GONE: u8 = 8;
 /// It is one of `Trail::brief`.
 pub const PASSING: u8 = 16;
+/// Of such a value while the trail is written: it has ended on all ways.
+const ENDED: u8 = 32;
 
 /// An operand of which nobody has said what is done with it.
 #[derive(Clone, Copy)]
@@ -326,9 +328,20 @@ impl Trail {
     /// The statement at `tk` ends, before which there were `from` of them.
     #[inline]
     pub fn passed(&mut self, from: &mut u32, tk: u32) {
-        let n = self.brief.len() as u32;
-        if n > *from { self.put(Dead, 1, tk, *from, n); }
-        *from = n;
+        if self.brief.len() as u32 > *from { self.over(*from, tk, true); }
+        *from = self.brief.len() as u32;
+    }
+    /// Those from number `from` on end at `tk`, but for what has ended. `all`: on all ways.
+    fn over(&mut self, mut from: u32, tk: u32, all: bool) {
+        let gone = |me: &Self, n: u32| me.nodes[n as usize].way & ENDED != 0;
+        if (from as usize..self.brief.len()).any(|i| gone(self, self.brief[i])) {
+            let l: Vec<u32> = self.brief[from as usize..].iter().copied().filter(|n| !gone(self, *n)).collect();
+            from = self.brief.len() as u32;
+            self.brief.extend(l);
+        }
+        let to = self.brief.len() as u32;
+        if all { for i in from..to { self.nodes[self.brief[i as usize] as usize].way |= ENDED; } }
+        if to > from { self.put(Dead, 1, tk, from, to); }
     }
     /// Can a lifetime be in it? Not in a number.
     fn carries(&self, n: u32) -> bool { self.nodes[n as usize].ty >= t::NPRIM }
@@ -403,6 +416,11 @@ impl Trail {
         let node = self.root(El::Temp, ty);
         self.give(node);
         self.pend = Some(Pend { tk, node, ty });
+    }
+    /// The value of `p`, a new one, was given to it last: it was not.
+    pub fn unsaid(&mut self, p: Option<Pend>) {
+        let root = p.and_then(|p| self.nodes.get(p.node as usize)).map(|x| x.root);
+        if self.l.last().is_some_and(|e| e.k == Give && Some(e.node) == root) { self.l.pop(); }
     }
     pub fn is_temp(&self, n: u32) -> bool { self.nodes[self.nodes[n as usize].root as usize].el == El::Temp }
     /// The pattern at the cursor is for a part of what the last one was for.
@@ -579,6 +597,15 @@ impl Fx<'_> {
         }
         true
     }
+    /// An expression ends at the cursor that lets go of its values before the statement does: a condition, an arm, an operand of `&&`. There were `from` values in
+    /// `Trail::brief` before it. `all`: on all ways.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_past(&mut self, from: u32, all: bool) {
+        if self.tl.brief.len() as u32 <= from { return; }
+        self.tl.flush();
+        self.tl.over(from, self.p.max(1) - 1, all);
+    }
     /// The value read last, a pointer to a pointer, becomes one of type `w` to what is behind that.
     fn tl_behind(&mut self, w: Ty) {
         let Some(v) = self.tl.nodes.get(self.tl.val as usize).map(|n| self.sh(n.ty)) else { return };
@@ -609,6 +636,8 @@ impl Fx<'_> {
         let Some(p) = self.tl.pend else { return };
         self.tl.take_as(if m { Mut } else { Ref });
         if m { if let Some(e) = self.tl.l.last_mut().filter(|e| e.k == Mut) { e.x = 1; } }
+        // What is dropped with the statement holds its borrows until then.
+        if !raw && self.tl.passes(p.node) && self.nd(self.tl.nodes[self.tl.nodes[p.node as usize].root as usize].ty) { self.tl.passing(p.node); }
         let t = self.sh(p.ty);
         if raw { self.tl.val = NONE; } else { let ty = self.ptr_to(t, if m { MUTREF } else { REF }); self.tl.point(p.node, p.tk, ty); }
     }

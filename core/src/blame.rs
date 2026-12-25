@@ -1,6 +1,6 @@
 //! Uses of places that are borrowed. For a body in danger (`loans.rs`) this writes the log of its graph: places, variables, loans, conflicts, and the relations of
 //! `regions.rs`. `solve` finds the conflicts that are errors in it; here they get their messages.
-use super::{borrowck::SHOW, graph::*, loans::*, regions::*, solve::{log::{Loan, Log, Region, Start, Var, BACKWARD, FORWARD, UNIVERSAL}, Rules}, trail::*, *};
+use super::{borrowck::{SHOW, TRAIL}, graph::*, loans::*, regions::*, solve::{log::{Loan, Log, Region, Start, Var, BACKWARD, FORWARD, UNIVERSAL}, Rules}, trail::*, *};
 
 /// A loan of the log: the event that makes it, its place, and whether it is for a change. `begins`: where that change begins, if later.
 struct Loaned { ev: u32, of: u32, change: bool, begins: u32, at: u32 }
@@ -72,6 +72,7 @@ impl Maker<'_, '_> {
         let (solver, log) = &mut *both;
         log.clear();
         self.write(s, gr, &mut w, log);
+        if self.g.bck >= TRAIL { for (a, l) in s.edges.iter().zip(1..) { eprintln!("  {l}: '{} : '{} {:?} at event {}", a.long, a.short, a.why, a.ev as i32); } for (n, l) in s.of.iter().enumerate() { if let Some(Some(l)) = l { eprintln!("  place {n} {} {:?}", self.name_of(n as u32), l.l); } } }
         if self.g.bck >= SHOW { for x in log.broken() { eprintln!("  BROKEN: {x}"); } }
         solver.solve(log, if self.g.nll { Rules::Nll } else { Rules::Polonius });
         if self.g.bck >= SHOW { eprintln!("  solved {} loans, {} conflicts, {} wrong", log.loans.len(), log.conflicts.len(), solver.guilty.len()); }

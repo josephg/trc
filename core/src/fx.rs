@@ -3499,7 +3499,7 @@ impl<'g> Fx<'g> {
         let r = self.coerce0(e, want);
         self.tl.co = co;
         if let (Some(a), Some(b)) = (was, self.tl.pend) { if a.tk == b.tk && a.node != b.node { let w = self.sh(want); if mods(w) != 0 { let m = self.der(w).0; self.tl_relent(m == MUTREF, m > MUTREF); } } }
-        if none && self.tl.pend.is_some_and(|p| self.tl.is_temp(p.node)) { self.tl.pend = None; }
+        if none && self.tl.pend.is_some_and(|p| self.tl.is_temp(p.node)) { let p = self.tl.pend.take(); self.tl.unsaid(p); }
         // By which steps it became the other type is for regions.rs.
         if none && self.tl.pend.is_none() { (self.tl.val, self.tl.val_tk) = val; }
         r
@@ -3979,7 +3979,9 @@ impl<'g> Fx<'g> {
                     let lab = if pr == 2 { self.unless(l) } else { self.when(l) };
                     if self.tl_on { self.tl.put(trail::K::Logic, pr as u8, self.p, 0, 0); }
                     let old = if DR { (std::mem::replace(&mut self.d.tail, m as u32), self.term(NONE)) } else { Default::default() };
+                    let b = self.tl.brief.len() as u32;
                     let mut r = self.binary1::<DR>(pr + 1, t::BOOL, ND);
+                    if self.tl_on { self.tl_past(b, true); }
                     if DR { (self.d.tail, self.d.term) = old; }
                     if DR && self.due() > m { r = self.rv(r); self.leave(m); }
                     if self.tl_on { self.tl.put(trail::K::LogicEnd, 0, self.p, 0, 0); }
@@ -6617,7 +6619,7 @@ impl<'g> Fx<'g> {
                 if self.t() == k::ANDAND { self.let_chain_on(start, false, m, vec![(f, self.d.scr)]) } else { f }
             }
         } else {
-            let m = self.due(); self.d.tail = m as u32; let old = self.term(NONE); let mut e = self.expr(t::BOOL, ND); self.d.term = old; if self.due() > m { e = self.rv(e); self.leave(m); } self.d.scr = m;
+            let m = self.due(); self.d.tail = m as u32; let (old, b) = (self.term(NONE), self.tl.brief.len() as u32); let mut e = self.expr(t::BOOL, ND); if self.tl_on { self.tl_past(b, true); } self.d.term = old; if self.due() > m { e = self.rv(e); self.leave(m); } self.d.scr = m;
             let f = self.unless(e);
             if self.tl_on && self.t() == k::ANDAND { self.tl.fails(self.p); }
             if self.t() == k::ANDAND { self.let_chain_on(start, false, m, vec![(f, m)]) } else { f }
@@ -6674,7 +6676,7 @@ impl<'g> Fx<'g> {
         while self.eat(k::ANDAND) {
             if self.eat(kw(s::LET)) { if !guard && self.g.edition_of(self.p - 1) < "2024" { fail(self.p - 1, "let chains are only allowed in Rust 2024 or later"); } let f = self.let_cond(); l.push((f, self.d.scr)); } else {
                 let n = self.due(); self.d.tail = n as u32;
-                let old = self.term(NONE); let mut e = self.binary(3, t::BOOL, ND); self.d.term = old;
+                let (old, b) = (self.term(NONE), self.tl.brief.len() as u32); let mut e = self.binary(3, t::BOOL, ND); if self.tl_on { self.tl_past(b, true); } self.d.term = old;
                 if self.due() > n { e = self.rv(e); self.leave(n); }
                 l.push((self.unless(e), n));
                 if self.tl_on { self.tl.fails(self.p); }
@@ -6735,8 +6737,10 @@ impl<'g> Fx<'g> {
             let at = self.p;
             self.p += 1;
             let mark = self.undo.len();
-            let live = !self.dead;
+            let (live, b) = (!self.dead, self.tl.brief.len() as u32);
             let f = self.cond();
+            let y24 = self.y24(self.p);
+            let b1 = if y24 { b } else { self.tl.brief.len() as u32 };
             if self.tl_on { self.tl.forks(trail::K::If, self.p); }
             if std::mem::take(&mut self.div) { div = div.or(Some(true)); }
             let scr = self.d.scr;
@@ -6749,6 +6753,7 @@ impl<'g> Fx<'g> {
             m.back = true;
             self.join(&mut m, e);
             self.leave(scr); self.exit_to(base);
+            if self.tl_on { self.tl_past(b1, !y24); }
             self.pop_scope(mark);
             if self.tl_on { ifs += 1; self.tl.put(trail::K::Arm, 0, self.p, 0, 0); }
             if !std::mem::take(&mut self.div) || !has_else { div = div.or(Some(false)); }
@@ -6767,14 +6772,17 @@ impl<'g> Fx<'g> {
             self.bind(f);
             if f != 0 && self.b.labels[f as usize].refs == 0 { self.dead = true; if live { self.dead_branch(); } }
             self.not_variant(f);
+            if self.tl_on && y24 { self.tl_past(b, true); }
             self.p += 1;
             if self.t() == kw(s::IF) { continue; }
             let (w, d) = self.mw(&m);
             self.d.ext = ext;
             self.next_branch(&m, 0);
+            let b = self.tl.brief.len() as u32;
             let e = self.body(w, d);
             m.back = true;
             self.join(&mut m, e);
+            if self.tl_on { self.tl_past(b, true); }
             self.leave(scr); self.exit_to(base);
             break;
         }
@@ -6947,11 +6955,13 @@ impl<'g> Fx<'g> {
             self.d.ext = ext;
             self.d.tail = self.due() as u32;
             self.next_branch(&m, 0);
+            let b = self.tl.brief.len() as u32;
             let v = if !blk { self.expr(w, d) } else if self.t() & 63 == k::LC { self.block(w, d) } else { self.primary(w, d) };
             all &= self.div;
             // Where `()` is wanted, `rustc` lets the arms have any type, if it is only one, and tells of the whole match then.
             if want == t::UNIT && (odd != NONE || !m.any && self.valued(v.ty())) { self.odd_arm(&mut odd, &mut lone, start, v); self.dead = true; } else { self.join(&mut m, v); }
             self.leave(base);
+            if self.tl_on { self.tl_past(b, true); }
             self.pop_scope(mark);
             if self.tl_on { self.tl.put(trail::K::Arm, 0, self.p, 0, 0); }
             if !self.eat(k::COMMA) && !blk && self.p != end && !(self.is_blocklike(start) && self.g.tok(self.p - 1) == k::RC) { self.err("expected `,` or `}`"); }
@@ -7026,7 +7036,7 @@ impl<'g> Fx<'g> {
     fn guard0(&mut self) -> u32 {
         let start = self.p;
         if self.eat(kw(s::LET)) { return self.let_chain(start, true); }
-        let m = self.due(); self.d.tail = m as u32; let old = self.term(NONE); let mut c = self.expr(t::BOOL, ND); self.d.term = old; if self.due() > m { c = self.rv(c); self.leave(m); }
+        let m = self.due(); self.d.tail = m as u32; let (old, b) = (self.term(NONE), self.tl.brief.len() as u32); let mut c = self.expr(t::BOOL, ND); if self.tl_on { self.tl_past(b, true); } self.d.term = old; if self.due() > m { c = self.rv(c); self.leave(m); }
         let f = self.unless(c);
         if self.t() == k::ANDAND { self.let_chain_on(start, true, m, vec![(f, m)]) } else { f }
     }
@@ -7155,6 +7165,7 @@ impl<'g> Fx<'g> {
             self.alias(cont, head);
             let m = self.due();
             self.cx.last_mut().unwrap().cond = true;
+            let b = self.tl.brief.len() as u32;
             let f = self.cond();
             if self.tl_on { self.tl.forks(trail::K::While, self.p); }
             self.cx.last_mut().unwrap().cond = false;
@@ -7164,6 +7175,7 @@ impl<'g> Fx<'g> {
             let e = self.body(t::UNIT, ND);
             self.coerce(e, t::UNIT);
             self.leave(scr); self.exit_to(m);
+            if self.tl_on { self.tl_past(b, false); }
             self.pop_scope(mark);
             if !self.dead { self.jmp(head); }
             self.exit_loop();
