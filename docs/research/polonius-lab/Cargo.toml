@@ -1,0 +1,22 @@
+[package]
+name = "polab"
+version = "0.0.0"
+edition = "2021"
+
+[[bin]]
+name = "polab"
+path = "src/main.rs"
+
+[profile.release]
+debug = 1
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+
+# For the fuzzer: cargo build --profile checked
+[profile.checked]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

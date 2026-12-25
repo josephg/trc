@@ -1,0 +1,198 @@
+//! Which bodies cannot have an error about lifetimes that come from outside, by a short look at their trail: nothing in them asks a lifetime of the signature to outlive
+//! another one or `'static`. A lifetime is asked for only by the result, by what is behind a `&mut` (or stands elsewhere where it is not covariant), by a type that is
+//! written in the body, and as `'static` by calls, fields and objects.
+use super::{graph::*, lifetimes::*, regions::*, trail::*, *};
+
+/// What is known of a type; above `COUNT` how many lifetimes it has.
+const SEEN: u32 = 1;
+pub(super) const LIVES: u32 = 2;
+/// There is an object in it, which lives for ever if nothing else is said.
+const OBJECT: u32 = 4;
+/// Parameters, associated types or closures: what lives in these is not said here.
+pub(super) const OPEN: u32 = 8;
+/// A pointer or an object in it binds lifetimes.
+pub(super) const MARKED: u32 = 16;
+/// A struct or enum in it says `'static` in its header: of a parameter, or in a `where`.
+const FOREVER: u32 = 32;
+/// All its lifetimes may be shortened, if it is known (`VARIES`).
+const SHRINKS: u32 = 64;
+const VARIES: u32 = 128;
+const COUNT: u32 = 8;
+/// What is only true of the type itself, not of one that it is in.
+const OWN: u32 = SHRINKS | VARIES;
+
+impl Maker<'_, '_> {
+    pub(super) fn about(&self, t: Ty) -> u32 {
+        if t == NONE || t & LOCAL != 0 { return SEEN | LIVES | OBJECT | OPEN | MARKED; }
+        if mods(t) != 0 {
+            let (k, to) = self.g.deref(t);
+            return (self.about(to) & !OWN) + if k <= MUTREF { 1 << COUNT } else { 0 } | if k <= MUTREF { LIVES } else { 0 };
+        }
+        let old = self.fx.tl.known.about.borrow().get(t as usize).copied().unwrap_or(0);
+        if old != 0 { return old; }
+        let o = self.g.opened(t);
+        let own = match self.g.tys[t as usize] { Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 }, Tk::FnPtr(_, m) if m != 0 => MARKED, Tk::Closure(..) | Tk::Param(_) | Tk::Proj(..) => OPEN, Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) if self.adt_forever(a) => FOREVER, _ => 0 };
+        let mut r = SEEN | own | if o.n != 0 { LIVES } else { 0 } | o.n << COUNT;
+        for t in o.parts { let x = self.about(t); r = r + (x >> COUNT << COUNT) | x & ((1 << COUNT) - 1) & !OWN; }
+        let mut l = self.fx.tl.known.about.borrow_mut();
+        if l.len() <= t as usize { l.resize(t as usize + 64, 0); }
+        l[t as usize] = r;
+        r
+    }
+    /// Is there a `'static` from token `q` up to the body?
+    fn head_forever(&self, mut q: u32) -> bool {
+        loop {
+            match self.g.tok(q) {
+                t if matches!(t & 63, k::LC | k::SEMI | k::EOF) => return false,
+                t if t == tok(k::LIFE, s::STATIC) => return true,
+                _ => q += 1,
+            }
+        }
+    }
+    fn adt_forever(&self, a: u32) -> bool {
+        let x = &self.g.adts[a as usize];
+        [x.lt, x.gt & !GC, x.wh].into_iter().any(|q| q != 0 && self.head_forever(q))
+    }
+    fn impl_forever(&mut self, i: u32) -> bool {
+        if let Some(r) = self.fx.tl.known.forever.get(&i) { return *r; }
+        let x = self.g.impl_at(i as usize);
+        let r = self.head_forever(x.ty_tok) || [x.lt, x.gt & !GC].into_iter().any(|q| q != 0 && self.head_forever(q));
+        self.fx.tl.known.forever.insert(i, r);
+        r
+    }
+    /// `G::life_slots`, which is asked for often.
+    pub(super) fn slots(&self, t: Ty) -> u32 { if t == NONE || t & LOCAL != 0 { return self.g.life_slots(t); } self.about(t) >> COUNT }
+    pub(super) fn lives_in(&self, n: u32) -> bool { if n == NONE { return false; } let t = self.ty(n); self.about(t) & LIVES != 0 }
+    /// Is there nothing to find in this body?
+    pub fn calm(&mut self) -> bool {
+        let g = self.g;
+        let fun = &g.fns[self.fx.cur as usize];
+        if self.fx.tl.clos != 0 || fun.opaques != 0 { return false; }
+        let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let some = params.iter().any(|t| self.about(*t) & LIVES != 0);
+        // Without lifetimes of its own nothing outside can be asked for.
+        let named = fun.gt != 0 || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) || fun.imp != 0 && g.impl_at(fun.imp as usize - 1).lt != 0;
+        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return !named || self.asks_nothing(false); }
+        let still = self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)));
+        still && self.asks_nothing(fun.np != 0)
+    }
+    /// Does the body put something with a lifetime into a parameter, or lend it to be changed? Then it has the lifetimes that the signature says, no shorter ones.
+    fn changes_params(&self) -> bool {
+        let l = &self.fx.tl.l;
+        let own = |mut n: u32| loop {
+            let x = &self.nodes[n as usize];
+            if x.par == NONE { return l.iter().any(|e| e.k == K::Param && e.node == n); }
+            // What is behind a pointer counts by the type of that.
+            if matches!(x.el, El::Deref | El::Over) && mods(self.ty(x.par)) != 0 { return false; }
+            n = x.par;
+        };
+        l.iter().any(|e| {
+            let n = match e.k { K::Set | K::Change | K::Mut => e.node, K::Bind if e.x & !OF_PARAM > 1 => e.ty, _ => return false };
+            self.lives_in(n) && own(n)
+        })
+    }
+    /// Is there only one lifetime, which nobody names?
+    fn lends_one(&mut self, fun: &Func, params: &[Ty]) -> bool {
+        let g = self.g;
+        let all = params.iter().chain([&fun.ret]).fold(0, |r, t| r | self.about(*t));
+        fun.np == 0 && !fun.forever && all & (OBJECT | FOREVER | OPEN) == 0 && params.iter().map(|t| self.slots(*t)).sum::<u32>() == 1
+            && fun.gt == 0 && !matches!(g.tok(fun.sig - 1), k::GT | k::SHR) && (fun.imp == 0 || g.impl_at(fun.imp as usize - 1).lt == 0 && self.about(fun.self_ty) & LIVES == 0)
+    }
+    /// Are the parameters covariant in all their lifetimes, and has the result none?
+    fn takes_only(&mut self, params: &[Ty], ret: Ty) -> bool {
+        self.about(ret) & LIVES == 0 && params.iter().all(|t| self.shrinks(*t))
+    }
+    /// May all lifetimes in the type be shortened?
+    pub(super) fn shrinks(&mut self, t: Ty) -> bool {
+        let old = self.about(t);
+        if old & LIVES == 0 { return true; }
+        if old & VARIES != 0 { return old & SHRINKS != 0; }
+        if mods(t) != 0 && t != NONE && t & LOCAL == 0 { let (k, to) = self.g.deref(t); if k != MUTREF { return self.shrinks(to); } return self.about(to) & LIVES == 0; }
+        let mut l = vec![];
+        self.variances(t, CO, &mut l);
+        let r = l.iter().all(|v| *v == CO);
+        if mods(t) == 0 { self.fx.tl.known.about.borrow_mut()[t as usize] |= VARIES | if r { SHRINKS } else { 0 }; }
+        r
+    }
+    /// Does all in the signature outlive whatever it may be asked to, except for `'static`?
+    fn settled(&mut self, sig: &Sig) -> bool {
+        let fun = &self.g.fns[self.fx.cur as usize];
+        let mut to = vec![false; sig.n as usize];
+        for x in &sig.ret.l { match slot(*x) { Slot::Region(x) if x < BOUND => to[x as usize] = true, Slot::Proj(_) => return false, _ => {} } }
+        for (p, t) in sig.params.iter().zip(self.g.tylist.slice(fun.params as usize, fun.nparams as usize)) {
+            let mut l = vec![];
+            self.variances(*t, CO, &mut l);
+            let own: Vec<u32> = p.l.iter().filter_map(|x| if let Slot::Region(x) = slot(*x) { Some(x) } else { None }).collect();
+            if own.len() != l.len() { return false; }
+            for (x, v) in own.iter().zip(l) { if v != CO && *x < BOUND { to[*x as usize] = true; } }
+        }
+        if to[0] { return false; }
+        let known = outlived(sig);
+        (1..sig.n).all(|b| !to[b as usize] || (1..sig.n).all(|a| a == b || known[a as usize][b as usize]) && (0..fun.np as u32).all(|i| self.lives(sig, &known, t::PARAM0 + i, b)))
+    }
+    /// Does the place `x`, of whose type `of` is known, ask for `'static`?
+    pub(super) fn place_asks(&self, x: &Place, of: u32) -> bool {
+        of & OBJECT != 0 || of & LIVES != 0 && match x.el { El::Static => true, El::Field(f) if f & PART == 0 => self.names_static(self.ty(x.par)), _ => false }
+    }
+    /// Does nothing in the body ask for `'static`, or for a lifetime by its name?
+    fn asks_nothing(&mut self, generic: bool) -> bool {
+        if self.asks { return false; }
+        let l = std::mem::take(&mut self.fx.tl.l);
+        let r = l.iter().all(|e| self.asks_not(e, generic));
+        self.fx.tl.l = l;
+        r
+    }
+    fn asks_not(&mut self, e: &Ev, generic: bool) -> bool {
+        match e.k {
+            K::Give if e.node != NONE && matches!(self.nodes[e.ty as usize].el, El::Temp) => { let t = self.ty(e.ty); self.slots(t) < 2 || !self.has_bounds(t) }
+            K::Told => !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE)),
+            K::Call => {
+                let c = self.fx.tl.calls[e.node as usize];
+                if c.said != 0 { return false; }
+                // Those of a trait may be known from a bound.
+                if c.f != NONE && self.g.fns[c.f as usize].of_trait().is_some_and(|t| self.g.traits[t as usize].lt != 0) { return false; }
+                if !generic && !self.lives_in(c.to) && !(c.args.0..c.args.1).any(|i| self.lives_in(self.fx.tl.args[i as usize])) { return true; }
+                c.f != NONE && self.fn_is_calm(c.f)
+            }
+            _ => true,
+        }
+    }
+    /// Does the struct or enum have a `'static` in its fields?
+    fn names_static(&self, t: Ty) -> bool { t != NONE && mods(t) == 0 && self.g.adt(t).is_some_and(|a| a.forever) }
+    /// Does fn `f` ask nothing of its arguments but that they live as long as it says?
+    pub(super) fn fn_is_calm(&mut self, f: u32) -> bool {
+        if let Some(r) = self.fx.tl.known.calm.get(&f) { return *r; }
+        let little = self.says_little(f);
+        let r = little && self.g.bck < borrowck::SHOW || self.fx.known_sig(f).is_none_or(|s| {
+            let fun = &self.g.fns[f as usize];
+            let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
+            let own = |b: &Bound| if b.tr & BIND != 0 { b.tr != BIND | self.g.traits[FNONCE as usize].t0 } else { !(FNONCE..=FN).contains(&b.tr) && self.g.traits[b.tr as usize].np > 1 };
+            !s.params.iter().any(|p| p.l.contains(&STATIC)) && !s.outlives.iter().any(|x| x.1 == STATIC) && !s.types.iter().any(|x| x.1 == STATIC && x.0 != NONE) && (!s.ret.l.contains(&STATIC) || self.takes_only(&[fun.ret], t::UNIT)) && !bounds.iter().any(own)
+        });
+        if little && !r { eprintln!("WRONG: calm: fn {} asks for something", self.g.name(self.g.fns[f as usize].name)); }
+        self.fx.tl.known.calm.insert(f, r);
+        r
+    }
+    /// Does fn `f` ask that something lives for ever?
+    pub(super) fn asks_ever(&mut self, f: u32) -> bool {
+        if let Some(r) = self.fx.tl.known.ever.get(&f) { return *r; }
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
+        let r = bounds.iter().any(|b| b.tr & BIND == 0 && self.fx.trait_lives(b.tr, 0) == 1)
+            || !self.says_little(f) && self.fx.known_sig(f).is_none_or(|s| s.params.iter().any(|p| p.l.contains(&STATIC)) || s.outlives.iter().chain(&s.types).any(|x| x.1 == STATIC));
+        self.fx.tl.known.ever.insert(f, r);
+        r
+    }
+    /// The same without a look at the lifetimes of the signature: no `'static` stands there, nor in what it uses.
+    fn says_little(&mut self, f: u32) -> bool {
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        if fun.forever || fun.self_ty != NONE && self.about(fun.self_ty) & (LIVES | OBJECT | FOREVER) != 0 { return false; }
+        if fun.imp != 0 && self.impl_forever(fun.imp - 1) { return false; }
+        let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        if params.iter().chain([&fun.ret]).any(|t| self.about(*t) & (OBJECT | FOREVER) != 0) { return false; }
+        if fun.of_trait().is_some_and(|t| self.fx.trait_lives(t, 0) == 1) { return false; }
+        g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().all(|b| if b.tr & BIND != 0 { b.tr == BIND | g.traits[FNONCE as usize].t0 } else { (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 && self.fx.trait_lives(b.tr, 0) != 1 })
+    }
+}

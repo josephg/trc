@@ -87,6 +87,7 @@ static HEAP: heap::Global = heap::Global;
 fn main() {
     #[cfg(target_os = "linux")]
     util::no_page();
+    util::strict();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
@@ -353,7 +354,7 @@ fn derives(g: &'static G) {
                 let r = ty | REF << 24;
                 let lt = |l: La| g.adts[g.lang[l as usize] as usize].ty;
                 let (ps, ret) = match lang { La::DEFAULT => (vec![], ty), La::HASH => (vec![r, (t::PARAM0 + a.np) | MUTREF << 24], t::UNIT), La::DEBUG => (vec![r, lt(La::FORMATTER) | MUTREF << 24], g.intern_app(g.lang[La::RESULT as usize], &[t::UNIT, lt(La::FMT_ERROR)])), _ => (vec![r, r], if lang == La::EQ { t::BOOL } else { let o = g.adts[g.lang[La::ORDERING as usize] as usize].ty; if lang == La::ORD { o } else { g.intern_app(g.lang[La::OPTION as usize], &[o]) } }) };
-                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, nib: 0, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, win: false, track: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: dconst, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 };
+                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, nib: 0, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, win: false, track: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: dconst, anon: false, opaques: 0, imp: 0, forever: false, still: false, gives: false, intr: 0, inl: 0, vis: 0 };
                 items[0] = mkdef(d::FN, g.fns.push(f));
             }
             let head = HEAD | g.head(ty);
@@ -797,7 +798,7 @@ fn builtin(g: &G) {
     g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
     let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false, al: 0 }));
     g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
-    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, nib: 0, np: 1, has_self: true, sized: true, cabi: false, win: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: false, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 }));
+    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, nib: 0, np: 1, has_self: true, sized: true, cabi: false, win: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: false, track: false, anon: false, opaques: 0, imp: 0, forever: false, still: false, gives: false, intr: 0, inl: 0, vis: 0 }));
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
     for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, sized: false, ..g.fns[FCLONE as usize] }); }
     g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
@@ -866,6 +867,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         old: Phase::new(pre::Old::default()),
         libopt: o.libopt,
         bck: if making { 0 } else { o.bck },
+        nll: o.nll,
         ub: if making { !o.bare } else { o.asserts && !o.routines },
         opt: if making { opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt } } else { o.opt },
         short: if o.opt.has(opt::INLINE) && !o.bin.is_empty() { 8 * o.opt.limit } else { 0 },
@@ -957,6 +959,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         imports: VArr::new(cap),
         steps: VArr::new(cap),
         impls: VArr::new(cap),
+        lib_impls: VArr::new(cap),
         assoc: VArr::new(cap),
         names: Phase::new(Names::new()),
         patsym: VArr::new(cap),
@@ -1056,7 +1059,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         let foreign = pm::enter(g, &procs);
         if *g.mac.procs { g.note_foreign(); }
         let n = |l: usize| l as u32;
-        *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), bounds: n(g.bounds.len()), macs: n(g.mac.list.len()), objs: n(g.objs.len()).max(1), insts: n(g.insts.len()), clos: n(g.clos.len()), kinsts: n(g.kinsts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: base.as_ref().is_some_and(|b| b.drops()) };
+        *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), impls: n(g.lib_impls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), bounds: n(g.bounds.len()), macs: n(g.mac.list.len()), objs: n(g.objs.len()).max(1), insts: n(g.insts.len()), clos: n(g.clos.len()), kinsts: n(g.kinsts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: base.as_ref().is_some_and(|b| b.drops()) };
         g.old.get_mut().making = making; if making { g.old.get_mut().modules = u32::MAX; }
         // No code of an image fits if the program is made otherwise.
         let bare = base.as_ref().is_some_and(|b| b.bare());
@@ -1081,6 +1084,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if !o.lib && g.unwind { if let Some(c) = g.crates.iter().rev().take_while(|c| c.name != "std").find(|c| c.has("panic=\"abort\"")) { fail(0, format!("the crate `{}` requires panic strategy `abort` which is incompatible with this crate's strategy of `unwind`", c.name)); } }
         if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, !g.opt.has(opt::WRAP) && !making, g.ub && !making, g.unwind, &o.features)); }
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs: cfgs.iter().flat_map(|c| [c, "\0"]).collect::<String>().leak(), remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0, named: "", limit: 0 });
+        if !making { let l = g.crates.iter().filter(|c| c.root != root && !g.in_lib(c.root) && c.has("ub_checks") != g.ub).map(|c| c.root).collect(); g.old.get_mut().odd = l; }
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());
         for (p, m) in procs.iter().zip(foreign) { 

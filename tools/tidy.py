@@ -22,6 +22,7 @@ KEEP = ("fdc9bf8b83c8",)  # tools/creep.sh compares with it
 SOURCE = {"baseline", "bench", "core", "docs", "experiments", "tests", "tools", "target", ".cargo", ".gitignore", "README.md", "CLAUDE.md"}
 COMPILER = re.compile(r"derust-[0-9a-f]{7,12}")
 BUILD = re.compile(r"[0-9a-f]{12}(-pgo[-0-9a-zA-Z.,+=]*)?")
+PGO = re.compile(r"[0-9a-f]{12}-[0-9a-f]{8}")
 IMAGE = re.compile(r"derust-(core|std)-[0-9a-f]{16}-[-a-z0-9_]+(\.img)?")
 
 
@@ -92,6 +93,10 @@ class Tidy:
                     found.append(path)
         return found
 
+    def profiles(self):
+        """Where tools/pgo.sh worked for tools/leaf.sh and was killed, or did not clean up yet. The logs beside these folders stay."""
+        return [path for name, path in self.old("builds/work-pgo") if PGO.fullmatch(name) and os.path.isdir(path)]
+
     def checks(self):
         """What cargo built in the copies of the source that the checks run in."""
         found = []
@@ -113,7 +118,7 @@ def remove(path):
 def tidy(args):
     work = Tidy(args.hours)
     temporary = work.temporary()
-    kinds = {"compilers": work.compilers(), "builds": work.builds(), "builds in copies": work.checks(), "temporary files and folders": [path for _, path in temporary]}
+    kinds = {"compilers": work.compilers(), "builds": work.builds(), "folders of builds with profiles": work.profiles(), "builds in copies": work.checks(), "temporary files and folders": [path for _, path in temporary]}
     for kind, paths in kinds.items():
         print(f"{len(paths):4} {kind}")
     for size, path in temporary[:SHOWN]:

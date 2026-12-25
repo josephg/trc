@@ -3,7 +3,7 @@
 //! gets to. A program has the same bytes with that code and without (`--no-precompiled`): what the image made has to be found again by whoever would make it here,
 //! which is what the table `keys` is for. Design: docs/design/precompiled.md.
 use crate::{cg::Reloc, glob::*, util::*};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{atomic::{AtomicPtr, AtomicU32, Ordering::*}, Mutex};
 
 /// Why a program cannot use the code of an instance (`Instance::depth` of those of the image), as far as `Old::mask` has the bit: it could not be made | the program
@@ -46,6 +46,10 @@ impl Old {
 #[derive(Default)]
 pub struct Old {
     pub mask: AtomicU32,
+    /// The crates, by their roots, that are without the checks of `ub_checks()` if the program has them, or have them if it does not: none in nearly all programs.
+    pub odd: Vec<u32>,
+    /// With such crates, of an instance of the library's code the one for their code: from the first to the second, and the second ones.
+    second: Mutex<(HashMap<u32, u32>, HashSet<u32>)>,
     /// Of all of them.
     keys: &'static [[u32; 5]],
     /// The images with code, from the lowest on: core, and of the real library alloc and std.
@@ -77,7 +81,7 @@ fn hash(k: &Key) -> usize { let h = mix((k[0] as u64) << 32 | k[1] as u64, 0x9E3
 
 thread_local! { /** The body of an image that is being read, + 1, or 0, and how many objects, closures and constants it has made. Each by itself: without messages for panics there are fewer objects. */ static READ: std::cell::Cell<(u32, [u32; 3])> = const { std::cell::Cell::new((0, [0; 3])) }; }
 thread_local! { static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-/// Is the code that is being made without the checks of `ub_checks()` because it is the library's own?
+/// Is the code that is being made without the checks of `ub_checks()` because it is the library's own, or that of a crate without them? In a program without them: is it that of a crate with them?
 pub fn quiet() -> bool { QUIET.get() }
 pub fn loud() { QUIET.set(false); }
 impl G {
@@ -176,9 +180,37 @@ impl G {
     }
     /// Instance `i` is to be made: is it the library's own code? That calls what is without checks of `ub_checks()`, and has none.
     pub fn whose(&self, i: u32) {
-        QUIET.set(if self.old.making { self.old.phase.load(Relaxed) != 1 } else {
+        QUIET.set(if self.old.making { self.ub && self.old.phase.load(Relaxed) != 1 } else {
+            let odd = !self.old.odd.is_empty() && self.odd_inst(i);
+            if !self.ub { return QUIET.set(odd); }
             let o = if self.old.some.load(Acquire) { self.old.again.lock().unwrap().1.get(&i).copied().unwrap_or(i) } else { i };
-            o < self.base.insts && self.insts[o as usize].depth & STRICT == 0 });
+            o < self.base.insts && self.insts[o as usize].depth & STRICT == 0 || odd });
+    }
+    /// The fn that instance `f` is of, or that its closure is in.
+    fn fn_behind(&self, f: u32) -> Option<&Func> { let f = if f & CLOF != 0 { self.clos[(f & !CLOF) as usize].own } else { f }; if f == NOWN || f < NBF { None } else { Some(&self.fns[f as usize]) } }
+    /// Is `f` of a crate that differs from the program in the checks of `ub_checks()`? As in rustc, only the plain fns of a crate have them if the program has none. Nothing for the library.
+    #[cold]
+    #[inline(never)]
+    pub fn is_odd(&self, f: u32) -> Option<bool> {
+        let x = self.fn_behind(f)?;
+        if self.in_lib(x.module) { return None; }
+        Some(self.old.odd.contains(&self.crate_of(x.module)) && (self.ub || x.np == 0 && x.inl & crate::inline::HINT_ == 0))
+    }
+    #[cold]
+    #[inline(never)]
+    fn odd_inst(&self, i: u32) -> bool { self.is_odd(self.insts[i as usize].f) == Some(true) || self.old.second.lock().unwrap().1.contains(&i) }
+    /// In place of `i`, the one that code of such a crate calls. What the image has is without the checks, or there twice.
+    #[cold]
+    #[inline(never)]
+    pub fn odd_one(&self, i: u32, depth: u32) -> u32 {
+        let x = self.insts[i as usize];
+        if self.ub && i < self.base.insts || !self.fn_behind(x.f).is_some_and(|f| self.in_lib(f.module) && (f.np != 0 || f.inl & crate::inline::HINT_ != 0)) { return i; }
+        let mut l = self.old.second.lock().unwrap();
+        if let Some(j) = l.0.get(&i) { return *j; }
+        // Another worker that takes it at once waits for the lock in `whose`.
+        let j = self.push_inst(x.f, x.args, depth);
+        l.0.insert(i, j); l.1.insert(j);
+        j
     }
     /// If there are two of `i`, the one for the code that is being made.
     #[cold]

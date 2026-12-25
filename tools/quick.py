@@ -21,6 +21,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import check
@@ -85,9 +86,13 @@ class Setup:
 
     def shell(self, command, seconds=STEP_SECONDS, **more):
         environment = dict(self.environment, **more)
-        return subprocess.run(["bash", "-c", command], env=environment, timeout=seconds,
-                              stdin=subprocess.DEVNULL,  # `-` reads all of it
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        # From a file, as the names of many changed tests are too long for one argument: Linux allows 128 KB.
+        with tempfile.NamedTemporaryFile("w", dir=self.environment["TMPDIR"], prefix="step-", suffix=".sh") as script:
+            script.write(command + "\n")
+            script.flush()
+            return subprocess.run(["bash", script.name], env=environment, timeout=seconds,
+                                  stdin=subprocess.DEVNULL,  # `-` reads all of it
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
     def build(self):
         if not os.path.exists("target/bench"):
@@ -196,9 +201,11 @@ def run_step(setup, step):
     """(name, passed, seconds, output)"""
     name, command, environment = step
     started = time.time()
+    file = os.path.abspath(f"target/crashes-{name}")
     try:
-        done = setup.shell(command, **environment)
-        passed, output = done.returncode == 0, done.stdout
+        done = setup.shell(command, **{"DERUST_STRICT": file, **environment})
+        crashed = check.crashes(file)
+        passed, output = done.returncode == 0 and not crashed, crashed + done.stdout
     except subprocess.TimeoutExpired:
         passed, output = False, f"no end after {STEP_SECONDS} s"
     return name, passed, time.time() - started, output

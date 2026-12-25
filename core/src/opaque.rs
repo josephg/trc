@@ -37,6 +37,7 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn impl_ty(&mut self, start: u32) -> Ty {
+        if self.slo.rec.is_some() { return self.impl_known(start); }
         let at = self.impls;
         if at == 0 { fail(start, "`impl Trait` is not allowed here"); }
         if at & NEST != 0 { fail(start, "nested `impl Trait` is not allowed"); }
@@ -88,7 +89,8 @@ impl Fx<'_> {
         me
     }
     /// The associated type that the `impl` at `start`, in the result of a fn of trait `t`, stands for.
-    fn rets(&self, t: u32, start: u32) -> u32 { let g = self.g; let t = &g.traits[t as usize]; (t.t0..t.t0 + t.nt).find(|i| { let x = &g.atys[*i as usize]; x.name == s::IMPL && x.tok == start }).unwrap() }
+    pub(super) fn rets(&self, t: u32, start: u32) -> u32 { self.ret_at(t, start).unwrap() }
+    pub(super) fn ret_at(&self, t: u32, start: u32) -> Option<u32> { let g = self.g; let t = &g.traits[t as usize]; (t.t0..t.t0 + t.nt).find(|i| { let x = &g.atys[*i as usize]; x.name == s::IMPL && x.tok == start }) }
     /// The associated type for what is at `start` in the result of the fn whose signature is read, and it with the parameters in scope.
     fn ret_ty(&mut self, start: u32) -> (u32, Ty) {
         let g = self.g;

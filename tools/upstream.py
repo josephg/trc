@@ -21,6 +21,7 @@ Every program and compiler runs with limits of time and file size, in an own dir
 import argparse, collections, glob, json, multiprocessing, os, re, shutil, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import upstream_features as uf
+os.environ.setdefault('DERUST_STRICT', '1') # a crash that is caught is a crash
 os.environ['RUSTC_BOOTSTRAP'] = '1' # as compiletest does
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -82,12 +83,15 @@ def flags(t):
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
+        elif x == '-Zpolonius=legacy': t.skip = 'the first Polonius'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x) or x == '-Cpanic=unwind' and unwinds(): out.append(x)
         elif x.startswith('-Cpanic') and x[8:] not in ('=unwind', '=immediate-abort'): out.append(x) # a wrong one
         elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
         elif not FLAG_OK.fullmatch(x): t.skip = 'flag ' + re.split('[=: ]', x)[0]
     # Unlike ours, rustc has assertions and checks off when it optimises.
     if any(re.fullmatch('-O|-Copt-level=[123sz]', x) for x in ' '.join(l).replace('-C ', '-C').split()): out.insert(0, '-Cdebug-assertions=off')
+    # The verdicts of rustc 1.100 are those of NLL, unless the test asks for more; ours are those of Polonius.
+    if not re.search(r'-Z ?polonius(?!=off)', ' '.join(l)): out.append('-Cborrowck=nll')
     if t.rev: out += ['--cfg', t.rev.replace('-', '_')]
     return out
 

@@ -15,7 +15,8 @@ before it is on the list, unless it mends silent wrong code.
 your turn; its end wakes you. Put what belongs together into one job: each end of a job costs a turn.
 
 **Tests.** Every bug that rustc's tests do not catch gets a small test of our own that fails without the fix, also if a
-fuzzer found it. Slow compilation gets a test with a limit.
+fuzzer found it. Slow compilation gets a test with a limit. All test tools set `DERUST_STRICT`: a crash of the compiler then ends it
+with code 70, also one that it would catch and hide. Set it to 1 when you start the compiler by hand for a test.
 
 **Order.** Silent wrong code first, then valid programs that are rejected or crash, then wrong programs that are accepted.
 

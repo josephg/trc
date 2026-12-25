@@ -23,7 +23,7 @@ const LONG: usize = 1 << 24;
 
 /// Lengths of the tables, and of the source, when the crate being compiled begins: what is below belongs to the compiler or to crates it depends on.
 #[derive(Clone, Copy, Default)]
-pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub insts: u32, pub clos: u32, pub kinsts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
+pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub impls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub insts: u32, pub clos: u32, pub kinsts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, /* one behind the other, each with a 0 after it */ pub cfgs: &'static str, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)>, /* see `mac::FEATS`; known when its image is made */ pub feats: u64, /* the names of all its features */ pub named: &'static str, /* `#![recursion_limit]`, also then */ pub limit: u32 }
@@ -125,11 +125,11 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
     vec![t(&g.modules, g.modules.len()), t(&g.globs, g.globs.len()), t(&g.adts, g.adts.len()), t(&g.variants, g.variants.len()), t(&g.fields, g.fields.len()), t(&g.fns, g.fns.len()), t(&g.consts, g.consts.len()),
         t(&g.aliases, g.aliases.len()), t(&g.traits, g.traits.len()), t(&g.atys, g.atys.len()), t(&g.titems, g.titems.len()), t(&g.timpls, g.timpls.len()), t(&g.iitems, g.iitems.len()), t(&g.bounds, g.bounds.len()), t(&g.cands, g.cands.len()),
         t(&g.tys, nt), t(&g.tylist, g.tylist.len()), t(&g.gp, nt), t(&g.lay, nt), t(&g.appoff, nt), t(&g.offs, g.offs.len()), t(&g.lxi, nt), t(&g.lxs, g.lxs.len()), t(&g.shapes, g.shapes.len()), t(&g.clos, g.clos.len()), t(&g.mac.defs, g.mac.defs.len()), t(&g.mac.scopes, g.mac.scopes.len()),
-        t(&g.tsym, nsym), t(&g.patsym, nsym), t(&g.syms.names, nsym), t(&g.mac.paths, nsym), t(&g.insts, old(g.insts.len(), g.base.insts)), t(&g.pbatch, old(g.pbatch.len(), g.base.insts)), t(&g.kinsts, old(g.kinsts.len(), g.base.kinsts))]
+        t(&g.tsym, nsym), t(&g.patsym, nsym), t(&g.syms.names, nsym), t(&g.mac.paths, nsym), t(&g.insts, old(g.insts.len(), g.base.insts)), t(&g.pbatch, old(g.pbatch.len(), g.base.insts)), t(&g.kinsts, old(g.kinsts.len(), g.base.kinsts)), t(&g.lib_impls, g.lib_impls.len())]
 }
-const NAMES: [&str; 38] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "insts", "pbatch", "kinsts", "text", "tokens", "side", "marks"];
+const NAMES: [&str; 39] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "insts", "pbatch", "kinsts", "impls", "text", "tokens", "side", "marks"];
 /// Behind the tables: text, tokens, their side words, `Syms::blocks`.
-const TEXT: usize = 34;
+const TEXT: usize = 35;
 /// `Syms::names`, which the lexer adds to, and `G::patsym`, whose marks it reads.
 const SYMS: usize = 29; const MARKS: usize = 28;
 /// `Syms::blocks`.
@@ -221,9 +221,10 @@ fn no_holes(g: &G) {
     } })* } }
     rows! {
         Module { block veiled bare name tok parent globs open }
-        Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh b0 nb drop vis }
+        Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh b0 nb forever drop vis }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self sized cabi win vari unsaf asyn inner konst track anon opaques intr inl gives vis feat }
+        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives vis feat }
+        Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
         Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad }
@@ -241,7 +242,7 @@ fn no_holes(g: &G) {
     }
     let b = &*g.base;
     clear(&g.fns, b.fns); clear(&g.consts, b.consts); clear(&g.adts, b.adts); clear(&g.aliases, b.aliases); clear(&g.traits, b.traits); clear(&g.timpls, b.timpls); clear(&g.atys, b.atys);
-    clear(&g.modules, 0); clear(&g.variants, 0); clear(&g.clos, b.clos); clear(&g.mac.defs, 0); clear(&g.kinsts, b.kinsts);
+    clear(&g.modules, 0); clear(&g.variants, 0); clear(&g.clos, b.clos); clear(&g.mac.defs, 0); clear(&g.kinsts, b.kinsts); clear(&g.lib_impls, b.impls);
 }
 /// What of `l` is in no section of the images below, `old`, and what is there but differs.
 fn news<'a>(mut old: Vec<(Sec, &[u8])>, l: Vec<(u32, usize, &'a [u8])>, threads: usize) -> (Vec<(u32, usize, &'a [u8])>, Vec<(u32, usize, &'a [u8])>) {
@@ -289,6 +290,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() { let mut d = unsafe { (*g.mac.list.read(i as u32)).def() }; d.items |= g.mac.makes(d.name); d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO); g.mac.defs.push(d); }
     plain(unsafe { std::slice::from_raw_parts_mut(g.tys.raw().add(g.base.tys as usize) as *mut Tk, g.tys.len() - g.base.tys as usize) });
+    if g.lib_impls.len() == g.base.impls as usize { g.lib_impls.extend(g.impls.slice(0, g.impls.len())); }
     if exact { no_holes(g); }
     // Nobody uses the real std without what is below it: with all in one file, there are few mappings to make and few ends of pages to copy.
     let whole = g.old.making && base.is_some() && g.crates.last().unwrap().name == "std";
@@ -674,9 +676,14 @@ impl Image {
         // By position: expansions are behind all text.
         let log = g.mac.logs.get_mut();
         for m in &row { log.push(m.info.log.split_at(m.info.log.partition_point(|x| x.0 < X0))); }
+        // The same for these, so that they need no sorting in each program.
+        let halves: Vec<_> = row.iter().map(|m| { let l = m.info.made.as_chunks::<2>().0; l.split_at(l.partition_point(|x| x[0].0 < X0)) }).collect();
+        let made = g.mac.made.get_mut();
+        made.reserve(halves.iter().map(|h| h.0.len() + h.1.len()).sum::<usize>() + 64);
+        for l in halves.iter().map(|h| h.0).chain(halves.iter().map(|h| h.1)) { made.extend(l.iter().map(|x| (x[0].0, x[0].1, x[1].0))); }
+        debug_assert!(made.is_sorted(), "each program would sort these again");
         for m in row {
             let i = &m.info;
-            g.mac.made.get_mut().extend(i.made.chunks(2).map(|x| (x[0].0, x[0].1, x[1].0)));
             exports.extend(i.exports);
             g.firsts.lock().unwrap().extend(i.early);
             g.mac.renamed.get_mut().extend(i.renamed);
