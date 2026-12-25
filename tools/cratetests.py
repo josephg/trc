@@ -285,8 +285,8 @@ class Project:
         except subprocess.TimeoutExpired:
             return {}, "no end", ""
         found = {k: v for k, v in OUTCOME.findall(done.stdout) if v != "ignored" and " - compile fail" not in k}
-        if done.returncode not in (0, 101):
-            sys.exit(f"cratetests.py: cannot run rustdoc for {self.crate}: exit {done.returncode}: {done.stderr[-500:]}")
+        if done.stderr.startswith("bwrap:"):
+            sys.exit(f"cratetests.py: cannot run rustdoc for {self.crate}: {done.stderr[-500:]}")
         return found, done.returncode, done.stdout[-3000:] + done.stderr[-3000:]
 
     def build_for_documentation(self):
