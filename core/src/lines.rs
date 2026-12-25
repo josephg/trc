@@ -630,6 +630,7 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
         if let Some(s) = share.all.last() { w.stop(s.end); }
         Mutex::new(w.share)
     });
+    crate::subt("  made");
     // The numbers in the program of the files and callees that each share names, and each image: in the order in which the program needs them, since an image does not have
     // them in the same order each time.
     let (mut files, mut callees) = (Numbers::new(), Numbers::new());
@@ -651,6 +652,7 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
         [s.files.all.iter().map(|f| files.of(*f)).collect(), s.fns.all.iter().map(|c| callees.of(*c)).collect()]
     }).collect();
     let callees = callees.all;
+    crate::subt("  numbered");
     // The unit begins with the names of the callees, at which the entries behind them point.
     let root = *g.crates.last().map(|c| &c.tok).unwrap();
     let here = std::env::current_dir().map_or(String::new(), |p| g.shown_path(&p.to_string_lossy(), root));
@@ -670,6 +672,7 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
         let mut from = 0;
         for e in ends { places.push((unit.len() + names.len()) as u32); names.push(NAMED); names.extend(&text[from..*e as usize]); /* DW_INL_inlined */ names.extend([0, 1]); from = *e as usize; }
     }
+    crate::subt("  names");
     // Of `.debug_line`: version, length of what follows up to the program, shortest instruction, operations in one, every row begins a statement, then what opcodes mean.
     let mut head = vec![0; 4];
     head.extend(VERSION.to_le_bytes()); head.extend([0; 4]);
@@ -680,6 +683,7 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
     for (path, q) in g.files.named(&files.all) { text(&mut head, &g.shown_path(path, q)); head.extend([0; 3]); }
     head.push(0);
     let len = (head.len() - 10) as u32; head[6..10].copy_from_slice(&len.to_le_bytes());
+    crate::subt("  files");
     let done = par::map(threads, shares.len(), |_| (), |_, i| {
         let s = &mut *shares[i].lock().unwrap();
         let [files, fns] = &numbers[i];
@@ -699,6 +703,7 @@ pub fn tables<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], bases: &[usize], symb
         }
         (std::mem::take(&mut s.info), std::mem::take(&mut s.line))
     });
+    crate::subt("  filled in");
     let (mut info, mut line) = (vec![unit], vec![head]);
     info.push(names);
     for (i, l) in done { info.push(i); line.push(l); }
