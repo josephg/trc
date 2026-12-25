@@ -50,7 +50,7 @@ impl Fx<'_> {
 }
 
 impl Maker<'_, '_> {
-    fn word(&self, tk: u32) -> String {
+    pub(super) fn word(&self, tk: u32) -> String {
         let t = self.g.tok(tk);
         if matches!(t & 63, k::NTO | k::NTC | k::EOF) { "part of a macro".into() } else { self.g.tok_text(t) }
     }

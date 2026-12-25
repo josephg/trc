@@ -89,7 +89,7 @@ impl Maker<'_, '_> {
         let text = |i: u32| {
             let Some(e) = l.get(i as usize) else { return "-".to_string() };
             let q = self.g.written(e.tk);
-            format!("{:?} `{}`", e.k, (q.max(4) - 4..q + 8).map(|q| self.g.tok_text(self.g.tok(q))).collect::<Vec<_>>().join(" ").replace('\n', " "))
+            format!("{:?} `{}`", e.k, (q.max(4) - 4..q + 8).map(|q| self.word(q)).collect::<Vec<_>>().join(" ").replace('\n', " "))
         };
         for (i, c) in self.look.danger.iter().zip(&self.look.cause).take(3) { eprintln!("  WHY {} | {} | {} | {}", self.g.tyname(self.ty(l[*i as usize].node)), text(*i), text(c.0), text(c.1)); }
     }

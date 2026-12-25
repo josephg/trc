@@ -332,11 +332,37 @@ impl Fx<'_> {
         r.map(|r| (r, after))
     }
     fn prom_mac(&mut self, q: u32) -> Option<u32> { self.in_mac(q, |s, a, e| s.prom_expr(a).filter(|r| *r == e)).map(|r| r.1) }
+    /// A closure that captures nothing is a constant.
+    #[cold]
+    fn prom_closure(&mut self, q: u32) -> Option<u32> {
+        let g = self.g;
+        let after = |q: u32| q + if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) { g.tok(q) >> 6 } else { 0 } + 1;
+        let from = q + (g.tok(q) == kw(s::MOVE)) as u32;
+        let mut e = from + 1;
+        if g.tok(from) == k::OR { while g.tok(e) != k::OR { if g.tok(e) & 63 == k::EOF { return None; } e = after(e); } e += 1; }
+        let params = from..e;
+        while !matches!(g.tok(e) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::NTC | k::EOF) { e = if g.tok(e) == k::PATH && g.tok(e + 1) == k::LT { g.skip_angles(e + 1) } else { after(e) }; }
+        let own = |n: u32| params.clone().any(|q| g.tok(q) == tok(k::IDENT, n));
+        // A name in a text with `{name}` counts, too.
+        let taken = |s: &Self, q: u32| match g.tok(q) & 63 {
+            k::IDENT | k::KW => { let n = g.tok(q) >> 6; g.tok(q - 1) != k::DOT && g.tok(q + 1) != k::PATH && s.var_at(q, n) != 0 && !own(n) }
+            k::STR => String::from_utf8_lossy(g.lit(g.tok(q) >> 6)).split('{').skip(1).any(|x| {
+                let x = &x[..x.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(x.len())];
+                g.syms.find(x).is_some_and(|n| s.scope.get(n as usize).is_some_and(|v| *v != 0) && !own(n))
+            }),
+            _ => false,
+        };
+        if (params.end..e).any(|q| taken(self, q)) { return None; }
+        self.pt = t::NEVER;
+        Some(e)
+    }
     fn prom_primary(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let t = g.tok(q);
         let end = q + (t >> 6);
         match t & 63 {
+            k::OR | k::OROR => self.prom_closure(q),
+            k::KW if t >> 6 == s::MOVE && matches!(g.tok(q + 1), k::OR | k::OROR) => self.prom_closure(q),
             k::INT..=k::BYTE => { self.pt = match t & 63 { k::FLOAT => t::F64, k::CHAR => t::CHAR, _ => t::I32 }; Some(q + 1) }
             k::LC => self.prom_block(q),
             k::KW if t >> 6 == s::SUPER && g.tok(q + 1) != k::PATH => None, // `super let`
