@@ -138,7 +138,7 @@ impl Maker<'_, '_> {
     /// Does the struct or enum have a `'static` in its fields?
     fn names_static(&self, t: Ty) -> bool { t != NONE && mods(t) == 0 && self.g.adt(t).is_some_and(|a| a.forever) }
     /// Does fn `f` ask nothing of its arguments but that they live as long as it says?
-    fn fn_is_calm(&mut self, f: u32) -> bool {
+    pub(super) fn fn_is_calm(&mut self, f: u32) -> bool {
         if let Some(r) = self.fx.tl.known.calm.get(&f) { return *r; }
         let little = self.says_little(f);
         let r = little && self.g.bck < borrowck::SHOW || self.fx.known_sig(f).is_none_or(|s| {

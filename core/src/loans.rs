@@ -299,14 +299,15 @@ impl Maker<'_, '_> {
         !borrows.is_empty()
     }
     fn clash(&self, b: &Borrow, a: &Access) -> bool { a.way.against(b.change) && self.meets(b.of, a.of, a.way.depth()) }
-    /// Which places may hold the same borrows.
+    /// Which places may hold the same borrows. Each variable has two nodes: the lifetimes in it, and, `outer`, the one of a pointer itself.
     fn trees(&mut self, l: &[Ev], gr: Option<&Graph>, k: &mut Look) {
         let n = self.nodes.len();
         let id = gr.map_or(0, |g| g.id);
         k.up.clear();
-        k.up.extend(0..n as u32);
+        k.up.extend(0..2 * n as u32);
+        k.ways.clear();
         let mut always = NONE;
-        let mut forever = |k: &mut Look, n: u32| if always == NONE { always = n } else { k.tie(always, n) };
+        let mut forever = |k: &mut Look, r: u32| for r in [r, r + n as u32] { if always == NONE { always = r } else { k.tie(always, r) } };
         for i in 0..self.fx.tl.params.len() { let n = self.fx.tl.params[i].1; if self.living(n) { forever(k, self.root(n)); } }
         if id != 0 {
             for x in &self.fx.tl.asked { if x.0 == id { forever(k, self.root(x.1)); } }
@@ -315,45 +316,56 @@ impl Maker<'_, '_> {
         let mut caught: Vec<u32> = vec![];
         if let Some(gr) = gr { caught.extend(gr.sts.iter().filter(|x| x.clo).map(|x| x.node)); }
         let mut named: Vec<u32> = vec![];
-        k.ways.clear();
         let mut out: Vec<u32> = vec![];
-        let mut tie = |me: &mut Self, k: &mut Look, e: &Ev| {
-            match e.k {
-                K::Call | K::ClosureEnd => {
-                    named.clear();
-                    me.names(e, &mut |n| named.push(n));
-                    // The result, or the closure: all may be in it, and in what is not covariant.
-                    let to = named.pop().filter(|n| *n != NONE);
-                    // What the closures here capture is taken together.
-                    if e.k == K::ClosureEnd { named.append(&mut caught); }
-                    let mut one = to.map_or(NONE, |n| me.root(n));
-                    for i in 0..named.len() {
-                        let n = named[i];
-                        if n == NONE || !me.living(n) && !me.open(n) { continue; }
-                        let r = me.root(n);
-                        if one == NONE { one = r; } else if to.is_some() && me.one_way(n) { k.ways.push((r, one)); } else { k.tie(one, r); }
-                    }
+        let mut tie = |me: &mut Self, k: &mut Look, e: &Ev| match e.k {
+            K::Call | K::ClosureEnd => {
+                named.clear();
+                me.names(e, &mut |n| named.push(n));
+                // The result, or the closure: all may be in it, and in what is not covariant.
+                let to = named.pop().filter(|n| *n != NONE);
+                // What the closures here capture is taken together.
+                if e.k == K::ClosureEnd { named.append(&mut caught); }
+                let mut one = to.map_or(NONE, |n| me.root(n));
+                if let Some(to) = to { k.ways.push((one, me.outer(to))); }
+                let f = if e.k == K::Call { me.fx.tl.calls[e.node as usize].f } else { NONE };
+                let mut forever = None;
+                for i in 0..named.len() {
+                    let n = named[i];
+                    if n == NONE || !me.living(n) && !me.open(n) { continue; }
+                    let r = me.root(n);
+                    if one == NONE { one = r; }
+                    if e.k == K::ClosureEnd || !me.apart_in(f, i as u32) { k.ways.push((me.outer(n), one)); }
+                    if to.is_some() && me.one_way(n) { k.ways.push((r, one)); } else { k.tie(one, r); }
+                    if e.k == K::Call && *forever.get_or_insert_with(|| f == NONE || !me.fn_is_calm(f)) { out.extend([r, me.outer(n)]); }
                 }
-                K::Told => if me.living(e.node) { out.push(me.root(e.node)); },
-                _ => {
-                    let (a, b) = (e.ty, e.node);
-                    if a == NONE { return; }
+            }
+            K::Told => if me.living(e.node) { out.extend([me.root(e.node), me.outer(e.node)]); },
+            _ => {
+                let (a, b) = (e.ty, e.node);
+                if a == NONE { return; }
+                let (r, inside) = (me.root(a), me.living(a) || me.open(a));
+                let made = me.made_by(e).is_some();
+                if b == NONE { return if inside || made || a != r && me.living(r) { out.extend([r, me.outer(a)]) }; }
+                let to = me.root(b);
+                let forever = matches!(me.nodes[to as usize].el, El::Static) || me.asks && me.for_ever(b);
+                if forever { out.extend([r, me.outer(a)]); }
+                if matches!(me.nodes[r as usize].el, El::Static | El::Frozen(_)) { return; }
+                if e.k == K::Lend || e.k == K::Bind && matches!((e.x & !OF_PARAM) as u32, REF | MUTREF) {
                     // A pointer to what is behind another one lives no longer than that.
-                    let r = me.root(a);
-                    let inside = me.living(a) || me.open(a);
-                    let from = inside || a != r && me.living(r);
-                    if !from && me.made_by(e).is_none() { return; }
-                    if b == NONE { return out.push(r); }
-                    if !from || matches!(me.nodes[r as usize].el, El::Static | El::Frozen(_)) { return; }
-                    let lent = e.k == K::Lend || e.k == K::Bind && matches!((e.x & !OF_PARAM) as u32, REF | MUTREF);
-                    if !inside || me.one_way(a) && !(lent && me.for_change(b)) { k.ways.push((r, me.root(b))); } else { k.tie(r, me.root(b)); }
+                    if a != r && me.living(r) { k.ways.extend([(r, me.outer(b)), (me.outer(r), me.outer(b))]); }
+                    if !inside { return; }
+                    let from = [r, me.outer(a)];
+                    if !me.for_change(b) && me.one_way(a) { k.ways.extend(from.map(|x| (x, to))); } else { for x in from { k.tie(x, to); } }
+                } else if inside {
+                    k.ways.push((me.outer(a), me.outer(b)));
+                    if me.one_way(a) { k.ways.push((r, to)); } else { k.tie(r, to); }
                 }
             }
         };
         k.first.clear();
-        k.first.resize(n, NONE);
+        k.first.resize(2 * n, NONE);
         k.last.clear();
-        k.last.resize(n, 0);
+        k.last.resize(2 * n, 0);
         if let Some(gr) = gr {
             for x in &gr.sts { if x.what == Do::Note { tie(self, k, &l[x.node as usize]); } }
             self.walk(l, Some(gr), |_| true, |me, i, s| {
@@ -377,17 +389,38 @@ impl Maker<'_, '_> {
                 }
             }
         }
-        for i in 0..n as u32 {
+        k.first.copy_within(..n, n);
+        k.last.copy_within(..n, n);
+        for i in 0..2 * n as u32 {
             if k.first[i as usize] == NONE { continue; }
             let t = k.find(i) as usize;
             (k.first[t], k.last[t]) = (k.first[t].min(k.first[i as usize]), k.last[t].max(k.last[i as usize]));
         }
         k.dropped.clear();
-        k.dropped.resize(n, (0, NONE));
+        k.dropped.resize(2 * n, (0, NONE));
         if gr.is_none() { self.dropped(k); }
         for n in out { let t = k.find(n) as usize; k.last[t] = ALWAYS; }
         if always != NONE { let t = k.find(always) as usize; (k.first[t], k.last[t]) = (0, ALWAYS); }
         k.pass_on();
+    }
+    /// The node of the pointer that is at the place `n`: its own one if that is a whole variable.
+    fn outer(&self, n: u32) -> u32 { let r = self.root(n); if n == r && self.pointer(self.ty(n)) { r + self.nodes.len() as u32 } else { r } }
+    /// Does a field of the type of the place live for ever, or the place itself?
+    fn for_ever(&self, n: u32) -> bool { let t = self.ty(n); self.place_asks(&self.nodes[n as usize], self.about(t)) }
+    /// Is parameter `i` of `f` a pointer whose lifetime stands nowhere else in its signature?
+    fn apart_in(&mut self, f: u32, i: u32) -> bool {
+        if f == NONE { return false; }
+        if let Some(x) = self.fx.tl.known.apart.get(&f) { return *x >> i.min(63) & 1 != 0; }
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        let end = fun.sig + (g.tok(fun.sig) >> 6);
+        let named = |q: u32| g.tok(q) & 63 == k::LIFE && !matches!(g.tok(q) >> 6, s::UNDERSCORE | s::STATIC);
+        let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let bits = if fun.sig == 0 || self.pointer(fun.self_ty) || fun.derived() || fun.asyn || self.about(fun.ret) & (LIVES | OPEN) != 0 || (fun.sig..end).any(named) { 0 } else {
+            params.iter().take(63).enumerate().filter(|(_, t)| self.pointer(**t)).fold(0u64, |r, (i, _)| r | 1 << i)
+        };
+        self.fx.tl.known.apart.insert(f, bits);
+        bits >> i.min(63) & 1 != 0
     }
     /// Does nothing get into what is of the type of the place, as all its lifetimes are covariant?
     fn one_way(&mut self, n: u32) -> bool { let t = self.ty(n); t != NONE && t & LOCAL == 0 && self.nodes[n as usize].way & OPENS == 0 && self.shrinks(t) }
@@ -423,7 +456,7 @@ impl Maker<'_, '_> {
     fn meet(&mut self, k: &mut Look) {
         for i in 0..k.borrows.len() {
             let to = k.borrows[i].to;
-            let t = k.find(self.root(to)) as usize;
+            let t = k.find(self.outer(to)) as usize;
             let b = &k.borrows[i];
             let (mut from, mut end) = (b.at + 1, k.last[t]);
             for l in &k.loops {
