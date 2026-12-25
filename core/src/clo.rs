@@ -424,7 +424,7 @@ impl Fx<'_> {
     }
     /// Is it a closure that says `const`?
     #[cold]
-    fn const_closure(&self, t: Ty) -> bool { t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(c, _) if self.g.tok(self.g.clos[c as usize].tok) == kw(s::CONST)) }
+    fn const_closure(&self, t: Ty) -> bool { t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(c, _) if self.g.clos[c as usize].konst) }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
@@ -886,7 +886,7 @@ impl Fx<'_> {
         self.pop_scope(mark);
         if self.tl_on { self.tl.put(trail::K::ClosureEnd, 0, self.p.max(1) - 1, 0, 0); }
         (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own) = was;
-        let id = g.new_clo(Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { self.coro.kind } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, up: NONE, asy: coro && self.coro.asy, nth: 0, lends: 0 });
+        let id = g.new_clo(Clo { tok: g.srcpos(tk), konst: g.tok(tk) == kw(s::CONST), st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { self.coro.kind } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, up: NONE, asy: coro && self.coro.asy, nth: 0, lends: 0 });
         for p in &self.pclos[n0..] { let c = g.clos.at(p.id as usize); if c.up == NONE { c.up = id; } }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
