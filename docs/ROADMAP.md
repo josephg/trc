@@ -14,6 +14,18 @@ Wishes of the user of 2026-12-25, in their order. What stands under "Thoughts" i
    the tests that matter. Then work by cause, not by test, in this order: wrong results and crashes, valid programs rejected, wrong programs accepted, errors with another text or place.
    A limit of about an hour for a test that stands alone. Real crates and their own tests say what matters more than tests/ui does: try more of them at the same time.
 
+   *Counting (user, 2026-12-26).* What derust is never to support is not in the total: 100 % means finished. `ignore` in triage.txt is only for that.
+
+3a. **The messages of rustc, exactly** (user, 2026-12-26), after the code is formatted and cleaned up; real programs that do not build or behave as with rustc go first.
+
+   *Now* (batch 94, 9503 tests of one crate that both reject; seeds and script are not kept): the same number of errors in 59 %, the same places to the column in 36 %, the same first lines in 18 %.
+   We print the first line and the place, without code, labels, notes and suggestions.
+   *Steps.* (1) `tools/upstream.py` compares with the `.stderr`, as a second score beside the first, for each step: codes, first lines, places. (2) Source lines with labels, in rustc's layout. (3) Notes, help, suggestions.
+   (4) Warnings, and JSON for editors and `cargo fix`. *Rule.* No work in programs without errors: instructions of r100, n100 and real crates stay the same. What a message needs is found by reading the body again, as `blame.rs` does for the borrow checker.
+
+3b. **Compile time that programs pay for features they do not use** (user, 2026-12-26), after the clean-up: about 16 ms of 85 for r100 on one thread came with the language features of 22 to 24 December. Three quarters of it is in reading bodies.
+   Also look at the 24 % more machine code that the same program gives, and what the tables of the library (49,000 fns, 59,000 types) cost.
+
 ## Then
 4. **Cargo, linking and incremental compiling: research first, code later.** Questions of the user: is there a linker of our own, and do we want to use it? Object files that fit LLVM's?
    How to be much better than rustc at incremental builds?
