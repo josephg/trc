@@ -320,7 +320,8 @@ def joined(state):
 
 
 def order(compiler, place):
-    """After an edit in a library of the workspace only that one may be joined again, not the crates of others that it does not need. What is wrong, or None."""
+    """After the second edit in a library of the workspace only that one may be joined again, not the crates of others that it does not need: from the first
+    one on they lie below it. What is wrong, or None."""
     root, rng = place / "ws", random.Random(0)
     far = [f"far{i}" for i in range(8)]
     make_vendor(root, {n: [] for n in far})
@@ -330,15 +331,17 @@ def order(compiler, place):
     write_workspace(root, ["near", "app"])
     builder = Builder(compiler, Tree(root, rng), place, rng)
     first = builder.cargo("build")
-    before = joined(builder.state)
     path = root / "near/src/part.rs"
     path.write_text(body(rng, path.read_text()))
+    builder.cargo("build")
+    before = joined(builder.state)
+    path.write_text(new_function(rng, path.read_text()))
     second = builder.cargo("build")
     if not (first[0] and second[0]):
         return "the workspace for the order does not compile\n" + "\n".join(first[1] | second[1])[:2000]
     again = [p.name for p, t in joined(builder.state).items() if before.get(p) != t]
     if not before or len(again) > 1:
-        return f"after an edit in one library {len(again)} crates are joined again, and {len(before)} were at first"
+        return f"after the second edit in one library {len(again)} crates are joined again, and {len(before)} were before"
     return None
 
 
