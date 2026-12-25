@@ -30,6 +30,10 @@ A = None
 # --- directives of compiletest
 DIRECTIVE = re.compile(r'^[ \t]*//@[ \t]*(?:\[([^\]\n]*)\][ \t]*)?([\w-]+)(?:[ \t]*:[ \t]*(.*?)|[ \t]+(.*?))?[ \t\r]*$', re.M)
 class Test: pass
+def words(v):
+    """The options in `v`; single quotes keep blanks together, as in compiletest."""
+    return [x.replace("'", '') for x in re.findall(r"(?:'[^']*'|\S)+", v)]
+
 def facts(target):
     if 'darwin' in target: return {'macos', 'apple', 'unix', '64bit', 'aarch64', target}
     if 'wasm' in target: return {'wasm', 'wasm32', '32bit', 'wasi', target}
@@ -52,7 +56,7 @@ def load(path, name, rev=None):
         t.d[k].append(v)
         if k in ('run-pass', 'build-pass', 'check-pass', 'run-fail', 'run-crash', 'run-fail-or-crash', 'check-fail', 'build-fail'): t.mode = k
         elif k == 'edition': t.edition = '2015' if v.startswith('..') else v.split('..')[0].strip() or '2015'
-        elif k == 'compile-flags': t.flags += v.replace('{{src-base}}', os.path.join(A.rust, 'tests/ui')).split()
+        elif k == 'compile-flags': t.flags += words(v.replace('{{src-base}}', os.path.join(A.rust, 'tests/ui')))
         elif k in ('ignore-test', 'ignore-auxiliary', 'ignore-tidy', 'should-fail', 'known-bug', 'add-minicore', 'pp-exact', 'incremental', 'ignore-pass'):
             if k != 'ignore-tidy' and k != 'ignore-pass': t.skip = {'ignore-test': 'switched off upstream', 'ignore-auxiliary': 'part of another test', 'should-fail': 'test of compiletest', 'known-bug': 'known bug of rustc', 'add-minicore': 'nightly: no_core with minicore', 'pp-exact': 'rustc output', 'incremental': 'incremental compilation'}[k]
         elif k.startswith('ignore-') and k[7:] in fx: t.skip = 'not for this target'

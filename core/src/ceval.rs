@@ -1348,9 +1348,9 @@ impl Vm<'_> {
         if heap == 1 { self.bad("encountered `const_allocate` pointer in the final value that was not made global"); }
         let cst = cst || heap == 2;
         if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] {
-            // `&x };` at its end: rustc's borrow checker names that reference.
+            // `&x` as the value of a block: rustc's borrow checker names that reference.
             let (g, q) = (self.g, self.tok());
-            let own = g.tok(q) == k::AND && g.tok(q + 2) == k::RC && g.tok(q + 3) == k::SEMI;
+            let own = g.tok(q) == k::AND && g.tok(q + 2) == k::RC && g.tok(q - 1) != k::COLON;
             fail(if own { q } else { self.tk }, "encountered a dangling reference in a constant");
         }
         if self.mem[i].id != 0 { return self.mem[i].id; }
