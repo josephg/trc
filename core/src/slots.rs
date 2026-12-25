@@ -43,7 +43,7 @@ pub const OUT: u8 = 2;
 pub type Marks = Vec<(u32, u32, u32)>;
 /// The state of the reader; `binders` is empty outside of such types.
 #[derive(Default)]
-pub struct Slots { /** The list of an associated type that may come next is read with `marking`. */ pub own_args: bool, /** Behind the last `+ 'a`. */ bound_at: u32, pub binders: Vec<Binder>, /** `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of its lifetimes. */ near: Option<(u32, usize, u32)>, /** What lifetimes.rs reads. */ pub rec: Option<Box<Record>>, /** The alias that the path before the cursor names. */ pub alias: Option<usize> }
+pub struct Slots { /** The associated type that was read last, and the arguments of its trait. */ pub projected: Option<(u32, Ty)>, /** The list of an associated type that may come next is read with `marking`. */ pub own_args: bool, /** Behind the last `+ 'a`. */ bound_at: u32, pub binders: Vec<Binder>, /** `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of its lifetimes. */ near: Option<(u32, usize, u32)>, /** What lifetimes.rs reads. */ pub rec: Option<Box<Record>>, /** The alias that the path before the cursor names. */ pub alias: Option<usize> }
 
 /// Goes over the slots of a type, to say which are bound. `up`: the same for what it is in; `base`: how many slots came before this argument.
 #[derive(Default)]

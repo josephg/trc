@@ -460,7 +460,10 @@ impl Fx<'_> {
         if start < crate::X0 && g.mine(start) { g.lint.note(start, crate::lint::l::bare_trait_objects, "trait objects without an explicit `dyn` are deprecated".into()); }
         self.p = start;
         let near = start > 0 && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT) || x == kw(s::CONST));
-        self.dyn_ty(near)
+        let r = self.dyn_ty(near);
+        // What its text says of lifetimes counts, as behind a `dyn`.
+        self.nominal_ty = true;
+        r
     }
     /// `Any::downcast_ref` before 2021, where the trait `tr` at `start` has no item `t`: that is one of `dyn Any`.
     #[cold]

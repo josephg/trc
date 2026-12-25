@@ -482,7 +482,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn range_val(&mut self, lo: Option<E>, want: Ty) -> E {
-        let incl = self.t() == k::DOT2EQ;
+        let (incl, tk) = (self.t() == k::DOT2EQ, self.p);
         self.p += 1;
         let mut ty = match lo { Some(l) => self.sh(l.ty()), _ => self.newvar(false) };
         let w = if want != NONE { let w = self.sh(want); if let Lt::App(_, s, _) = self.lk_any(w) { self.telem(w, s, 0) } else { NONE } } else { NONE };
@@ -493,11 +493,20 @@ impl<'g> Fx<'g> {
         if differs && mods(ty) != 0 && mods(self.sh(w)) != 0 && self.adt_of(want) == Some(self.g.lang[kind as usize]) { ty = w; }
         let (rt, a) = self.lang_adt(kind, &[ty]);
         let d = self.memlocal(rt);
+        // Most are of numbers, in which no loan can be.
+        let whole = if self.tl_on && !self.holds_none(ty, false) {
+            self.tl.flush();
+            let first = (self.tl.val, self.tl.val_tk);
+            let whole = self.tl_whole(tk, rt);
+            self.tl.made(first.0, first.1);
+            whole
+        } else { NONE };
         let mut i = 0;
-        let mut one = |s: &mut Self, e: E| { let e = s.coerce(e, ty); if s.tl_on { s.tl.flush(); } let (_, p, o) = s.fplace(rt, d.p, 0, a.fields + i); s.put(Dst { p, off: o }, e); i += 1; };
+        let mut one = |s: &mut Self, e: E| { let e = s.coerce(e, ty); s.tl_part(whole, super::trail::El::Field(a.fields + i)); if s.tl_on { s.tl.flush(); } let (_, p, o) = s.fplace(rt, d.p, 0, a.fields + i); s.put(Dst { p, off: o }, e); i += 1; };
         if let Some(l) = lo { one(self, l); }
         if !none { let h = self.binary(1, ty, ND); one(self, h); }
         if kind == La::INCL { let z = self.imm(0); let (_, p, o) = self.fplace(rt, d.p, 0, a.fields + 2); self.put(Dst { p, off: o }, E::new(t::BOOL, S(z))); }
+        self.tl_done(whole, tk, rt);
         E::new(rt, M(d.p, 0))
     }
 

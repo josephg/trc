@@ -687,7 +687,7 @@ impl Maker<'_, '_> {
         if let Some(l) = self.declared_item(s, it, &of[0]) { return Some(l); }
         let types: Vec<Ty> = of.iter().map(|x| x.ty).collect();
         let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
-        let (im, params) = self.chosen(tr, args)?;
+        let (im, params) = self.fx.chosen(tr, args)?;
         let head = self.fx.known_head(im)?;
         let mut same = vec![];
         let (own, mut parts) = self.matched(&head, &params, of, &mut same)?;
@@ -732,17 +732,6 @@ impl Maker<'_, '_> {
         }).collect();
         (own, parts)
     }
-    /// The impl of `tr` for `args`, and what its parameters are.
-    fn chosen(&mut self, tr: u32, args: Ty) -> Option<(u32, Vec<Ty>)> {
-        let g = self.g;
-        // These have no impl to choose, and `select` would keep it as the answer for all that there is none.
-        if g.is_auto(tr) { return None; }
-        let known = guard(|| g.select(tr, args, 0));
-        if let Some(x) = self.fx.heard(known)? { return x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32).map(|i| (i, g.tuple_of(x.iargs).to_vec())); }
-        // One may ask for what only the bounds here say, as `T: Eq`; and what an `impl Trait` gives is known only here.
-        let r = guard(|| self.fx.impl_for(tr, args));
-        self.fx.heard(r)?
-    }
     /// If it is an object: the associated types that are written in its type, and their slots.
     fn object_items(&self, x: &Full) -> Vec<(u32, Vec<u32>)> {
         let Tk::Dyn(d, l, _) = (if mods(x.ty) == 0 { self.g.tys[x.ty as usize] } else { Tk::Prim }) else { return vec![] };
@@ -772,7 +761,7 @@ impl Maker<'_, '_> {
         let g = self.g;
         let types: Vec<Ty> = of.iter().map(|x| x.ty).collect();
         let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
-        let Some((im, params)) = self.chosen(tr, args) else { return };
+        let Some((im, params)) = self.fx.chosen(tr, args) else { return };
         let Some(head) = self.fx.known_head(im) else { return s.lose([args, NONE]) };
         let mut same = vec![];
         let Some((own, parts)) = self.matched(&head, &params, of, &mut same) else { return s.lose([args, NONE]) };
@@ -1252,11 +1241,14 @@ impl Maker<'_, '_> {
         let of = |sig: &Sig, name: u32| if name == s::STATIC { Some(STATIC) } else { sig.names.iter().find(|n| n.0 == name).map(|n| n.1) };
         while !matches!(g.tok(q), k::GT | k::SHR) {
             if g.tok(q) & 63 == k::LIFE {
-                let (Some(a), Some(b)) = (of(here, g.tok(q) >> 6), lifes.next().and_then(|n| of(sig, n))) else { return };
-                if b != STATIC { let b = own[b as usize - 1]; s.edge(a, b, tk, Why::Told); s.edge(b, a, tk, Why::Told); }
+                let name = g.tok(q) >> 6;
+                let Some(b) = lifes.next().and_then(|n| of(sig, n)) else { return s.lose([NONE; 2]) };
+                // `'_` says nothing.
+                let a = if name == s::UNDERSCORE { b } else { let Some(a) = of(here, name) else { return s.lose([NONE; 2]) }; a };
+                if name != s::UNDERSCORE && b != STATIC { let b = own[b as usize - 1]; s.edge(a, b, tk, Why::Told); s.edge(b, a, tk, Why::Told); }
                 q += 1;
             } else {
-                let Some(l) = parts.get(i) else { return };
+                let Some(l) = parts.get(i) else { return s.lose([NONE; 2]) };
                 // `_` says nothing.
                 if g.tok(q) != kw(s::UNDERSCORE) {
                     let Some(a) = self.fx.known_at(q, here, false).and_then(|p| self.said(&p, args[i])) else { return s.lose([args[i], NONE]) };
@@ -1269,7 +1261,6 @@ impl Maker<'_, '_> {
         }
     }
     /// What a bound of a fn that is called asks for: which lifetimes are the same.
-    /// What holds as a bound says so has the lifetimes and types of that bound, if there is just one: `of[0]: tr<lifes, of[1..]>`.
     /// What the bounds of the impl ask for with types that are compared, as `V: FromIterator<A>` for `Result<V, E>: FromIterator<Result<A, E>>`.
     fn impl_bounds(&mut self, s: &mut Lives, im: u32, params: &[Ty], own: &[u32], parts: &[Vec<u32>], tk: u32) {
         let g = self.g;
@@ -1285,9 +1276,34 @@ impl Maker<'_, '_> {
             match of { Some(of) => self.required(s, b.tr, &of, tk), None => s.lose([b.args, NONE]) }
         }
     }
+    /// The same for `T: Sub` with `trait Sub: Tr<'static>`: a bound that says nothing itself is not in `Sig::asks`.
+    fn above_plain(&mut self, who: Ty, tr: u32) -> Option<Ask> {
+        let g = self.g;
+        let plain = |b: &Bound| b.tr & BIND == 0 && g.traits[b.tr as usize].np == 1 && g.lifes_of(g.traits[b.tr as usize].lt).is_empty();
+        let l: Vec<Bound> = self.fx.env.iter().filter(|b| plain(b)).copied().collect();
+        l.into_iter().find_map(|b| {
+            if self.full(b.args) != who { return None; }
+            let a = Ask { who, tr: b.tr, lifes: vec![], types: vec![], args: vec![], items: vec![] };
+            self.fx.above(&a, tr, 0)
+        })
+    }
+    /// What holds as a bound says so has the lifetimes and types of that bound, if there is just one: `of[0]: tr<lifes, of[1..]>`.
     pub(super) fn by_ask(&mut self, s: &mut Lives, here: &Sig, tr: u32, lifes: &[u32], of: &[Full], tk: u32) {
         let mut asks = here.asks.iter().filter(|a| a.who == of[0].ty && a.tr == tr);
-        let (Some(ask), None) = (asks.next(), asks.next()) else { return };
+        let above;
+        let ask = match (asks.next(), asks.next()) {
+            (Some(ask), None) => ask,
+            // `T: Tr<'a> + Tr<'b>` decides nothing.
+            (Some(_), Some(_)) => return,
+            // `T: Sub<'a>` with `trait Sub<'a>: Tr<'a>`.
+            (None, _) if lifes.len() + of.len() > 1 => {
+                let said = here.asks.iter().filter(|a| a.who == of[0].ty).find_map(|a| self.fx.above(a, tr, 0));
+                let Some(a) = said.or_else(|| self.above_plain(of[0].ty, tr)) else { return };
+                above = a;
+                &above
+            }
+            (None, _) => return,
+        };
         // Those of a `for<'a>` are others at each use, but the same in all of the bound.
         let mut own: HashMap<u32, u32> = HashMap::default();
         for (a, b) in ask.lifes.iter().zip(lifes) {
