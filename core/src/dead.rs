@@ -88,18 +88,21 @@ pub fn dead(g: &G, library: bool, fields: &[(u32, u32)], filled: &[(u32, u32)], 
     if *g.mac.procs { return vec![]; }
     let mut s = scan(g, fields);
     s.read_of.extend(filled);
+    s.roots(&|_| false);
+    let roots: Vec<bool> = s.items.iter().map(|x| x.root).collect();
     s.roots(allowed);
     let mut found = vec![];
     s.find_open();
-    let idle: Vec<bool> = s.items.iter().map(|x| x.idle).collect();
     let seeds: Vec<bool> = (0..s.items.len()).map(|i| s.items[i].public && s.seen_outside(i)).collect();
     s.reach(|i| seeds[i]);
     found.extend(s.report(&seeds).into_iter().map(|(q, m)| (q, m, false)));
     if !library {
         let known: HashSet<u32> = found.iter().map(|x| x.0).collect();
-        for (x, idle) in s.items.iter_mut().zip(idle) { (x.live, x.idle) = (false, idle); }
+        // What `dead_code` is allowed for does not make public what it uses.
+        for (x, root) in s.items.iter_mut().zip(roots) { (x.live, x.idle, x.root) = (false, false, root); }
         s.reach(|_| false);
-        found.extend(s.report(&vec![false; seeds.len()]).into_iter().filter(|x| !known.contains(&x.0)).map(|(q, m)| (q, m, true)));
+        let public: HashSet<u32> = s.items.iter().filter(|x| x.public).map(|x| x.tok).collect();
+        found.extend(s.report(&vec![false; seeds.len()]).into_iter().filter(|x| public.contains(&x.0) && !known.contains(&x.0)).map(|(q, m)| (q, m, true)));
     }
     found
 }

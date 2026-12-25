@@ -304,6 +304,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         "thread_local" => { g.needs(p, crate::mac::TLS); placed(g, p, end, STATIC); mark(g, p, end); }
         _ if lib && n.starts_with("rustc_") => {}
         "instruction_set" if g.tok(p + 1) & 63 == k::LP && g.tok(p + 2) & 63 == k::IDENT && g.name(g.tok(p + 2) >> 6) == "arm" => fail(p, "this target does not support `#[instruction_set(arm::*)]`"),
+        "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if fn_behind(g, end).is_none() => refuse(g, end, p, format!("the `{n}` attribute cannot be used on this item")),
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, missing(g, n)),
         // Of a derive, or a macro.
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
@@ -627,6 +628,7 @@ impl G {
 /// What to say of the attribute `n`, which we do not have: without its feature nobody has it.
 #[cold]
 fn missing(g: &G, n: &str) -> String {
+    if n.starts_with("proc_macro") { return format!("the `{n}` attribute is only usable with crates of the `proc-macro` crate type"); }
     let (feature, lib) = match n {
         "alloc_error_handler" | "cfg_accessible" => (n, true),
         "cfi_encoding" | "compiler_builtins" | "ffi_const" | "ffi_pure" | "needs_allocator" | "needs_panic_runtime" | "panic_runtime" | "patchable_function_entry" | "prelude_import" | "profiler_runtime" => (n, false),

@@ -624,7 +624,7 @@ impl Fx<'_> {
             _ => { let (p, o) = self.place(e); self.addr(p, o) }
         };
         self.test_bytes(p, b, fl);
-        if text { let nd = self.pnote(pn::STR, t::STR, hash(b) as i128, b.len() as i128); self.noted(nd); return; }
+        if text { if self.kctx && !self.g.feature("const_cmp") { self.gated("a pattern that is a `str`"); } let nd = self.pnote(pn::STR, t::STR, hash(b) as i128, b.len() as i128); self.noted(nd); return; }
         let nd = self.pnote(pn::SEQ, e.ty(), b.len() as i128, 0);
         for (i, &x) in b.iter().enumerate() { self.part_of(i as u32); let nd = self.pnote(pn::NUM, t::U8, x as i128, x as i128); self.noted(nd); }
         self.noted(nd);
@@ -635,6 +635,7 @@ impl Fx<'_> {
         if self.tl_on { self.tl_look(); }
         let (own, tk) = (self.pty, self.p - 1);
         if self.g.consts[c].kind != 0 { fail(tk, "match bindings cannot shadow statics"); }
+        if self.lnt.is_some() { self.constant_as_pattern(tk); }
         self.learn(e.ty());
         let (ty, v) = self.const_val(c, own, tk, e.ty());
         self.must(e.ty(), ty);

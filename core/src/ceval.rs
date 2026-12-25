@@ -856,7 +856,9 @@ fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom
     (m.publish(0, cst, into), m.over)
 }
 /// rustc's lint `long_running_const_eval`, which is an error unless allowed: at most so many calls and jumps back.
-const STEPS: u32 = 2_000_000;
+/// How many calls and rounds of loops a constant may take: as in rustc, also with `-Z tiny-const-eval-limit`.
+pub static LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2_000_000);
+pub const TINY: u32 = 20;
 /// A body, ready to be run: `labels` has the position of each label. `home`: where a scalar lives whose address is taken, as object (counted from
 /// the frame's first, plus 1; 0: not in memory), offset, size, signed. The second half of a fat pointer is behind the first.
 struct Code<'a> { ir: Ir<'a>, labels: Vec<u32>, home: Vec<(u32, u32, u32, bool)>, /** It is `len` of a slice or `str`: loops call it in each round, and it is several calls deep. */ len: bool }
@@ -879,7 +881,11 @@ struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at:
 impl Vm<'_> {
     fn bad(&self, m: impl Into<String>) -> ! { RAN.set(true); fail(self.tok(), m.into()) }
     #[cold]
-    fn fails(&mut self) -> i64 { if !self.prom || self.depth != 0 { self.bad(OVER); } self.over = true; 0 }
+    fn fails(&mut self) -> i64 { self.fails_as(|| OVER.into()) }
+    /// An operation on these numbers fails.
+    #[cold]
+    fn unfolded(&mut self, o: u8, a: i64, b: i64, ty: Ty) -> i64 { let g = self.g; self.fails_as(|| crate::ir::unfolded(o, a, b, g.layout(ty).kind, &g.tyname(ty))) }
+    fn fails_as(&mut self, why: impl FnOnce() -> String) -> i64 { if !self.prom || self.depth != 0 { self.bad(why()); } self.over = true; 0 }
     /// Where the statement is that is running.
     #[cold]
     fn tok(&self) -> u32 { self.marks.iter().rev().find(|m| m.0 <= self.at).map_or(self.tk, |m| m.1) }
@@ -979,7 +985,10 @@ impl Vm<'_> {
         while o < size { let st = if (l.align() as usize >= pw || self.relocated(src, o)) && size - o >= pw { pw } else { 1 }; words.push((o, st, self.get(src, o, st, false))); o += st; }
         for _ in 0..n { for &(o, st, v) in &words { self.put(d, o, st, v); } d.v += size as i64; }
     }
-    fn step(&mut self) { self.steps += 1; if self.steps > STEPS { self.bad("constant evaluation is taking a long time"); } }
+    fn step(&mut self) { self.steps += 1; if self.steps > LIMIT.load(Relaxed) { self.long(); } }
+    /// Only a lint: what allows it, or has it warn, may take its time.
+    #[cold]
+    fn long(&mut self) { if self.g.writes("long_running_const_eval") { self.steps = 0; } else { self.bad("constant evaluation is taking a long time"); } }
     /// The body of fn `f` for `args` (a tuple type), or without parameters.
     fn code(&mut self, f: u32, args: Ty) -> std::rc::Rc<(Code<'static>, Box<Own>)> {
         if let Some(c) = self.codes.get(&(f, args)) { return c.clone(); }
@@ -1110,7 +1119,7 @@ impl Vm<'_> {
                         };
                         if let Some(v) = r { tmp[pc] = Cv { v, obj: 0, un: 0 }; pc += 1; continue; } if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
                     let y = if nochk && matches!(i.op, op::SHL | op::SHR) { Cv { v: y.v & ((8 << (kd(ty) & 3)) - 1), ..y } } else { y };
-                    tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.fails()), obj: 0, un: 0 } }
+                    tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.unfolded(i.op, x.v, y.v, ty)), obj: 0, un: 0 } }
                 op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: num!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0, un: 0 },
                 op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
                 op::UN => tmp[pc] = Cv { v: fold_un(i.b, num!(i.a).v, kd(ty)), obj: 0, un: 0 },
@@ -1119,7 +1128,7 @@ impl Vm<'_> {
                 op::ROR => tmp[pc] = Cv { v: fold_ror(num!(i.a).v, num!(i.b).v, kd(ty)), obj: 0, un: 0 },
                 op::BITS => { let k = kd(ty); let Cv { v, un, .. } = val!(i.a); if un != 0 { tmp[pc] = Cv { v, obj: 0, un: un & (u8::MAX >> (8 - (1 << (k & 3)))) }; pc += 1; continue; } tmp[pc] = Cv { v: if k & FL != 0 { v & (u64::MAX >> (64 - (8 << (k & 3)))) as i64 } else { wrap(v, k) }, obj: 0, un: 0 } }
                 op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[num!(i.a).v as u64 as u128, num!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0, un: 0 },
-                op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, num!(i.a).v, kd(ty)).unwrap_or_else(|| self.fails()), obj: 0, un: 0 },
+                op::NEG => { let v = num!(i.a).v; tmp[pc] = Cv { v: fold(op::SUB, 0, v, kd(ty)).unwrap_or_else(|| self.unfolded(op::NEG, v, 0, ty)), obj: 0, un: 0 } }
                 op::WNEG => tmp[pc] = Cv { v: wrap(num!(i.a).v.wrapping_neg(), kd(ty)), obj: 0, un: 0 },
                 op::NOT => tmp[pc] = Cv { v: wrap(!num!(i.a).v, kd(ty)), obj: 0, un: 0 },
                 op::CAST if i.b == t::BOOL => tmp[pc] = Cv { v: cond!(i.a), obj: 0, un: 0 },
@@ -1149,7 +1158,7 @@ impl Vm<'_> {
                     else if l.kind != 0 && i.x == 0 { let n = g.flen(b.ltres, x[3], l.size); if src.v != 0 || src.obj != 0 || src.un != 0 { for _ in 0..n { self.put(d, 0, l.size as usize, src); d.v += l.size as i64; } } else if n != 0 { self.zero(d, n as usize * l.size as usize); } }
                     else { self.copy(d, src, ty, g.flen(b.ltres, x[3], l.size)); }
                 }
-                op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
+                op::CHKIDX => { let (at, len) = (num!(i.a).v as u64, num!(i.b).v as u64); if at >= len { self.bad(format!("index out of bounds: the length is {len} but the index is {at}")); } }
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
                 op::CHKNE if b.cval(i.b) == Some(0) && val!(i.a).obj != 0 => {}
                 op::CHKNE => if num!(i.a).v == num!(i.b).v { self.bad("evaluation panicked"); },

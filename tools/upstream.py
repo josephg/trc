@@ -75,12 +75,12 @@ def flags(t):
         if x.startswith('--cfg'): out += ['--cfg', x[6:].strip("'").replace("\\\"", '"')]
         elif x.startswith('--crate-type'):
             if x[13:] in ('lib', 'rlib'): out += ['--crate-type', 'lib']
-            elif x[13:] == 'proc-macro': out += ['--crate-type', 'proc-macro']
+            elif x[13:] in ('proc-macro', 'sdylib'): out += ['--crate-type', x[13:]]
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name') or LINTS.match(x): out.append(x)
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
-        elif x == '--test': out.append(x)
+        elif x in ('--test', '-Ztiny-const-eval-limit', '-Zunstable-options'): out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x) or x == '-Cpanic=unwind' and unwinds(): out.append(x)
         elif x.startswith('-Cpanic') and x[8:] not in ('=unwind', '=immediate-abort'): out.append(x) # a wrong one
@@ -103,7 +103,7 @@ def gates(t, un, acc, std):
         if m.group(1) and t.rev and m.group(1).strip() != t.rev and re.fullmatch(r'\w+', m.group(1).strip()): continue
         for x in re.findall(r'\w+', re.sub(r'//[^\n]*', '', m.group(2))):
             if x in acc: continue
-            if x in ('specialization', 'coroutines', 'gen_blocks', 'yield_expr'): continue # derust has them
+            if x in ('specialization', 'coroutines', 'gen_blocks', 'yield_expr', 'associated_type_defaults'): continue # derust has them
             if x in std: t.need.add('nightly, used by the real std: ' + x)
             elif x in un: t.skip = t.skip or 'nightly: ' + x
             else: t.need.add('unstable library')
@@ -226,7 +226,7 @@ def auxiliary(t):
                     for old in [o for o, v in done.items() if v and v[0] == name]: gone.add(done[old][1])
                 done[p] = (name, lib)
             if done[p] is None: return ('gap', 'crates in a circle')
-            out += ['--extern', f'{alias or done[p][0]}={done[p][1]}']
+            out += ['--extern', f'{"nounused:" if "nounused" in x.split(":")[0] else ""}{alias or done[p][0]}={done[p][1]}']
         return [y for i in range(0, len(out), 2) if out[i + 1].split('=')[1] not in gone for y in out[i:i + 2]]
     try: r = build(t, os.path.join(os.path.dirname(t.path), 'auxiliary'))
     except (OSError, IndexError) as e: return None, ('gap', f'other crates: {e}')
@@ -281,6 +281,7 @@ def judge(t, src, args):
         if bad: t.where = (None, 0); return bad
         args = args + ext
     kind, msg, line, col, file = compile_(t, src, args)
+    if msg: msg = msg.replace(os.path.dirname(t.path), '$DIR')
     t.where = (line, col)
     if kind == 'crash': return 'wrong-crash', msg
     if kind == 'hang': return 'wrong-hang', msg

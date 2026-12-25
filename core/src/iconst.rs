@@ -497,7 +497,7 @@ impl Fx<'_> {
     /// An operator on numbers that are known overflows, in a constant.
     #[cold]
     #[inline(never)]
-    pub(super) fn fails(&mut self) { if !self.prom { self.err("constant evaluation overflows or panics"); } self.over = true; }
+    pub(super) fn fails(&mut self, why: impl FnOnce(&Self) -> String) { if !self.prom { let m = why(self); self.err(m); } self.over = true; }
     /// Types are known now. Those outside of generic fns get their values, the others are kept for the instances.
     #[cold]
     #[inline(never)]
