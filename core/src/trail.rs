@@ -517,10 +517,27 @@ impl Fx<'_> {
         let (Some(p), Some((f, gv))) = (self.tl.pend, callee) else { return };
         let t = self.sh(p.ty);
         if mods(t) == 0 || self.der(t).0 != MUTREF { return; }
-        let (g, v) = (self.g, self.sh(pt));
-        let f = &g.fns[f as usize];
+        let f = &self.g.fns[f as usize];
         // The bounds of a tuple struct are asked of its constructor.
-        let (b0, nb) = match self.adt_of(f.self_ty) { Some(a) if f.derived() && f.nb == 0 => { let a = &g.adts[a as usize]; (a.b0, a.nb) } _ => (f.b0, f.nb as u32) };
+        let of = match self.adt_of(f.self_ty) { Some(a) if f.derived() && f.nb == 0 => { let a = &self.g.adts[a as usize]; (a.b0, a.nb) } _ => (f.b0, f.nb as u32) };
+        self.tl_bounds(of, gv, t, pt);
+    }
+    /// The same for the value of a field, in a struct or variant whose type is `ty`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_field_known(&mut self, ty: Ty, pt: Ty) {
+        let Some(p) = self.tl.pend else { return };
+        let t = self.sh(p.ty);
+        if mods(t) == 0 || self.der(t).0 != MUTREF || !self.is_var(pt) { return; }
+        let Some(a) = self.adt_of(ty) else { return };
+        let of = { let a = &self.g.adts[a as usize]; (a.b0, a.nb) };
+        if of.1 == 0 { return; }
+        let gv = self.app_args(ty);
+        self.tl_bounds(of, gv, t, pt);
+    }
+    /// `t`: the type of the operand, a `&mut`; `of`: where the bounds are, and how many.
+    fn tl_bounds(&mut self, (b0, nb): (u32, u32), gv: u32, t: Ty, pt: Ty) {
+        let (g, v) = (self.g, self.sh(pt));
         for b in g.bounds.slice(b0 as usize, nb as usize) {
             if b.tr & BIND != 0 || (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 { continue; }
             let a = self.inst(b.args, gv);

@@ -5996,6 +5996,7 @@ impl<'g> Fx<'g> {
         self.see_named(&f, self.field_tok());
         let fty = if ty & LOCAL == 0 && self.g.canon(ty) { self.nz(f.ty) } else { let gv = self.app_args(ty); self.inst(f.ty, gv) };
         let e = self.expr(fty, ND);
+        if self.tl_on { self.tl_field_known(ty, fty); }
         let e = self.coerce(e, fty);
         let e = self.rv(e);
         let (_, p, off) = self.fplace(ty, ds.p, ds.off, fi);
