@@ -1948,7 +1948,11 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             g.lint.note(at, lint::l::coherence_leak_check, told());
             return;
         }
-        fail(at, told()); } };
+        fail(at, told()); } else if g.traits[a.tr as usize].spec & 4 == 0 && fx.near(&a, &b) {
+            // rustc only warns: types that bind other lifetimes are different ones.
+            let l = &g.timpls[i.max(j)];
+            g.lint.note(l.tok, lint::l::coherence_leak_check, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &l.args)[0])));
+        } };
     let many = (g.base.timpls as usize..g.timpls.len()).filter(|i| head(&g.timpls[*i]) == ANY).nth(g.crowds.limits.1 as usize).is_some();
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
@@ -2215,7 +2219,7 @@ fn twice_at(g: &G, p: u32, n: u32) -> u32 {
 fn twins(g: &'static G, fx: &mut fx::Fx, l: &[(Def, Def, u32)]) {
     // What each stands for, as an impl of a trait that has the type as its argument.
     let of = |x: Def| { let (args, np, b0, nb, tok) = if dk(x) == d::FN { let f = &g.fns[di(x)]; (f.self_ty, f.np as u32, f.b0, f.nib as u32, f.sig) } else { let c = &g.consts[di(x)]; (c.self_ty, c.np, c.b0, c.nb, c.tok) }; TImpl { args, np, b0, nb, tok, rlx: u64::MAX, ..Default::default() } };
-    let bad = l.iter().filter_map(|&(x, y, n)| { let (a, b) = (of(x), of(y)); fx.conflict(&a, &b).then(|| { let q = which(g, a.tok, b.tok); (g.order(q), n, q) }) }).min_by_key(|x| x.0);
+    let bad = l.iter().filter_map(|&(x, y, n)| { let (a, b) = (of(x), of(y)); (fx.conflict(&a, &b) || fx.near(&a, &b)).then(|| { let q = which(g, a.tok, b.tok); (g.order(q), n, q) }) }).min_by_key(|x| x.0);
     if let Some((_, n, q)) = bad { fail(q, format!("duplicate definitions with name `{}`", g.name(n))); }
 }
 /// `f(fx, i, out)` for all `i < n`, by several threads in batches of `N`, each with a list `out`; these in order. What needs a constant evaluated or an

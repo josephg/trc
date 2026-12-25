@@ -270,6 +270,8 @@ pub struct Fx<'g> {
     ncache: Vec<std::cell::Cell<(u64, [Def; 2])>>,
     tagc: (Ref, u32, Ref, bool, Ty),
     bind_base: usize,
+    /** The pattern of an arm of a `match` is read. */ arm: bool,
+    /** See `Fx::lend`: variable, the local with the address, the place of its own. */ lent: Vec<(u32, u32, E)>,
     negs: Vec<(Ty, u32)>, /** See `cast_later`. */ ptr_casts: Vec<(Ty, Ty, Ty, Ty, u32)>,
     /// See `wide`: type variables that are, and are next, known to be wide; the halves of the last value; variables that must not be.
     wides: Vec<(bool, u32, Ty)>, wat: usize, wnext: u32, whalf: (Ref, Ref, Ref, u32), narrow: Vec<u32>, /** Variables taken for objects, because one was expected where a pointer to them is: that, and the first linked to it. */ dyns: Vec<(u32, u32)>, rewide: bool,
@@ -479,7 +481,7 @@ impl<'g> Fx<'g> {
             need_safe: false, hints: vec![], mwant: NONE, counted: (0, 0), hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, ends: vec![], ln: 0, cmode: false, kclo: false, inner: false, kctx: false,
             nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
-            ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
+            ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0, arm: false, lent: vec![],
             negs: vec![], ptr_casts: vec![], dyns: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
             rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(),
             scratch: Default::default(), npool: vec![], dr: false, bdr: false, unw: false, d: Default::default(), pclos: vec![],
@@ -632,7 +634,7 @@ impl<'g> Fx<'g> {
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.late.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.ptr_casts.clear(); self.dyns.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.ltat = 0; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.raws.clear(); self.good.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
+        self.arm = false; self.lent.clear(); self.raws.clear(); self.good.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -1621,6 +1623,8 @@ impl<'g> Fx<'g> {
     }
     /// Could both impls apply to one type?
     pub fn conflict(&mut self, a: &TImpl, b: &TImpl) -> bool { self.exact = true; let r = self.conflict1(a, b); self.exact = false; r }
+    /// Are they only for different types because these bind other lifetimes?
+    pub fn near(&mut self, a: &TImpl, b: &TImpl) -> bool { (self.g.marked(a.args) || self.g.marked(b.args)) && self.conflict1(a, b) }
     fn conflict1(&mut self, a: &TImpl, b: &TImpl) -> bool {
         self.reset(); self.used = true; self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
         if self.g.aliased.load(std::sync::atomic::Ordering::Relaxed) { self.any_alias(); }
@@ -2613,10 +2617,8 @@ impl<'g> Fx<'g> {
         self.cut_lt(0); self.kept.clear(); self.ltl.clear();
         let (x, y) = (self.fresh(t::NPARAM), self.fresh(t::NPARAM));
         let (a, b) = (self.inst(a, x), self.inst(b, y));
-        self.exact = true;
-        let r = self.unify(a, b);
-        self.exact = false;
-        r
+        // Which lifetimes the types bind does not count.
+        self.unify(a, b)
     }
     /// Do the bounds of the impl that `x` is of allow type `ty`, as far as that is known?
     #[cold]
@@ -6794,7 +6796,7 @@ impl<'g> Fx<'g> {
             let mark = self.undo.len();
             self.bind_base = mark;
             self.tagc = tagc;
-            self.div = false;
+            (self.div, self.arm) = (false, true);
             let (b0, k1, first) = (self.pends(), self.pn.len(), self.p);
             let alts = if again.is_some() { None } else { self.guarded_alts() };
             if let Some((guard, nested)) = alts.filter(|a| self.let_ahead(a.0 + 1)) { self.eat(k::OR); again = Some(Box::new(Again { guard, nested, at: self.p, choice: vec![], names: None })); }
@@ -6816,7 +6818,7 @@ impl<'g> Fx<'g> {
                 if self.tl_on { self.tl.put(trail::K::Alts, 1, self.p, 0, 0); }
                 loop {
                     let next = self.label();
-                    self.tagc = tagc;
+                    (self.tagc, self.arm) = (tagc, true);
                     if n != usize::MAX { self.alt_lo = mark; self.bind_base = mark; }
                     (self.choosing, self.choice, self.chosen) = (nested, choice, 0);
                     self.pat1(e, 0, next);
@@ -6862,6 +6864,7 @@ impl<'g> Fx<'g> {
                 }
                 self.matched(b0);
             }
+            self.arm = false;
             self.want(k::FATARROW, "`=>`");
             let (w, d) = self.mw(&m);
             // As a statement, such a body ends with its block, whatever comes next.
@@ -6913,6 +6916,36 @@ impl<'g> Fx<'g> {
     /// Compiles the condition of a guard; returns the label to go to if it fails.
     #[inline]
     fn guard(&mut self) -> u32 {
+        self.arm = false;
+        if !self.lent.is_empty() { return self.guard_lent(); }
+        self.guard1()
+    }
+    /// In a guard, a variable that is bound by value is still where the matched value is: what the guard changes in it, the next arms see.
+    /// Only where there may be a `Cell` in it can one tell; elsewhere the guard has the copy. Notes this for variable `name`, bound to `e`.
+    #[inline(never)]
+    fn lend(&mut self, name: u32, e: E) {
+        if !self.may_change(e.ty()) { return; }
+        if self.pk { self.aligned(e); }
+        let mut q = self.p;
+        loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::FATARROW | k::EOF => return, k::KW if t == kw(s::IF) => break, _ => {} } q += 1; }
+        let S(a) = self.addr_of(e) else { return };
+        let i = self.scope[name as usize] - 1;
+        let l = match self.lent.iter().find(|x| x.0 == i) { Some(x) => x.1, None => { let l = self.newlocal(t::USIZE, 0); self.lent.push((i, l, self.vars[i as usize])); l } };
+        self.set(l, a);
+    }
+    fn may_change(&mut self, t: Ty) -> bool { if mods(t) != 0 || t < t::NPRIM { return false; } let t = self.norm(t, false); mods(t) == 0 && t >= t::NPRIM && if t & LOCAL != 0 { !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) } else { self.g.cells(t) } }
+    #[cold]
+    #[inline(never)]
+    fn guard_lent(&mut self) -> u32 {
+        let lent = std::mem::take(&mut self.lent);
+        for &(i, l, own) in &lent { self.vars[i as usize] = E::new(own.ty(), L(mk(LOC, l), 0)); }
+        let f = self.guard1();
+        self.tl.quiet += 1;
+        for &(i, l, own) in &lent { self.vars[i as usize] = own; if !self.dead { let e = self.pre0::<false>(E::new(own.ty(), L(mk(LOC, l), 0))); self.assign(own, e); } }
+        self.tl.quiet -= 1;
+        f
+    }
+    fn guard1(&mut self) -> u32 {
         if self.tl_on { let from = self.tl.at(); self.tl.put(trail::K::Guard, 0, self.p, 0, 0); self.tl.fork = NONE; let f = self.guard0(); let x = std::mem::replace(&mut self.tl.fork, NONE) != NONE; self.tl.put(trail::K::GuardEnd, x as u8, self.p, 0, from); return f; }
         self.guard0()
     }
