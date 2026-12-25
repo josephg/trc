@@ -679,6 +679,20 @@ impl Fx<'_> {
     }
 
     // ------------------------------------------------------------ closures
+    /// Reads the attributes of a parameter of a closure. If they switch it off, it is skipped.
+    #[cold]
+    fn param_off(&mut self) -> bool {
+        let (q, r) = crate::collect::attrs(self.g, self.p);
+        self.p = q;
+        if matches!(self.t() & 63, k::OR | k::COMMA) { self.err("expected something after this attribute"); }
+        if r & crate::collect::OFF == 0 { return false; }
+        while !matches!(self.t() & 63, k::OR | k::COMMA | k::EOF) {
+            match self.t() & 63 { k::LP | k::LB | k::LC | k::NTO => self.p += self.t() >> 6, k::PATH if self.at_lt(1) => { self.p = self.g.skip_angles(self.p + 1); continue; } k::LT => { self.p = self.g.skip_angles(self.p); continue; } _ => {} }
+            self.p += 1;
+        }
+        self.eat(k::COMMA);
+        true
+    }
     pub(super) fn closure(&mut self, want: Ty, dst: Dst) -> E {
         let tk = self.p;
         let g = self.g;
@@ -702,7 +716,7 @@ impl Fx<'_> {
             if self.half_or == self.p { self.p += 1; } else { if self.t() & 63 == k::LP && self.g.tok(self.p - 1) == kw(s::MOVE) { self.err(if self.g.feature("move_expr") { "unsupported: `move(..)` as an expression" } else { "`move(expr)` syntax is experimental" }); } self.want(k::OR, "`|`"); }
             while !self.eat(k::OR) {
                 if self.t() == k::OROR && !pats.is_empty() { half = true; break; }
-                if self.t() == k::HASH { self.elem(); }
+                if self.t() == k::HASH && self.param_off() { continue; }
                 pats.push(self.p);
                 loop { let t = self.t(); match t & 63 { k::COLON | k::COMMA | k::OR | k::OROR => break, k::LP | k::LB | k::LC => { self.group_skip(); } k::PATH if self.at_lt(1) => self.p = g.skip_angles(self.p + 1), k::EOF | k::SEMI | k::RP | k::RC | k::RB => self.err("expected `|`"), _ => self.p += 1 } }
                 let e = eps.as_ref().and_then(|l| l.get(tys.len()).copied());

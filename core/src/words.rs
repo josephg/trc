@@ -57,7 +57,7 @@ impl Reader<'_> {
                 }
                 k::LC if q >= given && hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LP | k::LB | k::LC => around.push(close(g, q)),
-                k::IDENT | k::MACID | k::LIFE => self.keyword(q, old),
+                k::IDENT | k::MACID | k::LIFE => self.keyword(q, old, q < given),
                 k::PATH if old == "2015" && g.tok(q + 1) & 63 == k::IDENT => self.absolute(q, q + 1),
                 k::KW => { self.word(q, old); if t == kw(s::EXTERN) && q >= given { self.foreign(q, old); } }
                 _ => {}
@@ -67,7 +67,7 @@ impl Reader<'_> {
                 let body = collect::call_group(g, q);
                 let e = close(g, body);
                 self.defined.push(q + 2);
-                for p in q + 2..e { if matches!(g.tok(p) & 63, k::IDENT | k::MACID | k::LIFE) { self.keyword(p, old); } }
+                for p in q + 2..e { if matches!(g.tok(p) & 63, k::IDENT | k::MACID | k::LIFE) { self.keyword(p, old, true); } }
                 q = e;
             } else if t & 63 == k::MACID && n == k::BANG {
                 let p = collect::call_group(g, q);
@@ -149,7 +149,8 @@ impl Reader<'_> {
     }
 
     // ------------------------------------------------------------ later editions
-    fn keyword(&mut self, q: u32, old: &str) {
+    /// `within`: in the text of a macro.
+    fn keyword(&mut self, q: u32, old: &str, within: bool) {
         let g = self.g;
         let t = g.tok(q);
         let n = g.name(t >> 6).trim_start_matches('\'');
@@ -162,7 +163,7 @@ impl Reader<'_> {
         let is_type = n == "dyn" && (matches!(g.tok(q + 1) & 63, k::IDENT | k::PATH | k::LIFE | k::LP) || g.tok(q + 1) == kw(s::FOR));
         // `$gen` is no use of the word, and `'r#gen` one that stays.
         let raw = if t & 63 == k::LIFE { g.src[g.offset(q)..].starts_with(b"'r#") } else { g.is_raw(q) };
-        if is_type || raw || g.tok(q - 1) == odd::DOLLAR { return; }
+        if is_type || raw || n == "dyn" && within || g.tok(q - 1) == odd::DOLLAR { return; }
         self.say(q, lint, format!("`{n}` is a keyword in the {year} edition"));
     }
     /// The path at `at`, whose first name is at `q`, begins at the root of the crate.

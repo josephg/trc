@@ -467,10 +467,12 @@ impl Fx<'_> {
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
     #[inline(never)]
+    /// Is the token at `q` a `dyn` of the edition 2015 that a macro put before a bound? By itself it was a name.
+    pub(super) fn ident_dyn(&self, q: u32) -> bool { self.g.tok(q) == tok(k::IDENT, s::DYN) && matches!(self.g.tok(q + 1) & 63, k::IDENT | k::LIFE | k::LP) }
     pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
         let g = self.g;
         let start = self.p;
-        if self.t() == kw(s::DYN) { self.p += 1; }
+        if self.t() == kw(s::DYN) || self.ident_dyn(self.p) { self.p += 1; }
         let (binds, sized, relaxes) = (std::mem::take(&mut self.binds), self.sized, std::mem::take(&mut self.relaxes));
         let mut l = vec![];
         self.binder(true);

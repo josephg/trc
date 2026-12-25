@@ -259,7 +259,7 @@ def stderr_text(t):
 def without_a_line(t):
     """The texts of the errors in the .stderr that point to no place."""
     blocks = re.split(r'\n(?=(?:error|warning|note|help)\b)', stderr_text(t))
-    return [m.group(1) for b in blocks if '-->' not in b and (m := re.match(r'error: ([^\n]+)', b)) and not m.group(1).startswith('aborting')]
+    return [m.group(1) for b in blocks if '-->' not in b and (m := re.match(r'error(?:\[E\d+\])?: ([^\n]+)', b)) and not m.group(1).startswith('aborting')]
 def lines_in_stderr(t):
     """The lines that errors in the .stderr are about, in each of its formats: with an arrow, `short` and `json`."""
     name, found = re.escape(os.path.basename(t.path)), set()
