@@ -27,6 +27,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import together
 import rustversion  # rustc of the version that we follow
 
 LINUX = "x86_64-unknown-linux-gnu"
@@ -141,17 +143,15 @@ class Setup:
         compiler = "tools/pgo.sh" if self.pgo else "cd core && cargo build --release"
         builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
-        good = True
         # In a new tree each cargo would make this folder and move it over that of the others.
         os.makedirs("core/target", exist_ok=True)
-        with concurrent.futures.ThreadPoolExecutor(len(builds)) as pool:
-            for (name, _), (done, seconds) in zip(builds, pool.map(lambda b: self.timed(b[1]), builds)):
-                failed = done.returncode != 0 or "warning: unused" in done.stdout
-                print(f"{'BUILD FAILED: ' if failed else 'built: '}{name}, {seconds:.0f} s", flush=True)
-                if failed:
-                    print(first_errors(done.stdout))
-                good = good and not failed
-        return good
+        commands = [together.Command(name, ["bash", "-c", text], f"{self.folder}/build-{i}.txt", environment=self.environment)
+                    for i, (name, text) in enumerate(builds)]
+        # Without a compiler nothing can go on, so the first that fails ends the others.
+        failed = together.run(commands, is_built, tell_build)
+        if failed:
+            print(first_errors(failed.output()))
+        return failed is None
 
     def timed(self, command):
         started = time.time()
@@ -167,6 +167,14 @@ class Setup:
         if done.returncode != 0:
             print(done.stdout[-3000:])
         return done.returncode == 0
+
+
+def is_built(command):
+    return together.ended_well(command) and "warning: unused" not in command.output()
+
+
+def tell_build(command, good):
+    print(f"{'built: ' if good else 'BUILD FAILED: '}{command.name}, {command.seconds:.0f} s", flush=True)
 
 
 def main_checkout():
@@ -316,11 +324,25 @@ def rank(name):
     return next((i for i, begin in enumerate(LONG) if name.startswith(begin)), len(LONG))
 
 
+def crashes(file):
+    """What compilers with DERUST_STRICT have written there."""
+    if not os.path.exists(file):
+        return ""
+    with open(file, errors="replace") as f:
+        text = f.read()
+    os.remove(file)
+    return f"FAILED: the compiler has crashed {text.count('CRASH ')} times, which it may have hidden\n{text[:3000]}\n"
+
+
 def run_step(setup, step):
     """(name, passed, seconds, output)"""
     name, command, environment = step
     started = time.time()
-    done = setup.shell(command, **environment)
+    file = os.path.abspath(f"{setup.folder}/crashes-{name}")
+    done = setup.shell(command, **{"DERUST_STRICT": file, **environment})
+    crashed = crashes(file)
+    if crashed:
+        done = subprocess.CompletedProcess(done.args, 1, crashed + done.stdout)
     seconds = time.time() - started
     print(f"{name}: {'ok' if done.returncode == 0 else 'FAILED'}, {seconds:.0f} s\n{shorter(done)}", end="", flush=True)
     return name, done.returncode == 0, seconds, done.stdout

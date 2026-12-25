@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import batch
 import ready
+import together
 from batch import Failed, git, note
 
 PENDING_ROWS = os.path.join(batch.STATE_DIR, "creep-rows.txt")
@@ -50,26 +51,29 @@ def logged(target, name, command, cwd, **environment):
     return done.returncode == 0, lines
 
 
-def check_everywhere(target, args):
-    """tools/check.sh and tests/ui on Linux, tools/maccheck.py here, at the same time."""
-    with ThreadPoolExecutor() as pool:
-        mac = pool.submit(logged, target, "mac", ["python3", "tools/maccheck.py"], target.tree)
-        linux_passed = True
-        try:
-            batch.check(args)
-        except (Failed, SystemExit) as problem:
-            print(problem if isinstance(problem, Failed) else "Linux: FAILED, see above")
-            linux_passed = False
-        mac_passed, lines = mac.result()
-    print("on the Mac:\n" + "\n".join("    " + x[:200] for x in lines))
-    return linux_passed and mac_passed
+def check_everywhere(target):
+    """tools/check.sh and tests/ui on Linux, tools/maccheck.py here, at the same time. The first that fails ends the other."""
+    linux = together.Command("Linux", ["python3", "-u", "tools/batch.py", "--batch", str(target.number), "check"], target.file("linux.txt"), target.tree)
+    mac = together.Command("Mac", ["python3", "-u", "tools/maccheck.py"], target.file("mac.txt"), target.tree)
+    failed = together.run([linux, mac], on_end=show_end)
+    if failed is mac and linux.process.returncode < 0:
+        batch.stop_check(target)
+    if failed:
+        print(f"the check on {failed.name} has failed, so the other one was stopped if it was still at work")
+    return failed is None
+
+
+def show_end(command, passed):
+    print(f"{command.name}: {'passed' if passed else 'FAILED'}, {command.seconds:.0f} s")
+    lines = [x for x in command.output().splitlines() if x.strip()]
+    print("\n".join("    " + x[:200] for x in lines[-60:]), flush=True)
 
 
 def go(args):
     target = batch.chosen_batch(args)
     commit_pending_rows(target)
     if not target.passed() or not args.skip_check:
-        if not check_everywhere(target, args):
+        if not check_everywhere(target):
             raise Failed(f"batch {target.number} does not land")
     before = git("rev-parse", "main", cwd=batch.ROOT)
     batch.land(args)

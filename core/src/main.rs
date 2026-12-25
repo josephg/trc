@@ -87,6 +87,7 @@ static HEAP: heap::Global = heap::Global;
 fn main() {
     #[cfg(target_os = "linux")]
     util::no_page();
+    util::strict();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
