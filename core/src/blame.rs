@@ -30,6 +30,7 @@ impl Maker<'_, '_> {
         let mut out = vec![];
         let f = self.fx.cur;
         if f == NONE { return out; }
+        for i in 0..self.fx.tl.within.len() { out.extend(self.indexed(self.fx.tl.within[i])); }
         let closures = self.fx.tl.clos != 0;
         if !closures {
             let risky = self.risky(None);
@@ -51,6 +52,20 @@ impl Maker<'_, '_> {
         }
         out
     }
+    /// The place `n` of an own `Index`, whose index the events from .. to read: if it is changed, its base is borrowed for that before these.
+    fn indexed(&self, (n, from, to): (u32, u32, u32)) -> Option<(u32, String)> {
+        let l = &self.fx.tl.l;
+        let behind = |mut x: u32| loop { if x == n { return true; } if x == NONE { return false; } x = self.nodes[x as usize].par; };
+        l[to as usize..].iter().find(|e| matches!(e.k, K::Mut | K::Set | K::Change) && behind(e.node))?;
+        let of = self.needed(n).0;
+        if self.forgotten(of) { return None; }
+        l[from as usize..to as usize].iter().find_map(|e| {
+            let way = match e.k { K::Use | K::Look => Way::Read, K::Ref => Way::Share, K::Mut => Way::Lend, K::Set | K::Change => Way::Set, _ => return None };
+            let x = self.needed(e.node);
+            let way = match way { _ if !x.1 => way, Way::Read => Way::Share, Way::Set => Way::Lend, _ => way };
+            self.meets(of, x.0, way.depth()).then(|| (e.tk, self.conflict_of(true, x.0, way)))
+        })
+    }
     fn solve(&mut self, s: &mut Lives, gr: &Graph, out: &mut Vec<(u32, String)>) {
         let mut both = std::mem::take(&mut self.fx.tl.solver);
         let mut w = Writer::default();
@@ -62,7 +77,7 @@ impl Maker<'_, '_> {
         if self.g.bck >= SHOW { eprintln!("  solved {} loans, {} conflicts, {} wrong", log.loans.len(), log.conflicts.len(), solver.guilty.len()); }
         for (i, at) in &solver.guilty {
             let l = &w.loans[*i as usize];
-            if let Some(h) = w.hits.iter().find(|h| h.at == *at && h.by != l.ev && h.way.against(l.change) && self.meets(l.of, h.of, h.way.depth())) { out.push(if matches!(h.way, Way::Dead | Way::Drop) { self.outlived(s, gr, l, log.loans[*i as usize].region) } else { (gr.sts[h.st as usize].tk, self.conflict_of(l, h)) }); }
+            if let Some(h) = w.hits.iter().find(|h| h.at == *at && h.by != l.ev && h.way.against(l.change) && self.meets(l.of, h.of, h.way.depth())) { out.push(if matches!(h.way, Way::Dead | Way::Drop) { self.outlived(s, gr, l, log.loans[*i as usize].region) } else { (gr.sts[h.st as usize].tk, self.conflict_of(l.change, h.of, h.way)) }); }
         }
         self.fx.tl.solver = both;
     }
@@ -332,15 +347,16 @@ impl Maker<'_, '_> {
         }
         vec![]
     }
-    fn conflict_of(&self, l: &Loaned, h: &Hit) -> String {
-        let n = self.name_of(h.of);
-        match h.way {
+    /// What is said when the place `of` is used in this way while it is borrowed, for a change?
+    fn conflict_of(&self, change: bool, of: u32, way: Way) -> String {
+        let n = self.name_of(of);
+        match way {
             Way::Dead | Way::Drop => format!("`{n}` does not live long enough"),
             Way::Set => format!("cannot assign to `{n}` because it is borrowed"),
             Way::Move => format!("cannot move out of `{n}` because it is borrowed"),
             Way::Read | Way::Peek => format!("cannot use `{n}` because it was mutably borrowed"),
             Way::Share => format!("cannot borrow `{n}` as immutable because it is also borrowed as mutable"),
-            Way::Lend | Way::Hold if l.change => format!("cannot borrow `{n}` as mutable more than once at a time"),
+            Way::Lend | Way::Hold if change => format!("cannot borrow `{n}` as mutable more than once at a time"),
             Way::Lend | Way::Hold => format!("cannot borrow `{n}` as mutable because it is also borrowed as immutable"),
         }
     }

@@ -185,6 +185,8 @@ pub struct Trail {
     pub kept: Vec<u32>,
     /// Values without a name to which a pointer was made, and which end with their statement.
     pub brief: Vec<u32>,
+    /// Places of an own `Index`, and from which event to which its index is read.
+    pub within: Vec<(u32, u32, u32)>,
     /// Those that a `let` keeps until its block ends, and how many names there were.
     longer: Vec<(u32, u32)>,
     /// Where the initialiser of the `let` begins that is being read, or 0.
@@ -243,6 +245,7 @@ impl Trail {
         self.kept.clear();
         self.brief.clear();
         self.longer.clear();
+        self.within.clear();
         self.init = 0;
         self.vars.clear();
         self.calls.clear();
@@ -517,7 +520,7 @@ impl Fx<'_> {
             _ => false,
         };
         self.tl.go(if one { El::Index } else { El::Over }, ty);
-        if let (false, Some(p)) = (one, self.tl.pend) { let by = std::mem::replace(&mut self.tl.by, NONE); if by != NONE { self.tl.indices.insert(p.node, by); } }
+        if let (false, Some(p)) = (one, self.tl.pend) { let by = std::mem::replace(&mut self.tl.by, NONE); if by != NONE { self.tl.indices.insert(p.node, by); } if self.tl.l.len() > n { let to = self.tl.l.len() as u32; self.tl.within.push((p.node, n as u32, to)); } }
     }
     /// Is the operand `e` a value? Then the place noted last was a part of it.
     #[cold]

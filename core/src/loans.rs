@@ -362,7 +362,12 @@ impl Maker<'_, '_> {
             let t = k.find(self.root(to)) as usize;
             let b = &k.borrows[i];
             let (mut from, mut end) = (b.at + 1, k.last[t]);
-            for l in &k.loops { if l.0 < b.at && b.at < l.1 && k.first[t] <= l.0 { (from, end) = (from.min(l.0), end.max(l.1)); } }
+            for l in &k.loops {
+                if k.first[t] > l.0 || l.1 < b.at { continue; }
+                if l.0 < b.at { from = from.min(l.0); }
+                // What is used in a loop is used the next time round.
+                if l.0 < k.last[t] { end = end.max(l.1); }
+            }
             // In one block the last variable goes first.
             let of = self.root(b.of);
             let later = |d: &(u32, u32, u32)| d.0 as usize == t && d.1 == b.dead && d.2 < of;
