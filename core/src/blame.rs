@@ -110,7 +110,7 @@ impl Maker<'_, '_> {
         if self.g.bck >= SHOW { eprintln!("  solved {} loans, {} conflicts, {} wrong", log.loans.len(), log.conflicts.len(), solver.guilty.len()); }
         for (i, at) in &solver.guilty {
             let l = &w.loans[*i as usize];
-            if let Some(h) = w.hits.iter().find(|h| h.at == *at && h.by != l.ev && h.way.against(l.change) && self.meets(l.of, h.of, h.way.depth())) { out.push(if matches!(h.way, Way::Dead | Way::Drop) { self.outlived(s, gr, l, log.loans[*i as usize].region) } else { (gr.sts[h.st as usize].tk, self.conflict_of(l.change, h.of, h.way)) }); }
+            if let Some(h) = w.hits.iter().find(|h| h.at == *at && h.by != l.ev && h.way.against(l.change) && self.meets(l.of, h.of, h.way.depth())) { out.push(if matches!(h.way, Way::Dead | Way::Drop) { self.outlived(s, gr, l, log.loans[*i as usize].region) } else { (self.told_at(l.change, gr.sts[h.st as usize].tk, h.way), self.conflict_of(l.change, h.of, h.way)) }); }
         }
         self.fx.tl.solver = both;
     }
@@ -444,6 +444,11 @@ impl Maker<'_, '_> {
             }
         }
         vec![]
+    }
+    /// Where the conflict of what is done at `tk` with a borrow, for a `change`?, is told: a pointer that a call is given to change something may be made while others read that.
+    fn told_at(&self, change: bool, tk: u32, way: Way) -> u32 {
+        if change || way != Way::Lend { return tk; }
+        self.fx.tl.begun.iter().find(|x| x.0 == tk).map_or(tk, |x| x.1)
     }
     /// What is said when the place `of` is used in this way while it is borrowed, for a change?
     fn conflict_of(&self, change: bool, of: u32, way: Way) -> String {

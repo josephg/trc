@@ -235,8 +235,10 @@ pub struct Trail {
     pub val_tk: u32,
     /// The paths that led to constants, first token and end.
     pub consts: Vec<(u32, u32)>,
-    /// Behind the last call of which nothing was noted: its result ends with its statement as any does.
-    pub came: u32,
+    /// Behind the last call of which nothing was noted, and where that is written: its result ends with its statement as any does.
+    pub came: (u32, u32),
+    /// Of such calls that change what they are given a pointer to: where that is made, and the call. The change begins with the call.
+    pub begun: Vec<(u32, u32)>,
     pub calls: Vec<Called>,
     pub args: Vec<u32>,
     /// Which parameter is in which place.
@@ -274,7 +276,8 @@ impl Trail {
         self.init = (0, 0);
         self.vars.clear();
         self.consts.clear();
-        self.came = 0;
+        self.came = (0, 0);
+        self.begun.clear();
         self.calls.clear();
         self.args.clear();
         self.params.clear();
@@ -804,8 +807,8 @@ impl Fx<'_> {
         if self.tl.pend.is_none() && by != REF { self.tl_way(was.ty(), e.ty()); }
         // The value of a call of which nothing was noted, as no lifetime is in it: its end matters now.
         if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val == NONE && (self.nd(was.ty()) || self.tl_came()) {
-            let n = self.tl.root(El::Temp, was.ty());
-            self.tl.made(n, self.p);
+            let (n, tk) = (self.tl.root(El::Temp, was.ty()), if self.tl_came() { self.tl.came.1 } else { self.p });
+            self.tl.made(n, tk);
         }
         if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val != NONE { return self.tl_value_lent(by, was.ty(), e.ty()); }
         let Some(p) = self.tl.pend else { return };
@@ -820,7 +823,7 @@ impl Fx<'_> {
         self.tl_relent(m, false);
     }
     /// Is what the method whose name was read last is called of the result of a call of which nothing was noted?
-    fn tl_came(&self) -> bool { let q = self.tl.came; q != 0 && q + 2 <= self.p && (q..self.p - 2).all(|q| self.g.tok(q) == k::RP) }
+    fn tl_came(&self) -> bool { let q = self.tl.came.0; q != 0 && q + 2 <= self.p && (q..self.p - 2).all(|q| self.g.tok(q) == k::RP) }
     /// The method takes a pointer to a value without a name, of type `was`, or to what that leads to, of type `to`.
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
@@ -875,11 +878,11 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
         // No lifetime and no loan goes through it.
-        if f != NONE as usize && (self.g.fns[f].still || said == 0 && self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from)) {
+        if f != NONE as usize && (self.g.fns[f].still || said == 0 && self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk)) {
             let none = self.tl.given.len() == from;
             self.tl.given.truncate(from);
             self.tl.flush();
-            if !self.g.fns[f].derived() && !(none && self.promotable_fn(f)) { self.tl.came = self.p; }
+            if !self.g.fns[f].derived() && !(none && self.promotable_fn(f)) { self.tl.came = (self.p, tk); }
             return self.tl.val = NONE;
         }
         let to = self.tl.root(El::Temp, ret);
@@ -895,7 +898,7 @@ impl Fx<'_> {
     }
     /// A fn, whose arguments are those from `from` on, uses the pointers among them only while it runs. If they were made for it, and nothing between that and the call
     /// could conflict with them, they need not be written: this takes them back.
-    fn tl_lent_for(&mut self, from: usize) -> bool {
+    fn tl_lent_for(&mut self, from: usize, call: u32) -> bool {
         self.tl.flush();
         if self.tl.quiet != 0 { return false; }
         let mut left = 0;
@@ -957,7 +960,7 @@ impl Fx<'_> {
         }
         // They stand for numbers of events.
         if tl.within.last().is_some_and(|x| x.2 > i as u32) { return false; }
-        if change != NONE as usize { tl.l[change].x = 0; }
+        if change != NONE as usize && std::mem::take(&mut tl.l[change].x) != 0 { tl.begun.push((tl.l[change].tk, call)); }
         let mut to = i;
         for j in i..tl.l.len() {
             if tl.l[j].k == Lend { continue; }
