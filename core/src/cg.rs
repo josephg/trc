@@ -125,6 +125,8 @@ pub trait Emit: Sized {
     fn fits(&self, k: u8, v: i64) -> bool;
     fn store_i(&mut self, k: u8, v: i64, n: u32, ix: Option<(u32, u32)>, off: i32);
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32);
+    /// x86-64: 16 bytes of vector register `v`.
+    fn wide(&mut self, _store: bool, _v: u32, _n: u32, _off: i32) { unreachable!() }
     fn objaddr(&mut self, r: u32, o: u32);
     fn codeaddr(&mut self, r: u32, target: u32);
     /// The address of the copy that this thread has of static `o`. Leaves all registers but `r` and scratch ones as they are.
@@ -248,13 +250,14 @@ pub struct Cg<I> {
     pub busy: u64, // registers that hold a local at some time
     pub depth: u32, // instantiation depth of the function being compiled
     pub out: u32, // bytes of stack arguments that calls of C fns need
+    /** Moves between registers when the arguments of a C fn are placed: to, from. */ pub then: Vec<(u32, u32)>, /** This is a fn with the convention of Windows. */ pub win: bool,
     pub csig: Option<crate::cabi::CFn>, // of the C fn being called
     pub vregs: Option<u32>, // a call of a variadic fn: how many vector registers it uses
     isa: std::marker::PhantomData<I>,
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], nudge: Nudge::new(if Self::HAS_ZR { 4 } else { 1 }), fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), lines: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { then: vec![], win: false, vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], nudge: Nudge::new(if Self::HAS_ZR { 4 } else { 1 }), fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), lines: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
     fn old(r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.lines, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(r), Lines::lent(r), Unw::lent(r)); x }
@@ -625,6 +628,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mem = self.homes(g, b);
         self.spill_base = mem; self.nspill = 0; self.slots_free.clear();
         self.frame = (mem + self.spill_cap * 8 + 15) & !15;
+        self.win = b.win;
+        if b.win { self.frame += crate::cabi::WIN_ROOM; }
         self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);
         self.nudge.on = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::PLACE); self.nudge.backs.clear(); self.nudge.done = 0;
         self.extra = if !self.modes || b.cabi { 0 } else if self.leaf { Self::EXTRA & !self.busy } else { Self::EXTRA };
@@ -638,6 +643,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if self.loc.len() < b.insts.len() { self.loc.resize(b.insts.len() * 2, DEADL); }
         if g.lines { let at = self.start; self.lines.begin(g, b, at); }
         self.enter();
+        if b.win { self.win_regs(true); }
         if b.cabi { self.c_params(g, b); } else { self.params(g, b); }
         if b.ndrops != 0 { self.flags(b); }
         // Body.
@@ -934,6 +940,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             target = NONE;
         } else if ptr.0 != NOREF { if ptr.1 == 0 { let r = self.reg(b, ptr.0, Self::B); self.mov(Self::B, r); } else { let (n, off) = self.base(b, ptr.0, Self::B); self.mem(false, KPTR, Self::B, n, off); for _ in 1..ptr.1 { self.mem(false, KPTR, Self::B, Self::B, 0); } } }
         if sret != NOREF { let (n, off) = self.base(b, sret, Self::SRET); self.addi(Self::SRET, n, off as i64); }
+        if c { for (d, s) in std::mem::take(&mut self.then) { self.mov(d, s); } }
         // System V wants to know, in `al`.
         if let Some(n) = self.vregs.take() { if g.target.arch == crate::target::Arch::X64 { self.movi(Self::R0, n as i64); } }
         let was = if g.lines && ins.a & GENF != 0 { let n = self.code.n as u32; self.lines.shim(g, b, n, ins.a) } else { None };

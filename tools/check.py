@@ -35,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3312, 'tests': 1255, 'wasm': 1238, 'cuts': 721}
+COUNTS = {'rejects': 3317, 'tests': 1256, 'wasm': 1239, 'cuts': 721}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -101,7 +101,7 @@ class Tests:
 
     def directories_without_a_step(self):
         """Every directory of tests must be in a list, or be named here because a step of its own has it."""
-        own = {"crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream"}
+        own = {"bigtree", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream"}
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
         # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.

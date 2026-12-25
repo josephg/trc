@@ -1069,10 +1069,11 @@ impl Inl {
         if mods(t) != 0 && g.is_fat(t) { out.extend([(off, g.pw, t::USIZE), (off + g.pw, g.pw, t::USIZE)]); return true; }
         let l = g.layout(t);
         if l.kind != 0 { out.push((off, l.size, t)); return true; }
-        // `MaybeUninit<T>` is like a `T`, but for what a `T` always is.
+        // `MaybeUninit<T>` is like a `T`, but for what a `T` always is. One with more than two pieces for each word, `[u8; 8]`, is memory that `mem::swap` and the like move as a whole.
         if !self.few && g.is_union(t) {
             let n = out.len();
             for (_, i, ty) in g.parts(t, |t| g.layout(t).size != 0) { if out.len() != n || g.layout(ty).size != l.size || !self.leaves1(ty, off + g.field_off(t, i) as u32, out) { return false; } }
+            if out.len() - n > 2 * l.size.div_ceil(g.pw) as usize { return false; }
             for x in &mut out[n..] { if is_ref(x.2) || x.2 == t::BOOL || x.2 == t::CHAR { x.2 = t::U8 + x.1.trailing_zeros(); } }
             return out[n..].iter().map(|x| x.1).sum::<u32>() == l.size;
         }

@@ -4,7 +4,7 @@ Random signatures with structs, unions, arrays and many arguments, called in bot
 pointers and from generic fns. Each side checks every field it gets. `--cc rustc` tests the generator. For wasm32-wasip1 also
 rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`.
 Transparent structs stand for what is in them; a fn pointer transmuted to a type where the others are wrapped must work the same, also with our own convention.
-Variadic C fns too; on macOS that is `snprintf`."""
+Variadic C fns too; on macOS that is `snprintf`. `--win`: with the convention of Windows, on x86-64 Linux."""
 import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ("Option<&'static u8>", 'const uint8_t *', 0), ('Option<std::ptr::NonNull<u8>>', 'const uint8_t *', 0), ('Option<extern "C" fn()>', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
@@ -178,17 +178,24 @@ class Gen:
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('--cc', required=True); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=4)
-ap.add_argument('-t', default=''); ap.add_argument('--tmp'); ap.add_argument('--keep', action='store_true'); a = ap.parse_args()
+ap.add_argument('-t', default=''); ap.add_argument('--tmp'); ap.add_argument('--keep', action='store_true'); ap.add_argument('--win', action='store_true'); a = ap.parse_args()
 wasm, mac = 'wasm' in a.t, sys.platform == 'darwin'
 a.t and not wasm and ('apple' in a.t) != mac and sys.exit('cannot run programs for this target here')
 CC = 'clang' if wasm else 'gcc' if sys.platform == 'linux' else 'cc' # clang 18 passes what follows a 128-bit integer that found one register left on x86-64 unlike gcc and rustc
 D = a.tmp or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
 def sh(*c, **k): return subprocess.run(['sh', '-c', 'ulimit -t 20; exec "$@"', 'sh', *c], capture_output=True, text=True, timeout=60, **k)
 if wasm: root = sh('rustc', '--print', 'sysroot').stdout.strip(); lld = glob.glob(root + '/lib/rustlib/*/bin/rust-lld')[0]
+def windows(c, rs):
+    """The two sources with all calls between them as Windows has them."""
+    c = re.sub(r'^(.* )(c_\w+\()', r'__attribute__((ms_abi)) \1\2', c, flags=re.M).replace('(*p)(', '(__attribute__((ms_abi)) *p)(')
+    for name in ['va_list', 'va_start', 'va_end']: c = re.sub(rf'\b{name}\b', f'__builtin_ms_{name}', c)
+    return c, re.sub(r'extern "C"(?! \{ fn putchar)', 'extern "win64"', rs)
 def one(seed):
     g, d = Gen(seed, not wasm), f'{D}/{seed}'
     os.makedirs(d, exist_ok=True); dl = mac and not wasm
-    open(d + '/c.c', 'w').write(g.c()); open(d + '/r.rs', 'w').write(g.rs(dl).replace('LIB', d + '/c.lib'))
+    c, rs = g.c(), g.rs(dl).replace('LIB', d + '/c.lib')
+    if a.win: c, rs = windows(c, rs)
+    open(d + '/c.c', 'w').write(c); open(d + '/r.rs', 'w').write(rs)
     def fail(what, r): return f'seed {seed}: {what}: {(r.stderr or r.stdout)[:400]}' if r.returncode else None
     opt = ['-O0', '-O2'][seed & 1]
     r = sh(CC, *(['--target=wasm32', '-nostdlib', '-c', '-ffreestanding', '-mbulk-memory'] if wasm else ['-shared', '-fPIC']), opt, '-w', d + '/c.c', '-o', d + ('/c.o' if wasm else '/c.lib'))

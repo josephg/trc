@@ -74,7 +74,7 @@ impl Fx<'_> {
                             let mut s = vec![];
                             let q = self.p;
                             self.p = self.x.piece(self.p, false, &mut s);
-                            if !matches!(&s[..], b"C" | b"system" | b"efiapi" | b"aapcs") { fail(q, "invalid ABI for `clobber_abi`"); }
+                            if !(matches!(&s[..], b"C" | b"system" | b"efiapi") || matches!(&s[..], b"win64" | b"sysv64") && g.target.arch == crate::target::Arch::X64) { fail(q, "invalid ABI for `clobber_abi`"); }
                             abi = true;
                         }
                         if self.p != e { self.want(k::COMMA, "`,`"); }

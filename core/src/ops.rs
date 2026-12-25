@@ -272,7 +272,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn over_deref(&mut self, e: E) -> Option<E> {
         if !self.tl_on { return self.over_deref0(e); }
-        let p = self.tl.pend.take();
+        let (p, val) = (self.tl.pend.take(), (self.tl.val, self.tl.val_tk));
         self.tl.quiet += 1;
         let r = self.over_deref0(e);
         self.tl.pend = None;
@@ -281,7 +281,7 @@ impl<'g> Fx<'g> {
         let t = self.sh(e.ty());
         let bx = self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]);
         self.tl.pend = p;
-        if p.is_none() { self.tl_held(t); }
+        if p.is_none() { (self.tl.val, self.tl.val_tk) = val; self.tl_held(t); }
         self.tl.go(if bx { trail::El::Deref } else { trail::El::Over }, r.ty());
         Some(r)
     }

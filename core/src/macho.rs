@@ -49,20 +49,21 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let (tries, full) = (o.tries, o.full);
     let unw = o.unw;
     let uw = (unw || o.walk).then(|| Tables::new(cgs, &o.all, !unw));
-    let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
+    let mut c = Objects::load(g, &archives, &mut imp_names, most(g, &copied), &|_| true);
     let ob = |i: usize| g.ob(i);
     let mut libs = W(vec![]);
     for l in &natives { let n = a(l.len() + 1, 8); for v in [0xC, 24 + n as u32, 24, 2, 0x10000, 0x10000] { libs.u32(v); } libs.0.extend(l.as_bytes()); libs.0.resize(libs.0.len() + n - l.len(), 0); }
     let rest = c.data != 0;
-    // Without other libraries there is room for all in front of the code where that is made.
-    let hdr = a(HDR + libs.0.len() + if c.calls[0].1 != 0 { 160 } else { 0 } + if boot.is_some() && (rest || g.lines) { 240 } else { 0 }, HDR);
+    // Without libraries there is room for all in front of the code where that is made. What there may be more: a list of fns, descriptors, what is copied and descriptors again.
+    let more = [c.calls[0].1, c.calls[4].1, c.calls[3].1 | copied.len(), copied.len()].iter().filter(|x| **x != 0).count();
+    let hdr = a(HDR + libs.0.len() + if more != 0 && (rest || g.lines) { 80 * (more + 1) } else { 0 }, HDR);
     let ni = imp_names.len();
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
     let (code_n, ptrs) = (around + uw.as_ref().map_or(if tries || full { AROUND } else { 0 }, |t| (AROUND + t.room(5)).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + unw as usize * 8);
-    let Place { objs, thread, batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE, desc: 24, each: copied });
+    let Place { objs, thread, batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most: widest, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE, desc: 24, theirs: (c.calls[3].1, c.tls), each: copied.clone() });
     // The loader moves a program by any number of pages.
-    if most > PAGE { fail(0, "unsupported: a static with an alignment of more than a page"); }
+    if widest > PAGE { fail(0, "unsupported: a static with an alignment of more than a page"); }
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(stubs + code_n, c.align), text + a(ptrs, c.align));
     for &(o, i) in &cells { oaddr[o] = (text + i * 8) as u64; }
@@ -131,9 +132,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // Header.
     let mut h = W(vec![]);
     let nlibs = natives.len() as u32;
-    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32 + lines.is_some() as u32, 0, 0x00200085, 0] { h.u32(v); }
     // MH_HAS_TLV_DESCRIPTORS
-    if boot.is_some() { let n = h.0.len() - 8; h.0[n..n + 4].copy_from_slice(&0x00A0_0085u32.to_le_bytes()); }
+    let local = if thread.size != 0 { 1 << 23 } else { 0 };
+    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs + symbols.is_some() as u32 + lines.is_some() as u32, 0, 0x00200085 | local, 0] { h.u32(v); }
     let main = if unw { around } else { code(*g.main) };
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2 + uw.is_some() as u32);
@@ -141,14 +142,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     h.sect("__text", "__TEXT", BASE + hdr as u64, (if uw.is_some() { around + AROUND } else { cstart } - hdr) as u64, hdr as u32, 2, 0x80000400);
     h.sect("__const", "__TEXT", BASE + cstart as u64, (at - cstart) as u64, cstart as u32, 0, 0);
     if let Some(t) = &uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, t.room(5) as u64, (around + AROUND) as u32, 2, 0); }
-    h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, if c.calls[0].1 != 0 { 3 } else { 1 } + if boot.is_some() { 2 + rest as u32 } else { 0 });
-    // The loader calls what is in the second.
-    let (from, size) = c.calls[0];
-    let (calls, vars) = ((c.db + from, size), (thread.desc, thread.objs.len() * 24));
-    let (kinds, mut at) = ([("__mod_init_func", calls, 3, 9), ("__thread_data", (thread.at, thread.size), thread.align.trailing_zeros(), 0x11), ("__thread_vars", vars, 3, 0x13)], text);
-    for (name, (from, size), align, kind) in kinds.into_iter().filter(|x| x.1.1 != 0) {
+    h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, 1 + more as u32 + (more != 0 && rest) as u32);
+    let list = |i: usize| (c.db + c.calls[i].0, c.calls[i].1);
+    let lists = [("__mod_init_func", list(0), 3, 9), ("__thread_vars", list(4), 3, 0x13), ("__thread_data", (thread.at, thread.size), thread.align.max(1).ilog2(), 0x11), ("__thread_vars", (thread.desc, thread.objs.len() * 24), 3, 0x13)];
+    let mut at = text;
+    for (name, (from, size), align, kind) in lists.into_iter().filter(|x| x.1.1 != 0) {
         // Without data of C libraries only pointers are in front, and there is no room for a section more.
-        if kind != 0x13 && (kind == 9 || rest) { h.sect("__data", "__DATA", BASE + at as u64, (from - at) as u64, at as u32, 3, 0); }
+        if at == text && rest { h.sect("__data", "__DATA", BASE + at as u64, (from - at) as u64, at as u32, 3, 0); }
         h.sect(name, "__DATA", BASE + from as u64, size as u64, from as u32, align, kind);
         at = from + size;
     }

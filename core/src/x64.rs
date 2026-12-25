@@ -367,6 +367,7 @@ impl Emit for Cg<X64> {
         let (f, op) = match (store, k & 3) { (true, 0) => (if r > 3 { P8 } else { 0 }, 0x88), (true, 1) => (P16, 0x89), (true, l) => (l as u32 & 1, 0x89), (_, 3) => (W, 0x8b), (_, 2) => (0, 0x8b), (_, l) => (0, if k & 4 != 0 { MOVSX } else { MOVZX } | (l as u32) << 8) };
         self.rmx(f, op, r, n, x, s, off);
     }
+    fn wide(&mut self, store: bool, v: u32, n: u32, off: i32) { self.rm(0, if store { MOVUPS + 0x100 } else { MOVUPS }, v, n, off); }
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32) {
         let go = |c: &mut Self, lg: u32, at: i32| {
             let (load, store, f, g) = match lg { 4 => (MOVUPS, MOVUPS + 0x100, 0, 0), 3 => (0x7e0f, 0xd60f, F3, P16), _ => (0x6e0f, 0x7e0f, P16, P16) };
@@ -467,6 +468,7 @@ impl Emit for Cg<X64> {
         if self.over() { let al = 1 << (31 - self.aligns.leading_zeros()); self.alu(4, KPTR, false, RSP, Src::I(-al)); }
     }
     fn leave(&mut self) {
+        if self.win { self.win_regs(false); }
         let f = self.adj();
         if self.over() { self.mov(RSP, 5); } else if f != 0 { self.alu(0, KPTR, false, RSP, Src::I(f as i32)); }
         let mut m = self.saved; while m != 0 { let r = 63 - m.leading_zeros(); m &= !(1 << r); self.pop(r); }
