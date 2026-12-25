@@ -794,6 +794,23 @@ impl Fx<'_> {
         (self.p, self.half, self.halfo) = (at, half.0, half.1);
         r
     }
+    /// Where the argument at `q` of a list ends: at the comma or the `>` behind it.
+    fn arg_end(&self, mut q: u32) -> u32 {
+        let mut deep = 0;
+        loop {
+            match self.g.tok(q) {
+                k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ if deep == 0 => return q,
+                k::EOF => return q,
+                k::LT => deep += 1,
+                k::SHL => deep += 2,
+                k::GT => deep -= 1,
+                k::SHR => { if deep == 1 { return q; } deep -= 2 }
+                t if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) => q += t >> 6,
+                _ => {}
+            }
+            q += 1;
+        }
+    }
     fn ask(&mut self, who: Ty) -> Option<Ask> {
         self.for_lifetimes();
         self.p += 1;
@@ -814,6 +831,9 @@ impl Fx<'_> {
             if self.eat(k::ARROW) { self.ty(); r.items.push((s::OUTPUT, self.recorded())); }
             return Some(r);
         }
+        let mut consts = vec![];
+        let gt = self.g.traits[r.tr as usize].gt;
+        if gt & !GC != 0 { let g = self.g; g.generics(gt, |_, q| consts.push(g.tok(q - 1) == kw(s::CONST))); }
         self.open_lt();
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
             if self.t() & 63 == k::LIFE {
@@ -821,6 +841,13 @@ impl Fx<'_> {
                 let to = self.bound_by(name);
                 r.lifes.push(self.slo.rec.as_ref().unwrap().region(to, name));
                 self.p += 1;
+            } else if self.t() & 63 == k::IDENT && self.peek(1) == k::COLON {
+                // `Deref<Target: Unpin>` says nothing of its lifetimes.
+                self.p = self.arg_end(self.p);
+            } else if consts.get(r.args.len()) == Some(&true) && !(self.t() & 63 == k::IDENT && self.peek(1) == k::EQ) {
+                self.p = self.arg_end(self.p);
+                r.types.push(t::UNIT);
+                r.args.push(Pat::default());
             } else {
                 let name = (self.t() & 63 == k::IDENT && self.peek(1) == k::EQ).then_some(self.t() >> 6);
                 if name.is_some() { self.p += 2; }
@@ -948,9 +975,9 @@ impl Fx<'_> {
         if g.traits[tr as usize].np > 1 || asks.is_some() && g.traits[tr as usize].lt != 0 {
             // Behind the last name of the path.
             let mut q = x.ty_tok;
-            while g.tok(q) != k::LT { if q >= x.for_tok { return None; } q += 1; }
+            while g.tok(q) != k::LT && q < x.for_tok { q += 1; }
             self.p = q + 1;
-            loop {
+            while q < x.for_tok {
                 if self.t() & 63 == k::LIFE {
                     let name = self.t() >> 6;
                     let to = self.bound_by(name);
