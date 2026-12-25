@@ -23,6 +23,7 @@ const OWN: u32 = SHRINKS | VARIES;
 
 impl Maker<'_, '_> {
     pub(super) fn about(&self, t: Ty) -> u32 {
+        if t < t::NPRIM { return SEEN; }
         if t == NONE || t & LOCAL != 0 { return SEEN | LIVES | OBJECT | OPEN | MARKED; }
         if mods(t) != 0 {
             let (k, to) = self.g.deref(t);

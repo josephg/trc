@@ -188,6 +188,8 @@ pub struct Maker<'a, 'g> {
     pub early: Vec<(u32, String)>,
     /// What `straight.rs` works with.
     pub ways: straight::Ways,
+    /// `short.rs` finds nothing.
+    pub short: bool,
     /// What is not understood: no error of this body counts.
     pub gaps: Vec<(u32, &'static str)>,
     /// How many associated types are being looked up, one in another.
@@ -206,7 +208,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], opening: None, guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, asks: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![], brief: vec![], lives: None };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], opening: None, guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, short: false, parts: false, asks: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![], brief: vec![], lives: None };
         m.types();
         m.notes = m.fx.tl.clos != 0;
         m
@@ -254,6 +256,8 @@ impl<'a, 'g> Maker<'a, 'g> {
     fn types(&mut self) {
         for i in 0..self.nodes.len() {
             let x = self.nodes[i];
+            // Most are numbers and the like, without a name.
+            if x.par == NONE && x.ty < t::NPRIM && !matches!(x.el, El::Static | El::Frozen(_)) { self.nodes[i].way = MINE; continue; }
             let ty = if x.ty != NONE { self.full(x.ty) } else if x.par == NONE { NONE } else { self.type_in(x) };
             self.nodes[i].ty = ty;
             let of = self.about(ty);

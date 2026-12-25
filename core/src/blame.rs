@@ -68,6 +68,7 @@ impl Maker<'_, '_> {
             self.done[i] = gr;
         }
         self.lives = lives;
+        if self.short && !out.is_empty() { eprintln!("  WRONG: short"); }
         out
     }
     /// The place `n` of an own `Index`, whose index the events from .. to read: if it is changed, its base is borrowed for that before these.
