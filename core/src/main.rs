@@ -1209,6 +1209,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     done.set_len(batches.len());
     let next = AtomicUsize::new(0);
     let (cut, next_cut) = (g.cut_items(), AtomicUsize::new(0));
+    let formed = fx::formed::Items::new();
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
     // What `type A = impl Tr` is must be known before a type with it in a field is used.
     let defs: Vec<u32> = if g.aliased.load(Relaxed) { (g.base.fns..g.fns.len() as u32).filter(|f| fx::opaque::defines(g, *f)).collect() } else { vec![] };
@@ -1286,6 +1287,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         while let Some(x) = cut.get(next_cut.fetch_add(1, Relaxed)) {
             if let Err(mut e) = guard(|| g.check_cut(*x)) { g.blame(&mut e); errs.lock().unwrap().push(e); }
         }
+        if g.bck != 0 && errs.lock().unwrap().is_empty() { formed.check(g, &mut fx); }
         cgs.lock().unwrap().push((w, c));
     });
     subt("batches");
@@ -1296,7 +1298,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     }) { errs.lock().unwrap().push(e); } }
     if let Err(mut e) = guard(|| { attrform::doc_macros(g); attrform::forbids(g) }) { g.blame(&mut e); errs.lock().unwrap().push(e); }
     if let Err(mut e) = guard(|| life::bodies(g)) { g.blame(&mut e); errs.lock().unwrap().push(e); }
-    if g.bck != 0 && errs.lock().unwrap().is_empty() { if let Ok(l) = guard(|| fx::formed::check(g, &mut fx::Fx::new(g))) { errs.lock().unwrap().extend(l.into_iter().map(|mut e| { g.blame(&mut e); e })); } }
+    if g.bck != 0 && errs.lock().unwrap().is_empty() { errs.lock().unwrap().extend(formed.errors().into_iter().map(|mut e| { g.blame(&mut e); e })); }
     { let mut errs = errs.lock().unwrap(); if errs.is_empty() { errs.append(&mut g.lasts.lock().unwrap()); } }
     // Last, so that a file that has other errors tells them.
     if *g.main == u32::MAX && !o.lib && !o.cdylib && !(g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32) && errs.lock().unwrap().is_empty() { let _ = guard(|| { foreign_main(g); fail(end_of_root(g), if g.modules[*g.root as usize].globs != 0 && g.clash(*g.root, lex::s::MAIN, 1) { "`main` is ambiguous" } else if g.feat(mac::NOMAIN) { no_main(g) } else { "`main` function not found in crate" }) }).map_err(|mut e| { if e.msg.contains("not found") { at_end_of_root(g, &mut e); } errs.lock().unwrap().push(e); }); }
