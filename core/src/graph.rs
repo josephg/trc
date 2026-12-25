@@ -823,7 +823,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             let (up, x) = (&self.nodes[w[0] as usize], &self.nodes[w[1] as usize]);
             let ends = match x.el {
                 El::Deref => value || self.pointer(up.ty) && self.g.deref(up.ty).0 > MUTREF,
-                El::Field(f) if f & PART == 0 && up.ty != NONE && mods(up.ty) == 0 => self.g.adt(up.ty).is_some_and(|a| a.kind == 3 || a.repr & crate::attr::UNION != 0 || a.drop != 0 && moves || a.repr & crate::attr::PACKED != 0),
+                El::Field(f) if f & PART == 0 && up.ty != NONE && mods(up.ty) == 0 => self.g.adt(up.ty).is_some_and(|a| a.kind == 3 && a.nvariants > 1 || a.repr & crate::attr::UNION != 0 || a.drop != 0 && moves || a.repr & crate::attr::PACKED != 0),
                 El::Field(_) => false,
                 _ => true,
             };
