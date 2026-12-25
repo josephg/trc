@@ -1,5 +1,6 @@
 // lifetimes
 #![allow(warnings)]
-fn o<'a, F: FnMut() -> &'a mut u8>(mut f: F) -> &'a mut u8 { f() }
-fn f(x: &mut u8) -> &mut u8 { o(|| &mut *x) } //~ ERROR
+struct S { v: Vec<u8> }
+impl S {
+fn m<'a>(&'a mut self, i: Vec<usize>) -> Vec<&'a mut u8> { i.into_iter().map(move |i| self.v.get_mut(i).unwrap()).collect() } } //~ ERROR
 fn main() {}

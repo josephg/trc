@@ -1,5 +1,5 @@
 // lifetimes
 #![allow(warnings)]
-trait Tr {}
-fn f<'a>(a: &'a (dyn Tr + 'a)) -> *const (dyn Tr + 'static) { a as *const _ } //~ ERROR
+trait Tr<'a> {}
+fn f<'a, 'b>(a: *mut dyn Tr<'a>) -> *mut dyn Tr<'b> { a as _ } //~ ERROR
 fn main() {}

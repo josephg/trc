@@ -454,6 +454,7 @@ impl Fx<'_> {
     pub(super) fn bare_dyn(&mut self, start: u32) -> Ty {
         let g = self.g;
         if g.edition_of(start) >= "2021" { fail(start, "expected a type, found a trait"); }
+        if start < crate::X0 && g.mine(start) { g.lint.note(start, crate::lint::l::bare_trait_objects, "trait objects without an explicit `dyn` are deprecated".into()); }
         self.p = start;
         let near = start > 0 && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT) || x == kw(s::CONST));
         self.dyn_ty(near)

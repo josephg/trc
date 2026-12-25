@@ -1,7 +1,6 @@
 // lifetimes
 #![allow(warnings)]
-pub trait G<T> {
-fn get(&self) -> T; }
-fn need<X: G<T>, T>() {}
-fn f<'a: 'b, 'b, X: G<&'a u8>>() { need::<X, &'b u8>() } //~ ERROR
+pub trait G<'a, T> {
+fn get(&self) -> &'a T; }
+fn f<'a, 'b, X: G<'a, u8>>(x: X, b: &'b u8) -> &'b u8 { x.get() } //~ ERROR
 fn main() {}

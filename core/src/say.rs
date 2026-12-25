@@ -124,7 +124,7 @@ impl Fx<'_> {
             p += 1;
         }
         if end > open + 1 && g.tok(end - 1) != k::COMMA { n += 1; }
-        if wanted >> 31 == 0 && n != wanted { fail(self.before(open), format!("this function takes {wanted} arguments")); }
+        if wanted >> 31 == 0 && n != wanted { self.miscalled(open, wanted); }
     }
     /// `&x as *const u8`, where `x` is an integer or a float of which no more is known, or an array of such: the cast does not
     /// tell what it is. When all else is known it must be right as it is.
@@ -273,6 +273,14 @@ impl Fx<'_> {
     }
 }
 
+/// What to say of the token at `q`, with which nothing begins: `else_` unless a macro made it.
+#[cold]
+pub fn left_over(g: &G, q: u32, else_: &str) -> String {
+    let t = g.tok(q);
+    if q < crate::X0 || t == k::EOF { return else_.to_string(); }
+    let what = if t & 63 == k::NTO { format!("`{}` metavariable", g.frag_name(g.tok(q + (t >> 6)) >> 6)) } else { format!("`{}`", g.tok_text(t)) };
+    format!("macro expansion ignores {what} and any tokens following")
+}
 /// No item begins at `q`.
 #[cold]
 pub fn no_item(g: &G, q: u32) -> ! {
@@ -284,6 +292,6 @@ pub fn no_item(g: &G, q: u32) -> ! {
         _ if word(q, "reuse") && matches!(g.tok(q + 1) & 63, k::IDENT | k::KW | k::PATH | k::LT) => gated("fn_delegation", "`reuse`, the delegation to another fn,"),
         _ if (q..q + 3).all(|q| g.tok(q) == k::MINUS) => gated("frontmatter", "a frontmatter"),
         _ if g.tok(q) & 63 == k::IDENT && g.tok(q + 1) & 63 == k::EOF => "expected one of `!` or `::`, found `<eof>`".to_string(),
-        _ => "expected item".to_string(),
+        _ => left_over(g, q, "expected item"),
     })
 }

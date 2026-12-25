@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3706, 'tests': 1319, 'wasm': 1302, 'cuts': 724}
+COUNTS = {'rejects': 3779, 'tests': 1328, 'wasm': 1311, 'cuts': 724}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -104,7 +104,7 @@ class Tests:
 
     def directories_without_a_step(self):
         """Every directory of tests must be in a list, or be named here because a step of its own has it."""
-        own = {"bigtree", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream", "said_warnings", "polonius"}
+        own = {"bigtree", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream", "said_warnings", "polonius", "loans"}
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
         # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.
@@ -275,6 +275,8 @@ class Steps:
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
         self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
+        self.add("loans", f"python3 tests/loans.py {self.compiler}")
+        self.add("polonius", f"python3 tests/polonius.py {self.compiler}")
         self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
         self.add("many-crates", f"python3 tests/many_crates.py {self.compiler}")
 

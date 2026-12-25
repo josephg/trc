@@ -1,5 +1,7 @@
-// E0700
+// lifetimes
 #![allow(warnings)]
-fn f(x: &Vec<u8>) ->
-impl Iterator<Item = u8> { x.iter().map(|x| *x) } //~ ERROR
+pub trait B {}
+impl<T> B for T {}
+fn f(x: &u8) ->
+impl B + 'static { x } //~ ERROR
 fn main() {}

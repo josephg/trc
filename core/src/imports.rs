@@ -27,6 +27,7 @@ impl Fine {
     fn path(&self, g: &G, im: &Import, x: Def) {
         self.look(g, x, im.tok);
         let mut up = im.up;
+        if up != 0 && *g.staged > g.old.modules && crate::collect::through(g, x) { return; }
         while up != 0 { let st = g.steps[up as usize - 1]; let x = path(g, im.module, up, false); if x != 0 && x != WAIT { self.look(g, x, st.tok); } up = st.up; }
     }
 }
@@ -151,6 +152,8 @@ impl Open {
             if x == 0 { self.found[ns] = NO; if slot { e.release(ns); } continue; }
             self.found[ns] = x;
             let v = if im.flags & TYPE_ONLY != 0 && im.name != s::UNDERSCORE && !g.is_visible(v, im.vis) { own_vis(g, x).unwrap_or(v) } else { v };
+            // `self` and `super` are names within the crate only, but for its root.
+            let v = if matches!(im.sym, s::SELF | s::SUPER) && dk(x) == d::MOD && di(x) as u32 != *g.root { *g.root } else { v };
             // Not visible in more places than what it names.
             let v = if im.vis == im.module || g.is_visible(v, im.vis) || ns == 0 && dk(x) == d::MOD && lent_crate(g, di(x) as u32) || by_glob(g, im, x, ns) { self.ok = true; im.vis } else { v };
             if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(di(x) as u32) && !g.in_core(im.module) { g.needs(im.tok, crate::mac::FNSTATIC); }

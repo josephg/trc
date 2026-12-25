@@ -1,0 +1,148 @@
+//! "Implementation of `Foo` is not general enough": a bound asks for something with any lifetime, `for<'a> T: Foo<'a>`, and the impl gives it only with some.
+//! See docs/research/borrowck-lifetimes.md. Each lifetime that is bound there is a *placeholder*, one that nothing is known of. The impl, and those that it needs in turn,
+//! say in relations what it would have to be.
+use super::{graph::*, lifetimes::*, regions::*, trail::*, *};
+use std::collections::HashMap;
+
+/// The placeholder `p` of a bound with the trait `tr`. What was there before it cannot name it; `back`: those of them that have to outlive it.
+pub(super) struct Placed { p: u32, tr: u32, tk: u32, back: Vec<u32> }
+/// What a bound asks: `of[0]: tr<lifes, of[1..]>`.
+struct Asked { tr: u32, lifes: Vec<u32>, of: Vec<Full> }
+/// So deep may an impl need others.
+const DEEP: u32 = 6;
+
+fn bound(x: u32) -> bool { x > BOUND && x != UNKNOWN }
+
+impl Maker<'_, '_> {
+    /// Fn `f` is called at `tk`, with `args` for its parameters: does what is there fulfil its bounds, whatever the lifetimes are that they bind?
+    pub(super) fn general(&mut self, s: &mut Lives, here: &Sig, f: u32, sig: &Sig, own: &[u32], parts: &[&[u32]], args: &[Ty], tk: u32) {
+        let alone = |me: &Self| !s.clos.is_empty() && me.fx.tl.asked.iter().any(|x| x.2 == ALONE);
+        if !self.asks_any(f) && !alone(self) { return; }
+        let fun = &self.g.fns[f as usize];
+        self.fulfilled(s, here, self.g.bounds.slice(fun.b0 as usize, fun.nb as usize), &sig.asks, own, parts, args, tk, 0);
+    }
+    fn general_at(&mut self, s: &mut Lives, here: &Sig, mut a: Asked, tk: u32, depth: u32) {
+        let (start, first) = (s.edges.len(), s.placed.len());
+        place(s, &mut a, tk);
+        self.by_impl(s, here, &a, tk, depth);
+        for i in first..s.placed.len() { reach_back(s, i, start); }
+    }
+    /// What the impl for these types asks of their lifetimes, and what it needs itself.
+    fn by_impl(&mut self, s: &mut Lives, here: &Sig, a: &Asked, tk: u32, depth: u32) {
+        let g = self.g;
+        if depth > DEEP || g.is_auto(a.tr) { return; }
+        let types: Vec<Ty> = a.of.iter().map(|x| x.ty).collect();
+        let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
+        let found = guard(|| g.select(a.tr, args, 0)).ok().flatten().and_then(|x| Some((x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32)?, x.iargs)));
+        let Some((im, iargs)) = found else { return if a.lifes.len() + a.of.len() > 1 && !self.known_otherwise(a.of[0].ty, a.tr) { self.by_ask(s, here, a.tr, &a.lifes, &a.of, tk) } };
+        let Some(head) = self.fx.known_needs(im) else { return };
+        let params = g.tuple_of(iargs).to_vec();
+        let mut same = vec![];
+        let Some((mut own, mut parts)) = self.matched(&head.head, &params, &a.of, &mut same) else { return };
+        for (x, y) in head.head.lifes.iter().zip(&a.lifes) {
+            match own.get_mut((*x as usize).wrapping_sub(1)) { Some(o) if *o == UNKNOWN => *o = *y, Some(o) => same.push((*o, *y)), None if *x == STATIC => same.push((STATIC, *y)), None => {} }
+        }
+        for (x, y) in same { s.edge(x, y, tk, Why::Predicate); s.edge(y, x, tk, Why::Predicate); }
+        for x in own.iter_mut().filter(|x| **x == UNKNOWN) { *x = s.fresh(); }
+        self.by_bounds(s, im, &params, &own, &mut parts);
+        let at = |x: u32| if x == STATIC || x >= BOUND { x } else { own.get(x as usize - 1).copied().unwrap_or(UNKNOWN) };
+        for (x, y) in head.outlives.iter().filter(|x| x.1 & PERHAPS == 0) { s.edge(at(*x), at(*y), tk, Why::Predicate); }
+        for (t, y) in head.types.iter().filter(|x| x.1 & PERHAPS == 0) {
+            if let Some((t, l)) = t.checked_sub(t::PARAM0).and_then(|i| params.get(i as usize).zip(parts.get(i as usize))) { self.all_outlive(s, *t, l, at(*y), tk, Why::Predicate); }
+        }
+        let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
+        let bounds = g.bounds.slice(g.timpls[im as usize].b0 as usize, g.timpls[im as usize].nb as usize);
+        self.fulfilled(s, here, bounds, &head.asks, &own, &parts, &params, tk, depth + 1);
+    }
+    /// The same for bounds of a fn or an impl, where `asks` is what the text says of the lifetimes in them. Those that say something of another type than a parameter are left out.
+    fn fulfilled(&mut self, s: &mut Lives, here: &Sig, bounds: &[Bound], asks: &[Ask], own: &[u32], parts: &[&[u32]], args: &[Ty], tk: u32, depth: u32) {
+        let g = self.g;
+        for b in bounds.iter().filter(|b| b.tr & BIND == 0) {
+            let mut types = g.trargs(b.tr, &b.args).to_vec();
+            let me = types.remove(0);
+            let who = me.checked_sub(t::PARAM0).map(|i| i as usize).and_then(|i| Some(Full { ty: *args.get(i)?, l: (*parts.get(i)?).into() }));
+            let Some(who) = who else { continue };
+            let calls = (FNONCE..=FN).contains(&b.tr);
+            if calls && types[0] == t::UNIT { continue; }
+            if calls { if mods(types[0]) != 0 || !matches!(g.tys[types[0] as usize], Tk::Tuple(..)) { continue; } types = g.tuple_of(types[0]).to_vec(); }
+            let (mut lifes, mut of) = (vec![], vec![who]);
+            if !types.is_empty() || g.traits[b.tr as usize].lt != 0 {
+                let Some(ask) = asks.iter().find(|a| a.who == me && a.tr == b.tr && a.args.len() == types.len()) else { continue };
+                lifes.extend(ask.lifes.iter().map(|x| if *x == STATIC || *x >= BOUND { *x } else { own.get(*x as usize - 1).copied().unwrap_or(UNKNOWN) }));
+                let l: Option<Vec<Full>> = types.into_iter().zip(&ask.args).map(|(t, p)| self.asked(s, p, t, own, parts, args)).collect();
+                match l { Some(l) => of.extend(l), None => continue }
+            }
+            if calls { self.takes_any(s, of[0].ty, &of[1..], tk); continue; }
+            self.general_at(s, here, Asked { tr: b.tr, lifes, of }, tk, depth);
+        }
+    }
+    /// The closure of type `t` is called with `l`, in which some lifetimes are any at each call. One that nobody told so when it was read takes only a certain one.
+    pub(super) fn takes_any(&mut self, s: &mut Lives, t: Ty, l: &[Full], tk: u32) {
+        let Some(c) = s.clos.get(&t).map(|c| c.own) else { return };
+        let to: Vec<(u32, u32)> = self.fx.tl.asked.iter().filter(|x| x.0 == c).map(|x| (x.1, x.2)).collect();
+        let narrow = |(a, (n, q)): (&Full, &(u32, u32))| *q == ALONE && a.l.len() as u32 == self.slots(self.ty(*n)) && a.l.iter().any(|x| bound(*x));
+        if to.len() == l.len() && !s.narrow.iter().any(|x| x.1 == tk) && l.iter().zip(&to).any(narrow) { s.narrow.push((FNONCE, tk)); }
+    }
+    /// Does some bound of the fn `f` bind lifetimes, or does a trait in it?
+    pub(super) fn asks_any(&mut self, f: u32) -> bool {
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        if fun.nb == 0 { return false; }
+        let l = &mut self.fx.tl.known.ranks;
+        if l.len() <= f as usize { l.resize(g.fns.len().max(f as usize + 1), 0); }
+        if l[f as usize] != 0 { return l[f as usize] == 2; }
+        let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
+        let some = |b: &&Bound| b.tr & BIND == 0 && !(FNONCE..=FN).contains(&b.tr);
+        let takes = |b: &Bound| g.traits[b.tr as usize].np > 1 || g.traits[b.tr as usize].lt != 0;
+        let r = bounds.iter().filter(some).any(|b| self.binds(g.traits[b.tr as usize].tok))
+            || bounds.iter().filter(some).any(takes) && [fun.gt & !GC, fun.sig, if fun.imp != 0 { g.impl_at(fun.imp as usize - 1).ty_tok } else { 0 }].into_iter().any(|q| q != 0 && self.binds(q));
+        self.fx.tl.known.ranks[f as usize] = 1 + r as u8;
+        r
+    }
+    /// Is such a fn called in this body?
+    pub(super) fn asks_any_here(&mut self) -> bool {
+        (0..self.fx.tl.calls.len()).any(|i| { let f = self.fx.tl.calls[i].f; f != NONE && self.asks_any(f) })
+    }
+    /// Is there a `for<..>` from token `q` up to the body?
+    fn binds(&self, mut q: u32) -> bool {
+        loop {
+            match self.g.tok(q) {
+                t if matches!(t & 63, k::LC | k::SEMI | k::EOF) => return false,
+                t if t == kw(s::FOR) && self.g.tok(q + 1) == k::LT => return true,
+                _ => q += 1,
+            }
+        }
+    }
+    /// The errors.
+    pub(super) fn too_narrow(&self, s: &Lives, n: u32) -> Vec<(u32, String)> {
+        let what = |tr: u32| format!("implementation of `{}` is not general enough", self.g.name(self.g.traits[tr as usize].name));
+        let mut l: Vec<(u32, String)> = s.narrow.iter().map(|x| (x.1, what(x.0))).collect();
+        for x in &s.placed {
+            let to = s.reached([x.p].into_iter());
+            let bad = (0..n).any(|i| to[i as usize]) || s.placed.iter().any(|y| y.p != x.p && to[y.p as usize]) || x.back.iter().any(|b| to[*b as usize]);
+            if bad { l.push((x.tk, what(x.tr))); }
+        }
+        l.dedup();
+        l
+    }
+}
+/// A placeholder for each lifetime that is bound in `a`.
+fn place(s: &mut Lives, a: &mut Asked, tk: u32) {
+    let mut to: HashMap<u32, u32> = HashMap::new();
+    let mut now = |x: u32| if !bound(x) { x } else { *to.entry(x).or_insert_with(|| { let p = s.fresh(); s.placed.push(Placed { p, tr: a.tr, tk, back: vec![] }); p }) };
+    for x in &mut a.lifes { *x = now(*x); }
+    for f in &mut a.of { if f.l.iter().any(|x| bound(*x)) { f.l = f.l.iter().map(|x| now(*x)).collect(); } }
+}
+/// What was there before the placeholder `i`, and by the relations from `start` on has to outlive it, has to live for ever.
+fn reach_back(s: &mut Lives, i: usize, start: usize) {
+    let (p, tk) = (s.placed[i].p, s.placed[i].tk);
+    let mut l = vec![p];
+    loop {
+        let n = l.len();
+        for e in &s.edges[start..] { if l.contains(&e.short) && !l.contains(&e.long) { l.push(e.long); } }
+        if l.len() == n { break; }
+    }
+    l.retain(|x| *x < p);
+    for x in &l { if !s.placed.iter().any(|y| y.p == *x) { s.edge(*x, STATIC, tk, Why::Predicate); } }
+    s.placed[i].back = l;
+}

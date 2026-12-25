@@ -14,7 +14,7 @@ mod f {
     #[cold]
     pub extern "C" fn add(_a: u64, _b: u64) -> u64 { naked_asm!("add x0, x0, x1", "ret") }
     #[unsafe(naked)] pub unsafe extern "C" fn jumps<T: Tr>() -> u32 { core::arch::naked_asm!("b {f}", f = sym T::it); }
-    #[unsafe(naked)] pub extern "C" fn plus<T: Tr>(x: u32) -> u32 { { naked_asm!("add w0, w0, #{}", "ret", const T::K) } }
+    #[unsafe(naked)] pub extern "C" fn plus<T: Tr>(x: u32) -> u32 { unsafe { naked_asm!("add w0, w0, #{}", "ret", const T::K) } }
     #[unsafe(naked)] pub extern "C" fn sum(_n: u64) -> u64 { naked_asm!("mov x1, #0", "2:", "add x1, x1, x0", "subs x0, x0, #1", "b.ne 2b", "mov x0, x1", "ret") }
     #[cfg(target_vendor = "apple")]
     #[unsafe(naked)] pub extern "C" fn load() -> u32 { naked_asm!("adrp x0, {s}@PAGE", "add x0, x0, {s}@PAGEOFF", "ldr w0, [x0]", "ret", s = sym S) }
@@ -29,7 +29,7 @@ mod f {
     #[cold]
     pub extern "C" fn add(_a: u64, _b: u64) -> u64 { naked_asm!("lea rax, [rdi + rsi]", "ret") }
     #[unsafe(naked)] pub unsafe extern "C" fn jumps<T: Tr>() -> u32 { core::arch::naked_asm!("push rax", "call {f}", "pop rcx", "ret", f = sym T::it); }
-    #[unsafe(naked)] pub extern "C" fn plus<T: Tr>(x: u32) -> u32 { { naked_asm!("lea eax, [rdi + {}]", "ret", const T::K) } }
+    #[unsafe(naked)] pub extern "C" fn plus<T: Tr>(x: u32) -> u32 { unsafe { naked_asm!("lea eax, [rdi + {}]", "ret", const T::K) } }
     #[unsafe(naked)] pub extern "C" fn sum(_n: u64) -> u64 { naked_asm!("xor eax, eax", "2:", "add rax, rdi", "dec rdi", "jnz 2b", "ret") }
     #[unsafe(naked)] pub extern "C" fn load() -> u32 { naked_asm!("mov eax, [rip + {}]", "ret", sym S) }
 }

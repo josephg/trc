@@ -88,7 +88,7 @@ impl Fx<'_> {
     fn flag(&mut self, c: Ref) -> Ref { match self.b.cval(c) { Some(_) => c, _ => self.e1(op::CAST, W, c, t::BOOL) } }
     /// Panics if `c`.
     fn never_if(&mut self, c: Ref, kind: u32) {
-        if let Some(v) = self.b.cval(c) { if v == 0 { return; } if self.cmode && !self.dead { return self.fails(); } }
+        if let Some(v) = self.b.cval(c) { if v == 0 { return; } if self.cmode && !self.dead { return self.fails(|_| "constant evaluation overflows or panics".into()); } }
         let z = self.imm(0); self.chk(op::CHKLE, c, z, kind);
     }
     fn wrt(&mut self, r: u32, args: &[E], ret: Ty) -> E {
@@ -132,7 +132,7 @@ impl Fx<'_> {
         let a = self.halves(l);
         if o == op::SHL || o == op::SHR { let n = self.wamount(r, if o == op::SHL { pn::SHL } else { pn::SHR }); return self.wshift(o, ty, a, n); }
         let b = self.halves(r);
-        if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) { match fold128(o, x, y, sg) { Some(v) => return self.wlit(ty, v), _ if self.cmode && !self.dead => { self.fails(); return self.wlit(ty, 0); } _ => {} } }
+        if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) { match fold128(o, x, y, sg) { Some(v) => return self.wlit(ty, v), _ if self.cmode && !self.dead => { self.fails(|_| "constant evaluation overflows or panics".into()); return self.wlit(ty, 0); } _ => {} } }
         let small = self.b.cval(a.1) == Some(0) && self.b.cval(b.1) == Some(0);
         let r = match o {
             op::ADD => {

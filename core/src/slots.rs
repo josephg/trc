@@ -128,6 +128,8 @@ impl G {
             Tk::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => Open { n: 0, parts: vec![e], open: false },
             Tk::Dyn(d, e, _) => Open { n: 1 + self.object_lifes(d), parts: vec![e], open: false },
+            // `impl Trait`: one for all that it captures, and one for the lifetimes in its associated types.
+            Tk::Proj(it, a) if self.opaque(it) => Open { n: 2, parts: if a == t::UNIT { vec![] } else { self.tuple_of(a).to_vec() }, open: false },
             Tk::Param(_) | Tk::Proj(..) => open(true),
             _ => open(false),
         }
