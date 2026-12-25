@@ -91,6 +91,7 @@ class Setup:
             script.write(command + "\n")
             script.flush()
             return subprocess.run(["bash", script.name], env=environment, timeout=seconds,
+                                  stdin=subprocess.DEVNULL,  # `-` reads all of it
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
     def build(self):
