@@ -7,6 +7,7 @@ the loop through another reference, a raw pointer out of the cell or a call, and
 20 programs go into one file, with 8 sets of arguments each; which one is run comes through stdin, as a panic ends the process. (`regfuzz.py` has all in one process, so nothing panics there.)"""
 import argparse, os, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 PER = 20; SETS = 8
 class Gen:
     """`ok`: checks that did not fail if we get here."""

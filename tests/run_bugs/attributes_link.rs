@@ -3,7 +3,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), no_main)]
 #![allow(internal_features)]
 #[linkage = "weak"] pub static W: u32 = 5;
-#[linkage = "internal"] fn inner() -> u32 { 6 }
+#[linkage = "weak_odr"] fn inner() -> u32 { 6 }
 #[cfg_attr(target_object_format = "mach-o", link_section = "__DATA,__mine")]
 #[cfg_attr(not(target_object_format = "mach-o"), link_section = ".mine")]
 static mut S: u32 = 7;

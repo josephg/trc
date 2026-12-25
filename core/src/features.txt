@@ -207,6 +207,7 @@ box_from_path_buf
 box_from_slice
 box_from_str
 box_from_vec
+box_internals
 box_into_boxed_slice
 box_into_inner
 box_into_pin
@@ -230,9 +231,6 @@ boxed_str_from_iter
 bpf_target_feature
 braced_empty_structs
 breakpoint
-bstr
-bstr_internals
-bstr_to_string
 btree_append
 btree_cursors
 btree_drop
@@ -258,8 +256,10 @@ build_hasher_default_const_new
 build_hasher_eq
 build_hasher_simple_hash_one
 builtin_macro_prelude
-builtin_syntax
 byte_slice_trim_ascii
+byte_str
+byte_str_internals
+byte_str_to_string
 c_size_t
 c_str_literals
 c_str_module
@@ -323,6 +323,7 @@ char_from_str
 char_from_unchecked
 char_indices_offset
 char_internals
+char_is_xid
 char_max_len_assoc
 char_min
 char_struct_display
@@ -354,6 +355,7 @@ cmp_splat_internals
 cmpxchg16b_intrinsic
 cmpxchg16b_target_feature
 cmse_nonsecure_entry
+codeview_annotation
 coerce_pointee_validated
 coerce_unsized
 cold_path
@@ -394,6 +396,7 @@ const_atomic_into_inner
 const_atomic_new
 const_barrier
 const_binary_heap_constructor
+const_binary_heap_len
 const_binary_search
 const_black_box
 const_block_items
@@ -402,7 +405,6 @@ const_btree_len
 const_btree_new
 const_c_variadic
 const_caller_location
-const_carrying_mul_add
 const_cell
 const_cell_as_ptr
 const_cell_into_inner
@@ -479,6 +481,7 @@ const_is_power_of_two
 const_iter
 const_iter_empty
 const_let
+const_linked_list_len
 const_linked_list_new
 const_location_fields
 const_locks
@@ -515,6 +518,7 @@ const_nonnull_with_exposed_provenance
 const_nonzero_checked_ops
 const_nonzero_get
 const_nonzero_int_methods
+const_nonzero_strict_ops
 const_once_new
 const_ops
 const_option
@@ -614,6 +618,7 @@ const_unsafe_cell_new
 const_unsafecell_get
 const_unsafecell_get_mut
 const_unsigned_bigint_helpers
+const_vec_deque_len
 const_vec_deque_new
 const_vec_new
 const_vec_string_slice
@@ -656,6 +661,7 @@ core_intrinsics_fallbacks
 core_io
 core_io_borrowed_buf
 core_io_internals
+core_os
 core_panic_info
 core_prelude
 core_primitive
@@ -717,6 +723,7 @@ debug_btree_map
 debug_builders
 debug_closure_helpers
 debug_hash_map
+debug_impls
 debug_map_key_value
 debug_more_non_exhaustive
 debug_non_exhaustive
@@ -769,8 +776,10 @@ dir_entry_ext
 dir_entry_ext2
 dirfd
 discriminant_kind
+discriminant_ord
 discriminant_value
 disjoint_bitor
+disk
 dispatch_from_dyn
 div_duration
 do_not_recommend
@@ -805,6 +814,7 @@ duration_consts_2
 duration_consts_float
 duration_core
 duration_debug_impl
+duration_display_seconds
 duration_extras
 duration_float
 duration_from_micros
@@ -830,6 +840,7 @@ entry_insert
 entry_or_default
 env
 env_iterators
+env_split_paths_ref
 env_unimpl_send_sync
 env_vars_unimpl_send_sync
 eprint
@@ -845,6 +856,7 @@ error_iter
 error_reporter
 error_source
 error_type_id
+error_type_id_internal
 euclidean_division
 euler_gamma_golden_ratio
 exact_bitshifts
@@ -874,6 +886,7 @@ extend_one_unchecked
 extend_ref
 extend_string
 extended_compare_and_swap
+extended_float_error_kind
 extended_key_value_attributes
 extended_varargs_abi_support
 extern_absolute_paths
@@ -893,6 +906,7 @@ f32_deg_rad_conversions
 f32_from_f16
 faminmax
 fd
+fd_view
 ffi_const
 ffi_pure
 field_init_shorthand
@@ -919,6 +933,7 @@ float_from_bool
 float_gamma
 float_masks
 float_minimum_maximum
+float_mul_add_relaxed
 float_nan_to
 float_next_up_down
 float_to_from_bytes
@@ -944,6 +959,8 @@ fn_static
 fn_traits
 fnptr_impls
 foo
+forced_keywords
+forget_trait
 forget_unsized
 format_args_capture
 format_args_nl
@@ -969,11 +986,14 @@ frombyteswithnulerror_impls
 frontmatter
 fs_canonicalize
 fs_ext
+fs_home_dirs
+fs_media_dirs
 fs_read_write
 fs_read_write_bytes
 fs_set_times
 fs_time
 fs_try_exists
+function_arg_const_generics
 fundamental
 funnel_shifts
 fused
@@ -981,6 +1001,7 @@ future_join
 future_poll_fn
 future_readiness_fns
 futures_api
+gca_adts
 gca_const_items
 gca_macroless_args
 gca_macroless_items
@@ -1010,7 +1031,6 @@ global_asm
 global_registration
 globs
 gpu_intrinsics
-gpu_launch_sized_workgroup_mem
 gpu_offload
 guard_patterns
 half_open_range_patterns
@@ -1080,6 +1100,7 @@ integer_exp_format
 integer_sign_cast
 integer_widen_truncate
 internal_output_capture
+internal_syntax
 into_boxed_c_str
 into_boxed_os_str
 into_boxed_path
@@ -1112,6 +1133,7 @@ io_safety
 io_safety_wasi
 io_slice_advance
 io_slice_as_bytes
+io_slice_const
 io_take_into_inner
 io_traits_arc
 iovec
@@ -1135,6 +1157,7 @@ ip_u32
 ipaddr_checker
 ipv6_from_octets
 ipv6_from_segments
+ipv6_hop_limit
 ipv6_is_unique_local
 ipv6_to_ipv4_mapped
 ipv6_to_octets
@@ -1265,6 +1288,7 @@ map_many_mut
 map_try_insert
 map_values_mut
 mapped_lock_guards
+marked_unchecked_type_aliases
 marker_trait
 marker_trait_attr
 match_beginning_vert
@@ -1277,6 +1301,7 @@ maybe_uninit_as_bytes
 maybe_uninit_debug
 maybe_uninit_extra
 maybe_uninit_fill
+maybe_uninit_from_ref
 maybe_uninit_ref
 maybe_uninit_slice
 maybe_uninit_uninit_array_transpose
@@ -1303,6 +1328,7 @@ more_box_slice_clone
 more_char_conversions
 more_conversion_trait_impls
 more_float_constants
+more_from_nonzero
 more_io_inner_methods
 more_maybe_bounds
 more_qualified_paths
@@ -1310,11 +1336,14 @@ more_rc_default_impls
 more_struct_aliases
 motor_ext
 movbe_target_feature
+movdir64b_target_feature
+movdiri_target_feature
 move_cell
 move_expr
 move_ref_pattern
 movrs_target_feature
 mpmc_channel
+mpsc_channel_len
 mpsc_debug
 mpsc_error_conversions
 mpsc_is_disconnected
@@ -1363,6 +1392,7 @@ new_range_to_inclusive_api
 new_uninit
 new_zeroed_alloc
 next_index
+nightly
 nll
 no_core
 no_more_cas
@@ -1401,9 +1431,11 @@ nonzero_min_max
 nonzero_negation_ops
 nonzero_ops
 nonzero_parse
+nonzero_strict_ops
 noop_waker
 normalize_lexically
 not_never
+num_buffer_default
 num_internals
 num_midpoint
 num_midpoint_signed
@@ -1564,6 +1596,7 @@ pointer_try_cast_aligned
 poll_map
 portable_simd
 postfix_match
+powerpc_ppcf128
 powerpc_target_feature
 precise_capturing
 precise_capturing_in_traits
@@ -1642,7 +1675,6 @@ ptr_eq
 ptr_fn_addr_eq
 ptr_from_ref
 ptr_hash
-ptr_internals
 ptr_mask
 ptr_metadata
 ptr_offset_from
@@ -1708,6 +1740,7 @@ register_tool
 relaxed_adts
 relaxed_struct_unsize
 rename_connect_to_join
+rename_noreplace
 renamed_spin_loop
 repeat_generic_slice
 repeat_str
@@ -1732,6 +1765,7 @@ result_option_map_or_default
 result_unwrap_or_default
 resume_unwind
 retain_hash_collection
+retain_unstable
 return_address
 return_position_impl_trait_in_trait
 return_type_notation
@@ -1921,6 +1955,7 @@ stdarch_const_x86
 stdarch_hexagon
 stdarch_internal
 stdarch_loongarch
+stdarch_loongarch64
 stdarch_loongarch_crc
 stdarch_loongarch_div32
 stdarch_loongarch_feature
@@ -1929,6 +1964,7 @@ stdarch_loongarch_lam_bh
 stdarch_loongarch_lamcas
 stdarch_loongarch_ld_seq_sa
 stdarch_loongarch_scq
+stdarch_loongarch_simd
 stdarch_mips
 stdarch_mips_feature_detection
 stdarch_neon_dotprod
@@ -2033,6 +2069,7 @@ sync_once_unwind_safe
 sync_poison
 sync_poison_mod
 sync_unsafe_cell
+system
 take_set_limit
 target_feature
 target_feature_11
@@ -2115,6 +2152,7 @@ try_from_vec_u8_for_string
 try_reserve
 try_reserve_2
 try_reserve_kind
+try_send_error_into_inner
 try_trait_v2
 try_trait_v2_residual
 try_trait_v2_yeet
@@ -2234,6 +2272,7 @@ vec_from_cow_slice
 vec_from_fn
 vec_from_mut
 vec_into_chunks
+vec_into_iter_allocator
 vec_into_iter_as_slice
 vec_into_iter_clone
 vec_into_raw_parts

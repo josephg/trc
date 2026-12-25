@@ -1,4 +1,4 @@
-// These came after 1.100.1, the version that decides.
-#![feature(forget_trait)] //~ ERROR
+// It came after 1.101.0, the version that decides.
+#![feature(lint_c_buffer_length)] //~ ERROR
 
 fn main() {}

@@ -11,6 +11,8 @@ In DIR_err the last crate that has `//~` in it must be rejected in that line (`/
 With REMOTE=HOST in the environment the programs run there (tests/remote.sh)."""
 import hashlib, os, re, resource, shlex, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../tools'))
+import rustversion  # rustc of the version that we follow
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))

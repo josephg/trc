@@ -6,7 +6,8 @@ use std::{collections::HashMap, path::{Component, Path, PathBuf}, sync::OnceLock
 /// `rust VERSION COMMIT SUM`, `= FILE`, below it `LINE FROM LENGTH TEXT`, bytes of a line that are replaced; `LINE-LINE`, lines that are blank; and `+TEXT`, a line at the end.
 /// `? TARGET..`: what follows, up to the next `?`, is for these only.
 const PATCH: &str = include_str!("lib/std.patch");
-fn head() -> (&'static str, &'static str, &'static str) { let mut l = PATCH.lines().next().unwrap().split(' ').skip(1); (l.next().unwrap(), l.next().unwrap(), l.next().unwrap()) }
+/// The version of Rust that the compiler follows and says it is, here and nowhere else (tools/rustversion.py), the commit, and the sum of the text.
+pub fn head() -> (&'static str, &'static str, &'static str) { let mut l = PATCH.lines().next().unwrap().split(' ').skip(1); (l.next().unwrap(), l.next().unwrap(), l.next().unwrap()) }
 
 /// The crates that std is made of: (name, edition, where, options, how the targets begin that have it, or their family). All before one are known to it, but core and alloc only by `--image`.
 const CRATES: &[(&str, &str, &str, &str, &str)] = &[

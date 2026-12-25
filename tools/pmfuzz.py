@@ -3,6 +3,7 @@
 exist, brackets that do not match, texts that are no names or literals, pieces of frames, too much, or it ends or hangs in the middle. The compiler must end within its time, with 0 or an ordinary error, and leave no process."""
 import os, re, resource, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))
 a = sys.argv[1:]
 def opt(n, d):

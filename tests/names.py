@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 import tempfile
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../tools'))
+import rustversion  # rustc of the version that we follow
 
 SOURCES = {
     "a-b.rs": "fn main() {}",

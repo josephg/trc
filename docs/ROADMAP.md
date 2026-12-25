@@ -4,7 +4,7 @@ Wishes of the user of 2026-12-25, in their order. What stands under "Thoughts" i
 
 ## First
 1. **Borrow checker** lands, then rounds of making it cheaper (docs/research/borrowck.md).
-2. **rustc 1.101** (2026-12-24) in place of 1.100.1: tests, features, library. New versions come every six weeks, so this has to be a tool.
+2. **New versions of Rust**, every six weeks: `tools/newrust.py VERSION`, first used for 1.101.0 in place of 1.100.1. What is left of a version is in docs/rust/VERSION.md.
 
    *Thoughts.* `tools/newrust.py VERSION`: takes the tests and the library of the version, applies std.patch and shows what does not fit, runs tests/ui and lists what is new against the old version, by test, and makes a list
    from the release notes. Then only the real differences are work. *Decided:* right after the borrow checker, before the long tail is sorted, or the sorting is done twice.

@@ -3,6 +3,7 @@
 N stable fns of core::arch for this machine (or wasm), chosen by SEED, called with operands that depend on it too: what they give in a program of rustc and in one of derust with
 `--std real`. tools/neontest.py writes the program; without a seed it takes all of the fns."""
 import argparse, os, platform, subprocess, sys, tempfile
+import rustversion  # rustc of the version that we follow
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=100); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=1); a.add_argument('-t'); a.add_argument('--tmp')
 a = a.parse_args(); T = os.path.dirname(os.path.abspath(__file__)); tmp = a.tmp or tempfile.mkdtemp(); d = f'{tmp}/s{a.s}'; f = d + '/n00'
