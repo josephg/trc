@@ -420,13 +420,12 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
         if !self.tl_on || matches!(self.lk_any(self.sh(e.ty())), Lt::FnDef(..)) { return self.call_val0(e); }
-        let (callee, given, calls) = (self.tl.here(), self.tl.given.len(), self.tl.calls.len());
-        let tk = self.p;
+        let (given, calls, tk) = (self.tl.given.len(), self.tl.calls.len(), self.p);
+        self.tl.given.push(self.tl.here());
         let r = self.call_val0(e);
         self.tl.flush();
-        let args: Vec<u32> = [callee].into_iter().chain(self.tl.given.split_off(given)).collect();
         // An own impl of `Fn` was called as a fn.
-        if self.tl.calls.len() == calls || self.tl.calls.last().is_none_or(|c| c.to != self.tl.val) { self.tl_called(NONE as usize, 0, args, tk, r.ty()); }
+        if self.tl.calls.len() == calls || self.tl.calls.last().is_none_or(|c| c.to != self.tl.val) { self.tl_called(NONE as usize, 0, given, tk, r.ty()); } else { self.tl.given.truncate(given); }
         self.tl_ends(r.ty());
         r
     }
@@ -593,7 +592,7 @@ impl Fx<'_> {
             }
             self.tl.callee = callee;
             self.arg(pt, h);
-            if self.tl_on { let n = self.tl.here(); self.tl.flush(); self.tl.given.push(n); self.tl.val = NONE; }
+            if self.tl_on { self.tl.arg(); }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
     }
@@ -644,6 +643,8 @@ impl Fx<'_> {
         let base = self.args.len();
         let mut got: Vec<Vec<(Ref, u32)>> = vec![vec![]; n];
         let mut kept: Vec<Ref> = vec![];
+        let given = self.tl.given.len();
+        if self.tl_on { self.tl.given.resize(given + n, NONE); }
         for clo in [false, true] {
             if clo && !self.pending.is_empty() { self.poll(true); }
             for i in 0..n {
@@ -654,6 +655,7 @@ impl Fx<'_> {
                 self.p = at[i];
                 self.tl.callee = callee;
                 self.arg(ps[i], h);
+                if self.tl_on { self.tl.arg(); self.tl.given[given + i] = self.tl.given.pop().unwrap(); }
                 if !self.eat(k::COMMA) && self.p != at[n] { self.err("expected `,` or `)`"); }
                 if self.p != at[i + 1] { self.err("expected `,` or `)`"); }
                 // Later code comes earlier in the IR: registers are not kept for it.
