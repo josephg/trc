@@ -180,6 +180,9 @@ pub struct Sc {
     param: bool,
 }
 
+/// See `Trail::asked`: no token of a type.
+pub const ALONE: u32 = 1;
+
 #[derive(Default)]
 pub struct Trail {
     pub l: Vec<Ev>,
@@ -232,10 +235,14 @@ pub struct Trail {
     pub val: u32,
     pub val_tk: u32,
     pub calls: Vec<Called>,
+    /// Uses of constants of impls and traits; what the last such constant was given for its parameters; where the path of the pattern at the cursor begins.
+    pub named: Vec<super::constlife::Named>,
+    pub of_const: Ty,
+    pub path: u32,
     pub args: Vec<u32>,
     /// Which parameter is in which place.
     pub params: Vec<(u32, u32)>,
-    /// The same of closures: which closure, the place, and the type that was written, or 0.
+    /// The same of closures: which closure, the place, and the type that was written, or 0. `ALONE`: nothing says its type, neither the text nor what the closure is for.
     pub asked: Vec<(u32, u32, u32)>,
     /// The closures of which only `FnOnce` is asked where they stand.
     pub once: Vec<u32>,
@@ -268,6 +275,7 @@ impl Trail {
         self.init = (0, 0);
         self.vars.clear();
         self.calls.clear();
+        self.named.clear();
         self.args.clear();
         self.params.clear();
         self.asked.clear();

@@ -99,11 +99,26 @@ which is not captured (E0700). They come last in this step, each a small fn on w
 In a field only what has to live for ever counts; the rest rustc adds to the struct by itself. What a type asks for is `Fx::implied`, the same that a signature may assume.
 
 **Not checked yet**, with tests of rustc that need it:
-- Constants of impls and traits, in expressions and patterns: `A::<'a>::X`, `<() as Foo<'a>>::C` (`nll/user-annotations/constant-in-expr-*`, `inherent-associated-constants`, `nll/issue-57280-1-flipped`, `issue-58299`, `wf/wf-associated-const`).
 - A fn that becomes a `fn(_) -> _` (`nll/mir_check_cast_*`), and what the type of a fn item implies (`wf/wf-fn-def-check-sig-*`).
-- "implementation is not general enough", the largest group (`higher-ranked`, `lifetimes/issue-79187`).
 - Bounds that an object has to fulfil: `dyn Wedding<'kiss> + 'SnowWhite` (E0478).
 - Lifetimes in what a coroutine is resumed with, and in types behind `type X = impl Tr`.
+
+## "Implementation is not general enough"
+
+*How rustc 1.100.1 decides.* It has two places. When it chooses an impl it takes the lifetimes as equal and looks only whether a bound one leaks (`leak_check`), which gives errors of type checking. The rest is left to the borrow checker
+(`relate_tys.rs`, `handle_placeholders.rs`): for `for<'a> T: Foo<'a>` each `'a` becomes a *placeholder*, a lifetime that nothing is known of. What the impl takes (its header and its `where`s, and those of the impls that these need) becomes relations
+with it. Then two rules decide:
+- What a placeholder has to outlive must be itself. Anything else is this error: `impl Foo<&'static u8> for X` with `for<'a> X: Foo<&'a u8>`, or `impl<'a> Foo<(&'a u8, &'a u8)>` with two bound ones.
+- What has to outlive a placeholder is not in its scope, so it has to be `'static`: that may be an ordinary "lifetime may not live long enough" somewhere else.
+
+*Closures* are the most frequent case. A closure is for any lifetime where its own text has a `&` or `'_` in a parameter, or where the place it goes to says so while it is read (an argument of a fn with the bound `F: Fn(&u8)`). If neither is so, as in
+`let f = |_| (); thing(f)`, each lifetime in its parameters is a single one, and `for<'a> F: Fn(&'a u8)` fails by the first rule.
+
+*What we have.* Bound lifetimes are numbers above `BOUND` in the bounds of a signature (`Ask`), what a bound of the caller gives is compared with them (`for_any_life`), and `closure_as` gives a closure one fresh lifetime for each bound one. Missing are
+the placeholders for impls, and whether a closure was told its type.
+
+*What is built.* `general.rs`: for a bound with bound lifetimes that a call has to fulfil, a placeholder for each, the impl that the main pass finds, and its header as relations; then the same for the `where`s of that impl, up to a depth. The rules above are
+applied to that small graph alone. If anything in it is not known (an associated type, a parameter that only a bound tells), nothing is said.
 
 ## Is `for<'a> fn(&'a T)` another type than `fn(&'x T)`?
 

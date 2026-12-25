@@ -53,6 +53,10 @@ pub mod slots;
 pub mod lifetimes;
 #[path = "formed.rs"]
 pub mod formed;
+#[path = "constlife.rs"]
+pub mod constlife;
+#[path = "general.rs"]
+pub mod general;
 #[path = "regions.rs"]
 pub mod regions;
 #[path = "calm.rs"]
@@ -258,6 +262,8 @@ pub struct Fx<'g> {
     gone: u32,
     /// The same for an element of an array, which is then none. Was it so?
     elem1: u32, none: bool,
+    /// Where a macro that is a whole element of a list begins to be read: attributes may stand there.
+    listed: u32,
     /** `<` of the parameters of an associated type that is read, or 0. */ pub gat: u32, kpath: (u32, u32), reps: Vec<(u32, Ty, u32)>, anys: Vec<(Ty, Ty, u32)>, /* see `cast_any` */ numeq: Vec<(Ty, Ty, u32)>, /* see `cast_open` */
     /// Blocks in what is read may have items in them.
     pub inner: bool,
@@ -520,7 +526,7 @@ impl<'g> Fx<'g> {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx { g, opat: 0, huge: false, own_adt: NONE, tl_on: false, marking: false, nominal_ty: false, exact: false, slo: Default::default(), tl: Default::default(), readers: vec![], bound_at: 0, lents: vec![], named: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, branch: (0, 0), p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: { let mut v = vec![0; *g.nsym + 1 + (1 << 13)]; v.truncate(*g.nsym + 1); v }, // Room for `own_sym`: the first push would copy all of it.
             undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], numeq: vec![], bad: 0, gat: 0, cargs: false,
+            cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, listed: 0, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], numeq: vec![], bad: 0, gat: 0, cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], odds: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -5891,6 +5897,7 @@ impl<'g> Fx<'g> {
         } else if own != NONE { let st = self.inst(k.self_ty, gv); self.unify(st, own); }
         let l: Vec<Ty> = (gv..gv + k.np).map(|i| self.norm(self.ltl[i as usize], false)).collect();
         let a = self.tuple(&l);
+        if self.tl_on { self.tl.of_const = a; }
         (a, self.inst(k.ty, gv))
     }
     /// Const or static `c`, named by a closure in its own value: it is there before the closure is called.
@@ -6076,7 +6083,7 @@ impl<'g> Fx<'g> {
                 _ => self.no_expr(),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
-            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p && !self.starts_stmt() { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::attr::TRACK != 0 { self.tracked(q); } if r & crate::collect::OFF != 0 { if self.elem1 == self.p { self.none = true; self.p = self.g.stmt_end(q); return Self::never(); } if self.gone != self.p { self.err("removing an expression is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
+            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p && !self.starts_stmt() && self.listed != self.unwrapped() { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::attr::TRACK != 0 { self.tracked(q); } if r & crate::collect::OFF != 0 { if self.elem1 == self.p { self.none = true; self.p = self.g.stmt_end(q); return Self::never(); } if self.gone != self.p { self.err("removing an expression is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
             _ => self.mac_expr(want, dst),
         }
     }
@@ -6195,7 +6202,7 @@ impl<'g> Fx<'g> {
                 self.no_targs(tk);
                 let e = self.const_ref(di(vd), own, tk);
                 let e = E::new(self.plain_ty(e.ty()), e.v());
-                if self.tl_on { self.tl_static(di(vd) as usize, tk, e.ty()); }
+                if self.tl_on { self.tl_static(di(vd) as usize, tk, e.ty()); let args = self.tl.of_const; self.tl_constant(di(vd) as usize, tk, args, e.ty(), NONE); }
                 self.see_ty(e.ty(), tk);
                 let mut q = tk - 1;
                 while matches!(self.g.tok(q) & 63, k::LP | k::NTO) { q -= 1; }
@@ -7669,6 +7676,8 @@ impl<'g> Fx<'g> {
     }
     /// Is the cursor in a fragment of a macro that begins a statement?
     #[cold]
+    /// Before the brackets of a macro's arguments that begin at the cursor.
+    pub(super) fn unwrapped(&self) -> u32 { let mut q = self.p; while self.g.tok(q - 1) & 63 == k::NTO { q -= 1; } q }
     fn starts_stmt(&self) -> bool { let mut q = self.p - 1; while self.g.tok(q) & 63 == k::NTO { q -= 1; } q + 1 != self.p && matches!(self.g.tok(q) & 63, k::LC | k::SEMI) }
     /// Force side effects of a pending bool.
     fn discard<const DR: bool>(&mut self, e: E) {

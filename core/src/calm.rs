@@ -72,7 +72,7 @@ impl Maker<'_, '_> {
         let some = params.iter().any(|t| self.about(*t) & LIVES != 0);
         // Without lifetimes of its own nothing outside can be asked for.
         let named = fun.gt != 0 || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) || fun.imp != 0 && g.impl_at(fun.imp as usize - 1).lt != 0;
-        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return !named || self.asks_nothing(false); }
+        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return (!named || self.asks_nothing(false)) && !self.asks_any_here(); }
         let still = self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)));
         still && self.asks_nothing(fun.np != 0)
     }
@@ -145,10 +145,10 @@ impl Maker<'_, '_> {
     fn asks_not(&mut self, e: &Ev, generic: bool) -> bool {
         match e.k {
             K::Give if e.node != NONE && matches!(self.nodes[e.ty as usize].el, El::Temp) => { let t = self.ty(e.ty); self.slots(t) < 2 || !self.has_bounds(t) }
-            K::Told => !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE)),
+            K::Told => e.x != constlife::CONSTANT && !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE)),
             K::Call => {
                 let c = self.fx.tl.calls[e.node as usize];
-                if c.said != 0 { return false; }
+                if c.said != 0 || c.f != NONE && self.asks_any(c.f) { return false; }
                 // Those of a trait may be known from a bound.
                 if c.f != NONE && self.g.fns[c.f as usize].of_trait().is_some_and(|t| self.g.traits[t as usize].lt != 0) { return false; }
                 if !generic && !self.lives_in(c.to) && !(c.args.0..c.args.1).any(|i| self.lives_in(self.fx.tl.args[i as usize])) { return true; }

@@ -326,6 +326,11 @@ impl Maker<'_, '_> {
                 let v = log.vars.len() as u32;
                 log.vars.push(Var { mention: NONE, last_use: 0, declared: at });
                 log.regions[c.all as usize].vars[0] = v;
+                // Those of its parameters and its result are in its type, too.
+                let own = self.fx.tl.asked.iter().filter(|x| x.0 == c.own).map(|x| x.1).chain([c.ret]);
+                for r in own.filter_map(|n| s.of.get(n as usize)?.as_ref()?.as_ref()).flat_map(|x| x.l.iter()) {
+                    if let Some(r) = log.regions.get_mut(*r as usize).filter(|r| r.flags & UNIVERSAL as u32 == 0 && r.vars[0] == NONE) { r.vars[0] = v; }
+                }
                 if at != 0 { log.mention(v, at, true); }
                 w.clos.push((ty, v));
             }
