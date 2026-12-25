@@ -202,11 +202,12 @@ fn source(given: Option<&str>) -> Result<PathBuf, String> {
     if !Path::new(p).join("library/core/src/lib.rs").exists() { return Err(format!("{need}: there is no `{p}/library`")); }
     if sum(Path::new(p)).is_some_and(|s| format!("{s:016x}") == want) { Ok(p.into()) } else { Err(format!("{need}, and `{p}` has another one")) }
 }
-/// Where images go, the best first: `DERUST_CACHE`, or the cache of the user, or if neither can be written the directory for temporary files. A compiler that cargo has just built keeps
-/// them beside itself: there are many such, and they go with its directory.
+/// Where images go, the best first: `DERUST_CACHE`, or the cache of the user, or if neither can be written the directory for temporary files. A compiler that cargo has built keeps
+/// them where that was, also if it was copied to another place, as long as the build is there: there are many such, and they go with its directory. An empty `DERUST_CACHE`: the cache of the user.
 fn places(exe: &Path) -> Vec<PathBuf> {
     let var = |n: &str| std::env::var_os(n).map(PathBuf::from).filter(|p| p.is_absolute());
-    let cache = var("DERUST_CACHE").or_else(|| exe.parent().filter(|d| d.join(".cargo-lock").exists()).map(|d| d.into())).or_else(|| {
+    let built = || [exe.parent().unwrap_or(exe), Path::new(env!("DERUST_BUILT_IN"))].into_iter().find(|d| d.is_absolute() && d.join(".cargo-lock").exists()).map(|d| d.into());
+    let cache = var("DERUST_CACHE").or_else(|| if std::env::var_os("DERUST_CACHE").is_some_and(|c| c.is_empty()) { None } else { built() }).or_else(|| {
         if cfg!(target_os = "macos") { return Some(var("HOME")?.join("Library/Caches/derust")); }
         Some(var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache")))?.join("derust"))
     });
@@ -215,7 +216,9 @@ fn places(exe: &Path) -> Vec<PathBuf> {
 
 const NAME: &str = "derust-std-"; const BARE: &str = "-O";
 /// Images that nobody has used for so long go, and so often is noted that one is used.
-const OLD: u64 = 24 * 3600; const NOTED: u64 = 6 * 3600;
+const OLD: u64 = 24 * 3600; const NOTED: u64 = 5 * 60;
+/// Of the others so many directories stay in one place, those that were used last, and all that were used in the last ten minutes: other compilers may be at work with them.
+const KEPT: usize = 8; const BUSY: u64 = 10 * 60;
 /// How long ago a file was written, in seconds.
 fn age(m: &std::fs::Metadata) -> u64 { m.modified().ok().and_then(|t| t.elapsed().ok()).map_or(0, |t| t.as_secs()) }
 /// Path of the image of std, on which programs stand; makes it and those below it if they are not there. `bare`: that for programs without checks for overflow and
@@ -242,7 +245,7 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
         // What a compiler left that was killed: we are alone, and without `libstd` there is no more than this.
         empty(&d, false);
         if let Err(e) = source(src).and_then(|s| make(&exe, target, &s, &d, bare, &lock)) { empty(&d, false); return Err(e); }
-        old(&dir, target);
+        old(&dir);
         return done().ok_or_else(|| format!("no image of std in `{}`", d.display()));
     }
     Err(why)
@@ -301,7 +304,9 @@ fn used(d: &Path) {
     if std::fs::metadata(&lock).is_ok_and(|m| age(&m) > NOTED) { if let Ok(f) = std::fs::File::options().append(true).open(lock) { let _ = f.set_modified(std::time::SystemTime::now()); } }
 }
 /// `libcore`, or `libcore.PID-N`, which a compiler that was killed has left.
-fn is_image(n: &str) -> bool { left(n).is_some_and(|n| CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n)) }
+fn is_image(n: &str) -> bool { is_set(n) || left(n).is_some_and(|n| CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n)) }
+/// `derust-set-HASH.img`, which programs with tests put beside the images that they stand on (`joined` in main.rs), or `derust-set-HASH.img.PID-N`.
+fn is_set(n: &str) -> bool { n.strip_prefix("derust-set-").is_some_and(|n| n.len() >= 20 && n.is_ascii() && n.as_bytes()[..16].iter().all(|c| c.is_ascii_hexdigit()) && n[16..].starts_with(".img")) }
 /// The name of the crate in such a name of a file.
 fn left(n: &str) -> Option<&str> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
@@ -374,29 +379,37 @@ fn note(list: std::ffi::OsString, name: &str, image: &Path) {
     let t: String = l.iter().map(|f| format!("{name} {} {}\n", (*f == root) as u8, clean(Path::new(f)).display())).collect();
     let _ = std::fs::File::options().create(true).append(true).open(list).and_then(|mut f| f.write_all(t.as_bytes()));
 }
-/// Takes away the images that other builds of the compiler have made in `dir` and not used for a day: 160 MB each. Only a directory of ours with nothing in it but what we
-/// have made: its `lock` says so, and images begin as such. Links are not followed; if anything else is there, all stays.
-fn old(dir: &Path, target: &Target) {
+/// Takes away the images that other builds of the compiler have made in `dir` and not used for a day, or that are more than `KEPT`: up to 240 MB each. Only a directory of ours with
+/// nothing in it but what we have made: its `lock` says so, and images begin as such. Links are not followed; if anything else is there, all stays.
+fn old(dir: &Path) {
     use std::{io::Read, os::{fd::AsRawFd, unix::fs::MetadataExt}};
     let begins = |p: &Path, with: &[u8]| { let mut b = vec![0; with.len()]; std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b == with };
+    let (mut others, mut own) = (vec![], 0);
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let n = e.file_name(); let Some(n) = n.to_str() else { continue };
-        let Some(h) = n.strip_prefix(NAME).and_then(|r| r.strip_suffix(BARE).unwrap_or(r).strip_suffix(target.name)?.strip_suffix('-')) else { continue };
-        let hex = h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit());
+        let n = e.file_name();
+        let Some((h, t)) = n.to_str().and_then(|n| n.strip_prefix(NAME)?.split_once('-')) else { continue };
+        if h.len() != 16 || !h.bytes().all(|c| c.is_ascii_hexdigit()) || crate::target::find(t.strip_suffix(BARE).unwrap_or(t)).is_none() { continue; }
+        if h == format!("{:016x}", crate::image::ID) { own += 1; continue; }
         let d = e.path();
         let Ok(m) = std::fs::symlink_metadata(&d) else { continue };
         let Ok(l) = std::fs::symlink_metadata(d.join("lock")) else { continue };
-        if !hex || h == format!("{:016x}", crate::image::ID) || !m.is_dir() || m.uid() != unsafe { geteuid() } || !l.is_file() || age(&l) <= OLD || !begins(&d.join("lock"), MARK) { continue; }
+        if m.is_dir() && m.uid() == unsafe { geteuid() } && l.is_file() { others.push((age(&l), d)); }
+    }
+    // The last ones used come first.
+    others.sort();
+    for (i, (_, d)) in others.iter().enumerate() {
+        let limit = if own + i < KEPT { OLD } else { BUSY };
+        if others[i].0 <= limit || !begins(&d.join("lock"), MARK) { continue; }
         // Somebody may just be here to use it after all.
         let Ok(lock) = std::fs::File::open(d.join("lock")) else { continue };
-        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 || lock.metadata().map_or(true, |m| age(&m) <= OLD) { continue; }
-        let Ok(all) = std::fs::read_dir(&d).and_then(|l| l.collect::<Result<Vec<_>, _>>()) else { continue };
-        let ours = |f: &std::fs::DirEntry| f.file_type().is_ok_and(|t| t.is_file()) && f.file_name().to_str().is_some_and(|n| n == "lock" || left(n) == Some("quote") || is_image(n) && (n.contains('.') || begins(&f.path(), &crate::image::MAGIC.to_le_bytes())));
+        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 || lock.metadata().map_or(true, |m| age(&m) <= limit) { continue; }
+        let Ok(all) = std::fs::read_dir(d).and_then(|l| l.collect::<Result<Vec<_>, _>>()) else { continue };
+        let ours = |f: &std::fs::DirEntry| f.file_type().is_ok_and(|t| t.is_file()) && f.file_name().to_str().is_some_and(|n| n == "lock" || left(n) == Some("quote") || is_image(n) && (n.trim_end_matches(".img").contains('.') || begins(&f.path(), &crate::image::MAGIC.to_le_bytes())));
         if !all.iter().all(ours) { continue; }
         // The mark goes last.
         for f in all.iter().filter(|f| f.file_name() != "lock") { let _ = std::fs::remove_file(f.path()); }
         let _ = std::fs::remove_file(d.join("lock"));
-        let _ = std::fs::remove_dir(&d);
+        let _ = std::fs::remove_dir(d);
     }
 }
 extern "C" { fn geteuid() -> u32; fn flock(f: i32, how: i32) -> i32; }
