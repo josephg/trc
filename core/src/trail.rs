@@ -378,6 +378,15 @@ impl Trail {
         }
         if ext != Some(true) { self.longer.truncate(from); }
     }
+    /// The values without a name that a `const` block has made do not end, those behind the first of `longer` and the places from number `from` on:
+    /// as if they had ended. `brief` stays, as events name places in it by their number.
+    #[cold]
+    pub fn lasting(&mut self, longer: usize, from: usize) {
+        self.longer.truncate(longer);
+        for i in from as u32..self.nodes.len() as u32 {
+            if self.nodes[i as usize].root == i && self.is_temp(i) { self.nodes[i as usize].way |= ENDED; self.kept.push(i); }
+        }
+    }
     /// Is `n` in a value without a name of which nobody has said yet when it ends?
     pub fn passes(&self, n: u32) -> bool {
         let Some(root) = self.nodes.get(n as usize).map(|x| x.root) else { return false };

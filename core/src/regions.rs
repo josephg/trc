@@ -65,6 +65,8 @@ pub struct Lives {
     cur: u32,
     /// Those in the parameters of closures that stand for any lifetime, and which closure that is.
     any: Vec<(u32, u32)>,
+    /// Per closure which of them stands for which that is any where it is asked for: the same if it is asked for again, by a method of a struct that has it.
+    asked: HashMap<u32, HashMap<u32, u32>>,
     /// Per lifetime the second of these, or `NONE`.
     any_in: Vec<u32>,
     /// Is there a closure whose parameters nothing says the types of, see `trail::ALONE`?
@@ -341,6 +343,14 @@ impl Maker<'_, '_> {
         }
         a.l = to.into();
     }
+    /// Which entries of `Fx::unknown` for `t` are the lifetimes of objects that are not directly behind a reference.
+    fn objects_in(&self, t: Ty, behind: bool, at: &mut usize, out: &mut Vec<usize>) {
+        let o = self.g.opened(t);
+        if o.open { *at += 1; return; }
+        if !behind && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Dyn(..)) { out.push(*at); }
+        *at += o.n as usize;
+        for part in o.parts { self.objects_in(part, mods(t) != 0 && o.n != 0, at, out); }
+    }
     /// The associated type `it` of an `impl Trait`.
     fn hidden_item(&mut self, s: &mut Lives, it: u32, of: &Full) -> Option<Vec<u32>> {
         let Tk::Proj(me, args) = self.g.tys[of.ty as usize] else { return None };
@@ -351,7 +361,11 @@ impl Maker<'_, '_> {
         let t = self.g.tuple_of(b.args)[1];
         let mut p = Pat::default();
         self.fx.unknown(t, &mut p.l, &mut p.tys);
-        for x in &mut p.l { if *x == UNKNOWN { *x = 1; } }
+        // That of an object is that of the reference to it, or else not known here: `&'a Box<dyn Tr>`.
+        let mut objects = vec![];
+        self.objects_in(t, false, &mut 0, &mut objects);
+        for (i, x) in p.l.iter_mut().enumerate() { if *x == UNKNOWN && !objects.contains(&i) { *x = 1; } }
+        for x in &mut p.l { if *x == UNKNOWN { *x = BOUND; } }
         let (own, parts) = self.segments(of);
         let args = if args == t::UNIT { vec![] } else { self.g.tuple_of(args).to_vec() };
         self.put_in(s, &p, own.get(1..)?, &parts, &args)
@@ -762,17 +776,25 @@ impl Maker<'_, '_> {
         let mut l = vec![];
         self.variances(b.ty, var, &mut l);
         if l.len() != a.l.len() || l.len() != b.l.len() { s.lost += 1; return; }
-        // An object behind a `&mut` is coerced to one that lives shorter, also in a `Pin`.
+        // An object behind a `&mut` is coerced to one that lives shorter, also in a `Pin`; and so is a struct that ends in one, as `Archive<dyn Read + 'a>`.
         let (mut at, mut t) = (0, b.ty);
         while self.is_pin(t) { let o = self.g.opened(t); (at, t) = (at + o.n as usize, o.parts[0]); }
         if mods(t) != 0 {
-            let (k, to) = self.g.deref(t);
-            if k == MUTREF && mods(to) == 0 && matches!(self.g.tys[to as usize], Tk::Dyn(..)) { if let Some(x) = l.get_mut(at + 1) { *x = var; } }
+            let to = self.g.deref(t).1;
+            if let Some(x) = self.object_at(to).and_then(|i| l.get_mut(at + self.g.opened(t).n as usize + i)) { *x = var; }
         }
         for ((x, y), v) in a.l.iter().zip(b.l.iter()).zip(l) {
             if v & CO != 0 { s.edge(*x, *y, tk, why); }
             if v & CONTRA != 0 { s.edge(*y, *x, tk, why); }
         }
+    }
+    /// Which of the lifetimes in `t` is that of the object that a value of it ends in?
+    fn object_at(&self, t: Ty) -> Option<usize> {
+        if mods(t) != 0 { return None; }
+        let a = match self.g.tys[t as usize] { Tk::Dyn(..) => return Some(0), Tk::App(a, ..) => a, _ => return None };
+        let (o, i) = (self.g.opened(t), self.g.adts[a as usize].tail.wrapping_sub(t::PARAM0) as usize);
+        let at = self.object_at(*o.parts.get(i)?)?;
+        Some(o.n as usize + o.parts[..i].iter().map(|p| self.slots(*p) as usize).sum::<usize>() + at)
     }
     /// A pointer to a value becomes one to an object or a slice, or a `&mut` a `&`.
     fn unsized_to(&mut self, s: &mut Lives, a: &Full, b: &Full, var: u8, tk: u32) {
@@ -855,10 +877,25 @@ impl Maker<'_, '_> {
             _ => s.lost += 1,
         }
     }
+    /// The lifetimes and the open types in `ty`, but not those that an `impl Tr + 'a` captures: it says itself how long it lives.
+    fn not_told(&mut self, ty: Ty, l: &[u32], lifes: &mut Vec<u32>, types: &mut Vec<Ty>) {
+        if let (0, Tk::Proj(it, _)) = (mods(ty), self.g.tys[(ty & BASE) as usize]) { if self.g.opaque(it) && self.fx.opaque_lives(it) { return lifes.extend(l.first()); } }
+        let o = self.g.opened(ty);
+        if o.open && ty != NONE { types.push(ty); }
+        let mut at = o.n as usize;
+        lifes.extend(l.iter().take(if o.parts.is_empty() { l.len() } else { at }));
+        for t in o.parts {
+            let n = self.slots(t) as usize;
+            self.not_told(t, l.get(at..at + n).unwrap_or(&[]), lifes, types);
+            at += n;
+        }
+    }
     /// All in a type outlives `y`.
-    pub(super) fn all_outlive(&self, s: &mut Lives, ty: Ty, l: &[u32], y: u32, tk: u32, why: Why) {
-        for x in l { s.edge(*x, y, tk, why); }
-        self.all_open(ty, &mut |t| s.types.push((t, y, tk)));
+    pub(super) fn all_outlive(&mut self, s: &mut Lives, ty: Ty, l: &[u32], y: u32, tk: u32, why: Why) {
+        let (mut lifes, mut types) = (vec![], vec![]);
+        self.not_told(ty, l, &mut lifes, &mut types);
+        for x in lifes { s.edge(x, y, tk, why); }
+        s.types.extend(types.into_iter().map(|t| (t, y, tk)));
         let mut l = vec![];
         self.closures_in(s, ty, &mut l);
         for c in l {
@@ -1157,7 +1194,7 @@ impl Maker<'_, '_> {
     }
     /// Closure `c` is given for a fn with these parameters and this result, in which each lifetime above `BOUND` is any.
     fn closure_as(&mut self, s: &mut Lives, c: &Inner, params: Vec<Option<Full>>, ret: Option<Full>, tk: u32) {
-        let mut any: HashMap<u32, u32> = HashMap::default();
+        let mut any = s.asked.remove(&c.own).unwrap_or_default();
         let to: Vec<(u32, u32)> = self.fx.tl.asked_of(c.own).iter().map(|x| (x.1, x.2)).collect();
         // Its own text says what it takes: for any lifetime, of which one from outside is one.
         let free = to.iter().any(|x| x.1 > ALONE);
@@ -1173,11 +1210,12 @@ impl Maker<'_, '_> {
             self.relate(s, &a, &b, CO, tk, Why::Boring);
             self.given_by(s, &a);
         }
-        let (Some(b), Some(mut a)) = (ret, self.held(s, c.ret)) else { return };
+        let (Some(b), Some(mut a)) = (ret, self.held(s, c.ret)) else { s.asked.insert(c.own, any); return };
         if free { self.for_one(s, &mut a, None, c.own, &mut one); }
         // What it returns may have a lifetime of its parameters then.
         if a.l.len() == b.l.len() { for (x, y) in a.l.iter().zip(b.l.iter()) { if *y > BOUND && *x < BOUND { s.own[*x as usize] = c.own; } } }
         let b = self.for_any(s, b, c.own, &mut any);
+        s.asked.insert(c.own, any);
         self.relate(s, &a, &b, CO, tk, Why::Boring);
         self.given_by(s, &b);
     }
@@ -1505,6 +1543,8 @@ fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(u32)) {
     if mods(t) == 0 { if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] { f(a); } }
     for t in g.opened(t).parts { adts_in(g, t, f); }
 }
+/// Is `a` in `t`?
+pub(super) fn has_adt(g: &G, t: Ty, a: u32) -> bool { let mut has = false; adts_in(g, t, &mut |b| has |= a == b); has }
 /// `params`: what stands for a type counts too, as one slot; so it is in a `Pat`.
 fn variances(g: &G, t: Ty, var: u8, params: bool, of: &mut dyn FnMut(u32) -> Rc<Vars>, out: &mut Vec<u8>) {
     let o = g.opened(t);
