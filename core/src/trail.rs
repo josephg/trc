@@ -239,8 +239,12 @@ pub struct Trail {
     pub consts: Vec<(u32, u32)>,
     /// Behind the last call of which nothing was noted: its result ends with its statement as any does.
     pub came: u32,
-    /// How many loops there are around the cursor.
-    rounds: u32,
+    /// The loops around the cursor: the first place that begins in each.
+    rounds: Vec<u32>,
+    /// A variable was named after something had been moved out of it, or it began without a value; or it could be so in the next round of a loop.
+    pub again: bool,
+    /// Something is borrowed.
+    pub loans: bool,
     pub calls: Vec<Called>,
     pub args: Vec<u32>,
     /// Which parameter is in which place.
@@ -278,7 +282,8 @@ impl Trail {
         self.init = (0, 0);
         self.vars.clear();
         self.consts.clear();
-        (self.came, self.rounds) = (0, 0);
+        self.rounds.clear();
+        (self.came, self.again, self.loans) = (0, false, false);
         self.calls.clear();
         self.args.clear();
         self.params.clear();
@@ -297,8 +302,14 @@ impl Trail {
         self.flush();
         match k {
             ClosureEnd => self.val = NONE,
-            Loop => self.rounds += 1,
-            Back => self.rounds -= 1,
+            Loop => self.rounds.push(node),
+            Back => { self.rounds.pop(); }
+            Look | Test | Ref | Mut | Set | Change | Scrut => self.named(node),
+            Lend => self.loans = true,
+            Bind if x & !OF_PARAM != 0 => {
+                self.loans = true;
+                self.named(ty);
+            }
             Unset => self.leaves_none(node),
             Bind if x & !OF_PARAM == 0 => self.leaves_none(ty),
             _ => {}
@@ -313,20 +324,28 @@ impl Trail {
     }
     /// The variable in which the place `n` is may have no value somewhere from now on.
     #[inline]
-    fn leaves_none(&mut self, n: u32) { let r = self.nodes[n as usize].root; self.nodes[r as usize].way |= GONE; }
+    fn leaves_none(&mut self, n: u32) {
+        let r = self.nodes[n as usize].root;
+        let x = &mut self.nodes[r as usize];
+        self.again |= x.way & GONE != 0 || self.rounds.last().is_some_and(|l| r < *l);
+        x.way |= GONE;
+    }
+    #[inline]
+    fn named(&mut self, n: u32) { self.again |= self.nodes[self.nodes[n as usize].root as usize].way & GONE != 0; }
     /// Can nothing come of it if the number at the place `n` is read here, or anything there is borrowed for a moment? So it is if its variable had a value all the time and holds no
     /// lifetime of the body, and nothing of it was lent so far.
     #[inline]
     fn idle(&self, n: u32) -> bool {
         let x = &self.nodes[n as usize];
         let r = &self.nodes[x.root as usize];
-        self.rounds == 0 && self.own == 0 && !x.over && !r.lent && r.way & GONE == 0 && (r.way & PARAMETER != 0 || r.ty < t::NPRIM && matches!(r.el, El::Var(_) | El::Temp))
+        self.rounds.is_empty() && self.own == 0 && !x.over && !r.lent && r.way & GONE == 0 && (r.way & PARAMETER != 0 || r.ty < t::NPRIM && matches!(r.el, El::Var(_) | El::Temp))
     }
     #[inline]
     pub fn flush(&mut self) {
         let Some(p) = self.pend.take() else { return };
         (self.val, self.val_tk) = (p.node, p.tk);
         if p.ty < t::NPRIM { if self.idle(p.node) { return; } } else if mods(p.ty) != REF { self.leaves_none(p.node); }
+        self.named(p.node);
         if self.own != 0 { self.caught(Use, p.node, p.ty); }
         if self.quiet == 0 { self.l.push(Ev { k: Use, x: 0, tk: p.tk, node: p.node, ty: p.ty }); }
     }
@@ -946,7 +965,7 @@ impl Fx<'_> {
         let mut since = [(NONE, Way::Read); 8];
         let holds = |r: u32| { let t = tl.nodes[r as usize].ty; t >= t::NPRIM && (t == NONE || t & LOCAL != 0 || self.g.life_slots(t) != 0) };
         // What is behind a pointer may be any variable that something was lent of, in a loop also later in its text.
-        let behind = |r: u32| tl.rounds != 0 || tl.own != 0 || tl.nodes[r as usize].lent;
+        let behind = |r: u32| !tl.rounds.is_empty() || tl.own != 0 || tl.nodes[r as usize].lent;
         while left != 0 {
             if i == 0 || n == since.len() { return false; }
             i -= 1;
@@ -987,6 +1006,8 @@ impl Fx<'_> {
             };
             n += 1;
         }
+        // What the first pointer is made of was borrowed for it.
+        if i != 0 && tl.l[i].k == Lend && tl.l[i - 1].k == Ref && tl.l[i - 1].node == tl.l[i].ty { i -= 1; }
         // They stand for numbers of events.
         if tl.within.last().is_some_and(|x| x.2 > i as u32) { return false; }
         if change != NONE as usize { tl.l[change].x = 0; }
@@ -1032,9 +1053,10 @@ impl Fx<'_> {
         let i = self.vars.len() as u32 - 1;
         self.tl.flush();
         let node = self.tl.var(i, tk, ty);
+        // Those of the fn are in `Trail::params`.
+        if k == Param && self.tl.own == 0 { return self.tl.nodes[node as usize].way |= PARAMETER; }
         self.tl.put(k, 0, tk, node, ty);
         if k == Let { self.tl.give(node); }
-        if k == Param && self.tl.own == 0 { self.tl.nodes[node as usize].way |= PARAMETER; }
     }
     /// The variables bound since `mark` are at their end.
     #[cold]
