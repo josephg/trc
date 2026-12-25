@@ -124,7 +124,8 @@ impl Maker<'_, '_> {
             match e.k {
                 K::Closure => deep += 1,
                 K::ClosureEnd => deep -= 1,
-                _ if deep != 0 => {}
+                // What a closure does with places outside of it asks for the same as if it was done there. Its result is not followed yet.
+                K::Give if deep != 0 && e.node == NONE => {}
                 K::Give => self.give(s, sig, e.node, e.ty, e.tk),
                 K::Lend => self.lend(s, e.node, e.ty, e.tk),
                 K::Call => self.called(s, e.node as usize, e.tk),
@@ -494,7 +495,7 @@ impl Maker<'_, '_> {
             if r >= BOUND { continue; }
             let by = s.reach(r);
             let asked = |b: u32| b == r || by[b as usize] != NONE;
-            let holds = |b: u32| sig.types.iter().any(|(j, x)| *j == i && *x < sig.n && known[*x as usize][b as usize]);
+            let holds = |b: u32| sig.types.iter().any(|(j, x)| *j == i && (*x == UNKNOWN || *x < sig.n && known[*x as usize][b as usize]));
             if (0..sig.n).any(|b| asked(b) && !holds(b)) { l.push((tk, format!("the parameter type `{}` may not live long enough", self.fx.tn(self.g.intern(Tk::Param(i)))))); }
         }
         l

@@ -332,6 +332,7 @@ impl Fx<'_> {
         self.slot_done();
         let heads = [own.max(fun.igt & !GC), mine, match im { Some(i) => g.find_where(g.impls[i].for_tok.max(g.impls[i].ty_tok)), None => 0 }, g.find_where(end + 1)];
         self.read_bounds(&heads, &mut r.outlives, &mut r.types);
+        self.by_traits(fun, &mut r.types);
         r.n = self.slo.binders[0].n + 1;
         r.names = self.end_record().into_iter().filter(|n| n.1 != NONE).map(|n| (n.0, n.1 + 1)).collect();
         r.late = self.late(&r, mine & !GC, heads[3]);
@@ -365,6 +366,14 @@ impl Fx<'_> {
             Some((n, _)) => own.contains(n) && !asked.contains(n) && r.params.iter().any(|p| p.l.contains(&i)),
             None => i != STATIC,
         }).collect()
+    }
+    /// What the traits of the type parameters say of how long these live: for ever, or not known, so as long as anything.
+    fn by_traits(&mut self, fun: &Func, types: &mut Vec<(u32, u32)>) {
+        let g = self.g;
+        let param = |t: Ty| if t < LOCAL && mods(t) == 0 { if let Tk::Param(i) = g.tys[t as usize] { Some(i) } else { None } } else { None };
+        let mut l: Vec<(u32, u32)> = g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().filter(|b| b.tr & BIND == 0).filter_map(|b| Some((param(g.trargs(b.tr, &b.args)[0])?, b.tr))).collect();
+        if let (Some(tr), true) = (fun.of_trait(), fun.self_ty != NONE) { if let Some(i) = param(fun.self_ty) { l.push((i, tr)); } }
+        for (i, tr) in l { match self.trait_lives(tr, 0) { 0 => {} 1 => types.push((i, STATIC)), _ => types.push((i, UNKNOWN)) } }
     }
     /// `'a: 'b + 'c` and `T: .. + 'a` in the lists of parameters and the `where`s at `heads`.
     fn read_bounds(&mut self, heads: &[u32], out: &mut Vec<(u32, u32)>, types: &mut Vec<(u32, u32)>) {
