@@ -748,20 +748,34 @@ impl Maker<'_, '_> {
     /// Closure `c` is given for a fn with these parameters and this result, in which each lifetime above `BOUND` is any.
     fn closure_as(&mut self, s: &mut Lives, c: &Inner, params: Vec<Option<Full>>, ret: Option<Full>, tk: u32) {
         let mut any: HashMap<u32, u32> = HashMap::default();
-        let to: Vec<u32> = self.fx.tl.asked.iter().filter(|x| x.0 == c.own).map(|x| x.1).collect();
-        for (a, n) in params.into_iter().zip(to) {
-            let (Some(a), Some(b)) = (a, self.held(s, n)) else { continue };
+        let to: Vec<(u32, u32)> = self.fx.tl.asked.iter().filter(|x| x.0 == c.own).map(|x| (x.1, x.2)).collect();
+        // Its own text says what it takes: for any lifetime, of which one from outside is one.
+        let free = to.iter().any(|x| x.1 != 0);
+        let mut one: HashMap<u32, u32> = HashMap::default();
+        for (a, (n, _)) in params.into_iter().zip(to) {
+            let (Some(a), Some(mut b)) = (a, self.held(s, n)) else { continue };
+            if free { self.for_one(s, &mut b, Some(&a), c.own, &mut one); }
             if a.l.len() == b.l.len() { for (x, y) in a.l.iter().zip(b.l.iter()) { if *x > BOUND && s.any.contains(&(*y, c.own)) { any.entry(*x).or_insert(*y); } } }
             let outside = a.l.iter().any(|x| *x < BOUND);
             let a = self.for_any(s, a, c.own, &mut any);
             if outside { s.near.extend(a.l.iter().filter(|x| any.values().any(|y| y == *x))); }
             self.relate(s, &a, &b, CO, tk, Why::Boring);
         }
-        let (Some(b), Some(a)) = (ret, self.held(s, c.ret)) else { return };
+        let (Some(b), Some(mut a)) = (ret, self.held(s, c.ret)) else { return };
+        if free { self.for_one(s, &mut a, None, c.own, &mut one); }
         // What it returns may have a lifetime of its parameters then.
         if a.l.len() == b.l.len() { for (x, y) in a.l.iter().zip(b.l.iter()) { if *y > BOUND && *x < BOUND { s.own[*x as usize] = c.own; } } }
         let b = self.for_any(s, b, c.own, &mut any);
         self.relate(s, &a, &b, CO, tk, Why::Boring);
+    }
+    /// In the type `b` of closure `own`: a new lifetime for each that is any and is asked for as one from outside, by `a` or, for what it returns, by its parameters.
+    fn for_one(&mut self, s: &mut Lives, b: &mut Full, a: Option<&Full>, own: u32, one: &mut HashMap<u32, u32>) {
+        let mut l = b.l.to_vec();
+        for (i, y) in l.iter_mut().enumerate() {
+            let outside = a.is_some_and(|a| a.l.len() == b.l.len() && a.l[i] < BOUND);
+            if outside && s.any.contains(&(*y, own)) { *y = *one.entry(*y).or_insert_with(|| s.fresh()); } else if let Some(x) = one.get(y) { *y = *x; }
+        }
+        b.l = l.into();
     }
     /// The lifetimes of a bound that are any at each use, as closure `c` has to take them.
     fn for_any(&mut self, s: &mut Lives, mut a: Full, c: u32, any: &mut HashMap<u32, u32>) -> Full {
@@ -952,8 +966,13 @@ impl Maker<'_, '_> {
     /// Does a bound that holds here say how long the type lives? Nothing is asked of a constant.
     fn by_env(&mut self, t: Ty) -> bool {
         if self.fx.psc.iter().any(|x| x.1 == t && x.2 != 0) { return true; }
-        let l: Vec<u32> = self.fx.env.iter().filter(|b| b.tr & BIND == 0 && self.g.trargs(b.tr, &b.args)[0] == t).map(|b| b.tr).collect();
-        l.into_iter().any(|tr| self.fx.trait_lives(tr, 0) != 0)
+        for i in 0..self.fx.env.len() {
+            let b = self.fx.env[i];
+            if b.tr & BIND != 0 { continue; }
+            let of = self.full(b.args);
+            if of == NONE || self.g.trargs(b.tr, &of)[0] == t && self.fx.trait_lives(b.tr, 0) != 0 { return true; }
+        }
+        false
     }
     /// Is the parameter or associated type `t` known to live as long as `b`?
     pub(super) fn lives(&mut self, sig: &Sig, known: &[Vec<bool>], t: Ty, b: u32) -> bool {
