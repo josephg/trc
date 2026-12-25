@@ -8726,7 +8726,7 @@ impl<'g> Fx<'g> {
         if self.g.bck != 0 { self.tl_on = self.to_check(f); self.tl.clear(); }
         self.fast = crate::load::X0;
         let g = self.g;
-        if g.lint.on { self.begin_facts(f); }
+        if g.lint.on || g.fns[f].unsaf && g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn) { self.begin_facts(f); }
         let fun = &g.fns[f];
         let mut fret = fun.ret;
         (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf && !fun.feat);
