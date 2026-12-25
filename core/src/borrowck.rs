@@ -49,8 +49,6 @@ impl Fx<'_> {
     }
 }
 
-/// STAGE
-pub fn stage() -> u32 { static S: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *S.get_or_init(|| std::env::var("DERUST_STAGE").ok().and_then(|x| x.parse().ok()).unwrap_or(9)) }
 impl Maker<'_, '_> {
     fn word(&self, tk: u32) -> String {
         let t = self.g.tok(tk);

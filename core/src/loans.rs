@@ -155,10 +155,9 @@ impl Maker<'_, '_> {
         k.danger.clear();
         k.cause.clear();
         if self.accesses(&l, gr, &mut k) {
-            let st = super::borrowck::stage();
             let one = gr.is_none();
             if one { self.events(&l, &mut k); }
-            if st != 20 && !(one && self.meet(&l, &mut k, true)) {
+            if !(one && self.meet(&l, &mut k, true)) {
                 k.danger.clear();
                 k.cause.clear();
                 self.trees(&l, gr, &mut k);

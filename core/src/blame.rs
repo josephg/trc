@@ -43,16 +43,16 @@ impl Maker<'_, '_> {
     pub fn borrowed(&mut self) -> Vec<(u32, String)> {
         let mut out = vec![];
         let f = self.fx.cur;
-        if f == NONE || super::borrowck::stage() < 2 { return out; }
+        if f == NONE { return out; }
         for i in 0..self.fx.tl.within.len() { out.extend(self.indexed(self.fx.tl.within[i])); }
         let closures = self.fx.tl.clos != 0;
         if !closures {
             let risky = self.risky(None);
             if self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }
             if risky && self.g.bck >= SHOW { self.why_risky(); }
-            if !risky || super::borrowck::stage() == 2 || super::borrowck::stage() > 19 { return out; }
+            if !risky { return out; }
             self.read_again();
-            if super::borrowck::stage() == 3 || !self.gaps.is_empty() { return out; }
+            if !self.gaps.is_empty() { return out; }
         }
         let mut lives: Option<Lives> = None;
         for i in 0..self.done.len() {
@@ -95,14 +95,12 @@ impl Maker<'_, '_> {
     }
     fn solve(&mut self, s: &mut Lives, gr: &Graph, out: &mut Vec<(u32, String)>) {
         let mut both = std::mem::take(&mut self.fx.tl.solver);
-        if super::borrowck::stage() == 4 { return; }
         let mut w = Writer::default();
         let (solver, log) = &mut *both;
         log.clear();
         self.write(s, gr, &mut w, log);
         if self.g.bck >= TRAIL { for (a, l) in s.edges.iter().zip(1..) { eprintln!("  {l}: '{} : '{} {:?} at event {}", a.long, a.short, a.why, a.ev as i32); } for (n, l) in s.of.iter().enumerate() { if let Some(Some(l)) = l { eprintln!("  place {n} {} {:?}", self.name_of(n as u32), l.l); } } }
         if self.g.bck >= SHOW { for x in log.broken() { eprintln!("  BROKEN: {x}"); } }
-        if super::borrowck::stage() == 5 { return; }
         solver.solve(log, if self.g.nll { Rules::Nll } else { Rules::Polonius });
         if self.g.bck >= SHOW { eprintln!("  solved {} loans, {} conflicts, {} wrong", log.loans.len(), log.conflicts.len(), solver.guilty.len()); }
         for (i, at) in &solver.guilty {
