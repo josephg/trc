@@ -53,8 +53,15 @@ pub fn error(msg: &str, at: &str) { tell("error", msg, at); }
 /// `level`: error or warning.
 pub fn tell(level: &str, msg: &str, at: &str) {
     if JSON.get().is_none() { eprintln!("{level}: {msg}{at}"); return; }
-    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":null,\"level\":\"{level}\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(msg), json(&format!("{level}: {msg}{at}\n\n")));
+    // A lint has its name behind the message. Cargo looks for some, as for `unused_crate_dependencies`, whose crates it finds in the message, and tells them in its own way.
+    let name = |n: &str| n.bytes().all(|c| c == b'_' || c.is_ascii_lowercase() || c.is_ascii_digit());
+    let (text, code) = match msg.strip_suffix(']').and_then(|m| m.rsplit_once(" [")).filter(|x| name(x.1)) { Some((m, n)) => (m, format!("{{\"code\":\"{n}\",\"explanation\":null}}")), None => (msg, "null".into()) };
+    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":{code},\"level\":\"{level}\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(text), json(&format!("{level}: {msg}{at}\n\n")));
 }
+/// Are the crates of `--extern` that nothing names told by `unused`, and not as a lint: `--json=unused-externs`?
+pub static EXTERNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Cargo says itself which dependencies are not needed: it puts together what it hears of all crates of a package.
+pub fn unused(level: &str, names: &[String]) { eprintln!("{{\"$message_type\":\"unused_extern\",\"lint_level\":\"{level}\",\"unused_extern_names\":[{}]}}", names.iter().map(|n| json(n)).collect::<Vec<_>>().join(",")); }
 /// Tells that `file` is written.
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 /// Where files go that have no name of their own: the directory, the name of the crate for metadata, and what others are named after.
@@ -216,6 +223,7 @@ pub fn parse(args: &[String]) -> Opts {
     if all("-C").contains(&"panic=immediate-abort") && !(unstable && all("-Z").contains(&"unstable-options")) { bad("`-Cpanic=immediate-abort` requires `-Zunstable-options` and a nightly compiler".into()) }
     // Names that rustc knows are taken, also those that change nothing here; `opt` is our own.
     if let Some(x) = all("-C").iter().map(|x| x.split('=').next().unwrap()).find(|x| !CODEGEN.split(' ').any(|n| n == x.replace('_', "-"))) { bad(format!("unknown codegen option: `{x}`")) }
+    if let Some(x) = all("--cap-lints").iter().find(|x| !matches!(**x, "allow" | "warn" | "deny" | "forbid")) { bad(format!("unknown lint level: `{x}`")) }
     if has("-h") || has("--help") { println!("{USAGE}\n-g, -C debuginfo=1|2 or -C strip=none: names of fns for backtraces and debuggers. Without them there are none, unlike with rustc.\ntargets: {}; without --target: {}", target::TARGETS.map(|t| t.name).join(", "), target::host().name); std::process::exit(0); }
     if has("-V") || has("--version") {
         let version = crate::realstd::head().0;
@@ -224,8 +232,10 @@ pub fn parse(args: &[String]) -> Opts {
         std::process::exit(0);
     }
     if has("--licenses") { use std::io::Write; let _ = std::io::stdout().write_all(&crate::realstd::licenses()); std::process::exit(0); }
+    // Who writes the program to a pipe must not find it closed, whatever goes wrong from here on: a build script that asks what compiles takes that for its own end.
+    if free[..] == ["-"] { crate::realstd::patched("-"); }
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
-    if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); } }
+    if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); EXTERNS.store(all("--json").iter().any(|x| x.split(',').any(|x| x.starts_with("unused-externs"))), std::sync::atomic::Ordering::Relaxed); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
     let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
     if !has("--library") { for c in all("--cfg") { if let Some(m) = crate::lint::own_cfg(c) { bad(m); } } }

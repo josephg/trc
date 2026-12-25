@@ -26,13 +26,15 @@ pub struct Notes {
     order: Vec<(u32, u32)>,
     /// Loads of the pointer of a box, whose type this is.
     boxes: Vec<(u32, Ty)>,
+    /// The same where the pointer is copied, as it is one that may be fat by instance: from where.
+    copied: Vec<(Ref, u32, Ty)>,
     /// Where the accesses in `roots` are written, and `PClo::why`.
     at: Vec<u32>,
     why: [(u32, u8); 2],
     /// What the rules since 2021 would change: see migrate.rs.
     changes: u8,
 }
-impl Notes { /** Addresses of what references are made to. */ pub(super) fn borrows(&self) -> impl Iterator<Item = Ref> + '_ { self.uses.iter().filter(|u| u.2 != MOVE_).map(|u| u.0) } fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.ends.clear(); self.order.clear(); self.boxes.clear(); self.at.clear(); } }
+impl Notes { /** Addresses of what references are made to. */ pub(super) fn borrows(&self) -> impl Iterator<Item = Ref> + '_ { self.uses.iter().filter(|u| u.2 != MOVE_).map(|u| u.0) } fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.ends.clear(); self.order.clear(); self.boxes.clear(); self.copied.clear(); self.at.clear(); } }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
 #[derive(Clone, Copy, PartialEq)]
 enum Step { Var(u32), Field(u32, Ty), Deref(Ty, Ty) /* type of the pointer; of the box, or `NONE` */, Elem }
@@ -162,11 +164,11 @@ impl Fx<'_> {
                 if b.tr != BIND | OUTPUT { continue; }
                 let (a, r) = self.pair(b.args);
                 let (f, p) = self.pair(a);
-                if self.sh(f) == w { ps = Some(p); ret = Some(r); break; }
+                if self.sh(f) == w { if ps.is_none_or(|q| q == p || self.norm(p, false) & LOCAL == 0) { ps = Some(p); } ret = Some(r); if self.norm(p, false) & LOCAL == 0 { break; } }
                 continue;
             }
             if self.trself(b.tr, b.args) != w { continue; }
-            if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE { if ps.is_none() { ps = Some(self.pair(b.args).1); } continue; }
+            if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE { let p = self.pair(b.args).1; if ps.is_none_or(|q| self.norm(q, false) & LOCAL != 0 && self.norm(p, false) & LOCAL == 0) { ps = Some(p); } continue; }
             if b.tr < NBT || i > 1000 { continue; }
             let t = self.g.traits[b.tr as usize];
             if t.ns == 0 { continue; }
@@ -896,7 +898,7 @@ impl Fx<'_> {
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
                 if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bound_at = q; s.push_var(n, ptys[i], vals[i]); if s.tl_on { s.tl_let(q, ptys[i], trail::K::Param); s.tl.asked.push((s.tl.own, s.tl.nodes.len() as u32 - 1, if !free { 0 } else if g.tok(q + 1) == k::COLON { q + 2 } else { trail::ALONE })); } }
-                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); s.tl.asked.push((s.tl.own, s.tl.sc.node, 0)); } let (own, node) = (s.tl.own, s.tl.sc.node); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if s.tl_on && free && s.t() != k::COLON { if let Some(x) = s.tl.asked.iter_mut().rev().find(|x| x.0 == own && x.1 == node) { x.2 = trail::ALONE; } } if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
+                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); s.tl.asked.push((s.tl.own, s.tl.sc.node, 0)); } let (own, node) = (s.tl.own, s.tl.sc.node); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if s.tl_on && free { let at = if s.t() == k::COLON { s.p + 1 } else { trail::ALONE }; if let Some(x) = s.tl.asked.iter_mut().rev().find(|x| x.0 == own && x.1 == node) { x.2 = at; } } if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
@@ -1040,7 +1042,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) { if let S(r) | F(r, _) = v { self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r); } }
     /// Is it a pointer that has a length or a vtable in some instances of this body?
-    fn may_fat(&self, t: Ty) -> bool { t != NONE && mods(t) != 0 && mods(t) >> 3 == 0 && t & BASE >= t::PARAM0 && self.may_open(t & BASE) }
+    pub(super) fn may_fat(&self, t: Ty) -> bool { t != NONE && mods(t) != 0 && mods(t) >> 3 == 0 && t & BASE >= t::PARAM0 && self.may_open(t & BASE) }
     fn is_raw(&self, t: Ty) -> bool { let t = self.sh(t); mods(t) != 0 && self.der(t).0 > MUTREF }
     /// `e` is a raw pointer that is followed, or a reference that `transmute` makes another of: what it points to, maybe as another type, is no place in a variable that is captured. That is only what its address was taken of.
     #[cold]
@@ -1134,7 +1136,11 @@ impl Fx<'_> {
     pub(super) fn note_end(&mut self, r: Ref) { if self.incl && rk(r) == TMP { self.notes.ends.push(ri(r) as u32); } }
     /// Forgets notes on instructions that were dropped.
     #[cold]
-    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.at.truncate(x.roots.len()); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.ends.retain(|r| *r < n); x.peeks.retain(|r| *r < n); x.boxes.retain(|r| r.0 < n); }
+    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.at.truncate(x.roots.len()); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.ends.retain(|r| *r < n); x.peeks.retain(|r| *r < n); x.boxes.retain(|r| r.0 < n); x.copied.retain(|r| (ri(r.0) as u32) < n); }
+    fn note_copied(&mut self, v: V, t: Ty) { if let L(p, o) | M(p, o) = v { if rk(p) == TMP { self.notes.copied.push((p, o, t)); } } }
+    /// The value `v`, or one that is about to be copied from there, is the pointer of a box of type `t`.
+    #[cold]
+    pub(super) fn note_unboxed(&mut self, v: V, t: Ty) { if let S(q) | F(q, _) = v { self.note_box(q, t); } else { self.note_copied(v, t); } }
     /// The last instruction loads the pointer of a box of type `t`.
     #[cold]
     pub(super) fn note_box(&mut self, r: Ref, t: Ty) { if rk(r) == TMP { self.notes.boxes.push((ri(r) as u32, t)); } }
@@ -1164,7 +1170,7 @@ impl Fx<'_> {
         macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
         // A copy: that of a reference borrows its target again. One of a `&`, or of a `&mut` that becomes a `&`, is what it points to: rustc has that if it is lent on, and
         // else nobody may change the variable while the closure lives.
-        macro_rules! lent { ($m:expr, $ty:expr, $mode:expr) => { { let (m, ty): ((u32, u32, u32), Ty) = ($m, self.sh($ty)); if self.may_fat(ty) && self.der(ty).0 <= MUTREF || mods(ty) != 0 && (self.der(ty).0 == REF || self.der(ty).0 == MUTREF && $mode == READ) { let d = add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), NONE) }); used!((d, 0, m.2), NONE, if self.der(ty).0 == MUTREF && $mode != READ { WRITE } else { READ }); } else { used!(m, ty, $mode); } } }; }
+        macro_rules! lent { ($m:expr, $ty:expr, $mode:expr, $box:expr) => { { let (m, ty): ((u32, u32, u32), Ty) = ($m, self.sh($ty)); if self.may_fat(ty) && self.der(ty).0 <= MUTREF || mods(ty) != 0 && (self.der(ty).0 == REF || self.der(ty).0 == MUTREF && $mode == READ) { let d = add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), $box) }); used!((d, 0, m.2), NONE, if self.der(ty).0 == MUTREF && $mode != READ { WRITE } else { READ }); } else { used!(m, ty, $mode); } } }; }
         blank(&mut peek, n, false);
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
         blank(&mut taken, n, false);
@@ -1184,8 +1190,6 @@ impl Fx<'_> {
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
                     if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 && im[i - 1].0 != 0 { used!(im[i - 1], NONE, READ); } continue; } }
-                    // The second reading of the body copies such a pointer, and must capture the same. In both a reference counts as what it points to.
-                    if ins.uses != 0 && self.may_fat(ty) && (self.der(ty).0 > MUTREF || notes.boxes.iter().any(|x| x.0 == i as u32)) { used!(m, ty, READ); }
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), notes.boxes.iter().find(|x| x.0 == i as u32).map_or(NONE, |x| self.sh(x.1))) }), 0, m.2); }
                     else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
@@ -1210,7 +1214,7 @@ impl Fx<'_> {
                     if m.0 != 0 { used!((m.0, m.1 + x[1], m.2), if ins.op == op::COPY { ins.ty } else { let e = self.norm(ins.ty, true); let n = self.ln(x[3]); if e & LOCAL != 0 || Self::ln_open(n) { NONE } else { self.g.intern(Tk::Array(e, n)) } }, WRITE); }
                     let m = at!(x[2]);
                     if m.0 == 0 { continue; }
-                    if ins.op == op::COPY { lent!((m.0, m.1 + x[3], m.2), ins.ty, if peek[i] { READ } else { MOVE_ }); } else if ins.x == 1 { used!(m, ins.ty, READ); } else { val!(x[2]); }
+                    if ins.op == op::COPY { lent!((m.0, m.1 + x[3], m.2), ins.ty, if peek[i] { READ } else { MOVE_ }, notes.copied.iter().find(|c| (c.0, c.1) == (x[2], x[3])).map_or(NONE, |c| self.sh(c.2))); } else if ins.x == 1 { used!(m, ins.ty, READ); } else { val!(x[2]); }
                 }
                 op::CALL | op::CALLG => { let x = ins.b as usize; let c = (b.extra[x] & NARGS) as usize; if b.extra[x + 1] != NOREF { let m = at!(b.extra[x + 1]); if m.0 != 0 { used!(m, ins.ty, WRITE); } } for j in 0..c { val!(b.extra[x + 2 + j]); } }
                 // Locals that hold an address for good, as patterns make them, stand for it.
@@ -1222,7 +1226,7 @@ impl Fx<'_> {
                 _ => {}
             }
         }
-        for &(r, off, mode, ty) in &notes.uses { let m = at!(r); if m.0 != 0 { let m = (m.0, m.1 + off, m.2); if mode == MOVE_ { lent!(m, ty, mode); } else { used!(m, ty, mode); } } }
+        for &(r, off, mode, ty) in &notes.uses { let m = at!(r); if m.0 != 0 { let m = (m.0, m.1 + off, m.2); if mode == MOVE_ { lent!(m, ty, mode, NONE); } else { used!(m, ty, mode); } } }
         // An `async move` closure that uses up what it holds gives all of it to the future.
         if !mv && !self.coro.own.is_empty() && uses.iter().any(|u| u.it.mode == MOVE_ && u.it.var < self.coro.base) {
             b.paths = std::mem::take(&mut self.b.paths);
@@ -1271,7 +1275,15 @@ impl Fx<'_> {
         for it in &mut items {
             let Node { par, off, step: Step::Deref(t, bx) } = nodes[it.at.node as usize] else { continue };
             // A reference to all that one points to is a copy of that one. So is one to what a box holds, if that has a length or a vtable: these are only in the box.
-            if !it.val && it.at.size == INF && (bx == NONE || self.is_fat(t)) { *it = Item { at: Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }, val: true, reborrow: true, bx, ..*it }; }
+            if !it.val && it.at.size == INF && (bx == NONE || self.is_fat(t) || self.may_fat(t)) { *it = Item { at: Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }, val: true, reborrow: true, bx, ..*it }; }
+        }
+        // Both readings of a body need the same order, and note such pointers at different times: that of the places.
+        if items.iter().any(|it| self.may_fat(self.sh(it.at.ty))) {
+            let way = |it: &Item| { let mut l = vec![(it.at.off, 0)]; let mut n = nodes[it.at.node as usize]; while n.par != NONE { l.push((n.off, match n.step { Step::Field(i, _) => i + 1, _ => 0 })); n = nodes[n.par as usize]; } l.reverse(); l };
+            let mut l: Vec<usize> = (0..items.len()).collect();
+            l.sort_by_key(|&i| (vars.iter().position(|v| *v == items[i].var), way(&items[i])));
+            for o in &mut of { if let Some(k) = l.iter().position(|x| *x as u32 == *o) { *o = k as u32; } }
+            items = l.iter().map(|&i| items[i]).collect();
         }
         let mut own: Vec<u32> = if self.dr { items.iter().map(|it| self.path_near(&im, &lm, &nodes, it)).collect() } else { vec![] };
         let mut ways: Vec<Vec<(u32, Ty)>> = own.iter().map(|q| { let mut l = self.chain(*q); if let Some(i) = l.iter().position(|x| x.0 == drops::CONTENT) { l.truncate(i); } l }).collect();
@@ -1500,6 +1512,7 @@ impl Fx<'_> {
         let ty = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
         let v = if chain.is_empty() { shift(v, it.at.off) } else { v };
         let r = self.rv(E::new(ty, v));
+        if self.incl && it.bx != NONE { self.note_copied(r.v(), it.bx); }
         if self.incl && mods(ty) != 0 && self.der(ty).0 <= MUTREF {
             if let S(q) | F(q, _) = r.v() { if it.bx != NONE { self.note_box(q, it.bx); } if it.reborrow { let i = self.der(ty).1; self.note(q, 0, it.mode, i, q); } else if let L(p, o) = v { self.note(p, o, MOVE_, ty, q); } }
         }

@@ -11,7 +11,7 @@ impl Fx<'_> {
     pub(super) fn drop_reaches(&mut self, t: Ty) -> Option<Rc<[bool]>> {
         if t == NONE || mods(t) != 0 { return None; }
         if let Some(r) = self.tl.known.drops.get(&t) { return r.clone(); }
-        let r = if self.g.life_slots(t) != 0 && (self.g.needs_drop(t) || opaque_in(self.g, t)) { self.find_reach(t) } else { None };
+        let r = if self.g.life_slots(t) != 0 && (self.g.drops_now(t) || opaque_in(self.g, t)) { self.find_reach(t) } else { None };
         self.tl.known.drops.insert(t, r.clone());
         r
     }
@@ -188,7 +188,7 @@ impl Maker<'_, '_> {
         // What there is before the body begins.
         let mut start = vec![0; bits.words];
         for r in &roots { if self.nodes[*r as usize].own != gr.id || self.fx.tl.params.iter().any(|p| self.root(p.1) == *r) || !gr.sts.iter().any(|x| x.node == *r && matches!(x.what, Do::Let | Do::Live)) { self.within(*r, &mut |n| bits.put(n, true, &mut start)); } }
-        let mut f = std::mem::take(&mut self.flow);
+        let mut f = std::mem::take(&mut self.w.flow);
         let mut l = vec![];
         let step = |x: &St, now: &mut [u64]| {
             let on = match x.what { Do::Let | Do::Set => true, Do::Live | Do::Dead => false, Do::Move if self.owned(x.node) => false, _ => return };
@@ -205,7 +205,7 @@ impl Maker<'_, '_> {
             let there = &f.states[to as usize * w..][..w];
             for r in &roots { if !bits.has(*r, &ends.1) && bits.has(*r, there) && !gone.contains(&(from, *r)) { gone.push((from, *r)); } }
         }
-        self.flow = f;
+        self.w.flow = f;
         l.sort();
         (l, gone)
     }
@@ -214,7 +214,7 @@ impl Maker<'_, '_> {
         if !bits.has(n, now) { return false; }
         let (mut i, mut any, mut gone) = (self.nodes[n as usize].child, false, false);
         while i != NONE {
-            if matches!(self.nodes[i as usize].el, El::Field(_)) { if self.valued(i, bits, now) { let t = self.ty(i); any |= t != NONE && self.g.needs_drop(t); } else { gone = true; } }
+            if matches!(self.nodes[i as usize].el, El::Field(_)) { if self.valued(i, bits, now) { let t = self.ty(i); any |= t != NONE && self.g.drops_now(t); } else { gone = true; } }
             i = self.nodes[i as usize].next;
         }
         !gone || any

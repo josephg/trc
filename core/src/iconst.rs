@@ -7,7 +7,15 @@ pub struct IConst { pub c: u32, pub ty: Ty, pub tok: u32, pub body: Body, /// No
 
 impl Fx<'_> {
     /// The cursor is at `const`.
-    pub(super) fn inline_const(&mut self, want: Ty) -> E { self.p += 1; let want = if self.unsized_(want) { NONE } else { want }; let e = self.apart(want, false); if let L(..) = e.v() { self.const_use(e, 3) } else { e } }
+    pub(super) fn inline_const(&mut self, want: Ty) -> E {
+        self.p += 1;
+        let want = if self.unsized_(want) { NONE } else { want };
+        let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
+        let e = self.apart(want, false);
+        // What its value borrows is there for ever, as that of a constant.
+        if self.tl_on { self.tl.lasting(longer, from); }
+        if let L(..) = e.v() { self.const_use(e, 3) } else { e }
+    }
     /// `&expr`, the cursor at `expr`, where that is constant: rustc makes it a static of its own, so that the reference lives on.
     #[inline(never)]
     pub(super) fn promoted(&mut self, want: Ty) -> E {
@@ -184,6 +192,19 @@ impl Fx<'_> {
         let t = self.sh(ty);
         if self.cmode || t == t::NEVER || mods(t) != 0 || self.is_var(t) && !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar) || self.life_slots(t) != 0 { return false; }
         !self.lasting(q, m) && !self.unsure
+    }
+    /// Is the operand that begins at `q` a constant that is promoted, and the method that is called at the cursor the first of it?
+    #[cold]
+    #[inline(never)]
+    pub(super) fn lasting_recv(&mut self, q: u32) -> bool {
+        let g = self.g;
+        let p = self.p;
+        self.unsure = false;
+        let end = self.ahead(|s| s.prom_primary(q));
+        self.p = p;
+        let Some(mut e) = end.filter(|_| !self.unsure) else { return false };
+        while g.tok(e) == k::DOT && !matches!(g.tok(e + 2) & 63, k::LP | k::PATH) { e += 2; }
+        g.tok(e) == k::DOT && (e + 2 == p || g.tok(e + 2) == k::PATH && matches!(g.tok(e + 3), k::LT | k::SHL) && g.skip_angles(e + 3) == p)
     }
     /// Reads ahead with `f`. What that asks of types is asked again when it is read for good; here not all of them are found.
     fn ahead<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { let old = std::mem::take(&mut self.pending); let r = f(self); self.pending = old; r }

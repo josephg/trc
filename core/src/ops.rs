@@ -334,7 +334,7 @@ impl<'g> Fx<'g> {
         let (q, qo) = if self.plain_box(t) { (p, off) } else { let r = self.fplace1(t, p, off, self.g.adts[d as usize].fields); (r.1, r.2) };
         let x = self.ptr_to(i, MUTREF);
         let e = self.rv(E::new(x, L(q, qo)));
-        if self.incl { if let S(q) | F(q, _) = e.v() { self.note_box(q, t); } }
+        if self.incl { self.note_unboxed(e.v(), t); }
         // Every box needs drop: one without a path is behind a reference or an index. Without `dr` (core by itself) there are no paths to tell.
         if !self.dr || self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }
         let r = self.deref(e);
@@ -371,7 +371,8 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn lub(&mut self, m: &mut Merge, e: E) -> E {
         let (w, f) = (self.sh(m.ty), self.sh(e.ty()));
-        if w == f { return e; }
+        // As rustc: from the second arm on a `&mut` is lent on, not moved.
+        if w == f { if self.tl_on { self.tl_coerce(w); } return e; }
         if self.tl_on { self.tl_coerce(w); self.tl.flush(); }
         let e = self.rv(e);
         // As rustc: once an arm has been converted, those before stay as they are. An `if` in an `else` is a merge of its own there.
@@ -398,6 +399,7 @@ impl<'g> Fx<'g> {
         if !self.dead { self.jmp(out); }
         self.bind(over);
         (m.out, m.ty) = (out, f);
+        for i in m.taken.drain(..) { if let Some(e) = self.tl.l.get_mut(i as usize).filter(|e| e.k == trail::K::Use) { e.k = trail::K::Look; } }
         E::new(f, v)
     }
     /// `e[..]` for a type without builtin indexing; the cursor is at `[`.

@@ -227,7 +227,7 @@ fn no_holes(g: &G) {
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
         Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }
-        Alias { module tok ty state gt lt np bad }
+        Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
         AType { name tr tok b0 nb hid gt np w0 nw rlx sized al }
         TImpl { tr args np b0 nb items next tok neg part konst rlx dfl par }
@@ -506,7 +506,8 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
     let size = h.size.saturating_add(h.tail);
     if left != size { return Err(bad("the file is damaged")); }
     let time = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
-    let sure = time == h.mtime;
+    // `cargo check` sets the time of a library back to when the call began that made it. Who damages a file makes it newer.
+    let sure = h.mtime.checked_sub(time).is_some_and(|d| d < 600_000_000_000);
     if sure { if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == h.sum) { return Ok(m.1.clone()); } }
     let map = map_shared(&file, 0, size as usize).map_err(io)?;
     if !sure && whole_sum(map) != h.sum { return Err(bad("the file is damaged")); }

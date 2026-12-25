@@ -1165,7 +1165,8 @@ impl<'g> X<'g> {
         let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
         if new + size > XMAX || size > 1 << 27 { fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space"); }
         let new = new as u32;
-        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); if self.lines { self.came(new + i, q, 1); } }
+        // `sources` as it is: 0 stands for what `side` says, and that of a context is a place with flags, which `source_of` must not follow.
+        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); if self.lines { unsafe { *self.g.sources.add((new - X0 + i) as usize) = *self.g.sources.add((q - X0) as usize); } } }
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
     }
     /// The `side` word for the token at `s` of the arguments.
@@ -1409,6 +1410,19 @@ impl<'g> X<'g> {
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item && self.g.name(unsafe { &*m }.name) != "iter" { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
     #[cold]
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => { if self.g.name(name) == "quote" { crate::realstd::want("<quote>"); } self.no_macro(q, self.g.name(name)) } x => self.g.mac_of(di(x)) } }
+    /// The macro called at `p`, by its name at `q`, that is defined in the body of a fn or in a constant: with `#[macro_export]` it is one of the root as well. The root is that of the crate which wrote the call: a library's bodies are compiled here, too.
+    #[cold]
+    #[inline(never)]
+    fn tucked(&self, p: u32, q: u32) -> *const Macro {
+        let g = self.g;
+        let sym = g.tok(q) >> 6;
+        let ours = p == q || p + 2 == q && g.tok(p) == kw(s::CRATE);
+        let is = |i: u32| g.tok(i) == tok(k::MACID, s::MACRO_RULES) && g.tok(i + 2) == tok(k::IDENT, sym);
+        let own = g.crate_at(q).root;
+        let mut at = g.files.all().into_iter().filter(|c| ours && g.crate_at(c.base).root == own).flat_map(|c| c.base..c.base + c.n).filter(|i| is(*i) && crate::collect::item_attr(g, *i, "macro_export").is_some());
+        let Some(i) = at.next() else { self.missing(q) };
+        Box::leak(Box::new(define(g, sym, rules(g, i).1, GLOBAL, 0)))
+    }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
         if matches!(n, "format" | "vec" | "thread_local" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
@@ -1417,8 +1431,8 @@ impl<'g> X<'g> {
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
     pub fn call(&mut self, p: u32) -> (u32, u32, u32) {
-        let (m, q, open) = self.find(p);
-        if m.is_null() { self.missing(q); }
+        let (mut m, q, open) = self.find(p);
+        if m.is_null() { m = self.tucked(p, q); }
         if self.depth >= self.g.limit() { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
         // Those that made items are read as they are.
         if !self.g.mac.made.is_empty() { if let Ok(i) = self.g.mac.made.binary_search_by_key(&p, |x| x.0) {
@@ -2385,7 +2399,7 @@ impl G {
         p
     }
     /// Where the token at `q` was written if a macro wrote it, or 0. Only with `lines`.
-    pub fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
+    pub fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } debug_assert!(((q - X0) as usize) < XMAX, "no position: {q:#x}"); match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
     /// Where the token at `q` is for debuggers, as rustc's `walk_chain_collapsed` has it: at the outermost call of a macro that is of another crate than the call, or that the compiler has itself;
     /// without such a one where it is written, be that in a macro.
     #[cold]

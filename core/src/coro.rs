@@ -432,7 +432,9 @@ impl Fx<'_> {
             _ => t::USIZE,
         }; } }
         let regs = sum(nl, yields.iter().map(|y| &inn[label(&b, b.insts[*y].a) as usize]));
-        for &i in &regs.list { field[i] = n + 1 + tys.len() as u32; let t = b.locals[i].ty; tys.push(if b.locals[i].flags & DFLAG != 0 { t::BOOL } else if t == NONE { kept[i] } else { t }); }
+        // A pointer that may be fat by instance is in memory in the second reading of the body: its field has the same place in both, and shares its room with no other.
+        let open: Vec<bool> = b.locals.iter().map(|l| self.may_fat(l.ty)).collect();
+        for &i in &regs.list { if open[i] { continue; } field[i] = n + 1 + tys.len() as u32; let t = b.locals[i].ty; tys.push(if b.locals[i].flags & DFLAG != 0 { t::BOOL } else if t == NONE { kept[i] } else { t }); }
         // In memory. Where a local is first mentioned, it is made. An address may be in a register, or in a reference.
         let mut first = vec![usize::MAX; nl];
         let mut away = vec![false; nl];
@@ -471,6 +473,9 @@ impl Fx<'_> {
                 let made = x.op != op::DROP;
                 if x.op == op::SET && first[x.a as usize] == i { cut(&mut live, x.a as usize); }
                 operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { let l = ri(*r); let l = l - second(&b, l) as usize; if first[l] == i && made { cut(&mut live, l); } else { put(&mut live, l); } });
+                // A pointer that may be fat is written whole each time, as a register is in the first reading.
+                let to = match x.op { op::COPY if extra[x.a as usize + 1] == 0 => extra[x.a as usize], op::CALL | op::CALLG => extra[x.b as usize + 1], _ => NOREF };
+                if rk(to) == ADDR && open[ri(to)] { let mut n = 0; operands(&mut x, &mut extra, &mut |r| n += (*r == to) as u32); if n == 1 { cut(&mut live, ri(to)); } }
                 if ask.get(i).is_some_and(|a| *a != NONE) { due.go(ask[i], &b.nodes, &asks, |r| whole(&b, r)); join(&mut live, &due.set); }
             }
         }
@@ -488,7 +493,7 @@ impl Fx<'_> {
         // Where the scope of each ends. One that begins and ends between two `.await`s is in no field.
         let end: Vec<usize> = { let mut e = vec![len; nl]; for &(l, p) in &self.coro.ends { let e = &mut e[l as usize]; *e = if *e == len { p as usize } else { (*e).max(p as usize) }; } e };
         let over = |l: usize| yields.partition_point(|y| *y < first[l]) == yields.partition_point(|y| *y < end[l]);
-        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && !second(&b, i) && (away[i] && first[i] < last && !over(i) || has(&mems.one, i)) {
+        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && !second(&b, i) && (away[i] && first[i] < last && !over(i) || has(&mems.one, i)) || open[i] && inreg(&b, i) && has(&regs.one, i) {
             field[i] = n + 1 + tys.len() as u32;
             if b.locals[i].flags & PAIR != 0 { field[i + 1] = field[i]; }
             tys.push(if b.locals[i].flags & PAIR != 0 { two } else if b.locals[i].ty == NONE { t::USIZE } else { b.locals[i].ty });
@@ -496,7 +501,7 @@ impl Fx<'_> {
         // ---- states that need each field. What only one needs can share its room with what only others need, if they are never there at once.
         let mut only = vec![NONE; tys.len()];
         let mut some: Vec<usize> = vec![];
-        for i in 0..nl { if field[i] != NONE && !second(&b, i) {
+        for i in 0..nl { if field[i] != NONE && !second(&b, i) && !open[i] {
             let l = if inreg(&b, i) { &regs } else { &mems };
             // What may be pointed to is also needed from where it is made to where it ends.
             let (from, to) = if !inreg(&b, i) && away[i] { let at = |p: usize| yields.partition_point(|y| *y < p); (at(first[i]), at(end[i])) } else { (0, 0) };

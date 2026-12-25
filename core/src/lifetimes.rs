@@ -55,7 +55,7 @@ pub struct Hides { /** All of the fn: since 2024, and in traits. */ pub all: boo
 #[derive(Debug)]
 pub struct Ask { pub who: Ty, pub tr: u32, pub lifes: Vec<u32>, pub types: Vec<Ty>, pub args: Vec<Pat>, pub items: Vec<(u32, Pat)> }
 /// The fields of a struct, or of all variants of an enum, one after the other.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Fields { pub l: Vec<Pat>, /** Where the type of each is. */ pub at: Vec<u32>, /** How many lifetimes it has, as in `Sig`, and what it says of them and of its parameters itself. */ pub n: u32, pub said: Vec<(u32, u32)>, pub said_types: Vec<(Ty, u32)>, /** As in `Sig`. */ pub outlives: Vec<(u32, u32)>, pub types: Vec<(Ty, u32)> }
 
 /// The header of an impl of a trait, in terms of its own parameters: the type, the arguments of the trait, and the associated types by name. `n`: as in `Sig`.
@@ -72,7 +72,7 @@ pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: 
 
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 #[derive(Default)]
-pub struct Known { /** See `dropck.rs`: per type, and per struct or enum. */ pub drops: HashMap<Ty, Option<Rc<[bool]>>>, /** Per type: does its drop use what closures in it have captured? */ pub inner_drops: HashMap<Ty, bool>, pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, pub consts: HashMap<u32, Option<Rc<Sig>>>, /** Per fn: `Maker::asks_ever`. */ pub ever: HashMap<u32, bool>, /** See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else. */ pub apart: HashMap<u32, u64>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, /** What stands for a parameter of an ADT that is left out. */ defaults: HashMap<(u32, u32), Option<Rc<Pat>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>>, needs: HashMap<u32, Option<Rc<Needs>>>, /** Per fn: `Maker::asks_any`; 0: not looked at, 1: no, 2: yes. */ pub ranks: Vec<u8> }
+pub struct Known { /** See `dropck.rs`: per type, and per struct or enum. */ pub drops: HashMap<Ty, Option<Rc<[bool]>>>, /** Per type: does its drop use what closures in it have captured? */ pub inner_drops: HashMap<Ty, bool>, pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, pub consts: HashMap<u32, Option<Rc<Sig>>>, /** Per fn: 1 if `Fx::asks_little`, 2 if not. */ pub little: Vec<u8>, /** Per fn: `Maker::asks_ever`. */ pub ever: HashMap<u32, bool>, /** See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else. */ pub apart: HashMap<u32, u64>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, /** What stands for a parameter of an ADT that is left out. */ defaults: HashMap<(u32, u32), Option<Rc<Pat>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>>, needs: HashMap<u32, Option<Rc<Needs>>>, /** Per fn: `Fx::asks_any`; 0: not looked at, 1: no, 2: yes. */ pub ranks: Vec<u8> }
 
 impl Record {
     fn put(&mut self, x: u32) { self.l.push(x); }
@@ -178,7 +178,7 @@ impl Fx<'_> {
         r
     }
     /// Behind the `=` of parameter `i` in the list at `gt`.
-    fn default_at(&self, gt: u32, i: u32) -> Option<u32> {
+    pub(super) fn default_at(&self, gt: u32, i: u32) -> Option<u32> {
         let g = self.g;
         let mut names = vec![];
         g.generics(gt, |_, q| names.push(q));
@@ -204,6 +204,11 @@ impl Fx<'_> {
         let mut q = x.tok;
         while !matches!(g.tok(q) & 63, k::SEMI | k::EOF | k::RC) { if g.tok(q) & 63 == k::LIFE { return true; } q += 1; }
         g.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr & BIND == 0 && self.trait_lives(b.tr, 0) != 0)
+    }
+    /// Does the `impl Trait` numbered `it` say how long it lives: `impl Tr + 'a`?
+    pub(super) fn opaque_lives(&self, it: u32) -> bool {
+        let start = self.g.atys[it as usize].tok;
+        (start + 1..impl_end(self.g, start)).any(|q| self.g.tok(q) & 63 == k::LIFE && (q == start + 1 || self.g.tok(q - 1) == k::PLUS))
     }
     /// Does the trait, or one that comes with it, say how long its types live? 0: no, 1: for ever, 2: as long as something else.
     pub(super) fn trait_lives(&mut self, tr: u32, depth: u32) -> u8 {
@@ -533,13 +538,17 @@ impl Fx<'_> {
         let g = self.g;
         let uses = (start..self.p).find(|q| g.tok(*q) == kw(s::USE));
         let mut h = Hides { all: uses.is_none() && g.edition_of(start) >= "2024", ..Default::default() };
-        let mut deep = 0;
+        let (mut deep, mut own) = (0, start);
         for q in start..self.p {
             match g.tok(q) {
                 k::LT => deep += 1,
                 k::SHL => deep += 2,
                 k::GT => deep -= 1,
                 k::SHR => deep -= 2,
+                // What `Fn(&T) -> &T` leaves out is its own, any at each call.
+                t if t & 63 == k::LP && matches!(g.tok(q - 1), x if x & 63 == k::IDENT || x == kw(s::FN)) => own = own.max(fn_type_end(g, q)),
+                k::AND if q < own && g.tok(q + 1) & 63 != k::LIFE => {}
+                t if q < own && t == s::UNDERSCORE << 6 | k::LIFE => {}
                 k::AND if g.tok(q + 1) & 63 != k::LIFE => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); if deep > 0 { h.items.push(i + 1); } },
                 t if t & 63 == k::LIFE => {
                     let Some((0, i)) = self.bound_by(t >> 6) else { if t >> 6 == s::STATIC { if deep == 0 { &mut h.outlives } else { &mut h.items }.push(STATIC); } continue };
@@ -547,7 +556,7 @@ impl Fx<'_> {
                     if uses.is_none_or(|u| q > u) { h.may.push(i + 1); }
                     if deep == 0 && (g.tok(q - 1) == k::PLUS || q == start + 1) { h.outlives.push(i + 1); }
                 }
-                t if t & 63 == k::IDENT && self.leaves_out(q) => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); if deep > 0 { h.items.push(i + 1); } },
+                t if (t & 63 == k::IDENT || t & 63 == k::KW && g.tok(q + 1) == k::PATH) && q >= own && self.leaves_out(q) => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); if deep > 0 { h.items.push(i + 1); } },
                 _ => {}
             }
         }
@@ -715,6 +724,8 @@ impl Fx<'_> {
                         let to = self.slo.rec.as_ref().unwrap().region(to, t >> 6);
                         match who { Some(Err(a)) => { let a = self.bound_by(a); if let Some((0, a)) = a { out.push((a + 1, to)); } } Some(Ok(i)) => types.push((i, to)), None if own => self.own_outlives(to, out, types), None => types.push((NONE, to)) }
                     }
+                    // A constant lives for ever: `struct A<const N: usize>`, `&'a A<N>`.
+                    k::KW if deep == 0 && head && t == kw(s::CONST) => if let Some(x) = self.psc.iter().find(|x| x.0 == g.tok(p + 1) >> 6) { types.push((x.1, STATIC)); },
                     k::IDENT | k::KW if deep == 0 && head && g.tok(p + 1) == k::COLON => { who = self.psc.iter().find(|x| x.0 == t >> 6 && x.2 == 0).map(|x| Ok(x.1)); own = who.is_none() && t == kw(s::SELFTY); }
                     _ => {}
                 }
@@ -802,8 +813,10 @@ impl Fx<'_> {
         if o.open && t & LOCAL == 0 && matches!(self.g.tys[(t & BASE) as usize], Tk::Proj(..)) {
             // Outside of bodies it would be left as it stands.
             let (inbody, waiting) = (std::mem::replace(&mut self.inbody, true), self.pending.len());
-            let u = guard(|| self.nz(t)).map_or(t, |u| self.norm(u, false));
-            self.inbody = inbody;
+            // Mostly its bound is one of another fn, and cannot be proved here: that is no error, which would cost much to throw and to catch.
+            let missed = std::mem::replace(&mut self.missed, 1);
+            let u = guard(|| self.nz(t)).ok().filter(|_| self.missed == 1).map_or(t, |u| self.norm(u, false));
+            (self.inbody, self.missed) = (inbody, missed);
             self.pending.truncate(waiting);
             if u != t && u & LOCAL == 0 && !self.opened(u).open {
                 let (mut l, mut tys) = (vec![], vec![]);
@@ -830,6 +843,11 @@ impl Fx<'_> {
             at += n;
             self.implied(*t, part, tys, out, types);
             parts.push(part);
+        }
+        // An object of a `trait Tr: 'static` lives for ever, whatever its type says.
+        if let ([x, ..], Tk::Dyn(d, ..)) = (own, if mods(t) == 0 { self.g.tys[t as usize] } else { Tk::Prim }) {
+            let tr = self.g.shape(d).0;
+            if *x != STATIC && *x < BOUND && tr != NONE && self.trait_lives(tr, 0) == 1 { out.push((*x, STATIC | PERHAPS)); }
         }
         let mut all = |l: &[u32], y: u32| for x in l {
             match slot(*x) { Slot::Region(BOUND | UNKNOWN | STATIC) => {} Slot::Region(x) => out.push((x, y)), Slot::Param(i) => types.push((t::PARAM0 + i, y)), Slot::Proj(i) => types.push((tys.get(i as usize).copied().unwrap_or(NONE), y)) }
@@ -962,9 +980,16 @@ impl Fx<'_> {
         self.read_bounds(&[(a.lt.max(a.gt & !GC), None), (a.wh, None)], &mut r.outlives, &mut r.types, None);
         if r.l.len() != a.nf as usize { return None; }
         (r.n, r.said, r.said_types) = (self.slo.binders[0].n + 1, r.outlives.clone(), r.types.clone());
-        for (f, p) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&r.l) { self.implied(f.ty, &p.l, &p.tys, &mut r.outlives, &mut r.types); }
+        let own = r.n > 1 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| super::regions::has_adt(g, f.ty, id));
+        loop {
+            let old = r.outlives.len() + r.types.len();
+            for (f, p) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&r.l) { self.implied(f.ty, &p.l, &p.tys, &mut r.outlives, &mut r.types); }
+            for l in [&mut r.outlives, &mut r.types] { l.sort(); l.dedup(); }
+            // What one asks that contains itself, `struct N<'a, 'b>(&'b N<'b, 'a>)`, holds for that too.
+            if !own || r.outlives.len() + r.types.len() == old { break; }
+            self.tl.known.fields.insert(id, Some(Rc::new(r.clone())));
+        }
         self.end_record();
-        for l in [&mut r.outlives, &mut r.types] { l.sort(); l.dedup(); }
         Some(r)
     }
     fn read_fields(&mut self, q: u32, kind: u8, r: &mut Fields) -> Option<()> {
@@ -1031,5 +1056,25 @@ pub(super) fn own_list(g: &G, sig: u32) -> u32 {
         q -= 1;
         match g.tok(q) & 63 { k::GT => d += 1, k::SHR => d += 2, k::LT => d -= 1, k::SHL => d -= 2, _ => {} }
         if d <= 0 { return q; }
+    }
+}
+/// Where the type `fn(..) -> ..` or the bound `Fn(..) -> ..` ends whose parameters are at `q`.
+fn fn_type_end(g: &G, q: u32) -> u32 {
+    let mut p = q + (g.tok(q) >> 6) + 1;
+    if g.tok(p) != k::ARROW { return p; }
+    let mut deep = 0;
+    loop {
+        p += 1;
+        match g.tok(p) {
+            k::LT => deep += 1,
+            k::SHL => deep += 2,
+            k::GT if deep > 0 => deep -= 1,
+            k::SHR if deep > 1 => deep -= 2,
+            k::GT | k::SHR | k::GE | k::SHREQ => return p,
+            k::PLUS | k::COMMA | k::EQ if deep == 0 => return p,
+            t if matches!(t & 63, k::LP | k::LB) => p += t >> 6,
+            t if matches!(t & 63, k::RP | k::RB | k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) => return p,
+            _ => {}
+        }
     }
 }

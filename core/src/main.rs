@@ -89,6 +89,8 @@ fn main() {
     util::no_page();
     util::strict();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if args.len() > 16 { util::many_files(); }
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
     let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || -> i32 { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } util::end(c) }).unwrap().join().unwrap_or(101);
@@ -486,10 +488,12 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                 if ins.f & CLOF == 0 { w } else {
                                     let x = g.clos[(ins.f & !CLOF) as usize];
                                     let (y, kept) = g.wide_clo(fun, x.nth, &mut fx);
-                                    let y = g.clos[y as usize];
+                                    let (yc, y) = (y, g.clos[y as usize]);
                                     // Callers know the first closure: the second must have the same captures.
                                     let caps = |c: &Clo| { let l = g.tuple_of(ins.args); g.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| { let l = g.layout(g.subst(*t, l)); (l.size, l.lg) }).collect::<Vec<_>>() };
-                                    if x.kind != y.kind || caps(&x) != caps(&y) { fail(x.tok, "unsupported: this closure with a type that has no size"); }
+                                    // Fields that share their room, too.
+                                    let whole = |c: u32| { let t = g.intern(Tk::Closure(c, ins.args)); let l = g.layout(t); (l.size, l.lg, (0..g.clos[c as usize].ncaps).map(|i| g.field_off(t, i)).collect::<Vec<_>>()) };
+                                    if x.kind != y.kind || caps(&x) != caps(&y) || x.at != y.at && whole(ins.f & !CLOF) != whole(yc) { fail(x.tok, "unsupported: this closure with a type that has no size"); }
                                     kept
                                 }
                             } else { b };
@@ -940,6 +944,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         wheres: Default::default(),
         binders: Default::default(),
         flats: Default::default(),
+        aldyns: Default::default(),
         procmac: Phase::new(o.procmac),
         testing: Phase::new(o.test),
         tests: Default::default(),
@@ -1027,6 +1032,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         base: Default::default(),
         direct: Phase::new(0),
         loud: o.loud,
+        codeless: o.bin.is_empty() && o.rlib.is_empty() && o.ll.is_empty(),
         symbols: o.symbols,
         lines: o.lines || making && target.unwinds(),
         unwind: o.unwind || making && target.unwinds(),
@@ -1209,6 +1215,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     done.set_len(batches.len());
     let next = AtomicUsize::new(0);
     let (cut, next_cut) = (g.cut_items(), AtomicUsize::new(0));
+    let formed = fx::formed::Items::new();
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
     // What `type A = impl Tr` is must be known before a type with it in a field is used.
     let defs: Vec<u32> = if g.aliased.load(Relaxed) { (g.base.fns..g.fns.len() as u32).filter(|f| fx::opaque::defines(g, *f)).collect() } else { vec![] };
@@ -1286,6 +1293,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         while let Some(x) = cut.get(next_cut.fetch_add(1, Relaxed)) {
             if let Err(mut e) = guard(|| g.check_cut(*x)) { g.blame(&mut e); errs.lock().unwrap().push(e); }
         }
+        if g.bck != 0 && errs.lock().unwrap().is_empty() { formed.check(g, &mut fx); }
         cgs.lock().unwrap().push((w, c));
     });
     subt("batches");
@@ -1296,7 +1304,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     }) { errs.lock().unwrap().push(e); } }
     if let Err(mut e) = guard(|| { attrform::doc_macros(g); attrform::forbids(g) }) { g.blame(&mut e); errs.lock().unwrap().push(e); }
     if let Err(mut e) = guard(|| life::bodies(g)) { g.blame(&mut e); errs.lock().unwrap().push(e); }
-    if g.bck != 0 && errs.lock().unwrap().is_empty() { if let Ok(l) = guard(|| fx::formed::check(g, &mut fx::Fx::new(g))) { errs.lock().unwrap().extend(l.into_iter().map(|mut e| { g.blame(&mut e); e })); } }
+    if g.bck != 0 && errs.lock().unwrap().is_empty() { errs.lock().unwrap().extend(formed.errors().into_iter().map(|mut e| { g.blame(&mut e); e })); }
     { let mut errs = errs.lock().unwrap(); if errs.is_empty() { errs.append(&mut g.lasts.lock().unwrap()); } }
     // Last, so that a file that has other errors tells them.
     if *g.main == u32::MAX && !o.lib && !o.cdylib && !(g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32) && errs.lock().unwrap().is_empty() { let _ = guard(|| { foreign_main(g); fail(end_of_root(g), if g.modules[*g.root as usize].globs != 0 && g.clash(*g.root, lex::s::MAIN, 1) { "`main` is ambiguous" } else if g.feat(mac::NOMAIN) { no_main(g) } else { "`main` function not found in crate" }) }).map_err(|mut e| { if e.msg.contains("not found") { at_end_of_root(g, &mut e); } errs.lock().unwrap().push(e); }); }
@@ -1425,8 +1433,8 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
     for f in fs.clone() {
         fx.reset_sig(); fx.nolazy = lazy; fx.deferred = false;
         fx.signature(f, &mut out);
-        // It is read again, from the bounds that it had.
-        if fx.deferred { late.push(f); if fx.sigf.last().is_some_and(|x| x.0 == f as u32) { fx.sigf.pop(); } }
+        // It is read again, from the bounds that it had, and finds out again whether it is `LEAK`.
+        if fx.deferred { late.push(f); g.fns.at(f).vis &= !glob::LEAK; if fx.sigf.last().is_some_and(|x| x.0 == f as u32) { fx.sigf.pop(); } }
     }
     fx.nolazy = false;
     let base = g.tylist.extend(&out);
@@ -1673,7 +1681,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     // Associated types keep their token until `impl_types`; those that are not given are the default.
     for (i, x) in items[(t.nf + t.nc) as usize..(t.nf + t.nc + t.nt) as usize].iter_mut().enumerate() { *x = if *x == 0 && !spec && !im.neg { g.default_type(t.t0 + i as u32, args, np) } else { 0 }; }
     fx.rlx &= !fx.szd;
-    if fx.rlx != 0 { let l1 = g.trargs(tr, &args); for t in l1 { fx.sized_args(*t, &l, im.ty_tok, true); } if !inside() { fx.open_head(tr, l1, &l, im.ty_tok); } }
+    if fx.rlx != 0 { let l1 = g.trargs(tr, &args); for t in l1 { fx.sized_args(*t, &l, im.ty_tok, false); } if !inside() { fx.open_head(tr, l1, &l, im.ty_tok); } }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
     g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, part: im.part, konst: im.konst || g.in_core(im.module) && !inside(), rlx: fx.rlx, dfl, par: 0 });
 }
@@ -2490,7 +2498,7 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if !own && g.adt(ty).is_some_and(|a| a.ty < g.base.tys) { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); }
     if np != 0 && !g.settled(ty, np, &l) { fail(im.gt & !GC, "an impl's type parameter must appear in its type"); }
     fx.rlx &= !fx.szd;
-    if fx.rlx != 0 { fx.sized_args(ty, &l, im.ty_tok, true); }
+    if fx.rlx != 0 { fx.sized_args(ty, &l, im.ty_tok, false); }
     let owner = g.owner(ty);
     if np == 0 && g.hasj(ty) { g.selfj.lock().unwrap().extend(g.items(im).iter().map(|x| x.1)); }
     for &(n, x, vis) in g.items(im) {
