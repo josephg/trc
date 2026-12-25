@@ -1,4 +1,7 @@
 //! Uses something of each crate, so that their macros and generic code are there too. What it prints is in expected.txt.
+mod serve;
+mod web;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -112,7 +115,7 @@ fn main() {
     tracing::info!(answer = 42, "begins");
     text_and_data().unwrap();
     small_things();
-    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap().block_on(on_the_runtime());
+    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap().block_on(async { on_the_runtime().await; serve::ask().await.unwrap(); web::ask().await.unwrap(); });
     let counts = "a b a".split(' ').fold(HashMap::new(), |mut m, w| { *m.entry(w).or_insert(0) += 1; m });
     println!("{}", counts["a"]);
 }

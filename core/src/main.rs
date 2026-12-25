@@ -209,7 +209,23 @@ fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
     let named = |l: &str| l.trim_start().strip_prefix("extern crate ").is_some_and(|r| { let n = r.split(|c: char| !c.is_alphanumeric() && c != '_').next(); if users.is_empty() { n == Some(name) } else { n.is_some_and(|n| users.contains(&n)) } });
     match text.lines().position(named) { Some(i) => format!("{what}\n --> {}:{}:1", o.input, i + 1), None => what }
 }
-/// The image that has all crates that this one may use, and their names and ids. If there is none yet, it is made: on that with the most crates, the others are
+/// On which image to put those of `all` that are not in it, in their order, which may change: on the one with the most crates, or on one that has only crates of
+/// others, if less text is left then. So those of the user, and what needs them, come to lie on top, and an edit does not make all others be put together again.
+fn bottom(l: &[Arc<Image>], all: &mut [(&Image, &Image)]) -> Arc<Image> {
+    let most = l.iter().max_by_key(|m| m.count()).unwrap();
+    let mut late = std::collections::HashSet::new();
+    for (m, _) in all.iter() { let c = m.krate(); if !c.outer || c.externs.iter().any(|e| late.contains(&e.1)) { late.insert(c.id); } }
+    let is_late = |m: &Image| late.contains(&m.krate().id);
+    let text = |f: &dyn Fn(&Image) -> bool| all.iter().filter(|x| f(x.0)).map(|x| x.0.size()).sum::<u64>();
+    let inside: std::collections::HashSet<u64> = most.down().map(|m| m.krate().id).collect();
+    // What is below the lowest late one in each row.
+    let early = l.iter().filter_map(|m| m.down().fold(None, |x, m| if is_late(m) { None } else { x.or(Some(m)) })).max_by_key(|m| m.count());
+    match early {
+        Some(m) if text(&is_late) < text(&|m| !inside.contains(&m.krate().id)) => { all.sort_by_key(|x| is_late(x.0)); m.clone() }
+        _ => most.clone(),
+    }
+}
+/// The image that has all crates that this one may use, and their names and ids. If there is none yet, it is made: on the one that `bottom` chooses, the others are
 /// compiled again, up to their signatures, from the text in the other images. It stays next to the libraries for the next time: those of the user, as what lies beside
 /// the library of Rust is there for all projects, and one would replace what the libraries of another stand on.
 /// Crates of macros are in none, they come as they are.
@@ -235,9 +251,9 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             Entry::Occupied(e) => { let y = all[*e.get()]; if y.0.krate().id != c.id { return Err(versions(o, &c.name, y.1, m)); } }
         }
     } }
-    let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();
-    if cur.count() == all.len() { return Ok((Some(cur), externs, procs)); }
-    let dir = l.iter().filter(|m| m.krate().metadata != "std").max_by_key(|m| m.count()).unwrap_or(&cur);
+    if let Some(m) = l.iter().find(|m| m.count() == all.len()) { return Ok((Some(m.clone()), externs, procs)); }
+    let mut cur = bottom(&l, &mut all);
+    let dir = std::iter::once(&cur).chain(l.iter()).filter(|m| m.krate().metadata != "std").max_by_key(|m| m.count()).unwrap_or(&cur);
     let dir = std::path::Path::new(&dir.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
     let line = |c: &Crate| format!("{} {}{}\n", c.name, c.metadata, c.procs.iter().map(|x| format!(" {}", x.1)).collect::<String>());
     let mut names: Vec<String> = cur.row().iter().map(|m| line(m.krate())).collect();
@@ -255,7 +271,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             if found.is_some() { break; }
             let (input, mut given) = m.sources();
             given.insert(pm::VARS.into(), c.vars.clone().leak().as_bytes());
-            let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs().map(String::from).collect(), remap: c.remap.clone(), libs: c.libs.clone(), lib: true, procmac: false, test: false, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: format!("{}.{}-0", p.display(), std::process::id()), ..o.clone() };
+            let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs().map(String::from).collect(), outer: c.outer, remap: c.remap.clone(), libs: c.libs.clone(), lib: true, procmac: false, test: false, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: format!("{}.{}-0", p.display(), std::process::id()), ..o.clone() };
             let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
             // One of the library may do what others may not, also here.
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
@@ -816,7 +832,7 @@ fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> 
     for x in [g.target.name, &c.name, &c.metadata, &c.edition] { s(x); }
     for x in &c.remap { s(&x.0); s(&x.1); }
     for x in c.cfgs() { s(x); }
-    s("");
+    s(if c.outer { "outer" } else { "" });
     for (n, k) in libs { s(n); s(&k.to_string()); }
     s("");
     for (n, id) in &c.externs { s(n); s(&id.to_string()); }
@@ -1088,7 +1104,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         let mut cfgs = o.cfgs.clone();
         if !o.lib && g.unwind { if let Some(c) = g.crates.iter().rev().take_while(|c| c.name != "std").find(|c| c.has("panic=\"abort\"")) { fail(0, format!("the crate `{}` requires panic strategy `abort` which is incompatible with this crate's strategy of `unwind`", c.name)); } }
         if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, !g.opt.has(opt::WRAP) && !making, g.ub && !making, g.unwind, &o.features)); }
-        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs: cfgs.iter().flat_map(|c| [c, "\0"]).collect::<String>().leak(), remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), vars: if procs.is_empty() || inside() { String::new() } else { pm::vars(&g) }, feats: 0, named: "", limit: 0 });
+        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs: cfgs.iter().flat_map(|c| [c, "\0"]).collect::<String>().leak(), outer: o.outer, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), vars: if procs.is_empty() || inside() { String::new() } else { pm::vars(&g) }, feats: 0, named: "", limit: 0 });
         if !making { let l = g.crates.iter().filter(|c| c.root != root && !g.in_lib(c.root) && c.has("ub_checks") != g.ub).map(|c| c.root).collect(); g.old.get_mut().odd = l; }
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());

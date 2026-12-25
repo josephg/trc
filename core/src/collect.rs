@@ -1066,6 +1066,7 @@ impl<'g> Collect<'g> {
                 let m = x.find(call_start(g, q));
                 makes |= !m.0.is_null() && unsafe { &*m.0 }.rules();
                 if g.tok(q - 1) != k::PATH && !g.mac.last.load(Relaxed) && self.brings(sym, end) { return true; }
+                makes = makes || g.tok(q - 1) != k::PATH && self.x.as_ref().unwrap().held(m) && self.maker(start, q);
                 let x = self.x.as_ref().unwrap();
                 if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.held(m) && !((globs || makes) && g.tok(q - 1) != k::PATH) && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true))) { if !m.0.is_null() || g.tok(q - 1) == k::PATH || !self.maker(start, q) { return true; } makes = true; }
             }
@@ -1077,15 +1078,12 @@ impl<'g> Collect<'g> {
         }
         false
     }
-    /// Is one of the calls in `a..e` that of a macro whose rules define others?
+    /// Is there a call at `q..end` of a macro that defines others, also one of which nobody would think that it makes items?
     #[cold]
-    #[inline(never)]
-    fn maker(&mut self, a: u32, e: u32) -> bool {
+    fn maker(&mut self, q: u32, end: u32) -> bool {
         let g = self.g;
-        (a..e).any(|q| g.tok(q) & 63 == k::MACID && g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && {
-            let m = self.x.as_ref().unwrap().find(call_start(g, q)).0;
-            !m.is_null() && unsafe { &*m }.rules()
-        })
+        let x = self.x.as_mut().unwrap();
+        tokens(g, q, end).filter(|q| at_mac(g, *q) && called(g, *q) && g.tok(*q) != tok(k::MACID, s::MACRO_RULES)).any(|q| { let m = x.find(q).0; !m.is_null() && unsafe { &*m }.rules() })
     }
     /// Does the expansion that is read import `sym`, before the item that ends at `q` or behind it? That is not resolved yet, and must not leave the call to the library's macro.
     #[cold]

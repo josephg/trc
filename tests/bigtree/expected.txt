@@ -25,4 +25,17 @@ true
 IBM: 20
 1 true
 true
+200 OK hello
+404 Not Found none
+401 Unauthorized
+201 Created Todo { id: 0, text: "t0", done: false }
+201 Created Todo { id: 1, text: "t1", done: false }
+201 Created Todo { id: 2, text: "t2", done: false }
+(200, Some("3"), "[{\"id\":1,\"text\":\"t1\",\"done\":false},{\"id\":2,\"text\":\"t2\",\"done\":false}]")
+(404, Some("3"), "no 7")
+(200, Some("3"), "3")
+(200, Some("3"), "ab")
+"{\"id\":1,\"text\":\"t1\",\"done\":false}"
+"3"
+"{\"id\":1,\"text\":\"t1\",\"done\":false}"
 2

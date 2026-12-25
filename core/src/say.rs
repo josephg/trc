@@ -250,10 +250,18 @@ impl Fx<'_> {
             return;
         }
     }
+    /// The constant at `q` is what `global_asm!` has become, which stands only outside of fns.
+    #[cold]
+    fn no_global_asm(&self, q: u32) {
+        let g = self.g;
+        let Some(i) = (q..g.skip_item(q)).find(|i| g.tok(*i) & 63 == k::IDENT && g.name(g.tok(*i) >> 6) == "global_asm") else { return };
+        fail(q, if g.tok(i + 1) >> 6 == 1 { "requires at least a template string argument" } else { "non-statement macro in statement position: global_asm" });
+    }
     /// What begins like an item at `q`, in a body, is none.
     #[cold]
     pub(super) fn no_item_here(&self, q: u32) -> ! {
         let next = self.g.tok(q + 1);
+        if self.g.tok(q) == kw(s::CONST) { self.no_global_asm(q); }
         self.err(match self.g.tok(q) {
             t if t == kw(s::UNSAFE) && next & 63 == k::LIFE => "a block label is not supported behind `unsafe`: it belongs in front of it",
             t if t == kw(s::PUB) && matches!(next & 63, k::RC | k::EOF) => "visibility `pub` is not followed by an item",
