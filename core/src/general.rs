@@ -60,12 +60,13 @@ impl Maker<'_, '_> {
         if depth > DEEP || g.is_auto(a.tr) { return; }
         let types: Vec<Ty> = a.of.iter().map(|x| x.ty).collect();
         let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
-        let found = guard(|| g.select(a.tr, args, 0)).ok().flatten().and_then(|x| Some((x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32)?, x.iargs)));
+        let found = guard(|| g.select(a.tr, args, 0));
+        let found = self.fx.heard(found).flatten().and_then(|x| Some((x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32)?, x.iargs)));
         let Some((im, iargs)) = found else { return if a.lifes.len() + a.of.len() > 1 && !self.known_otherwise(a.of[0].ty, a.tr) { self.by_ask(s, here, a.tr, &a.lifes, &a.of, tk) } };
-        let Some(head) = self.fx.known_needs(im) else { return };
+        let Some(head) = self.fx.known_needs(im) else { return s.lose([args, NONE]) };
         let params = g.tuple_of(iargs).to_vec();
         let mut same = vec![];
-        let Some((mut own, mut parts)) = self.matched(&head.head, &params, &a.of, &mut same) else { return };
+        let Some((mut own, mut parts)) = self.matched(&head.head, &params, &a.of, &mut same) else { return s.lose([args, NONE]) };
         for (x, y) in head.head.lifes.iter().zip(&a.lifes) {
             match own.get_mut((*x as usize).wrapping_sub(1)) { Some(o) if *o == UNKNOWN => *o = *y, Some(o) => same.push((*o, *y)), None if *x == STATIC => same.push((STATIC, *y)), None => {} }
         }

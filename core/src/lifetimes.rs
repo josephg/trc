@@ -74,7 +74,7 @@ pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: 
 
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 #[derive(Default)]
-pub struct Known { /** See `dropck.rs`: per type, and per struct or enum. */ pub drops: HashMap<Ty, Option<Rc<[bool]>>>, /** Per type: does its drop use what closures in it have captured? */ pub inner_drops: HashMap<Ty, bool>, pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, pub consts: HashMap<u32, Option<Rc<Sig>>>, /** Per fn: 1 if `Fx::asks_little`, 2 if not. */ pub little: Vec<u8>, /** Per fn: `Maker::asks_ever`. */ pub ever: HashMap<u32, bool>, /** See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else. */ pub apart: HashMap<u32, u64>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, /** What stands for a parameter of an ADT that is left out. */ defaults: HashMap<(u32, u32), Option<Rc<Pat>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>>, needs: HashMap<u32, Option<Rc<Needs>>>, /** Per fn: `Fx::asks_any`; 0: not looked at, 1: no, 2: yes. */ pub ranks: Vec<u8> }
+pub struct Known { /** See `Fx::heard`. */ pub unread: Vec<(&'static std::panic::Location<'static>, String)>, /** See `dropck.rs`: per type, and per struct or enum. */ pub drops: HashMap<Ty, Option<Rc<[bool]>>>, /** Per type: does its drop use what closures in it have captured? */ pub inner_drops: HashMap<Ty, bool>, pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, pub consts: HashMap<u32, Option<Rc<Sig>>>, /** Per fn: 1 if `Fx::asks_little`, 2 if not. */ pub little: Vec<u8>, /** Per fn: `Maker::asks_ever`. */ pub ever: HashMap<u32, bool>, /** See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else. */ pub apart: HashMap<u32, u64>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, /** What stands for a parameter of an ADT that is left out. */ defaults: HashMap<(u32, u32), Option<Rc<Pat>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>>, needs: HashMap<u32, Option<Rc<Needs>>>, /** Per fn: `Fx::asks_any`; 0: not looked at, 1: no, 2: yes. */ pub ranks: Vec<u8> }
 
 impl Record {
     fn put(&mut self, x: u32) { self.l.push(x); }
@@ -343,7 +343,8 @@ impl Fx<'_> {
         if own { b.elides = ARGS; }
         self.slo.rec.as_mut().unwrap().body = true;
         self.p = q;
-        let r = guard(|| { self.ty_unsized(); self.recorded() }).ok();
+        let r = guard(|| { self.ty_unsized(); self.recorded() });
+        let r = self.heard(r);
         (self.p, self.slo, self.marking, self.module) = (p, old, marking, module);
         r
     }
@@ -364,7 +365,8 @@ impl Fx<'_> {
         (b.names, b.n) = (sig.names.iter().map(|n| (n.0, n.1 - 1)).collect(), sig.n - 1);
         self.slo.rec.as_mut().unwrap().body = true;
         self.p = q;
-        let r = guard(|| self.ask(NONE)).ok().flatten();
+        let r = guard(|| self.ask(NONE));
+        let r = self.heard(r).flatten();
         (self.p, self.slo, self.marking, self.module) = (p, old, marking, module);
         r
     }
@@ -377,12 +379,33 @@ impl Fx<'_> {
     /// The type that was read since `at`.
     pub(super) fn recorded(&mut self) -> Pat { let c = self.slo.rec.as_mut().unwrap(); c.segs.clear(); Pat { l: std::mem::take(&mut c.l), tys: std::mem::take(&mut c.tys) } }
 
+    /// An error in what is only read for its lifetimes is no answer to a question about them: it is told with the next body that is checked.
+    #[track_caller]
+    pub(super) fn heard<R>(&mut self, r: Result<R, CompileError>) -> Option<R> {
+        r.map_err(|e| self.tl.known.unread.push((std::panic::Location::caller(), e.msg))).ok()
+    }
+    #[cold]
+    #[track_caller]
+    pub(super) fn unknown_fields(&mut self, t: Ty) { let m = format!("the lifetimes of a field of type `{}` are not known", self.tn(t)); self.tl.known.unread.push((std::panic::Location::caller(), m)); }
+    /// The bounds of the `impl Trait` at `start`, in the result of a fn with this signature, that are on traits which are given something.
+    pub(super) fn asks_at(&mut self, start: u32, sig: &Sig) -> Vec<Ask> {
+        let (p, old, marking, module) = (self.p, std::mem::take(&mut self.slo), self.marking, self.module);
+        self.module = self.module_at(start);
+        self.start_record(&[], None);
+        let b = &mut self.slo.binders[0];
+        (b.names, b.n) = (sig.names.iter().map(|n| (n.0, n.1 - 1)).collect(), sig.n - 1);
+        let mut l = vec![];
+        self.read_bounds(&[(start, Some(NONE))], &mut vec![], &mut vec![], Some(&mut l));
+        (self.p, self.slo, self.marking, self.module) = (p, old, marking, module);
+        l
+    }
     /// Reads something elsewhere, with what is known here. `None` if there is an error in it.
     pub(super) fn read<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let mut fx = self.readers.pop().unwrap_or_else(|| Box::new(Fx::new(self.g)));
         std::mem::swap(&mut fx.tl.known, &mut self.tl.known);
-        let r = guard(|| f(&mut fx)).ok();
+        let r = guard(|| f(&mut fx));
         std::mem::swap(&mut fx.tl.known, &mut self.tl.known);
+        let r = self.heard(r);
         // One that stopped in the middle is of no more use.
         if r.is_some() { (fx.slo, fx.marking, fx.used) = (Default::default(), false, true); self.readers.push(fx); }
         r
@@ -759,7 +782,8 @@ impl Fx<'_> {
         (self.p, self.half, self.halfo) = (q, false, false);
         self.binder(false);
         self.slo.rec.as_mut().unwrap().bound = true;
-        let r = guard(|| self.ask(who)).ok().flatten();
+        let r = guard(|| self.ask(who));
+        let r = self.heard(r).flatten();
         self.slo.binders.truncate(1);
         self.marking = false;
         let c = self.slo.rec.as_mut().unwrap();
