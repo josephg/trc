@@ -241,6 +241,10 @@ pub fn parse(args: &[String]) -> Opts {
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); EXTERNS.store(all("--json").iter().any(|x| x.split(',').any(|x| x.starts_with("unused-externs"))), std::sync::atomic::Ordering::Relaxed); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
     let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
+    if has("--check-cfg") && !has("--library") {
+        let x = crate::checkcfg::Expected::new(&all("--check-cfg")).unwrap_or_else(|e| bad(e));
+        if last("--cap-lints") != Some("allow") { let _ = crate::checkcfg::EXPECTED.set(x); }
+    }
     if !has("--library") { for c in all("--cfg") { if let Some(m) = crate::lint::own_cfg(c) { bad(m); } } }
     if has("--make-std") {
         let l: Vec<_> = if free.is_empty() { vec![target] } else { free.iter().map(|t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`")))).collect() };

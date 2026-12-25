@@ -192,7 +192,7 @@ fn hollow1(g: &G, mut q: u32) -> bool {
     r
 }
 /// Sets `r` if the attribute at `a` is a `cfg` that does not hold, or a `cfg_attr` that gives one.
-fn cuts(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { if g.tok(a + 1) & 63 == k::LP && plain(g, a + 2, first_in(g, a + 1)) { each_cfg_attr(g, a, |a, _| cuts(g, a, r)); } } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1, a + 1 + (g.tok(a + 1) >> 6)) { *r |= !g.cfg(&mut (a + 2)); } }
+fn cuts(g: &G, a: u32, r: &mut bool) { if *r { return; } if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { if g.tok(a + 1) & 63 == k::LP && plain(g, a + 2, first_in(g, a + 1)) { each_cfg_attr(g, a, |a, _| cuts(g, a, r)); } } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1, a + 1 + (g.tok(a + 1) >> 6)) { *r |= !g.cfg_ahead(&mut (a + 2)); } }
 // Not in a macro's rule or in the arguments of `quote!`.
 fn plain(g: &G, a: u32, e: u32) -> bool { (a..e).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
 // Where the first of what is in the parentheses at `a` ends.
@@ -274,7 +274,7 @@ fn unstable_inner(g: &G, first: u32, a: u32, proc: bool) {
     if !tool && !proc && !matches!(name(q), "test" | "bench") || !g.own(a) || g.feature("custom_inner_attributes") { return; }
     let mut p = first;
     while p < a {
-        if g.tok(p + 3) == tok(k::IDENT, s::CFG) && !g.cfg(&mut (p + 5)) { return; }
+        if g.tok(p + 3) == tok(k::IDENT, s::CFG) && !g.cfg_ahead(&mut (p + 5)) { return; }
         p += 3 + (g.tok(p + 2) >> 6);
     }
     fail(a, if tool { "custom inner attributes are unstable" } else { "inner macro attributes are unstable" });
@@ -320,6 +320,8 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
             if *r >> bit & 1 != 0 { fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6))); }
             *r |= 1 << bit;
         } }
+        // What is behind a `cfg` that does not hold is not looked at.
+        s::CFG | s::CFG_ATTR if *r & OFF != 0 => {}
         s::CFG | s::CFG_ATTR => {
             if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
             let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
@@ -336,7 +338,7 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
 /// `f(start, end)` for the attributes in the `cfg_attr` at `p`, if they hold.
 pub fn each_cfg_attr(g: &G, p: u32, mut f: impl FnMut(u32, u32)) {
     let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
-    if !g.cfg(&mut q) { return; }
+    if !g.cfg_ahead(&mut q) { return; }
     while q + 1 < e { let a = q + 1; q = a; while q < e && g.tok(q) != k::COMMA { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; } f(a, q); }
 }
 
@@ -805,7 +807,7 @@ impl<'g> Collect<'g> {
     }
     /// Reads the `{..}` at the cursor of the item that starts at `first`. If there are macros in it that are not known yet, the whole item becomes a hole: false.
     fn block(&mut self, first: u32, f: impl FnOnce(&mut Self, u32) -> bool) -> bool {
-        if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
+        if self.t() & 63 != k::LC { fail((self.p.saturating_sub(2)..self.p + 3).find(|q| self.g.tok(*q) == odd::SUFFIX).unwrap_or(self.p), "expected `{`"); }
         let end = self.p + (self.t() >> 6);
         let nb = self.bodies.len();
         let l = (self.o.names.len(), self.o.fns.len(), self.o.consts.len(), self.o.atys.len(), self.o.titems.len(), self.o.assoc.len(), self.o.exports.len());
@@ -1521,7 +1523,7 @@ fn strip(g: &G, mut q: u32, end: u32, docs: &[(u32, u32)], o: &mut Vec<u32>) {
             while q < end && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
                 doc(q, o);
                 let e = q + 1 + (g.tok(q + 1) >> 6);
-                if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP { on &= g.cfg(&mut (q + 4)); }
+                if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP { on = on && g.cfg(&mut (q + 4)); }
                 one(g, q + 2, e, q, o);
                 q = e + 1;
             }

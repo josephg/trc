@@ -480,7 +480,7 @@ pub fn stays(g: &G, end: u32, p: u32) -> bool {
     let end = end + (g.tok(end) & 63 == k::RP && g.tok(end + 1) & 63 == k::RB) as u32;
     let (mut q, on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
     while on && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
-        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP && !g.cfg(&mut (q + 4)) { return false; }
+        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP && !g.cfg_ahead(&mut (q + 4)) { return false; }
         q += 2 + (g.tok(q + 1) >> 6);
     }
     true
@@ -596,6 +596,8 @@ pub fn lints(g: &G, p: u32, end: u32) {
         }
         while g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT { q += 2; }
         q += 1;
+        // Read before any `cfg`.
+        if g.tok(q) & 63 == k::LP && g.tok(q + 1) & 63 == k::IDENT { fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
         if q < e && g.tok(q) != k::COMMA { return refuse(g, end, q, "expected `,`"); }
         q += 1;
     }
@@ -1208,7 +1210,9 @@ impl G {
 /// `unit` says that there is none; of the block of a fn with a return type then that type.
 #[cold]
 pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
-    if g.tok(p - 1) & 63 == k::RC && (!unit || !matches!(g.tok(p - 2) & 63, k::SEMI | k::LC | k::RC) && !cut_off(g, start_of(g, p))) {
+    // An `if` or a loop at the end is a value, an item is none.
+    let empty = |q: u32| matches!(g.tok(q) & 63, k::SEMI | k::LC) || g.tok(q) & 63 == k::RC && (g.tok(start_of(g, p)) & 63 != k::LC || !matches!(g.tok(start_of(g, q + 1)), t if t & 63 == k::LIFE || [s::IF, s::WHILE, s::FOR].iter().any(|w| t == kw(*w))));
+    if g.tok(p - 1) & 63 == k::RC && (!unit || !empty(p - 2) && !cut_off(g, start_of(g, p))) {
         // The bracket that it belongs to.
         let (mut q, mut depth) = (p, 0);
         loop { q -= 1; match g.tok(q) & 63 { k::RC | k::RP | k::RB | k::NTC => depth += 1, k::EOF | k::GAP => return p - 1, t if t == k::LC || crate::mac::opens(g.tok(q)) => depth -= 1, _ => {} } if depth == 0 { break; } }
@@ -1232,7 +1236,7 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
 fn cut_off(g: &G, mut q: u32) -> bool {
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
         let mut a = q + 3;
-        if g.tok(q + 2) >> 6 == s::CFG && g.tok(a) & 63 == k::LP { a += 1; if !g.cfg(&mut a) { return true; } }
+        if g.tok(q + 2) >> 6 == s::CFG && g.tok(a) & 63 == k::LP { a += 1; if !g.cfg_ahead(&mut a) { return true; } }
         q += 2 + (g.tok(q + 1) >> 6);
     }
     false

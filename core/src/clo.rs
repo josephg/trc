@@ -524,7 +524,7 @@ impl Fx<'_> {
         // It may be the type of a fn, but then nobody can call that.
         let gives = if let Lt::FnPtr(l, _) = self.lk_any(ty) { let l = self.elems(l); l[marks(&l).0] } else { self.callable(ty).map_or(NONE, |c| c.2) };
         if self.unsized_(gives) { self.no_size(gives, self.g.callee_start(tk)); }
-        let Some((mut kind, ps, ret)) = self.callable(ty) else { fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
+        let Some((mut kind, ps, ret)) = self.callable(ty) else { if ty == t::NEVER { fail(tk, "type annotations needed"); } fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
         if kind != 1 && self.is_once(ty) { kind = 1; }
         if over && kind == 2 { e = self.own(e); }
         if self.tl_on { if matches!(self.lk_any(ty), Lt::FnPtr(_, _)) || kind == 1 { self.tl.flush(); } else { self.tl_recv(if kind == 2 { MUTREF } else { REF }, e0, e.typed(ty)); } }

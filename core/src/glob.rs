@@ -1589,7 +1589,7 @@ impl G {
     }
     /// `im` does not say what `it` is: it is missing, or was asked for too early.
     #[cold]
-    fn no_type(&self, it: u32, im: &TImpl) -> ! {
+    pub fn no_type(&self, it: u32, im: &TImpl) -> ! {
         let (x, t) = (&self.atys[it as usize], &self.traits[im.tr as usize]);
         let hidden = x.name == crate::lex::s::IMPL;
         let mut q = im.tok;

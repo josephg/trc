@@ -1135,6 +1135,13 @@ impl<'g> Fx<'g> {
     #[cold]
     fn lifetimes(&mut self, q: u32) {
         self.p = self.g.skip_angles(q - 1);
+        let mut i = q;
+        while i < self.p - 1 {
+            let t = self.g.tok(i);
+            if t & 63 == k::HASH { i = self.g.generic_attrs(i); continue; }
+            if (i == q || !matches!(self.g.tok(i - 1), k::PLUS | k::COLON)) && (t & 63 == k::IDENT || t == kw(s::CONST)) { fail(i, "only lifetime parameters can be used in this context"); }
+            i += 1;
+        }
         if let Some(q) = (q..self.p - 1).find(|i| if (i - q) & 1 == 0 { self.g.tok(*i) & 63 != k::LIFE } else { self.g.tok(*i) != k::COMMA }).filter(|q| self.g.tok(*q) & 63 == k::LIFE || matches!(self.g.tok(*q), k::PLUS | k::COLON)) { if self.g.tok(q) == k::COLON && self.g.tok(q + 1) & 63 == k::LIFE { fail(q + 1, "bounds cannot be used in this context"); } if self.g.tok(q) == k::COLON { return; } fail(q, "expected one of `,`, `:`, or `>`"); }
     }
     /// `(T, U)`, as a list.
@@ -1636,7 +1643,7 @@ impl<'g> Fx<'g> {
                     // Another impl may say otherwise for some of the types.
                     if g.is_default(&im, k) { self.projd -= 1; let a = self.norm(a, false); return if a & LOCAL != 0 { None } else if self.conc(a) { g.try_proj(it, a) } else { Some(self.opaque(it, a)) }; }
                 }
-                if v == 0 { if g.skips(&im, k) { fail(tk, "the size for values of type `Self` cannot be known: the associated type is `where Self: Sized`"); } fail(im.tok, "unsupported: a constant used in an associated type depends on that type"); }
+                if v == 0 { if g.skips(&im, k) { fail(tk, "the size for values of type `Self` cannot be known: the associated type is `where Self: Sized`"); } g.no_type(it, &im) }
                 let gw = if let Some(o) = own { self.with_own(gv, im.np, o) } else { gv };
                 // A parameter that only a bound of the impl settles; first if the type is one of what it stands for.
                 let settle = |f: &mut Self| for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { if b.tr & BIND != 0 { let a = f.inst(b.args, gv); f.oblige(b.tr, a, tk); } };
@@ -3867,6 +3874,7 @@ impl<'g> Fx<'g> {
     fn fcast(&mut self, e: E, from: Ty, to: Ty) -> E {
         if is_soft(from) || is_soft(to) { return self.soft_cast(e, from, to); }
         let (int, var) = (matches!(self.lk_any(from), Lt::IntVar), self.is_var(from));
+        if to == t::NEVER && (from == to || self.divs.iter().any(|d| self.sh(*d) == from)) { self.unify(from, to); return E::new(to, e.v()); }
         if !(int || var || is_int(from) || self.is_flo(from)) || !(is_int(to) || self.is_flo(to)) { return self.bad_cast(from, to); }
         if var { self.narrow_(from); self.later.push((from, self.p - 1, 1)); }
         let r = self.s(e);
