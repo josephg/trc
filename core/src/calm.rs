@@ -114,6 +114,8 @@ impl Maker<'_, '_> {
         // Without lifetimes of its own nothing outside can be asked for.
         let named = fun.gt != 0 || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) || fun.imp != 0 && g.impl_at(fun.imp as usize - 1).lt != 0;
         if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return !named || self.quiet; }
+        // `fn new(n: usize) -> Self`: the lifetime of the result is the only one there is.
+        if !some && fun.np == 0 && fun.gt == 0 && fun.ret == fun.self_ty && self.about(fun.ret) & (OBJECT | FOREVER | HIDDEN) == 0 && self.slots(fun.ret) == 1 { return self.quiet; }
         let still = self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)));
         still && self.quiet
     }

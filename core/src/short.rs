@@ -79,7 +79,7 @@ impl Maker<'_, '_> {
         r
     }
     #[cold]
-    fn doubt(&self, e: &Ev) { eprintln!("  doubt at {:?} {} `{}`", e.k, e.x, (e.tk.max(8) - 8..e.tk + 12).map(|q| self.word(q)).collect::<Vec<_>>().join(" ")); }
+    fn doubt(&self, e: &Ev) { eprintln!("  doubt at {:?} {} `{}`", e.k, e.x, (e.tk..e.tk + 1).map(|q| self.word(q)).collect::<Vec<_>>().join(" ")); }
     fn fine_at(&mut self, l: &[Ev], i: usize, k: &mut Look, s: &mut Short) -> bool {
         let (e, at) = (&l[i], i as u32);
         let n = e.node;
