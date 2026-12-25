@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 
 import realcrates
+import rustversion  # rustc of the version that we follow
 
 # What derust's borrow checker finds: moves, values that are not there, and changes of what cannot be changed.
 DONE = {"E0381", "E0382", "E0384", "E0594", "E0596", "E0507", "E0508", "E0509"}

@@ -44,7 +44,7 @@ fn lit(l: &ours::Literal) -> Lit { let t = ours::text(l.t); let (kind, s, x) = s
 fn theirs(t: Tt) -> Tree {
     match t {
         Tt::Group(g) => { let (open, close, entire) = (g.open.into(), g.close.into(), g.span().into()); TokenTree::Group(bridge::Group { delimiter: match g.d { ours::Delimiter::Parenthesis => proc_macro::Delimiter::Parenthesis, ours::Delimiter::Brace => proc_macro::Delimiter::Brace, ours::Delimiter::Bracket => proc_macro::Delimiter::Bracket, ours::Delimiter::None => proc_macro::Delimiter::None }, stream: (!g.s.is_empty()).then_some(g.s), span: DelimSpan { open, close, entire } }) }
-        Tt::Ident(i) => TokenTree::Ident(bridge::Ident { sym: i.t, is_raw: i.raw, span: i.s.into() }),
+        Tt::Ident(i) => TokenTree::Ident(bridge::Ident { sym: i.t, kind: if i.raw { bridge::IdentKind::Raw } else { bridge::IdentKind::Normal }, span: i.s.into() }),
         Tt::Punct(p) => TokenTree::Punct(bridge::Punct { ch: p.as_char() as u8, joint: p.spacing() == ours::Spacing::Joint, span: p.span().into() }),
         Tt::Literal(l) => TokenTree::Literal(lit(&l)),
     }
@@ -52,7 +52,7 @@ fn theirs(t: Tt) -> Tree {
 fn back(t: Tree) -> Tt {
     match t {
         TokenTree::Group(g) => Tt::Group(ours::Group { d: match g.delimiter { proc_macro::Delimiter::Parenthesis => ours::Delimiter::Parenthesis, proc_macro::Delimiter::Brace => ours::Delimiter::Brace, proc_macro::Delimiter::Bracket => ours::Delimiter::Bracket, proc_macro::Delimiter::None => ours::Delimiter::None }, s: g.stream.unwrap_or_default(), open: g.span.open.o(), close: g.span.close.o() }),
-        TokenTree::Ident(i) => Tt::Ident(ours::Ident { t: i.sym, raw: i.is_raw, s: i.span.o() }),
+        TokenTree::Ident(i) => Tt::Ident(ours::Ident { t: i.sym, raw: i.kind == bridge::IdentKind::Raw, s: i.span.o() }),
         TokenTree::Punct(p) => { let mut r = ours::Punct::new(p.ch as char, if p.joint { ours::Spacing::Joint } else { ours::Spacing::Alone }); r.set_span(p.span.o()); Tt::Punct(r) }
         TokenTree::Literal(l) => {
             let (s, x) = (ours::text(l.symbol), l.suffix.map(ours::text).unwrap_or_default());

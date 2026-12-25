@@ -13,6 +13,8 @@ lines (a macro and its call). No mark: the place is not worth fixing.
 One line per bad case, then a count; exit status 1 if there was any."""
 import os, re, shlex, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../tools'))
+import rustversion  # rustc of the version that we follow
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 
 def run(cmd, limit, env=None):

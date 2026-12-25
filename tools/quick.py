@@ -25,6 +25,7 @@ import tempfile
 import time
 
 import check
+import rustversion  # rustc of the version that we follow
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
 DIRECTORY = "src/derust/target/check/quick"
@@ -56,7 +57,7 @@ def send_and_run(commit, only, jobs):
     archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
-    subprocess.run(["scp", "-q", __file__, check.__file__, f"{HOST}:{place}/tools/"], check=True)
+    subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)
     call = ["../../../../busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {HOST}, {len(changed)} changed tests", flush=True)

@@ -3,6 +3,7 @@
 # within its library are left out, and so are real addresses. A case that rustc aborts needs no more than to be killed or to end with 134.
 # FLAGS: more options of the compiler, such as `--image` of the real std.
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
+. "$(dirname "$0")/../tools/rustversion.sh"
 cd "$(dirname "$0")"; ulimit -t 20 -c 0; cc=$1 target=$2 run=$3; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0; export RUST_BACKTRACE=0
 . ./oracle.sh; rustc --edition 2021 -A warnings $(checks $cc $FLAGS) --cfg oracle messages.rs -o $d/r || exit 1
 # rustc's program is one of the host: there -1 has 64 bits.

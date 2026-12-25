@@ -4,6 +4,7 @@ with values at the ends of their types, each case in a `catch_unwind`: which one
 overflow checks, debug assertions and -O go round with the seed: a fn of the library checks as it was made or as the program does, wherever its body is taken in."""
 import argparse, collections, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 ap = argparse.ArgumentParser(description=__doc__); ap.add_argument('cc'); ap.add_argument('-n', type=int, default=16); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=3); ap.add_argument('--tmp', default=''); ap.add_argument('--cc-args', default=''); a = ap.parse_args()
 D = a.tmp or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
 SETS=['','-O','-O -C overflow-checks=on','-C overflow-checks=off','-C debug-assertions=off','-C debug-assertions=off -C overflow-checks=on','-O -C debug-assertions=on','-O -C debug-assertions=on -C overflow-checks=off']

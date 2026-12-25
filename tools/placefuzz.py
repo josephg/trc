@@ -6,6 +6,7 @@ An optimiser that gives two values one place must be sure that they are never in
 Each program is tried with -O and without. On wasm nothing panics, since a panic ends the program there."""
 import argparse, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 
 HEAD = '''#![allow(warnings)]
 use std::{cell::Cell, hint::black_box as bb, mem, panic::{self, AssertUnwindSafe}};

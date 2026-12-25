@@ -21,7 +21,8 @@ fuzzer found it. Slow compilation gets a test with a limit.
 
 **Machines.** `leaf` for tests and fuzzers, `simbox` for timings; there everything goes through `busy` or `quiet`
 (tools/host.sh). On the Mac heavy commands go through the slot, with `ulimit -t 20` for test programs.
-Compile time is measured with the borrow checker on. rustc 1.100.1 decides what is right.
+Compile time is measured with the borrow checker on. rustc decides what is right, in the version that `tools/rustversion.py` prints; call it as `rustc +VERSION`,
+as the default of a machine may be another. A new version: `tools/newrust.py VERSION`.
 
 **Scripts.** Python, small functions, normal formatting. No `rm -rf` on a path from a variable that may be empty.
 Old builds on the Mac are removed after 12 hours (tools/macspace.py): keep nothing below a cargo target folder.

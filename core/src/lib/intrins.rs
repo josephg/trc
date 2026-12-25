@@ -9,7 +9,7 @@ use crate::{any::TypeId, ffi::{VaArgSafe, VaList}, mem::type_info::{DynTrait, Dy
 
 /// Ends the program without a word.
 pub fn stop() -> ! { loop {} }
-#[rustc_intrinsic] pub fn abort() -> ! { stop() }
+#[rustc_intrinsic] pub fn abort_immediate() -> ! { stop() }
 /// Nothing gets here: `-O` leaves out the way to it, which `TRAP` says with `x` 1.
 fn nowhere() -> ! { loop {} }
 #[rustc_intrinsic] pub const unsafe fn unreachable() -> ! { nowhere() }
@@ -162,9 +162,9 @@ const fn type_part(id: *const (), i: usize) -> *const () { ptr::null() }
 const fn type_auto(id: *const (), i: usize) -> bool { false }
 /// Null if the type does not implement the trait whatever its lifetimes are.
 const fn type_vtable(id: *const (), of: *const ()) -> *const () { ptr::null() }
-#[rustc_intrinsic] pub const fn size_of_type_id(id: TypeId) -> Option<usize> { let n = type_about(id.data[0], 0); if n < 0 { None } else { Some(n as usize) } }
+#[rustc_intrinsic] pub const fn type_id_size_of(id: TypeId) -> Option<usize> { let n = type_about(id.data[0], 0); if n < 0 { None } else { Some(n as usize) } }
 #[rustc_intrinsic] pub const fn type_id_vtable(id: TypeId, of: TypeId) -> Option<ptr::DynMetadata<*const ()>> { let v = type_vtable(id.data[0], of.data[0]); if v.is_null() { None } else { Some(unsafe { cut(&v) }) } }
-#[rustc_intrinsic] pub const fn type_of(id: TypeId) -> Type {
+#[rustc_intrinsic] pub const fn type_id_type_of(id: TypeId) -> Type {
     let id = id.data[0];
     Type { kind: match type_about(id, 1) {
         0 => TypeKind::Tuple, 1 => TypeKind::Array, 2 => TypeKind::Slice, 4 => TypeKind::Struct, 5 => TypeKind::Enum, 6 => TypeKind::Union, 7 => TypeKind::Bool, 8 => TypeKind::Char,
@@ -364,18 +364,18 @@ wide! { i128 x y r (x ^ r) & (y ^ r) < 0, (x ^ y) & (x ^ r) < 0, if x == -1 { y 
 #[rustc_intrinsic] #[inline] pub const fn saturating_add<T: Copy>(a: T, b: T) -> T { Num::sadd(a, b) }
 #[rustc_intrinsic] #[inline] pub const fn saturating_sub<T: Copy>(a: T, b: T) -> T { Num::ssub(a, b) }
 
-// Numbers with a point.
+// Numbers with a point. Core has bodies for those that are generic; which of them are instructions, says `glob::INTRINSICS`.
 #[rustc_intrinsic] const fn sqrt<T>(x: T) -> T;
 #[rustc_intrinsic] const fn floor<T>(x: T) -> T;
 #[rustc_intrinsic] const fn ceil<T>(x: T) -> T;
 #[rustc_intrinsic] const fn trunc<T>(x: T) -> T;
 #[rustc_intrinsic] const fn round_ties_even<T>(x: T) -> T;
 #[rustc_intrinsic] const fn round<T>(x: T) -> T;
-macro_rules! floats { ($($n:ident $f:ident $t:ident)*) => { $( #[rustc_intrinsic] #[inline] pub const fn $n(x: $t) -> $t { $f(x) } )* } }
+macro_rules! floats { ($($n:ident $f:ident $t:ident)*) => { $( #[inline] pub const fn $n(x: $t) -> $t { $f(x) } )* } }
 floats! { sqrtf32 sqrt f32 sqrtf64 sqrt f64 floorf32 floor f32 floorf64 floor f64 ceilf32 ceil f32 ceilf64 ceil f64 truncf32 trunc f32 truncf64 trunc f64 round_ties_even_f32 round_ties_even f32 round_ties_even_f64 round_ties_even f64 roundf32 round f32 roundf64 round f64 }
-macro_rules! powi { ($n:ident $t:ident) => { #[rustc_intrinsic] pub fn $n(a: $t, x: i32) -> $t { let (mut a, mut b, mut r) = (a, x, 1.0); loop { if b & 1 != 0 { r *= a; } b /= 2; if b == 0 { break; } a *= a; } if x < 0 { 1.0 / r } else { r } } } }
+macro_rules! powi { ($n:ident $t:ident) => { pub fn $n(a: $t, x: i32) -> $t { let (mut a, mut b, mut r) = (a, x, 1.0); loop { if b & 1 != 0 { r *= a; } b /= 2; if b == 0 { break; } a *= a; } if x < 0 { 1.0 / r } else { r } } } }
 powi! { powif32 f32 } powi! { powif64 f64 }
-#[rustc_intrinsic] pub const fn fmaf32(a: f32, b: f32, c: f32) -> f32 {
+pub const fn fmaf32(a: f32, b: f32, c: f32) -> f32 {
     // The product is exact as `f64`; the sum gets an odd last bit if it is not, so that rounding it again is right.
     let (p, z) = (a as f64 * b as f64, c as f64);
     let s = p + z;
@@ -387,7 +387,7 @@ powi! { powif32 f32 } powi! { powif64 f64 }
 /// The digits of a number that is not 0, as 53 bits, and what the last one counts.
 const fn digits(x: f64) -> (u64, i32) { let b = x.to_bits(); let (m, e) = (b & (1 << 52) - 1, (b >> 52 & 2047) as i32); if e != 0 { (m | 1 << 52, e - 1075) } else { let n = ctlz(m) - 11; (m << n, -1074 - n as i32) } }
 const fn sticky(x: u128, n: i32) -> u128 { if n == 0 { x } else if n > 127 { (x != 0) as u128 } else { x >> n | (x << 128 - n != 0) as u128 } }
-#[rustc_intrinsic] pub const fn fmaf64(a: f64, b: f64, c: f64) -> f64 {
+pub const fn fmaf64(a: f64, b: f64, c: f64) -> f64 {
     if !a.is_finite() || !b.is_finite() || a == 0.0 || b == 0.0 { return a * b + c; }
     if !c.is_finite() { return c + c; }
     if c == 0.0 { return a * b; }
@@ -418,9 +418,15 @@ macro_rules! soft { ($($n:ident $s:ident ($($a:ident: $t:ident)*) $r:ident)*) =>
     // Those out of range get as near as they can, NaN is 0.
     macro_rules! ints { ($($n:ident $t:ident)*) => { $( const fn $n(a: f128) -> $t { let v = q2i128(a); if v < $t::MIN as i128 { $t::MIN } else if v > $t::MAX as i128 { $t::MAX } else { v as $t } } )* } }
     ints! { q2i8 i8 q2i16 i16 q2i32 i32 q2i64 i64 q2isize isize q2u8 u8 q2u16 u16 q2u32 u32 q2u64 u64 q2usize usize }
-floats! { floorf128 qfloor f128 ceilf128 qceil f128 truncf128 qtrunc f128 round_ties_even_f128 qeven f128 roundf128 qround f128 }
-#[rustc_intrinsic] pub fn sqrtf128(x: f128) -> f128 { qsqrt(x) } #[rustc_intrinsic] pub const fn fmaf128(a: f128, b: f128, c: f128) -> f128 { qfma(a, b, c) }
 powi! { powif128 f128 }
+trait Fused: Copy { fn fma(a: Self, b: Self, c: Self) -> Self; fn powi(a: Self, x: i32) -> Self; }
+impl<T: Copy> Fused for T { default fn fma(a: T, b: T, c: T) -> T { stop() } default fn powi(a: T, x: i32) -> T { stop() } }
+impl Fused for f16 { fn fma(a: f16, b: f16, c: f16) -> f16 { fmaf64(a as f64, b as f64, c as f64) as f16 } fn powi(a: f16, x: i32) -> f16 { powif32(a as f32, x) as f16 } }
+impl Fused for f32 { #[inline] fn fma(a: f32, b: f32, c: f32) -> f32 { fmaf32(a, b, c) } fn powi(a: f32, x: i32) -> f32 { powif32(a, x) } }
+impl Fused for f64 { #[inline] fn fma(a: f64, b: f64, c: f64) -> f64 { fmaf64(a, b, c) } fn powi(a: f64, x: i32) -> f64 { powif64(a, x) } }
+impl Fused for f128 { fn fma(a: f128, b: f128, c: f128) -> f128 { qfma(a, b, c) } fn powi(a: f128, x: i32) -> f128 { powif128(a, x) } }
+#[rustc_intrinsic] #[inline] pub const fn fma<T: Copy>(a: T, b: T, c: T) -> T { Fused::fma(a, b, c) }
+#[rustc_intrinsic] pub fn powi<T: Copy>(a: T, x: i32) -> T { Fused::powi(a, x) }
 trait Real: Copy { fn add(a: Self, b: Self) -> Self; fn sub(a: Self, b: Self) -> Self; fn mul(a: Self, b: Self) -> Self; fn div(a: Self, b: Self) -> Self; fn rem(a: Self, b: Self) -> Self; fn to<I: Copy>(a: Self) -> I; }
 impl<T: Copy> Real for T { default fn add(a: T, b: T) -> T { stop() } default fn sub(a: T, b: T) -> T { stop() } default fn mul(a: T, b: T) -> T { stop() } default fn div(a: T, b: T) -> T { stop() } default fn rem(a: T, b: T) -> T { stop() } default fn to<I: Copy>(a: T) -> I { stop() } }
 /// To an integer of type `Self`.

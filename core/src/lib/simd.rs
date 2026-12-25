@@ -2,7 +2,7 @@
 // A lane is an `i128` or an `f64` here, which hold every value that one can have. Slow; what programs use becomes an instruction instead, see simd.md.
 mod simd_ {
 #![allow(warnings)]
-use super::intrinsics_::{cos, exp, exp2, log, log10, log2, sin, stop};
+use super::intrinsics_::{ceilf64, cos, exp, exp2, floorf64, fmaf32, fmaf64, log, log10, log2, roundf64, round_ties_even_f64, sin, sqrtf64, stop, truncf64};
 use crate::{intrinsics::{*, simd::SimdAlign}, mem::MaybeUninit as MU, ptr::null};
 
 /// What the lanes of a vector are, or a number: log2 of the size, 4 if it has a sign, 8 if it has a point; 256 times how many there are; 2^32 times the size of what pointers point to.

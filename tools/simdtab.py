@@ -8,6 +8,7 @@ Operands: v the next of v0, v1, ..; x the next of x16, x17; p a pointer, in x16;
 n a number that must be 0; i0..: a number at that bit; B, H, S, D the number of a lane, for ld1 and others; _ nothing. Result: v what is in v0; x in x16; 2 to 4: as many registers from v0 on; - none.
 """
 import re, os, subprocess, tempfile, collections
+import rustversion  # rustc of the version that we follow
 CORE = subprocess.check_output(['rustc', '--print', 'sysroot'], text=True).strip() + '/lib/rustlib/src/rust/library/stdarch/crates/core_arch/src'
 names = {}
 for d in ('aarch64', 'arm_shared'):
@@ -125,7 +126,10 @@ one = lambda op: lambda t: f'{op} {T(t)}, {T(t)}'
 flip = lambda op: lambda t: f'{op} {T(t)}, {T(t, 1)}, {T(t)}'
 no64 = [t for t in INT if t[1] != 64]; S = [t for t in INT if t[0] == 'i']; U = [t for t in INT if t[0] == 'u']
 each('simd_add', 'vv>v', INT, two('add')); each('simd_sub', 'vv>v', INT, two('sub')); each('simd_mul', 'vv>v', no64, two('mul')); each('simd_neg', 'v>v', INT, one('neg'))
-for n, o in dict(add='fadd', sub='fsub', mul='fmul', div='fdiv', minimum_number_nsz='fminnm', maximum_number_nsz='fmaxnm').items(): each('simd_' + n, 'vv>v', FLT, two(o))
+for n, o in dict(add='fadd', sub='fsub', mul='fmul', div='fdiv').items(): each('simd_' + n, 'vv>v', FLT, two(o))
+# With a signalling NaN the instruction gives NaN and not the other operand: so both are made quiet first.
+quiet = lambda op: lambda t: f'{op} {T(t, 1)}, {T(t, 1)}, {T(t, 1)}; {op} {T(t)}, {T(t)}, {T(t)}; ' + two(op)(t)
+each('simd_minimum_number_nsz', 'vv>v', FLT, quiet('fminnm')); each('simd_maximum_number_nsz', 'vv>v', FLT, quiet('fmaxnm'))
 for n, o in dict(neg='fneg', fabs='fabs', fsqrt='fsqrt', ceil='frintp', floor='frintm', trunc='frintz', round='frinta', round_ties_even='frintn').items(): each('simd_' + n, 'v>v', FLT, one(o))
 for n, o in {'and': 'and', 'or': 'orr', 'xor': 'eor'}.items(): each('simd_' + n, 'vv>v', INT, lambda t: f'{o} {bytes_of(t, 0)}, {bytes_of(t, 0)}, {bytes_of(t, 1)}')
 for n in ('add', 'sub'): each(f'simd_saturating_{n}', 'vv>v', S, two('sq' + n)); each(f'simd_saturating_{n}', 'vv>v', U, two('uq' + n))

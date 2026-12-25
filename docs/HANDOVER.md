@@ -58,8 +58,9 @@ of the log and into the baselines (`rules3`): raise it with each change of the r
 - 2026-12-23: **work on autonomously** (add features, review, test, fix, extend the benchmarks) until the user says otherwise.
   - Speed: may regress more than 5%. With the whole language in, up to 30%, even 50% if needed, against the baseline (b2e0b12: `k100`, `m1`), above all with
     borrow checking on. That is room for features, not a reason to stop measuring.
-  - Where the spec is unclear, rustc 1.100.1 decides, in all things (the user, 2026-12-24): the installed rustc, its source and its tests. The checkout `~/3rdparty/rust` is read-only for us
-    and stands at a 1.103 development version, so read the source with `git -C ~/3rdparty/rust show 1.100.1:PATH`; the tests come from `tools/rusttests.py` (tools/upstream_leaf.sh
+  - Where the spec is unclear, one version of rustc decides, in all things (the user, 2026-12-24): its compiler, its source and its tests. Which one stands in the first line of core/src/lib/std.patch and nowhere else
+    (`tools/rustversion.py` prints it; 1.101.0 since 2026-12-25); scripts that call rustc ask rustup for it by number. The next one: `tools/newrust.py VERSION`, docs/design/shipping-std.md. The checkout `~/3rdparty/rust` is read-only for us
+    and stands at a 1.103 development version, so read the source with `git -C CHECKOUT show VERSION:PATH`, where CHECKOUT is that or target/rust-VERSION.git; the tests come from `tools/rusttests.py` (tools/upstream_leaf.sh
     takes them by itself; `RUST_TESTS=TAG` for another version). What only a newer rustc accepts we do not accept.
   - Goal: pass more or less all relevant upstream tests: `tests/ui` and the library tests of rustc, tests of gccrs and other ports.
   - The borrow checker was to come late, as it changes nothing in what a program does. Since 24 Dec 2026 it is being built: moves, initialisation and mutability first, then lifetimes in types (docs/research/borrowck.md; strategy and measurements on branch borrowck-research, which the user sees before any of it is built), then rustc's NLL. It can be turned off. Porting, vendoring or using rustc's is fine. Leave it out of benchmarks for now.

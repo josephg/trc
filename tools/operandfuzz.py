@@ -4,6 +4,7 @@ Program number i is one of the forms below with one of the types, without a gene
 them: -s 0 -n 3300. What rustc does not take is `rejected`."""
 import argparse, os, random, re, subprocess, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 ap = argparse.ArgumentParser(description=__doc__); ap.add_argument('--cc', required=True); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=0); ap.add_argument('-j', type=int, default=4)
 ap.add_argument('--flags', default=''); ap.add_argument('--keep'); a = ap.parse_args()
 pre='''#![allow(warnings)]
