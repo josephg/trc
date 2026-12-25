@@ -1876,7 +1876,7 @@ impl G {
         let tr = self.atys[it as usize].tr;
         if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
         if let Some(t) = self.body_gives(it, a) { return Some(t); }
-        if let Some(t) = self.opaque_says(it, a) { return Some(t); }
+        if let Some(t) = self.opaque_says(it, a).or_else(|| self.item_gives(it, a)) { return Some(t); }
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
@@ -2118,7 +2118,7 @@ impl G {
             Tk::Proj(it, whole) => {
                 if self.item_says(it, whole, tr, t) { return 2; }
                 // What bounds say that it is, or a type in it: `S: Service<R, Future = F>` with `F: Send`.
-                let said = self.told_by_items(self.told(t, env));
+                let said = self.told_by_items(self.led_in(t, env, 0));
                 if said != t { return self.auto(tr, said, env, caps, seen); }
                 if let Some(t) = self.type_by_impl(it, whole, env, 1) { return self.auto(tr, t, env, caps, seen); }
                 // Of one that names an opaque type, once it is known what that is.
