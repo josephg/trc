@@ -12,7 +12,7 @@ The steps:
   news       docs/rust/VERSION.md: notes of the release to tick off, features and tests that are new. It is not written again
   patch      core/src/lib/std.patch moves to the new text; what does not fit is shown, and in target/newrust/VERSION/misfits.txt.
              Its first line says from then on which version derust is
-  tables     core/src/features.txt and langitems.txt, by tools/features.py
+  tables     core/src/features.txt, langitems.txt and intrinsics.txt, by tools/features.py
   library    core/src/lib/std.z, by tools/stdpack.py: the compiler has to take the new library for that
   program    a program with the new library runs
 """
@@ -351,10 +351,21 @@ def build():
         stop("the compiler does not compile")
 
 
+def new_intrinsics():
+    """The names in intrinsics.txt that are not in that of HEAD, and that no file of ours has."""
+    names = lambda text: {name for line in text.splitlines() for name in line.split()[1:]}
+    before = names(output("git", "-C", ROOT, "show", "HEAD:core/src/intrinsics.txt"))
+    ours = [ROOT / "core/src" / file for file in ("lib/intrins.rs", "lib/simd.rs", "glob.rs")]
+    known = set(re.findall(r"\w+", "".join(file.read_text() for file in ours)))
+    return sorted(names((ROOT / "core/src/intrinsics.txt").read_text()) - before - known)
+
+
 def make_tables(version):
     print(output(sys.executable, ROOT / "tools/features.py", version).strip())
-    changed = output("git", "-C", ROOT, "diff", "--stat", "HEAD", "--", "core/src/features.txt", "core/src/langitems.txt").strip()
+    changed = output("git", "-C", ROOT, "diff", "--stat", "HEAD", "--", "core/src/features.txt", "core/src/langitems.txt", "core/src/intrinsics.txt").strip()
     step("tables", changed.replace("\n", "\n" + " " * 11) or "as before")
+    if new := new_intrinsics():
+        print(f"           new intrinsics; those without a body in core/src/intrinsics need one in core/src/lib/intrins.rs: {' '.join(new)}")
 
 
 def pack_library(version, source):
@@ -378,13 +389,26 @@ def packed_is(source):
     return all(same(path, text) for path, text in texts.items())
 
 
+# Uses what the compiler itself calls in the library: format_args!, derives, a table of fields.
+SMALL_PROGRAM = """
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+struct Few { a: u8, b: Option<String> }
+#[derive(Debug, Default)]
+struct Many { a: u8, b: u8, c: u8, d: u8, e: u8, f: Few }
+fn main() { println!("{:?} {:?}", "a b".split(' ').collect::<Vec<_>>(), Many::default()); }
+"""
+IT_SAYS = '["a", "b"] Many { a: 0, b: 0, c: 0, d: 0, e: 0, f: Few { a: 0, b: None } }'
+
+
 def run_program(version):
     with tempfile.TemporaryDirectory() as folder:
         program = pathlib.Path(folder) / "a.rs"
-        program.write_text('fn main() { println!("{:?}", "a b".split(\' \').collect::<Vec<_>>()); }\n')
-        subprocess.run([COMPILER, program, "-o", program.with_suffix("")], check=True)
+        program.write_text(SMALL_PROGRAM)
+        done = subprocess.run([COMPILER, program, "-o", program.with_suffix("")], stderr=subprocess.PIPE, text=True)
+        if done.returncode:
+            stop(f"a small program does not compile:\n{done.stderr[-2000:]}\nPerhaps the compiler calls an fn of the library that has changed (core_def in core/src/fmtc.rs, langitems.txt).")
         said = output(program.with_suffix("")).strip()
-    if said != '["a", "b"]':
+    if said != IT_SAYS:
         stop(f"a small program says {said!r}")
     step("program", output(COMPILER, "-V").strip())
 

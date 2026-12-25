@@ -93,7 +93,7 @@ fn harmless(o: &Opts) {
     }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
-const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-debuginfo control-flow-guard debug-assertions debuginfo default-linker-libraries dlltool dwarf-version embed-bitcode \
+const CODEGEN: &str = "borrowck opt ar code-model codegen-units collapse-macro-debuginfo control-flow-guard debug-assertions debuginfo default-linker-libraries dlltool dwarf-version embed-bitcode embed-metadata \
     extra-filename force-frame-pointers force-unwind-tables incremental inline-threshold instrument-coverage jump-tables link-arg link-args link-dead-code link-self-contained linker \
     linker-features linker-flavor linker-plugin-lto llvm-args lto metadata no-prepopulate-passes no-redzone no-stack-check no-vectorize-loops no-vectorize-slp opt-level overflow-checks panic \
     passes prefer-dynamic profile-generate profile-sample-use profile-use relocation-model relro-level remark rpath save-temps soft-float split-debuginfo strip symbol-mangling-version \

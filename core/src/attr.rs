@@ -170,7 +170,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         // The checks of `assert_unsafe_precondition!`: taken in they would leave no room for what they guard.
         "rustc_no_mir_inline" => { g.needs(p, crate::mac::RUSTC); if *r & HELPER == 0 { *r |= NEVER; } }
         "track_caller" => *r |= TRACK,
-        "target_feature" => { *r |= FEAT; if g.tok(p + 1) & 63 == k::LP { crate::features::check(g, p, end); } if !lib { not_always(g, p, end); } }
+        "target_feature" => { *r |= FEAT; if g.tok(p + 1) & 63 == k::LP { crate::features::check(g, p, end); } }
         "global_allocator" => *r |= GALLOC,
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(default_at(g, p), "multiple declared defaults: multiple `#[default]` attributes"); } *r |= DEFAULT; }
@@ -411,16 +411,6 @@ pub fn before(g: &G, p: u32, f: impl Fn(u32)) {
         while d > 0 { b -= 1; match g.tok(b) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } }
         f(b + 1);
     }
-}
-/// `#[target_feature]` does not go with `#[inline(always)]`, on either side.
-#[cold]
-fn not_always(g: &G, p: u32, end: u32) {
-    let f = |q: u32| if g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "inline" && g.tok(q + 1) & 63 == k::LP && g.tok(q + 2) & 63 == k::IDENT && g.name(g.tok(q + 2) >> 6) == "always" && !g.mac.named.lock().unwrap().iter().any(|n| g.name(*n) == "target_feature_inline_always") { fail(q, "cannot use `#[inline(always)]` with `#[target_feature]`"); };
-    before(g, p, f);
-    // It may be the last in a `cfg_attr`.
-    let mut q = end;
-    while matches!(g.tok(q) & 63, k::RP | k::RB) { q += 1; }
-    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { f(q + 2); q += 2 + (g.tok(q + 1) >> 6); }
 }
 /// `#[unsafe(naked)]`: is there only a `naked_asm!` in the fn behind it?
 #[cold]

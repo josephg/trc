@@ -371,6 +371,8 @@ pub struct Fx<'g> {
     granting: bool,
     supq: u32,
     scand: u32,
+    /// The list of type parameters whose default is read, and a name: `scan` looks only at bounds of that. 0: none.
+    dfl: (u32, u32),
     /// Const parameters whose types are being read, by their names' tokens.
     pub(super) cparq: Vec<u32>,
     spec: bool, // only trying: associated types that cannot be told become new variables
@@ -504,7 +506,7 @@ impl<'g> Fx<'g> {
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], odds: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
-            inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, cparq: vec![], spec: false,
+            inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, granting: false, supq: 0, scand: 0, dfl: (0, 0), cparq: vec![], spec: false,
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, loose: (0, vec![]), behind: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), rlx_read: Default::default(), szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
@@ -1331,6 +1333,7 @@ impl<'g> Fx<'g> {
     fn assoc_ty(&mut self, ty: Ty, sym: u32, kwself: bool, tk: u32) -> Ty {
         let ty = self.sh(ty);
         let mut l: Vec<(u32, Ty)> = vec![];
+        if self.dfl.0 != 0 { self.in_default(ty, sym, tk, &mut l); }
         if kwself && self.own != NONE {
             l.extend(self.sup_type(Bound { tr: self.own, args: self.owna }, sym));
             if !l.is_empty() { if let Some(a) = self.adt_of(ty).filter(|a| self.g.adts[*a as usize].kind == 3) { if dk(self.g.names.get(TYOWN | self.g.adts[a as usize].ty, sym).val) == d::VARIANT { denied::found(self.g, tk, crate::lint::l::ambiguous_associated_items, "ambiguous associated item: a variant has this name too"); } } }
@@ -1341,9 +1344,21 @@ impl<'g> Fx<'g> {
         l.sort_unstable(); l.dedup();
         match l[..] { [(it, a)] => { let a = self.own_args(it, a, tk); self.proj(it, a, tk) } [] => fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.tn(ty))), _ => fail(tk, format!("ambiguous associated type `{}` in bounds of `{}`", self.g.name(sym), self.tn(ty))) }
     }
+    /// `T::sym` in the default of a type parameter: `T` stands for `ty` already, but its bounds are those in the list that the default is in, or in the `where` behind that.
+    #[cold]
+    fn in_default(&mut self, ty: Ty, sym: u32, tk: u32, l: &mut Vec<(u32, Ty)>) {
+        let (g, (gt, _)) = (self.g, self.dfl);
+        let end = g.skip_angles(gt);
+        if !(gt..end).contains(&tk) || g.tok(tk - 1) != k::PATH || g.tok(tk - 2) & 63 != k::IDENT { return; }
+        let wh = if g.tok(end) & 63 == k::LP { end } else { g.find_where(end) };
+        let save = (self.trown, self.kb, self.supq, self.pl, self.wh, self.gat, self.dfl);
+        (self.trown, self.kb, self.supq, self.pl, self.wh, self.gat, self.dfl) = (NONE, (0, 0), 0, gt, wh, 0, (0, g.tok(tk - 2) >> 6));
+        self.scan(ty, sym, l);
+        (self.trown, self.kb, self.supq, self.pl, self.wh, self.gat, self.dfl) = save;
+    }
     /// Finds associated type `sym` of parameter `ty` through bounds that may not have been read yet.
     fn scan(&mut self, ty: Ty, sym: u32, l: &mut Vec<(u32, Ty)>) {
-        let g = self.g;
+        let (g, only) = (self.g, std::mem::take(&mut self.dfl.1));
         if self.trown != NONE && ty == t::PARAM0 { let args = self.identity(self.trown); let e = g.names.get(TROWN | self.trown, sym).ty; if e != 0 { l.push((di(e) as u32, args)); } else if g.traits[self.trown as usize].state == 2 { l.extend(self.sup_type(Bound { tr: self.trown, args }, sym)); } }
         for b in g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize) { if b.tr & BIND == 0 && g.trargs(b.tr, &b.args)[0] == ty { l.extend(self.sup_type(*b, sym)); } }
         let save = (self.p, self.half, self.halfo, std::mem::take(&mut self.binds));
@@ -1360,7 +1375,7 @@ impl<'g> Fx<'g> {
             while q < end {
                 q += first as u32;
                 let t = g.tok(q);
-                if first && matches!(t & 63, k::IDENT | k::KW) && g.tok(q + 1) == k::COLON && self.psc.iter().rev().find(|x| x.0 == t >> 6).map(|x| x.1) == Some(ty) { self.scan_bounds(q + 2, ty, sym, l); }
+                if first && matches!(t & 63, k::IDENT | k::KW) && g.tok(q + 1) == k::COLON && (only == 0 || only == t >> 6) && self.psc.iter().rev().find(|x| x.0 == t >> 6).map(|x| x.1) == Some(ty) { self.scan_bounds(q + 2, ty, sym, l); }
                 first = false;
                 match t & 63 { k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::LC if end != u32::MAX => q += t >> 6, k::COMMA if d == 0 => { first = true; continue; } k::LC | k::SEMI | k::EOF => break, _ => {} }
                 if d < 0 { break; }
@@ -3154,7 +3169,9 @@ impl<'g> Fx<'g> {
         let psc = std::mem::replace(&mut self.psc, psc);
         let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
         (self.module, self.self_ty, self.half, self.halfo) = (module, NONE, false, false);
+        let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
         while l.len() < names.len() && vals[l.len()] != 0 { self.p = vals[l.len()]; let (n, c) = names[l.len()]; let i = l.len(); let t = if c { self.carg_as(|f| f.cpars(all, module).get(i).copied().filter(|t| *t != 0).unwrap_or(NONE)) } else { self.ty_unsized() }; self.psc.push((n, t, c as Ty)); l.push(t); }
+        self.dfl = dfl;
         (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
         self.psc = psc;
     }
