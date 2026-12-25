@@ -1347,7 +1347,12 @@ impl Vm<'_> {
         let heap = self.mem.get(i).map_or(0, |m| m.heap);
         if heap == 1 { self.bad("encountered `const_allocate` pointer in the final value that was not made global"); }
         let cst = cst || heap == 2;
-        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] { fail(self.tk, "encountered a dangling reference in a constant"); }
+        if i >= self.mem.len() || heap == 3 || heap == 0 && i != 0 && self.gone[i] {
+            // `&x };` at its end: rustc's borrow checker names that reference.
+            let (g, q) = (self.g, self.tok());
+            let own = g.tok(q) == k::AND && g.tok(q + 2) == k::RC && g.tok(q + 3) == k::SEMI;
+            fail(if own { q } else { self.tk }, "encountered a dangling reference in a constant");
+        }
         if self.mem[i].id != 0 { return self.mem[i].id; }
         let rel = std::mem::take(&mut self.mem[i].relocs);
         let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { self.publish(c.obj as usize - 1, false, NONE) }, c.v as u32)).collect();
