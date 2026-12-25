@@ -1438,6 +1438,7 @@ impl G {
         match self.tys[t as usize] {
             Tk::Array(e, n) => n == 0 || self.flat(e),
             Tk::Struct(a) | Tk::Enum(a) if self.adts[a as usize].derive & 3 == 3 => true, // as rustc's `derive` does it
+            Tk::App(..) if self.by_hand(CLONE, t) => false,
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> CLONE & 1 == 0 => self.adts[a as usize].derive >> (HAND + CLONE) & 1 == 0,
             _ => self.clone_fields(t).is_empty(),
         }
@@ -1777,7 +1778,7 @@ impl G {
     }
     /// The associated type `it` of `a`, which has parameters in it, if the only impl that fits gives it.
     #[cold]
-    fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
+    pub fn type_by_impl(&self, it: u32, a: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
         // An opaque type is no associated one.
         if self.opaque(it) { return None; }
         let tr = self.atys[it as usize].tr;
@@ -1855,7 +1856,10 @@ impl G {
         r >> tr & 1 != 0
     }
     /// Does an impl say if `t` has `Copy` or `Clone`?
-    pub fn by_hand(&self, tr: u32, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.derive >> (HAND + tr) & 1 != 0) }
+    pub fn by_hand(&self, tr: u32, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.derive >> (HAND + tr) & 1 != 0 && (a.derive >> tr & 1 == 0 || self.odd_arg(t))) }
+    /// Has `t` an argument without a size? `derive` says nothing of such a type, so an impl may.
+    #[cold]
+    pub fn odd_arg(&self, t: Ty) -> bool { let Tk::App(_, a, n) = self.tys[t as usize] else { return false }; self.tylist.slice(a as usize, n as usize).iter().any(|x| *x == t::STR || mods(*x) == 0 && matches!(self.tys[*x as usize], Tk::Slice(_) | Tk::Dyn(..))) }
     /// Does concrete type `t`, a struct or enum, have `tr` by `derive`?
     fn derived(&self, tr: u32, t: Ty) -> bool { self.adt(t).unwrap().derive >> tr & 1 != 0 && if let Tk::App(_, a, n) = self.tys[t as usize] { self.tylist.slice(a as usize, n as usize).iter().all(|x| self.builtin(tr, *x)) } else { true } }
     /// `t` with the associated types replaced that `env` tells: `S::Stack: List<Item = u8>`.

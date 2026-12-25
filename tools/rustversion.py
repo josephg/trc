@@ -28,13 +28,13 @@ def toolchain(version):
 
 
 def ask_by_number():
-    """From here on `rustc` is VERSION, for this process and those it starts."""
+    """From here on `rustc` is VERSION, for this process and those it starts, and rustup fetches nothing."""
+    os.environ["RUSTUP_AUTO_INSTALL"] = "0"
     if "RUSTUP_TOOLCHAIN" in os.environ:
         return
-    if toolchain(VERSION):
-        os.environ["RUSTUP_TOOLCHAIN"] = VERSION
-    else:
-        print(f"rustversion.py: rustc {VERSION} is not installed, the default of this machine stands in", file=sys.stderr)
+    if not toolchain(VERSION):
+        sys.exit(f"rustversion.py: derust follows rustc {VERSION}, which is not installed here (set RUSTUP_TOOLCHAIN to compare with another one)")
+    os.environ["RUSTUP_TOOLCHAIN"] = VERSION
 
 
 if __name__ == "__main__":

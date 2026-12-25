@@ -43,7 +43,7 @@ def one(seed):
     o.append('fn main() { let mut i = 0; while i < F32.len() { hex(unsafe { *(&F32[i] as *const f32 as *const u32) } as u64); i += 1; } i = 0; while i < F64.len() { hex(unsafe { *(&F64[i] as *const f64 as *const u64) }); i += 1; } }')
     f = f'{D}/{seed}'; open(f + '.rs', 'w').write('\n'.join(o))
     def run(*c): return subprocess.run(['sh', '-c', 'ulimit -t 20; exec "$@"', 'sh', *c], capture_output=True, text=True, timeout=60)
-    p, q = run('rustc', '-A', 'warnings', '-A', 'overflowing_literals', f + '.rs', '-o', f + '.r'), run(a.cc, f + '.rs', '-o', f + '.d')
+    p, q = run('rustc', '-A', 'warnings', '-A', 'overflowing_literals', f + '.rs', '-o', f + '.r'), run(a.cc, '-A', 'overflowing_literals', f + '.rs', '-o', f + '.d')
     if p.returncode or q.returncode: return f'seed {seed}: rustc {p.returncode} {p.stderr[:300]}, {q.returncode} {q.stderr[:300]}'
     x, y = run(f + '.r').stdout.split(), run(f + '.d').stdout.split()
     s = [t for w in (32, 64) for q, t in l if q == w]

@@ -240,7 +240,8 @@ impl Fx<'_> {
         // Items and variables of its own may have the same names.
         let own = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::IMPL, s::CONST, s::STATIC, s::USE, s::MOD, s::LET, s::MATCH];
         let l = q + 1..self.p;
-        if l.clone().any(|i| { let t = self.g.tok(i); matches!(t & 63, k::MACID | k::NTO) || matches!(t, k::OR | k::OROR) || own.iter().any(|x| t == kw(*x)) }) { return; }
+        let names = l.clone().any(|i| { let t = self.g.tok(i); t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6) });
+        if l.clone().any(|i| { let t = self.g.tok(i); matches!(t & 63, k::MACID | k::NTO) || names && (matches!(t, k::OR | k::OROR) || own.iter().any(|x| t == kw(*x))) }) { return; }
         for i in l {
             let t = self.g.tok(i);
             if t & 63 != k::IDENT || !self.psc.iter().any(|x| x.0 == t >> 6) || i == q + 1 && i + 1 == self.p { continue; }
