@@ -4145,7 +4145,7 @@ impl<'g> Fx<'g> {
                 let mut r = E::new(self.ptr_to(self.sh(e.ty()), if raw { if m { CPTR + 1 } else { CPTR } } else { kd }), v);
                 if self.tl_on {
                     self.tl.point(if raw { NONE } else { n }, amp, r.ty());
-                    if DR && !raw && !ext && !(m && self.g.tok(q) & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB) { self.tl.passing(n); }
+                    if DR && !raw && !ext && self.tl.passes(n) && !self.lasting(q, m) { self.tl.passing(n); }
                 }
                 if t == k::ANDAND { let v = self.addr_of(r); r = E::new(self.ptr_to(r.ty(), REF), v); }
                 r

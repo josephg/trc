@@ -299,8 +299,12 @@ impl Trail {
     pub fn keep(&mut self, n: u32) { for i in n..self.nodes.len() as u32 { if matches!(self.nodes[i as usize].el, El::Var(_)) { self.kept.push(i); } } }
     /// A pointer was made to the place `n`: if that is in a value without a name, this ends with the statement.
     pub fn passing(&mut self, n: u32) {
-        let Some(root) = self.nodes.get(n as usize).map(|x| x.root) else { return };
-        if self.is_temp(root) && self.quiet == 0 && !self.brief.contains(&root) && !self.kept.contains(&root) { self.brief.push(root); }
+        if self.passes(n) { self.brief.push(self.nodes[n as usize].root); }
+    }
+    /// Is `n` in a value without a name of which nobody has said yet when it ends?
+    pub fn passes(&self, n: u32) -> bool {
+        let Some(root) = self.nodes.get(n as usize).map(|x| x.root) else { return false };
+        self.is_temp(root) && self.quiet == 0 && !self.brief.contains(&root) && !self.kept.contains(&root)
     }
     /// The statement at `tk` ends, before which there were `from` of them.
     #[inline]
@@ -520,7 +524,7 @@ impl Fx<'_> {
     pub(super) fn tl_coerce(&mut self, w: Ty) {
         if w == NONE || mods(w) == 0 { return; }
         let k = self.der(w).0;
-        let Some(p) = self.tl.pend else { return if k > MUTREF { self.tl_raw() } };
+        let Some(p) = self.tl.pend else { return if k > MUTREF { self.tl_raw() } else { self.tl_behind(w) } };
         let t = self.sh(p.ty);
         if mods(t) == 0 || self.der(t).0 != MUTREF { return if k > MUTREF { self.tl.flush(); self.tl_raw() } }
         let m = matches!(k, MUTREF | MPTR);
@@ -535,6 +539,17 @@ impl Fx<'_> {
             x = self.sh(x);
         }
         self.tl_relent(m, k > MUTREF);
+    }
+    /// The value read last, a pointer to a pointer, becomes one of type `w` to what is behind that.
+    fn tl_behind(&mut self, w: Ty) {
+        let Some(v) = self.tl.nodes.get(self.tl.val as usize).map(|n| self.sh(n.ty)) else { return };
+        if v == NONE || mods(v) == 0 || self.der(v).0 > MUTREF { return; }
+        let (m, to) = (self.der(w).0 == MUTREF, self.der(w).1);
+        let (from, to) = (self.der(v).1, self.sh(to));
+        let from = self.sh(from);
+        if from == to || mods(from) == 0 || self.derefs_to(from, to).is_none() { return; }
+        self.tl_way(v, to);
+        self.tl_relent(m, false);
     }
     /// The value read last becomes a raw pointer: what it points to may end now.
     fn tl_raw(&mut self) {
