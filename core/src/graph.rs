@@ -249,7 +249,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             self.nodes[i].way = if x.par == NONE { if matches!(x.el, El::Static | El::Frozen(_)) { 0 } else { MINE } } else { self.way(x) };
             self.parts |= matches!(x.el, El::At(_) | El::Rest(_));
         }
-        for n in &self.fx.tl.brief { self.nodes[*n as usize].way |= BRIEF; }
+        for n in &self.fx.tl.brief { self.nodes[*n as usize].way |= PASSING; }
     }
     /// `Place::way` of `x`. What it is in comes before it.
     fn way(&self, x: Place) -> u8 {
@@ -354,6 +354,11 @@ impl<'a, 'g> Maker<'a, 'g> {
         if all { for i in (0..self.brief.len()).rev() { let x = self.brief[i]; self.push(tk, Do::Dead, x); } }
         for i in (n..self.scope.len()).rev() { let x = self.scope[i]; if (all || !self.fx.tl.kept.contains(&x)) && !self.fx.tl.forever.contains(&x) { self.push(tk, Do::Dead, x); } }
     }
+    /// The place `n` is in a value: one that ends with its statement?
+    fn begins(&mut self, n: u32) {
+        let x = self.root(n);
+        if self.nodes[x as usize].way & PASSING != 0 && !self.brief.contains(&x) { self.brief.push(x); }
+    }
     /// The values number `from` to `to` of `Trail::brief` end, the last one first.
     fn brief_ends(&mut self, tk: u32, from: u32, to: u32) {
         for i in (from..to).rev() {
@@ -363,7 +368,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         }
     }
     fn push(&mut self, tk: u32, what: Do, node: u32) {
-        if self.notes && matches!(what, Do::Let | Do::Live) && self.nodes[node as usize].par == NONE && self.nodes[node as usize].way & BRIEF == 0 && !self.scope.contains(&node) { self.scope.push(node); }
+        if self.notes && matches!(what, Do::Let | Do::Live) && self.nodes[node as usize].par == NONE && self.nodes[node as usize].way & PASSING == 0 && !self.scope.contains(&node) { self.scope.push(node); }
         if !self.dead { self.gr.sts.push(St { tk, what, node, clo: false, two: false }); }
     }
     /// If `n` is in a union, that: what moves out of a field, or is put there, counts for all of it.
@@ -527,7 +532,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::Scrut => {
                 let el = self.nodes[self.nodes[n as usize].root as usize].el;
                 self.met = NONE;
-                if el == El::Value { self.push(tk, Do::Let, self.nodes[n as usize].root); }
+                if el == El::Value { self.push(tk, Do::Let, self.nodes[n as usize].root); if self.notes { self.begins(n); } }
                 self.before = self.cur;
                 self.next();
                 self.pattern();
@@ -684,8 +689,9 @@ impl<'a, 'g> Maker<'a, 'g> {
                 if self.notes { self.push(tk, Do::Note, i); }
             }
             K::Give | K::Lend | K::Call | K::Told | K::Item => if self.notes {
-                if e.k == K::Lend { let x = self.root(e.ty); if self.nodes[x as usize].way & BRIEF != 0 && !self.brief.contains(&x) { self.brief.push(x); } }
-                self.push(tk, Do::Note, i); },
+                if e.k == K::Lend { self.begins(e.ty); }
+                self.push(tk, Do::Note, i);
+            },
             K::Nothing => {}
         }
     }

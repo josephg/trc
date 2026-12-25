@@ -320,7 +320,7 @@ impl Maker<'_, '_> {
     /// The borrow `l`, whose pointer has the lifetime `region`, is still in use when its variable is gone: where that is an error, and which.
     fn outlived(&self, s: &Lives, gr: &Graph, l: &Loaned, region: u32) -> (u32, String) {
         let (at, root) = (self.fx.tl.l[l.ev as usize], self.root(l.of));
-        let brief = self.nodes[root as usize].way & BRIEF != 0;
+        let brief = self.nodes[root as usize].way & PASSING != 0;
         let kind = if self.fx.tl.params.iter().any(|p| self.root(p.1) == root) { "function parameter" } else { "local variable" };
         let name = self.name_of(root);
         let whose = if brief { "temporary value".to_string() } else { format!("{kind} `{name}`") };

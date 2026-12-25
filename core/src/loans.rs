@@ -253,7 +253,7 @@ impl Maker<'_, '_> {
         borrows.retain_mut(|b| {
             if b.own {
                 let of = self.root(b.of);
-                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| if e.3 { self.fx.tl.brief[e.1 as usize..e.2 as usize].contains(&of) } else { e.1 <= of && of < e.2 && !self.fx.tl.kept.contains(&of) && self.nodes[of as usize].el != El::Temp && self.nodes[of as usize].way & BRIEF == 0 }) { b.dead = e.0; }
+                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| if e.3 { self.fx.tl.brief[e.1 as usize..e.2 as usize].contains(&of) } else { e.1 <= of && of < e.2 && !self.fx.tl.kept.contains(&of) && self.nodes[of as usize].el != El::Temp && self.nodes[of as usize].way & PASSING == 0 }) { b.dead = e.0; }
                 return true;
             }
             let round = loops.iter().any(|l| l.0 < b.at && b.at < l.1);
@@ -338,7 +338,7 @@ impl Maker<'_, '_> {
             for n in from..to {
                 let n = if brief { self.fx.tl.brief[n as usize] } else { n };
                 let x = &self.nodes[n as usize];
-                if x.par != NONE || !brief && (x.el == El::Temp || x.way & BRIEF != 0) || !self.drop_uses(n) || !brief && self.fx.tl.kept.contains(&n) { continue; }
+                if x.par != NONE || !brief && (x.el == El::Temp || x.way & PASSING != 0) || !self.drop_uses(n) || !brief && self.fx.tl.kept.contains(&n) { continue; }
                 let t = k.find(n);
                 k.last[t as usize] = k.last[t as usize].max(at);
                 k.dropped.push((t, at, n));
@@ -353,7 +353,7 @@ impl Maker<'_, '_> {
             if self.nodes[n as usize].el == El::Deref && (self.ty(up) == NONE || mods(self.ty(up)) != 0) { return false; }
             n = up;
         }
-        matches!(self.nodes[n as usize].el, El::Var(_) | El::Value) && !self.fx.tl.forever.contains(&n) || self.nodes[n as usize].way & BRIEF != 0
+        matches!(self.nodes[n as usize].el, El::Var(_) | El::Value) && !self.fx.tl.forever.contains(&n) || self.nodes[n as usize].way & PASSING != 0
     }
     /// Is there a closure or a parameter in the type of the place, in which borrows may be?
     fn open(&self, n: u32) -> bool { n != NONE && self.fx.tl.clos != 0 && self.about(self.ty(n)) & OPEN != 0 }
