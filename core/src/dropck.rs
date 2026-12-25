@@ -11,7 +11,7 @@ impl Fx<'_> {
     pub(super) fn drop_reaches(&mut self, t: Ty) -> Option<Rc<[bool]>> {
         if t == NONE || mods(t) != 0 { return None; }
         if let Some(r) = self.tl.known.drops.get(&t) { return r.clone(); }
-        let r = if self.g.life_slots(t) != 0 && (self.g.needs_drop(t) || opaque_in(self.g, t)) { self.find_reach(t) } else { None };
+        let r = if self.g.life_slots(t) != 0 && (self.g.drops_now(t) || opaque_in(self.g, t)) { self.find_reach(t) } else { None };
         self.tl.known.drops.insert(t, r.clone());
         r
     }
@@ -214,7 +214,7 @@ impl Maker<'_, '_> {
         if !bits.has(n, now) { return false; }
         let (mut i, mut any, mut gone) = (self.nodes[n as usize].child, false, false);
         while i != NONE {
-            if matches!(self.nodes[i as usize].el, El::Field(_)) { if self.valued(i, bits, now) { let t = self.ty(i); any |= t != NONE && self.g.needs_drop(t); } else { gone = true; } }
+            if matches!(self.nodes[i as usize].el, El::Field(_)) { if self.valued(i, bits, now) { let t = self.ty(i); any |= t != NONE && self.g.drops_now(t); } else { gone = true; } }
             i = self.nodes[i as usize].next;
         }
         !gone || any

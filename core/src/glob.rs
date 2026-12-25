@@ -1277,6 +1277,8 @@ impl G {
     }
     #[inline]
     pub fn needs_drop(&self, t: Ty) -> bool { self.nd(t) == 2 }
+    /// The same while bodies are read: what a closure in `t` returns or holds may be an `impl Trait`, which counts as if it did something, as in rustc.
+    pub fn drops_now(&self, t: Ty) -> bool { match self.nd(t) { 0 => false, 1 => !self.hasp(t), _ => true } }
     #[inline(never)]
     fn find_nd(&self, t: Ty) -> u8 {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
@@ -1689,7 +1691,14 @@ impl G {
         let mut done = vec![false; self.atys.len() - self.base.atys as usize];
         for it in self.base.atys..self.atys.len() as u32 { if self.opaque(it) { walk(self, self.intern(Tk::Proj(it, self.intern_tuple(&[]))), &mut vec![], &mut done); } }
     }
-    pub fn proj(&self, it: u32, args: Ty) -> Ty { self.try_proj(it, args).unwrap_or_else(|| fail(0, format!("the trait bound `{}` is not satisfied", self.brname(self.atys[it as usize].tr, self.own_split(it, args).0)))) }
+    pub fn proj(&self, it: u32, args: Ty) -> Ty { self.try_proj(it, args).unwrap_or_else(|| self.no_proj(it, args)) }
+    #[cold]
+    #[inline(never)]
+    fn no_proj(&self, it: u32, args: Ty) -> Ty {
+        // The bounds of an `impl Trait` that a closure returns are not known here: it stays as it is until the thread may know the type itself.
+        if !shown() && self.hasc(args) { return self.intern(Tk::Proj(it, args)); }
+        fail(0, format!("the trait bound `{}` is not satisfied", self.brname(self.atys[it as usize].tr, self.own_split(it, args).0)))
+    }
     /// The arguments of the trait in those of associated type `it`, and its own if it has any (else `()`), see gat.rs.
     #[inline]
     pub fn own_split(&self, it: u32, a: Ty) -> (Ty, Ty) { if self.atys[it as usize].np == 0 { (a, t::UNIT) } else { self.pair(a) } }
@@ -2107,7 +2116,8 @@ impl G {
         let eq = |i: u32| { let x = &self.sels[i as usize]; (x.tr, x.args) == (tr, args) };
         if let Some(i) = self.selmap.find(h, eq) { return self.sels[i as usize]; }
         let (s, last) = Goals::with(self, tr, args, || self.find_impl(tr, args, depth));
-        if last { self.selmap.add(h, eq, || self.sels.push(s)); }
+        // Nor is it the last word that there is no impl for a closure, see `no_proj`.
+        if last && (s.im != 0 || shown() || !self.hasc(args)) { self.selmap.add(h, eq, || self.sels.push(s)); }
         s
     }
     /// Some impls have become known: asks again for which there was none, of what was asked from number `from` on. Only one thread runs.

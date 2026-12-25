@@ -37,19 +37,30 @@ impl Fx<'_> {
         let at = self.p;
         let mut m = Maker::new(self);
         if m.g.bck == TRAIL { m.show(name); }
-        let straight = m.straight();
-        if !straight || m.g.bck >= SHOW { m.read(); }
-        if m.g.bck >= SHOW { m.report(name); }
-        let mut error = if m.gaps.is_empty() { m.check(straight) } else { None };
-        // An error does not count if there is something in the body that is not understood.
-        if straight && error.is_some() && m.done.is_empty() { m.read(); if !m.gaps.is_empty() { error = None; } }
+        let error = guard(|| m.verdict(name));
         m.end();
         self.p = at;
-        if let Some(e) = error { fail(e.tk, e.msg); }
+        match error {
+            Ok(None) => {}
+            Ok(Some(e)) => fail(e.tk, e.msg),
+            // A question about types to which there is no answer is a gap of ours, not a mistake in the program, which the main pass has accepted.
+            Err(e) if std::env::var_os("DERUST_STRICT").is_some_and(|x| !x.is_empty()) => fail(e.tok, format!("the borrow checker has no answer: {}", e.msg)),
+            Err(_) => {}
+        }
     }
 }
 
 impl Maker<'_, '_> {
+    /// The error of the body called `name`, if there is one.
+    fn verdict(&mut self, name: u32) -> Option<Error> {
+        let straight = self.straight();
+        if !straight || self.g.bck >= SHOW { self.read(); }
+        if self.g.bck >= SHOW { self.report(name); }
+        let mut error = if self.gaps.is_empty() { self.check(straight) } else { None };
+        // An error does not count if there is something in the body that is not understood.
+        if straight && error.is_some() && self.done.is_empty() { self.read(); if !self.gaps.is_empty() { error = None; } }
+        error
+    }
     pub(super) fn word(&self, tk: u32) -> String {
         let t = self.g.tok(tk);
         if matches!(t & 63, k::NTO | k::NTC | k::EOF) { "part of a macro".into() } else { self.g.tok_text(t) }

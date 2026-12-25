@@ -25,4 +25,6 @@ true
 IBM: 20
 1 true
 true
+200 OK hello
+404 Not Found none
 2
