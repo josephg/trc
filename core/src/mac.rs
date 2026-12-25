@@ -1827,7 +1827,7 @@ impl X<'_> {
         let none = || if s != e { fail(s, "this macro takes no arguments"); };
         let t = match n {
             Native::Stringify => string(g.text(s, e).as_bytes()),
-            Native::Concat => { let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } string(&b) }
+            Native::Concat => { self.depth += 1; let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } self.depth -= 1; string(&b) }
             Native::ConcatBytes => {
                 if g.own(call) && !g.feature("concat_bytes") { fail(call, "use of unstable library feature `concat_bytes`"); }
                 let (mut b, mut q) = (vec![], s);
@@ -2562,6 +2562,8 @@ impl G {
     pub fn mine(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
     /// The recursion limit of the crate whose code this thread compiles.
     pub fn limit(&self) -> u32 { let own = self.mac.limit.load(Relaxed); match crate::image::away() { 0 => own, m => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit) } }
+    /// How deep requirements and constants may be nested.
+    pub fn deep(&self) -> u32 { self.limits().clamp(128, 2000) }
     /// For what may be of this crate or of that: the larger one.
     pub fn limits(&self) -> u32 { self.limit().max(self.mac.limit.load(Relaxed)) }
     /// Does the crate have feature `f`?

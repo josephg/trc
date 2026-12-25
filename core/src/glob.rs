@@ -90,11 +90,23 @@ impl Goals {
         (r, GOALS.with_borrow_mut(|x| { let last = x.low >= x.l.len(); if last { (x.low, x.n) = (usize::MAX, 0); } last }))
     }
 }
+/// The value of `a` has one of itself in it. If the last field of a struct says so by a projection, rustc finds no end of it before it looks at the layout.
+#[cold]
+fn endless(g: &G, a: &Adt) -> ! {
+    if a.kind == 0 && a.nfields != 0 && g.tok(a.tok - 1) == a.name << 6 | k::IDENT {
+        let mut q = a.tok;
+        while g.tok(q) & 63 != k::LC { q += 1; }
+        let end = q + (g.tok(q) >> 6);
+        let last = (q..end).rev().find(|q| g.tok(*q) == k::COLON && g.tok(*q - 1) & 63 == k::IDENT);
+        if last.is_some_and(|q| g.tok(q + 1) == k::LT) { fail(0, format!("reached the recursion limit finding the struct tail for `{}`", g.name(a.name))); }
+    }
+    fail(crate::attr::head_of(g, a.tok - 1), format!("recursive type `{}` has infinite size", g.name(a.name)))
+}
 /// A type whose layout this thread is computing.
 struct Inside;
 impl Inside {
     fn enter(g: &G, t: Ty, a: &Adt) -> Self {
-        LAYING.with_borrow_mut(|l| if l.len() > 200 || l.contains(&t) { fail(crate::attr::head_of(g, a.tok - 1), format!("recursive type `{}` has infinite size", g.name(a.name))) } else { l.push(t) });
+        LAYING.with_borrow_mut(|l| if l.len() > 200 || l.contains(&t) { endless(g, a) } else { l.push(t) });
         Inside
     }
     /// The same for a closure or the body of an `async`. `G::endless` finds the circles that are there whatever the parameters of the fns are, but not all others.
@@ -1448,7 +1460,7 @@ impl G {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let (tr, whole) = (self.atys[it as usize].tr, args);
         let args = self.own_split(it, args).0;
-        if DEPTH.get() > 128 { DEPTH.set(0); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
+        if DEPTH.get() > self.deep() { DEPTH.set(0); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         if it == OUTPUT { let (f, a) = self.pair(args); if let Some((_, q, r)) = self.callable(f) { if q != a { return None; } self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); } }
         if self.virt(tr, args) { let r = self.dyn_bounds(self.trargs(tr, &args)[0]).iter().find_map(|b| if b.tr == BIND | it { let (a, t) = self.pair(b.args); (a == args).then_some(t) } else { None })?; self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         if let Some(l) = self.innate(tr) { let r = self.innate_type(l, args); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
@@ -2003,7 +2015,7 @@ impl G {
     #[inline(never)]
     fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
         if self.flows(tr, args).is_some() { return Sel { tr, args, im: VIRT, iargs: NONE }; }
-        if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
+        if depth > self.deep() { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
         if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) || self.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 && self.transmutes(args) || self.traits[tr as usize].lang == La::STRUCTEQ as u8 + 1 && mods(args) == 0 && self.adt(args).is_some_and(|a| a.der & 1 != 0) { r.im = VIRT; return r; }

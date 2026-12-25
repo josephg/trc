@@ -256,6 +256,10 @@ def stderr_text(t):
     for path in ([f'{base}.{t.rev}.stderr', f'{base}.{t.rev}.svg'] if t.rev else []) + [base + '.stderr', base + '.svg']:
         if os.path.exists(path): return open(path, errors='replace').read()
     return ''
+def without_a_line(t):
+    """The texts of the errors in the .stderr that point to no place."""
+    blocks = re.split(r'\n(?=(?:error|warning|note|help)\b)', stderr_text(t))
+    return [m.group(1) for b in blocks if '-->' not in b and (m := re.match(r'error: ([^\n]+)', b)) and not m.group(1).startswith('aborting')]
 def lines_in_stderr(t):
     """The lines that errors in the .stderr are about, in each of its formats: with an arrow, `short` and `json`."""
     name, found = re.escape(os.path.basename(t.path)), set()
@@ -308,6 +312,7 @@ def judge(t, src, args):
         if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
         # Tests of the formats of messages have no marked lines. That a macro of the test panicked is no error that rustc tells.
         if not lines and not free and 'it panicked: ' not in msg and line in lines_in_stderr(t): return ('weak' if MISSING.search(msg) else 'pass'), msg
+        if any(msg.startswith(x) for x in without_a_line(t)): return 'pass', msg
         if free or not lines: return 'pass' if told_somewhere(msg, free, ex or []) else 'weak', msg
         return 'gap', msg
     if kind == 'error': return 'gap', msg

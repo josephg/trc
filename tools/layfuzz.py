@@ -116,12 +116,13 @@ class Gen:
             t = T(n + (f'<{targ}>' if g else ''), val, lambda q: ' '.join(t.h(f'{q}.f{i}') for i, t in enumerate(fs)), cp, any(t.un for t in fs), all(t.st for t in fs)); t.off = len(fs)
         else:
             vs = [[s.ty() for _ in range(r.choice([0, 0, 1, 1, 1, 2, 3]))] for _ in range(r.choice([1, 2, 2, 3, 3, 4, 5, 9]))]; cp = all(t.cp for v in vs for t in v)
-            rep = r.choice([''] * 9 + ['C', 'u8', 'i16', 'C, u8', 'align(8)', 'align(64)'])
+            rep = r.choice([''] * 9 + ['C', 'u8', 'i16', 'C, u8', 'align(8)', 'align(64)', 'u128', 'i128'])
             unit = not any(vs)
             if unit and rep == 'C, u8': rep = 'u8'
             ds = [None] * len(vs)
             if rep not in ('', 'align(8)') and unit or unit and r.random() < .5: ds = [r.choice([None, 5 * i + 1]) for i in range(len(vs))]
             if any(d is not None for d in ds): ds = [5 * i + 1 for i in range(len(vs))]
+            if rep in ('u128', 'i128') and r.random() < .7: shift = r.choice([0, 40, 61, 64, 90]); ds = [(5 * i + 1) << shift for i in range(len(vs))]
             s.defs.append((f'#[repr({rep})] ' if rep else '') + ('#[derive(Clone, Copy, PartialEq)] ' if cp else '') + f'enum {n} {{ ' + ', '.join(f'V{i}' + ('(' + ', '.join(t.rs for t in v) + ')' if v else '') + (f' = {ds[i]}' if ds[i] is not None else '') for i, v in enumerate(vs)) + ' }')
             def val(r):
                 l = []

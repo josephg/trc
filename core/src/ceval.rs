@@ -476,11 +476,27 @@ pub fn early_sig(g: &G, f: usize) {
 /// Reads the fields of `adt`, unless that is done. Serial until all are read.
 #[inline]
 pub fn fields(g: &G, adt: u32) { if g.adts[adt as usize].state != 2 { read_fields(g, adt); } }
+/// The length of an array in `a`, which is being read, needs `a`.
+#[cold]
+fn cyclic(g: &G, a: &Adt) -> ! {
+    let mut q = a.tok;
+    while !matches!(g.tok(q) & 63, k::LC | k::LP | k::SEMI) { q += 1; }
+    let end = q + if g.tok(q) == k::SEMI { 0 } else { g.tok(q) >> 6 };
+    // The `[` around, or 0.
+    let mut len = 0;
+    while q < end {
+        let t = g.tok(q);
+        if t & 63 == k::LB { len = q + (t >> 6); }
+        if q < len && t >> 6 == a.name && t & 63 == k::IDENT { fail(q, "cycle detected when evaluating type-level constant"); }
+        q += 1;
+    }
+    fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name)))
+}
 #[inline(never)]
 fn read_fields(g: &G, adt: u32) {
     let x = g.adts.at(adt as usize);
     let a = *x;
-    if a.state == 1 { fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name))); }
+    if a.state == 1 { cyclic(g, &a); }
     x.state = 1;
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
@@ -643,7 +659,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     let _none = crate::pre::Reading::none();
     let eq = |i: u32| { let x = &g.kinsts[i as usize]; (x.c, x.args) == (c, args) };
     let add = |r: KInst| g.kmap.get(h, eq, || g.kinsts.extend(&[r]));
-    if depth > 128 || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { cycle(g, c); }
+    if depth > 2 * g.deep() as usize || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { cycle(g, c); }
     struct Pop;
     impl Drop for Pop { fn drop(&mut self) { ACTIVE.with(|a| a.borrow_mut().pop()); } }
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));

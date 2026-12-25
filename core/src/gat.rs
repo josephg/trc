@@ -78,8 +78,8 @@ impl Fx<'_> {
         self.tuple(&[a, own])
     }
     pub(super) fn gat_bind(&self) -> Option<u32> {
-        if self.t() & 63 != k::IDENT || !self.at_lt(1) { return None; }
-        let (mut q, mut d) = (self.p + 1, 0);
+        if self.t() & 63 != k::IDENT || !(self.at_lt(1) || self.peek(1) == k::PATH && self.at_lt(2)) { return None; }
+        let (mut q, mut d) = (self.p + 1 + (self.peek(1) == k::PATH) as u32, 0);
         loop {
             let t = self.g.tok(q);
             match t & 63 { k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, /* `Item<'a>=` */ k::GE if d == 1 => return Some(q), k::SHREQ if d == 2 => return Some(q), k::GE | k::SHREQ | k::EOF | k::SEMI => return None, _ => {} }

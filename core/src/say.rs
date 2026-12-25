@@ -240,6 +240,7 @@ pub fn no_item(g: &G, q: u32) -> ! {
         _ if word(q, "async") && (is_fn(q + 1) || word(q + 1, "gen")) && g.edition_of(q) == "2015" => "`async fn` is not permitted in Rust 2015".to_string(),
         _ if word(q, "reuse") && matches!(g.tok(q + 1) & 63, k::IDENT | k::KW | k::PATH | k::LT) => gated("fn_delegation", "`reuse`, the delegation to another fn,"),
         _ if (q..q + 3).all(|q| g.tok(q) == k::MINUS) => gated("frontmatter", "a frontmatter"),
+        _ if g.tok(q) & 63 == k::IDENT && g.tok(q + 1) & 63 == k::EOF => "expected one of `!` or `::`, found `<eof>`".to_string(),
         _ => "expected item".to_string(),
     })
 }
