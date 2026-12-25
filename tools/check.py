@@ -261,6 +261,7 @@ class Steps:
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
         self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
         self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
+        self.add("many-crates", f"python3 tests/many_crates.py {self.compiler}")
 
     def libraries(self):
         """Programs of several crates, and every test once more as a library with a program on top."""
