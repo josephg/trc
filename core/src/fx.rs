@@ -8132,7 +8132,7 @@ impl<'g> Fx<'g> {
             (self.p, self.module) = (g.aliases[a].tok, g.aliases[a].module);
             crate::ceval::ran();
             let Err(e) = guard(|| self.alias_ty(a)) else { continue };
-            if g.old.making || g.aliases[a].state != 1 || !(crate::ceval::ran() || e.msg.starts_with("constant evaluation overflows") || e.msg.starts_with("the size for values of") || e.msg.contains("is not dyn compatible")) { std::panic::resume_unwind(Box::new(e)); }
+            if g.old.making || g.aliases[a].state != 1 || !(crate::ceval::ran() || e.msg.starts_with("constant evaluation overflows") || e.msg.starts_with("attempt to ") || e.msg.starts_with("the size for values of") || e.msg.contains("is not dyn compatible")) { std::panic::resume_unwind(Box::new(e)); }
             g.aliases.at(a).state = 3;
         }
         (self.missed, self.bad) = (0, 0);
