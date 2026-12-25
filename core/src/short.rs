@@ -71,15 +71,11 @@ impl Maker<'_, '_> {
         k.out.clear();
         for i in 0..self.fx.tl.params.len() { let n = self.fx.tl.params[i].1; if self.living(n) { s.spots[self.root(n) as usize].last = [ALWAYS; 2]; } }
         let events = std::mem::take(&mut s.events);
-        let doubt = events.iter().rev().find(|i| !self.fine_at(l, **i as usize, k, &mut s));
-        if let Some(i) = doubt.filter(|_| self.g.bck >= borrowck::SHOW) { self.doubt(&l[*i as usize]); }
-        let r = doubt.is_none();
+        let r = events.iter().rev().all(|i| self.fine_at(l, *i as usize, k, &mut s));
         s.events = events;
         k.short = s;
         r
     }
-    #[cold]
-    fn doubt(&self, e: &Ev) { eprintln!("  doubt at {:?} {} `{}`", e.k, e.x, (e.tk..e.tk + 1).map(|q| self.word(q)).collect::<Vec<_>>().join(" ")); }
     fn fine_at(&mut self, l: &[Ev], i: usize, k: &mut Look, s: &mut Short) -> bool {
         let (e, at) = (&l[i], i as u32);
         let n = e.node;

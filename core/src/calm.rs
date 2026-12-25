@@ -114,8 +114,6 @@ impl Maker<'_, '_> {
         // Without lifetimes of its own nothing outside can be asked for.
         let named = fun.gt != 0 || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) || fun.imp != 0 && g.impl_at(fun.imp as usize - 1).lt != 0;
         if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return !named || self.quiet; }
-        // `fn new(n: usize) -> Self`: the lifetime of the result is the only one there is.
-        if !some && fun.np == 0 && fun.gt == 0 && fun.ret == fun.self_ty && self.about(fun.ret) & (OBJECT | FOREVER | HIDDEN) == 0 && self.slots(fun.ret) == 1 { return self.quiet; }
         let still = self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)));
         still && self.quiet
     }
@@ -138,9 +136,7 @@ impl Maker<'_, '_> {
     fn lends_one(&mut self, fun: &Func, params: &[Ty]) -> bool {
         let g = self.g;
         let all = params.iter().chain([&fun.ret]).fold(0, |r, t| r | self.about(*t));
-        // What a parameter stands for is only behind the pointer that has the lifetime, and so outlives it.
-        let behind = fun.np == 0 || params.iter().all(|t| self.about(*t) & (LIVES | OPEN) != OPEN);
-        behind && !fun.forever && all & (OBJECT | FOREVER | HIDDEN) == 0 && params.iter().map(|t| self.slots(*t)).sum::<u32>() == 1
+        fun.np == 0 && !fun.forever && all & (OBJECT | FOREVER | OPEN) == 0 && params.iter().map(|t| self.slots(*t)).sum::<u32>() == 1
             && fun.gt == 0 && !matches!(g.tok(fun.sig - 1), k::GT | k::SHR) && (fun.imp == 0 || g.impl_at(fun.imp as usize - 1).lt == 0 && self.about(fun.self_ty) & LIVES == 0)
     }
     /// Are the parameters covariant in all their lifetimes, and has the result none?
