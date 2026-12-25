@@ -968,7 +968,7 @@ impl Def_<'_> {
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
             if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && matches!(a, START_ONLY | ARROW_ONLY) && b == 1 << k::BANG /* `$m!(..)` is a call, but not where there must be an expression */ { m2 |= UNFIT; }
             let kind = self.arm.vars[v as usize].kind;
-            if matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::TY | fr::PAT | fr::PATP | fr::BLOCK) && self.names_attribute(i) { m2 |= UNFIT; }
+            if matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::PAT | fr::PATP | fr::BLOCK) && self.names_attribute(i) { m2 |= UNFIT; }
             // As the field in `$s.$e`; a `...` ends with that token, too.
             let dots = i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if n > 1 && self.g.tok(s + n - 2) == k::DOT2);
             if a == 1 << k::DOT && !dots && matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL) { m2 |= UNFIT; }
