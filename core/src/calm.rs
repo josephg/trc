@@ -31,7 +31,7 @@ impl Maker<'_, '_> {
         let old = self.fx.tl.known.about.borrow().get(t as usize).copied().unwrap_or(0);
         if old != 0 { return old; }
         let o = self.g.opened(t);
-        let own = match self.g.tys[t as usize] { Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 }, Tk::FnPtr(_, m) if m != 0 => MARKED, Tk::Closure(..) | Tk::Param(_) | Tk::Proj(..) => OPEN, Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) if self.adt_forever(a) => FOREVER, _ => 0 };
+        let own = match self.g.tys[t as usize] { Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 }, Tk::FnPtr(_, m) if m != 0 => MARKED, Tk::Proj(it, _) if self.g.opaque(it) => 0, Tk::Closure(..) | Tk::Param(_) | Tk::Proj(..) => OPEN, Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) if self.adt_forever(a) => FOREVER, _ => 0 };
         let mut r = SEEN | own | if o.n != 0 { LIVES } else { 0 } | o.n << COUNT;
         for t in o.parts { let x = self.about(t); r = r + (x >> COUNT << COUNT) | x & ((1 << COUNT) - 1) & !OWN; }
         let mut l = self.fx.tl.known.about.borrow_mut();

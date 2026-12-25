@@ -536,6 +536,8 @@ impl Maker<'_, '_> {
                 let mut forever = None;
                 for i in 0..k.named.len() {
                     let n = k.named[i];
+                    // What is captured behind a pointer takes the lifetime of that along.
+                    if let (K::ClosureEnd, Some(to)) = (e.k, to) { let r = self.root(n); if r != n && self.living(r) { let to = self.root(to); k.ways.extend([(r, to), (self.outer(r), to)]); } }
                     if n == NONE || !self.living(n) && !self.open(n) { continue; }
                     let r = self.root(n);
                     if one == NONE { one = r; }

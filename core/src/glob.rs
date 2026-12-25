@@ -1879,9 +1879,13 @@ impl G {
     #[cold]
     fn item_says(&self, it: u32, whole: Ty, tr: u32, args: Ty) -> bool {
         let x = &self.atys[it as usize];
-        let (a, own) = self.own_split(it, whole);
-        let mut l = self.trargs(x.tr, &a).to_vec();
-        if own != t::UNIT { l.extend(self.tuple_of(own)); }
+        // An `impl Trait` has the parameters of its fn.
+        let l = if self.opaque(it) { if whole == t::UNIT { vec![] } else { self.tuple_of(whole).to_vec() } } else {
+            let (a, own) = self.own_split(it, whole);
+            let mut l = self.trargs(x.tr, &a).to_vec();
+            if own != t::UNIT { l.extend(self.tuple_of(own)); }
+            l
+        };
         let mut said = self.bounds.slice(x.b0 as usize, x.nb as usize).iter().filter(|b| b.tr & BIND == 0).map(|b| Bound { tr: b.tr, args: self.subst(b.args, &l) }).collect();
         self.supers(&mut said);
         said.contains(&Bound { tr, args })

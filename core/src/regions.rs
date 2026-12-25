@@ -74,6 +74,8 @@ pub struct Lives {
     pub(super) narrow: Vec<(u32, u32)>,
     /// Those of them that a type names beside one from outside, which may be known to outlive them: rustc asks that one for more then.
     near: Vec<u32>,
+    /// Those that stand for several others, of which each has to outlive them: what these have to outlive is not known by them.
+    vague: Vec<u32>,
     /// The lifetimes of calls of closures that change what they capture.
     during: Vec<u32>,
     /// The closures around the event, and those that are done, by their types.
@@ -81,7 +83,7 @@ pub struct Lives {
     pub(super) clos: HashMap<Ty, Rc<Inner>>,
 }
 /// A closure. All that it captures outlives `all`, and `types` are the parameters and associated types in the types of that. Its results go to the place `ret`.
-pub(super) struct Inner { pub own: u32, /** Its type, once it is known. */ pub ty: Ty, by_move: bool, asy: bool, pub all: u32, types: Vec<Ty>, pub ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
+pub(super) struct Inner { pub own: u32, /** Its type, once it is known. */ pub ty: Ty, by_move: bool, asy: bool, pub all: u32, types: Vec<Ty>, pub ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ pub lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
 impl Lives {
     /// What stands for any lifetime in closure `c` is a new one with each call: not known here.
     fn any_of(&self, c: u32, mut a: Full) -> Full {
@@ -120,7 +122,7 @@ impl Lives {
             while e != NONE { l.push(e); e = self.edges[e as usize].next; }
             for e in l.into_iter().rev() {
                 let to = self.edges[e as usize].short;
-                if to != a && by[to as usize] == NONE { by[to as usize] = e; todo.push(to); }
+                if to != a && by[to as usize] == NONE && !self.vague.contains(&to) { by[to as usize] = e; todo.push(to); }
             }
             i += 1;
         }
@@ -238,7 +240,7 @@ impl Maker<'_, '_> {
         let (b, why) = if to == NONE {
             let ret = self.g.fns[self.fx.cur as usize].ret;
             if let Some(h) = &sig.hides {
-                if self.slots(ret) != 0 { s.lost += 1; return; }
+                if !self.only_hidden(ret) { s.lost += 1; return; }
                 if self.is_opaque(ret) { for y in &h.outlives { self.all_outlive(s, a.ty, &a.l, *y, tk, Why::Return); } }
                 return s.hidden.push((a, tk));
             }
@@ -259,12 +261,68 @@ impl Maker<'_, '_> {
         let Some(b) = g.bounds.slice(g.atys[it as usize].b0 as usize, 2).get(1) else { return };
         let ty = g.tuple_of(b.args)[1];
         let Some(a) = self.held(s, from) else { return };
-        if self.fx.known_sig(self.fx.cur).is_some_and(|g| g.hides.is_some()) { if self.slots(ty) == 0 { s.hidden.push((a, tk)); } return; }
+        if self.fx.known_sig(self.fx.cur).is_some_and(|g| g.hides.is_some()) { if self.only_hidden(ty) { s.hidden.push((a, tk)); } return; }
         let Some(b) = self.said(p, ty) else { s.lost += 1; return };
         self.relate(s, &a, &b, CO, tk, Why::Return);
     }
     fn is_opaque(&self, t: Ty) -> bool { t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.opaque(it) || self.g.atys[it as usize].name == s::IMPL) }
     /// Where the type behind an `impl Trait` has a lifetime that this may not have: each has to outlive one that it may.
+    /// Where the slots of each `impl Trait` in `t` are, from `at` on.
+    fn opaques_in(&self, t: Ty, at: &mut usize, out: &mut Vec<usize>) {
+        if t == NONE { return; }
+        let o = self.g.opened(t);
+        if t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.opaque(it)) { out.push(*at); }
+        *at += o.n as usize;
+        for t in o.parts { self.opaques_in(t, at, out); }
+    }
+    /// Are the lifetimes in `t` all those of an `impl Trait`?
+    fn only_hidden(&self, t: Ty) -> bool {
+        let own = t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.opaque(it));
+        let o = self.g.opened(t);
+        own || o.n == 0 && o.parts.iter().all(|t| self.only_hidden(*t))
+    }
+    /// The result `a` of a fn whose signature is `sig` has the lifetimes of what its `impl Trait` captures.
+    fn captured_by(&mut self, s: &mut Lives, sig: &Sig, own: &[u32], a: &mut Full, tk: u32) {
+        let mut l = vec![];
+        self.opaques_in(a.ty, &mut 0, &mut l);
+        if l.is_empty() { return; }
+        let of = |l: &[u32]| {
+            let mut l: Vec<u32> = l.iter().filter(|x| **x < BOUND).map(|x| if *x == STATIC { STATIC } else { own[*x as usize - 1] }).collect();
+            l.sort();
+            l.dedup();
+            l
+        };
+        let (all, items) = match (&sig.hides, &sig.out) {
+            // A bound says how long it lives, whatever is in it.
+            (Some(h), _) if !h.outlives.is_empty() => (of(&h.outlives[..1]), of(&h.items)),
+            (Some(h), _) => (if h.all { own.to_vec() } else { of(&h.may) }, of(&h.items)),
+            (_, Some(p)) => (own.to_vec(), of(&p.l)),
+            _ => return,
+        };
+        let all = match all[..] {
+            [] => STATIC,
+            [x] => x,
+            _ => { let y = s.fresh(); s.vague.push(y); for x in all { s.edge(x, y, tk, Why::Boring); } y }
+        };
+        // Of several it is not known which is where.
+        let item = if let [x] = items[..] { x } else { UNKNOWN };
+        let mut to = a.l.to_vec();
+        for i in l { (to[i], to[i + 1]) = (all, item); }
+        a.l = to.into();
+    }
+    /// The associated type `it` of an `impl Trait`.
+    fn hidden_item(&mut self, s: &mut Lives, it: u32, of: &Full) -> Option<Vec<u32>> {
+        let Tk::Proj(me, args) = self.g.tys[of.ty as usize] else { return None };
+        let x = &self.g.atys[me as usize];
+        let b = self.g.bounds.slice(x.b0 as usize, x.nb as usize).iter().find(|b| b.tr == BIND | it)?;
+        let t = self.g.tuple_of(b.args)[1];
+        let mut p = Pat::default();
+        self.fx.unknown(t, &mut p.l, &mut p.tys);
+        for x in &mut p.l { if *x == UNKNOWN { *x = 1; } }
+        let (own, parts) = self.segments(of);
+        let args = if args == t::UNIT { vec![] } else { self.g.tuple_of(args).to_vec() };
+        self.put_in(s, &p, own.get(1..)?, &parts, &args)
+    }
     fn captures(&mut self, s: &Lives, sig: &Sig, known: &[Vec<bool>], l: &mut Vec<(u32, String)>) {
         let Some(h) = sig.hides.as_ref().filter(|h| !h.all) else { return };
         let ways: Vec<Vec<u32>> = (1..sig.n).map(|a| s.reach(a)).collect();
@@ -444,6 +502,7 @@ impl Maker<'_, '_> {
                 return Some(p.l.iter().filter_map(|x| if let Slot::Region(x) = slot(*x) { Some(if x > BOUND { UNKNOWN } else { x }) } else { None }).collect());
             }
         }
+        if mods(of[0].ty) == 0 && self.is_opaque(of[0].ty) { return self.hidden_item(s, it, &of[0]); }
         let types: Vec<Ty> = of.iter().map(|x| x.ty).collect();
         let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
         let x = guard(|| g.select(tr, args, 0)).ok()??;
@@ -805,7 +864,9 @@ impl Maker<'_, '_> {
             let Some(a) = self.held(s, *n) else { continue };
             if let Some(b) = self.asked(s, p, *t, &own, &parts, &args) { self.relate(s, &a, &b, CO, tk, Why::Argument); }
         }
-        if let (Some(a), Some(b)) = (self.asked(s, &sig.ret, fun.ret, &own, &parts, &args), self.held(s, c.to)) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
+        let mut ret = self.asked(s, &sig.ret, fun.ret, &own, &parts, &args);
+        if let (Some(a), true) = (&mut ret, sig.hides.is_some() || sig.out.is_some()) { self.captured_by(s, &sig, &own, a, tk); }
+        if let (Some(a), Some(b)) = (ret, self.held(s, c.to)) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
         let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         for b in bounds {
             if !s.clos.is_empty() && !self.called_as(s, b, bounds, &sig, &own, &parts, &args, tk) { self.called_back(s, b, &own, &parts, &args, tk); }
@@ -1093,6 +1154,10 @@ impl Maker<'_, '_> {
         self.during_call(s, &c, ty);
         c.ty = ty;
         self.held(s, c.ret);
+        // What it captures from outside of the one around it goes on from there.
+        let own = |me: &Self, n: u32| me.nodes[me.nodes[n as usize].root as usize].own;
+        let passed: Vec<_> = c.lent.iter().map(|x| (x.0, c.all, x.2)).collect();
+        for o in s.open.iter_mut() { o.lent.extend(passed.iter().filter(|x| own(self, x.0) < o.own)); }
         if ty != NONE { s.clos.insert(ty, Rc::new(c)); }
     }
     /// What a closure has captured by value or to change it is there for the time of a call.
@@ -1288,6 +1353,6 @@ fn variances(g: &G, t: Ty, var: u8, params: bool, of: &mut dyn FnMut(u32) -> Rc<
             for _ in 1..o.n { out.push(within(var, INV)); }
             variances(g, o.parts[0], within(var, INV), params, of, out);
         }
-        _ => for t in o.parts { variances(g, t, var, params, of, out); }
+        _ => { out.extend((0..o.n).map(|_| var)); for t in o.parts { variances(g, t, var, params, of, out); } }
     }
 }

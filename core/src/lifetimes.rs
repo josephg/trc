@@ -50,7 +50,7 @@ pub struct Sig {
 }
 /// What the text says of an `impl Trait` in a result: which lifetimes the type that it hides may have, and which that has to outlive.
 #[derive(Default, Debug)]
-pub struct Hides { /** All of the fn: since 2024, and in traits. */ pub all: bool, pub may: Vec<u32>, pub outlives: Vec<u32> }
+pub struct Hides { /** All of the fn: since 2024, and in traits. */ pub all: bool, pub may: Vec<u32>, pub outlives: Vec<u32>, /** Those in its associated types. */ pub items: Vec<u32> }
 /// The bound `who: tr<lifes, args, name = item>` or `who: tr(args) -> item`, with the name `Output`. A lifetime that is any at each use is `BOUND + 1` and up.
 #[derive(Debug)]
 pub struct Ask { pub who: Ty, pub tr: u32, pub lifes: Vec<u32>, pub types: Vec<Ty>, pub args: Vec<Pat>, pub items: Vec<(u32, Pat)> }
@@ -534,19 +534,20 @@ impl Fx<'_> {
                 k::SHL => deep += 2,
                 k::GT => deep -= 1,
                 k::SHR => deep -= 2,
-                k::AND if g.tok(q + 1) & 63 != k::LIFE => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); },
+                k::AND if g.tok(q + 1) & 63 != k::LIFE => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); if deep > 0 { h.items.push(i + 1); } },
                 t if t & 63 == k::LIFE => {
-                    let Some((0, i)) = self.bound_by(t >> 6) else { if t >> 6 == s::STATIC && deep == 0 { h.outlives.push(STATIC); } continue };
+                    let Some((0, i)) = self.bound_by(t >> 6) else { if t >> 6 == s::STATIC { if deep == 0 { &mut h.outlives } else { &mut h.items }.push(STATIC); } continue };
+                    if deep > 0 && uses.is_none_or(|u| q < u) { h.items.push(i + 1); }
                     if uses.is_none_or(|u| q > u) { h.may.push(i + 1); }
                     if deep == 0 && (g.tok(q - 1) == k::PLUS || q == start + 1) { h.outlives.push(i + 1); }
                 }
-                t if t & 63 == k::IDENT && self.leaves_out(q) => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); },
+                t if t & 63 == k::IDENT && self.leaves_out(q) => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); if deep > 0 { h.items.push(i + 1); } },
                 _ => {}
             }
         }
         let c = self.slo.rec.as_mut().unwrap();
         // With several it is not known which hides what.
-        if let Some(l) = &c.hides { h.all |= l.all; h.may.extend(&l.may); h.outlives.clear(); }
+        if let Some(l) = &c.hides { h.all |= l.all; h.may.extend(&l.may); h.items.extend(&l.items); h.outlives.clear(); }
         c.hides = Some(h);
     }
     /// Does the path that begins at `q` name a type or trait with lifetimes, and leave these out?

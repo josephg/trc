@@ -11,7 +11,7 @@ impl Fx<'_> {
     pub(super) fn drop_reaches(&mut self, t: Ty) -> Option<Rc<[bool]>> {
         if t == NONE || mods(t) != 0 { return None; }
         if let Some(r) = self.tl.known.drops.get(&t) { return r.clone(); }
-        let r = if self.g.life_slots(t) != 0 && self.g.needs_drop(t) { self.find_reach(t) } else { None };
+        let r = if self.g.life_slots(t) != 0 && (self.g.needs_drop(t) || opaque_in(self.g, t)) { self.find_reach(t) } else { None };
         self.tl.known.drops.insert(t, r.clone());
         r
     }
@@ -101,6 +101,11 @@ fn dangling(g: &G, i: usize) -> (Vec<bool>, Vec<bool>) {
     }
     (lives, types)
 }
+/// Is there an `impl Trait` in the type? What the drop of that does is not known.
+fn opaque_in(g: &G, t: Ty) -> bool {
+    if t == NONE || t & LOCAL != 0 { return false; }
+    mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(it, _) if g.opaque(it)) || g.opened(t).parts.iter().any(|t| opaque_in(g, *t))
+}
 /// The structs and enums in a type.
 fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(u32)) {
     if t == NONE || t & LOCAL != 0 { return; }
@@ -124,7 +129,7 @@ fn reach(g: &G, t: Ty, how: u8, params: bool, of: &dyn Fn(u32) -> Option<Rc<Vars
     }
     let how = match g.tys[(t & BASE) as usize] {
         _ if mods(t) != 0 => through(0),
-        Tk::Dyn(..) => through(ALL),
+        Tk::Dyn(..) | Tk::Proj(..) => through(ALL),
         Tk::FnPtr(..) | Tk::Ptr(_) | Tk::Array(_, 0) => through(0),
         _ => how,
     };

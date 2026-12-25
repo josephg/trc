@@ -200,7 +200,12 @@ impl Maker<'_, '_> {
             };
             if e.k == K::ClosureEnd {
                 let all = s.clos.get(&e.ty).map_or(NONE, |c| c.all);
-                for (of, change) in caught.drain(..) { add(self, all, of, change, false); }
+                for (of, change) in caught.drain(..) {
+                    add(self, all, of, change, false);
+                    // And what the closure makes of it, which it may give back: the others that it captures have nothing to do with that.
+                    let lent = s.clos.get(&e.ty).map_or(&[][..], |c| &c.lent);
+                    for x in lent.iter().filter(|x| self.is_in(x.0, of) || self.is_in(of, x.0)) { add(self, x.1, of, change, false); }
+                }
             } else if let Some((of, to)) = made {
                 let region = s.of[to as usize].as_ref().and_then(|x| x.as_ref()).and_then(|x| x.l.first().copied()).unwrap_or(NONE);
                 if add(self, region, of, self.for_change(to), was) && was { wait.last_mut().unwrap().0 = w.loans.len() as u32 - 1; }
@@ -223,6 +228,7 @@ impl Maker<'_, '_> {
         w.var.resize(self.nodes.len(), NONE);
         w.drop.resize(self.nodes.len(), NONE);
         let mut named = vec![];
+        let mut caught: Vec<u32> = vec![];
         let (drops, gone) = self.drop_points(gr, &w.holds);
         w.drops = drops;
         if !gone.is_empty() {
@@ -237,6 +243,7 @@ impl Maker<'_, '_> {
             if x.what != Do::Note {
                 let root = self.root(x.node);
                 if !w.holds[root as usize] { continue; }
+                if x.clo { caught.push(x.node); }
                 let new = x.node == root && matches!(x.what, Do::Let | Do::Live | Do::Set | Do::Dead);
                 // The value that a pattern takes apart was given to its place before.
                 if x.what == Do::Let && self.nodes[root as usize].el == El::Value { continue; }
@@ -253,13 +260,15 @@ impl Maker<'_, '_> {
             let e = &l[x.node as usize];
             named.clear();
             self.names(e, &mut |n| named.push(n));
+            // What a closure captures goes into it where it is made, which is after that has been read.
+            if e.k == K::ClosureEnd { named.append(&mut caught); }
             let to = self.made_in(e);
             for &n in &named {
                 if n == NONE { continue; }
                 let root = self.root(n);
                 if !w.holds[root as usize] { continue; }
                 // It was read before; what borrows from there needs the pointer.
-                if n != to && !matches!(e.k, K::Lend | K::Bind) && self.pointed(n) && self.copied(s, w, log, n, at, false) { continue; }
+                if n != to && !matches!(e.k, K::Lend | K::Bind | K::ClosureEnd) && self.pointed(n) && self.copied(s, w, log, n, at, false) { continue; }
                 let first = w.var[root as usize] == NONE;
                 // The parts of a value come one after the other.
                 self.mentioned(s, gr, w, log, root, at, n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))));
