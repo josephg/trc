@@ -955,8 +955,9 @@ impl<'g> Fx<'g> {
         while std::mem::take(&mut self.rems.1) | ((!self.asked.get_mut().is_empty() || !self.casts.is_empty()) && self.late_fat()) {
             n += 1;
             if n > 8 { fail(self.p.saturating_sub(1), "type annotations needed"); }
+            self.x.again();
             r = f(self);
-            if self.need_safe && !self.safe { self.safe = true; r = f(self); }
+            if self.need_safe && !self.safe { self.safe = true; self.x.again(); r = f(self); }
         }
         self.unfat();
         r
@@ -3588,7 +3589,7 @@ impl<'g> Fx<'g> {
     fn float(&mut self, want: Ty, tk: u32, sym: u32) -> E {
         let Some((s, suf)) = float_lit(self.g.lit(sym), 0) else { fail(tk, "invalid suffix for float literal") };
         if suf.wrapping_sub(s::F16) < 2 { self.g.needs(tk, if suf == s::F16 { crate::mac::FF16 } else { crate::mac::FF128 }); }
-        let ty = if suf != 0 { suf - s::F32 + t::F32 } else if want != NONE && self.is_flo(want) { self.sh(want) } else if self.lt.len() as u32 == self.wnext { self.forced() } else { self.newlt(Lt::FloatVar) };
+        let ty = if suf != 0 { suf - s::F32 + t::F32 } else if want != NONE && self.is_flo(want) { self.sh(want) } else if let Some(to) = if matches!(self.t() & 63, k::RP | k::NTC | k::RC) || self.t() == kw(s::AS) { self.cast_around(tk).filter(|t| is_float(*t)) } else { None } { to } else if self.lt.len() as u32 == self.wnext { self.forced() } else { self.newlt(Lt::FloatVar) };
         if is_soft(ty) { return if ty == t::F16 { let v = self.imm(soft::parse(&s, soft::HALF) as i64); E::new(ty, S(v)) } else { self.wlit(ty, soft::parse(&s, soft::QUAD)) }; }
         let (a, b) = (s.parse::<f64>().unwrap().to_bits() as i64, s.parse::<f32>().unwrap().to_bits() as i64);
         if ty & LOCAL == 0 { return E::new(ty, S(self.imm(if ty == t::F32 { b } else { a }))); }
@@ -5694,11 +5695,33 @@ impl<'g> Fx<'g> {
     /// Large ones: they must fit their type.
     #[inline(never)]
     fn big(&mut self, ty: Ty, v: u128, tk: u32) -> E {
+        if v > i32::MAX as u128 && ty & LOCAL != 0 { if let Some(to) = self.cast_around(tk) { if is_int(to) || is_wide(to) { self.unify(ty, to); } else if mods(to) != 0 { self.unify(ty, t::USIZE); } } }
         let (t, neg) = (self.sh(ty), self.neg == tk);
         if is_wide(t) { self.fits(t, v - (v != 0 && neg && is_signed(t)) as u128, tk); return self.wlit(t, v); }
         let r = self.imm(v as i64);
         E::new(ty, S(if !is_int(t) { self.lits.push((ty, v - neg as u128, tk)); if neg || !self.lax(tk) { r } else { self.e1(op::CAST, ty, r, t::I64) } }
             else if self.fits(t, v - (neg && is_signed(t)) as u128, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }))
+    }
+    /// What the literal at `tk` is cast to, with nothing around it but `-`, `!`, parentheses and blocks: that tells its type.
+    #[cold]
+    fn cast_around(&mut self, tk: u32) -> Option<Ty> {
+        let g = self.g;
+        let (mut l, mut r) = (tk - 1, tk + 1);
+        while g.tok(r) != kw(s::AS) {
+            while matches!(g.tok(l), k::MINUS | k::BANG) { l -= 1; }
+            let block = g.tok(r) & 63 == k::RC;
+            if !matches!((g.tok(l) & 63, g.tok(r) & 63), (k::LP, k::RP) | (k::LC, k::RC) | (k::NTO, k::NTC)) { return None; }
+            let paren = g.tok(l) & 63 == k::LP;
+            (l, r) = (l - 1, r + 1);
+            if block && matches!(g.tok(l), x if x == kw(s::UNSAFE) || x == kw(s::CONST)) { l -= 1; }
+            // A call, or the block of an `if`.
+            if paren && matches!(g.tok(l) & 63, k::IDENT | k::MACID | k::RP | k::RB | k::GT | k::SHR | k::NTC) || block && !matches!(g.tok(l) & 63, k::LP | k::NTO | k::COMMA | k::EQ | k::MINUS | k::BANG) { return None; }
+        }
+        let p = std::mem::replace(&mut self.p, r + 1);
+        let to = self.ty();
+        self.p = p;
+        let to = self.sh(to);
+        (to & LOCAL == 0).then_some(to)
     }
     /// The value of a literal, also of one that `big` leaves to be cut to its type.
     pub(super) fn lit(&self, r: Ref) -> Option<i64> {
