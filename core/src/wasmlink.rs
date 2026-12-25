@@ -101,7 +101,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     }
     for (i, &f) in gone.iter().enumerate() { fidx[f] = base + (OWN.len() + sigs.len() + i) as u32; }
     sigs.extend(gone.iter().map(|&f| imported(g, f as u32)));
-    for &f in g.lates.lock().unwrap().iter().chain(&fars) { fidx[f as usize] = first[ipos[fnpos[f as usize].1 as usize] as usize]; }
+    for &f in g.lates.lock().unwrap().iter().chain(&fars).filter(|f| fnpos[**f as usize].1 != crate::uncalled::UNMADE) { fidx[f as usize] = first[ipos[fnpos[f as usize].1 as usize] as usize]; }
     for &f in &ext { let n = g.link_name(&g.fns[f]); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
     if *g.direct == u32::MAX { for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.intr == 0 && x.import & crate::attr::OWN != 0 {
         let y = x.import & !crate::attr::OWN;

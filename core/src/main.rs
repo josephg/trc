@@ -1262,7 +1262,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let cgs: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let (next1, ready) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let seen = seen(g); g.seen.store(seen, Relaxed);
-    let idle = if check { vec![] } else { uncalled::find(g, nf as u32) };
+    let idle = if check || o.routines { vec![] } else { uncalled::find(g, nf as u32) };
     let idle = |f: u32| idle.get((f - g.base.fns) as usize).is_some_and(|x| *x);
     subt("fns that nobody calls");
     // Threads that have nothing to do while a single batch is compiled.

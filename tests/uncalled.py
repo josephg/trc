@@ -39,6 +39,7 @@ PROGRAMS = {
     "nobody calls it": ('fn no() { println!("MARK"); } fn main() { println!("1"); }', [], False),
     "a chain of them": ('fn no() { println!("MARK"); } fn also(n: u8) { if n > 0 { no(); also(n - 1) } } fn main() { println!("1"); }', [], False),
     "a method": ('struct S; impl S { fn no() { println!("MARK"); } } fn main() { let _ = S; println!("1"); }', [], False),
+    "with an opaque type": ('async fn no() -> u8 { println!("MARK"); 1 } fn also() -> impl Sized { println!("MARK"); 1 } fn main() { println!("1"); }', [], False),
     "by a pointer": ('fn no() { println!("MARK"); } static F: [fn(); 1] = [no]; fn main() { F[0]() }', [], True),
     "by a macro": ('macro_rules! m { () => { no() } } fn no() { println!("MARK"); } fn main() { m!() }', [], True),
     "by a macro of another crate": ('far::call_it!(); fn deep() { println!("MARK"); } fn no() { deep() } fn main() { far::calls!() }', ["far"], True),
@@ -80,7 +81,7 @@ def programs():
     pathlib.Path("far.rs").write_text(FAR)
     subprocess.run([COMPILER, "--crate-type", "lib", "far.rs", "-o", "libfar.rlib"], check=True)
     for what, (source, crates, there) in PROGRAMS.items():
-        for options in [[], ["-g"], ["-O"]]:
+        for options in [[], ["-g"], ["-O"], ["--target", "wasm32-wasip1"]]:
             done = compile(source.replace("MARK", MARK), *options, *(x for c in crates for x in ["--extern", f"{c}=lib{c}.rlib"]))
             if done.returncode:
                 check(f"{what} {options}", done.stderr, "a program")
