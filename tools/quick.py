@@ -113,6 +113,10 @@ def sample(names, changed, prefix):
     return sorted(set(chosen))
 
 
+def changed_to_run(changed):
+    return [f for f in changed if f.startswith(("tests/run", "tests/core"))]
+
+
 def all_steps(setup, changed):
     """[(name, command, more environment)]"""
     compiler = setup.compiler
@@ -151,8 +155,14 @@ def all_steps(setup, changed):
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below no_room", {}))
     # One process makes the images of several libraries: what is kept of one must not be taken for the next.
-    steps.append(("images-asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM}",
-                  {"DERUST_CACHE": os.path.abspath("target/std-asserts")}))
+    # Then the changed tests with that compiler: what its assertions find shows nowhere else.
+    with_asserts = shlex.join(f for f in changed if "/run_freebsd/" not in f)
+    cache = os.path.abspath("target/std-asserts")
+    steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}",
+                  {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache}))
+    # Tests for one system or processor have to compile for the others, too.
+    if changed_to_run(changed):
+        steps.append(("changed-everywhere", f"python3 tools/hashes.py {compiler} -j 1,8 {shlex.join(changed_to_run(changed))}", {}))
     steps += [(name, command, {}) for when, name, command in check.scripts(compiler) if when == "quick"]
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
     # The real library has another crate there, which has to be the same with and without checks.

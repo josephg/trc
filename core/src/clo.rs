@@ -969,6 +969,9 @@ impl Fx<'_> {
     }
     /// The place at `r + off` is used, by means of the reference `by`.
     fn note(&mut self, r: Ref, off: u32, mode: u8, ty: Ty, by: Ref) { if self.incl { self.notes.uses.push((r, off, mode, ty)); if rk(by) == TMP { self.notes.taken.push(ri(by) as u32); } } }
+    /// A reference that was taken to read at `r` is one to change it with.
+    #[cold]
+    pub(super) fn note_changed(&mut self, r: Ref) { for u in &mut self.notes.uses { if u.0 == r && u.2 == READ { u.2 = WRITE; } } }
     /// The value `e` is used, even if nothing comes of it.
     #[cold]
     pub(super) fn note_value(&mut self, e: E) {
@@ -1314,7 +1317,7 @@ impl Fx<'_> {
             if d != 2 && r != 2 { i += 1; continue; }
             let mut at = if d == 2 { e.at } else { u.at };
             // Of a value and its only part, the value counts.
-            if d == r && (at.ty == NONE || u.at.ty != NONE && (u.at.ty >= t::NPRIM && e.at.ty < t::NPRIM || u.at.size == 0 && self.has_part(u.at.ty, e.at.ty))) { at.ty = u.at.ty; }
+            if d == r && (at.ty == NONE || u.at.ty != NONE && (u.at.ty >= t::NPRIM && e.at.ty < t::NPRIM || self.has_part(u.at.ty, e.at.ty) && (u.at.size == 0 || !self.has_part(e.at.ty, u.at.ty)))) { at.ty = u.at.ty; }
             u = Item { at, val: e.val | u.val, mode: e.mode.max(u.mode), ..u };
             l.remove(i);
         }

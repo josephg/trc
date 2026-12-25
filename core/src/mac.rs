@@ -982,7 +982,7 @@ impl Def_<'_> {
             self.arm.out[i] = Out::Var(v, m2);
         }
     }
-    /// Is step `i` where an attribute has its name: right behind `#[`, or behind the condition of a `#[cfg_attr(`?
+    /// Is step `i` where an attribute has its name (which may be a `ty` that is a path): right behind `#[`, or behind the condition of a `#[cfg_attr(`?
     fn names_attribute(&self, i: usize) -> bool {
         let out = &self.arm.out;
         let ends = |i: usize, t: u32| matches!(out[i], Out::Run(s, n) if self.g.tok(s + n - 1) == t);
@@ -2492,7 +2492,7 @@ impl G {
             };
             near
         } else {
-            let near = last.iter().filter(|x| same && q >= x.0 && q - x.0 < 64 && x.0 >= c.base).max_by_key(|x| x.0);
+            let near = last.iter().filter(|x| x.2.0 != 0 && q >= x.0 && q - x.0 < 64 && x.0 >= c.base).max_by_key(|x| x.0);
             let (n, s) = match near {
                 Some(x) => { l = x.2; (q - x.0, x.1) }
                 None if c.n >> 26 != 0 => return self.line(c.file, self.offset(q)),
@@ -2720,7 +2720,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
     for i in 0..g.imports.len() {
         let im = &g.imports[i];
         let (sym, tk) = (im.sym, im.tok);
-        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && im.up != 0 { continue; }
+        if im.flags & GLOB != 0 || im.name == s::UNDERSCORE || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && im.up != 0 { continue; }
         let (mut v, mut new) = (0, false);
         let x = if im.up == 0 {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
