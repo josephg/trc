@@ -382,7 +382,8 @@ impl Fx<'_> {
     /// An error in what is only read for its lifetimes is no answer to a question about them: it is told with the next body that is checked.
     #[track_caller]
     pub(super) fn heard<R>(&mut self, r: Result<R, CompileError>) -> Option<R> {
-        r.map_err(|e| self.tl.known.unread.push((std::panic::Location::caller(), e.msg))).ok()
+        let by = std::panic::Location::caller();
+        r.map_err(|e| { let at = self.g.srcpos(e.tok); self.tl.known.unread.push((by, format!("{} ({}:{})", e.msg, self.g.cut(at).map_or("", |c| c.file.path), self.g.place(at).0))) }).ok()
     }
     #[cold]
     #[track_caller]
@@ -894,19 +895,37 @@ impl Fx<'_> {
     /// The lifetimes in the impl number `im` of `G::timpls`.
     pub(super) fn known_head(&mut self, im: u32) -> Option<Rc<Head>> {
         if let Some(x) = self.tl.known.heads.get(&im) { return x.clone(); }
-        let r = self.impl_of_trait(im).and_then(|i| self.read(|fx| fx.read_head(i, im as usize, None, &mut vec![], &mut vec![])).flatten().map(Rc::new));
+        let r = match self.impl_of_trait(im) {
+            Some(i) => self.read(|fx| fx.read_head(i, im as usize, None, &mut vec![], &mut vec![])).flatten(),
+            None => Some(self.head_of(im)),
+        }.map(Rc::new);
         self.tl.known.heads.insert(im, r.clone());
         r
     }
     /// The same, and what the impl asks for itself.
     pub(super) fn known_needs(&mut self, im: u32) -> Option<Rc<Needs>> {
         if let Some(x) = self.tl.known.needs.get(&im) { return x.clone(); }
-        let r = self.impl_of_trait(im).and_then(|i| self.read(|fx| {
+        let r = if self.impl_of_trait(im).is_none() { Some(Rc::new(Needs { head: self.head_of(im), ..Default::default() })) } else { None };
+        let r = r.or_else(|| self.impl_of_trait(im).and_then(|i| self.read(|fx| {
             let mut r = Needs::default();
             r.head = fx.read_head(i, im as usize, Some(&mut r.asks), &mut r.outlives, &mut r.types)?;
             Some(r)
-        }).flatten().map(Rc::new));
+        }).flatten().map(Rc::new)));
         self.tl.known.needs.insert(im, r.clone());
+        r
+    }
+    /// The same for one that has no text, as `derive` makes it: each lifetime of its type is one of its own, and what the trait is given is that type.
+    fn head_of(&mut self, im: u32) -> Head {
+        let x = &self.g.timpls[im as usize];
+        let types = self.g.trargs(x.tr, &x.args).to_vec();
+        let mut r = Head { n: 1, ..Default::default() };
+        for t in &types {
+            if *t == types[0] && !r.args.is_empty() { r.args.push(r.args[0].clone()); continue; }
+            let mut p = Pat::default();
+            self.unknown(*t, &mut p.l, &mut p.tys);
+            for y in p.l.iter_mut().filter(|y| **y == UNKNOWN) { *y = r.n; r.n += 1; }
+            r.args.push(p);
+        }
         r
     }
     fn read_head(&mut self, i: usize, im: usize, asks: Option<&mut Vec<Ask>>, outlives: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>) -> Option<Head> {
@@ -940,8 +959,12 @@ impl Fx<'_> {
                 } else { self.ty_unsized(); r.args.push(self.recorded()); }
                 if !self.eat(k::COMMA) || self.p >= x.for_tok || self.t() == k::GT { break; }
             }
-            // Those that are left out have defaults.
-            if r.args.len() != g.traits[tr as usize].np as usize { return None; }
+            // Those that are left out have defaults, mostly `Self`.
+            let types = g.trargs(tr, &g.timpls[im].args).to_vec();
+            while let Some(t) = types.get(r.args.len()) {
+                let p = if *t == types[0] { r.args[0].clone() } else { let mut p = Pat::default(); self.unknown(*t, &mut p.l, &mut p.tys); p };
+                r.args.push(p);
+            }
         }
         self.slot_done();
         let t = &g.traits[tr as usize];

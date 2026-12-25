@@ -911,7 +911,9 @@ impl Fx<'_> {
             let ty = self.ptr_to(is, by);
             self.tl.point(n, self.tl.val_tk, ty);
         }
-        if made || array && !self.lasts(by) || self.tl.holds_local(n) { if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) { let of = e.ty; self.tl.passing(of); } }
+        // Nothing is in a `[]`, which is there for ever.
+        let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, 0));
+        if !empty && (made || array && !self.lasts(by) || self.tl.holds_local(n)) { if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) { let of = e.ty; self.tl.passing(of); } }
     }
     /// The operand, a value of type `was`, was followed to one of type `to`, for which a method is looked for once more.
     #[cold]

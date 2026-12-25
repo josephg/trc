@@ -312,14 +312,17 @@ impl Maker<'_, '_> {
         // The future of an `async fn`.
         if to == NONE && sig.out.is_some() { return; }
         let (b, why) = if to == NONE {
-            let ret = self.fx.nz(self.g.fns[self.fx.cur as usize].ret);
+            let ret = self.g.fns[self.fx.cur as usize].ret;
             if let Some(h) = &sig.hides {
                 self.leaves_fn(s, &a);
                 if !self.only_hidden(ret) { s.lose([NONE; 2]); return; }
                 if self.is_opaque(ret) { for y in &h.outlives { self.all_outlive(s, a.ty, &a.l, *y, tk, Why::Return); } }
                 return s.hidden.push((a, tk));
             }
-            (self.said(&sig.ret, ret), Why::Return)
+            // `Option<&Self::Out>` is an `Option<&T>` here.
+            let known = self.fx.nz(ret);
+            let b = self.said(&sig.ret, ret).map(|b| if b.l.len() as u32 == self.slots(known) { Full { ty: known, ..b } } else { b });
+            (b, Why::Return)
         } else {
             let of = s.open.last().filter(|c| c.ret == to).map(|c| c.own);
             // In a `Box<dyn Fn() + 'a>` the lifetime of the object says how long the closure lives.
