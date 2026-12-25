@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""lendfuzz.py COMPILER [-n FNS] [-s SEED] [-j JOBS] [--tmp DIR] : random fns for the borrow checker, of three kinds.
+"""lendfuzz.py COMPILER [-n FNS] [-s SEED] [-j JOBS] [--tmp DIR] [--only KIND] : random fns for the borrow checker, of four kinds.
 
 Pointers to the values of expressions, whose operands change while the pointer lives; the expressions are made of all operators, casts, blocks, calls
 and places. And assignments to elements of a `Vec`, a slice, an array or a map, whose right side uses the same.
-And closures that use a reference or a raw pointer, and outlive the variable or live while that is changed. rustc says which fns are wrong. The right ones must compile together,
+And closures that use a reference or a raw pointer, and outlive the variable or live while that is changed.
+And borrows that leave a fn or a closure: through `?`, in an `impl Trait` or a closure given back; and those that arguments of a format string or branches hold. rustc says which fns are wrong. The right ones must compile together,
 and each wrong one must be rejected by itself. Prints how many fns were what:
   valid, wrong   rustc and derust agree
   FALSE          only derust rejects it
@@ -24,6 +25,7 @@ import tempfile
 import rustversion  # rustc of the version that we follow
 
 FNS = 40
+WITHOUT_CODE = re.compile("lifetime may not live long enough|captured variable cannot escape|borrowed data escapes")
 HEAD = """#![allow(warnings, arithmetic_overflow, unconditional_panic)]
 use std::ops::*;
 trait Pick: Sized { fn pick(&self) -> &Self { self } fn me(self) -> Self { self } }
@@ -50,6 +52,9 @@ impl S {
 fn len(l: &[usize]) -> usize { l.len() }
 trait Show { fn show(&self) -> usize { 1 } } impl<T: ?Sized> Show for T {}
 struct Wrap<'a, T: ?Sized>(&'a T); struct Named<'a, T: ?Sized> { x: &'a T }
+struct Loud(String); impl Drop for Loud { fn drop(&mut self) {} }
+struct Bad<'a>(&'a str); impl<'a> From<&'a str> for Bad<'a> { fn from(s: &'a str) -> Self { Bad(s) } } struct Kept(String); impl From<&str> for Kept { fn from(s: &str) -> Self { Kept(s.into()) } }
+fn check(s: &str) -> Result<usize, &str> { if s.len() == 1 { Err(s) } else { Ok(1) } } fn found(s: &str) -> Option<&str> { Some(s) } fn fails(s: &str) -> Result<&str, Kept> { Ok(s) }
 fn take<T: ?Sized>(t: &T) -> usize { 1 } fn id<T>(t: T) -> T { t } fn raw<T>(t: *const T) -> usize { 1 } fn txt(t: &str) -> usize { 1 } fn list(t: &[u8]) -> usize { 1 }
 """
 VARIABLES = """    let (mut i, mut j, mut w, mut f, mut b, mut c) = (1i32, 2i32, 3u128, 4.0f64, true, false);
@@ -141,7 +146,7 @@ class Maker:
         """A whole fn on one line; `@` is its number."""
         if self.rng.random() < 0.5:
             return f"unsafe fn f@() {{ {VARIABLES.replace(chr(10), ' ')} {self.body()} }}"
-        return self.rng.choice([Elements, Elements, Captured])(self.rng).fn()
+        return self.rng.choice([Elements, Elements, Captured, Leaving, Leaving])(self.rng).fn()
 
     def body(self):
         pointer, change = self.pointer(), self.change()
@@ -243,6 +248,70 @@ class Captured:
         return f"fn f@<'a, T: ?Sized>({head}) -> Box<dyn FnMut() -> usize + 'a> {{ let mut p = &raw mut m; {self.rng.choice(forms)} Box::new(|| 1) }}"
 
 
+class Leaving:
+    """Writes one fn out of which a borrow goes, of a parameter `'a`, `o` or `n`, or of the variable `v`."""
+
+    TEXTS = ["a", "a", "&o", "o.as_str()", "&v", "v.as_str()", "v.trim()", "&a[1..]", "&a.to_string()", "found(a).unwrap()", "found(&v).unwrap()", "(if n == 1 { a } else { &v })"]
+    TRIED = ["check({X})?", "check({X}).map_err(|e| e)?", "check({X}).map_err(|e| e.len()).unwrap_or(1)", "fails({X})?.len()", "{ let t = check({X}); t? }", "check({X}).or_else(|e| check(e))?"]
+    ERRORS = ["&'a str", "&'a str", "&'static str", "Bad<'a>", "Bad<'static>", "Kept", "Box<dyn std::error::Error + 'a>", "Box<dyn std::error::Error>"]
+    INNER = ["n + 1", "{X}.len()", "take({X})", "a.len() + n", "{ let k = n; k }", "v.len()", "o.len() + n"]
+    CLOSURES = ["|| {B}", "move || {B}", "{ let n = 2; || {B} }", "{ let n = 2; move || {B} }", "{ let c = || {B}; c }", "{ let v = v.clone(); move || {B} }"]
+    PARTS = ["v", "v.len()", "v.as_str()", "v.trim()", "v.pop()", "{ v.push('a'); 1 }", "{ v = String::new(); 2 }", "v.clone()", "drop(v)", "take(&v)", "a", "v.chars().next()", "&mut v", "n", "{ n += 1; n }"]
+    BRANCHES = ["[&Loud(o.clone())]", "Some(&Loud(o.clone()))", "&Loud(o.clone())", "Loud(o.clone()).0.len()", "[Loud(o.clone()).0.as_str()]", "vec![{X}]", "Some({X})", "o.clone().as_str().len()"]
+
+    def __init__(self, rng):
+        self.rng = rng
+
+    def filled(self, form):
+        while "{B}" in form:
+            form = form.replace("{B}", self.rng.choice(self.INNER), 1)
+        while "{X}" in form:
+            form = form.replace("{X}", self.rng.choice(self.TEXTS), 1)
+        return form
+
+    def tried(self):
+        error = self.rng.choice(self.ERRORS)
+        body = " + ".join(self.filled(self.rng.choice(self.TRIED)) for _ in range(self.rng.choice([1, 1, 2])))
+        forms = ["Ok({B})"] * 3 + ["let c = |n: usize| -> Result<usize, {E}> { Ok({B}) }; c(1)", "for i in 0..n { {B}; } Ok(1)", "let r = {B}; drop(v); Ok(r)"]
+        return f"Result<usize, {error}>", self.rng.choice(forms).replace("{E}", error).replace("{B}", body)
+
+    def hidden(self):
+        kind = self.rng.random()
+        if kind < 0.5:
+            closure = self.filled(self.rng.choice(self.CLOSURES))
+            return self.rng.choice(["impl Fn() -> usize", "impl FnOnce() -> usize", "Box<dyn Fn() -> usize + 'a>"]), closure
+        forms = ["a.chars().map(|c| c as usize + n)", "a.chars().map(move |c| c as usize + n)", "a.chars().filter(|c| v.contains(*c)).map(|c| 1)", "v.chars().map(|c| 1)", "o.chars().map(|c| 1)"]
+        return "impl Iterator<Item = usize>", self.rng.choice(forms)
+
+    def nested(self):
+        closure = self.filled(self.rng.choice(self.CLOSURES))
+        call = self.rng.choice(["c()();", "let d = c(); d();", "let (d, e) = (c(), c()); d();", "", "let d = c(); drop(v); d();"])
+        body = f"let mut c = {self.rng.choice(['', 'move '])}|| {closure}; {call} 1"
+        return "usize", body
+
+    def printed(self):
+        parts = [self.rng.choice(self.PARTS) for _ in range(self.rng.choice([2, 2, 3]))]
+        head = self.rng.choice(["let s = format!", "println!", "assert!(n == 1, "])
+        holes = " ".join(["{:?}"] * len(parts))
+        text = f'"{holes}", {", ".join(parts)});'
+        return "usize", f"{head}{'' if head.endswith(' ') else '('}{text} 1"
+
+    def branches(self):
+        one, two = self.filled(self.rng.choice(self.BRANCHES)), self.filled(self.rng.choice(self.BRANCHES))
+        other = one if self.rng.random() < 0.8 else two
+        whole = self.rng.choice(["if n == 1 { {A} } else { {B} }", "match n { 1 => { {A} } _ => { {B} } }", "match n { 1 => {A}, _ => {B} }", "{ {A} }"])
+        whole = whole.replace("{A}", one).replace("{B}", other)
+        return "usize", self.rng.choice(["{W};", "let t = {W};", "let t = {W}; take(&t);", "let t; t = {W};", "let _ = {W};"]).replace("{W}", whole) + " 1"
+
+    def fn(self):
+        ret, body = self.rng.choice([self.tried, self.hidden, self.nested, self.printed, self.branches])()
+        asked = "+ use<'a>" if ret.startswith("impl") and self.rng.random() < 0.1 else ""
+        return f"fn f@<'a>(a: &'a str, o: String, mut n: usize) -> {ret} {asked} {{ let mut v = String::from(\"ab\"); {body} }}"
+
+
+KINDS = {"all": Maker, "elements": Elements, "captured": Captured, "leaving": Leaving}
+
+
 def program(bodies):
     """A program with one line for each fn, and the line of the first."""
     lines = [body.replace("@", str(k)) for k, body in enumerate(bodies)]
@@ -254,6 +323,13 @@ def run(command):
         return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=120)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(command, 124, "", "error: no end")
+
+
+def line_of(span, path):
+    """The line of our program that this span is on or, in a macro of the library, whose expansion it is in."""
+    while span and span["file_name"] != path:
+        span = (span["expansion"] or {}).get("span")
+    return span["line_start"] if span else 0
 
 
 def ask_rustc(bodies, tmp):
@@ -268,9 +344,9 @@ def ask_rustc(bodies, tmp):
         if error["level"] != "error" or not error["spans"]:
             continue
         code = (error["code"] or {}).get("code") or ""
-        k = error["spans"][0]["line_start"] - first
+        k = max(line_of(span, path) for span in error["spans"]) - first
         if 0 <= k < len(bodies) and said[k] != "other":
-            said[k] = "wrong" if re.fullmatch("E0(38[124]|49[69]|50[0-9]|510|515|59[467]|71[36]|52[14]|373)", code) else "other"
+            said[k] = "wrong" if WITHOUT_CODE.match(error["message"]) or re.fullmatch("E0(38[124]|49[69]|50[0-9]|510|515|59[467]|71[36]|52[14]|373)", code) else "other"
     return said, r.returncode
 
 
@@ -284,9 +360,10 @@ def takes(cc, bodies, tmp):
 
 def one(work):
     """Makes and judges FNS fns. An error of types hides those of loans, so the ones with another error go first."""
-    seed, cc = work
+    seed, cc, kind = work
     rng = random.Random(seed)
-    bodies = [Maker(rng).fn() for _ in range(FNS)]
+    maker = KINDS[kind](rng)
+    bodies = [maker.fn() for _ in range(FNS)]
     count, found = collections.Counter(), []
     with tempfile.TemporaryDirectory(prefix="lend") as tmp:
         while bodies:
@@ -315,12 +392,13 @@ def main():
     p.add_argument("-s", type=int, default=0)
     p.add_argument("-j", type=int, default=4)
     p.add_argument("--tmp")
+    p.add_argument("--only", choices=list(KINDS), default="all")
     a = p.parse_args()
     keep = a.tmp or tempfile.mkdtemp(prefix="lendfuzz")
     os.makedirs(keep, exist_ok=True)
     count = collections.Counter()
     with multiprocessing.Pool(a.j) as pool:
-        for seed, some, found in pool.imap(one, [(a.s + k, a.cc) for k in range((a.n + FNS - 1) // FNS)]):
+        for seed, some, found in pool.imap(one, [(a.s + k, a.cc, a.only) for k in range((a.n + FNS - 1) // FNS)]):
             count += some
             for k, (what, body, text) in enumerate(found):
                 print(f"{what} {keep}/{seed}_{k}.rs: {body}", flush=True)

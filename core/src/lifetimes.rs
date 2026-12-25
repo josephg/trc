@@ -34,6 +34,8 @@ pub fn slot(x: u32) -> Slot { if x == UNKNOWN || x & PARAM == 0 { Slot::Region(x
 pub struct Sig {
     pub params: Vec<Pat>,
     pub ret: Pat,
+    /// The type that the impl around it is for.
+    pub me: Option<Pat>,
     /// How many lifetimes it has, `'static` included, and their names.
     pub n: u32,
     pub names: Vec<(u32, u32)>,
@@ -192,7 +194,7 @@ impl Fx<'_> {
         }
     }
     /// The trait of an object.
-    fn object_of(&self, t: Ty) -> Option<u32> {
+    pub(super) fn object_of(&self, t: Ty) -> Option<u32> {
         if t == NONE || mods(t) != 0 { return None; }
         let d = if t & LOCAL != 0 { let Lt::Dyn(d, ..) = self.lk(t) else { return None }; d } else { let Tk::Dyn(d, ..) = self.g.tys[t as usize] else { return None }; d };
         Some(self.g.shape(d).0).filter(|t| *t != NONE)
@@ -512,7 +514,7 @@ impl Fx<'_> {
         self.read_bounds(&heads, &mut r.outlives, &mut r.types, Some(&mut r.asks));
         self.by_traits(fun, &mut r.types);
         // Of what the impl is for holds what its type asks, even if no parameter has it.
-        if let Some(p) = im.and_then(|i| self.own_header(i)) { self.implied(fun.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types); }
+        if let Some(p) = im.and_then(|i| self.own_header(i)) { self.implied(fun.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types); r.me = Some(p); }
         r.n = self.number_names();
         // Also what the arguments of the trait in the header ask.
         if let Some(x) = im.map(|i| g.impl_at(i)).filter(|x| x.for_tok != 0) {
@@ -894,6 +896,8 @@ impl Fx<'_> {
         self.start_record(&[x.lt], Some(i));
         let mut r = Head::default();
         self.p = x.for_tok + 1;
+        // Each lifetime that is left out is one of its own, and that of `&dyn Tr` is the object's, too.
+        self.slot_args();
         let me = self.ty_unsized();
         self.self_ty = me;
         r.args.push(self.recorded());
@@ -915,6 +919,7 @@ impl Fx<'_> {
             // Those that are left out have defaults.
             if r.args.len() != g.traits[tr as usize].np as usize { return None; }
         }
+        self.slot_done();
         let t = &g.traits[tr as usize];
         for a in g.atys.slice(t.t0 as usize, t.nt as usize) {
             let Some(q) = self.item_type(i, a.name) else { continue };
@@ -1018,7 +1023,10 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_said(&self) -> u32 {
         let q = own_list(self.g, self.p);
-        if q == 0 || self.g.tok(q - 1) != k::PATH { 0 } else { self.tl_named(q) }
+        // Else of the type before the name: `A::<'a>::new(..)`, `<A<'a>>::new(..)`.
+        if q == 0 && self.g.tok(self.p - 3) == kw(s::SELFTY) { return if self.self_ty == NONE || self.life_slots(self.self_ty) == 0 { 0 } else { self.p - 3 }; }
+        if q == 0 { return self.tl_named(own_list(self.g, self.p - 2)); }
+        if self.g.tok(q - 1) != k::PATH { 0 } else { self.tl_named(q) }
     }
 }
 /// Where the type `impl A + B` at `q` ends.

@@ -69,6 +69,9 @@ impl Fx<'_> {
         let fun = &g.fns[f as usize];
         if fun.forever || fun.self_ty != NONE && self.tl_about(fun.self_ty) & (LIVES | OBJECT | FOREVER) != 0 { return false; }
         if fun.imp != 0 && self.impl_forever(fun.imp - 1) { return false; }
+        // `fn f<'a: 'static>`, whose list names no types.
+        let list = if fun.sig == 0 { 0 } else { own_list(g, fun.sig) };
+        if list != 0 && self.head_forever(list) { return false; }
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         if params.iter().chain([&fun.ret]).any(|t| self.tl_about(*t) & (OBJECT | FOREVER) != 0) { return false; }
         if fun.of_trait().is_some_and(|t| self.trait_lives(t, 0) == 1) { return false; }
@@ -180,7 +183,7 @@ impl Maker<'_, '_> {
     pub(super) fn asks_not(&mut self, e: &Ev, generic: bool) -> bool {
         match e.k {
             K::Give if e.node != NONE && matches!(self.nodes[e.ty as usize].el, El::Temp) => { let t = self.ty(e.ty); self.slots(t) < 2 || !self.has_bounds(t) }
-            K::Told => e.x != constlife::CONSTANT && !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE)),
+            K::Told => e.x != constlife::CONSTANT && e.x != constlife::WRITTEN && !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE)),
             K::Call => {
                 let c = self.fx.tl.calls[e.node as usize];
                 if c.said != 0 || c.f != NONE && self.asks_any(c.f) { return false; }
