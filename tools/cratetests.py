@@ -33,6 +33,7 @@ import os
 import re
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -178,12 +179,16 @@ class Project:
         self.environment.pop("RUSTC_WRAPPER", None)
 
     def cargo(self, *arguments):
+        """Its exit code, output and messages. What takes too long is ended with all that it started."""
+        cargo = subprocess.Popen(["cargo", *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                 cwd=self.sources, env=self.environment, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            done = subprocess.run(["cargo", *arguments], capture_output=True, text=True, errors="replace", cwd=self.sources,
-                                  env=self.environment, timeout=BUILD_SECONDS, stdin=subprocess.DEVNULL)
+            out, said = cargo.communicate(timeout=BUILD_SECONDS)
         except subprocess.TimeoutExpired:
+            os.killpg(cargo.pid, signal.SIGKILL)
+            cargo.communicate()
             return 1, "", f"error: more than {BUILD_SECONDS} s"
-        return done.returncode, done.stdout, done.stderr
+        return cargo.returncode, out, said
 
     def users_of(self, name):
         """The packages through which this crate needs the package `name`, nearest to that first, from Cargo.lock."""
