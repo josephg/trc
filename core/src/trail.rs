@@ -60,8 +60,9 @@ pub enum K {
     Continue,
     /// Perhaps to the end of that: a `?` in a `try` block.
     May,
-    /// `x`: with `move`.
+    /// `x`: with `move`. Its results go to the place `ty`.
     Closure,
+    /// It is the value `node`, of type `ty`.
     ClosureEnd,
     /// The value `ty` goes to the place `node`, or out of the fn if that is `NONE`; a pointer `node` to the place `ty` is made; `Trail::calls[node]`.
     Give,
@@ -144,7 +145,7 @@ pub struct Pend {
     pub node: u32,
     pub ty: Ty,
 }
-/// A call of the fn `f`, whose types are from `gv` on in `Fx::ltl`: its arguments and its result, as places.
+/// A call of the fn `f`, whose types are from `gv` on in `Fx::ltl`: its arguments and its result, as places. Without `f` it is one of the value that is the first argument.
 #[derive(Default)]
 pub struct Called {
     pub f: u32,
@@ -201,6 +202,12 @@ pub struct Trail {
     pub calls: Vec<Called>,
     /// Which parameter is in which place.
     pub params: Vec<(u32, u32)>,
+    /// The same of closures: which closure, the place, and the type that was written, or 0.
+    pub asked: Vec<(u32, u32, u32)>,
+    /// Does nothing say what the parameters of the next closure are?
+    pub free: bool,
+    /// The arguments read so far of calls of values.
+    pub given: Vec<u32>,
     /// That of the last index by an own `Index`.
     pub by: Ty,
     /// The type of the index that leads to a place.
@@ -217,6 +224,8 @@ impl Trail {
         self.vars.clear();
         self.calls.clear();
         self.params.clear();
+        self.asked.clear();
+        self.given.clear();
         self.indices.clear();
         self.pend = None;
         self.val = NONE;
@@ -426,7 +435,7 @@ impl Fx<'_> {
     /// What is behind the brackets of `e[..]` at `lb`, where the operand `e` was `p`, of type `was`. The events since are from `n` on.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_index(&mut self, p: Option<Pend>, was: Ty, ty: Ty, n: usize, lb: u32) {
+    pub(super) fn tl_index(&mut self, p: Option<Pend>, val: (u32, u32), was: Ty, ty: Ty, n: usize, lb: u32) {
         // Behind a `Deref` of the operand, which has no place, it was said already.
         if p.is_none() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node)) { return; }
         // What was read on the way to the brackets is said by the place itself.
@@ -437,7 +446,7 @@ impl Fx<'_> {
             if e.tk == lb && e.k == Use && self.tl.is_temp(e.node) && self.tl.nodes[e.node as usize].over { self.tl.l[i].k = Nothing; }
         }
         self.tl.pend = p;
-        if p.is_none() { self.tl.temp(self.p, was); }
+        if p.is_none() { (self.tl.val, self.tl.val_tk) = val; self.tl.temp(self.p, was); }
         let mut t = self.sh(was);
         while mods(t) != 0 {
             self.tl_deref(t);
@@ -580,6 +589,14 @@ impl Fx<'_> {
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
+    }
+    /// The closure at `tk`, which ends at the event `end`, is of type `ty`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_closure(&mut self, end: usize, tk: u32, ty: Ty) {
+        let n = self.tl.root(El::Temp, ty);
+        if let Some(e) = self.tl.l.get_mut(end).filter(|e| e.k == ClosureEnd) { (e.node, e.ty) = (n, ty); }
+        self.tl.made(n, tk);
     }
     /// Where the type from `q` to the cursor begins if it names lifetimes, else 0.
     #[cold]

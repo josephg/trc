@@ -420,7 +420,13 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
         if !self.tl_on || matches!(self.lk_any(self.sh(e.ty())), Lt::FnDef(..)) { return self.call_val0(e); }
+        let (callee, given, calls) = (self.tl.here(), self.tl.given.len(), self.tl.calls.len());
+        let tk = self.p;
         let r = self.call_val0(e);
+        self.tl.flush();
+        let args: Vec<u32> = [callee].into_iter().chain(self.tl.given.split_off(given)).collect();
+        // An own impl of `Fn` was called as a fn.
+        if self.tl.calls.len() == calls || self.tl.calls.last().is_none_or(|c| c.to != self.tl.val) { self.tl_called(NONE as usize, 0, args, tk, r.ty()); }
         self.tl_ends(r.ty());
         r
     }
@@ -586,6 +592,7 @@ impl Fx<'_> {
                 if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at, h); }
             }
             self.arg(pt, h);
+            if self.tl_on { let n = self.tl.here(); self.tl.flush(); self.tl.given.push(n); self.tl.val = NONE; }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
     }
@@ -717,6 +724,7 @@ impl Fx<'_> {
             return self.coroutine(Flow { kind: if fixed { SCOR } else { COR }, yt, rt }, tk, mv, out, dst, None, |_| (), |s, _| if !pats.is_empty() { let v = s.arrived(rt); s.clo_params(&pats, &ptys, &[v], half) });
         }
         let ret = if asy { self.newvar(false) } else { ret };
+        self.tl.free = eps.is_none();
         let e = self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             if asy {
                 let v0 = s.vars.len() as u32;
@@ -795,13 +803,13 @@ impl Fx<'_> {
         let s = self;
             let body = s.p;
             if half { s.half_or = body; }
-            let first = s.undo.len();
+            let (first, free) = (s.undo.len(), s.tl.free);
             for (i, &q) in pats.iter().enumerate() {
                 if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
-                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bound_at = q; s.push_var(n, ptys[i], vals[i]); if s.tl_on { s.tl_let(q, ptys[i], trail::K::Param); } }
-                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); } s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
+                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bound_at = q; s.push_var(n, ptys[i], vals[i]); if s.tl_on { s.tl_let(q, ptys[i], trail::K::Param); s.tl.asked.push((s.tl.own, s.tl.nodes.len() as u32 - 1, if free && g.tok(q + 1) == k::COLON { q + 2 } else { 0 })); } }
+                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); s.tl.asked.push((s.tl.own, s.tl.sc.node, 0)); } s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
@@ -817,7 +825,7 @@ impl Fx<'_> {
         use std::mem::{replace, take};
         let g = self.g;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
-        if self.tl_on { self.tl.clos += 1; self.tl.own = self.tl.clos; self.tl.put(trail::K::Closure, (mv && !self.is_coro) as u8, tk, self.tl.own, 0); }
+        if self.tl_on { self.tl.flush(); let to = self.tl.root(trail::El::Temp, ret); self.tl.clos += 1; self.tl.own = self.tl.clos; self.tl.put(trail::K::Closure, (mv && !self.is_coro) as u8, tk, self.tl.own, to); }
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         self.whalf.0 = NOREF;
@@ -852,12 +860,13 @@ impl Fx<'_> {
         if let J(..) = e.v() { e = self.rv(e); }
         if !self.dead { self.ret_(e); } else { let e = self.coerce(e, ret); let e = self.pre(e); self.note_moved(match e.v() { M(p, o) => E::new(e.ty(), L(p, o)), _ => e }); }
         self.pop_scope(mark);
-        if self.tl_on { self.tl.put(trail::K::ClosureEnd, 0, self.p.max(1) - 1, 0, 0); }
+        let ends = if self.tl_on { self.tl.put(trail::K::ClosureEnd, 0, self.p.max(1) - 1, NONE, NONE); self.tl.l.len() - 1 } else { NONE as usize };
         (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own) = was;
         let id = g.new_clo(Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { self.coro.kind } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, up: NONE, asy: coro && self.coro.asy, nth: 0, lends: 0 });
         for p in &self.pclos[n0..] { let c = g.clos.at(p.id as usize); if c.up == NONE { c.up = id; } }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
+        if self.tl_on { self.tl_closure(ends, tk, ty); }
         for k in 0..if coro { self.coro.own.len() } else { 0 } { self.b.gargs[self.coro.own[k] as usize] = ty; }
         let lent = if coro { self.lent() } else { vec![] };
         let asy = coro && self.coro.asy;

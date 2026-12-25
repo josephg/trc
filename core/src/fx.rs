@@ -4286,7 +4286,7 @@ impl<'g> Fx<'g> {
                     if !self.is_place(e) { self.begin(e); }
                 }
                 k::LB => { if self.p == self.stop { return e; } if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.index(e, st); }
-                k::LP => { if want != NONE && !self.at_var() { self.expect_call(want); } e = self.call_val(e); if self.tl_on { self.tl.flush(); self.tl.val = NONE; } self.mwant = NONE; self.begin(e); }
+                k::LP => { if want != NONE && !self.at_var() { self.expect_call(want); } e = self.call_val(e); self.mwant = NONE; self.begin(e); }
                 k::ODD if self.t() == odd::QUEST && self.on() => { self.p += 1; e = self.question(e); self.begin(e); }
                 _ => return e,
             }
@@ -4462,8 +4462,10 @@ impl<'g> Fx<'g> {
         let p = self.tl.pend.take();
         let n = self.tl.l.len();
         let lb = self.p;
+        // A value without a place, which the index is read behind.
+        let val = (self.tl.val, self.tl.val_tk);
         let r = self.index0(e, st);
-        self.tl_index(p, e.ty(), r.ty(), n, lb);
+        self.tl_index(p, val, e.ty(), r.ty(), n, lb);
         r
     }
     fn index0(&mut self, e: E, st: u32) -> E {

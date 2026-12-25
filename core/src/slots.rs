@@ -91,6 +91,32 @@ impl G {
     /// In how many places of `t` a lifetime can stand.
     #[cold]
     pub fn life_slots(&self, t: Ty) -> u32 { count(t, &|t| self.opened(t)) }
+    /// The slots of `t` that hold a lifetime that a type in it binds: which slot; which of these types, by their number from the outside; which of its lifetimes.
+    /// `at`: the next slot.
+    #[cold]
+    pub fn bound_slots(&self, t: Ty, at: &mut u32, out: &mut Vec<(u32, u32, u32)>) { self.bound_slots_in(t, at, &mut 0, out) }
+    fn bound_slots_in(&self, t: Ty, at: &mut u32, types: &mut u32, out: &mut Vec<(u32, u32, u32)>) {
+        let o = self.opened(t);
+        if mods(t) == 0 {
+            let (d, e, m) = match self.tys[t as usize] { Tk::FnPtr(e, m) => (NONE, e, m), Tk::Dyn(d, e, m) => (d, e, m), _ => (NONE, NONE, 0) };
+            let of = *types;
+            *types += (e != NONE) as u32;
+            if m != 0 {
+                let (tr, lifes) = if d == NONE { (NONE, 0) } else { (self.shape(d).0, self.object_lifes(d)) };
+                let marks = self.mark_of(m);
+                // Where each argument begins.
+                let (mut from, mut next) = (vec![], *at + o.n - lifes);
+                for (i, t, before) in mark_parts(self.tuple_of(e), tr, lifes, &|t| self.tuple_of(t).to_vec()) {
+                    if !from.iter().any(|x: &(u32, u32)| x.0 == i) { from.push((i, next)); if i == 0 && tr != NONE { next += before; } }
+                    next += self.life_slots(t);
+                }
+                if from.is_empty() { from.push((0, next)); }
+                for (arg, slot, life) in marks { if let Some(x) = from.iter().find(|x| x.0 == arg) { out.push((x.1 + slot, of, life)); } }
+            }
+        }
+        *at += o.n;
+        for t in o.parts { self.bound_slots_in(t, at, types, out); }
+    }
     pub fn opened(&self, t: Ty) -> Open {
         let open = |open| Open { n: 0, parts: vec![], open };
         if t == NONE || t & BASE >= LOCAL { return open(true); }
