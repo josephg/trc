@@ -27,6 +27,7 @@ have limits for time and memory. No text of a crate is kept in the repository.
 import argparse
 import collections
 import concurrent.futures
+import functools
 import glob
 import json
 import os
@@ -96,6 +97,11 @@ def limits(memory=MEMORY):
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
 
+@functools.cache
+def toolchain():
+    return subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True).stdout.strip()
+
+
 def sandboxed(command, directory, readable=()):
     """`command` without network, and with no place to write but `directory`. On Linux it does not see the home directory, but `readable` in it."""
     if sys.platform == "darwin":
@@ -159,6 +165,7 @@ class Project:
         self.crate, self.directory, self.compiler = crate, directory, compiler
         self.options = [*(["--release"] if args.O else []), *(["--target", args.target] if args.target else [])]
         self.wasm = bool(args.target)
+        self.documented = False
         self.sources = f"{directory}/source"
         self.target = f"{directory}/{'rustc' if compiler == 'rustc' else 'derust'}{'-release' if args.O else ''}"
         wrapper, self.builder = f"{directory}/wrapper", f"{directory}/builder"
@@ -234,7 +241,7 @@ class Project:
     def build(self):
         """{name of the target: program} of the tests, and {target or crate: its first error}."""
         _, out, said = self.cargo("build", "--keep-going", "--lib", "--bins", "--tests", "--message-format=json", "-j", CARGO_JOBS, *self.options)
-        programs, errors, self.libraries = {}, {}, {}
+        programs, errors = {}, {}
         for line in out.splitlines():
             if not line.startswith("{"):
                 continue
@@ -242,9 +249,6 @@ class Project:
             if "target" not in message:
                 continue
             name = f"{message['target']['kind'][0]} {message['target']['name']}"
-            if message["reason"] == "compiler-artifact" and not message["profile"]["test"]:
-                key = message["package_id"], name, tuple(message["features"]), str(message["profile"])
-                self.libraries[key] = [x for x in message["filenames"] if not x.endswith(".rmeta")]
             if message["reason"] == "compiler-artifact" and message.get("executable") and message["profile"]["test"]:
                 programs[name] = message["executable"]
             elif message["reason"] == "compiler-message" and message["message"]["level"].startswith("error"):
@@ -260,12 +264,14 @@ class Project:
         with `derust`, the same project of derust, that compiles the examples and gives the libraries."""
         environment = {**self.environment, "TMPDIR": f"{self.directory}/tmp", "HOME": f"{self.directory}/tmp", "CARGO_HOME": CARGO_HOME,
                        "RUSTUP_HOME": RUSTUP_HOME, "RUST_BACKTRACE": "0"}
+        # The sandbox does not show the programs of rustup in ~/.cargo/bin.
+        environment["PATH"] = f"{toolchain()}/bin:{environment['PATH']}"
         readable = [CARGO_HOME]
         if derust:
-            pairs = {old: new for key, files in self.libraries.items() for old, new in zip(files, derust.libraries.get(key, []))}
-            pairs.update({os.path.dirname(old): os.path.dirname(new) for old, new in list(pairs.items())})
+            derust.build_for_documentation()
+            # Cargo gives the files of both projects the same names.
             with open(f"{self.directory}/pairs", "w") as f:
-                json.dump(dict(sorted(pairs.items(), reverse=True)), f)
+                json.dump({f"{self.target}/": f"{derust.target}/"}, f)
             environment.update(PAIRS=f"{self.directory}/pairs", DERUST=derust.compiler, RUSTC_BOOTSTRAP="1",
                                RUSTDOCFLAGS=f"-Zunstable-options --test-builder {self.builder}")
             readable += [os.path.dirname(derust.compiler), CACHE]
@@ -279,7 +285,17 @@ class Project:
         except subprocess.TimeoutExpired:
             return {}, "no end", ""
         found = {k: v for k, v in OUTCOME.findall(done.stdout) if v != "ignored" and " - compile fail" not in k}
+        if done.returncode not in (0, 101):
+            sys.exit(f"cratetests.py: cannot run rustdoc for {self.crate}: exit {done.returncode}: {done.stderr[-500:]}")
         return found, done.returncode, done.stdout[-3000:] + done.stderr[-3000:]
+
+    def build_for_documentation(self):
+        """With `panic = "abort"` in the manifest the examples need another build of the libraries. rustdoc itself fails here, as it cannot read them."""
+        if not self.documented:
+            self.documented = True
+            with open(f"{self.sources}/Cargo.toml") as f:
+                if re.search(r'(?m)^panic\s*=\s*"abort"', f.read()):
+                    self.cargo("test", "--doc", *self.options, "--", "--list")
 
     def run(self, program, *arguments, seconds=RUN_SECONDS):
         with open(f"{self.sources}/Cargo.toml", "rb") as f:
