@@ -223,6 +223,8 @@ pub fn parse(args: &[String]) -> Opts {
         std::process::exit(0);
     }
     if has("--licenses") { use std::io::Write; let _ = std::io::stdout().write_all(&crate::realstd::licenses()); std::process::exit(0); }
+    // Who writes the program to a pipe must not find it closed, whatever goes wrong from here on: a build script that asks what compiles takes that for its own end.
+    if free[..] == ["-"] { crate::realstd::patched("-"); }
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());

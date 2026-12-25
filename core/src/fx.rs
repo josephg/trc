@@ -877,19 +877,25 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// Rejects parameters of this fn or impl that may have no size where the parts of `t` need one. `l`: its bounds. `head`: of an impl, where tuples may end in one.
-    pub fn sized_args(&self, mut t: Ty, l: &[Bound], tk: u32, head: bool) {
+    /// Rejects parameters of this fn or impl that may have no size where the parts of `t` need one: only the last of a tuple does not. `l`: its bounds. `value`: a value of the type is passed.
+    pub fn sized_args(&self, mut t: Ty, l: &[Bound], tk: u32, value: bool) {
         let g = self.g;
+        let value = value && mods(t) == 0;
         while mods(t) != 0 { t = g.deref(t).1; }
         if !g.hasp(t) || self.rlx == 0 && !g.hasj(t) { return; }
-        let open = |t: Ty| if t.wrapping_sub(t::PARAM0) < t::NPARAM { self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l) } else { g.open_proj(t) && !g.proj_size(t, l) };
+        let own = |t: Ty| if t.wrapping_sub(t::PARAM0) < t::NPARAM { self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l) } else { g.open_proj(t) && !g.proj_size(t, l) };
+        // A tuple or struct has no size if its last field has none.
+        let end = |mut t: Ty| loop { if mods(t) != 0 || t < t::NPRIM { return t::UNIT; } match g.tail_type(t) { t::UNIT => return t, x => t = x } };
+        let open = |t: Ty| own(end(t));
+        // What a projection stands for is looked at where a value of it is used.
+        if value && end(t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) { self.no_size(t, tk); }
         match g.tys[t as usize] {
-            Tk::App(a, s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if open(x) && !self.relaxed(a, i) { self.no_size(x, tk); } self.sized_args(x, l, tk, head); },
-            Tk::Tuple(s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if open(x) && !(head && i + 1 == n) { self.no_size(x, tk); } self.sized_args(x, l, tk, head); },
-            Tk::Array(e, _) | Tk::Slice(e) => { if open(e) { self.no_size(e, tk); } self.sized_args(e, l, tk, head) }
+            Tk::App(a, s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if !self.relaxed(a, i) && open(x) { self.no_size(x, tk); } self.sized_args(x, l, tk, false); },
+            Tk::Tuple(s, n) => for i in 0..n { let x = g.tylist[(s + i) as usize]; if i + 1 != n && open(x) { self.no_size(x, tk); } self.sized_args(x, l, tk, false); },
+            Tk::Array(e, _) | Tk::Slice(e) => { if open(e) { self.no_size(e, tk); } self.sized_args(e, l, tk, false) }
             // What it takes and gives is looked at where one is called.
-            Tk::FnPtr(e, _) => for i in g.tuple_of(e) { self.sized_args(*i, l, tk, head); },
-            Tk::Proj(it, a) if !g.opaque(it) && g.atys[it as usize].np != 0 => for (i, x) in g.tuple_of(self.own_split(it, a).1.unwrap()).iter().enumerate() { if open(*x) && self.own_open(&g.atys[it as usize]) >> i & 1 == 0 { self.no_size(*x, tk); } self.sized_args(*x, l, tk, head); },
+            Tk::FnPtr(e, _) => for i in g.tuple_of(e) { self.sized_args(*i, l, tk, false); },
+            Tk::Proj(it, a) if !g.opaque(it) && g.atys[it as usize].np != 0 => for (i, x) in g.tuple_of(self.own_split(it, a).1.unwrap()).iter().enumerate() { if open(*x) && self.own_open(&g.atys[it as usize]) >> i & 1 == 0 { self.no_size(*x, tk); } self.sized_args(*x, l, tk, false); },
             _ => {}
         }
     }
@@ -912,7 +918,7 @@ impl<'g> Fx<'g> {
         let mut end = ty;
         while mods(end) == 0 && g.tail_type(end) != t::UNIT { end = g.tail_type(end); }
         if !g.atys[it as usize].rlx && end.wrapping_sub(t::PARAM0) < 64 && self.rlx >> (end - t::PARAM0) & 1 != 0 && !g.asks_size(end, l) { self.no_size(ty, self.p - 1); }
-        self.sized_args(ty, l, self.p - 1, true);
+        self.sized_args(ty, l, self.p - 1, false);
         self.rlx = was;
     }
     /// The type `ty` of a const of trait `tr`.
@@ -922,7 +928,7 @@ impl<'g> Fx<'g> {
         let t = &g.traits[tr as usize];
         if t.gt == 0 || !g.hasp(ty) { return; }
         self.rlx = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok);
-        if self.rlx != 0 { self.sized_args(ty, g.bounds.slice(t.b0 as usize, t.nb as usize), tk, true); }
+        if self.rlx != 0 { self.sized_args(ty, g.bounds.slice(t.b0 as usize, t.nb as usize), tk, false); }
         self.rlx = was;
     }
     /// The same for what is applied in the fields of types and in the signatures of traits.
@@ -933,7 +939,7 @@ impl<'g> Fx<'g> {
             if a.np == 0 { continue; }
             self.rlx = self.open_params(&mut vec![], a.gt, a.wh);
             let l = g.bounds.slice(a.b0 as usize, a.nb as usize);
-            crate::attr::each_field(g, a, true, |f| self.sized_args(f.ty, l, a.tok - 1, true));
+            crate::attr::each_field(g, a, true, |f| self.sized_args(f.ty, l, a.tok - 1, false));
         }
         for t in g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize) {
             // `Self` is looked at by `self_by_value`, and those of the fn itself were by `fn_bounds`.
@@ -8402,8 +8408,9 @@ impl<'g> Fx<'g> {
         if self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
-        if self.rlx != 0 { let sig = if self.has_feat(crate::mac::UNSZ) { &[] } else { sig }; if let Some(t) = sig.iter().chain([&fun.ret]).filter(|_| fun.body != 0).find(|t| t.wrapping_sub(t::PARAM0) < t::NPARAM && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(**t, &l)) { self.no_size(*t, fun.sig); } }
-        for t in sig.iter().chain([&fun.ret]) { self.sized_args(*t, &l, fun.sig, false); }
+        let (value, unsz) = (fun.body != 0, self.rlx != 0 && self.has_feat(crate::mac::UNSZ));
+        for t in sig { self.sized_args(*t, &l, fun.sig, value && !unsz); }
+        self.sized_args(fun.ret, &l, fun.sig, value);
         if l.len() == fun.nb as usize { return; }
         self.sigf.push((f as u32, self.sigb.len() as u32, l.len() as u32));
         self.sigb.extend(l);

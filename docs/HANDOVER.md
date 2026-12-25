@@ -263,6 +263,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - **`tools/fuzzall.sh --quick COMMIT`: before every merge.** Every fuzzer in every mode with new seeds for 2 minutes; without `--quick` 10 minutes. A third of the programs is compiled with `-O`, a tenth of the time goes to wasm; `--arm64` runs on the Mac instead.
   It says which modes are weak or did not run and keeps what it finds. Its exit code is 1 if there were differences. A new fuzzer or mode gets a line in MODES of `tools/fuzzall.py`.
 - Order of drops, not as rustc: in a plain statement `f(a, g(&t)) && c`, if `g` panics or leaves, the operand `a` goes before the temporary `t` (`Drops::term` is set only where such an expression begins, and here only what follows makes it one).
+- `tools/capfuzz.py`: what closures, iterators and futures that a generic fn gives back capture of references to `T: ?Sized`, in many shapes. Fns that rustc rejects are taken out of a program, about 40%.
 - `tools/dropfuzz.py --half`: values that are left half made, moved or matched by a jump out of an expression. `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
 - `tools/largefuzz.py --cc COMPILER -n N -s SEED`: arrays that are copied, filled and passed by value, which `-O` makes in fewer places (core/src/large.rs).
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
