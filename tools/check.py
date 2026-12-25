@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3825, 'tests': 1391, 'wasm': 1373, 'cuts': 726}
+COUNTS = {'rejects': 3825, 'tests': 1392, 'wasm': 1374, 'cuts': 726}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -205,6 +205,7 @@ class Steps:
         self.code_of_images()
         self.libraries()
         self.single_scripts()
+        self.fuzzers()
 
     def add(self, name, command, **environment):
         self.list.append((name, command, environment))
@@ -292,12 +293,24 @@ class Steps:
         self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.compiler} -n 150 -j {self.jobs}")
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
+        # And with all that they need, as cargo builds them.
+        self.add("trees", f"python3 tools/realcrates.py {self.compiler} --trees -j {self.jobs}", limit=False)
         # Their own tests, of a few crates.
         # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
         self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}", limit=False)
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
+
+    def fuzzers(self):
+        """The short runs that quick.py has as well, with other programs each day."""
+        seed = int(time.time()) // 86400 * 1000
+        for name, options in [("", ""), ("-O", "-O")]:
+            more = f"--flags={options} -j {self.jobs} -n 24 -s {seed}"
+            for mode in ("-g", "-d"):
+                self.add(f"latefuzz{mode}{name}", f"python3 tools/latefuzz.py {self.compiler} {mode} {more}")
+            for tool in ("armfuzz", "tempfuzz"):
+                self.add(f"{tool}{name}", f"python3 tools/{tool}.py {self.compiler} {more}")
 
     def single_scripts(self):
         for _, name, command in scripts(self.compiler):
