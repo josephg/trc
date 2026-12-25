@@ -63,15 +63,19 @@ struct Scan<'a> {
     /// The name `main`.
     main: Option<u32>,
     /// Where paths end, and in which module; see olds.rs.
-    paths: Vec<(u32, u32)>,
+    paths: Vec<(u32, u32)>, with_paths: bool,
 }
 
+/// What the lints of this file, public.rs and olds.rs look at, read once for all of them.
+pub struct Items<'a>(Scan<'a>);
+/// `fields`: names of fields in bodies, by their places, with the `Adt::tok` of the struct they are of. `paths`: also where paths are, for olds.rs.
+pub fn items<'a>(g: &'a G, fields: &[(u32, u32)], paths: bool) -> Items<'a> { Items(scan(g, fields, paths)) }
 /// All items of the program.
-fn scan<'a>(g: &'a G, fields: &[(u32, u32)]) -> Scan<'a> {
+fn scan<'a>(g: &'a G, fields: &[(u32, u32)], paths: bool) -> Scan<'a> {
     let mut typed: HashMap<u32, Vec<u32>> = HashMap::new();
     for (q, adt) in fields { let l = typed.entry(*q).or_default(); if !l.contains(adt) { l.push(*adt); } }
     let mut s = Scan {
-        g, items: vec![], groups: vec![], pattern: 0, bar: 0, read: HashSet::new(), places: HashSet::new(), typed, read_of: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"), paths: vec![],
+        g, items: vec![], groups: vec![], pattern: 0, bar: 0, read: HashSet::new(), places: HashSet::new(), typed, read_of: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"), paths: vec![], with_paths: paths,
     };
     // What lies in no item is always used.
     s.add(Kind::Mod, 0, 0, NONE, NONE);
@@ -82,11 +86,12 @@ fn scan<'a>(g: &'a G, fields: &[(u32, u32)]) -> Scan<'a> {
 }
 
 /// What is dead: where, what, and whether it is only so because this is a program and nobody else can use it.
-/// `fields`: names of fields in bodies, by their places, with the `Adt::tok` of the struct they are of. `filled`: names of fields that unions are made by.
-pub fn dead(g: &G, library: bool, fields: &[(u32, u32)], filled: &[(u32, u32)], allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, String, bool)> {
+/// `filled`: names of fields that unions are made by. Last, as it takes the items.
+pub fn dead(g: &G, items: Items, library: bool, filled: &[(u32, u32)], allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, String, bool)> {
     // Nobody knows what these make.
     if *g.mac.procs { return vec![]; }
-    let mut s = scan(g, fields);
+    let mut s = items.0;
+    s.open.clear();
     s.read_of.extend(filled);
     s.roots(&|_| false);
     let roots: Vec<bool> = s.items.iter().map(|x| x.root).collect();
@@ -257,7 +262,7 @@ impl Scan<'_> {
         self.items[owner].uses.push(n);
         if g.tok(q) & 63 == k::MACID && matches!(g.name(n), "write" | "writeln") { if let Some(f) = g.syms.find("write_fmt") { self.items[owner].uses.push(f); } }
         self.named.insert(n);
-        self.note_path(q);
+        if self.with_paths { self.note_path(q); }
         let (prev, next) = (g.tok(q - 1), g.tok(q + 1));
         let (macro_, pattern) = (self.group().what == In::Macro, self.in_pattern(q));
         if macro_ || !pattern { self.made.insert(n); }

@@ -381,14 +381,17 @@ pub fn hollow(g: &G, q: u32) -> bool { g.tok(q + 1) == k::HASH && g.tok(q + 2) =
 /// Is `#[test]` among the attributes at `q`? Without `--test` such a fn is not there.
 fn is_test(g: &G, mut q: u32) -> bool {
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
-        if matches!(g.name_at(q + 2), Some("test" | "bench")) && g.tok(q + 3) & 63 == k::RB { return true; }
+        if g.tok(q + 3) & 63 == k::RB && matches!(g.name_at(q + 2), Some("test" | "bench")) { return true; }
         q = close(g, q + 1) + 1;
     }
     false
 }
 /// If the attributes at `q` cut out what is behind them: where that ends. Not only in bodies.
 pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
-    let e = match guard(|| crate::collect::cut_out(g, q, end)).ok()? { Some(e) => e, None if !*g.testing && is_test(g, q) => end, None => return None };
+    let cut = guard(|| crate::collect::cut_from(g, q)).ok()?.is_some();
+    if !cut && (*g.testing || !is_test(g, q)) { return None; }
+    // This may read all that is left of a file, so it is not asked for an item.
+    let e = || if cut { guard(|| crate::collect::cut_out(g, q, end)).ok().flatten() } else { Some(end) };
     let mut z = q;
     while g.tok(z) == k::HASH && g.tok(z + 1) & 63 == k::LB { z = close(g, z + 1) + 1; }
     if g.tok(z) & 63 == k::MACID && g.tok(z + 1) == k::BANG {
@@ -398,8 +401,8 @@ pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
     // `pub` may also begin a field.
     let mut p = z;
     if g.tok(p) == kw(s::PUB) { p += 1; if g.tok(p) & 63 == k::LP { p = close(g, p) + 1; } }
-    if g.tok(p) == kw(s::PUB) || !g.item_at(p) && !matches!(g.tok(p), t if t == kw(s::UNSAFE) || t == kw(s::ASYNC)) || g.tok(p) == kw(s::UNSAFE) && g.tok(p + 1) & 63 == k::LC { return Some(e); }
-    Some(guard(|| g.skip_item(z)).unwrap_or(e))
+    if g.tok(p) == kw(s::PUB) || !g.item_at(p) && !matches!(g.tok(p), t if t == kw(s::UNSAFE) || t == kw(s::ASYNC)) || g.tok(p) == kw(s::UNSAFE) && g.tok(p + 1) & 63 == k::LC { return e(); }
+    guard(|| g.skip_item(z)).ok().or_else(e)
 }
 /// Where what the attributes before `q` belong to ends.
 pub fn extent(g: &G, q: u32, end: u32) -> u32 {
@@ -599,7 +602,10 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     if lint.wants(l::mismatched_lifetime_syntaxes) { found.extend(crate::life::mismatched(g).into_iter().map(|(q, m)| (q, l::mismatched_lifetime_syntaxes, m))); }
     if lint.wants(l::improper_ctypes) || lint.wants(l::improper_ctypes_definitions) { found.extend(crate::ctypes::read(g)); }
     if lint.wants(l::unused_assignments) { found.extend(crate::stores::read(g)); }
-    if [l::async_fn_in_trait, l::missing_docs, l::missing_debug_implementations, l::missing_copy_implementations].iter().any(|x| lint.wants(*x)) { found.extend(crate::dead::public::read(g)); }
+    let public = [l::async_fn_in_trait, l::missing_docs, l::missing_debug_implementations, l::missing_copy_implementations].iter().any(|x| lint.wants(*x));
+    let (old, dead) = (lint.wants(l::deprecated), (lint.wants(l::dead_code) || lint.wants(l::dead_code_pub_in_binary)) && !*g.mac.procs);
+    let mut items = (public || old || dead).then(|| crate::dead::items(g, &fields, old));
+    if let Some(items) = items.as_mut().filter(|_| public) { found.extend(crate::dead::public::read(g, items)); }
     if lint.wants(l::unused_imports) { found.extend(crate::used::unused(g, &methods).into_iter().map(|(q, m)| (q, l::unused_imports, m))); }
     if lint.wants(l::redundant_imports) { found.extend(crate::used::redundant(g).into_iter().map(|(q, m)| (q, l::redundant_imports, m))); }
     if lint.wants(l::unused_extern_crates) { found.extend(crate::used::crates(g).into_iter().map(|(q, m)| (q, l::unused_extern_crates, m))); }
@@ -609,10 +615,10 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         let q = (me.tok..me.tok + 200).find(|q| g.tok(*q) == k::BANG && g.tok(q + 2) & 63 == k::IDENT && g.name(g.tok(q + 2) >> 6) == "crate_name").map_or(0, |q| q + 2);
         found.push((q, l::non_snake_case, format!("crate `{}` should have a snake case name", me.name)));
     }
-    if lint.wants(l::deprecated) { found.extend(crate::dead::olds::read(g).into_iter().map(|(q, m)| (q, l::deprecated, m))); }
-    if lint.wants(l::dead_code) || lint.wants(l::dead_code_pub_in_binary) {
+    if let Some(items) = items.as_mut().filter(|_| old) { found.extend(crate::dead::olds::read(g, items).into_iter().map(|(q, m)| (q, l::deprecated, m))); }
+    if let Some(items) = items.filter(|_| dead) {
         let allowed = |q: u32| g.said(rules, l::dead_code, q) == ALLOW;
-        found.extend(crate::dead::dead(g, lint.lib, &fields, &filled, &allowed).into_iter().map(|(q, m, public)| (q, if public { l::dead_code_pub_in_binary } else { l::dead_code }, m)));
+        found.extend(crate::dead::dead(g, items, lint.lib, &filled, &allowed).into_iter().map(|(q, m, public)| (q, if public { l::dead_code_pub_in_binary } else { l::dead_code }, m)));
     }
 }
 /// In place of an operation: see `deref_null`.

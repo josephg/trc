@@ -11,7 +11,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import rustversion  # rustc of the version that we follow
 
 CRATES = ["tokio", "serde_core", "syn@3.0.10"]
 HERE = os.path.abspath("target/realcost")

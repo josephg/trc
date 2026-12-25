@@ -156,12 +156,19 @@ def macro_made(n):
     return main_of("m!(" + " ".join(f"x{i}" for i in range(n)) + ");", "macro_rules! m { ($($x:ident)*) => { $(let mut $x = String::new(); $x.push('a'); let $x = $x;)* } }")
 
 
+def items_cut_out(n):
+    """The lints step over these; see LINTED."""
+    return lines(n, lambda i: f'#[cfg(feature = "no{i % 7}")]\npub fn f{i}(a: u32, b: &str) -> u32 {{ a }}') + "\nfn main() {}\n"
+
+
 # Each with its smaller size: at FACTOR times that it takes some tens of milliseconds.
 KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
          set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
-         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750}
+         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000}
 # After each arm other values are left to be dropped; at each `?` a temporary is due below the variables, and their list is gone through again.
 SQUARE = {arms_that_move, questions}
+# With the warnings that rustc gives without being asked.
+LINTED = {items_cut_out}
 
 
 def seconds(command):
@@ -183,15 +190,16 @@ class Meter:
         self.compiler, self.options, self.folder = compiler, options, folder
         self.empty = self.time("empty", "fn main() {}")
 
-    def time(self, name, text):
+    def time(self, name, text, options=()):
         path = os.path.join(self.folder, name + ".rs")
         with open(path, "w") as f:
             f.write(text)
-        return seconds([self.compiler, path, "-o", os.path.join(self.folder, "out"), "-j", "1", *self.options])
+        return seconds([self.compiler, path, "-o", os.path.join(self.folder, "out"), "-j", "1", *self.options, *options])
 
     def grows(self, kind, small):
         """The time at both sizes."""
-        a, b = (max(0.0005, self.time(kind.__name__, kind(n)) - self.empty) for n in (small, small * FACTOR))
+        options = ["--warnings"] if kind in LINTED else []
+        a, b = (max(0.0005, self.time(kind.__name__, kind(n), options) - self.empty) for n in (small, small * FACTOR))
         return a, b
 
 

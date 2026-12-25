@@ -8,6 +8,7 @@ The images of the library go to a folder of their own, which is removed at the e
 """
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,8 @@ def run_step(name, command, tree, environment):
 
 
 def main():
+    # So that the images are removed if tools/landing.py stops this.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
     tree = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else batch.git("rev-parse", "--show-toplevel")
     compiler = os.path.join(tree, "core/target/release/derust")
     images = tempfile.mkdtemp(prefix="maccheck.", dir=batch.STATE_DIR)
