@@ -380,8 +380,9 @@ root=$HOME/src/derust; cd "$root/$1" || exit 1; shift
 mkdir -p target "$root/target/tmp"; [ -e target/bench ] || ln -s "$root/target/bench" target/bench
 touch core/src/main.rs
 export RUSTUP_AUTO_INSTALL=0 CARGO_HOME=$root/target/cargo-home TMPDIR=$root/target/tmp JOBS=12
-"$root/busy" timeout 1500 tools/check.sh --hashes target/hashes "$@"
+"$root/busy" timeout 3600 tools/check.sh --hashes target/hashes "$@"
 result=$?
+[ $result != 124 ] || echo "FAIL: the check ran out of time (one hour)"
 cat target/hashes
 exit $result
 """

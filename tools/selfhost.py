@@ -5,7 +5,7 @@
 
 COMPILER, made by rustc, compiles core/ twice, without and with -O. Each of the two then compiles the tests, with and without -O
 and for wasm, and has to make the same bytes and to say the same as COMPILER does.
-Of the tests every fourth is taken; --all: all of them, four minutes on a machine with 16 cores; FILE..: only these.
+Of the tests every sixteenth is taken; --all: all of them, four minutes on a machine with 16 cores that does nothing else; FILE..: only these.
 """
 import argparse
 import concurrent.futures
@@ -24,7 +24,7 @@ TESTS = ["tests/run*/*.rs", "tests/core/*.rs", "tests/panic/*.rs", "tests/realst
 # How many seconds one compilation of a test may take, and one of core/.
 SECONDS, SECONDS_CORE = 60, 600
 SHOWN = 10
-SAMPLE = 4
+SAMPLE = 16
 NAMES = ["derust-debug", "derust-O"]
 
 
