@@ -1055,10 +1055,12 @@ impl Wasm {
         if let Some(k) = one { let l = self.local(wt(k)); self.set(l); let d = self.at(b, sret); self.get(d.0); self.get(l); self.mem(true, k, d.1); self.free(l, wt(k)); return 0; }
         let r = if c.is_some() && s0 == 0 { 0 } else { result(g, rt) };
         if b.extra[x] & GRET != 0 {
-            // The result's class was unknown to the body, which expects it in memory.
+            // The result's class was unknown to the body, which expects it in memory. There is only a `home` of a local, but the call may have put it anywhere.
+            if r == 0 { return 0; }
             let h = !self.home[ri(sret)];
             if r == TWO { let l = self.local(I32); self.set(l); self.get(self.fp); self.get(l); self.mem(true, g.pk, h + 4); self.free(l, I32); }
-            if r != 0 { let k = if r == TWO { g.pk } else { self.kt(g, rt) }; let l = self.local(wt(k)); self.set(l); self.get(self.fp); self.get(l); self.mem(true, k, h); self.free(l, wt(k)); }
+            let k = if r == TWO { g.pk } else { self.kt(g, rt) };
+            let l = self.local(wt(k)); self.set(l); self.get(self.fp); self.get(l); self.mem(true, k, h); self.free(l, wt(k));
             return 0;
         }
         if r != TWO { if r != 0 { self.out(b, i, r as u8 - 1, 0); } return 0; }
