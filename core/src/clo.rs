@@ -906,7 +906,7 @@ impl Fx<'_> {
         use std::mem::{replace, take};
         let g = self.g;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
-        if self.tl_on { self.tl.flush(); let to = self.tl.root(trail::El::Temp, ret); self.tl.clos += 1; self.tl.own = self.tl.clos; if std::mem::take(&mut self.tl.only) { self.tl.once.push(self.tl.own); } self.tl.put(trail::K::Closure, if self.is_coro && self.coro.asy { trail::OF_ASYNC } else { mv as u8 }, tk, self.tl.own, to); }
+        if self.tl_on { self.tl.flush(); /* An `async` block gives a `Poll` of that. */ let to = self.tl.root(trail::El::Temp, if self.is_coro && self.coro.kind == CORO { self.coro.out } else { ret }); self.tl.clos += 1; self.tl.own = self.tl.clos; if std::mem::take(&mut self.tl.only) { self.tl.once.push(self.tl.own); } self.tl.put(trail::K::Closure, if self.is_coro && self.coro.asy { trail::OF_ASYNC } else { mv as u8 }, tk, self.tl.own, to); }
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         self.whalf.0 = NOREF;

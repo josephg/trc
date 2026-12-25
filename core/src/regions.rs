@@ -503,7 +503,8 @@ impl Maker<'_, '_> {
             }
         }
         // The future of an `async` block gives what that gives.
-        if let Some(c) = s.clos.get(&of[0].ty).filter(|c| c.asy).cloned() { if it == g.traits[self.fx.lang(La::FUTURE) as usize].t0 { return self.held(s, c.ret).map(|a| a.l.to_vec()); } }
+        let block = mods(of[0].ty) == 0 && matches!(g.tys[(of[0].ty & BASE) as usize], Tk::Closure(i, _) if g.clos.at(i as usize).kind == CORO);
+        if let Some(c) = s.clos.get(&of[0].ty).filter(|_| block).cloned() { if it == g.traits[self.fx.lang(La::FUTURE) as usize].t0 { return self.held(s, c.ret).map(|a| a.l.to_vec()); } }
         if mods(of[0].ty) == 0 && self.is_opaque(of[0].ty) { return self.hidden_item(s, it, &of[0]); }
         let types: Vec<Ty> = of.iter().map(|x| x.ty).collect();
         let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
@@ -1039,11 +1040,17 @@ impl Maker<'_, '_> {
         let l = list(b.args);
         let (who, what) = if out { (list(l[0])[0], l[1]) } else { (l[0], l[1]) };
         let Tk::Param(i) = (if mods(who) == 0 { g.tys[who as usize] } else { Tk::Prim }) else { return };
-        let Some(c) = args.get(i as usize).and_then(|t| s.clos.get(t)).cloned() else { return };
+        let Some(&is) = args.get(i as usize) else { return };
         let part = |me: &mut Self, s: &mut Lives, t: Ty| {
             let mut p = Pat::default();
             me.fx.unknown(t, &mut p.l, &mut p.tys);
             me.asked(s, &p, t, own, parts, args)
+        };
+        let Some(c) = s.clos.get(&is).cloned() else {
+            if !out || mods(is) != 0 || !matches!(g.tys[is as usize], Tk::FnDef(..)) { return; }
+            let given: Vec<_> = list(list(l[0])[1]).into_iter().map(|t| part(self, s, t)).collect();
+            if let Some(a) = self.item_gives(s, is, &given) { if let Some(b) = part(self, s, what) { self.relate(s, &a, &b, CO, tk, Why::Boring); } }
+            return;
         };
         if out {
             if let (Some(b), Some(a)) = (part(self, s, what), self.held(s, c.ret).map(|a| s.any_of(c.own, a))) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
@@ -1416,6 +1423,7 @@ fn variances(g: &G, t: Ty, var: u8, params: bool, of: &mut dyn FnMut(u32) -> Rc<
             for _ in 1..o.n { out.push(within(var, INV)); }
             variances(g, o.parts[0], within(var, INV), params, of, out);
         }
-        _ => { out.extend((0..o.n).map(|_| var)); for t in o.parts { variances(g, t, var, params, of, out); } }
+        // What `impl Trait` captures, which is not known to vary.
+        _ => { out.extend((0..o.n).map(|_| within(var, INV))); for t in o.parts { variances(g, t, var, params, of, out); } }
     }
 }

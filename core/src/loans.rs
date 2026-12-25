@@ -548,6 +548,7 @@ impl Maker<'_, '_> {
                     if e.k == K::Call && *forever.get_or_insert_with(|| f == NONE || self.asks_ever(f)) { k.out.extend([r, self.outer(n)]); }
                 }
             }
+            K::Set => {}
             K::Told => if self.living(e.node) { k.out.extend([self.root(e.node), self.outer(e.node)]); },
             _ => {
                 let (a, b) = (e.ty, e.node);

@@ -258,6 +258,7 @@ impl Maker<'_, '_> {
                 continue;
             }
             let e = &l[x.node as usize];
+            if e.k == K::Set { if w.holds[e.node as usize] { self.mentioned(s, gr, w, log, e.node, at, true); } continue; }
             named.clear();
             self.names(e, &mut |n| named.push(n));
             // What a closure captures goes into it where it is made, which is after that has been read.

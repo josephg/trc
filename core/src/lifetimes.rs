@@ -418,7 +418,7 @@ impl Fx<'_> {
     pub(super) fn known_sig(&mut self, f: u32) -> Option<Rc<Sig>> {
         if let Some(x) = self.tl.known.sigs.get(&f) { return x.clone(); }
         let fun = &self.g.fns[f as usize];
-        let r = if fun.sig == 0 || fun.derived() || fun.asyn && self.g.flow_of(fun.sig) != CORO { None } else {
+        let r = if fun.derived() && fun.import == 2 { self.ctor_sig(f) } else if fun.sig == 0 || fun.derived() || fun.asyn && self.g.flow_of(fun.sig) != CORO { None } else {
             let im = (fun.imp as usize).checked_sub(1);
             self.read(|fx| fx.read_lifetimes(fun, im)).flatten().map(Rc::new)
         };
@@ -886,6 +886,19 @@ impl Fx<'_> {
         Some(r)
     }
     /// The lifetimes in the types of the fields of `a`, in the order of `G::fields` from `Adt::f0` on.
+    /// That of a tuple struct or variant as a fn, see `G::ctor_fn`: it takes its fields.
+    #[cold]
+    fn ctor_sig(&mut self, f: u32) -> Option<Rc<Sig>> {
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        let id = self.adt_of(fun.ret)?;
+        let fields = self.known_fields(id)?;
+        let first = if dk(fun.igt) == d::VARIANT { g.variants[di(fun.igt)].fields } else { g.adts[id as usize].fields } - g.adt(fun.ret)?.f0;
+        let params: Vec<Pat> = fields.l.get(first as usize..(first + fun.nparams) as usize)?.to_vec();
+        let n = g.lifes_of(g.adts[id as usize].lt).len() as u32;
+        let ret = Pat { l: (1..=n).chain((0..fun.np as u32).map(|i| PARAM | i)).collect(), tys: vec![] };
+        Some(Rc::new(Sig { params, ret, n: n + 1, late: vec![false; n as usize + 1], ..Default::default() }))
+    }
     pub(super) fn known_fields(&mut self, a: u32) -> Option<Rc<Fields>> {
         if let Some(x) = self.tl.known.fields.get(&a) { return x.clone(); }
         crate::ceval::fields(self.g, a);

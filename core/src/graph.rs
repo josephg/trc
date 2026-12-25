@@ -531,7 +531,11 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.act(tk, Do::Mut, n);
                 if e.x != 0 { if let Some(x) = self.gr.sts.last_mut() { x.two = x.what == Do::Mut; } }
             }
-            K::Set => self.act(tk, Do::Set, n),
+            K::Set => {
+                self.act(tk, Do::Set, n);
+                // Between the drop of the old value and the new one there is none: the solver wants a place for that.
+                if self.notes && self.nodes[n as usize].par == NONE && self.drop_uses(n) { self.push(tk, Do::Note, i); }
+            }
             K::Change => {
                 self.act(tk, Do::Copy, n);
                 self.act(tk, Do::Set, n);
