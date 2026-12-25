@@ -15,4 +15,22 @@ fn b(c: bool) -> i32 {
     }
     3
 }
-fn main() { a(); b(true); }
+fn main() { a(); b(true); d(); e(); }
+fn c() -> i32 { 42 }
+fn d() {
+    match 3 {
+        4 => 1,
+        3 => {
+            c() //~ ERROR mismatched types
+        }
+        _ => 2
+    }
+    let _ = ();
+}
+fn e() {
+    match 3 { //~ ERROR mismatched types
+        4 => 1,
+        _ => 2
+    }
+    let _ = ();
+}

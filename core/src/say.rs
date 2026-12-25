@@ -69,7 +69,7 @@ impl Fx<'_> {
     /// The same for the variable at `var`, else at `q`.
     #[cold]
     pub(super) fn untold_of(&self, var: u32, q: u32) -> ! { fail(self.declared(var).unwrap_or(q), "type annotations needed") }
-    /// Where the value of the block-like statement at `q` is written, which nobody takes; a `match` of several arms is named as a whole.
+    /// Where the value of the block-like statement at `q` is written, which nobody takes.
     #[cold]
     pub(super) fn value_at(&self, q: u32) -> Option<u32> {
         let g = self.g;
@@ -82,10 +82,17 @@ impl Fx<'_> {
         } else if t == kw(s::UNSAFE) { q + 1 } else if t == kw(s::IF) { body(q + 1)? } else if t == kw(s::MATCH) {
             let open = body(q + 1)?;
             let end = open + (g.tok(open) >> 6);
-            if g.skip_arm(open + 1, end) < end { return Some(q); }
-            let mut a = open + 1;
-            while g.tok(a) & 63 != k::FATARROW { a = g.behind_tree(a); }
-            a + 1
+            let mut arm = open + 1;
+            let several = g.skip_arm(arm, end) < end;
+            while arm < end {
+                let mut a = arm;
+                while a < end && g.tok(a) & 63 != k::FATARROW { a = g.behind_tree(a); }
+                let at = if self.is_blocklike(a + 1) { self.value_at(a + 1)? } else { a + 1 };
+                // With numbers alone the arms agree, and all of it is wrong.
+                if !several || !matches!(g.tok(at) & 63, k::INT | k::FLOAT) { return Some(at); }
+                arm = g.skip_arm(arm, end);
+            }
+            return Some(q);
         } else { return None };
         if self.is_blocklike(at) { self.value_at(at) } else { Some(at) }
     }

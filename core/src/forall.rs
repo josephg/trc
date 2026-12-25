@@ -130,11 +130,11 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn settle_last(&mut self) -> bool {
         for i in 0..self.pending.len() {
-            let Ob { tr, args, .. } = self.pending[i];
+            let Ob { tr, args, tk, .. } = self.pending[i];
             if tr & BIND == 0 { if self.by_trait(tr, args) { return true; } continue; }
             if tr >= OPQ { continue; }
             let it = tr & !BIND;
-            if self.by_same(it, args) { return true; }
+            if self.by_same(it, args, tk) { return true; }
             let x = self.g.atys[it as usize];
             let whole = self.pair(args).0;
             if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.tr, whole) { return true; }
@@ -142,12 +142,12 @@ impl<'g> Fx<'g> {
         false
     }
     /// `<A as Tr>::X` is to be some type: another `<B as Tr>::X` that nobody knows, or what the only bound on it says.
-    fn by_same(&mut self, it: u32, args: Ty) -> bool {
+    fn by_same(&mut self, it: u32, args: Ty, tk: u32) -> bool {
         let (a, t) = self.pair(args);
         let t = self.norm(t, false);
         let other = match self.lk_any(t) { Lt::Opq(i, x) if i == it => Some(x), _ if t & LOCAL == 0 && mods(t) == 0 => match self.g.tys[t as usize] { Tk::Proj(i, x) if i == it => Some(x), _ => None }, _ => None };
-        // Only within `for<'a>` such a type stays as it is written; elsewhere it could be the same for other types.
-        if let Some(x) = other.filter(|_| self.g.with_lifetimes(it)) { return self.solves(x, a); }
+        // Only within `for<'a> fn(..)` such a type stays as it is written; elsewhere it could be the same for other types.
+        if let Some(x) = other.filter(|_| self.g.with_lifetimes(it) && self.g.near_fn_type(tk)) { return self.solves(x, a); }
         let own: Vec<Ty> = self.env.iter().filter(|b| b.tr == BIND | it).map(|b| b.args).collect();
         if self.g.atys[it as usize].np == 0 { return false; }
         let mut fit = own.into_iter().map(|b| self.pair(b).0).filter(|x| self.same(*x, a) != 0).collect::<Vec<_>>();
@@ -274,6 +274,14 @@ impl G {
     fn argument_end(&self, mut q: u32) -> u32 {
         while !ends(self.tok(q)) { match self.tok(q) & 63 { k::LT => q = self.skip_angles(q), k::LP | k::LB => q += (self.tok(q) >> 6) + 1, _ => q += 1 } }
         q
+    }
+    /// Is the type of a fn pointer written in the statement around `q`, before that?
+    fn near_fn_type(&self, mut q: u32) -> bool {
+        while !matches!(self.tok(q) & 63, k::SEMI | k::LC | k::RC | k::EOF) {
+            if self.tok(q) == kw(s::FN) && self.tok(q + 1) & 63 == k::LP { return true; }
+            q -= 1;
+        }
+        false
     }
     /// Has associated type `it` or its trait parameters for lifetimes?
     fn with_lifetimes(&self, it: u32) -> bool {
