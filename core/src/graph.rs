@@ -106,8 +106,9 @@ struct Frame {
     from: Vec<u32>,
     /// Something in the loop leaves it.
     left: bool,
-    /// How many variables there were in `Maker::scope`.
+    /// How many variables there were in `Maker::scope`, and values in `Maker::brief`.
     vars: usize,
+    brief: usize,
     /// What the first arm of a `match` tests was looked at before the ways part, once for all arms.
     looked: Option<u32>,
 }
@@ -239,7 +240,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             if e.k == K::Match && self.notes { self.w.opening = l[i + 1..].iter().find(|e| !matches!(e.k, K::Alts | K::Alt)).filter(|e| e.k == K::Test).map(|e| (e.tk, e.node)); }
             self.event(i as u32, *e);
         }
-        self.leaves(l.last().map_or(0, |e| e.tk), 0, true);
+        self.leaves(l.last().map_or(0, |e| e.tk), 0, 0, true);
         self.close();
         self.w.done.push(std::mem::take(&mut self.w.gr));
         self.fx.tl.l = l;
@@ -380,9 +381,9 @@ impl<'a, 'g> Maker<'a, 'g> {
         self.start(n);
     }
     /// The way from here leaves the block in which the variables from number `n` on are; `all`: the fn.
-    fn leaves(&mut self, tk: u32, n: usize, all: bool) {
+    fn leaves(&mut self, tk: u32, n: usize, brief: usize, all: bool) {
         if !self.notes { return; }
-        if all { for i in (0..self.w.brief.len()).rev() { let x = self.w.brief[i]; self.push(tk, Do::Dead, x); } }
+        for i in (brief..self.w.brief.len()).rev() { let x = self.w.brief[i]; self.push(tk, Do::Dead, x); }
         for i in (n..self.w.scope.len()).rev() { let x = self.w.scope[i]; if (all || !self.fx.tl.kept.contains(&x)) && !self.fx.tl.forever.contains(&x) { self.push(tk, Do::Dead, x); } }
         if all && self.w.gr.keeps { self.captured_end(tk); }
     }
@@ -591,7 +592,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 if t != NONE && self.fx.valueless(t) { self.w.dead = true; }
             }
             K::Stop => {
-                if e.x != 0 { self.leaves(tk, 0, true); }
+                if e.x != 0 { self.leaves(tk, 0, 0, true); }
                 self.w.dead = true;
             }
             K::Dead if e.x != 0 => {
@@ -609,7 +610,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Dead => if self.notes {
                 let i = self.w.scope.partition_point(|x| *x < n);
-                self.leaves(tk, i, false);
+                self.leaves(tk, i, self.w.brief.len(), false);
                 self.w.scope.truncate(i);
             },
             K::Fails => {
@@ -702,14 +703,14 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::Block => {
                 let end = self.label();
                 self.w.exits.push(self.w.frames.len());
-                self.w.frames.push(Frame { end, vars: self.w.scope.len(), ..Default::default() });
+                self.w.frames.push(Frame { end, vars: self.w.scope.len(), brief: self.w.brief.len(), ..Default::default() });
             }
             K::Loop => {
                 let (head, end) = (self.label(), self.label());
                 self.join(head);
                 self.next();
                 self.w.exits.push(self.w.frames.len());
-                self.w.frames.push(Frame { end, head, vars: self.w.scope.len(), ..Default::default() });
+                self.w.frames.push(Frame { end, head, vars: self.w.scope.len(), brief: self.w.brief.len(), ..Default::default() });
             }
             K::Back => {
                 self.w.exits.pop();
@@ -720,8 +721,8 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Break | K::Continue => {
                 let Some(f) = self.w.exits.get(n as usize).map(|c| &self.w.frames[*c]) else { return self.gap(tk, "leaves no loop that is known") };
-                let (f, vars) = (if e.k == K::Break { f.end } else { f.head }, f.vars);
-                self.leaves(tk, vars, false);
+                let (f, vars, brief) = (if e.k == K::Break { f.end } else { f.head }, f.vars, f.brief);
+                self.leaves(tk, vars, brief, false);
                 self.jump(f);
             }
             K::May => {
