@@ -365,7 +365,13 @@ fn section(g: &G, p: u32, end: u32, r: &mut u32) {
     if !crate::inside() && matches!(g.target.os, "macos" | "linux" | "freebsd") && of_static(g, end) { *r |= EARLY; }
     if early(g, &v).is_some() { return; }
     let has = |n: &[u8]| v.windows(n.len()).any(|w| w == n);
-    if [&b"init_array"[..], b"fini_array", b".ctors", b".dtors", b"mod_init_func", b"mod_term_func", b".CRT$", b".init", b".fini"].iter().any(|n| has(n)) { refuse(g, end, p, "unsupported: code that runs before `main`"); }
+    // The names of another format are names like any others.
+    let names: &[&[u8]] = match g.target.os {
+        "macos" => &[b"mod_init_func", b"mod_term_func"],
+        "windows" => &[b".CRT$"],
+        _ => &[b"init_array", b"fini_array", b".ctors", b".dtors", b".init", b".fini"],
+    };
+    if names.iter().any(|n| has(n)) { refuse(g, end, p, "unsupported: code that runs before `main`"); }
 }
 /// Is the item with the attribute that ends at `q` a static?
 fn of_static(g: &G, mut q: u32) -> bool {
