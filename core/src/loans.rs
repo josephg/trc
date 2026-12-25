@@ -95,7 +95,7 @@ impl Maker<'_, '_> {
     pub(super) fn needed(&self, n: u32) -> (u32, bool) { if self.nodes[n as usize].over { let (base, read) = self.lent(n); (base, !read) } else { (n, false) } }
     /// Is the place `to`, to which a pointer goes, one for a change?
     pub(super) fn for_change(&self, to: u32) -> bool { let t = self.ty(to); self.pointer(t) && self.g.deref(t).0 == MUTREF }
-    fn drops(&self, n: u32) -> bool { let t = self.ty(n); t != NONE && t < LOCAL && self.g.needs_drop(t) }
+    fn drops(&self, n: u32) -> bool { let t = self.ty(n); self.about(t) & OPEN == 0 && self.g.needs_drop(t) }
     /// What the statement does to its place, if that matters to a borrow.
     pub(super) fn way_of(&self, x: &St) -> Option<Way> {
         Some(match x.what { Do::Look => Way::Peek, Do::Copy => Way::Read, Do::Ref => Way::Share, Do::Mut if x.two => Way::Hold, Do::Mut => Way::Lend, Do::Set => Way::Set, Do::Move => Way::Move, Do::Dead => if self.drops(x.node) { Way::Drop } else { Way::Dead }, _ => return None })
@@ -117,6 +117,16 @@ impl Maker<'_, '_> {
         self.fx.tl.l = l;
         r
     }
+    /// Is `n` behind an own `Deref` or `Index` that this pattern has called for already? That is `met`.
+    pub(super) fn met(&self, met: &mut u32, mut n: u32) -> bool {
+        if !self.nodes[n as usize].over { return false; }
+        let mut over = n;
+        while self.nodes[n as usize].par != NONE {
+            if self.nodes[n as usize].el == El::Over { over = n; }
+            n = self.nodes[n as usize].par;
+        }
+        std::mem::replace(met, over) == over
+    }
     /// Goes through a body. In a graph the events are its notes, and the numbers are those of its statements, from 1 on.
     #[inline(always)]
     fn walk(&mut self, l: &[Ev], gr: Option<&Graph>, mut f: impl FnMut(&mut Self, u32, Step)) {
@@ -127,6 +137,7 @@ impl Maker<'_, '_> {
             }
             return;
         }
+        let mut met = NONE;
         for (i, e) in l.iter().enumerate() {
             let i = i as u32;
             let mut act = |me: &mut Self, n: u32, way: Way| {
@@ -137,14 +148,15 @@ impl Maker<'_, '_> {
             match e.k {
                 K::Use => { let way = if self.moves(e.node) { Way::Move } else { Way::Read }; act(self, e.node, way); }
                 K::Look => act(self, e.node, Way::Read),
-                K::Test => act(self, e.node, Way::Peek),
+                K::Scrut => met = NONE,
+                K::Test => if !self.met(&mut met, e.node) { act(self, e.node, Way::Peek); },
                 K::Ref => act(self, e.node, Way::Share),
                 K::Mut => act(self, e.node, if e.x != 0 { Way::Hold } else { Way::Lend }),
                 K::Set => act(self, e.node, Way::Set),
                 K::Change => { act(self, e.node, Way::Read); act(self, e.node, Way::Set); }
                 K::Bind => {
                     let way = match (e.x & !OF_PARAM) as u32 { REF => Way::Share, MUTREF => Way::Lend, _ => if self.moves(e.ty) { Way::Move } else { Way::Read } };
-                    act(self, e.ty, way);
+                    if !self.met(&mut met, e.ty) { act(self, e.ty, way); }
                     f(self, i, Step::Event(e));
                 }
                 K::Dead => f(self, i, Step::Dead(e.node, e.ty)),

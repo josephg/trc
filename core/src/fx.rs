@@ -7290,7 +7290,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
-            if self.tl_on { self.tl.flush(); if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } }
+            if self.tl_on { self.tl.flush(); self.tl.val = NONE; if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } }
             if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; if last && y24 { self.term(end); } else { self.d.term.st = 0; } self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
             if self.g.lines { let i = self.pos(); self.line(self.p, i); if let Some(x) = self.ends.last_mut() { x.1 = s0 as u32; } }
             let (t, at) = (self.t(), self.p);
@@ -7330,7 +7330,7 @@ impl<'g> Fx<'g> {
             self.discard::<DR>(e);
         }
         if up != 0 { let f = self.leave_mac(up); (want, dst) = (f.want, f.dst); }
-        if self.tl_on { if tail { self.tl_coerce(want); self.tl_ends(r.ty()); } else { self.tl.flush(); if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } } }
+        if self.tl_on { if tail { self.tl_coerce(want); self.tl_ends(r.ty()); } else { self.tl.flush(); self.tl.val = NONE; if self.div { self.tl.put(trail::K::Stop, 0, self.p, 0, 0); } } }
         if DR && !tail { self.end_stmt(s0); s0 = self.due(); }
         if tail {
             // The value of a block is not the place its tail names: copy unless the consumer is about to.

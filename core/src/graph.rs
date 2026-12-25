@@ -183,6 +183,8 @@ pub struct Maker<'a, 'g> {
     pub deep: u32,
     /// Are the ways of values written too, and the ends of variables?
     pub notes: bool,
+    /// See `Maker::met`.
+    met: u32,
     /// With `notes`: the variables that there are now.
     scope: Vec<u32>,
 }
@@ -191,7 +193,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false, scope: vec![] };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![] };
         m.types();
         m.notes = m.fx.tl.clos != 0;
         m
@@ -396,6 +398,12 @@ impl<'a, 'g> Maker<'a, 'g> {
         let what = if self.moves(n) { Do::Move } else { Do::Copy };
         self.act(tk, what, n);
     }
+    fn again(&mut self, n: u32) -> bool {
+        let mut met = self.met;
+        let r = self.notes && self.met(&mut met, n);
+        self.met = met;
+        r
+    }
     /// A pattern looks at a place. All tests come before anything moves, also those of other alternatives.
     fn test(&mut self, tk: u32, n: u32) {
         // The alternatives look at the same places again.
@@ -480,7 +488,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         match e.k {
             K::Use => self.take(tk, n),
             K::Look => self.act(tk, Do::Copy, n),
-            K::Test => self.test(tk, n),
+            K::Test => if !self.again(n) { self.test(tk, n); },
             K::Ref => self.act(tk, Do::Ref, n),
             K::Mut => {
                 self.act(tk, Do::Mut, n);
@@ -500,6 +508,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Scrut => {
                 let el = self.nodes[self.nodes[n as usize].root as usize].el;
+                self.met = NONE;
                 if el == El::Value { self.push(tk, Do::Let, self.nodes[n as usize].root); }
                 self.before = self.cur;
                 self.next();
@@ -708,6 +717,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         let (n, from) = (e.node, e.ty);
         self.bound.push(n);
         match (e.x & !OF_PARAM) as u32 {
+            _ if self.again(from) => {}
             REF => self.act(e.tk, Do::Ref, from),
             MUTREF => self.act(e.tk, Do::Mut, from),
             _ => self.take(e.tk, from),
