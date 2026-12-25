@@ -500,6 +500,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 The library does what its documentation says; what of it is missing is in `core/src/lib/std.patch`.
 
 ### 7.1 Where the compiler comes in
+- `is_x86_feature_detected!` says no to AVX-512, AVX-VNNI and its kin, SHA-512, SM3, SM4 and Key Locker, whatever the processor has: the compiler has no code for most of their instructions. Whoever completes them takes their names out of the line for `std_detect` in core/src/lib/std.patch and out of `NO_CODE` in tools/realcore.py.
 - `sin exp ln powf ..` are those of the target's libm, as with rustc; on wasm those of rust-lang/libm in compiler_builtins, so the last digit can differ from rustc's, which takes wasi-libc's.
 - `Option<NonZero<u128>>` has 32 bytes, with rustc 16: niches of 16 bytes are missing.
 - `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Without a body (`fn name(..);`) the name means the fn of `core::intrinsics` or, in core itself, the one in `crate::intrinsics_`; only the compiler's own can be called if there is none. In a program it must be one that rustc knows, with the same safety and numbers of generics, parameters and results (`intrinsics.txt`, made from the real core); types are not compared, and the bounds are those of our fn. Atomic ones take the ordering as a const parameter, `AtomicOrdering`, as in the real core; if it is not known where the body is read, the strongest is used.
