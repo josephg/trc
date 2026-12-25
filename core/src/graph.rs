@@ -363,7 +363,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         }
     }
     fn push(&mut self, tk: u32, what: Do, node: u32) {
-        if self.notes && matches!(what, Do::Let | Do::Live) && self.nodes[node as usize].par == NONE && !self.scope.contains(&node) { self.scope.push(node); }
+        if self.notes && matches!(what, Do::Let | Do::Live) && self.nodes[node as usize].par == NONE && self.nodes[node as usize].way & BRIEF == 0 && !self.scope.contains(&node) { self.scope.push(node); }
         if !self.dead { self.gr.sts.push(St { tk, what, node, clo: false, two: false }); }
     }
     /// If `n` is in a union, that: what moves out of a field, or is put there, counts for all of it.

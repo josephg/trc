@@ -6637,7 +6637,7 @@ impl<'g> Fx<'g> {
         if self.tl_on { self.tl.flush(); }
         // Not `&&` and what binds less.
         let e = match if self.refs(pat, self.p) { self.held_all(k::LC) } else { None } { Some(e) => e, _ => self.binary(3, NONE, ND) };
-        if self.tl_on { self.tl_val(e); self.tl_scrut(e.ty(), eq + 1, false); self.tl.fails(self.p); }
+        if self.tl_on { self.tl_val(e); self.tl_scrut(e.ty(), eq + 1, false); self.tl_scrut_ends(e.ty()); self.tl.fails(self.p); }
         let e = self.scrut(e);
         self.d.scr = self.due();
         self.d.tail = u32::MAX;
@@ -6848,7 +6848,7 @@ impl<'g> Fx<'g> {
         let ns = std::mem::replace(&mut self.nostruct, true);
         if self.tl_on { self.tl.flush(); }
         let e = match self.held_all(k::LC) { Some(e) => e, _ => self.expr(NONE, ND) };
-        let sc = if self.tl_on { self.tl_val(e); self.tl_scrut(e.ty(), on, false); self.tl.put(trail::K::Match, 0, self.p, 0, 0); self.tl.sc } else { trail::Sc::default() };
+        let sc = if self.tl_on { self.tl_val(e); self.tl_scrut(e.ty(), on, false); self.tl_scrut_ends(e.ty()); self.tl.put(trail::K::Match, 0, self.p, 0, 0); self.tl.sc } else { trail::Sc::default() };
         self.nostruct = ns;
         // Is it a place that surely holds a value of its type? What is behind a pointer, or a static, may not.
         let valid = self.p == on + 1 && !matches!(e.v(), L(p, _) if rk(p) == OBJ) || !matches!(e.v(), L(p, _) if rk(p) != ADDR);

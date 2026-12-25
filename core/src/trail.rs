@@ -897,6 +897,12 @@ impl Fx<'_> {
         self.tl.put(Scrut, 0, tk, node, ty);
         self.tl_back(Sc { node, tk, param });
     }
+    /// If that is a value to be dropped, then with the statement.
+    pub(super) fn tl_scrut_ends(&mut self, ty: Ty) {
+        let n = self.tl.sc.node;
+        let x = &self.tl.nodes[n as usize];
+        if x.par == NONE && x.el == El::Value && self.nd(self.sh(ty)) && !self.tl.brief.contains(&n) && !self.tl.kept.contains(&n) { self.tl.brief.push(n); }
+    }
     /// The next pattern is for that again.
     pub(super) fn tl_back(&mut self, sc: Sc) { (self.tl.sc, self.tl.pp) = (sc, sc.node); }
     /// The pattern tests what is at its place.
