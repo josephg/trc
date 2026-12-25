@@ -86,6 +86,7 @@ class Setup:
     def shell(self, command, seconds=STEP_SECONDS, **more):
         environment = dict(self.environment, **more)
         return subprocess.run(["bash", "-c", command], env=environment, timeout=seconds,
+                              stdin=subprocess.DEVNULL,  # `-` reads all of it
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
     def build(self):

@@ -464,6 +464,9 @@ impl Fx<'_> {
                 let made = x.op != op::DROP;
                 if x.op == op::SET && first[x.a as usize] == i { cut(&mut live, x.a as usize); }
                 operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { let l = ri(*r); let l = l - second(&b, l) as usize; if first[l] == i && made { cut(&mut live, l); } else { put(&mut live, l); } });
+                // A pointer that may be fat is written whole each time, as a register is in the first reading.
+                let to = match x.op { op::COPY if extra[x.a as usize + 1] == 0 => extra[x.a as usize], op::CALL | op::CALLG => extra[x.b as usize + 1], _ => NOREF };
+                if rk(to) == ADDR && open[ri(to)] { let mut n = 0; operands(&mut x, &mut extra, &mut |r| n += (*r == to) as u32); if n == 1 { cut(&mut live, ri(to)); } }
                 if ask.get(i).is_some_and(|a| *a != NONE) { due.go(ask[i], &b.nodes, &asks, |r| whole(&b, r)); join(&mut live, &due.set); }
             }
         }
