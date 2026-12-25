@@ -181,6 +181,8 @@ def all_steps(setup, changed):
     steps.append(("procmac", f"python3 tests/procmac.py {compiler}", {}))
     # Those of the list whose sources are in target/cargo-home/registry/src.
     steps.append(("realcrates", f"python3 tools/realcrates.py {compiler} -j 4", {}))
+    # And with all that they need, as cargo builds them: some faults show only in what stands on other crates.
+    steps.append(("trees", f"python3 tools/realcrates.py {compiler} --trees -j 6", {}))
     steps.append(("cargo", f"tests/cargo.sh {compiler}", {}))
     for directory in files("tests/spec_*_err"):
         steps.append((os.path.basename(directory), f"bash {directory}/check.sh {compiler}", {}))

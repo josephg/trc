@@ -136,6 +136,8 @@ def compare_warnings(cc, crates, tmp, jobs, verbose):
 
 
 TREES = os.path.join(ROOT, 'tests/realtrees.txt')
+# rustc does not build these on our Linux machine either: the first needs libclang, the other macOS.
+ONLY_ON_MAC = {'clang-sys', 'system-configuration'}
 WRAP = '''#!/bin/bash
 case " $* " in *" --print"*|*" -vV "*|*"--crate-name ___"*) exec rustc "$@";; esac
 exec "$DERUST" $REAL "$@"
@@ -171,6 +173,7 @@ def trees(cc, tmp, jobs, verbose, new, update, names, most):
     good, seen, bad = {}, set(), {}
     for x in sorted(old):
         if names and x[0] not in names: continue
+        if x[0] in ONLY_ON_MAC and sys.platform != 'darwin': continue
         r = cargo(project(*x), 'build', '--keep-going', '-j', str(jobs), '--target', host)
         good[x] = r[0] == 0
         seen |= set(re.findall(r'(?m)^\s*Compiling (\S+ v\S+)', r[2]))
