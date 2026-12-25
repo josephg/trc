@@ -46,6 +46,14 @@ PROGRAMS = {
     "a name twice": ('mod a { pub fn no() { println!("MARK"); } } mod b { pub fn no() { super::a::no() } } fn main() { b::no() }', [], True),
 }
 # `calls` names a fn of the program that stands nowhere in it.
+MACROS = """extern crate proc_macro; use proc_macro::{TokenStream, TokenTree};
+#[proc_macro_attribute] pub fn wrapped(_: TokenStream, item: TokenStream) -> TokenStream {
+    let body = item.into_iter().last().unwrap();
+    let mut out: TokenStream = "fn main()".parse().unwrap();
+    out.extend([TokenTree::Group(proc_macro::Group::new(proc_macro::Delimiter::Brace, TokenStream::from(body)))]);
+    out
+}
+"""
 FAR = "#[macro_export] macro_rules! call_it { () => { fn hidden() { no() } } }\n#[macro_export] macro_rules! calls { () => { no() } }\n"
 TEST = 'fn helper() { println!("MARK"); }\nfn main() { helper(); }\nfn used() -> u8 { 1 }\n#[test] fn t() { assert_eq!(used(), 1); }\n'
 
@@ -84,6 +92,15 @@ def programs():
             check(f"{what} {options}", (said, MARK.encode() in pathlib.Path("p").read_bytes()), (MARK + "\n" if there and what != "from outside" else "1\n", there))
     done = compile(TEST.replace("MARK", MARK), "--test")
     check("main of a crate that is tested", (done.returncode, MARK.encode() in pathlib.Path("p").read_bytes()), (0, False))
+    pathlib.Path("macros.rs").write_text(MACROS)
+    library = "libmacros.dylib" if sys.platform == "darwin" else "libmacros.so"
+    subprocess.run([COMPILER, "--edition", "2021", "--crate-type", "proc-macro", "macros.rs", "-o", library], check=True)
+    options = ["--extern", f"macros={library}"]
+    source = TEST.replace("MARK", MARK).replace("fn main", "#[macros::wrapped] fn main")
+    for more, there in [(["--test"], False), ([], True)]:
+        done = compile(source, *options, *more)
+        check(f"main that a macro makes {more}", (done.stderr, MARK.encode() in pathlib.Path("p").read_bytes()), ("", there))
+    done = compile(TEST.replace("MARK", MARK), "--test")
     check("its tests", "test result: ok. 1 passed" in subprocess.run(["./p"], capture_output=True, text=True, timeout=10).stdout, True)
 
 

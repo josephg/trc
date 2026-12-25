@@ -3,7 +3,8 @@
 //! This is known before bodies are read, from the names in them: a fn may be called if its name stands in the body of one that may be called, or outside of all bodies. Two fns with one name are
 //! called together, and those of impls of traits always. A name that nobody sees here, as what a macro of another crate puts there, does no harm: if `link::order` then comes to such a fn, its
 //! code is made at that point, see `Walk::unmade`. That is only slower, `--time` shows how often.
-use crate::{glob::*, lex::{k, kw, s}, lint::regions};
+use crate::{glob::*, lex::{k, kw, s}, lint::{angles, close, regions}};
+use std::collections::HashSet;
 
 /// In `fnpos`, behind `link::LATE`: there is no code yet.
 pub const UNMADE: u32 = u32::MAX;
@@ -16,18 +17,26 @@ struct Names<'g> {
     before: Vec<u32>,
     idle: Vec<bool>,
     todo: Vec<u32>,
+    /// `Func::sig` of all fns: where the `(` is.
+    known: HashSet<u32>,
 }
 
 impl Names<'_> {
     /// Notes the names from `p` to `end`, without those between `{` and `}` of `skip`, which is sorted.
     fn read(&mut self, mut p: u32, end: u32, skip: &[(u32, u32)]) {
         let g = self.g;
+        let outside = !skip.is_empty();
         let mut skip = skip[skip.partition_point(|x| x.0 < p)..].iter().peekable();
         while p < end {
             if let Some(x) = skip.next_if(|x| x.0 <= p) { p = p.max(x.1); continue; }
             let t = g.tok(p);
             match t & 63 {
                 k::GAP => { p += (t >> 6).max(1); continue; }
+                // What is no fn of the crate is the text that an attribute like `#[tokio::main]` was given, or cut out.
+                k::KW if outside && t == kw(s::FN) && g.tok(p + 1) & 63 == k::IDENT && !self.known.contains(&if g.tok(p + 2) == k::LT { angles(g, p + 2) } else { p + 2 }) => {
+                    while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::RC | k::EOF) && p < end { p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1; }
+                    if g.tok(p) & 63 == k::LC { p = close(g, p); }
+                }
                 k::IDENT if g.tok(p - 1) != kw(s::FN) => self.name(t >> 6),
                 _ => {}
             }
@@ -49,7 +58,7 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
     let mut idle = vec![false; (end - lo) as usize];
     let list: Vec<usize> = (0..idle.len()).filter(may).collect();
     if list.is_empty() { return idle; }
-    let mut n = Names { g, of: vec![0; g.syms.count()], before: vec![0; idle.len()], idle: vec![], todo: vec![] };
+    let mut n = Names { g, of: vec![0; g.syms.count()], before: vec![0; idle.len()], idle: vec![], todo: vec![], known: (lo as usize..g.fns.len()).map(|f| g.fns[f].sig).collect() };
     for &i in &list {
         idle[i] = true;
         let name = g.fns[lo as usize + i].name as usize;
