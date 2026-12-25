@@ -44,7 +44,7 @@ enum Op { Tok(u32), /* the same, where some name is raw: with its place, for `G:
 /// position of the separator, or 0. `Nt`: an invisible group within the macro's body. `Count`, `Index`, `Len`: variable, depth, where it is. `Concat`: its name.
 #[derive(Clone, Copy, Debug)]
 enum Out { Run(u32, u32), Open(u32, u32), Close(u32), Var(u32, u32), Rep { end: u32, sep: u32, vars: (u32, u32) }, Crate(u32), Nt(u32, u32), Count(u32, u32, u32), Index(u32, u32), Len(u32, u32), Concat(u32) }
-struct MVar { sym: u32, kind: u32, depth: u32, base: u32 /* of its levels in `X::lv` */ }
+struct MVar { sym: u32, /** The expansion that wrote the name, see `G::ctx`. */ ctx: u32, kind: u32, depth: u32, base: u32 /* of its levels in `X::lv` */ }
 struct Rep { depth: u32, vars: Vec<u32> }
 struct Arm { ops: Vec<Op>, out: Vec<Out>, rvars: Vec<u32>, vars: Vec<MVar>, reps: Vec<Rep>, nlv: usize, /** Fragments that it takes and does not use. */ idle: Vec<u32> }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -584,7 +584,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// The end of the item at `q`, or `None` if there is none.
     fn item(&mut self, q: u32) -> Option<u32> {
         if self.t(q) & 63 == k::NTO && self.nt(q) == fr::ITEM { return Some(self.group(q)); }
-        let mut q = self.attrs(q); q = self.vis(q);
+        let mut q = self.attrs(q);
+        if self.t(q) & 63 == k::NTO && self.nt(q) == fr::ITEM { return Some(self.group(q)); }
+        q = self.vis(q);
         let t = self.t(q);
         let u = self.t(q + 1);
         match t & 63 {
@@ -786,14 +788,14 @@ impl Def_<'_> {
                 let f = norm(g.tok(q + 3));
                 if q + 3 >= end || g.tok(q + 2) != k::COLON || !matches!(f & 63, k::IDENT | k::KW) { fail(q, "missing fragment specifier"); }
                 if (f >> 6).wrapping_sub(s::FR_BLOCK) > fr::VIS || f & 63 != k::IDENT { fail(q + 3, format!("invalid fragment specifier `{}`", g.name(f >> 6))); }
-                if self.arm.vars.iter().any(|v| v.sym == n >> 6) { fail(q + 1, "duplicate matcher binding"); }
+                if self.arm.vars.iter().any(|v| v.sym == n >> 6 && v.ctx == g.ctx(q + 1)) { fail(q + 1, "duplicate matcher binding"); }
                 let mut kind = (f >> 6) - s::FR_BLOCK;
                 // Until 2021 a `pat` had no `|` outside of brackets.
                 if kind == fr::PAT && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q) && g.edition_of(q) < "2021" { kind = fr::PATP; }
                 // Until 2024 an `expr` did not begin with `const` or `_`.
                 if kind == fr::EXPR && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q) && g.edition_of(q) < "2024" { kind = fr::EXPR21; }
                 let v = self.arm.vars.len() as u32;
-                self.arm.vars.push(MVar { sym: n >> 6, kind, depth: reps.len() as u32, base: self.arm.nlv as u32 });
+                self.arm.vars.push(MVar { sym: n >> 6, ctx: g.ctx(q + 1), kind, depth: reps.len() as u32, base: self.arm.nlv as u32 });
                 self.arm.nlv += reps.len() + 1;
                 for r in &*reps { self.arm.reps[*r as usize].vars.push(v); }
                 self.arm.ops.push(Op::Frag(kind, v));
@@ -845,7 +847,16 @@ impl Def_<'_> {
     }
     fn next_var(&self, j: u32) -> u32 { let Op::Frag(_, v) = self.arm.ops[j as usize] else { unreachable!() }; self.arm.vars[v as usize].sym }
 
-    fn var(&self, t: u32) -> Option<u32> { let t = norm(t); if !matches!(t & 63, k::IDENT | k::KW) { return None; } self.arm.vars.iter().position(|v| v.sym == t >> 6).map(|x| x as u32) }
+    /// The variable whose name is at `q`. Names from two expansions are two variables, as with `let`.
+    fn var(&self, q: u32) -> Option<u32> {
+        let t = norm(self.g.tok(q));
+        if !matches!(t & 63, k::IDENT | k::KW) { return None; }
+        let vars = &self.arm.vars;
+        let first = vars.iter().position(|v| v.sym == t >> 6)?;
+        if vars[first + 1..].iter().all(|v| v.sym != t >> 6) { return Some(first as u32); }
+        let ctx = self.g.ctx(q);
+        vars.iter().position(|v| v.sym == t >> 6 && v.ctx == ctx).map(|x| x as u32)
+    }
     /// Is there anything but tokens to copy in `q..end`?
     fn plain(&self, q: u32, end: u32) -> bool { (q..end).all(|q| self.g.tok(q) != odd::DOLLAR && self.g.tok(q) & 63 != k::NTO) }
     fn body(&mut self, mut q: u32, end: u32, inarg: bool, used: &mut Vec<u32>) {
@@ -872,7 +883,7 @@ impl Def_<'_> {
                         self.arm.out[at] = Out::Rep { end: self.arm.out.len() as u32, sep, vars: (v0, l.len() as u32) };
                         used.extend(l);
                         q = after; run = q;
-                    } else if let (true, Some(v)) = (q + 1 < end, self.var(n)) {
+                    } else if let (true, Some(v)) = (q + 1 < end, self.var(q + 1)) {
                         flush!();
                         let mode = if inarg { INARG } else { misfit::mode(g, q, self.arm.vars[v as usize].kind, self.open) };
                         self.arm.out.push(Out::Var(v, mode));
@@ -918,7 +929,7 @@ impl Def_<'_> {
         let var = |q: &mut u32| {
             if *q == e || g.tok(*q) != odd::DOLLAR { fail(*q, "meta-variables within meta-variable expressions must be referenced using a dollar sign"); }
             *q += 2;
-            self.var(g.tok(*q - 1)).unwrap_or_else(|| fail(*q - 1, "this is not a variable of the macro"))
+            self.var(*q - 1).unwrap_or_else(|| fail(*q - 1, "this is not a variable of the macro"))
         };
         let o = match what {
             "count" => {
@@ -1654,8 +1665,12 @@ impl<'g> X<'g> {
                     }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = skim(self.g); sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
-                    // A `let` that is a statement ends with it, also without a `;`.
-                    if x.kind == fr::STMT && mode & INARG == 0 && self.is_let(a) && !matches!(arm.out.get(i + 1), Some(Out::Run(q, _)) if self.g.tok(*q) == k::SEMI) { self.own1(k::SEMI); }
+                    // What is a statement ends with it, also without a `;`. An expression that is the last one may be the value of the block.
+                    if x.kind == fr::STMT && mode & INARG == 0 {
+                        let next = arm.out.get(i + 1);
+                        let more = matches!(next, Some(o) if !matches!(o, Out::Close(_))) && !(a..b).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).is_some_and(|q| matches!(self.g.tok(q) & 63, k::RC | k::SEMI));
+                        if (more || self.is_let(a)) && !matches!(next, Some(Out::Run(q, _)) if self.g.tok(*q) == k::SEMI) { self.own1(k::SEMI); }
+                    }
                 }
                 Out::Rep { end, sep, vars } => {
                     let l = &arm.rvars[vars.0 as usize..(vars.0 + vars.1) as usize];
@@ -1792,7 +1807,22 @@ impl<'g> X<'g> {
             let at = self.pos - self.start; self.own1(k::NTO); self.flat(s, e, None); return self.close(at, tok(k::NTC, kind));
         }
         if mode & NAMED != 0 && e == s + 1 && g.tok(s) & 63 == k::IDENT { return self.wrapped(s, e, kind); }
+        if kind == fr::PATH && s + 1 < e && (s..e - 1).any(|q| g.tok(q) & 63 == k::IDENT && matches!(g.tok(q + 1), k::LT | k::SHL)) { return self.turbo(s, e); }
         if raw || !self.needs(s, e, kind, mode) { self.copy(s, e) } else { self.wrapped(s, e, kind) }
+    }
+    /// A `path` where it is used: `P<u8>::new` may be a value, so it is written as `P::<u8>::new`, which is the same everywhere.
+    #[cold]
+    fn turbo(&mut self, mut s: u32, e: u32) {
+        let g = self.g;
+        while s < e {
+            let next = (s..e).find(|q| g.tok(*q) & 63 == k::IDENT && *q + 1 < e && matches!(g.tok(*q + 1), k::LT | k::SHL));
+            let Some(q) = next else { return self.copy(s, e) };
+            let end = g.skip_angles(q + 1).min(e);
+            self.copy(s, q + 1);
+            self.own1(k::PATH);
+            self.copy(q + 1, end);
+            s = end;
+        }
     }
     /// Is the statement at `q` a `let`?
     fn is_let(&self, mut q: u32) -> bool {

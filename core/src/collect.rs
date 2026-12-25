@@ -245,6 +245,8 @@ fn unknown(g: &G, mut p: u32) {
     }
     while g.tok(p) == k::HASH { let a = p + 1 + (g.tok(p + 1) == k::BANG) as u32; let e = a + (g.tok(a) >> 6); one(g, a + 1, e); p = e + 1; }
 }
+/// Is the attribute in `a..e` a `derive(A!)`? That is no derive but an attribute macro with its name.
+fn no_plain_derive(g: &G, a: u32, e: u32) -> bool { g.tok(a) == tok(k::IDENT, s::DERIVE) && (a + 2..e - 1).any(|q| g.tok(q) == k::BANG) }
 /// Is the attribute at `a` named like one of a crate of macros? `test` and `bench` are macros themselves, which others may hide.
 #[cold]
 #[inline(never)]
@@ -308,6 +310,7 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
             if *r & OFF != 0 { continue; }
             if g.tok(q) == k::COMMA { if q == p + 2 || g.tok(q - 1) == k::COMMA { fail(q, "expected identifier, found `,`"); } continue; }
             if g.tok(q) & 63 == k::IDENT && g.tok(q - 1) & 63 == k::IDENT { fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q) >> 6))); }
+            if *g.mac.procs && g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::BANG { *r |= PROC; q += 1; continue; }
             let mut lib = false;
             if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
                 const AT: [(&str, &str); 10] = [("marker", "ConstParamTy"), ("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
@@ -1359,7 +1362,7 @@ impl<'g> Collect<'g> {
         let name = |a: u32, e: u32| { let mut q = a + (g.tok(a) == k::PATH) as u32; while q + 2 < e && g.tok(q + 1) == k::PATH { q += 2; } q };
         // Derives: number of the attribute, path and name, macro. `bits`: those of the library that others have the name of.
         let (mut ds, mut bits, mut lost) = (vec![], 0, None);
-        for (i, &(a, e, _)) in l.iter().enumerate().filter(|x| g.tok(x.1.0) == tok(k::IDENT, s::DERIVE) && g.tok(x.1.0 + 1) & 63 == k::LP) {
+        for (i, &(a, e, _)) in l.iter().enumerate().filter(|x| g.tok(x.1.0) == tok(k::IDENT, s::DERIVE) && g.tok(x.1.0 + 1) & 63 == k::LP && !no_plain_derive(g, x.1.0, x.1.1)) {
             let mut q = a + 2;
             while q < e - 1 {
                 let mut n = q;
@@ -1378,6 +1381,13 @@ impl<'g> Collect<'g> {
         let mut am = None;
         for (i, &(a, e, _)) in l.iter().enumerate() {
             let mut r = 0;
+            if no_plain_derive(g, a, e) {
+                match x.named(a, a) {
+                    Some(m) if m.native == crate::mac::Native::Attribute => { am = Some((i, a, a, e, m)); break; }
+                    _ if !last => { lost.get_or_insert((i, a, "attribute")); break; }
+                    _ => fail((a..e).find(|q| g.tok(*q) == k::BANG).unwrap(), "expected one of `(`, `,`, `::`, or `=`, found `!`"),
+                }
+            }
             if g.tok(a) & 63 == k::IDENT && matches!(g.tok(a) >> 6, s::DERIVE | s::DOC) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "link" { continue; }
             attr(g, a, e, &mut r);
             // Before the derive that has it, a helper could also be a macro.

@@ -43,7 +43,7 @@ syms! { NPRE:
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
   STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   INCLUDE "include" INCLUDE_STR "include_str" INCLUDE_BYTES "include_bytes" ENV "env" OPTION_ENV "option_env" CONCAT_BYTES "concat_bytes"
-  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" GEN "gen" COROUTINE "coroutine" }
+  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" GEN "gen" COROUTINE "coroutine" ITEM "Item" }
 /// `union`, which only the name after it makes the begin of an item.
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
 /// `gen`, a keyword of 2024 that nothing else needs: see `G::gen_at`.

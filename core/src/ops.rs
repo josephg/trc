@@ -199,6 +199,8 @@ impl<'g> Fx<'g> {
         if self.tl_on { self.tl.take_as(trail::K::Look); }
         self.st = st;
         let r = if w != NONE && self.sh(r.ty()) == t::NEVER { self.coerce(r, w) } else { r };
+        // For most types only one impl orders them, and that tells the type on the right: `slice < &vec`.
+        let r = if o > op::NE && w != NONE && !tag && self.refs_differ(w, r.ty()) { self.coerce(r, w) } else { r };
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
         if tag || mods(lt) != 0 && self.der(lt).0 <= MUTREF { l = self.reread(place, l, t0); }
         if tag && self.unify(lt, r.ty()) { let r = self.glance(r); let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
@@ -207,12 +209,18 @@ impl<'g> Fx<'g> {
         self.hzv(l.v(), t0);
         self.for_op(at, |f| f.cmp_places(o, l, r))
     }
+    /// Are both references, to something of different types?
+    fn refs_differ(&self, w: Ty, f: Ty) -> bool {
+        let (w, f) = (self.sh(w), self.sh(f));
+        mods(w) != 0 && mods(f) != 0 && self.der(w).0 == REF && self.der(f).0 <= MUTREF && self.sh(self.der(w).1) != self.sh(self.der(f).1)
+    }
     /// Compares two places or values, whatever they are.
     pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {
         loop {
             let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
             if mods(a) == 0 || mods(b) == 0 || self.der(a).0 > MUTREF || self.der(b).0 > MUTREF { break; }
             if self.kctx && !self.of_lib() && self.g.own(self.p) && !self.g.feature("const_cmp") { self.err("`PartialEq` is not yet stable as a const trait"); }
+            if self.by_ref_only(a) { return self.cmp_call(o, l, r); }
             l = self.deref(l); r = self.deref(r);
         }
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
@@ -221,6 +229,16 @@ impl<'g> Fx<'g> {
         if matches!(o, op::EQ | op::NE) && !self.kctx { if let (Some(p), Some(_)) = (self.word_of(a), self.word_of(b)) { self.must(a, b); let (S(x), S(y)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; let (x, y) = (self.load(p, x, 0), self.load(p, y, 0)); return E::new(t::BOOL, S(self.bin(o, p, x, y))); } }
         // `[T; N]`, until core has impls for it.
         if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; if self.incl { self.note_all(p, 0, a); self.note_all(q, 0, b); } let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }
+        self.cmp_call(o, l, r)
+    }
+    /// Is `a` a reference to a type that cannot be compared itself? Then the impl is for the reference: `impl PartialEq for &Node`.
+    fn by_ref_only(&mut self, a: Ty) -> bool {
+        let to = self.sh(self.der(a).1);
+        mods(to) == 0 && self.adt_of(to).is_some() && !self.has_lang(La::EQ, to)
+    }
+    /// Calls the method of `PartialEq` or `PartialOrd` for these two.
+    fn cmp_call(&mut self, o: u8, l: E, r: E) -> E {
+        let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         let base = self.args.len();
         self.push_ref(l); self.push_ref(r);
         let (tr, k) = match o { op::EQ => (La::EQ, 0), op::NE => (La::EQ, 1), op::LT => (La::PARTIAL_ORD, 1), op::LE => (La::PARTIAL_ORD, 2), op::GT => (La::PARTIAL_ORD, 3), _ => (La::PARTIAL_ORD, 4) };
@@ -365,6 +383,9 @@ impl<'g> Fx<'g> {
         if self.tl_on { self.tl.pend = None; }
         if let Some(e) = r { return e; }
         if !back { self.must(w, f); }
+        // `if a { &vec } else if b { &[] } else { &vec[1..] }`: the inner `if` alone is a slice.
+        let inner = self.g.tok(self.p) == kw(s::ELSE) || self.g.tok(self.p + 1) == kw(s::ELSE);
+        let (e, f) = match self.slice_of(f).filter(|_| inner && mods(self.sh(self.der(w).1)) == 0) { Some(x) => match self.coerce_refs(e, x, f) { Some(e) => (e, x), None => (e, f) }, None => (e, f) };
         let ty = |s: &Self, t: Ty, v: V| if let F(..) = v { t::USIZE } else { s.sh(t) };
         let keep = |s: &mut Self, e: E| -> (u32, V) {
             let t = ty(s, e.ty(), e.v());
@@ -384,6 +405,14 @@ impl<'g> Fx<'g> {
         self.bind(over);
         (m.out, m.ty) = (out, f);
         E::new(f, v)
+    }
+    /// `&[T]` for a `&[T; N]`.
+    fn slice_of(&mut self, f: Ty) -> Option<Ty> {
+        let (kd, i) = self.der(f);
+        let i = self.sh(i);
+        let Lt::Array(x, _) = (if mods(i) == 0 { self.lk(i) } else { return None }) else { return None };
+        let x = self.mkslice(x);
+        Some(self.ptr_to(x, kd))
     }
     /// `e[..]` for a type without builtin indexing; the cursor is at `[`.
     #[cold]
@@ -482,6 +511,7 @@ impl<'g> Fx<'g> {
         let mut a = a;
         let t = self.sh(a.ty());
         if mods(t) != 0 { let (kd, i) = self.der(t); let i = self.sh(i); if mods(i) == 0 { if let (Lt::Array(el, _), true) = (self.lk(i), kd <= MUTREF) { let s = self.mkslice(el); let w = self.ptr_to(s, kd); a = self.coerce(a, w); } } }
+        if let Some(x) = self.castv.iter().find(|x| x.0 == tk) { let to = x.1; self.unify(a.ty(), to); }
         let base = self.args.len();
         self.push_val(a);
         let t = self.sh(a.ty());
@@ -489,7 +519,7 @@ impl<'g> Fx<'g> {
         let (from, from_tk) = (self.tl.val, self.tl.val_tk);
         let it = self.call_op(tk, self.lang(La::INTO_ITER), &[t], base);
         let ty = self.sh(it.ty());
-        if !self.learn(ty) && self.is_var(ty) { fail(tk, "type annotations needed"); }
+        if !self.learn(ty) && self.is_var(ty) { return self.for_later(label, pat, t, tk, div); }
         let ty = self.sh(ty);
         // The iterator is dropped after the loop, also by what leaves it.
         let m0 = self.due();
@@ -522,12 +552,35 @@ impl<'g> Fx<'g> {
             }
             self.tl_scrut(ity, tk, false);
         }
+        self.for_body(E::new(ity, L(p, off)), pat, mark, (m0, m), (head, brk), div)
+    }
+    /// `for` over a value of the type `t`, of which nothing is known so far. The body is read once more with what the rest of it tells, see `late_cast`.
+    #[cold]
+    #[inline(never)]
+    fn for_later(&mut self, label: u32, pat: u32, t: Ty, tk: u32, div: bool) -> E {
+        if t & LOCAL == 0 { fail(tk, "type annotations needed"); }
+        self.casts.push((t, tk, NONE));
+        let m0 = self.due();
+        let head = self.enter_loop(label, t::UNIT, ND, false);
+        let mark = self.undo.len();
+        let (cont, brk) = { let c = self.cx.last().unwrap(); (c.cont, c.brk) };
+        self.alias(cont, head);
+        let m = self.due();
+        let more = self.newlocal(t::BOOL, 0);
+        self.br(false, mk(LOC, more), brk);
+        let item = self.item_ty(Bound { tr: self.lang(La::INTO_ITER), args: t }, s::ITEM, tk);
+        let x = self.poison(item);
+        self.for_body(E::new(item, x), pat, mark, (m0, m), (head, brk), div)
+    }
+    /// The body of a `for` with `item` for the pattern at `pat`. What is to be dropped begins at `dues`, around the loop and in it.
+    fn for_body(&mut self, item: E, pat: u32, mark: usize, dues: (usize, usize), (head, brk): (u32, u32), div: bool) -> E {
+        let ity = item.ty();
         let end = std::mem::replace(&mut self.p, pat);
         self.bind_base = mark;
         let b0 = self.pends();
         self.d.top = true;
         let k0 = self.pn.len();
-        self.pattern(E::new(ity, L(p, off)), 0, 0);
+        self.pattern(item, 0, 0);
         self.irrefutable(ity, k0, pat, exh::FOR);
         self.matched(b0);
         self.p = end;
@@ -535,13 +588,13 @@ impl<'g> Fx<'g> {
         let e = self.body(t::UNIT, ND);
         self.coerce(e, t::UNIT);
         if self.tl_on { self.tl_past(b, false); }
-        self.leave(m);
+        self.leave(dues.1);
         self.pop_scope(mark);
         if !self.dead { self.jmp(head); }
         self.exit_loop();
         (self.dead, self.ghost) = (true, false);
         self.bind(brk);
-        self.leave(m0);
+        self.leave(dues.0);
         self.div = div;
         Self::unit()
     }

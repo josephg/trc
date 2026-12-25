@@ -1482,7 +1482,7 @@ impl G {
     }
     #[inline]
     /// The fn of trait `t` that has the `impl Trait` for which `x` stands; a type may also be called `r#impl`.
-    pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<u32> { (t.f0..t.f0 + t.nf).filter(|f| self.fns[*f as usize].sig < x.tok).max_by_key(|f| self.fns[*f as usize].sig) }
+    pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<u32> { (t.f0..t.f0 + t.nf).filter(|f| self.fns[*f as usize].sig <= x.tok).max_by_key(|f| self.fns[*f as usize].sig) }
     /// What associated type `it` of a trait is (+ 1) in an impl with the arguments `args` and `np` parameters that does not say it, or 0.
     pub fn default_type(&self, it: u32, args: Ty, np: u32) -> u32 {
         let x = &self.atys[it as usize];
@@ -1769,10 +1769,10 @@ impl G {
     }
     /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold. `env`: bounds in scope.
     #[cold]
-    fn bind_rest(&self, l: &[Bound], b: &mut [Ty], env: &[Bound], depth: u32) -> bool {
+    fn bind_rest(&self, l: &[Bound], b: &mut [Ty], rlx: u64, env: &[Bound], depth: u32) -> bool {
         while b.contains(&NONE) {
             let n = b.iter().filter(|x| **x == NONE).count();
-            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.output_of(x.tr & !BIND, self.subst(a, b), env) else { return false }; let r = if self.hasj(r) && depth < 32 { self.led(r, env, depth) } else { r }; if !self.mat(t, r, b) { return false; } } } }
+            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.output_of(x.tr & !BIND, self.subst(a, b), env) else { return false }; let r = if self.hasj(r) && depth < 32 { self.led(r, env, depth) } else { r }; if !self.matr(t, r, b, rlx) { return false; } } } }
             if n == b.iter().filter(|x| **x == NONE).count() { return false; }
         }
         true
@@ -1815,9 +1815,10 @@ impl G {
         // An opaque type is no associated one.
         if self.opaque(it) { return None; }
         let tr = self.atys[it as usize].tr;
-        if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
-        if let Some(t) = self.body_gives(it, a) { return Some(t); }
-        if let Some(t) = self.opaque_says(it, a) { return Some(t); }
+        if a & LOCAL != 0 { return None; }
+        let (a, own) = self.own_split(it, a);
+        if own == t::UNIT { if let Some(t) = self.body_gives(it, a) { return Some(t); } }
+        if own == t::UNIT { if let Some(t) = self.opaque_says(it, a) { return Some(t); } }
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
@@ -1825,7 +1826,7 @@ impl G {
             if mods(within) != 0 { break; }
             within = if !self.opaque(i) { let Some(t) = self.type_by_impl(i, x, env, depth + 1) else { break }; t } else if shown() { self.reveal(i, x) } else { break };
         }
-        if within != a { if let Some(t) = self.body_gives(it, within) { return Some(t); } }
+        if within != a && own == t::UNIT { if let Some(t) = self.body_gives(it, within) { return Some(t); } }
         let a = within;
         let mut r = Sel { tr, args: a, im: 0, iargs: 0 };
         for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
@@ -1836,7 +1837,7 @@ impl G {
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if im.par != 0 { return None; }
                 // Of impls only one holds for a type.
-                if !self.bind_rest(l, &mut b, env, depth) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth)) { continue; }
+                if !self.bind_rest(l, &mut b, im.rlx, env, depth) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth)) { continue; }
                 if r.im != 0 { return None; }
                 (r.im, r.iargs) = (c, self.intern_tuple(&b));
             }
@@ -1844,7 +1845,7 @@ impl G {
         if r.im == 0 { return None; }
         let k = self.iitem(mkdef(d::ATYPE, it), tr);
         let (v, iargs) = self.slot(&r, k);
-        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k)).then(|| self.subst(v - 1, self.tuple_of(iargs)))
+        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k)).then(|| self.subst(v - 1, &[self.tuple_of(iargs), if own == t::UNIT { &[] } else { self.tuple_of(own) }].concat()))
     }
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool { self.matr(p, t, b, 0) }
@@ -1953,7 +1954,7 @@ impl G {
             while let Some((_, im)) = l.next(self) {
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
-                if self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(l, &mut b, env, depth)) && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
+                if self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, depth)) && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
             }
             false
         })
@@ -2030,7 +2031,7 @@ impl G {
                 if !self.matr(im.args, t, &mut b, im.rlx) { c = im.next; continue; }
                 // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer would be kept. `Fx` does it, see `LEFT`.
                 if !im.neg && l.iter().any(|x| matches!(x.tr & !BIND, FNONCE..=FN) || x.tr == BIND | OUTPUT) && b.iter().any(|t| *t != NONE && self.unread(*t)) { LEFT.with_borrow_mut(|l| if !l.contains(&(tr, t)) { l.push((tr, t)); }); r = 2; }
-                else if !b.contains(&NONE) || self.bind_rest(l, &mut b, env, 0) {
+                else if !b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, 0) {
                     let x = if im.neg { 0 } else { l.iter().map(|x| { let a = self.subst(x.args, &b); if self.is_auto(x.tr) { self.auto(x.tr, a, env, caps, seen) } else if a & LOCAL != 0 { 1 } else { self.follows(x.tr, a, env, 0) as u8 * 2 } }).min().unwrap_or(2) };
                     // One that says no is not outdone by another.
                     if im.neg { return 0; }
@@ -2147,7 +2148,7 @@ impl G {
         let mut b = vec![NONE; im.np as usize];
         // An associated type, also one in the header, is there only if the other bounds hold.
         let holds = |b: &[Ty], assoc: bool| self.bounds.slice(im.b0 as usize, im.nb as usize).iter().filter(|x| self.hasj(x.args) == assoc).all(|x| self.holds(x.tr, self.subst(x.args, b), depth + 1));
-        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[], depth)) && (!self.hasj(im.args) || holds(&b, false) && (!self.projects(im.args, 1) || holds(&b, true)) && self.subst(im.args, &b) == args) && holds(&b, false) && holds(&b, true)).then_some(b)
+        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, im.rlx, &[], depth)) && (!self.hasj(im.args) || holds(&b, false) && (!self.projects(im.args, 1) || holds(&b, true)) && self.subst(im.args, &b) == args) && holds(&b, false) && holds(&b, true)).then_some(b)
     }
     /// Does impl `c` specialize impl `p` (numbers + 1)?
     #[cold]

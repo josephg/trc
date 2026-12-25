@@ -407,7 +407,7 @@ impl Fx<'_> {
         let ty = if cmp { t::BOOL } else { let v = self.newvar(false); if self.wide(v) { self.unify(l.ty(), v); } self.narrow_(v); v };
         let args = self.tuple(&[l.ty(), r.ty(), ty]);
         let (a, b) = (self.s(l), if shift && self.wide(r.ty()) { self.wamount(r, if o == op::SHL { crate::places::pn::SHL } else { crate::places::pn::SHR }) } else { self.s(r) });
-        if !cmp && self.on() { self.binops.push((self.p - 1, self.binat)); }
+        if self.on() { self.binops.push((self.p - 1, self.binat)); }
         self.oblige(OPQ + o as u32, args, self.p - 1);
         if o == op::REM { if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) { return E::new(ty, S(self.frem(x.1, a, b))); } }
         E::new(ty, S(self.e2(o, l.ty(), a, b)))
@@ -416,8 +416,14 @@ impl Fx<'_> {
     #[cold]
     fn late_op(&mut self, o: u8, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
         let traits = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
-        let (Some(t), Some(&(_, at))) = (traits.get(o as usize), self.binops.iter().rev().find(|b| b.0 == tk)) else { return false };
+        let Some(&(_, at)) = self.binops.iter().rev().find(|b| b.0 == tk) else { return false };
         if matches!(self.lk_any(x), Lt::IntVar | Lt::FloatVar) || self.prim(x) { return false; }
+        if (op::EQ..=op::GE).contains(&o) {
+            let own = if mods(x) != 0 { self.der(x).0 <= MUTREF } else { x != t::NEVER && !matches!(self.lk_any(x), Lt::FnPtr(..)) };
+            if own { self.casts.push((x, at, NONE)); }
+            return own;
+        }
+        let Some(t) = traits.get(o as usize) else { return false };
         let tr = self.lang(*t);
         if tr == 0 { return false; }
         let args = self.tuple(&[x, y]);
