@@ -724,6 +724,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         // Place, and how: 0 by reference, 1 by one to change it, 2 by value.
         let mut l: Vec<(u32, u8)> = vec![];
         for x in &gr.sts {
+            if matches!(x.what, Do::Note | Do::Dead) { continue; }
             let root = &self.nodes[self.nodes[x.node as usize].root as usize];
             if !matches!(root.el, El::Var(_)) || root.own >= gr.id { continue; }
             let how = match x.what { Do::Let | Do::Live => continue, _ if gr.mv => 2, Do::Move => 2, Do::Mut | Do::Set => 1, _ => 0 };
