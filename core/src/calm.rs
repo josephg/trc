@@ -108,14 +108,46 @@ impl Maker<'_, '_> {
     pub fn calm(&mut self) -> bool {
         let g = self.g;
         let fun = &g.fns[self.fx.cur as usize];
-        if self.fx.tl.clos != 0 || fun.opaques != 0 { return false; }
+        if fun.opaques != 0 { return false; }
+        let closures = self.fx.tl.clos != 0;
+        if closures && !self.calm_closures(fun.np != 0) { return false; }
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let some = params.iter().any(|t| self.about(*t) & LIVES != 0);
         // Without lifetimes of its own nothing outside can be asked for.
         let named = fun.gt != 0 || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) || fun.imp != 0 && g.impl_at(fun.imp as usize - 1).lt != 0;
-        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return !named || self.quiet; }
+        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 && !closures { return !named || self.quiet; }
         let still = self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)));
         still && self.quiet
+    }
+    /// Do the closures in the body take and give nothing whose lifetime matters outside of them, and does nothing in the body ask for one? Then nothing is wrong with them.
+    fn calm_closures(&mut self, generic: bool) -> bool {
+        if self.asks { return false; }
+        let l = std::mem::take(&mut self.fx.tl.l);
+        let mut open: Vec<u32> = vec![];
+        let r = l.iter().all(|e| match e.k {
+            K::Closure => { open.push(e.node); e.x != OF_ASYNC }
+            K::ClosureEnd => { open.pop(); self.calm_closure(e.ty) }
+            K::Give | K::Call | K::Told => self.asks_not(e, generic),
+            K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change | K::Bind => {
+                let n = if e.k == K::Bind { e.ty } else { e.node };
+                let root = self.root(n);
+                let outside = open.last().is_some_and(|c| self.nodes[root as usize].own < *c) && self.lives_in(root);
+                let changed = matches!(e.k, K::Mut | K::Set | K::Change) || e.k == K::Bind && e.x & !OF_PARAM > 1;
+                !outside || !(changed && self.lives_in(n)) && self.shrinks(self.ty(root))
+            }
+            _ => true,
+        });
+        self.fx.tl.l = l;
+        self.quiet = r;
+        r
+    }
+    /// The same of one of them, by its type: all it takes may be shortened, and its result holds nothing.
+    fn calm_closure(&mut self, ty: Ty) -> bool {
+        let ty = self.full(ty);
+        if ty == NONE || mods(ty) != 0 { return false; }
+        let Tk::Closure(id, _) = self.g.tys[ty as usize] else { return false };
+        let (params, ret) = { let c = self.g.clos.at(id as usize); (c.params, c.ret) };
+        params != NONE && ret != NONE && self.about(ret) & (LIVES | OBJECT | HIDDEN | MARKED) == 0 && self.about(params) & (OBJECT | HIDDEN | MARKED) == 0 && self.shrinks(params)
     }
     /// Does the body put something with a lifetime into a parameter, or lend it to be changed? Then it has the lifetimes that the signature says, no shorter ones.
     fn changes_params(&self) -> bool {
