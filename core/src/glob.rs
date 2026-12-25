@@ -968,7 +968,7 @@ impl G {
     /// Its number, if there is one.
     pub fn peek(&self, f: u32, args: Ty) -> Option<u32> { self.instmap.find(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }) }
     pub fn push_inst(&self, f: u32, args: Ty, depth: u32) -> u32 {
-            if depth > 128.max(self.mac.limit.load(Relaxed)) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+            if depth > 128 && depth > self.limits_all() { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
             let x = self.insts.alloc(1);
             // `depth` is left alone until the end: another worker may be waiting for it.
             let i = unsafe { (&raw mut (*x).f).write(f); (&raw mut (*x).args).write(args); x.offset_from(self.insts.raw()) };
