@@ -4,14 +4,14 @@
 **[M]** measured, **[E]** estimated, **[K]** known from before, not looked up. All times in ms.
 
 ## The answer
-1. **We are not "much better than rustc" yet when a few lines change.** `cargo build` after an edit in a body takes us 0.6 to 0.9 of rustc's time in three of the four programs, and 0.14 in the one with much code of its own. `cargo check` and `cargo test` are slower than rustc's in several cases [M].
-2. **Most of the time has nothing to do with the edit.** In `dt` 130 ms of 197 are cargo, opening libraries and running macros, before any code is made. An engine that tracks dependencies between fns would save the smaller part.
+1. **We are faster than rustc after nearly every edit, but not yet "much better".** `cargo build` takes 0.5 to 0.7 of rustc's time in three of the four programs, and 0.15 in the one with much code of its own. `cargo check` of `mix` and `dt` is close to rustc's, and `cargo test` of `dt` after a comment is slower [M].
+2. **Most of the time has nothing to do with the edit.** In `dt` 130 ms of 197 were, at the first measurement, cargo, opening libraries and running macros, before any code is made. An engine that tracks dependencies between fns would save the smaller part.
 3. **The largest saving is the order in which we join libraries.** Done: 130 to 200 ms less of 420 to 600 after an edit in a library of a workspace [M].
 4. **No daemon, no dependency graph between fns.** Mapped files and a few keys by content get nearly all of it, and a clean build stays the same bytes.
 5. **The linker is enough for programs.** Missing: `cdylib` and `staticlib`. Bad: link arguments are ignored without a word.
 
 ## Where the time goes
-simbox, 16 threads, rustc 1.101.0 with incremental, debug, medians of 5 to 9 [M]. derust eb571d3c with PGO, which is before the borrow checker landed: add its cost to our numbers.
+simbox, 16 threads, rustc 1.101.0 with incremental, debug, medians of 5 to 9 [M]. derust ab9ba8d5 (`grep` and `self` a8f349a3) with PGO and the borrow checker, that is with steps 0, 2 and 3 of the order below; rustc's numbers are from the first measurement on the same day.
 - `grep`: 38 lines, 6 crates. `mix`: 200 lines, 54 crates (tokio, hyper, clap, serde, regex).
 - `dt`: diamond-types, a workspace of 40,000 lines, 72 crates: `rle` below `diamond_types` below the program `dt`.
 - `self`: derust, 63,000 lines in one crate, none of others.
@@ -21,22 +21,22 @@ Whole time, derust / rustc:
 | Edit | build | check | test --no-run |
 |---|---|---|---|
 | none: grep, mix, dt, self | 13, 31, 35, 12 for both | same | same |
-| grep, comment | 71 / 111 | 24 / 33 | **86 / 67** |
-| grep, body | 72 / 122 | 24 / 36 | **86 / 71** |
-| grep, field added | 71 / 139 | 24 / 46 | **85 / 81** |
-| mix, comment | 243 / 287 | **126 / 95** | **254 / 154** |
-| mix, body | 240 / 306 | **123 / 100** | **242 / 160** |
-| mix, field added | 231 / 474 | 129 / 127 | **242 / 188** |
-| dt, comment in the program | 194 / 245 | **144 / 107** | **211 / 151** |
-| dt, body in the program | 197 / 333 | 134 / 137 | **204 / 183** |
-| dt, body in `diamond_types` | 506 / 673 | **494 / 383** | 552 / 577 |
-| dt, new method in `diamond_types` | 509 / 747 | **495 / 456** | 549 / 647 |
-| dt, body in `rle` | 640 / 737 | **600 / 423** | **695 / 626** |
-| self, body | 348 / 2449 | 165 / 1307 | 350 / 1546 |
+| grep, comment | 74 / 111 | 23 / 33 | 51 / 67 |
+| grep, body | 74 / 122 | 23 / 36 | 51 / 71 |
+| grep, field added | 73 / 139 | 23 / 46 | 50 / 81 |
+| mix, comment | 206 / 287 | 93 / 95 | 135 / 154 |
+| mix, body | 209 / 306 | 94 / 100 | 133 / 160 |
+| mix, field added | 208 / 474 | 93 / 127 | 135 / 188 |
+| dt, comment in the program | 164 / 245 | 102 / 107 | **170 / 151** |
+| dt, body in the program | 166 / 333 | 102 / 137 | 175 / 183 |
+| dt, body in `diamond_types` | 361 / 673 | 278 / 383 | 364 / 577 |
+| dt, new method in `diamond_types` | 352 / 747 | 280 / 456 | 367 / 647 |
+| dt, body in `rle` | 391 / 737 | 325 / 423 | 399 / 626 |
+| self, body | 378 / 2449 | 197 / 1307 | 385 / 1546 |
 
 Bold: rustc is faster. What was edited hardly matters to us, as we compile the crate again.
 
-**Parts**, body edit in the program, `cargo build` [M; macros: the phase that contains them]:
+**Parts**, body edit in the program, `cargo build` [M; macros: the phase that contains them]. This is the first measurement, eb571d3c, before the mends and the borrow checker:
 
 | | grep | mix | dt | self |
 |---|---|---|---|---|
@@ -90,12 +90,33 @@ What was built, whole time of `dt` [M]. simbox, debug, medians of 9, both withou
 | body in `rle` | 592 | 403 | 530 | 330 |
 | clean build, median of 3 | 1406 | 1507 | | |
 
-The clean build pays about 100 ms: the workspace's crates are joined once more. `grep` stays the same: build 79, check 24. `mix` could not be measured: the borrow checker's landing rejects its hyper server until that is mended. `self` has no dependencies to join and was not measured again.
+The clean build paid about 100 ms there, as the workspace's crates were joined once more. Now the first build joins in the old order, and the first edit after it pays once. Edit of a body in `diamond_types`, `cargo build` [M]:
+
+| | clean | edit 1 | edit 2 | edit 3 |
+|---|---|---|---|---|
+| before 1a | 1380 | 493 | 494 | 486 |
+| 1a at first | 1470 | 346 | 363 | 354 |
+| 1a now | 1385 | 677 | 361 | 359 |
+
 - **b** is "images for dependencies as for std". It needs to know all crates of the lock file: from the calls of the build before. The first build joins as now.
 - **Risk of b**: a crate would see impls of crates that it does not depend on, which can make a type ambiguous (`superfluous` in main.rs is about that already). Impls of crates that are not below it have to be hidden. Without that, no b.
 
 ### 2. No code for fns that nobody calls
-We make code for each fn without parameters of the crate, called or not, and it is in the program [M]. rustc does not. In `cargo test` of a program `main` is such a fn: that is why rustc's `test` of `mix` beats ours. Gain there up to 90 of 242 [E]; nothing for ordinary builds. Such fns must still be checked.
+Done (`uncalled.rs`). Such fns are checked, and their constants are evaluated, as in rustc; `tests/uncalled.py --rustc` compares the verdicts. If the linker meets one after all, it is made then. Fns of trait impls always get code.
+
+Whole time and size of the program, before / after [M]; compiler without PGO, medians. `synt` uses syn, `cli` clap, `json` serde:
+
+| | test --no-run, ms | test, KB | build, ms | build, KB |
+|---|---|---|---|---|
+| grep | 93 / 53 | 8839 / 4325 | 78 / 79 | 6663, same |
+| mix | 233 / 139 | 16547 / 5888 | 221 / 222 | 14755, same |
+| dt | 180 / 162 to 174 | 11096 / 7867 | 168 / 170 | 9503, same |
+| self | 410 / 415 | 37375, same | 397 / 403 | 35830, same |
+| synt | 82 / 66 | 6622 / 5157 | 63 / 63 | 4435, same |
+| cli | 94 / 82 to 85 | 7461 / 5687 | 78 / 77 | 5387, same |
+| json | 99 / 81 | 5728 / 4338 | 80 / 82 | 3593, same |
+
+Ordinary builds gain nothing: these programs have next to no such fns. Libraries by themselves (tokio, syn) are only checked, so nothing changes for them.
 
 ### 3. Kept code of dependencies
 As in cached-code.md: 13 to 87 ms of the last call in six programs [M there]. Unchanged advice: build it for debug, key by content, no code of the program itself. It stands on the image of 1b, so 1 comes first.
@@ -154,8 +175,8 @@ Gains of `cargo build` after an edit in a body. They do not simply add up.
 |---|---|---|---|---|
 | 0 | Mends found on the way | 38 dt, check 40 | done | small |
 | 1 | Link arguments: carried out, known as harmless, or an error | correctness | small | an argument that we do not know rejects a valid build: list from real configurations |
-| 2 | 1a: unchanged crates below | 133 to 201 after an edit in a library [M] | done | a clean build of `dt` is 100 slower |
-| 3 | No code for fns that nobody calls | up to 90 in `cargo test` [E] | medium | errors in such fns must still be found |
+| 2 | 1a: unchanged crates below | 133 to 201 after an edit in a library [M] | done | the first edit after a clean build pays 180 once |
+| 3 | No code for fns that nobody calls | 5 to 94 in `cargo test`, `self` none; `build` none [M] | done | errors in such fns must still be found |
 | 4 | 1b: the workspace on one image | 33 to 85 more | medium | impls that must stay hidden |
 | 5 | Kept code of dependencies | 13 to 87 | medium, prototype exists | its key; see cached-code.md |
 | 6 | `derust build`: record and repeat | 35 to 60; nothing to do 35 to 4 [E] | medium | anything cargo would have noticed |
@@ -163,7 +184,7 @@ Gains of `cargo build` after an edit in a body. They do not simply add up.
 | 8 | Early cutoff | 85 and more per crate in between | large | wrong code |
 | | `cdylib`, then `staticlib` | features | medium, large | |
 
-With 0 and 2 to 7: `mix` 240 to about 80, `dt` after an edit in `diamond_types` 506 to about 190 [E]. Measure again before 8.
+With 0 and 2 to 7: `mix` to about 80, `dt` after an edit in `diamond_types` to about 190 [E, before the borrow checker]. Measure again before 8.
 
 **Tests for each step**: `tests/rebuild.py` edits at random, builds, builds clean, compares programs and messages. Times may only decide that something *is* compiled again; to reuse something takes a hash of its content.
 
@@ -174,7 +195,7 @@ With 0 and 2 to 7: `mix` 240 to about 80, `dt` after an edit in `diamond_types` 
 4. **`cdylib` now, or with the new targets?** It is what keeps Python modules and plugins from using derust at all.
 
 ## Not measured
-- With `-O`; with the borrow checker only step 1a.
+- With `-O`.
 - Real workspaces of 20 and more crates; `dt` has three of its own.
 - Rebuilds on the Mac; only the start of programs and signing.
 - 1b in `cargo check`: the prototype's image was that of `build`, so its times mean nothing.
