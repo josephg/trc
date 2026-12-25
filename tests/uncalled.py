@@ -81,7 +81,7 @@ def programs():
     pathlib.Path("far.rs").write_text(FAR)
     subprocess.run([COMPILER, "--crate-type", "lib", "far.rs", "-o", "libfar.rlib"], check=True)
     for what, (source, crates, there) in PROGRAMS.items():
-        for options in [[], ["-g"], ["-O"], ["--target", "wasm32-wasip1"]]:
+        for options in [[], ["-g"], ["-O"]]:
             done = compile(source.replace("MARK", MARK), *options, *(x for c in crates for x in ["--extern", f"{c}=lib{c}.rlib"]))
             if done.returncode:
                 check(f"{what} {options}", done.stderr, "a program")
@@ -105,6 +105,15 @@ def programs():
     check("its tests", "test result: ok. 1 passed" in subprocess.run(["./p"], capture_output=True, text=True, timeout=10).stdout, True)
 
 
+def wasm():
+    """Another linker, with its own table of fns. The programs are not run."""
+    for what, (source, crates, there) in PROGRAMS.items():
+        if not crates:
+            done = compile(source.replace("MARK", MARK), "--target", "wasm32-wasip1")
+            check(f"{what}, wasm", (done.returncode, done.stderr), (0, ""))
+            check(f"{what}, its text in wasm", MARK.encode() in pathlib.Path("p").read_bytes(), there)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="uncalled-") as folder:
         os.chdir(folder)
@@ -113,6 +122,7 @@ def main():
             verdicts("rustc")
         verdicts(COMPILER)
         programs()
+        wasm()
         os.chdir("/")
     if bad:
         sys.exit(1)
