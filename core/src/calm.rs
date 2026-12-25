@@ -114,8 +114,8 @@ impl Maker<'_, '_> {
         // Without lifetimes of its own nothing outside can be asked for.
         let named = fun.gt != 0 || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) || fun.imp != 0 && g.impl_at(fun.imp as usize - 1).lt != 0;
         if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return (!named || self.quiet) && !self.asks_any_here(); }
-        let still = self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)));
-        still && self.quiet
+        if !self.quiet { return false; }
+        self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)))
     }
     /// Does the body put something with a lifetime into a parameter, or lend it to be changed? Then it has the lifetimes that the signature says, no shorter ones.
     fn changes_params(&self) -> bool {
