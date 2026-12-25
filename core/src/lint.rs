@@ -27,6 +27,7 @@ lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints 
     function_casts_as_integer WARN false deprecated WARN false non_shorthand_field_patterns WARN false unused_import_braces ALLOW false non_ascii_idents ALLOW false break_with_label_and_loop WARN false
     ambiguous_negative_literals ALLOW false mismatched_lifetime_syntaxes WARN false
     missing_docs ALLOW false missing_debug_implementations ALLOW false missing_copy_implementations ALLOW false trivial_casts ALLOW false trivial_numeric_casts ALLOW false
+    redundant_imports ALLOW false unused_extern_crates ALLOW false rust_2024_prelude_collisions ALLOW false deprecated_safe_2024 ALLOW false
     let_underscore_drop ALLOW false unused_macro_rules ALLOW false missing_abi WARN false missing_unsafe_on_extern ALLOW false unsafe_attr_outside_unsafe ALLOW false
     meta_variable_misuse ALLOW false invalid_doc_attributes WARN false dangling_pointers_from_temporaries WARN false drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false }
 /// Other names that rustc knows.
@@ -44,7 +45,8 @@ const _: () = assert!(NAMES.len() <= 128);
 fn members(n: &str) -> Vec<u8> {
     let of = |f: &dyn Fn(&(&str, u8, bool)) -> bool| NAMES.iter().enumerate().filter(|x| f(x.1)).map(|x| x.0 as u8).collect();
     match n { "unused" => of(&|x| x.2), "nonstandard_style" | "bad_style" => of(&|x| matches!(x.0, "non_snake_case" | "non_upper_case_globals" | "non_camel_case_types")),
-        "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs" | "missing_unsafe_on_extern" | "unsafe_attr_outside_unsafe")),
+        "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs" | "missing_unsafe_on_extern" | "unsafe_attr_outside_unsafe" | "rust_2024_prelude_collisions" | "deprecated_safe_2024")),
+        "rust_2018_idioms" => of(&|x| x.0 == "unused_extern_crates"),
         "future_incompatible" => of(&|x| matches!(x.0, "ambiguous_associated_items" | "aligned_fields_in_packed" | "macro_expanded_macro_exports_accessed_by_absolute_paths")), "let_underscore" => of(&|x| x.0.starts_with(n)),
         "rust_2018_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2018" | "absolute_paths_not_starting_with_crate")), _ => of(&|x| x.0 == n) }
 }
@@ -477,6 +479,8 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     if lint.wants(l::improper_ctypes) || lint.wants(l::improper_ctypes_definitions) { found.extend(crate::ctypes::read(g)); }
     if [l::missing_docs, l::missing_debug_implementations, l::missing_copy_implementations].iter().any(|x| lint.wants(*x)) { found.extend(crate::dead::public::read(g)); }
     if lint.wants(l::unused_imports) { found.extend(crate::used::unused(g).into_iter().map(|(q, m)| (q, l::unused_imports, m))); }
+    if lint.wants(l::redundant_imports) { found.extend(crate::used::redundant(g).into_iter().map(|(q, m)| (q, l::redundant_imports, m))); }
+    if lint.wants(l::unused_extern_crates) { found.extend(crate::used::crates(g).into_iter().map(|(q, m)| (q, l::unused_extern_crates, m))); }
     let me = g.crates.last().unwrap();
     if lint.lib && !snake(&me.name) {
         // Named by an attribute, or by an option.
@@ -570,6 +574,7 @@ fn after(g: &G, q: u32) -> Option<(u32, &'static str)> {
     } else {
         while !matches!(g.tok(e) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EOF | k::GAP) { e = if matches!(g.tok(e) & 63, k::LP | k::LB | k::LC) { close(g, e) } else { e } + 1; }
     }
+    if let Some(x) = around(g, a, e) { return Some(x); }
     // `name: ` or `..` in a struct literal.
     let mut b = a - 1;
     let named = g.tok(b) == k::COLON && g.tok(b - 1) & 63 == k::IDENT;
@@ -598,6 +603,34 @@ fn after(g: &G, q: u32) -> Option<(u32, &'static str)> {
     if g.tok(o) & 63 == k::LP && sep & 63 != k::COMMA && b == o { return None; }
     Some((if literal { o - 1 } else { o }, "unreachable expression"))
 }
+/// The same where `a..e` is the right operand of an operator, or all that the block of a condition or of a `return` does.
+fn around(g: &G, a: u32, e: u32) -> Option<(u32, &'static str)> {
+    let before = g.tok(a - 1);
+    let binary = matches!(before & 63, k::PLUS | k::MINUS | k::STAR | k::SLASH | k::PCT | k::AND | k::OR | k::XOR | k::EQEQ | k::NE | k::LE | k::GE | k::SHL);
+    if binary { return left_operand(g, a - 1).map(|q| (q, "unreachable expression")); }
+    let end = if g.tok(e) == k::SEMI { e + 1 } else { e };
+    if g.tok(a - 1) & 63 != k::LC || g.tok(end) & 63 != k::RC || end != close(g, a - 1) { return None; }
+    let (what, next) = (g.tok(a - 2), g.tok(end + 1));
+    if (what == kw(s::WHILE) || what == kw(s::IF)) && next & 63 == k::LC { return Some((end + 1, "unreachable block in `if` or `while` expression")); }
+    // Of several `return {return ..}` the innermost is told.
+    (what == kw(s::RETURN) && g.tok(a + 1) & 63 != k::LC).then_some((a - 2, "unreachable expression"))
+}
+/// Where the only operand begins that the operator at `op` has on its left, in a statement, behind `=` or in a list.
+fn left_operand(g: &G, op: u32) -> Option<u32> {
+    let mut q = op - 1;
+    if !ends_operand(g.tok(q)) { return None; }
+    loop {
+        let t = g.tok(q);
+        match t & 63 {
+            k::RP | k::RB => q = open(g, q),
+            k::SEMI | k::LC | k::LP | k::LB | k::COMMA | k::EQ | k::RC => return Some(q + 1),
+            k::IDENT | k::INT | k::FLOAT | k::STR | k::DOT | k::PATH => {}
+            _ => return None,
+        }
+        q -= 1;
+    }
+}
+fn ends_operand(t: u32) -> bool { matches!(t & 63, k::IDENT | k::INT | k::FLOAT | k::STR | k::RP | k::RB) || t == kw(s::SELF) }
 /// Where the expression begins that ends at `z` and is a statement.
 pub fn begins(g: &G, z: u32) -> u32 {
     let mut q = z;
@@ -826,6 +859,25 @@ impl Text {
         let mut p = q + 1;
         while p < e { while g.tok(p) == k::HASH { p = close(g, p + 1) + 1; } if g.tok(p) & 63 == k::IDENT && g.tok(p + 1) == k::COLON { self.case(p, l::non_snake_case, "variable"); } p = g.skip_field(p, e); }
     }
+    /// Is it `(a..loop {})` or `(a..match b {})`?
+    fn up_to_block(&self, q: u32, e: u32) -> bool {
+        let g = self.g;
+        (q + 1..e).find(|i| g.tok(*i) == k::DOT2).is_some_and(|i| g.tok(i + 1) == kw(s::LOOP) || g.tok(i + 1) == kw(s::MATCH))
+    }
+    /// Are the brackets at `q` and `e` around the trait of an object, or around an object, where nothing needs them?
+    fn around_type(&self, q: u32, e: u32) -> bool {
+        let g = self.g;
+        let (before, first, next) = (g.tok(q - 1), g.tok(q + 1), g.tok(e + 1));
+        let has = |t: u32| { let mut i = q + 1; while i < e { if g.tok(i) == t { return true; } if matches!(g.tok(i) & 63, k::LP | k::LB | k::LC) { i = close(g, i); } i += 1; } false };
+        if before == kw(s::DYN) || before == kw(s::IMPL) {
+            let old = before == kw(s::DYN) && first == k::PATH && g.edition_of(q) == "2015";
+            return first & 63 != k::LIFE && !old && !(next == k::PLUS && has(k::ARROW));
+        }
+        if first != kw(s::DYN) && first != kw(s::IMPL) { return false; }
+        // `&(dyn A + B)` needs them, and so may what is before a `+`.
+        let pointer = before == k::AND || before == kw(s::MUT) || before & 63 == k::LIFE && g.tok(q - 2) == k::AND || before == kw(s::CONST) && g.tok(q - 2) == k::STAR;
+        pointer && !has(k::PLUS) && next != k::PLUS
+    }
     /// Is the `(` at `q` needed?
     fn parens(&mut self, q: u32, me: In) {
         let g = self.g;
@@ -835,6 +887,7 @@ impl Text {
         let (end, block) = (matches!(n & 63, k::SEMI | k::RC | k::EOF), n & 63 == k::LC);
         // Something in it at its top that the parentheses may be there for.
         let has = |f: &dyn Fn(u32, u32) -> bool| { let mut i = q + 1; while i < e { if f(g.tok(i), g.tok(i - 1)) { return true; } if matches!(g.tok(i) & 63, k::LP | k::LB | k::LC | k::NTO) { i = close(g, i); } i += 1; } false };
+        if self.around_type(q, e) { return self.say(q, l::unused_parens, "unnecessary parentheses around type".into()); }
         let ty = |t: u32| t == kw(s::DYN) || t == kw(s::IMPL) || t == kw(s::FOR) || t == kw(s::FN);
         let what = match p & 63 {
             k::KW if block => match p >> 6 { s::IF => "`if` condition", s::WHILE => "`while` condition", s::MATCH => "`match` scrutinee expression", s::IN => "`for` iterator expression", _ => return },
@@ -862,7 +915,7 @@ impl Text {
         // `(match x {..} + 1)` would end early.
         if i & 63 == k::KW && matches!(i >> 6, s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR | s::UNSAFE | s::CONST | s::ASYNC | s::TRY | s::LET) || matches!(i & 63, k::LC | k::LIFE) { return; }
         // Braces at the end of what a block follows.
-        if (block || n == kw(s::ELSE)) && g.tok(e - 1) & 63 == k::RC && !(block && p == k::EQ && i & 63 == k::MACID) { return; }
+        if (block || n == kw(s::ELSE)) && g.tok(e - 1) & 63 == k::RC && !(p == kw(s::IN) && self.up_to_block(q, e)) && !(block && p == k::EQ && i & 63 == k::MACID) { return; }
         if block && has(&|t, p| t & 63 == k::LC && (p & 63 == k::IDENT || closes(p) || p == kw(s::SELFTY)) || t & 63 == k::KW && matches!(t >> 6, s::RETURN | s::BREAK | s::CONTINUE | s::MOVE) || t == k::OR || t == k::OROR && p & 63 == k::LP) { return; }
         self.say(q, l::unused_parens, format!("unnecessary parentheses around {what}"));
     }

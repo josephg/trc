@@ -620,6 +620,7 @@ impl<'g> Collect<'g> {
     /// Notes the name for the linker of fn `f`, as the attributes at `p..end` say.
     #[cold]
     fn symbol(&mut self, p: u32, end: u32, f: Def, ext: bool) {
+        if dk(f) == d::FN && self.g.name(self.o.fns[di(f)].name) == "global_asm_" { return self.global_asm(di(f)); }
         let (f, st) = (di(f) as u32, dk(f) == d::CONST);
         let (g, m, scope, until) = (self.g, self.m, self.sc.head, self.order);
         let x = &mut self.x;
@@ -630,7 +631,42 @@ impl<'g> Collect<'g> {
             Some(g.new_text(format!("{:?}", String::from_utf8_lossy(&b)).as_bytes()))
         });
         let Some(n) = n else { return };
-        if st { self.o.exports.push((f | attr::OWN, n)); } else if self.o.fns[f as usize].gt == 0 { self.o.exports.push((f, n)); }
+        if st { self.o.exports.push((f | attr::OWN, n)); } else { self.o.exports.push((f, n)); }
+    }
+    /// Fn `f` stands for a `global_asm!`. Each symbol that its text gives to others needs a fn of its own, whose code is the whole text, entered at that label.
+    #[cold]
+    fn global_asm(&mut self, f: usize) {
+        let g = self.g;
+        let (m, scope, until) = (self.m, self.sc.head, self.order);
+        let Some(x) = &mut self.x else { return };
+        (x.module, x.scope, x.until) = (m, Some(scope), until);
+        // `{ builtin # global_asm(..) }`
+        let mut q = self.o.fns[f].body + 4;
+        let end = q + (g.tok(q) >> 6);
+        q += 1;
+        let mut text = vec![];
+        while q < end && matches!(g.tok(q) & 63, k::STR | k::MACID | k::NTO) { text.push(b'\n'); q = x.piece(q, false, &mut text) + 1; }
+        let names = crate::asm::globals(&String::from_utf8_lossy(&text));
+        if names.is_empty() { return; }
+        // The other arguments: a name or a number, and the last name of the path behind `sym`.
+        let (mut l, mut n) = (vec![], 0);
+        while q < end {
+            let own = if g.tok(q + 1) == k::EQ { q += 2; g.name(g.tok(q - 2) >> 6).to_string() } else { n += 1; (n - 1).to_string() };
+            let sym = g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "sym";
+            while q < end && g.tok(q) != k::COMMA { q += if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) { (g.tok(q) >> 6) + 1 } else { 1 }; }
+            if sym && g.tok(q - 1) & 63 == k::IDENT { l.push((own, g.name(g.tok(q - 1) >> 6))); }
+            q += 1;
+        }
+        let mac = g.target.os == "macos";
+        for (i, s) in names.iter().enumerate() {
+            let s = match s.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                Some(s) => { let s = if s.is_empty() { "0" } else { s }; let Some(x) = l.iter().find(|x| x.0 == s) else { continue }; x.1 }
+                None if mac => s.strip_prefix('_').unwrap_or(s),
+                None => s,
+            };
+            let id = if i == 0 { f } else { let x = self.o.fns[f].clone(); self.o.fns.push(x); self.o.fns.len() - 1 };
+            self.o.exports.push((id as u32, g.new_text(format!("{s:?}").as_bytes())));
+        }
     }
     /// Static `c`, with the attributes at `p..end`, is the global allocator, or in a section that may matter.
     #[cold]

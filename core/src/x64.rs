@@ -367,7 +367,16 @@ impl Emit for Cg<X64> {
         let (f, op) = match (store, k & 3) { (true, 0) => (if r > 3 { P8 } else { 0 }, 0x88), (true, 1) => (P16, 0x89), (true, l) => (l as u32 & 1, 0x89), (_, 3) => (W, 0x8b), (_, 2) => (0, 0x8b), (_, l) => (0, if k & 4 != 0 { MOVSX } else { MOVZX } | (l as u32) << 8) };
         self.rmx(f, op, r, n, x, s, off);
     }
-    fn wide(&mut self, store: bool, v: u32, n: u32, off: i32) { self.rm(0, if store { MOVUPS + 0x100 } else { MOVUPS }, v, n, off); }
+    fn wide(&mut self, store: bool, lg: u8, v: u32, n: u32, off: i32) {
+        if lg == 4 { return self.rm(0, if store { MOVUPS + 0x100 } else { MOVUPS }, v, n, off); }
+        // vmovups, of `v` below 8: VEX or EVEX, the opcode, and always four bytes of offset.
+        let b = if n > 7 { 0xc1u64 } else { 0xe1 } | if lg == 6 { 0x10 } else { 0 };
+        if lg == 5 { self.e(0xc4 | b << 8 | 0x7c << 16, 3); } else { self.e(0x62 | b << 8 | 0x7c << 16 | 0x48 << 24, 4); }
+        self.e(0x10 | store as u64, 1);
+        self.e((0x80 | v << 3 | n & 7) as u64, 1);
+        if n & 7 == 4 { self.e(0x24, 1); }
+        self.e(off as u32 as u64, 4);
+    }
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32) {
         let go = |c: &mut Self, lg: u32, at: i32| {
             let (load, store, f, g) = match lg { 4 => (MOVUPS, MOVUPS + 0x100, 0, 0), 3 => (0x7e0f, 0xd60f, F3, P16), _ => (0x6e0f, 0x7e0f, P16, P16) };

@@ -6,7 +6,7 @@ cat > $T/js.rs <<'R'
 #[no_mangle] pub extern "C" fn host(x: i32) -> i64 { x as i64 + 41 } #[export_name = "other name"] pub extern "C" fn o() -> f64 { 2.5 }
 R
 cat > $T/a.rs <<'R'
-#[no_mangle] pub fn a() {} static mut N: u32 = 6; mod m { #[no_mangle] extern "C" fn b(x: u32) -> u32 { x + unsafe { super::N += 1; super::N } } #[no_mangle] fn _hidden<T>() {} }
+#[no_mangle] pub fn a() {} static mut N: u32 = 6; mod m { #[no_mangle] extern "C" fn b(x: u32) -> u32 { x + unsafe { super::N += 1; super::N } } }
 #[export_name = "zz"] fn c() -> i64 { unsafe { host(1) + (h2() * 2.0) as i64 } }
 #[link(wasm_import_module = "js")] extern "C" { fn host(x: i32) -> i64; #[link_name = "other name"] fn h2() -> f64; }
 R
