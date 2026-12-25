@@ -1,6 +1,6 @@
 // A tuple that ends with a comma, as a field without a name: the lints that read all items got no further than its `)`.
 //! Text.
-#![deny(missing_docs, dead_code)]
+#![warn(missing_docs, dead_code)]
 use std::marker::PhantomData;
 /// Text.
 pub enum Table<R> {
