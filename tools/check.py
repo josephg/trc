@@ -35,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3312, 'tests': 1255, 'wasm': 1238, 'cuts': 721}
+COUNTS = {'rejects': 3317, 'tests': 1256, 'wasm': 1239, 'cuts': 721}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -101,7 +101,7 @@ class Tests:
 
     def directories_without_a_step(self):
         """Every directory of tests must be in a list, or be named here because a step of its own has it."""
-        own = {"crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream"}
+        own = {"bigtree", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream"}
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
         # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.
@@ -275,7 +275,8 @@ class Steps:
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
         # Their own tests, of a few crates.
-        self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}")
+        # It sets limits of its own, higher ones.
+        self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
@@ -317,9 +318,12 @@ def run_step(setup, step):
 
 
 def shorter(done):
-    """What is shown of a step: of one that passed the last lines."""
+    """What is shown of a step: of one that passed the last lines, of one that failed the first and the last."""
     lines = [x[:400] for x in done.stdout.splitlines()]
-    lines = lines[-3:] if done.returncode == 0 else lines[:40]
+    if done.returncode == 0:
+        lines = lines[-3:]
+    elif len(lines) > 60:
+        lines = lines[:40] + ["..."] + lines[-20:]  # a traceback says at its end what is wrong
     return "".join(f"    {x}\n" for x in lines)
 
 

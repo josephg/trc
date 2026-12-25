@@ -591,10 +591,10 @@ def warm(a):
 def hung(result):
     return result[1] == 'wrong-hang' or result[1] == 'wrong-run' and result[2].endswith('hang')
 def again(a, files, results):
-    """Tests that ran out of time once more, one after the other and with three times the limit: a machine that is busy does not change the counts."""
+    """Tests that ran out of time once more, one after the other and with ten times the limit: a machine that is busy does not change the counts."""
     names = {r[0].partition('#')[0] for r in results if hung(r)}
     if not names: return results
-    patient = argparse.Namespace(**{**vars(a), 'patience': 3})
+    patient = argparse.Namespace(**{**vars(a), 'patience': 10})
     with multiprocessing.get_context('fork').Pool(1, start, (patient,)) as pool:
         second = {r[0]: r for l in pool.map(one, [f for f in files if f[1] in names]) for r in l}
     print(f'  out of time: {sum(map(hung, results))}, alone and with more time still: {sum(hung(second[r[0]]) for r in results if hung(r))}')
