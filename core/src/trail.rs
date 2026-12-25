@@ -1047,19 +1047,30 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn tl_dead(&mut self, mark: usize) {
-        self.tl_vars_dead(mark);
-        let mut from = self.tl.brief.len() as u32;
+        let first = self.tl_first(mark);
+        let tk = self.p.max(1) - 1;
+        let mut to = self.tl.nodes.len() as u32;
         // Not those of a `let` around it that is being read.
         let open = self.tl.init.0;
-        while let Some((n, _)) = self.tl.longer.pop_if(|x| x.1.1 as usize >= mark && x.1.0 > open) { self.tl.brief.push(n); }
-        self.tl.passed(&mut from, self.p.max(1) - 1);
+        let mut kept = vec![];
+        while let Some((n, _)) = self.tl.longer.pop_if(|x| x.1.1 as usize >= mark && x.1.0 > open) { kept.push(n); }
+        // What a `let` keeps ends behind its variables and before those of earlier ones.
+        kept.sort_unstable_by(|a, b| b.cmp(a));
+        for n in kept {
+            if let Some(from) = first.map(|x| x.max(n)).filter(|x| *x < to) { self.tl.put(Dead, 0, tk, from, to); to = from; }
+            let mut from = self.tl.brief.len() as u32;
+            self.tl.brief.push(n);
+            self.tl.passed(&mut from, tk);
+        }
+        if let Some(from) = first.filter(|x| *x < to) { self.tl.put(Dead, 0, tk, from, to); }
     }
-    fn tl_vars_dead(&mut self, mark: usize) {
+    /// The first of the variables bound since `mark`.
+    fn tl_first(&mut self, mark: usize) -> Option<u32> {
         // The first one: what its name stood for before the next one of that name, or stands for now.
         let bound = |i: usize| { let sym = self.undo[i].0; self.undo[i + 1..].iter().find(|x| x.0 == sym).map_or(self.scope[sym as usize], |x| x.1) };
         // A `macro_rules!` is there too, under no name.
-        let Some(v) = (mark..self.undo.len()).filter(|i| self.undo[*i].0 as usize != *self.g.nsym).map(bound).find(|v| *v != 0) else { return };
-        let Some(&from) = self.tl.vars.get(v as usize - 1).filter(|n| **n != NONE) else { return };
+        let Some(v) = (mark..self.undo.len()).filter(|i| self.undo[*i].0 as usize != *self.g.nsym).map(bound).find(|v| *v != 0) else { return None };
+        let from = *self.tl.vars.get(v as usize - 1).filter(|n| **n != NONE)?;
         self.tl.flush();
         // The value of the block is a part of something: only that part is still needed when its variables end.
         let part = self.tl.val;
@@ -1069,8 +1080,7 @@ impl Fx<'_> {
             self.tl.give(n);
             self.tl.made(n, tk);
         }
-        let to = self.tl.nodes.len() as u32;
-        self.tl.put(Dead, 0, self.p.max(1) - 1, from, to);
+        Some(from)
     }
     /// The pattern before the cursor binds `name`.
     #[cold]
