@@ -69,6 +69,26 @@ impl Fx<'_> {
     /// The same for the variable at `var`, else at `q`.
     #[cold]
     pub(super) fn untold_of(&self, var: u32, q: u32) -> ! { fail(self.declared(var).unwrap_or(q), "type annotations needed") }
+    /// Where the value of the block-like statement at `q` is written, which nobody takes; a `match` of several arms is named as a whole.
+    #[cold]
+    pub(super) fn value_at(&self, q: u32) -> Option<u32> {
+        let g = self.g;
+        let body = |mut q: u32| loop { let t = g.tok(q); match t & 63 { k::LC => return Some(q), k::LP | k::LB | k::NTO => q += (t >> 6) + 1, k::EOF | k::SEMI => return None, _ => q += 1 } };
+        let t = g.tok(q);
+        let at = if t & 63 == k::LC {
+            let end = q + (t >> 6);
+            if end == q + 1 { return Some(q); }
+            crate::attr::start_of(g, end)
+        } else if t == kw(s::UNSAFE) { q + 1 } else if t == kw(s::IF) { body(q + 1)? } else if t == kw(s::MATCH) {
+            let open = body(q + 1)?;
+            let end = open + (g.tok(open) >> 6);
+            if g.skip_arm(open + 1, end) < end { return Some(q); }
+            let mut a = open + 1;
+            while g.tok(a) & 63 != k::FATARROW { a = g.behind_tree(a); }
+            a + 1
+        } else { return None };
+        if self.is_blocklike(at) { self.value_at(at) } else { Some(at) }
+    }
     /// The type of an argument is wrong, at `q`. If the call has another number of arguments than the fn has parameters, that is told, as rustc does.
     #[cold]
     pub(super) fn miscounted(&self, q: u32) {

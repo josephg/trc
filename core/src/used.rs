@@ -12,12 +12,17 @@ struct Leaf {
     /// The name it has from here on, and the one it had; 0 for `{}`.
     name: u32,
     old: u32,
+    /// The last name of the path.
+    tok: u32,
 }
+/// `extern crate old as name;`
+struct Crate { at: u32, name: u32, old: u32, renamed: bool, attributes: bool, public: bool, /** Whether it has `#[macro_use]`. */ macros: bool, from: u32, to: u32, root: bool }
 struct Import { leaves: Vec<Leaf>, public: bool, /** Where it can be seen. */ from: u32, to: u32 }
 
 struct Scan<'a> {
     g: &'a G,
     imports: Vec<Import>,
+    crates: Vec<Crate>,
     /// Where names occur: as the first of a path, and any other way.
     first: HashMap<u32, Vec<u32>>,
     other: HashMap<u32, Vec<u32>>,
@@ -27,13 +32,38 @@ struct Scan<'a> {
 }
 
 /// The first place in each `use`, and the message.
-pub fn unused(g: &G) -> Vec<(u32, String)> {
-    let mut s = Scan { g, imports: vec![], first: HashMap::new(), other: HashMap::new(), made: HashSet::new(), modules: HashSet::new() };
+pub fn unused(g: &G) -> Vec<(u32, String)> { let s = scan(g); s.imports.iter().filter_map(|i| s.report(i)).collect() }
+/// Imports of what their names mean without them.
+pub fn redundant(g: &G) -> Vec<(u32, String)> {
+    let s = scan(g);
+    let mut found = vec![];
+    for i in s.imports.iter().filter(|i| !i.public) {
+        for l in &i.leaves {
+            if l.name == l.old && l.name != 0 && s.used(l, i) && !s.by_path(l.name, i) && s.known_anyway(l) { found.push((l.at, format!("the item `{}` is imported redundantly", g.name(l.name)))); }
+        }
+    }
+    found
+}
+/// `extern crate` that does nothing, or that a `use` could replace.
+pub fn crates(g: &G) -> Vec<(u32, String)> {
+    let s = scan(g);
+    let mut found = vec![];
+    for c in s.crates.iter().filter(|c| !c.public && !c.macros) {
+        if s.needless(c) { found.push((c.at, "unused extern crate".into())); }
+    }
+    for c in s.crates.iter().filter(|c| c.public || c.macros || !s.needless(c)) {
+        if !c.attributes && !c.renamed && s.by_option(c.old) && g.edition_of(c.at) >= "2018" { found.push((c.at, "`extern crate` is not idiomatic in the new edition".into())); }
+    }
+    found.sort();
+    found
+}
+fn scan(g: &G) -> Scan<'_> {
+    let mut s = Scan { g, imports: vec![], crates: vec![], first: HashMap::new(), other: HashMap::new(), made: HashSet::new(), modules: HashSet::new() };
     let files = regions(g, false);
     for &(a, b) in &files { s.modules_of(a, b); }
     for &(a, b) in &files { s.file(a, b); }
     for &(a, b) in regions(g, true).iter().skip(files.len()) { s.expansions(a, b); }
-    s.imports.iter().filter_map(|i| s.report(i)).collect()
+    s
 }
 
 impl Scan<'_> {
@@ -69,17 +99,33 @@ impl Scan<'_> {
                 }
                 k::STR => self.text(t, q),
                 k::KW if t >> 6 == s::USE && q >= inside && g.item_at(q) => { q = self.import(q, *around.last().unwrap()); continue; }
+                k::KW if t >> 6 == s::EXTERN && g.tok(q + 1) == kw(s::CRATE) && q >= inside => { q = self.extern_crate(q, *around.last().unwrap(), around.len() == 1); continue; }
                 _ => {}
             }
             q += 1;
         }
+    }
+    /// Reads the `extern crate` at `q`. Returns where it ends.
+    fn extern_crate(&mut self, q: u32, (from, to): (u32, u32), outer: bool) -> u32 {
+        let g = self.g;
+        let old = g.tok(q + 2) >> 6;
+        let renamed = g.tok(q + 3) == kw(s::AS);
+        let name = if renamed { g.tok(q + 4) >> 6 } else { old };
+        let mut at = q;
+        let mut public = g.tok(q - 1) == kw(s::PUB);
+        if public { at = q - 1; } else if g.tok(q - 1) & 63 == k::RP { let o = crate::lint::open(g, q - 1); if g.tok(o - 1) == kw(s::PUB) { at = o - 1; public = false; } }
+        let attributes = g.tok(at - 1) & 63 == k::RB;
+        let macros = attributes && crate::collect::item_attr(g, q, "macro_use").is_some();
+        let root = outer && g.cut(q).is_none_or(|c| c.file.at == 0);
+        self.crates.push(Crate { at, name, old, renamed, attributes, public, macros, from, to, root });
+        q + if renamed { 5 } else { 3 }
     }
     fn name(&mut self, n: u32, q: u32) {
         let g = self.g;
         let prev = g.tok(q - 1);
         let before = g.tok(q - 2);
         // `super::x` and `m::x` may be an import of that module.
-        let first = prev != k::DOT && (prev & 63 != k::PATH || before & 63 == k::KW || before & 63 == k::IDENT && self.modules.contains(&(before >> 6)));
+        let first = prev != k::DOT && (prev & 63 != k::PATH || !matches!(before & 63, k::IDENT | k::GT) || before & 63 == k::IDENT && self.modules.contains(&(before >> 6)));
         let list = if first { &mut self.first } else { &mut self.other };
         list.entry(n).or_default().push(q);
         // This macro calls a method.
@@ -107,8 +153,10 @@ impl Scan<'_> {
         let mut leaves = vec![];
         // The first name of the path may itself be an import.
         let mut p = q + 1;
+        if g.tok(p) == k::PATH { p += 1; }
+        let start = p;
         while matches!(g.tok(p), x if x == kw(s::SELF) || x == kw(s::SUPER) || x == kw(s::CRATE)) && g.tok(p + 1) == k::PATH { p += 2; }
-        if g.tok(p) & 63 == k::IDENT && (p == q + 1 || g.tok(p + 1) == k::PATH) { self.first.entry(g.tok(p) >> 6).or_default().push(p); }
+        if g.tok(p) & 63 == k::IDENT && (p == start || g.tok(p + 1) == k::PATH) { self.first.entry(g.tok(p) >> 6).or_default().push(p); }
         let end = self.tree(q + 1, 0, &mut leaves);
         self.imports.push(Import { leaves, public, from, to });
         end
@@ -117,18 +165,20 @@ impl Scan<'_> {
     fn tree(&mut self, at: u32, up: u32, leaves: &mut Vec<Leaf>) -> u32 {
         let g = self.g;
         let (mut q, mut text, mut last) = (at, String::new(), up);
+        let mut named = 0;
         loop {
             let t = g.tok(q);
             match t & 63 {
                 k::IDENT | k::KW if t != kw(s::AS) => {
                     text += g.name(t >> 6);
                     if t != kw(s::SELF) || q != at { last = t >> 6; }
+                    named = q;
                 }
                 k::PATH => text += "::",
                 k::STAR => return q + 1,
                 k::LC => {
                     let end = close(g, q);
-                    if end == q + 1 { leaves.push(Leaf { at, text: text + "{}", name: 0, old: 0 }); }
+                    if end == q + 1 { leaves.push(Leaf { at, text: text + "{}", name: 0, old: 0, tok: 0 }); }
                     let mut p = q + 1;
                     while p < end { p = self.tree(p, last, leaves); if g.tok(p) & 63 == k::COMMA { p += 1; } }
                     return end + 1;
@@ -145,7 +195,7 @@ impl Scan<'_> {
         }
         // Not to be understood: then nothing is said, and the reading goes on.
         if q == at { return q + 1; }
-        leaves.push(Leaf { at, text, name: last, old });
+        leaves.push(Leaf { at, text, name: last, old, tok: named });
         q
     }
 
@@ -180,6 +230,44 @@ impl Scan<'_> {
     }
     fn seen(&self, names: &HashMap<u32, Vec<u32>>, n: u32, i: &Import) -> bool {
         names.get(&n).is_some_and(|l| l.iter().any(|q| self.within(*q, i)))
+    }
+    /// Is the name used behind a path, as `self::name`? Then it is needed there.
+    fn by_path(&self, n: u32, i: &Import) -> bool {
+        self.first.get(&n).is_some_and(|l| l.iter().any(|q| self.g.tok(q - 1) == k::PATH && self.within(*q, i)))
+    }
+    /// Would the name that `l` brings mean the same without it?
+    fn known_anyway(&self, l: &Leaf) -> bool {
+        let g = self.g;
+        let Some(m) = (0..g.imports.len()).map(|i| &g.imports[i]).find(|i| i.tok == l.tok && i.name == l.name && i.flags & GLOB == 0).map(|i| i.module) else { return false };
+        // Of macros nothing is known here.
+        if g.names.get(m, crate::mac::MACSYM | l.name).val != 0 || g.names.get(m, crate::mac::MACSYM | l.name).ty != 0 { return false; }
+        let e = g.names.get(m, l.name);
+        let own: Vec<(usize, Def)> = [e.ty, e.val].into_iter().enumerate().filter(|x| x.1 != 0 && dk(x.1) != d::IMPORT).collect();
+        !own.is_empty() && own.iter().all(|(ns, d)| self.without(m, l.name, *ns, *d) == *d)
+    }
+    /// What the name `sym` means in module `m` if that does not say so itself, `it` being what it says.
+    fn without(&self, m: u32, sym: u32, ns: usize, it: Def) -> Def {
+        let g = self.g;
+        let x = &g.modules[m as usize];
+        let mut r = if x.globs != 0 { g.lookup_globs::<false, false>(m, sym, ns, m).0 } else { 0 };
+        if r == 0 && x.block { r = g.lexical(x.parent, sym, ns); }
+        if r == 0 && ns == 0 { r = g.other_crate(m, sym); }
+        if r == 0 { r = g.in_prel(m, sym, ns); }
+        // `u8` and the like need no import at all.
+        if r == 0 && ns == 0 && dk(it) == d::TYPE && di(it) < t::NPRIM as usize && g.tyname(di(it) as u32) == g.name(sym) { r = it; }
+        r
+    }
+    /// Was the crate given by an option, or is it always there?
+    fn by_option(&self, name: u32) -> bool { let n = self.g.name(name); n == "core" || n == "std" || self.g.crates.last().is_some_and(|c| c.externs.iter().any(|x| x.0 == n)) }
+    /// Is an `extern crate` that others cannot see never used?
+    fn needless(&self, c: &Crate) -> bool {
+        let g = self.g;
+        if g.name(c.name).starts_with('_') || self.made.contains(&c.name) { return false; }
+        // A path that only begins with the name of the crate finds it without the item, too.
+        let anyway = c.root && !c.renamed && self.by_option(c.old);
+        let i = Import { leaves: vec![], public: false, from: c.from, to: c.to };
+        let explicit = |q: u32| g.tok(q - 1) == k::PATH && [s::CRATE, s::SELF, s::SUPER].iter().any(|w| g.tok(q - 2) == kw(*w));
+        !self.first.get(&c.name).is_some_and(|l| l.iter().any(|q| (c.root || self.within(*q, &i)) && (!anyway || explicit(*q))))
     }
     /// Also from modules in files of their own, which lie where `mod x;` names them.
     fn within(&self, mut q: u32, i: &Import) -> bool {

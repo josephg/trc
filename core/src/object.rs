@@ -620,7 +620,7 @@ impl Fx<'_> {
             return Some(E::new(w, F(p, mk(LOC, r))));
         }
         if self.unsized_(f) { return None; }
-        if self.may_open(f) && !g.asks_size(f, &self.env) { self.no_size(f, tk); }
+        if self.may_open(f) && !g.asks_size(f, &self.env) || !self.opaque_sized(f) { self.no_size(f, tk); }
         for b in self.dyn_parts(o, f) { self.oblige(b.tr, b.args, tk); }
         let p = self.s(e);
         let l = self.tuple(&[f, o]);

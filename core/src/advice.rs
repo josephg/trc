@@ -96,7 +96,7 @@ impl Fx<'_> {
         if g.tok(end) & 63 != k::RP || !self.listens(end) { return; }
         let from = open(g, end);
         if fun.has_self && fun.nparams != 0 { self.boxed_in_vain(fun, from, gv); }
-        if f >= g.base.fns as usize { return self.deprecated(f, fun, from); }
+        if f >= g.base.fns as usize { self.in_later_prelude(fun, from, gv); return self.deprecated(f, fun, from); }
         let module = g.name(g.modules[fun.module as usize].name);
         match g.name(fun.name) {
             name @ ("drop" | "forget") if module == "mem" && fun.tr == 0 && !fun.has_self => {
@@ -110,6 +110,32 @@ impl Fx<'_> {
             _ => {}
         }
         self.deprecated(f, fun, from);
+    }
+    /// The prelude of 2024 has two traits more, with `poll` and `into_future`, which other traits may also have.
+    fn in_later_prelude(&mut self, fun: &Func, from: u32, gv: u32) {
+        let g = self.g;
+        if fun.of_trait().is_none() || !g.lint.wants(l::rust_2024_prelude_collisions) || g.edition_of(from) >= "2024" { return; }
+        let name = g.name(fun.name);
+        let q = callee(g, from);
+        if g.tok(q - 1) != k::DOT || !(name == "into_future" || name == "poll" && self.pinned_mut(gv)) { return; }
+        let mut start = begins(g, q - 2);
+        if let Some(at) = (start..q).find(|i| g.tok(*i) == k::EQ && g.tok(start) == kw(s::LET)) { start = at + 1; }
+        g.lint.note(start, l::rust_2024_prelude_collisions, format!("trait method `{name}` will become ambiguous in Rust 2024"));
+    }
+    /// Is the type at `gv` a `Pin<&mut _>`?
+    fn pinned_mut(&self, gv: u32) -> bool {
+        let Some(t) = self.ltl.get(gv as usize).map(|t| self.sh(*t)) else { return false };
+        match self.lk_any(t) { Lt::App(d, a, _) if d == self.lang(La::PIN) => { let x = self.telem(t, a, 0); mods(self.sh(x)) == MUTREF } _ => false }
+    }
+    /// Fn `f` of the library, just called outside of `unsafe`, needs that since 2024.
+    #[cold]
+    pub(super) fn safe_before(&self, f: usize, fun: &Func) {
+        let g = self.g;
+        let end = self.p - 1;
+        if !g.lint.wants(l::deprecated_safe_2024) || !g.mine(end) { return; }
+        let of = fun.of_trait().map_or(String::new(), |t| format!("{}::", g.name(g.traits[t as usize].name)));
+        let _ = f;
+        g.lint.note(end, l::deprecated_safe_2024, format!("call to deprecated safe function `{}::{of}{}` is unsafe and requires unsafe block", g.module_path(fun.module), g.name(fun.name)));
     }
     /// `Box::new(x).len()`: a reference to `x` does.
     fn boxed_in_vain(&mut self, fun: &Func, from: u32, gv: u32) {
