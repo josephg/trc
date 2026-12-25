@@ -40,7 +40,7 @@ pub struct Edge { pub long: u32, pub short: u32, pub ev: u32, pub tk: u32, pub(s
 pub(super) struct Full { pub ty: Ty, pub l: Rc<[u32]> }
 
 /// The variances of the lifetimes and of the types that an ADT has as parameters.
-type Vars = (Vec<u8>, Vec<u8>);
+pub(super) type Vars = (Vec<u8>, Vec<u8>);
 
 #[derive(Default)]
 pub struct Lives {

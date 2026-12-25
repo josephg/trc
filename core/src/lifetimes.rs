@@ -54,7 +54,7 @@ pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: 
 
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 #[derive(Default)]
-pub struct Known { /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>> }
+pub struct Known { /** See `dropck.rs`: per type, and per struct or enum. */ pub drops: HashMap<Ty, Option<Rc<[bool]>>>, pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>> }
 
 impl Record {
     fn put(&mut self, x: u32) { self.l.push(x); }

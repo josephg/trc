@@ -107,11 +107,11 @@ impl Maker<'_, '_> {
         for x in &mut self.nodes { x.way &= !LATE; }
         (n as usize).div_ceil(64)
     }
-    fn owned(&self, n: u32) -> bool { self.nodes[n as usize].way & MINE != 0 }
+    pub(super) fn owned(&self, n: u32) -> bool { self.nodes[n as usize].way & MINE != 0 }
     /// Is that no element of an array?
     fn nothing(&self, n: u32) -> bool { matches!(self.nodes[n as usize].el, El::Rest(i) if { let (a, b) = self.fx.tl.ranges[i as usize]; a == b }) }
     /// The node and all in it.
-    fn within(&self, n: u32, f: &mut impl FnMut(u32)) {
+    pub(super) fn within(&self, n: u32, f: &mut impl FnMut(u32)) {
         f(n);
         let mut i = self.nodes[n as usize].child;
         while i != NONE {
@@ -331,13 +331,16 @@ impl Maker<'_, '_> {
     }
     /// Goes through the blocks until nothing changes: `step` is what a statement does to the state, sets of `w` words that only grow where ways
     /// meet. Then `see` gets each statement that is reached, with its number and the state before it.
-    fn flow(&self, f: &mut Flows, gr: &Graph, w: usize, step: impl Fn(&St, &mut [u64]), mut see: impl FnMut(u32, &St, &[u64])) {
+    fn flow(&self, f: &mut Flows, gr: &Graph, w: usize, step: impl Fn(&St, &mut [u64]), see: impl FnMut(u32, &St, &[u64])) { self.flow_from(f, gr, w, &[], step, see) }
+    /// The same with a state to begin with.
+    pub(super) fn flow_from(&self, f: &mut Flows, gr: &Graph, w: usize, start: &[u64], step: impl Fn(&St, &mut [u64]), mut see: impl FnMut(u32, &St, &[u64])) {
         let n = gr.blocks.len();
         ways(f, gr);
         let Flows { first, next, states, seen, todo, now, .. } = f;
         for (l, x) in [(&mut *seen, false), (&mut *todo, false)] { l.clear(); l.resize(n, x); }
         for (l, m) in [(&mut *states, n * w), (&mut *now, w)] { l.clear(); l.resize(m, 0); }
         (seen[0], todo[0]) = (true, true);
+        states[..start.len()].copy_from_slice(start);
         // Blocks are numbered about as they come after another: only loops need another round.
         let mut on = true;
         while std::mem::take(&mut on) {

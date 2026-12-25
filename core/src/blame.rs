@@ -14,6 +14,10 @@ struct Writer {
     of_event: Vec<u32>,
     /// Per root its number as a variable, or `NONE`.
     var: Vec<u32>,
+    /// And one that is used where its drop uses lifetimes.
+    drop: Vec<u32>,
+    /// The statements where that is, see `dropck.rs`.
+    drops: Vec<u32>,
     /// The closures that are values here, and their variables.
     clos: Vec<(Ty, u32)>,
     loans: Vec<Loaned>,
@@ -161,6 +165,8 @@ impl Maker<'_, '_> {
         log.regions.extend((0..s.n).map(|_| Region { rel: NONE, vars: [NONE; 2], flags: (FORWARD | BACKWARD) as u32 }));
         for r in 0..s.sig.as_ref().map_or(0, |s| s.n) { log.regions[r as usize].flags = (UNIVERSAL | FORWARD) as u32; }
         w.var.resize(self.nodes.len(), NONE);
+        w.drop.resize(self.nodes.len(), NONE);
+        w.drops = self.drop_points(gr);
         for (st, at) in Self::places(gr) {
             let x = gr.sts[st as usize];
             if x.what != Do::Note {
@@ -168,6 +174,10 @@ impl Maker<'_, '_> {
                 let new = x.node == root && matches!(x.what, Do::Let | Do::Live | Do::Set | Do::Dead);
                 // Its end is not the first that is seen of a variable.
                 if x.what == Do::Dead && w.var[root as usize] == NONE { continue; }
+                if w.drops.binary_search(&st).is_ok() {
+                    if w.var[root as usize] == NONE { self.variable(s, gr, w, log, root, at); }
+                    if w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], at, false); }
+                }
                 self.mentioned(s, gr, w, log, root, at, new);
                 continue;
             }
@@ -190,6 +200,7 @@ impl Maker<'_, '_> {
         if w.var[root as usize] == NONE { self.variable(s, gr, w, log, root, at); }
         let v = w.var[root as usize];
         if v < NONE - 1 { log.mention(v, at, new); }
+        if new && w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], at, true); }
         if w.clos.is_empty() { return; }
         let ty = self.ty(root);
         if ty == NONE || new { return; }
@@ -221,11 +232,17 @@ impl Maker<'_, '_> {
         let v = log.vars.len() as u32;
         w.var[root as usize] = v;
         log.vars.push(Var { mention: NONE, last_use: 0, declared: if outer || param { 0 } else { at } });
+        let reached = if outer || !w.drops.iter().any(|st| gr.sts[*st as usize].node == root) { None } else { self.fx.drop_reaches(ty) };
+        if reached.is_some() {
+            w.drop[root as usize] = v + 1;
+            log.vars.push(Var { mention: NONE, last_use: 0, declared: if param { 0 } else { at } });
+        }
         for (i, r) in x.l.iter().enumerate() {
             let Some(r) = log.regions.get_mut(*r as usize) else { continue };
             if r.flags & UNIVERSAL as u32 != 0 { continue; }
             if outer { r.flags = (UNIVERSAL | FORWARD) as u32; continue; }
             r.vars[(r.vars[0] != NONE) as usize] = v;
+            if reached.as_ref().is_some_and(|l| l.len() == x.l.len() && l[i]) { r.vars[1] = v + 1; }
             r.flags = to.get(i).copied().filter(|v| *v != 0 && x.l.len() == to.len()).unwrap_or(FORWARD | BACKWARD) as u32;
         }
     }

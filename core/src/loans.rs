@@ -54,6 +54,8 @@ pub struct Look {
     loops: Vec<(u32, u32)>,
     /// The ends of blocks: event, and which places are in them.
     ends: Vec<(u32, u32, u32, bool)>,
+    /// Drops that use lifetimes: tree, event, variable.
+    dropped: Vec<(u32, u32, u32)>,
     /// The borrows that are in danger: their events, in order.
     pub danger: Vec<u32>,
 }
@@ -98,6 +100,8 @@ impl Maker<'_, '_> {
     /// Asks a pattern nothing that is read there? Not how many elements there are, nor which variant if there is one.
     pub(super) fn nothing_read(&self, n: u32) -> bool { let t = self.ty(n); t != NONE && mods(t) == 0 && (matches!(self.g.tys[t as usize], Tk::Slice(_) | Tk::Array(..)) || self.g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants == 1 && a.der & crate::attr::OPEN == 0)) }
     fn drops(&self, n: u32) -> bool { let t = self.ty(n); self.about(t) & OPEN == 0 && self.g.needs_drop(t) }
+    /// Does the end of the variable `n` use lifetimes in its type?
+    pub(super) fn drop_uses(&mut self, n: u32) -> bool { let t = self.ty(n); t != NONE && mods(t) == 0 && self.about(t) & (LIVES | OPEN) == LIVES && self.fx.drop_reaches(t).is_some() }
     /// What the statement does to its place, if that matters to a borrow.
     pub(super) fn way_of(&self, x: &St) -> Option<Way> {
         Some(match x.what { Do::Look if self.nothing_read(x.node) => return None, Do::Look => Way::Peek, Do::Copy => Way::Read, Do::Ref => Way::Share, Do::Mut if x.two => Way::Hold, Do::Mut => Way::Lend, Do::Set => Way::Set, Do::Move => Way::Move, Do::Dead => if self.drops(x.node) { Way::Drop } else { Way::Dead }, _ => return None })
@@ -308,15 +312,36 @@ impl Maker<'_, '_> {
         k.last.clear();
         k.last.resize(n, 0);
         self.walk(l, gr, |me, i, s| {
+            let used = matches!(s, Step::Access(n, Way::Drop) if me.drop_uses(n));
             let mut see = |n: u32| {
                 if n == NONE { return; }
                 let t = k.find(me.root(n)) as usize;
                 k.first[t] = k.first[t].min(i);
                 k.last[t] = i;
             };
-            match s { Step::Access(_, Way::Dead | Way::Drop) => {} Step::Access(n, _) => see(n), Step::Event(e) => me.names(e, &mut see), _ => {} }
+            match s {
+                Step::Access(n, Way::Drop) if used => see(n),
+                Step::Access(_, Way::Dead | Way::Drop) => {}
+                Step::Access(n, _) => see(n),
+                Step::Event(e) => me.names(e, &mut see), _ => {} }
         });
+        if gr.is_none() { self.dropped(k); }
         if always != NONE { let t = k.find(always) as usize; (k.first[t], k.last[t]) = (0, ALWAYS); }
+    }
+    /// The ends of blocks where a drop uses what is in a tree.
+    fn dropped(&mut self, k: &mut Look) {
+        k.dropped.clear();
+        for i in 0..k.ends.len() {
+            let (at, from, to, brief) = k.ends[i];
+            for n in from..to {
+                let n = if brief { self.fx.tl.brief[n as usize] } else { n };
+                let x = &self.nodes[n as usize];
+                if x.par != NONE || !brief && x.el == El::Temp || !self.drop_uses(n) || !brief && self.fx.tl.kept.contains(&n) { continue; }
+                let t = k.find(n);
+                k.last[t as usize] = k.last[t as usize].max(at);
+                k.dropped.push((t, at, n));
+            }
+        }
     }
     /// Is the place in a variable, not behind a pointer? A borrow must not outlive it then.
     fn on_stack(&self, mut n: u32) -> bool {
@@ -338,7 +363,10 @@ impl Maker<'_, '_> {
             let b = &k.borrows[i];
             let (mut from, mut end) = (b.at + 1, k.last[t]);
             for l in &k.loops { if l.0 < b.at && b.at < l.1 && k.first[t] <= l.0 { (from, end) = (from.min(l.0), end.max(l.1)); } }
-            if b.own && end > b.dead { k.danger.push(b.at); continue; }
+            // In one block the last variable goes first.
+            let of = self.root(b.of);
+            let later = |d: &(u32, u32, u32)| d.0 as usize == t && d.1 == b.dead && d.2 < of;
+            if b.own && (end > b.dead || k.dropped.iter().any(later)) { k.danger.push(b.at); continue; }
             let mut at = k.list[self.root(b.of) as usize];
             while let Some(a) = k.accesses.get(at as usize) {
                 if a.at > end { break; }

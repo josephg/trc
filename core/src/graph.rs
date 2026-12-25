@@ -533,7 +533,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.dead = true;
             }
             K::Dead if e.x != 0 => if self.notes {
-                for i in n..e.ty { let x = self.fx.tl.brief[i as usize]; self.brief.retain(|y| *y != x); self.push(tk, Do::Dead, x); }
+                for i in (n..e.ty).rev() { let x = self.fx.tl.brief[i as usize]; self.brief.retain(|y| *y != x); self.push(tk, Do::Dead, x); }
             },
             K::Dead => if self.notes {
                 let i = self.scope.partition_point(|x| *x < n);
