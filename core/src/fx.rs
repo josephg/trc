@@ -2512,6 +2512,7 @@ impl<'g> Fx<'g> {
         if (tf.cabi || f.cabi) && (g.fn_marks(tf) ^ g.fn_marks(f)) & !6 != 0 { bad("has an incompatible type for its trait: they have different ABIs"); }
         if g.feat(crate::mac::SPLAT) && !f.derived() && g.splat(tf, false) != g.splat(f, false) { bad("has an incompatible type for trait: only one of them has `rustc_splat`"); }
         if tf.nparams != f.nparams { fail(if f.nparams != 0 { f.sig + 1 } else { f.sig - 1 }, format!("method `{}` has the wrong number of parameters for its trait", g.name(f.name))); }
+        if g.hasj(tf.ret) { self.refines(&im, tf, f); }
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((f.nig..f.np).map(|i| t::PARAM0 + i as u32));
         let list = |f: &Func| g.tylist.slice(f.params as usize, f.nparams as usize);
@@ -6176,11 +6177,12 @@ impl<'g> Fx<'g> {
                     if self.cmode { self.err("return statement outside of function body"); }
                     if let Some(l) = &mut self.lnt { l.leaves(self.g, tk); }
                     self.p += 1;
-                    let rt = self.ret;
+                    let (rt, was) = (self.ret, self.div);
                     let mut d = self.rdst;
                     if self.dr && self.clash(d, 0) { d = ND; }
                     let ns = std::mem::replace(&mut self.nostruct, false);
                     let e = if self.at_end() || self.t() == k::DOT { Self::unit() } else { self.expr(rt, d) };
+                    if self.div && !was { if let Some(l) = &mut self.lnt { l.outer(tk); } }
                     self.nostruct = ns;
                     self.ret_(e);
                     self.div = true;
