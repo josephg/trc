@@ -52,11 +52,11 @@ pub fn c() -> u8 { seven!() + 1 }
 #[k::same]
 pub fn d() -> usize { let _ = k::place!(); 9 }
 // Another file has one of this name.
-bare::pick! { macro_rules! local { () => { 5 } } }
-pub fn e() -> u8 { k::same_tokens!(local!()) }
+bare::pick! { macro_rules! local { () => { k::same_tokens!(5) } } }
+pub fn e() -> u8 { local!() }
 //@ mod y.rs
-bare::pick! { macro_rules! local { () => { 6 } } }
-pub fn e() -> u8 { k::same_tokens!(local!()) }
+bare::pick! { macro_rules! local { () => { k::same_tokens!(6) } } }
+pub fn e() -> u8 { local!() }
 //@ main.rs: k bare
 bare::pick! { mod x; }
 bare::pick! { mod y; }

@@ -329,13 +329,37 @@ impl Fx<'_> {
     /// The second type in `args` should be `b`. Starts again if it was taken for an object: `Box::new(e)` where only later is known what `e` is.
     #[cold]
     pub(super) fn guessed(&mut self, args: Ty, b: Ty) {
-        let (mut t, b) = (self.pair(args).1, self.norm(b, false));
-        while b & LOCAL == 0 && t & LOCAL != 0 && mods(t) == 0 {
+        let (t, b) = (self.pair(args).1, self.norm(b, false));
+        if b & LOCAL == 0 { if let Some(first) = self.for_object(t) { self.again_with(first, b); } }
+    }
+    /// The same if `a` and `b` are no one type, but may be pointers to such.
+    #[cold]
+    pub(super) fn no_object(&mut self, a: Ty, b: Ty) {
+        if mods(a) != mods(b) { return; }
+        for (t, b) in [(a & BASE, b & BASE), (b & BASE, a & BASE)] {
+            let b = self.norm(b, false);
+            if b & LOCAL != 0 || self.dynamic(b) { continue; }
+            // Where a name is used its type may be resolved already.
+            let mut same = self.dyns.iter().filter(|x| self.sh(LOCAL | x.0) == self.sh(t));
+            let only = same.next().map(|x| x.1).filter(|_| same.next().is_none());
+            if let Some(first) = self.for_object(t).or(only) { self.again_with(first, b); }
+        }
+    }
+    /// Is that bound for a type that was taken for an object?
+    #[inline]
+    pub(super) fn about_object(&self, tr: u32, args: Ty) -> bool {
+        !self.dyns.is_empty() && args & LOCAL != 0 && self.for_object(if self.g.traits[tr as usize].np == 1 { args } else { self.pair(args).0 }).is_some()
+    }
+    /// The first variable of `t` if that was taken for an object.
+    #[cold]
+    pub(super) fn for_object(&self, mut t: Ty) -> Option<u32> {
+        while t & LOCAL != 0 && mods(t) == 0 {
             let i = t & (LOCAL - 1);
-            if let Some(&(_, first)) = self.dyns.iter().find(|x| x.0 == i) { self.again_with(first, b); }
-            let Lt::Link(next) = self.lt[i as usize] else { return };
+            if let Some(x) = self.dyns.iter().find(|x| x.0 == i) { return Some(x.1); }
+            let Lt::Link(next) = self.lt[i as usize] else { return None };
             t = next;
         }
+        None
     }
     /// The variable that is made next is known to be wide.
     #[cold]

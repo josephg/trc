@@ -650,9 +650,18 @@ impl<'g> Collect<'g> {
             return;
         }
         // Out of a macro.
-        let (id, up, after) = (g.modules.extend(&[new]), self.m, self.p);
-        let (s, e) = g.load_late(id, up, name, kid.path, at);
-        late_macros(g, s, e);
+        let (up, after) = (self.m, self.p);
+        // The expansion is made again if a call in it must wait. Its file is not: answers of macros belong to places in it.
+        let place = if *g.mac.procs { self.x.as_ref().unwrap().place(at) } else { 0 };
+        let old = if place != 0 { g.files.placed.lock().unwrap().get(&place).copied() } else { None };
+        if let Some((_, s, e)) = old { g.files.reused.lock().unwrap().push((s, e)); }
+        let (id, s, e) = old.unwrap_or_else(|| {
+            let id = g.modules.extend(&[new]);
+            let (s, e) = g.load_late(id, up, name, kid.path, at);
+            late_macros(g, s, e);
+            if place != 0 { g.files.placed.lock().unwrap().insert(place, (id, s, e)); }
+            (id, s, e)
+        });
         let (p, r) = inner(g, s);
         if r & OFF != 0 { return; }
         if r & BARE != 0 { g.modules.at(id as usize).bare = true; }
@@ -1699,12 +1708,13 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         let mut list = vec![];
         let (new, nfiles) = (g.mac.xnext.0.load(Relaxed) as u32, g.files.late.lock().unwrap().len());
         let filled = expand(g, &late, threads);
-        let files = g.files.late.lock().unwrap()[nfiles..].to_vec();
+        let mut files: Vec<(u32, u32)> = g.files.late.lock().unwrap()[nfiles..].iter().map(|c| (c.base, c.base + c.n)).collect();
+        files.append(&mut g.files.reused.lock().unwrap());
         for (h, r) in late.iter().zip(filled) {
             let r = r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
             // The entries around it are there, and hold behind it.
             let l = link(g, h, &r);
-            g.mac.log.get_mut().extend(r.log.iter().filter(|x| !l || x.0 >= new || files.iter().any(|c| (c.base..=c.base + c.n).contains(&x.0))));
+            g.mac.log.get_mut().extend(r.log.iter().filter(|x| !l || x.0 >= new || files.iter().any(|c| (c.0..=c.1).contains(&x.0))));
             g.mac.made.get_mut().extend(r.made);
             for (name, id, at) in r.exports { export(g, name, id, at); }
             for u in r.uses { macro_uses(g, u); }

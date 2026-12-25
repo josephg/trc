@@ -43,6 +43,7 @@ impl<'g> Walk<'g> {
             self.idle = !own.any(|c| self.used(c));
             if !self.idle { self.file(&mut c, *g.root); }
         }
+        let some = !named.is_empty();
         for (m, x) in named { if self.used(x) { self.idle = false; self.live = 0; self.files.push((m, x.base)); self.file(&mut c, m); } }
         if self.idle { return false; }
         // rustc takes them from the end of its list.
@@ -58,7 +59,7 @@ impl<'g> Walk<'g> {
         }
         c.forget();
         self.c = Some(c);
-        self.todo.len() != n
+        some || self.todo.len() != n
     }
     fn led(&self, t: u32) -> bool { matches!(t & 63, k::IDENT | k::MACID) && self.names.get((t >> 6) as usize) == Some(&true) }
     fn used(&self, c: &crate::load::Cut) -> bool { (c.base..c.base + c.n).any(|q| self.led(self.g.tok(q)) || self.g.tok(q) == tok(k::MACID, s::INCLUDE)) }

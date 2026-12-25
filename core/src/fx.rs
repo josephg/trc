@@ -2218,7 +2218,8 @@ impl<'g> Fx<'g> {
         if a & LOCAL != 0 && tr == self.lang(La::UNSIZE) { if self.known_unsize(a) { return true; } let (f, o) = self.pair(a); if self.is_var(f) || self.is_var(o) { return false; } }
         let p = if self.conc(a) { if g.holds(tr, a, 0) || self.env.iter().any(|b| b.tr == tr && self.same(b.args, a) == 2) { return true; } Pick::No } else { self.fuel = FUEL; self.select(tr, a, 0) };
         match p {
-            Pick::No => self.unproved(tr, a, tk),
+            // What comes later may tell that it is no object.
+            Pick::No => { if self.about_object(tr, args) { return false; } self.unproved(tr, a, tk) }
             Pick::Maybe => return false,
             Pick::Builtin => if (FNONCE..=FN).contains(&tr) { let (f, l) = self.pair(a); let (_, p, _) = self.callable(f).unwrap(); if !self.unify(p, l) { self.unproved(tr, a, tk); } } else if tr == self.lang(La::COROUTINE) { if let Some((_, r, _)) = self.flows(tr, a) { let l = self.pair(a).1; if !self.unify(r, l) { self.unproved(tr, a, tk); } } }
             Pick::Env(i) => { let b = self.env[i].args; self.unify(b, a); if g.has_dyn() && g.traits[tr as usize].nt != 0 { self.dyn_types(tr, a, tk); } }
@@ -2331,7 +2332,7 @@ impl<'g> Fx<'g> {
         // An impl may ask for the like of what it is for, with ever new types.
         let mut left = self.pending.len() + self.g.limit() as usize;
         while !self.pending.is_empty() && left > 0 && self.settle_impls() { left -= 1; self.poll(true); }
-        if let Some(o) = self.pending.first() { fail(o.tk, "type annotations needed"); }
+        if let Some(&Ob { tr, args, tk, .. }) = self.pending.first() { if self.about_object(tr, args) { let a = self.norm(args, false); self.unproved(tr, a, tk); } fail(tk, "type annotations needed"); }
         if let Some(o) = self.opens.first() { fail(o.2, "type annotations needed"); }
     }
     /// Both sides of an operator have one type, once that of the right one is known.
@@ -3055,7 +3056,7 @@ impl<'g> Fx<'g> {
         if a == b || b == t::NEVER || self.is_var(a) || self.is_var(b) || self.unsized_(a) || self.may_open(a) { return e; }
         self.coerce(e, a)
     }
-    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.miscounted(self.p - 1); let unit = self.sh(b) == t::UNIT; fail(self.place_of_branch(unit).unwrap_or_else(|| if self.p == self.tail && !unit { self.p } else { crate::attr::expr_start(self.g, self.p, unit) }), m); } }
+    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { if !self.dyns.is_empty() { self.no_object(a, b); } self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.miscounted(self.p - 1); let unit = self.sh(b) == t::UNIT; fail(self.place_of_branch(unit).unwrap_or_else(|| if self.p == self.tail && !unit { self.p } else { crate::attr::expr_start(self.g, self.p, unit) }), m); } }
     /// Where a branch at the cursor is told to have another type than those before it: an `else if` as a whole, a block without a value at its last statement.
     #[cold]
     fn place_of_branch(&self, unit: bool) -> Option<u32> {

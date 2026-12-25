@@ -73,6 +73,10 @@ pub struct Files {
     dirs: Mutex<HashMap<u32, Dir>>,
     /// Modules whose files a macro named, for `order`, which takes them from here.
     pub named: Mutex<Vec<(u32, &'static Cut)>>,
+    /// By the place of the name: module, first token and end.
+    pub placed: Mutex<HashMap<u64, (u32, u32, u32)>>,
+    /// Those found there again in this round.
+    pub reused: Mutex<Vec<(u32, u32)>>,
     /// Are bodies read by now? What earlier goes found.
     fixed: std::sync::atomic::AtomicBool, pub known: Phase<Vec<String>>,
     /// Once this much text is taken, the crate is a large one.
@@ -428,7 +432,7 @@ impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
     pub fn new(at: crate::image::Free, len: usize) -> Files {
         let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
-        Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), named: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX) }
+        Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), named: Default::default(), placed: Default::default(), reused: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX) }
     }
     /// For files, each by where its text begins: its path and a token of it.
     #[cold]
