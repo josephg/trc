@@ -65,6 +65,8 @@ pub struct Lives {
     cur: u32,
     /// Those in the parameters of closures that stand for any lifetime, and which closure that is.
     any: Vec<(u32, u32)>,
+    /// What is hidden behind the `impl Trait` of the result: its type, and where it is given.
+    hidden: Vec<(Full, u32)>,
     /// Those of them that a type names beside one from outside, which may be known to outlive them: rustc asks that one for more then.
     near: Vec<u32>,
     /// The lifetimes of calls of closures that change what they capture.
@@ -183,8 +185,10 @@ impl Maker<'_, '_> {
                 K::Closure => self.closure(s, sig, e),
                 K::ClosureEnd => self.closure_ends(s, e),
                 K::Give if e.node == NONE && !s.open.is_empty() => {
-                    let to = s.open.last().unwrap().ret;
-                    self.give(s, sig, to, e.ty, e.tk);
+                    match &sig.out {
+                        Some(p) if s.open.len() == 1 => self.give_out(s, p, e.ty, e.tk),
+                        _ => { let to = s.open.last().unwrap().ret; self.give(s, sig, to, e.ty, e.tk); }
+                    }
                 }
                 K::Give if e.x != 0 => {
                     let (Some(a), Some(b)) = (self.held(s, e.ty), self.held(s, e.node)) else { continue };
@@ -208,8 +212,15 @@ impl Maker<'_, '_> {
     /// The value `from` goes to `to`, or is the result of the fn if that is `NONE`.
     fn give(&mut self, s: &mut Lives, sig: &Sig, to: u32, from: u32, tk: u32) {
         let Some(a) = self.held(s, from) else { return };
+        // The future of an `async fn`.
+        if to == NONE && sig.out.is_some() { return; }
         let (b, why) = if to == NONE {
             let ret = self.g.fns[self.fx.cur as usize].ret;
+            if let Some(h) = &sig.hides {
+                if self.slots(ret) != 0 { s.lost += 1; return; }
+                if self.is_opaque(ret) { for y in &h.outlives { self.all_outlive(s, a.ty, &a.l, *y, tk, Why::Return); } }
+                return s.hidden.push((a, tk));
+            }
             (self.said(&sig.ret, ret), Why::Return)
         } else {
             let why = if s.open.last().is_some_and(|c| c.ret == to) { Why::Return } else if matches!(self.nodes[self.nodes[to as usize].root as usize].el, El::Var(_)) { Why::Assign } else if s.way { Why::Way } else { Why::Boring };
@@ -219,6 +230,36 @@ impl Maker<'_, '_> {
         self.relate(s, &a, &b, CO, tk, why);
         // A new struct: its bounds hold.
         if matches!(self.nodes[from as usize].el, El::Temp) && a.l.len() > 1 && self.has_bounds(a.ty) { self.formed(s, &a, tk); }
+    }
+    /// The result `from` in the body of an `async fn`, for which its text says `p`.
+    fn give_out(&mut self, s: &mut Lives, p: &Pat, from: u32, tk: u32) {
+        let g = self.g;
+        let Some(it) = g.fns[self.fx.cur as usize].opaques.checked_sub(1) else { return };
+        let Some(b) = g.bounds.slice(g.atys[it as usize].b0 as usize, 2).get(1) else { return };
+        let ty = g.tuple_of(b.args)[1];
+        let Some(a) = self.held(s, from) else { return };
+        if self.fx.known_sig(self.fx.cur).is_some_and(|g| g.hides.is_some()) { if self.slots(ty) == 0 { s.hidden.push((a, tk)); } return; }
+        let Some(b) = self.said(p, ty) else { s.lost += 1; return };
+        self.relate(s, &a, &b, CO, tk, Why::Return);
+    }
+    fn is_opaque(&self, t: Ty) -> bool { t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.opaque(it) || self.g.atys[it as usize].name == s::IMPL) }
+    /// Where the type behind an `impl Trait` has a lifetime that this may not have: each has to outlive one that it may.
+    fn captures(&mut self, s: &Lives, sig: &Sig, known: &[Vec<bool>], l: &mut Vec<(u32, String)>) {
+        let Some(h) = sig.hides.as_ref().filter(|h| !h.all) else { return };
+        let ways: Vec<Vec<u32>> = (1..sig.n).map(|a| s.reach(a)).collect();
+        let may = |a: u32, c: u32| a == c || known[a as usize][c as usize];
+        for (hidden, tk) in &s.hidden {
+            let slot_ok = |x: u32| {
+                let from: Vec<u32> = (1..sig.n).filter(|a| *a == x || ways[*a as usize - 1].get(x as usize).is_some_and(|e| *e != NONE)).collect();
+                x >= BOUND || std::iter::once(&STATIC).chain(&h.may).any(|c| from.iter().all(|a| may(*a, *c)))
+            };
+            let mut inner = vec![];
+            self.closures_in(s, hidden.ty, &mut inner);
+            // The lifetimes in a closure are not kept apart: each for itself.
+            let closure_ok = |c: &Rc<Inner>| (1..sig.n).all(|a| ways[a as usize - 1][c.all as usize] == NONE || std::iter::once(&STATIC).chain(&h.may).any(|c| may(a, *c)));
+            if hidden.l.iter().all(|x| slot_ok(*x)) && inner.iter().all(closure_ok) { continue; }
+            l.push((*tk, "hidden type for `impl Trait` captures lifetime that does not appear in bounds".into()));
+        }
     }
     /// A pointer to the place `n` is made, which is the value `to`.
     fn lend(&mut self, s: &mut Lives, to: u32, n: u32, tk: u32) {
@@ -248,20 +289,27 @@ impl Maker<'_, '_> {
     }
     /// What the type asks of its lifetimes.
     fn formed(&mut self, s: &mut Lives, a: &Full, tk: u32) {
-        let mut outlives = vec![];
-        self.fx.implied(a.ty, &a.l, &[], &mut outlives, &mut vec![]);
+        if a.ty & LOCAL != 0 { return; }
+        // What stands for a parameter has a place in the pattern.
+        let mut p = Pat::default();
+        self.fx.unknown(a.ty, &mut p.l, &mut p.tys);
+        let mut l = a.l.iter();
+        for x in &mut p.l { if *x == UNKNOWN { *x = l.next().copied().unwrap_or(UNKNOWN); } }
+        self.ask_form(s, a.ty, &p, tk);
+    }
+    /// The type itself must be one that there can be.
+    fn ask_form(&mut self, s: &mut Lives, ty: Ty, p: &Pat, tk: u32) {
+        let (mut outlives, mut types) = (vec![], vec![]);
+        self.fx.implied(ty, &p.l, &p.tys, &mut outlives, &mut types);
         for (x, y) in outlives { if y & PERHAPS == 0 { s.edge(x, y, tk, Why::Predicate); } }
+        for (t, y) in types { if t != NONE { s.types.push((t, y, tk)); } }
     }
     /// A type was written for a place.
     fn told(&mut self, s: &mut Lives, sig: &Sig, e: &Ev) {
         let (Some(p), Some(a)) = (self.fx.known_at(e.ty, sig, false), self.held(s, e.node)) else { return };
         let Some(b) = self.said(&p, a.ty) else { s.lost += 1; return };
         self.relate(s, &a, &b, if e.x == 0 { INV } else { CO }, e.tk, Why::Told);
-        // The type itself must be one that there can be.
-        let (mut outlives, mut types) = (vec![], vec![]);
-        self.fx.implied(a.ty, &p.l, &p.tys, &mut outlives, &mut types);
-        for (x, y) in outlives { if y & PERHAPS == 0 { s.edge(x, y, e.tk, Why::Predicate); } }
-        for (t, y) in types { if t != NONE { s.types.push((t, y, e.tk)); } }
+        self.ask_form(s, a.ty, &p, e.tk);
     }
     fn bound(&mut self, s: &mut Lives, e: &Ev) {
         match (e.x & !OF_PARAM) as u32 {
@@ -1044,6 +1092,7 @@ impl Maker<'_, '_> {
             let kind = if matches!(self.g.tys[(t & BASE) as usize], Tk::Param(_)) { "parameter" } else { "associated" };
             if bad { l.push((tk, format!("the {kind} type `{}` may not live long enough", self.fx.tn(t)))); }
         }
+        if l.is_empty() { self.captures(s, sig, &known, &mut l); }
         l
     }
     /// Does a bound that holds here say how long the type lives? Nothing is asked of a constant.
