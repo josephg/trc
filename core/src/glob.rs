@@ -1697,6 +1697,8 @@ impl G {
     fn no_proj(&self, it: u32, args: Ty) -> Ty {
         // The bounds of an `impl Trait` that a closure returns are not known here: it stays as it is until the thread may know the type itself.
         if !shown() && self.hasc(args) { return self.intern(Tk::Proj(it, args)); }
+        // Nor can anything be said of an associated type whose impl is yet to be read, see `try_proj`.
+        if *self.ready == 1 && self.hasj(args) { return self.intern(Tk::Proj(it, args)); }
         fail(0, format!("the trait bound `{}` is not satisfied", self.brname(self.atys[it as usize].tr, self.own_split(it, args).0)))
     }
     /// The arguments of the trait in those of associated type `it`, and its own if it has any (else `()`), see gat.rs.

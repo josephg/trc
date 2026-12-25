@@ -177,6 +177,19 @@ impl Fx<'_> {
         self.p = p;
         r
     }
+    /// Is the operand that begins at `q` a constant that is promoted, and the method that is called at the cursor the first of it?
+    #[cold]
+    #[inline(never)]
+    pub(super) fn lasting_recv(&mut self, q: u32) -> bool {
+        let g = self.g;
+        let p = self.p;
+        self.unsure = false;
+        let end = self.ahead(|s| s.prom_primary(q));
+        self.p = p;
+        let Some(mut e) = end.filter(|_| !self.unsure) else { return false };
+        while g.tok(e) == k::DOT && !matches!(g.tok(e + 2) & 63, k::LP | k::PATH) { e += 2; }
+        g.tok(e) == k::DOT && (e + 2 == p || g.tok(e + 2) == k::PATH && matches!(g.tok(e + 3), k::LT | k::SHL) && g.skip_angles(e + 3) == p)
+    }
     /// Reads ahead with `f`. What that asks of types is asked again when it is read for good; here not all of them are found.
     fn ahead<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { let old = std::mem::take(&mut self.pending); let r = f(self); self.pending = old; r }
     /// The end of the operand at `q`, if it is constant. Its type goes to `pt`, or `!` if it is not known: for those that are not numbers an operator is a call.
