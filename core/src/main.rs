@@ -260,9 +260,15 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
     // needs them, lie on top, so that an edit does not make all others be put together again. Programs are the same either way.
     if let Some((early, late)) = lower(&l, &cur, &all) {
         let row = cur.row();
-        let next = all.iter().map(|x| x.0.krate()).find(|c| row.iter().all(|m| m.krate().id != c.id)).unwrap();
-        let name = file(&row.iter().map(|m| line(m.krate())).chain([line(next)]).collect::<Vec<_>>());
-        if places(&folder(&cur), &name).into_iter().any(|p| p.exists() && fits(&p, next, &cur).is_none()) { cur = early.clone(); all.sort_by_key(|x| late.contains(&x.0.krate().id)); }
+        let mut names: Vec<String> = row.iter().map(|m| line(m.krate())).collect();
+        let dir = folder(&cur);
+        // The first one stands on what may have been edited, and those of the user may have been themselves.
+        let edited = all.iter().map(|x| x.0.krate()).filter(|c| row.iter().all(|m| m.krate().id != c.id)).enumerate().any(|(i, c)| {
+            names.push(line(c));
+            let old = |p: &std::path::Path| if i == 0 { fits(p, c, &cur).is_none() } else { image::open(&p.to_string_lossy(), o.target).map_or(true, |x| x.krate().id != c.id) };
+            (i == 0 || late.contains(&c.id)) && places(&dir, &file(&names)).into_iter().any(|p| p.exists() && old(&p))
+        });
+        if edited { cur = early.clone(); all.sort_by_key(|x| late.contains(&x.0.krate().id)); }
     }
     let dir = folder(&cur);
     let mut names: Vec<String> = cur.row().iter().map(|m| line(m.krate())).collect();

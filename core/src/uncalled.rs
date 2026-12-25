@@ -32,6 +32,8 @@ impl Names<'_> {
             let t = g.tok(p);
             match t & 63 {
                 k::GAP => { p += (t >> 6).max(1); continue; }
+                // `#[tokio::main]` is no call of `main`.
+                _ if t == k::HASH && g.tok(p + 1) & 63 == k::LB => p = close(g, p + 1),
                 // What is no fn of the crate is the text that an attribute like `#[tokio::main]` was given, or cut out.
                 k::KW if outside && t == kw(s::FN) && g.tok(p + 1) & 63 == k::IDENT && !self.known.contains(&if g.tok(p + 2) == k::LT { angles(g, p + 2) } else { p + 2 }) => {
                     while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::RC | k::EOF) && p < end { p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1; }
