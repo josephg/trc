@@ -13,30 +13,18 @@ pub struct Part { pub ty: Ty, pub off: u64, pub mode: u8 }
 
 impl Fx<'_> {
     /// Does it matter when a value of type `t` is dropped?
-    fn drop_matters(&self, t: Ty) -> bool {
+    fn drop_matters(&self, t: Ty) -> bool { self.drops_in(t) != 0 }
+    /// How many of the values in one of type `t`, itself or what can be moved out of it, have a `drop` for which it matters when it is called.
+    fn drops_in(&self, t: Ty) -> u32 {
         let g = self.g;
-        if !g.needs_drop(t) { return false; }
-        let Some(a) = g.adt(t) else { return g.drop_fields(t).is_empty() || g.drop_fields(t).iter().any(|x| self.drop_matters(x.2)) };
+        if !g.needs_drop(t) { return 0; }
+        let fields = || g.drop_fields(t).iter().fold(0u32, |n, x| n.saturating_add(self.drops_in(x.2)));
+        let Some(a) = g.adt(t) else { return if g.drop_fields(t).is_empty() { 1 } else { fields() } };
         let marked = || g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH && g.feat(crate::mac::RUSTC);
         if g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked() {
-            return matches!(g.tys[t as usize], Tk::App(_, s, n) if g.tylist.slice(s as usize, n as usize).iter().any(|x| self.drop_matters(*x)));
+            return matches!(g.tys[t as usize], Tk::App(_, s, n) if g.tylist.slice(s as usize, n as usize).iter().any(|x| self.drop_matters(*x))) as u32;
         }
-        a.drop != 0 || g.drop_fields(t).iter().any(|x| self.drop_matters(x.2))
-    }
-    /// Is anything left for which that matters if the parts `l` of a value of type `t`, which begins at `at`, are moved away?
-    fn left_behind(&self, t: Ty, at: u64, l: &[&Part]) -> bool {
-        let g = self.g;
-        if l.is_empty() { return self.drop_matters(t); }
-        if l.iter().any(|x| x.ty == t && x.off == at) || g.adt(t).is_some_and(|a| a.drop != 0) { return false; }
-        let fields = g.drop_fields(t);
-        // Where fields have no size it cannot be told which of them is meant.
-        if g.layout(t).size == 0 && fields.len() > 1 { return self.drop_matters(t); }
-        fields.iter().any(|&(_, i, f)| {
-            let from = at + g.field_off(t, i);
-            let to = from + g.layout(f).size as u64;
-            let moved: Vec<&Part> = l.iter().filter(|x| x.off >= from && (x.off < to || from == to && x.off == from)).copied().collect();
-            self.left_behind(f, from, &moved)
-        })
+        if a.drop != 0 { 1 } else { fields() }
     }
     /// Which of `Clone` and the auto traits that a closure may have does type `t` have? A bit for each; the second number has those that it may have.
     fn traits_kept(&mut self, t: Ty) -> (u8, u8) {
@@ -61,8 +49,10 @@ impl Fx<'_> {
         if parts.is_empty() { return if mv && self.drop_matters(t) { DROPS } else { 0 }; }
         if parts.iter().any(|x| x.ty == NONE || x.ty == t && x.off == 0 || !self.conc(x.ty)) { return 0; }
         let by_value: Vec<&Part> = parts.iter().filter(|x| x.mode == MOVE_).collect();
+        // No part is within another one, so something is left behind if they have fewer than all.
+        let moved = by_value.iter().fold(0u32, |n, x| n.saturating_add(self.drops_in(x.ty)));
         let mut changes = 0;
-        if !by_value.is_empty() && self.left_behind(t, 0, &by_value) { changes |= DROPS; }
+        if !by_value.is_empty() && self.drops_in(t) > moved { changes |= DROPS; }
         let how = |fx: &Self, t: Ty, mode: u8| match mode { MOVE_ => t, WRITE => fx.ptr_to(t, MUTREF), _ => fx.ptr_to(t, REF) };
         let all = how(self, t, parts.iter().map(|x| x.mode).max().unwrap());
         let had = self.traits_kept(all).0;
