@@ -11,15 +11,19 @@ pub enum Spot { Sec(usize, i64), Own(u32), Zero }
 pub enum To { At(Spot), Import(usize) }
 /// S: address of the symbol, A: addend, P: place, G: place of the pointer to the symbol. `Abs`: S + A, 8 bytes; `Rel`: S + A - P, 4 bytes; `Rel8`: 8 bytes; `Got`: G + A - P. The others are those of ARM.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum K { Abs, Rel, Rel8, Got, Branch, Page, Off, GotPage, GotOff, /* S + A minus the other symbol, in so many bytes */ Diff(To2, u8) }
+pub enum K { Abs, Rel, Rel8, Got, Branch, Page, Off, GotPage, GotOff, /* S + A minus the other symbol, in so many bytes */ Diff(To2, u8),
+    /* of a thread-local variable: its distance from the thread pointer; the load of that from the GOT; a call for its address, or for the start of all */ Tp, TpLoad, TpCall, TpStart,
+    /* on macOS: the place of its descriptor, for a load from there; how far its first value is behind those of all */ TlvOff, TlvAt }
 /// The symbol that is subtracted: section and offset.
 pub type To2 = (usize, i64);
 pub struct Rel { pub sec: usize, pub at: usize, pub kind: K, pub to: To, pub add: i64 }
-struct Sec { bytes: &'static [u8], size: usize, align: usize, data: bool, at: usize, /** A list of fns that the loader calls: before `main` or at the end, and which come first. */ calls: Option<(bool, u32)> }
+struct Sec { bytes: &'static [u8], size: usize, align: usize, data: bool, at: usize, /** A list of fns that the loader calls: before `main` (0), at the end (1) or before all of the first (2), and which come first; or what each thread gets a copy of (3), with 1 if it is zeros, and on macOS the descriptors of that (4). */ calls: Option<(u8, u32)> }
 #[derive(Default)]
 pub struct Objects { secs: Vec<Sec>, pub rels: Vec<Rel>, /* sizes and alignment of the two parts, and where they are */ pub text: usize, pub data: usize, pub align: usize, pub tb: usize, pub db: usize,
-    /// The lists of fns to call before `main` and at the end: where in the data and the size, 0 if there are none.
-    pub calls: [(usize, usize); 2],
+    /// The lists of fns to call, see `Sec::calls`: where in the data and the size, 0 if there are none.
+    pub calls: [(usize, usize); 5],
+    /// The alignment of what each thread gets a copy of, `calls[3]`.
+    pub tls: usize,
     /// Imports that are in the program.
     pub local: HashMap<usize, Spot> }
 
@@ -47,10 +51,10 @@ fn elf(path: String, b: &'static [u8], bsd: bool) -> File {
         let (nm, ty, fl, off, size, _, _, al) = sec(i);
         let nm = text(b, names + nm);
         let keep = fl & 2 != 0 && size != 0 && nm != ".eh_frame" && !nm.starts_with(".note");
-        if keep && fl & 0x400 != 0 { no(&f.path, "thread-local data"); }
-        let calls = (matches!(ty, 14 | 15) && !bsd).then(|| (ty == 15, nm.rsplit('.').next().unwrap().parse().unwrap_or(1 << 16)));
-        if keep && (ty == 16 || ty == 14 && bsd) { no(&f.path, "code that runs before `main`"); }
-        if keep && calls.is_some() && size % 8 != 0 { no(&f.path, "an odd list of fns"); }
+        let local = fl & 0x400 != 0;
+        let calls = if local { Some((3, (ty == 8) as u32)) } else { (matches!(ty, 14..=16) && !bsd).then(|| ([0, 1, 2][ty - 14], nm.rsplit('.').next().unwrap().parse().unwrap_or(1 << 16))) };
+        if keep && bsd && matches!(ty, 14 | 16) { no(&f.path, "code that runs before `main`"); }
+        if keep && !local && calls.is_some() && size % 8 != 0 { no(&f.path, "an odd list of fns"); }
         f.secs.push(keep.then(|| Sec { bytes: if ty == 8 { &[] } else { &b[off..off + size] }, size, align: al.max(1), data: fl & 1 != 0, at: 0, calls }));
     }
     for i in 0..n {
@@ -71,7 +75,9 @@ fn elf(path: String, b: &'static [u8], bsd: bool) -> File {
         if ty != 4 || f.secs[to].is_none() { continue; }
         for p in (off..off + size).step_by(24) {
             let (at, ty, sym, add) = (n64(b, p), n32(b, p + 8), n32(b, p + 12), n64(b, p + 16) as i64);
-            let kind = match ty { 0 => continue, 1 => K::Abs, 2 | 4 => K::Rel, 24 => K::Rel8, 9 | 41 | 42 => K::Got, 10 | 11 => no(&f.path, "code that is not position-independent (compile it with -fPIC)"), _ => no(&f.path, &format!("relocation {ty}")) };
+            let kind = match ty { 0 => continue, 1 => K::Abs, 2 | 4 => K::Rel, 24 => K::Rel8, 9 | 41 | 42 => K::Got, 23 | 21 => K::Tp, 22 => K::TpLoad, 19 => K::TpCall, 20 => K::TpStart, 10 | 11 => no(&f.path, "code that is not position-independent (compile it with -fPIC)"), _ => no(&f.path, &format!("relocation {ty}")) };
+            // The calls behind these are taken out with them.
+            if f.syms[sym].name == "__tls_get_addr" { continue; }
             f.rels.push((to, at, kind, Raw::Sym(sym), add));
             // A pointer in constants is filled in when the program starts.
             if kind == K::Abs { let s = f.secs[to].as_mut().unwrap(); if !s.data { s.data = true; } }
@@ -89,9 +95,9 @@ fn macho(path: String, b: &'static [u8]) -> File {
             let (sect, seg, size, off, fl) = (text16(b, p), text16(b, p + 16), n64(b, p + 40), n32(b, p + 48), n32(b, p + 64));
             let keep = size != 0 && !matches!(seg, "__LD" | "__DWARF" | "__LLVM") && sect != "__eh_frame";
             if keep && matches!(fl & 255, 10 | 22) { no(&f.path, "code that runs before `main`"); }
-            if keep && matches!(fl & 255, 17..=21) { no(&f.path, "thread-local data"); }
-            let zero = matches!(fl & 255, 1 | 12);
-            f.secs.push(keep.then(|| Sec { bytes: if zero { &[] } else { &b[off..off + size] }, size, align: 1 << n32(b, p + 52), data: seg != "__TEXT", at: 0, calls: (fl & 255 == 9).then_some((false, 0)) }));
+            if keep && matches!(fl & 255, 20 | 21) { no(&f.path, "thread-local data"); }
+            let zero = matches!(fl & 255, 1 | 12 | 18);
+            f.secs.push(keep.then(|| Sec { bytes: if zero { &[] } else { &b[off..off + size] }, size, align: 1 << n32(b, p + 52), data: seg != "__TEXT", at: 0, calls: match fl & 255 { 9 => Some((0, 0)), k @ (17 | 18) => Some((3, k as u32 - 17)), 19 => Some((4, 0)), _ => None } }));
         } }
         if n32(b, at) == 2 { tab = (n32(b, at + 8), n32(b, at + 12), n32(b, at + 16)); }
         at += n32(b, at + 4);
@@ -117,7 +123,8 @@ fn macho(path: String, b: &'static [u8]) -> File {
                 1 => { minus = Some(match raw(0).0 { Raw::Sym(s) => match f.syms[s].def { Def::Sec(s, o) => (s, o), _ => no(&f.path, "the difference to a symbol from elsewhere") }, Raw::Sec(s, _) => (s, 0) }); continue; }
                 0 => match minus.take() { Some(m) => (K::Diff(m, 1 << len), raw(inplace())), None if len == 3 => (K::Abs, raw(inplace())), _ => no(&f.path, "a short pointer") },
                 2 => (K::Branch, raw(0)), 3 => (K::Page, raw(0)), 4 => (K::Off, raw(0)), 5 => (K::GotPage, raw(0)), 6 => (K::GotOff, raw(0)), 7 => (K::Got, raw(0)),
-                _ => no(&f.path, "thread-local data"),
+                8 => (K::Page, raw(0)), 9 => (K::TlvOff, raw(0)),
+                _ => no(&f.path, &format!("relocation {ty}")),
             };
             f.rels.push((i, at, kind, to, a + std::mem::take(&mut add)));
         }
@@ -146,14 +153,42 @@ fn members(path: &str) -> Vec<(String, &'static [u8])> {
     }
     l
 }
+/// The object files that `Asked` has read, for `Objects::load`.
+static READ: std::sync::Mutex<Vec<File>> = std::sync::Mutex::new(vec![]);
+fn read(g: &G, l: &[String]) -> Vec<File> {
+    let mac = g.target.os == "macos";
+    l.iter().flat_map(|p| members(p)).filter(|m| !mac || !m.1.starts_with(b"BC")).map(|(p, b)| {
+        if b.starts_with(b"\x7fELF") && !mac { elf(p, b, g.target.os == "freebsd") } else if b.starts_with(&0xFEED_FACFu32.to_le_bytes()) && mac { macho(p, b) } else { no(&p, "an object file of another format") } }).collect()
+}
+/// What the static libraries ask for of what is in the program: only that has to be there of other crates.
+pub struct Asked { has: HashMap<Name, usize>, taken: Vec<bool>, pub names: std::collections::HashSet<Name> }
+impl Asked {
+    pub fn new(g: &G, l: &[String]) -> Asked {
+        let files = read(g, l);
+        let mut has = HashMap::new();
+        for (i, f) in files.iter().enumerate() { for s in &f.syms { if s.global && !matches!(s.def, Def::None { .. }) { has.entry(s.name).or_insert(i); } } }
+        let taken = vec![false; files.len()];
+        *READ.lock().unwrap() = files;
+        Asked { has, taken, names: Default::default() }
+    }
+    /// The program imports `n`.
+    pub fn add(&mut self, n: &str) {
+        let files = READ.lock().unwrap();
+        let mut todo: Vec<usize> = self.has.get(n).copied().into_iter().collect();
+        while let Some(i) = todo.pop() {
+            if std::mem::replace(&mut self.taken[i], true) { continue; }
+            for s in &files[i].syms { if let (true, Def::None { weak }) = (s.global, &s.def) { self.names.insert(s.name); if !weak { todo.extend(self.has.get(s.name)); } } }
+        }
+    }
+}
 impl Objects {
     /// Takes from the static libraries `l` what `names`, the imports, ask for, and what that asks for; more imports go to the end of `names`. `known`: is it certain that the system has this name?
-    pub fn load(g: &G, l: &[String], names: &mut Vec<&str>, known: &dyn Fn(&str) -> bool) -> Objects {
+    /// `most`: what the statics of the program are aligned to of which each thread has a copy. Those of the libraries come last, and `link::threads` goes on behind them.
+    pub fn load(g: &G, l: &[String], names: &mut Vec<&str>, most: usize, known: &dyn Fn(&str) -> bool) -> Objects {
         let mut o = Objects { align: 1, ..Default::default() };
         if l.is_empty() { return o; }
-        let mac = g.target.os == "macos";
-        let files: Vec<File> = l.iter().flat_map(|p| members(p)).filter(|m| !mac || !m.1.starts_with(b"BC")).map(|(p, b)| {
-            if b.starts_with(b"\x7fELF") && !mac { elf(p, b, g.target.os == "freebsd") } else if b.starts_with(&0xFEED_FACFu32.to_le_bytes()) && mac { macho(p, b) } else { no(&p, "an object file of another format") } }).collect();
+        let files = std::mem::take(&mut *READ.lock().unwrap());
+        let files = if files.is_empty() { read(g, l) } else { files };
         let own: HashMap<String, u32> = { let l: Vec<u32> = g.exports.lock().unwrap().iter().map(|x| x.0).collect(); l }.into_iter().filter(|f| if f & crate::attr::OWN != 0 { g.consts[(f & !crate::attr::OWN) as usize].import == 0 } else { g.fns[*f as usize].body != 0 }).map(|f| (g.exported_name(f).to_string(), f)).collect();
         let mut has: HashMap<Name, usize> = HashMap::new();
         for (i, f) in files.iter().enumerate() { for s in &f.syms { if s.global && !matches!(s.def, Def::None { .. }) { has.entry(s.name).or_insert(i); } } }
@@ -187,13 +222,15 @@ impl Objects {
         for (n, size, align) in commons { if defs.contains_key(n) || own.contains_key(n) { continue; } defs.insert(n, (Spot::Sec(secs.len(), 0), false)); secs.push((Some(Sec { bytes: &[], size, align: align.max(1), data: true, at: 0, calls: None }), String::new())); }
         for (s, _) in &mut secs { if let Some(s) = s.as_mut().filter(|s| s.calls.is_none()) { o.align = o.align.max(s.align); let end = if s.data { &mut o.data } else { &mut o.text }; s.at = a(*end, s.align); *end = s.at + s.size; } }
         // The lists of all files one behind the other, as the linker script of a C compiler has it.
-        for end in [false, true] {
+        for end in [0, 1, 2, 4, 3] {
             let mut l: Vec<_> = secs.iter_mut().filter_map(|s| s.0.as_mut()).filter(|s| s.calls.is_some_and(|c| c.0 == end)).collect();
             if l.is_empty() { continue; }
             l.sort_by_key(|s| s.calls);
-            (o.data, o.align) = (a(o.data, 8), o.align.max(8));
+            let most = l.iter().map(|s| s.align).max().unwrap().max(if end == 3 { most } else { 8 }).max(8);
+            (o.data, o.align) = (a(o.data, most), o.align.max(most));
+            if end == 3 { o.tls = most; }
             let from = o.data;
-            for s in l { s.at = o.data; o.data += s.size; }
+            for s in l { s.at = if end == 3 { a(o.data, s.align) } else { o.data }; o.data = s.at + s.size; }
             o.calls[end as usize] = (from, o.data - from);
         }
         let place = |n: &str| own.get(n).map(|f| Spot::Own(*f)).or(defs.get(n).map(|d| d.0));
@@ -208,6 +245,9 @@ impl Objects {
                 }
             };
             if let To::At(Spot::Sec(s, _)) = to { if secs[s].0.is_none() { no(&secs[sec].1, "a reference to a section that is left out"); } }
+            let local = |k: u8| matches!(to, To::At(Spot::Sec(s, _)) if matches!(secs[s].0.as_ref().unwrap().calls, Some((c, _)) if c == k));
+            if kind == K::TlvOff && !local(4) { no(&secs[sec].1, "thread-local data of another library"); }
+            let kind = if kind == K::Abs && local(3) { K::TlvAt } else { kind };
             o.rels.push(Rel { sec, at, kind, to, add });
         }
         o.secs = secs.into_iter().map(|s| s.0.unwrap_or(Sec { bytes: &[], size: 0, align: 1, data: false, at: 0, calls: None })).collect();
@@ -215,6 +255,8 @@ impl Objects {
     }
     /// Offset in the image of a place in section `s`.
     pub fn at(&self, s: usize, off: i64) -> i64 { let x = &self.secs[s]; (if x.data { self.db } else { self.tb } + x.at) as i64 + off }
+    /// How far the thread-local variable whose first value is at `at` in the image is from the thread pointer.
+    fn tp(&self, at: i64) -> i64 { let (from, size) = self.calls[3]; at - (self.db + from + a(size, self.tls)) as i64 }
     /// Copies the sections into the image and applies all relocations but `Abs`, which are for the loader. `sym`: address of a symbol, `got`: of the pointer to it.
     pub fn put(&self, img: *mut u8, own: &dyn Fn(u32) -> i64, stub: &dyn Fn(usize) -> i64, got: &dyn Fn(usize) -> i64) {
         for (i, s) in self.secs.iter().enumerate() { if s.size != 0 { unsafe { let p = img.add(self.at(i, 0) as usize); std::ptr::copy_nonoverlapping(s.bytes.as_ptr(), p, s.bytes.len()); std::ptr::write_bytes(p.add(s.bytes.len()), 0, s.size - s.bytes.len()); } } }
@@ -232,6 +274,29 @@ impl Objects {
                 K::Rel => w(4, s + r.add - p), K::Rel8 => w(8, s + r.add - p), K::Got => w(4, g() + r.add - p),
                 K::Branch => { let d = (s + r.add - p) / 4; w(4, (ins() & 0xfc00_0000 | d as u32 & 0x3ff_ffff) as i32 as i64); }
                 K::Page => page(s + r.add), K::Off => low(s + r.add), K::GotPage => page(g()), K::GotOff => low(g()),
+                // ldr x0, [x0, x]: add x0, x0, x
+                K::TlvOff => w(4, (0x9100_0000 | ins() & 0x3ff | ((s + r.add) as u32 & 0xfff) << 10) as i32 as i64),
+                K::TlvAt => w(8, s + r.add - (self.db + self.calls[3].0) as i64),
+                _ if !matches!(r.to, To::At(Spot::Sec(s, _)) if matches!(self.secs[s].calls, Some((3, _)))) && r.kind != K::TpStart => fail(0, "unsupported: thread-local data of another library in a C library"),
+                K::Tp => w(4, self.tp(s) + r.add),
+                // mov reg, [x] or add reg, [x], to one with the number itself.
+                K::TpLoad => {
+                    let b = unsafe { std::slice::from_raw_parts_mut(q.sub(3), 3) };
+                    let op = match b[1] { 0x8b => 0xc7, 0x03 => 0x81, _ => fail(0, "unsupported: an access to thread-local data in a C library") };
+                    (b[0], b[1], b[2]) = (0x48 | b[0] >> 2 & 1, op, 0xc0 | b[2] >> 3 & 7);
+                    w(4, self.tp(s) + r.add + 4);
+                }
+                // mov rax, fs:0; lea rax, [rax + x]: in place of `data16 lea rdi, [..]` and a call with prefixes
+                K::TpCall => unsafe {
+                    std::ptr::copy_nonoverlapping([0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80].as_ptr(), q.sub(4), 12);
+                    (q.add(8) as *mut u32).write_unaligned((self.tp(s) + r.add + 4) as u32);
+                },
+                // The same alone, for `lea rdi, [..]` and a call of 5 or 6 bytes
+                K::TpStart => unsafe {
+                    let long = *q.add(4) == 0xff;
+                    let code = [0x66, 0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0];
+                    std::ptr::copy_nonoverlapping(code.as_ptr().add(!long as usize), q.sub(3), 12 + long as usize);
+                },
                 K::Diff((s0, o0), n) => w(n as usize, s + r.add - self.at(s0, o0)),
             }
         }

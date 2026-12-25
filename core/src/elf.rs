@@ -84,7 +84,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut weak = if cells.is_empty() { vec![] } else { weak(g, &cells, strong) };
     let (mut libs, archives) = natives(g, &soname);
     let (tries, full, unw, tables) = (o.tries, o.full, o.unw, o.unw || o.walk);
-    let mut c = Objects::load(g, &archives, &mut names, &|n| version(os.libs, n).is_some());
+    let copied = copies(g, &o);
+    let mut c = Objects::load(g, &archives, &mut names, most(g, &copied), &|n| version(os.libs, n).is_some());
     let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
     let vars: Vec<usize> = os.vars.iter().map(|n| import(n)).collect();
     let start = import(os.start);
@@ -111,7 +112,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for &i in &weak { known[i] = None; }
     for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == os.libc) == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
-    let ndyn = 12 + files.len() + bsd as usize + libs.len() + 2 * c.calls.iter().filter(|x| x.1 != 0).count();
+    let ndyn = 12 + files.len() + bsd as usize + libs.len() + 2 * c.calls[..3].iter().filter(|x| x.1 != 0).count();
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`; what `AROUND` is for.
     let (panic, entry) = (n * 6, (n * 6 + 16 + pan.as_ref().map_or(0, |p| p.size(TELL))).next_multiple_of(8));
     // The state of the panic routine comes last in front of the data.
@@ -119,8 +120,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let ptrs = state + pan.is_some() as usize * 8;
     let around = entry + 48 + parts.len() * 24;
     let own_n = around + if tries || full { AROUND } else { 0 };
-    let copied = copies(g, &o);
-    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: own_n + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE, desc: 0, each: copied });
+    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: own_n + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE, desc: 0, each: copied, theirs: (c.calls[3].1, c.tls) });
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(p.extra + own_n, c.align), p.text + a(ptrs, c.align));
     for &(o, i) in &cells { p.oaddr[o] = (p.text + i * 8) as u64; }
@@ -148,8 +148,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for v in &vers { versym.extend((v.map_or(1, |(f, i)| first[f] + i) as u16).to_le_bytes()); }
     let (mut need, mut dynamic): (Vec<u8>, Vec<u64>) = (vec![], vec![]);
     for l in &libs { dynamic.extend([1, str(l.as_bytes(), &mut strs) as u64]); }
-    // INIT_ARRAY and INIT_ARRAYSZ, FINI_ARRAY and FINI_ARRAYSZ
-    for (&(at, size), tags) in c.calls.iter().zip([[25, 27], [26, 28]]) { if size != 0 { dynamic.extend([tags[0], (c.db + at) as u64, tags[1], size as u64]); } }
+    // INIT_ARRAY and INIT_ARRAYSZ, the same of FINI and PREINIT
+    for (&(at, size), tags) in c.calls.iter().zip([[25, 27], [26, 28], [32, 33]]) { if size != 0 { dynamic.extend([tags[0], (c.db + at) as u64, tags[1], size as u64]); } }
     for (i, (f, vs)) in files.iter().enumerate() {
         let (f, last) = (str(f.as_bytes(), &mut strs), i + 1 == files.len());
         dynamic.extend([1, f as u64]);
@@ -205,7 +205,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     });
     // And with `-g` four more, with the lines.
     let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, 0, true, threads));
-    let (thread, many) = (&p.thread, !p.thread.objs.is_empty());
+    let (thread, many) = (&p.thread, p.thread.size != 0);
     let sections = 13 + bsd as usize * 2 + if tables { 3 } else { 0 } + many as usize * 3;
     let heads = sections + 3 + if lines.is_some() { 4 } else { 0 };
     let snames = [SECTIONS, if lines.is_some() { DEBUG } else { &[] }].concat();
@@ -285,6 +285,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     put(entry, &[0x31, 0xed, 0x49, 0x89, 0xd1, 0x5e, 0x48, 0x89, 0xe2, 0x48, 0x83, 0xe4, 0xf0, 0x50, 0x54, 0x45, 0x31, 0xc0, 0x31, 0xc9, 0x48, 0x8d, 0x3d]);
     rel(entry + 23, main); put(entry + 27, &[0xff, 0x15]); rel(entry + 29, got + start * 8); put(entry + 33, &[0xf4]);
     }
+    (c.calls[3].1, c.tls) = (thread.size, thread.align);
     c.put(img.0, &ours, &|i| (stubs + i * 6) as i64, &|i| (got + i * 8) as i64);
     for &i in &p.objs { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); } }
     for &(i, at) in thread.objs.iter().filter(|x| x.1 < thread.at + thread.file) { put(at, &ob(i).bytes); }
