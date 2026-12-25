@@ -29,6 +29,7 @@ fn reserve_one(bytes: usize) -> *mut u8 {
     let flags = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1002 | 0x20000 } else { 0x22 | 0x4000 }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
     let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags, -1, 0) };
     assert!(p as isize != -1, "mmap of {bytes} bytes failed");
+    mapped(p as usize, bytes);
     // A crash should not write all of this to a core file. And where all get huge pages without asking, threads that write to the same new one at once would each clear one, and throw away all but one.
     #[cfg(target_os = "linux")]
     if bytes >= 64 << 20 { unsafe { madvise(p, bytes, 16); madvise(p, bytes, 15); } } // MADV_DONTDUMP, MADV_NOHUGEPAGE
@@ -137,7 +138,53 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
     use std::os::fd::AsRawFd;
     let p = unsafe { mmap(std::ptr::null_mut(), n, 1, 2, f.as_raw_fd(), at as i64) };
     if p as isize == -1 { return Err(std::io::Error::last_os_error()); }
+    mapped(p as usize, n);
     Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
+}
+/// Where our memory is, for `let_go`: start and length. What finds no room here is left to the system.
+static MAPS: [(AtomicUsize, AtomicUsize); 1024] = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 1024];
+static MAPPED: AtomicUsize = AtomicUsize::new(0);
+fn mapped(p: usize, n: usize) { if let Some(m) = MAPS.get(MAPPED.fetch_add(1, Relaxed)) { m.0.store(p, Relaxed); m.1.store(n, Release); } }
+/// Ends the process. Linux gives the memory back on one thread, which takes 1 ms for 10 MB: here the workers that there are do most of it before.
+pub fn end(code: i32) -> ! {
+    #[cfg(target_os = "linux")]
+    if crate::par::size() > 1 {
+        extern "C" { fn atexit(f: extern "C" fn()) -> i32; }
+        // Runs when Rust has flushed its output, and before what was registered earlier: the profile of an instrumented build.
+        unsafe { atexit(let_go); }
+    }
+    std::process::exit(code)
+}
+/// The workers do not come back: what they would wait with is gone too. So nothing here may use the heap or the stack of the caller.
+#[cfg(target_os = "linux")]
+extern "C" fn let_go() {
+    const PIECE: usize = 8 << 20;
+    static THREADS: AtomicUsize = AtomicUsize::new(0);
+    static HERE: AtomicUsize = AtomicUsize::new(0);
+    static ALL: AtomicUsize = AtomicUsize::new(0);
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static DONE: AtomicUsize = AtomicUsize::new(0);
+    fn maps() -> impl Iterator<Item = (usize, usize)> { MAPS[..MAPPED.load(Relaxed).min(MAPS.len())].iter().map(|m| (m.0.load(Relaxed), m.1.load(Acquire))) }
+    fn part(w: usize) {
+        // The others may still be about to wake up, for which they need the heap.
+        HERE.fetch_add(1, AcqRel);
+        while HERE.load(Acquire) < THREADS.load(Relaxed) { std::thread::yield_now(); }
+        let (mut l, mut before) = (maps(), 0);
+        let mut m = l.next();
+        loop {
+            let i = NEXT.fetch_add(1, Relaxed);
+            if i >= ALL.load(Relaxed) { break; }
+            while let Some(x) = m.filter(|x| i - before >= x.1.div_ceil(PIECE)) { before += x.1.div_ceil(PIECE); m = l.next(); }
+            if let Some((p, n)) = m { let at = (i - before) * PIECE; unsafe { madvise((p + at) as *mut c_void, (n - at).min(PIECE), 4); } } // MADV_DONTNEED
+            DONE.fetch_add(1, Release);
+        }
+        while w != 0 { std::thread::sleep(std::time::Duration::from_secs(1)); }
+        while DONE.load(Acquire) < ALL.load(Relaxed) { std::thread::yield_now(); }
+    }
+    let n = crate::par::size().min(8);
+    THREADS.store(n, Relaxed);
+    ALL.store(maps().map(|m| m.1.div_ceil(PIECE)).sum(), Relaxed);
+    crate::par::last(n, part);
 }
 /// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is only read, if no memory is left for it.
 #[cfg(target_os = "linux")]

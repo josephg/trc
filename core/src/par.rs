@@ -67,6 +67,14 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
     while job.left.load(Acquire) != 0 { park(); }
     if let Some(e) = job.panic.into_inner().unwrap().or(r.err()) { std::panic::resume_unwind(e); }
 }
+/// `f(worker)` on `n` threads, of which only the caller's has to come back. Then this is over, and there are no workers any more.
+#[cfg(target_os = "linux")]
+pub fn last(n: usize, f: fn(usize)) {
+    let job = Box::leak(Box::new(Job { run: Box::leak(Box::new(f)), left: AtomicUsize::new(n), main: current(), panic: Mutex::new(None) }));
+    for s in &SEATS[1..n] { s.job.store(job, SeqCst); }
+    for s in &SEATS[1..n] { if let Some(t) = unsafe { s.thread.load(SeqCst).as_ref() } { t.unpark(); } }
+    f(0)
+}
 /// `f(state, i)` for all `i < n`, on several threads that each have a state; the results in order.
 pub fn map<S, R: Send>(threads: usize, n: usize, new: impl Fn(usize) -> S + Sync, f: impl Fn(&mut S, usize) -> R + Sync) -> Vec<R> {
     if threads.min(n) <= 1 { let mut s = new(0); return (0..n).map(|i| f(&mut s, i)).collect(); }

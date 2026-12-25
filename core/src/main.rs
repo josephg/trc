@@ -18,7 +18,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
-    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } c }).unwrap().join().unwrap_or(101);
+    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || -> i32 { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } util::end(c) }).unwrap().join().unwrap_or(101);
     std::process::exit(code);
 }
 /// For each fn `rt_..`: its name, code, signature on wasm, and relocations, whose targets are such fns too, or the panic routine.
