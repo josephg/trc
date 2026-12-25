@@ -338,7 +338,7 @@ pub fn start(g: &'static G, lib: bool) {
     // Cargo forces this one for most crates. It needs nothing of what the others do.
     let only = 1u128 << l::unused_crate_dependencies;
     if said.cap == ALLOW { lint.want &= lint.forced; lint.on = lint.want & !only != 0; if lint.want & only != 0 { unused_crates(g); } return; }
-    if lint.want & !only == 0 && !said.levels.iter().any(|x| x.0 >= WARN && x.1.replace('-', "_") != "unused_crate_dependencies") && SEEN.load(Relaxed) == 0 && !said.all { if lint.want & only != 0 { unused_crates(g); } return; }
+    if !said.levels.iter().any(|x| x.0 >= WARN && x.1.replace('-', "_") != "unused_crate_dependencies") && SEEN.load(Relaxed) == 0 && !said.all { if lint.want & only != 0 { unused_crates(g); } return; }
     if said.all { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { lint.want |= 1u128 << i; } } }
     lint.looked = true;
     let l = levels(g, false);

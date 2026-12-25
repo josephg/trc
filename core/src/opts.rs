@@ -53,7 +53,10 @@ pub fn error(msg: &str, at: &str) { tell("error", msg, at); }
 /// `level`: error or warning.
 pub fn tell(level: &str, msg: &str, at: &str) {
     if JSON.get().is_none() { eprintln!("{level}: {msg}{at}"); return; }
-    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":null,\"level\":\"{level}\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(msg), json(&format!("{level}: {msg}{at}\n\n")));
+    // A lint has its name behind the message. Cargo looks for some, as for `unused_crate_dependencies`, whose crates it finds in the message, and tells them in its own way.
+    let name = |n: &str| n.bytes().all(|c| c == b'_' || c.is_ascii_lowercase() || c.is_ascii_digit());
+    let (text, code) = match msg.strip_suffix(']').and_then(|m| m.rsplit_once(" [")).filter(|x| name(x.1)) { Some((m, n)) => (m, format!("{{\"code\":\"{n}\",\"explanation\":null}}")), None => (msg, "null".into()) };
+    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":{code},\"level\":\"{level}\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(text), json(&format!("{level}: {msg}{at}\n\n")));
 }
 /// Tells that `file` is written.
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
