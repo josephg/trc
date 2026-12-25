@@ -7391,7 +7391,7 @@ impl<'g> Fx<'g> {
         let mut ty = NONE;
         if self.eat(k::COLON) {
             // `let _: str;`: there is no place that would need a size.
-            if nt == kw(s::UNDERSCORE) && pe == pat + 1 { let at = self.p; ty = self.ty_unsized(); if self.t() != k::SEMI { self.p = at; ty = self.ty(); } } else { ty = self.ty(); }
+            if nt == kw(s::UNDERSCORE) && pe == pat + 1 { let at = self.p; ty = self.ty_unsized(); if self.t() != k::SEMI { ty = self.with_size(ty, at); } } else { ty = self.ty(); }
         }
         if self.eat(k::SEMI) {
             if !simple { let end = std::mem::replace(&mut self.p, pat); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); } return; }
@@ -7676,7 +7676,10 @@ impl<'g> Fx<'g> {
     pub fn resolve_aliases(&mut self) { for a in self.g.base.aliases as usize..self.g.aliases.len() { if self.g.aliases[a].state != 2 { self.reset(); (self.p, self.module) = (self.g.aliases[a].tok, self.g.aliases[a].module); self.alias_ty(a); } } }
     /// A type of which there can be values.
     #[inline]
-    pub fn ty(&mut self) -> Ty { let q = self.p; let t = self.ty_unsized(); if t >= t::STR && mods(t) == 0 && self.lacking(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { fail(q, format!("recursive type `{}` has infinite size", self.tn(t))); } t }
+    pub fn ty(&mut self) -> Ty { let q = self.p; let t = self.ty_unsized(); self.with_size(t, q) }
+    /// `t`, which was read at `q`, if it has a size.
+    #[inline]
+    fn with_size(&mut self, t: Ty, q: u32) -> Ty { if t >= t::STR && mods(t) == 0 && self.lacking(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { fail(q, format!("recursive type `{}` has infinite size", self.tn(t))); } t }
     /// In a signature: does a `where` there or of the impl say `args: tr`, though it is wrong?
     #[cold]
     fn granted(&mut self, tr: u32, args: Ty) -> bool {
