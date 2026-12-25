@@ -1,5 +1,5 @@
 // E0477
 #![allow(warnings)]
-pub trait A { type I<'a>: 'static; }
-impl A for () { type I<'a> = &'a (); } //~ ERROR
+pub trait A { type I<'a>: 'a; }
+impl<'b> A for &'b () { type I<'a> = &'b (); } //~ ERROR
 fn main() {}

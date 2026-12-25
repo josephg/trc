@@ -1,5 +1,5 @@
-// E0310
+// E0477
 #![allow(warnings)]
-pub trait A { type I: 'static; }
-impl<T> A for Vec<T> { type I = T; } //~ ERROR
+pub trait A { type I<'a>: 'static; }
+impl A for () { type I<'a> = &'a (); } //~ ERROR
 fn main() {}

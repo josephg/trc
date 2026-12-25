@@ -95,6 +95,16 @@ the other side new ones; then `sub` as always. A flow out of such an unknown lif
 Without bodies, on patterns alone: a method of an impl against the one of the trait (E0195, and mismatches of lifetimes), types whose bounds do not hold (E0491, E0309, E0310, E0478), and hidden types of `impl Trait` that hold a lifetime
 which is not captured (E0700). They come last in this step, each a small fn on what is there by then.
 
+`formed.rs` looks at the fields of structs and enums and at the associated types of impls: does the type there ask for something that is not known (E0309, E0310, E0478, E0491), and does it live as long as the trait says of its item (E0477)?
+In a field only what has to live for ever counts; the rest rustc adds to the struct by itself. What a type asks for is `Fx::implied`, the same that a signature may assume.
+
+**Not checked yet**, with tests of rustc that need it:
+- Constants of impls and traits, in expressions and patterns: `A::<'a>::X`, `<() as Foo<'a>>::C` (`nll/user-annotations/constant-in-expr-*`, `inherent-associated-constants`, `nll/issue-57280-1-flipped`, `issue-58299`, `wf/wf-associated-const`).
+- A fn that becomes a `fn(_) -> _` (`nll/mir_check_cast_*`), and what the type of a fn item implies (`wf/wf-fn-def-check-sig-*`).
+- "implementation is not general enough", the largest group (`higher-ranked`, `lifetimes/issue-79187`).
+- Bounds that an object has to fulfil: `dyn Wedding<'kiss> + 'SnowWhite` (E0478).
+- Lifetimes in what a coroutine is resumed with, and in types behind `type X = impl Tr`.
+
 ## Is `for<'a> fn(&'a T)` another type than `fn(&'x T)`?
 
 **Yes, in the main pass.** `TypeId` must tell them apart, or safe code gets a dangling reference (`lifetimes/any-lifetime-escape-higher-rank`), so the checker alone cannot be enough.
