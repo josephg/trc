@@ -20,6 +20,8 @@ import re
 import subprocess
 import tempfile
 
+import rustversion  # rustc of the version that we follow
+
 FNS = 40
 HEAD = """#![allow(warnings, arithmetic_overflow, unconditional_panic)]
 use std::ops::*;
