@@ -43,7 +43,9 @@ enum Step<'a> { Access(u32, Way), Event(&'a Ev), Loop, Back, Dead(u32, u32, bool
 pub struct Look {
     /// Per place: those that a borrow may pass between are one tree.
     up: Vec<u32>,
-    /// The first and the last event that names one of the tree.
+    /// And from one tree to another, where borrows only pass in that direction.
+    ways: Vec<(u32, u32)>,
+    /// The first and the last event that names one of the tree, or one that its borrows pass to.
     first: Vec<u32>,
     last: Vec<u32>,
     /// Per root its accesses.
@@ -56,8 +58,8 @@ pub struct Look {
     loops: Vec<(u32, u32)>,
     /// The ends of blocks: event, and which places are in them.
     ends: Vec<(u32, u32, u32, bool)>,
-    /// Drops that use lifetimes: tree, event, variable.
-    dropped: Vec<(u32, u32, u32)>,
+    /// Per tree the last end of a block where a drop uses lifetimes, and the first of these variables: the last one goes first.
+    dropped: Vec<(u32, u32)>,
     /// The borrows that are in danger: their events, in order.
     pub danger: Vec<u32>,
     /// What conflicts with each of them, and until when it is in use: for `-C borrowck=show`.
@@ -75,6 +77,19 @@ impl Look {
         let (a, b) = (self.find(a), self.find(b));
         self.up[a.max(b) as usize] = a.min(b);
     }
+    /// What a tree passes on is in use as long as that where it goes.
+    fn pass_on(&mut self) {
+        let mut more = !self.ways.is_empty();
+        while std::mem::take(&mut more) {
+            for i in (0..self.ways.len()).rev() {
+                let (a, b) = self.ways[i];
+                let (a, b) = (self.find(a) as usize, self.find(b) as usize);
+                let (first, last, dropped) = (self.first[a].min(self.first[b]), self.last[a].max(self.last[b]), later(self.dropped[a], self.dropped[b]));
+                more |= (first, last, dropped) != (self.first[a], self.last[a], self.dropped[a]);
+                (self.first[a], self.last[a], self.dropped[a]) = (first, last, dropped);
+            }
+        }
+    }
     /// Something in the variable `root` is named by event `at`.
     #[inline]
     fn see(&mut self, root: u32, at: u32) { let r = root as usize; self.first[r] = self.first[r].min(at); self.last[r] = at; }
@@ -85,6 +100,8 @@ impl Look {
         self.tail[root] = i;
     }
 }
+/// Which end of a block is the later one, and which variable goes later in it.
+fn later(a: (u32, u32), b: (u32, u32)) -> (u32, u32) { if a.0 > b.0 || a.0 == b.0 && a.1 < b.1 { a } else { b } }
 /// For ever: the tree of what comes from outside of the body or leaves it.
 const ALWAYS: u32 = u32::MAX - 1;
 
@@ -298,29 +315,38 @@ impl Maker<'_, '_> {
         let mut caught: Vec<u32> = vec![];
         if let Some(gr) = gr { caught.extend(gr.sts.iter().filter(|x| x.clo).map(|x| x.node)); }
         let mut named: Vec<u32> = vec![];
-        let mut tie = |me: &Self, k: &mut Look, e: &Ev| {
-            let mut one = NONE;
+        k.ways.clear();
+        let mut out: Vec<u32> = vec![];
+        let mut tie = |me: &mut Self, k: &mut Look, e: &Ev| {
             match e.k {
                 K::Call | K::ClosureEnd => {
                     named.clear();
                     me.names(e, &mut |n| named.push(n));
+                    // The result, or the closure: all may be in it, and in what is not covariant.
+                    let to = named.pop().filter(|n| *n != NONE);
                     // What the closures here capture is taken together.
                     if e.k == K::ClosureEnd { named.append(&mut caught); }
-                    for &n in &named {
+                    let mut one = to.map_or(NONE, |n| me.root(n));
+                    for i in 0..named.len() {
+                        let n = named[i];
                         if n == NONE || !me.living(n) && !me.open(n) { continue; }
-                        if one == NONE { one = me.root(n); } else { k.tie(one, me.root(n)); }
+                        let r = me.root(n);
+                        if one == NONE { one = r; } else if to.is_some() && me.one_way(n) { k.ways.push((r, one)); } else { k.tie(one, r); }
                     }
                 }
-                K::Told => if me.living(e.node) { forever(k, me.root(e.node)); },
+                K::Told => if me.living(e.node) { out.push(me.root(e.node)); },
                 _ => {
                     let (a, b) = (e.ty, e.node);
                     if a == NONE { return; }
                     // A pointer to what is behind another one lives no longer than that.
                     let r = me.root(a);
-                    let from = me.living(a) || me.open(a) || a != r && me.living(r);
+                    let inside = me.living(a) || me.open(a);
+                    let from = inside || a != r && me.living(r);
                     if !from && me.made_by(e).is_none() { return; }
-                    if b == NONE { return forever(k, r); }
-                    if from && !matches!(me.nodes[r as usize].el, El::Static | El::Frozen(_)) { k.tie(r, me.root(b)); }
+                    if b == NONE { return out.push(r); }
+                    if !from || matches!(me.nodes[r as usize].el, El::Static | El::Frozen(_)) { return; }
+                    let lent = e.k == K::Lend || e.k == K::Bind && matches!((e.x & !OF_PARAM) as u32, REF | MUTREF);
+                    if !inside || me.one_way(a) && !(lent && me.for_change(b)) { k.ways.push((r, me.root(b))); } else { k.tie(r, me.root(b)); }
                 }
             }
         };
@@ -356,21 +382,26 @@ impl Maker<'_, '_> {
             let t = k.find(i) as usize;
             (k.first[t], k.last[t]) = (k.first[t].min(k.first[i as usize]), k.last[t].max(k.last[i as usize]));
         }
+        k.dropped.clear();
+        k.dropped.resize(n, (0, NONE));
         if gr.is_none() { self.dropped(k); }
+        for n in out { let t = k.find(n) as usize; k.last[t] = ALWAYS; }
         if always != NONE { let t = k.find(always) as usize; (k.first[t], k.last[t]) = (0, ALWAYS); }
+        k.pass_on();
     }
+    /// Does nothing get into what is of the type of the place, as all its lifetimes are covariant?
+    fn one_way(&mut self, n: u32) -> bool { let t = self.ty(n); t != NONE && t & LOCAL == 0 && self.nodes[n as usize].way & OPENS == 0 && self.shrinks(t) }
     /// The ends of blocks where a drop uses what is in a tree.
     fn dropped(&mut self, k: &mut Look) {
-        k.dropped.clear();
         for i in 0..k.ends.len() {
             let (at, from, to, brief) = k.ends[i];
             for n in from..to {
                 let n = if brief { self.fx.tl.brief[n as usize] } else { n };
                 let x = &self.nodes[n as usize];
                 if x.par != NONE || !brief && (x.el == El::Temp || x.way & PASSING != 0) || !self.drop_uses(n) || !brief && self.fx.tl.kept.contains(&n) { continue; }
-                let t = k.find(n);
-                k.last[t as usize] = k.last[t as usize].max(at);
-                k.dropped.push((t, at, n));
+                let t = k.find(n) as usize;
+                k.last[t] = k.last[t].max(at);
+                k.dropped[t] = later(k.dropped[t], (at, n));
             }
         }
     }
@@ -403,8 +434,8 @@ impl Maker<'_, '_> {
             }
             // In one block the last variable goes first.
             let of = self.root(b.of);
-            let later = |d: &(u32, u32, u32)| d.0 as usize == t && d.1 == b.dead && d.2 < of;
-            if b.own && (end > b.dead || k.dropped.iter().any(later)) { k.danger.push(b.at); k.cause.push((b.dead, end)); continue; }
+            let after = k.dropped[t].0 == b.dead && k.dropped[t].1 < of;
+            if b.own && (end > b.dead || after) { k.danger.push(b.at); k.cause.push((b.dead, end)); continue; }
             let mut at = k.list[self.root(b.of) as usize];
             while let Some(a) = k.accesses.get(at as usize) {
                 if a.at > end { break; }

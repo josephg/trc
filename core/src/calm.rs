@@ -85,7 +85,7 @@ impl Maker<'_, '_> {
         self.about(ret) & LIVES == 0 && params.iter().all(|t| self.shrinks(*t))
     }
     /// May all lifetimes in the type be shortened?
-    fn shrinks(&mut self, t: Ty) -> bool {
+    pub(super) fn shrinks(&mut self, t: Ty) -> bool {
         let old = self.about(t);
         if old & LIVES == 0 { return true; }
         if old & VARIES != 0 { return old & SHRINKS != 0; }
