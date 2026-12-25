@@ -116,6 +116,7 @@ impl Lives {
 impl Maker<'_, '_> {
     /// The errors about lifetimes that come from outside.
     pub fn outlives(&mut self) -> Vec<(u32, String)> {
+        if super::borrowck::stage() < 7 { return vec![]; }
         let f = self.fx.cur;
         if f == NONE { return vec![]; }
         let calm = self.calm();
