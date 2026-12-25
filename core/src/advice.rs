@@ -87,6 +87,20 @@ impl G {
     }
 }
 
+/// What the attribute `deprecated` says, `own` of an item or `by_item` of one around it, if that is a reason to warn at `q`. `lib`: the item is of the library.
+fn note_of(g: &G, own: Option<(u32, u32)>, by_item: Option<(u32, u32)>, lib: bool, q: u32) -> Option<String> {
+    let (a, b) = own.or(by_item)?;
+    let text = |name: &str| (a..b).find(|q| g.name_at(*q) == Some(name) && g.tok(q + 1) == k::EQ && g.tok(q + 2) & 63 == k::STR).map(|q| g.lit_str(q + 2).trim_matches('"').to_string());
+    if lib && text("since").is_some_and(|s| to_come(&s)) || by_item.is_some() && by_item == g.deprecated_by(q) { return None; }
+    Some(text("note").map_or(String::new(), |n| format!(": {n}")))
+}
+/// The same for item `x`, which is named at `q`.
+pub fn old_note(g: &G, x: crate::glob::Def, q: u32) -> Option<String> {
+    let at = crate::collect::def_at(g, x)?;
+    let by_item = if g.mine(at) { g.deprecated_by(at) } else { None };
+    note_of(g, crate::collect::item_attr(g, at, "deprecated"), by_item, !g.mine(at), q)
+}
+
 impl Fx<'_> {
     /// Fn `f` is called, with the arguments of its parameters from `gv` on. The cursor is behind the call.
     #[cold]
@@ -95,6 +109,7 @@ impl Fx<'_> {
         let (g, end) = (self.g, self.p - 1);
         if g.tok(end) & 63 != k::RP || !self.listens(end) { return; }
         let from = open(g, end);
+        if fun.has_self && g.tok(from - 2) == k::DOT && fun.tr & crate::glob::IMPLF == 0 { if let Some(l) = &mut self.lnt { l.methods.push((from - 1, fun.of_trait().unwrap_or(NONE))); } }
         if fun.has_self && fun.nparams != 0 {
             self.boxed_in_vain(fun, from, gv);
             let receiver = g.tylist[fun.params as usize];
@@ -158,13 +173,12 @@ impl Fx<'_> {
     }
     fn deprecated(&mut self, f: usize, fun: &Func, from: u32) {
         let g = self.g;
+        // `let f = old; f()`: told where it is named.
+        if g.tok(from - 1) & 63 == k::IDENT && !matches!(g.tok(from - 2), k::PATH | k::DOT) && self.var_at(from - 1, g.tok(from - 1) >> 6) != 0 { return; }
         let own = crate::collect::fn_attr(g, f as u32, "deprecated");
         let by_item = if g.mine(fun.sig) { g.deprecated_by(fun.sig) } else { None };
-        let Some((a, b)) = own.or(by_item) else { return };
-        let text = |name: &str| (a..b).find(|q| g.name_at(*q) == Some(name) && g.tok(q + 1) == k::EQ && g.tok(q + 2) & 63 == k::STR).map(|q| g.lit_str(q + 2).trim_matches('"').to_string());
-        if g.in_lib(fun.module) && text("since").is_some_and(|s| to_come(&s)) || by_item.is_some() && by_item == g.deprecated_by(from) { return; }
+        let Some(note) = note_of(g, own, by_item, g.in_lib(fun.module), from) else { return };
         let what = if fun.has_self { "method" } else if fun.tr != 0 || fun.self_ty != NONE { "associated function" } else { "function" };
-        let note = text("note").map_or(String::new(), |n| format!(": {n}"));
         denied::found(g, from - 1, l::deprecated, format!("use of deprecated {what} `{}`{note}", g.name(fun.name)));
     }
     /// The method whose name is at `q` was called for a value of type `ty`; the cursor is behind the call.

@@ -663,6 +663,7 @@ impl Fx<'_> {
     // ------------------------------------------------------------ patterns
     #[inline]
     pub(super) fn pends(&self) -> usize { self.d.pend.len() }
+    pub(super) fn unpend(&mut self, from: usize) { self.d.pend.truncate(from); }
     /// Binds `name` (or nothing, if `NONE`) to the value at `e`: a copy for now, since the pattern or a guard may still fail.
     #[inline(never)]
     pub(super) fn bind_value(&mut self, name: u32, e: E) -> V {

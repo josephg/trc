@@ -35,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3397, 'tests': 1275, 'wasm': 1258, 'cuts': 724}
+COUNTS = {'rejects': 3419, 'tests': 1283, 'wasm': 1266, 'cuts': 724}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -265,6 +265,7 @@ class Steps:
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
         self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
         self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
+        self.add("many-crates", f"python3 tests/many_crates.py {self.compiler}")
 
     def libraries(self):
         """Programs of several crates, and every test once more as a library with a program on top."""
@@ -279,10 +280,10 @@ class Steps:
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
         # Their own tests, of a few crates.
-        # It sets limits of its own, higher ones.
+        # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
         self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
-        self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}")
+        self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}", limit=False)
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
     def single_scripts(self):

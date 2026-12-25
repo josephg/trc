@@ -46,7 +46,7 @@ enum Op { Tok(u32), /* the same, where some name is raw: with its place, for `G:
 enum Out { Run(u32, u32), Open(u32, u32), Close(u32), Var(u32, u32), Rep { end: u32, sep: u32, vars: (u32, u32) }, Crate(u32), Nt(u32, u32), Count(u32, u32, u32), Index(u32, u32), Len(u32, u32), Concat(u32) }
 struct MVar { sym: u32, kind: u32, depth: u32, base: u32 /* of its levels in `X::lv` */ }
 struct Rep { depth: u32, vars: Vec<u32> }
-struct Arm { ops: Vec<Op>, out: Vec<Out>, rvars: Vec<u32>, vars: Vec<MVar>, reps: Vec<Rep>, nlv: usize }
+struct Arm { ops: Vec<Op>, out: Vec<Out>, rvars: Vec<u32>, vars: Vec<MVar>, reps: Vec<Rep>, nlv: usize, /** Fragments that it takes and does not use. */ idle: Vec<u32> }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Native { No, Stringify, Concat, Line, Column, File, ModulePath, Cfg, CompileError, CfgSelect, Include, IncludeStr, IncludeBytes, Env, OptionEnv, ConcatBytes, /* `#[rustc_builtin_macro]`: what the compiler has under this name */ Item, /* programs of their own, see `pm` */ Derive, Attribute, Bang }
 impl Native { pub fn foreign(self) -> bool { matches!(self, Native::Derive | Native::Attribute | Native::Bang) } }
@@ -725,6 +725,8 @@ impl G {
     pub fn skip_expr(&self, q: u32) -> u32 { skim(self).expr(q, false) }
     /// The next token, or the one behind the brackets that open at `q`.
     pub fn behind_tree(&self, q: u32) -> u32 { q + if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1 }
+    /// The same for a pattern that may have alternatives.
+    pub fn skip_alts(&self, q: u32) -> u32 { skim(self).pat(q, true) }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
         let mut x = skim(self);
@@ -742,7 +744,7 @@ impl G {
 // ---------------------------------------------------------------- definitions
 struct Def_<'g> { g: &'g G, arm: Arm, uses: Vec<u32>, /** The bracket that opens what is written. */ open: u32 }
 impl Def_<'_> {
-    fn new_arm() -> Arm { Arm { ops: vec![], out: vec![], rvars: vec![], vars: vec![], reps: vec![], nlv: 0 } }
+    fn new_arm() -> Arm { Arm { ops: vec![], out: vec![], rvars: vec![], vars: vec![], reps: vec![], nlv: 0, idle: vec![] } }
     /// `$( .. ) sep op` at `q`, the `$`: (position after it, separator or 0, operator).
     fn rep(&self, q: u32) -> (u32, u32, u32) {
         let g = self.g;
@@ -980,6 +982,10 @@ impl Def_<'_> {
         const BEFORE: u64 = START | m(&[k::LP, k::LB, k::COMMA, k::EQ, k::COLON]);
         const BEHIND: u64 = m(&[k::EOF, k::RP, k::RB, k::RC, k::COMMA, k::SEMI, k::FATARROW]);
         let n = self.arm.out.len();
+        for (v, x) in self.arm.vars.iter().enumerate() {
+            let named = |o: &Out| match *o { Out::Var(w, _) => w == v as u32, Out::Run(..) | Out::Open(..) | Out::Close(_) | Out::Rep { .. } | Out::Crate(_) => false, _ => true };
+            if matches!(x.kind, fr::ITEM | fr::EXPR | fr::EXPR21 | fr::BLOCK | fr::TY) && !self.arm.out.iter().any(named) { self.arm.idle.push(v as u32); }
+        }
         let mut up = vec![NONE; n];
         for i in 0..n { if let Out::Rep { end, .. } = self.arm.out[i] { up[i + 1..end as usize].fill(i as u32); } }
         for i in 0..n {
@@ -1446,6 +1452,7 @@ impl<'g> X<'g> {
         self.far = call;
         for arm in &m.arms {
             if !self.run(arm, s, e, call) { continue; }
+            if !arm.idle.is_empty() { self.idle(arm); }
             self.begin(call, m.at.load(Relaxed), m.open | if m.inner { INNER } else { 0 }, &m.ctxs);
             self.reps.clear(); self.at.clear(); self.at.resize(arm.vars.len(), (0, 0));
             self.write(m, arm, 0, arm.out.len());
@@ -1457,10 +1464,18 @@ impl<'g> X<'g> {
     #[cold]
     fn expand_marked(&mut self, m: &Macro, call: u32, (open, end): (u32, u32), ctxs: &[u32]) -> Option<(u32, u32)> {
         let arm = m.arms.iter().find(|arm| self.run(arm, open + 1, end, call))?;
+        if !arm.idle.is_empty() { self.idle(arm); }
         self.begin(call, GLOBAL, m.open, ctxs);
         self.at.resize(arm.vars.len(), (0, 0));
         self.write(m, arm, 0, arm.out.len());
         Some(self.done(ctxs.len()))
+    }
+    /// What `arm` takes and throws away has to be Rust all the same.
+    #[cold]
+    fn idle(&self, arm: &Arm) {
+        for v in arm.idle.iter().map(|v| &arm.vars[*v as usize]) {
+            for &(q, _) in &self.lv[(v.base + v.depth) as usize] { if self.g.reads_cut(q) { self.g.unused(q, v.kind); } }
+        }
     }
     fn event(&mut self, prev: u32, what: u32, a: u32, b: u32) -> u32 { self.ev.push(Ev { prev, what, a, b }); self.ev.len() as u32 - 1 }
     /// Matches `s..e` against one rule, like rustc: all ways at once, but only one of them may meet a fragment.

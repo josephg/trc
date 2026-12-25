@@ -36,7 +36,7 @@ impl Crate {
 struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of the images behind it in the file, see `bundle` */ tail: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 27], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 4], patches: (u64, u64), /* number in the row */ nth: u64, /* that of the last one, up to this, which is whole: its sections, names and types are also those of all below it */ whole: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, /* `Syms::raws` */ raws: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
+struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of the images behind it in the file, see `bundle` */ tail: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 27], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 4], patches: (u64, u64), /* number in the row */ nth: u64, /* that of the last one, up to this, which is whole: its sections, names and types are also those of all below it */ whole: u64, /* how many below it, up to `whole`, of whose tables it has the sections as well */ covers: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, /* `Syms::raws` */ raws: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
 const HEAD_LEN: usize = std::mem::size_of::<Head>();
 /// Of the crate alone, but for `lang`.
 struct Info { /* path, or nothing for our core, and `Head::sum` */ below: Option<(String, u64)>, krate: Crate, /* see `load::Lib` */ files: crate::load::Lib, log: &'static [(u32, u32)], /* see `Shared::made`, two for each */ made: &'static [(u32, u32)], exports: &'static [(u32, u32)], early: &'static [(u32, u32)], /* `Shared::renamed` */ renamed: &'static [(u32, u32)], /* our core and how many modules it has, its prelude, `G::lang` */ lang: Vec<u32>, ctors: &'static [(u32, u32)], /* `G::kdefs` */ kdefs: &'static [(u32, u32)], /* `G::oimpls` of this crate, with 0 */ oimpls: &'static [(u32, u32)], /* `G::binders` of this crate, two for each; the library has none */ binders: &'static [(u32, u32)], /* `Old::leads` */ leads: &'static [(u32, u32)], /* `Old::decls` and `named` */ decls: &'static [(u32, u32)], named: &'static [(u32, u32)] }
@@ -244,9 +244,8 @@ fn no_holes(g: &G) {
     clear(&g.fns, b.fns); clear(&g.consts, b.consts); clear(&g.adts, b.adts); clear(&g.aliases, b.aliases); clear(&g.traits, b.traits); clear(&g.timpls, b.timpls); clear(&g.atys, b.atys);
     clear(&g.modules, 0); clear(&g.variants, 0); clear(&g.clos, b.clos); clear(&g.mac.defs, 0); clear(&g.kinsts, b.kinsts); clear(&g.lib_impls, b.impls);
 }
-/// What of `l` is in no section of the images `below`, and what is there but differs.
-fn news<'a>(below: &[&Image], l: Vec<(u32, usize, &'a [u8])>, threads: usize) -> (Vec<(u32, usize, &'a [u8])>, Vec<(u32, usize, &'a [u8])>) {
-    let mut old: Vec<(Sec, &[u8])> = below.iter().flat_map(|m| m.secs().iter().map(|s| (*s, cut(m.map, (s.off, s.len))))).collect();
+/// What of `l` is in no section of the images below, `old`, and what is there but differs.
+fn news<'a>(mut old: Vec<(Sec, &[u8])>, l: Vec<(u32, usize, &'a [u8])>, threads: usize) -> (Vec<(u32, usize, &'a [u8])>, Vec<(u32, usize, &'a [u8])>) {
     old.sort_unstable_by_key(|x| (x.0.region, x.0.at));
     let (mut new, mut both) = (vec![], vec![]);
     for (r, at, b) in l {
@@ -285,7 +284,8 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
     found.into_iter().flat_map(|x| [(x.0, x.1), (x.2, 0)]).collect()
 }
 /// The image of the crate just read, which stands on `base`. `exact`: its bytes depend on nothing but what it is made from. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
-pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'static mut [u8] {
+/// `passing`: it is only written, and the next image goes to the same place.
+pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passing: bool) -> &'static mut [u8] {
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() { let mut d = unsafe { (*g.mac.list.read(i as u32)).def() }; d.items |= g.mac.makes(d.name); d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO); g.mac.defs.push(d); }
@@ -294,8 +294,12 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     if exact { no_holes(g); }
     // Nobody uses the real std without what is below it: with all in one file, there are few mappings to make and few ends of pages to copy.
     let whole = g.old.making && base.is_some() && g.crates.last().unwrap().name == "std";
-    let below = if whole { vec![] } else { base.map_or(vec![], |b| b.top()) };
-    let taken = |r: usize| if whole { base.unwrap().top() } else { vec![] }.into_iter().flat_map(move |m| m.secs().iter().filter(move |s| s.region as usize == r).map(|s| (s.at as usize, (s.at + s.len) as usize)));
+    // In a long row of joined ones there would be thousands of small pieces to put in place for each: here some have those of the tables of the last ones again, 1 2 1 4 1 2 1 8 .. of them.
+    let nth = base.map_or(0, |b| b.head.nth + 1);
+    let first = if whole { 0 } else { let n = nth - base.map_or(0, |b| b.head.whole); nth + 1 - if passing && n != 0 { lowbit(n).min(COVERS) } else { 1 } };
+    let laid = base.map_or(vec![], |b| b.laid());
+    let taken = |r: usize| laid.iter().filter(move |x| whole && x.1.region as usize == r).map(|(_, s)| (s.at as usize, (s.at + s.len) as usize));
+    let below = laid.iter().filter(|(m, s)| if s.region as usize >= TEXT { !whole } else { m.head.nth < first }).map(|(m, s)| (**s, cut(m.map, (s.off, s.len)))).collect();
     let info = {
         let (mut files, mut cuts, mut paths): (Vec<(&'static File, [u64; 4])>, Vec<[u64; 5]>, String) = Default::default();
         for c in g.files.own().into_iter().filter(|c| c.base >= g.base.tok) {
@@ -325,14 +329,13 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     for s in marks { let (at, b) = part(g.syms.blocks as *const u8, s); l.push((BLOCKS as u32, at, b)); }
     // Tokens that are not from macros have none: all zero, as memory is anyhow.
     if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); if !list::<u64>(b).iter().all(|x| *x == 0) { l.push((TEXT as u32 + 2, at, b)); } } }
-    let (l, patches) = news(&below, l, threads);
+    let (l, patches) = news(below, l, threads);
     assert!(patches.iter().all(|p| (p.0 as usize) < TEXT), "text of another crate has changed");
     // Text ends with whole pages, so what is free begins at one.
     let ends = |i: usize| info.files.cuts.iter().map(|c| if i == 0 { c[1] as usize + PAD } else { (c[2] + c[3]) as usize + 2 }).chain(info.files.files.iter().map(|f| if i == 0 { f[2] as usize + PAD } else { 0 })).chain(base.map(|b| if i == 0 { b.head.text } else { b.head.toks } as usize)).max().unwrap_or(0).next_multiple_of(PAGE);
-    let nth = base.map_or(0, |b| b.head.nth + 1);
     // Those that std has for itself, as for the system's structs, are nothing that others could have a value of.
     let packed = if whole { g.adts.slice(0, g.adts.len()).iter().any(|a| a.repr & (crate::attr::PACKED | crate::attr::SIMD) == crate::attr::PACKED && g.open(a.vis) && matches!(g.crates.iter().find(|c| c.root == g.crate_of(a.module)).map(|c| c.name.as_str()), Some("core" | "alloc" | "std"))) } else { g.packed.load(Relaxed) };
-    let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, tail: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], pre: [(0, 0); 27], iparts: [0; 16], report: g.report.load(Relaxed) as u64, uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64), patches: (0, 0), nth, whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) }, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
+    let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, tail: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], pre: [(0, 0); 27], iparts: [0; 16], report: g.report.load(Relaxed) as u64, uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64), patches: (0, 0), nth, whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) }, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], covers: nth.saturating_sub(first), key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64, xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
         raws: if g.core.0 != *g.root { g.syms.raws.load(Relaxed) } else { 0 }, flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (packed as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((*g.mayd && g.core.0 != *g.root && !whole) as u64) << 9 | (if g.old.making { g.opt.has(crate::opt::WRAP) } else { base.is_some_and(|b| b.bare()) } as u64) << 11, hsum: 0, mtime: 0 };
     // The images whose tables are taken over. Each has its last crates again, 1 2 1 4 1 2 1 8 .. of them: so there are few tables to ask, and each crate is in few.
@@ -366,14 +369,21 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
         eprintln!("  names     {:9} bytes\n  types     {:9} bytes\n  symtab    {:9} bytes\n  {} changes, {:9} bytes: {:?}", h.names.1, h.types.1, h.symtab.1 + h.keys.1, patches.len(), h.patches.1, NAMES.iter().enumerate().map(|(i, n)| (*n, patches.iter().filter(|p| p.0 as usize == i).count())).filter(|x| x.1 != 0).collect::<Vec<_>>());
     }
     let size = end.next_multiple_of(ALIGN);
-    let f = reserve(size) as usize;
+    let (f, used) = if passing { again(size) } else { (reserve(size) as usize, false) };
     let sums = par::map(threads, size.div_ceil(CHUNK), |_| (), |_, i| {
         let (s, e) = (i * CHUNK, ((i + 1) * CHUNK).min(size));
+        // Between the pieces are zeros, as they are in new memory.
+        let clear = |x: usize, y: usize| if used { unsafe { std::ptr::write_bytes((f + x) as *mut u8, 0, y - x); } };
+        let mut done = s;
         for &(at, b, n) in &all[all.partition_point(|x| x.0 + x.2 <= s)..] {
             if at >= e { break; }
             let (x, y) = (at.max(s), (at + n).min(e));
+            if x >= y { continue; }
+            clear(done, x);
             unsafe { std::ptr::copy_nonoverlapping((b + x - at) as *const u8, (f + x) as *mut u8, y - x); }
+            done = y;
         }
+        clear(done, e);
         hash(unsafe { std::slice::from_raw_parts((f + s) as *const u8, e - s) })
     });
     let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, size) };
@@ -382,12 +392,24 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     f[..HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&h)));
     f
 }
+/// Memory for an image that is given up once it is written, and whether another one was there before.
+fn again(size: usize) -> (usize, bool) {
+    static PLACE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+    let mut l = PLACE.lock().unwrap();
+    if size <= l.1 { return (l.0, true); }
+    let n = (size * 2).max(64 << 20);
+    *l = (crate::util::reserve_kept(n) as usize, n);
+    (l.0, false)
+}
+/// The most crates of whose tables one image has the sections.
+const COVERS: u64 = 16;
 fn lowbit(n: u64) -> u64 { n & n.wrapping_neg() }
 /// Keys by number, from `n0` on, and a table of (upper half of the hash, number - `n0` + 1), also of the symbols of `over`.
 fn symbols(s: &Syms, over: &[&Image], n0: usize, n: usize) -> (Vec<u64>, Vec<u64>) {
     let mut keys = vec![0u64; n - n0];
     for m in over { let (a, k, _) = m.syms(); keys[a as usize - n0..][..k.len()].copy_from_slice(k); }
-    s.each(|key, id| if id as usize >= n0 { keys[id as usize - n0] = key });
+    let (a, new) = s.new_keys();
+    keys[a - n0..][..n - a].copy_from_slice(&new[..n - a]);
     let cap = (keys.len() * 2 + 2).next_power_of_two();
     let mut tab = vec![0u64; cap];
     for (id, key) in keys.iter().enumerate().filter(|k| *k.1 != 0) { let h = spread(*key); let mut i = h as usize & (cap - 1); while tab[i] != 0 { i = (i + 1) & (cap - 1); } tab[i] = h >> 32 << 32 | (id as u64 + 1); }
@@ -563,7 +585,18 @@ impl Image {
     pub fn is_on(&self, m: &Image) -> bool { self.below.as_ref().is_some_and(|b| b.head.sum == m.head.sum) }
     /// This one and all below it, from the lowest on.
     pub fn row(&self) -> Vec<&Image> { let mut l: Vec<&Image> = std::iter::successors(Some(self), |m| m.below.as_deref()).collect(); l.reverse(); l }
-    /// Those whose sections are all there is: from the last whole one on.
+    /// The sections that together are all there is in the row.
+    fn laid(&self) -> Vec<(&Image, &Sec)> {
+        let (mut l, mut next) = (vec![], self.head.nth);
+        for m in self.top().into_iter().rev() {
+            let tables = m.head.nth == next;
+            if tables { next = next.wrapping_sub(m.head.covers + 1); }
+            l.extend(m.secs().iter().rev().filter(|s| tables || s.region as usize >= TEXT).map(|s| (m, s)));
+        }
+        l.reverse();
+        l
+    }
+    /// Those from the last whole one on, below which nobody needs to look.
     fn top(&self) -> Vec<&Image> { self.row().split_off(self.head.whole as usize) }
     /// Those whose tables have all symbols, names and types, from this one on.
     fn tables(&self) -> Vec<&Image> {
@@ -598,17 +631,14 @@ impl Image {
     }
     /// Puts the regions that `which` names in place, also of what is below; returns where all are.
     fn regions(&self, g: &G, which: impl Fn(usize) -> bool) -> std::io::Result<Vec<*mut u8>> {
-        let row = self.top();
         let mut to: Vec<*mut u8> = tables(g, 0).into_iter().map(|t| t.0).collect();
         to.extend([g.src.as_ptr() as *mut u8, g.toks as *mut u8, unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8, g.syms.blocks as *mut u8]);
-        for m in &row {
-            for s in m.secs().iter().filter(|s| which(s.region as usize)) {
-                let (p, n) = (unsafe { to[s.region as usize].add(s.at as usize) }, s.len as usize);
-                // The first page may be in part that of the image below.
-                let own = if n <= SMALL { n } else { (ALIGN - s.at as usize % ALIGN) % ALIGN };
-                unsafe { std::ptr::copy_nonoverlapping(m.map.as_ptr().add(s.off as usize), p, own); }
-                if own < n { map_over(unsafe { p.add(own) }, m.file.as_ref().unwrap(), s.off + own as u64, n - own)?; }
-            }
+        for (m, s) in self.laid().into_iter().filter(|x| which(x.1.region as usize)) {
+            let (p, n) = (unsafe { to[s.region as usize].add(s.at as usize) }, s.len as usize);
+            // The first page may be in part that of the image below.
+            let own = if n <= SMALL { n } else { (ALIGN - s.at as usize % ALIGN) % ALIGN };
+            unsafe { std::ptr::copy_nonoverlapping(m.map.as_ptr().add(s.off as usize), p, own); }
+            if own < n { map_over(unsafe { p.add(own) }, m.file.as_ref().unwrap(), s.off + own as u64, n - own)?; }
         }
         let mut l = In(cut(self.map, self.head.patches));
         while let Some(r) = l.n() { let (at, n) = (l.n().unwrap() as usize, l.n().unwrap() as usize); let (a, b) = l.0.split_at(n); l.0 = b; if which(r as usize) { unsafe { std::ptr::copy_nonoverlapping(a.as_ptr(), to[r as usize].add(at), n); } } }

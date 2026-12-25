@@ -231,6 +231,8 @@ pub struct Trail {
     /// The value that was read last: what it is in, and where it is written. `NONE` if that is not known.
     pub val: u32,
     pub val_tk: u32,
+    /// The paths that led to constants, first token and end.
+    pub consts: Vec<(u32, u32)>,
     pub calls: Vec<Called>,
     pub args: Vec<u32>,
     /// Which parameter is in which place.
@@ -267,6 +269,7 @@ impl Trail {
         self.within.clear();
         self.init = (0, 0);
         self.vars.clear();
+        self.consts.clear();
         self.calls.clear();
         self.args.clear();
         self.params.clear();
@@ -805,7 +808,7 @@ impl Fx<'_> {
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
-        let made = self.nd(was) || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived())) && !self.size_called(self.tl.val_tk);
+        let made = self.nd(was) || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived() && !(c.args.0 == c.args.1 && self.promotable_fn(c.f as usize))));
         self.tl_way(was, to);
         if self.tl.pend.is_some() { self.tl_relent(by == MUTREF, false); } else {
             let t = self.sh(to);

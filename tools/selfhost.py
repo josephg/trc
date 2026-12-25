@@ -27,6 +27,9 @@ OPTIONS = [[], ["-O"], ["-O", "--target", WASM]]
 TESTS = ["tests/run*/*.rs", "tests/core/*.rs", "tests/panic/*.rs", "tests/realstd/*.rs", "tests/reject*/*.rs"]
 # How many seconds one compilation of a test may take, and one of core/.
 SECONDS, SECONDS_CORE = 60, 600
+# The same in CPU seconds for the compilation of a test. The library has no such limit: derust-debug is slow code, and needs 12 s for core alone on a fast machine.
+CPU_SECONDS = 20
+LIMITED = ["sh", "-c", f'ulimit -t {CPU_SECONDS}; exec "$@"', "sh"]
 SHOWN = 10
 PARTS = 16
 NAMES = ["derust-debug", "derust-O"]
@@ -54,7 +57,7 @@ def flags(file):
 
 def compile_test(compiler, cache, file, options, output):
     """What COMPILER makes of a test: how it ended, what it said and the bytes of the program."""
-    command = [compiler, *flags(file), *options, "-j", "2", file, "-o", output]
+    command = [*LIMITED, compiler, *flags(file), *options, "-j", "2", file, "-o", output]
     try:
         done = subprocess.run(command, cwd=ROOT, env=dict(os.environ, DERUST_CACHE=cache), capture_output=True, text=True, errors="replace", timeout=SECONDS)
     except subprocess.TimeoutExpired:
@@ -68,8 +71,13 @@ def compile_test(compiler, cache, file, options, output):
 
 
 def make_library(compiler, cache):
-    """The images of the library, which all other compilations read, so that none has to wait for them. They are not compared: no two are the same."""
-    subprocess.run([compiler, "--make-std", HOST, WASM], env=dict(os.environ, DERUST_CACHE=cache), capture_output=True, timeout=SECONDS_CORE)
+    """The images of the library, which all other compilations read, so that none has to wait for them: what went wrong, or None. They are not compared: no two are the same."""
+    command = [compiler, "--make-std", HOST, WASM]
+    try:
+        done = subprocess.run(command, env=dict(os.environ, DERUST_CACHE=cache), capture_output=True, text=True, errors="replace", timeout=SECONDS_CORE)
+    except subprocess.TimeoutExpired:
+        return f"takes more than {SECONDS_CORE} s for the library"
+    return f"cannot make the library, ends with {done.returncode}: {done.stderr[-1000:]}" if done.returncode else None
 
 
 def difference(expected, found):
@@ -115,15 +123,18 @@ def main():
 
         def outputs(who, number):
             work = lambda job: compile_test(who, f"{folder}/cache{number}", *job[1], f"{folder}/{number}-{job[0]}")
-            make_library(who, f"{folder}/cache{number}")
+            fault = make_library(who, f"{folder}/cache{number}")
+            if fault:
+                bad.append(f"BAD {['COMPILER', *NAMES][number]}: {fault}")
+                return None
             return list(pool.map(work, enumerate(jobs)))
 
-        expected = outputs(compiler, 0)
         bad = ["BAD: derust cannot compile core/"] * made.count(None)
+        expected = outputs(compiler, 0)
         for name, number, who in zip(NAMES, (1, 2), made):
-            if who is None:
+            if who is None or expected is None:
                 continue
-            for (file, options), a, b in zip(jobs, expected, outputs(who, number)):
+            for (file, options), a, b in zip(jobs, expected, outputs(who, number) or []):
                 fault = difference(a, b)
                 if fault:
                     bad.append(f"BAD {name}: {file} {' '.join(options)}: {fault}")

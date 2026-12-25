@@ -1263,7 +1263,7 @@ impl Vm<'_> {
                     (tmp[pc], second) = (r[0], r[1]);
                 }
                 op::RET2 => tmp[pc] = second,
-                op::TRAP => self.bad("evaluation panicked"),
+                op::TRAP => self.bad(if i.x == 2 { "constructing invalid value: encountered a value of an uninhabited type" } else { "evaluation panicked" }),
                 _ => self.bad("unsupported operation in constant"),
             }
             pc += 1;

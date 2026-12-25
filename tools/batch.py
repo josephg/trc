@@ -24,6 +24,7 @@ Nothing here deletes files, pushes, or changes a branch other than the batch, `m
 What happened is written to target/batch/log.txt, the state is in target/batch/state.json.
 """
 import argparse
+import glob
 import json
 import os
 import re
@@ -494,11 +495,24 @@ def show_first_failure(path):
 
 # ---- land ----
 
+def accepted_as_worse(batch):
+    """The tests of rustc that got worse in the branches of this batch, each with a reason: see `ready.py check --accept-worse`."""
+    names = set()
+    for path in glob.glob(os.path.join(STATE_DIR, "ready", "*.json")):
+        with open(path) as f:
+            entry = json.load(f)
+        merged = subprocess.run(["git", "merge-base", "--is-ancestor", entry["commit"], batch.commit], cwd=ROOT).returncode == 0
+        if merged and entry["worse"]:
+            names.update(re.findall(r"^  (\S+): ", entry["worse"], re.M))
+    return names
+
+
 def land(args):
     batch = chosen_batch(args)
     if not batch.passed():
         raise Failed(f"batch {batch.number}: {batch.commit} has not passed the check")
-    lost = lost_tests(batch)
+    known = accepted_as_worse(batch)
+    lost = [x for x in lost_tests(batch) if x.split(": ")[0] not in known]
     if len(lost) > args.accept_worse:
         raise Failed(f"{len(lost)} tests of rustc got worse, {args.accept_worse} were expected; if that is right: --accept-worse {len(lost)}\n  "
                      + "\n  ".join(lost[:20]))
