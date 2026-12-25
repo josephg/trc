@@ -3491,7 +3491,7 @@ impl<'g> Fx<'g> {
         // The same type: only a pointer is lent on.
         if want == NONE || want == e.ty() && (mods(want) == 0 || self.tl.pend.is_none()) { return e; }
         if self.sh(e.ty()) == t::NEVER && self.sh(want) != t::NEVER { self.tl_ends(t::NEVER); }
-        if self.tl.pend.is_some() { self.tl_coerce(want); }
+        if self.tl.pend.is_some() || mods(self.sh(want)) != 0 && self.tl.nodes.get(self.tl.val as usize).is_some_and(|n| n.ty == e.ty()) { self.tl_coerce(want); }
         let none = self.tl.pend.is_none();
         let co = std::mem::replace(&mut self.tl.co, true);
         let was = self.tl.pend;

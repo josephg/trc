@@ -351,7 +351,7 @@ impl Maker<'_, '_> {
             if self.nodes[n as usize].el == El::Deref && (self.ty(up) == NONE || mods(self.ty(up)) != 0) { return false; }
             n = up;
         }
-        matches!(self.nodes[n as usize].el, El::Var(_) | El::Value) || self.nodes[n as usize].way & BRIEF != 0
+        matches!(self.nodes[n as usize].el, El::Var(_) | El::Value) && !self.fx.tl.forever.contains(&n) || self.nodes[n as usize].way & BRIEF != 0
     }
     /// Is there a closure or a parameter in the type of the place, in which borrows may be?
     fn open(&self, n: u32) -> bool { n != NONE && self.fx.tl.clos != 0 && self.about(self.ty(n)) & OPEN != 0 }

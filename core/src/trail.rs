@@ -185,6 +185,8 @@ pub struct Trail {
     pub rests: Vec<u32>,
     /// Variables of `super let`: they do not end with their block.
     pub kept: Vec<u32>,
+    /// Constants that a pattern takes apart: a pointer to one lives for ever.
+    pub forever: Vec<u32>,
     /// Values without a name to which a pointer was made, and which end with their statement.
     pub brief: Vec<u32>,
     /// Places of an own `Index`, and from which event to which its index is read.
@@ -247,6 +249,7 @@ impl Trail {
         self.ranges.clear();
         self.rests.clear();
         self.kept.clear();
+        self.forever.clear();
         self.brief.clear();
         self.longer.clear();
         self.rest = NONE;
@@ -879,6 +882,7 @@ impl Fx<'_> {
             None => {
                 let n = self.tl.root(El::Value, ty);
                 self.tl.give(n);
+                if !param && self.lasting(st, false) { self.tl.forever.push(n); }
                 (st, n)
             }
         };

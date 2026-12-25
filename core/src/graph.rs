@@ -352,7 +352,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     fn leaves(&mut self, tk: u32, n: usize, all: bool) {
         if !self.notes { return; }
         if all { for i in (0..self.brief.len()).rev() { let x = self.brief[i]; self.push(tk, Do::Dead, x); } }
-        for i in (n..self.scope.len()).rev() { let x = self.scope[i]; if all || !self.fx.tl.kept.contains(&x) { self.push(tk, Do::Dead, x); } }
+        for i in (n..self.scope.len()).rev() { let x = self.scope[i]; if (all || !self.fx.tl.kept.contains(&x)) && !self.fx.tl.forever.contains(&x) { self.push(tk, Do::Dead, x); } }
     }
     /// The values number `from` to `to` of `Trail::brief` end, the last one first.
     fn brief_ends(&mut self, tk: u32, from: u32, to: u32) {

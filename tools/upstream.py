@@ -82,6 +82,7 @@ def flags(t):
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
+        elif x == '-Zpolonius=legacy': t.skip = 'the first Polonius'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x) or x == '-Cpanic=unwind' and unwinds(): out.append(x)
         elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
         elif not FLAG_OK.fullmatch(x): t.skip = 'flag ' + re.split('[=: ]', x)[0]
