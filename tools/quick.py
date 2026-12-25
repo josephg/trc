@@ -124,6 +124,7 @@ def all_steps(setup, changed):
     all_programs = [f for f in files(*directories) if not OTHER_SYSTEMS.match(f)]
     changed_programs = [f for f in changed if not OTHER_SYSTEMS.match(f)]
     programs = shlex.join(sample(all_programs, changed_programs, ("tests/run", "tests/core")))
+    for_linux = shlex.join(files("tests/run_linux/*.rs"))
     # All of them: what makes one wrong program pass seldom shows in a sample.
     rejected = shlex.join(files("tests/reject*/*.rs"))
     cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
@@ -133,8 +134,8 @@ def all_steps(setup, changed):
 
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
-        for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
-            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs}", {"FLAGS": options}))
+        for target, short, more in [(LINUX, "linux", for_linux), (WASM, "wasm", "")]:
+            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs} {more}", {"FLAGS": options}))
     # Without the places of panics, which on wasm are in globals. One reads them.
     quiet = shlex.join(f for f in shlex.split(programs) if f != "tests/run_bugs/derive_track.rs")
     steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))
@@ -149,7 +150,7 @@ def all_steps(setup, changed):
         steps.append((f"precompiled-{name}", f"tools/precompiled.py -j 4 {compiler} {programs} -- {options}", {}))
     for target in setup.shell(f"{compiler} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
-    steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)}", {}))
+    steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)} {for_linux}", {}))
     steps.append(("lists", "python3 tools/check.py --faults", {}))
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
