@@ -3451,7 +3451,8 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn coerce_said(&mut self, e: E, want: Ty) -> E {
-        if want == NONE || want == e.ty() && self.tl.pend.is_none() { return self.coerce0(e, want); }
+        // The same type: only a pointer is lent on.
+        if want == NONE || want == e.ty() && (mods(want) == 0 || self.tl.pend.is_none()) { return e; }
         if self.sh(e.ty()) == t::NEVER && self.sh(want) != t::NEVER { self.tl_ends(t::NEVER); }
         if self.tl.pend.is_some() { self.tl_coerce(want); }
         let none = self.tl.pend.is_none();
@@ -4111,6 +4112,7 @@ impl<'g> Fx<'g> {
                     let q = self.p;
                     let e = self.promoted(iw);
                     let e = if iw != NONE && self.g.tok(q) & 63 == k::LC { self.block_tail(iw, e) } else { e };
+                    // What is promoted is no loan of a place that ends.
                     let n = self.tl.here();
                     if self.tl_on { self.tl.lent(trail::K::Ref, amp); }
                     let r = E::new(self.ptr_to(self.sh(e.ty()), REF), self.addr_of(e));
@@ -4123,7 +4125,7 @@ impl<'g> Fx<'g> {
                 let e = self.unary::<DR>(iw, ND);
                 let e = if iw != NONE && !raw && matches!(self.g.tok(q), t if t & 63 == k::LC || t == kw(s::MATCH) || t == kw(s::IF) || t == kw(s::UNSAFE)) { self.block_tail(iw, e) } else { e };
                 let e = if self.sh(e.ty()) == t::NEVER && self.yields(q) { let v = self.newvar(false); self.coerce(e, v) } else { e };
-                let n = self.tl.here();
+                let n = if self.tl_on && !raw { self.tl_placed(e.ty()) } else { NONE };
                 if self.tl_on { self.tl_val(e); if self.sh(e.ty()) == t::NEVER { self.tl_ends(t::NEVER); } self.tl.lent(if m { trail::K::Mut } else if raw { trail::K::Look } else { trail::K::Ref }, amp); }
                 if DR { self.d.extm = ext; }
                 if raw && !self.raw_place(q) { fail(q, "cannot take address of a temporary"); }
@@ -7952,6 +7954,7 @@ impl<'g> Fx<'g> {
         if self.lf == 2 && fun.has_self && g.tok(fun.sig + 1) == k::AND { self.lf = 0; }
         if fun.gt != 0 || fun.anon || self.t() == kw(s::WHERE) { self.fn_bounds(f, &out[base..]); }
         fun.forever = self.forever;
+        fun.still = self.lf == 0 && fun.np == 0 && fun.opaques == 0 && !self.forever && out[base..].iter().chain([&fun.ret]).all(|t| *t < t::NPRIM || g.life_slots(*t) == 0);
         if self.lf != 0 || fun.anon || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) && (fun.gt == 0 || g.tok((fun.gt & !GC) + 1) & 63 == k::LIFE) { g.note_life(2, f); }
     }
     /// `...` at the cursor, which must be the last parameter.

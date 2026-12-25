@@ -261,7 +261,7 @@ impl Trail {
         let Some(p) = self.pend.take() else { return };
         let was = std::mem::replace(&mut self.val, NONE);
         self.put(k, 0, p.tk, p.node, p.ty);
-        if k == Set && was != NONE { self.put(Give, 0, p.tk, p.node, was); }
+        if k == Set && was != NONE && self.carries(was) { self.put(Give, 0, p.tk, p.node, was); }
         if k == Use { (self.val, self.val_tk) = (p.node, p.tk); }
     }
     /// The operand is an argument of a call.
@@ -280,8 +280,10 @@ impl Trail {
     pub fn give(&mut self, to: u32) {
         self.flush();
         let (from, tk) = (std::mem::replace(&mut self.val, NONE), self.val_tk);
-        if from != NONE && from != to { self.put(Give, 0, tk, to, from); }
+        if from != NONE && from != to && self.carries(from) { self.put(Give, 0, tk, to, from); }
     }
+    /// Can a lifetime be in it? Not in a number.
+    fn carries(&self, n: u32) -> bool { self.nodes[n as usize].ty >= t::NPRIM }
     /// The type at `q` was written for the place `n`. 0: none was, or it names no lifetimes.
     pub fn told(&mut self, n: u32, q: u32) { if q != 0 { self.put(Told, 0, q, n, q); } }
     /// A pointer of type `ty` to the place `n` is made at `tk`.
@@ -596,10 +598,25 @@ impl Fx<'_> {
     /// It is done, and of this type.
     #[inline]
     pub(super) fn tl_done(&mut self, whole: u32, tk: u32, ty: Ty) { if self.tl_on && whole != NONE { self.tl.nodes[whole as usize].ty = ty; self.tl.flush(); self.tl.made(whole, tk); } }
+    /// The place that the operand is in, or its value: a pointer to it is made. One without lifetimes that nobody has given a place gets it here.
+    pub(super) fn tl_placed(&mut self, ty: Ty) -> u32 {
+        let n = self.tl.here();
+        if n != NONE { return n; }
+        let ty = self.sh(ty);
+        // Else something would be missing in what is known of them.
+        if self.life_slots(ty) != 0 { return NONE; }
+        self.tl.root(El::Temp, ty)
+    }
     /// The arguments of the call of `f` are read, in `given` from `from` on, whose types are at `gv`; its result is of type `ret`.
     #[cold]
     #[inline(never)]
     pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty) {
+        // No lifetime and no loan goes through it.
+        if f != NONE as usize && self.g.fns[f].still {
+            self.tl.given.truncate(from);
+            self.tl.flush();
+            return self.tl.val = NONE;
+        }
         let to = self.tl.root(El::Temp, ret);
         let tl = &mut *self.tl;
         let at = tl.args.len() as u32;
