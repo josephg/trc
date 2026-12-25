@@ -394,7 +394,7 @@ impl Fx<'_> {
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
             let x = self.g.adts[a as usize];
-            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let (v, ty) = self.disc_at(from, p, o); return self.cast(E::new(ty, S(v)), to); }
+            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); if let Some(w) = self.wide_disc(from) { return self.wcast(E::new(w, V::M(p, o)), w, to); } let (v, ty) = self.disc_at(from, p, o); return self.cast(E::new(ty, S(v)), to); }
         }
         if self.lnt.is_some() && is_int(to) && matches!(self.lk_any(from), Lt::FnDef(..)) { self.advise_cast(); }
         let e = self.decay(e);
@@ -471,6 +471,7 @@ impl Fx<'_> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ps = self.elems(ps);
+        if c && !self.is_win(ty) { self.c_vectors(&ps, ret, tk, true); }
         let h = self.hints.len();
         if want != NONE { self.expect_val(&ps, ret, want); }
         self.args_from(&ps, h);

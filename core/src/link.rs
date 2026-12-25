@@ -155,13 +155,13 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     ext.retain(|&f| { let l = left.contains(&f); if l { g.fns.at(f as usize).import = 0; } !l });
     g.cells.lock().unwrap().retain(|c| !left.contains(&(1 << 30 | c.0)));
 }
-/// The first of the instances in `want` that `main`, a static or an exported fn gets to.
+/// The first of the instances and fns in `want` that `main`, a static or an exported fn gets to.
 #[cold]
 pub fn needed<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, want: &[u32]) -> Option<u32> {
     let mut todo = g.roots();
     todo.extend((g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|k| k.kind != 0 && k.obj != 0).map(|k| 1 << 30 | k.obj));
     let mut found = None;
-    visit(g, cgs, o, fnpos, &o.fnobjs, todo, &mut |t| { if t >> 30 == 0 && t & RINST != 0 && want.contains(&(t & !RINST)) { found = Some(t & !RINST); } (found.is_some(), true) });
+    visit(g, cgs, o, fnpos, &o.fnobjs, todo, &mut |t| { if t >> 30 == 0 && want.contains(&t) { found = Some(t); } (found.is_some(), true) });
     found
 }
 /// Goes through all that is reached from `todo`, as relocations name it. `see` gets each object, instance and fn without a body; it says whether that is enough, and whether an object that stands for code counts as that.
@@ -189,6 +189,7 @@ fn visit<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: 
                     if std::mem::replace(&mut fns[x as usize], true) { continue; }
                     let f = &g.fns[x as usize];
                     if f.body == 0 { if f.import & OWN != 0 { todo.push(f.import & !OWN); } else if see(x).0 { return; } continue; }
+                    if see(x).0 { return; }
                     let (b, from) = fnpos[x as usize];
                     if b == LATE { todo.push(RINST | from); continue; }
                     let b = &o.all[b as usize];

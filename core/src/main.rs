@@ -489,7 +489,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             if let Some(k) = &better { depends(k.lib); if *DUMP { k.dump(g, "better"); } }
                             c.func(g, better.as_ref().unwrap_or(&b), ins.f == *g.main);
                         });
-                        let e = match e { Err(e) if ceval::ran() && !g.old.making && *g.main != u32::MAX && ins.f >= NBF && stub(g, ins, &mut c, &mut r) => { let mut e = e; g.blame(&mut e); g.unsure.lock().unwrap().push((i as u32, e)); inl = None; fx = None; Ok(()) } e => e };
+                        let e = match e { Err(e) if ceval::ran() && !g.old.making && *g.main != u32::MAX && ins.f >= NBF && stub(g, ins, &mut c, &mut r) => { let mut e = e; g.blame(&mut e); g.unsure.lock().unwrap().push((glob::RINST | i as u32, e)); inl = None; fx = None; Ok(()) } e => e };
                         if let Err(mut e) = e { r.f1 = u32::MAX; fx = None; if e.tok == 0 { e.tok = g.ftok(ins.f); } g.blame(&mut e); errs.lock().unwrap().push(e); }
                         (r.end, r.r1, r.u1, r.p1, r.fit) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count(), c.need());
                         out.set(i, r);
@@ -2538,9 +2538,21 @@ fn discs(g: &G, a: &Adt) {
     let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
     if a.repr & attr::C != 0 && a.repr >> attr::INT != 0 && vs.iter().all(|v| v.kind == 2) { fail(attr::attr_of(g, a.tok - 1, "repr"), "conflicting representation hints"); }
     if vs.iter().all(|v| v.tok == 0) { return; }
+    if vs[0].state == 3 { return wide_discs(g, a); }
     let mut l: Vec<(i64, u32)> = vs.iter().map(|v| (v.disc, v.tok)).collect();
     l.sort_unstable();
     for w in l.windows(2) { if w[0].0 == w[1].0 { fail(a.tok - 1, format!("discriminant value `{}` assigned more than once", w[0].0)); } }
+}
+/// The same for discriminants of 128 bits, which must also differ in what tells them apart.
+#[cold]
+fn wide_discs(g: &G, a: &Adt) {
+    let mut l: Vec<(i64, i128)> = (a.variants..a.variants + a.nvariants).map(|v| (g.disc(v as usize), g.disc128(v as usize))).collect();
+    l.sort_unstable();
+    for w in l.windows(2) {
+        let d = w[0].1;
+        if d == w[1].1 { let d = if a.repr >> attr::INT == t::U128 { (d as u128).to_string() } else { d.to_string() }; fail(a.tok - 1, format!("discriminant value `{d}` assigned more than once")); }
+        if w[0].0 == w[1].0 { fail(a.tok - 1, "unsupported: these discriminants of 128 bits, two of which look the same to us"); }
+    }
 }
 
 /// Resolves impl headers, field types, discriminants, signatures and constants.

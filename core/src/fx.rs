@@ -2095,7 +2095,7 @@ impl<'g> Fx<'g> {
             if left.is_empty() { return Pick::Builtin; }
             if left != [(tr, self.norm(args, false))] { return Pick::Maybe; }
         }
-        if depth > 128 || self.fuel == 0 { let a = self.norm(args, false); self.err(format!("overflow evaluating the requirement `{}`", g.brname(tr, a))); }
+        if depth > g.deep() || self.fuel == 0 { let a = self.norm(args, false); self.err(format!("overflow evaluating the requirement `{}`", g.brname(tr, a))); }
         self.fuel -= 1;
         // A goal that comes up again while it is being tried says nothing new.
         if let Some(k) = self.goals.iter().position(|x| x.0 == tr && if args & LOCAL == 0 { x.1 == args } else { self.alike(x.1, args, &mut vec![]) }) {
@@ -2923,7 +2923,7 @@ impl<'g> Fx<'g> {
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); if self.marking { let n = self.g.tok(self.p - 1) >> 6; self.slot(n); } } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im | self.impls & opaque::MET; self.binds.push((n, t, own, 0)); } else if self.binds.len() != nb { self.err("generic arguments must come before the first constraint") } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
+            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.life(); if self.marking { let n = self.g.tok(self.p - 1) >> 6; self.slot(n); } } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); self.eat(k::PATH); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3 | opaque::ALI; let t = self.ty_unsized(); self.impls = im | self.impls & opaque::MET; self.binds.push((n, t, own, 0)); } else if self.binds.len() != nb { self.err("generic arguments must come before the first constraint") } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { (self.argat, self.argin) = (self.p, (of, l.len())); let t = self.ty_unsized(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -4958,8 +4958,21 @@ impl<'g> Fx<'g> {
     }
     /// Gets a call of the C fn `fun` ready, for which a pointer of two words is a struct. Returns 2 if the result is one.
     #[inline(never)]
+    pub(super) fn is_win(&self, t: Ty) -> bool { if let Lt::FnPtr(l, _) = self.lk_any(t) { self.g.win_abi(marks(&self.elems(l)).1 as usize) } else { false } }
+    /// An error if the program gets to this fn: there is a vector in what goes to or from C for which it does not have the feature.
+    pub(super) fn c_vectors(&self, l: &[Ty], ret: Ty, tok: u32, call: bool) {
+        let g = self.g;
+        let near = |t: &Ty| mods(*t) == 0 && *t >= t::NPRIM && *t & LOCAL == 0 && matches!(g.tys[*t as usize], Tk::Struct(_));
+        if g.target.arch != crate::target::Arch::X64 || !(near(&ret) || l.iter().any(near)) || self.cur == u32::MAX || g.fns[self.cur as usize].np != 0 || g.in_lib(self.module) { return; }
+        let Some((t, n)) = crate::cabi::lacking(g, l, ret, self.cur) else { return };
+        let msg = format!("this function {} requires the `{n}` target feature, which is not enabled{}: `{}` is passed in a vector register", if call { "call" } else { "definition" }, if call { " in the caller" } else { "" }, g.tyname(t));
+        let mut e = CompileError { tok, msg, at: None };
+        g.blame(&mut e);
+        g.unsure.lock().unwrap().push((self.cur, e));
+    }
     fn c_fats(&mut self, fun: &Func, base: usize, ret: Ty, gv: u32) -> u32 {
         let l = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        if !fun.win && (ret >= t::NPRIM || l.iter().any(|t| *t >= t::NPRIM)) { self.c_vectors(l, ret, self.p - 1, true); }
         if l.iter().any(|t| *t >= t::STR) {
             let l: Vec<Ty> = l.iter().map(|t| { let t = if fun.np != 0 { self.inst(*t, gv) } else { *t }; self.sh(t) }).collect();
             // What a method of a trait object is called with is looked at where that is known.
@@ -6075,7 +6088,21 @@ impl<'g> Fx<'g> {
     /// The integer type of a kind.
     fn kty(k: u8) -> Ty { (if k & 4 != 0 { t::I8 } else { t::U8 }) + (k & 3) as u32 }
     /// The scalar of kind `k` that tells the variant.
-    fn tag_at(&mut self, k: u8, p: Ref, o: u32) -> Ref { let r = self.load(Self::kty(k), p, o); if k & BOTHW == 0 { return r; } let x = self.load(Self::kty(k), p, o + 8); self.bin(op::OR, Self::kty(k), r, x) }
+    fn tag_at(&mut self, k: u8, p: Ref, o: u32) -> Ref {
+        let u = Self::kty(k);
+        let r = self.load(u, p, o);
+        if k & (BOTHW | MIXW) == 0 { return r; }
+        let x = self.load(u, p, o + 8);
+        if k & BOTHW != 0 { return self.bin(op::OR, u, r, x); }
+        // See `mixed`.
+        let (r, n) = (self.bin(op::XOR, u, r, x), self.imm(7));
+        let x = self.bin(op::ROR, u, x, n);
+        let (r, n) = (self.bin(op::XOR, u, r, x), self.imm(12));
+        let x = self.bin(op::SHR, u, x, n);
+        self.bin(op::XOR, u, r, x)
+    }
+    /// The type of the discriminant of an enum, if that has 128 bits: it is at the beginning.
+    pub(super) fn wide_disc(&self, ty: Ty) -> Option<Ty> { let r = self.g.adts[self.adt_of(ty)? as usize].repr >> crate::attr::INT; wide::is_wide(r).then_some(r) }
     /// Is the enum of type `ty` at `p` + `o` of variant `x`?
     pub(super) fn has(&mut self, ty: Ty, p: Ref, o: u32, x: u32) -> Ref {
         let t = self.norm(ty, false);
@@ -6095,7 +6122,7 @@ impl<'g> Fx<'g> {
         self.bin(if yes { op::LT } else { op::GE }, tt, r, n)
     }
     /// As what discriminants are compared once they have 64 bits, for the enum of variant `x`.
-    fn discty(&self, x: u32) -> Ty { let r = self.g.adts[self.g.variants[x as usize].adt as usize].repr >> crate::attr::INT; if r == t::U8 + 3 || r == t::USIZE { t::U8 + 3 } else { t::I8 + 3 } }
+    fn discty(&self, x: u32) -> Ty { let r = self.g.adts[self.g.variants[x as usize].adt as usize].repr >> crate::attr::INT; if r == t::U8 + 3 || r == t::USIZE || wide::is_wide(r) { t::U8 + 3 } else { t::I8 + 3 } }
     /// The discriminant of the enum of type `ty` at `p` + `o`, and the type it has here.
     pub(super) fn disc_at(&mut self, ty: Ty, p: Ref, o: u32) -> (Ref, Ty) {
         let t = self.norm(ty, false);
@@ -6104,7 +6131,7 @@ impl<'g> Fx<'g> {
         if !self.incl && self.conc(t) {
             let e = self.g.enc(t);
             if e.one != NONE { return (self.imm(self.g.disc((v0 + e.one) as usize)), self.discty(v0)); }
-            if e.big == NONE { let tt = Self::kty(e.kind); return (self.load(tt, p, o + e.off), tt); }
+            if e.big == NONE { let tt = Self::kty(e.kind); return (self.tag_at(e.kind, p, o + e.off), tt); }
         }
         let q = self.addr(p, o);
         (self.e1(op::DISC, t, q, 0), self.discty(v0))
@@ -6120,7 +6147,7 @@ impl<'g> Fx<'g> {
         }
         let Some((o, k, v, wide)) = self.g.says(t, v) else { return };
         let c = self.imm(v); self.store(Self::kty(k), ds.p, ds.off + o, c);
-        if wide { let c = self.imm(v >> 63); self.store(t::I8 + 3, ds.p, ds.off + o + 8, c); }
+        if let Some(v) = wide { let c = self.imm(v); self.store(t::I8 + 3, ds.p, ds.off + o + 8, c); }
     }
     /// `builtin # type_ascribe(e, T)`, what `type_ascribe!` stands for: `e`, also as a place, whose type has to be `T`.
     #[cold]
@@ -6219,6 +6246,7 @@ impl<'g> Fx<'g> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
+        if self.cmode && dk(x) == d::VARIANT { let a = self.g.adts[self.g.variants[di(x)].adt as usize]; if self.g.variants.slice(a.variants as usize, a.nvariants as usize).iter().any(|v| v.state == 1) { fail(tk, format!("cycle detected when evaluating the discriminants of `{}`: a value of it needs its layout", self.g.name(a.name))); } }
         if self.is_cenum(ty) {
             while self.p < end && self.t() == k::HASH { self.elem(); }
             if self.p != end { let m = format!("no such field on `{}`", self.g.tyname(ty)); self.err(m); }
@@ -7822,7 +7850,7 @@ impl<'g> Fx<'g> {
     pub fn ty(&mut self) -> Ty { let q = self.p; let t = self.ty_unsized(); self.with_size(t, q) }
     /// `t`, which was read at `q`, if it has a size.
     #[inline]
-    fn with_size(&mut self, t: Ty, q: u32) -> Ty { if t >= t::STR && mods(t) == 0 && self.lacking(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { fail(q, format!("recursive type `{}` has infinite size", self.tn(t))); } t }
+    fn with_size(&mut self, t: Ty, q: u32) -> Ty { if t >= t::STR && mods(t) == 0 && self.lacking(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { let at = self.g.adt(t).map_or(q, |a| crate::attr::head_of(self.g, a.tok - 1)); fail(at, format!("cycle detected when computing layout of `{}`", self.tn(t))); } t }
     /// In a signature: does a `where` there or of the impl say `args: tr`, though it is wrong?
     #[cold]
     fn granted(&mut self, tr: u32, args: Ty) -> bool {
@@ -8226,6 +8254,7 @@ impl<'g> Fx<'g> {
         if g.unwinds && fun.cabi && !fun.derived() { self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] { crate::unwind::kind::DROP } else if !g.lets_out(fun.sig) && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module) { crate::unwind::kind::ABORT } else { 0 }; }
         // It is read if it says what an opaque type is.
         if fun.nb != 0 && fun.opaques == 0 && !fun.derived() && self.vain(fun) { self.b.ret = t::UNIT; self.p = fun.body; self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; return self.finish(); }
+        if fun.cabi && !fun.win && !fun.derived() { self.c_vectors(ptys, fret, fun.sig - 1, false); }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
         if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); if *g.testing { self.tests(&l); } else if *g.procmac { self.macros(&l); } else { self.start(&l); } } else if fun.import == 5 { self.ret_(Self::unit()); } else if fun.import >= 6 && fun.sig == fun.body { self.galloc_body(fun.import - 6, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }

@@ -110,8 +110,8 @@ impl G {
             let mut l = blank(size);
             for f in fields.iter().filter(|f| f.0 == v) { l = put(l, f.2, self.field_off(t, f.1) as usize)?; }
             if v != NONE { if let Some((o, k, x, wide)) = self.says(t, v) {
-                let n = if wide { 16 } else { 1usize << (k & 3) };
-                for w in &mut l { for i in 0..n { w[o as usize + i] = B::Set(one((x >> (i.min(7) * 8)) as u8), false); } }
+                let n = if wide.is_some() { 16 } else { 1usize << (k & 3) };
+                for w in &mut l { for i in 0..n { w[o as usize + i] = B::Set(one((if i < 8 { x } else { wide.unwrap() } >> (i % 8 * 8)) as u8), false); } }
             } }
             all.extend(l);
             if all.len() > MOST { return None; }

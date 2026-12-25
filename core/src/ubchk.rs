@@ -113,7 +113,7 @@ impl Fx<'_> {
         let z = self.imm(0);
         if lx.un { if !self.conc(from) || !g.lx(from).un { self.chk(op::CHKIDX, z, z, pn::ENUM); } return e; }
         let enc = lx.enc;
-        if enc.one != NONE || g.layout(to).size == 0 { return e; }
+        if enc.one != NONE || enc.kind & MIXW != 0 || g.layout(to).size == 0 { return e; }
         let lg = enc.kind & 3;
         // The runs of values that it may have.
         let all = u64::MAX >> (64 - (8 << lg));
