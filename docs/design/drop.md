@@ -43,6 +43,20 @@ From rustc, by experiment; `tools/dropfuzz.py` checks it.
 - Bindings of a pattern move only when all of it has matched, guard included (`Drops::pend`). Alternatives inside a pattern remember which one matched.
 - Parameters: the bindings of a pattern, then the rest of that parameter, last parameter first.
 
+## Large fns
+A drop per value and way out grows with the square of the size of a fn, and so did the lists of what a panic finds due at each call. Four things keep that near linear; `tools/growth.py` watches.
+- *Common ends* (`tails.rs`, `share_ends`, after `elab`): `exit_far` notes each `return`, `?` or `break` with drops as an `Out` and leaves a `NOP` before each drop, except in the first. If the last drops and the jump or `RET`
+  of one are those of one of the next four, it jumps into that one: the `NOP` there becomes a label. Always forward, never into a loop, and only with the same values due at each drop for a panic. Not in constants and coroutines.
+- *The far chain* (`Body::far`): with more than 32 values due, a `return` puts its result away and jumps to a chain at the end of the body that drops everything there is, the last value first, each behind a label. It enters where its newest value is.
+  `elab` gives values that are not there on every way a flag, as anywhere.
+- *Nodes are used again* (`Chain`): the nodes above what an exit has dropped come back for the calls after it.
+- *Flags for a panic*: `elab` gives a call a chain without what has been moved. If a value far down is gone, all above it is written anew. After 2048 + 8 per event such entries, what is moved anywhere in the body is told by its flag from then on.
+  Only in bodies with more than 32 paths, whose state then has a third bit per path: "its flag says nothing", so before the first `INITP` and after a `DROP`; the exact state counts there (`tests/realstd/moved_unwind_flags.rs`).
+  Such a value is dropped part by part. If a destructor panics in that, the program aborts as with rustc, but without dropping the other parts first.
+
+2,000 times `let v = g()?;` with a `String` each was rejected before ("this much code with unwinding").
+The ways for large fns are hardly seen in tests. To check a change, build a compiler with `MANY` 1, `FEW` 0 and `budget` 0, and let `dropfuzz.py` run with it.
+
 ## Closures
 Path 0 of a closure's body is what it captured by value; the captured places hang below it. At each exit the body has a `DROP` of all that. When the kind is
 known, it stays only in a closure that is no more than `FnOnce`. Any other is dropped by who called it by value (`DF_ONCE`): in a generic fn only

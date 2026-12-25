@@ -174,6 +174,8 @@ pub struct Maker<'a, 'g> {
     pub look: loans::Look,
     /// Does a pattern name elements of an array?
     parts: bool,
+    /// Does a place ask for `'static`?
+    pub asks: bool,
     /// Errors that depend on nothing that comes before them: where and what.
     pub early: Vec<(u32, String)>,
     /// What `straight.rs` works with.
@@ -196,7 +198,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![], brief: vec![] };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, asks: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![], brief: vec![] };
         m.types();
         m.notes = m.fx.tl.clos != 0;
         m
@@ -243,6 +245,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             let x = self.nodes[i];
             let ty = if x.ty != NONE { self.full(x.ty) } else if x.par == NONE { NONE } else { self.type_in(x) };
             self.nodes[i].ty = ty;
+            if !self.asks { self.asks = self.place_asks(&x, ty); }
             self.nodes[i].way = if x.par == NONE { if matches!(x.el, El::Static | El::Frozen(_)) { 0 } else { MINE } } else { self.way(x) };
             self.parts |= matches!(x.el, El::At(_) | El::Rest(_));
         }

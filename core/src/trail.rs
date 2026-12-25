@@ -274,7 +274,7 @@ impl Trail {
         let Some(p) = self.pend.take() else { return };
         let was = std::mem::replace(&mut self.val, NONE);
         self.put(k, 0, p.tk, p.node, p.ty);
-        if k == Set && was != NONE { self.put(Give, 0, p.tk, p.node, was); }
+        if k == Set && was != NONE && self.carries(was) { self.put(Give, 0, p.tk, p.node, was); }
         if k == Use { (self.val, self.val_tk) = (p.node, p.tk); }
     }
     /// The operand is an argument of a call.
@@ -293,7 +293,7 @@ impl Trail {
     pub fn give(&mut self, to: u32) {
         self.flush();
         let (from, tk) = (std::mem::replace(&mut self.val, NONE), self.val_tk);
-        if from != NONE && from != to { self.put(Give, 0, tk, to, from); }
+        if from != NONE && from != to && self.carries(from) { self.put(Give, 0, tk, to, from); }
     }
     /// The variables among the places from `n` on do not end with their block.
     pub fn keep(&mut self, n: u32) { for i in n..self.nodes.len() as u32 { if matches!(self.nodes[i as usize].el, El::Var(_)) { self.kept.push(i); } } }
@@ -313,6 +313,8 @@ impl Trail {
         if n > *from { self.put(Dead, 1, tk, *from, n); }
         *from = n;
     }
+    /// Can a lifetime be in it? Not in a number.
+    fn carries(&self, n: u32) -> bool { self.nodes[n as usize].ty >= t::NPRIM }
     /// The type at `q` was written for the place `n`. 0: none was, or it names no lifetimes.
     pub fn told(&mut self, n: u32, q: u32) { if q != 0 { self.put(Told, 0, q, n, q); } }
     /// A pointer of type `ty` to the place `n` is made at `tk`.
@@ -581,10 +583,27 @@ impl Fx<'_> {
         let (Some(p), Some((f, gv))) = (self.tl.pend, callee) else { return };
         let t = self.sh(p.ty);
         if mods(t) == 0 || self.der(t).0 != MUTREF { return; }
-        let (g, v) = (self.g, self.sh(pt));
-        let f = &g.fns[f as usize];
+        let f = &self.g.fns[f as usize];
         // The bounds of a tuple struct are asked of its constructor.
-        let (b0, nb) = match self.adt_of(f.self_ty) { Some(a) if f.derived() && f.nb == 0 => { let a = &g.adts[a as usize]; (a.b0, a.nb) } _ => (f.b0, f.nb as u32) };
+        let of = match self.adt_of(f.self_ty) { Some(a) if f.derived() && f.nb == 0 => { let a = &self.g.adts[a as usize]; (a.b0, a.nb) } _ => (f.b0, f.nb as u32) };
+        self.tl_bounds(of, gv, t, pt);
+    }
+    /// The same for the value of a field, in a struct or variant whose type is `ty`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_field_known(&mut self, ty: Ty, pt: Ty) {
+        let Some(p) = self.tl.pend else { return };
+        let t = self.sh(p.ty);
+        if mods(t) == 0 || self.der(t).0 != MUTREF || !self.is_var(pt) { return; }
+        let Some(a) = self.adt_of(ty) else { return };
+        let of = { let a = &self.g.adts[a as usize]; (a.b0, a.nb) };
+        if of.1 == 0 { return; }
+        let gv = self.app_args(ty);
+        self.tl_bounds(of, gv, t, pt);
+    }
+    /// `t`: the type of the operand, a `&mut`; `of`: where the bounds are, and how many.
+    fn tl_bounds(&mut self, (b0, nb): (u32, u32), gv: u32, t: Ty, pt: Ty) {
+        let (g, v) = (self.g, self.sh(pt));
         for b in g.bounds.slice(b0 as usize, nb as usize) {
             if b.tr & BIND != 0 || (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 { continue; }
             let a = self.inst(b.args, gv);
@@ -677,10 +696,25 @@ impl Fx<'_> {
     /// It is done, and of this type.
     #[inline]
     pub(super) fn tl_done(&mut self, whole: u32, tk: u32, ty: Ty) { if self.tl_on && whole != NONE { self.tl.nodes[whole as usize].ty = ty; self.tl.flush(); self.tl.made(whole, tk); } }
+    /// The place that the operand is in, or its value: a pointer to it is made. One without lifetimes that nobody has given a place gets it here.
+    pub(super) fn tl_placed(&mut self, ty: Ty) -> u32 {
+        let n = self.tl.here();
+        if n != NONE { return n; }
+        let ty = self.sh(ty);
+        // Else something would be missing in what is known of them.
+        if self.life_slots(ty) != 0 { return NONE; }
+        self.tl.root(El::Temp, ty)
+    }
     /// The arguments of the call of `f` are read, in `given` from `from` on, whose types are at `gv`; its result is of type `ret`.
     #[cold]
     #[inline(never)]
     pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty) {
+        // No lifetime and no loan goes through it.
+        if f != NONE as usize && self.g.fns[f].still {
+            self.tl.given.truncate(from);
+            self.tl.flush();
+            return self.tl.val = NONE;
+        }
         let to = self.tl.root(El::Temp, ret);
         let tl = &mut *self.tl;
         let at = tl.args.len() as u32;

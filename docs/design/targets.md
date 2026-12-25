@@ -153,6 +153,20 @@ an import from the module that `#[link(wasm_import_module = "..")]` names, or fr
 
 rustc differs: a panic in its wasm ends in a trap, exit code 134, and what stdout still held is lost. We flush and exit with 101.
 
+What keeps programs small (tools/wasmsize.py shows what is in one, also beside another, by fn, by part of the library and by section; `-g` writes the section with the names):
+- wasmtree.rs: what only computes or loads is written where it is used, so that most values never see a local. Operands that something else is computed behind go on the stack early.
+- A branch around a few instructions is an `if`, with `else` where the IR jumps over the other arm; several returns share one end of the frame.
+- wasmlink.rs, `shrink`: numbers of fns and types and addresses take as few bytes as they need; `merge`: with `-O`, instances with the same code are one.
+- Bodies of up to 60 instructions are taken in, not 100 as elsewhere (`WASM`), with `opt-level=s` and `z` 40 if they are marked `#[inline]` and 16 if not. A longer one is taken in if constants decide what it does, as in
+  `atomic_compare_exchange` (`Ir::least`, for all targets).
+- `thread_local!` is an ordinary static (`target_thread_local` for std, as on the other systems).
+
+### Thread locals
+`op::THREAD` is the address of the copy that this thread has of a static with `#[thread_local]`; a body asks for it once, before a loop. What the copies begin with comes first in the data (`link::threads`), and is the
+template that the loader copies for each thread. On Linux and FreeBSD (`PT_TLS`) the copies of the program itself end where `fs:0` points to, so that the linker knows how far each is from there (local exec): `mov r, fs:0; lea r, [r - n]`.
+On macOS each static has a descriptor in `__thread_vars`, whose fn gives the address in x0 and leaves all but x16, x17 and x30 as they are: `threadaddr` saves x0 and x30 itself, so for the registers it is no call.
+Destructors are the affair of std: `__cxa_thread_atexit_impl`, `_tlv_atexit`, on FreeBSD a key, which nobody asks at the end of `main`.
+
 ### C ABI
 `cabi.rs`: `classify` says for a signature where each parameter and the result goes; `c_args`, `c_result`, `c_params` and `c_give` are for the two register machines, `wasm.rs` asks `classify` itself.
 | | arm64 (Apple) | x86-64 (System V) | wasm32 (clang) |

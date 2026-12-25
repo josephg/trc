@@ -168,14 +168,14 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32, pub vis: u32 /* module in which it is visible, `LEAK` */ }
 #[derive(Clone, Copy)]
-pub struct Adt { pub tail: Ty /* `G::tail_type`, in terms of its own parameters: known with the fields */, pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub thin: u8 /* may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner` */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32 /* the same, if there are lifetimes in the list */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
+pub struct Adt { pub tail: Ty /* `G::tail_type`, in terms of its own parameters: known with the fields */, pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub thin: u8 /* may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner` */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32 /* the same, if there are lifetimes in the list */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub forever: bool /* `'static` is in the text of its fields, or an alias with lifetimes: known with these */, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
 pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3; pub const DYN_TAIL: u8 = 4; /// A type of an `extern` block: it has no size, but pointers to it have nothing more.
 pub const THIN_TAIL: u8 = 5;
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */, pub open: bool /* `#[non_exhaustive]` */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub nib: u16 /* of an inherent impl: how many of the bounds are its own */, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub feat: bool /* safe, but with features: a call needs these, or `unsafe` */, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub inl: u8 /* `inline::HINT_` or `NEVER` */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, /** The impl it is in, as `G::impl_at` counts, + 1. */ pub imp: u32, pub forever: bool /* `'static` is in the text of its signature, or an alias with lifetimes */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub nib: u16 /* of an inherent impl: how many of the bounds are its own */, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub feat: bool /* safe, but with features: a call needs these, or `unsafe` */, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub inl: u8 /* `inline::HINT_` or `NEVER` */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, /** The impl it is in, as `G::impl_at` counts, + 1. */ pub imp: u32, pub forever: bool /* `'static` is in the text of its signature, or an alias with lifetimes */, pub still: bool /* no lifetime goes in or out, whatever is given */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// A macro of this crate: its fn, where its attribute is, 1 `proc_macro`, 2 `proc_macro_attribute`, 3 `proc_macro_derive`; its name and helper attributes.
 pub struct MacFn { pub f: u32, pub at: u32, pub kind: u32, pub name: String, pub helpers: Vec<String> }
@@ -1098,7 +1098,7 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l, _) => { let (p, r, m) = self.ptr_sig(l); if m != 0 { return None; } Some((3, self.plist(p), r)) }
+            Tk::FnPtr(l, _) => { let (p, r, m) = self.ptr_sig(l); if m != 0 || self.no_size(r) { return None; } Some((3, self.plist(p), r)) }
             Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari || f.cabi { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, _) if self.clos[c as usize].kind >= CORO => None,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
@@ -2559,10 +2559,23 @@ impl G {
             _ => None,
         }
     }
+    /// A trait of this crate that is not public and of which `t` names an associated type.
+    #[cold]
+    fn private_proj(&self, t: Ty) -> Option<&Trait> {
+        if t == NONE || t & LOCAL != 0 || !self.hasj(t) { return None; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.private_proj(*t));
+        match self.tys[(t & BASE) as usize] {
+            Tk::Proj(i, e) => { let tr = self.atys[i as usize].tr; if tr >= self.base.traits && tr & OPAQUE == 0 && { let t = &self.traits[tr as usize]; self.names.get(t.module, t.name).tvis != 0 } { Some(&self.traits[tr as usize]) } else { self.private_proj(e) } }
+            Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.private_proj(e),
+            _ => None,
+        }
+    }
     /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
     pub fn check_area(&self, tr: u32, args: Ty, ty: Ty, tk: u32) {
         let t = &self.traits[tr as usize];
         if let Some(a) = self.not_pub(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none()) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); } }
+        if self.hasj(ty) { if let Some(x) = self.private_proj(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none() && self.private_proj(*t).is_none()) { fail(tk, format!("private trait `{}` in public interface", self.name(x.name))); } } }
         if self.gp(ty & BASE) & 128 == 0 { return; }
         let v = self.trargs(tr, &args).iter().fold(if tr < NBT { 0 } else { self.names.get(t.module, t.name).tvis }, |v, t| self.area(*t, v));
         if let Some(a) = self.hidden(ty, v) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); }
@@ -2765,7 +2778,7 @@ impl G {
             let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
             let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
             let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
-            self.fns.extend(&[Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, nib: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: true, track: false, anon: false, opaques: 0, imp: 0, forever: false, gives: false, intr: 0, inl: 0, vis: 0 }])
+            self.fns.extend(&[Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, nib: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: true, track: false, anon: false, opaques: 0, imp: 0, forever: false, still: false, gives: false, intr: 0, inl: 0, vis: 0 }])
         })
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.

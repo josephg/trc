@@ -6,9 +6,6 @@ mod __derust_rt {
     extern "C" { fn __trap() -> !; }
     fn __umul(a: u64, b: u64) -> u64 { let r = a.wrapping_mul(b); if (a | b) >> 32 != 0 && a != 0 && r / a != b { unsafe { __trap(); } } r }
     fn __smul(a: i64, b: i64) -> i64 { let r = a.wrapping_mul(b); if (a as i32 as i64 != a || b as i32 as i64 != b) && a != 0 && (a == -1 && b == -9223372036854775808 || a != -1 && r / a != b) { unsafe { __trap(); } } r }
-    // `panic::Location`, and what `places::record` puts behind it. For `panic::locate`: `at` is the place of the caller of the fn that calls it, or null.
-    struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
-    fn __place(out: *mut At, at: *const At) { unsafe { if at as usize != 0 { (*out).file = (*at).file; (*out).n = (*at).n; (*out).line = (*at).line; (*out).col = (*at).col; } } }
 }
 //--- memory
 #[allow(dead_code)]
@@ -129,19 +126,21 @@ mod __derust_m {
 //--- with the real std, also without WASI: panics that the compiler wrote go to its handler
 #[allow(dead_code)]
 mod __derust_p {
-    struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
-    extern "C" { fn __place(out: *mut At, at: *const At); /* `how`: 1: the text stays; 2: nobody can catch it */ fn __derust_said(at: *const At, p: *const u8, n: usize, how: i32) -> !; }
+    // `panic::Location`, and what `places::record` puts behind it.
+    struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, /* the type of the operands << 25 | the length */ how: u32 }
+    extern "C" { /* `how`: 1: the text stays; 2: nobody can catch it */ fn __derust_said(at: *const At, p: *const u8, n: usize, how: i32) -> !; }
     // What is longer is cut off.
     static mut SAY: [u8; 4096] = [0; 4096];
     static mut SAID: usize = 0;
     fn __say(p: *const u8, n: usize) { unsafe { let mut i = 0; while i < n && SAID < 4096 { SAY[SAID] = *p.add(i); SAID += 1; i += 1; } } }
     fn __number(v: u64) { let mut b = [0u8; 20]; let mut i = 20; let mut v = v; loop { i -= 1; b[i] = 48 + (v % 10) as u8; v /= 10; if v == 0 { break; } } __say(&b[i], 20 - i); }
-    fn __locate(out: *mut At, at: *const At) { if out as usize != 0 { unsafe { __place(out, at); } } }
+    // For `intrinsics::locate`: `at` is the place of the caller of the fn that calls it, or null.
+    fn __locate(out: *mut *const At, at: *const At) { if at as usize != 0 { unsafe { *out = at; } } }
     fn __report(what: *const At, at: *const At, x: i64, y: i64) -> ! { unsafe {
         let mut what = what;
         // Overflow in a routine.
-        if x == 1 && (*what).ty == 0 { what = what.add(1); }
-        let (p, n, t) = ((*what).text, (*what).len, (*what).ty);
+        if x == 1 && (*what).how >> 25 == 0 { what = what.add(1); }
+        let (p, n, t) = ((*what).text, (*what).how as usize & 0x1ffffff, (*what).how >> 25);
         if t == 0 { __derust_said(at, p, n, 1); }
         SAID = 0;
         let (mut x, mut y) = (x, y);
@@ -164,5 +163,6 @@ mod __derust_p {
     } }
     fn __hex(v: u64) { if v > 15 { __hex(v >> 4); } let c = (v & 15) as u8; let c = if c < 10 { c | 48 } else { c + 87 }; __say(&c, 1); }
     fn __fail(what: *const At) -> ! { __report(what, what, 0, 0) }
+    fn __bounds(what: *const At, x: usize, y: usize) -> ! { __report(what, what, x as i64, y as i64) }
     fn __panic() -> ! { unsafe { __derust_said(0 as *const At, 0 as *const u8, 0, 0) } }
 }

@@ -18,7 +18,7 @@ fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
         op::COPY | op::FILL => { let e = &mut extra[x.a as usize..]; f(&mut e[0]); f(&mut e[2]); }
         op::CALL | op::CALLG => { let e = &mut extra[x.b as usize..]; let n = (e[0] & NARGS) as usize; if e[1] != NOREF { f(&mut e[1]); } for r in &mut e[2..2 + n] { f(r); } }
         op::ACAS => { f(&mut x.a); let e = &mut extra[x.b as usize..]; f(&mut e[0]); f(&mut e[1]); }
-        op::RET2 | op::LABEL | op::JMP | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::TRAP | op::NOP | op::FCONST | op::FENCE | op::DSET | op::YIELD | op::INITP | op::MOVEP | op::VARP => {}
+        op::RET2 | op::LABEL | op::JMP | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::THREAD | op::TRAP | op::NOP | op::FCONST | op::FENCE | op::DSET | op::YIELD | op::INITP | op::MOVEP | op::VARP => {}
         // A new one must be in a list here.
         o => unreachable!("operands of {}", OPS[o as usize]),
     }

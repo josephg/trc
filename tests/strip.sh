@@ -10,12 +10,13 @@ ulimit -t 20 -c 0
 cat > p.rs <<'R'
 static mut N: [u64; 100] = [0; 100];
 static TEXT: &str = "static";
+thread_local! { static OWN: std::cell::Cell<u32> = const { std::cell::Cell::new(6) }; static ZERO: std::cell::Cell<[u32; 9]> = const { std::cell::Cell::new([0; 9]) }; }
 #[inline(never)]
 fn at(v: &[i32], i: usize) -> i32 { v[i] }
 fn main() {
     unsafe { N[3] = 4; }
     let r = std::panic::catch_unwind(|| at(&[1, 2], 5));
-    println!("{} {} {}", r.is_err(), unsafe { N[3] }, TEXT);
+    println!("{} {} {} {} {}", r.is_err(), unsafe { N[3] }, TEXT, OWN.get(), ZERO.get()[8]);
 }
 R
 bad=
@@ -25,7 +26,7 @@ for tool in "strip -g" "strip" "strip --strip-unneeded" "objcopy --strip-debug" 
     $tool p -o s 2> err || [ "${tool%% *}" = objcopy ] || { bad=1; echo "FAIL $tool: $(head -1 err)"; continue; }
     [ "${tool%% *}" != objcopy ] || objcopy --strip-debug p s 2> err
     [ ! -s err ] || { bad=1; echo "FAIL $tool says: $(head -1 err)"; }
-    [ "$(./s 2> /dev/null)" = "true 4 static" ] || { bad=1; echo "FAIL $tool: the program no longer works"; }
+    [ "$(./s 2> /dev/null)" = "true 4 static 6 0" ] || { bad=1; echo "FAIL $tool: the program no longer works"; }
     rm -f s
 done
 if command -v readelf > /dev/null; then
@@ -33,6 +34,6 @@ if command -v readelf > /dev/null; then
     [ ! -s err ] || { bad=1; echo "FAIL readelf says: $(head -1 err)"; }
 fi
 if command -v gdb > /dev/null; then
-    timeout 60 gdb -nx -batch -ex "break p.rs:4" -ex run -ex bt p 2> /dev/null | grep -q "^#.*p::main" || { bad=1; echo "FAIL gdb does not see the caller"; }
+    timeout 60 gdb -nx -batch -ex "break p.rs:5" -ex run -ex bt p 2> /dev/null | grep -q "^#.*p::main" || { bad=1; echo "FAIL gdb does not see the caller"; }
 fi
 [ ! "$bad" ]

@@ -8,6 +8,10 @@ struct M;
 impl M { fn m<I: Src<B>, B>(&self, _: I, _: B) {} }
 #[allow(dead_code)]
 struct P<I: Src<B>, B>(I, B);
+#[allow(dead_code)]
+struct S<I: Src<B>, B> { i: I, b: B }
+#[allow(dead_code)]
+enum E<I: Src<B>, B> { T(I, B), N { i: I, b: B } }
 fn g(buf: &mut Vec<u8>, x: u8, c: bool) {
     ev(1u8, buf);
     ev({ 1u8 }, buf);
@@ -20,6 +24,9 @@ fn g(buf: &mut Vec<u8>, x: u8, c: bool) {
     M.m({ 1u8 }, buf);
     P(1u8, buf);
     P({ 1u8 }, buf);
+    S { i: 1u8, b: buf };
+    E::T(1u8, buf);
+    E::N { i: { 1u8 }, b: buf };
     buf.push(2);
 }
 fn main() {

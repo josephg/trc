@@ -11,7 +11,7 @@ A batch is a branch `merge-nextN` with a worktree of its own. The usual way:
 The single steps, for when something went wrong:
 
     tools/batch.py new                open the next batch, on top of the newest open one
-    tools/batch.py next               the same if none is open, and the baselines of the landed one
+    tools/batch.py next               the same if none is open
     tools/batch.py add COMMIT "TEXT"  merge a commit into the newest batch, if it was handed over (else --draft)
     tools/batch.py try                only rustc's tests/ui, about two minutes
     tools/batch.py check              the whole of tools/check.sh and tests/ui, about ten minutes
@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -199,7 +200,11 @@ def is_ancestor(older, newer):
 
 
 def is_landed(number):
-    return is_ancestor(f"merge-next{number}", "main")
+    """The newest one may be where main is because nothing is in it yet."""
+    if not is_ancestor(f"merge-next{number}", "main"):
+        return False
+    with open(LOG_FILE) as f:
+        return number < batch_numbers()[-1] or f"batch {number}: LANDED" in f.read()
 
 
 def open_batches():
@@ -233,6 +238,7 @@ def new(args):
     path = os.path.join(STATE_DIR, f"tree{batch.number}")
     git("worktree", "add", "-b", batch.branch, path, start, cwd=ROOT)
     note(f"batch {batch.number}: opened on {start}")
+    return batch.number
 
 
 # ---- add ----
@@ -496,32 +502,24 @@ def land(args):
     if git("status", "--porcelain", "--untracked-files=no", cwd=ROOT):
         raise Failed(f"{ROOT} has changes")
     git("merge", "--ff-only", batch.branch, cwd=ROOT)
-    git("branch", "--force", "next", "main", cwd=ROOT)
     note(f"batch {batch.number}: LANDED as {batch.commit}; tests/ui {ui_result(batch)}")
+    renew_baselines(batch)
+    git("branch", "--force", "next", "main", cwd=ROOT)
     print("what follows a landing is done by tools/landing.py go")
 
 
 def next_batch(args):
-    """After a landing: a batch that is open, with the baselines of the one that landed."""
+    """After a landing: a batch that is open."""
     if not open_batches():
         new(args)
-    baselines(args)
 
 
-def baselines(args):
-    """Commits what the tests of the last landed batch gave, and the history of all runs, to the newest open batch."""
-    batch = chosen_batch(args)
-    batch.need_clean()
-    # A batch without a commit of its own is where main is, and looks landed.
-    landed = [Batch(n) for n in batch_numbers() if n != batch.number and is_landed(n)][-1]
-    with open(landed.file("baseline-" + UI)) as f:
-        text = f.read()
-    with open(os.path.join(batch.tree, "tests/upstream", UI), "w") as f:
-        f.write(text)
-    run("python3", "tools/upstream_log.py", "--remote", HOST, cwd=batch.tree)
-    git("add", "tests/upstream", "docs/upstream-history.tsv", cwd=batch.tree)
-    git("commit", "-m", with_trailer(f"Baselines of tests/ui after batch {landed.number}"), cwd=batch.tree)
-    note(f"batch {batch.number}: baselines of batch {landed.number}")
+def renew_baselines(landed):
+    """Commits to main what the tests of the landed batch gave, and the history of all runs. Branches are compared with that."""
+    shutil.copy(landed.file("baseline-" + UI), os.path.join(ROOT, "tests/upstream", UI))
+    run("python3", "tools/upstream_log.py", "--remote", HOST, cwd=ROOT)
+    git("add", "tests/upstream", "docs/upstream-history.tsv", cwd=ROOT)
+    git("commit", "-m", with_trailer(f"Baselines of tests/ui after batch {landed.number}"), cwd=ROOT)
 
 
 # ---- command line ----
@@ -530,7 +528,7 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--batch", type=int, help="number of the batch; default: the newest open one")
     commands = parser.add_subparsers(required=True)
-    simple = {"status": status, "new": new, "try": try_batch, "check": check, "land": land, "baselines": baselines, "next": next_batch}
+    simple = {"status": status, "new": new, "try": try_batch, "check": check, "land": land, "next": next_batch}
     for name, function in simple.items():
         command = commands.add_parser(name)
         command.set_defaults(function=function)

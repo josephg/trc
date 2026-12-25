@@ -104,7 +104,8 @@ def build(program, variant, layouts, seed, directory):
         with open(f"{place}/main.rs", "w") as f:
             f.write(padded(source, layout) if layouts > 1 and not seeded else source)
         place_of_fns = ["-Z", f"layout-seed={seed + layout}"] if seeded else []
-        done = subprocess.run([*variant.command, *place_of_fns, "main.rs", "-o", "program"], cwd=place, capture_output=True, text=True)
+        done = subprocess.run([*variant.command, *place_of_fns, "main.rs", "-o", "program"], cwd=place, capture_output=True, text=True,
+                              env={**os.environ, "RUSTC_BOOTSTRAP": "1"} if seeded else None)  # `-Z`
         if done.returncode != 0:
             sys.exit(f"{program} {variant.label}: {done.stderr[:600]}")
         paths.append(f"{place}/program")

@@ -14,21 +14,26 @@ pub(super) const OPEN: u32 = 8;
 pub(super) const MARKED: u32 = 16;
 /// A struct or enum in it says `'static` in its header: of a parameter, or in a `where`.
 const FOREVER: u32 = 32;
+/// All its lifetimes may be shortened, if it is known (`VARIES`).
+const SHRINKS: u32 = 64;
+const VARIES: u32 = 128;
 const COUNT: u32 = 8;
+/// What is only true of the type itself, not of one that it is in.
+const OWN: u32 = SHRINKS | VARIES;
 
 impl Maker<'_, '_> {
     pub(super) fn about(&self, t: Ty) -> u32 {
         if t == NONE || t & LOCAL != 0 { return SEEN | LIVES | OBJECT | OPEN | MARKED; }
         if mods(t) != 0 {
             let (k, to) = self.g.deref(t);
-            return self.about(to) + if k <= MUTREF { 1 << COUNT } else { 0 } | if k <= MUTREF { LIVES } else { 0 };
+            return (self.about(to) & !OWN) + if k <= MUTREF { 1 << COUNT } else { 0 } | if k <= MUTREF { LIVES } else { 0 };
         }
         let old = self.fx.tl.known.about.borrow().get(t as usize).copied().unwrap_or(0);
         if old != 0 { return old; }
         let o = self.g.opened(t);
         let own = match self.g.tys[t as usize] { Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 }, Tk::FnPtr(_, m) if m != 0 => MARKED, Tk::Closure(..) | Tk::Param(_) | Tk::Proj(..) => OPEN, Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) if self.adt_forever(a) => FOREVER, _ => 0 };
         let mut r = SEEN | own | if o.n != 0 { LIVES } else { 0 } | o.n << COUNT;
-        for t in o.parts { let x = self.about(t); r = r + (x >> COUNT << COUNT) | x & ((1 << COUNT) - 1); }
+        for t in o.parts { let x = self.about(t); r = r + (x >> COUNT << COUNT) | x & ((1 << COUNT) - 1) & !OWN; }
         let mut l = self.fx.tl.known.about.borrow_mut();
         if l.len() <= t as usize { l.resize(t as usize + 64, 0); }
         l[t as usize] = r;
@@ -77,11 +82,19 @@ impl Maker<'_, '_> {
     }
     /// Are the parameters covariant in all their lifetimes, and has the result none?
     fn takes_only(&mut self, params: &[Ty], ret: Ty) -> bool {
-        self.about(ret) & LIVES == 0 && params.iter().all(|t| self.about(*t) & LIVES == 0 || {
-            let mut l = vec![];
-            self.variances(*t, CO, &mut l);
-            l.iter().all(|v| *v == CO)
-        })
+        self.about(ret) & LIVES == 0 && params.iter().all(|t| self.shrinks(*t))
+    }
+    /// May all lifetimes in the type be shortened?
+    fn shrinks(&mut self, t: Ty) -> bool {
+        let old = self.about(t);
+        if old & LIVES == 0 { return true; }
+        if old & VARIES != 0 { return old & SHRINKS != 0; }
+        if mods(t) != 0 && t != NONE && t & LOCAL == 0 { let (k, to) = self.g.deref(t); if k != MUTREF { return self.shrinks(to); } return self.about(to) & LIVES == 0; }
+        let mut l = vec![];
+        self.variances(t, CO, &mut l);
+        let r = l.iter().all(|v| *v == CO);
+        if mods(t) == 0 { self.fx.tl.known.about.borrow_mut()[t as usize] |= VARIES | if r { SHRINKS } else { 0 }; }
+        r
     }
     /// Does all in the signature outlive whatever it may be asked to, except for `'static`?
     fn settled(&mut self, sig: &Sig) -> bool {
@@ -99,14 +112,14 @@ impl Maker<'_, '_> {
         let known = outlived(sig);
         (1..sig.n).all(|b| !to[b as usize] || (1..sig.n).all(|a| a == b || known[a as usize][b as usize]) && (0..fun.np as u32).all(|i| self.lives(sig, &known, t::PARAM0 + i, b)))
     }
+    /// Does the place `x`, of type `ty`, ask for `'static`?
+    pub(super) fn place_asks(&self, x: &Place, ty: Ty) -> bool {
+        let of = self.about(ty);
+        of & OBJECT != 0 || of & LIVES != 0 && match x.el { El::Static => true, El::Field(f) if f & PART == 0 => self.names_static(self.ty(x.par)), _ => false }
+    }
     /// Does nothing in the body ask for `'static`, or for a lifetime by its name?
     fn asks_nothing(&mut self, generic: bool) -> bool {
-        for n in 0..self.nodes.len() {
-            let x = self.nodes[n];
-            let of = self.about(x.ty);
-            if of & OBJECT != 0 || of & LIVES != 0 && x.el == El::Static { return false; }
-            if let (El::Field(f), true) = (x.el, of & LIVES != 0) { if f & PART == 0 && self.names_static(self.ty(x.par)) { return false; } }
-        }
+        if self.asks { return false; }
         let l = std::mem::take(&mut self.fx.tl.l);
         let r = l.iter().all(|e| self.asks_not(e, generic));
         self.fx.tl.l = l;
@@ -124,11 +137,7 @@ impl Maker<'_, '_> {
         }
     }
     /// Does the struct or enum have a `'static` in its fields?
-    fn names_static(&mut self, t: Ty) -> bool {
-        if t == NONE || mods(t) != 0 { return false; }
-        let (Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a)) = self.g.tys[t as usize] else { return false };
-        self.fx.known_fields(a).is_none_or(|f| f.l.iter().any(|p| p.l.contains(&STATIC)))
-    }
+    fn names_static(&self, t: Ty) -> bool { t != NONE && mods(t) == 0 && self.g.adt(t).is_some_and(|a| a.forever) }
     /// Does fn `f` ask nothing of its arguments but that they live as long as it says?
     fn fn_is_calm(&mut self, f: u32) -> bool {
         if let Some(r) = self.fx.tl.known.calm.get(&f) { return *r; }
