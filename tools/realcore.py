@@ -146,6 +146,12 @@ if crate == 'core':
         for n in l:
             if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
+# What the compiler has no instructions for is not found at run time either: programs then go the way for processors without it, instead of to a panic.
+NO_CODE = """avx512f avx512dq avx512ifma avx512pf avx512er avx512cd avx512bw avx512vl avx512vbmi avx512vbmi2 avx512vnni avx512bitalg avx512vpopcntdq avx512vp2intersect
+    avx512fp16 avx512bf16 avx10_1 avxvnni avxifma avxvnniint8 avxneconvert avxvnniint16 sha512 sm3 sm4 kl widekl""".split()
+if crate == 'std':
+    f = file(f'{src}/std_detect/src/detect/os/x86.rs'); present = 'let present = bit::test(r as usize, rb)'; assert present in f.text
+    f.text = f.text.replace(present, f"{present} && !matches!(f, {' | '.join('Feature::' + x for x in NO_CODE)})"); f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
 flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core', '--library', *more] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
 def ask(emit=False):
