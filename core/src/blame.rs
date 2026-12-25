@@ -188,6 +188,8 @@ impl Maker<'_, '_> {
             if x.what != Do::Note {
                 let root = self.root(x.node);
                 let new = x.node == root && matches!(x.what, Do::Let | Do::Live | Do::Set | Do::Dead);
+                // The value that a pattern takes apart was given to its place before.
+                if x.what == Do::Let && self.nodes[root as usize].el == El::Value { continue; }
                 // Its end is not the first that is seen of a variable.
                 if x.what == Do::Dead && w.var[root as usize] == NONE { continue; }
                 if w.drops.binary_search(&st).is_ok() {

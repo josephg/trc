@@ -299,11 +299,13 @@ impl Maker<'_, '_> {
                 K::Told => if me.lives_in(e.node) { forever(k, me.root(e.node)); },
                 _ => {
                     let (a, b) = (e.ty, e.node);
-                    if a == NONE || !me.lives_in(a) && !me.open(a) && me.made_by(e).is_none() { return; }
-                    if b == NONE { return forever(k, me.root(a)); }
+                    if a == NONE { return; }
                     // A pointer to what is behind another one lives no longer than that.
                     let r = me.root(a);
-                    if (me.lives_in(a) || me.open(a) || a != r && me.lives_in(r)) && !matches!(me.nodes[r as usize].el, El::Static | El::Frozen(_)) { k.tie(r, me.root(b)); }
+                    let from = me.lives_in(a) || me.open(a) || a != r && me.lives_in(r);
+                    if !from && me.made_by(e).is_none() { return; }
+                    if b == NONE { return forever(k, r); }
+                    if from && !matches!(me.nodes[r as usize].el, El::Static | El::Frozen(_)) { k.tie(r, me.root(b)); }
                 }
             }
         });

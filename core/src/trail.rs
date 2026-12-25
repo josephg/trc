@@ -195,8 +195,8 @@ pub struct Trail {
     longer: Vec<(u32, u32)>,
     /// From which of `brief` on those of the last end of a block are, which live on. `NONE`: there was none.
     pub rest: u32,
-    /// Where the initialiser of the `let` begins that is being read, or 0.
-    pub init: u32,
+    /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
+    pub init: (u32, u32),
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -254,7 +254,7 @@ impl Trail {
         self.longer.clear();
         self.rest = NONE;
         self.within.clear();
-        self.init = 0;
+        self.init = (0, 0);
         self.vars.clear();
         self.calls.clear();
         self.args.clear();
@@ -318,10 +318,10 @@ impl Trail {
     pub fn passing(&mut self, n: u32) {
         if self.passes(n) { self.brief.push(self.nodes[n as usize].root); }
     }
-    /// The same for one that a `let` keeps: it ends with the block. There are `names` names now.
-    pub fn lasts(&mut self, n: u32, names: u32) {
+    /// The same for one that the `let` being read keeps: it ends with the block of that.
+    pub fn lasts(&mut self, n: u32) {
         let root = self.nodes[n as usize].root;
-        if !self.longer.iter().any(|x| x.0 == root) { self.longer.push((root, names)); }
+        if !self.longer.iter().any(|x| x.0 == root) { self.longer.push((root, self.init.1)); }
     }
     /// Is `n` in a value without a name of which nobody has said yet when it ends?
     pub fn passes(&self, n: u32) -> bool {
@@ -584,7 +584,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn tl_extended(&self, amp: u32) -> bool {
         let g = self.g;
-        let mut p = self.tl.init;
+        let mut p = self.tl.init.0;
         if p == 0 || amp < p { return false; }
         while p < amp {
             let t = g.tok(p);
@@ -594,9 +594,9 @@ impl Fx<'_> {
                 if amp > end { p = end + 1; continue; }
                 // An argument of a call is not a part, a field of a tuple struct is.
                 let by = g.tok(p - 1);
-                if t & 63 == k::LP && p > self.tl.init && (by & 63 == k::GT || by & 63 == k::IDENT && !g.name(by >> 6).starts_with(char::is_uppercase)) { return false; }
+                if t & 63 == k::LP && p > self.tl.init.0 && (by & 63 == k::GT || by & 63 == k::IDENT && !g.name(by >> 6).starts_with(char::is_uppercase)) { return false; }
                 p = part_with(g, p + 1, amp);
-            } else if matches!(t & 63, k::IDENT | k::KW | k::PATH | k::LT | k::GT | k::AND | k::ANDAND | k::COLON | k::COMMA | k::NTO) { p += 1 } else { return false }
+            } else { p += 1; }
         }
         true
     }

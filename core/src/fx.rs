@@ -4180,7 +4180,7 @@ impl<'g> Fx<'g> {
                 let mut r = E::new(self.ptr_to(self.sh(e.ty()), if raw { if m { CPTR + 1 } else { CPTR } } else { kd }), v);
                 if self.tl_on {
                     self.tl.point(if raw { NONE } else { n }, amp, r.ty());
-                    if !raw && self.tl.passes(n) && !self.lasting(q, m) { if if DR { ext } else { self.tl_extended(amp) } { self.tl.lasts(n, self.undo.len() as u32) } else { self.tl.passing(n) } }
+                    if !raw && self.tl.passes(n) && !self.lasting(q, m) { if if DR { ext } else { self.tl_extended(amp) } { self.tl.lasts(n) } else { self.tl.passing(n) } }
                 }
                 if t == k::ANDAND { let v = self.addr_of(r); r = E::new(self.ptr_to(r.ty(), REF), v); }
                 r
@@ -7516,7 +7516,7 @@ impl<'g> Fx<'g> {
         let l = self.newlocal(ty, 0);
         self.newlocal(t::USIZE, 0);
         let d = Dst { p: mk(ADDR, l), off: 0 };
-        let init = std::mem::replace(&mut self.tl.init, self.p);
+        let init = std::mem::replace(&mut self.tl.init, (self.p, self.undo.len() as u32));
         let e = match if !simple && self.refs(pat, pe) { self.held_all(k::SEMI) } else { None } { Some(e) => e, _ => self.expr1::<DR>(ty, d) };
         let e = self.coerce(e, ty);
         self.tl.init = init;
