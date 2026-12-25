@@ -336,6 +336,7 @@ impl Fx<'_> {
                         if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(ty, fty, p, o, pm); let pp = self.tl.pp; if self.tl_on { self.tl.part(trail::El::Field(fields + cnt)); } self.pattern(E::new(fty, v), mode, fl); self.tl.pp = pp; }
                     } else {
                         let short = self.peek(1) != k::COLON;
+                        if !short && self.lnt.is_some() { self.advise_field(); }
                         let q = self.p;
                         if short { while matches!(self.t(), x if x == kw(s::REF) || x == kw(s::MUT)) { self.p += 1; } }
                         let nt = self.t();
@@ -539,7 +540,7 @@ impl Fx<'_> {
                     self.p = a;
                     let mut m = mode;
                     if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else if self.eat(kw(s::MUT)) { m = 0; }
-                    if self.tl_on { self.tl_rest(len.is_some().then_some(i as u32..i as u32 + len.unwrap_or(0) - k), m); }
+                    if self.tl_on { self.tl_rest(len.map(|n| i as u32..i as u32 + n - k)); }
                     let q = self.p; let name = self.ident(); let name = self.bsym(q, name);
                     if self.p + 2 != b { self.err("unexpected token in pattern"); }
                     let (q, off) = at(self, i as u32, false);

@@ -141,6 +141,8 @@ pub struct Maker<'a, 'g> {
     /// The ways between the blocks of the pattern, if it has alternatives.
     shape: Vec<(u32, u32)>,
     bound: Vec<u32>,
+    /// The places that it has looked at last.
+    tested: Vec<u32>,
     /// What the pattern of an arm has bound while its guard is read.
     pub guard: Vec<u32>,
     pub done: Vec<Graph>,
@@ -157,7 +159,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, guard: vec![], done: s.done, flow: s.flow, parts: false, early: vec![], gaps: vec![] };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, parts: false, early: vec![], gaps: vec![] };
         m.types();
         m
     }
@@ -188,7 +190,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             let ty = if x.ty != NONE { self.full(x.ty) } else if x.par == NONE { NONE } else { self.type_in(x) };
             self.nodes[i].ty = ty;
             self.nodes[i].way = if x.par == NONE { if matches!(x.el, El::Static | El::Frozen(_)) { 0 } else { MINE } } else { self.way(x) };
-            self.parts |= matches!(x.el, El::At(_));
+            self.parts |= matches!(x.el, El::At(_) | El::Rest(_));
         }
     }
     /// `Place::way` of `x`. What it is in comes before it.
@@ -202,7 +204,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 let Some(a) = (if f & PART == 0 { self.g.adt(up) } else { None }) else { return was };
                 return (was | if a.kind != 3 && a.repr & crate::attr::UNION != 0 { UNION } else { 0 }) & if a.drop != 0 { !MINE } else { !0 };
             }
-            El::At(_) => !inside && matches!(self.g.tys[up as usize], Tk::Array(..)),
+            El::At(_) | El::Rest(_) => !inside && matches!(self.g.tys[up as usize], Tk::Array(..)),
             _ => false,
         };
         (if owned { was } else { was & !MINE }) & if x.el == El::Deref { !UNION } else { !0 }
@@ -220,6 +222,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         if mods(up) != 0 { return NONE; }
         match (x.el, self.g.tys[up as usize]) {
             (El::Index | El::At(_), Tk::Array(t, _) | Tk::Slice(t)) => t,
+            (El::Rest(i), Tk::Array(t, _)) => { let (a, b) = self.fx.tl.ranges[i as usize]; self.g.intern(Tk::Array(t, b - a)) }
             (El::Field(f), Tk::Tuple(..)) => self.g.tuple_of(up).get((f & !PART) as usize).copied().unwrap_or(NONE),
             (El::Field(f), Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) if f & PART == 0 => self.field_ty(up, f),
             _ => NONE,
@@ -337,11 +340,15 @@ impl<'a, 'g> Maker<'a, 'g> {
     }
     /// A pattern looks at a place. All tests come before anything moves, also those of other alternatives.
     fn test(&mut self, tk: u32, n: u32) {
+        // The alternatives look at the same places again.
+        if self.tested.contains(&n) { return; }
         let (l, from) = (self.gr.sts.len(), self.arm);
         self.act(tk, Do::Look, n);
         if self.gr.sts.len() == l || from > l { return; }
         self.gr.sts[from..].rotate_right(1);
         self.arm += 1;
+        if self.tested.len() == 8 { self.tested.remove(0); }
+        self.tested.push(n);
         // The blocks since then begin one later.
         let (first, cur) = (self.first as usize, self.cur as usize);
         if first == cur { return; }
@@ -375,6 +382,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         let mut c = self.ways(i);
         let Some((and, out)) = self.logic.pop() else { return };
         if and { c.no.extend(out); } else { c.yes.extend(out); }
+        for l in [&mut c.yes, &mut c.no] { self.gather(l); }
         let mut all: Vec<u32> = c.yes.iter().chain(&c.no).copied().collect();
         all.sort();
         all.dedup();
@@ -382,9 +390,19 @@ impl<'a, 'g> Maker<'a, 'g> {
         c.at = i + 1;
         self.cond = c;
     }
+    /// Many ways that go on to the same places meet in a block of their own first.
+    fn gather(&mut self, l: &mut Vec<u32>) {
+        if l.len() < 5 { return; }
+        l.sort();
+        l.dedup();
+        let n = self.label();
+        for b in l.drain(..) { self.edge(b, n); }
+        l.push(n);
+    }
     /// A pattern begins, or what it has bound is known.
     fn pattern(&mut self) {
         (self.arm, self.first) = (self.gr.sts.len(), self.cur);
+        self.tested.clear();
         self.bound.clear();
     }
     /// The blocks from which the condition that ends with event `i`, which is `e`, holds, and from which it fails.
@@ -460,7 +478,8 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Arm => {
                 let Some(f) = self.frames.last_mut() else { return self.gap(tk, "an arm of nothing") };
-                let (end, from) = (f.end, std::mem::take(&mut f.from));
+                let (end, mut from) = (f.end, std::mem::take(&mut f.from));
+                self.gather(&mut from);
                 self.jump(end);
                 self.next_from(&from);
                 self.frames.last_mut().unwrap().from = from;

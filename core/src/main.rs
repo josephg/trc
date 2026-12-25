@@ -1,4 +1,4 @@
-mod arm64; mod lines; mod symbols; mod mention; mod nudge; mod arrays; mod attr; mod attrform; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod cycles; mod dead; mod dump; mod elf; mod flat; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod known; mod layout; mod lex; mod life; mod lint; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod stdpack; mod reflect; mod routines; mod sha; mod simdcheck; mod target; mod transmute; mod unicode; mod unwind; mod used; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod words; mod ctypes; mod x64;
+mod arm64; mod lines; mod symbols; mod mention; mod nudge; mod arrays; mod attr; mod attrform; mod cabi; mod ceval; mod asm; mod asm_arm; mod asm_x86; mod cfg; mod cg; mod collect; mod crowd; mod cycles; mod dead; mod dump; mod elf; mod flat; mod fx; mod glob; mod heap; mod image; mod imports; mod inline; mod ir; mod known; mod layout; mod lex; mod life; mod lint; mod link; mod load; mod mac; mod macho; mod neon; mod features; mod sse; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod pre; mod realstd; mod stdpack; mod reflect; mod routines; mod sha; mod simdcheck; mod target; mod transmute; mod unicode; mod unwind; mod used; mod util; mod v128; mod verify; mod wasm; mod wasmlink; mod words; mod spelling; mod metavars; mod ctypes; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -46,6 +46,8 @@ fn drive(o: &opts::Opts) -> i32 {
         while on.is_err() && realstd::mended(o.base.as_deref().into_iter().chain(o.externs.iter().map(|e| &*e.1))) { on = stand(&o); }
         let r = on.map(|(base, externs, procs)| run(Job { o: &o, base, externs, procs, given: None, assets: vec![], drops: false }));
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
+        let spare = std::mem::take(&mut *SPARE.lock().unwrap());
+        if !spare.is_empty() { o.to_mut().externs.retain(|e| !spare.contains(&e.0)); }
         let r = r.and_then(|r| { for n in l.into_iter().filter(|_| r == MORE) { o.to_mut().externs.push((n.into(), realstd::more(n)?)); } Ok(r) });
         match r { Ok(MORE) => {} Ok(r) => return r, Err(e) => { if !e.is_empty() { opts::error(&e, ""); } return 1; } }
     }
@@ -78,6 +80,23 @@ fn named(g: &G) -> bool {
         for w in l.windows(3) { if w[0] == kw(s::EXTERN) && w[1] == kw(s::CRATE) && w[2] & 63 == k::IDENT && g.krate(*g.root, w[2] >> 6) == 0 { realstd::want(g.name(w[2] >> 6)); } }
     }
     lacking()
+}
+/// The crates of `--extern` that a program does not need, see `superfluous`.
+static SPARE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+/// Is the type at `errs` perhaps only open because of an impl in a crate that the program never names, as those of cargo's `[dev-dependencies]`?
+/// rustc does not even load such a crate. Then another go is without these. `<test>` and the like are for what the compiler adds.
+#[cold]
+fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
+    if !errs.iter().any(|e| e.msg.contains("type annotations needed")) { return false; }
+    let krate = g.crates.last().unwrap();
+    let names: Vec<&String> = krate.externs.iter().map(|e| &e.0).filter(|n| !n.starts_with('<') && o.externs.iter().any(|e| e.0 == **n)).collect();
+    if names.is_empty() { return false; }
+    let mut open: Vec<(u32, &String)> = names.into_iter().map(|n| (g.sym_of(n, false) << 6 | lex::k::IDENT, n)).collect();
+    let mut look = |a: u32, b: u32| for t in g.toks_at(a, b) { if let Some(i) = open.iter().position(|x| x.0 == *t) { open.swap_remove(i); } };
+    for c in g.files.cuts.iter().filter(|c| c.base >= krate.tok) { look(c.base, c.base + c.n); }
+    look(krate.xtok, (g.mac.xnext.0.load(Relaxed) as u32).max(krate.xtok));
+    *SPARE.lock().unwrap() = open.into_iter().map(|x| x.1.clone()).collect();
+    !SPARE.lock().unwrap().is_empty()
 }
 fn lacking() -> bool { !realstd::WANTED.lock().unwrap().is_empty() }
 /// What `compile` returns if bodies needed files that were not read before, or `DROPS`.
@@ -272,8 +291,9 @@ fn derived_bounds(g: &'static G, from: usize) {
         b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
         // The value that is the default has no fields.
         let nf = if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { 0 } else { a.nf };
-        for f in g.fields.slice(a.f0 as usize, nf as usize) {
-            projs(g, f.ty, &mut |t| { let x = Bound { tr: im.tr, args: if np == 1 { t } else { g.intern_tuple(&[t, t]) } }; if !b.iter().any(|y| (y.tr, y.args) == (x.tr, x.args)) { b.push(x); } });
+        for (k, f) in g.fields.slice(a.f0 as usize, nf as usize).iter().enumerate() {
+            let mut told = None;
+            projs(g, f.ty, &mut |t| { if !*told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) { return; } let x = Bound { tr: im.tr, args: if np == 1 { t } else { g.intern_tuple(&[t, t]) } }; if !b.iter().any(|y| (y.tr, y.args) == (x.tr, x.args)) { b.push(x); } });
         }
         if b.len() == im.nb as usize { continue; }
         let nb = b.len() as u32;
@@ -362,15 +382,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             let virt = ins.f & CLOF == 0 && g.fns[ins.f as usize].of_trait().is_some() && g.fn_virt(ins.f, ins.args);
                             let b = if virt { wide_body(g, ins.f, None, fx.get_or_insert_with(|| fx::Fx::new(g))) } else if ins.f & CLOF != 0 { g.clo_ir(ins.f & !CLOF, &mut fx) } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
                                 let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
-                                let x = &g.fns[ins.f as usize];
-                                if x.np == 0 && x.opaques == 0 {
-                                    image::within(g, x.module, || fx.func(ins.f as usize));
-                                    fx.p = 0; c.depth(0);
-                                    depends(fx.b.lib);
-                                    if *DUMP { fx.b.ir().dump(g, &format!("other {}", g.name(x.name))); }
-                                    if fx.opqs { let k = fx.b.keep(g); c.func(g, &unsafe { &*k }.instance(g, g.intern_tuple(&[]), &mut own), false); } else { let b = fx.b.ir(); let better = inl.as_mut().and_then(|x| x.top(ins.f, &b)); if let Some(b) = &better { depends(b.lib); if *DUMP { b.dump(g, "better"); } } c.func(g, better.as_ref().unwrap_or(&b), false); }
-                                    return;
-                                }
+                                // Also one without parameters: read a second time for the pass, its closures and constants would be there twice.
                                 dep_body(g, ins.f, fx)
                             };
                             let b0 = b;
@@ -713,6 +725,8 @@ fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> 
 pub static INSIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[inline]
 pub fn inside() -> bool { INSIDE.load(std::sync::atomic::Ordering::Relaxed) }
+/// May this crate have unstable features? Not with a stable rustc, which we are, unless `RUSTC_BOOTSTRAP` is 1 or names the crate as `--crate-name` does.
+pub static UNSTABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops }: Job) -> i32 {
     let (target, input, threads, time, trusted) = (o.target, o.input.as_str(), o.threads, o.time, given.is_some());
     let at = base.as_ref().map_or(image::Free::default(), |b| b.free());
@@ -846,7 +860,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let r = guard(|| signatures(g, threads, o.lib));
     if lacking() { return MORE; }
     if again() { return AGAIN; }
-    if let Err(e) = r { report(g, &e); return 1; }
+    if let Err(e) = r { if superfluous(g, o, std::slice::from_ref(&e)) { return MORE; } report(g, &e); return 1; }
     lint::start(g, o.lib);
     *g.strict.get_mut() = mention::strict(g);
     mark!("sigs");
@@ -1018,6 +1032,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let mut warnings = vec![];
     if errs.lock().unwrap().is_empty() { for (e, hard) in lint::finish(g) { if hard { errs.lock().unwrap().push(e); } else { warnings.push(e); } } }
     let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none()); for e in errs.iter().take(20) { report(g, e); } !errs.is_empty() };
+    if !errs.lock().unwrap().is_empty() && superfluous(g, o, &errs.lock().unwrap()) { return MORE; }
     let bad = failed(&errs);
     for e in &warnings { tell(g, "warning", e); }
     if bad { return 1; }
@@ -1722,7 +1737,9 @@ fn occur_lifetimes(g: &G) {
             // `T: Tr<'a>` with a field of type `T::Item`, and `T: Tr<Item = &'a u8>` with one of type `T`.
             let told = || (open..end).any(|p| g.tok(p) == k::PATH) || (q + 1..open).any(|p| g.tok(p) == k::EQ);
             let bound = || (q + 1..open).any(|p| g.tok(p) == t && !matches!(g.tok(p - 1), k::COLON | k::PLUS) && g.tok(p + 1) != k::COLON) && told();
-            if t & 63 == k::LIFE && head && !(open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID) && !bound() { fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6))); }
+            // One that is not declared is told instead, by life.rs.
+            let other = || (open..end).any(|p| g.tok(p) & 63 == k::LIFE && !matches!(g.tok(p) >> 6, lex::s::STATIC | lex::s::UNDERSCORE) && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR));
+            if t & 63 == k::LIFE && head && !(open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID) && !bound() && !other() { fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6))); }
             head = t == k::COMMA || t & 63 == k::RB;
         }
     }
@@ -1858,6 +1875,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         fx.impls = 0;
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
         if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it as usize].rlx { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
+        if ti.rlx != 0 && ti.rlx != !0 { fx.open_value(&ti, it, ty); }
         if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) { fx.p = di(x) as u32; fx.gat_value(im, id as u32, it); fx.ty_unsized(); }
         else if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
         if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); }
@@ -1892,6 +1910,18 @@ impl G {
         }
         r
     }
+    /// Is the impl whose type is at `tok` for something called with a reference of any lifetime, as `&dyn Fn(&A)`?
+    #[cold]
+    fn takes_any_life(&self, tok: u32) -> bool {
+        use lex::k;
+        let mut p = tok;
+        while !matches!(self.tok(p) & 63, k::LC | k::SEMI | k::EOF) && self.tok(p) != lex::kw(lex::s::WHERE) {
+            let called = self.tok(p) == lex::kw(lex::s::FN) || self.tok(p) & 63 == k::IDENT && matches!(self.name(self.tok(p) >> 6), "Fn" | "FnMut" | "FnOnce");
+            if called && self.tok(p + 1) & 63 == k::LP { return (p + 2..p + 1 + (self.tok(p + 1) >> 6)).any(|q| matches!(self.tok(q), k::AND | k::ANDAND) && self.tok(q + 1) & 63 != k::LIFE); }
+            p += 1;
+        }
+        false
+    }
 }
 fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
@@ -1907,7 +1937,18 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             if x != y { if x { g.no_circle(&a, &b); } else { g.no_circle(&b, &a); } }
             if x != y && (if x { a.konst || !b.konst || old(j) } else { b.konst || !a.konst || old(i) }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
         if fx.denied(&a, &b) { return; }
-        let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
+        // `&dyn Fn(A)` is for no `&dyn Fn(&u8)`, in which the lifetime is any. As types have none, that is one of the first here; so the other goes before it.
+        let (x, y) = (g.takes_any_life(a.tok), g.takes_any_life(b.tok));
+        let fits = |p: &TImpl, t: &TImpl| g.matr(p.args, t.args, &mut vec![NONE; p.np as usize], p.rlx);
+        let (at, told) = { let l = &g.timpls[i.max(j)]; (l.tok, || format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &l.args)[0]))) };
+        if x != y && !a.neg && !b.neg && if x { fits(&b, &a) } else { fits(&a, &b) } {
+            let (c, p) = if x { (i, j) } else { (j, i) };
+            if g.timpls[c].par == 0 { g.timpls.at(c).par = p as u32 + 1; }
+            // Who asks for it is looked at later.
+            g.lint.note(at, lint::l::coherence_leak_check, told());
+            return;
+        }
+        fail(at, told()); } };
     let many = (g.base.timpls as usize..g.timpls.len()).filter(|i| head(&g.timpls[*i]) == ANY).nth(g.crowds.limits.1 as usize).is_some();
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
@@ -2323,6 +2364,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("derived fields");
     if g.packed.load(Relaxed) { for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.repr & attr::PACKED != 0 && a.tail != t::UNIT { packed_tail(g, a); } } }
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
+    if !inside() { fx.open_decls(); }
     if tr { well_formed(g, &mut fx, *g.adtb && (g.wfs.load(Relaxed) || !g.only_std())); }
     if *g.mayd { drop_bounds(g, &mut fx); }
     if tr && !inside() { for i in g.base.timpls as usize..g.timpls.len() { let im = &g.timpls[i]; if im.nb != 0 { g.no_cycle(im); } } }

@@ -1,7 +1,7 @@
 //! The checks of the borrow checker on the graph that `graph.rs` makes: so far that nothing is used that was moved or never set. The rules
 //! are those of `rustc_borrowck` 1.100 (`check_if_path_or_subpath_is_moved` and its neighbours). See docs/research/borrowck.md.
 use super::{graph::*, trail::*, *};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How `G::bck` says what to do.
 pub const CHECK: u8 = 1;
@@ -99,6 +99,8 @@ impl Maker<'_, '_> {
         (n as usize).div_ceil(64)
     }
     fn owned(&self, n: u32) -> bool { self.nodes[n as usize].way & MINE != 0 }
+    /// Is that no element of an array?
+    fn nothing(&self, n: u32) -> bool { matches!(self.nodes[n as usize].el, El::Rest(i) if { let (a, b) = self.fx.tl.ranges[i as usize]; a == b }) }
     /// The node and all in it.
     fn within(&self, n: u32, f: &mut impl FnMut(u32)) {
         f(n);
@@ -111,16 +113,43 @@ impl Maker<'_, '_> {
     /// What `x` does to a state: two sets of `w` words, the places that may have no value, and of those what was moved out.
     fn apply(&self, x: &St, of: &[u32], w: usize, state: &mut [u64]) {
         let (unset, moved) = match x.what {
+            Do::Move if self.nothing(x.node) => return,
             Do::Move if self.owned(x.node) => (true, true),
             Do::Live => (true, false),
             Do::Let | Do::Set => (false, false),
             _ => return,
         };
         if of[x.node as usize] == NONE { return; }
-        self.within(x.node, &mut |i| {
+        let mut mark = |i: u32| {
             let i = of[i as usize] as usize;
             for (at, on) in [(i / 64, unset), (w + i / 64, moved)] { if on { state[at] |= 1 << (i % 64); } else { state[at] &= !(1 << (i % 64)); } }
-        });
+        };
+        self.within(x.node, &mut mark);
+        if x.what == Do::Move && !self.fx.tl.rests.is_empty() { self.common(x.node, &mut mark); }
+    }
+    /// The places that have elements of an array in common with `n`, or with what `n` is in.
+    #[cold]
+    fn common(&self, n: u32, f: &mut impl FnMut(u32)) {
+        let tl = &self.fx.tl;
+        let of = |i: u32| match self.nodes[i as usize].el { El::At(i) => Some((i / 2, i / 2 + 1)), El::Rest(i) => Some(tl.ranges[i as usize]), _ => None };
+        let mut i = n;
+        while self.nodes[i as usize].par != NONE {
+            let par = self.nodes[i as usize].par;
+            if let Some((a, b)) = of(i) {
+                let meets = |x: u32| x != i && of(x).is_some_and(|(c, d)| a.max(c) < b.min(d));
+                // One element has nothing in common with others but the ranges.
+                if matches!(self.nodes[i as usize].el, El::At(_)) {
+                    for &x in &tl.rests { if self.nodes[x as usize].par == par && meets(x) { f(x); } }
+                } else {
+                    let mut x = self.nodes[par as usize].child;
+                    while x != NONE {
+                        if meets(x) { self.within(x, f); }
+                        x = self.nodes[x as usize].next;
+                    }
+                }
+            }
+            i = par;
+        }
     }
     fn moved(&mut self, gr: &Graph, out: &mut Vec<Error>) {
         let mut f = std::mem::take(&mut self.flow);
@@ -202,9 +231,10 @@ impl Maker<'_, '_> {
     /// For each of these statements that is in a block that is reached: may its variable have been given a value before?
     fn set_before(&self, f: &mut Flows, gr: &Graph, bad: &[(usize, u32)]) -> HashMap<u32, bool> {
         // Variables without a value at first, a bit for each; the others have one.
-        let mut late: Vec<u32> = vec![];
-        for x in &gr.sts { if x.what == Do::Live && bad.iter().any(|b| self.nodes[gr.sts[b.0].node as usize].root == x.node) && !late.contains(&x.node) { late.push(x.node); } }
-        let bit = |n: u32| late.iter().position(|x| *x == n);
+        let roots: HashSet<u32> = bad.iter().map(|b| self.nodes[gr.sts[b.0].node as usize].root).collect();
+        let mut late: HashMap<u32, usize> = HashMap::new();
+        for x in &gr.sts { if x.what == Do::Live && roots.contains(&x.node) { let n = late.len(); late.entry(x.node).or_insert(n); } }
+        let bit = |n: u32| late.get(&n).copied();
         let words = late.len().div_ceil(64);
         let step = |x: &St, now: &mut [u64]| {
             if !matches!(x.what, Do::Live | Do::Let | Do::Set) { return; }
@@ -244,7 +274,7 @@ impl Maker<'_, '_> {
                     why = Some(if named { format!("cannot move out of `{}` which is behind {kind}", self.name_of(n)) } else { format!("cannot move out of {kind}") });
                 }
                 El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop != 0) && !g.is_box(up) => why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up))),
-                El::Index | El::At(_) if mods(up) == 0 => match g.tys[up as usize] {
+                El::Index | El::At(_) | El::Rest(_) if mods(up) == 0 => match g.tys[up as usize] {
                     Tk::Slice(_) => why = Some(format!("cannot move out of type `{}`, a non-copy slice", g.tyname(up))),
                     Tk::Array(..) if x.el == El::Index => why = Some(format!("cannot move out of type `{}`, a non-copy array", g.tyname(up))),
                     _ => {}
@@ -380,11 +410,11 @@ impl Maker<'_, '_> {
             El::Deref => format!("*{}", up()),
             El::Over => up(),
             // `a.b` where `*a` has the field
-            El::Field(_) | El::Index | El::At(_) if self.nodes[x.par as usize].el == El::Deref && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp => {
+            El::Field(_) | El::Index | El::At(_) | El::Rest(_) if self.nodes[x.par as usize].el == El::Deref && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp => {
                 let whole = self.piece(x);
                 format!("{}{whole}", self.name_of(self.nodes[x.par as usize].par))
             }
-            El::Field(_) | El::Index | El::At(_) => format!("{}{}", up(), self.piece(x)),
+            El::Field(_) | El::Index | El::At(_) | El::Rest(_) => format!("{}{}", up(), self.piece(x)),
         }
     }
     /// How one element is written behind what it is in.

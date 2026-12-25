@@ -35,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3198, 'tests': 1222, 'wasm': 1205, 'cuts': 719}
+COUNTS = {'rejects': 3285, 'tests': 1230, 'wasm': 1213, 'cuts': 719}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -117,9 +117,10 @@ class Setup:
         self.folder = folder
         self.pgo = pgo
         self.compiler = f"{folder}/derust"
+        self.targets = []
         self.jobs = int(os.environ.get("JOBS", "4"))
         self.at_once = max(2, self.jobs // 3)
-        self.environment = dict(os.environ, RUSTUP_AUTO_INSTALL="0", DERUST_CACHE=f"{folder}/std",
+        self.environment = dict(os.environ, RUSTUP_AUTO_INSTALL="0", RUSTC_BOOTSTRAP="1", DERUST_CACHE=f"{folder}/std",
                                 ASSERTS_CACHE=f"{folder}/std-asserts", JOBS=str(max(2, self.jobs // 2)))
         self.environment.pop("REMOTE", None)
         self.environment.setdefault("ORACLE", f"{main_checkout()}/target/oracle")
@@ -255,7 +256,6 @@ class Steps:
             self.add(f"precompiled-{name}", command)
         for name, options in [("", ""), ("-O", PLAIN)]:
             self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.compiler} tests/realstd/*.rs -- {options}")
-        self.add("same-image", f"python3 tools/sameimage.py {self.compiler} tests/realstd/{{backtrace_lines,panic_parens,thread_locals}}.rs")
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
 
@@ -277,13 +277,17 @@ class Steps:
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
     def single_scripts(self):
-        for name in ("races", "broken_pipe", "before_main", "volatile", "wasm_exports", "link"):
-            self.add(name.replace("_", "-"), f"tests/{name}.sh {self.compiler}")
-        self.add("routines", f"tools/routines.sh {self.compiler} --check")
-        self.add("names", f"python3 tests/names.py {self.compiler}")
-        self.add("layout", f"python3 tests/layout.py {self.compiler}")
-        self.add("harness", f"tests/harness/run.sh {self.compiler}")
-        self.add("harness-wasm", f"tests/harness/run.sh {self.compiler} {WASM} wasmtime")
+        for _, name, command in scripts(self.compiler):
+            self.add(name, command)
+
+
+def scripts(compiler):
+    """[(quick or full, name of the step, command)] of tests/scripts.txt"""
+    if not os.path.exists("tests/scripts.txt"):
+        sys.exit("tests/scripts.txt is missing: merge the newest batch or main first")
+    with open("tests/scripts.txt") as f:
+        lines = [line.strip().split(" ", 2) for line in f if line.strip() and not line.startswith("#")]
+    return [(when, name, command.replace("{cc}", compiler)) for when, name, command in lines]
 
 
 def only_ok(command, count):
@@ -344,12 +348,13 @@ def check(args, folder):
     faults = tests.faults()
     print("".join(x + "\n" for x in faults), end="")
     setup = Setup(args.pgo, folder)
+    if args.list:
+        for name, command, _ in Steps(setup, tests).list:
+            print(f"{name}: {' '.join(command.split())[:200]}")
+        sys.exit()
     if not setup.build() or not setup.prepare():
         return False
     steps = [s for s in Steps(setup, tests).list if args.only in s[0]]
-    if args.list:
-        print("\n".join(f"{name}: {' '.join(command.split())[:200]}" for name, command, _ in steps))
-        sys.exit()
     print(f"{len(steps)} steps, {setup.at_once} at once, begin after {time.time() - started:.0f} s", flush=True)
     results = run_steps(setup, steps)
     if args.hashes:

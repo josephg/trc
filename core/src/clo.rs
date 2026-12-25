@@ -327,7 +327,7 @@ impl Fx<'_> {
         self.narrow_(l.ty());
         let shift = o == op::SHL || o == op::SHR;
         if self.wide(r.ty()) && !shift { self.unify(l.ty(), r.ty()); }
-        let ty = if cmp { t::BOOL } else { self.newvar(false) };
+        let ty = if cmp { t::BOOL } else { let v = self.newvar(false); if self.wide(v) { self.unify(l.ty(), v); } self.narrow_(v); v };
         let args = self.tuple(&[l.ty(), r.ty(), ty]);
         let (a, b) = (self.s(l), if shift && self.wide(r.ty()) { self.wamount(r, if o == op::SHL { crate::places::pn::SHL } else { crate::places::pn::SHR }) } else { self.s(r) });
         if !cmp && self.on() { self.binops.push((self.p - 1, self.binat)); }
@@ -383,6 +383,7 @@ impl Fx<'_> {
             let x = self.g.adts[a as usize];
             if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let (v, ty) = self.disc_at(from, p, o); return self.cast(E::new(ty, S(v)), to); }
         }
+        if self.lnt.is_some() && is_int(to) && matches!(self.lk_any(from), Lt::FnDef(..)) { self.advise_cast(); }
         let e = self.decay(e);
         if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty()), e.v()) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE))); } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E::new(to, S(r)); } }
         // All that would also happen without the cast.

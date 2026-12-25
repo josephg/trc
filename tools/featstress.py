@@ -5,6 +5,7 @@ at all and is the measure for the others: compare ns per token (tools/bench.py).
 --grow COMPILER: compiles each at 1/4, 1/2, 1 and 2 times that number and says how much the time (ms, -j 1, best of 3) grows per doubling: 2 is fine, `<<<` marks what is over 2.3.
 `let_chains` needs --edition 2024, `async_*` 2021. Later: HashMap (when the compiler has it)."""
 import os, re, subprocess, sys
+os.environ['RUSTC_BOOTSTRAP'] = '1'  # some of the programs need a feature
 # name: (copies, text). In the text @ is the number of the copy (but ` @ ` is itself), #1 to #9 numbers that differ from copy to copy; each has `fn f@(x: u64) -> u64`.
 F = {
 'plain': (4000, '''

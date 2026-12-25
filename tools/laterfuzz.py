@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+os.environ['RUSTC_BOOTSTRAP'] = '1'  # some of the programs need a feature
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LET = re.compile(r"(?<!if )(?<!while )(?<!&& )\blet (mut )?([a-z_][a-z0-9_]*) = ")
