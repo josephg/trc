@@ -58,6 +58,10 @@ pub fn tell(level: &str, msg: &str, at: &str) {
     let (text, code) = match msg.strip_suffix(']').and_then(|m| m.rsplit_once(" [")).filter(|x| name(x.1)) { Some((m, n)) => (m, format!("{{\"code\":\"{n}\",\"explanation\":null}}")), None => (msg, "null".into()) };
     eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":{code},\"level\":\"{level}\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(text), json(&format!("{level}: {msg}{at}\n\n")));
 }
+/// Are the crates of `--extern` that nothing names told by `unused`, and not as a lint: `--json=unused-externs`?
+pub static EXTERNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Cargo says itself which dependencies are not needed: it puts together what it hears of all crates of a package.
+pub fn unused(level: &str, names: &[String]) { eprintln!("{{\"$message_type\":\"unused_extern\",\"lint_level\":\"{level}\",\"unused_extern_names\":[{}]}}", names.iter().map(|n| json(n)).collect::<Vec<_>>().join(",")); }
 /// Tells that `file` is written.
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 /// Where files go that have no name of their own: the directory, the name of the crate for metadata, and what others are named after.
@@ -228,7 +232,7 @@ pub fn parse(args: &[String]) -> Opts {
     }
     if has("--licenses") { use std::io::Write; let _ = std::io::stdout().write_all(&crate::realstd::licenses()); std::process::exit(0); }
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
-    if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); } }
+    if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); EXTERNS.store(all("--json").iter().any(|x| x.split(',').any(|x| x.starts_with("unused-externs"))), std::sync::atomic::Ordering::Relaxed); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
     let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
     if !has("--library") { for c in all("--cfg") { if let Some(m) = crate::lint::own_cfg(c) { bad(m); } } }

@@ -567,6 +567,13 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
         if lvl == WARN && l != l::forbidden_lint_groups { let w = g.said(&rules, l::warnings, tk); if w != 0 { lvl = w; } else if plain && !lint.all { return ALLOW; } }
         lvl.min(if lint.cap == 0 { FORBID } else { lint.cap })
     };
+    if crate::opts::EXTERNS.load(Relaxed) && found.iter().any(|x| x.1 == l::unused_crate_dependencies) {
+        let names: Vec<String> = found.iter().filter(|x| x.1 == l::unused_crate_dependencies).filter_map(|x| x.2.split('`').nth(1)).map(|n| n.into()).collect();
+        let lvl = level(l::unused_crate_dependencies, g.crates.last().unwrap().tok);
+        let how = if lint.forced >> l::unused_crate_dependencies & 1 != 0 { "force-warn" } else { match lvl { WARN => "warn", DENY => "deny", _ => "forbid" } };
+        if lvl >= WARN { crate::opts::unused(how, &names); }
+        found.retain(|x| x.1 != l::unused_crate_dependencies);
+    }
     for (tk, l, msg) in found { let lvl = level(l, tk); if lvl >= WARN { r.push((CompileError { tok: tk, msg: named(l, msg), at: None }, lvl > WARN)); } }
     for (tk, l, msg, at) in std::mem::take(&mut *lint.placed.lock().unwrap()) { let lvl = level(l, tk); if lvl >= WARN { r.push((CompileError { tok: if at.is_some() { 0 } else { tk }, msg: named(l, msg), at }, lvl > WARN)); } }
     for (tk, l, at) in turned { let lvl = level(l, tk); if lvl >= WARN { r.push((CompileError { tok: 0, msg: named(l, "unicode codepoint changing visible direction of text present".into()), at: Some(at) }, lvl > WARN)); } }
