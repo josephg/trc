@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 struct Set { l: Vec<(u32, u32)>, /* some value has an escape */ esc: bool }
 /// `old`: of the crates that code in this one needs, by their root.
 #[derive(Default)]
-pub struct Cfg { set: OnceLock<Set>, old: Mutex<Vec<(u32, &'static Set)>> }
+pub struct Cfg { pub seen: crate::checkcfg::Seen, set: OnceLock<Set>, old: Mutex<Vec<(u32, &'static Set)>> }
 impl G {
     /// Is the crate whose code this thread reads of edition 2024 or later?
     pub fn since2024(&self) -> bool {
@@ -64,7 +64,7 @@ impl G {
             *q = at + 1 + inner;
         }
         else if self.name(t >> 6).starts_with("target_has_reliable_f") { self.needs(at0, crate::mac::RELY); }
-        if self.own(at0) { let n = self.name(t >> 6); if let Some(x) = crate::mac::CFGS.iter().find(|x| x.0 == n) { self.gate(at0, x.1); } }
+        if self.own(at0) { let n = self.name(t >> 6); if let Some(x) = crate::mac::CFGS.iter().find(|x| x.0 == n) { self.gate(at0, x.1); } self.expects(at0, v); }
         let set = self.cfgs();
         if set.l.contains(&(t >> 6, v)) { return true; }
         // The same value written in another way.

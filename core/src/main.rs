@@ -9,6 +9,7 @@ mod attrform;
 mod cabi;
 mod ceval;
 mod cfg;
+mod checkcfg;
 mod cg;
 mod collect;
 mod crowd;
