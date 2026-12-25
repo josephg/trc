@@ -88,6 +88,7 @@ impl Maker<'_, '_> {
         let (mut r, mut quiet, mut generic) = (!self.parts(), false, false);
         if self.fx.cur != NONE { let f = &self.g.fns[self.fx.cur as usize]; (quiet, generic) = (f.opaques == 0 && !self.asks, f.np != 0); }
         for (i, e) in l.iter().enumerate() {
+            let was = (r, quiet);
             r = r && self.steps(e);
             let i = i as u32;
             match e.k {
@@ -107,11 +108,18 @@ impl Maker<'_, '_> {
                 K::Back => k.short.leave(i),
                 _ => {}
             }
+            if self.g.bck >= borrowck::SHOW && was != (r, quiet) { self.first_of(e, !r && was.0); }
         }
         self.quiet = quiet;
         self.w.look = Some(k);
         self.fx.tl.l = l;
         r
+    }
+    /// For `-C borrowck=show`: after this event the body is not `straight`, or not `quiet`.
+    #[cold]
+    fn first_of(&self, e: &Ev, moved: bool) {
+        let f = if e.k == K::Call { self.fx.tl.calls[e.node as usize].f } else { NONE };
+        eprintln!("  {} {:?} {} `{}`", if moved { "turns at" } else { "asks at" }, e.k, if f != NONE { self.g.name(self.g.fns[f as usize].name) } else { "" }, self.word(e.tk));
     }
     fn steps(&mut self, e: &Ev) -> bool {
         let n = e.node;

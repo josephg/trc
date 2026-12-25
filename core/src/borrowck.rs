@@ -80,7 +80,7 @@ impl Maker<'_, '_> {
             self.changed(&gr, &mut l);
             self.w.done[i] = gr;
         }
-        if self.g.bck >= SHOW { eprintln!("  {}", if !straight { "in branches" } else if l.is_empty() { "straight" } else { "WRONG: straight" }); }
+        if self.g.bck >= SHOW { eprintln!("  {}", if self.fx.tl.clos != 0 { "closures" } else if !straight { "in branches" } else if l.is_empty() { "straight" } else { "WRONG: straight" }); }
         // rustc looks at all lifetimes first.
         l.extend(self.borrowed().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.extend(self.outlives().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
