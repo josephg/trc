@@ -7780,7 +7780,7 @@ impl<'g> Fx<'g> {
                 self.marking = was;
                 if t == kw(s::FOR) && !matches!(self.t(), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)) { return self.bare_dyn(start); }
                 let u = self.eat(kw(s::UNSAFE));
-                let mut c = self.eat(kw(s::EXTERN)); let mut no = 0; if c { no = self.g.abi_no(self.p); if no != 0 && self.g.win_abi(no) { self.p += if self.t() & 63 == k::NTO { 3 } else { 1 }; } else { (self.p, c) = self.g.abi(self.p); } }
+                let mut c = self.eat(kw(s::EXTERN)); let mut no = 0; if c { no = self.g.abi_no(self.p); (self.p, c) = self.g.abi(self.p); }
                 self.want(kw(s::FN), "`fn`");
                 if self.t() & 63 != k::LP { self.err("expected `(`"); }
                 if self.inbody { self.g.lifes.lock().unwrap().push(self.p); }
@@ -7931,7 +7931,8 @@ impl<'g> Fx<'g> {
         if fun.asyn { self.err("functions cannot be both `async` and C-variadic"); }
         if !fun.unsaf { self.err("functions with a C variable argument list must be unsafe"); }
         if fun.konst && !self.g.writes("const_c_variadic") { self.err("c-variadic const function definitions are unstable"); }
-        if self.g.fn_marks(fun) > 7 && !self.g.lets_out(fun.sig) { self.err("unsupported: a C-variadic function with this ABI"); }
+        let abi = ABIS[self.g.fn_marks(fun) >> 3];
+        if !matches!(abi, "C" | "C-unwind") && !self.g.nakeds.lock().unwrap().contains(&fun.body) { self.err(format!("`...` is not supported for `extern \"{abi}\"` functions")); }
         if self.g.lang[La::VALIST as usize] == 0 { self.err("unsupported: C-variadic functions without the core of Rust"); }
     }
     /// Gives what `...` stands for in a body its name: the parameter is at the cursor.
@@ -8027,7 +8028,7 @@ impl<'g> Fx<'g> {
         pls.clear();
         for &ty in ptys {
             if self.unsz && self.unsized_(ty) { let v = self.unsized_param(ty); pls.push(v); continue; }
-            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg | Cls::Fat if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            let v = match self.cls(ty) { Cls::Unit => { if self.b.win { let l = self.newlocal(ty, 0); self.b.params.push(l); } /* it takes a place */ Unit } Cls::Agg | Cls::Fat if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.regs(ty) => { let d = self.memlocal(ty); self.reg_param(ty, ri(d.p) as u32); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         pls
@@ -8091,7 +8092,7 @@ impl<'g> Fx<'g> {
         (self.inner, self.kctx) = (fun.inner, fun.konst && !(self.g.feat(crate::mac::RUSTC) && crate::collect::fn_attr(self.g, f as u32, "rustc_do_not_const_check").is_some()));
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fret);
         if fun.opaques != 0 { self.ret = self.hide(f); if !self.defs.is_empty() && ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
-        self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; let core = g.in_lib(fun.module); self.ub = g.ub && !core; if core { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; } else if fun.module < *g.root { self.b.lib = self.checks(fun); } if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
+        self.b.ret = fret; (self.b.cabi, self.b.win) = (fun.cabi, fun.win); self.b.track = fun.track; let core = g.in_lib(fun.module); self.ub = g.ub && !core; if core { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; } else if fun.module < *g.root { self.b.lib = self.checks(fun); } if fun.track && self.g.loud && !self.g.rt { self.b.def = self.g.srcpos(self.g.fn_start(fun.sig)); }
         self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
         if g.unwinds && fun.cabi && !fun.derived() { self.b.stop = if f as u32 == g.lang[La::UNWDROP as usize] { crate::unwind::kind::DROP } else if !g.lets_out(fun.sig) && (!g.in_core(fun.module) || fun.module == g.fns[g.lang[La::UNWPERS as usize] as usize].module) { crate::unwind::kind::ABORT } else { 0 }; }
         // It is read if it says what an opaque type is.

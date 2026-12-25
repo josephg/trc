@@ -406,7 +406,7 @@ impl Fx<'_> {
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?
     #[inline(never)]
-    pub(super) fn c_open(&self, f: &Func) -> bool { f.nparams > 6 || self.g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| is_float(*t) || !matches!(self.cls(*t), Cls::Unit | Cls::Scalar)) }
+    pub(super) fn c_open(&self, f: &Func) -> bool { f.nparams > 6 || f.win || self.g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| is_float(*t) || !matches!(self.cls(*t), Cls::Unit | Cls::Scalar)) }
     /// May type parameter `ty` have a bound with `const` or `[const]`, without which a constant cannot call it? Whether there is any in the heads around the body.
     #[cold]
     fn marked_const(&self, ty: Ty) -> bool {
@@ -448,7 +448,7 @@ impl Fx<'_> {
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !self.const_closure(ty) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         let (mut vari, mut c) = (false, false);
-        if let Lt::FnPtr(l, _) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
+        if let Lt::FnPtr(l, _) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, want); }
         // It may be the type of a fn, but then nobody can call that.
         let gives = if let Lt::FnPtr(l, _) = self.lk_any(ty) { let l = self.elems(l); l[marks(&l).0] } else { self.callable(ty).map_or(NONE, |c| c.2) };

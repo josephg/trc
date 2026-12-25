@@ -73,7 +73,7 @@ impl Wasm {
         let x = ins.b as usize;
         let n = (b.extra[x] & NARGS) as usize;
         let f = if ins.a & GENF == 0 { ins.a } else { b.gcalls[(ins.a & !GENF) as usize].0 };
-        let (ps, ret, _) = crate::cabi::callee(g, b, ins.a);
+        let (ps, ret, ..) = crate::cabi::callee(g, b, ins.a);
         let fun = &g.fns[f as usize];
         let name = g.name(fun.name);
         let fits = ps.len() == n && (fun.body == 0 || name.starts_with("simd_"));

@@ -38,7 +38,7 @@ derust must produce programs for all of these. A program accepted for one target
 
 A program is a tree of UTF-8 files (4.7); the one given to the compiler is the crate root module. It must contain `fn main()` with no parameters and no return type.
 Of the standard library there is a small core with its prelude (docs/design/core.md); macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
-`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in the signature of one that is defined or called are errors. `"system"`, `"cdecl"`, `"sysv64"`, `"efiapi"` and their `-unwind` forms are called as C's, but fn pointers with different ones are different types.
+`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in the signature of one that is defined or called are errors. `"system"`, `"cdecl"`, `"sysv64"` (x86-64) and their `-unwind` forms are called as C's, `"win64"` and `"efiapi"` on x86-64 as Windows does it, `"efiapi"` on arm64 as C's; fn pointers with different ones are different types.
 
 What is written has the names that rustc gives (tests/names.py): without `-o` the program is `x` (`x.wasm`) for `x.rs`, a library `libx.rlib`, after the name of the crate if that is given (`--crate-name`, `#![crate_name]`), in the
 directory of `--out-dir`, with `-C extra-filename` behind it. With several kinds of output, `--emit`, only the stem of what `-o` says counts. The source is never written over.
