@@ -241,7 +241,7 @@ class Project:
     def build(self):
         """{name of the target: program} of the tests, and {target or crate: its first error}."""
         _, out, said = self.cargo("build", "--keep-going", "--lib", "--bins", "--tests", "--message-format=json", "-j", CARGO_JOBS, *self.options)
-        programs, errors = {}, {}
+        programs, errors, self.libraries = {}, {}, {}
         for line in out.splitlines():
             if not line.startswith("{"):
                 continue
@@ -249,6 +249,9 @@ class Project:
             if "target" not in message:
                 continue
             name = f"{message['target']['kind'][0]} {message['target']['name']}"
+            if message["reason"] == "compiler-artifact" and not message["profile"]["test"]:
+                key = message["package_id"], name, tuple(message["features"]), str(message["profile"])
+                self.libraries[key] = [x for x in message["filenames"] if not x.endswith(".rmeta")]
             if message["reason"] == "compiler-artifact" and message.get("executable") and message["profile"]["test"]:
                 programs[name] = message["executable"]
             elif message["reason"] == "compiler-message" and message["message"]["level"].startswith("error"):
@@ -268,10 +271,9 @@ class Project:
         environment["PATH"] = f"{toolchain()}/bin:{environment['PATH']}"
         readable = [CARGO_HOME]
         if derust:
-            derust.build_for_documentation()
-            # Cargo gives the files of both projects the same names.
+            derust.build_for_documentation(self)
             with open(f"{self.directory}/pairs", "w") as f:
-                json.dump({f"{self.target}/": f"{derust.target}/"}, f)
+                json.dump(self.pairs(derust), f)
             environment.update(PAIRS=f"{self.directory}/pairs", DERUST=derust.compiler, RUSTC_BOOTSTRAP="1",
                                RUSTDOCFLAGS=f"-Zunstable-options --test-builder {self.builder}")
             readable += [os.path.dirname(derust.compiler), CACHE]
@@ -289,13 +291,21 @@ class Project:
             sys.exit(f"cratetests.py: cannot run rustdoc for {self.crate}: {done.stderr[-500:]}")
         return found, done.returncode, done.stdout[-3000:] + done.stderr[-3000:]
 
-    def build_for_documentation(self):
-        """With `panic = "abort"` in the manifest the examples need another build of the libraries. rustdoc itself fails here, as it cannot read them."""
-        if not self.documented:
-            self.documented = True
-            with open(f"{self.sources}/Cargo.toml") as f:
-                if re.search(r'(?m)^panic\s*=\s*"abort"', f.read()):
-                    self.cargo("test", "--doc", *self.options, "--", "--list")
+    def pairs(self, derust):
+        """{path in this project: that in the one of derust}. Mostly cargo gives a file the same name in both; else it is that of the same crate."""
+        same = lambda path: path.replace(f"{self.target}/", f"{derust.target}/")
+        pairs = {old: new for key, files in self.libraries.items() for old, new in zip(files, derust.libraries.get(key, []))
+                 if not os.path.exists(same(old))}
+        pairs.update({os.path.dirname(old): os.path.dirname(new) for old, new in list(pairs.items())})
+        return {**dict(sorted(pairs.items(), reverse=True)), f"{self.target}/": f"{derust.target}/"}
+
+    def build_for_documentation(self, theirs):
+        """The examples may need another build of the libraries, with other settings: does the project of rustc have one that is not here?
+        rustdoc itself fails here, as it cannot read them."""
+        names = lambda target: {os.path.relpath(x, target) for x in glob.glob(f"{target}/**/*.rlib", recursive=True)}
+        if not self.documented and names(theirs.target) - names(self.target):
+            self.cargo("test", "--doc", *self.options, "--", "--list")
+        self.documented = True
 
     def run(self, program, *arguments, seconds=RUN_SECONDS):
         with open(f"{self.sources}/Cargo.toml", "rb") as f:
