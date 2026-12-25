@@ -116,7 +116,7 @@ done < <(programs)
 file() { case $1 in minigen/*) echo "$out/in/${1#*/}.rs";; *) echo "$R/tests/$1.rs";; esac; }
 
 lap programs; raws=() par=() i=0; : > "$out/rejects.new"
-# Old compilers do not know -O or -g (creep.sh still builds one).
+# Old compilers do not know -O or -g.
 echo 'fn main() {}' > "$out/in/none.rs"
 for o in -O -g; do
   if ! LLVM_PROFILE_FILE=$out/exe/none.profraw limited "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" $o > /dev/null 2>&1; then

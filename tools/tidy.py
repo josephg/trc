@@ -18,7 +18,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.expanduser("~/src/derust/target")
 SHOWN = 20  # so many temporary ones are named
-KEEP = ("fdc9bf8b83c8",)  # tools/creep.sh compares with it
 SOURCE = {"baseline", "bench", "core", "docs", "experiments", "tests", "tools", "target", ".cargo", ".gitignore", "README.md", "CLAUDE.md"}
 COMPILER = re.compile(r"derust-[0-9a-f]{7,12}")
 BUILD = re.compile(r"[0-9a-f]{12}(-pgo[-0-9a-zA-Z.,+=]*)?")
@@ -95,7 +94,7 @@ class Tidy:
         """Those of tools/leaf.sh: a commit and what was made of it."""
         found = []
         for name, path in self.old("builds"):
-            if BUILD.fullmatch(name) and not name.startswith(KEEP) and os.path.isdir(path):
+            if BUILD.fullmatch(name) and os.path.isdir(path):
                 more = set(os.listdir(path)) - SOURCE - {"derust-pgo"}
                 if all(IMAGE.fullmatch(x) for x in more):
                     found.append(path)

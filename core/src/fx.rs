@@ -7385,7 +7385,7 @@ impl<'g> Fx<'g> {
     }
     /// A condition that is used once. Where there is something to drop after it, jumps out of it would come too early.
     fn rv_cond(&mut self, e: E) -> E { let e = self.given(e); if self.due() > 0 { self.rv(e) } else { e } }
-    // This and others that are `inline(never)`: within `primary` they make every expression take more stack, see tools/creep.sh.
+    // This and others that are `inline(never)`: within `primary` they make every expression take more stack.
     #[inline(never)]
     fn match_(&mut self, want: Ty, dst: Dst) -> E {
         self.p += 1;
