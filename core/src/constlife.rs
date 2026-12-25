@@ -64,6 +64,7 @@ impl Fx<'_> {
         self.read_bounds(&[(list, None), (wheres, None)], &mut r.outlives, &mut r.types, None);
         r.n = self.number_names();
         r.names = self.names_read();
+        if im.is_none() { let a = self.own_trait(k.tr - 1, &r); r.asks.push(a); }
         self.end_record();
         Some(r)
     }
@@ -98,7 +99,10 @@ impl Maker<'_, '_> {
             let i = t.wrapping_sub(t::PARAM0) as usize;
             if let Some(a) = of.get(i) { self.all_outlive(s, a.ty, &a.l, at(*b), tk, Why::Predicate); }
         }
-        let Some(value) = self.asked(s, &sig.ret, k.ty, &own, &parts, &args) else { return };
+        let around = self.given.replace(sig.clone());
+        let value = self.asked(s, &sig.ret, k.ty, &own, &parts, &args);
+        self.given = around;
+        let Some(value) = value else { return };
         for to in [u.node, u.at] { if let Some(b) = self.held(s, to).filter(|b| b.ty == value.ty) { self.relate(s, &value, &b, CO, tk, Why::Told); } }
     }
     /// A constant that a trait declares: the lifetimes of the trait that the text says, and what the impl or the bound for these types takes.
@@ -111,14 +115,18 @@ impl Maker<'_, '_> {
             for (p, b) in ask.args.iter().zip(of.iter().skip(1)) { if let Some(a) = self.said(p, b.ty) { self.relate(s, &a, b, INV, tk, Why::Told); } }
         }
         self.by_ask(s, here, tr, &lifes, of, tk);
-        self.impl_asks(s, tr, of, tk);
+        self.impl_asks(s, tr, &lifes, of, tk);
     }
     /// The `Foo<'a>` of `<T as Foo<'a>>::C`.
     fn trait_said(&mut self, here: &Sig, u: &Named) -> Option<Ask> {
         let g = self.g;
-        if g.tok(u.from) != k::LT { return None; }
+        // Not the list in `A::<'a>::C`.
+        if g.tok(u.from) != k::LT || g.tok(u.from - 1) == k::PATH { return None; }
         let q = g.skip_ty(u.from + 1);
-        if g.tok(q) == kw(s::AS) { self.fx.known_ask(q + 1, here) } else { None }
+        if g.tok(q) != kw(s::AS) { return None; }
+        // `Foo` alone says nothing.
+        let list = (q + 1..).find(|q| !matches!(g.tok(*q) & 63, k::IDENT | k::KW | k::PATH)).unwrap();
+        if g.tok(list) == k::LT { self.fx.known_ask(q + 1, here) } else { None }
     }
     /// The value `e.node` was made, or is taken apart, by a constructor with these arguments.
     pub(super) fn told_args(&mut self, s: &mut Lives, here: &Sig, e: &super::trail::Ev) {

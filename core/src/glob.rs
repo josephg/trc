@@ -1832,7 +1832,7 @@ impl G {
         r
     }
     /// `t` with the associated types in it replaced of which `of` tells what they are.
-    fn with_items(&self, mut t: Ty, of: &dyn Fn(u32, Ty) -> Option<Ty>) -> Ty {
+    pub fn with_items(&self, mut t: Ty, of: &dyn Fn(u32, Ty) -> Option<Ty>) -> Ty {
         for _ in 0..8 { let Some((from, to)) = self.item_in(t, of) else { break }; t = self.swap(t, from, to); }
         t
     }
