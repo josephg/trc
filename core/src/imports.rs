@@ -154,7 +154,12 @@ impl Open {
             // Not visible in more places than what it names.
             let v = if im.vis == im.module || g.is_visible(v, im.vis) || ns == 0 && dk(x) == d::MOD && lent_crate(g, di(x) as u32) { self.ok = true; im.vis } else { v };
             if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(di(x) as u32) && !g.in_core(im.module) { g.needs(im.tok, crate::mac::FNSTATIC); }
-            if ns == 0 && dk(x) == d::TRAIT { g.names.at(im.module, SCOPE | di(x) as u32).widen(g, 0, x, v); }
+            if ns == 0 && dk(x) == d::TRAIT {
+                let e = g.names.at(im.module, SCOPE | di(x) as u32);
+                e.widen(g, 0, x, v);
+                // Under another name than its own: see `G::outrun`.
+                if im.name != g.traits[di(x)].name { e.widen(g, 1, x, v); }
+            }
             if !slot { continue; }
             if !e.define(ns, x, v) {
                 ok = false;

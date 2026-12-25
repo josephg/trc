@@ -148,7 +148,7 @@ def wait_for(process):
 def check_all_images(place, cache, what):
     """With another time an image is read in full before it is used."""
     files = [path for path in cache.glob('*/*') if path.name != 'lock']
-    check(sorted(path.name for path in files) == ['libgetopts', 'libstd', 'libtest'], f'{what}: files {files}')
+    check(sorted(path.name for path in files) == ['libderust_tests', 'libgetopts', 'libstd', 'libtest'], f'{what}: files {files}')
     for path in files:
         os.utime(path, (1, 1))
     process = place.start(options=['--test'], DERUST_CACHE=cache)
@@ -159,7 +159,7 @@ def check_all_images(place, cache, what):
 def test_damaged_below(place):
     """The image that is damaged is not one that the program itself asks for, and what stands on it is there or not."""
     cache = place.path / 'given'
-    for gone in [], ['libtest']:
+    for gone in [], ['libtest'], ['libderust_tests'], ['libtest', 'libderust_tests']:
         place.start(options=['--test'], DERUST_CACHE=cache).communicate(timeout=120)
         directory = cache / images(cache)[0]
         (directory / 'libgetopts').write_bytes((directory / 'libgetopts').read_bytes()[:50000])
