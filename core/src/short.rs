@@ -14,10 +14,8 @@ struct Spot {
     near: u32,
     /// The next event by which something gets into it.
     got: u32,
-    /// Something in it is borrowed somewhere.
-    lent: bool,
 }
-const NEW: Spot = Spot { last: [0; 2], dead: ALWAYS - 1, access: NONE, near: NONE, got: NONE, lent: false };
+const NEW: Spot = Spot { last: [0; 2], dead: ALWAYS - 1, access: NONE, near: NONE, got: NONE };
 struct Access { at: u32, of: u32, way: Way, next: u32 }
 
 #[derive(Default)]
@@ -30,8 +28,26 @@ pub struct Short {
     loops: Vec<(u32, u32)>,
     /// Per loop, in the order of their ends, that place.
     begins: Vec<u32>,
+    /// The events that say something about borrows, and whether there is a borrow. `Maker::straight` finds them.
+    pub(super) events: Vec<u32>,
+    pub(super) some: bool,
 }
 impl Short {
+    pub(super) fn clear(&mut self) {
+        self.events.clear();
+        self.begins.clear();
+        self.loops.clear();
+        self.some = false;
+    }
+    /// Event `i` begins a loop, before the first place in which is `node`; or one ends.
+    pub(super) fn enter(&mut self, i: u32, node: u32) {
+        self.events.push(i);
+        self.loops.push((node, 0));
+    }
+    pub(super) fn leave(&mut self, i: u32) {
+        self.events.push(i);
+        self.begins.extend(self.loops.pop().map(|x| x.0));
+    }
     /// Until when the variable `r` is in use if the event `at` names it: until the end of the outermost loop that it is there before.
     fn until(&self, r: u32, at: u32) -> u32 { self.loops.iter().find(|l| r < l.0).map_or(at, |l| l.1) }
     fn access(&mut self, r: u32, at: u32, of: u32, way: Way) {
@@ -43,29 +59,20 @@ impl Short {
 impl Maker<'_, '_> {
     /// Is there surely nothing that conflicts with a borrow in use? For a body without closures.
     pub(super) fn fine(&mut self, l: &[Ev], k: &mut Look) -> bool {
+        // Without a borrow there is nothing to conflict with.
+        if !k.short.some { return true; }
         let mut s = std::mem::take(&mut k.short);
-        let mut some = false;
         s.spots.clear();
         s.spots.resize(self.nodes.len(), NEW);
-        s.begins.clear();
-        s.loops.clear();
-        for e in l {
-            match e.k {
-                K::Lend | K::Bind => if e.ty != NONE { some = true; s.spots[self.root(e.ty) as usize].lent = true; },
-                K::Loop => s.loops.push((e.node, 0)),
-                K::Back => s.begins.extend(s.loops.pop().map(|x| x.0)),
-                _ => {}
-            }
-        }
-        // Without a borrow there is nothing to conflict with.
-        if !some { k.short = s; return true; }
         s.accesses.clear();
         s.borrows.clear();
         s.loops.clear();
         k.ways.clear();
         k.out.clear();
         for i in 0..self.fx.tl.params.len() { let n = self.fx.tl.params[i].1; if self.living(n) { s.spots[self.root(n) as usize].last = [ALWAYS; 2]; } }
-        let r = (0..l.len()).rev().all(|i| self.fine_at(l, i, k, &mut s));
+        let events = std::mem::take(&mut s.events);
+        let r = events.iter().rev().all(|i| self.fine_at(l, *i as usize, k, &mut s));
+        s.events = events;
         k.short = s;
         r
     }
@@ -104,12 +111,10 @@ impl Maker<'_, '_> {
     #[inline]
     fn touch(&self, s: &mut Short, at: u32, n: u32, way: Way) {
         let r = self.root(n);
-        let lent = s.spots[r as usize].lent;
-        if !lent && self.nodes[r as usize].way & (LIVING | OPENS) == 0 { return; }
         let to = s.until(r, at);
         let x = &mut s.spots[r as usize];
         (x.last, x.near) = ([x.last[0].max(to), x.last[1].max(to)], at);
-        if !lent { return; }
+        if !self.nodes[r as usize].lent { return; }
         let (n, over) = self.needed(n);
         s.access(r, at, n, if !over { way } else if matches!(way, Way::Lend | Way::Hold | Way::Set) { Way::Lend } else { Way::Share });
     }
@@ -140,7 +145,7 @@ impl Maker<'_, '_> {
         self.borrow_fine(s, at, of, self.outer(to), self.for_change(to), if two && begins != NONE { begins } else { at })
     }
     /// May the place hold a borrow?
-    fn holds(&self, n: u32) -> bool { self.nodes[n as usize].way & (LIVING | OPENS) != 0 }
+    pub(super) fn holds(&self, n: u32) -> bool { self.nodes[n as usize].way & (LIVING | OPENS) != 0 }
     /// Does surely no borrow get from one place to another by event `e`, and is nothing asked to live for ever? It says of the most common ones what `Maker::links` finds.
     fn passes_nothing(&mut self, e: &Ev) -> bool {
         match e.k {

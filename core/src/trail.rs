@@ -135,6 +135,8 @@ pub struct Place {
     pub own: u32,
     /// Is it behind an own `Deref` or `Index`?
     pub over: bool,
+    /// Of a variable: something in it is borrowed.
+    pub lent: bool,
     /// What is known of the way to it, see `Maker::types`.
     pub way: u8,
 }
@@ -381,6 +383,8 @@ impl Trail {
     pub fn point(&mut self, n: u32, tk: u32, ty: Ty) {
         if n == NONE { return self.val = NONE; }
         let to = self.root(El::Temp, ty);
+        let r = self.nodes[n as usize].root;
+        self.nodes[r as usize].lent = true;
         self.put(Lend, 0, tk, to, n);
         self.made(to, tk);
     }
@@ -398,7 +402,7 @@ impl Trail {
     // ------------------------------------------------------------ places
     pub fn root(&mut self, el: El, ty: Ty) -> u32 {
         let i = self.nodes.len() as u32;
-        self.nodes.push(Place { par: NONE, el, ty, root: i, child: NONE, next: NONE, own: self.own, over: false, way: 0 });
+        self.nodes.push(Place { par: NONE, el, ty, root: i, child: NONE, next: NONE, own: self.own, over: false, lent: false, way: 0 });
         i
     }
     /// The place `el` of type `ty` in `par`.
@@ -415,7 +419,7 @@ impl Trail {
             i = x.next;
         }
         let i = self.nodes.len() as u32;
-        self.nodes.push(Place { par, el, ty, root, child: NONE, next: first, own: 0, over, way: 0 });
+        self.nodes.push(Place { par, el, ty, root, child: NONE, next: first, own: 0, over, lent: false, way: 0 });
         self.nodes[par as usize].child = i;
         if n == FEW { if let Some(m) = self.wide.get_mut(&par) { m.entry(el).or_default().push(i); } }
         i
@@ -944,6 +948,7 @@ impl Fx<'_> {
             self.tl.var(self.vars.len() as u32, tk, ty)
         };
         let (pp, sc) = (self.tl.pp, self.tl.sc);
+        if mode != 0 { let r = self.tl.nodes[pp as usize].root; self.tl.nodes[r as usize].lent = true; }
         let all = pp == sc.node && mode == 0 && !matches!(self.tl.nodes[pp as usize].el, El::Value);
         self.tl.put(Bind, mode as u8 | if sc.param { OF_PARAM } else { 0 }, if all { sc.tk } else { tk }, node, pp);
     }

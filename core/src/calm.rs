@@ -73,9 +73,9 @@ impl Maker<'_, '_> {
         let some = params.iter().any(|t| self.about(*t) & LIVES != 0);
         // Without lifetimes of its own nothing outside can be asked for.
         let named = fun.gt != 0 || matches!(g.tok(fun.sig - 1), k::GT | k::SHR) || fun.imp != 0 && g.impl_at(fun.imp as usize - 1).lt != 0;
-        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return !named || self.asks_nothing(false); }
+        if !some && fun.np == 0 && self.about(fun.ret) & LIVES == 0 { return !named || self.quiet; }
         let still = self.lends_one(fun, params) || !self.changes_params() && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)));
-        still && self.asks_nothing(fun.np != 0)
+        still && self.quiet
     }
     /// Does the body put something with a lifetime into a parameter, or lend it to be changed? Then it has the lifetimes that the signature says, no shorter ones.
     fn changes_params(&self) -> bool {
@@ -135,15 +135,9 @@ impl Maker<'_, '_> {
     pub(super) fn place_asks(&self, x: &Place, of: u32) -> bool {
         of & OBJECT != 0 || of & LIVES != 0 && match x.el { El::Static => true, El::Field(f) if f & PART == 0 => self.names_static(self.ty(x.par)), _ => false }
     }
-    /// Does nothing in the body ask for `'static`, or for a lifetime by its name?
-    fn asks_nothing(&mut self, generic: bool) -> bool {
-        if self.asks { return false; }
-        let l = std::mem::take(&mut self.fx.tl.l);
-        let r = l.iter().all(|e| self.asks_not(e, generic));
-        self.fx.tl.l = l;
-        r
-    }
-    fn asks_not(&mut self, e: &Ev, generic: bool) -> bool {
+    /// Does the event ask neither for `'static` nor for a lifetime by its name? `generic`: the fn has parameters.
+    #[inline]
+    pub(super) fn asks_not(&mut self, e: &Ev, generic: bool) -> bool {
         match e.k {
             K::Give if e.node != NONE && matches!(self.nodes[e.ty as usize].el, El::Temp) => { let t = self.ty(e.ty); self.slots(t) < 2 || !self.has_bounds(t) }
             K::Told => !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE)),

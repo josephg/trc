@@ -94,7 +94,8 @@ impl Maker<'_, '_> {
             let q = self.g.written(e.tk);
             format!("{:?} `{}`", e.k, (q.max(4) - 4..q + 8).map(|q| self.word(q)).collect::<Vec<_>>().join(" ").replace('\n', " "))
         };
-        for (i, c) in self.look.danger.iter().zip(&self.look.cause).take(3) { eprintln!("  WHY {} | {} | {} | {}", self.g.tyname(self.ty(l[*i as usize].node)), text(*i), text(c.0), text(c.1)); }
+        let Some(look) = &self.look else { return };
+        for (i, c) in look.danger.iter().zip(&look.cause).take(3) { eprintln!("  WHY {} | {} | {} | {}", self.g.tyname(self.ty(l[*i as usize].node)), text(*i), text(c.0), text(c.1)); }
     }
     fn solve(&mut self, s: &mut Lives, gr: &Graph, out: &mut Vec<(u32, String)>) {
         let mut both = std::mem::take(&mut self.fx.tl.solver);
@@ -192,7 +193,7 @@ impl Maker<'_, '_> {
             });
             let made = self.made_by(e);
             if let (true, Some((of, to))) = (was, made) { wait.push((NONE, x.node, of, to)); }
-            if self.look.danger.binary_search(&x.node).is_err() { caught.clear(); continue; }
+            if self.look.as_ref().is_none_or(|k| k.danger.binary_search(&x.node).is_err()) { caught.clear(); continue; }
             let mut add = |me: &Self, region: u32, of: u32, change: bool, two: bool| {
                 if region >= s.n || me.forgotten(of) { return false; }
                 w.loans.push(Loaned { ev: x.node, of, change, begins: if two { NONE } else { at }, at });
