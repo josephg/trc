@@ -302,8 +302,8 @@ impl Maker<'_, '_> {
     /// The place that gets a value by the event.
     fn made_in(&self, e: &Ev) -> u32 { match e.k { K::Call => self.fx.tl.calls[e.node as usize].to, K::Told => NONE, _ => e.node } }
     fn mentioned(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32, new: bool) {
-        // One that is not new here has a value from somewhere.
-        if w.var[root as usize] == NONE { self.variable(s, gr, w, log, root, if new { at } else { 0 }); }
+        // One that is not new here has a value from somewhere, but for one without a name: nobody gives a value to that of `&mut []`.
+        if w.var[root as usize] == NONE { let here = new || !matches!(self.nodes[root as usize].el, El::Var(_)); self.variable(s, gr, w, log, root, if here { at } else { 0 }); }
         let v = w.var[root as usize];
         if v < NONE - 1 { log.mention(v, at, new); }
         if new && w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], at, true); }

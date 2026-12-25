@@ -131,7 +131,10 @@ impl Fx<'_> {
     }
     /// Is there the name of a constant at `q`, as in `T::MAX`? That of a parameter is not known here.
     fn const_named(&self, mut q: u32) -> bool {
-        while self.g.tok(q) & 63 == k::IDENT && self.g.tok(q + 1) == k::PATH || self.g.tok(q) == kw(s::SELFTY) && self.g.tok(q + 1) == k::PATH { q += 2; }
+        // `(T::PAIR.1).0` is in the constant too.
+        while self.g.tok(q) & 63 == k::LP { q += 1; }
+        if self.g.tok(q) == k::LT { q = self.g.skip_angles(q) + 1; }
+        while matches!(self.g.tok(q), t if t & 63 == k::IDENT || t == kw(s::SELFTY)) && self.g.tok(q + 1) == k::PATH { q = if self.g.tok(q + 2) == k::LT { self.g.skip_angles(q + 2) + 1 } else { q + 2 }; }
         self.g.tok(q) & 63 == k::IDENT && self.g.tok(q - 1) == k::PATH && !self.g.name(self.g.tok(q) >> 6).contains(char::is_lowercase) && self.g.tok(q + 1) & 63 != k::LP
     }
     /// Is what the operand of `&` at `q` begins with there for ever, as in `&[][..]`, `&CONST[i]` and `&mut []`?
@@ -141,7 +144,8 @@ impl Fx<'_> {
         let p = self.p;
         self.unsure = false;
         // `[x; 0]` has nothing in it either, whatever `x` is.
-        let r = !m && self.ahead(|s| s.prom_primary(q)).is_some() || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
+        let signs = matches!(t & 63, k::MINUS | k::BANG | k::AND | k::ANDAND);
+        let r = !m && self.ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) }).is_some() || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
         self.p = p;
         r
     }
