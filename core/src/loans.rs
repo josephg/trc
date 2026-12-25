@@ -158,7 +158,7 @@ impl Maker<'_, '_> {
     pub(super) fn for_change(&self, to: u32) -> bool { let t = self.ty(to); self.pointer(t) && self.g.deref(t).0 == MUTREF }
     /// Asks a pattern nothing that is read there? Not how many elements there are, nor which variant if there is one.
     pub(super) fn nothing_read(&self, n: u32) -> bool { let t = self.ty(n); t != NONE && mods(t) == 0 && (matches!(self.g.tys[t as usize], Tk::Slice(_) | Tk::Array(..)) || self.g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants == 1 && a.der & crate::attr::OPEN == 0)) }
-    fn drops(&self, n: u32) -> bool { let t = self.ty(n); self.about(t) & OPEN == 0 && self.g.needs_drop(t) }
+    fn drops(&self, n: u32) -> bool { let t = self.ty(n); self.about(t) & OPEN == 0 && self.g.drops_now(t) }
     /// Does the end of the variable `n` use lifetimes in its type?
     pub(super) fn drop_uses(&mut self, n: u32) -> bool {
         let t = self.ty(n);
