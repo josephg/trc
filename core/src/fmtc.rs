@@ -573,7 +573,9 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn no_body(&mut self, fun: &Func, ret: Ty, base: usize) -> E {
         let text = format!("unsupported: intrinsic `{}`", self.g.llvm_name(fun).unwrap_or(self.g.name(fun.name)));
-        if !crate::inside() || !self.g.in_core(self.module) { self.err(text); }
+        // As if from the image also where such a fn is compiled anew, as with `-C opt=-all`.
+        let made = crate::inside() || (self.cur as usize) < self.g.fns.len() && self.g.fns.at(self.cur as usize).np == 0;
+        if !made || !self.g.in_core(self.module) { self.err(text); }
         self.args.truncate(base);
         if !self.dead { let a = self.g.obj(Obj { unset: vec![], bytes: text.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); self.raw(op::TRAP, 0, 0, a, 0); self.tell(pn::TEXT); self.dead = true; }
         E::new(ret, self.poison(ret))
