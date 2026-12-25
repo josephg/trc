@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3829, 'tests': 1394, 'wasm': 1376, 'cuts': 727}
+COUNTS = {'rejects': 3829, 'tests': 1397, 'wasm': 1379, 'cuts': 727}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -264,6 +264,10 @@ class Steps:
         self.add("asserts-rejects", f"tests/asserts.sh {some}", BUILT="1")
         for name, options in [("", ""), ("-O", " -O"), ("-wasm", f" --target {WASM}")]:
             self.add(f"asserts{name}", f"tests/asserts.sh {shlex.join(self.tests.here)}", BUILT="1", FLAGS=options)
+        # A table that is read with a wrong number mostly gives something harmless, and a crash only now and then. Real code finds more of these than our tests.
+        compiler, images = os.path.abspath("core/target/asserts/debug/derust"), f"{self.folder}/std-asserts"
+        self.add("asserts-bigtree", f"python3 tools/bigtree.py {compiler} -j {self.jobs}", limit=False, DERUST_CACHE=images)
+        self.add("asserts-trees", f"python3 tools/realcrates.py {compiler} --trees -j {self.jobs}", limit=False, DERUST_CACHE=images)
 
     def code_of_images(self):
         """The same bytes with the code of the library that is in its image and without."""
