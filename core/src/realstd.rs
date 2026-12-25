@@ -48,6 +48,9 @@ const MORE: &[(&str, &str, &str, &str)] = &[
 ];
 /// The `main` of crates of macros, with the other side of the bridge that the real `proc_macro` calls.
 const MACROS: &str = concat!("#![feature(proc_macro_internals, proc_macro_diagnostic)]\n#![allow(internal_features)]\nextern crate proc_macro;\n#[allow(dead_code, unused_macros, unused_imports)]\nmod ours {\n", include_str!("lib/proc_macro.rs"), "}\n", include_str!("lib/pm_server.rs"), include_str!("lib/pm_main.rs"));
+/// Is this a part of the library whose code is made with its image? Those that crates of macros get as well are: most of the time of a macro is spent there, as every question of
+/// `syn` to the compiler goes through the bridge, and each of these crates would have to compile it.
+pub fn with_code(name: &str) -> bool { matches!(name, "core" | "alloc" | "std" | "rustc_literal_escaper" | "proc_macro" | "derust_macros") }
 /// Of these a program may name.
 pub const NAMED: &[&str] = &["test", "proc_macro", "<quote>"];
 /// How `image` was called, and those of `NAMED` that turned out to be needed.

@@ -745,7 +745,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
     // A part of the library: with its code, which is made for the usual options. Nobody has it with others.
-    let making = o.lib && if base.is_none() { o.name == "core" } else { inside() && matches!(&o.name[..], "alloc" | "std") } && !o.rlib.is_empty() && o.loud && o.libopt;
+    let making = o.lib && if base.is_none() { o.name == "core" } else { inside() && realstd::with_code(&o.name) } && !o.rlib.is_empty() && o.loud && o.libopt;
     // For the images of the library the tables are to be small and in order, as every program reads them.
     let one = trusted || making || o.repro && o.lib;
     let wanted = if making && more { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
