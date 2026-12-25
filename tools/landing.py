@@ -13,12 +13,12 @@ that limits what runs on the Mac at once), "freebsd" (the machine for those test
 """
 import argparse
 import os
-import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import batch
+import creep
 import ready
 import together
 from batch import Failed, git, note
@@ -110,7 +110,7 @@ def main_folder_and_freebsd(landed, _):
 
 
 def compile_time(landed, before):
-    command = ["tools/creep.sh", "--note", f"batch {landed.number}", landed.commit, before]
+    command = ["python3", "tools/creep.py", "--note", f"batch {landed.number}", landed.commit, before]
     passed, lines = logged(landed, "creep", command, landed.tree)
     # The new line of the account goes into the next batch: this one is history.
     added = [x[1:] for x in git("diff", "-U0", "docs/CREEP.md", cwd=landed.tree).splitlines() if x.startswith("+|")]
@@ -120,15 +120,14 @@ def compile_time(landed, before):
     if not passed:
         return passed, lines
     grew = [f"!!! {x}: find out why before the next landing" for x in lines if x.startswith("GREW")]
-    return not grew, [x[:70] for x in lines if re.match(r"\w+ +-j\d|  M instr|  +before the features|  real ", x)] + grew
+    return not grew, [x for x in lines if not x.startswith("GREW")] + grew
 
 
 def commit_pending_rows(target):
     if not os.path.exists(PENDING_ROWS) or not ready.read(PENDING_ROWS):
         return
     target.need_clean()
-    with open(os.path.join(target.tree, "docs/CREEP.md"), "a") as f:
-        f.write(ready.read(PENDING_ROWS))
+    creep.add_rows(os.path.join(target.tree, creep.ACCOUNT), ready.read(PENDING_ROWS).splitlines())
     git("commit", "-m", batch.with_trailer("CREEP.md: what the last landing cost"), "docs/CREEP.md", cwd=target.tree)
     os.remove(PENDING_ROWS)
 

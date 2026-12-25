@@ -1,6 +1,18 @@
-# What each landing cost in compile time
+# What each landing costs in compile time
 
-Kept by `tools/creep.sh --note "WHAT LANDED"`: milliseconds on simbox (minimum, PGO build with the recipe of that day), in brackets the difference to fdc9bf8, the last commit before the language features of December 2026, built and timed the same way. The programs use none of what came since, so all of it is creep. Instructions are those at `-j 1`.
+`tools/creep.py --note "WHAT LANDED"` adds a row: milliseconds (`ms`, the least of some runs) and millions of instructions (`M`) of the compiler as it is shipped, with the borrow checker on. The numbers are absolute. Compare a row with others of the same machine; if the recipe of the builds (tools/pgo.sh) or the version of Rust has changed in between, a step can come from that.
+
+`empty` is an empty `main`, `r100` and `r1m` are generated, with 100 and 1000 thousand lines, and `n100` uses the library a lot. `tokio`, `serde_core` and `syn` are one call of the compiler for that crate, with one thread. `ripgrep` and `just` are a whole `cargo build` from nothing, with all crates that they need, cargo itself and build scripts. A step of a few per cent in milliseconds can be the layout of the code alone; go by the instructions.
+
+| Date | Commit | Landed | empty -j1 ms | empty -j8 ms | empty M | r100 -j1 ms | r100 -j8 ms | r100 M | r1m -j1 ms | r1m -j8 ms | r1m M | n100 -j1 ms | n100 -j8 ms | n100 M | tokio M | serde_core M | syn@3.0.10 M | ripgrep ms | ripgrep M | just ms | just M |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-26 | afe62a4d (simbox) | batch 92, the first with this table | 1.72 | 2.21 | 2.60 | 84.60 | 19.87 | 552 | 882 | 172 | 5628 | 350 | 71.58 | 1840 | 1596 | 883 | 705 | 843 | 10927 | 2385 | 36948 |
+
+## History, until batch 91
+
+These rows were kept by tools/creep.sh, which is gone. They compare with a commit from before most features of the language.
+
+Milliseconds on simbox (minimum, PGO build with the recipe of that day), in brackets the difference to fdc9bf8, the last commit before the language features of December 2026, built and timed the same way. The programs use none of what came since, so all of it is creep. Instructions are those at `-j 1`.
 
 **The columns `-j8` up to 98645b55 (25 December) are not to be trusted to better than about 8 %, in either direction.** They were measured without a pause between the runs, so the clock of the processor was at 4.0 or at 4.5 GHz by chance (docs/EXPERIMENTS.md, "The clock"). One row measured again with the pause, 9d36fec2 against fdc9bf8, both with our own library, minimum (median) of 15: r100 -9.7 % (-10.9), k100 -3.9 % (-6.5), m1 +1.5 % (+0.6), r1m +3.9 % (+1.6);
 the row says -4.5, -2.1, +1.9 and +4.1. So what the column says on the whole holds: at `-j8` the features cost these programs little or nothing. Steps of a few per cent from row to row mean nothing. The rows with the real library: 98645b55 is at r100 +14.9 %, k100 +27.4 %, m1 +12.8 %, r1m +15.9 % (its row: +10.5, +18.8, +12.0, +17.9).

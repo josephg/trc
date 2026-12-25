@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""tools/realcost.py BASE NEW: what two compilers need for real crates, in millions of instructions, with one thread.
+"""What a compiler needs for crates of others, in millions of instructions, with one thread. A part of tools/creeprun.py.
 
-Runs on the machine of tools/host.sh, in ~/src/derust, for tools/creep.sh, which copies tests/bigtree to target/realcost/bigtree and its
-crates to target/cargo-home. The programs of creep.sh are one file each and use no crates; these have macros in the expansions of macros,
-features and dependencies. Cargo compiles a crate with what it needs, and its call of the compiler is then made again, alone.
-A line `GREW ..` for each crate that needs more than 5 % more than with BASE: tools/landing.py shows them."""
+The programs in target/bench are one file each and use no crates; these have macros in the expansions of macros, features and
+dependencies. tools/creep.py copies tests/bigtree to target/realcost/bigtree and its crates to target/cargo-home. Cargo compiles
+a crate with what it needs, and its call of the compiler is then made again, alone."""
 import os
 import re
 import shlex
@@ -17,7 +16,6 @@ LOCAL = "syn@3.0.10"  # measured once more as cargo compiles a crate of the work
 FORCED = "--force-warn=unused_crate_dependencies"  # cargo asks for that since 1.101
 HERE = os.path.abspath("target/realcost")
 RUNS = 3
-MOST = 1.05
 
 
 def environment(compiler):
@@ -71,20 +69,11 @@ def instructions(words, variables):
     return min(counts)
 
 
-def main():
-    base, new = (os.path.abspath(x) for x in sys.argv[1:3])
-    print(f"{'M instr. of real crates':25}{'base':>10}{'new':>10}")
+def compare(base, new):
+    """(crate, instructions with the compiler `base`, with `new`) for each."""
     olds, news = calls(base, "base"), calls(new, "new")
     rows = list(zip(CRATES, olds, news))
     (old, variables), (now, others) = (x[CRATES.index(LOCAL)] for x in (olds, news))
-    rows.append((f"{LOCAL}, local", (as_local(old), variables), (as_local(now), others)))
+    rows.append((f"{LOCAL} local", (as_local(old), variables), (as_local(now), others)))
     for crate, old, now in rows:
-        before, now = instructions(*old), instructions(*now)
-        change = f"{100 * now / before - 100:+.1f}%"
-        print(f"  real {crate:18}{before:10.1f}{now:10.1f}{change:>9}")
-        if now > MOST * before:
-            print(f"GREW {crate}: {change} instructions since the last landing")
-
-
-if __name__ == "__main__":
-    main()
+        yield crate, instructions(*old), instructions(*now)

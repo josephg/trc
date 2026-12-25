@@ -35,7 +35,7 @@ Branches are gathered in `merge-nextN`, each batch in a worktree of its own unde
   that are lists, the rest by hand, then `add --continue "TEXT"`.
 - `tools/quick.py COMMIT` (3 minutes) before a branch is handed over; `tools/batch.py check` (8 minutes) for the batch; `land` takes only the
   commit that passed. Tests run on the machine in `DERUST_HOST`; any that has the mirror will do.
-- After landing: `tools/fuzzloop.sh main`, `tools/batch.py new` and `baselines`, tools/freebsd.sh, `tools/creep.sh --note "batch N: .." NEW OLD`.
+- After landing: `tools/fuzzloop.sh main`, `tools/batch.py new` and `baselines`, tools/freebsd.sh, `tools/creep.py --note "batch N: .." NEW OLD`.
 - `tools/fuzzsort.py --all` says which finds of the endless fuzzer still fail.
 - Speed: under 1 % only instructions count, and it is "fewer instructions", not "faster"; from 1 to 5 % eight layouts a side
   (`-Z layout-seed`, tools/stats.py); compiled programs always over several layouts (bench/runtime/run.py).
@@ -151,7 +151,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `tools/race.py COMPILER files..` compiles again and again with several threads and compares the outputs.
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. On Linux give `-c 0-7,16-23` for `-j 16`: above 8 threads it does not pin. `tools/prof.sh compiler file [threads] [lines]`.
 - `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
-- **At each landing**: `tools/creep.sh BRANCH`, about a minute of timing, says what programs that use nothing new pay for it, against main and against fdc9bf8, the last commit before the features, and in which phase. After the merge `tools/creep.sh --note "WHAT LANDED"` adds the line to docs/CREEP.md, the account. A feature may cost those who use it; for others it should be one test on something the lexer or `collect` already knows (EXPERIMENTS 42).
+- **At each landing**: `tools/creep.py BRANCH`, about a minute of timing, says what it costs against main, and in which phase. After the merge `tools/creep.py --note "WHAT LANDED"` adds the line to docs/CREEP.md, the account. A feature may cost those who use it; for others it should be one test on something the lexer or `collect` already knows (EXPERIMENTS 42).
 - `target/bench/`: frozen inputs `r30.rs`, `r100.rs`, `r1m.rs` (traits at real rates), `r100c.rs`, `r100cd.rs`, `r100m.rs` (plus closures, `Drop`, macros), `n100.rs` (what came after: `dyn`, iterators, `?`, `fmt`), `n100l.rs` (the library too; EXPERIMENTS 43), `k10.rs`, `k100.rs`, `m1.rs` (no traits), unpacked from `bench/inputs/`; `traits/`, `closures/`, `drop/`, `macros/`, `generics/` stress tests; saved builds `d1`..`d7`; `src_before_generics/`.
 - Debug aids in `core`: `--time`, `--reps N`, `--map` (what is in a program and what keeps it: tools/sizes.py), env `SUBT=1` (sub-phase times), `CHUNK=n` (bytes per chunk; tests/chunks.sh).
 - Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored; the frozen inputs are in git as `bench/inputs/*.xz`.
