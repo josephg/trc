@@ -40,8 +40,6 @@ GITHUB = "https://github.com/rust-lang/rust"
 TARGETS = [t for t in stdpack.TARGETS if "freebsd" not in t]
 BORING_NOTES = {"Rustdoc", "Internal Changes", "Platform Support"}
 MOST_SHOWN = 400
-# Else `rustc +VERSION` fetches a toolchain that is missing.
-os.environ["RUSTUP_AUTO_INSTALL"] = "0"
 
 
 def stop(text):

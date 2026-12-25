@@ -57,6 +57,7 @@ mod simdcheck;
 mod spelling;
 mod sse;
 mod stdpack;
+mod stores;
 mod symbols;
 mod target;
 mod transmute;
@@ -842,7 +843,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let making = !trusted && o.lib && if base.is_none() { o.name == "core" } else { inside() && realstd::with_code(&o.name) } && !o.rlib.is_empty() && o.loud && o.libopt;
     // For the images of the library the tables are to be small and in order, as every program reads them.
     let one = trusted || making || o.repro && o.lib;
-    let wanted = if making && more { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
+    // Several threads make the code of core, alloc and std. That of the others is made in one order, so that they are the same if they are made again.
+    let wanted = if making && base.is_some() && !matches!(&o.name[..], "alloc" | "std") { 1 } else if making && more { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
     let mut threads = if one { 1 } else { wanted };
     par::start(wanted); // they can start while the tables are set up
     mark!("read");
@@ -1938,7 +1940,7 @@ fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
     let name = g.name(g.traits[tr as usize].name);
     let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.tys[(ty & BASE) as usize], mods(ty)) else { fail(im.ty_tok, format!("the trait `{name}` may only be implemented for structs and enums")) };
     let a = g.adts.at(a as usize);
-    if a.derive >> tr & 1 != 0 { fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`: it is derived too", g.tyname(ty))); }
+    if a.derive >> tr & 1 != 0 && !g.odd_arg(ty) { fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`: it is derived too", g.tyname(ty))); }
     a.derive |= 1 << (HAND + tr);
     *g.hc.get_mut() = true;
 }

@@ -213,9 +213,16 @@ def test_library_stands_on_gone(place):
         check(code == 0 and place.run() == 'hello\n', f'a library on an image that is {what}: {said}')
 
     works('there')
-    image.unlink()
-    works('gone')
-    check(same_but_time(image.read_bytes(), good), 'an image that is made again has other bytes')
+    # Several times: threads that make it in an order of chance may be lucky once.
+    others = {path: path.read_bytes() for path in image.parent.glob('lib*') if path.name in ('librustc_literal_escaper', 'libderust_macros')}
+    for _ in range(8):
+        image.unlink()
+        for path in others:
+            path.unlink()
+        works('gone')
+        check(same_but_time(image.read_bytes(), good), 'an image that is made again has other bytes')
+        for path, before in others.items():
+            check(not path.exists() or same_but_time(path.read_bytes(), before), f'{path.name} has other bytes when it is made again')
     image.write_bytes(good[:50000])
     works('damaged')
     shutil.rmtree(cache)

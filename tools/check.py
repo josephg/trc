@@ -36,7 +36,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3401, 'tests': 1278, 'wasm': 1261, 'cuts': 724}
+COUNTS = {'rejects': 3418, 'tests': 1283, 'wasm': 1266, 'cuts': 724}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -275,16 +275,16 @@ class Steps:
             for folder in ("crates", "crates_err"):
                 command = f"python3 tests/crates.py tests/{folder} -j {self.jobs} --target {target} {self.compiler}"
                 self.add(f"{folder}{name}", command)
-            self.add(f"split{name}", f"python3 tools/split.py {self.compiler} --target {target} -j {self.jobs} {shlex.join(tests)}")
+            self.add(f"split{name}", f"python3 tools/split.py {self.compiler} --target {target} -j {self.jobs} {shlex.join(tests)}", limit=False)
         self.add("procmac", f"python3 tests/procmac.py {self.compiler}")
         self.add("procmac-fuzz", f"python3 tools/pmfuzz.py {self.compiler} -n 150 -j {self.jobs}")
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
         # Their own tests, of a few crates.
-        # It sets limits of its own, higher ones.
+        # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
         self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
-        self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}")
+        self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}", limit=False)
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
     def single_scripts(self):
