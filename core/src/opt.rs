@@ -30,9 +30,11 @@ pub const FILLS: u32 = 4096;
 pub const PLACE: u32 = 8192;
 /// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all` does not mean it.
 pub const LIB: u32 = 1 << 30;
+/// `opt-level=s` or `z`, which only wasm knows: fewer bodies in place of calls. Not in the table.
+pub const SMALL: u32 = 1 << 29;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
-const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, LIB, WRAP]));
+const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, LIB, WRAP, SMALL]));
 
 #[derive(Clone, Copy)]
 pub struct Opt { pub on: u32, /// How many instructions a fn may have to be taken in.

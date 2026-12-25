@@ -5671,7 +5671,7 @@ impl<'g> Fx<'g> {
     /// The copy that this thread has of static `c`. On wasm there is one thread.
     #[cold]
     fn thread_place(&mut self, c: usize) -> E {
-        if self.cmode || self.kclo || self.kctx { self.err("thread-local statics cannot be accessed at compile-time"); }
+        if self.cmode || self.kctx { self.err("thread-local statics cannot be accessed at compile-time"); }
         crate::ceval::need(self.g, c);
         let k = &self.g.consts[c];
         let p = mk(OBJ, k.obj);

@@ -398,6 +398,10 @@ pub fn later(g: &G, lib: bool) {
             "panic_handler" => { if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) { handler(g, p, end, f); if !lib && g.lang[crate::glob::La::VALIST as usize] == 0 { fail(p, "unsupported attribute `panic_handler` without the core of Rust"); } } }
             "thread_local" => {
                 let Some(c) = (g.base.consts as usize..g.consts.len()).filter(|i| g.consts[*i].tok > end).min_by_key(|i| g.consts[*i].tok) else { continue };
+                // One in a body may not be there yet, and then this is another.
+                let mut q = end + 1;
+                while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
+                if crate::attr::head_of(g, g.consts[c].tok - 1) != q { continue; }
                 if g.exports.lock().unwrap().iter().any(|x| x.0 == c as u32 | OWN && x.1 == ALLOCATOR) { fail(crate::attr::head_of(g, g.consts[c].tok - 1), "allocators cannot be `#[thread_local]`"); }
                 g.consts.at(c).tls = true;
             }

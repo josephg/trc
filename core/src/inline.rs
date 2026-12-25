@@ -20,7 +20,7 @@ const ROOM: usize = 8; const LIFTED: u32 = 6;
 const SHORT_COPY: u32 = 16;
 /// Limits: of the body of a callee of core, a closure or a derived one, or with `#[inline]`; of what a fn may grow by; of calls in calls; of the memory
 /// that a callee brings to the frame, and four times that for all of them.
-pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
+pub const HINTED: usize = 100; /** The same where the program has no `-O`: programs are as fast, and it is less work. */ const FEW: usize = 40; /** The same on wasm: `HINTED` makes programs a tenth larger there and not faster. */ const WASM: usize = 60; /** No limit is above it. */ const MOST: usize = 128; const LARGE: usize = 4000; const DEEP: u32 = 12; /** The `drop` of a type that is longer is called, except in loops. */ const GLUE: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
 /// Values of more bytes are not copied where one place will do, see `Inl::one_place`.
 const SMALL: u32 = 64;
 /// `Func::inl`.
@@ -39,10 +39,20 @@ impl std::hash::Hasher for Mix { fn finish(&self) -> u64 { self.0 ^ self.0 >> 29
 
 /// What reads: 1: `a`, 2: `b`, 4: more in `extra`; 8: only computes.
 static READS: [u8; 256] = { let mut t = [0; 256]; let mut o = 0; while o < 256 { let i = o as u8; t[o] = has_a(i) as u8 | has_b(i) as u8 * 2 | matches!(i, op::COPY | op::FILL | op::CALL | op::CALLG | op::ACAS) as u8 * 4 | pure_(i) as u8 * 8; o += 1; } t };
+/// See `READS`.
+#[inline]
+pub fn reads(o: u8) -> u8 { READS[o as usize] }
 const fn pure_(o: u8) -> bool { matches!(o, op::UMULH | op::UN | op::ROR | op::BITS | op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::FCONST | op::ISVAR | op::DISC | op::PICK) }
 const fn has_b(o: u8) -> bool { matches!(o, op::MUL..=op::GE | op::STORE | op::ELEM | op::CHKIDX..=op::CHKNE | op::SET | op::RET | op::RETG | op::UMULH | op::ROR | op::PICK | op::ASTORE..=op::AMIN) }
 const fn has_a(o: u8) -> bool { !matches!(o, op::LABEL | op::JMP | op::CALL | op::CALLG | op::SET | op::COPY | op::FILL | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::TRAP | op::NOP | op::FENCE | op::FCONST | op::RET2 | op::INITP | op::MOVEP | op::VARP | op::DSET) }
 fn is_ref(t: Ty) -> bool { let m = mods(t); t != NONE && matches!(if m >> 3 != 0 { m >> 3 } else { m }, 1..=2) }
+/// Are values of these types the same bits in a register? Not those smaller than a word, which are extended by their sign.
+fn alike(g: &G, s: Ty, t: Ty) -> bool {
+    let k = |t: Ty| if t == NONE { 0 } else if mods(t) != 0 { if g.is_fat(t) { 0 } else { g.pk } } else { g.layout(t).kind };
+    let (x, y) = (k(s), k(t));
+    // A body may be taken in where the value is known, and a number of 32 bits is kept by its sign.
+    (x | y) & FL == 0 && x & 3 == y & 3 && 1 << (x & 3) >= g.pw && (x & 3 == 3 || (x ^ y) & 4 == 0) && x != 0 && y != 0
+}
 /// A part of a value may have the type of a reference though it is 0 (`None`): as an integer that is copied.
 fn plain(t: Ty) -> Ty { if is_ref(t) { t::USIZE } else { t } }
 /// `G::inner`, but not the type of a reference for what only has one in it, such as an `Option`: that may be 0.
@@ -56,7 +66,7 @@ pub fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter
 /// May a panic come out of it?
 fn throws(o: u8) -> bool { READS[o as usize] & 8 == 0 && !matches!(o, op::STORE | op::SET | op::WHEN | op::COPY | op::FILL | op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::RET2 | op::NOP | op::DSET | op::SETVAR | op::FENCE | op::HIDE | op::ALOAD..=op::ACAS) }
 /// Not of `STORE` and `COPY`: may it write to memory?
-fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::DSET | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::HIDE | op::ALOAD..=op::ACAS) }
+pub fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::DSET | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::HIDE | op::ALOAD..=op::ACAS) }
 #[inline(always)]
 pub fn each_ref(ins: &mut Inst, extra: &mut [u32], mut f: impl FnMut(&mut Ref)) {
     let m = READS[ins.op as usize];
@@ -140,7 +150,7 @@ const NOT: [u8; 6] = { let mut t = [0; 6]; let l = [(op::EQ, op::NE), (op::LT, o
 
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
 pub struct Inl { pub g: &'static G, /** What `gains` found. */ gain: std::collections::HashMap<(u32, Ty), bool, std::hash::BuildHasherDefault<Mix>>, /** See `flat.rs`. */ pub flats: bool, pub flatter: Option<crate::flat::Flat>, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
-    leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
+    /** Of a type and `few`: a range of `leafs`. */ leaf: std::collections::HashMap<(Ty, u32), (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
     seen: [Vec<(u32, Ty, usize)>; 4], /** Which of these: 1 for `pre::quiet`, 2 with `few`. */ sort: usize, /** The limit is `FEW`. */ pub few: bool, /** What is made for itself: see `pre::BIG`. */ alone: (u32, Ty), /** The fn that is made. */ root: u32, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], /** The real library's fns that ask `ub_checks()`, and whether there are any. */ ub: [u32; 2], memcmp: u32, asks: bool, /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
@@ -187,7 +197,9 @@ impl Inl {
     }
     /// See `Fx::relaxed_of`.
     pub fn relaxed(&mut self, f: u32) -> u64 { let g = self.g; self.first.get_or_insert_with(|| crate::fx::Fx::new(g)).relaxed_of(f as usize) }
-    fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { if self.few { FEW } else { HINTED }.max(self.limit) } else { self.limit } }
+    fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 {
+        let h = if g.pw != 4 { HINTED } else if g.opt.has(crate::opt::SMALL) { if f & CLOF != 0 || g.fns[f as usize].inl & HINT_ != 0 { FEW } else { self.limit } } else { WASM };
+        if self.few { FEW.min(h) } else { h }.max(self.limit) } else { self.limit } }
     /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made and calls itself nowhere, not through others either.
     pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let k = self.callee0(f, t);
@@ -281,7 +293,7 @@ impl Inl {
         match slot.compare_exchange(1, r, AcqRel, Acquire) { Ok(_) => r, Err(p) => p }
     }
     /// See `pre::BIG`.
-    pub fn is_big(k: &Kept) -> bool { k.cost as usize > MOST || k.frame > FRAME }
+    pub fn is_big(k: &Kept) -> bool { k.least() as usize > MOST || k.frame > FRAME }
     /// See `pre::OWN`.
     pub fn is_own(&self, f: u32, k: &Kept) -> bool { k.ncalls > 0 && self.own_fn(f) }
     fn own_fn(&self, f: u32) -> bool { f & CLOF == 0 && { let x = &self.g.fns[f as usize]; x.np == 0 && x.inl & HINT_ == 0 } }
@@ -612,8 +624,11 @@ impl Inl {
                 op::CALL | op::CALLG => { let v = self.call(b, &w, n, ty, depth, told); self.s.map[w.m0 + n] = v.0; if n + 1 < b.insts.len() && b.insts[n + 1].op == op::RET2 && v.1.0 != NOREF { self.s.map[w.m0 + n + 1] = v.1; } continue; }
                 // Of a callee that was taken in, the call has put it there.
                 op::RET2 => { let c = self.s.map[w.m0 + n - 1].0; if self.s.map[w.m0 + n] != (mk(IMM, 0), 0) { continue; } if rk(c) != TMP || !matches!(self.s.ins[ri(c)].op, op::CALL | op::CALLG) { continue; } (self.put(op::RET2, 0, ty, c, 0), 0) }
-                op::CAST => { let a = self.m(b, &w, i.a); let from = rt(i.b);
-                    if let Some(v) = self.cval(a).filter(|_| g.pw != 4 || ty != from) { let k = kind(g, ty); let v = crate::ir::fcast(v, kind(g, from), k); if !(k & FL != 0 && nan(v, k)) { let v = self.imm(v); self.s.map[w.m0 + n] = (v, 0); continue; } }
+                op::CAST => { let from = rt(i.b);
+                    // The address of a variable, as another type.
+                    let p = self.at(b, &w, i.a); if rk(p.0) == ADDR && self.s.jump && alike(g, ty, from) { self.s.map[w.m0 + n] = p; continue; }
+                    let a = self.solid(p);
+                    if let Some(v) = self.cval(a) { let k = kind(g, ty); let v = crate::ir::fcast(v, kind(g, from), k); if !(k & FL != 0 && nan(v, k)) { let v = self.imm(v); self.s.map[w.m0 + n] = (v, 0); continue; } }
                     self.u(a); (self.put(op::CAST, 0, ty, a, from), 0) }
                 op::ACONST => { let t = rt(i.b); let v = crate::ceval::inst(g, i.a, t); let v = &g.kinsts[v as usize]; if v.over { self.put(op::TRAP, 0, 0, 0, 0); self.s.dead = true; continue; } let v = self.imm(v.val); (v, 0) }
                 op::ACADDR | op::FNADDR => { let t = rt(i.b); if i.op == op::ACADDR && g.kinsts[crate::ceval::inst(g, i.a, t) as usize].over { self.put(op::TRAP, 0, 0, 0, 0); self.s.dead = true; continue; } (self.put(i.op, 0, ty, i.a, t), 0) }
@@ -806,15 +821,25 @@ impl Inl {
         } };
         if b.extra[x] & CCALL != 0 { if let Some(d) = self.few(b, w, n).or_else(|| self.set_all(b, w, n)) { return (d, none); } }
         if let Some((f, t)) = to { if !self.s.stack.contains(&(f, t)) { if let Some(k) = self.callee(f, t) {
-            if self.fits(f, k, told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM)) { self.s.frame += k.frame; if g.old.making && t != t::UNIT && f >= NBF && f & CLOF == 0 { self.keep_code(f, t); } let was = if g.lines { self.s.shim(g, gc) } else { None }; let r = self.take(b, w, n, f, t, k, skip, meta, gret, depth, if k.track { told } else { None }); if g.lines { self.s.exit(was); } return r; }
+            if self.fits(f, k, k.picks != 0 && !self.few && self.picked(b, w, n, k), told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM)) { self.s.frame += k.frame; if g.old.making && t != t::UNIT && f >= NBF && f & CLOF == 0 { self.keep_code(f, t); } let was = if g.lines { self.s.shim(g, gc) } else { None }; let r = self.take(b, w, n, f, t, k, skip, meta, gret, depth, if k.track { told } else { None }); if g.lines { self.s.exit(was); } return r; }
         } } }
         self.as_it_was(b, w, n, ty, gc, told)
     }
     /// The image has code of its own of what is taken in, too: a program without `-O` calls the same.
     #[cold]
     fn keep_code(&self, f: u32, t: Ty) { self.g.instance(f, t, 1); }
-    /// May `k` be taken in here? `told`: this place can be told in its panics.
-    fn fits(&self, f: u32, k: &Kept, told: bool) -> bool { k.cost as usize <= self.limit(f) && (k.at.is_empty() || !k.track || told) && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME) }
+    /// Are the parameters of `k` that decide something constants in the call at `n`?
+    #[inline(never)]
+    fn picked(&self, b: &Ir, w: &Walk, n: usize, k: &Kept) -> bool {
+        let x = b.insts[n].b as usize;
+        // Not if one argument has several registers, or none.
+        (b.extra[x] & NARGS) as usize == k.params.len() && (0..16).filter(|j| k.picks >> j & 1 != 0).all(|j| match b.extra[x + 2 + j] {
+            NOREF => false,
+            r => rk(match rk(r) { TMP => self.s.map[w.m0 + ri(r)].0, LOC => { let y = self.s.subs[w.s0 + ri(r)]; if y.mem { NOREF } else { y.r } } _ => r }) == IMM,
+        })
+    }
+    /// May `k` be taken in here? `least`: see `picked`. `told`: this place can be told in its panics.
+    fn fits(&self, f: u32, k: &Kept, least: bool, told: bool) -> bool { (if least { k.least() } else { k.cost }) as usize <= self.limit(f) && (k.at.is_empty() || !k.track || told) && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME) }
     /// The closure that is behind a `dyn` type, if `v` is the vtable of one.
     #[cold]
     #[inline(never)]
@@ -830,8 +855,8 @@ impl Inl {
     #[inline(never)]
     fn few(&mut self, b: &Ir, w: &Walk, n: usize) -> Option<(Ref, u32)> {
         let g = self.g; let i = b.insts[n]; let x = i.b as usize;
-        if i.a & GENF != 0 || b.extra[x] & NARGS != 3 || g.pw != 8 || !matches!(g.name(g.fns[i.a as usize].name), "memmove" | "memcpy") { return None; }
-        let c = self.at(b, w, b.extra[x + 4]).0; let c = self.cval(c).filter(|v| matches!(v, 1 | 2 | 4 | 8 | 16))?;
+        if i.a & GENF != 0 || b.extra[x] & NARGS != 3 || !matches!(g.name(g.fns[i.a as usize].name), "memmove" | "memcpy" | "__memory_copy") { return None; }
+        let c = self.at(b, w, b.extra[x + 4]).0; let c = self.cval(c).filter(|v| matches!(v, 1 | 2 | 4 | 8) || *v == 16 && g.pw == 8)?;
         let (d, s) = (self.at(b, w, b.extra[x + 2]), self.at(b, w, b.extra[x + 3]));
         if rk(d.0) == ADDR && d.0 == s.0 { return None; }
         if c == 16 { self.copy(op::COPY, WHOLE, g.intern(Tk::Array(t::U8, 16)), d, s); }
@@ -936,7 +961,7 @@ impl Inl {
         if own {
             let (f, a) = self.own_drop(t)?;
             if self.s.stack.contains(&(f, a)) { return None; }
-            let k = self.callee(f, a)?; if !self.fits(f, k, false) { return None; } if self.s.open.is_empty() && k.cost > GLUE { return None; }
+            let k = self.callee(f, a)?; if !self.fits(f, k, false, false) { return None; } if self.s.open.is_empty() && k.cost > GLUE { return None; }
         }
         if g.is_box(t) { return Some(0); }
         let l = g.drop_fields(t);
@@ -1029,10 +1054,10 @@ impl Inl {
     // ------------------------------------------------------------ parts
     /// The scalars that a value of type `t` consists of, as (place, size, type); `None` if they are not the same for all values, or too many.
     fn leaves(&mut self, t: Ty) -> Option<std::ops::Range<usize>> {
-        let (a, n) = match self.leaf.get(&t) { Some(x) => *x, None => {
+        let (a, n) = match self.leaf.get(&(t, self.few as u32)) { Some(x) => *x, None => {
             let mut v = vec![];
             let x = if self.leaves1(t, 0, &mut v) { (self.leafs.len() as u32, v.len() as u32) } else { (0, NONE) };
-            self.leafs.extend(&v); self.leaf.insert(t, x); x
+            self.leafs.extend(&v); self.leaf.insert((t, self.few as u32), x); x
         } };
         (n != NONE).then(|| a as usize..(a + n) as usize)
     }
@@ -1043,6 +1068,13 @@ impl Inl {
         if mods(t) != 0 && g.is_fat(t) { out.extend([(off, g.pw, t::USIZE), (off + g.pw, g.pw, t::USIZE)]); return true; }
         let l = g.layout(t);
         if l.kind != 0 { out.push((off, l.size, t)); return true; }
+        // `MaybeUninit<T>` is like a `T`, but for what a `T` always is.
+        if !self.few && g.is_union(t) {
+            let n = out.len();
+            for (_, i, ty) in g.parts(t, |t| g.layout(t).size != 0) { if out.len() != n || g.layout(ty).size != l.size || !self.leaves1(ty, off + g.field_off(t, i) as u32, out) { return false; } }
+            for x in &mut out[n..] { if is_ref(x.2) || x.2 == t::BOOL || x.2 == t::CHAR { x.2 = t::U8 + x.1.trailing_zeros(); } }
+            return out[n..].iter().map(|x| x.1).sum::<u32>() == l.size;
+        }
         if mods(t) != 0 || g.is_union(t) || matches!(g.tys[t as usize], Tk::Prim) || g.vector(t).is_some() { return false; }
         if let Tk::Array(e, _) = g.tys[t as usize] {
             let size = g.layout(e).size;
@@ -1485,8 +1517,7 @@ impl Inl {
         let (f, t) = (kind(self.g, from), kind(self.g, to));
         if f == t { return v; }
         if let Some(c) = self.cval(v) { let c = if t & FL != 0 && t & 3 == 2 { c as u32 as i64 } else { wrap(c, t & 7 | 8) }; return self.imm(c); }
-        // The same 64 bits.
-        if self.s.jump && rk(v) == TMP && (f | t) & FL == 0 && f & t & 3 == 3 { return v; }
+        if self.s.jump && rk(v) == TMP && alike(self.g, from, to) { return v; }
         self.u(v);
         if (f ^ t) & FL != 0 { self.put(op::BITS, 0, to, v, 0) } else { self.put(op::CAST, 0, to, v, plain(from)) }
     }
@@ -1603,7 +1634,7 @@ impl Inl {
     fn full(&mut self, v: Ref, ty: Ty) { if self.s.jump && rk(v) == TMP && is_ref(ty) { let at = self.s.tick; self.s.facts.push(Fact { r: v, v: 0, not: true, at }); } }
     /// The place where a reference goes may also hold 0, and then its type is another: `None`. In a body that others take in a `CAST` tells them that this is one.
     fn known_ref(&mut self, v: Ref, from: Ty, to: Ty) -> Ref {
-        if self.path.is_empty() || !self.s.jump || !is_ref(from) || !matches!(rk(v), TMP | LOC) || kind(self.g, to) & 3 != 3 { return v; }
+        if self.path.is_empty() || !self.s.jump || !is_ref(from) || !matches!(rk(v), TMP | LOC) || !alike(self.g, from, to) { return v; }
         if rk(v) == TMP { let i = self.s.ins[ri(v)]; if i.op == op::CAST && is_ref(i.b) { return v; } }
         self.u(v); self.put(op::CAST, 0, t::USIZE, v, from)
     }
@@ -1680,7 +1711,7 @@ impl Inl {
     }
     /// What was stored at `a` + `o`, or loaded from there, in this block, and since then only what is elsewhere for certain was written.
     fn cell(&self, a: Ref, o: u32, t: Ty) -> Option<Ref> {
-        self.s.cells.iter().rev().find(|c| c.a == a && c.o == o && (c.ty == t || is_int(t) && is_int(c.ty) && kind(self.g, t) == kind(self.g, c.ty)) && c.va == self.ver(a) && c.vv == self.ver(c.v)).map(|c| c.v)
+        self.s.cells.iter().rev().find(|c| c.a == a && c.o == o && (c.ty == t || is_int(t) && is_int(c.ty) && kind(self.g, t) == kind(self.g, c.ty) || self.s.jump && alike(self.g, t, c.ty)) && c.va == self.ver(a) && c.vv == self.ver(c.v)).map(|c| c.v)
     }
     /// The last instruction stores `v` there.
     fn stored(&mut self, a: Ref, o: u32, t: Ty, v: Ref) {
@@ -1801,7 +1832,9 @@ impl Inl {
     fn label_after(&mut self, k: u32) -> u32 { match self.s.after.iter().find(|x| x.0 == k) { Some(x) => x.1, _ => { let l = self.label(); self.s.pos.push(k + 1); self.s.jumps.push(Jump::default()); self.s.after.push((k, l)); self.s.aft = self.s.aft.min(k + 1); l } } }
     /// A branch to `l`, if `c` is `yes`.
     fn branch(&mut self, c: Ref, yes: bool, l: u32) {
-        self.jump_to(l); self.u(c); self.s.brs.push(self.s.ins.len() as u32); self.put(if yes { op::BRT } else { op::BRF }, 0, 0, c, l); self.begin();
+        self.jump_to(l); self.u(c); self.s.brs.push(self.s.ins.len() as u32); self.put(if yes { op::BRT } else { op::BRF }, 0, 0, c, l);
+        // Nobody else gets here, so memory is as it was.
+        let cells = if self.s.jump && !self.few { std::mem::take(&mut self.s.cells) } else { vec![] }; self.begin(); if self.s.jump && !self.few { self.s.cells = cells; }
         let f = self.fact(c, yes); if f.r != NOREF { self.s.jumps[l as usize].fact = f; self.s.facts.push(self.fact(c, !yes)); }
     }
     /// At label `l`: a branch to it over a jump is turned around, and the jump goes. True if nothing else jumps to `l`.
@@ -1811,8 +1844,10 @@ impl Inl {
         for a in &mut at { loop { if j == 0 { return false; } j -= 1; if self.s.ins[j].op != op::NOP { break; } if self.s.ins[j].a != 0 { return false; } } *a = j; }
         let (y, x) = (self.s.ins[at[0]], self.s.ins[at[1]]);
         if y.op != op::JMP || !matches!(x.op, op::BRT | op::BRF) || x.b != l || y.a == l { return false; }
-        self.s.ins[at[1]] = Inst { op: if x.op == op::BRT { op::BRF } else { op::BRT }, b: y.a, ..x };
-        self.s.ins[at[0]] = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+        // It goes where the jump was: a copy that `kill` puts between the two is needed at `y.a`.
+        self.s.ins[at[0]] = Inst { op: if x.op == op::BRT { op::BRF } else { op::BRT }, b: y.a, ..x };
+        self.s.ins[at[1]] = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
+        if let Some(b) = self.s.brs.iter_mut().rev().find(|b| **b == at[1] as u32) { *b = at[0] as u32; }
         self.s.refs[l as usize] -= 1; self.s.jumps[l as usize].n -= 1; self.s.dead = false;
         let (t, f) = (self.fact(x.a, x.op == op::BRT), self.fact(x.a, x.op == op::BRF));
         // What was known behind the branch is so at the other label now.
@@ -1840,6 +1875,23 @@ impl Inl {
         self.jump_to(l); self.put(op::JMP, 0, 0, l, 0); self.s.dead = true;
     }
     /// If `x` is `(a > b) - (a < b)`, which the library makes an `Ordering` of: the two tests.
+    /// `n`, if `x` is the address `n` bytes behind `y`.
+    fn beyond(&self, x: Ref, y: Ref) -> Option<Ref> {
+        let bare = |mut r: Ref| { while rk(r) == TMP && r != NOREF { let i = self.s.ins[ri(r)]; if i.op == op::CAST && alike(self.g, i.ty, i.b) { r = i.a; } else { break; } } r };
+        let (x, y) = (bare(x), bare(y));
+        if rk(x) != TMP || !self.s.jump { return None; }
+        let i = self.s.ins[ri(x)];
+        if i.op != op::ELEM || i.a != y || self.g.layout(i.ty).size != 1 || self.cval(i.b).is_some() { return None; }
+        // Neither has changed since.
+        (rk(i.a) != LOC && rk(i.b) != LOC || self.same(op::ELEM, i.ty, i.a, i.b) == Some(x)).then_some(i.b)
+    }
+    /// What `x` was before it was a `u8`, if only that is asked whether it is a number.
+    fn byte(&self, x: Ref, o: u8) -> Ref {
+        let (mut r, g) = (x, self.g);
+        if self.few { return r; }
+        while matches!(o, op::EQ | op::NE) && rk(r) == TMP && r != NOREF { let i = self.s.ins[ri(r)]; if i.op == op::CAST && rk(i.a) == TMP && kind(g, i.ty) & (FL | 3) == 0 && kind(g, i.b) & (FL | 3) == 0 { r = i.a; } else { break; } }
+        r
+    }
     fn ordering(&self, x: Ref) -> Option<(Ref, Ref)> {
         let i = self.s.ins[ri(x)];
         if i.op != op::WSUB { return None; }
@@ -1938,8 +1990,12 @@ impl Inl {
             op::CAST => {
                 let a = self.now(i.a);
                 if let Some(v) = self.cval(a).filter(|_| g.pw != 4 || i.ty != i.b) { let t = kind(g, i.ty); let v = crate::ir::fcast(v, kind(g, i.b), t); if !(t & FL != 0 && nan(v, t)) { self.s.vals[k] = self.imm(v); return; } }
-                // The same 64 bits.
-                if rk(a) == TMP && a != NOREF && self.s.jump { let (x, y) = (kind(g, i.ty), kind(g, i.b)); if (x | y) & FL == 0 && x & 3 == 3 && y & 3 == 3 && x != 0 && y != 0 { self.full(a, i.b); let a = if is_ref(i.b) && !is_ref(i.ty) { self.known_ref(a, i.b, i.ty) } else { a }; self.s.vals[k] = a; if is_ref(i.b) && !is_ref(i.ty) { self.full(a, i.b); } return; } }
+                if rk(a) == TMP && a != NOREF && self.s.jump { if alike(g, i.ty, i.b) { self.full(a, i.b); let a = if is_ref(i.b) && !is_ref(i.ty) { self.known_ref(a, i.b, i.ty) } else { a }; self.s.vals[k] = a; if is_ref(i.b) && !is_ref(i.ty) { self.full(a, i.b); } return; } }
+                // There and back, through a type that has room for it.
+                if rk(a) == TMP && a != NOREF && self.s.jump && !self.few { let c = self.s.ins[ri(a)]; if c.op == op::CAST && rk(c.a) == TMP {
+                    let (from, mid, to) = (kind(g, c.b), kind(g, c.ty), kind(g, i.ty));
+                    if from == to && (from | mid) & FL == 0 && mods(c.b) == 0 && mods(i.ty) == 0 && mid & 3 >= from & 3 && i.ty != t::BOOL { self.s.vals[k] = c.a; return; }
+                } }
                 let v = self.one(op::CAST, i.ty, a, i.b); self.s.vals[k] = v;
                 if is_ref(i.b) && !is_ref(i.ty) { self.full(v, i.b); }
             }
@@ -1949,10 +2005,15 @@ impl Inl {
                 if let Some(v) = self.neutral(o, i.ty, x, y) { self.s.vals[k] = if rk(v) == LOC { self.read(ri(v) as u32, k) } else { v }; return; }
                 if x == y && (op::EQ..=op::GE).contains(&o) && x != NOREF && kind(g, i.ty) & FL == 0 { self.s.vals[k] = mk(IMM, matches!(o, op::EQ | op::LE | op::GE) as u32); return; }
                 if matches!(o, op::EQ | op::NE) && rk(x) == TMP { if let Some(v) = self.cval(y).and_then(|c| self.is(x, c)) { self.s.vals[k] = mk(IMM, (v == (o == op::EQ)) as u32); return; } }
+                // How far an address of bytes is from where it came from.
+                if matches!(o, op::WSUB | op::EQ | op::NE) && !self.few && rk(x) == TMP && x != NOREF { if let Some(n) = self.beyond(x, y) { if o == op::WSUB { self.s.vals[k] = if rk(n) == LOC { self.read(ri(n) as u32, k) } else { n }; return; } if rk(n) != LOC && self.cval(n).is_none() { self.s.vals[k] = self.one(o, t::USIZE, n, mk(IMM, 0)); return; } } }
+                // No variable is at 0.
+                if matches!(o, op::EQ | op::NE) && rk(x) == ADDR && self.cval(y) == Some(0) { self.s.vals[k] = mk(IMM, (o == op::NE) as u32); return; }
                 // A test of the outcome of a test.
                 if matches!(o, op::EQ | op::NE) && rk(x) == TMP { if let Some(c @ 0..=1) = self.cval(y) { let z = self.s.ins[ri(x)].op; if (op::EQ..=op::GE).contains(&z) || z == op::ISVAR { self.s.vals[k] = if (c == 1) == (o == op::EQ) { x } else { self.u(x); self.put(op::NOT, 0, t::BOOL, x, 0) }; return; } } }
                 // A test of an `Ordering` is one of what was compared.
-                if (op::EQ..=op::GE).contains(&o) && rk(x) == TMP { if let (Some(c), Some((gt, _))) = (self.cval(y), self.ordering(x)) {
+                if (op::EQ..=op::GE).contains(&o) && rk(x) == TMP { let z = self.byte(x, o); if let (Some(c), Some((gt, _))) = (self.cval(y).map(|c| if z != x { c as i8 as i64 } else { c }), self.ordering(z)) {
+                    if !(-1..=1).contains(&c) && matches!(o, op::EQ | op::NE) { self.s.vals[k] = mk(IMM, (o == op::NE) as u32); return; }
                     let to = match (o, c) { (_, 0) => o, (op::EQ, 1) => op::GT, (op::NE, 1) => op::LE, (op::EQ, -1) => op::LT, (op::NE, -1) => op::GE, _ => op::NOP };
                     let c = self.s.ins[ri(gt)];
                     // Neither side has changed since.
@@ -2348,10 +2409,12 @@ impl Inl {
                         let none = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
                         s.ins[k] = Inst { op: if i.op == op::BRT { op::BRF } else { op::BRT }, b: s.ins[n1].a, ..i }; s.ins[n1] = none;
                         s.refs[i.b as usize] -= 1; if s.refs[i.b as usize] == 0 { s.ins[n2] = none; }
-                        i = s.ins[k];
+                        i = s.ins[k]; n1 = s.next(k); n2 = if n1 < n { s.next(n1) } else { n };
                     }
+                    // To what comes next anyway.
+                    if s.jump && n1 < n && s.ins[n1].op == op::LABEL && s.ins[n1].a == i.b { s.refs[i.b as usize] -= 1; if s.refs[i.b as usize] == 0 { s.ins[n1] = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }; n1 = n2; n2 = if n1 < n { s.next(n1) } else { n }; } true } else {
                     if s.jump && s.lift && s.past(k) { i = s.ins[k]; (n1, n2) = (s.next(k), n1); }
-                    if s.jump && rk(i.a) == TMP && (op::LT..=op::GE).contains(&s.ins[ri(i.a)].op) && rk(s.ins[ri(i.a)].b) == IMM { s.range(g, k); } (n1, n2) = (k, n1); continue; }
+                    if s.jump && rk(i.a) == TMP && (op::LT..=op::GE).contains(&s.ins[ri(i.a)].op) && rk(s.ins[ri(i.a)].b) == IMM { s.range(g, k); } (n1, n2) = (k, n1); continue; } }
                 _ => { (n1, n2) = (k, n1); continue; }
             } };
             if gone {
@@ -2396,6 +2459,8 @@ impl Inl {
         for &p in b.params { let n = loc!(p & 0x3fff_ffff); o.params.push(p & 0xc000_0000 | n as u32); let x = &mut o.locals[n]; x.start = 0; if x.flags & MEM != 0 { x.end = u32::MAX; } }
         o.sret = b.sret; if b.sret != NOREF { let n = loc!(ri(b.sret)); o.sret = mk(rk(b.sret), n as u32); o.locals[n].start = 0; }
         let sret = o.sret;
+        // How often each of the first parameters is compared with a constant, if they are the first locals.
+        let np = if o.params.iter().enumerate().all(|(i, p)| (p & 0x3fff_ffff) as usize == i) { o.params.len().min(16) } else { 0 }; let mut picks = 0u32;
         let (mut block, mut call) = (0u32, 0u32);
         let (mut rets, mut p) = (0, 0u32); // `p`: how many there are in `out`
         fn mention(o: &mut Body, stack: &[u32], l: usize, p: u32) {
@@ -2476,7 +2541,7 @@ impl Inl {
             });
             i.uses = uses.min(255) as u8;
             // Most only compute.
-            if READS[i.op as usize] & 8 != 0 { out[p as usize] = i; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1; cost += !(i.op == op::CAST && i.ty == t::USIZE && is_ref(i.b)) as u32; continue; }
+            if READS[i.op as usize] & 8 != 0 { if matches!(i.op, op::EQ | op::NE) && rk(i.b) == IMM && rk(i.a) == LOC && ri(i.a) < np { picks += 1 << 16; picks |= 1 << ri(i.a); } out[p as usize] = i; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1; cost += !(i.op == op::CAST && i.ty == t::USIZE && is_ref(i.b)) as u32; continue; }
             match i.op { op::SET => i.a = loc!(i.a) as u32, op::LABEL | op::JMP => i.a = lab!(i.a), op::BRT | op::BRF => i.b = lab!(i.b), _ => {} }
             // Hints are for values with one use.
             if i.op == op::SET && rk(i.b) == TMP && ri(i.b) == last && out[last].uses == 1 && i.a < (HINT - HLOC) as u32 && out[last].x == 0 && out[last].op != op::RET2 { out[last].x = HLOC + i.a as u16; }
@@ -2527,6 +2592,10 @@ impl Inl {
         }
         s.turned = turned;
         insts.truncate(p as usize); (o.insts, o.extra, o.cost) = (insts, extra, cost);
+        // One that is written is another then.
+        for j in 0..np { if picks >> j & 1 != 0 && (o.params[j] >> 30 != PM_REG || o.locals[j].last_mod != 0) { picks = 0; } }
+        // One or two questions make a body little shorter.
+        o.picks = if picks >> 16 < 3 { 0 } else { picks };
         if s.ndrops != 0 { o.ndrops = s.ndrops; }
         if !s.into.is_empty() { o.notes.into.extend(&s.into); }
         if !o.due.is_empty() {

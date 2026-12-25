@@ -87,7 +87,7 @@ but much leads to std's printing of panics. Hello world for x86-64 Linux [M]: 29
 - Time: the link phase of hello world is 0.70 of 2.5 ms (simbox, `-j1`). Without rustc-demangle, 88 KB, it is 0.64: most is the walk over 400 fns and the pages of the image, not copying.
 - wasm: what the linker calls for panics (`wasmlink::HELP`) is in a module only if code leads to it. A wasm32-unknown-unknown module with one `add` was 37 KB and is 180 bytes with `-O`, 62 with rustc.
   With `-C panic=immediate-abort` a panic is a trap and nothing else. With a check for overflow it is 33 KB, as a panic then calls std's handler; rustc has 15.5.
-  For WASI it was 94 KB and is 1.8. Hello world: 63 KB, for WASI 112; rustc's, stripped, have 27 and 52. Not looked into: how our code for wasm compares fn by fn (dlmalloc alone is 13 KB).
+  For WASI it was 94 KB and is 1.8. Hello world, with `-O`: 43 KB, for WASI 73; rustc's have 36 and 69. What keeps it small: targets.md.
 
 Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers, those that time (bench.py, cratebench.py, layouts.py, bench/runtime/run.py) and freebsd_host.sh set `DERUST_CACHE`. A compiler in cargo's own directory needs none; one that is copied elsewhere and run by hand does.
 
