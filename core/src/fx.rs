@@ -3440,10 +3440,13 @@ impl<'g> Fx<'g> {
         let none = self.tl.pend.is_none();
         let co = std::mem::replace(&mut self.tl.co, true);
         let was = self.tl.pend;
+        let val = (self.tl.val, self.tl.val_tk);
         let r = self.coerce0(e, want);
         self.tl.co = co;
         if let (Some(a), Some(b)) = (was, self.tl.pend) { if a.tk == b.tk && a.node != b.node { let w = self.sh(want); if mods(w) != 0 { let m = self.der(w).0; self.tl_relent(m == MUTREF, m > MUTREF); } } }
         if none && self.tl.pend.is_some_and(|p| self.tl.is_temp(p.node)) { self.tl.pend = None; }
+        // By which steps it became the other type is for regions.rs.
+        if none && self.tl.pend.is_none() { (self.tl.val, self.tl.val_tk) = val; }
         r
     }
     fn coerce0(&mut self, e: E, want: Ty) -> E {
@@ -3617,6 +3620,14 @@ impl<'g> Fx<'g> {
         if ty & LOCAL == 0 { return E::new(ty, S(self.imm(if ty == t::F32 { b } else { a }))); }
         let (a, b) = (self.imm(a), self.imm(b));
         E::new(ty, S(self.raw(op::FCONST, 0, ty, a, b)))
+    }
+    /// The type is written at `q`.
+    #[cold]
+    fn cast_said(&mut self, e: E, to: Ty, q: u32) -> E {
+        let named = self.tl_named(q);
+        let r = self.cast(e, to);
+        self.tl_cast(to, named);
+        r
     }
     fn cast(&mut self, e: E, to: Ty) -> E {
         if self.tl_on { self.tl_coerce(to); self.tl.flush(); }
@@ -3894,7 +3905,7 @@ impl<'g> Fx<'g> {
     fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, m: usize, st: u32) -> E {
         loop {
             let t = self.t();
-            if t == kw(s::AS) { let at = self.p; self.p += 1; let ty = self.ty(); if mods(ty) != 0 && l.ty() & LOCAL != 0 { self.address(at, l.ty()); } l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
+            if t == kw(s::AS) { let at = self.p; self.p += 1; let ty = self.ty(); if mods(ty) != 0 && l.ty() & LOCAL != 0 { self.address(at, l.ty()); } l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else if self.tl_on { self.cast_said(l, ty, at + 1) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
             if t >= 64 { return l; }
             let pr = PREC[t as usize];
             if pr < min || pr == 0 { return l; }

@@ -461,17 +461,21 @@ impl Fx<'_> {
         let r = self.impl_of_trait(im).and_then(|i| {
             let mut fx = Fx::new(g);
             fx.tl.known = std::mem::take(&mut self.tl.known);
-            let r = guard(|| fx.read_head(i, g.timpls[im as usize].tr)).ok().flatten().map(Rc::new);
+            let r = guard(|| fx.read_head(i, im as usize));
+            if g.bck >= borrowck::SHOW { if let Err(e) = &r { eprintln!("  DBG head {im}: {}", e.msg); } }
+            let r = r.ok().flatten().map(Rc::new);
             self.tl.known = std::mem::take(&mut fx.tl.known);
             r
         });
         self.tl.known.heads.insert(im, r.clone());
         r
     }
-    fn read_head(&mut self, i: usize, tr: u32) -> Option<Head> {
+    fn read_head(&mut self, i: usize, im: usize) -> Option<Head> {
         let g = self.g;
-        let x = g.impl_at(i);
+        let (x, tr) = (g.impl_at(i), g.timpls[im].tr);
         self.reset();
+        self.enter_impl(x, tr, g.timpls[im].args);
+        self.kb = (g.timpls[im].b0, g.timpls[im].nb);
         self.module = x.module;
         if x.gt != 0 { self.generics(x.gt, 0, false); }
         self.start_record(&[x.lt], Some(i));

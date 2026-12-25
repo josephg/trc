@@ -678,12 +678,12 @@ impl<'a, 'g> Maker<'a, 'g> {
             self.gr.sts.push(St { tk, what, node: n, clo: true });
         }
     }
-    fn is_in(&self, mut n: u32, up: u32) -> bool {
+    pub(super) fn is_in(&self, mut n: u32, up: u32) -> bool {
         while n != up && n != NONE { n = self.nodes[n as usize].par; }
         n != NONE
     }
     /// As much of the way to `n` as a closure captures.
-    fn captured(&mut self, n: u32, value: bool, whole: bool) -> u32 {
+    pub(super) fn captured(&mut self, n: u32, value: bool, whole: bool) -> u32 {
         let mut way = vec![n];
         while self.nodes[*way.last().unwrap() as usize].par != NONE { way.push(self.nodes[*way.last().unwrap() as usize].par); }
         way.reverse();

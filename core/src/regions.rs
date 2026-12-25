@@ -55,12 +55,14 @@ pub struct Lives {
     cur: u32,
     /// Those in the parameters of closures that stand for any lifetime, and which closure that is.
     any: Vec<(u32, u32)>,
+    /// The lifetimes of calls of closures that change what they capture.
+    during: Vec<u32>,
     /// The closures around the event, and those that are done, by their types.
     open: Vec<Inner>,
     clos: HashMap<Ty, Rc<Inner>>,
 }
 /// A closure. All that it captures outlives `all`, and `types` are the parameters and associated types in the types of that. Its results go to the place `ret`.
-struct Inner { own: u32, by_move: bool, all: u32, types: Vec<Ty>, ret: u32, tk: u32 }
+struct Inner { own: u32, by_move: bool, all: u32, types: Vec<Ty>, ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
 impl Lives {
     fn fresh(&mut self) -> u32 { self.first.push(NONE); self.own.push(self.cur); self.n += 1; self.n - 1 }
     fn edge(&mut self, long: u32, short: u32, tk: u32, why: Why) {
@@ -104,7 +106,7 @@ impl Maker<'_, '_> {
         if f == NONE { return vec![]; }
         let Some(sig) = self.fx.known_sig(f) else { return vec![] };
         // `'static` alone outlives all; a type may not.
-        if sig.n < 2 && self.g.fns[f as usize].np == 0 { return vec![]; }
+        if sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 { return vec![]; }
         let mut s = Lives::default();
         for _ in 0..sig.n { s.fresh(); }
         let params = std::mem::take(&mut self.fx.tl.params);
@@ -138,6 +140,11 @@ impl Maker<'_, '_> {
                 K::Give if e.node == NONE && !s.open.is_empty() => {
                     let to = s.open.last().unwrap().ret;
                     self.give(s, sig, to, e.ty, e.tk);
+                }
+                K::Give if e.x != 0 => {
+                    let (Some(a), Some(b)) = (self.held(s, e.ty), self.held(s, e.node)) else { continue };
+                    // One `*const` becomes any other.
+                    if mods(b.ty) == 0 || self.g.deref(b.ty).0 <= MUTREF { self.relate(s, &a, &b, CO, e.tk, Why::Cast); }
                 }
                 K::Give => self.give(s, sig, e.node, e.ty, e.tk),
                 K::Lend => self.lend(s, e.node, e.ty, e.tk),
@@ -209,7 +216,9 @@ impl Maker<'_, '_> {
         let (x, ty) = (self.nodes[n as usize], self.ty(n));
         let r = if ty == NONE { None } else if x.par == NONE {
             let was = std::mem::replace(&mut s.cur, x.own);
-            let r = self.new_lives(s, ty);
+            let mut r = self.new_lives(s, ty);
+            // What is in a static is there for ever.
+            if matches!(x.el, El::Static | El::Frozen(_)) { r.l = r.l.iter().map(|x| if *x >= BOUND { *x } else { STATIC }).collect(); }
             s.cur = was;
             Some(r)
         } else if x.el == El::Over { Some(self.over(s, n, ty)) } else {
@@ -556,7 +565,7 @@ impl Maker<'_, '_> {
         let (who, what) = if out { (g.tuple_of(l[0])[0], l[1]) } else { (l[0], l[1]) };
         let Tk::Param(i) = (if mods(who) == 0 { g.tys[who as usize] } else { Tk::Prim }) else { return };
         let Some(c) = args.get(i as usize).and_then(|t| s.clos.get(t)).cloned() else { return };
-        let mut part = |me: &mut Self, s: &mut Lives, t: Ty| {
+        let part = |me: &mut Self, s: &mut Lives, t: Ty| {
             let mut p = Pat::default();
             me.fx.unknown(t, &mut p.l, &mut p.tys);
             me.asked(s, &p, t, own, parts, args)
@@ -597,7 +606,7 @@ impl Maker<'_, '_> {
     // ------------------------------------------------------------ closures
     fn closure(&mut self, s: &mut Lives, sig: &Sig, e: &Ev) {
         let all = s.fresh();
-        s.open.push(Inner { own: e.node, by_move: e.x != 0, all, types: vec![], ret: e.ty, tk: e.tk });
+        s.open.push(Inner { own: e.node, by_move: e.x != 0, all, types: vec![], ret: e.ty, tk: e.tk, lent: vec![], changed: vec![] });
         s.cur = e.node;
         let l: Vec<(u32, u32, u32)> = self.fx.tl.asked.iter().filter(|a| a.0 == e.node && a.2 != 0).copied().collect();
         for (_, n, q) in l {
@@ -617,26 +626,48 @@ impl Maker<'_, '_> {
         c.types.sort();
         c.types.dedup();
         let ty = self.full(e.ty);
+        self.during_call(s, &c, ty);
         if ty != NONE { s.clos.insert(ty, Rc::new(c)); }
+    }
+    /// What a closure has captured by value or to change it is there for the time of a call.
+    fn during_call(&mut self, s: &mut Lives, c: &Inner, ty: Ty) {
+        if c.lent.is_empty() || ty == NONE { return; }
+        let Tk::Closure(id, _) = self.g.tys[ty as usize] else { return };
+        let Some(kind) = self.fx.pclos.iter().find(|p| p.id == id).map(|p| p.kind) else { return };
+        if !(2..=3).contains(&kind) { return; }
+        s.cur = c.own;
+        let env = s.fresh();
+        s.cur = s.open.last().map_or(0, |c| c.own);
+        s.any.push((env, c.own));
+        if kind == 2 { s.during.push(env); }
+        for &(n, r, tk) in &c.lent { if c.by_move || c.changed.iter().any(|m| self.is_in(*m, n) || self.is_in(n, *m)) { s.edge(env, r, tk, Why::Boring); } }
+    }
+    /// Does the way to the place lead through a `&`? What is behind that does not depend on where the pointer is.
+    fn shared(&self, mut n: u32) -> bool {
+        while self.nodes[n as usize].par != NONE {
+            let el = self.nodes[n as usize].el;
+            n = self.nodes[n as usize].par;
+            if el == El::Deref && self.pointer(self.ty(n)) && self.g.deref(self.ty(n)).0 != MUTREF { return true; }
+        }
+        false
     }
     /// The event is in a closure. Is it about a place outside of that?
     fn crossed(&mut self, s: &mut Lives, e: &Ev) {
-        let n = match e.k { K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change => e.node, K::Bind => e.ty, _ => return };
+        let n = match e.k { K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change => e.node, K::Bind | K::Lend => e.ty, _ => return };
         let root = self.nodes[n as usize].root as usize;
         if !matches!(self.nodes[root].el, El::Var(_)) { return; }
+        if e.k == K::Lend {
+            if !self.shared(n) { if let Some(r) = self.held(s, e.node).and_then(|p| p.l.first().copied()) { for c in s.open.iter_mut().filter(|c| self.nodes[root].own < c.own) { c.lent.push((n, r, e.tk)); } } }
+            return;
+        }
+        if matches!(e.k, K::Mut | K::Set | K::Change) { for c in s.open.iter_mut().filter(|c| self.nodes[root].own < c.own) { c.changed.push(n); } }
         for i in 0..s.open.len() {
             let c = &s.open[i];
             if self.nodes[root].own >= c.own { continue; }
             let (all, by_move) = (c.all, c.by_move);
-            // Before 2021 all of the variable, else as far as the place says, but by value not what is behind a pointer.
-            let mut m = n;
+            // Before 2021 all of the variable.
             let whole = self.g.edition_of(c.tk) < "2021";
-            let mut p = n;
-            while self.nodes[p as usize].par != NONE {
-                let x = self.nodes[p as usize];
-                p = x.par;
-                if whole || by_move && x.el == El::Deref || matches!(x.el, El::Index | El::Over | El::At(_) | El::Rest(_)) { m = p; }
-            }
+            let m = self.captured(n, by_move, whole);
             if let Some(a) = self.held(s, m) {
                 for x in a.l.iter() { s.edge(*x, all, e.tk, Why::Boring); }
                 let types = &mut s.open[i].types;
@@ -669,7 +700,7 @@ impl Maker<'_, '_> {
             let out = |b: u32| s.own[b as usize] < c || s.any.contains(&(b, c));
             let Some(b) = (0..s.n).find(|b| *b != a && by[*b as usize] != NONE && out(*b)) else { continue };
             let e = s.blame(&by, a, b);
-            let what = if matches!(e.why, Why::Argument | Why::Assign) { "borrowed data escapes outside of closure" } else { "lifetime may not live long enough" };
+            let what = if e.why == Why::Return && s.during.contains(&a) { "captured variable cannot escape `FnMut` closure body" } else if matches!(e.why, Why::Argument | Why::Assign) { "borrowed data escapes outside of closure" } else { "lifetime may not live long enough" };
             l.push((e.tk, what.into()));
         }
         for &(t, r, tk) in &s.types {

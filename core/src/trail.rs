@@ -64,7 +64,7 @@ pub enum K {
     Closure,
     /// It is the value `node`, of type `ty`.
     ClosureEnd,
-    /// The value `ty` goes to the place `node`, or out of the fn if that is `NONE`; a pointer `node` to the place `ty` is made; `Trail::calls[node]`.
+    /// The value `ty` goes to the place `node` (`x`: by a cast), or out of the fn if that is `NONE`; a pointer `node` to the place `ty` is made; `Trail::calls[node]`.
     Give,
     Lend,
     Call,
@@ -596,6 +596,16 @@ impl Fx<'_> {
     pub(super) fn tl_closure(&mut self, end: usize, tk: u32, ty: Ty) {
         let n = self.tl.root(El::Temp, ty);
         if let Some(e) = self.tl.l.get_mut(end).filter(|e| e.k == ClosureEnd) { (e.node, e.ty) = (n, ty); }
+        self.tl.made(n, tk);
+    }
+    /// The value read last becomes one of type `ty`, which is written at `q` if that names lifetimes.
+    pub(super) fn tl_cast(&mut self, ty: Ty, q: u32) {
+        self.tl.flush();
+        let (from, tk) = (self.tl.val, self.tl.val_tk);
+        if from == NONE || ty < t::NPRIM { return; }
+        let n = self.tl.root(El::Temp, ty);
+        self.tl.put(Give, 1, tk, n, from);
+        self.tl.told(n, q);
         self.tl.made(n, tk);
     }
     /// Where the type from `q` to the cursor begins if it names lifetimes, else 0.
