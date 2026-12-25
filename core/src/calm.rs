@@ -168,6 +168,7 @@ impl Maker<'_, '_> {
             let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
             let own = |b: &Bound| if b.tr & BIND != 0 { b.tr != BIND | self.g.traits[FNONCE as usize].t0 } else { !(FNONCE..=FN).contains(&b.tr) && self.g.traits[b.tr as usize].np > 1 };
             !s.params.iter().any(|p| p.l.contains(&STATIC)) && !s.outlives.iter().any(|x| x.1 == STATIC) && !s.types.iter().any(|x| x.1 == STATIC && x.0 != NONE) && (!s.ret.l.contains(&STATIC) || self.takes_only(&[fun.ret], t::UNIT)) && !bounds.iter().any(own)
+                && !s.asks.iter().any(|a| a.lifes.iter().any(|x| *x >= BOUND && *x != UNKNOWN))
         });
         if little && !r { eprintln!("WRONG: calm: fn {} asks for something", self.g.name(self.g.fns[f as usize].name)); }
         self.fx.tl.known.calm.insert(f, r);
@@ -193,6 +194,6 @@ impl Maker<'_, '_> {
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         if params.iter().chain([&fun.ret]).any(|t| self.about(*t) & (OBJECT | FOREVER) != 0) { return false; }
         if fun.of_trait().is_some_and(|t| self.fx.trait_lives(t, 0) == 1) { return false; }
-        g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().all(|b| if b.tr & BIND != 0 { b.tr == BIND | g.traits[FNONCE as usize].t0 } else { (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 && self.fx.trait_lives(b.tr, 0) != 1 })
+        g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().all(|b| if b.tr & BIND != 0 { b.tr == BIND | g.traits[FNONCE as usize].t0 } else { (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 && g.traits[b.tr as usize].lt == 0 && self.fx.trait_lives(b.tr, 0) != 1 })
     }
 }

@@ -67,6 +67,8 @@ pub struct Lives {
     any: Vec<(u32, u32)>,
     /// What is hidden behind the `impl Trait` of the result: its type, and where it is given.
     hidden: Vec<(Full, u32)>,
+    /// Bounds that do not hold for any lifetime: the type, the trait, where.
+    unmet: Vec<(Ty, u32, u32)>,
     /// Those of them that a type names beside one from outside, which may be known to outlive them: rustc asks that one for more then.
     near: Vec<u32>,
     /// The lifetimes of calls of closures that change what they capture.
@@ -782,6 +784,38 @@ impl Maker<'_, '_> {
             if !s.clos.is_empty() && !self.called_as(s, b, bounds, &sig, &own, &parts, &args, tk) { self.called_back(s, b, &own, &parts, &args, tk); }
             self.bound_asks(s, here, b, &sig, &own, &parts, &args, tk);
         }
+        self.for_any_life(s, here, c, &sig, &args, tk);
+    }
+    /// The fn asks for `for<'a> T: Foo<'a>`, and of the parameter that is given for `T` only `Foo<'x>` is known.
+    fn for_any_life(&mut self, s: &mut Lives, here: &Sig, c: &Called, sig: &Sig, args: &[Ty], tk: u32) {
+        for ask in sig.asks.iter().filter(|a| a.lifes.iter().any(|x| *x >= BOUND && *x != UNKNOWN)) {
+            let Some(who) = args.get(ask.who.wrapping_sub(t::PARAM0) as usize).copied() else { continue };
+            if mods(who) != 0 || !matches!(self.g.tys[who as usize], Tk::Param(_)) || self.known_otherwise(who, ask.tr) { continue; }
+            let mut l = here.asks.iter().filter(|a| a.who == who && a.tr == ask.tr).peekable();
+            let one = |a: &Ask| a.lifes.iter().zip(&ask.lifes).any(|(x, y)| *y >= BOUND && *y != UNKNOWN && *x < BOUND);
+            if l.peek().is_none() || !l.all(one) { continue; }
+            // It is said of the argument that has the type.
+            let types = self.g.tylist.slice(self.g.fns[c.f as usize].params as usize, self.g.fns[c.f as usize].nparams as usize);
+            let at = types.iter().position(|t| { let mut has = false; self.all_params(*t, &mut |i| has |= t::PARAM0 + i == ask.who); has });
+            let at = at.and_then(|i| self.fx.tl.args_of(c).get(i).map(|n| self.nodes[*n as usize].root)).and_then(|n| self.fx.tl.l.iter().rev().find(|e| e.k == K::Give && e.node == n)).map_or(tk, |e| e.tk);
+            s.unmet.push((who, ask.tr, at));
+        }
+    }
+    /// Is `tr` a supertrait of `of`, also by way of others?
+    fn asks_for(&self, of: u32, tr: u32, depth: u32) -> bool {
+        let x = &self.g.traits[of as usize];
+        depth > 20 || self.g.bounds.slice(x.b0 as usize, x.ns as usize).iter().any(|b| b.tr & BIND == 0 && (b.tr == tr || self.asks_for(b.tr, tr, depth + 1)))
+    }
+    /// May the parameter `who` have the trait by something else than the bounds on it: an impl for all types, or a trait that asks for it?
+    fn known_otherwise(&mut self, who: Ty, tr: u32) -> bool {
+        let g = self.g;
+        for i in 0..self.fx.env.len() {
+            let b = self.fx.env[i];
+            if b.tr & BIND != 0 || b.tr == tr || !self.asks_for(b.tr, tr, 0) { continue; }
+            let of = self.full(b.args);
+            if of == NONE || g.trargs(b.tr, &of)[0] == who { return true; }
+        }
+        g.timpls.slice(0, g.timpls.len()).iter().any(|x| x.tr == tr && !x.neg && matches!(g.tys[(g.trargs(tr, &x.args)[0] & BASE) as usize], Tk::Param(_)))
     }
     /// What the `::<..>` of a call says of its lifetimes and types.
     fn said_args(&mut self, s: &mut Lives, here: &Sig, c: &Called, sig: &Sig, own: &[u32], parts: &[&[u32]], args: &[Ty], tk: u32) {
@@ -1113,6 +1147,9 @@ impl Maker<'_, '_> {
             let e = s.blame(&by, a, b);
             let what = if e.why == Why::Return && s.during.contains(&a) { "captured variable cannot escape `FnMut` closure body" } else if matches!(e.why, Why::Argument | Why::Assign) { "borrowed data escapes outside of closure" } else { "lifetime may not live long enough" };
             l.push((e.tk, what.into()));
+        }
+        for &(t, tr, tk) in &s.unmet {
+            l.push((tk, format!("the trait bound `for<'a> {}: {}<'a>` is not satisfied", self.fx.tn(t), self.g.name(self.g.traits[tr as usize].name))));
         }
         for &(t, r, tk) in &s.types {
             if r >= BOUND { continue; }
