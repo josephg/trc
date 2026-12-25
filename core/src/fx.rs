@@ -4152,7 +4152,7 @@ impl<'g> Fx<'g> {
                 let e = if self.sh(e.ty()) == t::NEVER { self.coerce(e, want) } else { e };
                 self.as_wanted(e.ty(), want);
                 self.st = tk - 1;
-                if self.is_var(e.ty()) && !self.learn(e.ty()) { if self.of_never(tk) { return Self::never(); } self.told_enough(e.ty(), tk); }
+                if self.is_var(e.ty()) && !self.learn(e.ty()) { if self.of_never(tk) { return Self::never(); } if self.told_late(e.ty(), tk) { return self.over_un(La::NEG, e); } }
                 if self.on() && !self.prim(e.ty()) { return self.over_un(La::NEG, e); }
                 self.need_num(e.ty(), true);
                 self.negs.push((e.ty(), tk));
@@ -4182,7 +4182,7 @@ impl<'g> Fx<'g> {
                 if self.tl_on { self.tl.not(self.p); }
                 if self.sh(e.ty()) == t::NEVER { return e; }
                 if self.sh(e.ty()) == t::BOOL { let J(c, l) = self.boolv(e) else { unreachable!() }; let (t, f) = self.jl[l as usize]; let c = self.not(c); return E::new(t::BOOL, if l == 0 { S(c) } else { self.pend(c, f, t) }); }
-                if self.is_var(e.ty()) && !self.learn(e.ty()) { if self.of_never(tk) { return Self::never(); } self.told_enough(e.ty(), tk); }
+                if self.is_var(e.ty()) && !self.learn(e.ty()) { if self.of_never(tk) { return Self::never(); } if self.told_late(e.ty(), tk) { return self.over_un(La::NOT, e); } }
                 if self.on() && !self.prim(e.ty()) { return self.over_un(La::NOT, e); }
                 self.need_num(e.ty(), false);
                 if self.wide(e.ty()) { return self.wnot(e); }
@@ -6024,7 +6024,7 @@ impl<'g> Fx<'g> {
                 _ => self.no_expr(),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
-            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p && !self.starts_stmt() { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::attr::TRACK != 0 { self.tracked(q); } if r & crate::collect::OFF != 0 { if self.elem1 == self.p { self.none = true; self.p = self.g.stmt_end(q); return Self::never(); } if self.gone != self.p { self.err("removing an expression is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
+            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p && !self.starts_stmt() { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::attr::TRACK != 0 { self.tracked(q); } if r & crate::collect::OFF != 0 { if self.elem1 == self.p { self.none = true; self.p = self.g.stmt_end(q); return Self::never(); } if self.gone != self.p { self.err("`cfg` is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } if self.elem1 != self.p && self.gone != self.p && !self.starts_stmt() { self.no_cfg(self.p, q); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
             _ => self.mac_expr(want, dst),
         }
     }
@@ -6146,7 +6146,7 @@ impl<'g> Fx<'g> {
                 while matches!(self.g.tok(q) & 63, k::LP | k::NTO) { q -= 1; }
                 if matches!(e.v(), M(..)) && !(self.dr && self.nd(e.ty())) && self.g.tok(q) == kw(s::MUT) && matches!(self.g.tok(q - 1), k::AND | k::ANDAND) { self.temp(e) } else { e }
             }
-            _ if self.t() == k::HASH && self.p == tk + 1 && self.g.name(self.g.tok(tk) >> 6) == "builtin" => self.offset_of(),
+            _ if self.t() == k::HASH && self.p == tk + 1 && self.g.tok(tk) == tok(k::IDENT, s::BUILTIN) => self.offset_of(),
             _ if self.t() == k::COLON && self.g.tok(self.p - 1) & 63 == k::IDENT && self.g.tok(self.p - 2) & 63 == k::LC && self.g.tok(self.pat_end(self.p, k::COMMA) - 1) == k::COMMA && self.pat_end(self.p, k::COMMA) <= self.pat_end(self.p, k::SEMI) => fail(self.p - 2, "struct literal body without path"),
             _ if self.t() & 63 == k::STR && self.g.tok(self.p - 1) & 63 == k::IDENT => self.err("expected one of `!`, `.`, `::`, `;` or an operator, found a string"),
             _ => fail(tk, format!("cannot find value `{}` in this scope", self.g.name({ let t = self.g.tok(self.p - 1); if matches!(t & 63, k::IDENT | k::KW) { t } else { self.g.tok(tk) } } >> 6))),
@@ -6266,7 +6266,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn ascribe(&mut self) -> E {
-        if self.g.own(self.p) && !self.g.feature("type_ascription") && !self.g.feature("builtin_syntax") { self.err("use of unstable library feature `type_ascription`"); }
+        if self.g.own(self.p) && !self.g.feature("type_ascription") && !self.g.feature("internal_syntax") { self.err("use of unstable library feature `type_ascription`"); }
         self.p += 2;
         let start = self.p + (self.t() & 63 == k::NTO) as u32;
         let e = self.expr(NONE, ND);
@@ -6284,7 +6284,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn offset_of(&mut self) -> E {
-        self.g.gate(self.p - 1, "builtin_syntax");
+        self.g.gate(self.p - 1, "internal_syntax");
         self.p += 1;
         if self.t() & 63 == k::IDENT && self.peek(1) & 63 == k::LP { match self.g.name(self.t() >> 6) { "asm" => return self.asm(false), "naked_asm" | "global_asm" => return self.asm(true), "type_ascribe" => return self.ascribe(), _ => {} } }
         if self.t() & 63 != k::IDENT || self.g.name(self.t() >> 6) != "offset_of" || self.peek(1) & 63 != k::LP { self.err("unknown `builtin #` construct"); }

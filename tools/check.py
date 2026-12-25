@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import rustversion  # rustc of the version that we follow
 
 LINUX = "x86_64-unknown-linux-gnu"
 MAC = "aarch64-apple-darwin"

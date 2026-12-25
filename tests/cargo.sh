@@ -1,5 +1,6 @@
 #!/bin/bash
 # cargo.sh COMPILER : `RUSTC=COMPILER cargo` for the workspace in tests/cargo: build, build again after a change, check, run; test; an error must be cargo's error.
+. "$(dirname "$0")/../tools/rustversion.sh"
 export RUSTUP_AUTO_INSTALL=0
 unset RUSTC_BOOTSTRAP # build scripts look at it
 cc=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); T=$(mktemp -d); cp -R "$(dirname "$0")/cargo" $T/ws; cd $T/ws || exit 1; ulimit -t 20

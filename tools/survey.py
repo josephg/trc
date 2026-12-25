@@ -9,6 +9,7 @@ Nothing of the suites is in the repository: they have licences of their own. Wha
 The tables are sorted by how far derust -O is behind rustc -O. Times are the least of several runs, in user time."""
 import os, re, resource, subprocess, sys, tarfile, urllib.request
 from pathlib import Path
+import rustversion  # rustc of the version that we follow
 
 SUITES = {
     # name: (repository, commit, licence, what of it)

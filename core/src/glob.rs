@@ -1215,8 +1215,8 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l, _) => { let (p, r, m) = self.ptr_sig(l); if m != 0 || self.no_size(r) { return None; } Some((3, self.plist(p), r)) }
-            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari || f.cabi { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
+            Tk::FnPtr(l, _) => { let (p, r, m) = self.ptr_sig(l); if m & 6 != 0 || self.no_size(r) { return None; } Some((3, self.plist(p), r)) }
+            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, _) if self.clos[c as usize].kind >= CORO => None,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),

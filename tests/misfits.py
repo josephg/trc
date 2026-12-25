@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 import tempfile
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../tools'))
+import rustversion  # rustc of the version that we follow
 
 # Kind of the fragment | what the macro writes | what it is given
 PROGRAMS = """ty|struct $x;|A

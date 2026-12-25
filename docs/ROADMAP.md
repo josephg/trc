@@ -32,7 +32,4 @@ Wishes of the user of 2026-12-25, in their order. What stands under "Thoughts" i
    *Now.* derust compiles itself, and that compiler makes the same bytes (tools/selfhost.py). *Thoughts.* rustc 1.100.1 has 34 MB of source and names 114 unstable features
    (language and library). That is against the rule not to build unstable features: they would be allowed only with `RUSTC_BOOTSTRAP=1`, as in rustc, and only those that rustc uses. Also needed: `dylib`
    for `rustc_driver`, and linking LLVM's C++ libraries, or the backend with Cranelift, which needs no C++. First goal: `cargo check` of the compiler; it is also a very good test.
-6. **rustc 1.101** (2026-12-24) in place of 1.100.1: tests, features, library. New versions come every six weeks, so this has to be a tool.
-
-   *Thoughts.* `tools/newrust.py VERSION`: takes the tests and the library of the version, applies std.patch and shows what does not fit, runs tests/ui and lists what is new against the old version, by test, and makes a list
-   from the release notes. Then only the real differences are work. Best done right after the borrow checker and before the long tail is sorted, or the sorting is done twice.
+6. **New versions of Rust**, every six weeks: `tools/newrust.py VERSION`, first used for 1.101.0. What is left of a version is in docs/rust/VERSION.md.

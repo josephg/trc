@@ -34,7 +34,7 @@ syms! { NPRE:
   MAIN "main" LEN "len" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" DERIVE_CONST "derive_const" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
-  COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc"
+  COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc" BUILTIN "builtin"
   FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop"
   MACRO_RULES "macro_rules" MACRO_USE "macro_use" MACRO_EXPORT "macro_export"
   // Kinds of macro fragments, in the order of `mac::fr`
@@ -613,7 +613,7 @@ fn lex1<const POS: bool, const AT: bool>(src: &[u8], begin: usize, end: usize, o
                         let w = &src[q..st];
                         let e = if w == b"r" && named(src, st + 1) { let (sym, e) = raw_name(src, st + 1, syms)?; pop!(); push!(tok(k::IDENT, sym), q); e }
                             else if matches!(w, b"r" | b"br") || w == b"cr" && strict { let e = skip_raw(src, q, st, end)?; pop!(); push!(tok(if w == b"r" { k::STR } else { k::BSTR }, syms.intern(key_of(src, q, e - q) | 1 << 63, q as u32)), q); suffix!(e) }
-                            else if w == b"k" && strict && named(src, st + 1) { let (t, e) = forced(src, st + 1, syms)?; pop!(); push!(t, q); e }
+                            else if w == b"k" && strict && named(src, st + 1) { let (t, e) = forced(src, st + 1, syms)?; pop!(); if t & 63 == k::HASH { push!(tok(k::IDENT, s::BUILTIN), q); push!(k::HASH, q); push!(tok(k::IDENT, t >> 6), q); } else { push!(t, q); } e }
                             else if strict { return Err(LexErr(q, PREFIX)) }
                             else { push!(k::HASH, st); st + 1 };
                         tail = e; seek!(e);
@@ -809,8 +809,10 @@ fn wide(src: &[u8], begin: usize, st: usize, syms: &Syms, strict: bool) -> Resul
     Ok((if life { k::LIFE } else { k::IDENT }, sym, s, e))
 }
 /// The token for `k#name`, whose name is at `p`. One that is no keyword is a word that nothing begins with; the real core has such in macros. Contextual keywords stay identifiers.
+/// `HASH` with a name: syntax that macros of the library use, `builtin # name` for the rest of the compiler.
 #[cold]
 fn forced(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
+    if [&b"offset_of("[..], b"type_ascribe(", b"field_of(", b"wrap_binder(", b"unwrap_binder(", b"deref("].iter().any(|w| src[p..].starts_with(w)) { let (sym, e) = wide_name(src, p, syms); return Ok((tok(k::HASH, sym), e)); }
     if !src.windows(15).any(|w| w == b"forced_keywords") { return Err(LexErr(p - 2, "forced keywords are experimental")); }
     let (sym, e) = wide_name(src, p, syms);
     let weak = matches!(&src[p..e], b"auto" | b"default" | b"macro_rules" | b"raw" | b"safe" | b"union");
@@ -877,6 +879,13 @@ fn doc(src: &[u8], begin: usize, (st, s, e): (usize, usize, usize), out: *mut u3
             !param && (matches!(prev, k::COMMA | k::RB) || n - 1 == o && after == list)
         }
     };
+    // `macro NAME { .. }` or `macro NAME(..) { .. }`: there it may be behind anything, `$(..)?` for one. Docs say nothing there, so it goes.
+    let rules = |o: u32| {
+        let mut q = o as usize;
+        if q > 0 && t(q - 1) & 63 == k::RP { q -= 1; while q > 0 && !(t(q) & 63 == k::LP && q + (t(q) >> 6) as usize == o as usize - 1) { q -= 1; } }
+        q > 1 && t(q - 1) & 63 == k::IDENT && t(q - 2) == kw(s::MACRO)
+    };
+    if !ok && open.iter().any(|o| rules(*o)) { return Ok(0); }
     if !ok { return Err(LexErr(st, "a documentation comment is not possible here")); }
     Ok(NONE)
 }

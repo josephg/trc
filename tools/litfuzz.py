@@ -5,6 +5,7 @@ ones that rustc gives; `COMPILER` must make programs for this machine."""
 import argparse, os, random, struct, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, getcontext
+import rustversion  # rustc of the version that we follow
 getcontext().prec = 1200
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('cc'); ap.add_argument('-n', type=int, default=20); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=4); a = ap.parse_args()

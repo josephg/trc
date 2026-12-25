@@ -8,6 +8,7 @@ Operands: v the next of v0, v1, ..; x the next of x16, x17; p a pointer, in x16;
 n a number that must be 0; i0..: a number at that bit; B, H, S, D the number of a lane, for ld1 and others; _ nothing. Result: v what is in v0; x in x16; 2 to 4: as many registers from v0 on; - none.
 """
 import re, os, subprocess, tempfile, collections
+import rustversion  # rustc of the version that we follow
 CORE = subprocess.check_output(['rustc', '--print', 'sysroot'], text=True).strip() + '/lib/rustlib/src/rust/library/stdarch/crates/core_arch/src'
 names = {}
 for d in ('aarch64', 'arm_shared'):

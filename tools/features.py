@@ -25,7 +25,7 @@ NOT_LIBRARY = re.compile(r"/library/(vendor|backtrace|stdarch/(?!crates/core_arc
 
 
 def extract(version, folder):
-    command = ["git", "-C", rusttests.CHECKOUT, "archive", version, GATES, LANG_ITEMS, SYMBOLS, "library"]
+    command = ["git", "-C", rusttests.checkout(version), "archive", version, GATES, LANG_ITEMS, SYMBOLS, "library"]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as archive:
         with tarfile.open(fileobj=archive.stdout, mode="r|") as files:
             files.extractall(folder, filter="tar")
@@ -57,11 +57,13 @@ def features(rust):
 def lang_items(rust):
     text = (rust / LANG_ITEMS).read_text()
     table = text[text.index("language_item_table! {"):]
-    symbols = dict(re.findall(r'^\s+(\w+): "([^"]*)",', (rust / SYMBOLS).read_text(), re.M))
-    row = r"^\s+\w+,\s+(?:sym|kw)::(?:r#)?(\w+),\s+\w+,\s+Target::(\w+).*?GenericRequirement::(\w+)(?:\((\d+)\))?;"
+    # `kw::Fn` is "fn" and `sym::Fn` is "Fn".
+    keywords, _, others = (rust / SYMBOLS).read_text().partition("\n    Symbols {")
+    texts = {kind: dict(re.findall(r'^\s+(\w+):\s+"([^"]*)",', part, re.M)) for kind, part in (("kw", keywords), ("sym", others))}
+    row = r"^\s+\w+,\s+(sym|kw)::(?:r#)?(\w+),\s+\w+,\s+Target::(\w+).*?GenericRequirement::(\w+)(?:\((\d+)\))?;"
     items = {}
-    for name, target, how, count in re.findall(row, table, re.M):
-        items[symbols.get(name, name)] = f"{target} {count}{'+' if how == 'Minimum' else ''}".strip()
+    for kind, name, target, how, count in re.findall(row, table, re.M):
+        items[texts[kind].get(name, name)] = f"{target} {count}{'+' if how == 'Minimum' else ''}".strip()
     for _, text in library_texts(rust):
         for name in re.findall(r'\blang\s*=\s*"(\w+)"\s*[],)]', text):
             items.setdefault(name, "")

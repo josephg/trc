@@ -5,6 +5,8 @@ From MIR: calls into core or std, which is what operators on references, `Option
 except those SPEC 6.6 and 11.3 list. From THIR (slow on large files): implicit `&&T` to `&T` (SPEC 6.3).
 Prints one line per finding; exit status 1 if there are any. Uses unstable flags, hence RUSTC_BOOTSTRAP."""
 import os, re, subprocess, sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../tools'))
+import rustversion  # rustc of the version that we follow
 
 ALLOWED = re.compile(r'wrapping_(add|sub|mul|neg)$|^(core|std)::ptr::(const|mut)_ptr::<impl .*>::(is_null|add|read|write)$|'
                      r'size_of(::<.*>)?$|::len$|<impl str>::as_bytes$|^<.* as Clone>::clone$|'

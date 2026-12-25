@@ -13,6 +13,7 @@ import resource
 import subprocess
 import sys
 import tempfile
+import rustversion  # rustc of the version that we follow
 
 HEAD = '''#![allow(warnings)]
 use std::borrow::Cow;

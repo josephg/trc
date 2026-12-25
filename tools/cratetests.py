@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import rustversion  # rustc of the version that we follow
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = os.path.join(ROOT, "tests/cratetests.txt")

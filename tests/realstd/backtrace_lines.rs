@@ -272,12 +272,7 @@ fn show(text: &str) {
         let place = place.rsplit_once("library/").or(place.rsplit_once('/')).map_or(place, |x| x.1);
         // What rustc's std is compiled with leaves these out.
         if ["do_panic", "assert_failed_inner", "slice_error_fail_rt"].iter().any(|x| name.contains(x)) { continue; }
-        // The rustc of the test machine with Linux is 1.100.0, whose std has other lines.
-        if place.contains("backtrace_lines") || cfg!(target_os = "macos") {
-            println!("  {name} at {place}");
-        } else if !name.contains("fmt") {
-            println!("  {name} at {}", place.split(':').next().unwrap());
-        }
+        println!("  {name} at {place}");
         // Behind this is what a short backtrace leaves out.
         if name.ends_with("::main") || name.contains("__rust_begin_short_backtrace") { break; }
     }

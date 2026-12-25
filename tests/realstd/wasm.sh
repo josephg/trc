@@ -1,5 +1,6 @@
 #!/bin/bash
 # tests/realstd/wasm.sh COMPILER : programs with the real std for wasm32-unknown-unknown do what those of rustc do. Needs wasmtime, and rustc's library for that target.
+. "$(dirname "$0")/../../tools/rustversion.sh"
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 cd "$(dirname "$0")/../.." || exit 2; D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) t=wasm32-unknown-unknown bad= n=0; trap 'rm -rf "$T"' EXIT; ulimit -t 20
 for f in tests/realstd/wasm/*.rs; do

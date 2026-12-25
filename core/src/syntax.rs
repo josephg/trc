@@ -232,7 +232,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if t == kw(s::STATIC) { self.unstable(q, "coroutine syntax"); }
         if t == kw(s::DO) { self.unstable(q, "`do yeet` expression"); }
         if t == kw(s::FOR) && u == k::LT || t == kw(s::MOVE) && u & 63 == k::LP || t == kw(s::TRY) && u & 63 != k::LC { give_up(); }
-        if t & 63 == k::IDENT && u == k::HASH && self.g.name(t >> 6) == "builtin" { give_up(); }
+        if t == tok(k::IDENT, s::BUILTIN) && u == k::HASH { give_up(); }
     }
     pub fn strange_for(&self, q: u32) { if self.is(q + 1, s::AWAIT) || self.t(q + 1) == k::LT { give_up(); } }
     pub fn strange_pattern(&self, q: u32) { if self.is(q, s::MUT) && self.is(q + 1, s::REF) || self.is(q, s::BOX) || self.t(q) == k::BANG { give_up(); } }

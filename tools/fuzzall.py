@@ -6,6 +6,7 @@ DIR/found. --run NAME: several calls add up to one table, which --report prints.
 a rustc without debug assertions and checks for overflow too, half with them. --opt="FLAGS": all of them with these.
 --list compares that with the files that are there."""
 import argparse, ast, fcntl, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import rustversion  # rustc of the version that we follow
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 T = os.path.dirname(os.path.abspath(__file__)); W = 'wasm32-wasip1'
 # How to read what they print: each gives (programs, compared, differences, note).

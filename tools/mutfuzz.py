@@ -12,6 +12,7 @@ import sys
 import tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 
 TOKEN = re.compile(
     r"""//[^\n]*|/\*.*?\*/|b?r(\#*)".*?"\1|b?"(?:\\.|[^"\\])*"|b?'(?:\\.[^']*|[^'\\])'|'\w+|\d[\w]*(?:\.\d[\w]*)?|\w+|=>|->|::|\.\.=|&&|\|\||[=!<>+\-*/]=|\s+|.""",

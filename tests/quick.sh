@@ -1,8 +1,9 @@
 #!/bin/bash
 # Quick local differential run: tests/quick.sh <compiler> files...   (oracle output cached). A test may be a directory with a main.rs.
+. "$(dirname "$0")/../tools/rustversion.sh"
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 ulimit -t 20; cc=$1; shift
-S=${TMPDIR:-/tmp}/derust-quick2; mkdir -p $S; export cc S
+S=${TMPDIR:-/tmp}/derust-quick-$RUSTUP_TOOLCHAIN; mkdir -p $S; export cc S
 one() { f=$1; new=$f; [ -d $f ] && { f=${f%/}/main.rs; new=$(ls -t $(find $1 -type f) | head -1); }; k=$(echo "$f" | tr '/' '_')
   if [ ! -f $S/$k.exp ] || [ $new -nt $S/$k.exp ]; then RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on $f -o $S/$k.rs 2>$S/$k.rerr || { echo "ORACLE-REJECTS $f"; exit; }; $S/$k.rs >$S/$k.exp 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >>$S/$k.exp; fi
   perl -e 'alarm 10; exec @ARGV' $cc $f -o $S/$k.out 2>$S/$k.err || { echo "COMPILE-FAIL $f: $(head -2 $S/$k.err | tr '\n' ' ')"; exit; }

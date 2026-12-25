@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
+import rustversion  # rustc of the version that we follow
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / 'core/src/lib/std.z'
@@ -42,7 +43,8 @@ def needed_files(compiler, rust):
         with tempfile.TemporaryDirectory() as directory:
             list_file = pathlib.Path(directory) / 'files'
             environment = dict(os.environ, DERUST_CACHE=directory, STD_FILES=str(list_file))
-            subprocess.run([compiler, '--make-std', target, '--rust-src', rust], env=environment, check=True)
+            if subprocess.run([compiler, '--make-std', target, '--rust-src', rust], env=environment).returncode:
+                sys.exit(f'stdpack.py: the library for {target} does not compile')
             for line in list_file.read_text().splitlines():
                 name, is_root, path = line.split(' ', 2)
                 if '/library/' not in path:

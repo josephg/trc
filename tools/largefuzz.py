@@ -4,6 +4,7 @@ Random programs that pass arrays of a few hundred bytes around: filled with one 
 through fns by value that change what they get, in loops and branches. An optimiser that saves copies must not be seen. What is expected is what rustc's program prints."""
 import argparse, os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 
 HEAD = '''#![allow(warnings)]
 use std::{mem::{self, MaybeUninit, ManuallyDrop}, rc::Rc};

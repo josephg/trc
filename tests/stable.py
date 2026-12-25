@@ -7,6 +7,8 @@ import os
 import subprocess
 import sys
 import tempfile
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../tools'))
+import rustversion  # rustc of the version that we follow
 
 FEATURE = "`#![feature]` may not be used on the stable release channel"
 OPTION = "the option `Z` is only accepted on the nightly compiler"

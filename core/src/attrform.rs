@@ -62,7 +62,7 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
             let right = list && matches!(word(g, p + 2), "natvis_file" | "gdb_script_file") && g.tok(p + 3) == k::EQ && is_str(g, p + 4) && (p + 6 == end || p + 7 == end && g.tok(p + 5) == k::COMMA);
             if !right { bad(); }
         }
-        "optimize" => { gate(g, end, p, "optimize_attribute"); at(FNS) }
+        "optimize" => at(FNS),
         "must_not_suspend" => at(ADTS | TRAIT),
         "rustc_lint_query_instability" | "rustc_inherit_overflow_checks" | "rustc_nounwind" | "rustc_deprecated_safe_2024" | "rustc_conversion_suggestion" => at(FNS),
         "rustc_comptime" => { at(FNS); if required(g, p, end) { refuse(g, end, p, format!("the `{n}` attribute cannot be used on required trait methods")); } if is_const(g, end) { refuse(g, end, p, "a function cannot be both `comptime` and `const`"); } }

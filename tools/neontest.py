@@ -4,6 +4,7 @@
 rustc compiles them as they are (RUSTC_BOOTSTRAP=1), derust with `--std real`.
 """
 import re, sys, os, subprocess, zlib, random
+import rustversion  # rustc of the version that we follow
 RAND = int(sys.argv.pop(sys.argv.index('--seed') + 1)) if '--seed' in sys.argv else None
 if RAND is not None: sys.argv.remove('--seed')
 X86 = sys.argv[1] == '-x' and sys.argv.pop(1)
