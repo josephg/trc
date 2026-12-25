@@ -19,11 +19,11 @@ impl<H: HttpService<u8>> Conn<H> {
 }
 async fn closed() {}
 fn spawn<F: Future<Output = u8> + Send + 'static>(f: F) -> u8 {
-    std::thread::spawn(move || {
+    sent(move || {
         let mut f = std::pin::pin!(f);
         let std::task::Poll::Ready(r) = f.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) else { panic!() };
         r
-    }).join().unwrap()
+    })
 }
 fn serve<S>(s: S) -> u8 where S: Service<u8, Response = Response<Full>> + Clone + Send + 'static {
     let n = 1; let h = Hyper(Map(s, move |r: u8| r + n));
@@ -37,4 +37,6 @@ fn serve<S>(s: S) -> u8 where S: Service<u8, Response = Response<Full>> + Clone 
 #[derive(Clone)]
 struct Own;
 impl Service<u8> for Own { type Response = Response<Full>; fn call(&self, _: u8) -> Response<Full> { Response(Full) } }
+// As `std::thread::spawn`, which wasm does not have.
+fn sent<T: Send + 'static, F: FnOnce() -> T + Send + 'static>(f: F) -> T { f() }
 fn main() { println!("{}", serve(Own)); }

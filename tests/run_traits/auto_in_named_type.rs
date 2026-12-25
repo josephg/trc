@@ -20,8 +20,10 @@ impl Func<u8> for Add { type Output = u32; fn call(&self, a: u8) -> u32 { a as u
 fn step<T: Try, F: Func<T::Ok>>(s: State<T, F>, ok: impl Fn(T) -> T::Ok) -> State<T, F> where F::Output: Send {
     match s { State::First(t, f) => State::Second(f.call(ok(t))), State::Second(_) | State::Done => State::Done }
 }
+// As `std::thread::spawn`, which wasm does not have.
+fn sent<T: Send + 'static, F: FnOnce() -> T + Send + 'static>(f: F) -> T { f() }
 fn main() {
     let future = AndThen(Two, Add(40)).future();
-    let sum = std::thread::spawn(move || match step(future.state, |b| b.0) { State::Second(n) => n, _ => 0 }).join().unwrap();
+    let sum = sent(move || match step(future.state, |b| b.0) { State::Second(n) => n, _ => 0 });
     println!("{sum}");
 }
