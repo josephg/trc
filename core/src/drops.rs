@@ -109,6 +109,7 @@ pub struct Drops {
     pub ext: bool,
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
+    pub rel: bool, // a path with an alias was read
     sup: bool, // the next `let` is a `super let`
     pub lim: u32,
     /// `Sch::tail` of what becomes due now, or `LABT`.

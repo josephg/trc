@@ -4396,7 +4396,7 @@ impl<'g> Fx<'g> {
                 let raw = self.rawp == tk0; // before the operand has others
                 self.p += 1;
                 let under = DR && self.d.under;
-                if DR { self.d.ext = under; }
+                if DR { self.d.ext = false; }
                 let e = self.unary::<DR>(NONE, ND);
                 if self.p == tk0 + 2 || !self.is_place(e) { self.begin(e); }
                 if self.uasg == self.p { self.risky(UREAD, tk0); }
@@ -4438,7 +4438,7 @@ impl<'g> Fx<'g> {
                     if self.tl_on { self.tl.point(n, amp, r.ty()); }
                     return if t == k::ANDAND { let v = self.addr_of(r); E::new(self.ptr_to(r.ty(), REF), v) } else { r };
                 }
-                let ext = DR && self.d.ext;
+                let ext = DR && (self.d.ext || self.d.under);
                 if DR { self.d.under = ext; }
                 let q = self.p;
                 let e = self.unary::<DR>(iw, ND);
@@ -4493,7 +4493,7 @@ impl<'g> Fx<'g> {
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) || self.lone() { (NONE, ND) } else if dst.p != NOREF && want != NONE && self.prim(want) { (want, ND) } else { (want, dst) } } else { (want, dst) };
                 if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e, whole, st); }
                 let (ext, under) = (std::mem::take(&mut self.d.ext), std::mem::take(&mut self.d.under));
-                if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::PATH | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::ODD || t == k::LIFE && self.peek(2) & 63 == k::LC || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && (!more || t != k::MACID && self.only_fields(self.p + (self.t() >> 6) + 1))); if more { self.d.ext = self.d.under; } }
+                if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::PATH | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::ODD || t == k::LIFE && self.peek(2) & 63 == k::LC || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && (!more || t != k::MACID && self.only_fields(self.p + (self.t() >> 6) + 1))); if more { self.d.ext = false; } }
                 let e = self.primary(want, dst);
                 if DR { self.d.extm = under; }
                 let e = self.postfix::<DR>(e, whole, st);
@@ -6358,7 +6358,7 @@ impl<'g> Fx<'g> {
     fn path_expr(&mut self, want: Ty, dst: Dst) -> E {
         let tk = self.p;
         let ext = self.d.ext;
-        if ext { self.d.ext = false; }
+        if ext { (self.d.ext, self.d.rel) = (false, false); }
         let mut def = match self.path() {
             P::Var(i) => { if self.fast == 0 { return self.slow_var(i); } return self.vars[i as usize]; }
             P::Mac => { self.d.ext = ext; return self.mac_path(want, dst); }
@@ -6413,6 +6413,8 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     let s0 = self.due();
                     let whole = self.tl_whole(tk, ty);
+                    // For rustc `<E>::A(&x)`, `Alias::A(&x)` and `Self::A(&x)` are calls like any other.
+                    let ext = ext && !self.d.rel && !matches!(self.g.tok(tk) & 63, k::LT | k::SHL) && !(self.g.tok(tk) == kw(s::SELFTY) && self.g.tok(tk + 1) == k::PATH);
                     for i in 0..n {
                         self.d.ext = ext;
                         if self.t() == k::HASH { self.elem(); }
@@ -6782,6 +6784,9 @@ impl<'g> Fx<'g> {
         self.p += 1;
         r
     }
+    /// Is `q..end` the inside of `[x; n]`?
+    #[cold]
+    fn repeats(&self, mut q: u32, end: u32) -> bool { while q < end { let t = self.g.tok(q); match t & 63 { k::SEMI => return true, k::COMMA => return false, k::LP | k::LB | k::LC | k::NTO => q += t >> 6, _ => {} } q += 1; } false }
     /// Is there a comma in `q..end` outside brackets and generic argument lists? Those follow `::`, or
     /// a type name after `as`; any other `<` compares.
     fn has_comma(&self, q: u32, end: u32) -> bool { self.comma(q, end) != end }
@@ -6823,6 +6828,7 @@ impl<'g> Fx<'g> {
         let mark = self.mark();
         let (s0, ext) = (self.due(), std::mem::take(&mut self.d.ext));
         self.p += 1;
+        let ext = ext && !self.repeats(self.p, end);
         let ns = std::mem::replace(&mut self.nostruct, false);
         let (mut el, mut code) = (NONE, false);
         if want != NONE { let w = self.sh(want); if mods(w) == 0 { match self.lk(w) { Lt::Array(e, _) | Lt::Slice(e) => el = e, _ => {} } } }
@@ -8369,6 +8375,7 @@ impl<'g> Fx<'g> {
     }
     /// Alias `a` with arguments `l`. `open`: they may be left out, and are inferred then.
     fn applied_alias(&mut self, a: usize, l: Vec<Ty>, tk: u32, open: bool) -> Ty {
+        self.d.rel = true;
         let t = self.applied_alias1(a, l, tk, open);
         // The bounds of an alias are not checked, but those of the type it stands for are.
         if self.inbody && *self.g.adtb { self.wf(t, tk); }
