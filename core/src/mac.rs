@@ -134,7 +134,7 @@ macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
 macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
 macro_rules! __asm { ($($t:tt)*) => { builtin # asm($($t)*) } }
 macro_rules! __naked_asm { ($($t:tt)*) => { builtin # naked_asm($($t)*) } }
-macro_rules! __global_asm { ($($t:tt)*) => { const _: () = { fn global_asm_() { builtin # global_asm($($t)*) } }; } }
+macro_rules! __global_asm { ($($t:tt)*) => { const _: () = { #[rustc_global_asm] extern "C" fn global_asm_() { builtin # global_asm($($t)*) } }; } }
 macro_rules! pattern_type { ($($t:tt)*) => { ~8 ($($t)*) } }
 "#;
 
