@@ -136,7 +136,9 @@ impl Maker<'_, '_> {
     fn lends_one(&mut self, fun: &Func, params: &[Ty]) -> bool {
         let g = self.g;
         let all = params.iter().chain([&fun.ret]).fold(0, |r, t| r | self.about(*t));
-        fun.np == 0 && !fun.forever && all & (OBJECT | FOREVER | OPEN) == 0 && params.iter().map(|t| self.slots(*t)).sum::<u32>() == 1
+        // What a parameter stands for is only behind the pointer that has the lifetime, and so outlives it.
+        let behind = fun.np == 0 || params.iter().all(|t| self.about(*t) & (LIVES | OPEN) != OPEN);
+        behind && !fun.forever && all & (OBJECT | FOREVER | HIDDEN) == 0 && params.iter().map(|t| self.slots(*t)).sum::<u32>() == 1
             && fun.gt == 0 && !matches!(g.tok(fun.sig - 1), k::GT | k::SHR) && (fun.imp == 0 || g.impl_at(fun.imp as usize - 1).lt == 0 && self.about(fun.self_ty) & LIVES == 0)
     }
     /// Are the parameters covariant in all their lifetimes, and has the result none?
