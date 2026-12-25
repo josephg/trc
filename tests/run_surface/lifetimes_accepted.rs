@@ -1636,4 +1636,11 @@ trait Walk { fn walk<'a, V: Visitor<'a>>(&'a self, v: &mut V) -> ControlFlow<V::
 struct F<'a>(Option<&'a u32>); impl<'ast> Visitor<'ast> for F<'ast> { type Break = &'ast u32; fn b(&mut self, n: &'ast B) -> ControlFlow<&'ast u32> { self.0 = Some(&n.0); ControlFlow::Break(&n.0) } }
 fn main() { let a = A(B(7)); let mut f = F(None); println!("{:?} {:?}", f.visit(&a), f.0); }
 }
+// ariadne: a cast to a type that is known in part tells the closure what it takes.
+mod m378 {
+struct W<F>(F); trait K {} impl<F: for<'a> Fn(&'a u32) -> u32> K for W<F> {}
+fn a() -> impl K { W((|x| 1) as fn(&_) -> _) }
+fn b() -> impl K { W((|x| 1) as fn(&u32) -> _) }
+fn c() -> impl K { W((|x| 1) as fn(&_) -> u32) }
+}
 fn main() {}

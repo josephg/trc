@@ -3996,6 +3996,7 @@ impl<'g> Fx<'g> {
                     if mods(f) != 0 { let (j, f) = self.der(f); if j >= CPTR && self.is_var(f) { self.divs.push(f); } }
                 }
             }
+            if self.tl_on { self.tl_clo_told(); }
             return self.cast(e, ty);
         }
         let want = if want != NONE && self.is_var(want) { match self.hint(want, 0) { NONE => want, w => w } } else { want };
