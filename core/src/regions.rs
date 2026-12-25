@@ -634,14 +634,15 @@ impl Maker<'_, '_> {
                     let n = self.g.opened(t).n as usize;
                     let gat: Option<Vec<u32>> = p.l.get(at..at + n)?.iter().map(|x| region(*x)).collect();
                     at += n;
-                    l.extend(self.projected(s, t, &gat?, own, parts, args)?);
+                    let of: Vec<u32> = p.of.iter().find(|x| x.0 == t).map_or(vec![], |x| x.1.iter().map(|x| region(*x).unwrap_or(UNKNOWN)).collect());
+                    l.extend(self.projected(s, t, &gat?, of, own, parts, args)?);
                 }
             }
         }
         Some(l)
     }
-    /// The slots of the associated type `t` of an item, for these arguments. `gat`: its own lifetimes.
-    fn projected(&mut self, s: &mut Lives, t: Ty, gat: &[u32], own: &[u32], parts: &[&[u32]], args: &[Ty]) -> Option<Vec<u32>> {
+    /// The slots of the associated type `t` of an item, for these arguments. `gat`: its own lifetimes. `lifes`: those that its trait has there, if that is written.
+    fn projected(&mut self, s: &mut Lives, t: Ty, gat: &[u32], lifes: Vec<u32>, own: &[u32], parts: &[&[u32]], args: &[Ty]) -> Option<Vec<u32>> {
         let whole = self.known_as(t, args)?;
         let n = self.slots(whole);
         if n == 0 { return Some(vec![]); }
@@ -658,7 +659,7 @@ impl Maker<'_, '_> {
         let sig = self.given.clone();
         let ask = sig.as_ref().and_then(|c| c.asks.iter().find(|x| x.who == of[0] && x.tr == self.g.atys[it as usize].tr && x.types.iter().zip(&of[1..]).all(|(x, y)| x == y)));
         let region = |x: &u32| if *x == STATIC { STATIC } else { own.get((*x as usize).wrapping_sub(1)).copied().unwrap_or(UNKNOWN) };
-        let lifes: Vec<u32> = ask.map_or(vec![], |a| a.lifes.iter().map(region).collect());
+        let lifes = match ask { Some(a) if lifes.is_empty() => a.lifes.iter().map(region).collect(), _ => lifes };
         for (i, t) in of.into_iter().enumerate() {
             let mut p = Pat::default();
             match ask.and_then(|a| a.args.get(i.wrapping_sub(1))) { Some(x) if !x.l.iter().any(|x| *x > BOUND && x & PARAM == 0) => p = x.clone(), _ => self.fx.unknown(t, &mut p.l, &mut p.tys) }
@@ -694,15 +695,16 @@ impl Maker<'_, '_> {
         // What a bound here says of it.
         if let Some(sig) = s.sig.clone() {
             let name = g.atys[it as usize].name;
-            if let Some((_, p)) = sig.asks.iter().filter(|a| a.who == of[0].ty).flat_map(|a| &a.items).find(|x| x.0 == name) {
-                return Some(p.l.iter().filter_map(|x| if let Slot::Region(x) = slot(*x) { Some(x) } else { None }).collect());
-            }
+            let said = sig.asks.iter().filter(|a| a.who == of[0].ty).flat_map(|a| &a.items).find(|x| x.0 == name).map(|x| x.1.clone());
+            let said = said.or_else(|| sig.asks.iter().filter(|a| a.who == of[0].ty).find_map(|a| self.fx.item_above(a, name, 0)));
+            if let Some(p) = said.or_else(|| self.plain_asks(of[0].ty).iter().find_map(|a| self.fx.item_above(a, name, 0))) { return Some(regions_of(&p)); }
         }
         // The future of an `async` block gives what that gives.
         let block = mods(of[0].ty) == 0 && matches!(g.tys[(of[0].ty & BASE) as usize], Tk::Closure(i, _) if g.clos.at(i as usize).kind == CORO);
         if let Some(c) = s.clos.get(&of[0].ty).filter(|_| block).cloned() { if it == g.traits[self.fx.lang(La::FUTURE) as usize].t0 { return self.held(s, c.ret).map(|a| a.l.to_vec()); } }
         if mods(of[0].ty) == 0 && self.is_opaque(of[0].ty) { if let Some(l) = self.hidden_item(s, it, &of[0]) { return Some(l); } }
         if let Some((_, l)) = self.object_items(&of[0]).into_iter().find(|x| x.0 == it) { return l.iter().all(|x| *x < BOUND).then_some(l); }
+        if let Some(p) = self.object_ask(&of[0]).and_then(|a| self.fx.item_above(&a, g.atys[it as usize].name, 0)) { return Some(regions_of(&p)); }
         if let Some(l) = self.declared_item(s, it, &of[0]) { return Some(l); }
         let types: Vec<Ty> = of.iter().map(|x| x.ty).collect();
         let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
@@ -717,9 +719,14 @@ impl Maker<'_, '_> {
         self.deep -= 1;
         let p = &head.items.iter().find(|x| x.0 == g.atys[it as usize].name)?.1;
         let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
+        // `T::Inner` of `impl<'b, T: Follow<'b>> Follow<'b> for Skip<T>` has the lifetimes of that bound.
+        if p.l.iter().any(|x| matches!(slot(*x), Slot::Proj(_))) {
+            self.given = self.fx.known_needs(im).map(|x| Sig { asks: x.asks.clone(), ..Default::default() }.into());
+        }
         self.deep += 1;
         let r = self.put_in(s, p, &own, &parts, &params);
         self.deep -= 1;
+        self.given = None;
         r
     }
     /// The associated type `it` of an associated type, if the trait of that says what it is, as in `type IntoIter: Iterator<Item = Self::Item>`.
@@ -761,6 +768,21 @@ impl Maker<'_, '_> {
         let mut slots = |t: &Ty| { let n = self.slots(*t) as usize; at += n; x.l.get(at - n..at).unwrap_or(&[]).to_vec() };
         let all: Vec<Vec<u32>> = types.iter().map(&mut slots).collect();
         items.iter().copied().zip(all.into_iter().skip(types.len() - items.len())).collect()
+    }
+    /// The trait of an object as a bound on it.
+    fn object_ask(&mut self, x: &Full) -> Option<Ask> {
+        if mods(x.ty) != 0 || !matches!(self.g.tys[x.ty as usize], Tk::Dyn(..)) { return None; }
+        let tr = self.g.dyn_ref(x.ty, x.ty)?;
+        let types = self.g.trargs(tr.tr, &tr.args)[1..].to_vec();
+        // Its own lifetime comes first, then those of the trait.
+        let mut at = self.g.opened(x.ty).n as usize;
+        let lifes = x.l.get(1..at)?.to_vec();
+        let args = types.iter().map(|t| {
+            let n = self.slots(*t) as usize;
+            at += n;
+            Some(Pat { l: x.l.get(at - n..at)?.to_vec(), ..Default::default() })
+        }).collect::<Option<_>>()?;
+        Some(Ask { who: x.ty, tr: tr.tr, lifes, types, args, items: vec![] })
     }
     /// A value of type `a` becomes the object `b`: the associated types that this names are those of `a`.
     fn items_become(&mut self, s: &mut Lives, a: &Full, b: &Full, tk: u32) {
@@ -1337,15 +1359,13 @@ impl Maker<'_, '_> {
         }
     }
     /// The same for `T: Sub` with `trait Sub: Tr<'static>`: a bound that says nothing itself is not in `Sig::asks`.
-    fn above_plain(&mut self, who: Ty, tr: u32) -> Option<Ask> {
+    fn above_plain(&mut self, who: Ty, tr: u32) -> Option<Ask> { self.plain_asks(who).iter().find_map(|a| self.fx.above(a, tr, 0)) }
+    fn plain_asks(&mut self, who: Ty) -> Vec<Ask> {
         let g = self.g;
         let plain = |b: &Bound| b.tr & BIND == 0 && g.traits[b.tr as usize].np == 1 && g.lifes_of(g.traits[b.tr as usize].lt).is_empty();
         let l: Vec<Bound> = self.fx.env.iter().filter(|b| plain(b)).copied().collect();
-        l.into_iter().find_map(|b| {
-            if self.full(b.args) != who { return None; }
-            let a = Ask { who, tr: b.tr, lifes: vec![], types: vec![], args: vec![], items: vec![] };
-            self.fx.above(&a, tr, 0)
-        })
+        let l = l.into_iter().filter(|b| self.full(b.args) == who);
+        l.map(|b| Ask { who, tr: b.tr, lifes: vec![], types: vec![], args: vec![], items: vec![] }).collect()
     }
     /// What holds as a bound says so has the lifetimes and types of that bound, if there is just one: `of[0]: tr<lifes, of[1..]>`.
     pub(super) fn by_ask(&mut self, s: &mut Lives, here: &Sig, tr: u32, lifes: &[u32], of: &[Full], tk: u32) {
@@ -1578,7 +1598,7 @@ impl Maker<'_, '_> {
         let (own, parts) = if g.opaque(it) { self.segments(f) } else { (&[][..], vec![]) };
         let one = [own.get(1).copied().unwrap_or(UNKNOWN)];
         let mut part = |me: &mut Self, p: &Pat, t: Ty| {
-            let p = Pat { l: p.l.iter().map(|x| if matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND) { 1 } else { *x }).collect(), tys: p.tys.clone() };
+            let p = Pat { l: p.l.iter().map(|x| if matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND) { 1 } else { *x }).collect(), tys: p.tys.clone(), of: p.of.clone() };
             if one[0] == UNKNOWN && p.l.contains(&1) { s.lose([f.ty, t]); }
             me.asked(s, &p, t, &one, &parts, &args)
         };
@@ -1904,6 +1924,8 @@ impl Maker<'_, '_> {
         "lifetime may not live long enough".into()
     }
 }
+/// The slots that `p` has in the item whose parameters it names: those have none there.
+fn regions_of(p: &Pat) -> Vec<u32> { p.l.iter().filter_map(|x| if let Slot::Region(x) = slot(*x) { Some(x) } else { None }).collect() }
 
 /// What the slots `l` of a type of the form `p` say of the parameters in it that are not known.
 fn taken(p: &Pat, l: &[u32], parts: &mut [Vec<u32>]) {

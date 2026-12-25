@@ -8634,9 +8634,19 @@ impl<'g> Fx<'g> {
                 if self.marking && dk(cur) == d::TYPE && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) { if let Some(a) = self.adt_of(di(cur) as u32) { let lt = self.g.adts[a as usize].lt; self.slots_left_out(lt); } }
                 if self.marking && dk(cur) == d::ALIAS && self.slo.rec.is_some() && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) { let lt = self.g.aliases[di(cur)].lt; self.slots_left_out(lt); }
                 let l = if self.at_lt(0) { let n = self.binds.len(); self.argof = cur; let l = self.targ_list(); if self.binds.len() != n { self.no_constraints(start); } if l.is_empty() && dk(cur) == d::TYPE && di(cur) < t::NPRIM as usize && self.g.tok(self.p - 2) != k::LT { fail(start, "generic arguments are not allowed on a builtin type"); } l } else { vec![] };
-                if self.marking && dk(cur) == d::ALIAS { self.slo.alias = Some(di(cur)); }
-                (self.nominal_ty, self.marking) = (dk(cur) == d::TYPE, false);
-                match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.applied_alias(di(cur), l, start, false), d::MOD if self.p == start + 1 && dk(prim(self.g.tok(start) >> 6)) == d::TYPE => di(prim(self.g.tok(start) >> 6)) as u32, _ if self.argat == start && matches!(self.t(), k::COMMA | k::GT | k::SHR) => { self.p = start; let (of, i) = self.argin; self.carg(of, i) } _ if t == kw(s::IMPL) => self.impl_ty(start), _ => { let mut q = start + (t == k::PATH) as u32; while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) & 63 == k::IDENT { q += 2; } fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(q) >> 6))) } }
+                let marking = std::mem::take(&mut self.marking);
+                self.nominal_ty = dk(cur) == d::TYPE;
+                match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else {
+                    let r = self.apply(start, di(cur) as u32, &l);
+                    // The type of a const parameter may have been read on the way.
+                    self.nominal_ty = true;
+                    r
+                }, d::ALIAS => {
+                    let r = self.applied_alias(di(cur), l, start, false);
+                    self.nominal_ty = false;
+                    if marking { self.slo.alias = Some(di(cur)); }
+                    r
+                } d::MOD if self.p == start + 1 && dk(prim(self.g.tok(start) >> 6)) == d::TYPE => di(prim(self.g.tok(start) >> 6)) as u32, _ if self.argat == start && matches!(self.t(), k::COMMA | k::GT | k::SHR) => { self.p = start; let (of, i) = self.argin; self.carg(of, i) } _ if t == kw(s::IMPL) => self.impl_ty(start), _ => { let mut q = start + (t == k::PATH) as u32; while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) & 63 == k::IDENT { q += 2; } fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(q) >> 6))) } }
             }
             _ => self.mac_ty(),
         }
