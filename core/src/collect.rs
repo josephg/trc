@@ -89,8 +89,24 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2;
 /// What became of a hole. `leaks`: it changes what macros the code after it sees.
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Mark::Uses` */ uses: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
+/// What is still to be read of an expansion: where it ends, and its `uses_behind`, once a call of a macro has asked for them. It is asked for each call, so it is kept.
+#[derive(Default)]
+struct Rest { end: u32, uses: Option<Vec<(u32, u32)>> }
+/// The names in each `use` at `q..end`, sorted, and the last place of each.
+fn uses_behind(g: &G, q: u32, end: u32) -> Vec<(u32, u32)> {
+    let (mut on, mut l) = (false, vec![]);
+    for q in q..end {
+        let t = g.tok(q);
+        if t == kw(s::USE) { on = true; } else if t == k::SEMI { on = false; }
+        if on && t & 63 == k::IDENT { l.push((t >> 6, q)); }
+    }
+    l.sort_unstable_by_key(|u| (u.0, !u.1));
+    l.dedup_by_key(|u| u.0);
+    l
+}
+
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, /* the fn just read has `#![cfg(..)]` in its body that cuts it out */ cut: bool, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* where the expansion being read ends */ rest: u32, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
+pub struct Collect<'g> { g: &'g G, /* the fn just read has `#![cfg(..)]` in its body that cuts it out */ cut: bool, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* of the expansion being read */ rest: Rest, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 const WEAK: u8 = 16;
@@ -326,7 +342,7 @@ impl<'g> Collect<'g> {
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
-    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, cut: false, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, rest: 0, sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, cut: false, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, rest: Default::default(), sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -731,7 +747,7 @@ impl<'g> Collect<'g> {
         self.sc.log(s);
         let depth = std::mem::take(&mut self.x.as_mut().unwrap().depth);
         (self.m, self.p) = (id, p);
-        self.items(e);
+        self.within(e, |c| c.items(e));
         self.x.as_mut().unwrap().depth = depth;
         (self.m, self.p) = (up, after);
         self.sc.leave(after);
@@ -1011,17 +1027,18 @@ impl<'g> Collect<'g> {
     /// Does the expansion that is read import `sym`, before the item that ends at `q` or behind it? That is not resolved yet, and must not leave the call to the library's macro.
     #[cold]
     #[inline(never)]
-    fn brings(&self, sym: u32, mut q: u32) -> bool {
-        let g = self.g;
+    fn brings(&mut self, sym: u32, q: u32) -> bool {
         if self.done.iter().chain([&self.o]).any(|p| p.imports.iter().any(|i| i.name == sym)) { return true; }
-        let mut on = false;
-        while q < self.rest {
-            let t = g.tok(q);
-            if t == kw(s::USE) { on = true; } else if t == k::SEMI { on = false; }
-            if on && t & 63 == k::IDENT && t >> 6 == sym { return true; }
-            q += 1;
-        }
-        false
+        if self.rest.uses.is_none() { self.rest.uses = Some(uses_behind(self.g, q, self.rest.end)); }
+        let l = self.rest.uses.as_ref().unwrap();
+        l.binary_search_by_key(&sym, |u| u.0).is_ok_and(|i| l[i].1 >= q)
+    }
+    /// Reads with `f` what ends at `end`: an expansion, or the file that a `mod x;` in one asks for. Tables lie between the text of files and of expansions, so `end` must be the end of the same text.
+    fn within<R>(&mut self, end: u32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let rest = std::mem::replace(&mut self.rest, Rest { end, uses: None });
+        let r = f(self);
+        self.rest = rest;
+        r
     }
     /// Lists the items in the bodies of the item just read. A block with items is a module without a name, in which names are looked up before those in the
     /// module around it.
@@ -1049,7 +1066,9 @@ impl<'g> Collect<'g> {
         let n = self.made.len();
         self.made.push((p, s, e));
         self.sc.log(s);
-        if !self.stretch(s, e, None, true) { self.made.truncate(n); }
+        // In a file there is nothing around it that is asked.
+        let end = if self.rest.end == 0 { 0 } else { e };
+        if !self.within(end, |c| c.stretch(s, e, None, true)) { self.made.truncate(n); }
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }
@@ -1262,9 +1281,7 @@ impl<'g> Collect<'g> {
         x.depth += 1;
         self.p = s;
         self.sc.log(s);
-        let rest = std::mem::replace(&mut self.rest, e);
-        f(self, e);
-        self.rest = rest;
+        self.within(e, |c| f(c, e));
         self.x.as_mut().unwrap().depth -= 1;
         self.p = end;
         self.sc.log(end);
@@ -1381,9 +1398,7 @@ impl<'g> Collect<'g> {
         self.x.as_mut().unwrap().depth += 1;
         self.p = r.0;
         self.sc.log(r.0);
-        let rest = std::mem::replace(&mut self.rest, r.1);
-        f(self, r.1);
-        self.rest = rest;
+        self.within(r.1, |c| f(c, r.1));
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }

@@ -3,7 +3,7 @@
 Question of the user: would what we do for std (compile it once, map it) also make rebuilds faster for programs with much generic code of other crates, or of their own?
 
 ## The answer
-**For the code of dependencies: yes, worth building.** A rebuild after an edit is faster by 13 to 87 ms, of 78 to 127 ms, in the six programs measured last on Linux, and by 10 to 95 ms, of 65 to 200 ms, in six on the Mac. It costs 0.06 to 0.3 s once per set of dependencies, which can be done in the background, and 5 to 27 MB in `target/`. The code is the same byte for byte as without it, in debug builds. With `-O` it is not yet, so it is for debug builds first.
+**For the code of dependencies: it still helps, but by half of what was first measured.** On Linux a rebuild after an edit is faster by 9 to 44 ms, of 24 to 68 ms, in the seven small programs with dependencies ("Newest series" below). At first it was 13 to 87 of 78 to 127 ms: the difference was work done twice or on one thread, which is mended for everybody. The Mac was not measured again (then 10 to 95 ms, of 65 to 200 ms). It costs 0.06 to 0.3 s once per set of dependencies, which can be done in the background, and 5 to 27 MB in `target/`. The code is the same byte for byte as without it, in debug builds. With `-O` it is not yet, so it is for debug builds first.
 **For generic code of the program itself: not now.** The bound is about 15 % of a rebuild for the best case we have (derust itself), it needs a much more careful key, and a mistake there is wrong code.
 **It pays by how much code of dependencies a program reaches**, not by its own size. A program without dependencies gains nothing (n100: 108 and 110 ms). `json` gains 10 to 13 ms, as most of its time is macros.
 
@@ -12,9 +12,31 @@ The search also found work done twice. Mending that is worth as much for some pr
 ## What was measured
 Eight real programs with crates from the registry: `json`, `cli`, `grep`, `serve` (HTTP), `synt` (highlighter), `wasm` (interpreter), `md` (Markdown), `dt` (diamond-types), and derust itself. `n100` is 100,000 lines without dependencies, `k100` a smaller one.
 "Last call" is the compiler's call for the binary after one line of it was changed: `-g`, all threads, borrow checker on. Linux: 8 cores, x86-64, compiler built with PGO. Mac: arm64, compiler without PGO.
-**Two series.** *New*: with all mends in. *Old*: before the mends of second goes and constants. The new series was not finished on Linux when this was written: old numbers are marked, and must not be compared with new ones.
+**Three series.** *Newest*: Linux, on branch `rebuild81`, when linking, the end of the process and the code for instances had been mended as well (below). *New*: with the first mends. *Old*: before the mends of second goes and constants. The new series was not finished on Linux when this was written: old numbers are marked, and must not be compared with new ones.
 
-### What a rebuild gains
+### Newest series: what a rebuild gains
+Last call as cargo makes it, without `-j`, ms, medians of 15 runs, Linux. "Bodies" and "link" are phases of it.
+
+| | first series, without | now, without | with | gain | bodies, without and with | link, the same | layer made in, ms | on disk, MB |
+|---|---|---|---|---|---|---|---|---|
+| json | 81.8 | 66.3 | 57.3 | **9** | 23.7, 15.4 | 3.8 | 63 | 4.9 |
+| cli | 96.9 | 53.8 | 41.7 | **12** | 23.1, 12.6 | 5.8, 5.5 | 130 | 8.5 |
+| grep | 101.0 | 54.3 | 22.1 | **32** | 35.8, 5.4 | 7.3, 7.0 | 196 | 14.4 |
+| serve | 99.5 | 52.2 | 34.2 | **18** | 27.5, 11.6 | 7.2, 6.9 | 150 | 10.0 |
+| synt | 77.5 | 42.6 | 26.0 | **17** | 28.0, 12.8 | 4.5, 4.3 | 109 | 8.7 |
+| wasm | 126.9 | 67.9 | 24.0 | **44** | 42.1, 1.4 | 9.4, 9.3 | 280 | 27.3 |
+| md | | 24.4 | 11.4 | **13** | 13.2, 1.0 | 3.8, 4.0 | 58 | 6.1 |
+| dt | | 171 (153 to 187) | 142 (119 to 169) | about 30 | 45.7, 13.2 | 10.1, 9.2 | 297 | 15.7 |
+| n100 | | 95.0 | 94.0 | 0 | 48.7, 46.8 | 12.3, 12.6 | 30 | 3.1 |
+
+- **Linking gains nothing any more.** The first series had it on one thread when the program was small; the layer only made it cheaper by chance.
+- The whole gain is now in *bodies*: code for instances, on 8 threads. With `-j 1`, or while cargo builds other crates, it is several times as large (`cli` 89 of 103 ms of one thread, `wasm` 210 of 211).
+- **What a layer leaves** in `cli`: macros 13 ms, own code and instances for own types 12, linking 5.5, writing 3, the end 3. In `json` macros are 29 of 57 ms, in `dt` 63 of 142: there macros are the larger prize.
+- With `-g` all sections were the same with and without a layer in the four programs compared (`cli`, `grep`, `serve`, `wasm`), but for `.debug_info` (same length) and `.debug_line`: step 2 below is still needed.
+
+What was mended between the series, for every program: the link takes 8 threads when there is much code; memory goes back to the system on all threads at the end (15 ms on one); an `Fx` with its tables was made anew for thousands of small questions; lints read in all files of the library to find those of the program; all threads begin with instances after half a millisecond, not after 64 are waiting.
+
+### What a rebuild gains, series before
 Last call, ms, medians (Linux 15 runs, Mac 9). The *layer* is the kept code.
 
 | | Linux, without | with | gain | Mac, without | with | gain | layer made in, ms | on disk, MB |
@@ -48,7 +70,7 @@ All old. `cargo build` / last call, ms, without a layer; one kind of edit each (
 | n100 | 144 / 128 | 1949 / 1935 | 9.8 |
 | derust itself | 540 / 486 | 2814 / 2677 | 19.4 |
 
-For edits that change more (types, generic fns, other crates) rustc is slower: json up to 236 ms, serve 390, dt 777; ours hardly change, but for dt, where cargo builds a second crate (up to 1196). So on small programs rustc's incremental build is about as fast as we are, and on `grep` and `dt` it was faster. **A layer matters most there**: on the last call grep would go from behind to well ahead.
+For edits that change more (types, generic fns, other crates) rustc is slower: json up to 236 ms, serve 390, dt 777; ours hardly change, but for dt, where cargo builds a second crate (up to 1196). So on small programs rustc's incremental build is about as fast as we are, and on `grep` and `dt` it was faster. **A layer matters most there.** (Since then grep's last call went from 130 to 54 ms without one, half of rustc's 105.)
 
 ### How often would kept code fit?
 Real histories: each commit built, and each instance's code compared with that of the commit before. Share of the code's compile time that had not changed (Linux, one thread):
@@ -92,6 +114,8 @@ rustc's objects hold the same generic code more than once, but little of it: 0 t
 
 Stop after 3 and measure again before 4.
 
+**Is it still worth it?** Steps 1 to 3 buy 9 to 44 ms of 24 to 68. That is a third to two thirds for programs whose own code is small, so in shares as much as ever, but in absolute time it is below what most people notice, and step 3 brings a process that outlives the build. It would come first only if a rebuild within 25 ms is a goal in itself, or for large programs with many dependencies, of which none was measured.
+
 ## What went wrong, and what is not proven
 - **A real case of wrong code**: a layer had the default allocator's fns, and derust, which has an allocator of its own, got them. Those instances now stay out of seeds. The key must have it too, and the first test should be this one.
 - **Same bytes** holds on Linux for 8 of 8 programs with `-g` compared without debug info, and with `-j 1`; 24 of 24 without `-g`; on the Mac 6 of 6. Not for derust itself: same code, same order, same length, but a few constants lie elsewhere, as the linker puts objects of images in order of its walk. In debug info the order of names differs. Step 2 is for both.
@@ -105,6 +129,7 @@ Stop after 3 and measure again before 4.
 | read-once | bodies of a dependency were read twice | 1 to 4 % of instructions in 7 of 8 programs with dependencies | in batch 79 |
 | second goes | a level attribute (`#![deny(missing_docs)]`) began the compilation again, also when `--cap-lints` took it away. Counted over 615 compilations of real crates: 200 second goes, now 33 | `dt`: 669 and 634 to 450 and 347 ms on a busy machine | handed over, `one-go` |
 | constants | `len` of a slice in a const fn; `include_bytes!` | derust's own source: 363 to 45 ms of constants | the same |
+| end, link, tables | see "Newest series" | 15 to 59 ms of the last call in the six programs of the first series | `link-data`, `rebuild81` |
 | macro crates with `-O` | below | | branch `macro-opt`, not merged |
 
 What still begins again: `extern crate proc_macro` or `test` (30 of the 33: loses only reading and collecting) and num_traits (3: a value that needs drop and was not foreseen).

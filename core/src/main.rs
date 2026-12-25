@@ -88,7 +88,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
-    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } c }).unwrap().join().unwrap_or(101);
+    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || -> i32 { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } util::end(c) }).unwrap().join().unwrap_or(101);
     std::process::exit(code);
 }
 /// For each fn `rt_..`: its name, code, signature on wasm, and relocations, whose targets are such fns too, or the panic routine.
@@ -414,7 +414,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
     let (next, busy) = (&next.0, &busy.0);
     let done: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let n = cgs.lock().unwrap().len();
-    let left = std::sync::atomic::AtomicBool::new(false);
+    let (left, since) = (std::sync::atomic::AtomicBool::new(false), Instant::now());
     par(n, |_| {
         let Some((w, mut c)) = cgs.lock().unwrap().pop() else { return };
         let mut own = ir::Own::default();
@@ -428,7 +428,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
             busy.fetch_add(1, SeqCst);
             let i = next.load(SeqCst);
             let len = g.insts.len();
-            if more && len > i + 64 { left.store(true, Relaxed); break; }
+            if more && (len > i + 64 || len > i + 8 && since.elapsed().as_micros() > 500) { left.store(true, Relaxed); break; }
             if i < len {
                 // Several at a time while there are plenty: most instances are tiny.
                 let k = ((len - i) / (2 * n)).clamp(1, 32);
@@ -647,7 +647,7 @@ fn seen(g: &G) -> bool {
 }
 pub fn ask_body(g: &G, f: u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
-    dep_body(g, f, &mut fx::Fx::new(g));
+    fx::with_kept(g, true, |fx| { dep_body(g, f, fx); });
 }
 
 /// Reads the body of `f` of this crate, which defines opaque types, unless that was done; what waits for these types waits for it. Compiled is it last.
@@ -1338,6 +1338,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if outputs(g, o, lib, img) != 0 { return 1; }
     mark!("write");
     if time {
+        subt(&format!("{} sets of tables,", fx::MADE.load(Relaxed)));
         let _ = last;
         let total = t0.elapsed().as_secs_f64() * 1e3;
         let lines: usize = g.files.cuts.iter().map(|c| g.src[c.s..c.e].iter().filter(|c| **c == b'\n').count()).sum();
@@ -1349,6 +1350,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
 
 fn times(marks: &[(&str, f64)]) -> String { marks.iter().map(|m| format!("{} {:.2}", m.0, m.1)).collect::<Vec<_>>().join("  ") }
 /// Writes all files that were asked for.
+/// Removes a file. While it is open its memory stays, and to give that back takes a third of the time that writing takes: a thread does it meanwhile, if the new file has `n` bytes and that is much.
+fn remove(path: &str, n: usize) {
+    let old = if cfg!(target_os = "linux") && n > 1 << 20 { std::fs::File::open(path).ok() } else { None };
+    let _ = std::fs::remove_file(path);
+    if let Some(f) = old { util::aside(move || drop(f)); }
+}
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r { Ok(()) => { opts::wrote(f, what); true } Err(e) => { opts::error(&format!("cannot write `{f}`: {e}"), ""); false } };
@@ -1369,7 +1376,7 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     }
     if !o.bin.is_empty() {
         let dev = image::special(&o.bin);
-        if !dev { let _ = std::fs::remove_file(&o.bin); }
+        if !dev { remove(&o.bin, bin.len()); }
         if !one(&o.bin, "link", if dev { std::fs::write(&o.bin, bin) } else { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| util::write_all(&mut f, bin)) }) { return 1; }
     }
     0

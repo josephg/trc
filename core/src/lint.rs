@@ -291,7 +291,7 @@ pub fn close(g: &G, q: u32) -> u32 {
 pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
     let mut l: Vec<(u32, u32)> = vec![];
     // `all`: also those that macros name.
-    for c in g.files.all().into_iter().filter(|c| c.file.items()) { if g.crate_at(c.base).root == *g.root { match l.last_mut() { Some(x) if g.cut(x.0).is_some_and(|b| std::ptr::eq(b.file, c.file)) => x.1 = c.base + c.n, _ => l.push((c.base, c.base + c.n)) } } }
+    for c in g.files.own().into_iter().filter(|c| c.file.items()) { match l.last_mut() { Some(x) if g.cut(x.0).is_some_and(|b| std::ptr::eq(b.file, c.file)) => x.1 = c.base + c.n, _ => l.push((c.base, c.base + c.n)) } }
     // `#![cfg(..)]` at the start may cut out the whole file.
     l.retain(|x| guard(|| crate::collect::inner(g, x.0).1 & crate::attr::OFF == 0).unwrap_or(true));
     if made { l.push((g.base.xtok, g.mac.xnext.0.load(Relaxed) as u32)); }
