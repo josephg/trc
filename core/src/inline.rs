@@ -150,7 +150,7 @@ const NOT: [u8; 6] = { let mut t = [0; 6]; let l = [(op::EQ, op::NE), (op::LT, o
 
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
 pub struct Inl { pub g: &'static G, /** What `gains` found. */ gain: std::collections::HashMap<(u32, Ty), bool, std::hash::BuildHasherDefault<Mix>>, /** See `flat.rs`. */ pub flats: bool, pub flatter: Option<crate::flat::Flat>, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
-    leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
+    /** Of a type and `few`: a range of `leafs`. */ leaf: std::collections::HashMap<(Ty, u32), (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
     seen: [Vec<(u32, Ty, usize)>; 4], /** Which of these: 1 for `pre::quiet`, 2 with `few`. */ sort: usize, /** The limit is `FEW`. */ pub few: bool, /** What is made for itself: see `pre::BIG`. */ alone: (u32, Ty), /** The fn that is made. */ root: u32, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], /** The real library's fns that ask `ub_checks()`, and whether there are any. */ ub: [u32; 2], memcmp: u32, asks: bool, /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
@@ -1055,10 +1055,10 @@ impl Inl {
     // ------------------------------------------------------------ parts
     /// The scalars that a value of type `t` consists of, as (place, size, type); `None` if they are not the same for all values, or too many.
     fn leaves(&mut self, t: Ty) -> Option<std::ops::Range<usize>> {
-        let (a, n) = match self.leaf.get(&t) { Some(x) => *x, None => {
+        let (a, n) = match self.leaf.get(&(t, self.few as u32)) { Some(x) => *x, None => {
             let mut v = vec![];
             let x = if self.leaves1(t, 0, &mut v) { (self.leafs.len() as u32, v.len() as u32) } else { (0, NONE) };
-            self.leafs.extend(&v); self.leaf.insert(t, x); x
+            self.leafs.extend(&v); self.leaf.insert((t, self.few as u32), x); x
         } };
         (n != NONE).then(|| a as usize..(a + n) as usize)
     }
