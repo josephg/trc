@@ -956,6 +956,8 @@ impl Maker<'_, '_> {
             let lifes: Vec<u32> = lifes.iter().map(|n| sig.names.iter().find(|x| x.0 == *n).map_or(UNKNOWN, |x| own[x.1 as usize - 1])).collect();
             let of: Vec<Full> = (0..self.g.traits[tr as usize].np as usize).map(|i| Full { ty: args[i], l: parts[i].into() }).collect();
             self.by_ask(s, here, tr, &lifes, &of, tk);
+            // The impl may say that lifetimes of `Self` and of what the trait is given are the same, as `impl<'a> Extend<&'a T> for ..`.
+            self.required(s, tr, &of, tk);
         }
         let at = |x: u32| if x == STATIC || x >= BOUND { x } else { own[x as usize - 1] };
         for (a, b) in sig.outlives.iter().filter(|x| x.1 & PERHAPS == 0) { s.edge(at(*a), at(*b), tk, Why::Predicate); }

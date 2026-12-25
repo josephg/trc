@@ -4248,7 +4248,8 @@ impl<'g> Fx<'g> {
                     if let M(..) = l.v() { l = self.known(l); }
                     self.learn(l.ty());
                     let own = self.on() && !self.prim(l.ty());
-                    if own { l = self.over_left(l); }
+                    let given = self.tl.given.len();
+                    if own { if self.tl_on { self.tl.arg(); } l = self.over_left(l); }
                     // Whatever ends the right side early drops the left one.
                     let m0 = if DR && own { let m = self.due(); if let L(p, o) | M(p, o) = l.v() { self.part(l.ty(), p, o); if self.d.term.st != 0 && self.due() > m { self.left(st, pr); } } m } else { usize::MAX };
                     let (t0, hints) = (self.pos(), self.hinted);
@@ -4258,7 +4259,7 @@ impl<'g> Fx<'g> {
                     if DR && own { self.land(m0); }
                     self.st = st;
                     self.binat = at;
-                    l = if own || self.on() && !self.prim(r.ty()) { self.over_bin((t, at), l, r, t0) } else { self.arith(t, l, r, t0) };
+                    l = if own || self.on() && !self.prim(r.ty()) { self.over_bin((t, at), l, r, t0, given) } else { self.arith(t, l, r, t0) };
                 }
             }
         }
@@ -4565,7 +4566,7 @@ impl<'g> Fx<'g> {
                     let t = self.t();
                     self.p += 1;
                     if t & 63 == k::INT { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, true); if DR { self.d.extm = false; } }
-                    else if t & 63 == k::IDENT { let at = self.p - 1; self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); let was = self.tl.pend.take(); self.targs = self.targ_list(); self.tl.pend = was; if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { self.st = at; if want != NONE { self.expect_call(want); } let from = e.ty(); e = self.method(e, t >> 6); self.mwant = NONE; if self.lnt.is_some() { self.advise_pointer(at, from); self.advise_double(at, from, e.ty()); } } else { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
+                    else if t & 63 == k::IDENT { let at = self.p - 1; self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); let was = self.tl.pend.take(); self.targs = self.targ_list(); self.tl.pend = was; if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { self.st = at; if want != NONE { self.expect_call(want); } let from = e.ty(); self.tl.recv = st; e = self.method(e, t >> 6); self.mwant = NONE; if self.lnt.is_some() { self.advise_pointer(at, from); self.advise_double(at, from, e.ty()); } } else { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
                     else if t & 63 == k::FLOAT { if DR { self.d.extm = ext && self.only_fields(self.p); } e = self.two_fields(e, t >> 6); if DR { self.d.extm = false; } }
                     else if t == kw(s::AWAIT) { e = self.suspend(e); }
                     else if t == kw(s::YIELD) { self.g.needs(self.p - 1, crate::mac::YIELDF); e = self.yield_(Some(e)); }

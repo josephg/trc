@@ -42,17 +42,20 @@ impl<'g> Fx<'g> {
     pub(super) fn over_left(&mut self, l: E) -> E { if self.cls(l.ty()) == Cls::Agg && !self.is_var(l.ty()) { self.temp(l) } else { l } }
     #[cold]
     #[inline(never)]
-    pub(super) fn over_bin(&mut self, (tk, at): (u32, u32), l: E, r: E, t0: u32) -> E {
+    pub(super) fn over_bin(&mut self, (tk, at): (u32, u32), l: E, r: E, t0: u32, given: usize) -> E {
         self.gated("this operator");
         let o = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
-        if let Some((l, r)) = self.lit_refs(tk, l, r) { return self.arith(tk, l, r, t0); }
+        if let Some((l, r)) = self.lit_refs(tk, l, r) { self.tl.given.truncate(given); return self.arith(tk, l, r, t0); }
         self.hzv(l.v(), t0);
+        if self.tl_on { if self.tl.given.len() == given { self.tl.given.push(NONE); } self.tl.arg(); }
         let r = if self.sh(r.ty()) == t::NEVER { let t = self.newvar(false); self.coerce(r, t).typed(t) } else { r };
         let (base, tr) = (self.args.len(), self.lang(o[(tk - k::STAR) as usize]));
         let r = self.operand(tr, self.sh(l.ty()), r);
         self.push_val(l); self.push_val(r);
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
+        let gv = self.ltl.len() as u32;
         let e = self.call_op(at, tr, &[a, b], base);
+        if self.tl_on { self.tl_operator(tr, gv, given, at, e.ty()); }
         // `x << 1` with impls for several integers: the literal will be an `i32`. What is done with the result needs its type now.
         if self.is_var(e.ty()) && !self.is_var(a) && self.g.tok(self.p - 1) & 63 == k::INT && matches!(r.v(), S(_)) && b & LOCAL != 0 && matches!(self.lk_any(b), Lt::IntVar) {
             let l = self.tuple(&[a, t::I32]);
@@ -103,7 +106,8 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
-        if self.tl_on { self.tl.take_as(trail::K::Mut); }
+        let given = self.tl.given.len();
+        if self.tl_on { self.tl_relent(true, false); self.tl.arg(); }
         self.gated("this operator");
         let at = self.p - 1;
         let o = [La::MUL_A, La::DIV_A, La::REM_A, La::ADD_A, La::SUB_A, La::SHL_A, La::SHR_A, La::BITAND_A, La::BITXOR_A, La::BITOR_A];
@@ -117,19 +121,30 @@ impl<'g> Fx<'g> {
         if let (S(p), 0) = (v, mods(self.sh(pl.ty()))) {
             let at = E::new(pl.ty(), L(p, 0));
             let tb = tk - k::MULEQ + k::STAR;
-            if tb == k::SHL || tb == k::SHR || self.sh(r.ty()) & LOCAL != 0 || mods(self.sh(r.ty())) != 0 && self.sh(self.der(self.sh(r.ty())).1) & LOCAL != 0 { if let Some((l, r)) = self.lit_refs(tb, at, r) { let x = self.arith(tb, l, r, u32::MAX); self.assign(at, x); return Self::unit(); } }
+            if tb == k::SHL || tb == k::SHR || self.sh(r.ty()) & LOCAL != 0 || mods(self.sh(r.ty())) != 0 && self.sh(self.der(self.sh(r.ty())).1) & LOCAL != 0 { if let Some((l, r)) = self.lit_refs(tb, at, r) { self.tl.given.truncate(given); let x = self.arith(tb, l, r, u32::MAX); self.assign(at, x); return Self::unit(); } }
         }
         let (base, a, tr) = (self.args.len(), self.sh(pl.ty()), self.lang(o[(tk - k::MULEQ) as usize]));
         let r = self.operand(tr, a, r);
         let b = self.sh(r.ty());
         let ty = self.ptr_to(a, REF);
         self.push_arg(E::new(ty, v)); self.push_val(r);
-        self.call_op(at, tr, &[a, b], base);
+        if self.tl_on { self.tl.arg(); }
+        let gv = self.ltl.len() as u32;
+        let e = self.call_op(at, tr, &[a, b], base);
+        if self.tl_on { self.tl_operator(tr, gv, given, at, e.ty()); }
         Self::unit()
     }
     #[cold]
     #[inline(never)]
-    pub(super) fn over_un(&mut self, l: La, e: E) -> E { let base = self.args.len(); self.push_val(e); let t = self.sh(e.ty()); self.call_tr(self.lang(l), 0, &[t], base, ND, NONE) }
+    pub(super) fn over_un(&mut self, l: La, e: E) -> E {
+        let (base, given, at) = (self.args.len(), self.tl.given.len(), self.st);
+        if self.tl_on { self.tl.arg(); }
+        self.push_val(e);
+        let (t, gv) = (self.sh(e.ty()), self.ltl.len() as u32);
+        let e = self.call_tr(self.lang(l), 0, &[t], base, ND, NONE);
+        if self.tl_on { self.tl_operator(self.lang(l), gv, given, at, e.ty()); }
+        e
+    }
     /// Enums without fields that derive the comparison: registers are compared.
     fn cmp_tag(&self, o: u8, t: Ty) -> bool { t & LOCAL == 0 && mods(t) == 0 && t >= t::NPRIM && self.adt_of(t).is_some_and(|a| self.g.adts[a as usize].der >> if o <= op::NE { 0 } else { 2 } & 1 != 0) && self.is_cenum(t) }
     /// The value of `e`, which is only looked at: nothing is moved.

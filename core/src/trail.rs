@@ -234,6 +234,8 @@ pub struct Trail {
     /// The value that was read last: what it is in, and where it is written. `NONE` if that is not known.
     pub val: u32,
     pub val_tk: u32,
+    /// Where the operand begins of which a method is called.
+    pub recv: u32,
     /// The paths that led to constants, first token and end.
     pub consts: Vec<(u32, u32)>,
     pub calls: Vec<Called>,
@@ -740,7 +742,8 @@ impl Fx<'_> {
     pub(super) fn tl_relent(&mut self, m: bool, raw: bool) {
         let Some(p) = self.tl.pend else { return };
         self.tl.take_as(if m { Mut } else { Ref });
-        if m { if let Some(e) = self.tl.l.last_mut().filter(|e| e.k == Mut) { e.x = 1; } }
+        // A call of `deref_mut` or `index_mut` comes first: that change begins at once.
+        if m && !self.tl.nodes[p.node as usize].over { if let Some(e) = self.tl.l.last_mut().filter(|e| e.k == Mut) { e.x = 1; } }
         // What is dropped with the statement holds its borrows until then.
         if !raw && self.tl.passes(p.node) && self.nd(self.tl.nodes[self.tl.nodes[p.node as usize].root as usize].ty) { self.tl.passing(p.node); }
         let t = self.sh(p.ty);
@@ -821,9 +824,14 @@ impl Fx<'_> {
         // The method was found behind a pointer that has no place.
         if self.tl.pend.is_none() && by != REF { self.tl_way(was.ty(), e.ty()); }
         // The value of a call of which nothing was noted, as no lifetime is in it: its end matters now.
-        if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val == NONE && self.nd(was.ty()) {
-            let n = self.tl.root(El::Temp, was.ty());
-            self.tl.made(n, self.p);
+        // The place that a number was read from has nothing to do with it.
+        if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && (self.tl.val == NONE || !self.nd(was.ty()) && !self.tl.calls.last().is_some_and(|c| c.to == self.tl.val)) {
+            let brief = self.ends_soon(self.tl.recv, was.ty(), by == MUTREF);
+            if brief || self.nd(was.ty()) {
+                let n = self.tl.root(El::Temp, was.ty());
+                self.tl.made(n, self.p);
+                if brief { self.tl.passing(n); }
+            }
         }
         if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val != NONE { return self.tl_value_lent(by, was.ty(), e.ty()); }
         let Some(p) = self.tl.pend else { return };
@@ -906,6 +914,14 @@ impl Fx<'_> {
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
+    }
+    /// The operator at `tk` calls the fn of trait `tr` with the operands from `from` on. An operand that is changed may take what the other one holds.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_operator(&mut self, tr: u32, gv: u32, from: usize, tk: u32, ret: Ty) {
+        let none = self.tl.given[from..].iter().all(|n| *n == NONE);
+        if none { return self.tl.given.truncate(from); }
+        self.tl_called(self.g.traits[tr as usize].f0 as usize, gv, from, tk, ret, 0);
     }
     /// The closure at `tk`, which ends at the event `end`, is of type `ty`.
     #[cold]
