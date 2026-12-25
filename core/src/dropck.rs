@@ -69,20 +69,20 @@ impl Fx<'_> {
         more
     }
 }
-/// What an own `Drop`, impl `i`, reaches of `n` lifetimes and `np` types.
+/// What an own `Drop`, `G::timpls[i]`, reaches of `n` lifetimes and `np` types.
 fn own_drop(g: &G, i: u32, n: usize, np: usize) -> Vars {
     let (lives, types) = dangling(g, i as usize);
     let of = |l: Vec<bool>, n: usize| (0..n).map(|i| if l.get(i) == Some(&true) { 0 } else { ALL }).collect();
     (of(lives, n), of(types, np))
 }
-/// Per lifetime and per type in the list of parameters of impl `i`: is it `#[may_dangle]`?
+/// Per lifetime and per type in the list of parameters of `G::timpls[i]`: is it `#[may_dangle]`?
 fn dangling(g: &G, i: usize) -> (Vec<bool>, Vec<bool>) {
     let (mut lives, mut types) = (vec![], vec![]);
-    let im = g.impl_at(i);
-    let (Some(name), true) = (g.syms.find("may_dangle"), im.uns) else { return (lives, types) };
-    let mut p = im.ty_tok;
+    let Some(name) = g.syms.find("may_dangle") else { return (lives, types) };
+    let mut p = g.timpls[i].tok;
     while p > 0 && g.tok(p) != kw(s::IMPL) { p -= 1; }
     p += 1;
+    if g.tok(p) != k::LT { return (lives, types); }
     let end = g.skip_angles(p) - 1;
     let (mut deep, mut may, mut head) = (0, false, true);
     while { p += 1; p < end } {

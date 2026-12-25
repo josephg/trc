@@ -131,7 +131,7 @@ impl Fx<'_> {
     }
     /// Is what the operand of `&` at `q` begins with there for ever, as in `&[][..]`, `&CONST[i]` and `&mut []`?
     pub(super) fn lasting(&mut self, q: u32, m: bool) -> bool {
-        self.g.tok(q) & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.ahead(|s| s.prom_primary(q)).is_some()
+        self.g.tok(q) & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && { let p = self.p; self.unsure = false; let r = self.ahead(|s| s.prom_primary(q)).is_some(); self.p = p; r }
     }
     /// Reads ahead with `f`. What that asks of types is asked again when it is read for good; here not all of them are found.
     fn ahead<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { let old = std::mem::take(&mut self.pending); let r = f(self); self.pending = old; r }
