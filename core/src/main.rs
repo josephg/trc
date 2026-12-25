@@ -64,6 +64,7 @@ mod transmute;
 mod unicode;
 mod unwind;
 mod used;
+mod uncalled;
 mod util;
 mod v128;
 mod verify;
@@ -1255,6 +1256,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let cgs: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let (next1, ready) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let seen = seen(g); g.seen.store(seen, Relaxed);
+    let idle = if check { vec![] } else { uncalled::find(g, nf as u32) };
+    let idle = |f: u32| idle.get((f - g.base.fns) as usize).is_some_and(|x| *x);
+    subt("fns that nobody calls");
     // Threads that have nothing to do while a single batch is compiled.
     let spare = if batches.len() != 1 { 0 } else if more { 8 } else { threads };
     par(threads.min(batches.len()), |w| {
@@ -1287,12 +1291,13 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
                 if g.short != 0 && g.fns[f as usize].np != 0 && g.fns[f as usize].opaques == 0 || g.is_short(f) { continue; }
                 if g.fns[f as usize].opaques != 0 {
-                    match own_body(g, f, &mut fx) { Ok(()) => if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0))); }, Err(mut e) => { g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                    match own_body(g, f, &mut fx) { Ok(()) => if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, if idle(f) { uncalled::UNMADE } else { g.instance(f, g.intern_tuple(&[]), 0) })); }, Err(mut e) => { g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     continue;
                 }
-                if g.fns[f as usize].np != 0 {
-                    // Generic: check once, keep the IR; instances are generated later.
-                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                if g.fns[f as usize].np != 0 || idle(f) {
+                    // Generic: check once, keep the IR; instances are generated later. So too one that nobody calls.
+                    if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, uncalled::UNMADE)); }
+                    match guard(|| { fx.func(f as usize); fx.publish(); if g.fns[f as usize].np == 0 { mention::values(g, &fx.b.ir()); } }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     continue;
                 }
                 let r = guard(|| { fx.func(f as usize);

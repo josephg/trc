@@ -1,5 +1,5 @@
 //! What the writers of all file formats share: which code and data get into the program, and in which order.
-use crate::{attr::OWN, cg::*, glob::*, util::*};
+use crate::{attr::OWN, cg::*, glob::*, uncalled::UNMADE, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
@@ -313,7 +313,7 @@ impl Walk<'_> {
     /// Most are known by now, or are ordinary fns of the program.
     #[inline]
     fn add(&mut self, t: u32) {
-        if t & RINST != 0 { if self.o.ipos[(t & (RINST - 1)) as usize] != u32::MAX { return; } } else if t & (RINST - 1) >= self.g.base.fns { return self.o.ext.note(self.g, t & (RINST - 1)); }
+        if t & RINST != 0 { if self.o.ipos[(t & (RINST - 1)) as usize] != u32::MAX { return; } } else if t & (RINST - 1) >= self.g.base.fns { { let t = t & (RINST - 1); if (t as usize) < self.fnpos.len() && self.fnpos[t as usize] == (LATE, UNMADE) { self.unmade(t); } return self.o.ext.note(self.g, t); } }
         self.add1(t);
     }
     #[inline(never)]
@@ -333,6 +333,14 @@ impl Walk<'_> {
             let t = if t < g.base.fns && f.body == 0 && f.import & OWN != 0 { f.import & !OWN } else { t };
             if t < g.base.fns && g.fns[t as usize].body != 0 { self.far(t) } else { self.o.ext.note(g, t); }
         }
+    }
+    /// Fn `t` of the program, which `uncalled::find` took for one that nobody calls.
+    #[cold]
+    fn unmade(&mut self, t: u32) {
+        let i = self.g.instance(t, t::UNIT, 0);
+        self.fnpos.set(t as usize, (LATE, i));
+        self.g.lates.lock().unwrap().push(t);
+        self.miss.push(i);
     }
     /// Fn `t` of an image, which code there names as itself: when that was made it was only declared.
     #[cold]
