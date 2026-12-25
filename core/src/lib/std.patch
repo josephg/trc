@@ -13,6 +13,8 @@ rust 1.101.0 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25 0a828a4af2a3d610
 +
 +#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); }
 +impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } }
+= core/src/lib.rs
+131-131
 = core/src/ops/async_function.rs
 1 26 0  use crate::marker::Tuple;
 2 0 25 #[lang = "async_fn_once"] pub trait AsyncFnOnce<Args: Tuple>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }

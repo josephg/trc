@@ -2981,6 +2981,9 @@ impl G {
     /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
     #[cold]
     pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && !self.writes("core_intrinsics") }
+    /// `sym` of module `m`, named at `q`: is it one of those of `core::intrinsics` that were stable before the module was not? Then a lint says so.
+    #[cold]
+    pub fn by_accident(&self, m: u32, sym: u32, q: u32) { if m == *self.intrm && self.own(q) && !self.gated(m, sym) && self.gated(m, NONE) { self.lint.note(q, crate::lint::l::unstable_imports, "use of deprecated import through accidentally stabilized module `intrinsics`".into()); } }
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def { match self.modules[self.real(di(x) as u32) as usize].parent { 0 => 0, p => mkdef(d::MOD, self.real(p)) } }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive is a crate.

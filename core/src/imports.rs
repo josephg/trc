@@ -239,6 +239,7 @@ impl Imports {
             let x = path(g, im.module, im.up, false);
             let y = if dk(x) == d::MOD && im.sym == n { member(g, x, n, 0, false, im.module).0 } else { 0 };
             if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { if g.own(im.tok) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); } }
+            if dk(x) == d::MOD { g.by_accident(di(x) as u32, im.sym, im.tok); }
         } }
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
         let bad: Vec<u32> = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (if im.name == s::UNDERSCORE { !unnamed_macro(g, im) } else { g.names.get(im.module, MACSYM | im.name).ty == 0 }) && !attribute(g, im) }).chain(self.globs.iter().copied()).collect();

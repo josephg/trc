@@ -294,7 +294,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
             if fn_behind(g, end).is_some() && crate::attrform::is_const(g, end) { refuse(g, end, p, "`const fn` are incompatible with the `linkage` attribute"); }
             match &str_bytes(g.lit(value(g, p, end)), 0)[..] {
                 b"extern_weak" => { g.weaks.lock().unwrap().push(p); mark(g, p, end); }
-                b"available_externally" | b"common" | b"external" | b"internal" | b"linkonce" | b"linkonce_odr" | b"weak" | b"weak_odr" => {}
+                b"available_externally" | b"linkonce" | b"linkonce_odr" | b"weak" | b"weak_odr" => {}
                 _ => malformed(g, p, end),
             }
         }
