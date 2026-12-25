@@ -287,7 +287,7 @@ impl Maker<'_, '_> {
                 if n == NONE { continue; }
                 let root = self.root(n);
                 if !w.holds[root as usize] { continue; }
-                if e.k == K::Give && n == e.ty && self.free_part(s, n) { continue; }
+                if e.k == K::Give && n == e.ty && x.node > 0 && l[x.node as usize - 1].k == K::Set && l[x.node as usize - 1].node == e.node && self.part_taken(s, w, log, n, at) { continue; }
                 // It was read before; what borrows from there needs the pointer.
                 if n != to && !matches!(e.k, K::Lend | K::Bind | K::ClosureEnd) && self.pointed(n) && self.copied(s, w, log, n, at, false) { continue; }
                 let first = w.var[root as usize] == NONE;
@@ -297,14 +297,30 @@ impl Maker<'_, '_> {
         }
         while let Some((p, root)) = w.gone.pop() { if w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], p, true); } }
     }
-    /// Is `n` a part of a value without a name, and one without lifetimes? What is lent to the rest matters no more when it is given away: `x.n = f(&mut x).1`.
-    fn free_part(&self, s: &Lives, n: u32) -> bool {
+    /// Is `n` a part of a value without a name? It was taken out before the place that gets it was written: from the value on only the lifetimes in that part matter,
+    /// as in `x.n = f(&mut x).1`. They have a variable of their own for it. False if that is not possible.
+    fn part_taken(&self, s: &Lives, w: &Writer, log: &mut Log, n: u32, at: u32) -> bool {
         let x = &self.nodes[n as usize];
-        if x.par == NONE || matches!(self.nodes[x.root as usize].el, El::Var(_)) || !matches!(&s.of[n as usize], Some(Some(f)) if f.l.is_empty()) { return false; }
-        if x.way & OPENS == 0 { return true; }
+        let of = w.var[x.root as usize];
+        if x.par == NONE || of >= NONE - 1 || matches!(self.nodes[x.root as usize].el, El::Var(_)) || self.pointed(n) { return false; }
+        let Some(Some(f)) = &s.of[n as usize] else { return false };
+        if x.way & OPENS != 0 { let mut l = vec![]; self.closures_in(s, self.ty(n), &mut l); if !l.is_empty() { return false; } }
+        let v = log.vars.len() as u32;
+        let declared = log.vars[of as usize].declared;
+        for r in f.l.iter() {
+            let more = log.more.len() as u32;
+            let Some(r) = log.regions.get_mut(*r as usize).filter(|r| r.flags & UNIVERSAL as u32 == 0 && r.vars[0] != NONE) else { continue };
+            if r.vars[1] == NONE { r.vars[1] = v; continue; }
+            if r.more == NONE { r.more = more; log.more.push(vec![]); }
+            log.more[r.more as usize].push(v);
+        }
+        log.vars.push(Var { mention: NONE, last_use: 0, declared });
         let mut l = vec![];
-        self.closures_in(s, self.ty(n), &mut l);
-        l.is_empty()
+        let mut i = log.vars[of as usize].mention;
+        while i != NONE { let m = log.mentions[i as usize]; l.push(m.what); i = m.next; }
+        for what in l.into_iter().rev() { log.mention(v, what / 2, what & 1 != 0); }
+        log.mention(v, at, false);
+        true
     }
     /// Is that behind a pointer?
     fn pointed(&self, mut n: u32) -> bool {
