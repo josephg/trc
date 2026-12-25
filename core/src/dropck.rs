@@ -20,8 +20,34 @@ impl Fx<'_> {
         let g = self.g;
         adts_in(g, t, &mut |a| self.reach_of(a));
         let mut l = vec![];
-        reach(g, t, DROPPED, false, &|a| self.tl.known.reach.get(&a).cloned(), &mut l);
+        reach(g, t, DROPPED, false, &|a| self.tl.known.reach.get(&a).cloned(), &mut l, &mut vec![]);
         l.contains(&ALL).then(|| l.iter().map(|x| *x == ALL).collect())
+    }
+    /// Does the drop of a value of type `t` use all that a closure or an async block in it has captured?
+    pub(super) fn drop_reaches_captured(&mut self, t: Ty) -> bool {
+        if t == NONE || mods(t) != 0 || !self.g.hasc(t) { return false; }
+        if let Some(r) = self.tl.known.inner_drops.get(&t) { return *r; }
+        let g = self.g;
+        adts_in(g, t, &mut |a| self.reach_of(a));
+        let mut open = vec![];
+        reach(g, t, DROPPED, false, &|a| self.tl.known.reach.get(&a).cloned(), &mut vec![], &mut open);
+        let r = open.into_iter().any(|(t, how)| how != 0 && self.uses_captured(t, how == ALL));
+        self.tl.known.inner_drops.insert(t, r);
+        r
+    }
+    /// The same of a closure or an async block itself. `whole`: it is not only dropped.
+    fn uses_captured(&mut self, t: Ty, whole: bool) -> bool {
+        let g = self.g;
+        let Tk::Closure(c, _) = g.tys[(t & BASE) as usize] else { return false };
+        if whole { return true; }
+        let c = *g.clos.at(c as usize);
+        let list = |from: u32, n: u32| (from..from + n).map(|i| g.tylist[i as usize]);
+        let block = c.kind >= CORO;
+        // What a block has at some `.await` may be dropped with it, and that may refer to all.
+        if block && list(c.inner.0, c.inner.1).any(|t| t != NONE && (g.nd(t) != 0 || g.coro(t).is_some())) { return true; }
+        let caps: Vec<Ty> = list(c.real, if block { c.st } else { c.ncaps }).filter(|t| g.life_slots(*t) != 0 || g.hasc(*t)).collect();
+        // There is one lifetime for all of them: it counts only if none of them ends before.
+        !caps.is_empty() && caps.iter().all(|t| self.drop_reaches(*t).is_some() || self.drop_reaches_captured(*t))
     }
     /// Works out for an ADT, and those in it, how the drop of one reaches its lifetimes and its types.
     fn reach_of(&mut self, a: u32) {
@@ -53,7 +79,7 @@ impl Fx<'_> {
         let mut r = (*now[&id]).clone();
         for (f, p) in g.fields.slice(x.f0 as usize, x.nf as usize).iter().zip(&known.l) {
             let mut l = vec![];
-            reach(g, f.ty, DROPPED, true, &|a| now.get(&a).or_else(|| self.tl.known.reach.get(&a)).cloned(), &mut l);
+            reach(g, f.ty, DROPPED, true, &|a| now.get(&a).or_else(|| self.tl.known.reach.get(&a)).cloned(), &mut l, &mut vec![]);
             if l.len() != p.l.len() { continue; }
             for (x, v) in p.l.iter().zip(l) {
                 let at = match slot(*x) {
@@ -102,7 +128,7 @@ fn dangling(g: &G, i: usize) -> (Vec<bool>, Vec<bool>) {
     (lives, types)
 }
 /// Is there an `impl Trait` in the type? What the drop of that does is not known.
-fn opaque_in(g: &G, t: Ty) -> bool {
+pub(super) fn opaque_in(g: &G, t: Ty) -> bool {
     if t == NONE || t & LOCAL != 0 { return false; }
     mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(it, _) if g.opaque(it)) || g.opened(t).parts.iter().any(|t| opaque_in(g, *t))
 }
@@ -112,10 +138,11 @@ fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(u32)) {
     if mods(t) == 0 { if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t as usize] { f(a); } }
     for t in g.opened(t).parts { adts_in(g, t, f); }
 }
-/// How each slot of `t` is reached if the whole is by `how`. `params` as in `variances`.
-fn reach(g: &G, t: Ty, how: u8, params: bool, of: &dyn Fn(u32) -> Option<Rc<Vars>>, out: &mut Vec<u8>) {
+/// How each slot of `t` is reached if the whole is by `how`, and without `params`, which are as in `variances`, how closures and the like in it are.
+fn reach(g: &G, t: Ty, how: u8, params: bool, of: &dyn Fn(u32) -> Option<Rc<Vars>>, out: &mut Vec<u8>, inner: &mut Vec<(Ty, u8)>) {
     let o = g.opened(t);
     if o.open { if params { out.push(how); } return; }
+    if mods(t) == 0 && matches!(g.tys[t as usize], Tk::Closure(..)) { inner.push((t, how)); }
     // The drop of one that is dropped goes as far as `by` says; all of what is used is used.
     let through = |by: u8| if how == DROPPED { by } else { how };
     if mods(t) == 0 {
@@ -123,7 +150,7 @@ fn reach(g: &G, t: Ty, how: u8, params: bool, of: &dyn Fn(u32) -> Option<Rc<Vars
             let v = of(a);
             let get = |l: Option<&Vec<u8>>, i: usize| through(l.and_then(|l| l.get(i)).copied().unwrap_or(0));
             for i in 0..o.n as usize { out.push(get(v.as_ref().map(|v| &v.0), i)); }
-            for (i, t) in o.parts.iter().enumerate() { reach(g, *t, get(v.as_ref().map(|v| &v.1), i), params, of, out); }
+            for (i, t) in o.parts.iter().enumerate() { reach(g, *t, get(v.as_ref().map(|v| &v.1), i), params, of, out, inner); }
             return;
         }
     }
@@ -134,7 +161,7 @@ fn reach(g: &G, t: Ty, how: u8, params: bool, of: &dyn Fn(u32) -> Option<Rc<Vars
         _ => how,
     };
     out.extend((0..o.n).map(|_| how));
-    for t in o.parts { reach(g, t, how, params, of, out); }
+    for t in o.parts { reach(g, t, how, params, of, out, inner); }
 }
 /// Bits for the places in some variables.
 struct Bits { of: Vec<u32>, words: usize }

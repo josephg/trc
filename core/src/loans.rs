@@ -146,7 +146,12 @@ impl Maker<'_, '_> {
     pub(super) fn nothing_read(&self, n: u32) -> bool { let t = self.ty(n); t != NONE && mods(t) == 0 && (matches!(self.g.tys[t as usize], Tk::Slice(_) | Tk::Array(..)) || self.g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants == 1 && a.der & crate::attr::OPEN == 0)) }
     fn drops(&self, n: u32) -> bool { let t = self.ty(n); self.about(t) & OPEN == 0 && self.g.needs_drop(t) }
     /// Does the end of the variable `n` use lifetimes in its type?
-    pub(super) fn drop_uses(&mut self, n: u32) -> bool { let t = self.ty(n); t != NONE && mods(t) == 0 && self.about(t) & (LIVES | OPEN) == LIVES && self.fx.drop_reaches(t).is_some() }
+    pub(super) fn drop_uses(&mut self, n: u32) -> bool {
+        let t = self.ty(n);
+        if t == NONE || mods(t) != 0 { return false; }
+        let about = self.about(t);
+        about & LIVES != 0 && self.fx.drop_reaches(t).is_some() || about & OPEN != 0 && self.fx.tl.clos != 0 && self.fx.drop_reaches_captured(t)
+    }
     /// What the statement does to its place, if that matters to a borrow.
     pub(super) fn way_of(&self, x: &St) -> Option<Way> {
         Some(match x.what { Do::Look if self.nothing_read(x.node) => return None, Do::Look => Way::Peek, Do::Copy => Way::Read, Do::Ref => Way::Share, Do::Mut if x.two => Way::Hold, Do::Mut => Way::Lend, Do::Set => Way::Set, Do::Move => Way::Move, Do::Dead => if self.drops(x.node) { Way::Drop } else { Way::Dead }, _ => return None })
@@ -444,8 +449,7 @@ impl Maker<'_, '_> {
             for x in &gr.sts { if x.clo { k.caught.push(x.node); } if x.what == Do::Note { self.links(k, &l[x.node as usize]); } }
             self.walk(l, Some(gr), |_| true, |me, i, s| {
                 match s {
-                    Step::Access(n, Way::Drop) => if me.drop_uses(n) { k.see(me.root(n), i) },
-                    Step::Access(_, Way::Dead) => {}
+                    Step::Access(n, Way::Drop | Way::Dead) => if me.drop_uses(n) { k.see(me.root(n), i) },
                     Step::Access(n, way) => { k.see(me.root(n), i); if matches!(way, Way::Set) { me.replaced(k, n); } }
                     Step::Event(e) => me.names(e, &mut |n| if n != NONE { k.see(me.root(n), i) }),
                     _ => {}

@@ -78,6 +78,23 @@ Whoever takes the operand says where it goes: into a variable, a field, an argum
 Only values whose type can have slots are noted. A type that is still open counts as one that can; it is looked at again when the body is done.
 A temporary that carries a loan is a variable for the solver, with its uses, as the lab demands.
 
+## Loans that go a long way
+
+Tests of valid programs do not show where a loan is lost on its way, so `tools/loanfuzz.py` makes programs whose loans go through closures, adaptors, `impl Trait`, async blocks, objects
+and fields before they count, and rustc judges them (nightly with `-Zpolonius=next`, or 1.100.1 with `--nll`). `tests/loans/ways.txt` keeps what it found, with the verdicts of rustc.
+What it needed:
+
+- An `impl Trait` and the future of an async fn have two slots of their own: one for all that it captures, one for the lifetimes in its associated types. Both are invariant, and its drop uses
+  them. Of several captured lifetimes nothing is said: a miss rather than a false error. An impl for a type with an `impl Trait` in it is chosen by the inference (`Fx::impl_for`), as `G::select`
+  does not know its associated types.
+- What a closure captures goes into it where it is made (`K::ClosureEnd`), each closure for itself. A pointer that it makes to a place outside goes to its result (`Inner::lent`), and that is
+  outside of the closure. An `async move` block owns what it captures: that ends with the block (`Graph::keeps`).
+- The drop of a closure uses what it has captured if the drop of each of these does; there is one lifetime for all, so with others among them nothing is said. An async block that holds
+  something to be dropped at some `.await` uses all, as in rustc.
+- `x = value` drops what was in `x`: a use of its lifetimes, also in the next round of a loop, but not of those of the new value.
+- `.await` has an event (`K::Item` with 1), and an object says the associated types that are written in its type.
+- Constructors of tuple structs and fn items given as callbacks have signatures as other fns.
+
 ## Checks of a body
 
 1. Lifetimes of the signature are *universal*. If one flows into another and no bound allows it: "lifetime may not live long enough" (or E0521, E0621). This needs no places and no solver: a search

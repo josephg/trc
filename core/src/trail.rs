@@ -71,7 +71,7 @@ pub enum K {
     Call,
     /// The type at the token `ty` was written for the place `node`.
     Told,
-    /// The value `node` is one that the iterator `ty` gives.
+    /// The value `node` is one that the iterator `ty` gives, or with `x` the future `ty`.
     Item,
     /// A block ends: the variables among the places from `node` to `ty`. `x`: a statement, and the values in `Trail::brief` from .. to.
     Dead,
@@ -341,6 +341,15 @@ impl Trail {
     /// A pointer was made to the place `n`: if that is in a value without a name, this ends with the statement.
     pub fn passing(&mut self, n: u32) {
         if self.passes(n) { self.brief.push(self.nodes[n as usize].root); }
+    }
+    /// Was `n`, a value without a name that was read just now, made of parts one of which is a variable or a pointer to one? Then it is no constant.
+    fn holds_local(&self, n: u32) -> bool {
+        let named = |n: u32| matches!(self.nodes[self.nodes[n as usize].root as usize].el, El::Var(_));
+        let begin = self.l.iter().rposition(|e| e.k == Give && e.node != NONE && self.nodes[e.node as usize].root != n && named(e.node)).unwrap_or(0);
+        self.l[begin..].iter().any(|e| {
+            let part = e.k == Give && e.node != NONE && e.node != n && self.nodes[e.node as usize].root == n;
+            part && (named(e.ty) || self.l[begin..].iter().any(|b| b.k == Lend && b.node == e.ty && named(b.ty)))
+        })
     }
     /// The same for one that the `let` being read keeps: it ends with the block of that.
     pub fn lasts(&mut self, n: u32) {
@@ -824,7 +833,7 @@ impl Fx<'_> {
             let ty = self.ptr_to(t, by);
             self.tl.point(n, self.tl.val_tk, ty);
         }
-        if made { if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) { let of = e.ty; self.tl.passing(of); } }
+        if made || self.tl.holds_local(n) { if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) { let of = e.ty; self.tl.passing(of); } }
     }
     /// The operand, a value of type `was`, was followed to one of type `to`, for which a method is looked for once more.
     #[cold]

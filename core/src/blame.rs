@@ -328,10 +328,14 @@ impl Maker<'_, '_> {
     fn variable(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32) {
         w.var[root as usize] = NONE - 1;
         let ty = self.ty(root);
+        let outer = self.nodes[root as usize].own != gr.id || gr.id != 0 && self.fx.tl.asked.iter().any(|a| a.0 == gr.id && self.root(a.1) == root);
+        let dropped = !outer && w.drops.iter().any(|st| gr.sts[*st as usize].node == root);
         if !s.clos.is_empty() && ty != NONE {
+            let uses = dropped && self.fx.drop_reaches_captured(ty);
             let mut l = vec![];
             self.closures_in(s, ty, &mut l);
             for c in l {
+                if uses { self.dropped_with(w, log, c.all, root, at); }
                 if log.regions[c.all as usize].vars[0] != NONE { continue; }
                 let v = log.vars.len() as u32;
                 log.vars.push(Var { mention: NONE, last_use: 0, declared: at });
@@ -347,15 +351,14 @@ impl Maker<'_, '_> {
         }
         let Some(Some(x)) = &s.of[root as usize] else { return };
         if x.l.is_empty() { return; }
-        let outer = self.nodes[root as usize].own != gr.id || gr.id != 0 && self.fx.tl.asked.iter().any(|a| a.0 == gr.id && self.root(a.1) == root);
         let param = gr.id == 0 && self.fx.tl.params.iter().any(|p| self.root(p.1) == root);
         let mut to = vec![];
         self.variances(ty, CO, &mut to);
         let v = log.vars.len() as u32;
         w.var[root as usize] = v;
         log.vars.push(Var { mention: NONE, last_use: 0, declared: if outer || param { 0 } else { at } });
-        let reached = if outer || !w.drops.iter().any(|st| gr.sts[*st as usize].node == root) { None } else { self.fx.drop_reaches(ty) };
-        if reached.is_some() {
+        let reached = if dropped { self.fx.drop_reaches(ty) } else { None };
+        if reached.is_some() && w.drop[root as usize] == NONE {
             w.drop[root as usize] = v + 1;
             log.vars.push(Var { mention: NONE, last_use: 0, declared: if param { 0 } else { at } });
         }
@@ -364,9 +367,18 @@ impl Maker<'_, '_> {
             if r.flags & UNIVERSAL as u32 != 0 { continue; }
             if outer { r.flags = (UNIVERSAL | FORWARD) as u32; continue; }
             r.vars[(r.vars[0] != NONE) as usize] = v;
-            if reached.as_ref().is_some_and(|l| l.len() == x.l.len() && l[i]) { r.vars[1] = v + 1; }
+            if reached.as_ref().is_some_and(|l| l.len() == x.l.len() && l[i]) { r.vars[1] = w.drop[root as usize]; }
             r.flags = to.get(i).copied().filter(|v| *v != 0 && x.l.len() == to.len()).unwrap_or(FORWARD | BACKWARD) as u32;
         }
+    }
+    /// The drop of the variable `root` uses the lifetime `all` of what a closure in it has captured.
+    fn dropped_with(&self, w: &mut Writer, log: &mut Log, all: u32, root: u32, at: u32) {
+        let r = &mut log.regions[all as usize].vars[1];
+        if *r == NONE {
+            *r = if w.drop[root as usize] != NONE { w.drop[root as usize] } else { log.vars.len() as u32 };
+            if *r == log.vars.len() as u32 { log.vars.push(Var { mention: NONE, last_use: 0, declared: at }); }
+        }
+        w.drop[root as usize] = *r;
     }
     /// Conflicts, and what ends loans.
     fn conflicts(&mut self, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
@@ -418,6 +430,8 @@ impl Maker<'_, '_> {
         for e in &s.edges {
             if e.long >= s.n || e.short >= s.n || !w.reached[e.long as usize] { continue; }
             let Some(at) = Self::place_of(s, gr, l, w, e, &self.nodes) else { continue };
+            // What a closure gives back is outside of it.
+            if gr.id != 0 && e.why == Why::Return && s.own[e.short as usize] != gr.id && s.own[e.long as usize] == gr.id { log.regions[e.short as usize].flags = (UNIVERSAL | FORWARD) as u32; }
             log.relate(e.long, e.short, at);
             if at == EVERYWHERE { log.always.push((e.long, e.short)); }
         }

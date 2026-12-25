@@ -2199,6 +2199,22 @@ impl<'g> Fx<'g> {
         loop { t = self.sh(t); if mods(t) == 0 { break; } t = self.der(t).1; }
         (!matches!(self.lk(t), Lt::Var | Lt::IntVar | Lt::FloatVar | Lt::Opq(..))).then(|| self.head(t))
     }
+    /// The impl of `tr` for `args`, types without variables, and what its parameters are, also those that only its bounds tell.
+    #[cold]
+    pub(super) fn impl_for(&mut self, tr: u32, args: Ty) -> Option<(u32, Vec<Ty>)> {
+        let Pick::Impl(i, gv) = self.select(tr, args, 0) else { return None };
+        let g = self.g;
+        let im = g.timpls[i as usize];
+        for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
+            if b.tr & BIND == 0 || b.tr >= OPQ { continue; }
+            let l = self.inst(b.args, gv);
+            let (of, is) = self.pair(l);
+            let t = self.proj(b.tr & !BIND, of, self.p);
+            self.unify(is, t);
+        }
+        let l: Vec<Ty> = (gv..gv + im.np).map(|i| self.norm(self.ltl[i as usize], true)).collect();
+        l.iter().all(|t| *t != NONE && t & LOCAL == 0).then_some((i, l))
+    }
     fn select_impl(&mut self, tr: u32, args: Ty, me: Ty, depth: u32) -> Pick {
         let g = self.g;
         let (mut n, mut hit) = (0, Pick::No);
