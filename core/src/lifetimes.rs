@@ -606,7 +606,9 @@ impl Fx<'_> {
             let own: Vec<Ty> = (g.traits[tr as usize].np as u32..n).map(|i| t::PARAM0 + i).collect();
             let mut args = self.identity(tr);
             if !own.is_empty() { let own = g.intern_tuple(&own); args = g.intern_tuple(&[args, own]); }
-            return g.intern(Tk::Proj(self.rets(tr, start), args));
+            // One in a bound of the parameters is no type of the trait.
+            let Some(it) = self.ret_at(tr, start) else { fail(start, "an opaque type that is not known") };
+            return g.intern(Tk::Proj(it, args));
         }
         let mut it = last;
         while it != 0 && g.atys[it as usize - 1].tok != start { it = g.atys[it as usize - 1].name; }
