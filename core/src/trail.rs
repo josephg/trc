@@ -856,6 +856,14 @@ impl Fx<'_> {
         let Some(v) = (mark..self.undo.len()).map(bound).find(|v| *v != 0) else { return };
         let Some(&from) = self.tl.vars.get(v as usize - 1).filter(|n| **n != NONE) else { return };
         self.tl.flush();
+        // The value of the block is a part of something: only that part is still needed when its variables end.
+        let part = self.tl.val;
+        if part != NONE && self.tl.nodes[part as usize].par != NONE && self.tl.carries(part) {
+            let (ty, tk) = (self.tl.nodes[part as usize].ty, self.tl.val_tk);
+            let n = self.tl.root(El::Temp, ty);
+            self.tl.give(n);
+            self.tl.made(n, tk);
+        }
         let to = self.tl.nodes.len() as u32;
         self.tl.put(Dead, 0, self.p.max(1) - 1, from, to);
     }
