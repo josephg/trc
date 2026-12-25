@@ -16,3 +16,9 @@ fn u1(mut a: Pin<&mut &[u8]>, n: usize) { *a = &a[n..]; }
 fn u2(mut a: Box<&[u8]>, n: usize) { *a = &a[n..]; }
 fn u3(mut a: std::cell::RefMut<'_, &[u8]>, n: usize) { *a = &a[n..]; }
 fn u4(mut a: std::cell::RefMut<'_, &str>, n: usize) { *a = a.trim(); let x: &str = *a; *a = "b"; drop(x); }
+struct S { next: u32, prev: u32 }
+struct L { slots: Box<[S]>, v: Vec<S>, r: Box<Vec<S>> }
+impl L {
+    fn x1(&mut self, i: usize) { self.slots[self.slots[i].next as usize].prev = self.slots[i].prev; }
+    fn x3(&mut self, i: usize) { self.r[0].prev = 1; let a = &self.r[1..]; let b = a.len(); self.r[b].next = 2; }
+}

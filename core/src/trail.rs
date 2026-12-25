@@ -564,7 +564,7 @@ impl Fx<'_> {
         loop {
             // The own `Deref`s that were followed to what has an `Index`.
             if way.first().is_some_and(|x| self.sh(x.1) == t) {
-                for (el, to) in std::mem::take(&mut way).drain(1..) { self.tl.go(el, to); t = self.sh(to); }
+                for (el, to) in std::mem::take(&mut way).drain(1..).take_while(|x| matches!(x.0, El::Deref | El::Over)) { self.tl.go(el, to); t = self.sh(to); }
                 continue;
             }
             if mods(t) == 0 && self.adt_of(t).is_none_or(|a| a != self.g.lang[La::BOX as usize]) { break; }
