@@ -64,6 +64,8 @@ ops! {
   YIELD     // for `Fx::states` only: an async body stops here, and goes on at label a
   WHEN      // the `SET`s behind it that have `select::IF` in x happen only if a is true, those with `UNLESS` if not
   THREAD    // the address of the copy that this thread has of the `#[thread_local]` static a, an `OBJ`; not for wasm, where there is one thread
+            // Only computes, and one is enough for a body, before its loops: a thread runs a call to its end. That holds for a coroutine too: `Fx::states` has made one body for
+            // a single poll of it, which returns at each `YIELD`, before any body is taken in or `values` sees it. What the program itself keeps across an `.await` is in the state, as with rustc.
 }
 /// `DROP`: unless ty is a closure that is only `FnOnce`, whose call has done it | b is the flag that decides | extra[b..] says
 /// what is left: count, then per path, parents first, (path, `ST_*` or flag local).
