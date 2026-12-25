@@ -1017,7 +1017,7 @@ impl G {
                 if x.import != 0 { if known { } else if x.import & OWN != 0 { lits.insert(f, lit | LINK); } else { x.import = lit | LINK; } continue; }
                 let n = self.linked(x.name, lit);
                 if pass != 0 { names.entry(n).or_insert(f); continue; }
-                if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
+                if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() && !self.codeless { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
                 continue;
             }
             let x = self.fns.at(f as usize);
@@ -1028,7 +1028,7 @@ impl G {
             if lit == HANDLER && self.unseen.std != NONE && f < self.base.fns && self.crate_of(x.module) == self.unseen.std && l.iter().any(|y| y.1 == HANDLER && y.0 != f) { continue; }
             let n = self.linked(x.name, lit);
             if pass != 0 { names.entry(n).or_insert(f); continue; }
-            if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.sig, if lit == HANDLER { format!("found duplicate lang item `{n}`") } else { format!("symbol `{n}` is already defined") }); }
+            if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() && (lit == HANDLER || !self.codeless) { fail(x.sig, if lit == HANDLER { format!("found duplicate lang item `{n}`") } else { format!("symbol `{n}` is already defined") }); }
         } }
         // The crates of the library find each other's symbols only in a program.
         // But its last one has the code of those below, whose signatures are known by now.

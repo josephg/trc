@@ -1042,7 +1042,7 @@ impl Fx<'_> {
             if late.get(k).is_some_and(|z| z.0 == i) { late[k].0 = x.b | 1 << 31; k += 1; }
         }
         for (i, q) in late {
-            if q != NONE { let ty = self.b.paths[q as usize].ty; if self.builtin(COPY, ty) == 0 { fail(i & !(1 << 31), format!("use of moved value: a `{}` has been moved out of here", self.tn(ty))); } continue; }
+            if q != NONE { let ty = self.b.paths[q as usize].ty; if self.builtin(COPY, ty) == 0 { fail(i & !(1 << 31), { let of = self.tn(ty); if of == "_" { "type annotations needed".into() } else { format!("use of moved value: a `{of}` has been moved out of here") } }); } continue; }
             let x = &mut self.b.insts[i as usize];
             let a = x.a;
             *x = if ghosts.contains(&i) { Inst { op: op::NOP, uses: 0, x: DEADD, ty: x.ty, a: 0, b: 0 } } else { Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 } };

@@ -160,11 +160,11 @@ impl Fx<'_> {
                 if b.tr != BIND | OUTPUT { continue; }
                 let (a, r) = self.pair(b.args);
                 let (f, p) = self.pair(a);
-                if self.sh(f) == w { ps = Some(p); ret = Some(r); break; }
+                if self.sh(f) == w { if ps.is_none_or(|q| q == p || self.norm(p, false) & LOCAL == 0) { ps = Some(p); } ret = Some(r); if self.norm(p, false) & LOCAL == 0 { break; } }
                 continue;
             }
             if self.trself(b.tr, b.args) != w { continue; }
-            if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE { if ps.is_none() { ps = Some(self.pair(b.args).1); } continue; }
+            if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE { let p = self.pair(b.args).1; if ps.is_none_or(|q| self.norm(q, false) & LOCAL != 0 && self.norm(p, false) & LOCAL == 0) { ps = Some(p); } continue; }
             if b.tr < NBT || i > 1000 { continue; }
             let t = self.g.traits[b.tr as usize];
             if t.ns == 0 { continue; }
