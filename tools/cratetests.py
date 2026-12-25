@@ -27,6 +27,7 @@ have limits for time and memory. No text of a crate is kept in the repository.
 import argparse
 import collections
 import concurrent.futures
+import functools
 import glob
 import json
 import os
@@ -96,6 +97,11 @@ def limits(memory=MEMORY):
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
 
+@functools.cache
+def toolchain():
+    return subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True).stdout.strip()
+
+
 def sandboxed(command, directory, readable=()):
     """`command` without network, and with no place to write but `directory`. On Linux it does not see the home directory, but `readable` in it."""
     if sys.platform == "darwin":
@@ -159,6 +165,7 @@ class Project:
         self.crate, self.directory, self.compiler = crate, directory, compiler
         self.options = [*(["--release"] if args.O else []), *(["--target", args.target] if args.target else [])]
         self.wasm = bool(args.target)
+        self.documented = False
         self.sources = f"{directory}/source"
         self.target = f"{directory}/{'rustc' if compiler == 'rustc' else 'derust'}{'-release' if args.O else ''}"
         wrapper, self.builder = f"{directory}/wrapper", f"{directory}/builder"
@@ -260,12 +267,13 @@ class Project:
         with `derust`, the same project of derust, that compiles the examples and gives the libraries."""
         environment = {**self.environment, "TMPDIR": f"{self.directory}/tmp", "HOME": f"{self.directory}/tmp", "CARGO_HOME": CARGO_HOME,
                        "RUSTUP_HOME": RUSTUP_HOME, "RUST_BACKTRACE": "0"}
+        # The sandbox does not show the programs of rustup in ~/.cargo/bin.
+        environment["PATH"] = f"{toolchain()}/bin:{environment['PATH']}"
         readable = [CARGO_HOME]
         if derust:
-            pairs = {old: new for key, files in self.libraries.items() for old, new in zip(files, derust.libraries.get(key, []))}
-            pairs.update({os.path.dirname(old): os.path.dirname(new) for old, new in list(pairs.items())})
+            derust.build_for_documentation(self)
             with open(f"{self.directory}/pairs", "w") as f:
-                json.dump(dict(sorted(pairs.items(), reverse=True)), f)
+                json.dump(self.pairs(derust), f)
             environment.update(PAIRS=f"{self.directory}/pairs", DERUST=derust.compiler, RUSTC_BOOTSTRAP="1",
                                RUSTDOCFLAGS=f"-Zunstable-options --test-builder {self.builder}")
             readable += [os.path.dirname(derust.compiler), CACHE]
@@ -279,7 +287,25 @@ class Project:
         except subprocess.TimeoutExpired:
             return {}, "no end", ""
         found = {k: v for k, v in OUTCOME.findall(done.stdout) if v != "ignored" and " - compile fail" not in k}
+        if done.stderr.startswith("bwrap:"):
+            sys.exit(f"cratetests.py: cannot run rustdoc for {self.crate}: {done.stderr[-500:]}")
         return found, done.returncode, done.stdout[-3000:] + done.stderr[-3000:]
+
+    def pairs(self, derust):
+        """{path in this project: that in the one of derust}. Mostly cargo gives a file the same name in both; else it is that of the same crate."""
+        same = lambda path: path.replace(f"{self.target}/", f"{derust.target}/")
+        pairs = {old: new for key, files in self.libraries.items() for old, new in zip(files, derust.libraries.get(key, []))
+                 if not os.path.exists(same(old))}
+        pairs.update({os.path.dirname(old): os.path.dirname(new) for old, new in list(pairs.items())})
+        return {**dict(sorted(pairs.items(), reverse=True)), f"{self.target}/": f"{derust.target}/"}
+
+    def build_for_documentation(self, theirs):
+        """The examples may need another build of the libraries, with other settings: does the project of rustc have one that is not here?
+        rustdoc itself fails here, as it cannot read them."""
+        names = lambda target: {os.path.relpath(x, target) for x in glob.glob(f"{target}/**/*.rlib", recursive=True)}
+        if not self.documented and names(theirs.target) - names(self.target):
+            self.cargo("test", "--doc", *self.options, "--", "--list")
+        self.documented = True
 
     def run(self, program, *arguments, seconds=RUN_SECONDS):
         with open(f"{self.sources}/Cargo.toml", "rb") as f:

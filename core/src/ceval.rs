@@ -608,7 +608,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
             p = g.present(p, end, |q| g.skip_field(q, end));
             if p >= end { break; }
             let next = g.skip_field(p, end);
-            if a.kind != 3 { crate::collect::vis_at(g, a.module, &mut p); }
+            if a.kind != 3 { crate::collect::past_vis(g, &mut p); }
             if kind == 0 { p += 2; }
             loop { p += match g.tok(p) & 63 { k::AND | k::ANDAND | k::LIFE | k::NTO => 1, k::STAR => 2, _ if g.tok(p) == kw(s::MUT) => 1, _ => break }; }
             let t = g.tok(p);

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """split.py COMPILER [--target T] [-j JOBS] TESTS.. : each program (a file, or a directory with a main.rs) once as a whole, and once as a library with
 `fn main() { lib::main() }` on top. The result must do the same, and must be the same for -j 1 and -j 8. COMPILER only. Programs that need arguments: `// flags: ..`."""
-import os, re, resource, shlex, shutil, subprocess, sys, tempfile
+import os, re, shlex, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # some of our tests need a feature
-resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1])) # for the children
+LIMITED = ['sh', '-c', 'ulimit -t 20; exec "$@"', 'sh']  # each program has 20 s of CPU time; this script needs more for all of them
 a, target, jobs = sys.argv[1:], [], 4
 while '--target' in a: i = a.index('--target'); target = a[i:i + 2]; del a[i:i + 2]
 if '-j' in a: i = a.index('-j'); jobs = int(a[i + 1]); del a[i:i + 2]
 cc, tests = os.path.abspath(a[0]), a[1:]
 wasm = target and 'wasm' in target[1]
 def run(cmd, d):
-    try: r = subprocess.run(cmd, cwd=d, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    try: r = subprocess.run(LIMITED + cmd, cwd=d, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
     except subprocess.TimeoutExpired: return 'hangs', b'', ''
     return r.returncode, r.stdout, r.stderr.decode('utf8', 'replace')
 def one(x):
