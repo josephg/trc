@@ -1180,6 +1180,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let done: VArr<link::Batch> = VArr::new(batches.len() + 1);
     done.set_len(batches.len());
     let next = AtomicUsize::new(0);
+    let (cut, next_cut) = (g.cut_items(), AtomicUsize::new(0));
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
     // What `type A = impl Tr` is must be known before a type with it in a field is used.
     let defs: Vec<u32> = if g.aliased.load(Relaxed) { (g.base.fns..g.fns.len() as u32).filter(|f| fx::opaque::defines(g, *f)).collect() } else { vec![] };
@@ -1253,6 +1254,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             }
             (b.end, b.r1, b.u1, b.p1, b.fit) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count(), c.need());
             done.set(i, b);
+        }
+        while let Some(x) = cut.get(next_cut.fetch_add(1, Relaxed)) {
+            if let Err(mut e) = guard(|| g.check_cut(*x)) { g.blame(&mut e); errs.lock().unwrap().push(e); }
         }
         cgs.lock().unwrap().push((w, c));
     });

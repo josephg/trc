@@ -7507,7 +7507,7 @@ impl<'g> Fx<'g> {
         }
         let (q, r) = crate::collect::stmt_attrs(g, self.p);
         if q >= end || g.tok(q) == k::SEMI { fail(q - 1, "expected statement after outer attribute"); }
-        if off(r) { self.p = g.skip_stmt(q, end); return end; }
+        if off(r) { self.p = g.cut_stmt(q, end); return end; }
         self.p = q;
         let e = g.skip_stmt(q, end);
         if e >= end || self.off_from(e, end) { e } else { end }

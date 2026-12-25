@@ -6,6 +6,7 @@
 //! 4. `enter`: copies the lists into the tables of `G`, now that all numbers are known, and enters names. In parallel.
 //! 5. `imports::resolve`. What waited for a macro that is imported goes through 3 and 4 afterwards.
 use crate::{attr, glob::*, imports, lex::*, mac::*, par, util::all_used};
+use crate::mac::syntax::Around;
 use std::sync::atomic::Ordering::*;
 
 /// A module as the walk of a chunk knows it: a number that counts from the start of the chunk, or, by the top two bits:
@@ -38,6 +39,8 @@ struct Piece {
     macros: Vec<(&'static Macro, u32, u32, u32)>,
     /// The macro call that comes next.
     hole: Option<Hole>,
+    /// Those that a `cfg` cuts out: see `Shared::cut`.
+    cuts: Vec<(u32, Around)>,
 }
 impl Piece {
     /// With room for `n` fns: growing the lists step by step costs more than all else that a small macro does.
@@ -339,6 +342,13 @@ fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
 
 const NOVIS: &str = "visibility qualifiers are not permitted here";
 impl<'g> Collect<'g> {
+    /// Skips the item at `q` that a `cfg` cuts out. Its syntax is looked at later, when all is collected: a chunk may have to be read again.
+    #[cold]
+    fn cut_out(&mut self, q: u32, around: Around) -> u32 {
+        let end = self.g.skip_item(q);
+        if self.g.reads_cut(q) { self.o.cuts.push((q, around)); }
+        end
+    }
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
@@ -428,12 +438,12 @@ impl<'g> Collect<'g> {
         let first = self.p;
         let mut flags = self.attrs();
         let start = self.p;
-        if start != first { self.g.attributed(start, NONE); if flags & OFF != 0 { self.p = self.g.skip_item(start); return; } }
+        if start != first { self.g.attributed(start, NONE); if flags & OFF != 0 { self.p = self.cut_out(start, Around::Module); return; } }
         if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() { if self.must_wait(start) { self.p = self.g.skip_item(start); return self.hole(first, false); } }
         if flags & PROC != 0 {
             if self.x.is_none() { self.p = self.g.skip_item(start); return self.hole(first, false); }
             match self.foreign(first, start, &mut |c, e| c.items(e)) { Foreign::Done => return, Foreign::Later => { self.p = self.g.skip_item(start); return self.hole(first, false); } Foreign::Rest(b) => flags |= b }
-            if flags & OFF != 0 { self.p = self.g.skip_item(start); return; }
+            if flags & OFF != 0 { self.p = self.cut_out(start, Around::Module); return; }
         }
         let vis = self.vis();
         let g = self.g;
@@ -796,7 +806,7 @@ impl<'g> Collect<'g> {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
-            if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
+            if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Extern); continue; }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
             if (self.t() & 63 != k::KW || self.g.tok(self.p + 1) == k::PATH) && !self.safety() && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |x, e| if !x.extern_items(e, un, abi) { x.nobody() }); continue; }
             let start = self.p;
@@ -841,7 +851,7 @@ impl<'g> Collect<'g> {
             let first = self.p;
             let flags = self.attrs();
             let start = self.p;
-            if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
+            if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Impl); continue; }
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, start, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
             if tr && self.t() == kw(s::PUB) { fail(self.p, NOVIS); }
@@ -873,7 +883,7 @@ impl<'g> Collect<'g> {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
-            if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
+            if flags & OFF != 0 { self.p = self.cut_out(self.p, Around::Trait); continue; }
             if (flags >> 16) as u8 != 0 && flags & attr::LOOK != attr::LOOK { self.o.lang = (flags >> 16) as u8; }
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             if flags & PROC != 0 { if self.x.is_none() { return false; } match self.foreign(first, self.p, &mut |c, e| if !c.trait_items(e, id) { c.nobody() }) { Foreign::Later => { self.p = first; return false; } _ => continue } }
@@ -2168,6 +2178,7 @@ fn decls(g: &G, p: &Piece, mods: &Mods) {
 }
 /// Gives the items of `list`, pairs of a chunk and a piece, their numbers and enters them in the tables. Returns the holes left.
 fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<Hole> {
+    if list.iter().any(|p| !p.1.cuts.is_empty()) { g.mac.cut.lock().unwrap().extend(list.iter().flat_map(|p| &p.1.cuts)); }
     if list.is_empty() { return vec![]; }
     let mut b = Base { fns: g.fns.len() as u32, consts: g.consts.len() as u32, adts: g.adts.len() as u32, ty: g.tys.len() as u32, variants: g.variants.len() as u32, aliases: g.aliases.len() as u32, traits: g.traits.len() as u32, atys: g.atys.len() as u32, titems: g.titems.len() as u32, impls: g.impls.len() as u32, timpls: g.timpls.len() as u32, assoc: g.assoc.len() as u32, imports: g.imports.len() as u32, steps: g.steps.len() as u32 };
     let (mut names, t0) = (0, b.titems);

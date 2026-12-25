@@ -72,6 +72,19 @@ impl W<'_> {
     fn lifes(&self, q: u32) -> u32 { let sym = self.t(q) >> 6; if self.long[sym as usize / 64] >> (sym % 64) & 1 == 0 { 0 } else { self.takes(q).unwrap_or(0) } }
     /// The same, `None` if it is not one of them, or unknown.
     fn takes(&self, q: u32) -> Option<u32> {
+        let p = self.list_of(self.meant(q)?)?;
+        if p == 0 { return Some(0); }
+        let mut n = 0;
+        self.heads(p, |p, _| n += (self.t(p) & 63 == k::LIFE) as u32);
+        Some(n)
+    }
+    /// The list of the parameters of `x`, if there are lifetimes in it.
+    fn list_of(&self, x: Def) -> Option<u32> {
+        let g = self.g;
+        Some(match dk(x) { d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt), d::ALIAS => g.aliases[di(x)].lt, d::TRAIT => g.traits[di(x)].lt, _ => return None })
+    }
+    /// What the path that ends at `q` names, if it is certain.
+    fn meant(&self, q: u32) -> Option<Def> {
         let (g, sym) = (self.g, self.t(q) >> 6);
         let mut p = q;
         while self.t(p - 1) == k::PATH && matches!(self.t(p - 2) & 63, k::IDENT | k::KW) { p -= 2; }
@@ -82,11 +95,7 @@ impl W<'_> {
             n => match g.lexical(self.module, n, 0) { 0 => match g.outside(self.module, n) { 0 => g.scoped(self.module, n, 0), x => x }, x => x }
         };
         while p < q { if dk(x) != d::MOD { return None; } p += 2; x = g.lookup(di(x) as u32, self.t(p) >> 6, 0); }
-        let p = match dk(x) { d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt), d::ALIAS => g.aliases[di(x)].lt, d::TRAIT => g.traits[di(x)].lt, _ => return None };
-        if p == 0 { return Some(0); }
-        let mut n = 0;
-        self.heads(p, |p, _| n += (self.t(p) & 63 == k::LIFE) as u32);
-        Some(n)
+        Some(x)
     }
     /// The path that ends at `q` has the arguments at `i`: are there as many lifetimes as it takes?
     fn count(&self, q: u32, i: u32) {
@@ -229,7 +238,7 @@ impl W<'_> {
                 }
                 k::KW if t == kw(s::IMPL) && m == M::Count => { let e = self.ext(q + 1, b, true); let c = std::mem::take(&mut self.cand); self.scan(q + 1, e, M::Bound); self.cand = c; q = e; continue; }
                 k::KW if t == kw(s::IMPL) && !self.ranks.is_empty() => self.captures(q, b),
-                k::KW if t == kw(s::DYN) => self.one_bound(q + 1, b),
+                k::KW if t == kw(s::DYN) => if !self.one_bound(q + 1, b) && !self.lax && q > a && matches!(self.t(q - 1), k::LT | k::COMMA | k::EQ) { self.deduced(a, q); },
                 k::KW if t == kw(s::FN) && self.t(q + 1) & 63 == k::LP => { q = self.nested(q + 1, b, m); continue; }
                 k::KW if t == kw(s::USE) && self.t(q + 1) == k::LT => { q = g.skip_angles(q + 1); continue; }
                 k::IDENT => {
@@ -247,14 +256,64 @@ impl W<'_> {
         }
     }
     /// Of the bounds at `q` of a `dyn`, only one may be a lifetime.
-    fn one_bound(&self, mut q: u32, b: u32) {
+    fn one_bound(&self, mut q: u32, b: u32) -> bool {
         let mut one = false;
         while q < b {
             if self.t(q) & 63 == k::LIFE { if one { fail(q, "only a single explicit lifetime bound is permitted"); } one = true; }
             q = self.ext(q, b, false);
-            if self.t(q) != k::PLUS { return; }
+            if self.t(q) != k::PLUS { return one; }
             q += 1;
         }
+        one
+    }
+    /// The `dyn` at `q` says no lifetime and is an argument in a `<..>` behind `a`: does it follow from there? Not if the parameter has bounds with
+    /// several lifetimes, nor for an associated type of a trait that has some.
+    #[cold]
+    fn deduced(&self, a: u32, q: u32) {
+        let (mut p, mut d, mut commas) = (q - 1, 0, 0);
+        loop {
+            if p <= a { return; }
+            let t = self.t(p);
+            match t & 63 {
+                k::LT if d == 0 => break,
+                k::LT => d -= 1, k::SHL => d -= 2, k::GT | k::SHR => d += closes(t),
+                k::COMMA if d == 0 => commas += 1,
+                k::LP | k::LB | k::LC if d == 0 => return,
+                k::LP | k::LB | k::LC => d -= 1, k::RP | k::RB | k::RC => d += 1,
+                _ => {}
+            }
+            if d < 0 { return; }
+            p -= 1;
+        }
+        let owner = if self.t(p - 1) == k::PATH { p - 2 } else { p - 1 };
+        if self.t(owner) & 63 != k::IDENT { return; }
+        // The trait itself may say it.
+        let mut e = q + 1;
+        while self.t(e + 1) == k::PATH { e += 2; }
+        match self.meant(e) { Some(x) if dk(x) == d::TRAIT && !self.says(di(x) as u32) => {} _ => return }
+        let Some(x) = self.meant(owner) else { return };
+        let bound = self.t(q - 1) == k::EQ;
+        if bound && dk(x) != d::TRAIT { return; }
+        // `Item<'a> = dyn ..`
+        let own = bound && (self.back(q - 1)..q).any(|q| self.t(q) & 63 == k::LIFE);
+        let Some(list) = self.list_of(x).filter(|l| *l != 0 || own) else { return };
+        let unclear = bound || {
+            let (mut lifes, mut types) = (0, vec![]);
+            self.heads(list, |p, e| if self.t(p) & 63 == k::LIFE { lifes += 1 } else { types.push((p, e)) });
+            let given = { let mut n = 0; self.heads(p, |p, _| n += (self.t(p) & 63 == k::LIFE) as usize); n };
+            let Some(&(p, e)) = types.get(commas - given.min(commas)) else { return };
+            let mut l: Vec<u32> = (p + 1..e).filter(|q| matches!(self.t(q - 1), k::COLON | k::PLUS)).map(|q| self.t(q)).filter(|t| t & 63 == k::LIFE).collect();
+            l.sort_unstable(); l.dedup();
+            dk(x) == d::TYPE && lifes != 0 && l.len() > 1
+        };
+        if unclear { fail(q, "cannot deduce the lifetime bound for this trait object type from context"); }
+    }
+    /// May the header of trait `tr`, or of one above it, have a lifetime as a bound?
+    fn says(&self, tr: u32) -> bool {
+        let x = &self.g.traits[tr as usize];
+        let mut e = x.tok;
+        while !matches!(self.t(e) & 63, k::LC | k::SEMI | k::EOF) { if self.t(e) & 63 == k::LIFE { return true; } e += 1; }
+        self.g.bounds.slice(x.b0 as usize, x.ns as usize).iter().any(|b| b.tr != tr && b.tr & BIND == 0 && self.says(b.tr))
     }
     /// Of `for<'a>` before `a..b`, whose lifetimes are `names[n..]`: does a result or an associated type name one that no input does?
     #[cold]
@@ -320,6 +379,7 @@ impl W<'_> {
     fn generics(&mut self, lt: u32) { if lt != 0 { let mut l = vec![]; self.list(lt); self.heads(lt, |p, e| l.push((p, e))); for (p, e) in l { self.scan(p, e, M::Bound); } } }
     fn func(&mut self, f: &Func) {
         let g = self.g;
+        if f.nb > 1 && self.repeats(f.b0, f.nb as u32) { let pe = f.sig + (self.t(f.sig) >> 6); self.unclear(self.back(f.sig), g.find_where(pe), if f.body != 0 { f.body } else { self.semi(pe) }); }
         let a = self.back(f.sig);
         let pe = f.sig + (self.t(f.sig) >> 6);
         let end = if f.body != 0 { f.body } else { self.semi(pe) };
@@ -367,6 +427,8 @@ impl W<'_> {
         let g = self.g;
         let lt = a.lt.max(a.gt & !GC);
         self.generics(lt);
+        // Not all bounds in a `where` are in the list.
+        if lt != 0 && a.wh != 0 || a.nb > 1 && self.repeats(a.b0, a.nb) { self.unclear(lt, a.wh, if a.kind == 0 || a.kind == 3 { a.tok } else { self.semi(a.wh) }); }
         if lt != 0 { self.scan(g.skip_angles(lt), a.tok, M::Bound); }
         if a.kind != 3 { if a.kind != 2 { self.fields(a.tok); let q = a.tok + (self.t(a.tok) >> 6) + 1; if self.t(q) == kw(s::WHERE) { let e = self.semi(q); self.scan(q + 1, e, M::Bound); } } return; }
         let (mut p, end) = (a.tok + 1, a.tok + (self.t(a.tok) >> 6));
@@ -403,6 +465,7 @@ impl W<'_> {
         self.enter(im);
         let e = self.ext(im.ty_tok, u32::MAX, true);
         self.scan(im.ty_tok, e, M::Head);
+        if im.for_tok != 0 { let t = &g.timpls[im.id as usize]; if t.nb > 1 && self.repeats(t.b0, t.nb) { self.unclear(im.lt.max(im.gt & !GC), e, u32::MAX); } }
         if self.t(e) == kw(s::WHERE) { let mut b = e + 1; while self.t(b) & 63 != k::LC { b = self.ext(b, u32::MAX, true) + 1; if self.t(b - 1) & 63 == k::LC { b -= 1; } } self.scan(e + 1, b, M::Bound); }
         let mut any = false;
         for (_, x, _) in g.items(im) { if dk(*x) == d::ATYPE { self.assoc(di(*x) as u32); if im.for_tok != 0 && !im.neg { crate::outlive::assoc(g, im, di(*x) as u32); } any = true; } }
@@ -435,6 +498,46 @@ impl W<'_> {
         for f in g.fns.slice(x.f0 as usize, x.nf as usize) { self.func(f); }
         for c in g.consts.slice(x.c0 as usize, x.nc as usize) { self.konst(c.tok, M::Head); }
         for a in g.atys.slice(x.t0 as usize, x.nt as usize) { if a.name != s::IMPL { let q = self.back(a.tok); self.assoc(q); } }
+    }
+    /// Is one of these bounds there twice, if lifetimes do not count?
+    fn repeats(&self, b0: u32, n: u32) -> bool { let l = self.g.bounds.slice(b0 as usize, n as usize); (1..l.len()).any(|i| l[..i].contains(&l[i])) }
+    /// Two bounds that differ only in their lifetimes: nothing says which one is meant. `lt`: the parameters, or a token before none; `wh..end`: the `where`, if there is one.
+    #[cold]
+    fn unclear(&self, lt: u32, wh: u32, end: u32) {
+        // Where it is, all of its tokens, and those without lifetimes.
+        let mut seen: Vec<(u32, Vec<u32>, Vec<u32>)> = vec![];
+        let mut add = |a: u32, c: u32, e: u32, binder: &[u32]| {
+            let mut q = c + 1;
+            while q < e {
+                let (from, end) = (q, self.ext(q, e, false));
+                q = end + 1;
+                let mut names = binder.to_vec();
+                let mut b = from;
+                if self.t(b) == kw(s::FOR) { b = self.binder(b, &mut names); }
+                if self.t(b) & 63 == k::LIFE || b >= end { continue; }
+                let all: Vec<u32> = (a..c + 1).chain(b..end).map(|q| self.t(q)).filter(|t| closes(*t) == 0 /* half of a `>>` may be there */).map(|t| names.iter().position(|n| *n == t).map_or(t, |i| tok(k::LIFE, (1 << 25) + i as u32))).collect();
+                let bare: Vec<u32> = all.iter().map(|t| if t & 63 == k::LIFE { k::LIFE } else { *t }).collect();
+                if let Some(x) = seen.iter().find(|x| x.2 == bare && x.1 != all) { fail(x.0, "type annotations needed: another bound differs from this one only in its lifetimes"); }
+                seen.push((a, all, bare));
+            }
+        };
+        if self.t(lt) == k::LT { self.heads(lt, |p, _| if self.t(p) & 63 == k::IDENT && self.t(p + 1) == k::COLON { add(p, p + 1, self.ext(p + 2, u32::MAX, true), &[]); }); }
+        if wh == 0 || self.t(wh) != kw(s::WHERE) { return; }
+        let mut p = wh + 1;
+        while p < end && !matches!(self.t(p) & 63, k::LC | k::SEMI | k::EOF) {
+            let e = self.ext(p, end, true);
+            let mut names = vec![];
+            let a = if self.t(p) == kw(s::FOR) && self.t(p + 1) == k::LT { self.binder(p, &mut names) } else { p };
+            if let Some(c) = self.colon(a, e) { if self.t(a) & 63 != k::LIFE { add(a, c, e, &names); } }
+            if self.t(e) != k::COMMA { break; }
+            p = e + 1;
+        }
+    }
+    /// Behind the `for<..>` at `q`, whose lifetimes come to `names`.
+    fn binder(&self, q: u32, names: &mut Vec<u32>) -> u32 {
+        let e = self.g.skip_angles(q + 1);
+        names.extend((q + 2..e).map(|q| self.t(q)).filter(|t| t & 63 == k::LIFE));
+        e
     }
     /// How many of the lifetimes of `f` are known before its arguments are, and how many it has.
     fn early(&self, f: &Func) -> (usize, usize) {
