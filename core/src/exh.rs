@@ -4,6 +4,9 @@
 use std::collections::HashMap;
 use super::{*, pat::{order, pn, Pn}};
 
+#[path = "ranges.rs"]
+mod ranges;
+
 /// Patterns to check: the nodes of each row follow each other. `ty`: of the scrutinee; `valid`: it is known to hold a value, so that
 /// variants of empty types cannot be there.
 pub struct Chk { ty: Ty, valid: bool, tk: u32, what: u8, nodes: Vec<Pn> }

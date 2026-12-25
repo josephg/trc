@@ -182,6 +182,8 @@ pub struct Shared {
     pub top: AtomicU32,
     /// `#![recursion_limit]`
     pub limit: AtomicU32,
+    /// Items that a `cfg` cuts out: see syntax.rs.
+    pub cut: std::sync::Mutex<Vec<(u32, syntax::Around)>>,
     /// All macros outside of fns. Any thread may add some, their numbers get nowhere.
     /// Those of an image are null until somebody asks for them: see `G::mac_of`.
     pub list: VArr<*const Macro>,
@@ -221,7 +223,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), entered: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), entered: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), cut: Default::default(), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
@@ -305,8 +307,8 @@ fn blocklike(t: u32) -> bool { matches!(t & 63, k::LC | k::LIFE) || t & 63 == k:
 
 /// Finds where a fragment ends. It looks at each token outside brackets once and builds nothing: what is in brackets is
 /// checked when the expansion is parsed.
-struct Skim<'g, const DEEP: bool> { g: &'g G, half: bool /* the first `>` of the `>>`, `>=` or `>>=` at the cursor is used up */, eq: bool /* both of the `>>=` are */, halfo: bool /* same for `<<` */, cmp: bool /* was the last expression a comparison? */, groups: u32 /* that `inside` was called for */ }
-fn skim(g: &G) -> Skim<'_, false> { Skim { g, half: false, eq: false, halfo: false, cmp: false, groups: 0 } }
+struct Skim<'g, const DEEP: bool> { g: &'g G, half: bool /* the first `>` of the `>>`, `>=` or `>>=` at the cursor is used up */, eq: bool /* both of the `>>=` are */, halfo: bool /* same for `<<` */, cmp: bool /* was the last expression a comparison? */, groups: u32 /* that `inside` was called for */, lets: bool /* a `let` may follow: this is a condition */, cut: bool /* what is read is cut out by a `cfg` */ }
+fn skim(g: &G) -> Skim<'_, false> { Skim { g, half: false, eq: false, halfo: false, cmp: false, groups: 0, lets: false, cut: false } }
 impl<const DEEP: bool> Skim<'_, DEEP> {
     #[inline]
     /// What of the token at the cursor is used up, for a captured range.
@@ -329,9 +331,17 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
 
     fn expr(&mut self, mut q: u32, ns: bool) -> u32 {
         let mut cmp = false;
+        // May a `let` stand here, and in this condition at all?
+        let chain = DEEP && std::mem::take(&mut self.lets);
+        let mut lets = chain;
         loop {
+            let from = q;
             loop { match self.t(q) & 63 { k::MINUS | k::BANG | k::STAR => q += 1, k::AND | k::ANDAND => { q += 1; if self.is(q, s::MUT) { q += 1; } else if self.t(q) & 63 == k::IDENT && (self.is(q + 1, s::MUT) || self.is(q + 1, s::CONST)) { q += 2; /* `raw` */ } } k::HASH if self.t(q + 1) & 63 == k::LB => q = self.group(q + 1), _ => break } }
             if matches!(self.t(q), k::DOT2 | k::DOT2EQ) { q += 1; if !begins_expr(self.t(q)) || ns && self.t(q) & 63 == k::LC { return q; } continue; }
+            if DEEP && self.is(q, s::LET) {
+                if !lets || q != from { self.wrong(q, "expression"); }
+                self.lets = true;
+            }
             q = self.operand(q, ns);
             loop {
                 match self.t(q) & 63 {
@@ -346,6 +356,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             match self.t(q) & 63 {
                 k::DOT2 | k::DOT2EQ => { q += 1; if !begins_expr(self.t(q)) || ns && self.t(q) & 63 == k::LC { return q; } }
                 t @ k::EQ..=k::OROR => {
+                    lets = chain && t == k::ANDAND;
                     if (k::EQEQ..=k::GE).contains(&t) { if cmp { fail(q, "comparison operators cannot be chained"); } cmp = true; } else if t < k::STAR || t >= k::ANDAND { cmp = false; }
                     q += 1;
                 }
@@ -362,6 +373,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         match t >> 6 {
             s::IF => loop {
                 let head = q;
+                self.lets = true;
                 q = self.expr(q + 1, true);
                 if DEEP && self.t(q) & 63 != k::LC && self.g.tok(q - 1) & 63 == k::RC { fail(head, "this `if` expression is missing a block after the condition"); }
                 q = self.body(q);
@@ -370,7 +382,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 if !self.is(q, s::IF) { return self.body(q); }
             },
             s::MATCH => { q = self.expr(q + 1, true); if self.t(q) & 63 == k::LC { self.within(q, In::Arms) } else { self.body(q) } }
-            s::WHILE => { q = self.expr(q + 1, true); self.body(q) }
+            s::WHILE => { self.lets = true; q = self.expr(q + 1, true); self.body(q) }
             s::FOR => {
                 if DEEP { self.strange_for(q); }
                 q = self.pat(q + 1, true); q = self.want(q, kw(s::IN), "`in`");
@@ -404,13 +416,19 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 s::DO if self.t(q + 1) & 63 == k::IDENT && self.g.name(self.t(q + 1) >> 6) == "yeet" => if begins_expr(self.t(q + 2)) { self.expr(q + 2, ns) } else { q + 2 },
                 s::RETURN | s::BREAK => { q += 1; if t == kw(s::BREAK) && self.t(q) & 63 == k::LIFE && self.t(q + 1) != k::COLON { q += 1; } if begins_expr(self.t(q)) && !(ns && t == kw(s::BREAK) && self.t(q) & 63 == k::LC) { self.expr(q, false) } else { q } }
                 s::CONTINUE => q + 1 + (self.t(q + 1) & 63 == k::LIFE) as u32,
-                s::LET => { q = self.pat(q + 1, true); q = self.want(q, k::EQ, "`=`"); self.expr(q, ns) }
+                s::LET => {
+                    let chain = std::mem::take(&mut self.lets);
+                    q = self.pat(q + 1, true); q = self.want(q, k::EQ, "`=`");
+                    if DEEP && self.is(q, s::LET) { self.wrong(q, "expression"); }
+                    self.lets = chain;
+                    self.expr(q, ns)
+                }
                 _ => fail(q, "expected expression"),
             },
             _ => fail(q, "expected expression"),
         }
     }
-    fn path_expr(&mut self, q: u32, ns: bool) -> u32 { let q = self.path(q, false); let r = self.call(q); if r == q && !ns && self.t(q) & 63 == k::LC { self.within(q, In::Fields) } else { r } }
+    fn path_expr(&mut self, q: u32, ns: bool) -> u32 { let from = q; let q = self.path(q, false); let r = self.call(q); if DEEP && r != q && matches!(self.t(from), k::LT | k::SHL) { fail(from, "macros cannot use qualified paths"); } if r == q && !ns && self.t(q) & 63 == k::LC { self.within(q, In::Fields) } else { r } }
     fn closure(&mut self, mut q: u32, ns: bool) -> u32 {
         if self.t(q) == k::OROR { q += 1; } else {
             q = self.want(q, k::OR, "`|`");
@@ -450,7 +468,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         while !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) {
             let t = self.t(q);
             q = match t & 63 {
-                k::LIFE => q + 1,
+                k::LIFE => { self.life(q); q + 1 }
                 k::INT..=k::BSTR => q + 1,
                 k::MINUS => q + 2,
                 k::LC => self.within(q, In::Block),
@@ -477,7 +495,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 continue;
             }
             if self.t(q) == odd::QUEST { q += 1; }
-            q = match self.t(q) & 63 { k::LIFE => q + 1, k::LP => self.group(q), _ => { let p = self.binder(q); self.path(p, true) } };
+            q = match self.t(q) & 63 { k::LIFE => { self.life(q); q + 1 } k::LP => self.group(q), _ => { let p = self.binder(q); self.path(p, true) } };
             if self.t(q) != k::PLUS { return q; }
             q += 1;
             if !self.bound(q) && !(DEEP && self.modifier(q)) { return q; }
@@ -492,7 +510,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let t = self.t(q);
         if DEEP { self.strange_type(q); if t & 63 == k::LIFE { return self.bounds(q); } }
         match t & 63 {
-            k::AND | k::ANDAND => { q += 1; if self.t(q) & 63 == k::LIFE { q += 1; } if self.is(q, s::MUT) { q += 1; } self.ty(q, false) }
+            k::AND | k::ANDAND => { q += 1; if self.t(q) & 63 == k::LIFE { self.life(q); q += 1; } if self.is(q, s::MUT) { q += 1; } self.ty(q, false) }
             k::STAR => { if !self.is(q + 1, s::CONST) && !self.is(q + 1, s::MUT) { fail(q + 1, "expected `mut` or `const` keyword in raw pointer type"); } self.ty(q + 2, false) }
             k::LP => self.within(q, In::Types),
             k::LB => self.within(q, In::ArrayType),
@@ -528,8 +546,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let t = self.t(q);
         if DEEP { self.strange_pattern(q); }
         match t & 63 {
-            k::KW if t == kw(s::UNDERSCORE) => return q + 1,
-            k::AND | k::ANDAND => { q += 1; if self.is(q, s::MUT) { q += 1; } return self.pat1(q); }
+            k::KW if t == kw(s::UNDERSCORE) => { if DEEP && self.t(q + 1) == k::AT { fail(from, "pattern on wrong side of `@`"); } return q + 1; }
+            k::AND | k::ANDAND => { q += 1; if self.is(q, s::MUT) { q += 1; } let e = self.pat1(q); if DEEP { self.no_range(q, e); } return e; }
             k::LP | k::LB => return self.within(q, In::Pats),
             k::KW if t == kw(s::REF) || t == kw(s::MUT) => {
                 q += 1;
@@ -2066,7 +2084,7 @@ impl X<'_> {
             let (a, b);
             if g.tok(q) & 63 == k::LC { a = q + 1; b = q + (g.tok(q) >> 6); q = b + 1; if q < e && g.tok(q) == k::COMMA { q += 1; } }
             else { a = q; b = skim(g).frag(fr::EXPR, q); q = b; if q < e { if g.tok(q) == k::COMMA { q += 1; } else if !blocklike(g.tok(a)) { fail(q, "expected `,`"); } } }
-            if on && hit.is_none() { hit = Some((a, b)); }
+            if on && hit.is_none() { hit = Some((a, b)); } else if g.tok(a - 1) & 63 == k::LC { g.cut_group(a - 1); }
         }
         let Some((a, b)) = hit else { fail(call, "none of the predicates in this `cfg_select` evaluated to true") };
         self.begin(call, GLOBAL, 0, &[0]);

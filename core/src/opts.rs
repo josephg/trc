@@ -8,7 +8,7 @@ static OFF: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 pub fn lint_off(name: &str) -> bool { OFF.get().is_some_and(|l| l.iter().any(|x| x == "*" || x == name)) }
 /// Is a lint that is an error if nothing is said switched off, or does the program say something of it?
 #[cold]
-pub fn lint_named(g: &crate::glob::G, name: &str) -> bool { lint_off(name) || g.syms.find(name).is_some_and(|n| g.files.cuts.iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&crate::lex::tok(crate::lex::k::IDENT, n)))) }
+pub fn lint_named(g: &crate::glob::G, name: &str) -> bool { lint_off(name) || g.syms.find(name).is_some_and(|n| g.files.own().iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&crate::lex::tok(crate::lex::k::IDENT, n)))) }
 #[derive(Clone)]
 pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
