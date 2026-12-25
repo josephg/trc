@@ -90,6 +90,8 @@ fn main() {
     util::no_page();
     util::strict();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if args.len() > 16 { util::many_files(); }
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
     let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || -> i32 { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } util::end(c) }).unwrap().join().unwrap_or(101);
@@ -1426,8 +1428,8 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
     for f in fs.clone() {
         fx.reset_sig(); fx.nolazy = lazy; fx.deferred = false;
         fx.signature(f, &mut out);
-        // It is read again, from the bounds that it had.
-        if fx.deferred { late.push(f); if fx.sigf.last().is_some_and(|x| x.0 == f as u32) { fx.sigf.pop(); } }
+        // It is read again, from the bounds that it had, and finds out again whether it is `LEAK`.
+        if fx.deferred { late.push(f); g.fns.at(f).vis &= !glob::LEAK; if fx.sigf.last().is_some_and(|x| x.0 == f as u32) { fx.sigf.pop(); } }
     }
     fx.nolazy = false;
     let base = g.tylist.extend(&out);

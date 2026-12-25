@@ -1165,7 +1165,8 @@ impl<'g> X<'g> {
         let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
         if new + size > XMAX || size > 1 << 27 { fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space"); }
         let new = new as u32;
-        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); if self.lines { self.came(new + i, q, 1); } }
+        // `sources` as it is: 0 stands for what `side` says, and that of a context is a place with flags, which `source_of` must not follow.
+        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); if self.lines { unsafe { *self.g.sources.add((new - X0 + i) as usize) = *self.g.sources.add((q - X0) as usize); } } }
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
     }
     /// The `side` word for the token at `s` of the arguments.
@@ -2385,7 +2386,7 @@ impl G {
         p
     }
     /// Where the token at `q` was written if a macro wrote it, or 0. Only with `lines`.
-    pub fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
+    pub fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } debug_assert!(((q - X0) as usize) < XMAX, "no position: {q:#x}"); match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
     /// Where the token at `q` is for debuggers, as rustc's `walk_chain_collapsed` has it: at the outermost call of a macro that is of another crate than the call, or that the compiler has itself;
     /// without such a one where it is written, be that in a macro.
     #[cold]

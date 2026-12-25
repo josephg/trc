@@ -13,6 +13,8 @@ import subprocess
 import sys
 
 CRATES = ["tokio", "serde_core", "syn@3.0.10"]
+LOCAL = "syn@3.0.10"  # measured once more as cargo compiles a crate of the workspace, which is what one waits for at work
+FORCED = "--force-warn=unused_crate_dependencies"  # cargo asks for that since 1.101
 HERE = os.path.abspath("target/realcost")
 RUNS = 3
 MOST = 1.05
@@ -47,6 +49,16 @@ def call_for(crate, lines, variables):
     sys.exit(f"cargo has not called the compiler for {crate}")
 
 
+def as_local(words):
+    """The same call for a crate of the workspace: its warnings are told, and cargo forces a lint of its own."""
+    kept, skip = [], False
+    for word in words:
+        if not skip and word != "--cap-lints" and word != FORCED:
+            kept.append(word)
+        skip = word == "--cap-lints"
+    return kept + [FORCED]
+
+
 def instructions(words, variables):
     """The least of some runs, in millions."""
     counts = []
@@ -61,11 +73,15 @@ def instructions(words, variables):
 
 def main():
     base, new = (os.path.abspath(x) for x in sys.argv[1:3])
-    print(f"{'M instr. of real crates':24}{'base':>10}{'new':>10}")
-    for crate, old, now in zip(CRATES, calls(base, "base"), calls(new, "new")):
+    print(f"{'M instr. of real crates':25}{'base':>10}{'new':>10}")
+    olds, news = calls(base, "base"), calls(new, "new")
+    rows = list(zip(CRATES, olds, news))
+    (old, variables), (now, others) = (x[CRATES.index(LOCAL)] for x in (olds, news))
+    rows.append((f"{LOCAL}, local", (as_local(old), variables), (as_local(now), others)))
+    for crate, old, now in rows:
         before, now = instructions(*old), instructions(*now)
         change = f"{100 * now / before - 100:+.1f}%"
-        print(f"  real {crate:17}{before:10.1f}{now:10.1f}{change:>9}")
+        print(f"  real {crate:18}{before:10.1f}{now:10.1f}{change:>9}")
         if now > MOST * before:
             print(f"GREW {crate}: {change} instructions since the last landing")
 
