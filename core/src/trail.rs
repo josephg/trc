@@ -191,8 +191,8 @@ pub struct Trail {
     pub brief: Vec<u32>,
     /// Places of an own `Index`, and from which event to which its index is read.
     pub within: Vec<(u32, u32, u32)>,
-    /// Those that a `let` keeps until its block ends, and how many names there were.
-    longer: Vec<(u32, u32)>,
+    /// Those that a `let` keeps until its block ends, and its `init`.
+    longer: Vec<(u32, (u32, u32))>,
     /// From which of `brief` on those of the last end of a block are, which live on. `NONE`: there was none.
     pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
@@ -321,7 +321,7 @@ impl Trail {
     /// The same for one that the `let` being read keeps: it ends with the block of that.
     pub fn lasts(&mut self, n: u32) {
         let root = self.nodes[n as usize].root;
-        if !self.longer.iter().any(|x| x.0 == root) { self.longer.push((root, self.init.1)); }
+        if !self.longer.iter().any(|x| x.0 == root) { self.longer.push((root, self.init)); }
     }
     /// Is `n` in a value without a name of which nobody has said yet when it ends?
     pub fn passes(&self, n: u32) -> bool {
@@ -838,7 +838,9 @@ impl Fx<'_> {
     pub(super) fn tl_dead(&mut self, mark: usize) {
         self.tl_vars_dead(mark);
         let mut from = self.tl.brief.len() as u32;
-        while let Some((n, _)) = self.tl.longer.pop_if(|x| x.1 as usize >= mark) { self.tl.brief.push(n); }
+        // Not those of a `let` around it that is being read.
+        let open = self.tl.init.0;
+        while let Some((n, _)) = self.tl.longer.pop_if(|x| x.1.1 as usize >= mark && x.1.0 > open) { self.tl.brief.push(n); }
         self.tl.passed(&mut from, self.p.max(1) - 1);
     }
     fn tl_vars_dead(&mut self, mark: usize) {
