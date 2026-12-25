@@ -344,8 +344,8 @@ impl Trail {
     pub fn flush(&mut self) {
         let Some(p) = self.pend.take() else { return };
         (self.val, self.val_tk) = (p.node, p.tk);
-        if p.ty < t::NPRIM { if self.idle(p.node) { return; } } else if mods(p.ty) != REF { self.leaves_none(p.node); }
-        self.named(p.node);
+        if p.ty < t::NPRIM && self.idle(p.node) { return; }
+        if p.ty < t::NPRIM || mods(p.ty) == REF { self.named(p.node); } else { self.leaves_none(p.node); }
         if self.own != 0 { self.caught(Use, p.node, p.ty); }
         if self.quiet == 0 { self.l.push(Ev { k: Use, x: 0, tk: p.tk, node: p.node, ty: p.ty }); }
     }
