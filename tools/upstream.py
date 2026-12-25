@@ -80,7 +80,7 @@ def flags(t):
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name') or LINTS.match(x): out.append(x)
-        elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
+        elif x.startswith(('-Cmetadata', '--remap-path', '--check-cfg')): out.append(x)
         elif x in ('--test', '-Ztiny-const-eval-limit', '-Zunstable-options'): out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
         elif x == '-Zpolonius=legacy': t.skip = 'the first Polonius'
@@ -93,6 +93,8 @@ def flags(t):
     # The verdicts of rustc 1.100 are those of NLL, unless the test asks for more; ours are those of Polonius.
     if not re.search(r'-Z ?polonius(?!=off)', ' '.join(l)): out.append('-Cborrowck=nll')
     if t.rev: out += ['--cfg', t.rev.replace('-', '_')]
+    # As compiletest does: any such option has the names and values of all others checked too.
+    if 'no-auto-check-cfg' not in t.d: out.append(f"--check-cfg=cfg({','.join(['test', 'FALSE', *(r.replace('-', '_') for r in t.revs)])})")
     return out
 
 # --- unstable features

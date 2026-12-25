@@ -123,10 +123,11 @@ impl G {
         let value = (v != 0).then(|| String::from_utf8_lossy(&str_bytes(self.lit(v), 0)).into_owned());
         let what = match x.names.get(name) {
             None if x.any => None,
-            None => Some(format!("name: `{name}`")),
+            // As it has to be written.
+            None => Some(format!("name: `{}`", if matches!(name, "async" | "await" | "dyn" | "try") && self.edition_of(q) < "2018" { name.into() } else { self.raw(self.tok(q) >> 6) })),
             Some(Values::Any) => None,
             Some(Values::These(l)) if l.contains(&value) => None,
-            Some(_) => Some(match value { Some(v) => format!("value: `{}`", v.escape_debug()), None => "value: (none)".into() }),
+            Some(_) => Some(match value { Some(v) => format!("value: `{}`", v), None => "value: (none)".into() }),
         };
         let Some(what) = what else { at.store(pair, Relaxed); return };
         // The same attribute is met several times.
