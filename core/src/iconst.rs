@@ -474,6 +474,8 @@ impl Fx<'_> {
                 self.p = q;
                 let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(ty, _) | P::Par(_, ty) => { self.pt = self.sh(ty); return Some(self.p); } P::SizeOf(_) if g.tok(self.p) & 63 == k::LP && g.tok(self.p + 1) == k::RP => { self.pt = t::USIZE; return Some(self.p + 2); } P::Mac => return self.prom_mac(q), _ => return self.no_path() };
                 let (q, u) = (self.p, g.tok(self.p));
+                // `S { .. }` is the struct, also if there is a fn or a const of that name.
+                let vd = if u & 63 == k::LC && !self.nostruct && matches!(dk(vd), d::FN | d::CONST) && matches!(dk(td), d::TYPE | d::ALIAS) { 0 } else { vd };
                 if dk(vd) == d::CONST {
                     let c = &g.consts[di(vd)];
                     let own = self.pty;

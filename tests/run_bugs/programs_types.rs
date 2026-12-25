@@ -826,6 +826,436 @@ mod compared_references {
     }
 }
 
+mod opaque_iterators {
+    enum Term<S> {
+        Str(S),
+        Arr(Option<Box<Term<S>>>),
+        Two(Box<Term<S>>, Box<Term<S>>),
+        No,
+    }
+    impl<S> Term<S> {
+        fn as_str(&self) -> Option<&S> {
+            if let Term::Str(s) = self {
+                Some(s)
+            } else {
+                None
+            }
+        }
+        fn unconcat(&self) -> Box<dyn Iterator<Item = &Self> + '_> {
+            match self {
+                Term::Two(a, b) => Box::new(a.unconcat().chain(b.unconcat())),
+                _ => Box::new(core::iter::once(self)),
+            }
+        }
+    }
+    struct Im<'a> {
+        meta: &'a Option<Term<&'a str>>,
+    }
+    impl<'a> Im<'a> {
+        fn paths(&self) -> impl Iterator<Item = String> + '_ {
+            let p = self.meta.as_ref().and_then(|v| {
+                let iter = if let Term::Arr(Some(a)) = v {
+                    Box::new(a.unconcat().filter_map(|v| v.as_str()))
+                } else if let Some(s) = v.as_str() {
+                    Box::new(core::iter::once(s))
+                } else {
+                    Box::new(core::iter::empty()) as Box<dyn Iterator<Item = _>>
+                };
+                Some(iter.map(|s| s.to_string()))
+            });
+            p.into_iter().flatten()
+        }
+    }
+    pub fn main() {
+        for t in [
+            Some(Term::Str("a")),
+            None,
+            Some(Term::No),
+            Some(Term::Arr(Some(Box::new(Term::Two(Box::new(Term::Str("x")), Box::new(Term::Str("y"))))))),
+        ] {
+            println!("{:?}", Im { meta: &t }.paths().collect::<Vec<_>>());
+        }
+    }
+}
+
+mod callable_as_constructor {
+    trait Function<A, K>: Send + Sync + 'static {
+        type Return;
+        fn call(&self, n: u8) -> u8;
+    }
+    struct Plain;
+    struct Asy;
+    trait Un: Sized {
+        fn un(n: u8) -> Self;
+    }
+    impl Un for u8 {
+        fn un(n: u8) -> u8 {
+            n
+        }
+    }
+    #[derive(Debug, Clone)]
+    struct Value(u8);
+    impl Un for Value {
+        fn un(n: u8) -> Self {
+            Value(n)
+        }
+    }
+    trait Ret {
+        fn r(self) -> u8;
+    }
+    trait ToV {
+        fn v(self) -> u8;
+    }
+    impl ToV for u8 {
+        fn v(self) -> u8 {
+            self
+        }
+    }
+    impl ToV for Value {
+        fn v(self) -> u8 {
+            self.0
+        }
+    }
+    impl<T: ToV> ToV for Option<T> {
+        fn v(self) -> u8 {
+            self.map_or(0, |x| x.v())
+        }
+    }
+    impl<T: ToV, E: ToV> ToV for Result<T, E> {
+        fn v(self) -> u8 {
+            match self {
+                Ok(x) => x.v(),
+                Err(x) => x.v(),
+            }
+        }
+    }
+    impl<T: ToV> Ret for T {
+        fn r(self) -> u8 {
+            self.v()
+        }
+    }
+    impl<T, U> Function<(), Plain> for T
+    where
+        T: 'static + Send + Sync + Fn() -> U,
+        U: Ret,
+    {
+        type Return = U;
+        fn call(&self, _: u8) -> u8 {
+            self().r()
+        }
+    }
+    impl<T, U, A> Function<(A,), Plain> for T
+    where
+        T: 'static + Send + Sync + Fn(A) -> U,
+        U: Ret,
+        A: Un,
+    {
+        type Return = U;
+        fn call(&self, n: u8) -> u8 {
+            self(A::un(n)).r()
+        }
+    }
+    impl<T, U, A, B> Function<(A, B), Plain> for T
+    where
+        T: 'static + Send + Sync + Fn(A, B) -> U,
+        U: Ret,
+        A: Un,
+        B: Un,
+    {
+        type Return = U;
+        fn call(&self, n: u8) -> u8 {
+            self(A::un(n), B::un(n)).r()
+        }
+    }
+    struct Ref<T: ?Sized>(std::marker::PhantomData<T>);
+    struct Mut<T: ?Sized>(std::marker::PhantomData<T>);
+    trait UnRef {
+        fn unr<'a>(n: u8) -> &'a Self;
+        fn unm<'a>(n: u8) -> &'a mut Self;
+    }
+    impl UnRef for u8 {
+        fn unr<'a>(n: u8) -> &'a u8 {
+            Box::leak(Box::new(n))
+        }
+        fn unm<'a>(n: u8) -> &'a mut u8 {
+            Box::leak(Box::new(n))
+        }
+    }
+    impl UnRef for str {
+        fn unr<'a>(_: u8) -> &'a str {
+            "x"
+        }
+        fn unm<'a>(_: u8) -> &'a mut str {
+            panic!()
+        }
+    }
+    impl<T, U, A> Function<(Ref<A>,), Plain> for T
+    where
+        T: 'static + Send + Sync + Fn(&A) -> U,
+        U: Ret,
+        A: ?Sized + UnRef,
+    {
+        type Return = U;
+        fn call(&self, n: u8) -> u8 {
+            self(A::unr(n)).r()
+        }
+    }
+    impl<T, U, A> Function<(Mut<A>,), Plain> for T
+    where
+        T: 'static + Send + Sync + Fn(&mut A) -> U,
+        U: Ret,
+        A: ?Sized + UnRef,
+    {
+        type Return = U;
+        fn call(&self, n: u8) -> u8 {
+            self(A::unm(n)).r()
+        }
+    }
+    impl<T, U, A> Function<(A,), Asy> for T
+    where
+        T: 'static + Send + Sync + Fn(A) -> U,
+        U: std::future::Future,
+        A: Un,
+    {
+        type Return = U;
+        fn call(&self, _: u8) -> u8 {
+            0
+        }
+    }
+    struct M<T>(Vec<u8>, std::marker::PhantomData<T>);
+    impl<T> M<T> {
+        fn ctor<F, A>(&mut self, f: F) -> Result<&mut Self, String>
+        where
+            F: Function<A, Plain, Return = T>,
+        {
+            self.0.push(f.call(3));
+            Ok(self)
+        }
+    }
+    pub fn main() -> Result<(), String> {
+        let mut m = M::<Option<Value>>(vec![], std::marker::PhantomData);
+        m.ctor(Option::Some)?.ctor(Option::Some)?;
+        println!("{:?}", m.0);
+        let mut m = M::<Result<Value, Value>>(vec![], std::marker::PhantomData);
+        m.ctor(Result::Ok)?;
+        println!("{:?}", m.0);
+        Ok(())
+    }
+}
+
+mod method_of_primitive_by_module {
+    use core::str;
+    fn f(p: &str, mut count: usize) -> Option<usize> {
+        let precision = p;
+        if precision == "*" {
+            count += 1;
+            Some(count)
+        } else if !precision.is_empty() {
+            str::parse::<usize>(precision).ok()
+        } else {
+            None
+        }
+    }
+    pub fn main() {
+        println!("{:?} {:?} {:?}", f("*", 1), f("12", 1), f("", 1));
+    }
+    fn g() {
+        let _ = str::from_utf8(&[65]);
+    }
+}
+
+mod closure_of_references {
+    struct Ctxt<'a, 'hir, 'arena> {
+        q: &'a mut Vec<u8>,
+        h: &'hir u8,
+        s: &'arena u8,
+    }
+    trait Needs<'a, 'hir> {
+        fn assign(&mut self, cx: &mut Ctxt<'a, 'hir, '_>, a: u8) -> Result<(), u8>;
+    }
+    struct N(u8);
+    impl<'a, 'hir> Needs<'a, 'hir> for N {
+        fn assign(&mut self, cx: &mut Ctxt<'a, 'hir, '_>, a: u8) -> Result<(), u8> {
+            cx.q.push(a + *cx.h + *cx.s);
+            self.0 += a;
+            Ok(())
+        }
+    }
+    fn go<'a, 'hir>(
+        cx: &mut Ctxt<'a, 'hir, '_>,
+        addr: u8,
+        load: &mut dyn FnMut(&mut Ctxt<'a, 'hir, '_>, &mut dyn Needs<'a, 'hir>) -> Result<u8, u8>,
+    ) -> Result<u8, u8> {
+        load(cx, &mut N(addr))
+    }
+    fn run<'a, 'hir>(cx: &mut Ctxt<'a, 'hir, '_>, addr: u8) -> Result<u8, u8> {
+        let mut load = |cx: &mut Ctxt<'a, 'hir, '_>, needs: &mut dyn Needs<'a, 'hir>| {
+            needs.assign(cx, addr)?;
+            Ok(7)
+        };
+        go(cx, addr, &mut load)
+    }
+    pub fn main() {
+        let mut v = vec![];
+        println!("{:?}", run(&mut Ctxt { q: &mut v, h: &1, s: &2 }, 5));
+        println!("{v:?}");
+    }
+}
+
+mod name_of_struct_and_fn {
+    // A struct, a fn and a const may share their names.
+    #[derive(Clone, Debug)]
+    pub struct Conv<T> {
+        pub arg: T,
+    }
+    #[allow(non_snake_case)]
+    pub const fn Conv<T>(arg: T) -> Conv<T> {
+        Conv { arg }
+    }
+    impl Conv<u8> {
+        const fn conv(self) -> u8 {
+            self.arg
+        }
+    }
+    impl Conv<u16> {
+        const fn conv(self) -> u8 {
+            self.arg as u8 + 1
+        }
+    }
+    pub struct Splice<T> {
+        pub arg: T,
+    }
+    impl Splice<u16> {
+        const fn conv(self) -> u8 {
+            Conv { arg: self.arg }.conv()
+        }
+    }
+    #[derive(Debug)]
+    struct Both {
+        n: u8,
+    }
+    #[allow(non_upper_case_globals)]
+    const Both: u8 = 7;
+    impl Both {
+        fn twice(&self) -> u8 {
+            self.n * 2
+        }
+    }
+    fn f(b: u8) -> u8 {
+        Conv { arg: b }.conv() + Both { n: b }.twice() + Both
+    }
+    fn kept() -> &'static Conv<u8> {
+        &Conv { arg: 3 }
+    }
+    pub fn main() {
+        println!("{} {} {:?}", Splice { arg: 4u16 }.conv(), f(5), kept());
+        let g = Conv::<u8>;
+        println!("{:?} {:?}", g(1), &Conv { arg: "x" }.clone());
+    }
+}
+
+mod negative_arguments {
+    // Negative constants as generic arguments in signatures.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Within<const LOW: i32, const HIGH: i32>(i32);
+    struct Tagged<const N: i8, T>(T);
+    impl<const LOW: i32, const HIGH: i32> Within<LOW, HIGH> {
+        fn wider<const A: i32, const B: i32>(self) -> Within<A, B> {
+            const {
+                assert!(A <= LOW && HIGH <= B);
+            }
+            Within(self.0)
+        }
+    }
+    fn wide(a: Within<-9, 9>) -> Within<-100, 100> {
+        a.wider()
+    }
+    fn narrow(a: Within<-100, { -7 }>) -> Option<Within<0, -5>> {
+        Some(Within(a.0))
+    }
+    fn tagged(t: Tagged<-1, u8>) -> impl Fn(Within<-1, 1>) -> i32 {
+        move |w| w.0 + t.0 as i32
+    }
+    fn only() -> [Tagged<-128, ()>; 2] {
+        [Tagged(()), Tagged(())]
+    }
+    pub fn main() {
+        println!("{:?} {:?} {}", wide(Within(4)), narrow(Within(-20)), only().len());
+        println!("{}", tagged(Tagged(3))(Within(-1)));
+    }
+}
+
+mod import_named_as_parameter {
+    // A macro imported in a block has the name of a parameter.
+    mod lib {
+        macro_rules! time_now {
+            ($($t:tt)*) => {
+                1u32
+            };
+        }
+        pub(crate) use time_now as time;
+        pub fn date() -> u32 {
+            5
+        }
+    }
+    fn set<T: Into<Option<u32>>>(time: T) -> Option<u32> {
+        use lib::{date, time};
+        static MAX: u32 = time!(23:59);
+        time.into().map(|time| std::cmp::min(time, MAX) + date())
+    }
+    pub fn main() {
+        println!("{:?} {:?}", set(3), set(None));
+    }
+}
+
+mod module_in_constant {
+    // As bitflags: a module in a block has constants with the names of types around it, which it also gets by a glob.
+    mod gen {
+        #[derive(Clone, Copy, Debug)]
+        pub enum Range {
+            Automatic,
+            Full,
+        }
+        pub struct Capability(pub u32);
+        pub trait Flags {
+            const NAMES: &'static [&'static str];
+        }
+        impl Flags for Capability {
+            const NAMES: &'static [&'static str] = {
+                mod names {
+                    #[allow(unused_imports)]
+                    use super::*;
+                    pub(super) const Range: &str = "Range";
+                    pub(super) const Other: &str = "Other";
+                }
+                &[names::Range, names::Other]
+            };
+        }
+        pub fn all() -> [&'static str; 2] {
+            mod names {
+                use super::*;
+                pub(super) const Range: &str = "R";
+                pub(super) const Full: &str = "F";
+                pub(super) fn all() -> Option<Range> {
+                    None
+                }
+            }
+            let _ = names::all();
+            if "F" == names::Full {
+                println!("not a struct");
+            }
+            if "R" == names::Range {
+                println!("nor this");
+            }
+            [names::Range, names::Full]
+        }
+    }
+    use gen::Flags;
+    pub fn main() {
+        println!("{:?} {:?} {:?}", gen::Capability::NAMES, gen::all(), gen::Range::Full);
+    }
+}
+
 fn main() {
     print!("chain_of_slices: ");
     chain_of_slices::main();
@@ -869,4 +1299,20 @@ fn main() {
     paths_and_bytes::main();
     print!("compared_references: ");
     compared_references::main();
+    print!("opaque_iterators: ");
+    opaque_iterators::main();
+    print!("callable_as_constructor: ");
+    callable_as_constructor::main();
+    print!("method_of_primitive_by_module: ");
+    method_of_primitive_by_module::main();
+    print!("closure_of_references: ");
+    closure_of_references::main();
+    print!("name_of_struct_and_fn: ");
+    name_of_struct_and_fn::main();
+    print!("negative_arguments: ");
+    negative_arguments::main();
+    print!("import_named_as_parameter: ");
+    import_named_as_parameter::main();
+    print!("module_in_constant: ");
+    module_in_constant::main();
 }

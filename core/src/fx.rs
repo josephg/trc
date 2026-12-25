@@ -656,7 +656,14 @@ impl<'g> Fx<'g> {
     fn both(&self, x: Def, sym: u32) -> P {
         // A private constructor does not matter before a `{`.
         let v = if dk(x) == d::MOD { match self.inside_of(di(x) as u32, sym, 1) { Ok(r) => { if self.of_older(x) { self.using(r, self.p - 1); } r } Err(_) => if self.t() & 63 == k::LC { 0 } else { self.private(sym, self.p - 1) } } } else { self.member(x, sym, 1) };
-        P::Def(if v == 0 || self.t() & 63 == k::LC { self.member(x, sym, 0) } else { 0 }, v)
+        let ty = match self.t() & 63 {
+            // `if name == names::A {`, with a type of that name that cannot be seen from here: the brace is that of the block.
+            k::LC if v != 0 && dk(x) == d::MOD => self.inside_of(di(x) as u32, sym, 0).unwrap_or(0),
+            k::LC => self.member(x, sym, 0),
+            _ if v == 0 => self.member(x, sym, 0),
+            _ => 0,
+        };
+        P::Def(ty, v)
     }
     /// Like `G::first`. Primitive names get their own keys: they would otherwise miss everywhere, every time.
     #[inline]
@@ -1865,11 +1872,31 @@ impl<'g> Fx<'g> {
             let fit = self.fitting(tr, args, tk);
             if let [im] = fit[..] {
                 let old = self.lt.to_vec();
+                let gv = self.ltl.len() as u32;
                 self.told_by(&im, args);
+                self.items_told(&im, args, gv);
                 if old.iter().zip(self.lt.iter()).any(|(x, y)| !matches!(x, Lt::Link(_)) && matches!(y, Lt::Link(_))) { return true; }
             }
         }
         false
+    }
+    /// The bounds that wait for an associated type of `args`, for which only `im` is left, with its parameters from `gv` on: they get what `im` says.
+    #[cold]
+    fn items_told(&mut self, im: &TImpl, args: Ty, gv: u32) {
+        let g = self.g;
+        for i in 0..self.pending.len() {
+            let Ob { tr, args: a, .. } = self.pending[i];
+            if tr & BIND == 0 || tr >= OPQ { continue; }
+            let it = tr & !BIND;
+            if g.atys[it as usize].tr != im.tr { continue; }
+            let (a, t) = self.pair(a);
+            let (ta, own) = self.own_split(it, a);
+            if own.is_some() || self.same(ta, args) != 2 { continue; }
+            let v = g.iitems[(im.items + g.iitem(mkdef(d::ATYPE, it), im.tr)) as usize];
+            if v == 0 || g.is_default(im, g.iitem(mkdef(d::ATYPE, it), im.tr)) { continue; }
+            let x = self.inst(v - 1, gv);
+            self.unify(x, t);
+        }
     }
     /// Makes `args` a type that `im` is for. Do all its bounds hold then, once those on associated types and on parameters of an `Fn` have said what they can?
     #[cold]
@@ -6023,6 +6050,7 @@ impl<'g> Fx<'g> {
             if t & 63 == k::KW { let n = self.g.name(t >> 6); fail(self.p - 1, if matches!(t >> 6, s::CRATE | s::SELF | s::SUPER) { format!("`{n}` in paths can only be used in start position") } else { format!("expected identifier, found keyword `{n}`") }); }
             sup = false;
             if self.t() == k::PATH && self.at_lt(1) {
+                if dk(cur) == d::MOD && self.p == start + 3 && self.of_prim(di(cur) as u32, sym, t >> 6) { self.p = start + 1; return self.segments(start, sym, prim(sym)); }
                 self.p += 1;
                 self.argof = self.arg_owner(cur, t >> 6);
                 let l = self.targ_list();
@@ -6046,8 +6074,7 @@ impl<'g> Fx<'g> {
                     if r == 0 { r = old; }
                     if self.of_older(cur) || dk(r) == d::FN { self.using(r, self.p - 1); }
                     return P::Def(0, r); }
-                // `use std::f64;`: what the module does not have the type may have.
-                if dk(cur) == d::MOD && self.p == start + 3 && prim(sym) != 0 && (0..2).all(|ns| self.g.lookup(di(cur) as u32, t >> 6, ns) == 0) { self.p = start + 1; return self.segments(start, sym, prim(sym)); }
+                if dk(cur) == d::MOD && self.p == start + 3 && self.of_prim(di(cur) as u32, sym, t >> 6) { self.p = start + 1; return self.segments(start, sym, prim(sym)); }
                 if dk(cur) == d::TRAIT { self.fn_member(di(cur) as u32); let r = self.g.names.get(TROWN | di(cur) as u32, t >> 6).val; self.using(r, self.p - 1); return P::Def(0, r); }
                 return self.both(cur, t >> 6);
             }
@@ -6055,6 +6082,9 @@ impl<'g> Fx<'g> {
         }
         unreachable!()
     }
+    /// `use std::f64;`: what the module `m` of the name `sym` of a primitive type does not have the type may have.
+    #[cold]
+    fn of_prim(&self, m: u32, sym: u32, name: u32) -> bool { prim(sym) != 0 && (0..2).all(|ns| self.g.lookup(m, name, ns) == 0) }
     /// Was `Self` all of the type at `q`, perhaps as a macro fragment?
     fn just_self(&self, mut q: u32) -> bool { while self.g.tok(q) & 63 == k::NTO { q += 1; } self.g.tok(q) == kw(s::SELFTY) && matches!(self.g.tok(q + 1) & 63, k::NTC | k::GT | k::GE | k::SHR | k::SHREQ) }
     /// `<T>::item` or `<T as Trait>::item`, after the `<`.
@@ -7933,7 +7963,7 @@ impl<'g> Fx<'g> {
         let m = self.g.names.get(0, BLOCK | self.p).ty;
         if m == 0 { return self.block_(want, dst); }
         let (old, mark) = (std::mem::replace(&mut self.module, di(m) as u32), self.undo.len());
-        for i in 0..mark { let sym = self.undo[i].0; if self.scope[sym as usize] != 0 && self.g.names.get(self.module, sym).val != 0 { self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = 0; } }
+        for i in 0..mark { let sym = self.undo[i].0; if self.scope[sym as usize] != 0 && !matches!(dk(self.g.names.get(self.module, sym).val), 0 | d::IMPORT) { self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = 0; } }
         // So do parameters of the fn behind items of the same name.
         let mut hid = vec![];
         for i in 0..self.psc.len() { let (sym, _, c) = self.psc[i]; if sym != s::SELFTY && sym != opaque::NONAME && self.lookup(self.module, sym, (c != 0) as usize) != 0 { self.psc[i].0 = opaque::NONAME; hid.push((i, sym)); } }

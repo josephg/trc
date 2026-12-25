@@ -729,6 +729,270 @@ mod long_tuples {
     }
 }
 
+mod paths_in_constants {
+    trait Table {}
+    trait Source {
+        type Target;
+        fn fields<F: Mapper<Self>>(&self, f: F) -> F::Out
+        where
+            Self: Sized,
+        {
+            f.map(self)
+        }
+    }
+    trait Mapper<S> {
+        type Out;
+        fn map(self, s: &S) -> Self::Out;
+    }
+    trait JoinTo<T> {
+        type From;
+        type On;
+        fn target(rhs: T) -> (Self::From, Self::On);
+    }
+    #[derive(Default)]
+    struct Alias<S> {
+        s: S,
+    }
+    impl<S: Source> Alias<S> {
+        fn fields<F>(&self, f: F) -> F::Out
+        where
+            F: Mapper<S>,
+        {
+            self.s.fields(f)
+        }
+    }
+    impl<T, S> JoinTo<T> for Alias<S>
+    where
+        T: Table,
+        S: Source + Default,
+        S::Target: JoinTo<T>,
+        <S::Target as JoinTo<T>>::On: Mapper<S>,
+    {
+        type From = <S::Target as JoinTo<T>>::From;
+        type On = <<S::Target as JoinTo<T>>::On as Mapper<S>>::Out;
+        fn target(rhs: T) -> (Self::From, Self::On) {
+            let (a, b) = <S::Target as JoinTo<T>>::target(rhs);
+            (a, Self::default().fields(b))
+        }
+    }
+    #[derive(Default)]
+    struct Src;
+    struct Users;
+    struct Posts;
+    impl Table for Posts {}
+    impl Source for Src {
+        type Target = Users;
+    }
+    impl JoinTo<Posts> for Users {
+        type From = u8;
+        type On = u16;
+        fn target(_: Posts) -> (u8, u16) {
+            (1, 2)
+        }
+    }
+    impl<S> Mapper<S> for u16 {
+        type Out = String;
+        fn map(self, _: &S) -> String {
+            format!("m{self}")
+        }
+    }
+    pub fn main() {
+        println!("{:?}", <Alias<Src> as JoinTo<Posts>>::target(Posts));
+    }
+}
+
+mod bound_without_lifetime {
+    struct Info(u64);
+    trait With<'a>: 'a {
+        type Output;
+        fn with(self, i: &Info) -> Self::Output;
+    }
+    impl<'a, F, R> With<'a> for F
+    where
+        F: FnOnce(&Info) -> R,
+        F: 'a,
+    {
+        type Output = R;
+        fn with(self, i: &Info) -> R {
+            self(i)
+        }
+    }
+    struct Stat {
+        rss: u64,
+    }
+    impl Stat {
+        fn bytes(&self) -> impl crate::bound_without_lifetime::With<Output = u64> {
+            move |i: &Info| self.rss * i.0
+        }
+        fn two(&self, n: u64) -> impl With<'_, Output = (u64, u64)> {
+            move |i: &Info| (self.rss * i.0, n)
+        }
+    }
+    pub fn main() {
+        let s = Stat { rss: 3 };
+        println!("{} {:?}", s.bytes().with(&Info(7)), s.two(1).with(&Info(2)));
+    }
+}
+
+mod future_is_send {
+    // Is the future of a generic async fn `Send`, where that follows from bounds of the caller?
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    trait Buf {}
+    impl Buf for u8 {}
+    struct Connection<T, D: Buf>(T, D);
+    impl<T: Unpin, D: Buf + Unpin> Future for Connection<T, D> {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+            Poll::Ready(())
+        }
+    }
+    impl<T, D: Buf> Unpin for Connection<T, D> {}
+    enum Either<A, B> {
+        Left(A),
+        Right(B),
+    }
+    struct Select<A, B>(Option<(A, B)>);
+    impl<A: Unpin, B: Unpin> Unpin for Select<A, B> {}
+    impl<A: Future + Unpin, B: Future + Unpin> Future for Select<A, B> {
+        type Output = Either<(A::Output, B), (B::Output, A)>;
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let (mut a, b) = self.0.take().unwrap();
+            match Pin::new(&mut a).poll(cx) {
+                Poll::Ready(x) => Poll::Ready(Either::Left((x, b))),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+    fn select<A: Future + Unpin, B: Future + Unpin>(a: A, b: B) -> Select<A, B> {
+        Select(Some((a, b)))
+    }
+    fn execute<F: Future<Output = ()> + Send + 'static>(f: F) {
+        let mut f = Box::pin(f);
+        println!("{}", f.as_mut().poll(&mut Context::from_waker(std::task::Waker::noop())).is_ready());
+    }
+    async fn task<C, D>(conn: C, drop_rx: D, cancel: String)
+    where
+        C: Future + Unpin,
+        D: Future<Output = ()> + Unpin,
+    {
+        match select(conn, drop_rx).await {
+            Either::Left(_) => {}
+            Either::Right(((), conn)) => {
+                drop(cancel);
+                let _ = conn.await;
+            }
+        }
+    }
+    fn one<T, D>(conn: Connection<T, D>)
+    where
+        T: Send + Unpin + 'static,
+        D: Buf + Unpin + Send + 'static,
+    {
+        execute(task(conn, std::future::ready(()), String::new()));
+    }
+    pub fn main() {
+        one(Connection(1u8, 2u8));
+    }
+}
+
+mod output_held_is_send {
+    // The future of an async fn holds an associated type across an await: `Map<..>::Output`, which the bounds of its impl tell.
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    struct Connection<T>(T);
+    impl<T> Future for Connection<T> {
+        type Output = Result<(), u8>;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+            Poll::Ready(Err(1))
+        }
+    }
+    impl<T> Unpin for Connection<T> {}
+    trait FnOnce1<A> {
+        type Output;
+        fn call_once(self, arg: A) -> Self::Output;
+    }
+    impl<T, A, R> FnOnce1<A> for T
+    where
+        T: FnOnce(A) -> R,
+    {
+        type Output = R;
+        fn call_once(self, arg: A) -> R {
+            self(arg)
+        }
+    }
+    struct MapErrFn<F>(F);
+    impl<F, T, E> FnOnce1<Result<T, E>> for MapErrFn<F>
+    where
+        F: FnOnce1<E>,
+    {
+        type Output = Result<T, F::Output>;
+        fn call_once(self, arg: Result<T, E>) -> Self::Output {
+            match arg {
+                Ok(x) => Ok(x),
+                Err(e) => Err(self.0.call_once(e)),
+            }
+        }
+    }
+    struct Map<Fut, F>(Option<(Fut, F)>);
+    impl<Fut: Unpin, F> Unpin for Map<Fut, F> {}
+    impl<Fut: Unpin, F, T> Future for Map<Fut, F>
+    where
+        Fut: Future,
+        F: FnOnce1<Fut::Output, Output = T>,
+    {
+        type Output = T;
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+            let (mut a, f) = self.0.take().unwrap();
+            match Pin::new(&mut a).poll(cx) {
+                Poll::Ready(x) => Poll::Ready(f.call_once(x)),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+    enum Either<A, B> {
+        Left(A),
+        Right(B),
+    }
+    async fn select<A: Future + Unpin, B: Future + Unpin>(a: A, b: B, left: bool) -> Either<(A::Output, B), (B::Output, A)> {
+        if left {
+            Either::Left((a.await, b))
+        } else {
+            Either::Right((b.await, a))
+        }
+    }
+    fn execute<F: Future<Output = ()> + Send + 'static>(f: F) {
+        let mut f = Box::pin(f);
+        println!("{}", f.as_mut().poll(&mut Context::from_waker(std::task::Waker::noop())).is_ready());
+    }
+    async fn task<C, D>(conn: C, drop_rx: D, left: bool, cancel: String)
+    where
+        C: Future + Unpin,
+        D: Future<Output = ()> + Unpin,
+    {
+        match select(conn, drop_rx, left).await {
+            Either::Left(_) => {}
+            Either::Right(((), conn)) => {
+                drop(cancel);
+                let _ = conn.await;
+            }
+        }
+    }
+    fn one<T>(conn: Connection<T>, left: bool)
+    where
+        T: Send + Unpin + 'static,
+    {
+        let conn = Map(Some((conn, MapErrFn(|e| println!("error {e}")))));
+        execute(task(conn, std::future::ready(()), left, String::new()));
+    }
+    pub fn main() {
+        one(Connection(1u8), true);
+        one(Connection(1u8), false);
+    }
+}
+
 fn main() {
     print!("future_with_bounds: ");
     future_with_bounds::main();
@@ -758,4 +1022,12 @@ fn main() {
     objects_of_private_traits::main();
     print!("long_tuples: ");
     long_tuples::main();
+    print!("paths_in_constants: ");
+    paths_in_constants::main();
+    print!("bound_without_lifetime: ");
+    bound_without_lifetime::main();
+    print!("future_is_send: ");
+    future_is_send::main();
+    print!("output_held_is_send: ");
+    output_held_is_send::main();
 }

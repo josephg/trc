@@ -1789,7 +1789,7 @@ impl G {
     fn bind_rest(&self, l: &[Bound], b: &mut [Ty], rlx: u64, env: &[Bound], depth: u32) -> bool {
         while b.contains(&NONE) {
             let n = b.iter().filter(|x| **x == NONE).count();
-            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.output_of(x.tr & !BIND, self.subst(a, b), env) else { return false }; let r = if self.hasj(r) && depth < 32 { self.led(r, env, depth) } else { r }; if !self.matr(t, r, b, rlx) { return false; } } } }
+            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let a = self.led_in(self.subst(a, b), env, depth); let Some(r) = self.output_of(x.tr & !BIND, a, env) else { return false }; let r = if self.hasj(r) && depth < 32 { self.led(r, env, depth) } else { r }; if !self.matr(t, r, b, rlx) { return false; } } } }
             if n == b.iter().filter(|x| **x == NONE).count() { return false; }
         }
         true
@@ -1883,7 +1883,8 @@ impl G {
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if im.par != 0 { return None; }
                 // Of impls only one holds for a type.
-                if !self.bind_rest(l, &mut b, im.rlx, env, depth) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth)) { continue; }
+                let holds = |x: &Bound, b: &[Ty]| { let a = self.subst(x.args, b); self.follows(x.tr, a, env, depth) || self.hasj(a) && { let known = self.led_in(a, env, depth); known != a && self.follows(x.tr, known, env, depth) } };
+                if !self.bind_rest(l, &mut b, im.rlx, env, depth) || !l.iter().all(|x| holds(x, &b)) { continue; }
                 if r.im != 0 { return None; }
                 (r.im, r.iargs) = (c, self.intern_tuple(&b));
             }
@@ -2008,6 +2009,14 @@ impl G {
             false
         })
     }
+    /// The arguments `a` of a bound, with `led` for each of them, also in the tuples in it.
+    #[cold]
+    fn led_in(&self, a: Ty, env: &[Bound], depth: u32) -> Ty {
+        if !self.hasj(a) || depth >= 32 { return a; }
+        let (0, Tk::Tuple(at, n)) = (mods(a), self.tys[(a & BASE) as usize]) else { return self.led(a, env, depth) };
+        let l: Vec<Ty> = (at..at + n).map(|i| self.led_in(self.tylist[i as usize], env, depth)).collect();
+        self.intern_tuple(&l)
+    }
     /// What associated type `t`, which has parameters in it, is by `env` and the impls that fit.
     #[cold]
     fn led(&self, mut t: Ty, env: &[Bound], depth: u32) -> Ty {
@@ -2105,6 +2114,8 @@ impl G {
                 let said = self.told_by_items(self.told(t, env));
                 if said != t { return self.auto(tr, said, env, caps, seen); }
                 if let Some(t) = self.type_by_impl(it, whole, env, 1) { return self.auto(tr, t, env, caps, seen); }
+                // What a closure of the body being read returns may tell it: see `LEFT`.
+                if self.unread(whole) { LEFT.with_borrow_mut(|l| if !l.contains(&(tr, t)) { l.push((tr, t)); }); return 2; }
                 // Of one that names an opaque type, once it is known what that is.
                 let own: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
                 let real = if shown() { self.subst(t, &own) } else { t };

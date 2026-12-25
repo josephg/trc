@@ -217,13 +217,16 @@ pub struct Shared {
     pub passed: std::sync::Mutex<Vec<(u32, u32, u32, u32)>>,
     /// Are there macros that are programs of their own? Then: the names of their attributes, and of the helpers of their derives; those derives of the library that
     /// one of them has the name of, as bits.
-    pub procs: Phase<bool>, pub attrs: Phase<Vec<String>>, pub helpers: Phase<Vec<String>>, pub shadow: Phase<u32>,
+    pub procs: Phase<bool>, pub attrs: Phase<Vec<String>>, pub helpers: Phase<Vec<String>>, /** What attribute macros made, from .. to, of items with derives before them, and these: see `helped`. */ pub helped: std::sync::Mutex<Vec<(u32, u32, Vec<&'static Macro>)>>, pub shadow: Phase<u32>,
     /// Per symbol: 1 if some macro is imported or exported under this name.
     pub paths: VArr<u8>,
 }
 impl Shared {
+    /// The derives before the attribute macro that has made the code at `q`: their helper attributes mean the same there.
+    #[cold]
+    pub fn helped(&self, q: u32) -> Vec<&'static Macro> { self.helped.lock().unwrap().iter().find(|x| (x.0..x.1).contains(&q)).map_or(vec![], |x| x.2.clone()) }
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), entered: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), cut: Default::default(), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { covers: Phase::new(vec![]), renamed: Phase::new(vec![]), last: false.into(), entered: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), cut: Default::default(), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), passed: Default::default(), logs: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), helped: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     /// May a macro called `sym` make items?
     #[inline]
     pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }

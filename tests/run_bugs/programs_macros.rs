@@ -340,6 +340,152 @@ mod future_in_type_macro {
     }
 }
 
+mod constant_in_local_macro {
+    // The constant argument of an intrinsic, called by a macro of the fn: compiled for itself.
+    #[cfg(target_arch = "aarch64")]
+    fn quadruple() -> [i32; 4] {
+        use std::arch::aarch64::*;
+        const fn sum(a: i32, b: i32) -> i32 {
+            a + b
+        }
+        struct Four(int32x4_t);
+        unsafe fn f(x: Four, out: &mut [i32; 4]) {
+            unsafe {
+                macro_rules! shifted {
+                    ($x:tt, $n:tt) => {
+                        let a = vshlq_n_s32($x, sum(1, $n));
+                        let b = vshlq_n_s32(a, {
+                            let k = sum(0, 1);
+                            k
+                        });
+                        vst1q_s32(out.as_mut_ptr(), b);
+                    };
+                }
+                shifted!((x.0), 2);
+            }
+        }
+        let mut out = [0; 4];
+        unsafe {
+            f(Four(vdupq_n_s32(1)), &mut out);
+        }
+        out
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    fn quadruple() -> [i32; 4] {
+        [16; 4]
+    }
+    pub fn main() {
+        println!("{:?}", quadruple());
+    }
+}
+
+mod attributes_in_lists {
+    macro_rules! m {
+        ($e:expr) => {
+            #[allow(unused_parens)]
+            ($e)
+        };
+    }
+    macro_rules! t {
+        ($e:expr) => {
+            #[allow(clippy::redundant_closure_call)]
+            (stringify!($e), |x: u8| x + $e)
+        };
+    }
+    fn f(a: u8, b: u8) -> u8 {
+        a + b
+    }
+    pub fn main() {
+        let l = Box::new([m!(1), m!(2)]);
+        let l2: [(&str, fn(u8) -> u8); 2] = [t!(1), t!(2)];
+        println!("{:?} {} {:?} {}", l, f(m!(3), m!(4)), (m!(5), m!(6)), 7u8.max(m!(8)));
+        for (n, g) in l2 {
+            println!("{n} {}", g(1));
+        }
+    }
+}
+
+mod attributes_by_two_macros {
+    mod math {
+        macro_rules! math {
+            ($e:expr, $f:ident) => {
+                #[allow(clippy::redundant_closure_call)]
+                (stringify!($e), |x: u8| (|| $f(x + $e))())
+            };
+        }
+        macro_rules! f_f {
+            ($e:expr) => {
+                $crate::attributes_by_two_macros::math::math!($e, id)
+            };
+        }
+        pub(crate) use f_f;
+        pub(crate) use math;
+    }
+    fn id(x: u8) -> u8 {
+        x
+    }
+    type F = (&'static str, fn(u8) -> u8);
+    fn all() -> Box<[F]> {
+        let rename = |name, (_, f): F| (name, f);
+        Box::new([math::f_f!(1), math::f_f!(2), rename("three", math::f_f!(3)), math::f_f!(4)])
+    }
+    pub fn main() {
+        for (n, g) in all().iter() {
+            println!("{n} {}", g(1));
+        }
+    }
+}
+
+mod methods_by_two_macros {
+    mod a {
+        pub struct IA {
+            pub s: &'static str,
+            pub used: usize,
+        }
+        pub struct IC<T> {
+            pub arg: T,
+            pub s: &'static str,
+        }
+        macro_rules! pass {
+            ($macro:ident) => {
+                const _: () = {
+                    use core::ops;
+                    $macro! { fn(self, usize) { let x = self.arg; x .. x + 1 } fn(self, ops::RangeFull) { 0 .. self.s.len() } }
+                };
+            };
+        }
+        pub(super) use pass;
+        macro_rules! define { ($( fn($self:ident, $ty:ty) $block:block )*) => { $( impl IC<$ty> { pub const fn conv($self) -> IA { let range = $block; IA { s: $self.s, used: range.end - range.start } } } )* }; }
+        pass! {define}
+    }
+    mod b {
+        use super::a::{pass, IA, IC};
+        pub struct SA {
+            pub s: &'static str,
+            pub used: usize,
+            pub ins: usize,
+        }
+        pub struct SC<T> {
+            pub arg: T,
+            pub s: &'static str,
+            pub ins: &'static str,
+        }
+        macro_rules! define { ($( fn($self:ident, $ty:ty) $block:block )*) => { $( impl SC<$ty> { pub const fn conv(self) -> SA { let IA { s, used } = IC { arg: self.arg, s: self.s }.conv(); SA { s, used, ins: self.ins.len() } } } )* }; }
+        pass! {define}
+    }
+    pub fn main() {
+        let x = b::SC {
+            arg: 1usize,
+            s: "abc",
+            ins: "xy",
+        }
+        .conv();
+        println!("{} {} {}", x.s, x.used, x.ins);
+        let x = b::SC { arg: .., s: "abc", ins: "xy" }.conv();
+        println!("{} {} {}", x.s, x.used, x.ins);
+    }
+}
+
 fn main() {
     print!("patterns: ");
     patterns::main();
@@ -365,4 +511,12 @@ fn main() {
     statement_and_more::main();
     print!("future_in_type_macro: ");
     future_in_type_macro::main();
+    print!("constant_in_local_macro: ");
+    constant_in_local_macro::main();
+    print!("attributes_in_lists: ");
+    attributes_in_lists::main();
+    print!("attributes_by_two_macros: ");
+    attributes_by_two_macros::main();
+    print!("methods_by_two_macros: ");
+    methods_by_two_macros::main();
 }

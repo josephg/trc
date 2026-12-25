@@ -36,7 +36,8 @@ impl<'g> Fx<'g> {
             if w == 0 || sym as usize >= *g.nsym && g.sidew(w & !CTX) & CTX == 0 { return 0; }
             let l = self.x.def_of(w & !CTX);
             if l == GLOBAL { return 0; }
-            at = at.min(self.x.locals[l as usize].undo as usize);
+            // A constant in what the macro made is compiled for itself: it sees no variables of the fn around it.
+            if let Some(m) = self.x.locals.get(l as usize) { at = at.min(m.undo as usize); }
             w = g.sidew(w & !CTX);
             if w & CTX == 0 { w = 0; }
         }
@@ -54,7 +55,7 @@ impl<'g> Fx<'g> {
             if w == 0 { return None; }
             let l = self.x.def_of(w & !CTX);
             if l == GLOBAL { return None; }
-            n = n.min(self.x.locals[l as usize].loops as usize);
+            if let Some(m) = self.x.locals.get(l as usize) { n = n.min(m.loops as usize); }
             w = g.sidew(w & !CTX);
             if w & CTX == 0 { w = 0; }
         }
@@ -170,7 +171,8 @@ impl<'g> Fx<'g> {
         if self.rawp == q && !matches!(self.g.tok(after) & 63, k::DOT | k::LB | k::LP) && self.g.tok(after) != odd::QUEST { self.rawp = self.raw_from(s); }
         if self.gone == q { self.gone = s; }
         if self.elem1 == q { self.elem1 = s; }
-        if self.g.tok(s) & 63 == k::NTO || self.g.tok(s) == k::HASH || self.listed != 0 { let on = { self.p = q; self.listed == self.unwrapped() || self.is_element(q, after) }; self.p = s; if on { self.listed = s; } }
+        // An attribute may come of this, or of another call in it.
+        if matches!(self.g.tok(s) & 63, k::NTO | k::MACID | k::HASH) || self.g.tok(s + 1) == k::PATH || self.listed != 0 { let on = { self.p = q; self.listed == self.unwrapped() || self.is_element(q, after) }; self.p = s; if on { self.listed = s; } }
         let r = f(self);
         // `;` behind an expression is an error only in this crate: `semicolon_in_expressions_from_macros`.
         if self.p != e && !(what == "expression" && self.far_semi(q, e)) { self.err(format!("the expansion of a macro has more than one {what}")); }

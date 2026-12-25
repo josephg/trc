@@ -177,7 +177,7 @@ impl Fx<'_> {
     pub(super) fn carg_as(&mut self, want: impl FnOnce(&mut Self) -> Ty) -> Ty {
         self.cargs = true;
         if let Some((ty, _, end)) = self.bare(self.p) { self.p = end; return ty; }
-        if self.nolazy { self.deferred = true; self.p += self.eat(k::MINUS) as u32; self.p += if matches!(self.t() & 63, k::LC | k::NTO) { self.t() >> 6 } else { 0 } + 1; while self.eat(k::PATH) { self.p += 1; } return t::UNIT; }
+        if self.nolazy { self.deferred = true; self.eat(k::MINUS); self.p += if matches!(self.t() & 63, k::LC | k::NTO) { self.t() >> 6 } else { 0 } + 1; while self.eat(k::PATH) { self.p += 1; } return t::UNIT; }
         let w = want(self);
         self.carg1(w, true)
     }

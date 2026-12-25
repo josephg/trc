@@ -6,7 +6,7 @@
 //! know nothing. An image holds one crate and names the image it stands on, by path and the sum of its content, and so on down to our core; of these it
 //! has only what its crate changed there. So a compilation stands on a row of images: if its dependencies are in several rows, `stand` makes one that has
 //! them all, from the text that is in the others.
-use crate::{glob::*, lex::Syms, load::{File, Libs, PAD, X0}, mac::{self, MDef}, par, target::{self, Target}, util::*};
+use crate::{glob::*, ir::{op, Inst, Kept}, lex::{s, Syms}, load::{File, Libs, PAD, X0}, mac::{self, MDef}, par, target::{self, Target}, util::*};
 use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering::*}, sync::{Arc, Mutex}};
 
 /// Which compiler this is.
@@ -185,6 +185,9 @@ fn close(g: &G) {
     let old = |o: u32| o != 0 && o < b.objs;
     if !g.old.making { for i in 0..b.kinsts as usize { let k = g.kinsts.at(i); if k.obj >= b.objs { k.obj = 0; } } }
     for i in 0..g.consts.len() { let c = g.consts.at(i); if c.np == 0 && (g.old.making || i < b.consts as usize && old(c.obj)) { continue; } if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
+    // `const { .. }` and promoted operands come back only when the body around them is read again.
+    let forgotten = |i: &Inst| i.op == op::ACADDR && (b.consts as usize..g.consts.len()).contains(&(i.a as usize)) && matches!(g.consts[i.a as usize].name, s::UNDERSCORE | s::REF);
+    g.cbodies.lock().unwrap().retain(|_, k| !unsafe { &*(*k as *const Kept) }.insts.iter().any(forgotten));
     let gp = |t: Ty| if t == NONE || t & BASE >= LOCAL { 0 } else { g.gp.raw_get(t & BASE) & 128 };
     for t in b.tys as usize..g.tys.len() {
         let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |x, t| x | gp(*t));
