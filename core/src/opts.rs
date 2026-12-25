@@ -30,7 +30,8 @@ pub struct Opts {
     /// `-C panic=abort` was asked for: a panic ends the program with a signal, not with 101.
     pub aborts: bool,
     /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
-    pub remap: Vec<(String, String)>, /** See `tables`. */ pub symbols: bool, pub lines: bool,
+    /// A crate of others, that nobody here edits: cargo wants no lints of it.
+    pub outer: bool, pub remap: Vec<(String, String)>, /** See `tables`. */ pub symbols: bool, pub lines: bool,
     /// Files to write; none if empty.
     pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String, /** `--emit llvm-ir`: see `outputs`. */ pub ll: String,
     /// See `opt.rs`.
@@ -305,7 +306,7 @@ pub fn parse(args: &[String]) -> Opts {
         bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" | "nll" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, "trail" => crate::fx::borrowck::TRAIL, v => bad(format!("`-C borrowck={v}`: yes, no, nll, show or trail")) } },
         pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !(crate::opt::WRAP | crate::opt::SMALL) == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         symbols: tables(&l, &codegen("strip")).0, lines: tables(&l, &codegen("strip")).1 && target.unwinds(),
-        remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
+        outer: last("--cap-lints").is_some(), remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), layout, cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), dir: String::new(), ll: String::new(), about: String::new(), name,
     };
