@@ -1,6 +1,6 @@
 //! Types in structs, enums and impls that ask more of their lifetimes than is known: `&'static T` in a field, `type Of = &'a T` for any `T`. What a type asks is
 //! `Fx::implied`. In a field rustc adds what is missing by itself, but not that something lives for ever.
-use super::{lifetimes::*, regions::outlived, slots::Slots, *};
+use super::{lifetimes::*, regions::outlived, *};
 
 /// What is known where the types stand.
 struct Env { known: Vec<Vec<bool>>, types: Vec<(Ty, u32)>, bounds: Vec<Bound> }
