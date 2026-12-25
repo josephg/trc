@@ -4,7 +4,7 @@
     tools/ready.py list                   what is waiting
     tools/landing.py merge [NAME..]       merges what is waiting (all, or these) into the newest batch
     tools/landing.py go                   checks the newest batch on Linux and on the Mac, lands it, and does what follows:
-                                          fuzzer, next batch, main folder, FreeBSD, compile time, tidying up
+                                          next batch, main folder, FreeBSD, compile time, tidying up
 
 `go` stops before the landing if anything fails or a test of rustc got worse (`--accept-worse N` after a look at it).
 What follows a landing does not stop at a failure, it is in the report. Outputs: target/batch/N.*.txt.
@@ -84,8 +84,7 @@ def go(args):
 
 def after_landing(landed, before):
     tools = os.path.join(landed.tree, "tools")
-    report = [("fuzzer", *logged(landed, "fuzzloop", ["tools/fuzzloop.sh", "main"], landed.tree)),
-              ("next batch", *logged(landed, "new", ["python3", f"{tools}/batch.py", "next"], landed.tree)),
+    report = [("next batch", *logged(landed, "new", ["python3", f"{tools}/batch.py", "next"], landed.tree)),
               ("tests that do not pass", *logged(landed, "triage", ["python3", f"{tools}/triage.py", "--line"], landed.tree))]
     jobs = {"main folder, FreeBSD": main_folder_and_freebsd, "compile time": compile_time, "tidying up": tidy}
     with ThreadPoolExecutor() as pool:

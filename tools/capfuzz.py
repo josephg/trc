@@ -307,7 +307,7 @@ def program(cases):
 
 
 def execute(command, limit=20):
-    script = f'ulimit -t {limit}; ulimit -c 0; exec "$@"'
+    script = f'ulimit -t {limit}; exec "$@"'
     r = subprocess.run(["bash", "-c", script, "sh", *command], capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
     return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
 

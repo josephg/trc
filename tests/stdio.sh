@@ -3,7 +3,7 @@
 # has not ended, and what happens if nobody reads, nothing fits or the file is closed.
 . "$(dirname "$0")/../tools/rustversion.sh"
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
-ulimit -t 20 -c 0; cc=$1; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0 n=0
+ulimit -t 20; cc=$1; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0 n=0
 cat > $d/s.rs <<'X'
 struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { print!("[in]"); f.write_str("S")?; println!("[line]"); f.write_str("T\n") } }
 struct D; impl Drop for D { fn drop(&mut self) { println!("drop"); } }

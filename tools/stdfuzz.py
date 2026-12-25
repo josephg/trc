@@ -616,7 +616,6 @@ LATER = 'E0282 E0373 E0499 E0502 E0503 E0505 E0506 E0515 E0521 E0597 E0713 E0716
 
 def limits():
     resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 def run(command, directory):
