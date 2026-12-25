@@ -45,3 +45,19 @@ the wrong row.
 4. `unused_parens`, `rust_2024_prelude_collisions`, `deprecated_safe_2024`: 10 tests, each a small list or one more place.
 5. Cells in promoted temporaries of constants 3, and too deep instances 4.
 6. The rest has one or two tests for each cause. More than half of the 595 is places and words of errors, or lints that few people turn on.
+
+## Since then
+
+The tables above are of b5c5057f. Done after that:
+
+- valid81: points 1 to 4 for the most part, and of the leak check the choice between impls that `for<'a>` rules out.
+- valid82: closures whose result is only known from what is expected of the call (issue-90638, the pattern of `yoke`); imports that fail only because
+  another one does; `recursion_limit` for references, `Deref`, `concat!` and never-taken recursion; bounds that ask for ever larger types; what a
+  variable of a constant once held (E0492); `&e.await` for a `&T`; missing `unsafe` told only if all types are right.
+
+Left of point 5: recursion-issue-139659 (an opaque type that holds itself by way of a trait), infinite-instantiation-via-nested-closures (instances in a
+library that nobody calls), layout-type-err-nested-structs-114435 (only with debug info). query_depth counts how deep rustc's own queries go.
+
+To replace later: `near_fn_type` in core/src/forall.rs goes by the text, whether a `fn(` type is written in the statement before. It stands for lifetimes
+within types, which bodies do not know yet. The lifetimes of the borrow checker (branch borrowck-flow) can tell that. `names_any_fn` there, which looks for
+`for<'a> fn(` in a signature, is of the same kind.

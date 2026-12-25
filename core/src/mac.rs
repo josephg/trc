@@ -1083,7 +1083,10 @@ impl<'g> X<'g> {
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
-    fn keep(&mut self) { /* the last call may be in a macro of a library */ if self.g.mine(self.g.srcpos(self.call)) { self.base = self.pos; } }
+    fn keep(&mut self) { /* not the last call, which may be in a macro of a library */ if self.module >= *self.g.root { self.base = self.pos; } }
+    /// The same body is read again: what is known of it is by the places of tokens, so that its expansions must come to where they were.
+    #[inline]
+    pub fn again(&mut self) { self.pos = self.base; }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) { if self.g.lint.keeps() && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
@@ -1829,7 +1832,7 @@ impl X<'_> {
         let none = || if s != e { fail(s, "this macro takes no arguments"); };
         let t = match n {
             Native::Stringify => string(g.text(s, e).as_bytes()),
-            Native::Concat => { let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } string(&b) }
+            Native::Concat => { self.depth += 1; let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } self.depth -= 1; string(&b) }
             Native::ConcatBytes => {
                 if g.own(call) && !g.feature("concat_bytes") { fail(call, "use of unstable library feature `concat_bytes`"); }
                 let (mut b, mut q) = (vec![], s);
@@ -2360,7 +2363,7 @@ impl G {
         if own != NONE { own } else { p }
     }
     /// The last of the contexts in front of the expansion that the token at `q` is in.
-    fn head_of(&self, q: u32) -> Option<u32> { (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1) }
+    pub fn head_of(&self, q: u32) -> Option<u32> { (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1) }
     /// The next `=` behind `q` that is not in brackets.
     #[cold]
     pub fn skip_eq(&self, mut q: u32) -> Option<u32> {
@@ -2564,8 +2567,13 @@ impl G {
     pub fn mine(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
     /// The recursion limit of the crate whose code this thread compiles.
     pub fn limit(&self) -> u32 { let own = self.mac.limit.load(Relaxed); match crate::image::away() { 0 => own, m => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit) } }
+    /// How deep requirements and constants may be nested.
+    pub fn deep(&self) -> u32 { self.limits().clamp(128, 2000) }
     /// For what may be of this crate or of that: the larger one.
     pub fn limits(&self) -> u32 { self.limit().max(self.mac.limit.load(Relaxed)) }
+    /// For chains of instances, which may begin in a library that raises its limit: the largest one of all crates.
+    #[cold]
+    pub fn limits_all(&self) -> u32 { self.crates.iter().map(|c| c.limit).fold(self.mac.limit.load(Relaxed), u32::max) }
     /// Does the crate have feature `f`?
     pub fn feat(&self, f: u64) -> bool { self.mac.feats.load(Relaxed) & f != 0 }
     /// Now it is known.

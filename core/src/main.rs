@@ -44,6 +44,7 @@ mod objs;
 mod opt;
 mod opts;
 mod order;
+mod outlive;
 mod par;
 mod places;
 mod pm;
@@ -220,12 +221,13 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
     let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();
     if cur.count() == all.len() { return Ok((Some(cur), externs, procs)); }
     let dir = std::path::Path::new(&cur.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
-    let mut names: Vec<String> = cur.row().iter().map(|m| format!("{} {}\n", m.krate().name, m.krate().metadata)).collect();
+    let line = |c: &Crate| format!("{} {}{}\n", c.name, c.metadata, c.procs.iter().map(|x| format!(" {}", x.1)).collect::<String>());
+    let mut names: Vec<String> = cur.row().iter().map(|m| line(m.krate())).collect();
     let mut ids: std::collections::HashSet<u64> = cur.row().iter().map(|m| m.krate().id).collect();
     for (m, _) in &all {
         let c = m.krate();
         if !ids.insert(c.id) { continue; }
-        names.push(format!("{} {}\n", c.name, c.metadata));
+        names.push(line(c));
         // An older one, of crates with these names, is replaced.
         let name = format!("derust-set-{:016x}.img", image::hash(names.concat().as_bytes()));
         let good = |p: &std::path::Path| image::open(&p.to_string_lossy(), o.target).ok().filter(|x| x.krate().id == c.id && x.is_on(&cur));
@@ -492,7 +494,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             if let Some(k) = &better { depends(k.lib); if *DUMP { k.dump(g, "better"); } }
                             c.func(g, better.as_ref().unwrap_or(&b), ins.f == *g.main);
                         });
-                        let e = match e { Err(e) if ceval::ran() && !g.old.making && *g.main != u32::MAX && ins.f >= NBF && stub(g, ins, &mut c, &mut r) => { let mut e = e; g.blame(&mut e); g.unsure.lock().unwrap().push((i as u32, e)); inl = None; fx = None; Ok(()) } e => e };
+                        let e = match e { Err(e) if ceval::ran() && !g.old.making && *g.main != u32::MAX && ins.f >= NBF && stub(g, ins, &mut c, &mut r) => { let mut e = e; g.blame(&mut e); g.unsure.lock().unwrap().push((glob::RINST | i as u32, e)); inl = None; fx = None; Ok(()) } e => e };
                         if let Err(mut e) = e { r.f1 = u32::MAX; fx = None; if e.tok == 0 { e.tok = g.ftok(ins.f); } g.blame(&mut e); errs.lock().unwrap().push(e); }
                         (r.end, r.r1, r.u1, r.p1, r.fit) = (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count(), c.need());
                         out.set(i, r);
@@ -797,7 +799,8 @@ fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> 
     for (n, k) in libs { s(n); s(&k.to_string()); }
     s("");
     for (n, id) in &c.externs { s(n); s(&id.to_string()); }
-    for (n, p) in &c.procs { s(n); s(&std::fs::read(p).map_or(0, |b| image::hash(&b)).to_string()); }
+    // A set of libraries lies where other projects find it: the macros that it asks must be those of this one.
+    for (n, p) in &c.procs { s(n); s(p); s(&std::fs::read(p).map_or(0, |b| image::hash(&b)).to_string()); }
     for f in files { s(&f.path); s(&image::hash(&g.src[f.s..f.e]).to_string()); }
     image::hash(&b)
 }
@@ -1023,7 +1026,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
-        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015"; g.syms.get_mut().blocks = unsafe { toks.add(2 * lex::XMAX) };
+        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015"; g.syms.get_mut().e24 = o.edition == "2024"; g.syms.get_mut().blocks = unsafe { toks.add(2 * lex::XMAX) };
         if g.lines { g.syms.get_mut().places = (toks, util::reserve(X0 as usize * 4) as *mut u32); }
         // Before any name is seen: these have fixed numbers.
         match &base { Some(b) => b.load_syms(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))), None => g.syms.known() }
@@ -2144,11 +2147,12 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         let ty = fx.ty_unsized();
         fx.impls = 0;
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
-        if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it as usize].rlx { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
-        if ti.rlx != 0 && ti.rlx != !0 { fx.open_value(&ti, it, ty); }
+        if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it as usize].rlx && !fx.granted(g.lang[glob::La::TSIZED as usize], ty) { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
+        let own = if plain { None } else { g.wheres.lock().unwrap().last().filter(|w| (w.0, w.1) == (id as u32, it) && w.3 != 0).map(|w| (w.3, w.2.clone())) };
+        if ti.rlx != 0 && ti.rlx != !0 || own.is_some() { let (r, l) = own.unwrap_or_default(); fx.open_value(&ti, it, ty, r, &l); }
         if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) { fx.p = di(x) as u32; fx.gat_value(im, id as u32, it); fx.ty_unsized(); }
         else if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
-        if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); }
+        if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); fx.gat = 0; }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
     }
 }
@@ -2545,9 +2549,21 @@ fn discs(g: &G, a: &Adt) {
     let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
     if a.repr & attr::C != 0 && a.repr >> attr::INT != 0 && vs.iter().all(|v| v.kind == 2) { fail(attr::attr_of(g, a.tok - 1, "repr"), "conflicting representation hints"); }
     if vs.iter().all(|v| v.tok == 0) { return; }
+    if vs[0].state == 3 { return wide_discs(g, a); }
     let mut l: Vec<(i64, u32)> = vs.iter().map(|v| (v.disc, v.tok)).collect();
     l.sort_unstable();
     for w in l.windows(2) { if w[0].0 == w[1].0 { fail(a.tok - 1, format!("discriminant value `{}` assigned more than once", w[0].0)); } }
+}
+/// The same for discriminants of 128 bits, which must also differ in what tells them apart.
+#[cold]
+fn wide_discs(g: &G, a: &Adt) {
+    let mut l: Vec<(i64, i128)> = (a.variants..a.variants + a.nvariants).map(|v| (g.disc(v as usize), g.disc128(v as usize))).collect();
+    l.sort_unstable();
+    for w in l.windows(2) {
+        let d = w[0].1;
+        if d == w[1].1 { let d = if a.repr >> attr::INT == t::U128 { (d as u128).to_string() } else { d.to_string() }; fail(a.tok - 1, format!("discriminant value `{d}` assigned more than once")); }
+        if w[0].0 == w[1].0 { fail(a.tok - 1, "unsupported: these discriminants of 128 bits, two of which look the same to us"); }
+    }
 }
 
 /// Resolves impl headers, field types, discriminants, signatures and constants.
@@ -2652,6 +2668,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut flats = std::mem::take(&mut *g.flats.lock().unwrap());
     flats.sort_by_key(|x| x.0);
     for (q, b) in flats { fx.reset(); let a = fx.nz(b.args); if !g.holds(b.tr, a, 0) { fail(q, if b.tr & BIND != 0 { "type mismatch resolving an associated type in a bound".into() } else { g.unmet(b.tr, a) }); } }
+    if !inside() && *g.main != NONE && g.mac.limit.load(Relaxed) == 0 { fail(0, "queries overflow the depth limit!"); }
     if *g.procmac { macro_crate(g, &mut fx); }
     let mut nostd = false;
     if *g.procmac && !*g.testing {

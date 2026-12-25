@@ -20,7 +20,7 @@ lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints 
     unused_variables WARN true unused_unsafe WARN true unused_mut WARN true unreachable_code WARN true unused_must_use WARN true unreachable_patterns WARN true unused_imports WARN true dead_code WARN true dead_code_pub_in_binary ALLOW false
     arithmetic_overflow DENY false overflowing_literals DENY false unconditional_panic DENY false deref_nullptr DENY false mutable_transmutes DENY false
     undropped_manually_drops DENY false enum_intrinsics_non_enums DENY false let_underscore_lock DENY false invalid_reference_casting DENY false invalid_null_arguments DENY false dangerous_implicit_autorefs DENY false static_mut_refs DENY false
-    no_mangle_const_items DENY false aligned_fields_in_packed DENY false ambiguous_associated_items DENY false bindings_with_variant_name DENY false invalid_atomic_ordering DENY false macro_expanded_macro_exports_accessed_by_absolute_paths DENY false text_direction_codepoint_in_literal DENY false text_direction_codepoint_in_comment DENY false
+    no_mangle_const_items DENY false ill_formed_attribute_input DENY false aligned_fields_in_packed DENY false ambiguous_associated_items DENY false bindings_with_variant_name DENY false invalid_atomic_ordering DENY false macro_expanded_macro_exports_accessed_by_absolute_paths DENY false text_direction_codepoint_in_literal DENY false text_direction_codepoint_in_comment DENY false
     path_statements WARN true unused_comparisons WARN false unnameable_test_items WARN false
     unused_lifetimes ALLOW false single_use_lifetimes ALLOW false keyword_idents_2018 ALLOW false keyword_idents_2024 ALLOW false absolute_paths_not_starting_with_crate ALLOW false unused_attributes WARN true unused_macros WARN true improper_ctypes WARN false improper_ctypes_definitions WARN false
     dropping_references WARN false dropping_copy_types WARN false forgetting_references WARN false forgetting_copy_types WARN false for_loops_over_fallibles WARN false map_unit_fn WARN true unused_allocation WARN true
@@ -31,7 +31,7 @@ lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints 
     let_underscore_drop ALLOW false unused_macro_rules ALLOW false missing_abi WARN false missing_unsafe_on_extern ALLOW false unsafe_attr_outside_unsafe ALLOW false
     meta_variable_misuse ALLOW false invalid_doc_attributes WARN false dangling_pointers_from_temporaries WARN false drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false }
 /// Other names that rustc knows.
-const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_labels default_overrides_default_fields duplicate_features duplicate_tools explicit_builtin_cfgs_in_flags ill_formed_attribute_input incomplete_include ineffective_unstable_reexports ineffective_unstable_trait_impl invalid_from_utf8_unchecked invalid_macro_export_arguments invalid_runtime_symbol_definitions invalid_type_param_default legacy_derive_helpers long_running_const_eval  named_asm_labels never_type_fallback_flowing_into_unsafe no_link_attributes out_of_scope_macro_calls patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate semicolon_in_expressions_from_macros uninhabited_static unknown_crate_types unstable_imports useless_deprecated varargs_without_pattern x86_softfloat_sse \
+const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_labels default_overrides_default_fields duplicate_features duplicate_tools explicit_builtin_cfgs_in_flags incomplete_include ineffective_unstable_reexports ineffective_unstable_trait_impl invalid_from_utf8_unchecked invalid_macro_export_arguments invalid_runtime_symbol_definitions invalid_type_param_default legacy_derive_helpers long_running_const_eval  named_asm_labels never_type_fallback_flowing_into_unsafe no_link_attributes out_of_scope_macro_calls patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate semicolon_in_expressions_from_macros uninhabited_static unknown_crate_types unstable_imports useless_deprecated varargs_without_pattern x86_softfloat_sse \
 ambiguous_glob_imported_traits ambiguous_glob_reexports ambiguous_import_visibilities ambiguous_panic_imports anonymous_parameters array_into_iter asm_sub_register async_fn_in_trait bad_asm_style bare_trait_objects boxed_slice_into_iter break_with_label_and_loop clashing_extern_declarations confusable_idents const_evaluatable_unchecked const_item_interior_mutations const_item_mutation dangling_pointers_from_locals dangling_pointers_from_temporaries deprecated deprecated_where_clause_location double_negations drop_bounds dropping_copy_types dropping_references duplicate_macro_attributes dyn_drop ellipsis_inclusive_range_patterns exported_private_dependencies float_literal_f32_fallback for_loops_over_fallibles forbidden_lint_groups forgetting_copy_types forgetting_references function_casts_as_integer function_item_references hidden_glob_reexports incomplete_features inline_no_sanitize integer_to_ptr_transmutes internal_eq_trait_method_impls internal_features invalid_doc_attributes invalid_from_utf8 invalid_value irrefutable_let_patterns large_assignments late_bound_lifetime_arguments linker_messages map_unit_fn mismatched_lifetime_syntaxes missing_abi mixed_script_confusables named_arguments_used_positionally non_contiguous_range_endpoints non_local_definitions noop_method_call opaque_hidden_inferred_bound overlapping_range_endpoints path_statements private_bounds private_interfaces ptr_to_integer_transmute_in_consts refining_impl_trait_internal refining_impl_trait_reachable repeated_reprs self_constructor_from_outer_item semicolon_in_expressions_from_non_local_macros special_module_name stable_features suspicious_double_ref_op tail_call_track_caller tyvar_behind_raw_pointer uncommon_codepoints unconditional_recursion uncovered_param_in_projection unexpected_cfgs unfulfilled_lint_expectations unknown_diagnostic_attributes malformed_diagnostic_attributes malformed_diagnostic_format_literals misplaced_diagnostic_attributes unnecessary_transmutes unreachable_patterns unstable_name_collisions unstable_syntax_pre_expansion unsupported_calling_conventions unused_assignments unused_associated_type_bounds unused_doc_comments unused_features unused_labels unused_must_use unused_visibilities \
 ambiguous_negative_literals closure_returning_async_block deprecated_in_future deprecated_llvm_intrinsic deprecated_safe_2024 deref_into_dyn_supertrait edition_2024_expr_fragment_specifier elided_lifetimes_in_paths explicit_outlives_requirements ffi_unwind_calls if_let_rescope impl_trait_overcaptures impl_trait_redundant_captures implicit_provenance_casts let_underscore_drop linker_info macro_use_extern_crate meta_variable_misuse missing_copy_implementations missing_docs missing_unsafe_on_extern multiple_supertrait_upcastable must_not_suspend non_ascii_idents non_exhaustive_omitted_patterns redundant_imports redundant_lifetimes resolving_to_items_shadowing_supertrait_items rust_2021_incompatible_closure_captures rust_2021_incompatible_or_patterns rust_2021_prefixes_incompatible_syntax rust_2021_prelude_collisions rust_2024_guarded_string_incompatible_syntax rust_2024_incompatible_pat rust_2024_prelude_collisions shadowing_supertrait_items tail_expr_drop_order trivial_casts trivial_numeric_casts unit_bindings unnameable_types unqualified_local_imports unreachable_pub unsafe_attr_outside_unsafe unsafe_op_in_unsafe_fn unused_crate_dependencies unused_extern_crates unused_macro_rules unused_qualifications unused_results \
 unused_braces unused_allocation non_shorthand_field_patterns no_mangle_generic_items improper_gpu_kernel_arg variant_size_differences unstable_features ungated_async_fn_track_caller invalid_nan_comparisons ambiguous_wide_pointer_comparisons unpredictable_function_pointer_comparisons unused_import_braces non_fmt_panics missing_debug_implementations todo_lint rust_2018_idioms rust_2018_compatibility rust_2021_compatibility rust_2024_compatibility future_incompatible let_underscore keyword_idents refining_impl_trait deprecated_safe unknown_or_malformed_diagnostic_attributes nonstandard_style bad_style unused warnings \
@@ -104,7 +104,8 @@ impl Facts {
     /// The variable with number `i` begins. If its name `sym` is not the last, the program does not name it.
     pub fn var(&mut self, i: usize, sym: u32) { if self.names.len() <= i { self.names.resize(i + 1, 0); } let (q, n) = std::mem::take(&mut self.last); self.names[i] = if n == sym { q } else { 0 }; if self.names[i] != 0 { self.vars.entry(q).or_insert(0); } }
     /// Variable `i` is named at `q`.
-    pub fn used(&mut self, g: &G, i: usize, q: u32) {
+    /// `owner`: it is no reference or pointer, so what `*` finds is a part of it.
+    pub fn used(&mut self, g: &G, i: usize, q: u32, owner: bool) {
         let Some(n) = self.names.get(i).filter(|n| **n != 0) else { return };
         let prev = |mut p: u32| { p -= 1; while g.tok(p) & 63 == k::NTO { p -= 1; } g.tok(p) };
         let mut z = q + 1;
@@ -113,7 +114,7 @@ impl Facts {
         let to = next & 63 == k::EQ && matches!(prev(q) & 63, k::SEMI | k::LC | k::RC | k::FATARROW);
         // Which method takes `&mut self` is not looked at.
         // Nor whether what is called is `FnMut`.
-        let changed = matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP) || prev(q) == kw(s::MUT) || matches!(prev(q) & 63, k::LP) || written_to(g, q) || lent(g, q) || g.tok(q) == kw(s::SELF);
+        let changed = matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP) || prev(q) == kw(s::MUT) || matches!(prev(q) & 63, k::LP) || written_to(g, q) || lent(g, q) || owner && g.tok(q - 1) == k::STAR && starred(g, q) || g.tok(q) == kw(s::SELF);
         *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ } | if changed { CHANGED } else { 0 };
     }
     /// An `unsafe` block at `q` begins. Returns what is around it.
@@ -269,6 +270,8 @@ pub fn start(g: &'static G, lib: bool) {
         if *lvl != ALLOW && among(REMOVED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, format!("lint `{n}` has been removed"))); }
         if *lvl != ALLOW && among(RENAMED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, format!("lint `{n}` has been renamed"))); }
     }
+    // Of a crate that cargo has from elsewhere only what is forced can be told.
+    if said.cap == ALLOW { lint.want &= lint.forced; lint.on = lint.want != 0; return; }
     if !said.levels.iter().any(|x| x.0 >= WARN) && SEEN.load(Relaxed) == 0 && !said.all { return; }
     if said.all { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { lint.want |= 1u128 << i; } } }
     lint.looked = true;
@@ -300,7 +303,7 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
 /// `skip_angles`, for tokens that macros have made: there may be a piece that was given up half way, and it is no error.
 pub fn angles(g: &G, q: u32) -> u32 { guard(|| g.skip_angles(q)).unwrap_or(q + 1) }
 /// Is there one of the pairs at `q` that an expansion begins with, see `X::begin`? They are no tokens.
-fn context(g: &G, q: u32) -> bool { q >= X0 && g.tok(q + 1) & 63 == 63 }
+pub fn context(g: &G, q: u32) -> bool { q >= X0 && g.tok(q + 1) & 63 == 63 }
 /// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out all of it?
 pub fn hollow(g: &G, q: u32) -> bool { g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && guard(|| crate::collect::hollow(g, q)).unwrap_or(false) }
 /// If the attributes at `q` cut out what is behind them: where that ends. Not only in bodies.
@@ -362,12 +365,13 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
                     let mut z = q;
                     while g.tok(z) == k::HASH && g.tok(z + 1) & 63 == k::LB { z = close(g, z + 1) + 1; }
                     let mut e = 0;
-                    while q < z { let c = close(g, q + 1); let n = l.len(); let _ = guard(|| attr(g, q + 2, c, &mut l)); if l.len() > n { if e == 0 { e = extent(g, z, up.last().unwrap().1); } for r in &mut l[n..] { (r.a, r.b) = (q, e); } } q = c + 1; }
+                    let known = !up[1..].iter().any(|x| g.tok(x.0 - 1) == k::BANG && g.tok(x.0 - 2) & 63 == k::MACID);
+                    while q < z { let c = close(g, q + 1); let n = l.len(); let _ = guard(|| attr(g, q + 2, c, known, &mut l)); if l.len() > n { if e == 0 { e = extent(g, z, up.last().unwrap().1); } for r in &mut l[n..] { (r.a, r.b) = (q, e); } } q = c + 1; }
                     continue;
                 }
                 k::HASH if g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB => {
                     let (c, n) = (close(g, q + 2), l.len());
-                    let _ = guard(|| attr(g, q + 3, c, &mut l));
+                    let _ = guard(|| attr(g, q + 3, c, true, &mut l));
                     let x = *up.last().unwrap();
                     let from = if x.0 == a { a } else { head(g, x.0) };
                     for r in &mut l[n..] { (r.a, r.b) = (from, x.1); }
@@ -381,9 +385,9 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
     }
     l
 }
-/// The levels in the attribute at `p..end`.
-fn attr(g: &G, p: u32, end: u32, l: &mut Vec<Rule>) {
-    if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) { return crate::collect::each_cfg_attr(g, p, |a, e| attr(g, a, e, l)); }
+/// The levels in the attribute at `p..end`. Not in the arguments of a macro, `known`, it must name lints that there are.
+fn attr(g: &G, p: u32, end: u32, known: bool, l: &mut Vec<Rule>) {
+    if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) { return crate::collect::each_cfg_attr(g, p, |a, e| attr(g, a, e, known, l)); }
     if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) & 63 != k::LP { return; }
     let lvl = match g.name(g.tok(p) >> 6) { "allow" | "expect" => ALLOW, "warn" => WARN, "deny" => DENY, "forbid" => FORBID, _ => return };
     let mut q = p + 2;
@@ -394,7 +398,7 @@ fn attr(g: &G, p: u32, end: u32, l: &mut Vec<Rule>) {
             let m = members(n); let one = m.len() == 1 && NAMES[m[0] as usize].0 == n;
             l.extend(m.iter().map(|x| Rule { a: 0, b: 0, lint: *x, lvl: if one { lvl } else { lvl.min(DENY) } }));
             let say = |l, m| g.lint.get_mut().found.get_mut().unwrap().push((q, l, m));
-            if q >= X0 {} else if among(RENAMED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been renamed")) } else if among(REMOVED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been removed")) }
+            if q >= X0 || !known {} else if among(RENAMED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been renamed")) } else if among(REMOVED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been removed")) }
             else if !NAMES.iter().any(|x| x.0 == n) && !among(OTHERS, n) { say(l::unknown_lints, format!("unknown lint: `{n}`")) }
         }
         while q < end - 1 && g.tok(q) != k::COMMA { q += 1; }
@@ -427,7 +431,13 @@ impl G {
             for x in rules { if x.lint == l && x.a <= q && q < x.b { if x.a >= a { (a, near) = (x.a, x.lvl); } if x.lvl == FORBID { hard = FORBID; } } }
             if r == 0 { r = near; }
             // To the call that made it, or the `mod` that names the file.
-            if q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; continue; }
+            // What counts is what it is within, not who wrote it: another macro may pass it on.
+            if q >= X0 {
+                let call = self.head_of(q).map_or(0, |h| self.tok(h));
+                let w = self.sidew(q);
+                q = if call != 0 && call < q { call } else if w & CTX == 0 { w } else { self.tok(w & !CTX) };
+                continue;
+            }
             let Some(c) = self.cut(q) else { break };
             q = if c.file.at != 0 { c.file.at } else { c.file.by };
             if q == 0 { break; }
@@ -449,7 +459,9 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     if !lint.on { rules.extend(levels(g, false)); }
     rules.extend(levels(g, true));
     if lint.on { asked(g, &rules, &mut found); }
-    found.retain(|x| (lint.wants(x.1) || NAMES[x.1 as usize].1 == DENY) && (x.0 == 0 || g.mine(x.0) && !g.by_program(x.0) && g.mine(g.written(x.0)) && !crate::mac::in_prelude(g.written(x.0))));
+    // Mostly not what a macro of another crate writes; `deprecated` counts there, too.
+    let ours = |q: u32, l: u8| g.mine(q) && !crate::mac::in_prelude(g.written(q)) && (l == l::deprecated || !g.by_program(q) && g.mine(g.written(q)));
+    found.retain(|x| (lint.wants(x.1) || NAMES[x.1 as usize].1 == DENY) && (x.0 == 0 || ours(x.0, x.1)));
     found.sort_by_key(|x| (g.order(g.srcpos(x.0)), x.0, x.1));
     // What a macro made several times is said once.
     found.dedup_by(|x, y| x.1 == y.1 && g.srcpos(x.0) == g.srcpos(y.0) && x.2 == y.2);
@@ -661,6 +673,12 @@ fn lent(g: &G, q: u32) -> bool {
     while a > 0 && g.tok(a) != kw(s::LET) && !matches!(g.tok(a) & 63, k::SEMI | k::EOF) { a -= 1; }
     borrows(a, q)
 }
+/// Is what `*` finds in the variable at `q` borrowed for a change, or `(*x)` followed by a method or an assignment?
+fn starred(g: &G, q: u32) -> bool {
+    let mut p = q - 1;
+    while g.tok(p) == k::STAR { p -= 1; }
+    g.tok(p) == kw(s::MUT) || g.tok(p) & 63 == k::LP && g.tok(q + 1) & 63 == k::RP && matches!(g.tok(q + 2) & 63, k::EQ..=k::OREQ | k::DOT | k::LB) || lent(g, p + 1)
+}
 /// Is the variable at `q` an operand of `asm!` that is written, or one of several that are assigned: `(a, b) = ..`?
 fn written_to(g: &G, q: u32) -> bool {
     if g.tok(q - 1) & 63 == k::RP { let w = g.tok(open(g, q - 1) - 1); if w & 63 == k::IDENT && matches!(g.name(w >> 6), "out" | "lateout" | "inout" | "inlateout") { return true; } }
@@ -691,16 +709,19 @@ pub fn open(g: &G, mut q: u32) -> u32 {
     loop { match g.tok(q) & 63 { k::RP | k::RB | k::RC => d += 1, k::LP | k::LB | k::LC => { d -= 1; if d == 0 { return q; } } k::EOF => return q, _ => {} } q -= 1; }
 }
 /// The expression at `a..=z` only computes something.
-fn operation(g: &G, a: u32, z: u32) -> Option<&'static str> {
+fn operation(g: &G, mut a: u32, z: u32) -> Option<&'static str> {
+    while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB { a = close(g, a + 1) + 1; }
     let t = g.tok(a);
     if t & 63 == k::KW && t >> 6 != s::SELF && t >> 6 != s::TRUE && t >> 6 != s::FALSE { return None; }
     let (mut q, mut due, mut r) = (a, true, None);
-    let unary = match t & 63 { k::AND | k::ANDAND => Some("borrow"), k::BANG | k::MINUS => Some("unary operation"), _ => None };
+    let mut unary = match t & 63 { k::AND | k::ANDAND => Some("borrow"), k::BANG | k::MINUS => Some("unary operation"), _ => None };
     while q <= z {
         let t = g.tok(q);
         match t & 63 {
             k::EQ..=k::OREQ => return None,
             k::KW if matches!(t >> 6, s::RETURN | s::BREAK | s::MOVE) && r.is_none() => return None,
+            // A cast is not looked at.
+            k::KW if t >> 6 == s::AS => { unary = None; due = true; q += 1; continue; }
             k::OR | k::OROR if due => return None,
             k::LT if due => { q = angles(g, q); due = false; continue; }
             k::ANDAND | k::OROR if !due => r = Some("logical operation"),
@@ -801,6 +822,7 @@ impl Text {
                     if t & 63 == k::LC && (body || !matches!(what, In::Else | In::Extern) && me != In::Enum) { (body, item) = (false, close(g, q)); }
                     if what != In::Else { (mangle, reprc) = (false, false); }
                 }
+                k::SEMI if g.tok(up.last().map_or(q, |x| x.0)) & 63 == k::RB => {}
                 k::SEMI => { body = false; if q < X0 && (n == k::SEMI || g.tok(q - 1) & 63 == k::LC || q == item + 1) { self.say(if n == k::SEMI { q + 1 } else { q }, l::redundant_semicolons, "unnecessary trailing semicolon".into()); while g.tok(q + 1) == k::SEMI { q += 1; } } (mangle, reprc, next) = (false, false, In::Else); }
                 k::IDENT if me == In::Enum => {
                     let mut p = q - 1;
@@ -831,7 +853,7 @@ impl Text {
                     s::CONST if n & 63 == k::IDENT && matches!(g.tok(q + 2), k::COLON) => { if me != In::ImplOf { self.case(q + 1, l::non_upper_case_globals, if me == In::Else { "constant" } else { "associated constant" }); } q += 1; }
                     s::STATIC if n & 63 == k::IDENT || n == kw(s::MUT) && g.tok(q + 2) & 63 == k::IDENT => { q += 1 + (n == kw(s::MUT)) as u32; if !mangle && me != In::Extern { self.case(q, l::non_upper_case_globals, "static variable"); } mangle = false; }
                     s::EXTERN if n & 63 == k::LC || n & 63 == k::STR && g.tok(q + 2) & 63 == k::LC => { if g.tok(q - 1) == kw(s::UNSAFE) { self.say(q - 1, l::unsafe_code, "usage of an `unsafe extern` block".into()); } next = In::Extern; }
-                    s::IMPL if g.item_at(q) && matches!(g.tok(q - 1) & 63, k::RC | k::SEMI | k::LC | k::RB | k::EOF | k::GAP) || t >> 6 == s::IMPL && g.tok(q - 1) == kw(s::UNSAFE) || q == a => {
+                    s::IMPL if g.item_at(q) && matches!(g.tok(q - 1) & 63, k::RC | k::SEMI | k::LC | k::RB | k::EOF | k::GAP | 63) || t >> 6 == s::IMPL && g.tok(q - 1) == kw(s::UNSAFE) || q == a => {
                         if g.tok(q - 1) == kw(s::UNSAFE) { self.say(q - 1, l::unsafe_code, "implementation of an `unsafe` trait".into()); }
                         self.generics(q + 1);
                         let mut p = if n == k::LT { angles(g, q + 1) } else { q + 1 };

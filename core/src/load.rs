@@ -130,6 +130,8 @@ fn head(g: &G, s: usize, e: usize) -> (usize, usize) {
     let mut p = s + 2;
     loop {
         if t[p].is_ascii_whitespace() { p += 1; }
+        // One that documents something is a token.
+        else if matches!(&t[p..p + 3], b"//!" | b"/*!") || matches!(&t[p..p + 3], b"///" | b"/**") && !matches!(t[p + 3], b'/' | b'*') { break; }
         else if t[p..].starts_with(b"//") { while p < e && t[p] != b'\n' { p += 1; } }
         else if t[p..].starts_with(b"/*") { let mut d = 0; loop { if p >= e { break; } if t[p..].starts_with(b"/*") { d += 1; p += 2; } else if t[p..].starts_with(b"*/") { d -= 1; p += 2; if d == 0 { break; } } else { p += 1; } } }
         else { break; }
