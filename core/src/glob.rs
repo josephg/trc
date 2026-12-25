@@ -1570,6 +1570,10 @@ impl G {
     pub fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
         self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
     }
+    /// Is there an associated type of an associated type in `t`, and so on, more than `n` times?
+    pub fn nested(&self, t: Ty, n: u32) -> bool {
+        self.hasj(t) && match self.tys[(t & BASE) as usize] { Tk::Proj(_, e) => n == 0 || self.nested(e, n - 1), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => self.nested(e, n), Tk::Tuple(a, l) | Tk::App(_, a, l) => self.tylist.slice(a as usize, l as usize).iter().any(|e| self.nested(*e, n)), _ => false }
+    }
     /// Is every parameter of an impl settled by its header `args`, or by what its bounds say about those that are?
     pub fn settled(&self, args: Ty, np: u32, l: &[Bound]) -> bool {
         let mut k: Vec<bool> = (0..np).map(|i| self.occurs(args, i)).collect();
@@ -1933,7 +1937,9 @@ impl G {
     #[inline]
     fn fit(&self, im: &TImpl, args: Ty, depth: u32) -> Option<Vec<Ty>> {
         let mut b = vec![NONE; im.np as usize];
-        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[])) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1))).then_some(b)
+        // An associated type, also one in the header, is there only if the other bounds hold.
+        let holds = |b: &[Ty], assoc: bool| self.bounds.slice(im.b0 as usize, im.nb as usize).iter().filter(|x| self.hasj(x.args) == assoc).all(|x| self.holds(x.tr, self.subst(x.args, b), depth + 1));
+        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[])) && (!self.hasj(im.args) || holds(&b, false) && (!self.nested(im.args, 1) || holds(&b, true)) && self.subst(im.args, &b) == args) && holds(&b, false) && holds(&b, true)).then_some(b)
     }
     /// Does impl `c` specialize impl `p` (numbers + 1)?
     #[cold]

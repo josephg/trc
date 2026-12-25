@@ -450,6 +450,9 @@ pub const OPQ: u32 = BIND | 1 << 29;
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
 const FUEL: u32 = 20000;
+/// Of associated types of more associated types than this no bounds are known. With `trait Native { type Ty: Num; }` and `trait Num { type Native: Native; }`
+/// those of each name two more, without end.
+const DEEP: u32 = 8;
 /// See `spell`.
 const PARAMS: u32 = 1 << 31;
 pub fn prec(t: u32) -> u8 { PREC[t as usize] }
@@ -1350,7 +1353,7 @@ impl<'g> Fx<'g> {
         let (whole, tr) = (a, self.g.atys[it as usize].tr);
         let a = self.own_split(it, a).0;
         // A bound that never holds may say so where it names a lifetime.
-        if a & LOCAL == 0 && (self.env.iter().any(|b| b.tr == tr && b.args == a) || self.granted(tr, a)) { return self.g.intern(Tk::Proj(it, whole)); }
+        if a & LOCAL == 0 && (self.env.iter().any(|b| b.tr == tr && b.args == a) || self.granted(tr, a) || self.g.nested(a, DEEP)) { return self.g.intern(Tk::Proj(it, whole)); }
         self.unproved(tr, a, tk)
     }
     /// `T: Shl<i32, Output = T> + Shl<u32, Output = T>`: the result of an operator with a literal on the right is known before the type of that is.
@@ -1562,7 +1565,7 @@ impl<'g> Fx<'g> {
     fn opaque(&mut self, it: u32, a: Ty) -> Ty {
         let g = self.g;
         let t = g.intern(Tk::Proj(it, a));
-        if !self.seenp.contains(&t) {
+        if !self.seenp.contains(&t) && !g.nested(t, DEEP) {
             self.seenp.push(t);
             let x = &g.atys[it as usize];
             let (a, o) = g.own_split(it, a);
