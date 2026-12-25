@@ -1062,6 +1062,9 @@ impl<'g> X<'g> {
     #[cold]
     #[inline(never)]
     fn keep(&mut self) { /* the last call may be in a macro of a library */ if self.g.mine(self.g.srcpos(self.call)) { self.base = self.pos; } }
+    /// The same body is read again: what is known of it is by the places of tokens, so that its expansions must come to where they were.
+    #[inline]
+    pub fn again(&mut self) { self.pos = self.base; }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) { if self.g.lint.keeps() && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
@@ -2110,8 +2113,10 @@ pub fn in_prelude(q: u32) -> bool { (X0 - PTOKS as u32..X0).contains(&q) }
 // The word where `G::around` was last.
 thread_local! { static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl G {
-    /// The macro `sym` that module `m` has without a `use`: of the prelude or built in.
+    /// The macro `sym` that module `m` has without a `use`: by `#[macro_use]`, of the prelude or built in.
     fn global_mac(&self, m: u32, sym: u32) -> Def {
+        let x = if *self.mac.uses { self.names.get(self.crate_of(m), EXT | MACSYM | sym).ty } else { 0 };
+        if x != 0 { return x; }
         let p = self.prel_in(m);
         let x = if p != 0 && p != NONE { self.lookup(p, MACSYM | sym, 0) } else { 0 };
         if x != 0 { x } else { self.names.get(CORE, MACSYM | sym).ty }
@@ -2311,7 +2316,7 @@ impl G {
         if own != NONE { own } else { p }
     }
     /// The last of the contexts in front of the expansion that the token at `q` is in.
-    fn head_of(&self, q: u32) -> Option<u32> { (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1) }
+    pub fn head_of(&self, q: u32) -> Option<u32> { (X0..q).rev().find(|h| self.tok(*h) & 63 == 63).map(|h| h - 1) }
     /// The next `=` behind `q` that is not in brackets.
     #[cold]
     pub fn skip_eq(&self, mut q: u32) -> Option<u32> {
@@ -2666,14 +2671,14 @@ fn imports_of(g: &G, prel: bool) -> bool {
     for i in 0..g.imports.len() {
         let im = &g.imports[i];
         let (sym, tk) = (im.sym, im.tok);
-        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && (im.up != 0 || im.name == sym) { continue; }
+        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && im.up != 0 { continue; }
         let (mut v, mut new) = (0, false);
         let x = if im.up == 0 {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
             new = x != 0;
             if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok }).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
             // One that every module has.
-            if x == 0 && prel && g.root15(im.module).is_none() && macs.paths.raw_get(sym) != 0 && !g.in_core(im.module) && !g.bare(im.module) && g.lexical(im.module, MACSYM | sym, 0) == 0 { x = g.global_mac(im.module, sym); if x != 0 { (v, new) = (0, true); } }
+            if x == 0 && prel && g.root15(im.module).is_none() && macs.paths.raw_get(sym) != 0 && !g.in_core(im.module) && !g.bare(im.module) && g.lexical(im.module, MACSYM | sym, 0) == 0 { x = g.global_mac(im.module, sym); if x != 0 { (v, new) = (if *macs.uses && x == g.names.get(g.crate_of(im.module), EXT | MACSYM | sym).ty { *g.root } else { 0 }, true); } }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
