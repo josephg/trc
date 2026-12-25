@@ -71,6 +71,8 @@ pub mod trail;
 mod graph;
 #[path = "loans.rs"]
 pub mod loans;
+#[path = "short.rs"]
+pub mod short;
 #[path = "dropck.rs"]
 mod dropck;
 #[path = "blame.rs"]

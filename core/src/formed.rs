@@ -1,17 +1,32 @@
 //! Types in structs, enums and impls that ask more of their lifetimes than is known: `&'static T` in a field, `type Of = &'a T` for any `T`. What a type asks is
 //! `Fx::implied`. In a field rustc adds what is missing by itself, but not that something lives for ever.
 use super::{lifetimes::*, regions::outlived, *};
+use std::sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Mutex};
 
 /// What is known where the types stand.
 struct Env { known: Vec<Vec<bool>>, types: Vec<(Ty, u32)>, bounds: Vec<Bound> }
 
-/// All errors in the items of the crate.
-pub fn check(g: &G, fx: &mut Fx) -> Vec<CompileError> {
-    let mut l = vec![];
-    for a in g.base.adts as usize..g.adts.len() { l.extend(fx.formed_adt(a as u32)); }
-    for i in g.base.timpls as usize..g.timpls.len() { l.extend(fx.formed_impl(i)); }
-    l.into_iter().map(|(tok, msg)| CompileError { tok, msg, at: None }).collect()
+/// The items of the crate, for all threads that have no more bodies to check. They are few and quick, but one after the other behind the bodies all threads waited for them.
+pub struct Items { next: AtomicUsize, errs: Mutex<Vec<CompileError>> }
+impl Items {
+    pub const fn new() -> Self { Items { next: AtomicUsize::new(0), errs: Mutex::new(vec![]) } }
+    /// Looks at items until there are none left. `fx` knows the fields that its bodies have asked for.
+    pub fn check(&self, g: &G, fx: &mut Fx) {
+        let (adts, impls) = (g.adts.len() - g.base.adts as usize, g.timpls.len() - g.base.timpls as usize);
+        loop {
+            let from = self.next.fetch_add(FEW, Relaxed);
+            if from >= adts + impls { return; }
+            for i in from..(from + FEW).min(adts + impls) {
+                let l = fx.read(|fx| { fx.reset(); if i < adts { fx.formed_adt(g.base.adts + i as u32) } else { fx.formed_impl(g.base.timpls as usize + i - adts) } });
+                let l = l.unwrap_or_default();
+                if !l.is_empty() { self.errs.lock().unwrap().extend(l.into_iter().map(|(tok, msg)| CompileError { tok, msg, at: None })); }
+            }
+        }
+    }
+    pub fn errors(self) -> Vec<CompileError> { self.errs.into_inner().unwrap() }
 }
+/// So many items a thread takes at once.
+const FEW: usize = 16;
 
 impl Fx<'_> {
     fn formed_adt(&mut self, id: u32) -> Vec<(u32, String)> {

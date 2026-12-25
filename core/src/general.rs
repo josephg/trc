@@ -13,11 +13,38 @@ const DEEP: u32 = 6;
 
 fn bound(x: u32) -> bool { x > BOUND && x != UNKNOWN }
 
+impl Fx<'_> {
+    /// Does some bound of the fn `f` bind lifetimes, or does a trait in it?
+    pub(super) fn asks_any(&mut self, f: u32) -> bool {
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        if fun.nb == 0 { return false; }
+        let l = &mut self.tl.known.ranks;
+        if l.len() <= f as usize { l.resize(g.fns.len().max(f as usize + 1), 0); }
+        if l[f as usize] != 0 { return l[f as usize] == 2; }
+        let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
+        let some = |b: &&Bound| b.tr & BIND == 0 && !(FNONCE..=FN).contains(&b.tr);
+        let takes = |b: &Bound| g.traits[b.tr as usize].np > 1 || g.traits[b.tr as usize].lt != 0;
+        let r = bounds.iter().filter(some).any(|b| self.binds_lives(g.traits[b.tr as usize].tok))
+            || bounds.iter().filter(some).any(takes) && [fun.gt & !GC, fun.sig, if fun.imp != 0 { g.impl_at(fun.imp as usize - 1).ty_tok } else { 0 }].into_iter().any(|q| q != 0 && self.binds_lives(q));
+        self.tl.known.ranks[f as usize] = 1 + r as u8;
+        r
+    }
+    /// Is there a `for<..>` from token `q` up to the body?
+    fn binds_lives(&self, mut q: u32) -> bool {
+        loop {
+            match self.g.tok(q) {
+                t if matches!(t & 63, k::LC | k::SEMI | k::EOF) => return false,
+                t if t == kw(s::FOR) && self.g.tok(q + 1) == k::LT => return true,
+                _ => q += 1,
+            }
+        }
+    }
+}
 impl Maker<'_, '_> {
     /// Fn `f` is called at `tk`, with `args` for its parameters: does what is there fulfil its bounds, whatever the lifetimes are that they bind?
     pub(super) fn general(&mut self, s: &mut Lives, here: &Sig, f: u32, sig: &Sig, own: &[u32], parts: &[&[u32]], args: &[Ty], tk: u32) {
-        let alone = |me: &Self| !s.clos.is_empty() && me.fx.tl.asked.iter().any(|x| x.2 == ALONE);
-        if !self.asks_any(f) && !alone(self) { return; }
+        if !self.asks_any(f) && (s.clos.is_empty() || !s.alone) { return; }
         let fun = &self.g.fns[f as usize];
         self.fulfilled(s, here, self.g.bounds.slice(fun.b0 as usize, fun.nb as usize), &sig.asks, own, parts, args, tk, 0);
     }
@@ -79,39 +106,14 @@ impl Maker<'_, '_> {
     /// The closure of type `t` is called with `l`, in which some lifetimes are any at each call. One that nobody told so when it was read takes only a certain one.
     pub(super) fn takes_any(&mut self, s: &mut Lives, t: Ty, l: &[Full], tk: u32) {
         let Some(c) = s.clos.get(&t).map(|c| c.own) else { return };
-        let to: Vec<(u32, u32)> = self.fx.tl.asked.iter().filter(|x| x.0 == c).map(|x| (x.1, x.2)).collect();
+        let to: Vec<(u32, u32)> = self.fx.tl.asked_of(c).iter().map(|x| (x.1, x.2)).collect();
         let narrow = |(a, (n, q)): (&Full, &(u32, u32))| *q == ALONE && a.l.len() as u32 == self.slots(self.ty(*n)) && a.l.iter().any(|x| bound(*x));
         if to.len() == l.len() && !s.narrow.iter().any(|x| x.1 == tk) && l.iter().zip(&to).any(narrow) { s.narrow.push((FNONCE, tk)); }
     }
-    /// Does some bound of the fn `f` bind lifetimes, or does a trait in it?
-    pub(super) fn asks_any(&mut self, f: u32) -> bool {
-        let g = self.g;
-        let fun = &g.fns[f as usize];
-        if fun.nb == 0 { return false; }
-        let l = &mut self.fx.tl.known.ranks;
-        if l.len() <= f as usize { l.resize(g.fns.len().max(f as usize + 1), 0); }
-        if l[f as usize] != 0 { return l[f as usize] == 2; }
-        let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
-        let some = |b: &&Bound| b.tr & BIND == 0 && !(FNONCE..=FN).contains(&b.tr);
-        let takes = |b: &Bound| g.traits[b.tr as usize].np > 1 || g.traits[b.tr as usize].lt != 0;
-        let r = bounds.iter().filter(some).any(|b| self.binds(g.traits[b.tr as usize].tok))
-            || bounds.iter().filter(some).any(takes) && [fun.gt & !GC, fun.sig, if fun.imp != 0 { g.impl_at(fun.imp as usize - 1).ty_tok } else { 0 }].into_iter().any(|q| q != 0 && self.binds(q));
-        self.fx.tl.known.ranks[f as usize] = 1 + r as u8;
-        r
-    }
+    pub(super) fn asks_any(&mut self, f: u32) -> bool { self.fx.asks_any(f) }
     /// Is such a fn called in this body?
     pub(super) fn asks_any_here(&mut self) -> bool {
         (0..self.fx.tl.calls.len()).any(|i| { let f = self.fx.tl.calls[i].f; f != NONE && self.asks_any(f) })
-    }
-    /// Is there a `for<..>` from token `q` up to the body?
-    fn binds(&self, mut q: u32) -> bool {
-        loop {
-            match self.g.tok(q) {
-                t if matches!(t & 63, k::LC | k::SEMI | k::EOF) => return false,
-                t if t == kw(s::FOR) && self.g.tok(q + 1) == k::LT => return true,
-                _ => q += 1,
-            }
-        }
     }
     /// The errors.
     pub(super) fn too_narrow(&self, s: &Lives, n: u32) -> Vec<(u32, String)> {

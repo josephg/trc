@@ -41,12 +41,14 @@ enum Step<'a> { Access(u32, Way), Event(&'a Ev), Loop, Back, Dead(u32, u32, bool
 /// Memory for the short look, by places.
 #[derive(Default)]
 pub struct Look {
+    /// For `short.rs`.
+    pub(super) short: short::Short,
     /// Per place: those that a borrow may pass between are one tree.
     up: Vec<u32>,
     /// And from one tree to another, where borrows only pass in that direction.
-    ways: Vec<(u32, u32)>,
+    pub(super) ways: Vec<(u32, u32)>,
     /// Nodes that live for ever; what a call names; what is captured and has no closure yet.
-    out: Vec<u32>,
+    pub(super) out: Vec<u32>,
     named: Vec<u32>,
     caught: Vec<u32>,
     /// For the look at single borrows, see `span`: per root its events in `events`, with the next one; per event whether its links are known; per node its links.
@@ -124,7 +126,7 @@ impl Look {
 /// Which end of a block is the later one, and which variable goes later in it.
 fn later(a: (u32, u32), b: (u32, u32)) -> (u32, u32) { if a.0 > b.0 || a.0 == b.0 && a.1 < b.1 { a } else { b } }
 /// For ever: the tree of what comes from outside of the body or leaves it.
-const ALWAYS: u32 = u32::MAX - 1;
+pub(super) const ALWAYS: u32 = u32::MAX - 1;
 
 impl Maker<'_, '_> {
     pub(super) fn root(&self, n: u32) -> u32 { self.nodes[n as usize].root }
@@ -173,9 +175,11 @@ impl Maker<'_, '_> {
     /// `Look::danger` then says which borrows.
     pub fn risky(&mut self, gr: Option<&Graph>) -> bool {
         let l = std::mem::take(&mut self.fx.tl.l);
-        let mut k = std::mem::take(&mut self.look);
+        let mut k = self.w.look.take().unwrap_or_default();
         k.danger.clear();
         k.cause.clear();
+        let fine = gr.is_none() && self.fine(&l, &mut k);
+        if fine && self.g.bck < borrowck::SHOW { (self.w.look, self.fx.tl.l) = (Some(k), l); return false; }
         if self.accesses(&l, gr, &mut k) {
             let one = gr.is_none();
             if one { self.events(&l, &mut k); }
@@ -188,7 +192,9 @@ impl Maker<'_, '_> {
         }
         if let Some(gr) = gr { for x in &mut k.danger { *x = gr.sts[*x as usize - 1].node; } }
         let r = !k.danger.is_empty();
-        self.look = k;
+        self.short = fine;
+        if self.g.bck >= borrowck::SHOW && gr.is_none() { eprintln!("  {}", if fine { "short" } else { "not short" }); }
+        self.w.look = Some(k);
         self.fx.tl.l = l;
         r
     }
@@ -451,9 +457,7 @@ impl Maker<'_, '_> {
             for i in 0..self.fx.tl.params.len() { let n = self.fx.tl.params[i].1; if self.living(n) { forever(k, self.root(n)); } }
         } else {
             for r in &here { if self.nodes[*r as usize].own != id { forever(k, *r); } }
-            // They are in the order of the closures.
-            let asked = &self.fx.tl.asked;
-            for x in asked[asked.partition_point(|x| x.0 < id)..].iter().take_while(|x| x.0 == id) { let r = self.root(x.1); if here.contains(&r) { forever(k, r); } }
+            for x in self.fx.tl.asked_of(id) { let r = self.root(x.1); if here.contains(&r) { forever(k, r); } }
         }
         k.caught.clear();
         k.out.clear();
@@ -520,7 +524,7 @@ impl Maker<'_, '_> {
         for r in here.iter() { is_here[*r as usize] = false; }
     }
     /// The node of the pointer that is at the place `n`: its own one if that is a whole variable.
-    fn outer(&self, n: u32) -> u32 { let r = self.root(n); if n == r && self.pointer(self.ty(n)) { r + self.nodes.len() as u32 } else { r } }
+    pub(super) fn outer(&self, n: u32) -> u32 { let r = self.root(n); if n == r && self.pointer(self.ty(n)) { r + self.nodes.len() as u32 } else { r } }
     /// Does a field of the type of the place live for ever, or the place itself?
     fn for_ever(&self, n: u32) -> bool { let t = self.ty(n); self.place_asks(&self.nodes[n as usize], self.about(t)) }
     /// Is parameter `i` of `f` a pointer whose lifetime stands nowhere else in its signature?
@@ -539,7 +543,7 @@ impl Maker<'_, '_> {
         bits >> i.min(63) & 1 != 0
     }
     /// The links that event `e` makes: where borrows pass, and which of the nodes live for ever.
-    fn links(&mut self, k: &mut Look, e: &Ev) {
+    pub(super) fn links(&mut self, k: &mut Look, e: &Ev) {
         match e.k {
             K::Call | K::ClosureEnd => {
                 k.named.clear();
@@ -590,7 +594,7 @@ impl Maker<'_, '_> {
         }
     }
     /// Does nothing get into what is of the type of the place, as all its lifetimes are covariant?
-    fn one_way(&mut self, n: u32) -> bool { let t = self.ty(n); t != NONE && t & LOCAL == 0 && self.nodes[n as usize].way & OPENS == 0 && self.shrinks(t) }
+    pub(super) fn one_way(&mut self, n: u32) -> bool { let t = self.ty(n); t != NONE && t & LOCAL == 0 && self.nodes[n as usize].way & OPENS == 0 && self.shrinks(t) }
     /// The ends of blocks where a drop uses what is in a tree.
     fn dropped(&mut self, k: &mut Look) {
         for i in 0..k.ends.len() {
@@ -606,7 +610,7 @@ impl Maker<'_, '_> {
         }
     }
     /// Is the place in a variable, not behind a pointer? A borrow must not outlive it then.
-    fn on_stack(&self, mut n: u32) -> bool {
+    pub(super) fn on_stack(&self, mut n: u32) -> bool {
         while self.nodes[n as usize].par != NONE {
             let up = self.nodes[n as usize].par;
             // What is in a `Box` goes with it.
@@ -616,9 +620,9 @@ impl Maker<'_, '_> {
         matches!(self.nodes[n as usize].el, El::Var(_) | El::Value) && !self.fx.tl.forever.contains(&n) || self.nodes[n as usize].way & PASSING != 0
     }
     /// Are there lifetimes in the type of the place?
-    fn living(&self, n: u32) -> bool { self.nodes[n as usize].way & LIVING != 0 }
+    pub(super) fn living(&self, n: u32) -> bool { self.nodes[n as usize].way & LIVING != 0 }
     /// Is there a closure or a parameter in the type of the place, in which borrows may be?
-    fn open(&self, n: u32) -> bool { n != NONE && self.fx.tl.clos != 0 && self.nodes[n as usize].way & OPENS != 0 }
+    pub(super) fn open(&self, n: u32) -> bool { n != NONE && self.fx.tl.clos != 0 && self.nodes[n as usize].way & OPENS != 0 }
     /// Which borrows have an access that conflicts with them while their tree is still named later? `one`: only what they pass to is looked at; false if that is too much.
     fn meet(&mut self, l: &[Ev], k: &mut Look, one: bool) -> bool {
         for i in 0..k.borrows.len() {
