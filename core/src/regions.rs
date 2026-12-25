@@ -1530,7 +1530,8 @@ impl Maker<'_, '_> {
         let mut passed: Vec<(u32, u32, u32)> = vec![];
         for x in &c.lent { if !passed.iter().any(|y| y.0 == x.0) { passed.push((x.0, c.all, x.2)); } }
         let around = s.open.len().saturating_sub(c.asy as usize);
-        for o in s.open[..around].iter_mut() { o.lent.extend(passed.iter().filter(|x| own(self, x.0) < o.own)); }
+        // What is outside of a `move` closure lends nothing to what is in it, which borrows of the copy.
+        if !c.by_move { for o in s.open[..around].iter_mut().rev() { o.lent.extend(passed.iter().filter(|x| own(self, x.0) < o.own)); if o.by_move { break; } } }
         if ty != NONE { s.clos.insert(ty, Rc::new(c)); }
     }
     /// What a closure has captured by value or to change it is there for the time of a call.
@@ -1563,7 +1564,9 @@ impl Maker<'_, '_> {
         let root = self.nodes[n as usize].root as usize;
         if !matches!(self.nodes[root].el, El::Var(_)) { return; }
         if e.k == K::Lend {
-            if !self.shared(n) { if let Some(r) = self.held(s, e.node).and_then(|p| p.l.first().copied()) { for c in s.open.iter_mut().filter(|c| self.nodes[root].own < c.own) { c.lent.push((n, r, e.tk)); } } }
+            if !self.shared(n) { if let Some(r) = self.held(s, e.node).and_then(|p| p.l.first().copied()) {
+                for c in s.open.iter_mut().rev().filter(|c| self.nodes[root].own < c.own) { c.lent.push((n, r, e.tk)); if c.by_move { break; } }
+            } }
             return;
         }
         if matches!(e.k, K::Mut | K::Set | K::Change) { for c in s.open.iter_mut().filter(|c| self.nodes[root].own < c.own) { c.changed.push(n); } }
@@ -1588,7 +1591,7 @@ impl Maker<'_, '_> {
             if i > 0 && !by_move && !of_ref && !self.shared(m) {
                 // An `async ||` may lend its own future what it holds.
                 let around = i - s.open[i].asy as usize;
-                for o in s.open[..around].iter_mut().filter(|o| self.nodes[root].own < o.own) { o.lent.push((m, all, e.tk)); }
+                for o in s.open[..around].iter_mut().rev().filter(|o| self.nodes[root].own < o.own) { o.lent.push((m, all, e.tk)); if o.by_move { break; } }
             }
         }
     }

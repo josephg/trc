@@ -8111,6 +8111,7 @@ impl<'g> Fx<'g> {
     /// Position after the next `t` outside brackets.
     fn pat_end(&self, mut q: u32, t: u32) -> u32 { loop { let x = self.g.tok(q); match x & 63 { k::LP | k::LB | k::LC => q += x >> 6, k::EOF | k::RC => return q, _ => {} } q += 1; if x == t { return q; } } }
     fn let_<const DR: bool>(&mut self) {
+        let passing = self.tl.brief.len() as u32;
         self.p += 1;
         let pat = self.p;
         // Fast path: `let [mut] name`.
@@ -8190,7 +8191,7 @@ impl<'g> Fx<'g> {
             self.pattern(E::new(ty, v), 0, other);
             if self.p != pe { self.err("expected `=`"); }
             if other != 0 { if self.lnt.is_some() { self.lone_let(pat, self.pn.len() == k0); } if self.lnt.is_some() && self.pn.len() > k0 { self.note_arm(pat, pat, k0, false); self.note_arms(pat, ty, true); } self.pn.truncate(k0); } else { self.irrefutable(ty, k0, pat, exh::LET); }
-            if other != 0 { let mark = self.bind_base; self.commit(b0); let sch = if DR { let s = self.due_now(); self.end_let(m, old); s } else { vec![] }; self.enter(b0); self.p = end; self.let_else(pat, other, mark, m, sch); return; }
+            if other != 0 { self.tl.let_from = Some(passing); let mark = self.bind_base; self.commit(b0); let sch = if DR { let s = self.due_now(); self.end_let(m, old); s } else { vec![] }; self.enter(b0); self.p = end; self.let_else(pat, other, mark, m, sch); return; }
             if DR { self.commit(b0); self.end_let(m, old); self.enter(b0); }
             self.p = end;
         }
@@ -8324,7 +8325,11 @@ impl<'g> Fx<'g> {
             q += 1;
         }
         let on = self.label();
-        if self.tl_on { self.tl.put(trail::K::Else, 0, self.p, 0, 0); }
+        if self.tl_on {
+            self.tl.put(trail::K::Else, 0, self.p, 0, 0);
+            // The values without a name in what did not match end before the block; `over` says it of the other way at the end of the statement.
+            if let Some(from) = self.tl.let_from.take() { self.tl_past(from, false); }
+        }
         if !self.dead { self.jmp(on); }
         (self.dead, self.ghost) = (true, false);
         self.bind(other);
