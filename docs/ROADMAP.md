@@ -25,6 +25,7 @@ Wishes of the user of 2026-12-25, in their order. What stands under "Thoughts" i
 
 3b. **Compile time that programs pay for features they do not use** (user, 2026-12-26), after the clean-up: about 16 ms of 85 for r100 on one thread came with the language features of 22 to 24 December. Three quarters of it is in reading bodies.
    Also look at the 24 % more machine code that the same program gives, and what the tables of the library (49,000 fns, 59,000 types) cost.
+   And the 23 million instructions (4 %) that batch 94 added to r100 and r1m: `uncalled::find` reads the names of all bodies. Real crates gain more than that or stay the same.
 
 ## Then
 4. **Cargo, linking and incremental compiling: research first, code later.** Questions of the user: is there a linker of our own, and do we want to use it? Object files that fit LLVM's?
