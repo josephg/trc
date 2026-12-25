@@ -5,9 +5,9 @@
 
 COMPILER, made by rustc, compiles core/ twice, without and with -O. Each of the two then compiles the tests, with and without -O
 and for wasm, and has to make the same bytes and to say the same as COMPILER does.
-The tests are in PARTS parts, and one is taken, which takes about a minute. Which one depends on the source of the compiler: so each
+The tests are in PARTS parts, and one is taken, which takes about a minute on a machine that does nothing else. Which one depends on the source of the compiler: so each
 commit has its own, on any machine, and in time all have their turn. --part: that one; --all: all of them, four minutes on a machine
-with 16 cores; FILE..: only these.
+with 16 cores that does nothing else; FILE..: only these.
 """
 import argparse
 import concurrent.futures
@@ -28,7 +28,7 @@ TESTS = ["tests/run*/*.rs", "tests/core/*.rs", "tests/panic/*.rs", "tests/realst
 # How many seconds one compilation of a test may take, and one of core/.
 SECONDS, SECONDS_CORE = 60, 600
 SHOWN = 10
-PARTS = 12
+PARTS = 16
 NAMES = ["derust-debug", "derust-O"]
 
 

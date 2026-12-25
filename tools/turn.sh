@@ -18,6 +18,7 @@ echo 0 > /proc/self/coredump_filter
 # A program that runs away must not take the whole machine with it (leaf, 2026-12-25): what is called with `busy` gets 40 % of the memory, all its processes together, and no swap.
 # It has a name of its own: the usual one is made from the process id, which CMD keeps, so a `systemd-run` in CMD would fail.
 # Not `ulimit -v`: the compiler reserves 32 GB of addresses that it never uses.
+# TURN_WEIGHT: its share of the processors when there are too few, 100 for others.
 turn_limit=()
-[ $turn_kind != -s ] || turn_limit=(systemd-run --user --scope -q --collect --unit="busy-$$-$(date +%s%N)" -p MemoryMax="${TURN_MEMORY:-40%}" -p MemorySwapMax=0 -p OOMPolicy=continue)
+[ $turn_kind != -s ] || turn_limit=(systemd-run --user --scope -q --collect --unit="busy-$$-$(date +%s%N)" -p MemoryMax="${TURN_MEMORY:-40%}" -p MemorySwapMax=0 -p CPUWeight="${TURN_WEIGHT:-100}" -p OOMPolicy=continue)
 "${turn_limit[@]}" "$@" 7>&- 9>&-

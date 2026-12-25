@@ -51,7 +51,12 @@ export RUSTUP_AUTO_INSTALL=0
 export CARGO_HOME=$root/target/cargo-home
 export TMPDIR=$root/target/tmp
 export JOBS=12
-"$root/busy" timeout 1500 tools/check.sh
+# A batch that lands goes before what else runs there.
+export TURN_WEIGHT=1000
+"$root/busy" timeout 3600 tools/check.sh
+result=$?
+[ $result != 124 ] || echo "FAIL: the check ran out of time (one hour), what is missing above was not run"
+exit $result
 """
 
 # What tests/ui gave, in the folder of the batch, and the baseline in tests/upstream. Only with the real library.
