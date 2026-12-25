@@ -1,4 +1,7 @@
 // lifetimes
 #![allow(warnings)]
-fn f<'a, 'b>(x: &'a u32, y: &'b u32) { let z: Option<&'b &'a u32> = None; } //~ ERROR
+pub struct S<T>(T);
+impl<T> S<T> {
+fn m<U>(&self, u: U) -> U { u } }
+fn f<'a, 'b>(s: S<&'a u32>, x: &'b u32) { s.m::<&'a u32>(x); } //~ ERROR
 fn main() {}

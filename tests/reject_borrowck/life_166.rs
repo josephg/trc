@@ -1,5 +1,5 @@
 // E0521
 #![allow(warnings)]
-fn one<'x, T: 'x>(x: &'x T) {}
-fn f<'a>(x: &'a u32) { one::<'static, u32>(x); } //~ ERROR
+fn same<T>(x: T) -> T { x }
+fn f<'a>(x: &'a u32) { same::<&'static u32>(x); } //~ ERROR
 fn main() {}

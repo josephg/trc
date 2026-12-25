@@ -205,21 +205,19 @@ pub fn cut_from(g: &G, mut q: u32) -> Option<u32> {
 }
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
-pub fn cut_out(g: &G, first: u32, mut end: u32) -> Option<u32> {
+pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
     let q = cut_from(g, first)?;
     // A statement that ends with its block.
     let t = g.tok(q);
     if (t & 63 == k::LC || t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE)) && matches!(g.tok(first - 1) & 63, k::LC | k::RC | k::SEMI) { let e = g.stmt_end(q); if g.tok(e) == k::SEMI { return Some(e + 1); } if g.tok(e) & 63 == k::RC || g.tok(e - 1) & 63 == k::RC && g.tok(e) != k::COMMA { return Some(e); } }
-    // Not beyond the block around it.
-    let mut a = q;
-    while a < end && !matches!(g.tok(a) & 63, k::RC | k::RP | k::RB | k::NTC) { a += if opens(g.tok(a)) { g.tok(a) >> 6 } else { 0 } + 1; }
-    end = a.min(end);
+    if matches!(g.tok(first - 1) & 63, k::LC | k::RC | k::SEMI) && g.item_at(q) { return guard(|| g.skip_stmt(q, end)).ok(); }
     // Up to the first comma that is not one between arguments of a type, or the `>` of generic parameters. A `<` may also compare, but what is behind a comma then starts like a field.
+    // Not beyond the block around it, and nothing behind that end is read: a block may have thousands of these.
     let (mut a, mut d) = (q, 0);
-    while a < end {
+    while a < end && !closes(g.tok(a)) {
         let n = g.tok(a + 1);
         match g.tok(a) & 63 {
-            k::COMMA if d <= 0 || a + 1 == end || matches!(n & 63, k::HASH | k::DOT2) || n == kw(s::PUB) || n & 63 == k::IDENT && g.tok(a + 2) == k::COLON => return Some(a + 1),
+            k::COMMA if d <= 0 || a + 1 == end || closes(n) || matches!(n & 63, k::HASH | k::DOT2) || n == kw(s::PUB) || n & 63 == k::IDENT && g.tok(a + 2) == k::COLON => return Some(a + 1),
             k::FATARROW => return Some(g.skip_arm(q, end)),
             k::SEMI => break,
             k::LP | k::LB | k::LC | k::NTO => a += g.tok(a) >> 6,
@@ -253,14 +251,33 @@ fn unknown(g: &G, mut p: u32) {
 fn twin(g: &G, a: u32) -> bool { g.tok(a + 1) != k::PATH && g.tok(a) & 63 == k::IDENT && { let n = g.name(g.tok(a) >> 6); !matches!(n, "test" | "bench" | "test_case" | "derive") && g.mac.attrs.iter().any(|x| x == n) } }
 /// `n`: 2 with `!`, or 1.
 fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
+    let first = p;
     while g.tok(p) == k::HASH && (g.tok(p + 1) == k::BANG) as u32 == n - 1 {
         p += n;
         if g.tok(p) & 63 != k::LB { fail(p, "expected `[`"); }
         let end = p + (g.tok(p) >> 6);
+        let old = r;
         attr(g, p + 1, end, &mut r);
+        if n == 2 { unstable_inner(g, first, p + 1, (r & !old) & PROC != 0); }
         p = end + 1;
     }
     (p, r)
+}
+/// Inner attributes of tools, and those that are macros (`proc`: of another crate), need a feature. `first`: where the attributes start.
+#[cold]
+#[inline(never)]
+fn unstable_inner(g: &G, first: u32, a: u32, proc: bool) {
+    let mut q = a;
+    while g.tok(q + 1) == k::PATH { q += 2; }
+    let name = |q: u32| if g.tok(q) & 63 == k::IDENT { g.name(g.tok(q) >> 6) } else { "" };
+    let tool = q != a && matches!(name(a), "rustfmt" | "clippy" | "miri" | "rust_analyzer");
+    if !tool && !proc && !matches!(name(q), "test" | "bench") || !g.own(a) || g.feature("custom_inner_attributes") { return; }
+    let mut p = first;
+    while p < a {
+        if g.tok(p + 3) == tok(k::IDENT, s::CFG) && !g.cfg(&mut (p + 5)) { return; }
+        p += 3 + (g.tok(p + 2) >> 6);
+    }
+    fail(a, if tool { "custom inner attributes are unstable" } else { "inner macro attributes are unstable" });
 }
 /// The attribute at `p`, which ends before `end`.
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {

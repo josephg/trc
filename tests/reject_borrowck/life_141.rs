@@ -1,5 +1,5 @@
 // lifetimes
 #![allow(warnings)]
-pub struct A<T, U = Vec<T>>(T, U);
-fn f<'a, 'b>(x: A<&'a u8>, y: &'b u8) -> &'b u8 { x.1[0] } //~ ERROR
+pub struct A<'a, T = &'static u8>(&'a u8, T);
+fn f<'a>(x: A<'a>) -> &'static u8 { x.0 } //~ ERROR
 fn main() {}

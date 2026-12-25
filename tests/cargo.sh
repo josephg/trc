@@ -11,6 +11,11 @@ c build || bad build; [ "$($T/target/debug/app | tr '\n' ' ')" = "30 5 10 " ] ||
 c build && ! grep -q Compiling $T/log || bad "builds again though nothing changed"
 # A library must not be newer than what is written after it: cargo would make that again.
 echo 'pub fn f() {}' > $T/l.rs; for i in 1 2 3 4 5; do $cc --crate-type lib --crate-name l $T/l.rs -o $T/libl.rlib && touch $T/after || bad "a library"; [ $T/libl.rlib -nt $T/after ] && bad "a library from the future"; done
+# Cargo forces this lint for the crates of a workspace, and reads its answer; nothing else may be told.
+echo '#![allow(warnings)] pub fn g(x: u8) {}' > $T/none.rs; $cc --crate-type lib --error-format=json --cap-lints allow --force-warn=unused_crate_dependencies --extern l=$T/libl.rlib $T/none.rs -o $T/libnone.rlib 2> $T/log
+grep -q '"message":"extern crate `l` is unused in crate `none`","code":{"code":"unused_crate_dependencies"' $T/log && [ "$(grep -c '"level":"warning"' $T/log)" -le 2 ] || bad "unused_crate_dependencies"
+mkdir -p $T/one/src; printf '[package]\nname = "one"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\na = { path = "%s/ws/a" }\n[workspace]\n' "$T" > $T/one/Cargo.toml; echo 'fn main() {}' > $T/one/src/main.rs
+(cd $T/one && c build) || bad "a program that does not use its dependency"; grep -q 'unused dependency `a`' $T/log && ! grep -q 'unused_crate_dependencies' $T/log || bad "an unused dependency"
 sleep 1; sed 's/x \* 10/x * 100/' a/src/m.rs > $T/m && cp $T/m a/src/m.rs; c build || bad "after a change"
 [ "$(grep -c Compiling $T/log)" = 3 ] || bad "a change must make 3 crates new"; [ "$($T/target/debug/app | tr '\n' ' ')" = "300 5 100 " ] || bad "output after a change"
 c check || bad check; c run --release || bad "run --release"; grep -q '^300$' $T/log || bad "output of run --release"

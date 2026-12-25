@@ -40,6 +40,9 @@ UNFIT = re.compile(r"\b(line|column|file|module_path|include\w*)!|type_name|Type
 NAMED = ("struct", "enum", "trait", "type")
 SHARED_OPTIONS = ["--edition", "2021"]
 RUSTC = ["rustc", "-A", "warnings", "-A", "arithmetic_overflow", "-A", "unconditional_panic"]
+# With -O rustc takes small fns of a crate over into the one that calls them, which then decides about their checks. We do that
+# for `#[inline]` and generic ones only. This is rustc without it.
+RUSTC_KEEPS = ["env", "RUSTC_BOOTSTRAP=1", *RUSTC, "-Zcross-crate-inline-threshold=never"]
 # Those that cargo gives to dependencies and to a program. A crate without the checks may do something else than the
 # program in one piece, with rustc too: what differs is asked of rustc with the same levels.
 LEVELS = [[], [], ["-O", "-C", "debug-assertions=on"], ["-O"]]
@@ -442,12 +445,12 @@ class Fuzzer:
             return str(e)
         return None
 
-    def rustc_output(self, crates, directory, levels):
+    def rustc_output(self, crates, directory, levels, compiler=RUSTC, out="rustc"):
         try:
-            self.compile(RUSTC, crates, directory, "rustc", lambda crate: levels[crate.name])
+            self.compile(compiler, crates, directory, out, lambda crate: levels[crate.name])
         except Failed as e:
             return str(e)
-        return self.output(directory, "rustc")
+        return self.output(directory, out)
 
     def one(self, seed):
         """(result, what is to be said, was it changed)"""
@@ -514,7 +517,7 @@ class Fuzzer:
         rustc = self.rustc_output(crates, directory, levels)
         # The libc of rustc for WASI keeps what `putchar` writes, and an abort loses it.
         lost = "wasm" in (self.args.target or "") and rustc[0] == got[0] == 101 and got[1].startswith(rustc[1])
-        if rustc == got or lost:
+        if lost or got in (rustc, self.rustc_output(crates, directory, levels, RUSTC_KEEPS, "rustc_keeps")):
             return "rustc differs too", f"{want} {rustc}"
         return "FAIL", f"one file: {want[0]} {want[1][:60]}, split: {got[0]} {got[1][:60]}, rustc's: {str(rustc)[:80]}"
 

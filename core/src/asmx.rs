@@ -142,6 +142,7 @@ impl Fx<'_> {
                 "const" => {
                     let q = self.p;
                     let mut o = Op { tk: at, name, class: Class::Const, reg: None, ins: false, out: false, late: false, ty: NONE, val: None, to: None, used: false, at: 0, named: false, later: None };
+                    if g.tok(q) == k::AND && matches!(g.tok(q + 1) & 63, k::INT | k::INTBIG | k::FLOAT) { fail(q, "using pointers in asm `const` operand is experimental"); }
                     let (mut p, mut d) = (q, 0);
                     // Does it name a parameter of the fn? Then there is no value yet.
                     if self.gener { while p < end && (d < p || g.tok(p) != k::COMMA) { let t = g.tok(p); if matches!(t & 63, k::LP | k::LB | k::LC) { d = d.max(p + (t >> 6)); } o.used |= t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6) || t == kw(s::SELFTY); p += 1; } }
@@ -152,7 +153,10 @@ impl Fx<'_> {
                         let r = self.s(v);
                         o.later = Some((r, 0));
                     } else { let (ty, v) = self.const_num(NONE, false); (o.ty, o.val) = (ty, Some(v)); }
-                    if o.ty != t::NEVER && !is_int(o.ty) && !matches!(self.lk_any(o.ty), Lt::IntVar) { fail(q, "invalid type for `const` operand"); }
+                    if o.ty != t::NEVER && !is_int(o.ty) && !matches!(self.lk_any(o.ty), Lt::IntVar) {
+                        let pointer = mods(o.ty) != 0 || matches!(self.lk_any(o.ty), Lt::FnDef(..) | Lt::FnPtr(..) | Lt::Ptr(_));
+                        fail(q, if pointer && !self.is_fat(o.ty) { "using pointers in asm `const` operand is experimental" } else { "invalid type for `const` operand" });
+                    }
                     ops.push(o);
                 }
                 "sym" => {

@@ -1,0 +1,21 @@
+warning: struct `Seen` is reachable but cannot be named [unnameable_types]
+ --> reachable.rs:7:33
+warning: impl trait in impl method signature does not match trait method signature [refining_impl_trait_reachable]
+ --> reachable.rs:24:20
+warning: `extern` fn uses type `[u8]`, which is not FFI-safe [improper_ctypes_definitions]
+ --> reachable.rs:27:16
+warning: `extern` fn uses type `Option<&T>`, which is not FFI-safe [improper_ctypes_definitions]
+ --> reachable.rs:29:52
+warning: unreachable expression [unreachable_code]
+ --> reachable.rs:32:18
+warning: unreachable expression [unreachable_code]
+ --> reachable.rs:35:24
+warning: unreachable expression [unreachable_code]
+ --> reachable.rs:36:18
+warning: type does not implement `Debug`; consider adding `#[derive(Debug)]` or a manual implementation [missing_debug_implementations]
+ --> reachable.rs:38:26
+warning: struct `Told` is reachable but cannot be named [unnameable_types]
+ --> reachable.rs:38:26
+warning: impl trait in impl method signature does not match trait method signature [refining_impl_trait_reachable]
+ --> reachable.rs:40:69
+exit 0

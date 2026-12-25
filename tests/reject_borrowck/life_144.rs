@@ -1,7 +1,5 @@
 // lifetimes
 #![allow(warnings)]
-pub trait R { type O; } pub struct F<T: R, O = <T as R>::O>(T, Option<O>); pub struct W<O, S = u8>(Option<O>, S);
-impl<T: R> F<T> {
-fn g<'a>(&self, w: &'a W<T::O>) -> &'a F<T> { self.me() } //~ ERROR
-fn me(&self) -> &Self { self } }
+fn f<T, F>(mut a: F) where F: FnMut(&mut Vec<&'static u8>, &u8) -> T {}
+fn g() { let p = |v: &mut Vec<&u8>, x: &u8| v.push(x); f(p); } //~ ERROR
 fn main() {}
