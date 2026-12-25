@@ -169,7 +169,7 @@ pub struct Body {
     pub track: bool, /** Where the fn begins, if `track`. */ pub def: u32, /** See `pre::NOCHK`. */ pub lib: u8, /// There is a `DEADB`.
     pub deadb: bool, pub max_args: u32, /// See `inline.rs`.
     pub info: u32, pub frame: u32, pub cost: u32, /** Parameters (a bit for each of the first 16) that are compared with constants, and << 16 how often: see `Kept::least`. */ pub picks: u32, /// It has opaque types, which are known when all bodies are checked.
-    pub late: bool, /** See `Fx::states`: it stops and goes on. */ pub stops: bool, /** `unwind::kind`: a panic must not get out of it. */ pub stop: u8, pub cabi: bool, // `extern "C"`: `params` has the local of each parameter that is not `()`, in memory for aggregates
+    pub late: bool, /** See `Fx::states`: it stops and goes on. */ pub stops: bool, /** `unwind::kind`: a panic must not get out of it. */ pub stop: u8, /** `Func::win`. */ pub win: bool, pub cabi: bool, // `extern "C"`: `params` has the local of each parameter that is not `()`, in memory for aggregates
     pub ltres: Vec<u32>, slots: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
@@ -200,7 +200,7 @@ pub struct Ir<'a> {
     /// Associated types to which this body, a first one, has pointers, which it takes for thin: see `Fx::wide`.
     /// In a second body: types of values that it passes on as having no size.
     pub open: &'a [u32],
-    pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub max_args: u32, pub ndrops: u32, pub unsorted: bool, pub deadb: bool, pub cabi: bool, pub track: bool, pub stop: u8, pub def: u32, pub lib: u8, pub late: bool, pub stops: bool, pub info: u32, pub frame: u32, pub cost: u32, pub picks: u32,
+    pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub max_args: u32, pub ndrops: u32, pub unsorted: bool, pub deadb: bool, pub cabi: bool, pub win: bool, pub track: bool, pub stop: u8, pub def: u32, pub lib: u8, pub late: bool, pub stops: bool, pub info: u32, pub frame: u32, pub cost: u32, pub picks: u32,
 }
 pub type Kept = Ir<'static>;
 impl Ir<'_> {
@@ -286,7 +286,7 @@ impl Body {
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),
-            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), hops: keep(p, &self.hops), at: keep(p, &self.at), notes: if self.notes.lines.is_empty() { &NO_NOTES } else { self.notes.kept() }, due: keep(p, &self.due), nodes: keep(p, &self.nodes), open: keep(p, &self.open.borrow()), ndrops: self.ndrops, sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, track: self.track, stop: self.stop, def: self.def, lib: self.lib, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost, picks: self.picks };
+            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), hops: keep(p, &self.hops), at: keep(p, &self.at), notes: if self.notes.lines.is_empty() { &NO_NOTES } else { self.notes.kept() }, due: keep(p, &self.due), nodes: keep(p, &self.nodes), open: keep(p, &self.open.borrow()), ndrops: self.ndrops, sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, win: self.win, track: self.track, stop: self.stop, def: self.def, lib: self.lib, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost, picks: self.picks };
         unsafe { (k as *mut Kept).write(r); }
         k as *const Kept
     }
@@ -294,14 +294,14 @@ impl Body {
         self.stops = false; self.outs.clear(); if !self.far.jumps.is_empty() { self.far = Default::default(); } self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear(); self.at.clear(); self.notes.lines.clear(); self.notes.into.clear(); self.due.clear(); self.nodes.clear(); self.open.get_mut().clear();
         if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
         self.shared.clear(); self.arrs.clear();
-        self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; self.cabi = false; self.track = false; self.stop = 0; self.def = 0; self.lib = 0; self.max_args = 0;
+        self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; (self.cabi, self.win) = (false, false); self.track = false; self.stop = 0; self.def = 0; self.lib = 0; self.max_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
     /// Forgets the instructions from `n` on.
     #[inline]
     pub fn ir(&self) -> Ir<'_> {
         Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, hops: &self.hops, at: &self.at, notes: &self.notes, due: &self.due, nodes: &self.nodes, open: &[], ndrops: self.ndrops,
-            sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, track: self.track, stop: self.stop, def: self.def, lib: self.lib, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost, picks: self.picks }
+            sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi, win: self.win, track: self.track, stop: self.stop, def: self.def, lib: self.lib, late: self.late, stops: self.stops, info: self.info, frame: self.frame, cost: self.cost, picks: self.picks }
     }
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(&self.bigs, r) }
@@ -334,10 +334,10 @@ impl Ir<'_> {
         }
         const HEAD: usize = std::mem::size_of::<Packed>() / 8;
         // Every field is named, so that a new one is not forgotten.
-        let Ir { insts, extra, locals, labels, loops, bigs, params, ltres, bigcross, gcalls, gargs: _, paths, hops, at, notes, due, nodes, open, sret, ret, ncalls, max_args, ndrops, unsorted, deadb, cabi, track, stop, def, lib, late, stops, /* only of finished bodies, which are not kept */ info: _, frame: _, cost: _, picks: _ } = *self;
+        let Ir { insts, extra, locals, labels, loops, bigs, params, ltres, bigcross, gcalls, gargs: _, paths, hops, at, notes, due, nodes, open, sret, ret, ncalls, max_args, ndrops, unsorted, deadb, cabi, win, track, stop, def, lib, late, stops, /* only of finished bodies, which are not kept */ info: _, frame: _, cost: _, picks: _ } = *self;
         let start = out.len();
         out.resize(start + HEAD, 0);
-        let flags = unsorted as u32 | (deadb as u32) << 1 | (cabi as u32) << 2 | (track as u32) << 3 | (late as u32) << 4 | (stops as u32) << 5 | (stop as u32) << 16 | (lib as u32) << 8;
+        let flags = unsorted as u32 | (deadb as u32) << 1 | (cabi as u32) << 2 | (track as u32) << 3 | (late as u32) << 4 | (stops as u32) << 5 | (win as u32) << 6 | (stop as u32) << 16 | (lib as u32) << 8;
         let mut h = Packed { sret, ret, ncalls, max_args, ndrops, def, flags, flat: if flat != 0 { start as u32 - flat } else { 0 }, lines: 0, pad: 0, n: [0; 16] };
         if !notes.lines.is_empty() { h.lines = told.len() as u32; told.push((notes.lines.len() as u64) << 32 | notes.into.len() as u64); put(told, &notes.lines); put(told, &notes.into); }
         h.n[0] = put(out, insts); h.n[1] = put(out, extra);
@@ -363,7 +363,7 @@ impl Ir<'_> {
         let b = &mut b;
         Kept { insts: get(b, n[0]), extra: get(b, n[1]), locals: get(b, n[2]), labels: get(b, n[3]), loops: get(b, n[4]), bigs: get(b, n[5]), params: get(b, n[6]), ltres: get(b, n[7]), bigcross: get(b, n[8]), gcalls: get(b, n[9]), gargs: &[],
             paths: get(b, n[10]), hops: get(b, n[11]), at: get(b, n[12]), notes, open: get(b, n[13]), due: get(b, n[14]), nodes: get(b, n[15]), sret: h.sret, ret: h.ret, ncalls: h.ncalls, max_args: h.max_args, ndrops: h.ndrops, def: h.def,
-            unsorted: h.flags & 1 != 0, deadb: h.flags & 2 != 0, cabi: h.flags & 4 != 0, track: h.flags & 8 != 0, late: h.flags & 16 != 0, stops: h.flags & 32 != 0, info: 0, frame: 0, cost: 0, picks: 0, stop: (h.flags >> 16) as u8, lib: (h.flags >> 8) as u8 }
+            unsorted: h.flags & 1 != 0, deadb: h.flags & 2 != 0, cabi: h.flags & 4 != 0, win: h.flags & 64 != 0, track: h.flags & 8 != 0, late: h.flags & 16 != 0, stops: h.flags & 32 != 0, info: 0, frame: 0, cost: 0, picks: 0, stop: (h.flags >> 16) as u8, lib: (h.flags >> 8) as u8 }
     }
 }
 #[inline]

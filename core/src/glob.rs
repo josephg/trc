@@ -125,8 +125,10 @@ pub fn is_ptr(t: Ty) -> bool { mods(t) != 0 }
 #[inline]
 pub fn is_int(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::U128 - t::I128 }
 /// The signature of a fn pointer: parameters, result, and as many `CABI` as this says: 1 `extern "C"`, 2 `unsafe`, 4 `...`, 8 for each step in `ABIS`, or a sum of these. The place of the result.
-/// Types of their own, though we call all of them in the same way.
-pub const ABIS: [&str; 12] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unwind", "system-unwind", "cdecl-unwind", "sysv64-unwind", "efiapi-unwind", "win64", "win64-unwind"];
+/// Types of their own, though only two of them differ for us, see `G::win_abi`.
+pub const ABIS: [&str; 11] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unwind", "system-unwind", "cdecl-unwind", "sysv64-unwind", "win64", "win64-unwind"];
+/// Others that rustc knows. Where they mean something here, `G::abi` has them.
+const FOREIGN: [&str; 26] = ["Swift", "aapcs", "aapcs-unwind", "avr-interrupt", "avr-non-blocking-interrupt", "cmse-nonsecure-call", "cmse-nonsecure-entry", "fastcall", "fastcall-unwind", "gpu-kernel", "msp430-interrupt", "ptx-kernel", "riscv-interrupt-m", "riscv-interrupt-s", "stdcall", "stdcall-unwind", "thiscall", "thiscall-unwind", "vectorcall", "vectorcall-unwind", "x86-interrupt", "sysv64", "sysv64-unwind", "win64", "win64-unwind", "efiapi"];
 /// `extern ".." `, of the marks `m`.
 pub fn abi_text(m: u8) -> String { if m & 1 == 0 { String::new() } else { format!("extern \"{}\" ", ABIS[m as usize >> 3]) } }
 pub fn marks(l: &[Ty]) -> (usize, u8) { let m = l.iter().rev().take_while(|x| **x == t::CABI).count(); (l.len() - 1 - m, m as u8) }
@@ -175,7 +177,7 @@ pub const THIN_TAIL: u8 = 5;
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */, pub open: bool /* `#[non_exhaustive]` */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub nib: u16 /* of an inherent impl: how many of the bounds are its own */, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub feat: bool /* safe, but with features: a call needs these, or `unsafe` */, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub inl: u8 /* `inline::HINT_` or `NEVER` */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub nib: u16 /* of an inherent impl: how many of the bounds are its own */, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub win: bool /* `cabi`, but as Windows has it, see `G::win_abi` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub feat: bool /* safe, but with features: a call needs these, or `unsafe` */, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub inl: u8 /* `inline::HINT_` or `NEVER` */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// A macro of this crate: its fn, where its attribute is, 1 `proc_macro`, 2 `proc_macro_attribute`, 3 `proc_macro_derive`; its name and helper attributes.
 pub struct MacFn { pub f: u32, pub at: u32, pub kind: u32, pub name: String, pub helpers: Vec<String> }
@@ -1005,7 +1007,7 @@ impl G {
     /// Of a fn pointer: parameters, result, and is it `extern "C"`?
     pub fn ptr_sig(&self, l: Ty) -> (&[Ty], Ty, u8) { let l = self.tuple_of(l); let (n, m) = marks(l); (&l[..n], l[n], m) }
     /// For a call of a pointer to a C fn with signature `l`: what `cabi::callee` says. `rest`: the types of what is behind its parameters.
-    pub fn ptr_csig(&self, l: Ty, rest: &[Ty]) -> Option<crate::cabi::CFn> { let (p, r, m) = self.ptr_sig(l); (m & 1 != 0).then(|| ([p, rest].concat(), r, if m & 4 != 0 { p.len() as u32 } else { NONE })) }
+    pub fn ptr_csig(&self, l: Ty, rest: &[Ty]) -> Option<crate::cabi::CFn> { let (p, r, m) = self.ptr_sig(l); (m & 1 != 0).then(|| ([p, rest].concat(), r, if m & 4 != 0 { p.len() as u32 } else { NONE }, self.win_abi(m as usize))) }
     /// Is there a `:` in the parameter at `q`?
     pub fn colon(&self, mut q: u32, end: u32) -> bool { while q < end { let t = self.tok(q); match t & 63 { k::COLON => return true, k::COMMA => return false, k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::LT => { q = self.skip_angles(q); continue; } _ => {} } q += 1; } false }
     /// Skips the name of an ABI. Is it C's? Else it is that of all fns.
@@ -1019,22 +1021,35 @@ impl G {
         let x64 = self.target.arch == crate::target::Arch::X64;
         match s {
             b"C" | b"system" | b"cdecl" => {}
-            b"efiapi" if self.target.arch == crate::target::Arch::Arm64 => {}
-            b"sysv64" if x64 => {}
-            b"win64" | b"vectorcall" | b"efiapi" if x64 => fail(p, "unsupported: this ABI"),
+            b"efiapi" if !un && self.target.arch != crate::target::Arch::Wasm32 => {}
+            b"sysv64" | b"win64" if x64 => {}
             b"Rust" if !un => return (p + 1, false),
             // The arguments behind `self` are one tuple, passed like any other.
             b"rust-call" if !un => { self.needs(p, crate::mac::UNBOXED); return (p + 1, false); }
             // Of fns with a `link_name` that begins with `llvm.`, see `attr::llvm`.
             b"llvm-intrinsic" if !un => self.needs(p, crate::mac::LLVMI),
             b"unadjusted" if !un => self.needs(p, crate::mac::UNADJ),
-            _ => fail(p, "invalid or unsupported ABI"),
+            _ => self.no_abi(p),
         }
         (p + 1, true)
     }
-    /// Of the marks of a pointer: is it to a fn of Windows' calling convention, on another x86-64 system? There are such types, but nothing calls these fns yet.
+    /// There is none for this target with the name at `p`.
     #[cold]
-    pub fn win_abi(&self, m: usize) -> bool { self.target.arch == crate::target::Arch::X64 && m & !7 != 0 && { let n = ABIS[m >> 3]; n.starts_with("efiapi") || n.starts_with("win64") } }
+    fn no_abi(&self, p: u32) -> ! {
+        let s = str_bytes(self.lit(self.tok(p) >> 6), 0);
+        let s = String::from_utf8_lossy(&s);
+        let x64 = self.target.arch == crate::target::Arch::X64;
+        if s == "custom" { fail(p, "unsupported: the extern \"custom\" ABI"); }
+        let feature = match &s[..] { "rust-cold" => "rust_cold_cc", "rust-preserve-none" => "rust_preserve_none_cc", "tail" => "rust_tail_cc", "vectorcall" | "vectorcall-unwind" if x64 => "abi_vectorcall", "x86-interrupt" if x64 => "abi_x86_interrupt", _ => "" };
+        if feature != "" { fail(p, format!("{}the extern \"{s}\" ABI is experimental and subject to change", if self.writes(feature) { "unsupported: " } else { "" })); }
+        if FOREIGN.contains(&&s[..]) { fail(p, format!("\"{s}\" is not a supported ABI for the current target")); }
+        fail(p, format!("invalid ABI: found `{s}`"))
+    }
+    /// Is the ABI with these marks, see `ABIS`, the calling convention of Windows on x86-64?
+    pub fn win_abi(&self, m: usize) -> bool { m & !7 != 0 && self.target.arch == crate::target::Arch::X64 && matches!(ABIS[m >> 3], "efiapi" | "win64" | "win64-unwind") }
+    /// The same for the one at `p`, behind `extern`.
+    #[inline]
+    pub fn is_win(&self, p: u32) -> bool { self.target.arch == crate::target::Arch::X64 && matches!(self.tok(p) & 63, k::STR | k::NTO) && self.win_abi(self.abi_no(p)) }
     /// Is it an `extern "C-unwind"`?
     #[cold]
     pub fn lets_out(&self, mut q: u32) -> bool { while q != 0 && self.tok(q) != kw(s::FN) { q -= 1; } q != 0 && { let t = self.tok(q - 1); t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0).ends_with(b"-unwind") } }
@@ -2774,7 +2789,7 @@ impl G {
             let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
             let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
             let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
-            self.fns.extend(&[Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, nib: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 }])
+            self.fns.extend(&[Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, nib: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, win: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 }])
         })
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
