@@ -156,6 +156,8 @@ pub struct Called {
     /// From where to where they are in `Trail::args`.
     pub args: (u32, u32),
     pub to: u32,
+    /// The `<` of its `::<..>` if that names lifetimes, else 0.
+    pub said: u32,
 }
 /// What the patterns are for that are read: a place, and where it is written.
 #[derive(Clone, Copy, Default)]
@@ -292,6 +294,8 @@ impl Trail {
     fn carries(&self, n: u32) -> bool { self.nodes[n as usize].ty >= t::NPRIM }
     /// The type at `q` was written for the place `n`. 0: none was, or it names no lifetimes.
     pub fn told(&mut self, n: u32, q: u32) { if q != 0 { self.put(Told, 0, q, n, q); } }
+    /// The same of a value that a pattern takes apart: it may live longer.
+    pub fn told_scrut(&mut self, q: u32) { if q != 0 { self.put(Told, 1, q, self.sc.node, q); } }
     /// A pointer of type `ty` to the place `n` is made at `tk`.
     pub fn point(&mut self, n: u32, tk: u32, ty: Ty) {
         if n == NONE { return self.val = NONE; }
@@ -633,7 +637,7 @@ impl Fx<'_> {
     /// The arguments of the call of `f` are read, in `given` from `from` on, whose types are at `gv`; its result is of type `ret`.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty) {
+    pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
         // No lifetime and no loan goes through it.
         if f != NONE as usize && self.g.fns[f].still {
             self.tl.given.truncate(from);
@@ -646,7 +650,7 @@ impl Fx<'_> {
         tl.args.extend_from_slice(&tl.given[from..]);
         tl.given.truncate(from);
         let args = (at, tl.args.len() as u32);
-        self.tl.calls.push(Called { f: f as u32, gv, args, to });
+        self.tl.calls.push(Called { f: f as u32, gv, args, to, said });
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);

@@ -284,7 +284,8 @@ impl Fx<'_> {
                 (i, b.names[at].1)
             })
         };
-        if let Some(k) = near.filter(|k| l[*k].elides == ARGS) {
+        // One that a `for<..>` within the parameter binds is none that a result may have.
+        if let Some(k) = near.filter(|k| l[*k].elides == ARGS && r.is_none_or(|r| r.0 <= *k)) {
             let x = match r { Some((i, x)) if i == k => (x, 0), Some((i, x)) => (FREE, 1 << 31 | (i as u32) << 16 | x), None => (FREE, name) };
             if !l[k].inputs.contains(&x) { l[k].inputs.push(x); }
         }
