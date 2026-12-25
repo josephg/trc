@@ -189,7 +189,7 @@ impl Fx<'_> {
         if has(NORETURN) && outs && blocks.is_empty() { fail(tk, "asm outputs are not allowed with the `noreturn` option"); }
         if has(UNWIND) && !blocks.is_empty() { fail(tk, "asm labels are not allowed with the `may_unwind` option"); }
         if outs && !blocks.is_empty() && !g.feature("asm_goto_with_outputs") { fail(tk, "using both label and output operands for inline assembly is unstable"); }
-        if has(UNWIND) { fail(tk, "unsupported: `may_unwind` in `asm!`"); }
+        if has(UNWIND) { fail(tk, if g.feature("asm_unwind") { "unsupported: `may_unwind` in `asm!`" } else { "the `may_unwind` option is unstable" }); }
         if abi && ops.iter().any(|o| o.out && o.reg.is_none()) { fail(tk, "asm with `clobber_abi` must specify explicit registers for outputs"); }
         // One more tells which of the blocks is next.
         if !blocks.is_empty() { ops.push(Op { tk, name: None, class: Class::Reg, reg: None, ins: false, out: true, late: true, ty: t::U64, val: None, to: None, used: true, at: ops.len() as u32 * slot, named: true, later: None }); }
