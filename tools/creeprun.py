@@ -95,6 +95,9 @@ def files(compilers, runs, report):
     with tempfile.TemporaryDirectory(dir="target/tmp") as folder:
         with open(f"{folder}/empty.rs", "w") as f:
             f.write("fn main() {}\n")
+        # A compiler that is new here first makes the image of the library, once, and says so.
+        for compiler in compilers:
+            subprocess.run([compiler, f"{folder}/empty.rs", "-o", f"{folder}/out"], check=True)
         for name in FILES:
             path = f"{folder}/empty.rs" if name == "empty" else f"target/bench/{name}.rs"
             for jobs in CORES:
