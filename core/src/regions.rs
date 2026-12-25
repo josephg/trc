@@ -1418,7 +1418,11 @@ impl Maker<'_, '_> {
     fn too_short_for_any(&mut self, s: &Lives, sig: &Sig, known: &[Vec<bool>], t: Ty, by: &[u32], r: u32) -> bool {
         let asked: Vec<u32> = s.any.iter().map(|x| x.0).filter(|x| *x == r || by[*x as usize] != NONE).collect();
         if asked.is_empty() || !matches!(self.g.tys[(t & BASE) as usize], Tk::Param(_)) || self.lives(sig, known, t, STATIC) { return false; }
-        let given: Vec<u32> = s.given_types.iter().filter(|x| x.0 == t && x.1 < BOUND).flat_map(|x| s.given_to(x.1)).collect();
+        // It outlives all that is only of this body, such as `'env` in `for<'s> FnOnce(&'s Scope<'s, 'env>)`, and what that outlives.
+        let by_body = |me: &mut Self, y: u32| if y < sig.n { me.lives(sig, known, t, y) } else { !s.any.iter().any(|x| x.0 == y) };
+        let mut from: Vec<u32> = s.given_types.iter().filter(|x| x.0 == t && x.1 < BOUND).map(|x| x.1).collect();
+        for &(y, _) in &s.given { if y != STATIC && y < BOUND && !from.contains(&y) && by_body(self, y) { from.push(y); } }
+        let given: Vec<u32> = from.into_iter().flat_map(|y| s.given_to(y)).collect();
         asked.iter().any(|x| !given.contains(x) && !given.contains(&STATIC))
     }
     /// Does a bound that holds here say how long the type lives? Nothing is asked of a constant.

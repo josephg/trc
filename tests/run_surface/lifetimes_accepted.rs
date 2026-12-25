@@ -1494,4 +1494,11 @@ fn b<T: 'static>(t: T) { take(1, |p, t| p.need::<T>()); }
 fn c<T>(v: Vec<T>) { let k = |x: &T| { need(x); }; v.iter().for_each(k); v.iter().map(|x| need(x)).count(); v.iter().filter(|x| { need(*x); need(x); true }).count(); }
 fn d<T: Clone>(v: Vec<T>, o: &T) { let k: Box<dyn Fn(&T) -> T + '_> = Box::new(|x| need(x).clone()); let j = |x: &T| need(o).clone(); j(&k(o)); }
 }
+mod m349 {
+struct Out<'h, 's: 'h>(*mut (&'s (), &'h ()));
+impl<'h, 's> Out<'h, 's> { fn need<T: 'h>(self) {} }
+fn take<'s>(f: impl for<'h> FnOnce(Out<'h, 's>)) {}
+fn a<T>() { take(|p| p.need::<T>()); }
+fn b<W: Fn(u8) + Sync>(w: W) { std::thread::scope(|s| { let w = &w; let mut k = |t: u8| { std::thread::Builder::new().spawn_scoped(s, move || w(t)).unwrap(); }; k(1); k(2); }) }
+}
 fn main() {}
