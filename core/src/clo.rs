@@ -1444,6 +1444,9 @@ impl Fx<'_> {
         let g = self.g;
         for (a, b, tk) in std::mem::take(&mut self.trans) {
             let (a, b) = (self.norm(a, true), self.norm(b, true));
+            // An opaque type of this fn is what the body gives it.
+            let own = |t: Ty| if t & LOCAL != 0 || mods(t) != 0 || self.hid.is_empty() { t } else if let Tk::Proj(it, _) = g.tys[t as usize] { self.hid.iter().find(|h| h.0 == it && h.2 == NONE).map(|h| self.norm(h.1, true)).filter(|t| t & LOCAL == 0).unwrap_or(t) } else { t };
+            let (a, b) = (own(a), own(b));
             if a == b || (a | b) & LOCAL != 0 { continue; }
             self.made_mutable(a, b, tk);
             if !self.same_skel(a, b) { fail(tk, g.unlike(a, b)); }

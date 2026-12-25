@@ -327,7 +327,7 @@ pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub over: bool /* promoted, but an operator overflows: its place panics */, pub holds: u8, pub val: i64, pub obj: u32 }
 #[derive(Clone, Copy)]
-pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32, pub np: u32 }
+pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32, pub np: u32, pub bad: Ty /* what has no size and needs one, which is wrong only where the alias is used; or 0 */ }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before them.
 #[derive(Clone, Copy)]
 pub struct Step { pub up: u32, pub sym: u32, pub tok: u32 }
@@ -471,8 +471,8 @@ pub struct G {
     /// The optimiser may look behind opaque types of libraries while bodies are still checked: no code of theirs gets to one of this crate, see `main::seen`.
     pub seen: std::sync::atomic::AtomicBool,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope. See `leaked`.
-    /// Bounds on the parameters of associated types in impls: impl, item.
-    pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
+    /// Bounds on the parameters of associated types in impls: impl, item; and which of these may have no size.
+    pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>, u64)>>,
     /// Bounds written with `for<'a>`.
     pub binders: Mutex<Vec<(Bound, u32)>>,
     /// see cond.rs
@@ -2148,13 +2148,20 @@ impl G {
                     if r.im != 0 && self.traits[tr as usize].spec & 4 == 0 && !self.descends(c, r.im) && !self.descends(r.im, c) {
                         if self.leaks(&im, args, depth) { continue; }
                         if self.leaks(&self.timpls[r.im as usize - 1], args, depth) { (r.im, r.iargs) = (c, self.intern_tuple(&b)); continue; }
-                        fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args)));
+                        self.two_impls(c, r.im, tr, args);
                     }
                     if r.im == 0 || self.descends(c, r.im) { (r.im, r.iargs) = (c, self.intern_tuple(&b)); }
                 }
             }
         }
         r
+    }
+    /// Fails because impls `c` and `d` both fit. Those for the same are an error of the later one.
+    #[cold]
+    fn two_impls(&self, c: u32, d: u32, tr: u32, args: Ty) -> ! {
+        let (a, b) = (&self.timpls[c.min(d) as usize - 1], &self.timpls[c.max(d) as usize - 1]);
+        if a.args == b.args && a.nb == 0 && b.nb == 0 && c.min(d) > self.base.timpls { fail(b.tok, format!("conflicting implementations of trait `{}` for type `{}`", self.name(self.traits[tr as usize].name), self.tyname(self.trargs(tr, &b.args)[0]))); }
+        fail(b.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args)))
     }
     pub fn coind(&self, tr: u32) -> bool { tr & BIND == 0 && self.traits[tr as usize].spec & 8 != 0 }
     pub fn brname(&self, tr: u32, args: Ty) -> String {

@@ -23,6 +23,7 @@ def pat(o, n): l = re.findall(r'^seed \d+ fns (\d+) accepted (\d+) bad (\d+)', o
 lit = lambda o, n: (n, n, n - int(re.findall(r'(\d+) literals ok', o)[-1]) // 2000, {})
 OKBAD = rx(r'(\d+) (?:programs )?ok, (\d+) bad', lambda n, g, b: (g + b, g + b, b)); BADOF = rx(r'(\d+) bad of (\d+)', lambda n, b, t: (t, t, b))
 REG = rx(r'(\d+) programs compared, (\d+) rejected by rustc, (\d+) differences', lambda n, g, r, b: (g + r, g, b))
+STD = rx(r'(\d+) programs, (\d+) rejected by rustc, (\d+) bad', lambda n, a, r, b: (a, a - r, b))
 LOOP = rx(r'(\d+) runs of \d+ programs compared, (\d+) of them panic, (\d+) differences', lambda n, r, p, b: (n, n, b, {'panics': p})); PROM = rx(r'(\d+) forms, (\d+) valid in rustc: (\d+) rejected, (\d+) wrong', lambda n, t, v, r, w: (t, v, r + w)); LEX = rx(r'(\d+) accepted, (\d+) rejected by both, (\d+) differ', lambda n, a, r, d: (a + r + d, a + r + d, d, {'accepted': a}))
 DIFFT = rx(r'(\d+) passed, (\d+) failed, (\d+) invalid', lambda n, p, f, i: (p + f + i, p + f, f))
 # name, command (P: python3 tools/), programs in the first portion, how to read it
@@ -31,6 +32,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros', '--drops --unwind', '--drops --closures --unwind', '--parts --drops', '--parts --drops --unwind', '--coroutines --drops', '--coroutines --drops --unwind')] \
   + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])),
      ('laterfuzz', 'P/laterfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok'], ['DIFF', 'COMPILE'])),
+     ('stdfuzz', 'P/stdfuzz.py CC -j 1 -n N -s S', 12, STD),
      ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD), ('checkfuzz', 'P/checkfuzz.py CC -j 1 -n N -s S --tmp TMP', 8, OKBAD), ('lockfuzz', 'P/lockfuzz.py CC -j 1 -n N -s S --tmp TMP', 4, OKBAD), ('loopfuzz', 'P/loopfuzz.py --cc CC -j 1 -n N -s S', 20, LOOP),
      ('largefuzz', 'P/largefuzz.py --cc CC -j 1 -n N -s S', 30, counts(['ok'], ['FAIL'])), ('placefuzz', 'P/placefuzz.py --cc CC -j 1 -n N -s S', 10, counts(['ok'], ['FAIL'])), ('ptrfuzz', 'P/ptrfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 60, counts(['ok', 'stopped'], ['DIFF', 'REJECTED']))] \
   + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes', '--words', '--simd')] \

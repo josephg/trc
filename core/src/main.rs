@@ -44,6 +44,7 @@ mod objs;
 mod opt;
 mod opts;
 mod order;
+mod outlive;
 mod par;
 mod places;
 mod pm;
@@ -2140,10 +2141,11 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         fx.impls = 0;
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
         if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it as usize].rlx && !fx.granted(g.lang[glob::La::TSIZED as usize], ty) { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
-        if ti.rlx != 0 && ti.rlx != !0 { fx.open_value(&ti, it, ty); }
+        let own = if plain { None } else { g.wheres.lock().unwrap().last().filter(|w| (w.0, w.1) == (id as u32, it) && w.3 != 0).map(|w| (w.3, w.2.clone())) };
+        if ti.rlx != 0 && ti.rlx != !0 || own.is_some() { let (r, l) = own.unwrap_or_default(); fx.open_value(&ti, it, ty, r, &l); }
         if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) { fx.p = di(x) as u32; fx.gat_value(im, id as u32, it); fx.ty_unsized(); }
         else if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
-        if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); }
+        if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); fx.gat = 0; }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
     }
 }
