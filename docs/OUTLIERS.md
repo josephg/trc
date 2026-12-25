@@ -15,10 +15,13 @@ The 21 programs of `bench/runtime`, 4 layouts each: 1.57 times the cycles of `ru
 
 ## What is left against rustc -O, by cause
 
-25 Dec 2026, compiler 8e207d87, over 37 programs (the 21 and the 16 above). A program counts as touched where the cause is over 5 % of its instructions unless it says otherwise. One layout each, so single programs can be off by several percent.
+25 Dec 2026, compiler 8e207d87, over 37 programs (the 21 and the 16 above). A program counts as touched where the cause is over 5 % of its instructions unless it says otherwise. One layout each if nothing else is said, so single programs can be off by several percent.
 
-- Inlining: 10 programs (calls, push, pop). Limit 32 in place of 16: 2.5 % fewer cycles, for the compiler 3.7 % more instructions on r100, and shorter programs; sieve 26 %, modular 18 %, hash 12 % fewer, iter 10 % more. Limit 64 brings no more (2.1 %), brainfuck gets 38 % slower.
-- Values in memory: places a loop updates on each round (over 10 % of the cycles in such loops where rustc has none: format, nbody, parse, sha, vec_sort, sort, sudoku, fasta-1) and loads that wait for a store in smaller parts (25 more per 1000 cycles than rustc: fannkuch, modular, hash, fasta-1, sudoku, parse, primes, grid). The gain is not measured. Of the small benchmarks: addr_parser, char::methods, next_chunk.
+- Inlining: 10 programs (calls, push, pop). Measured with four layouts each, `-C opt=inline=N`: 24 in place of 16 takes 0.8 % of the cycles, 32 takes 1.2 % (modular 16, vec_map 10, trace 8, hash 5 %; iter gets 7 % slower), while the compiler needs 2.2 % and 4.1 % more instructions on r100. Not worth it, so it stays at 16. That sieve won 26 % with 32 was one lucky layout.
+  iter: five loops of five fns end up in one fn; what a loop adds up is used behind the next loops, so its life covers them all, and it goes to the stack for all of it, also in its own loop.
+- Values in memory: places a loop updates on each round (over 10 % of the cycles in such loops where rustc has none: format, nbody, parse, sha, vec_sort, sort, sudoku, fasta-1) and loads that wait for a store in smaller parts (25 more per 1000 cycles than rustc: fannkuch, modular, hash, fasta-1, sudoku, parse, primes, grid). The gain of the first is not measured.
+  The second was tried on x86-64, two layouts each. All copies in parts of 8 or of 4 bytes: the 37 programs get 0.4 to 2.7 % slower (binarytrees 29 %, as pointers are then stored in halves). Only types aligned to 4 in parts of 4: 0.1 % faster, modular 2 %. Of the small benchmarks char::methods needs 21 % less (the changes of case 18 to 46 %: they give `[char; 3]` back; to_digit_radix_var 20 % more), addr_parser nothing.
+  addr_parser: what takes time are values on the stack for want of registers, and the parser's state behind `&mut self`, written back for each byte. char::methods::to_digit: the state of the iterator behind the `&mut self` of `try_fold`.
 - Registers: 20 programs have more stack accesses. Two registers fewer cost 2.7 % (21) and 4.1 % (16); what more or better chosen ones would bring is not measured.
 - Bounds checks: 8 programs. Without any check: 1.2 % (21) and 0.1 % (16) fewer cycles, for 5 % fewer instructions.
 - Vectors: what they bring rustc is 4 % (21) and 7 % (16), nearly all of it in matmul of the survey, vec_matrix, nbody and iter.
