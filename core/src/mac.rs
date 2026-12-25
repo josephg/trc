@@ -82,6 +82,8 @@ const INARG: u32 = 1; const SAFE: u32 = 2; const STMT: u32 = 4; const WRAP: u32 
 const CMP: u32 = 16; const UNFIT: u32 = 32; const ENDED: u32 = 64;
 /// A pattern: a name alone is not the name of a new variable.
 const NAMED: u32 = 128;
+/// The trait of `<A as $t>::B`.
+const TRAITPOS: u32 = 256;
 
 /// Is `p` in module or block `m`, and in no other module in that? Yes if that is not known, as for a module with a file of its own.
 #[cold]
@@ -1081,8 +1083,8 @@ pub struct X<'g> {
     /// The piece, and the next free position in it.
     base: u32, end: u32, pos: u32,
     start: u32,
-    /// The last expansion that starts with `$p!`, where `$p` is a path, and where that is written: no expression.
-    pub unfit: (u32, u32),
+    /// The last expansion that starts with `$p!`, where `$p` is a path, or with a statement, where that is written, and which of the two: no expression.
+    pub unfit: (u32, u32, u32),
     /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
     call: u32, notes: Vec<(u32, u32, u64)>,
     cur: Vec<Th>, nxt: Vec<Th>, bb: Vec<Th>, ev: Vec<Ev>, order: Vec<u32>,
@@ -1111,7 +1113,7 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, lines: g.lines, base: 0, end: 0, pos: 0, start: 0, unfit: (0, 0), call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, lines: g.lines, base: 0, end: 0, pos: 0, start: 0, unfit: (0, 0, 0), call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, marks: false, far: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Lints look at the expansions in bodies of the program once all are read.
     #[cold]
     #[inline(never)]
@@ -1121,7 +1123,7 @@ impl<'g> X<'g> {
     pub fn again(&mut self) { self.pos = self.base; }
     /// Forgets all expansions.
     #[inline]
-    pub fn reset(&mut self) { if self.g.lint.keeps() && self.pos != self.base { self.keep(); } self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
+    pub fn reset(&mut self) { if self.g.lint.keeps() && self.pos != self.base { self.keep(); } self.pos = self.base; self.unfit.0 = 0; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
 
     /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
     #[inline]
@@ -1169,6 +1171,7 @@ impl<'g> X<'g> {
         let new = new as u32;
         // `sources` as it is: 0 stands for what `side` says, and that of a context is a place with flags, which `source_of` must not follow.
         for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); if self.lines { unsafe { *self.g.sources.add((new - X0 + i) as usize) = *self.g.sources.add((q - X0) as usize); } } }
+        if self.unfit.0 == self.start { self.unfit.0 = new; }
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
     }
     /// The `side` word for the token at `s` of the arguments.
@@ -1648,13 +1651,16 @@ impl<'g> X<'g> {
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
                     if mode & UNFIT != 0 && mode & INARG == 0 {
                         // At the start it depends on what the call is.
-                        if i == 0 && x.kind == fr::PATH { self.unfit = (self.pos, self.spot(m, arm, i)); } else {
+                        if i == 0 && x.kind == fr::PATH { self.unfit = (self.pos, self.spot(m, arm, i), x.kind); } else {
                             let q = self.spot(m, arm, i);
                             let known = if self.g.tok(q) == odd::DOLLAR { misfit::why(self.g, q, x.kind) } else { None };
                             fail(q, known.unwrap_or_else(|| format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))));
                         }
                     }
+                    if mode & TRAITPOS != 0 && mode & INARG == 0 && !matches!(self.g.tok(a) & 63, k::IDENT | k::KW | k::PATH | k::LT | k::SHL | k::NTO | k::MACID) { fail(self.spot(m, arm, i), "expected identifier, found metavariable"); }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = skim(self.g); sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
+                    // A statement is no expression, also if it is made of one.
+                    if x.kind == fr::STMT && i == 0 && mode & INARG == 0 { self.unfit = (self.pos, self.spot(m, arm, i), x.kind); }
                     self.fragment(a, b, x.kind, mode);
                     // A `let` that is a statement ends with it, also without a `;`.
                     if x.kind == fr::STMT && mode & INARG == 0 && self.is_let(a) && !matches!(arm.out.get(i + 1), Some(Out::Run(q, _)) if self.g.tok(*q) == k::SEMI) { self.own1(k::SEMI); }

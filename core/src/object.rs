@@ -47,8 +47,8 @@ impl G {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let p = self.dynb.read(t);
         if p != 0 { return unsafe { *(p as *const &'static [Bound]) }; }
-        if DEPTH.get() > 16 { DEPTH.set(0); fail(0, "unsupported: a supertrait whose arguments depend on an associated type of the object"); }
-        DEPTH.set(DEPTH.get() + 1);
+        if DEPTH.get() > 16 { fail(0, "unsupported: a supertrait whose arguments depend on an associated type of the object"); }
+        let level = Nest::on(&DEPTH);
         let Tk::Dyn(d, l, _) = self.tys[t as usize] else { unreachable!() };
         let (_, items, autos) = self.shape(d);
         let mut out: Vec<Bound> = self.dyn_ref(t, t).into_iter().collect();
@@ -60,7 +60,7 @@ impl G {
             out.extend(l);
         }
         out.extend(autos.iter().map(|a| Bound { tr: *a, args: t }));
-        DEPTH.set(DEPTH.get() - 1);
+        drop(level);
         let l: &'static [Bound] = Box::leak(out.into_boxed_slice());
         self.dynb.publish(t as usize, Box::leak(Box::new(l)) as *const _ as u64);
         l

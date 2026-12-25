@@ -4,7 +4,7 @@
     tools/caught.py COMPILER [-j JOBS] [--only PART]
 
 Compiles, each in several ways (with all lints, with -g, with -O, with what the borrow checker goes by printed): `ours`, the programs in tests/run_* and tests/real*;
-`crates`, those of tests/realcrates.txt; `ui`, tests/ui of rustc; `trees`, those of tests/realtrees.txt; and `big`, tests/bigtree. DERUST_STRICT tells of a
+`crates`, those of tests/realcrates.txt; `ui`, tests/ui of rustc; `trees`, those of tests/realtrees.txt; `big`, tests/bigtree; and `linked`, tests/crates and tests/crates_err. DERUST_STRICT tells of a
 crash, and is given `count:FILE` here, so that the compiler goes on. A crash in something that asks only whether it may do more is
 seen nowhere else: a lint says nothing then, or the borrow checker does not check.
 """
@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WAYS = (["--warnings"], ["-g"], ["-O"], ["-C", "borrowck=trail"])
+PARTS = ["ours", "crates", "ui", "trees", "big", "linked"]
 SECONDS = 30
 WRAPPER = """#!/bin/bash
 export DERUST_STRICT={count}
@@ -84,11 +85,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("compiler")
     parser.add_argument("-j", type=int, default=6)
-    parser.add_argument("--only", choices=["ours", "crates", "ui", "trees", "big"])
+    parser.add_argument("--only", choices=PARTS)
     options = parser.parse_args()
     compiler, jobs = os.path.abspath(options.compiler), str(options.j)
     found = 0
-    for part in [options.only] if options.only else ["ours", "crates", "ui", "trees", "big"]:
+    for part in [options.only] if options.only else PARTS:
         with tempfile.TemporaryDirectory(prefix="caught") as tmp:
             file = f"{tmp}/crashes"
             count = f"count:{file}"
@@ -98,6 +99,9 @@ def main():
                 with_tool(compiler, count, tmp, ["tools/upstream.py", "--cc", "{cc}", "-j", jobs], "--warnings")
             elif part == "trees":
                 with_tool(compiler, count, tmp, ["tools/realcrates.py", "{cc}", "--trees", "6", "-j", jobs], "--warnings --cap-lints=warn")
+            elif part == "linked":
+                for folder in ("tests/crates", "tests/crates_err"):
+                    with_tool(compiler, count, tmp, ["tests/crates.py", folder, "-j", jobs, "{cc}"], "--warnings")
             else:
                 with_tool(compiler, count, tmp, ["tools/bigtree.py", "{cc}", "-j", jobs], "--warnings --cap-lints=warn")
             print(f"== {part}", flush=True)

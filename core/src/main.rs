@@ -462,7 +462,8 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
         let mut fx: Option<fx::Fx> = None;
         let mut inl: Option<inline::Inl> = None;
         let lib = g.libopt && g.opt.has(opt::LIB);
-        show(true);
+        // Only here: this thread may read bodies again, in another go.
+        let old = show(true);
         loop {
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
             if g.halt.load(Relaxed) || left.load(Relaxed) { break; }
@@ -545,6 +546,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
             if !errs.lock().unwrap().is_empty() { break; }
             std::thread::yield_now();
         }
+        show(old);
         pre::loud();
         done.lock().unwrap().push((w, c));
     });
