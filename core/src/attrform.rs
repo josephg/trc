@@ -58,6 +58,10 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
             twice(g, p, end, n); at(FNS | MODULE | IMPL);
         }
         "forbid" => lints(g, p, end),
+        "debugger_visualizer" => {
+            let right = list && matches!(word(g, p + 2), "natvis_file" | "gdb_script_file") && g.tok(p + 3) == k::EQ && is_str(g, p + 4) && (p + 6 == end || p + 7 == end && g.tok(p + 5) == k::COMMA);
+            if !right { bad(); }
+        }
         "optimize" => { gate(g, end, p, "optimize_attribute"); at(FNS) }
         "must_not_suspend" => at(ADTS | TRAIT),
         "rustc_lint_query_instability" | "rustc_inherit_overflow_checks" | "rustc_nounwind" | "rustc_deprecated_safe_2024" | "rustc_conversion_suggestion" => at(FNS),
@@ -297,12 +301,37 @@ pub fn staged(g: &G) {
 }
 /// `G::gate` for an attribute that ends before `end`, unless a `cfg` behind it takes both away.
 fn gate(g: &G, end: u32, q: u32, n: &str) { if stays(g, end, q) { g.gate(q, n); } }
-/// The arguments of `#[doc(..)]`.
+/// The value of `#[doc = m!("..")]` at `q`, if the macro is one that may fail.
+fn text_of_doc(g: &G, q: u32, end: u32) {
+    let simple = g.tok(q) & 63 == k::MACID && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LP && is_str(g, q + 3) && g.tok(q + 4) & 63 == k::RP && q + 5 == end;
+    if !simple { return; }
+    let text = String::from_utf8_lossy(&text(g, q + 3)).into_owned();
+    match g.tok(q) >> 6 {
+        s::COMPILE_ERROR => refuse(g, end, q, text),
+        _ => {}
+    }
+}
+/// Is there each file that a `#![doc = include_str!("..")]` of the crate names? Not known while the attributes are read: where they are is not yet.
+#[cold]
+#[inline(never)]
+pub fn files_of_docs(g: &G) {
+    let mut q = g.crates.last().unwrap().tok;
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
+        let end = q + 2 + (g.tok(q + 2) >> 6);
+        let from = g.tok(q + 3) == tok(k::IDENT, s::DOC) && g.tok(q + 4) == k::EQ && g.tok(q + 5) == tok(k::MACID, s::INCLUDE_STR) && g.tok(q + 6) == k::BANG;
+        if from && is_str(g, q + 8) && q + 10 == end {
+            let name = String::from_utf8_lossy(&text(g, q + 8)).into_owned();
+            if let Err(e) = std::fs::metadata(g.beside(q, &name)) { fail(q + 5, format!("couldn't read `{name}`: {e}")); }
+        }
+        q = end + 1;
+    }
+}
+/// The attribute `doc` at `p`.
 #[cold]
 #[inline(never)]
 pub fn doc(g: &G, p: u32, end: u32) {
     if g.core.1 == u32::MAX { return; }
-    if g.tok(p + 1) == k::EQ { return literal(g, p, end); }
+    if g.tok(p + 1) == k::EQ { text_of_doc(g, p + 2, end); return literal(g, p, end); }
     if g.tok(p + 1) & 63 != k::LP { return; }
     let (mut q, e) = (p + 2, end - 1);
     let top = g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG;

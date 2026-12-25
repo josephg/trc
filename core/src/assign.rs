@@ -41,7 +41,7 @@ impl Fx<'_> {
             let e = self.expr(NONE, ND);
             if self.tl_on && matches!(e.v(), L(..) | Var(_)) { self.tl.pend = None; }
             // A place is not even read.
-            if !matches!(e.v(), L(..) | Var(_)) { if dr { self.drop_unused(e); } else { self.rv(e); } }
+            if !matches!(e.v(), L(..) | Var(_)) { self.dropped_at_once(tk, e.ty()); if dr { self.drop_unused(e); } else { self.rv(e); } }
             return Self::unit();
         }
         let m0 = self.due();

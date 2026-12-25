@@ -156,6 +156,12 @@ impl Fx<'_> {
         self.div = true;
         Self::never()
     }
+    /// Is the message at `tk` that of an `unreachable!` before 2021?
+    #[cold]
+    fn old_unreachable(&self, tk: u32) -> bool {
+        let g = self.g;
+        g.tok(tk - 1) & 63 == k::LP && g.tok(tk - 2) == tok(k::INT, 1) && g.tok(tk - 3) == odd::TRAP && g.edition_of(tk) < "2021"
+    }
     /// Until 2018, `panic!(value)` panics with the value itself, whatever it is.
     #[cold]
     fn any_panic(&mut self, at: u32, end: u32) -> bool {
@@ -250,7 +256,7 @@ impl Fx<'_> {
         if let Some(i) = p.used.iter().position(|x| !x) { fail(tk, if p.names.iter().any(|x| x.1 == i) { "named argument never used" } else { "argument never used" }); }
         let out = p.out;
         // What a macro makes names no variables.
-        if let Some(s) = all.first() { let mut q = tk; while g.tok(q) & 63 == k::NTO { q += 1; } if g.tok(q) & 63 != k::STR { fail(tk, format!("there is no argument named `{s}`")); } }
+        if let Some(s) = all.first() { let mut q = tk; while g.tok(q) & 63 == k::NTO { q += 1; } if g.tok(q) & 63 != k::STR || self.old_unreachable(tk) { fail(tk, format!("there is no argument named `{s}`")); } }
         for s in all { let (a, z) = self.x.word(tk, &s); self.p = a; let e = self.fmt_arg(ext, make); if self.p != z { self.err("invalid format string"); } args.push(e); lits.push(Lit::No); }
         self.p = end;
         for x in &out { if let Piece::Arg { arg, kind, width, prec, .. } = x {
