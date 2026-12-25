@@ -161,7 +161,7 @@ impl Syms {
     /// The symbols of an image keep their numbers; new ones go behind.
     pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>, marks: *const u8) { self.next.0.store(n as u32, Relaxed); self.first = n as u32; self.old = l; self.marks = marks; }
     /// The first name that is new here, and the keys from it on.
-    pub fn new_keys(&self) -> (usize, &[u64]) { let n = self.first as usize; (n, self.keys.slice(0, self.count() - n)) }
+    pub fn new_keys(&self) -> (usize, &[u64]) { let n = self.first as usize; (n, unsafe { std::slice::from_raw_parts(self.keys.raw(), self.count() - n) }) }
     pub fn count(&self) -> usize {
         self.next.0.load(Relaxed) as usize
     }
