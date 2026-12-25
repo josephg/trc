@@ -2584,7 +2584,13 @@ impl G {
         if ad.kind != 3 {
             // The order is the same for all arguments, so that one with a size can be seen as one without.
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
-            if ad.repr & attr::SIMD != 0 && !GENERIC.get() { let n = p.first().map_or(0, |p| p.size); self.lay_vector(ad, ty, n); l.size = if ad.repr & attr::PACKED != 0 { n } else { n.next_power_of_two() }; l.lg = l.size.trailing_zeros().min(7) as u8; }
+            if ad.repr & attr::SIMD != 0 {
+                let n = p.first().map_or(0, |p| p.size);
+                // Who asks first says for all what the layout is: only the check waits for code with that type.
+                if !GENERIC.get() { self.lay_vector(ad, ty, n); }
+                l.size = if ad.repr & attr::PACKED != 0 { n } else { n.checked_next_power_of_two().unwrap_or(n) };
+                l.lg = l.size.trailing_zeros().min(7) as u8;
+            }
             // Without a size: where the elements of its last field begin.
             if self.no_size(ty) { l.size = of[of.len() - 1] as u64 + p[p.len() - 1].size; }
             let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
