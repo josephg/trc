@@ -185,6 +185,10 @@ pub struct Trail {
     pub kept: Vec<u32>,
     /// Values without a name to which a pointer was made, and which end with their statement.
     pub brief: Vec<u32>,
+    /// Those that a `let` keeps until its block ends, and how many names there were.
+    longer: Vec<(u32, u32)>,
+    /// Where the initialiser of the `let` begins that is being read, or 0.
+    pub init: u32,
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -238,6 +242,8 @@ impl Trail {
         self.rests.clear();
         self.kept.clear();
         self.brief.clear();
+        self.longer.clear();
+        self.init = 0;
         self.vars.clear();
         self.calls.clear();
         self.args.clear();
@@ -300,6 +306,11 @@ impl Trail {
     /// A pointer was made to the place `n`: if that is in a value without a name, this ends with the statement.
     pub fn passing(&mut self, n: u32) {
         if self.passes(n) { self.brief.push(self.nodes[n as usize].root); }
+    }
+    /// The same for one that a `let` keeps: it ends with the block. There are `names` names now.
+    pub fn lasts(&mut self, n: u32, names: u32) {
+        let root = self.nodes[n as usize].root;
+        if !self.longer.iter().any(|x| x.0 == root) { self.longer.push((root, names)); }
     }
     /// Is `n` in a value without a name of which nobody has said yet when it ends?
     pub fn passes(&self, n: u32) -> bool {
@@ -542,6 +553,26 @@ impl Fx<'_> {
         }
         self.tl_relent(m, k > MUTREF);
     }
+    /// Does the `let` that is being read keep the operand of the `&` at `amp`? That is its initialiser, or a part of one: a field, an element, the end of a block.
+    #[cold]
+    pub(super) fn tl_extended(&self, amp: u32) -> bool {
+        let g = self.g;
+        let mut p = self.tl.init;
+        if p == 0 || amp < p { return false; }
+        while p < amp {
+            let t = g.tok(p);
+            // Up to the group that `amp` is in.
+            if matches!(t & 63, k::LP | k::LB | k::LC) {
+                let end = p + (t >> 6);
+                if amp > end { p = end + 1; continue; }
+                // An argument of a call is not a part, a field of a tuple struct is.
+                let by = g.tok(p - 1);
+                if t & 63 == k::LP && p > self.tl.init && (by & 63 == k::GT || by & 63 == k::IDENT && !g.name(by >> 6).starts_with(char::is_uppercase)) { return false; }
+                p = part_with(g, p + 1, amp);
+            } else if matches!(t & 63, k::IDENT | k::KW | k::PATH | k::LT | k::GT | k::AND | k::ANDAND | k::COLON | k::COMMA | k::NTO) { p += 1 } else { return false }
+        }
+        true
+    }
     /// The value read last, a pointer to a pointer, becomes one of type `w` to what is behind that.
     fn tl_behind(&mut self, w: Ty) {
         let Some(v) = self.tl.nodes.get(self.tl.val as usize).map(|n| self.sh(n.ty)) else { return };
@@ -761,6 +792,12 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn tl_dead(&mut self, mark: usize) {
+        self.tl_vars_dead(mark);
+        let mut from = self.tl.brief.len() as u32;
+        while let Some((n, _)) = self.tl.longer.pop_if(|x| x.1 as usize >= mark) { self.tl.brief.push(n); }
+        self.tl.passed(&mut from, self.p.max(1) - 1);
+    }
+    fn tl_vars_dead(&mut self, mark: usize) {
         // The first one: what its name stood for before the next one of that name, or stands for now.
         let bound = |i: usize| { let sym = self.undo[i].0; self.undo[i + 1..].iter().find(|x| x.0 == sym).map_or(self.scope[sym as usize], |x| x.1) };
         let Some(v) = (mark..self.undo.len()).map(bound).find(|v| *v != 0) else { return };
@@ -858,4 +895,24 @@ impl Fx<'_> {
         self.tl.none[i] = 1;
         false
     }
+}
+/// In a group from `p` on: where the element, the field, the arm or the end of the block begins that `amp` is in; past `amp` if it is in a statement.
+fn part_with(g: &G, mut p: u32, amp: u32) -> u32 {
+    let mut from = p;
+    while p < amp {
+        let t = g.tok(p);
+        match t & 63 {
+            k::LP | k::LB | k::LC => { let end = p + (t >> 6); if amp <= end { break; } p = end; }
+            k::COMMA | k::SEMI | k::FATARROW => from = p + 1,
+            k::COLON => from = p + 1,
+            _ => {}
+        }
+        p += 1;
+    }
+    let mut q = p;
+    while !matches!(g.tok(q) & 63, k::RP | k::RB | k::RC | k::COMMA | k::EOF) {
+        match g.tok(q) & 63 { k::SEMI => return amp + 1, k::LP | k::LB | k::LC => q += g.tok(q) >> 6, _ => {} }
+        q += 1;
+    }
+    from
 }
