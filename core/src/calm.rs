@@ -119,6 +119,7 @@ impl Maker<'_, '_> {
     }
     /// Does the body put something with a lifetime into a parameter, or lend it to be changed? Then it has the lifetimes that the signature says, no shorter ones.
     fn changes_params(&self) -> bool {
+        let l = &self.fx.tl.l;
         let own = |mut n: u32| loop {
             let x = &self.nodes[n as usize];
             if x.par == NONE { return self.fx.tl.params.iter().any(|p| p.1 == n); }
@@ -126,7 +127,7 @@ impl Maker<'_, '_> {
             if matches!(x.el, El::Deref | El::Over) && mods(self.ty(x.par)) != 0 { return false; }
             n = x.par;
         };
-        self.fx.tl.l.iter().any(|e| {
+        l.iter().any(|e| {
             let n = match e.k { K::Set | K::Change | K::Mut => e.node, K::Bind if e.x & !OF_PARAM > 1 => e.ty, _ => return false };
             self.lives_in(n) && own(n)
         })

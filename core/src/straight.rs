@@ -87,35 +87,25 @@ impl Maker<'_, '_> {
         k.short.clear();
         let (mut r, mut quiet, mut generic) = (!self.parts(), false, false);
         if self.fx.cur != NONE { let f = &self.g.fns[self.fx.cur as usize]; (quiet, generic) = (f.opaques == 0 && !self.asks, f.np != 0); }
-        // Is any way through the body of interest, or only what is done to each place?
-        let (again, some) = (self.fx.tl.again, self.fx.tl.loans);
-        k.short.some = some;
         for (i, e) in l.iter().enumerate() {
             let was = (r, quiet);
-            if again { r = r && self.steps(e); }
+            r = r && self.steps(e);
             let i = i as u32;
             match e.k {
-                K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change => {
-                    if !again { r = r && match e.k { K::Use => !self.moves(e.node) || self.may_go(e.node), K::Mut | K::Set | K::Change => self.may_change(e.node), _ => true }; }
-                    if some { let x = &self.nodes[self.root(e.node) as usize]; if x.lent || x.way & (LIVING | OPENS) != 0 { k.short.events.push(i); } }
-                }
+                K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change => { let x = &self.nodes[self.root(e.node) as usize]; if x.lent || x.way & (LIVING | OPENS) != 0 { k.short.events.push(i); } }
                 K::Give => {
                     quiet = quiet && self.asks_not(e, generic);
                     // The ends of numbers and the like say nothing.
-                    if some && (self.asks || e.ty == NONE || e.node == NONE || self.holds(e.ty) || self.holds(self.root(e.ty)) || self.holds(self.root(e.node)) || matches!(self.nodes[self.root(e.node) as usize].el, El::Static)) { k.short.events.push(i); }
+                    if self.asks || e.ty == NONE || e.node == NONE || self.holds(e.ty) || self.holds(self.root(e.ty)) || self.holds(self.root(e.node)) || matches!(self.nodes[self.root(e.node) as usize].el, El::Static) { k.short.events.push(i); }
                 }
                 K::Call | K::Told => {
                     quiet = quiet && self.asks_not(e, generic);
-                    if some { k.short.events.push(i); }
+                    k.short.events.push(i);
                 }
-                K::Bind => {
-                    if !again { r = r && match (e.x & !OF_PARAM) as u32 { REF => true, MUTREF => self.may_change(e.ty), _ => !self.moves(e.ty) || self.may_go(e.ty) }; }
-                    if some { k.short.events.push(i); }
-                }
-                K::Lend | K::Item | K::Dead => if some { k.short.events.push(i); },
-                K::Loop => if some { k.short.enter(i, e.node); },
-                K::Back => if some { k.short.leave(i); },
-                K::Guard | K::GuardEnd => self.w.ways.guard = e.k == K::Guard,
+                K::Lend | K::Bind => { k.short.some = true; k.short.events.push(i); }
+                K::Item | K::Dead => k.short.events.push(i),
+                K::Loop => k.short.enter(i, e.node),
+                K::Back => k.short.leave(i),
                 _ => {}
             }
             if self.g.bck >= borrowck::SHOW && was != (r, quiet) { self.first_of(e, !r && was.0); }
@@ -162,8 +152,6 @@ impl Maker<'_, '_> {
             K::Scrut | K::Let | K::Param | K::Not | K::Give | K::Lend | K::Call | K::Told | K::Item | K::Dead | K::Nothing => true,
         }
     }
-    /// May the value at the place `n` be moved, as far as the place says?
-    fn may_go(&self, n: u32) -> bool { !self.w.ways.guard && self.nodes[n as usize].way & (MINE | UNION) == MINE }
     fn begone(&mut self, n: u32) {
         let r = self.nodes[n as usize].root;
         self.nodes[r as usize].way |= GONE;
@@ -180,7 +168,7 @@ impl Maker<'_, '_> {
     /// The place `n` is moved.
     fn goes(&mut self, n: u32) -> bool {
         let x = self.nodes[n as usize];
-        if !self.may_go(n) || !self.touched(n) { return false; }
+        if self.w.ways.guard || x.way & MINE == 0 || x.way & UNION != 0 || !self.touched(n) { return false; }
         // A value without a name cannot be used again.
         if !matches!(self.nodes[x.root as usize].el, El::Var(_) | El::Value) { return true; }
         // The next round of a loop would find nothing.
