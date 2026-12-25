@@ -175,7 +175,7 @@ impl Maker<'_, '_> {
                 // Its end is not the first that is seen of a variable.
                 if x.what == Do::Dead && w.var[root as usize] == NONE { continue; }
                 if w.drops.binary_search(&st).is_ok() {
-                    if w.var[root as usize] == NONE { self.variable(s, gr, w, log, root, at); }
+                    if w.var[root as usize] == NONE { self.variable(s, gr, w, log, root, 0); }
                     if w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], at, false); }
                 }
                 self.mentioned(s, gr, w, log, root, at, new);
@@ -197,7 +197,8 @@ impl Maker<'_, '_> {
     /// The place that gets a value by the event.
     fn made_in(&self, e: &Ev) -> u32 { match e.k { K::Call => self.fx.tl.calls[e.node as usize].to, K::Told => NONE, _ => e.node } }
     fn mentioned(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32, new: bool) {
-        if w.var[root as usize] == NONE { self.variable(s, gr, w, log, root, at); }
+        // One that is not new here has a value from somewhere.
+        if w.var[root as usize] == NONE { self.variable(s, gr, w, log, root, if new { at } else { 0 }); }
         let v = w.var[root as usize];
         if v < NONE - 1 { log.mention(v, at, new); }
         if new && w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], at, true); }
@@ -208,7 +209,7 @@ impl Maker<'_, '_> {
         self.closures_in(s, ty, &mut l);
         for c in l { if let Some(x) = w.clos.iter().find(|x| x.1 != NONE && log.regions[c.all as usize].vars[0] == x.1) { log.mention(x.1, at, false); } }
     }
-    /// The first time that a variable is named.
+    /// The first time that a variable is named. `at`: where it comes into being, or 0.
     fn variable(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32) {
         w.var[root as usize] = NONE - 1;
         let ty = self.ty(root);
