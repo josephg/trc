@@ -37,6 +37,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("DERUST_CACHE", os.path.abspath(os.path.join(HERE, "../../target/std")))
 sys.path.insert(0, os.path.join(HERE, "../../tools"))
+import rustversion  # noqa: E402, F401  rustc of the version that we follow
 import stats  # noqa: E402
 
 DEFAULT_VARIANTS = ["+O0", "+O1c", "+O2c", "+O3c", "+O2", "+O3"]

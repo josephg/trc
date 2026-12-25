@@ -14,6 +14,7 @@ import tempfile
 import time
 
 import batch
+import rustversion  # rustc of the version that we follow
 
 SEED = str(int(time.time()) // 3600)
 

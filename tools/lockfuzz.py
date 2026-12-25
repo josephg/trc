@@ -4,6 +4,7 @@ Barrier, mpsc, park, atomics, scoped threads, thread-locals, the panic hook, wit
 what rustc's program prints; each runs RUNS times, as a wake-up that is lost or a value that is not looked at again shows only now and then. With odd seeds `-O`. Only with the real std."""
 import argparse, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 ap = argparse.ArgumentParser(description=__doc__); ap.add_argument('cc'); ap.add_argument('-n', type=int, default=8); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=2)
 ap.add_argument('-r', type=int, default=12); ap.add_argument('--tmp', default=''); ap.add_argument('--cc-args', default='--std real'); a = ap.parse_args()
 D = a.tmp or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)

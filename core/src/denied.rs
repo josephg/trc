@@ -177,10 +177,12 @@ impl Fx<'_> {
                 if ty & LOCAL != 0 { fail(q, "type annotations needed"); }
                 if g.lint.wants(l::let_underscore_drop) && self.nd(ty) { says(l::let_underscore_drop, "non-binding let on a type that has a destructor"); }
                 let Some(mut a) = self.adt_of(ty) else { return };
-                if a == g.lang[La::RESULT as usize] { let Lt::App(_, s, _) = self.lk_any(ty) else { return }; let Some(x) = self.adt_of(self.telem(ty, s, 0)) else { return }; a = x; }
+                let whole = a != g.lang[La::RESULT as usize];
+                if !whole { let Lt::App(_, s, _) = self.lk_any(ty) else { return }; let Some(x) = self.adt_of(self.telem(ty, s, 0)) else { return }; a = x; }
                 let a = &g.adts[a as usize];
                 let of_std = || g.crate_at(a.tok).name == "std" && { let m = &g.modules[a.module as usize]; g.name(g.modules[m.parent as usize].name) == "poison" };
                 if matches!(g.name(a.name), "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard") && of_std() { says(l::let_underscore_lock, "non-binding let on a synchronization lock"); }
+                if g.name(a.name) == "DropGuard" && whole && g.in_core(a.module) && g.name(g.modules[g.modules[a.module as usize].parent as usize].name) == "mem" { says(l::let_underscore_drop_guard, "non-binding let on a `DropGuard`"); }
             }
         }
     }

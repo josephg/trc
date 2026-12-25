@@ -2,6 +2,7 @@
 """tools/lexfuzz.py COMPILER [-n N] [-s SEED]: random text as the argument of a macro that ignores it. rustc and COMPILER must agree if it consists of tokens."""
 import argparse, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 a = argparse.ArgumentParser(); a.add_argument('cc'); a.add_argument('-n', type=int, default=400); a.add_argument('-s', type=int, default=1); a.add_argument('-j', type=int, default=4); a = a.parse_args()
 P = ['r', 'b', 'c', 'br', 'cr', 'x', 'rb', '#', '##', '"', "'", '\\', '\\n', '\\x4', '\\x41', '\\x81', '\\u{41}', '\\u{}', '\\u{d800}', '\\0', '\n', '\r', '\r\n', '\t', ' ', ' ', 'a', '0', '1', '9', '0x', '0b', '0o', '_', '.', '..', 'e', 'E', '+', '-', 'f32', 'u8', 'é', 'e\u0301', '\u0301', '漢', '😀', '\u2028', '\0', '//', '/*', '*/', '///', '/**', '//!', '/', '*', '!', 'fn', 'self', '=', '<', '>', '&', '(1)', '$x', '`', '@', '~', '?', '"a"', "'b'", "'c", 'r#"', '"#', 'r#', '1.', '1.5', '2e3', ';', ',']
 def one(i):

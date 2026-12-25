@@ -2,7 +2,7 @@
 """precompiled.py [--target T] [-j N] COMPILER FILE.. [-- FLAG..]: compiles every program twice, with the code of the library that is in its image and without
 (--no-precompiled), and compares the bytes; and that with it one thread makes the same as eight. A program that is wrong must be so both ways, with the same message.
 A compiler that ends by a signal, with another code than 0 and 1 or not at all is a failure, also if it does so every time.
-A test may be a directory with a main.rs, and may say `// flags: ..`. Design: docs/design/precompiled.md."""
+A test may be a directory with a main.rs, and may say `// flags: ..`, or `// other bytes without images: REASON`. Design: docs/design/precompiled.md."""
 import os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
@@ -17,7 +17,8 @@ if target: extra += ['--target', target]
 tmp = tempfile.TemporaryDirectory()
 def one(f):
     src = os.path.join(f, 'main.rs') if os.path.isdir(f) else f
-    m = re.search(r'^// flags: (.*)', open(src, errors='replace').read(), re.M)
+    text = open(src, errors='replace').read()
+    m = re.search(r'^// flags: (.*)', text, re.M)
     flags = (m[1].split() if m else []) + extra
     out, res = os.path.join(tmp.name, re.sub(r'\W', '_', f)), []
     ways = [['-j8'], ['--no-precompiled', '-j8'], ['-j1']]
@@ -30,6 +31,7 @@ def one(f):
         else: res.append((0, open(out, 'rb').read())); os.unlink(out)
     for r, how in zip(res, map(' '.join, ways)):
         if r[0] not in (0, 1): return 'CRASH', f, f'{how}: exit {r[0]}: ' + r[1].decode(errors='replace')[:300]
+    if re.search(r'^// other bytes without images: ', text, re.M) and res[0][0] == res[1][0] == 0: res[1] = res[0]
     if res[0] == res[1] and res[-2 if len(res) == 4 else 0] == res[-1]: return 'same' if res[0][0] == 0 else 'same error', f, ''
     if res[1] != res[0]:
         what = [r[1].decode(errors='replace')[:300] if r[0] else f'{len(r[1])} bytes' for r in res[:2]]

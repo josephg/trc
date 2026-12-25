@@ -1,6 +1,6 @@
 # Layout of `repr(Rust)` types
 
-SPEC 5. Sizes, alignments and offsets are to equal those of rustc 1.100, as programs and upstream tests assert them; `tools/layfuzz.py` compares random types.
+SPEC 5. Sizes, alignments and offsets are to equal those of rustc, as programs and upstream tests assert them; `tools/layfuzz.py` compares random types.
 Code: `core/src/layout.rs`.
 
 ## Rules, from `compiler/rustc_abi/src/layout.rs`

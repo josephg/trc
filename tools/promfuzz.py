@@ -7,6 +7,7 @@ stack was used, and that is compared with rustc's program; what rustc rejects is
     around it (arithmetic, tuples, arrays, struct literals, `Some(..)`, calls) x ways to borrow. FORMS of it, 4000 if not said; --all: all."""
 import argparse, collections, os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('cc'); ap.add_argument('-n', type=int, default=4000); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=3); ap.add_argument('--all', action='store_true'); ap.add_argument('-v', action='store_true')
 A = ap.parse_args(); A.cc = os.path.abspath(A.cc)

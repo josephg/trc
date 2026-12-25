@@ -6,6 +6,7 @@ If a name is missing that was blanked before, the reason is that of the first. L
 `--without TEXT`: leaves out the rules with TEXT in their names (several: with | between them; `.` for all).
 `--on`: where a run for core has left its library, for the others; `--flags`: more options of the compiler, such as `--extern`."""
 import bisect, collections, os, re, shutil, subprocess, sys, time
+import rustversion  # rustc of the version that we follow
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 a = sys.argv[1:]
 def opt(n, d=None):

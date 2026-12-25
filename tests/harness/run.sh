@@ -1,6 +1,7 @@
 #!/bin/bash
 # tests/harness/run.sh COMPILER [TARGET RUNNER]: the program that `--test` makes prints what that of rustc does and ends the same way, for each line of arguments below.
 # The time and the number of a thread are left out. On wasm, where a test that fails ends the program, only some of them.
+. "$(dirname "$0")/../../tools/rustversion.sh"
 cd "$(dirname "$0")" || exit 1; ulimit -t 20 -c 0; cc=$1 target=$2 run=$3; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0 n=0; export RUST_BACKTRACE=0 RUST_TEST_THREADS=1 TERM=xterm; [ -z "$run" ] || unset TERM # which a program for wasm cannot ask for
 rustc --edition 2021 -A warnings --test tests.rs -o $d/r || exit 1
 $cc --edition 2021 ${target:+--target $target} --test tests.rs -o $d/m || exit 1

@@ -16,6 +16,7 @@ Sources: `files`, by default those in tests/ (and with --gen, small programs of 
 --cc rustc tests this script. A failure keeps its tree and prints how to repeat it: the seed alone decides, given the same `files`."""
 import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 
 # ---- tokens: (kind, text), blanks and comments included, so that ''.join gives the text back
 def tokens(s):

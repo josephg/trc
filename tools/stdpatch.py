@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """stdpatch.py COMPILER RUST TARGET=DIR.. > core/src/lib/std.patch : what tools/realstd.sh has changed in the library, for `--std real`. DIR: its output for that target. The form is told in core/src/realstd.rs."""
 import collections, os, subprocess, sys
+import rustversion  # rustc of the version that we follow
 cc, rust = sys.argv[1:3]; dirs = dict(x.split('=', 1) for x in sys.argv[3:])
 def edits(old, new):
     old, new = old.split(b'\n'), new.split(b'\n'); assert len(new) >= len(old); l = []

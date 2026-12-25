@@ -5,6 +5,7 @@ precedence, repetitions, macros in macros and in fns, items made by macros, valu
 with that of COMPILER; programs that rustc rejects are only counted."""
 import argparse, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 
 HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
 fn ch(c: i32) { unsafe { putchar(c); } }

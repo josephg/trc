@@ -80,10 +80,10 @@ const LOOKED: &[&str] = &["mem_drop", "ptr_drop_in_place", "ptr_drop_in_place_se
 const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
 /// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `scalable_vector`: such a type is a struct like others, and its instructions are not known.
-const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "clean", "coherence_is_core",
+const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "assert_variance", "clean", "coherence_is_core",
     "comptime", "confusables", "const_stable_indirect", "conversion_suggestion", "default_body_unstable", "deny_explicit_impl", "paren_sugar", "deprecated_safe_2024", "diagnostic_item", "diagnostic_opaque", "do_not_const_check", "doc_primitive", "dummy",
-    "dyn_incompatible_trait", "has_incoherent_inherent_impls", "inherit_overflow_checks", "insignificant_dtor", "intrinsic_const_stable_indirect", "lint_opt_deny_field_access", "lint_opt_ty", "legacy_const_generics", "lint_query_instability", "never_returns_null_ptr",
-    "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
+    "dyn_incompatible_trait", "has_incoherent_inherent_impls", "inherit_overflow_checks", "insignificant_dtor", "intrinsic_const_stable_indirect", "lint_opt_deny_field_access", "lint_opt_ty", "legacy_const_generics", "lint_query_instability",
+    "no_implicit_autorefs", "no_implicit_bounds", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "show_spans", "unchecked_type_alias",
     "scalable_vector", "simd_monomorphize_lane_limit", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfi_encoding", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", 
@@ -170,7 +170,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         // The checks of `assert_unsafe_precondition!`: taken in they would leave no room for what they guard.
         "rustc_no_mir_inline" => { g.needs(p, crate::mac::RUSTC); if *r & HELPER == 0 { *r |= NEVER; } }
         "track_caller" => *r |= TRACK,
-        "target_feature" => { *r |= FEAT; if g.tok(p + 1) & 63 == k::LP { crate::features::check(g, p, end); } if !lib { not_always(g, p, end); } }
+        "target_feature" => { *r |= FEAT; if g.tok(p + 1) & 63 == k::LP { crate::features::check(g, p, end); } }
         "global_allocator" => *r |= GALLOC,
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(default_at(g, p), "multiple declared defaults: multiple `#[default]` attributes"); } *r |= DEFAULT; }
@@ -258,6 +258,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         "rustc_must_implement_one_of" if !lib => { g.needs(p, crate::mac::RUSTC); mark(g, p, end); }
         // Whatever needs to see what a `cfg` leaves sees it anyway.
         "cfg_eval" => g.needs(p, crate::mac::CFGEVAL),
+        // A macro of std's own, for its documentation.
+        "rustdoc_skip_body" if lib => {}
         "no_main" => if on_top(g, p) && !lib { g.mac.feats.fetch_or(crate::mac::NOMAIN, Relaxed); }
         // Of assembler, for stack probes. Nothing in Rust names these fns.
         "naked" if lib => *r |= crate::collect::OFF,
@@ -292,7 +294,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
             if fn_behind(g, end).is_some() && crate::attrform::is_const(g, end) { refuse(g, end, p, "`const fn` are incompatible with the `linkage` attribute"); }
             match &str_bytes(g.lit(value(g, p, end)), 0)[..] {
                 b"extern_weak" => { g.weaks.lock().unwrap().push(p); mark(g, p, end); }
-                b"available_externally" | b"common" | b"external" | b"internal" | b"linkonce" | b"linkonce_odr" | b"weak" | b"weak_odr" => {}
+                b"available_externally" | b"linkonce" | b"linkonce_odr" | b"weak" | b"weak_odr" => {}
                 _ => malformed(g, p, end),
             }
         }
@@ -409,16 +411,6 @@ pub fn before(g: &G, p: u32, f: impl Fn(u32)) {
         while d > 0 { b -= 1; match g.tok(b) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } }
         f(b + 1);
     }
-}
-/// `#[target_feature]` does not go with `#[inline(always)]`, on either side.
-#[cold]
-fn not_always(g: &G, p: u32, end: u32) {
-    let f = |q: u32| if g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "inline" && g.tok(q + 1) & 63 == k::LP && g.tok(q + 2) & 63 == k::IDENT && g.name(g.tok(q + 2) >> 6) == "always" && !g.mac.named.lock().unwrap().iter().any(|n| g.name(*n) == "target_feature_inline_always") { fail(q, "cannot use `#[inline(always)]` with `#[target_feature]`"); };
-    before(g, p, f);
-    // It may be the last in a `cfg_attr`.
-    let mut q = end;
-    while matches!(g.tok(q) & 63, k::RP | k::RB) { q += 1; }
-    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { f(q + 2); q += 2 + (g.tok(q + 1) >> 6); }
 }
 /// `#[unsafe(naked)]`: is there only a `naked_asm!` in the fn behind it?
 #[cold]
