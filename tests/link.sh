@@ -51,13 +51,19 @@ for o in "-O2" "-O0" "-Os -fcommon"; do
   cc -fPIC $o -c s1.c s2.c s3.c && rm -f libst.a && ar rcs libst.a s3.o s2.o s1.o 2> /dev/null || { echo "BAD link: cc $o"; bad=1; }
   $D s.rs -L native=$T -o s; ok "static, $o" "$(./s)" "three two"
 done
-# Fns of a static library that the loader calls before `main`, by their numbers, and at the end; beside constants and data with pointers.
+# Fns of a static library that the loader calls before `main`, by their numbers, some before all of these on Linux, and at the end; beside constants and data with pointers.
 cat > c1.c <<'C'
 #include <stdio.h>
 #include <stdlib.h>
 int seen[4], at = 0; static int here = 7; int *there = &here;
 __attribute__((constructor(200))) static void second(void) { seen[at++] = 200; }
-__attribute__((constructor(101))) static void first(void) { seen[at++] = 101; }
+#ifdef __linux__
+static volatile int early = 0; static void before(int n, char **l, char **e) { early = at + 1; }
+__attribute__((section(".preinit_array"), used)) static void (*list[])(int, char **, char **) = { before };
+#else
+static int early = 1;
+#endif
+__attribute__((constructor(101))) static void first(void) { seen[3] = early; seen[at++] = 101; }
 static void last(void) { printf("at the end %d\n", *there); }
 __attribute__((constructor)) static void third(void) { seen[at++] = here; atexit(last); }
 C
@@ -65,9 +71,37 @@ echo '__attribute__((constructor)) static void other(void) { extern int unseen; 
 echo '#[link(name = "ct", kind = "static")] extern "C" { static seen: [i32; 4]; static at: i32; static there: *const i32; } static N: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(vec![]);
 fn main() { N.lock().unwrap().push(1); unsafe { println!("{at} {seen:?} {}", *there); } }' > c.rs
 cc -fPIC -O1 -c c1.c c2.c && rm -f libct.a && ar rcs libct.a c1.o c2.o 2> /dev/null || { echo "BAD link: cc"; bad=1; }
-for o in "" "-O" "-g -C panic=unwind"; do $D c.rs $o -L native=$T -o c; ok "called before main $o" "$(./c)" "3 [101, 200, 7, 0] 7
+for o in "" "-O" "-g -C panic=unwind"; do $D c.rs $o -L native=$T -o c; ok "called before main $o" "$(./c)" "3 [101, 200, 7, 1] 7
 at the end 7"; done
 [ $(uname) != Darwin ] || { codesign -v c; ok "signature" $? 0; }
+# A fn of another crate with a name for the linker is in a program only if its C library asks for it: what it calls need not be there else.
+echo 'int back(int); int asks(int n) { return back(n) + 1; }' > b1.c; echo 'int plain(int n) { return n * 2; }' > b2.c
+cc -fPIC -c b1.c b2.c && rm -f libbk.a && ar rcs libbk.a b1.o b2.o 2> /dev/null || { echo "BAD link: cc"; bad=1; }
+for far in nowhere abs; do
+echo "extern \"C\" { fn $far(n: i32) -> i32; } static T: [i32; 2] = [3, 4]; #[no_mangle] extern \"C\" fn back(n: i32) -> i32 { unsafe { $far(n) + T[1] } }" > bl.rs
+$D bl.rs --crate-type lib -o libbl.rlib
+echo '#[link(name = "bk", kind = "static")] extern "C" { fn plain(n: i32) -> i32; } extern crate bl; fn main() { println!("{}", unsafe { plain(4) }); }' > bm.rs
+$D bm.rs --extern bl=libbl.rlib -L native=$T -o bm; ok "a fn that no C asks for, $far" "$(./bm)" 8; done
+echo '#[link(name = "bk", kind = "static")] extern "C" { fn plain(n: i32) -> i32; fn asks(n: i32) -> i32; } extern crate bl; fn main() { println!("{}", unsafe { plain(asks(-7)) }); }' > bm.rs
+$D bm.rs --extern bl=libbl.rlib -L native=$T -o bm; ok "a fn that C asks for" "$(./bm)" 24
+# Thread-local variables of a static library, also of another file of it, with and without -fPIC, and one that has to lie on 16 bytes; beside those of the program, one of which has to on 64.
+cat > t1.c <<'C'
+__thread int a = 5; static __thread long z; static __thread char big[64] __attribute__((aligned(16))); extern __thread long far;
+int bump(void) { z += 2; big[3]++; far++; return a++ + z * 10 + big[3] * 100 + far * 1000; }
+int lies(void) { return ((unsigned long)big & 15) == 0; }
+C
+echo '__thread long far = 6; __thread short last = 3; int *of(int n) { static __thread int l[9]; l[n] += last++; return l + n; }' > t2.c
+echo '#[link(name = "tl", kind = "static")] extern "C" { fn bump() -> i32; fn lies() -> i32; fn of(n: i32) -> *mut i32; } fn all() -> (i32, i32, i32, i32) { unsafe { of(2); (bump(), bump(), lies(), *of(2)) } }
+#[repr(align(64))] struct Wide(std::cell::Cell<u32>); static FAR: u32 = 40; thread_local! { static WIDE: Wide = const { Wide(std::cell::Cell::new(3)) }; static AT: std::cell::Cell<&u32> = const { std::cell::Cell::new(&FAR) }; static NONE: std::cell::Cell<[u64; 9]> = const { std::cell::Cell::new([0; 9]) }; }
+fn own() -> (u32, u32, u64, bool) { WIDE.with(|w| { w.0.set(w.0.get() + 1); let mut l = NONE.get(); l[8] += 2; NONE.set(l); (w.0.get(), *AT.get(), l[8], &raw const *w as usize % if cfg!(target_os = "macos") { 16 } else { 64 } == 0) }) }
+fn main() { for _ in 0..2 { println!("{:?}", all()); println!("{:?}", std::thread::spawn(all).join().unwrap()); println!("{:?} {:?}", own(), std::thread::spawn(own).join().unwrap()); } }' > t.rs
+for f in "-O0 -fPIC" "-O2 -fPIC" "-O1 -fPIE"; do cc $f -c t1.c t2.c && rm -f libtl.a && ar rcs libtl.a t1.o t2.o 2> /dev/null || { echo "BAD link: cc"; bad=1; }
+for o in "" "-O"; do $D t.rs $o -L native=$T -o t; ok "thread-local $f $o" "$(./t)" "(7125, 8246, 1, 7)
+(7125, 8246, 1, 7)
+(4, 40, 2, true) (4, 40, 2, true)
+(9367, 10488, 1, 18)
+(7125, 8246, 1, 7)
+(5, 40, 4, true) (4, 40, 2, true)"; done; done
 grep -v 'fn main' s.rs > sl.rs; echo 'pub fn go() -> i32 { unsafe { work(2) } }' >> sl.rs; echo 'extern crate sl; fn main() { assert!(sl::go() == 5344); }' > sm.rs
 $D sl.rs --crate-type lib -o libsl.rlib 2> /dev/null; ok "a library without its static one" $? 1
 $D sl.rs --crate-type lib -L $T -o libsl.rlib && $D sm.rs --extern sl=libsl.rlib -L $T -o sm && ./sm; ok "static, of a library" $? 0

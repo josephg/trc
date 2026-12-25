@@ -229,10 +229,11 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let mut w = Walk { g, fnpos, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), fars: vec![], helps: vec![], report: NONE, unw: false, walk: false, tries: false, full: false } };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
-    for f in lates { w.add(RINST | fnpos[f as usize].1); }
+    // Those of other crates only when a static library asks for them.
+    let mut far = if *g.has_static { g.far_exports() } else { vec![] };
+    for f in lates { if !far.contains(&f) { w.add(RINST | fnpos[f as usize].1); } }
     // Code that the values of constants point to.
     for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
-    if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } } w.found(); }
     for s in sections(g) { for c in s.members { reach(g, g.consts[c as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } w.found(); }
     if base > 1 { for o in base..lit { for r in &g.ob(o).relocs { if (r.1 as usize) < base { reach(g, r.1 as usize, lit, &mut w.seen, &mut w.o.lits); } } } w.found(); }
     let wasm = g.target.arch == crate::target::Arch::Wasm32;
@@ -240,7 +241,18 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     if wasm { let l = crate::wasmlink::roots(g, None); w.helped(l); }
     let mut uws = 0;
     let mut i = 0;
-    while i < w.o.all.len() {
+    let mut asked = None;
+    loop {
+        if i == w.o.all.len() {
+            if far.is_empty() { break; }
+            let asked = asked.get_or_insert_with(|| crate::objs::Asked::new(g, &natives(g, &|_| Some(String::new())).1));
+            for f in externs(g, &w.o, false) { asked.add(g.link_name(&g.fns[f as usize])); }
+            for (_, c) in g.cells.lock().unwrap().iter() { asked.add(g.link_name_of(&g.consts[*c as usize])); }
+            let (now, later) = far.into_iter().partition(|f| asked.names.contains(g.exported_name(*f)));
+            far = later;
+            for f in now { if f & OWN == 0 { w.add(RINST | fnpos[f as usize].1); } else { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); w.found(); } }
+            if i == w.o.all.len() { break; }
+        }
         let b = w.o.all[i];
         i += 1;
         if g.unwind { let u = cgs[b.worker as usize].unw(); w.o.unw |= u.any(&b); for t in u.refs(&b) { w.add(t); } }
@@ -424,7 +436,7 @@ pub fn each(threads: usize, bases: &[usize], f: impl Fn(usize) + Sync) {
 /// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
 /// code; bytes in front of the data; page size.
 /// `desc`: size of what stands for a static of which each thread has a copy, 0: nothing does.
-pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize, pub desc: usize, /** The statics of which each thread has a copy: `copies`. */ pub each: Vec<usize> }
+pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize, pub desc: usize, /** The statics of which each thread has a copy: `copies`. */ pub each: Vec<usize>, /** Size and alignment of what C libraries have for each thread, right in front of the data. */ pub theirs: (usize, usize) }
 /// What the copies of each thread begin with, at `at` in the data: objects and where each of them is; of `size` bytes `file` are there, the others are zeros.
 #[derive(Default)]
 pub struct Threads { pub objs: Vec<(usize, usize)>, pub at: usize, pub file: usize, pub size: usize, pub align: usize, /** Where the descriptors are. */ pub desc: usize }
@@ -496,14 +508,16 @@ pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
 }
 /// The statics of the program of which each thread has a copy.
 pub fn copies(g: &G, o: &Order) -> Vec<usize> { (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()).filter(|i| { let o = g.ob(*i); o.own != NONE && g.consts[o.own as usize].tls && !o.bytes.is_empty() }).collect() }
+/// What they are aligned to.
+pub fn most(g: &G, each: &[usize]) -> usize { each.iter().map(|i| g.ob(*i).align as usize).fold(0, usize::max) }
 /// Places the statics `each`, of which threads have copies, at the start of the data. The descriptors of the Mach-O loader: a fn, a key and where the copy is among those of a thread.
 #[cold]
-fn threads(g: &G, mut each: Vec<usize>, desc: usize, dat: &mut usize, oaddr: &mut [u64]) -> Threads {
+fn threads(g: &G, mut each: Vec<usize>, (size, align): (usize, usize), desc: usize, dat: &mut usize, oaddr: &mut [u64]) -> Threads {
     let blank = |i: usize| desc == 0 && g.ob(i).relocs.is_empty() && g.ob(i).bytes.iter().all(|b| *b == 0);
     each.sort_by_key(|i| blank(*i));
-    let align = each.iter().map(|i| g.ob(*i).align as usize).fold(8, usize::max);
-    *dat = a(*dat, align);
-    let mut t = Threads { objs: vec![], at: *dat, file: 0, size: 0, align, desc: 0 };
+    let align = most(g, &each).max(align).max(8);
+    if size == 0 { *dat = a(*dat, align); }
+    let mut t = Threads { objs: vec![], at: *dat - size, file: size, size, align, desc: 0 };
     for i in each {
         let o = g.ob(i);
         t.size = a(t.size, o.align as usize);
@@ -511,8 +525,8 @@ fn threads(g: &G, mut each: Vec<usize>, desc: usize, dat: &mut usize, oaddr: &mu
         t.size += o.bytes.len();
         if !blank(i) { t.file = t.size; }
     }
-    *dat += t.file;
-    if desc != 0 { *dat = a(*dat, 8); t.desc = *dat; for x in &t.objs { oaddr[x.0] = *dat as u64; *dat += desc; } }
+    *dat = t.at + t.file;
+    if desc != 0 && !t.objs.is_empty() { *dat = a(*dat, 8); t.desc = *dat; for x in &t.objs { oaddr[x.0] = *dat as u64; *dat += desc; } }
     // Those of the program itself end where that register points to.
     if desc == 0 { for x in &t.objs { oaddr[x.0] = NUMBER | THREAD | (x.1 - t.at).wrapping_sub(a(t.size, align)) as u32 as u64; } }
     t
@@ -544,7 +558,7 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for &i in &lits { let o = ob(i); if oaddr[i] == 0 && o.nowhere() { oaddr[i] = NUMBER | o.align as u64; } if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
     let text = a(at, s.page);
     let mut dat = text + s.dhead;
-    let thread = if s.each.is_empty() { Threads::default() } else { threads(g, s.each, s.desc, &mut dat, &mut oaddr) };
+    let thread = if s.each.is_empty() && s.theirs.0 == 0 { Threads::default() } else { threads(g, s.each, s.theirs, s.desc, &mut dat, &mut oaddr) };
     let (mut zeros, mut most) = (vec![], thread.align);
     for s in &sections {
         let l = of(s);
