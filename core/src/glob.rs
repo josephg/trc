@@ -1632,7 +1632,10 @@ impl G {
         if mods(me) != 0 || !self.opaque(o) { return None; }
         let (x, own) = (&self.atys[o as usize], self.tuple_of(own));
         // The bounds are about the opaque type, not about what it is.
-        showing(false, || self.bounds.slice(x.b0 as usize, x.nb as usize).iter().filter(|b| b.tr == BIND | it).map(|b| self.pair(self.subst(b.args, own))).find(|b| b.0 == a).map(|b| b.1))
+        let old = show(false);
+        let r = self.bounds.slice(x.b0 as usize, x.nb as usize).iter().filter(|b| b.tr == BIND | it).map(|b| self.pair(self.subst(b.args, own))).find(|b| b.0 == a).map(|b| b.1);
+        show(old);
+        r
     }
     /// The associated type `it` of `a`, which has parameters in it, if the only impl that fits gives it.
     #[cold]

@@ -7549,6 +7549,8 @@ impl<'g> Fx<'g> {
         if self.is_var(e.ty()) { self.unify(e.ty(), t::NEVER); }
         if self.sh(e.ty()) != t::NEVER { fail(open, "`else` clause of `let...else` does not diverge"); }
         self.div = div;
+        // The type of `Err(..)?` is only `!` because nothing else would do.
+        if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); }
         for (n, v) in names { self.scope[n as usize] = v; }
         if self.dr { self.due_again(sch); }
         (self.dead, self.ghost) = (true, false);

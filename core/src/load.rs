@@ -18,7 +18,7 @@ pub const PAD: usize = 256;
 /// More than there are chunks in a file: the tokens of each start one further from its bytes than those of the one before.
 const GAPS: usize = 1024;
 /// What a thread takes of text and of token space at a time, and in a large crate, where that pays for huge pages.
-const PIECE: usize = 256 << 10; const BIG: usize = 2 << 20;
+const PIECE: usize = 256 << 10; const BIG: usize = 2 << 20; const SMALL: usize = 16 << 10;
 /// Files within files, as deep as they may be.
 const DEEP: u32 = 256;
 
@@ -99,7 +99,12 @@ impl Room {
         s
     }
     /// An image that all programs read gets no more than it needs, since each gap in it is one mapping more.
-    fn piece(g: &G, n: usize) -> usize { if lone(g) { n.next_multiple_of(4096) } else if n > PIECE { n } else if g.files.text.load(Relaxed) > *g.files.large { BIG } else { PIECE } }
+    /// When much of the space is taken, by a hundred dependencies say, pieces are small: what is left of the last one of each thread is lost.
+    fn piece(g: &G, n: usize) -> usize {
+        let taken = g.files.text.load(Relaxed);
+        let least = if taken > *g.files.large && taken < X0 as usize / 2 { BIG } else if taken > X0 as usize / 4 { SMALL } else { PIECE };
+        if lone(g) || n > least { n.next_multiple_of(4096) } else { least }
+    }
     fn text(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
         let s = Room::take(&g.files.text, n);
