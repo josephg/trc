@@ -1284,7 +1284,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if again() || lint::late(g) { return AGAIN; }
     let mut warnings = vec![];
     if errs.lock().unwrap().is_empty() { for (e, hard) in lint::finish(g) { if hard { errs.lock().unwrap().push(e); } else { warnings.push(e); } } }
-    let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none()); for e in errs.iter().take(20) { report(g, e); } !errs.is_empty() };
+    let failed = |errs: &Mutex<Vec<CompileError>>| { let mut errs = std::mem::take(&mut *errs.lock().unwrap()); errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none()); for e in errs.iter().take(200) { report(g, e); } !errs.is_empty() };
     if !errs.lock().unwrap().is_empty() && superfluous(g, o, &errs.lock().unwrap()) { return MORE; }
     let bad = failed(&errs);
     for e in &warnings { tell(g, "warning", e); }
@@ -2582,6 +2582,8 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         fx.param_bounds(a.gt, &mut l, true);
         if fx.lf != 0 { g.note_life(1, i); }
         if a.np != 0 && !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; g.wfs.store(true, Relaxed); }
+        // One that names a lifetime counts within the type, also if it never holds; any other is looked at by itself.
+        else if !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); }
     }
     // What a constant means may depend on it.
     let spec = tr && g.feat(mac::SPECIAL);

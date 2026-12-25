@@ -935,7 +935,11 @@ impl Fx<'_> {
     /// Variable `i`, if it is one of an enclosing body or its type was not known when it was declared.
     #[cold]
     pub(super) fn slow_var(&mut self, i: u32) -> E {
-        if let Some(l) = &mut self.lnt { l.used(self.g, i as usize, self.p - 1); }
+        if self.lnt.is_some() {
+            let ty = self.sh(self.vars[i as usize].ty());
+            let refers = mods(ty) != 0 && self.der(ty).0 <= MUTREF;
+            if let Some(l) = &mut self.lnt { l.used(self.g, i as usize, self.p - 1, refers); }
+        }
         let mut x = self.vars[i as usize];
         if i < self.vbase {
             if x.v() == Unit { return E::new(x.ty(), Unit); }
@@ -1428,6 +1432,7 @@ impl Fx<'_> {
             let (a, b) = (self.norm(a, true), self.norm(b, true));
             if a == b || (a | b) & LOCAL != 0 { continue; }
             self.made_mutable(a, b, tk);
+            self.vain_transmute(a, b, tk);
             if !self.same_skel(a, b) { fail(tk, g.unlike(a, b)); }
         }
     }

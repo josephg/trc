@@ -25,6 +25,8 @@ struct Item {
     parts: Vec<u32>,
     /// Of a field or variant: it is only the name of one if what it is a part of is used.
     live: bool,
+    /// A type that is only live because `dead_code` is allowed for it: that says nothing of the impls of traits for it.
+    idle: bool,
 }
 
 /// What a group of tokens is.
@@ -43,6 +45,9 @@ struct Scan<'a> {
     bar: u32,
     /// Fields that are read, of any struct: by name, and by number.
     read: HashSet<u32>,
+    /// Where the type is known: the same by name and `Adt::tok`; and of which structs the names at these places are.
+    read_of: HashSet<(u32, u32)>,
+    typed: HashMap<u32, Vec<u32>>,
     /// Structs of which something is taken over with `..`, or that a pattern looks at.
     places: HashSet<(u32, u32)>,
     numbers: HashSet<u32>,
@@ -59,9 +64,11 @@ struct Scan<'a> {
 }
 
 /// All items of the program.
-fn scan(g: &G) -> Scan<'_> {
+fn scan<'a>(g: &'a G, fields: &[(u32, u32)]) -> Scan<'a> {
+    let mut typed: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (q, adt) in fields { let l = typed.entry(*q).or_default(); if !l.contains(adt) { l.push(*adt); } }
     let mut s = Scan {
-        g, items: vec![], groups: vec![], pattern: 0, bar: 0, read: HashSet::new(), places: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"),
+        g, items: vec![], groups: vec![], pattern: 0, bar: 0, read: HashSet::new(), places: HashSet::new(), typed, read_of: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"),
     };
     // What lies in no item is always used.
     s.add(Kind::Mod, 0, 0, NONE, NONE);
@@ -72,19 +79,22 @@ fn scan(g: &G) -> Scan<'_> {
 }
 
 /// What is dead: where, what, and whether it is only so because this is a program and nobody else can use it.
-pub fn dead(g: &G, library: bool, allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, String, bool)> {
+/// `fields`: names of fields in bodies, by their places, with the `Adt::tok` of the struct they are of. `filled`: names of fields that unions are made by.
+pub fn dead(g: &G, library: bool, fields: &[(u32, u32)], filled: &[(u32, u32)], allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, String, bool)> {
     // Nobody knows what these make.
     if *g.mac.procs { return vec![]; }
-    let mut s = scan(g);
+    let mut s = scan(g, fields);
+    s.read_of.extend(filled);
     s.roots(allowed);
     let mut found = vec![];
     s.find_open();
+    let idle: Vec<bool> = s.items.iter().map(|x| x.idle).collect();
     let seeds: Vec<bool> = (0..s.items.len()).map(|i| s.items[i].public && s.seen_outside(i)).collect();
     s.reach(|i| seeds[i]);
     found.extend(s.report(&seeds).into_iter().map(|(q, m)| (q, m, false)));
     if !library {
         let known: HashSet<u32> = found.iter().map(|x| x.0).collect();
-        for x in &mut s.items { x.live = false; }
+        for (x, idle) in s.items.iter_mut().zip(idle) { (x.live, x.idle) = (false, idle); }
         s.reach(|_| false);
         found.extend(s.report(&vec![false; seeds.len()]).into_iter().filter(|x| !known.contains(&x.0)).map(|(q, m)| (q, m, true)));
     }
@@ -93,7 +103,7 @@ pub fn dead(g: &G, library: bool, allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, St
 
 impl Scan<'_> {
     fn add(&mut self, kind: Kind, name: u32, at: u32, up: u32, module: u32) -> u32 {
-        self.items.push(Item { kind, name, tok: at, up, module, public: false, root: false, uses: vec![], parts: vec![], live: false });
+        self.items.push(Item { kind, name, tok: at, up, module, public: false, root: false, uses: vec![], parts: vec![], live: false, idle: false });
         let i = self.items.len() - 1;
         // In the text or the arguments of a macro it may be anything.
         self.items[i].root = self.groups.iter().any(|x| x.what == In::Macro);
@@ -163,6 +173,8 @@ impl Scan<'_> {
         if t == UNI && n & 63 == k::IDENT && g.item_at(q) { return self.adt(q, Kind::Union); }
         if t & 63 == k::IDENT { self.name(t >> 6, q); return q + 1; }
         if t & 63 == k::INT && g.tok(q - 1) == k::DOT { self.numbers.insert(t >> 6); }
+        // `x.0.1` has the token `0.1`.
+        if t & 63 == k::FLOAT && g.tok(q - 1) == k::DOT { self.numbers.extend(g.tok_text(t).split('.').filter_map(|i| i.parse::<u32>().ok())); }
         if t & 63 != k::KW { return q + 1; }
         match t >> 6 {
             s::FN if n & 63 == k::IDENT => self.function(q),
@@ -238,14 +250,25 @@ impl Scan<'_> {
         let (macro_, pattern) = (self.group().what == In::Macro, self.in_pattern(q));
         if macro_ || !pattern { self.made.insert(n); }
         if prev == k::DOT {
-            // `x.f = 1` does not read it.
-            if next & 63 != k::EQ { self.read.insert(n); }
+            // Also in `x.f = 1`, as in rustc.
+            self.reads(n, q);
         } else if macro_ && prev & 63 != k::PATH {
-            self.read.insert(n);
+            self.reads(n, q);
         } else if pattern && matches!(prev & 63, k::LC | k::COMMA | k::KW | k::RB) && !(next == k::COLON && g.tok(q + 2) == kw(s::UNDERSCORE) && matches!(g.tok(q + 3) & 63, k::COMMA | k::RC)) {
             self.read.insert(n);
         }
         self.shape(n, q);
+    }
+    /// The field `n` is read at `q`: that of a struct, or if a body does not say which, of any.
+    fn reads(&mut self, n: u32, q: u32) {
+        match self.typed.get(&q) { Some(l) => self.read_of.extend(l.iter().map(|adt| (n, *adt))), None => { self.read.insert(n); } }
+    }
+    /// Is the field `x` of the struct or union `up` read somewhere?
+    fn is_read(&self, x: &Item, up: &Item) -> bool {
+        let g = self.g;
+        // `Adt::tok` is behind the name and the parameters.
+        let of = |adt: u32| up.kind != Kind::Variant && adt > up.tok && (up.tok + 1..adt).all(|q| !matches!(g.tok(q) & 63, k::SEMI | k::RC));
+        self.read.contains(&x.name) || self.read_of.iter().any(|r| r.0 == x.name && of(r.1))
     }
     /// What the group behind the type or variant `n` at `q` says of its fields.
     fn shape(&mut self, n: u32, q: u32) {
@@ -471,8 +494,8 @@ impl Scan<'_> {
         let n = self.items[of as usize..].iter().filter(|x| x.kind == Kind::Place && x.up == of).count() as u32;
         let mut p = q;
         while g.tok(p) == kw(s::PUB) || g.tok(p) & 63 == k::LP && g.tok(p - 1) == kw(s::PUB) && matches!(g.tok(p + 1), x if x == kw(s::CRATE) || x == kw(s::SUPER) || x == kw(s::IN) || x == kw(s::SELF)) { p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1; }
-        // `()` and `PhantomData` hold nothing.
-        let nothing = g.tok(p) & 63 == k::LP && g.tok(p + 1) & 63 == k::RP || (p..self.until(p, |t| t == k::COMMA || t == k::LT) + 1).any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == "PhantomData")
+        // `()`, `PhantomData` and `PhantomPinned` hold nothing.
+        let nothing = g.tok(p) & 63 == k::LP && g.tok(p + 1) & 63 == k::RP || (p..self.until(p, |t| t == k::COMMA || t == k::LT) + 1).any(|i| g.tok(i) & 63 == k::IDENT && matches!(g.name(g.tok(i) >> 6), "PhantomData" | "PhantomPinned"))
             // A parameter of the struct may stand for such a type.
             || g.tok(p) & 63 == k::IDENT && matches!(g.tok(p + 1) & 63, k::COMMA | k::RP) && (self.items[of as usize].tok..from).any(|i| g.tok(i) == g.tok(p));
         let i = self.part(p, of, Kind::Place, n);
@@ -506,7 +529,10 @@ impl Scan<'_> {
             return q + 2;
         }
         let e = self.until(q + 1, |t| t == k::COMMA);
+        // The names in its value are no variants.
+        self.push(e, In::Else, of, module);
         self.head(q + 1, e, u32::MAX);
+        self.groups.pop();
         e
     }
 
@@ -557,8 +583,11 @@ impl Scan<'_> {
             let inside = x.up != 0 && self.items[x.up as usize].kind == Kind::Fn && g.name(self.items[x.up as usize].name).starts_with('_');
             let quiet = inside || n.starts_with('_') && !n.is_empty() || matches!(x.kind, Kind::Const) && x.name == s::UNDERSCORE;
             let whole = matches!(x.kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Variant | Kind::Fn | Kind::Static | Kind::Const | Kind::Trait) && self.marked(i);
-            let root = main || quiet || whole || !matches!(x.kind, Kind::Impl | Kind::Use | Kind::Mod) && allowed(x.tok);
-            self.items[i].root |= root;
+            let used = x.root || main || quiet || whole;
+            let only_allowed = !used && !matches!(x.kind, Kind::Impl | Kind::Use | Kind::Mod) && allowed(x.tok);
+            let x = &mut self.items[i];
+            x.root = used || only_allowed;
+            x.idle = only_allowed && matches!(x.kind, Kind::Struct | Kind::Enum | Kind::Union);
         }
     }
     /// Does an attribute say that something else uses it?
@@ -587,13 +616,19 @@ impl Scan<'_> {
             if x.kind == Kind::Trait { for n in &x.parts { by.entry(*n).or_default().push(i as u32); } }
         }
         let one = |s: &Self, i: u32| { let x = &s.items[i as usize]; x.live || x.kind == Kind::Alias && x.uses.iter().any(|n| by.get(n).is_some_and(|l| l.iter().any(|j| s.items[*j as usize].live))) };
-        let known = |s: &Self, n: u32, tr: bool| by.get(&n).is_none_or(|l| { let mut l = l.iter().filter(|i| (s.items[**i as usize].kind == Kind::Trait) == tr && !matches!(s.items[**i as usize].kind, Kind::Fn | Kind::Const | Kind::Static)).peekable(); l.peek().is_none() || l.any(|i| one(s, *i)) });
+        let known = |s: &Self, n: u32, tr: bool| by.get(&n).is_none_or(|l| { let mut l = l.iter().filter(|i| (s.items[**i as usize].kind == Kind::Trait) == tr && !matches!(s.items[**i as usize].kind, Kind::Fn | Kind::Const | Kind::Static)).peekable(); l.peek().is_none() || l.any(|i| one(s, *i) && !s.items[*i as usize].idle) });
         let mut todo: Vec<u32> = (0..self.items.len() as u32).filter(|i| self.items[*i as usize].root || seed(*i as usize)).collect();
         loop {
             while let Some(i) = todo.pop() {
                 let x = &mut self.items[i as usize];
                 if std::mem::replace(&mut x.live, true) { continue; }
-                for n in &self.items[i as usize].uses { if let Some(l) = by.get(n) { todo.extend(l.iter().filter(|j| !self.items[**j as usize].live)); } }
+                let uses = std::mem::take(&mut self.items[i as usize].uses);
+                for j in uses.iter().filter_map(|n| by.get(n)).flatten() {
+                    let y = &mut self.items[*j as usize];
+                    y.idle = false;
+                    if !y.live { todo.push(*j); }
+                }
+                self.items[i as usize].uses = uses;
             }
             // An impl is used if the type is and the trait is, as far as they are of this crate.
             for i in 0..self.items.len() {
@@ -621,7 +656,7 @@ impl Scan<'_> {
                 Kind::Fn => "function", Kind::Const => "constant", Kind::Static => "static", Kind::Alias => "type alias", Kind::Trait => "trait",
                 Kind::Struct => "struct", Kind::Enum => "enum", Kind::Union => "union",
                 Kind::Variant if !self.made.contains(&x.name) => "variant",
-                Kind::Field if !self.read.contains(&x.name) && !(up.kind == Kind::Union && self.named.contains(&x.name)) && !self.whole && !self.all_read(x.up) => "field",
+                Kind::Field if !self.is_read(x, up) && !self.whole && !self.all_read(x.up) => "field",
                 Kind::Place if self.unread_place(x) => { out.push((x.tok, format!("field `{}` is never read", x.name))); continue; }
                 _ => continue,
             };
