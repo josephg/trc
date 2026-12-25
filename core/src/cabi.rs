@@ -1,4 +1,4 @@
-//! The C calling conventions: Apple's for arm64 (AAPCS64 with packed stack arguments), System V for x86-64, clang's for wasm32.
+//! The C calling conventions: Apple's for arm64 (AAPCS64 with packed stack arguments), System V and that of Windows for x86-64, clang's for wasm32.
 //!
 //! Only what our own convention does not do is here: aggregates, arguments on the stack, small integers from outside.
 use crate::{attr, cg::*, fx::wide::is_wide, glob::*, ir::*, target::Arch};
@@ -10,11 +10,13 @@ pub struct Pass { pub reg: u32, pub vreg: u32, pub sse: u8, pub off: u32, pub by
     pub lay: Layout }
 /// Nothing, as it has no size | a scalar | the address of a copy | the bytes in units of 8 | the only scalar in it, of this kind | so many floats of this kind | a 128-bit integer as two i64
 #[derive(Clone, Copy, PartialEq)]
-pub enum By { None, Val, Ref, Bytes, One(u8), Hfa(u8, u32), Two }
+pub enum By { None, Val, Ref, Bytes, One(u8), Hfa(u8, u32), Two,
+    /// x86-64: 16 bytes in one vector register
+    Wide }
 /// `regs`: of the others. `stack`: bytes of arguments there. `ret`: `By::Ref` if the caller passes an address for the result. `vregs`: how many vector registers have arguments.
 pub struct CSig { pub args: Vec<Pass>, pub stack: u32, pub ret: Pass, pub vregs: u32, pub regs: u32 }
-/// Parameters, result, and how many of the parameters come before `...`, or `NONE`.
-pub type CFn = (Vec<Ty>, Ty, u32);
+/// Parameters, result, how many of the parameters come before `...`, or `NONE`, and is it as Windows has it?
+pub type CFn = (Vec<Ty>, Ty, u32, bool);
 
 /// The kind of the halves of a 128-bit integer among `leaves`.
 const HALF: u8 = KPTR | 0x40;
@@ -50,6 +52,28 @@ fn special(g: &G, t: Ty) {
 fn valist(g: &G, t: Ty) -> bool { mods(t) == 0 && g.adt(t).is_some_and(|a| a.ty == g.adts[g.lang[La::VALIST as usize] as usize].ty) }
 pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig { classify_v(g, params, ret, NONE) }
 /// With `fixed` parameters before `...`. For wasm only those may be given.
+/// The convention of Windows on x86-64: each argument has a place of its own, the first four a register (`reg` is its number among those of System V),
+/// the others are behind room for these four. What does not have the size of a register goes as the address of a copy, and what has no size takes a place, too.
+pub fn classify_win(g: &G, params: &[Ty], ret: Ty) -> CSig {
+    let by = |t: Ty| {
+        let t = g.c_inner(t);
+        if g.is_unit(t) { return (By::None, Layout { size: 0, lg: 0, kind: 0 }); }
+        let l = g.layout(t);
+        if g.inside(t, attr::SIMD) { special(g, t); }
+        (if l.size == 0 { By::None } else if l.kind != 0 { By::Val } else if l.size <= 8 && l.size.is_power_of_two() { By::Bytes } else { By::Ref }, l)
+    };
+    let (mut rb, rl) = by(ret);
+    if is_wide(g.c_inner(ret)) { rb = By::Wide; }
+    let first = (rb == By::Ref) as u32;
+    let args: Vec<Pass> = params.iter().zip(first..).map(|(t, n)| {
+        let (by, lay) = by(*t);
+        let p = Pass { reg: NONE, vreg: 0, sse: 0, off: 0, by, lay };
+        if by == By::None { p } else if n > 3 { Pass { off: 8 * n, ..p } } else if by == By::Val && lay.kind & FL != 0 { Pass { reg: n, vreg: n, ..p } } else { Pass { reg: WIN[n as usize], ..p } }
+    }).collect();
+    CSig { stack: 8 * (args.len() as u32 + first).max(4), args, regs: 0, vregs: 0, ret: Pass { reg: 0, vreg: 0, sse: 0, off: 0, by: rb, lay: rl } }
+}
+/// rcx, rdx, r8 and r9, as numbers of arguments of System V.
+const WIN: [u32; 4] = [3, 2, 4, 5];
 pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
     let arch = g.target.arch;
     let by = |t: Ty| -> (By, Layout, u8, u32) {
@@ -104,13 +128,13 @@ pub fn sig_of(g: &G, f: u32, args: &[Ty]) -> (Vec<Ty>, Ty) { let f = &g.fns[f as
 /// The same for the fn `c` of a call in `b`.
 #[inline(never)]
 pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
-    if c & GENF == 0 { let (p, r) = sig_of(g, c, &[]); let x = &g.fns[c as usize]; if x.body == 0 && (!g.in_core(x.module) || g.name(g.modules[x.module as usize].name) == "libm_") { no_soft(g, 0, &p, r); } return (p, r, NONE); }
+    if c & GENF == 0 { let (p, r) = sig_of(g, c, &[]); let x = &g.fns[c as usize]; if x.body == 0 && (!g.in_core(x.module) || g.name(g.modules[x.module as usize].name) == "libm_") { no_soft(g, 0, &p, r); } return (p, r, NONE, x.win); }
     let (f, s, n) = b.gcalls[(c & !GENF) as usize];
     let l = if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] };
     // For a variadic fn they are the types of what is behind its parameters.
-    if g.fns[f as usize].vari { let (own, l) = l.split_at(g.fns[f as usize].np as usize); let (mut p, r) = sig_of(g, f, own); let n = p.len() as u32; p.extend(l); return (p, r, n); }
+    if g.fns[f as usize].vari { let (own, l) = l.split_at(g.fns[f as usize].np as usize); let (mut p, r) = sig_of(g, f, own); let n = p.len() as u32; p.extend(l); return (p, r, n, g.fns[f as usize].win); }
     let (p, r) = sig_of(g, f, l);
-    (p, r, NONE)
+    (p, r, NONE, g.fns[f as usize].win)
 }
 /// `f16` and `f128` travel as an integer and in memory, which is not what C does. Between the library's own declarations and compiler_builtins it does not matter.
 fn no_soft(g: &G, at: u32, l: &[Ty], ret: Ty) {
@@ -170,24 +194,27 @@ impl<I> Cg<I> where Cg<I>: Emit {
     }
     /// For a call of a C fn: puts stack arguments in place and leaves in `fl` what `place` is to do for the registers.
     #[inline(never)]
-    pub fn c_args(&mut self, g: &G, b: &Ir, (ps, rt, fixed): &CFn, sret: &mut Ref) -> CRet {
-        let s = classify_v(g, ps, *rt, *fixed);
-        if *fixed != NONE { self.vregs = Some(s.vregs); }
+    pub fn c_args(&mut self, g: &G, b: &Ir, (ps, rt, fixed, win): &CFn, sret: &mut Ref) -> CRet {
+        let s = if *win { classify_win(g, ps, *rt) } else { classify_v(g, ps, *rt, *fixed) };
+        if *fixed != NONE && !win { self.vregs = Some(s.vregs); }
         // `go` starts again with more room.
         if s.stack > self.out { self.out = s.stack; self.overflow = true; }
         let fl = std::mem::take(&mut self.fl);
         let mut out = Vec::with_capacity(8);
         let mut vs: Vec<(Ref, i32, u8, u32)> = vec![];
-        let mut ret = None;
+        let (mut ret, mut floats) = (None, vec![]);
         if *sret != NOREF && s.ret.lay.kind == 0 { match s.ret.by {
             By::Ref => if g.target.arch == Arch::X64 { out.push((*sret, 0, 0)); *sret = NOREF; },
-            By::Bytes | By::Hfa(..) => {
+            By::Bytes | By::Hfa(..) | By::Wide => {
                 let at = if rk(*sret) == ADDR { (None, !self.home[ri(*sret)]) } else { let (n, off) = self.base(b, *sret, Self::A); self.addi(Self::A, n, off as i64); let s = self.slot(); self.mem(true, KPTR, Self::A, Self::SP, s); (Some(s), 0) };
                 ret = Some((at, s.ret)); *sret = NOREF;
             }
             _ => { self.drop1(b, *sret); *sret = NOREF; }
         } }
         let mut it = fl.iter();
+        // `place` puts the arguments into the registers of System V. From there they go to those of Windows, the last one first: each goes to one that none before it came from.
+        let to = |s: &mut Self, r: u32| if *win { s.then.push((Self::arg(r as usize), Self::arg(s.then.len()))); };
+        if *win && !out.is_empty() { to(self, WIN[0]); }
         for (a, t) in s.args.iter().zip(ps) {
             if g.is_unit(g.inner(*t)) { continue; }
             let &(r, o, mut k) = it.next().unwrap();
@@ -197,11 +224,12 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 By::None => self.drop1(b, r),
                 By::Bytes | By::Hfa(..) if a.reg != NONE => {
                     let mut n = 0;
+                    to(self, a.reg);
                     a.parts(|_| 0, |to, at, _, k| { n += 1; if to >= V { vs.push((r, o + at, k, to)); } else { out.push((r, o + at, k)); } });
                     if rk(r) == TMP && self.uses[ri(r)] != 255 { self.uses[ri(r)] += n - 1; }
                 }
-                By::Val if a.reg != NONE && a.lay.kind & FL != 0 => vs.push((r, o, k, V + a.vreg)),
-                _ if a.reg != NONE => out.push((r, o, k)),
+                By::Val if a.reg != NONE && a.lay.kind & FL != 0 => { if *win && *fixed != NONE { floats.push(a.vreg); } vs.push((r, o, k, V + a.vreg)) }
+                _ if a.reg != NONE => { to(self, a.reg); out.push((r, o, k)) }
                 By::Bytes | By::Hfa(..) => { let (n, off) = self.base(b, r, Self::B); self.copy(Self::SP, a.off as i32, n, off + o, a.lay.size); }
                 _ => {
                     let r = if k != 0 { let (n, off) = self.base(b, r, Self::A); self.mem(false, k, Self::A, n, off + o); Self::A } else { self.reg(b, r, Self::A) };
@@ -209,6 +237,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 }
             }
         }
+        self.then.reverse();
+        // With `...` floats are in both.
+        for n in floats { self.then.push((Self::arg(WIN[n as usize] as usize), V + n)); }
         if !vs.is_empty() { self.c_floats(b, vs); }
         self.fl = out;
         ret
@@ -233,7 +264,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
     /// Stores a result that came in registers.
     pub fn c_result(&mut self, (at, p): ((Option<i32>, i32), Pass)) {
         let n = self.at(at, Self::B);
-        p.parts(|r| [Self::R0, Self::R1][r as usize], |r, o, z, k| if r >= V { self.mem(true, k, r, n, at.1 + o); } else { self.put(r, n, at.1 + o, z); });
+        if p.by == By::Wide { self.wide(true, 0, n, at.1); } else {
+                p.parts(|r| [Self::R0, Self::R1][r as usize], |r, o, z, k| if r >= V { self.mem(true, k, r, n, at.1 + o); } else { self.put(r, n, at.1 + o, z); });
+        }
         if let Some(s) = at.0 { self.slots_free.push((s as u32 - self.spill_base) / 8); }
     }
     /// Parameters of a C fn. Here no local lives in an argument register.
@@ -241,8 +274,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn c_params(&mut self, g: &G, b: &Ir) {
         let (named, rest) = match b.params.split_last() { Some((l, x)) if l & REST != 0 => (x, Some(l & !REST)), _ => (b.params, None) };
         let ps: Vec<Ty> = named.iter().map(|l| res(g, b.ltres, b.locals[*l as usize].ty)).collect();
-        let s = classify(g, &ps, res(g, b.ltres, b.ret));
-        if s.ret.by == By::Ref { let r = if g.target.arch == Arch::X64 { Self::arg(0) } else { Self::SRET }; let h = self.home[ri(b.sret)]; if h < 0 { self.mem(true, KPTR, r, Self::SP, !h); } else if h != i32::MAX { self.mov(h as u32, r); } }
+        let rt = res(g, b.ltres, b.ret);
+        let s = if b.win { classify_win(g, &ps, rt) } else { classify(g, &ps, rt) };
+        if s.ret.by == By::Ref { let r = if g.target.arch == Arch::X64 { Self::arg(if b.win { WIN[0] as usize } else { 0 }) } else { Self::SRET }; let h = self.home[ri(b.sret)]; if h < 0 { self.mem(true, KPTR, r, Self::SP, !h); } else if h != i32::MAX { self.mov(h as u32, r); } }
         let (up, base) = self.stack_param(Self::NARG);
         if let Some(l) = rest { let h = self.home[l as usize]; if h != i32::MAX {
             // Where the arguments behind the parameters are on the stack. x86-64: that, how much of the registers is taken, and what is in all of them.
@@ -277,7 +311,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     /// Returns an aggregate from a C fn: it is at `ins.a`, and `ins.b` the address that the caller gave, if it did.
     #[inline(never)]
     pub fn c_give(&mut self, g: &G, b: &Ir, ins: Inst, t: Ty) {
-        let (s, z) = (classify(g, &[], t), g.layout(t).size);
+        let (s, z) = (if b.win { classify_win(g, &[], t) } else { classify(g, &[], t) }, g.layout(t).size);
         let (n, o) = self.base(b, ins.a, Self::A);
         match s.ret.by {
             By::Ref => { let d = self.reg(b, ins.b, Self::B); self.copy(d, 0, n, o, z); if g.target.arch == Arch::X64 { let d = self.lreg(ri(ins.b), Self::R0); self.mov(Self::R0, d); } }
@@ -286,7 +320,17 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 let mut l = vec![]; s.ret.parts(|r| [Self::R0, Self::R1][r as usize], |r, at, _, k| l.push((r, at, k)));
                 for &(r, at, k) in l.iter().rev() { if r >= V { self.mem(false, k, r, n, o + at); } else { self.piece(k, r, n, o + at); } }
             }
+            By::Wide => self.wide(false, 0, n, o),
             _ => {}
         }
     }
+    /// Windows wants rdi, rsi and xmm6 to xmm15 as they were: they are above all else in the frame. System V lets them change.
+    #[cold]
+    pub fn win_regs(&mut self, store: bool) {
+        let at = (self.frame - WIN_ROOM) as i32;
+        for i in 0..10 { self.wide(store, 6 + i, Self::SP, at + 16 * i as i32); }
+        for i in 0..2 { self.mem(store, KPTR, Self::arg(i), Self::SP, at + 160 + 8 * i as i32); }
+    }
 }
+/// The bytes that `Cg::win_regs` needs.
+pub const WIN_ROOM: u32 = 176;

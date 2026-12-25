@@ -37,7 +37,7 @@ impl Cg<X64> {
         let name = g.name(fun.name);
         if name == "asm_" { return self.asm(g, b, i); }
         if fun.body != 0 && !name.starts_with("simd_") { return false; }
-        let (ps, ret, _) = crate::cabi::callee(g, b, ins.a);
+        let (ps, ret, ..) = crate::cabi::callee(g, b, ins.a);
         if ps.len() != n { return false; }
         let level = b.extra[x] >> LEVEL & 15;
         // Reference, and the kind of a number that is in memory there.
