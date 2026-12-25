@@ -45,7 +45,25 @@ impl<'a> Life<'a> for u8 { type Assoc = &'a u8; }
 fn give<T: for<'a> Life<'a>>() -> for<'a> fn(<T as Life<'a>>::Assoc) { |_| {} }
 fn take<T: for<'a> Life<'a>>() -> usize { let f: for<'a> fn(<_ as Life<'a>>::Assoc) = give::<T>(); size_of_val(&f) }
 
+// What the call has to give tells what the closure gives: a `Box<dyn Name>`.
+trait Yokeable<'a>: 'static { type Output: 'a; }
+trait Name { fn name(&self) -> String; }
+impl Name for &str { fn name(&self) -> String { format!("str {self}") } }
+struct Text;
+impl<'a> Yokeable<'a> for Text { type Output = &'a str; }
+struct Any;
+impl<'a> Yokeable<'a> for Any { type Output = Box<dyn Name + 'a>; }
+struct Shown<Y>(String, std::marker::PhantomData<Y>);
+struct Yoke<Y>(String, std::marker::PhantomData<Y>);
+impl Yoke<Text> {
+    fn map<Y: for<'a> Yokeable<'a>>(&self, f: for<'a> fn(&'a str, &'a ()) -> <Y as Yokeable<'a>>::Output, show: for<'a> fn(<Y as Yokeable<'a>>::Output) -> String) -> Shown<Y> {
+        Shown(show(f(&self.0, &())), std::marker::PhantomData)
+    }
+}
+fn upcast(y: &Yoke<Text>) -> Shown<Any> { y.map(|s, _| { if s.len() > 9 { return Box::new("long"); } Box::new(s) }, |x| x.name()) }
+
 fn main() {
+    println!("{}", upcast(&Yoke("abc".to_string(), std::marker::PhantomData)).0);
     println!("{} {} {}", pair::<(), _>(), pick::<(), _>(), deep::<u8, _>());
     println!("{} {}", ().which("a"), ().which(String::new()));
     println!("{} {}", told::<u8>(), take::<u8>());

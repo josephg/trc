@@ -1829,7 +1829,7 @@ impl X<'_> {
         let none = || if s != e { fail(s, "this macro takes no arguments"); };
         let t = match n {
             Native::Stringify => string(g.text(s, e).as_bytes()),
-            Native::Concat => { let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } string(&b) }
+            Native::Concat => { let mut b = vec![]; let mut q = s; self.depth += 1; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } self.depth -= 1; string(&b) }
             Native::ConcatBytes => {
                 if g.own(call) && !g.feature("concat_bytes") { fail(call, "use of unstable library feature `concat_bytes`"); }
                 let (mut b, mut q) = (vec![], s);

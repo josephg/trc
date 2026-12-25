@@ -355,7 +355,7 @@ impl Fx<'_> {
                     if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }
                 }
                 if uni && cnt != 1 { self.err("union patterns should have exactly one field"); }
-                if cnt != n && !uni { self.err("pattern does not mention all fields"); }
+                if cnt != n && !uni { fail(if nx == k::LC { start } else { self.p }, "pattern does not mention all fields"); }
                 if self.p != end { self.err("unexpected token in pattern"); }
                 self.noted(nd);
                 self.p += 1;
