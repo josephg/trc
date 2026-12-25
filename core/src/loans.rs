@@ -457,9 +457,7 @@ impl Maker<'_, '_> {
             for i in 0..self.fx.tl.params.len() { let n = self.fx.tl.params[i].1; if self.living(n) { forever(k, self.root(n)); } }
         } else {
             for r in &here { if self.nodes[*r as usize].own != id { forever(k, *r); } }
-            // They are in the order of the closures.
-            let asked = &self.fx.tl.asked;
-            for x in asked[asked.partition_point(|x| x.0 < id)..].iter().take_while(|x| x.0 == id) { let r = self.root(x.1); if here.contains(&r) { forever(k, r); } }
+            for x in self.fx.tl.asked_of(id) { let r = self.root(x.1); if here.contains(&r) { forever(k, r); } }
         }
         k.caught.clear();
         k.out.clear();

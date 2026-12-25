@@ -18,16 +18,21 @@ struct Writer {
     drop: Vec<u32>,
     /// The statements where that is, see `dropck.rs`.
     drops: Vec<u32>,
+    /// The places that these drop.
+    dropped: Vec<bool>,
     /// The places after which a variable has no value, while it may have one further on by another way.
     gone: Vec<(u32, u32)>,
     /// Variables for what was copied from behind a pointer: root of the pointer, variable of the log.
     copies: Vec<(u32, u32)>,
-    /// The closures that are values here, and their variables.
-    clos: Vec<(Ty, u32)>,
+    /// The variables of the closures that are values here, in their order.
+    clos: Vec<u32>,
     loans: Vec<Loaned>,
     /// Per root its first loan, and per loan the next one of the same root.
     first: Vec<u32>,
     next: Vec<u32>,
+    /// The same of those for a change alone: what only reads conflicts with no other.
+    first_change: Vec<u32>,
+    next_change: Vec<u32>,
     /// The regions that a loan may come to, and per root whether one of them is in its type.
     reached: Vec<bool>,
     holds: Vec<bool>,
@@ -37,6 +42,12 @@ impl Writer {
     fn loans_in(&self, root: u32) -> impl Iterator<Item = u32> + '_ {
         let mut i = self.first[root as usize];
         std::iter::from_fn(move || { let r = i; if r != NONE { i = self.next[r as usize]; } (r != NONE).then_some(r) })
+    }
+    /// Those of them that an access may conflict with.
+    fn loans_against(&self, root: u32, way: Way) -> impl Iterator<Item = u32> + '_ {
+        let (first, next) = if way.against(false) { (&self.first, &self.next) } else { (&self.first_change, &self.next_change) };
+        let mut i = first[root as usize];
+        std::iter::from_fn(move || { let r = i; if r != NONE { i = next[r as usize]; } (r != NONE).then_some(r) })
     }
 }
 
@@ -220,6 +231,8 @@ impl Maker<'_, '_> {
     fn reached(&mut self, s: &Lives, w: &mut Writer, log: &Log) {
         (w.first, w.next) = (vec![NONE; self.nodes.len()], vec![NONE; w.loans.len()]);
         for (i, l) in w.loans.iter().enumerate().rev() { w.next[i] = std::mem::replace(&mut w.first[self.root(l.of) as usize], i as u32); }
+        (w.first_change, w.next_change) = (vec![NONE; self.nodes.len()], vec![NONE; w.loans.len()]);
+        for (i, l) in w.loans.iter().enumerate().rev().filter(|x| x.1.change) { w.next_change[i] = std::mem::replace(&mut w.first_change[self.root(l.of) as usize], i as u32); }
         w.reached = s.reached(log.loans.iter().map(|l| l.region));
         w.holds = s.of.iter().map(|x| x.as_ref().and_then(|x| x.as_ref()).is_some_and(|x| x.l.iter().any(|r| w.reached.get(*r as usize).is_some_and(|x| *x)))).collect();
         // What is in a closure is not in its type.
@@ -234,6 +247,8 @@ impl Maker<'_, '_> {
         let mut named = vec![];
         let mut caught: Vec<u32> = vec![];
         let (drops, gone) = self.drop_points(gr, &w.holds);
+        w.dropped.resize(self.nodes.len(), false);
+        for st in &drops { w.dropped[gr.sts[*st as usize].node as usize] = true; }
         w.drops = drops;
         if !gone.is_empty() {
             for (i, b) in gr.order.iter().filter(|b| gr.blocks[**b as usize].seen).enumerate() {
@@ -326,14 +341,14 @@ impl Maker<'_, '_> {
         if ty == NONE || new { return; }
         let mut l = vec![];
         self.closures_in(s, ty, &mut l);
-        for c in l { if let Some(x) = w.clos.iter().find(|x| x.1 != NONE && log.regions[c.all as usize].vars[0] == x.1) { log.mention(x.1, at, false); } }
+        for c in l { let v = log.regions[c.all as usize].vars[0]; if w.clos.binary_search(&v).is_ok() { log.mention(v, at, false); } }
     }
     /// The first time that a variable is named. `at`: where it comes into being, or 0.
     fn variable(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32) {
         w.var[root as usize] = NONE - 1;
         let ty = self.ty(root);
-        let outer = self.nodes[root as usize].own != gr.id || gr.id != 0 && self.fx.tl.asked.iter().any(|a| a.0 == gr.id && self.root(a.1) == root);
-        let dropped = !outer && w.drops.iter().any(|st| gr.sts[*st as usize].node == root);
+        let outer = self.nodes[root as usize].own != gr.id || gr.id != 0 && self.fx.tl.asked_of(gr.id).iter().any(|a| self.root(a.1) == root);
+        let dropped = !outer && w.dropped[root as usize];
         if !s.clos.is_empty() && ty != NONE {
             let uses = dropped && self.fx.drop_reaches_captured(ty);
             let mut l = vec![];
@@ -345,12 +360,12 @@ impl Maker<'_, '_> {
                 log.vars.push(Var { mention: NONE, last_use: 0, declared: at });
                 log.regions[c.all as usize].vars[0] = v;
                 // Those of its parameters and its result are in its type, too.
-                let own = self.fx.tl.asked.iter().filter(|x| x.0 == c.own).map(|x| x.1).chain([c.ret]);
+                let own = self.fx.tl.asked_of(c.own).iter().map(|x| x.1).chain([c.ret]);
                 for r in own.filter_map(|n| s.of.get(n as usize)?.as_ref()?.as_ref()).flat_map(|x| x.l.iter()) {
                     if let Some(r) = log.regions.get_mut(*r as usize).filter(|r| r.flags & UNIVERSAL as u32 == 0 && r.vars[0] == NONE) { r.vars[0] = v; }
                 }
                 if at != 0 { log.mention(v, at, true); }
-                w.clos.push((ty, v));
+                w.clos.push(v);
             }
         }
         let Some(Some(x)) = &s.of[root as usize] else { return };
@@ -390,7 +405,7 @@ impl Maker<'_, '_> {
         hits.retain(|h| w.first[self.root(h.of) as usize] != NONE);
         hits.sort_by_key(|h| h.at);
         for h in &hits {
-            for i in w.loans_in(self.root(h.of)) {
+            for i in w.loans_against(self.root(h.of), h.way) {
                 let l = &w.loans[i as usize];
                 if !h.way.against(l.change) || h.by == l.ev { continue; }
                 // Before its change begins it is like a `&`.

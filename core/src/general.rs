@@ -44,8 +44,7 @@ impl Fx<'_> {
 impl Maker<'_, '_> {
     /// Fn `f` is called at `tk`, with `args` for its parameters: does what is there fulfil its bounds, whatever the lifetimes are that they bind?
     pub(super) fn general(&mut self, s: &mut Lives, here: &Sig, f: u32, sig: &Sig, own: &[u32], parts: &[&[u32]], args: &[Ty], tk: u32) {
-        let alone = |me: &Self| !s.clos.is_empty() && me.fx.tl.asked.iter().any(|x| x.2 == ALONE);
-        if !self.asks_any(f) && !alone(self) { return; }
+        if !self.asks_any(f) && (s.clos.is_empty() || !s.alone) { return; }
         let fun = &self.g.fns[f as usize];
         self.fulfilled(s, here, self.g.bounds.slice(fun.b0 as usize, fun.nb as usize), &sig.asks, own, parts, args, tk, 0);
     }
@@ -107,7 +106,7 @@ impl Maker<'_, '_> {
     /// The closure of type `t` is called with `l`, in which some lifetimes are any at each call. One that nobody told so when it was read takes only a certain one.
     pub(super) fn takes_any(&mut self, s: &mut Lives, t: Ty, l: &[Full], tk: u32) {
         let Some(c) = s.clos.get(&t).map(|c| c.own) else { return };
-        let to: Vec<(u32, u32)> = self.fx.tl.asked.iter().filter(|x| x.0 == c).map(|x| (x.1, x.2)).collect();
+        let to: Vec<(u32, u32)> = self.fx.tl.asked_of(c).iter().map(|x| (x.1, x.2)).collect();
         let narrow = |(a, (n, q)): (&Full, &(u32, u32))| *q == ALONE && a.l.len() as u32 == self.slots(self.ty(*n)) && a.l.iter().any(|x| bound(*x));
         if to.len() == l.len() && !s.narrow.iter().any(|x| x.1 == tk) && l.iter().zip(&to).any(narrow) { s.narrow.push((FNONCE, tk)); }
     }

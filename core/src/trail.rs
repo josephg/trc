@@ -419,6 +419,11 @@ impl Trail {
         if let Some(p) = &mut self.pend { p.tk = amp; }
         self.take_as(k);
     }
+    /// The parameters of closure `own` in `asked`, which is in the order of the closures.
+    pub fn asked_of(&self, own: u32) -> &[(u32, u32, u32)] {
+        let l = &self.asked[self.asked.partition_point(|x| x.0 < own)..];
+        &l[..l.partition_point(|x| x.0 == own)]
+    }
     /// The events from `n` on have not happened.
     pub fn cut(&mut self, n: u32) {
         self.l.truncate(n as usize);
