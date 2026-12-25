@@ -353,7 +353,7 @@ pub fn parse(args: &[String]) -> Opts {
         let failed = |e: String| -> ! { error(&e, ""); std::process::exit(1) };
         o.base = Some(crate::realstd::image(target, last("--rust-src"), o.opt.has(crate::opt::WRAP) && !o.asserts).unwrap_or_else(|e| failed(e)));
         let named = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
-        for (n, c) in [("<test>", "test")].into_iter().filter(|_| test).chain([("<macros>", "derust_macros")].into_iter().filter(|_| procmac && !test)).chain(named.into_iter().map(|n| (n, n))) {
+        for (n, c) in [("<test>", "derust_tests")].into_iter().filter(|_| test).chain([("<macros>", "derust_macros")].into_iter().filter(|_| procmac && !test)).chain(named.into_iter().map(|n| (n, n))) {
             o.externs.push((n.into(), crate::realstd::more(c).unwrap_or_else(|e| failed(e))));
         }
     }
