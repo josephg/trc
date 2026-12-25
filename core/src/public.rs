@@ -7,7 +7,7 @@ use crate::{attr, glob::{d, di, dk, Adt, Def, La, COPY}, lint::l, load::X0};
 const LARGEST: u32 = 256;
 
 pub fn read(g: &G) -> Vec<(u32, u8, String)> {
-    let mut s = scan(g);
+    let mut s = scan(g, &[]);
     let reach = Reach::new(&s);
     let mut found = vec![];
     if g.lint.wants(l::missing_docs) { s.undocumented(&reach, &mut found); }

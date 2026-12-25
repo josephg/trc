@@ -566,7 +566,7 @@ impl<'g> Fx<'g> {
         let div = self.div;
         // The other variant.
         // Within a `try` block.
-        let rt = if self.is_var(whole) { let n = self.fresh(a.np); let l: Vec<Ty> = (n..n + a.np).map(|i| self.ltl[i as usize]).collect(); let t = self.apply(tk, a.ty, &l); self.unify(whole, t); t } else { self.sh(whole) };
+        let rt = if self.is_var(whole) { let n = self.fresh(a.np); let l: Vec<Ty> = (n..n + a.np).map(|i| self.ltl[i as usize]).collect(); let t = self.apply(tk, a.ty, &l); self.unify(whole, t); self.tried.push((t, tk)); t } else { self.sh(whole) };
         let bad = self.g.variants[(a.variants + 1 - good) as usize];
         let dst = if self.dr || self.incl || to.is_some() { ND } else { self.rdst };
         let (d, v) = self.aggdst(rt, dst);
@@ -630,7 +630,7 @@ impl<'g> Fx<'g> {
         let rty = self.sh(rty);
         let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
         let whole = to.map_or(self.ret, |i| self.cx[i].hint);
-        if self.is_var(whole) { let v = self.newvar(false); let a = self.tuple(&[rty, v]); let t = self.proj(self.g.traits[res as usize].t0, a, tk); self.unify(whole, t); }
+        if self.is_var(whole) { let v = self.newvar(false); let a = self.tuple(&[rty, v]); let t = self.proj(self.g.traits[res as usize].t0, a, tk); self.unify(whole, t); self.tried.push((t, tk)); }
         let rt = self.sh(whole);
         let args = self.tuple(&[rt, rty]);
         self.fuel = FUEL;

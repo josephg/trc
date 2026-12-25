@@ -251,6 +251,8 @@ impl Fx<'_> {
         self.leave(m);
         self.out_of_scope(L(it, 0));
         self.d.term = term;
+        // As behind a call that does not return.
+        if self.sh(vt) == t::NEVER { self.raw(op::TRAP, 0, 0, 0, 1); (self.dead, self.div) = (true, true); return Self::never(); }
         e
     }
     /// `yield e`, or `e.yield`; the cursor is at `yield` or behind it.

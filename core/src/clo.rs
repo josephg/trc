@@ -1479,6 +1479,7 @@ impl Fx<'_> {
             let (a, b) = (own(a), own(b));
             if a == b || (a | b) & LOCAL != 0 { continue; }
             self.made_mutable(a, b, tk);
+            self.vain_transmute(a, b, tk);
             if !self.same_skel(a, b) { fail(tk, g.unlike(a, b)); }
         }
     }

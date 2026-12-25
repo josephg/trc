@@ -338,7 +338,9 @@ fn cause(g: &G, i: u32, bad: &[u32]) -> u32 {
         let im = &g.imports[at as usize];
         let of = if im.up == 0 { by_name(g.root15(im.module).unwrap_or_else(|| g.near(im.tok, im.module, im.sym)), im.sym) } else {
             let x = path(g, im.module, im.up, false);
-            if dk(x) == d::MOD { by_name(di(x) as u32, im.sym) } else { by_name(im.module, first_name(g, im)) }
+            let there = if dk(x) == d::MOD { by_name(di(x) as u32, im.sym) } else { None };
+            // The first name may also be that of another crate, but the import comes before that.
+            there.or_else(|| match first_name(g, im) { s::UNDERSCORE => None, sym => by_name(g.root15(im.module).unwrap_or(im.module), sym) })
         };
         match of { Some(j) => at = j, None => return at }
     }

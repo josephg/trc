@@ -8,7 +8,7 @@ const UNDROPPED: u8 = 254; const NO_ENUM: u8 = 253; const COUNTED: u8 = 252; con
 /// A comparison with a number, for those who ask, see `limits`.
 const USELESS: u8 = 247;
 /// Whether `o` is one of these.
-pub fn special(o: u8) -> bool { (advice::CASTED..=UNDROPPED).contains(&o) }
+pub fn special(o: u8) -> bool { (habits::DOUBLED..=UNDROPPED).contains(&o) }
 
 /// Notes a finding.
 #[cold]
