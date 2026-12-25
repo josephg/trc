@@ -260,9 +260,7 @@ impl Maker<'_, '_> {
     /// The places that event `e` names.
     pub(super) fn names(&self, e: &Ev, f: &mut impl FnMut(u32)) {
         match e.k {
-            // What has no lifetimes needs nothing of the value that it is a part of: `x.n = f(&mut x).1`.
-            K::Give => { if e.ty == NONE || self.nodes[e.ty as usize].par == NONE || self.nodes[e.ty as usize].way & (LIVING | OPENS) != 0 { f(e.ty) } f(e.node) }
-            K::Bind | K::Lend | K::Item => { f(e.ty); f(e.node) }
+            K::Give | K::Bind | K::Lend | K::Item => { f(e.ty); f(e.node) }
             K::ClosureEnd | K::Told => f(e.node),
             K::Call => {
                 let c = &self.fx.tl.calls[e.node as usize];

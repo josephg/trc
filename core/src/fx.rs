@@ -6212,6 +6212,7 @@ impl<'g> Fx<'g> {
                     let e = if self.at_end() || self.t() == k::DOT { Self::unit() } else { self.expr(rt, d) };
                     if self.div && !was { if let Some(l) = &mut self.lnt { l.outer(tk); } }
                     self.nostruct = ns;
+                    self.tl.rest = NONE;
                     self.ret_(e);
                     self.div = true;
                     Self::never()

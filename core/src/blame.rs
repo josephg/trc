@@ -287,6 +287,7 @@ impl Maker<'_, '_> {
                 if n == NONE { continue; }
                 let root = self.root(n);
                 if !w.holds[root as usize] { continue; }
+                if e.k == K::Give && n == e.ty && self.free_part(s, n) { continue; }
                 // It was read before; what borrows from there needs the pointer.
                 if n != to && !matches!(e.k, K::Lend | K::Bind | K::ClosureEnd) && self.pointed(n) && self.copied(s, w, log, n, at, false) { continue; }
                 let first = w.var[root as usize] == NONE;
@@ -295,6 +296,15 @@ impl Maker<'_, '_> {
             }
         }
         while let Some((p, root)) = w.gone.pop() { if w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], p, true); } }
+    }
+    /// Is `n` a part of a value without a name, and one without lifetimes? What is lent to the rest matters no more when it is given away: `x.n = f(&mut x).1`.
+    fn free_part(&self, s: &Lives, n: u32) -> bool {
+        let x = &self.nodes[n as usize];
+        if x.par == NONE || matches!(self.nodes[x.root as usize].el, El::Var(_)) || !matches!(&s.of[n as usize], Some(Some(f)) if f.l.is_empty()) { return false; }
+        if x.way & OPENS == 0 { return true; }
+        let mut l = vec![];
+        self.closures_in(s, self.ty(n), &mut l);
+        l.is_empty()
     }
     /// Is that behind a pointer?
     fn pointed(&self, mut n: u32) -> bool {
