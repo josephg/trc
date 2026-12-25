@@ -39,6 +39,8 @@ impl Fx<'_> {
         if m.g.bck == TRAIL { m.show(name); }
         let error = guard(|| m.verdict(name));
         m.end();
+        // It may have stopped anywhere.
+        if error.is_err() { self.tl.spare = None; }
         self.p = at;
         match error {
             Ok(None) => {}
@@ -56,9 +58,9 @@ impl Maker<'_, '_> {
         let straight = self.straight();
         if !straight || self.g.bck >= SHOW { self.read(); }
         if self.g.bck >= SHOW { self.report(name); }
-        let mut error = if self.gaps.is_empty() { self.check(straight) } else { None };
+        let mut error = if self.w.gaps.is_empty() { self.check(straight) } else { None };
         // An error does not count if there is something in the body that is not understood.
-        if straight && error.is_some() && self.done.is_empty() { self.read(); if !self.gaps.is_empty() { error = None; } }
+        if straight && error.is_some() && self.w.done.is_empty() { self.read(); if !self.w.gaps.is_empty() { error = None; } }
         error
     }
     pub(super) fn word(&self, tk: u32) -> String {
@@ -69,8 +71,8 @@ impl Maker<'_, '_> {
     fn report(&self, name: u32) {
         let g = self.g;
         let name = g.name(name);
-        if self.gaps.is_empty() { eprintln!("borrowck: read {name}"); }
-        for (tk, why) in &self.gaps { eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), self.word(*tk)); }
+        if self.w.gaps.is_empty() { eprintln!("borrowck: read {name}"); }
+        for (tk, why) in &self.w.gaps { eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), self.word(*tk)); }
     }
     fn show(&mut self, name: u32) {
         let g = self.g;
@@ -84,16 +86,19 @@ impl Maker<'_, '_> {
     }
     /// The first error in the order of the text.
     fn check(&mut self, straight: bool) -> Option<Error> {
-        let mut l: Vec<Error> = std::mem::take(&mut self.early).into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }).collect();
-        for i in 0..self.done.len() {
-            let gr = std::mem::take(&mut self.done[i]);
+        let mut l: Vec<Error> = std::mem::take(&mut self.w.early).into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }).collect();
+        for i in 0..self.w.done.len() {
+            let gr = std::mem::take(&mut self.w.done[i]);
             self.moved(&gr, &mut l);
             self.changed(&gr, &mut l);
-            self.done[i] = gr;
+            self.w.done[i] = gr;
         }
         if self.g.bck >= SHOW { eprintln!("  {}", if !straight { "in branches" } else if l.is_empty() { "straight" } else { "WRONG: straight" }); }
         // rustc looks at all lifetimes first.
-        l.extend(self.borrowed().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
+        let mut borrowed = self.borrowed();
+        // What may not be changed at all is not told of a second time, at the call that it is for.
+        borrowed.retain(|b| !l.iter().any(|e| self.fx.tl.begun.contains(&(e.tk, b.0))));
+        l.extend(borrowed.into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.extend(self.outlives().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.into_iter().min_by_key(|e| self.g.written(e.tk))
     }
@@ -172,7 +177,7 @@ impl Maker<'_, '_> {
         }
     }
     fn moved(&mut self, gr: &Graph, out: &mut Vec<Error>) {
-        let mut f = std::mem::take(&mut self.flow);
+        let mut f = std::mem::take(&mut self.w.flow);
         let mut of = std::mem::take(&mut f.of);
         let w = self.bits(gr, &mut of);
         if w != 0 {
@@ -182,7 +187,7 @@ impl Maker<'_, '_> {
             });
         }
         f.of = of;
-        self.flow = f;
+        self.w.flow = f;
     }
     // ------------------------------------------------------------ changes of what cannot be changed
     /// Assignments and borrows as `&mut` of what is not `mut`, or behind a `&` or `*const`.
@@ -196,9 +201,9 @@ impl Maker<'_, '_> {
             bad.push((i, why));
         }
         if bad.is_empty() { return; }
-        let mut f = std::mem::take(&mut self.flow);
+        let mut f = std::mem::take(&mut self.w.flow);
         let set = self.set_before(&mut f, gr, &bad);
-        self.flow = f;
+        self.w.flow = f;
         let from = out.len();
         for &(i, why) in &bad {
             let x = &gr.sts[i];
@@ -306,7 +311,7 @@ impl Maker<'_, '_> {
     }
     /// What a guard does with a variable of its arm that is only lent to it.
     pub fn in_guard(&self, what: Do, n: u32) -> Option<String> {
-        if !matches!(what, Do::Move | Do::Mut | Do::Set) || !self.guard.contains(&self.nodes[n as usize].root) { return None; }
+        if !matches!(what, Do::Move | Do::Mut | Do::Set) || !self.w.guard.contains(&self.nodes[n as usize].root) { return None; }
         let name = self.name_of(n);
         if what == Do::Move { return self.owned(n).then(|| format!("cannot move out of `{name}` in pattern guard")); }
         let mut i = n;

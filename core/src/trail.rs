@@ -1,6 +1,6 @@
 //! The trail of a body, for the borrow checker: what the main pass does with places, in the order in which it happens, and where ways part and
 //! meet. `graph.rs` makes a graph of it, on which `borrowck.rs` checks the rules. The main pass writes only if `Fx::tl_on` is set.
-use super::*;
+use super::{loans::Way, *};
 
 /// What happens. An operand that nobody said more about is `Use`d.
 #[repr(u8)]
@@ -135,6 +135,8 @@ pub struct Place {
     pub own: u32,
     /// Is it behind an own `Deref` or `Index`?
     pub over: bool,
+    /// Of a variable: something in it is borrowed.
+    pub lent: bool,
     /// What is known of the way to it, see `Maker::types`.
     pub way: u8,
 }
@@ -230,7 +232,7 @@ pub struct Trail {
     pub moves: Vec<u8>,
     /// 1 for types of which it is known that they have values.
     pub none: Vec<u8>,
-    pub spare: graph::Spare,
+    pub spare: Option<Box<graph::Work>>,
     /// The value that was read last: what it is in, and where it is written. `NONE` if that is not known.
     pub val: u32,
     pub val_tk: u32,
@@ -238,6 +240,10 @@ pub struct Trail {
     pub recv: u32,
     /// The paths that led to constants, first token and end.
     pub consts: Vec<(u32, u32)>,
+    /// Behind the last call of which nothing was noted, and where that is written: its result ends with its statement as any does.
+    pub came: (u32, u32),
+    /// Of such calls that change what they are given a pointer to: where that is made, and the call. The change begins with the call.
+    pub begun: Vec<(u32, u32)>,
     pub calls: Vec<Called>,
     /// Uses of constants of impls and traits; what the last such constant was given for its parameters; where the path of the pattern at the cursor begins.
     pub named: Vec<super::constlife::Named>,
@@ -281,6 +287,8 @@ impl Trail {
         self.init = (0, 0);
         self.vars.clear();
         self.consts.clear();
+        self.came = (0, 0);
+        self.begun.clear();
         self.calls.clear();
         self.named.clear();
         self.args.clear();
@@ -403,6 +411,8 @@ impl Trail {
     pub fn point(&mut self, n: u32, tk: u32, ty: Ty) {
         if n == NONE { return self.val = NONE; }
         let to = self.root(El::Temp, ty);
+        let r = self.nodes[n as usize].root;
+        self.nodes[r as usize].lent = true;
         self.put(Lend, 0, tk, to, n);
         self.made(to, tk);
     }
@@ -410,6 +420,11 @@ impl Trail {
     pub fn lent(&mut self, k: K, amp: u32) {
         if let Some(p) = &mut self.pend { p.tk = amp; }
         self.take_as(k);
+    }
+    /// The parameters of closure `own` in `asked`, which is in the order of the closures.
+    pub fn asked_of(&self, own: u32) -> &[(u32, u32, u32)] {
+        let l = &self.asked[self.asked.partition_point(|x| x.0 < own)..];
+        &l[..l.partition_point(|x| x.0 == own)]
     }
     /// The events from `n` on have not happened.
     pub fn cut(&mut self, n: u32) {
@@ -421,7 +436,7 @@ impl Trail {
     // ------------------------------------------------------------ places
     pub fn root(&mut self, el: El, ty: Ty) -> u32 {
         let i = self.nodes.len() as u32;
-        self.nodes.push(Place { par: NONE, el, ty, root: i, child: NONE, next: NONE, own: self.own, over: false, way: 0 });
+        self.nodes.push(Place { par: NONE, el, ty, root: i, child: NONE, next: NONE, own: self.own, over: false, lent: false, way: 0 });
         i
     }
     /// The place `el` of type `ty` in `par`.
@@ -442,7 +457,7 @@ impl Trail {
             i = x.next;
         }
         let i = self.nodes.len() as u32;
-        self.nodes.push(Place { par, el, ty, root, child: NONE, next: first, own: 0, over, way: 0 });
+        self.nodes.push(Place { par, el, ty, root, child: NONE, next: first, own: 0, over, lent: false, way: 0 });
         self.nodes[par as usize].child = i;
         if n == FEW { if let Some(m) = self.wide.get_mut(&par) { m.entry(el).or_default().push(i); } }
         i
@@ -630,6 +645,8 @@ impl Fx<'_> {
         if ty != t::NEVER && (ty < t::NPRIM || mods(ty) != 0) { return; }
         // Most types have values, which mostly is known already. It cannot be asked here: a closure in the type may not be read yet.
         if self.tl.none.get(ty as usize) == Some(&1) || ty >= LOCAL && matches!(self.lk_any(self.sh(ty)), Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_, _) | Lt::FnDef(..)) { return; }
+        // But no closure is in a struct or an enum without parameters.
+        if ty < LOCAL && matches!(self.g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_)) && !self.valueless(ty) { return; }
         self.tl.put(Ends, 0, self.p.max(1) - 1, 0, ty);
     }
     /// The operand becomes a value of type `w`: a `&mut` is lent on, in a closure a `&` as well.
@@ -823,9 +840,9 @@ impl Fx<'_> {
         // The method was found behind a pointer that has no place.
         if self.tl.pend.is_none() && by != REF { self.tl_way(was.ty(), e.ty()); }
         // The value of a call of which nothing was noted, as no lifetime is in it: its end matters now.
-        if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val == NONE && self.nd(was.ty()) && !self.lasts(by) {
-            let n = self.tl.root(El::Temp, was.ty());
-            self.tl.made(n, self.p);
+        if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val == NONE && (self.nd(was.ty()) && !self.lasts(by) || self.tl_came()) {
+            let (n, tk) = (self.tl.root(El::Temp, was.ty()), if self.tl_came() { self.tl.came.1 } else { self.p });
+            self.tl.made(n, tk);
         }
         if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val != NONE { return self.tl_value_lent(by, was.ty(), e.ty()); }
         let Some(p) = self.tl.pend else { return };
@@ -842,11 +859,13 @@ impl Fx<'_> {
     /// Is the receiver a constant that is there for ever? Its type may need drop where this value does not, as `None` of an `Option<String>`.
     #[cold]
     fn lasts(&mut self, by: u32) -> bool { by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv) }
+    /// Is what the method whose name was read last is called of the result of a call of which nothing was noted?
+    fn tl_came(&self) -> bool { let q = self.tl.came.0; q != 0 && q + 2 <= self.p && (q..self.p - 2).all(|q| self.g.tok(q) == k::RP) }
     /// The method takes a pointer to a value without a name, of type `was`, or to what that leads to, of type `to`.
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
-        let made = self.nd(was) && !self.lasts(by) || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived() && !(c.args.0 == c.args.1 && self.promotable_fn(c.f as usize))));
+        let made = self.nd(was) && !self.lasts(by) || self.tl_came() || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived() && !(c.args.0 == c.args.1 && self.promotable_fn(c.f as usize))));
         self.tl_way(was, to);
         if self.tl.pend.is_some() { self.tl_relent(by == MUTREF, false); } else {
             let t = self.sh(to);
@@ -896,9 +915,11 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
         // No lifetime and no loan goes through it.
-        if f != NONE as usize && self.g.fns[f].still {
+        if f != NONE as usize && (self.g.fns[f].still || said == 0 && self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk)) {
+            let none = self.tl.given.len() == from;
             self.tl.given.truncate(from);
             self.tl.flush();
+            if !self.g.fns[f].derived() && !(none && self.promotable_fn(f)) { self.tl.came = (self.p, tk); }
             return self.tl.val = NONE;
         }
         let to = self.tl.root(El::Temp, ret);
@@ -911,6 +932,80 @@ impl Fx<'_> {
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
+    }
+    /// A fn, whose arguments are those from `from` on, uses the pointers among them only while it runs. If they were made for it, and nothing between that and the call
+    /// could conflict with them, they need not be written: this takes them back.
+    fn tl_lent_for(&mut self, from: usize, call: u32) -> bool {
+        self.tl.flush();
+        if self.tl.quiet != 0 { return false; }
+        let mut left = 0;
+        for n in &self.tl.given[from..] {
+            if *n == NONE { continue; }
+            let t = self.tl.nodes[*n as usize].ty;
+            if t >= t::NPRIM && !self.holds_none(t, true) { return false; }
+            left += (mods(self.sh(t)) != 0) as u32;
+        }
+        if left == 0 { return true; }
+        let round = !self.loopstack.is_empty();
+        let tl = &mut *self.tl;
+        let given = |n: u32| n != NONE && tl.given[from..].contains(&n);
+        // Back to the first of them. `since`: what is done after event `i`, and to which variables; `change`: where the only pointer for a change is made.
+        let (mut i, mut n, mut change) = (tl.l.len(), 0, NONE as usize);
+        let mut since = [(NONE, Way::Read); 8];
+        let holds = |r: u32| { let t = tl.nodes[r as usize].ty; t >= t::NPRIM && (t == NONE || t & LOCAL != 0 || self.g.life_slots(t) != 0) };
+        // What is behind a pointer may be any variable that something was lent of, in a loop also later in its text.
+        let behind = |r: u32| round || tl.own != 0 || tl.nodes[r as usize].lent;
+        while left != 0 {
+            if i == 0 || n == since.len() { return false; }
+            i -= 1;
+            let e = &tl.l[i];
+            let later = &since[..n];
+            since[n] = match e.k {
+                Lend if given(e.node) => {
+                    left -= 1;
+                    let of = tl.nodes[e.ty as usize].root;
+                    let far = holds(of);
+                    match i.checked_sub(1).map(|j| &tl.l[j]) {
+                        Some(m) if m.k == Mut && m.node == e.ty => {
+                            // Until the call begins it may be read, if the call is one of a method.
+                            let conflicts = |x: &(u32, Way)| if x.0 == of { m.x == 0 || x.1 != Way::Read } else { x.1 == Way::Hold || holds(x.0) || far && behind(x.0) };
+                            if change != NONE as usize || later.iter().any(conflicts) { return false; }
+                            i -= 1;
+                            change = i;
+                            (of, Way::Lend)
+                        }
+                        _ => {
+                            if later.iter().any(|x| matches!(x.1, Way::Move | Way::Lend) && (x.0 == of || far && behind(x.0))) { return false; }
+                            (of, Way::Share)
+                        }
+                    }
+                }
+                Use if e.ty >= t::NPRIM => {
+                    let pointer = mods(e.ty) != 0 || e.ty & LOCAL != 0 || e.ty == NONE;
+                    if !pointer { (tl.nodes[e.node as usize].root, Way::Move) } else {
+                        // One that is copied: it may be to anything.
+                        if !given(e.node) || later.iter().any(|x| matches!(x.1, Way::Move | Way::Lend)) { return false; }
+                        left -= 1;
+                        (tl.nodes[e.node as usize].root, Way::Hold)
+                    }
+                }
+                Use | Look | Ref => (tl.nodes[e.node as usize].root, Way::Read),
+                Ends => continue,
+                _ => return false,
+            };
+            n += 1;
+        }
+        // They stand for numbers of events.
+        if tl.within.last().is_some_and(|x| x.2 > i as u32) { return false; }
+        if change != NONE as usize && std::mem::take(&mut tl.l[change].x) != 0 { tl.begun.push((tl.l[change].tk, call)); }
+        let mut to = i;
+        for j in i..tl.l.len() {
+            if tl.l[j].k == Lend { continue; }
+            tl.l[to] = tl.l[j];
+            to += 1;
+        }
+        tl.l.truncate(to);
+        true
     }
     /// The closure at `tk`, which ends at the event `end`, is of type `ty`.
     #[cold]
@@ -948,6 +1043,8 @@ impl Fx<'_> {
         let i = self.vars.len() as u32 - 1;
         self.tl.flush();
         let node = self.tl.var(i, tk, ty);
+        // Those of the fn are in `Trail::params`.
+        if k == Param && self.tl.own == 0 { return; }
         self.tl.put(k, 0, tk, node, ty);
         if k == Let { self.tl.give(node); }
     }
@@ -955,19 +1052,30 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn tl_dead(&mut self, mark: usize) {
-        self.tl_vars_dead(mark);
-        let mut from = self.tl.brief.len() as u32;
+        let first = self.tl_first(mark);
+        let tk = self.p.max(1) - 1;
+        let mut to = self.tl.nodes.len() as u32;
         // Not those of a `let` around it that is being read.
         let open = self.tl.init.0;
-        while let Some((n, _)) = self.tl.longer.pop_if(|x| x.1.1 as usize >= mark && x.1.0 > open) { self.tl.brief.push(n); }
-        self.tl.passed(&mut from, self.p.max(1) - 1);
+        let mut kept = vec![];
+        while let Some((n, _)) = self.tl.longer.pop_if(|x| x.1.1 as usize >= mark && x.1.0 > open) { kept.push(n); }
+        // What a `let` keeps ends behind its variables and before those of earlier ones.
+        kept.sort_unstable_by(|a, b| b.cmp(a));
+        for n in kept {
+            if let Some(from) = first.map(|x| x.max(n)).filter(|x| *x < to) { self.tl.put(Dead, 0, tk, from, to); to = from; }
+            let mut from = self.tl.brief.len() as u32;
+            self.tl.brief.push(n);
+            self.tl.passed(&mut from, tk);
+        }
+        if let Some(from) = first.filter(|x| *x < to) { self.tl.put(Dead, 0, tk, from, to); }
     }
-    fn tl_vars_dead(&mut self, mark: usize) {
+    /// The first of the variables bound since `mark`.
+    fn tl_first(&mut self, mark: usize) -> Option<u32> {
         // The first one: what its name stood for before the next one of that name, or stands for now.
         let bound = |i: usize| { let sym = self.undo[i].0; self.undo[i + 1..].iter().find(|x| x.0 == sym).map_or(self.scope[sym as usize], |x| x.1) };
         // A `macro_rules!` is there too, under no name.
-        let Some(v) = (mark..self.undo.len()).filter(|i| self.undo[*i].0 as usize != *self.g.nsym).map(bound).find(|v| *v != 0) else { return };
-        let Some(&from) = self.tl.vars.get(v as usize - 1).filter(|n| **n != NONE) else { return };
+        let Some(v) = (mark..self.undo.len()).filter(|i| self.undo[*i].0 as usize != *self.g.nsym).map(bound).find(|v| *v != 0) else { return None };
+        let from = *self.tl.vars.get(v as usize - 1).filter(|n| **n != NONE)?;
         self.tl.flush();
         // The value of the block is a part of something: only that part is still needed when its variables end.
         let part = self.tl.val;
@@ -977,8 +1085,7 @@ impl Fx<'_> {
             self.tl.give(n);
             self.tl.made(n, tk);
         }
-        let to = self.tl.nodes.len() as u32;
-        self.tl.put(Dead, 0, self.p.max(1) - 1, from, to);
+        Some(from)
     }
     /// The pattern before the cursor binds `name`.
     #[cold]
@@ -992,6 +1099,7 @@ impl Fx<'_> {
             self.tl.var(self.vars.len() as u32, tk, ty)
         };
         let (pp, sc) = (self.tl.pp, self.tl.sc);
+        if mode != 0 { let r = self.tl.nodes[pp as usize].root; self.tl.nodes[r as usize].lent = true; }
         let all = pp == sc.node && mode == 0 && !matches!(self.tl.nodes[pp as usize].el, El::Value);
         self.tl.put(Bind, mode as u8 | if sc.param { OF_PARAM } else { 0 }, if all { sc.tk } else { tk }, node, pp);
     }

@@ -273,22 +273,23 @@ impl Scan<'_> {
     fn find_reachable(&mut self, reach: &Reach) {
         self.open = self.items.iter().filter(|x| x.public && x.up == 0 && x.kind != Kind::Mod && reach.has(self, x)).map(|x| x.name).collect();
         let own: HashSet<u32> = self.items.iter().filter(|x| x.up == 0 && matches!(x.kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait | Kind::Alias)).map(|x| x.name).collect();
-        let shown: Vec<Vec<u32>> = self.items.iter().map(|x| self.shown(x)).collect();
+        // Each is read once, when it is found to be there.
+        let mut left: Vec<usize> = (1..self.items.len()).filter(|i| { let x = &self.items[*i]; x.kind == Kind::Impl || x.public && x.kind != Kind::Mod }).collect();
         loop {
-            let before = self.open.len();
-            for (x, names) in self.items.iter().zip(&shown) {
+            let before = left.len();
+            left.retain(|i| {
+                let x = &self.items[*i];
                 let known = |n: &u32| self.open.contains(n) || !own.contains(n);
-                let up = self.items.get(x.up as usize);
                 let there = match x.kind {
-                    Kind::Mod => false,
                     // Others can use one of a trait if they know the trait and the outermost type.
                     Kind::Impl => !x.parts.is_empty() && x.name != NONE && known(&x.name) && x.parts.first().is_some_and(known),
-                    Kind::Fn | Kind::Const if x.up != 0 => x.public && up.is_some_and(|y| y.kind == Kind::Impl && self.open.contains(&y.name)),
-                    _ => x.public && x.up == 0 && self.open.contains(&x.name),
+                    Kind::Fn | Kind::Const if x.up != 0 => self.items.get(x.up as usize).is_some_and(|y| y.kind == Kind::Impl && self.open.contains(&y.name)),
+                    _ => x.up == 0 && self.open.contains(&x.name),
                 };
-                if there { self.open.extend(names); }
-            }
-            if self.open.len() == before { return; }
+                if there { let names = self.shown(x); self.open.extend(names); }
+                !there
+            });
+            if left.len() == before { return; }
         }
     }
     /// The names in what others see of an item: not those in the body of a fn or the value of a constant.
