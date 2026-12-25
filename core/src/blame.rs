@@ -65,7 +65,7 @@ impl Maker<'_, '_> {
             if risky && self.g.bck >= SHOW { self.why_risky(); }
             if !risky { return out; }
             self.read_again();
-            if !self.w.gaps.is_empty() { return out; }
+            if let Some((tk, why)) = self.w.gaps.first() { out.push((*tk, format!("the borrow checker does not understand this: {why}"))); return out; }
         }
         let mut lives: Option<Lives> = None;
         for i in 0..self.w.done.len() {
@@ -482,8 +482,8 @@ impl Maker<'_, '_> {
         for e in &s.edges {
             if e.long >= s.n || e.short >= s.n || !w.reached[e.long as usize] { continue; }
             let Some(at) = Self::place_of(s, gr, l, w, e, &self.nodes) else { continue };
-            // What a closure gives back is outside of it.
-            if gr.id != 0 && e.why == Why::Return && s.own[e.short as usize] != gr.id && s.own[e.long as usize] == gr.id { log.regions[e.short as usize].flags = (UNIVERSAL | FORWARD) as u32; }
+            // What a closure gives back is outside of it. One within this one has a higher number: what that gives back stays here.
+            if gr.id != 0 && e.why == Why::Return && s.own[e.short as usize] < gr.id && s.own[e.long as usize] == gr.id { log.regions[e.short as usize].flags = (UNIVERSAL | FORWARD) as u32; }
             log.relate(e.long, e.short, at);
             if at == EVERYWHERE { log.always.push((e.long, e.short)); }
         }
