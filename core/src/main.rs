@@ -170,7 +170,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
             let r = run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
-            if r == 0 { found = good(&p); }
+            if r == 0 { found = good(&p); subt("image opened"); }
             if found.is_some() { break; }
         }
         cur = found.ok_or_else(|| format!("cannot put crate `{}` and `{}` together", c.name, cur.path))?;
@@ -817,8 +817,10 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if base.is_some() { *g.mac.log.get_mut() = vec![(g.base.tok, 0), (g.base.xtok, 0)]; }
     });
     mark!("setup");
+    subt("setup");
     let r = guard(|| load::load(g, rest, at, len, if base.is_none() && inside() { concat!(include_str!("lib/intrins.rs"), include_str!("lib/simd.rs"), "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, prelude::v1::*};\n", include_str!("lib/pers.rs"), "}\n") } else { "" }, &mut threads, more && !one));
     mark!("lex");
+    subt("lex");
     let r = r.and_then(|r| r).and_then(|chunks| guard(|| {
         subt("-");
         if g.syms.macs.load(Relaxed) {
@@ -898,6 +900,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 if std::env::var_os("PRE").is_some() { eprintln!("{} instances, {} not made:", g.insts.len(), errs.len()); for e in &errs { report(g, e); } }
             }
             lib = image::save(g, base.as_ref(), threads, trusted || o.repro);
+            subt("image");
             if let (true, Some(b)) = (g.all_of_std(), &base) { lib = image::bundle(lib, b, threads); }
             // What opaque types are is forgotten: these bodies are read again.
             *g.reading.lock().unwrap() = Default::default(); g.lates.lock().unwrap().clear();
@@ -905,7 +908,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         mark!("image");
         // Upstream has checked its bodies, and what cannot be compiled is told where it is used. `PRE=1` checks them.
         if inside() && std::env::var_os("PRE").is_none() && !o.rlib.is_empty() { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(e) => { opts::error(&format!("cannot write `{}`: {e}", o.rlib), ""); 1 } }; }
-        if trusted { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(_) => 1 }; }
+        if trusted { let r = image::write(&o.rlib, lib, false).is_err(); subt("image written"); return r as i32; }
     }
     // Without a program to write, bodies are only checked.
     let check = o.bin.is_empty();
