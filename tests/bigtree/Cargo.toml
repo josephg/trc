@@ -50,3 +50,4 @@ logos = { version = "=0.16.1" }
 pest_derive = { version = "=2.8.6" }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }
 http-body-util = { version = "=0.1.5" }
+axum = { version = "=0.8.9" }

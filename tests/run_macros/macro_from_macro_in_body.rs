@@ -15,5 +15,5 @@ fn main() {
     }
     getter!(V);
     println!("{n} {}", get!());
-    { getter!(n); println!("{}", get!() + 1); }
+    { macro_rules! get2 { ($v:ident) => { macro_rules! got { () => { $v }; } }; } get2!(n); println!("{}", got!() + 1); }
 }
