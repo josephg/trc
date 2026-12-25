@@ -135,9 +135,17 @@ impl<'g> Fx<'g> {
             (a, b) = (x.0, x.1);
         }
     }
-    /// Is only a `;` left up to `end`, written in a macro of another crate, or where the lint for that is spoken of?
+    /// Is only a `;` left up to `end` in what the call at `call` made, written in a macro of another crate, or where the lint for that is allowed?
     #[cold]
-    fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && (!self.g.own(self.g.written(self.p)) || crate::opts::lint_named(self.g, "semicolon_in_expressions_from_macros")) }
+    fn far_semi(&self, call: u32, end: u32) -> bool {
+        use crate::{lint::l, opts::lint_off};
+        let g = self.g;
+        const LINT: &str = "semicolon_in_expressions_from_macros";
+        if self.t() != k::SEMI || self.p + 1 != end { return false; }
+        if g.own(g.written(self.p)) { return lint_off(LINT) || g.syms.find(LINT).is_some_and(|n| g.allows(n)); }
+        if g.lint.wants(l::semicolon_in_expressions_from_non_local_macros) && g.mine(call) { g.lint.note(call, l::semicolon_in_expressions_from_non_local_macros, "trailing semicolon in macro used in expression position".into()); }
+        true
+    }
     /// Reads the expansion of the call at the cursor with `f`.
     pub(super) fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
         let q = self.p;
@@ -153,7 +161,7 @@ impl<'g> Fx<'g> {
         if self.elem1 == q { self.elem1 = s; }
         let r = f(self);
         // `;` behind an expression is an error only in this crate: `semicolon_in_expressions_from_macros`.
-        if self.p != e && !(what == "expression" && self.far_semi(e)) { self.err(format!("the expansion of a macro has more than one {what}")); }
+        if self.p != e && !(what == "expression" && self.far_semi(q, e)) { self.err(format!("the expansion of a macro has more than one {what}")); }
         self.nostruct = ns;
         self.x.depth -= 1;
         self.p = after;
@@ -423,6 +431,6 @@ impl<'g> Fx<'g> {
     }
     #[inline]
     pub(super) fn range_out(&mut self, l: Vec<(u32, u32, bool)>) {
-        for (after, end, mac) in l.into_iter().rev() { if self.p != end && !self.far_semi(end) { self.err("the expansion of a macro has more than one expression"); } self.p = after; self.x.depth -= mac as u32; }
+        for (after, end, mac) in l.into_iter().rev() { if self.p != end && !self.far_semi(after - 1, end) { self.err("the expansion of a macro has more than one expression"); } self.p = after; self.x.depth -= mac as u32; }
     }
 }

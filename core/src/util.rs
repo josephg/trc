@@ -3,7 +3,7 @@
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -12,6 +12,12 @@ extern "C" {
 /// Each table of the compiler asks for a reservation, about seventy in all: they are cut from one, so the system is asked once.
 /// Without huge pages: most tables stay small, and where these are the default the first write to each would clear one.
 pub fn reserve(bytes: usize) -> *mut u8 {
+    let p = reserve_kept(bytes);
+    if LENDS.load(Relaxed) { LENT.lock().unwrap().push((p as usize, bytes)); }
+    p
+}
+/// The same for what outlives `lend`.
+pub fn reserve_kept(bytes: usize) -> *mut u8 {
     const ALL: usize = 32 << 30;
     static ROOM: Spin<(usize, usize)> = Spin(AtomicUsize::new(0), UnsafeCell::new((0, 0)));
     // What is smaller than this is there to be used.
@@ -25,6 +31,20 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     l.0 += n;
     mapped(l.0 - n, n);
     (l.0 - n) as *mut u8
+}
+/// What was reserved since `lend` began: where, and how much.
+static LENT: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(vec![]);
+static LENDS: AtomicBool = AtomicBool::new(false);
+/// Runs `f`, of whose tables nothing is needed any more when it is done, and gives back their memory, but not that of `reserve_kept`. Whoever still looks there crashes.
+#[cold]
+pub fn lend<T>(f: impl FnOnce() -> T) -> T {
+    LENDS.store(true, Relaxed);
+    let r = f();
+    LENDS.store(false, Relaxed);
+    // PROT_NONE; PRIVATE|ANON|FIXED, and NORESERVE.
+    let flags = if cfg!(target_os = "macos") { 0x1012 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1012 } else { 0x32 | 0x4000 };
+    for (p, n) in LENT.lock().unwrap().drain(..) { unsafe { mmap(p as *mut c_void, n, 0, flags, -1, 0); } }
+    r
 }
 fn reserve_one(bytes: usize) -> *mut u8 {
     let flags = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1002 | 0x20000 } else { 0x22 | 0x4000 }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE

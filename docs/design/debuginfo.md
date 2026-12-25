@@ -51,7 +51,7 @@ With `RUST_BACKTRACE=1` a program tells the same fns, files, lines and columns a
 - Positions. With `-g` the lexer keeps where each token is, so that nothing has to be read again to find lines. Without `-g` it does not.
 - std. An image has the notes of its bodies in a list of its own, which only a program with `-g` looks at, and for its code the tables, ready but for addresses and the numbers of files and callees (`lines::Ready`): the linker copies and patches them.
   The code is the same with and without.
-- The same bytes always. Numbers of files and callees go by their first use in the program: an image does not have its fns in the same order each time it is made. `tools/sameimage.py` compares programs made with images made with 1, 3 and 8 threads.
+- The same bytes always. Numbers of files and callees go by their first use in the program: an image does not have its fns in the same order each time it is made. `tools/sameimage.py` compares programs made with images made with 1, 3 and 8 threads, `tools/imagefuzz.py` with as many images as there is time for.
 - Macros, as in rustc (`walk_chain_collapsed`): code of a macro of another crate, or of one that is built in, is at the outermost call; that of a macro of the same crate is where the macro has it. For this `G::sources` keeps for each token that a macro wrote where it was written,
   only with `-g`. The place that a panic tells is always the outermost call; so there are two rules.
 - What rustc has fns for and we do not is told as if it was there (`lines::Known`): `drop_glue` of each type whose glue we skip; `FnOnce::call_once` and the like for a fn that a generic one was given; `panic_bounds_check`, `panic_const_add_overflow` and so on for checks; our code
