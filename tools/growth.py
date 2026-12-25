@@ -178,7 +178,8 @@ KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern
          loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000}
 # After each arm other values are left to be dropped; at each `?` a temporary is due below the variables, and their list is gone through again.
 # The next three go through a set of all variables for each block or capture: ten to twenty milliseconds of time for thousands in one fn.
-SQUARE = {arms_that_move, questions, captures, moves_in_ways, set_later}
+# For each closure the borrow checker goes through all that the fn knows of the others: to be mended with loans-fast.
+SQUARE = {arms_that_move, questions, captures, moves_in_ways, set_later, closures}
 # With the warnings that rustc gives without being asked.
 LINTED = {items_cut_out, parts_cut_out}
 
