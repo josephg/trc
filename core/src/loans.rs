@@ -305,22 +305,36 @@ impl Maker<'_, '_> {
         });
         k.own = own;
         for l in &mut k.loops { if l.1 == NONE { l.1 = ALWAYS; } }
-        let Look { borrows, accesses, list, loops, ends, .. } = &mut *k;
+        let Look { borrows, accesses, list, tail, loops, ends, .. } = &mut *k;
+        // From here on `tail` is the end that was found last for the variable: borrows before it have the same one.
+        for b in borrows.iter() { tail[self.root(b.of) as usize] = 0; }
         borrows.retain_mut(|b| {
             if b.own {
                 let of = self.root(b.of);
-                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| if e.3 { self.fx.tl.brief[e.1 as usize..e.2 as usize].contains(&of) } else { e.1 <= of && of < e.2 && !self.fx.tl.kept.contains(&of) && self.nodes[of as usize].el != El::Temp && self.nodes[of as usize].way & PASSING == 0 }) { b.dead = e.0; }
+                let dead = &mut tail[of as usize];
+                if *dead > b.at { b.dead = *dead; return true; }
+                *dead = ALWAYS - 1;
+                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| if e.3 { self.fx.tl.brief[e.1 as usize..e.2 as usize].contains(&of) } else { e.1 <= of && of < e.2 && !self.fx.tl.kept.contains(&of) && self.nodes[of as usize].el != El::Temp && self.nodes[of as usize].way & PASSING == 0 }) { *dead = e.0; }
+                b.dead = *dead;
                 return true;
             }
             let round = loops.iter().any(|l| l.0 < b.at && b.at < l.1);
-            let mut at = list[self.root(b.of) as usize];
-            while let Some(a) = accesses.get(at as usize) {
+            let mut at = if round { list[self.root(b.of) as usize] } else { self.first_from(accesses, self.root(b.of), b.at.saturating_sub(1)) };
+            // Many that conflict with nothing are not looked through for each borrow.
+            for _ in 0..64 {
+                let Some(a) = accesses.get(at as usize) else { return false };
                 if (a.at > b.at || round) && a.by != b.at && self.clash(b, a) { return true; }
                 at = a.next;
             }
-            false
+            true
         });
         !borrows.is_empty()
+    }
+    /// The first access to something in the variable `root` from event `from` on. Those of one variable are a list; all together are in the order of their events.
+    /// The access that belongs to a borrow is the one just before it: from there on it is found at once.
+    fn first_from(&self, l: &[Access], root: u32, from: u32) -> u32 {
+        let at = l.partition_point(|a| a.at < from);
+        l[at..].iter().position(|a| self.root(a.of) == root).map_or(NONE, |i| (at + i) as u32)
     }
     fn clash(&self, b: &Borrow, a: &Access) -> bool { a.way.against(b.change) && self.meets(b.of, a.of, a.way.depth()) }
     /// Which events name which variable, for `span`.
@@ -578,7 +592,7 @@ impl Maker<'_, '_> {
             let of = self.root(b.of);
             let after = dropped.0 == b.dead && dropped.1 < of;
             if b.own && (end > b.dead || after) { k.danger.push(b.at); k.cause.push((b.dead, end)); continue; }
-            let mut at = k.list[self.root(b.of) as usize];
+            let mut at = self.first_from(&k.accesses, of, from.min(b.at.saturating_sub(1)));
             while let Some(a) = k.accesses.get(at as usize) {
                 if a.at > end { break; }
                 // Before its change begins it is like a `&`.

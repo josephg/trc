@@ -773,7 +773,8 @@ impl Fx<'_> {
         if mods(w) == 0 || self.der(w).0 > MUTREF { return; }
         let m = self.der(w).0 == MUTREF;
         let t = self.sh(p.ty);
-        if mods(t) != 0 && self.der(t).0 == MUTREF && self.deref_ty(t).1 == self.deref_ty(w).1 { self.tl_deref(t); } else if mods(t) != 0 { return; }
+        // Behind a `&` that matters only to a closure, which captures no more than what the pointer leads to.
+        if mods(t) != 0 && (self.der(t).0 == MUTREF || self.der(t).0 == REF && self.tl.own != 0) && self.deref_ty(t).1 == self.deref_ty(w).1 { self.tl_deref(t); } else if mods(t) != 0 { return; }
         self.tl_relent(m, false);
     }
     /// The method takes a pointer to a value without a name, of type `was`, or to what that leads to, of type `to`.
