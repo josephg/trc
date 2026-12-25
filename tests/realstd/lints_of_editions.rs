@@ -1,4 +1,4 @@
-// flags: --edition 2018
+// edition: 2018
 // What `rust_2021_incompatible_closure_captures` and `if_let_rescope` do not tell of: nothing changes there.
 #![deny(rust_2021_incompatible_closure_captures, if_let_rescope)]
 struct D(u8);
