@@ -165,6 +165,14 @@ def items_cut_out(n):
     return lines(n, lambda i: f'#[cfg(feature = "no{i % 7}")]\npub fn f{i}(a: u32, b: &str) -> u32 {{ a }}') + "\nfn main() {}\n"
 
 
+def shared_imports(n):
+    """Imports with `pub(crate)`: each may be used by a path or a `*` anywhere in the crate."""
+    named = "\n".join(f"pub fn f{i}() {{}}" for i in range(n))
+    shared = "\n".join(f"pub(crate) use crate::a::f{i};" for i in range(n))
+    calls = "\n".join(f"crate::b::f{i}();" for i in range(0, n, 2))
+    return f"mod a {{ {named} }}\nmod b {{ {shared} }}\nmod c {{ use crate::b::*; }}\nfn main() {{ {calls} }}\n"
+
+
 def parts_cut_out(n):
     """Fields, arms, statements and items of a body."""
     cut = lambda text: lines(n, lambda i: f'#[cfg(feature = "no{i % 7}")] ' + text.replace("#", str(i)))
@@ -175,13 +183,13 @@ def parts_cut_out(n):
 # Each with its smaller size: at FACTOR times that it takes some tens of milliseconds.
 KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
          set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
-         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000}
+         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000, shared_imports: 1000}
 # After each arm other values are left to be dropped; at each `?` a temporary is due below the variables, and their list is gone through again.
 # The next three go through a set of all variables for each block or capture: ten to twenty milliseconds of time for thousands in one fn.
 # For each closure the borrow checker goes through all that the fn knows of the others: to be mended with loans-fast.
 SQUARE = {arms_that_move, questions, captures, set_later}
 # With the warnings that rustc gives without being asked.
-LINTED = {items_cut_out, parts_cut_out}
+LINTED = {items_cut_out, parts_cut_out, shared_imports}
 
 
 def has_perf():
