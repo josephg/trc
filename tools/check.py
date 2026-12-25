@@ -280,10 +280,10 @@ class Steps:
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
         # Their own tests, of a few crates.
-        # It sets limits of its own, higher ones.
+        # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
         self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
-        self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}")
+        self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}", limit=False)
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
     def single_scripts(self):
