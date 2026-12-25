@@ -17,9 +17,11 @@ impl Fx<'_> {
         let g = self.g;
         if !g.needs_drop(t) { return false; }
         let Some(a) = g.adt(t) else { return g.drop_fields(t).is_empty() || g.drop_fields(t).iter().any(|x| self.drop_matters(x.2)) };
-        if a.drop == 0 { return g.drop_fields(t).iter().any(|x| self.drop_matters(x.2)); }
-        let frees = g.in_core(a.module) && FREES.contains(&g.name(a.name));
-        !frees || matches!(g.tys[t as usize], Tk::App(_, s, n) if g.tylist.slice(s as usize, n as usize).iter().any(|x| self.drop_matters(*x)))
+        let marked = || g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH && g.feat(crate::mac::RUSTC);
+        if g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked() {
+            return matches!(g.tys[t as usize], Tk::App(_, s, n) if g.tylist.slice(s as usize, n as usize).iter().any(|x| self.drop_matters(*x)));
+        }
+        a.drop != 0 || g.drop_fields(t).iter().any(|x| self.drop_matters(x.2))
     }
     /// Is anything left for which that matters if the parts `l` of a value of type `t`, which begins at `at`, are moved away?
     fn left_behind(&self, t: Ty, at: u64, l: &[&Part]) -> bool {

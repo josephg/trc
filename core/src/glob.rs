@@ -1526,7 +1526,7 @@ impl G {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let (tr, whole) = (self.atys[it as usize].tr, args);
         let args = self.own_split(it, args).0;
-        if DEPTH.get() > 128 { DEPTH.set(0); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
+        if DEPTH.get() > 128 && DEPTH.get() > self.limits() { DEPTH.set(0); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         if it == OUTPUT { let (f, a) = self.pair(args); if let Some((_, q, r)) = self.callable(f) { if q != a { return None; } self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); } }
         if self.virt(tr, args) { let r = self.dyn_bounds(self.trargs(tr, &args)[0]).iter().find_map(|b| if b.tr == BIND | it { let (a, t) = self.pair(b.args); (a == args).then_some(t) } else { None })?; self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         if let Some(l) = self.innate(tr) { let r = self.innate_type(l, args); self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
@@ -2118,7 +2118,7 @@ impl G {
     #[inline(never)]
     fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
         if self.flows(tr, args).is_some() { return Sel { tr, args, im: VIRT, iargs: NONE }; }
-        if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
+        if depth > 128 && depth > self.limits() { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
         if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) || self.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 && self.transmutes(args) || self.traits[tr as usize].lang == La::STRUCTEQ as u8 + 1 && mods(args) == 0 && self.adt(args).is_some_and(|a| a.der & 1 != 0) { r.im = VIRT; return r; }

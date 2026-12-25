@@ -17,6 +17,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -107,7 +108,9 @@ def main():
         part = part_of_commit() if arguments.part is None else arguments.part % PARTS
         tests, which = tests[part::PARTS], f" (--part {part} of {PARTS})"
     with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(arguments.j) as pool:
+        start = time.time()
         made = [build(compiler, folder, optimised) for optimised in (False, True)]
+        built = time.time()
         jobs = [(file, options) for options in OPTIONS for file in tests]
 
         def outputs(who, number):
@@ -126,7 +129,7 @@ def main():
                     bad.append(f"BAD {name}: {file} {' '.join(options)}: {fault}")
     for line in bad[:SHOWN]:
         print(line)
-    print(f"selfhost: {len(jobs)} programs{which}, two compilers, {len(bad)} faults")
+    print(f"selfhost: {len(jobs)} programs{which}, two compilers, {len(bad)} faults; {built - start:.0f} s for these and {time.time() - built:.0f} s for the tests")
     sys.exit(bool(bad))
 
 

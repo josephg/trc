@@ -34,7 +34,7 @@ struct Scan<'a> {
 /// The first place in each `use`, and the message.
 pub fn unused(g: &G) -> Vec<(u32, String)> {
     let s = scan(g);
-    s.imports.iter().filter_map(|i| s.report(i)).chain(nothing(g)).collect()
+    s.imports.iter().filter_map(|i| s.report(i)).chain(nothing(g)).chain(s.idle_macros()).collect()
 }
 /// Each `use m::*` of a module that has nothing to be seen from there.
 fn nothing(g: &G) -> Vec<(u32, String)> {
@@ -282,6 +282,25 @@ impl Scan<'_> {
     }
     /// Was the crate given by an option, or is it always there?
     fn by_option(&self, name: u32) -> bool { let n = self.g.name(name); n == "core" || n == "std" || self.g.crates.last().is_some_and(|c| c.externs.iter().any(|x| x.0 == n)) }
+    /// `#[macro_use]` of an `extern crate` of whose macros none is named, or those named in it that nothing else names.
+    fn idle_macros(&self) -> Vec<(u32, String)> {
+        let g = self.g;
+        let attributes: Vec<(u32, u32, &Crate)> = self.crates.iter().filter(|c| c.macros).filter_map(|c| crate::collect::item_attr(g, c.at, "macro_use").map(|(a, b)| (a, b, c))).collect();
+        let used = |n: u32| {
+            let other = |l: &Vec<u32>| l.iter().any(|q| !attributes.iter().any(|a| a.0 <= *q && *q < a.1));
+            self.made.contains(&n) || [&self.first, &self.other].iter().any(|x| x.get(&n).is_some_and(other))
+        };
+        let mut idle = vec![];
+        for &(a, b, c) in &attributes {
+            let listed: Vec<u32> = (a + 1..b).filter(|q| g.tok(*q) & 63 == k::IDENT).collect();
+            if !listed.is_empty() { idle.extend(listed.into_iter().filter(|q| !used(g.tok(*q) >> 6))); continue; }
+            let krate = g.outside(*g.root, c.old);
+            let macros = if krate == 0 { vec![] } else { crate::collect::macros_of(g, di(krate) as u32) };
+            // Those of a proc macro crate are not known here.
+            if !macros.is_empty() && !macros.iter().any(|m| used(m.0 & !crate::mac::MACSYM)) { idle.push(a); }
+        }
+        idle.into_iter().map(|q| (q, "unused `#[macro_use]` import".into())).collect()
+    }
     /// Is an `extern crate` that others cannot see never used?
     fn needless(&self, c: &Crate) -> bool {
         let g = self.g;

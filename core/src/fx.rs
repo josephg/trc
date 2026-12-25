@@ -2085,7 +2085,7 @@ impl<'g> Fx<'g> {
             if left.is_empty() { return Pick::Builtin; }
             if left != [(tr, self.norm(args, false))] { return Pick::Maybe; }
         }
-        if depth > 128 || self.fuel == 0 { let a = self.norm(args, false); self.err(format!("overflow evaluating the requirement `{}`", g.brname(tr, a))); }
+        if depth > 128 && depth > g.limits() || self.fuel == 0 { let a = self.norm(args, false); self.err(format!("overflow evaluating the requirement `{}`", g.brname(tr, a))); }
         self.fuel -= 1;
         // A goal that comes up again while it is being tried says nothing new.
         if let Some(k) = self.goals.iter().position(|x| x.0 == tr && if args & LOCAL == 0 { x.1 == args } else { self.alike(x.1, args, &mut vec![]) }) {

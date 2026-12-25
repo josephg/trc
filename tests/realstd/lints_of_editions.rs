@@ -11,6 +11,9 @@ fn main() {
     c();
     let d = || { let _v = v; };
     d();
+    let w = (std::collections::HashMap::from([(1, String::new())]), Some(std::rc::Rc::new(5)));
+    let m = || { let _m = w.0; };
+    m();
     let e = || println!("{}", t.0.0);
     e();
     if let Some(n) = D(5).get() { println!("{n}"); }
