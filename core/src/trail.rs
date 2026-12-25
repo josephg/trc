@@ -227,6 +227,7 @@ impl Trail {
         self.asked.clear();
         self.given.clear();
         self.indices.clear();
+        self.by = NONE;
         self.pend = None;
         self.val = NONE;
         (self.quiet, self.clos, self.own) = (0, 0, 0);
@@ -459,7 +460,7 @@ impl Fx<'_> {
             _ => false,
         };
         self.tl.go(if one { El::Index } else { El::Over }, ty);
-        if let (false, Some(p)) = (one, self.tl.pend) { let by = self.tl.by; self.tl.indices.insert(p.node, by); }
+        if let (false, Some(p)) = (one, self.tl.pend) { let by = std::mem::replace(&mut self.tl.by, NONE); if by != NONE { self.tl.indices.insert(p.node, by); } }
     }
     /// Is the operand `e` a value? Then the place noted last was a part of it.
     #[cold]
