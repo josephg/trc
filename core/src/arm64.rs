@@ -235,6 +235,12 @@ impl Emit for Cg<Arm64> {
     }
     fn objaddr(&mut self, r: u32, o: u32) { self.codeaddr(r, ROBJ | o); }
     fn codeaddr(&mut self, r: u32, target: u32) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.w(0x90000000 | r); self.w(0x91000000 | r | r << 5); }
+    // The loader has put a fn into the descriptor of the static, which gets it in x0 and gives the address there. It changes x16, x17 and x30 besides.
+    fn threadaddr(&mut self, r: u32, o: u32) {
+        // stp x0, x30, [sp, #-16]!; x0 = descriptor; ldr x8, [x0]; blr x8; mov r, x0; ldp x0, x30, [sp], #16; into x0: ldr x30, [sp, #8]; add sp, sp, #16
+        self.w(0xa9bf7be0); self.objaddr(0, o); self.w(0xf9400008); self.w(0xd63f0100);
+        if r == 0 { self.w(0xf94007fe); self.w(0x910043ff); } else { self.w(0xaa0003e0 | r); self.w(0xa8c17be0); }
+    }
     fn jump(&mut self, b: &Ir, l: u32) { self.to_label(b, l, 0x14000000); }
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst) {
         let t = ins.op == op::BRT;

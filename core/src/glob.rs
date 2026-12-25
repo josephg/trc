@@ -1098,7 +1098,7 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l, _) => { let (p, r, m) = self.ptr_sig(l); if m != 0 { return None; } Some((3, self.plist(p), r)) }
+            Tk::FnPtr(l, _) => { let (p, r, m) = self.ptr_sig(l); if m != 0 || self.no_size(r) { return None; } Some((3, self.plist(p), r)) }
             Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.unsaf || f.vari || f.cabi { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.plist(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, _) if self.clos[c as usize].kind >= CORO => None,
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
@@ -2559,10 +2559,23 @@ impl G {
             _ => None,
         }
     }
+    /// A trait of this crate that is not public and of which `t` names an associated type.
+    #[cold]
+    fn private_proj(&self, t: Ty) -> Option<&Trait> {
+        if t == NONE || t & LOCAL != 0 || !self.hasj(t) { return None; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.private_proj(*t));
+        match self.tys[(t & BASE) as usize] {
+            Tk::Proj(i, e) => { let tr = self.atys[i as usize].tr; if tr >= self.base.traits && tr & OPAQUE == 0 && { let t = &self.traits[tr as usize]; self.names.get(t.module, t.name).tvis != 0 } { Some(&self.traits[tr as usize]) } else { self.private_proj(e) } }
+            Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.private_proj(e),
+            _ => None,
+        }
+    }
     /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
     pub fn check_area(&self, tr: u32, args: Ty, ty: Ty, tk: u32) {
         let t = &self.traits[tr as usize];
         if let Some(a) = self.not_pub(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none()) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); } }
+        if self.hasj(ty) { if let Some(x) = self.private_proj(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none() && self.private_proj(*t).is_none()) { fail(tk, format!("private trait `{}` in public interface", self.name(x.name))); } } }
         if self.gp(ty & BASE) & 128 == 0 { return; }
         let v = self.trargs(tr, &args).iter().fold(if tr < NBT { 0 } else { self.names.get(t.module, t.name).tvis }, |v, t| self.area(*t, v));
         if let Some(a) = self.hidden(ty, v) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); }

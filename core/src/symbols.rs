@@ -69,6 +69,8 @@ pub fn symbols(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     Symbols { shares, n, text }
 }
 impl Symbols {
+    /// Place and name of each.
+    pub fn each(&self, mut f: impl FnMut(u32, &[u8])) { for x in &self.shares { for s in &x.all { let n = &x.text[s.name as usize..]; f(s.at, &n[..n.iter().position(|b| *b == 0).unwrap()]); } } }
     /// Writes the table to `table` of the image and the names to `text`. `entry` makes the entry of a symbol whose name is at that place of the text.
     pub fn write<const N: usize>(&self, img: &Img, table: usize, text: usize, threads: usize, entry: impl Fn(&Symbol, u32) -> [u8; N] + Sync) {
         let mut at = (table, text + 1);

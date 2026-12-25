@@ -35,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3285, 'tests': 1230, 'wasm': 1213, 'cuts': 719}
+COUNTS = {'rejects': 3312, 'tests': 1255, 'wasm': 1238, 'cuts': 721}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -76,7 +76,7 @@ class Tests:
     def __init__(self):
         chapters = [f"tests/spec_{x}/*.rs" for x in ("closures", "drop", "macros", "traits")]
         bench = ["target/bench/k10.rs", "target/bench/k100.rs"]
-        self.all = files("tests/run*/*.rs", *chapters, "tests/run_files/*", "tests/panic/*.rs", "tests/core/*.rs") + bench
+        self.all = files("tests/run*/*.rs", *chapters, "tests/lifetimes/good/*.rs", "tests/run_files/*", "tests/panic/*.rs", "tests/core/*.rs") + bench
         self.big = [f"target/bench/{x}.rs" for x in ("r100", "r100cd", "r100m", "m1")]
         self.rejects = files("tests/reject*/*.rs", "tests/reject_files/*")
         self.cuts = files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs", "tests/run_files/*",
@@ -104,6 +104,7 @@ class Tests:
         own = {"crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream"}
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
+        # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.
         known = {f.split("/")[1] for f in self.all + self.rejects}
         return [d for d in files("tests/*/") if d.split("/")[1] not in own | known and d != "tests/__pycache__/"]
 
@@ -258,6 +259,8 @@ class Steps:
             self.add(f"precompiled-realstd{name}", f"tools/precompiled.py -j {self.jobs} {self.compiler} tests/realstd/*.rs -- {options}")
         self.add("std-images", f"python3 tests/std_images.py {self.compiler}")
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
+        self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
+        self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
 
     def libraries(self):
         """Programs of several crates, and every test once more as a library with a program on top."""
@@ -346,7 +349,9 @@ def check(args, folder):
     started = time.time()
     tests = Tests()
     faults = tests.faults()
-    print("".join(x + "\n" for x in faults), end="")
+    if faults and not args.list:
+        print("the lists of tests are wrong, nothing was run:", *faults, sep="\n    ")
+        return False
     setup = Setup(args.pgo, folder)
     if args.list:
         for name, command, _ in Steps(setup, tests).list:
@@ -359,7 +364,7 @@ def check(args, folder):
     results = run_steps(setup, steps)
     if args.hashes:
         write_hashes(results, args.hashes)
-    return report(results, started) and not faults and bool(steps)
+    return report(results, started) and bool(steps)
 
 
 # ---- the same on the test machine ----
@@ -419,11 +424,15 @@ def main():
     parser.add_argument("--hashes")
     parser.add_argument("--counts", action="store_true")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--faults", action="store_true", help="only look whether every directory of tests is in a list")
     args = parser.parse_args()
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     if args.counts:
         print(Tests().counts())
         return 0
+    if args.faults:
+        print(*Tests().faults(), sep="\n")
+        return 1 if Tests().faults() else 0
     with tempfile.TemporaryDirectory() as folder:
         good = check_both(args, folder) if args.leaf else check(args, folder)
     print("all checks passed" if good else "CHECK FAILED")

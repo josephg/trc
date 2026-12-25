@@ -16,3 +16,4 @@ quick names python3 tests/names.py {cc}
 quick stable python3 tests/stable.py {cc}
 quick growth python3 tools/growth.py {cc}
 quick same-image python3 tools/sameimage.py {cc} tests/realstd/backtrace_lines.rs tests/realstd/panic_parens.rs tests/realstd/thread_locals.rs
+quick misfits tests/misfits.py {cc}

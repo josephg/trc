@@ -155,6 +155,7 @@ impl<'g> Walk<'g> {
                     } else if let Some(e) = cut_out(g, q, end) { q = e; continue; }
                     q = start;
                 }
+                k::LC if hollow(g, q) => q += (t >> 6) + 1,
                 k::LC => { let e = q + (t >> 6); open.push((e, self.here(c))); self.blocks.push((q + 1, e)); self.uses(c, q + 1, e); q += 1; }
                 // Its rules.
                 k::KW if t == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT => q = g.skip_item(q),

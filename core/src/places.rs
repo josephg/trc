@@ -147,7 +147,7 @@ pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
 pub fn caller(g: &G, q: u32) -> u32 { let (bytes, file) = location(g, q); g.obj(Obj { unset: vec![], bytes, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false, val: false }) }
 fn text(g: &G, bytes: Vec<u8>) -> u32 { g.new_obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }) }
 /// What wasm has in place of the table, where no program sees its return address: an object with the place of instruction `i`, and unless that is a call what it says when
-/// it panics: the text, its length, and the type of the operands in it, 0 if there are none. A routine that is called for the instruction has two such messages: also
+/// it panics: the text, its length, and in the upper bits the type of the operands in it, 0 if there are none. A routine that is called for the instruction has two such messages: also
 /// that for overflow. `zero`: it is the check for that. Nothing for the runtime.
 pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     let a = &b.at[b.at.binary_search_by_key(&(i as u32), |a| a.i).ok()?];
@@ -174,7 +174,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
                 k => *g.paths.lock().unwrap().entry(2 << 40 | k as u64).or_insert_with(|| if let Some(o) = g.made([crate::pre::PATH, 2 << 8, k, 0]) { o } else { text(g, TEXTS[k as usize].as_bytes().to_vec()) }),
             };
             rel.push((l.len() as u32, o, 0));
-            l.extend(0u32.to_le_bytes()); l.extend((g.ob(o as usize).bytes.len() as u32).to_le_bytes()); l.extend(ty.to_le_bytes());
+            l.extend(0u32.to_le_bytes()); l.extend(((g.ob(o as usize).bytes.len() as u32).min(0x1ff_ffff) | ty << 25).to_le_bytes());
         }
     }
     let mut m = g.recs.lock().unwrap();

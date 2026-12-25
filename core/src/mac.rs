@@ -11,6 +11,8 @@ use syntax::In;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
 #[path = "syntax.rs"] pub mod syntax;
+#[path = "misfit.rs"] mod misfit;
+#[path = "rules.rs"] pub mod rules;
 
 pub const CTX: u32 = 1 << 31;
 /// Room for the text of literals made by macros, behind the source text.
@@ -78,6 +80,8 @@ impl Macro {
 const INARG: u32 = 1; const SAFE: u32 = 2; const STMT: u32 = 4; const WRAP: u32 = 8;
 /// Before a comparison; where rustc never takes one; before a `;`.
 const CMP: u32 = 16; const UNFIT: u32 = 32; const ENDED: u32 = 64;
+/// A pattern: a name alone is not the name of a new variable.
+const NAMED: u32 = 128;
 
 /// Is `p` in module or block `m`, and in no other module in that? Yes if that is not known, as for a module with a file of its own.
 #[cold]
@@ -716,7 +720,7 @@ impl G {
 }
 
 // ---------------------------------------------------------------- definitions
-struct Def_<'g> { g: &'g G, arm: Arm, uses: Vec<u32> }
+struct Def_<'g> { g: &'g G, arm: Arm, uses: Vec<u32>, /** The bracket that opens what is written. */ open: u32 }
 impl Def_<'_> {
     fn new_arm() -> Arm { Arm { ops: vec![], out: vec![], rvars: vec![], vars: vec![], reps: vec![], nlv: 0 } }
     /// `$( .. ) sep op` at `q`, the `$`: (position after it, separator or 0, operator).
@@ -847,7 +851,8 @@ impl Def_<'_> {
                         q = after; run = q;
                     } else if let (true, Some(v)) = (q + 1 < end, self.var(n)) {
                         flush!();
-                        self.arm.out.push(Out::Var(v, inarg as u32 * INARG));
+                        let mode = if inarg { INARG } else { misfit::mode(g, q, self.arm.vars[v as usize].kind, self.open) };
+                        self.arm.out.push(Out::Var(v, mode));
                         used.push(v);
                         q += 2; run = q;
                     } else if n == kw(s::CRATE) && q + 1 < end { flush!(); self.arm.out.push(Out::Crate(q + 1)); q += 2; run = q; }
@@ -967,8 +972,22 @@ impl Def_<'_> {
             if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && (b & m(&[k::LT, k::SHL, k::PATH]) != 0 || b & m(&[k::LC]) != 0 && a & m(&[k::SEMI, k::LC, k::RC]) == 0 /* no struct literal, unless as a statement */), fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
             if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && matches!(a, START_ONLY | ARROW_ONLY) && b == 1 << k::BANG /* `$m!(..)` is a call, but not where there must be an expression */ { m2 |= UNFIT; }
+            let kind = self.arm.vars[v as usize].kind;
+            if matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::PAT | fr::PATP | fr::BLOCK) && self.names_attribute(i) { m2 |= UNFIT; }
+            // As the field in `$s.$e`; a `...` ends with that token, too.
+            let dots = i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if n > 1 && self.g.tok(s + n - 2) == k::DOT2);
+            if a == 1 << k::DOT && !dots && matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL) { m2 |= UNFIT; }
             self.arm.out[i] = Out::Var(v, m2);
         }
+    }
+    /// Is step `i` where an attribute has its name: right behind `#[`, or behind the condition of a `#[cfg_attr(`?
+    fn names_attribute(&self, i: usize) -> bool {
+        let out = &self.arm.out;
+        let ends = |i: usize, t: u32| matches!(out[i], Out::Run(s, n) if self.g.tok(s + n - 1) == t);
+        let opens = |i: usize, t: u32| matches!(out[i], Out::Open(k, _) if k == t & 63);
+        let hash = |i: usize| ends(i, k::HASH) || ends(i, k::BANG);
+        i > 1 && opens(i - 1, k::LB) && hash(i - 2)
+            || i > 4 && ends(i - 1, k::COMMA) && opens(i - 2, k::LP) && ends(i - 3, tok(k::IDENT, s::CFG_ATTR)) && opens(i - 4, k::LB) && hash(i - 5)
     }
 }
 /// Reads the rules between `q`, their opening bracket, and its partner.
@@ -981,7 +1000,7 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
     let (mut p, end) = if one { (q, q + (g.tok(q) >> 6) + 1) } else { (q + 1, q + (g.tok(q) >> 6)) };
     if p == end { fail(q, "macros must contain at least one rule"); }
     while p < end {
-        let mut d = Def_ { g, arm: Def_::new_arm(), uses: vec![] };
+        let mut d = Def_ { g, arm: Def_::new_arm(), uses: vec![], open: 0 };
         if !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
             let kind = [("attr", "macro_attr", "attributes"), ("derive", "macro_derive", "derives")].into_iter().find(|x| g.tok(p) & 63 == k::IDENT && g.name(g.tok(p) >> 6) == x.0);
             fail(p, match kind { None => "expected macro matcher".into(), Some(x) if g.feature(x.1) => format!("unsupported: `macro_rules!` {}", x.2), Some(x) => format!("`macro_rules!` {} are unstable", x.2) });
@@ -995,6 +1014,7 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         if !one && b >= end || !matches!(g.tok(b) & 63, k::LP | k::LB | k::LC) { fail(b, "macro rhs must be delimited"); }
         let e = b + (g.tok(b) >> 6);
         let mut used = std::mem::take(&mut d.uses);
+        d.open = b;
         d.body(b + 1, e, false, &mut used);
         d.modes();
         m.arms.push(d.arm);
@@ -1568,7 +1588,11 @@ impl<'g> X<'g> {
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
                     if mode & UNFIT != 0 && mode & INARG == 0 {
                         // At the start it depends on what the call is.
-                        if i == 0 && x.kind == fr::PATH { self.unfit = (self.pos, self.spot(m, arm, i)); } else { fail(self.spot(m, arm, i), format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
+                        if i == 0 && x.kind == fr::PATH { self.unfit = (self.pos, self.spot(m, arm, i)); } else {
+                            let q = self.spot(m, arm, i);
+                            let known = if self.g.tok(q) == odd::DOLLAR { misfit::why(self.g, q, x.kind) } else { None };
+                            fail(q, known.unwrap_or_else(|| format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))));
+                        }
                     }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = skim(self.g); sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
@@ -1698,12 +1722,18 @@ impl<'g> X<'g> {
             if self.is_call(a, b) { return if a >= X0 { self.flat(a, b, None) } else { self.copy(a, b) }; }
         }
         if s >= X0 && (s..e).any(|q| g.tok(q) & 63 == k::NTO) {
+            if mode & NAMED != 0 {
+                let (mut a, mut b) = (s, e);
+                while a < b && g.tok(a) & 63 == k::NTO && a + (g.tok(a) >> 6) + 1 == b { a += 1; b -= 1; }
+                if b == a + 1 && g.tok(a) & 63 == k::IDENT { return self.wrapped(a, b, kind); }
+            }
             if whole(k::NTO) && (mode & WRAP != 0 || self.open_end(e, kind)) { return self.copy(s, e); }
             if raw || whole(k::NTO) { return self.flat(s, e, None); }
             let w = self.needs(s, e, kind, mode);
             if !w { return self.flat(s, e, None); }
             let at = self.pos - self.start; self.own1(k::NTO); self.flat(s, e, None); return self.close(at, tok(k::NTC, kind));
         }
+        if mode & NAMED != 0 && e == s + 1 && g.tok(s) & 63 == k::IDENT { return self.wrapped(s, e, kind); }
         if raw || !self.needs(s, e, kind, mode) { self.copy(s, e) } else { self.wrapped(s, e, kind) }
     }
     /// Is the statement at `q` a `let`?
@@ -2208,7 +2238,23 @@ impl G {
             return;
         }
         if q < X0 { return; }
+        let q = self.of_macro(q, &e.msg);
         if let Ok(p) = guard(|| self.text_of(q)) { if p != e.tok { e.at = self.cut(p).map(|c| (c.file, self.offset(p))); } }
+    }
+    /// The token to blame instead of the one at `q` in an expansion, where a macro and its arguments wrote what is wrong together: one of the macro.
+    #[cold]
+    fn of_macro(&self, q: u32, msg: &str) -> u32 {
+        let given = |q: u32| self.sidew(q) & CTX == 0;
+        if msg.starts_with("unexpected end of an item") {
+            let mut p = q - 1;
+            while p > X0 && q - p < 32 && (given(p) || matches!(self.tok(p) & 63, k::NTO | k::NTC)) { p -= 1; }
+            return if given(p) { q } else { p };
+        }
+        // `mod $i;` and `struct $i;` as a whole.
+        if (msg.starts_with("cannot declare a file module") || msg.ends_with("is defined multiple times")) && given(q) && self.tok(q - 1) & 63 == k::KW && !given(q - 1) { return q - 1; }
+        // `$s::V`, a value.
+        if msg.starts_with("mismatched types") && given(q) && self.tok(q + 1) == k::PATH && !given(q + 1) { return q + 1; }
+        q
     }
     /// Where character `n` of the value of the string literal `q` is in the source.
     #[cold]
@@ -2534,8 +2580,13 @@ impl G {
     }
     /// The same for a byte string.
     fn new_bytes(&self, b: &[u8]) -> u32 {
-        let mut v = b"b\"".to_vec();
-        for c in b { match c { b'"' | b'\\' => v.extend([b'\\', *c]), b'\r' => v.extend(b"\\r"), 128.. => v.extend(format!("\\x{c:02x}").as_bytes()), _ => v.push(*c) } }
+        // Files of megabytes come here: no branches. Each byte as it is written, and in the last place how long that is.
+        const WRITTEN: [[u8; 5]; 256] = { let (mut l, mut c, hex) = ([[0; 5]; 256], 0, b"0123456789abcdef"); while c < 256 { let b = c as u8; l[c] = match b { b'"' | b'\\' => [b'\\', b, 0, 0, 2], b'\r' => [b'\\', b'r', 0, 0, 2], 128.. => [b'\\', b'x', hex[c >> 4], hex[c & 15], 4], _ => [b, 0, 0, 0, 1] }; c += 1; } l };
+        let mut v = vec![0; b.len() * 4 + 3];
+        v[..2].copy_from_slice(b"b\"");
+        let mut n = 2;
+        for &c in b { let w = &WRITTEN[c as usize]; v[n..n + 4].copy_from_slice(&w[..4]); n += w[4] as usize; }
+        v.truncate(n);
         v.push(b'"');
         self.new_text(&v)
     }
@@ -2666,7 +2717,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
     for i in 0..g.imports.len() {
         let im = &g.imports[i];
         let (sym, tk) = (im.sym, im.tok);
-        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && (im.up != 0 || im.name == sym) { continue; }
+        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && im.up != 0 { continue; }
         let (mut v, mut new) = (0, false);
         let x = if im.up == 0 {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);

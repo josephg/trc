@@ -797,7 +797,7 @@ fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom
 const STEPS: u32 = 2_000_000;
 /// A body, ready to be run: `labels` has the position of each label. `home`: where a scalar lives whose address is taken, as object (counted from
 /// the frame's first, plus 1; 0: not in memory), offset, size, signed. The second half of a fat pointer is behind the first.
-struct Code<'a> { ir: Ir<'a>, labels: Vec<u32>, home: Vec<(u32, u32, u32, bool)> }
+struct Code<'a> { ir: Ir<'a>, labels: Vec<u32>, home: Vec<(u32, u32, u32, bool)>, /** It is `len` of a slice or `str`: loops call it in each round, and it is several calls deep. */ len: bool }
 impl<'a> Code<'a> {
     fn new(g: &G, b: Ir<'a>) -> Code<'a> {
         let mut at = vec![0; b.labels.len()];
@@ -808,7 +808,7 @@ impl<'a> Code<'a> {
             if i != 0 && b.locals[i - 1].flags & PAIR != 0 { return (i as u32, g.pw, g.pw, false); }
             match if l.ty == NONE { 0 } else { g.layout(res(g, b.ltres, l.ty)).kind } { 0 if l.flags & PAIR == 0 => (0, 0, 0, false), 0 => (i as u32 + 1, 0, g.pw, false), k => (i as u32 + 1, 0, 1 << (k & 3), k & 4 != 0) }
         }).collect();
-        Code { ir: b, labels, home }
+        Code { ir: b, labels, home, len: false }
     }
 }
 /// The interpreter. All frames keep their locals in `mem`, those of the innermost last.
@@ -971,7 +971,9 @@ impl Vm<'_> {
         let _shown = Shown(crate::glob::show(true));
         let ir = if fun.np == 0 && !k.late { k } else { let own: &'static mut Own = unsafe { &mut *(&mut *own as *mut Own) }; k.instance(g, if fun.np == 0 { g.intern_tuple(&[]) } else { args }, own) };
         if ir.deadb && f >= g.base.fns { ir.required(g); }
-        let c = std::rc::Rc::new((Code::new(g, ir), own));
+        let mut code = Code::new(g, ir);
+        code.len = g.name(fun.name) == "len" && g.in_core(fun.module) && fun.nparams == 1 && fun.tr == 0 && (fun.self_ty == t::STR || mods(fun.self_ty) == 0 && fun.self_ty & LOCAL == 0 && matches!(g.tys[fun.self_ty as usize], Tk::Slice(_)));
+        let c = std::rc::Rc::new((code, own));
         self.codes.insert((f, args), c.clone());
         c
     }
@@ -1191,7 +1193,7 @@ impl Vm<'_> {
                     if self.depth >= g.limits().min(1000) { self.bad("reached the configured maximum number of stack frames"); }
                     let code = self.code(f, targs);
                     self.depth += 1;
-                    let r = self.exec(&code.0, &l, to);
+                    let r = match l[..] { [p, n] if code.0.len && p.un | n.un == 0 && n.obj == 0 => [n, Cv::default()], _ => self.exec(&code.0, &l, to) };
                     self.depth -= 1; self.who = who;
                     if b.extra[x] & GRET != 0 {
                         if mods(ty) != 0 && g.is_fat(ty) { self.put(to, 0, g.pw as usize, r[0]); self.put(to, g.pw as usize, g.pw as usize, r[1]); } else { let y = g.layout(ty); if y.kind != 0 { self.put(to, 0, y.size as usize, r[0]); } }

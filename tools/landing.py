@@ -13,6 +13,7 @@ that limits what runs on the Mac at once), "freebsd" (the machine for those test
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -88,7 +89,7 @@ def after_landing(landed, before):
     print("\nafter the landing:")
     for name, passed, lines in report:
         print(f"  {'ok' if passed else 'FAILED'}: {name}")
-        print("\n".join("      " + x[:220] for x in lines[-14 if name == "compile time" else -3:]))
+        print("\n".join("      " + x[:220] for x in lines[-30 if name == "compile time" else -3:]))
 
 
 def main_folder_and_freebsd(landed, _):
@@ -105,13 +106,13 @@ def main_folder_and_freebsd(landed, _):
 
 def compile_time(landed, before):
     command = ["tools/creep.sh", "--note", f"batch {landed.number}", landed.commit, before]
-    result = logged(landed, "creep", command, landed.tree)
+    passed, lines = logged(landed, "creep", command, landed.tree)
     # The new line of the account goes into the next batch: this one is history.
     added = [x[1:] for x in git("diff", "-U0", "docs/CREEP.md", cwd=landed.tree).splitlines() if x.startswith("+|")]
     with open(PENDING_ROWS, "a") as f:
         f.writelines(x + "\n" for x in added)
     git("checkout", "--", "docs/CREEP.md", cwd=landed.tree)
-    return result
+    return passed, [x[:70] for x in lines if re.match(r"\w+ +-j\d|  M instr|  +before the features", x)] if passed else lines
 
 
 def commit_pending_rows(target):
