@@ -411,7 +411,7 @@ pub fn later(g: &G, lib: bool) {
                 let Some(c) = (g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|c| c.tok > end).min_by_key(|c| c.tok) else { continue };
                 if place(g, p, end) != 5 || c.import == 0 { continue; }
                 if g.tok(c.tok - 2) == kw(s::MUT) { fail(p, "extern mutable statics are incompatible with the `linkage` attribute"); }
-                let fit = match g.deref(c.ty) { (CPTR | MPTR, _) if mods(c.ty) != 0 => true, _ => mods(c.ty) == 0 && matches!(g.tys[c.ty as usize], Tk::App(a, s, 1) if a == g.lang[La::OPTION as usize] && { let t = g.tylist[s as usize]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::FnPtr(_)) }) };
+                let fit = match g.deref(c.ty) { (CPTR | MPTR, _) if mods(c.ty) != 0 => true, _ => mods(c.ty) == 0 && matches!(g.tys[c.ty as usize], Tk::App(a, s, 1) if a == g.lang[La::OPTION as usize] && { let t = g.tylist[s as usize]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::FnPtr(_, _)) }) };
                 if !fit { fail(c.tok + 1, "invalid type for variable with `#[linkage]` attribute"); }
             }
             _ => {}

@@ -27,7 +27,7 @@ impl G {
         match self.tys[t as usize] {
             Tk::Proj(it, a) => { if !self.opaque(it) { l.push((it, a)); } self.projs_of(a, l); }
             Tk::Tuple(a, n) | Tk::App(_, a, n) => all(a, n),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e) => self.projs_of(e, l),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e, _) => self.projs_of(e, l),
             _ => {}
         }
     }
@@ -67,7 +67,7 @@ impl G {
             Tk::Struct(a) | Tk::Enum(a) => a == adt,
             Tk::App(a, s, n) => a == adt || any(s, n),
             Tk::Tuple(a, n) => any(a, n),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e) => self.names_adt(e, adt),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e, _) => self.names_adt(e, adt),
             _ => false,
         }
     }

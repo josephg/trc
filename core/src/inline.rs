@@ -782,7 +782,7 @@ impl Inl {
         let to = if b.extra[x] & (CCALL | SIMDC) != 0 || depth >= DEEP || self.s.ins.len() > LARGE { None } else { match gc {
             Some((f, all)) if f == FCALL => { let me = g.tuple_of(all)[0]; let mut t = me; let mut d = 0; while mods(t) != 0 { t = g.deref(t).1; d += 1; } match g.tys[t as usize] { /* its future takes it along */ Tk::Closure(..) if d == 0 && g.lends(t) => None, Tk::Closure(c, a) => { skip = Some(if g.clos[c as usize].ncaps != 0 { d } else { NONE }); Some((CLOF | c, a)) } Tk::FnDef(f, a) => { skip = Some(NONE); self.target(f, a) }
                 // A type with an impl of its own, see `Cg::call_val`.
-                Tk::FnPtr(_) | Tk::Dyn(..) => None, _ if g.tuple_of(all).len() == 3 && !g.is_dyn(t) && !g.lends(t) && !(g.is_box(t) && g.callable(me).is_some()) => Some((FSHIM, all)), _ => None } }
+                Tk::FnPtr(_, _) | Tk::Dyn(..) => None, _ if g.tuple_of(all).len() == 3 && !g.is_dyn(t) && !g.lends(t) && !(g.is_box(t) && g.callable(me).is_some()) => Some((FSHIM, all)), _ => None } }
             // A `dyn Fn` whose vtable is known, as for a closure that a small fn gets as `&mut dyn FnMut`.
             Some((FCALLM, t)) if na > 1 && b.extra[x + 3] != NOREF && (i.op == op::CALL || b.extra[x + 3 + na] == NONE) => { let v = self.at(b, w, b.extra[x + 3]).0; match self.behind(v, g.tuple_of(t)[0]) { Some((c, a)) => { meta = true; skip = Some(if g.clos[c as usize].ncaps != 0 { 0 } else { NONE }); Some((CLOF | c, a)) } None => None } }
             // Nothing in it needs that.

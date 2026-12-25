@@ -88,7 +88,7 @@ impl Fx<'_> {
             return None;
         }
         match self.lk(t) {
-            Lt::FnPtr(l) => { let l = self.elems(l); let n = marks(&l).0; if self.unsized_(l[n]) { return None; } Some((3, self.plist(&l[..n]), l[n])) }
+            Lt::FnPtr(l, _) => { let l = self.elems(l); let n = marks(&l).0; if self.unsized_(l[n]) { return None; } Some((3, self.plist(&l[..n]), l[n])) }
             Lt::FnDef(f, a) => { let (p, r) = self.fn_sig(f, a); Some((3, p, r)) }
             // Alloc has impls for this, which need values without a known size.
             Lt::App(a, ..) if a == self.g.lang[La::BOX as usize] => { let Lt::App(_, s, _) = self.lk(t) else { unreachable!() }; let i = self.telem(t, s, 0); self.callable(i) }
@@ -121,7 +121,7 @@ impl Fx<'_> {
         while mods(x) != 0 { x = self.deref_ty(x).1; }
         if self.is_var(x) { return Pick::Maybe; }
         // Only safe ones with the ABI of Rust, as of 1.100.
-        if match self.lk_any(x) { Lt::FnPtr(l) => marks(&self.elems(l)).1 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.unsaf || f.vari || f.cabi } _ => false } { return Pick::No; }
+        if match self.lk_any(x) { Lt::FnPtr(l, _) => marks(&self.elems(l)).1 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.unsaf || f.vari || f.cabi } _ => false } { return Pick::No; }
         if tr != FNONCE && !self.lend_ok && self.lending(x) { return Pick::No; }
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
@@ -130,7 +130,7 @@ impl Fx<'_> {
     fn expected_sig(&mut self, want: Ty) -> (Option<Ty>, Option<Ty>) {
         if want == NONE { return (None, None); }
         let w = self.sh(want);
-        if let Lt::FnPtr(l) = self.lk_any(w) { let l = self.elems(l); let (n, m) = marks(&l); return if m & 1 != 0 { (None, None) } else { (Some(self.plist(&l[..n])), Some(l[n])) }; }
+        if let Lt::FnPtr(l, _) = self.lk_any(w) { let l = self.elems(l); let (n, m) = marks(&l); return if m & 1 != 0 { (None, None) } else { (Some(self.plist(&l[..n])), Some(l[n])) }; }
         if self.dynamic(w) { return match self.callable(w) { Some((_, p, r)) => (Some(p), Some(r)), None => (None, None) }; }
         if !self.is_var(w) { return (None, None); }
         let mut todo: Vec<Bound> = self.pending.iter().map(|o| Bound { tr: o.tr, args: o.args }).collect();
@@ -270,12 +270,18 @@ impl Fx<'_> {
         match self.lk_any(t) { Lt::FnDef(..) => true, Lt::Link(_) => t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) && self.clo_of(t).caps.is_empty(), _ => false }
     }
     /// Makes a fn pointer of a fn item or a closure without captures.
-    pub(super) fn reify(&mut self, e: E) -> E {
+    pub(super) fn reify(&mut self, e: E) -> E { self.reify_as(e, true) }
+    /// `told`: nothing else says what type the pointer has, so it matters which lifetimes it binds.
+    fn reify_as(&mut self, e: E, told: bool) -> E {
+        let mut mark = 0;
         let (_, p, r) = self.callable(e.ty()).unwrap();
         // What a struct of one field makes may have no size.
         if self.unsized_(r) { self.no_size(r, self.p - 1); }
         let mut l = self.elems(p); l.push(r);
         if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
+            if told {
+                mark = self.sig_mark(fi);
+            }
             let f = &self.g.fns[fi as usize];
             if f.intr != 0 && self.g.in_core(f.module) && !self.g.in_core(self.module) && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE) { self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name))); }
             if self.g.feat(crate::mac::RUSTC) && self.g.forced.lock().unwrap().contains(&f.sig) { self.err("cannot coerce functions which must be inlined to function pointers"); }
@@ -283,7 +289,7 @@ impl Fx<'_> {
             let n = l.len() + self.g.fn_marks(f) - if f.feat && self.g.has_features(fi, self.cur) { 2 } else { 0 }; l.resize(n, t::CABI);
         }
         let l = self.tuple(&l);
-        E::new(self.mkfnptr(l), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
+        E::new(self.mkfnptr(l, mark), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
     }
     /// Where values of different fn types may meet, as in the arms of an `if`: pointers from the first on.
     #[inline(never)]
@@ -291,13 +297,13 @@ impl Fx<'_> {
     /// If `w` is a pointer to a safe fn and `f` an unsafe fn or a pointer to one: `w` as an unsafe pointer.
     pub(super) fn raised(&mut self, w: Ty, f: Ty) -> Option<Ty> {
         let (w, f) = (self.sh(w), self.sh(f));
-        let Lt::FnPtr(a) = self.lk_any(w) else { return None };
+        let Lt::FnPtr(a, mark) = self.lk_any(w) else { return None };
         let mut a = self.elems(a);
-        let m = match self.lk_any(f) { Lt::FnPtr(b) => marks(&self.elems(b)).1, Lt::FnDef(f, _) => { self.g.fn_marks(&self.g.fns[f as usize]) as u8 } _ => 0 };
+        let m = match self.lk_any(f) { Lt::FnPtr(b, _) => marks(&self.elems(b)).1, Lt::FnDef(f, _) => { self.g.fn_marks(&self.g.fns[f as usize]) as u8 } _ => 0 };
         if marks(&a).1 & 2 != 0 || m != marks(&a).1 + 2 { return None; }
         a.extend([t::CABI; 2]);
         let a = self.tuple(&a);
-        Some(self.mkfnptr(a))
+        Some(self.mkfnptr(a, mark))
     }
     /// Before `e` becomes one of the values in `m`. As in rustc the first arm may become unsafe because of the second, and in an `if` any of them.
     #[inline(never)]
@@ -309,12 +315,12 @@ impl Fx<'_> {
     /// `e`, of type `f`, does not have type `w`: is it a fn item or closure for a fn pointer?
     #[cold]
     pub(super) fn coerce_fn(&mut self, e: E, w: Ty, f: Ty) -> E {
-        if let Lt::FnPtr(a) = self.lk_any(w) {
-            let r = if self.is_code(f) { self.reify(e) } else { e };
-            if let Lt::FnPtr(b) = self.lk_any(r.ty()) {
+        if let Lt::FnPtr(a, _) = self.lk_any(w) {
+            let r = if self.is_code(f) { self.reify_as(e, false) } else { e };
+            if let Lt::FnPtr(b, mark) = self.lk_any(r.ty()) {
                 // Safe ones go where unsafe ones may be.
                 let (a, mut b) = (self.elems(a), self.elems(b));
-                let ty = if marks(&b).1 & 2 == 0 && marks(&a).1 == marks(&b).1 + 2 { b.extend([t::CABI; 2]); let b = self.tuple(&b); self.mkfnptr(b) } else { r.ty() };
+                let ty = if marks(&b).1 & 2 == 0 && marks(&a).1 == marks(&b).1 + 2 { b.extend([t::CABI; 2]); let b = self.tuple(&b); self.mkfnptr(b, mark) } else { r.ty() };
                 self.must(w, ty);
                 // Only now it may show that what a struct of one field makes has no size.
                 let to = a[marks(&a).0];
@@ -372,7 +378,7 @@ impl Fx<'_> {
         if !fits { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y))); }
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
-        let ptr = mods(x) != 0 && self.der(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_));
+        let ptr = mods(x) != 0 && self.der(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_, _));
         if !(is_int(x) || is_float(x) && (cmp || o <= op::SUB) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || x == t::NEVER || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
         if o == op::REM && is_float(x) && !self.cmode && !self.rems.0.contains(&(tk, x)) { self.rems.0.push((tk, x)); self.rems.1 = true; }
         if !cmp && !self.unify(x, l[2]) { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x))); }
@@ -382,7 +388,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
         if self.is_var(from) && is_int(to) { self.narrow_(from); self.later.push((from, self.p - 1, 0)); let a = self.s(e); return E::new(to, S(self.e1(op::CAST, to, a, from))); }
-        if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
+        if let Lt::FnPtr(_, _) = self.lk_any(to) { return self.coerce(e, to); }
         if mods(from) | mods(to) == 0 && from >= t::NPRIM && to >= t::NPRIM && self.coerces(to, from) { return self.coerce_struct(e, to, from); }
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
@@ -391,7 +397,7 @@ impl Fx<'_> {
         }
         if self.lnt.is_some() && is_int(to) && matches!(self.lk_any(from), Lt::FnDef(..)) { self.advise_cast(); }
         let e = self.decay(e);
-        if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty()), e.v()) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE))); } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E::new(to, S(r)); } }
+        if let (Lt::FnPtr(_, _), S(r)) = (self.lk_any(e.ty()), e.v()) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE))); } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E::new(to, S(r)); } }
         // All that would also happen without the cast.
         if mods(from) != 0 && mods(to) != 0 { return self.coerce(e, to); }
         if !self.is_var(from) && self.unify(from, to) { return e.typed(to); }
@@ -441,16 +447,16 @@ impl Fx<'_> {
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !self.const_closure(ty) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         let (mut vari, mut c) = (false, false);
-        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
+        if let Lt::FnPtr(l, _) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; (vari, c) = (m & 4 != 0, m & 1 != 0); if m > 7 && self.g.win_abi(m as usize) { fail(tk, format!("unsupported: a call of an {}fn", abi_text(m))); } if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, want); }
         // It may be the type of a fn, but then nobody can call that.
-        let gives = if let Lt::FnPtr(l) = self.lk_any(ty) { let l = self.elems(l); l[marks(&l).0] } else { self.callable(ty).map_or(NONE, |c| c.2) };
+        let gives = if let Lt::FnPtr(l, _) = self.lk_any(ty) { let l = self.elems(l); l[marks(&l).0] } else { self.callable(ty).map_or(NONE, |c| c.2) };
         if self.unsized_(gives) { self.no_size(gives, self.g.callee_start(tk)); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
         if over && kind == 2 { e = self.own(e); }
-        if self.tl_on { if matches!(self.lk_any(ty), Lt::FnPtr(_)) || kind == 1 { self.tl.flush(); } else { self.tl_recv(if kind == 2 { MUTREF } else { REF }, e0, e.typed(ty)); } }
+        if self.tl_on { if matches!(self.lk_any(ty), Lt::FnPtr(_, _)) || kind == 1 { self.tl.flush(); } else { self.tl_recv(if kind == 2 { MUTREF } else { REF }, e0, e.typed(ty)); } }
         let (mut once, mut me) = (false, NOREF);
-        let f = if let Lt::FnPtr(_) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
+        let f = if let Lt::FnPtr(_, _) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
             once = self.dr && kind == 1 && self.nd(ty);
             if once { if let M(..) = e.v() { e = self.own_temp(e, true); } if let L(p, o) = e.v() { self.moved(p, o, ty); } }
             let ((p, o), m) = match e.v() { F(..) => self.base(e), _ => match self.addr_of(e) { S(p) => ((p, 0), NOREF), _ => unreachable!() } };
@@ -1406,7 +1412,7 @@ impl Fx<'_> {
             if how >= 2 { if is_int(t) || fl && is_float(t) { continue; } fail(tk, format!("type annotations needed for a cast to `{}`", self.tn(t))); }
             let en = mods(t) == 0 && t & LOCAL == 0 && self.adt_of(t).is_some() && self.cls(t) == Cls::Scalar;
             let thin = mods(t) != 0 && self.der(t).0 > MUTREF && self.cls(t) == Cls::Scalar;
-            let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_));
+            let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_, _));
             let ok = is_int(t) || is_float(t) || !fl && (t == t::BOOL || t == t::CHAR || ptr || en);
             if !ok { fail(tk, format!("no such operation on type `{}`", self.tn(t))); }
         }

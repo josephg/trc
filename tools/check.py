@@ -35,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3294, 'tests': 1231, 'wasm': 1214, 'cuts': 720}
+COUNTS = {'rejects': 3295, 'tests': 1238, 'wasm': 1221, 'cuts': 720}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"

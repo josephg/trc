@@ -93,7 +93,8 @@ class Setup:
             os.symlink(f"{self.root}/target/bench", "target/bench")
         done = self.shell("cd core && cargo build --release --offline")
         if done.returncode != 0 or "warning: unused" in done.stdout:
-            sys.exit(f"{done.stdout[-3000:]}\nBUILD FAILED")
+            why = "does not compile" if done.returncode else "something is unused, which is not allowed"
+            sys.exit(f"{check.first_errors(done.stdout)}\nBUILD FAILED: {why}")
 
     def make_images(self):
         """Has the images of the real library made before many steps want them: tests may neither write so much nor run so long."""

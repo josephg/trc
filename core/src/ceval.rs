@@ -265,7 +265,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             Tk::Slice(el) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n as u32 } { todo.push((el, ob, off + i * z, loose, 0)); } } }
             // One from a library is checked there, and its type not known here.
             Tk::Dyn(..) => { if let Some(c) = g.vtable_of(n as u32) { todo.push((c, ob, off, loose, 0)); } }
-            Tk::FnPtr(_) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
+            Tk::FnPtr(_, _) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
             _ if g.is_union(t) => {}
             Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {}
             _ => {
