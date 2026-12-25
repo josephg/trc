@@ -128,6 +128,20 @@ impl Fx<'_> {
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
     }
+    /// Is `FnOnce` all that is asked of the closure that goes where `want` is expected?
+    #[cold]
+    fn asked_once(&mut self, want: Ty) -> bool {
+        if want == NONE { return false; }
+        let w = self.sh(want);
+        if !self.is_var(w) { return false; }
+        let (mut once, mut more) = (false, false);
+        for i in 0..self.pending.len() {
+            let b = Bound { tr: self.pending[i].tr, args: self.pending[i].args };
+            if b.tr & BIND != 0 || b.tr.wrapping_sub(FNONCE) > FN - FNONCE || self.trself(b.tr, b.args) != w { continue; }
+            if b.tr == FNONCE { once = true; } else { more = true; }
+        }
+        once && !more
+    }
     /// The signature that is expected of a closure where `want` is: from a fn pointer type, or from the bounds on a type not known yet.
     fn expected_sig(&mut self, want: Ty) -> (Option<Ty>, Option<Ty>) {
         if want == NONE { return (None, None); }
@@ -445,7 +459,12 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
         if !self.tl_on || matches!(self.lk_any(self.sh(e.ty())), Lt::FnDef(..)) { return self.call_val0(e); }
+        let (given, calls, tk) = (self.tl.given.len(), self.tl.calls.len(), self.p);
+        self.tl.given.push(self.tl.here());
         let r = self.call_val0(e);
+        self.tl.flush();
+        // An own impl of `Fn` was called as a fn.
+        if self.tl.calls.len() == calls || self.tl.calls.last().is_none_or(|c| c.to != self.tl.val) { self.tl_called(NONE as usize, 0, given, tk, r.ty(), 0); } else { self.tl.given.truncate(given); }
         self.tl_ends(r.ty());
         r
     }
@@ -493,7 +512,7 @@ impl Fx<'_> {
         if c && !self.is_win(ty) { self.c_vectors(&ps, ret, tk, true); }
         let h = self.hints.len();
         if want != NONE { self.expect_val(&ps, ret, want); }
-        self.args_from(&ps, h);
+        self.args_from(&ps, h, None);
         self.hints.truncate(h);
         let rest = if vari { self.c_rest() } else { vec![] };
         if self.t() == k::HASH { self.elem(); }
@@ -604,19 +623,21 @@ impl Fx<'_> {
         let fun = self.g.fns[f];
         let mut ps: Vec<Ty> = (i..fun.nparams).map(|i| { let t = self.g.tylist[(fun.params + i) as usize]; self.inst(t, gv) }).collect();
         if self.hints.len() > h { self.told_by_result(f, &mut ps, h); }
-        self.args_from(&ps, h);
+        self.args_from(&ps, h, Some((f as u32, gv)));
     }
-    /// Evaluates arguments up to the `)`.
-    fn args_from(&mut self, ps: &[Ty], h: usize) {
+    /// Evaluates arguments up to the `)`. `callee`: the fn and where its types are, if its bounds may settle some.
+    fn args_from(&mut self, ps: &[Ty], h: usize, callee: Option<(u32, u32)>) {
         for (i, &pt) in ps.iter().enumerate() {
             if self.t() == k::HASH { self.elem(); }
             if self.t() == k::RP { self.call_err("this function takes more arguments"); }
             if self.at_clo() && i + 1 < ps.len() && self.sig_open(pt) {
                 // rustc looks at closures after all other arguments, which may settle what it is told of their types.
                 let at = self.arg_starts(ps.len() - i);
-                if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at, h); }
+                if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at, h, callee); }
             }
+            self.tl.callee = callee;
             self.arg(pt, h);
+            if self.tl_on { self.tl.arg(); }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
     }
@@ -651,7 +672,7 @@ impl Fx<'_> {
         }
     }
     /// Checks closures last although they are built in the order written: each argument becomes a piece of code that jumps to the next.
-    fn defer(&mut self, ps: &[Ty], at: &[u32], h: usize) {
+    fn defer(&mut self, ps: &[Ty], at: &[u32], h: usize, callee: Option<(u32, u32)>) {
         let n = ps.len();
         let id = self.b.loops.len() as u32;
         let p = self.pos();
@@ -667,6 +688,8 @@ impl Fx<'_> {
         let base = self.args.len();
         let mut got: Vec<Vec<(Ref, u32)>> = vec![vec![]; n];
         let mut kept: Vec<Ref> = vec![];
+        let given = self.tl.given.len();
+        if self.tl_on { self.tl.given.resize(given + n, NONE); }
         for clo in [false, true] {
             if clo && !self.pending.is_empty() { self.poll(true); }
             for i in 0..n {
@@ -675,7 +698,9 @@ impl Fx<'_> {
                 ends[i].0 = self.pos();
                 self.bind(lab[i]);
                 self.p = at[i];
+                self.tl.callee = callee;
                 self.arg(ps[i], h);
+                if self.tl_on { self.tl.arg(); self.tl.given[given + i] = self.tl.given.pop().unwrap(); }
                 if !self.eat(k::COMMA) && self.p != at[n] { self.err("expected `,` or `)`"); }
                 if self.p != at[i + 1] { self.err("expected `,` or `)`"); }
                 // Later code comes earlier in the IR: registers are not kept for it.
@@ -726,6 +751,7 @@ impl Fx<'_> {
         let asy = self.eat(kw(s::ASYNC)) || iter;
         let mv = self.eat(kw(s::MOVE));
         let mut yt = NONE;
+        let once = self.tl_on && !flow && self.asked_once(want);
         let (eps, mut eret) = if flow { let l = self.expected_flow(want); yt = l[1]; ((l[0] != NONE).then(|| self.plist(&l[..1])), (l[2] != NONE).then_some(l[2])) } else { self.expected_sig(want) };
         if asy && !iter { eret = self.expected_out(want, eret); }
         let eps = eps.filter(|p| !self.is_var(self.sh(*p))).map(|p| self.elems(p));
@@ -762,6 +788,7 @@ impl Fx<'_> {
             return self.coroutine(Flow { kind: if fixed { SCOR } else { COR }, yt, rt }, tk, mv, out, dst, None, |_| (), |s, _| if !pats.is_empty() { let v = s.arrived(rt); s.clo_params(&pats, &ptys, &[v], half) });
         }
         let ret = if asy { self.newvar(false) } else { ret };
+        (self.tl.free, self.tl.only) = (eps.is_none(), once);
         let e = self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             if asy {
                 let v0 = s.vars.len() as u32;
@@ -857,13 +884,13 @@ impl Fx<'_> {
         let s = self;
             let body = s.p;
             if half { s.half_or = body; }
-            let first = s.undo.len();
+            let (first, free) = (s.undo.len(), s.tl.free);
             for (i, &q) in pats.iter().enumerate() {
                 if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
-                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bound_at = q; s.push_var(n, ptys[i], vals[i]); if s.tl_on { s.tl_let(q, ptys[i], trail::K::Param); } }
-                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); } s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
+                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && s.binds(nt >> 6) { let n = s.bsym(q, nt >> 6); s.bound_at = q; s.push_var(n, ptys[i], vals[i]); if s.tl_on { s.tl_let(q, ptys[i], trail::K::Param); s.tl.asked.push((s.tl.own, s.tl.nodes.len() as u32 - 1, if free && g.tok(q + 1) == k::COLON { q + 2 } else { 0 })); } }
+                else { s.bind_base = s.undo.len(); if s.tl_on { s.tl_scrut(ptys[i], pats[i], true); s.tl.asked.push((s.tl.own, s.tl.sc.node, 0)); } s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
@@ -879,7 +906,7 @@ impl Fx<'_> {
         use std::mem::{replace, take};
         let g = self.g;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
-        if self.tl_on { self.tl.clos += 1; self.tl.own = self.tl.clos; self.tl.put(trail::K::Closure, (mv && !self.is_coro) as u8, tk, self.tl.own, 0); }
+        if self.tl_on { self.tl.flush(); self.tl.rest = self.tl.brief.len() as u32; let to = self.tl.root(trail::El::Temp, ret); self.tl.clos += 1; self.tl.own = self.tl.clos; if std::mem::take(&mut self.tl.only) { self.tl.once.push(self.tl.own); } self.tl.put(trail::K::Closure, if self.is_coro && self.coro.asy { trail::OF_ASYNC } else { mv as u8 }, tk, self.tl.own, to); }
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         self.whalf.0 = NOREF;
@@ -915,12 +942,13 @@ impl Fx<'_> {
         if !self.dead { self.ret_(e); } else { let e = self.coerce(e, ret); let e = self.pre(e); self.note_moved(match e.v() { M(p, o) => E::new(e.ty(), L(p, o)), _ => e }); }
         self.far_ends();
         self.pop_scope(mark);
-        if self.tl_on { self.tl.put(trail::K::ClosureEnd, 0, self.p.max(1) - 1, 0, 0); }
+        let ends = if self.tl_on { self.tl.put(trail::K::ClosureEnd, 0, self.p.max(1) - 1, NONE, NONE); self.tl.l.len() - 1 } else { NONE as usize };
         (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own) = was;
         let id = g.new_clo(Clo { tok: g.srcpos(tk), konst: g.tok(tk) == kw(s::CONST), st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { self.coro.kind } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, up: NONE, asy: coro && self.coro.asy, nth: 0, lends: 0 });
         for p in &self.pclos[n0..] { let c = g.clos.at(p.id as usize); if c.up == NONE { c.up = id; } }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
+        if self.tl_on { self.tl_closure(ends, tk, ty); }
         for k in 0..if coro { self.coro.own.len() } else { 0 } { self.b.gargs[self.coro.own[k] as usize] = ty; }
         let lent = if coro { self.lent() } else { vec![] };
         let asy = coro && self.coro.asy;
@@ -1034,6 +1062,9 @@ impl Fx<'_> {
         if self.dr && self.nd(e.ty()) { return; }
         self.note_moved(e);
     }
+    /// The operand `e` where a `want` is known to be needed: a pointer is loaded, which lends it on, as in an argument. Else it is moved.
+    #[cold]
+    pub(super) fn lent_on(&mut self, e: E, want: Ty) -> E { if want != NONE && mods(self.sh(want)) != 0 && mods(self.sh(e.ty())) != 0 { self.rv(e) } else { e } }
     fn note_moved(&mut self, e: E) {
         match e.v() {
             L(p, o) => self.note(p, o, MOVE_, e.ty(), NOREF),
@@ -1125,8 +1156,9 @@ impl Fx<'_> {
         for (a, &(i, v)) in notes.roots.iter().enumerate() { im[i as usize] = (add(&mut nodes, Node { par: NONE, off: 0, step: Step::Var(v) }), 0, a as u32 + 1); }
         macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, self.norm($ty, false), $mode); if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 { it.at = self.whole_at(&im, &lm, it.at); } if k < kind { for i in k..kind { notes.why[3 - 1 - i as usize] = (notes.at[m.2 as usize - 1], it.mode); } kind = k; } uses.push(Use { acc: m.2 - 1, it }); } }; }
         macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
-        // A copy: that of a reference borrows its target again.
-        macro_rules! lent { ($m:expr, $ty:expr, $mode:expr) => { { let (m, ty): ((u32, u32, u32), Ty) = ($m, self.sh($ty)); if self.may_fat(ty) && self.der(ty).0 <= MUTREF { let d = add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), NONE) }); used!((d, 0, m.2), NONE, if self.der(ty).0 == MUTREF { WRITE } else { READ }); } else { used!(m, ty, $mode); } } }; }
+        // A copy: that of a reference borrows its target again. One of a `&`, or of a `&mut` that becomes a `&`, is what it points to: rustc has that if it is lent on, and
+        // else nobody may change the variable while the closure lives.
+        macro_rules! lent { ($m:expr, $ty:expr, $mode:expr) => { { let (m, ty): ((u32, u32, u32), Ty) = ($m, self.sh($ty)); if self.may_fat(ty) && self.der(ty).0 <= MUTREF || mods(ty) != 0 && (self.der(ty).0 == REF || self.der(ty).0 == MUTREF && $mode == READ) { let d = add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), NONE) }); used!((d, 0, m.2), NONE, if self.der(ty).0 == MUTREF && $mode != READ { WRITE } else { READ }); } else { used!(m, ty, $mode); } } }; }
         blank(&mut peek, n, false);
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
         blank(&mut taken, n, false);

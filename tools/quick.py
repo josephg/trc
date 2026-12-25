@@ -21,6 +21,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import check
@@ -85,8 +86,12 @@ class Setup:
 
     def shell(self, command, seconds=STEP_SECONDS, **more):
         environment = dict(self.environment, **more)
-        return subprocess.run(["bash", "-c", command], env=environment, timeout=seconds,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        # From a file, as the names of many changed tests are too long for one argument: Linux allows 128 KB.
+        with tempfile.NamedTemporaryFile("w", dir=self.environment["TMPDIR"], prefix="step-", suffix=".sh") as script:
+            script.write(command + "\n")
+            script.flush()
+            return subprocess.run(["bash", script.name], env=environment, timeout=seconds,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
     def build(self):
         if not os.path.exists("target/bench"):

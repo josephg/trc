@@ -70,7 +70,7 @@ impl G {
         }
     }
     /// As many as there are lifetimes in the list at `lt`, or 0.
-    pub fn lifes_of(&self, lt: u32) -> std::ops::Range<u32> { let mut n = 0; let mut q = lt; if lt != 0 { while self.tok(q + 1) & 63 == k::LIFE { n += 1; q += 2; while !matches!(self.tok(q) & 63, k::COMMA | k::GT | k::EOF) && self.tok(q) & 63 != k::SHR { q += 1; } if self.tok(q) & 63 != k::COMMA { break; } } } 0..n }
+    pub fn lifes_of(&self, lt: u32) -> std::ops::Range<u32> { let mut n = 0; let mut q = lt; if lt != 0 { while { if self.tok(q + 1) == k::HASH { q = self.generic_attrs(q + 1) - 1; } self.tok(q + 1) & 63 == k::LIFE } { n += 1; q += 2; while !matches!(self.tok(q) & 63, k::COMMA | k::GT | k::EOF) && self.tok(q) & 63 != k::SHR { q += 1; } if self.tok(q) & 63 != k::COMMA { break; } } } 0..n }
     fn adt_path(&self, a: u32, l: &[Ty], life: &Life) -> String {
         let x = &self.adts[a as usize];
         let l = &l[..l.len() - self.by_default(a, l)];

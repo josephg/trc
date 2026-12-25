@@ -513,7 +513,7 @@ impl<'g> Collect<'g> {
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) || self.t() & 63 == k::LP && g.tok(self.p + (self.t() >> 6) + 1) == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
-                let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, thin: 0, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
+                let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, thin: 0, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, forever: false, drop: 0, vis };
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     self.heads(start);
@@ -846,7 +846,7 @@ impl<'g> Collect<'g> {
         }
         let id = self.o.adts.len() as u32;
         self.define(name, mkdef(d::TYPE, id), 0, vis, at);
-        self.o.adts.push(Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 2, thin: 0, state: 0, lang: 0, der: 0, derive: 0, repr: attr::FOREIGN, variants: self.o.variants.len() as u32, nvariants: 0, gt: 0, lt: 0, np: 0, f0: 0, nf: 0, wh: 0, b0: 0, nb: 0, drop: 0, vis });
+        self.o.adts.push(Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 2, thin: 0, state: 0, lang: 0, der: 0, derive: 0, repr: attr::FOREIGN, variants: self.o.variants.len() as u32, nvariants: 0, gt: 0, lt: 0, np: 0, f0: 0, nf: 0, wh: 0, b0: 0, nb: 0, forever: false, drop: 0, vis });
         self.want(k::SEMI, "`;`");
     }
     /// `tr`: of a trait; `ctr`: of a `const impl`.
@@ -2284,7 +2284,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let has = |n| { let mut q = x.sig; while g.tok(q) != kw(s::FN) { q -= 1; } item_attr(g, q, n).is_some() };
         let new = staged && x.sig != 0 && (!has("stable") || has("rustc_const_unstable"));
         if feat && tr != 0 { fail(crate::attr::attr_of(g, x.sig - 1, "target_feature"), "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, win: x.tr & WIN != 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, inl: x.inl | if new { NEWFN } else { 0 }, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, win: x.tr & WIN != 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, imp: 0, forever: false, still: false, gives: false, inl: x.inl | if new { NEWFN } else { 0 }, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
     }
     let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
@@ -2320,6 +2320,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     }
     for (i, x) in p.impls.iter().enumerate() {
         let module = md(x.module);
+        for y in &p.assoc[x.items as usize..(x.items + x.n) as usize] { if dk(y.1) == d::FN { g.fns.at(di(b.item(y.1))).imp = g.base.impls + b.impls + i as u32 + 1; } }
         g.impls.set(b.impls as usize + i, Impl { module, items: x.items + b.assoc, id: x.id + b.timpls, ..*x });
         for j in x.items as usize..(x.items + x.n) as usize { let (n, y, v) = p.assoc[j]; g.assoc.set(b.assoc as usize + j, (n, b.item(y), if v == x.module { module } else { mods.get(g, v, module) })); }
     }

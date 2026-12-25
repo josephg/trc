@@ -37,7 +37,7 @@ import time
 HOST = os.environ.get("DERUST_HOST", "leaf")
 REMOTE_ROOT = "src/derust"
 SOURCE_DIRS = ["core", "tests", "tools", "docs", "bench"]
-MAX_NEW_FILES = 300
+MAX_NEW_FILES = 400
 COUNTS_LINE = re.compile(r"^COUNTS = .*$", re.M)
 CONFLICT_MARK = re.compile(r"^(<<<<<<<|>>>>>>>) ", re.M)
 

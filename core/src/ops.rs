@@ -16,7 +16,7 @@ impl<'g> Fx<'g> {
     pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR && t != t::UNIT || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar | Lt::FloatVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_, _)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
-        if self.tl_on { self.tl.flush(); }
+        if self.tl_on { self.tl.flush(); self.tl.val = NONE; }
         let f = (self.g.traits[tr as usize].f0 + k) as usize;
         let gv = self.ltl.len() as u32;
         self.ltl.extend(tys);
@@ -278,7 +278,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn over_deref(&mut self, e: E) -> Option<E> {
         if !self.tl_on { return self.over_deref0(e); }
-        let p = self.tl.pend.take();
+        let (p, val) = (self.tl.pend.take(), (self.tl.val, self.tl.val_tk));
         self.tl.quiet += 1;
         let r = self.over_deref0(e);
         self.tl.pend = None;
@@ -287,7 +287,7 @@ impl<'g> Fx<'g> {
         let t = self.sh(e.ty());
         let bx = self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]);
         self.tl.pend = p;
-        if p.is_none() { self.tl.temp(self.p, t); }
+        if p.is_none() { (self.tl.val, self.tl.val_tk) = val; self.tl_held(t); }
         self.tl.go(if bx { trail::El::Deref } else { trail::El::Over }, r.ty());
         Some(r)
     }
@@ -412,6 +412,7 @@ impl<'g> Fx<'g> {
         let i = self.operand(self.lang(La::INDEX), t, i);
         self.push_ref(e); self.push_val(i);
         let it = self.sh(i.ty());
+        self.tl.by = it;
         let r = self.call_op(self.st, self.lang(La::INDEX), &[t, it], base);
         let e = self.deref(r);
         e
@@ -485,6 +486,7 @@ impl<'g> Fx<'g> {
         self.push_val(a);
         let t = self.sh(a.ty());
         if self.tl_on { self.tl.flush(); }
+        let (from, from_tk) = (self.tl.val, self.tl.val_tk);
         let it = self.call_op(tk, self.lang(La::INTO_ITER), &[t], base);
         let ty = self.sh(it.ty());
         if !self.learn(ty) && self.is_var(ty) { fail(tk, "type annotations needed"); }
@@ -511,7 +513,15 @@ impl<'g> Fx<'g> {
         if self.dr { self.is_variant(p, off, o.ty(), opt.variants + 1, 0); }
         let (ity, p, off) = self.fplace(o.ty(), p, off, self.g.variants[opt.variants as usize + 1].fields);
         self.learn(ity);
-        if self.tl_on { self.tl_scrut(ity, tk, false); }
+        if self.tl_on {
+            self.tl.val = NONE;
+            if from != NONE {
+                let n = self.tl.root(trail::El::Temp, ity);
+                self.tl.put(trail::K::Item, 0, from_tk, n, from);
+                self.tl.made(n, from_tk);
+            }
+            self.tl_scrut(ity, tk, false);
+        }
         let end = std::mem::replace(&mut self.p, pat);
         self.bind_base = mark;
         let b0 = self.pends();
@@ -521,8 +531,10 @@ impl<'g> Fx<'g> {
         self.irrefutable(ity, k0, pat, exh::FOR);
         self.matched(b0);
         self.p = end;
+        let b = self.tl.brief.len() as u32;
         let e = self.body(t::UNIT, ND);
         self.coerce(e, t::UNIT);
+        if self.tl_on { self.tl_past(b, false); }
         self.leave(m);
         self.pop_scope(mark);
         if !self.dead { self.jmp(head); }
@@ -539,10 +551,21 @@ impl<'g> Fx<'g> {
     pub(super) fn question(&mut self, e: E) -> E {
         if !self.tl_on { return self.question0(e); }
         self.tl.flush();
+        let (n, tk, ty) = (self.tl.val, self.tl.val_tk, self.sh(e.ty()));
         self.tl.quiet += 1;
         let r = self.question0(e);
         self.tl.pend = None;
         self.tl.quiet -= 1;
+        self.tl.val = NONE;
+        // What is in `Some` or `Ok`.
+        if let (Some(a), true) = (self.adt_of(ty), n != NONE) {
+            let opt = a == self.lang(La::OPTION);
+            if opt || a == self.lang(La::RESULT) {
+                let v = self.g.variants[(self.g.adts[a as usize].variants + opt as u32) as usize];
+                let n = self.tl.step(n, trail::El::Field(v.fields), r.ty());
+                self.tl.made(n, tk);
+            }
+        }
         if let Some(i) = self.cx.iter().rposition(|c| c.label >= TRYBIKE) { self.tl.put(trail::K::May, 0, self.p, i as u32, 0); }
         r
     }

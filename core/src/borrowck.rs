@@ -37,9 +37,12 @@ impl Fx<'_> {
         let at = self.p;
         let mut m = Maker::new(self);
         if m.g.bck == TRAIL { m.show(name); }
-        m.read();
+        let straight = m.straight();
+        if !straight || m.g.bck >= SHOW { m.read(); }
         if m.g.bck >= SHOW { m.report(name); }
-        let error = if m.gaps.is_empty() { m.check() } else { None };
+        let mut error = if m.gaps.is_empty() { m.check(straight) } else { None };
+        // An error does not count if there is something in the body that is not understood.
+        if straight && error.is_some() && m.done.is_empty() { m.read(); if !m.gaps.is_empty() { error = None; } }
         m.end();
         self.p = at;
         if let Some(e) = error { fail(e.tk, e.msg); }
@@ -47,7 +50,7 @@ impl Fx<'_> {
 }
 
 impl Maker<'_, '_> {
-    fn word(&self, tk: u32) -> String {
+    pub(super) fn word(&self, tk: u32) -> String {
         let t = self.g.tok(tk);
         if matches!(t & 63, k::NTO | k::NTC | k::EOF) { "part of a macro".into() } else { self.g.tok_text(t) }
     }
@@ -58,16 +61,18 @@ impl Maker<'_, '_> {
         if self.gaps.is_empty() { eprintln!("borrowck: read {name}"); }
         for (tk, why) in &self.gaps { eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), self.word(*tk)); }
     }
-    fn show(&self, name: u32) {
+    fn show(&mut self, name: u32) {
         let g = self.g;
         eprintln!("trail of {}", g.name(name));
+        let f = self.fx.cur;
+        if f != NONE { let s = self.fx.known_sig(f); eprintln!("lifetimes: {s:?}"); }
         for (i, e) in self.fx.tl.l.iter().enumerate() {
-            let place = if e.node < self.nodes.len() as u32 && !matches!(e.k, K::Ends | K::Closure | K::Break | K::Continue | K::May) { format!("{} ({})", self.name_of(e.node), if self.ty(e.node) == NONE { "?".into() } else { g.tyname(self.ty(e.node)) }) } else { e.node.to_string() };
+            let place = if e.node < self.nodes.len() as u32 && !matches!(e.k, K::Call | K::Ends | K::Closure | K::Break | K::Continue | K::May) { format!("{} ({})", self.name_of(e.node), if self.ty(e.node) == NONE { "?".into() } else { g.tyname(self.ty(e.node)) }) } else { e.node.to_string() };
             eprintln!("{i:4} {:?} {} {place} {} at {} `{}`", e.k, e.x, e.ty, g.written(e.tk), self.word(e.tk));
         }
     }
     /// The first error in the order of the text.
-    fn check(&mut self) -> Option<Error> {
+    fn check(&mut self, straight: bool) -> Option<Error> {
         let mut l: Vec<Error> = std::mem::take(&mut self.early).into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }).collect();
         for i in 0..self.done.len() {
             let gr = std::mem::take(&mut self.done[i]);
@@ -75,6 +80,10 @@ impl Maker<'_, '_> {
             self.changed(&gr, &mut l);
             self.done[i] = gr;
         }
+        if self.g.bck >= SHOW { eprintln!("  {}", if !straight { "in branches" } else if l.is_empty() { "straight" } else { "WRONG: straight" }); }
+        // rustc looks at all lifetimes first.
+        l.extend(self.borrowed().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
+        l.extend(self.outlives().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.into_iter().min_by_key(|e| self.g.written(e.tk))
     }
 
@@ -98,11 +107,11 @@ impl Maker<'_, '_> {
         for x in &mut self.nodes { x.way &= !LATE; }
         (n as usize).div_ceil(64)
     }
-    fn owned(&self, n: u32) -> bool { self.nodes[n as usize].way & MINE != 0 }
+    pub(super) fn owned(&self, n: u32) -> bool { self.nodes[n as usize].way & MINE != 0 }
     /// Is that no element of an array?
     fn nothing(&self, n: u32) -> bool { matches!(self.nodes[n as usize].el, El::Rest(i) if { let (a, b) = self.fx.tl.ranges[i as usize]; a == b }) }
     /// The node and all in it.
-    fn within(&self, n: u32, f: &mut impl FnMut(u32)) {
+    pub(super) fn within(&self, n: u32, f: &mut impl FnMut(u32)) {
         f(n);
         let mut i = self.nodes[n as usize].child;
         while i != NONE {
@@ -157,7 +166,7 @@ impl Maker<'_, '_> {
         let w = self.bits(gr, &mut of);
         if w != 0 {
             self.flow(&mut f, gr, 2 * w, |x, now| self.apply(x, &of, w, now), |_, x, now| {
-                if of[x.node as usize] == NONE { return; }
+                if matches!(x.what, Do::Note | Do::Dead) || of[x.node as usize] == NONE { return; }
                 if let Some(msg) = self.wrong(x, &of, w, now) { out.push(Error { tk: x.tk, msg, of: NONE }); }
             });
         }
@@ -274,7 +283,7 @@ impl Maker<'_, '_> {
                     why = Some(if named { format!("cannot move out of `{}` which is behind {kind}", self.name_of(n)) } else { format!("cannot move out of {kind}") });
                 }
                 El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop != 0) && !g.is_box(up) => why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up))),
-                El::Index | El::At(_) | El::Rest(_) if mods(up) == 0 => match g.tys[up as usize] {
+                El::Index | El::At(_) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up as usize] {
                     Tk::Slice(_) => why = Some(format!("cannot move out of type `{}`, a non-copy slice", g.tyname(up))),
                     Tk::Array(..) if x.el == El::Index => why = Some(format!("cannot move out of type `{}`, a non-copy array", g.tyname(up))),
                     _ => {}
@@ -322,13 +331,16 @@ impl Maker<'_, '_> {
     }
     /// Goes through the blocks until nothing changes: `step` is what a statement does to the state, sets of `w` words that only grow where ways
     /// meet. Then `see` gets each statement that is reached, with its number and the state before it.
-    fn flow(&self, f: &mut Flows, gr: &Graph, w: usize, step: impl Fn(&St, &mut [u64]), mut see: impl FnMut(u32, &St, &[u64])) {
+    fn flow(&self, f: &mut Flows, gr: &Graph, w: usize, step: impl Fn(&St, &mut [u64]), see: impl FnMut(u32, &St, &[u64])) { self.flow_from(f, gr, w, &[], step, see) }
+    /// The same with a state to begin with.
+    pub(super) fn flow_from(&self, f: &mut Flows, gr: &Graph, w: usize, start: &[u64], step: impl Fn(&St, &mut [u64]), mut see: impl FnMut(u32, &St, &[u64])) {
         let n = gr.blocks.len();
         ways(f, gr);
         let Flows { first, next, states, seen, todo, now, .. } = f;
         for (l, x) in [(&mut *seen, false), (&mut *todo, false)] { l.clear(); l.resize(n, x); }
         for (l, m) in [(&mut *states, n * w), (&mut *now, w)] { l.clear(); l.resize(m, 0); }
         (seen[0], todo[0]) = (true, true);
+        states[..start.len()].copy_from_slice(start);
         // Blocks are numbered about as they come after another: only loops need another round.
         let mut on = true;
         while std::mem::take(&mut on) {
@@ -357,7 +369,7 @@ impl Maker<'_, '_> {
             }
         }
     }
-    fn of_block<'a>(&self, gr: &'a Graph, i: usize) -> &'a [St] {
+    pub(super) fn of_block<'a>(&self, gr: &'a Graph, i: usize) -> &'a [St] {
         let b = gr.blocks[i];
         &gr.sts[b.start as usize..(b.end.max(b.start) as usize).min(gr.sts.len())]
     }
@@ -410,11 +422,11 @@ impl Maker<'_, '_> {
             El::Deref => format!("*{}", up()),
             El::Over => up(),
             // `a.b` where `*a` has the field
-            El::Field(_) | El::Index | El::At(_) | El::Rest(_) if self.nodes[x.par as usize].el == El::Deref && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp => {
+            El::Field(_) | El::Index | El::At(_) | El::Rest(_) | El::Tail(_) if self.nodes[x.par as usize].el == El::Deref && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp => {
                 let whole = self.piece(x);
                 format!("{}{whole}", self.name_of(self.nodes[x.par as usize].par))
             }
-            El::Field(_) | El::Index | El::At(_) | El::Rest(_) => format!("{}{}", up(), self.piece(x)),
+            El::Field(_) | El::Index | El::At(_) | El::Rest(_) | El::Tail(_) => format!("{}{}", up(), self.piece(x)),
         }
     }
     /// How one element is written behind what it is in.
