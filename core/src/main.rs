@@ -338,7 +338,7 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
 }
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
 /// So many pieces of code are linked by several threads, however small the program's own source is.
-const MANY: usize = 1024;
+const MANY: usize = 256;
 /// Generates code for every requested instance, including those requested while doing so. `next`: the first one that is not done yet. The threads
 /// give up once there is work for more of them, if `more` says that there may be; returns whether they did.
 fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<link::Batch>, next: &AtomicUsize, more: bool, errs: &Mutex<Vec<CompileError>>) -> bool {
