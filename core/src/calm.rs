@@ -3,27 +3,38 @@
 //! written in the body, and as `'static` by calls, fields and objects.
 use super::{graph::*, lifetimes::*, regions::*, trail::*, *};
 
-/// What is known of a type.
-const SEEN: u8 = 1;
-/// It has lifetimes.
-const LIVES: u8 = 2;
+/// What is known of a type; above `COUNT` how many lifetimes it has.
+const SEEN: u32 = 1;
+pub(super) const LIVES: u32 = 2;
 /// There is an object in it, which lives for ever if nothing else is said.
-const OBJECT: u8 = 4;
+const OBJECT: u32 = 4;
+/// Parameters, associated types or closures: what lives in these is not said here.
+pub(super) const OPEN: u32 = 8;
+/// A pointer or an object in it binds lifetimes.
+pub(super) const MARKED: u32 = 16;
+const COUNT: u32 = 8;
 
 impl Maker<'_, '_> {
-    fn about(&mut self, t: Ty) -> u8 {
-        if t == NONE || t & LOCAL != 0 { return SEEN | LIVES | OBJECT; }
-        if mods(t) != 0 { let (k, to) = self.g.deref(t); return self.about(to) | if k <= MUTREF { LIVES } else { 0 }; }
-        let l = &mut self.fx.tl.known.about;
-        if l.len() <= t as usize { l.resize(t as usize + 64, 0); }
-        if l[t as usize] != 0 { return l[t as usize]; }
+    pub(super) fn about(&self, t: Ty) -> u32 {
+        if t == NONE || t & LOCAL != 0 { return SEEN | LIVES | OBJECT | OPEN | MARKED; }
+        if mods(t) != 0 {
+            let (k, to) = self.g.deref(t);
+            return self.about(to) + if k <= MUTREF { 1 << COUNT } else { 0 } | if k <= MUTREF { LIVES } else { 0 };
+        }
+        let old = self.fx.tl.known.about.borrow().get(t as usize).copied().unwrap_or(0);
+        if old != 0 { return old; }
         let o = self.g.opened(t);
-        let mut r = SEEN | if o.n != 0 { LIVES } else { 0 } | if matches!(self.g.tys[t as usize], Tk::Dyn(..)) { OBJECT } else { 0 };
-        for t in o.parts { r |= self.about(t); }
-        self.fx.tl.known.about[t as usize] = r;
+        let own = match self.g.tys[t as usize] { Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 }, Tk::FnPtr(_, m) if m != 0 => MARKED, Tk::Closure(..) | Tk::Param(_) | Tk::Proj(..) => OPEN, _ => 0 };
+        let mut r = SEEN | own | if o.n != 0 { LIVES } else { 0 } | o.n << COUNT;
+        for t in o.parts { let x = self.about(t); r = r + (x >> COUNT << COUNT) | x & ((1 << COUNT) - 1); }
+        let mut l = self.fx.tl.known.about.borrow_mut();
+        if l.len() <= t as usize { l.resize(t as usize + 64, 0); }
+        l[t as usize] = r;
         r
     }
-    fn lives_in(&mut self, n: u32) -> bool { if n == NONE { return false; } let t = self.ty(n); self.about(t) & LIVES != 0 }
+    /// `G::life_slots`, which is asked for often.
+    pub(super) fn slots(&self, t: Ty) -> u32 { if t == NONE || t & LOCAL != 0 { return self.g.life_slots(t); } self.about(t) >> COUNT }
+    pub(super) fn lives_in(&self, n: u32) -> bool { if n == NONE { return false; } let t = self.ty(n); self.about(t) & LIVES != 0 }
     /// Is there nothing to find in this body?
     pub fn calm(&mut self) -> bool {
         let g = self.g;

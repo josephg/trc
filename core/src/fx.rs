@@ -4814,7 +4814,7 @@ impl<'g> Fx<'g> {
             if fun.np != 0 { pt = self.inst(pt, gv); }
             // An argument that has an expected type is made that, whatever the bounds say.
             if early && self.hint(pt, h) == NONE { self.rewatch(); self.poll(false); }
-            if fun.nb != 0 && !obliged && pt & LOCAL != 0 && mods(pt) != 0 && self.is_var(self.der(pt).1) { obliged = self.arg_ref(f, gv, pt); early |= obliged; } else { if self.tl_on && fun.nb != 0 { self.tl.callee = Some((f as u32, gv)); } self.arg(pt, h); }
+            if fun.nb != 0 && !obliged && pt & LOCAL != 0 && mods(pt) != 0 && self.is_var(self.der(pt).1) { obliged = self.arg_ref(f, gv, pt); early |= obliged; } else { if self.tl_on && (fun.nb != 0 || fun.derived()) { self.tl.callee = Some((f as u32, gv)); } self.arg(pt, h); }
             if self.tl_on { given.push(self.tl.here()); self.tl.flush(); self.tl.val = NONE; }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }

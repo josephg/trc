@@ -469,7 +469,7 @@ impl Fx<'_> {
         let ps = self.elems(ps);
         let h = self.hints.len();
         if want != NONE { self.expect_val(&ps, ret, want); }
-        self.args_from(&ps, h);
+        self.args_from(&ps, h, None);
         self.hints.truncate(h);
         let rest = if vari { self.c_rest() } else { vec![] };
         if self.t() == k::HASH { self.elem(); }
@@ -579,18 +579,19 @@ impl Fx<'_> {
         self.oblige_call(f, gv);
         let fun = self.g.fns[f];
         let ps: Vec<Ty> = (i..fun.nparams).map(|i| { let t = self.g.tylist[(fun.params + i) as usize]; self.inst(t, gv) }).collect();
-        self.args_from(&ps, h);
+        self.args_from(&ps, h, Some((f as u32, gv)));
     }
-    /// Evaluates arguments up to the `)`.
-    fn args_from(&mut self, ps: &[Ty], h: usize) {
+    /// Evaluates arguments up to the `)`. `callee`: the fn and where its types are, if its bounds may settle some.
+    fn args_from(&mut self, ps: &[Ty], h: usize, callee: Option<(u32, u32)>) {
         for (i, &pt) in ps.iter().enumerate() {
             if self.t() == k::HASH { self.elem(); }
             if self.t() == k::RP { self.call_err("this function takes more arguments"); }
             if self.at_clo() && i + 1 < ps.len() && self.sig_open(pt) {
                 // rustc looks at closures after all other arguments, which may settle what it is told of their types.
                 let at = self.arg_starts(ps.len() - i);
-                if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at, h); }
+                if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at, h, callee); }
             }
+            self.tl.callee = callee;
             self.arg(pt, h);
             if self.tl_on { let n = self.tl.here(); self.tl.flush(); self.tl.given.push(n); self.tl.val = NONE; }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
@@ -627,7 +628,7 @@ impl Fx<'_> {
         }
     }
     /// Checks closures last although they are built in the order written: each argument becomes a piece of code that jumps to the next.
-    fn defer(&mut self, ps: &[Ty], at: &[u32], h: usize) {
+    fn defer(&mut self, ps: &[Ty], at: &[u32], h: usize, callee: Option<(u32, u32)>) {
         let n = ps.len();
         let id = self.b.loops.len() as u32;
         let p = self.pos();
@@ -651,6 +652,7 @@ impl Fx<'_> {
                 ends[i].0 = self.pos();
                 self.bind(lab[i]);
                 self.p = at[i];
+                self.tl.callee = callee;
                 self.arg(ps[i], h);
                 if !self.eat(k::COMMA) && self.p != at[n] { self.err("expected `,` or `)`"); }
                 if self.p != at[i + 1] { self.err("expected `,` or `)`"); }

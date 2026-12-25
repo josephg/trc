@@ -504,7 +504,9 @@ impl Fx<'_> {
         if mods(t) == 0 || self.der(t).0 != MUTREF { return; }
         let (g, v) = (self.g, self.sh(pt));
         let f = &g.fns[f as usize];
-        for b in g.bounds.slice(f.b0 as usize, f.nb as usize) {
+        // The bounds of a tuple struct are asked of its constructor.
+        let (b0, nb) = match self.adt_of(f.self_ty) { Some(a) if f.derived() && f.nb == 0 => { let a = &g.adts[a as usize]; (a.b0, a.nb) } _ => (f.b0, f.nb as u32) };
+        for b in g.bounds.slice(b0 as usize, nb as usize) {
             if b.tr & BIND != 0 || (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 { continue; }
             let a = self.inst(b.args, gv);
             if self.trself(b.tr, a) == v || !self.occurs(v, a) { continue; }
