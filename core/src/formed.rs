@@ -168,7 +168,7 @@ impl Fx<'_> {
             return Some(if mods(t) != 0 { format!("in type `{}`, reference has a longer lifetime than the data it references", self.tn(t)) } else { "lifetime bound not satisfied".into() });
         }
         for (u, b) in types {
-            if b >= BOUND || field && b != STATIC || !matches!(self.g.tys[(u & BASE) as usize], Tk::Param(_)) || self.param_lives(env, u, b, &known) { continue; }
+            if u == NONE || b >= BOUND || field && b != STATIC || !matches!(self.g.tys[(u & BASE) as usize], Tk::Param(_)) || self.param_lives(env, u, b, &known) { continue; }
             return Some(format!("the parameter type `{}` may not live long enough", self.tn(u)));
         }
         None
