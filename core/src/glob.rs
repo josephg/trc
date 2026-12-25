@@ -126,9 +126,11 @@ pub fn is_ptr(t: Ty) -> bool { mods(t) != 0 }
 pub fn is_int(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::U128 - t::I128 }
 /// The signature of a fn pointer: parameters, result, and as many `CABI` as this says: 1 `extern "C"`, 2 `unsafe`, 4 `...`, 8 for each step in `ABIS`, or a sum of these. The place of the result.
 /// Types of their own, though only two of them differ for us, see `G::win_abi`.
-pub const ABIS: [&str; 11] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unwind", "system-unwind", "cdecl-unwind", "sysv64-unwind", "win64", "win64-unwind"];
+pub const ABIS: [&str; 12] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unwind", "system-unwind", "cdecl-unwind", "sysv64-unwind", "win64", "win64-unwind", CUSTOM];
+pub const CUSTOM: &str = "custom";
 /// Others that rustc knows. Where they mean something here, `G::abi` has them.
-const FOREIGN: [&str; 26] = ["Swift", "aapcs", "aapcs-unwind", "avr-interrupt", "avr-non-blocking-interrupt", "cmse-nonsecure-call", "cmse-nonsecure-entry", "fastcall", "fastcall-unwind", "gpu-kernel", "msp430-interrupt", "ptx-kernel", "riscv-interrupt-m", "riscv-interrupt-s", "stdcall", "stdcall-unwind", "thiscall", "thiscall-unwind", "vectorcall", "vectorcall-unwind", "x86-interrupt", "sysv64", "sysv64-unwind", "win64", "win64-unwind", "efiapi"];
+const FOREIGN: [&str; 27] = [CUSTOM, "Swift", "aapcs", "aapcs-unwind", "avr-interrupt", "avr-non-blocking-interrupt", "cmse-nonsecure-call", "cmse-nonsecure-entry", "fastcall", "fastcall-unwind", "gpu-kernel", "msp430-interrupt", "ptx-kernel", "riscv-interrupt-m", "riscv-interrupt-s", "stdcall", "stdcall-unwind", "thiscall", "thiscall-unwind", "vectorcall", "vectorcall-unwind", "x86-interrupt", "sysv64", "sysv64-unwind", "win64", "win64-unwind", "efiapi"];
+pub const NOCALL: &str = "functions with the \"custom\" ABI cannot be called";
 /// `extern ".." `, of the marks `m`.
 pub fn abi_text(m: u8) -> String { if m & 1 == 0 { String::new() } else { format!("extern \"{}\" ", ABIS[m as usize >> 3]) } }
 pub fn marks(l: &[Ty]) -> (usize, u8) { let m = l.iter().rev().take_while(|x| **x == t::CABI).count(); (l.len() - 1 - m, m as u8) }
@@ -502,7 +504,7 @@ pub struct G {
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated.
     /** Errors that rustc only looks for if there are no others. */ pub lasts: Mutex<Vec<CompileError>>,
     /** Is a struct or enum of this crate too big to have values? */ pub bigs: AtomicBool,
-    pub galloc: std::sync::atomic::AtomicU32, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>,
+    pub galloc: std::sync::atomic::AtomicU32, /** Does this crate write `extern "custom"`? */ pub customs: AtomicBool, /** The parameter lists of fns with `#[rustc_force_inline]`. */ pub forced: Mutex<Vec<u32>>, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for. */ pub reading: Mutex<(std::collections::HashMap<u32, Option<std::thread::ThreadId>>, std::collections::HashMap<std::thread::ThreadId, u32>)>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Fns with an alias that they name in `#[define_opaque(..)]`, by its name. */ pub uses: Mutex<Vec<(u32, u32)>>, /** The impls of other crates for opaque types of aliases. */ pub oimpls: Mutex<Vec<u32>>, /** `#[rustc_dump_layout(..)]`: the attribute, the item. */ pub dumps: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Attributes that `attrform::later` looks at, from the name to the end. */ pub marks: Mutex<Vec<(u32, u32)>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>,
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
@@ -768,7 +770,7 @@ pub fn moved<R>(from: u32, to: impl FnOnce() -> u32, f: impl FnOnce() -> R) -> R
 }
 /// Is this the error of a type without a layout, because of its size?
 #[cold]
-pub fn too_big(msg: &str) -> bool { msg.starts_with("values of t") && msg.contains("too big for the target") || msg == "unsupported: a type of 2 GiB or more" }
+pub fn too_big(msg: &str) -> bool { msg.starts_with("values of t") && msg.contains("too big for the target") || msg.starts_with("unsupported: `") && msg.ends_with("a type of 2 GiB or more") }
 /// Runs `f`; an error comes back as one.
 pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() { Ok(c) => *c, Err(e) => { let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); CompileError { tok: 0, msg: format!("internal compiler error: {m}"), at: None } } })
@@ -1023,6 +1025,7 @@ impl G {
             b"C" | b"system" | b"cdecl" => {}
             b"efiapi" if !un && self.target.arch != crate::target::Arch::Wasm32 => {}
             b"sysv64" | b"win64" if x64 => {}
+            b"custom" if !un && self.target.arch != crate::target::Arch::Wasm32 => self.customs.store(true, Relaxed),
             b"Rust" if !un => return (p + 1, false),
             // The arguments behind `self` are one tuple, passed like any other.
             b"rust-call" if !un => { self.needs(p, crate::mac::UNBOXED); return (p + 1, false); }
@@ -1039,7 +1042,6 @@ impl G {
         let s = str_bytes(self.lit(self.tok(p) >> 6), 0);
         let s = String::from_utf8_lossy(&s);
         let x64 = self.target.arch == crate::target::Arch::X64;
-        if s == "custom" { fail(p, "unsupported: the extern \"custom\" ABI"); }
         let feature = match &s[..] { "rust-cold" => "rust_cold_cc", "rust-preserve-none" => "rust_preserve_none_cc", "tail" => "rust_tail_cc", "vectorcall" | "vectorcall-unwind" if x64 => "abi_vectorcall", "x86-interrupt" if x64 => "abi_x86_interrupt", _ => "" };
         if feature != "" { fail(p, format!("{}the extern \"{s}\" ABI is experimental and subject to change", if self.writes(feature) { "unsupported: " } else { "" })); }
         if FOREIGN.contains(&&s[..]) { fail(p, format!("\"{s}\" is not a supported ABI for the current target")); }
@@ -1047,6 +1049,10 @@ impl G {
     }
     /// Is the ABI with these marks, see `ABIS`, the calling convention of Windows on x86-64?
     pub fn win_abi(&self, m: usize) -> bool { m & !7 != 0 && self.target.arch == crate::target::Arch::X64 && matches!(ABIS[m >> 3], "efiapi" | "win64" | "win64-unwind") }
+    /// `extern "custom"`: only assembly knows how to call it. Of the marks of a pointer.
+    pub fn custom(m: usize) -> bool { m >> 3 == ABIS.len() - 1 }
+    /// For a call of `f`. Only one without parameters may be of this kind.
+    pub fn no_custom(&self, f: &Func, p: u32) { if f.nparams == 0 && f.unsaf && f.ret == t::UNIT && Self::custom(self.fn_marks(f)) { fail(p, NOCALL); } }
     /// The same for the one at `p`, behind `extern`.
     #[inline]
     pub fn is_win(&self, p: u32) -> bool { self.target.arch == crate::target::Arch::X64 && matches!(self.tok(p) & 63, k::STR | k::NTO) && self.win_abi(self.abi_no(p)) }
@@ -1253,6 +1259,24 @@ impl G {
             Tk::Array(e, n) if mods(t) == 0 => { let z = self.big_size(e).saturating_mul(self.count(n)); if z >= (if self.pw == 8 { 1 << 61 } else { 1 << 31 }) { fail(0, format!("values of the type `{}` are too big for the target architecture", self.tyname(t))); } z }
             _ => self.layout(t).size as u64,
         }
+    }
+    /// `t` is bigger than `Layout` can tell: for rustc, too, if it has 2^61 bytes. What is in it tells that of itself first.
+    #[cold]
+    fn too_big(&self, t: Ty) -> ! {
+        fn size(g: &G, t: Ty, known: &mut HashMap<Ty, u64>) -> u64 {
+            if let Some(n) = known.get(&t) { return *n; }
+            let n = match g.tys[(t & BASE) as usize] {
+                _ if mods(t) != 0 => 8,
+                Tk::Array(e, n) => size(g, e, known).saturating_mul(g.count(n)),
+                Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Tuple(..) | Tk::Closure(..) => g.parts(t, |_| true).chunk_by(|a, b| a.0 == b.0).map(|l| l.iter().fold(0, |n: u64, f| n.saturating_add(size(g, f.2, known)))).max().unwrap_or(0),
+                _ => g.layout(t).size as u64,
+            };
+            if n >= (if g.pw == 8 { 1 << 61 } else { 1 << 31 }) { fail(0, format!("values of the type `{}` are too big for the target architecture", g.tyname(t))); }
+            known.insert(t, n);
+            n
+        }
+        size(self, t, &mut HashMap::default());
+        fail(0, format!("unsupported: `{}`, a type of 2 GiB or more", self.tyname(t)))
     }
     #[cold]
     pub fn unlike(&self, a: Ty, b: Ty) -> String { format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(a), self.tyname(b)) }
@@ -2320,7 +2344,7 @@ impl G {
                 self.appoff.publish(i, self.offs.extend(&of));
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
                 let size = if self.no_size(ty) { of[of.len() - 1] as u64 + p[p.len() - 1].size } else { l.size };
-                self.lay_ok(size, l.lg)
+                self.lay_ok(ty, size, l.lg)
             }
             Tk::FnDef(..) => Layout { size: 0, lg: 0, kind: 0 },
             // What only one state needs is behind the rest and shares its room with that of others.
@@ -2344,7 +2368,7 @@ impl G {
                 }
                 if let Some((t, o)) = self.room(ty) { let r = self.layout(t); let al = r.lg.max(self.pk & 3); size = up(size, al); of.push(size as u32); size += o as u64 + r.size as u64; align = align.max(al); }
                 self.appoff.publish(i, self.offs.extend(&of));
-                self.lay_ok(up(size, align), align)
+                self.lay_ok(ty, up(size, align), align)
             }
             Tk::Closure(c, a) => {
                 let _in = Inside::closure(self, ty);
@@ -2354,9 +2378,9 @@ impl G {
                 let l = layout::fields(&p, 0, Shape::Sized, &mut of);
                 self.appoff.publish(i, self.offs.extend(&of));
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
-                self.lay_ok(l.size, l.lg)
+                self.lay_ok(ty, l.size, l.lg)
             }
-            Tk::Array(e, n) => { let f = self.layout(e); if n != 0 { let y = self.lx(e); (x.niche, x.un) = (y.niche, y.un); } self.lay_ok((f.size as u64).saturating_mul(self.count(n)), f.lg) }
+            Tk::Array(e, n) => { let f = self.layout(e); if n != 0 { let y = self.lx(e); (x.niche, x.un) = (y.niche, y.un); } self.lay_ok(ty, (f.size as u64).saturating_mul(self.count(n)), f.lg) }
             Tk::Struct(a) | Tk::Enum(a) => {
                 crate::ceval::fields(self, a);
                 let ad = self.adts[a as usize];
@@ -2421,7 +2445,7 @@ impl G {
             _ => 0,
         }
     }
-    fn lay_ok(&self, size: u64, lg: u8) -> Layout { if size >= TOO_LARGE { if !GENERIC.get() { fail(0, if size >= 1 << 61 { "values of this type are too big for the target architecture" } else { "unsupported: a type of 2 GiB or more" }); } return Layout { size: TOO_LARGE as u32, lg, kind: 0 }; } Layout { size: size as u32, lg, kind: 0 } }
+    fn lay_ok(&self, t: Ty, size: u64, lg: u8) -> Layout { if size >= TOO_LARGE { if !GENERIC.get() { self.too_big(t); } return Layout { size: TOO_LARGE as u32, lg, kind: 0 }; } Layout { size: size as u32, lg, kind: 0 } }
     /// May `ty`, with one field of that size, be a vector?
     #[cold]
     fn lay_vector(&self, ad: &Adt, ty: Ty, size: u64) {
@@ -2438,7 +2462,7 @@ impl G {
     /// A struct or enum with these fields, those of all variants one after the other.
     fn lay_adt(&self, a: u32, p: &[Part], of: &mut Vec<u32>, ty: Ty) -> (Layout, Lx) {
         let ad = &self.adts[a as usize];
-        if ad.repr & attr::UNION != 0 { let l = layout::overlaid(p, ad.repr, of); return (self.lay_ok(l.size, l.lg), PLAIN); }
+        if ad.repr & attr::UNION != 0 { let l = layout::overlaid(p, ad.repr, of); return (self.lay_ok(ty, l.size, l.lg), PLAIN); }
         if ad.kind != 3 {
             // The order is the same for all arguments, so that one with a size can be seen as one without.
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
@@ -2453,14 +2477,14 @@ impl G {
             // An integer or `char` that is not 0.
             else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size.min(8)) }, |n| Niche { lo: 1, ..n })); }
             else if a == self.lang[La::NANOS as usize] { x.niche = Some(Niche { off: 0, lg: 2, lo: 0, hi: 999_999_999 }); }
-            return (self.lay_ok(l.size, l.lg), x);
+            return (self.lay_ok(ty, l.size, l.lg), x);
         }
         let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
         let ps: Vec<&[Part]> = vs.iter().map(|v| &p[(v.fields - ad.f0) as usize..][..v.nfields as usize]).collect();
         // The only one may ask for the size of its own type.
         let ds: Vec<i64> = if ad.nvariants == 1 && ad.repr & !attr::ALIGNED & !attr::LOG == 0 { vec![0] } else { (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).collect() };
         let (l, x) = layout::variants(&ps, &ds, ad.repr, if ad.repr >> attr::INT != 0 { self.layout(ad.repr >> attr::INT).kind } else { 0 }, of);
-        let mut y = self.lay_ok(l.size, l.lg);
+        let mut y = self.lay_ok(ty, l.size, l.lg);
         if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 && ad.repr & attr::ALIGNED == 0 { y.kind = x.enc.kind; }
         (y, x)
     }

@@ -73,20 +73,90 @@ Cost, in instructions at `-j 1`, PGO builds, against merge-next76 (k100, m1, r10
 
 Plain builds show +0.25 % for debug builds without `-g`. A part of that is not for lines: an expression in parentheses is told at its `(`, as in rustc, for which each place that may panic looks at one more token.
 
-## Later (nothing of it begun)
+## Variables, parameters and types (design, nothing built)
 
-In the order in which each is useful by itself. None of it may cost anything without `-g`; types and variables only with `debuginfo=2`, not with 1 or `line-tables-only`.
+Wanted: `p x`, `info args`, `info locals`, `bt` with arguments, `ptype`, in gdb and lldb, and `Vec`, `String`, `Option` and `HashMap` shown as what they hold. Rules: nothing of it costs without `-g`, nor with `debuginfo=1` or `line-tables-only`;
+with `debuginfo=2` the time to compile counts before the size of the file. **cargo's dev profile passes `debuginfo=2`**, so this is what most people's every build pays, not only that of those who debug.
 
-1. **Stepping.** `prologue_end` in `.debug_line` (the first row behind the pushes), so that a breakpoint on a fn stops where its arguments can be shown; tables of frames that are right within the pushes and pops too. Ours describe a frame as it is in the body: enough for panics and
-   backtraces, not for a debugger that stops at the first instruction. A few bytes per fn.
-2. **Namespaces.** Names are whole paths now, so `break q::pick` works and `break pick` does not. An entry `DW_TAG_namespace` per module and short names in it; then every fn needs an entry again (1.7 MB in n100), and backtraces must still get the whole name, by `DW_AT_linkage_name` or the symbol table.
-3. **Types.** Numbers, pointers, structs and tuples with their offsets (we have the layouts), enums as `DW_TAG_variant_part` with the tag or the niche, fat pointers as structs. Each once in the program, shared between threads and with the images, which should have them ready too: numbering is the work, as with callees.
-   The names must be those of rustc (`alloc::vec::Vec<u8, alloc::alloc::Global>`): the scripts of rust-gdb and rust-lldb show `Vec`, `String` and `HashMap` by the names of types and fields. gdb finds them by the section `.debug_gdb_scripts`.
-4. **Variables.** Name, type and scope of each local (`DW_TAG_lexical_block`), and where it is. In a stack slot that is one place (`DW_OP_fbreg`). In a register it is a list of places by address, which `cg.rs` must note at each move, spill and reuse; `inline.rs` and `flat.rs` must carry it along.
-   The largest part by far, and the one that may cost time: first only locals in slots, and measure. With `-O` much is `<optimized out>`, as with rustc.
-5. **Split DWARF on Linux** (`-C split-debuginfo=packed|unpacked`, now accepted without effect). The program keeps `.debug_line`, a skeleton unit with the name and an id of the other file, and `.debug_addr`; the entries go to `PROGRAM.dwp` or a `.dwo`. This needs addresses by number instead of by value, strings in the other
-   file, and DWARF 5 or the GNU form of 4. With one unit the index of a `.dwp` is trivial. Elsewhere it saves the linker work with the entries; we patch them only once, so the gain is a smaller program, not time. It pays once types and variables make the entries large.
-   On macOS the same is a `.dSYM`: a second Mach-O file with our `__DWARF`.
-6. **Start of the debugger.** gdb reads through all entries at first unless there is an index (`.debug_names`, `.gdb_index`). Only when there are many.
+### What rustc writes, and who needs it
 
-To test: lldb on the Mac and gdb on Linux in batch mode, the same commands on our program and on rustc's; `dwarfdump --verify`; and `tests/debuginfo` of rustc, whose programs have commands and expected output in them.
+[Counted] rustc (stable, on leaf), a program of 10 lines with a `HashMap`, a `Vec`, three enums and a closure: 47,195 `inlined_subroutine`, 16,060 `subprogram`, 3594 `namespace`, 2285 `formal_parameter`, 903 `variable`, 527 `lexical_block`,
+341 `structure_type`, 1154 `template_type_param`. Of `.debug_*` it has 1.2 MB `info`, 2 MB `str`, 0.5 MB each of `line` and `ranges`, and only 2.4 KB of `loc`: in a debug build each variable has one place in the frame. Its std has lines only, no variables; those of generic
+fns of std are there, as they are compiled in the program.
+
+| what | who needs it | we |
+|---|---|---|
+| parameters, variables, blocks, places | all of the above | write |
+| base types, pointers, structs, tuples, arrays, unions, fns | `p`, `ptype`, the printers | write |
+| `variant_part` with `discr` and `discr_value` | gdb and lldb know enums by it; the printers look for fields in the variant | write |
+| names of types whole and exact: `alloc::vec::Vec<i32, alloc::alloc::Global>`, `&str`, `&[T]`, `(u8, f32)`, fields `__0`, `data_ptr`, `length`, `pointer`, `vtable` | `rust_types.py` finds `Vec` by a pattern for the name, `gdb_providers.py` goes by names of fields | write; `symbols::Writer` has nearly all of it |
+| `template_type_param` | the printers of `Vec`, `HashMap` and `Rc` ask for argument 0 (`template_argument(0)`) | write |
+| `namespace` | `break sum` without the path; short names inside of a module | names are whole; an alias per module can come later |
+| `.debug_gdb_scripts` with `gdb_load_rust_pretty_printers.py` | gdb loads the printers by itself (with rust-gdb, which knows the folder) | write, 34 bytes |
+| `accessibility`, `alignment`, `decl_file`, `decl_line` of types, `linkage_name`, `.debug_aranges`, `ranges`, methods as members | nobody of these | leave out |
+
+Printers: none of our own. Since the library is the real one with the real layout rules in it, those of rustc fit if names and fields are the same: `rust-gdb` and `rust-lldb` of an installed toolchain work with our programs, and we can ship the same six Python files (MIT/Apache) beside the compiler.
+Our layouts differ from rustc's in the order of fields, which DWARF tells, so nothing depends on that.
+
+### Where a variable lives
+
+Simpler for us than for LLVM, for two reasons.
+
+- Each name is a local of the body. `Fx::push_var` is the one place where all of them come by, with name, type and `V`: `Var(l)`, or a part of the local `l` in memory. A constant has one too (`let c = 5` is `SET l2 = 5`).
+- `cg.rs` gives a local one home for its whole life (`homes`): a register or a place in the frame. It never moves. So there is one place for each variable, not a list that must be noted at each move.
+
+What ends early is the register: `homes` gives it to another local after the last use, though the name lives on up to the end of its block. But the value is still in it until something else is written there. So the place holds **from the first instruction that sets it up to the first that puts something
+else into this register, at most to the end of its block**. That costs no code and no register: `act[r]` knows it when the next local gets `r` (its `start`); for registers that calls destroy, the first call. Behind that it is `<optimized out>`. If that turns out to be a nuisance in debug builds, a named local can live
+up to the end of its block with `debuginfo=2`; that would be the first time that `-g` changes code, so not at first.
+
+- Frame. Places are said from the stack pointer (arm64 and x86-64 have no frame pointer): `DW_AT_frame_base` = `DW_OP_call_frame_cfa`, which the debugger computes from our unwind tables, and `DW_OP_fbreg n` with n = offset - size of the frame. A frame that is realigned has its base in `KEEPSP`: `DW_OP_bregN`.
+- An aggregate passed by address, and a variable that is a reference to its place: `DW_OP_fbreg n, DW_OP_deref`.
+- Fat values (`&str`, `&[T]`, `&dyn T`) are two locals, both named by `V::F`: `DW_OP_reg a, DW_OP_piece 8, DW_OP_reg b, DW_OP_piece 8`, or one place if they are a pair in the frame.
+- What a closure caught is a field behind its environment: name the fields, as rustc does (`_ref__x`), and give each its own entry with `deref` and `plus_uconst`. In coroutines the same with the state; that last.
+- Taken-in callees (`flat.rs`, `inline.rs`): a note names the callee it is in (`into`, as lines do), and its local goes through the same map as the instructions'. Variables of a callee hang below its `inlined_subroutine`.
+- With `-O` a local that the optimiser took apart is gone. If it is a constant, it says so (`const_value`). The rest is `<optimized out>`, as often with rustc.
+
+Notes: `Ir::vars`, one entry for each name: name, type, local, offset, kind (value, place, fat, parameter), first and last instruction, `into`: 28 bytes, written only with `debuginfo=2`. `cg.rs` makes an entry of places in the code of it at the end of a body: `homes`, `labpos`-like
+positions of the first and last instruction, and the end of the register.
+
+### Types
+
+Numbered like callees now: each share of the linker phase meets types as numbers of its own, one merge gives them their numbers in the program, then all threads write the entries, each once, with places (`ref4`) that are known when the lengths are. From a type one comes to others (fields, pointee), which is a walk over the graph: serial it would be the one long piece.
+So: one pass over the merged list finds what is missing, by waves in parallel, with a bit for each type; `G::layout`, `field_off` and `enc` have all the numbers already, also for types that nobody laid out (that is asked for here, and must not fail: `GENERIC`).
+
+An enum: `structure_type` with `variant_part`; the tag or the niche as an artificial member with its integer type and offset, `discr_value` for each variant, none for the one that holds the others' values (`Some` of `Option<Box>`). Our `enc` tells which it is. A C-like enum is an `enumeration_type`.
+
+Images: `lines::Ready` gets the entries of std's own code only if they have variables. rustc's have none. So std's fns in the image stay as they are, and only the types that the program's variables name are written: an empty `main` gets nothing. The largest saving of all, and nobody misses it.
+
+### Stepping
+
+`prologue_end` in `.debug_line` behind the pushes and the parameters' moves: a breakpoint on a fn stops where its arguments can be shown and the unwind table is right. One flag for each fn. Then `is_stmt` at the beginning of a statement only, or `next` stops several times in one line: to be looked at with rustc's tests.
+
+### Split DWARF on Linux
+
+- `off` (Linux default of rustc and cargo): in the program.
+- `packed`: `PROGRAM.dwp`; `unpacked`: `.dwo`. We have one unit and no `.o`, so both are one file with the entries, types and names, while the program keeps a skeleton with an id, `.debug_line` and `.debug_addr` (DWARF 5: `DW_FORM_addrx`, `strx`). The same writer with other forms for addresses and strings; the second file is written by the same threads as the first.
+- What it gives here: a smaller program, not a shorter link, since nothing is relocated anyway. On macOS the same is `PROGRAM.dSYM`. Hence it comes last.
+- std's backtraces read only `line` and `info`: with `unpacked` they need our `inlined_subroutine`s, so these stay in the program (as with `-fsplit-dwarf-inlining`).
+
+### Cost
+
+[Counted] now, with lines and names: +38 to +84 % instructions with `-g` against without, debug builds.
+[Estimated] for variables: a program has about one for each 6 to 10 instructions of `Ir`. A note about 30 instructions in `Fx`, 40 in `cg.rs`, an entry of 14 bytes about 100: some 170 for a variable, against 2000 to 3000 that the compiler spends for the code around it: +5 to 8 %. Types: n100 has some 6000 that a variable can reach, 1000 to 1500 instructions each: 1 %, in parallel.
+File: 14 bytes for each variable, 60 to 150 for each type.
+If it is more than 10 %: write nothing but the lines at first, and the rest when a debugger asks. Our output is the same bytes each time, so `derust --debug-file PROGRAM` can make the entries later from the same sources and options, which the program names; the sources must still be the same (a hash says so). A way out, not the plan.
+
+### Order of building
+
+1. Notes in `Fx`, places in `cg.rs`, base types, pointers and structs; `prologue_end`; gdb on x86-64: `info args`, `info locals`. Measure.
+2. Enums, slices, `dyn`, unions, closures, the gdb section: the printers of rustc work.
+3. `flat.rs` and `inline.rs`; lldb; arm64 with macOS.
+4. Split DWARF. Coroutines.
+
+Tests: `tests/debuginfo` of rustc 1.100.1 (167 programs, 139 with commands for gdb, 109 for lldb, and what these must print): a runner in tools/ for gdb and lldb on Linux, counted as the ui tests are; a few of our own in tests/; `llvm-dwarfdump --verify`; the same bytes for every `-j`; programs without `-g` unchanged by a byte.
+
+## Also later
+
+- **Frames** that are right within the pushes and pops too: ours describe a frame as it is in the body, enough for panics, backtraces and a debugger behind `prologue_end`, not for one that steps by instructions (`stepi`) or a profiler that stops anywhere.
+- **Namespaces**, see above: every fn needs an entry then (1.7 MB in n100).
+- **Start of the debugger.** gdb reads through all entries at first unless there is an index (`.debug_names`, `.gdb_index`). Only when there are many.
