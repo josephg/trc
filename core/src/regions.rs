@@ -76,6 +76,8 @@ pub struct Lives {
     near: Vec<u32>,
     /// What the types that a closure is asked to take and to give say of its lifetimes that stand for any: which outlives which.
     given: Vec<(u32, u32)>,
+    /// The same of parameters and associated types.
+    given_types: Vec<(Ty, u32)>,
     /// Those that stand for several others, of which each has to outlive them: what these have to outlive is not known by them.
     vague: Vec<u32>,
     /// The lifetimes of calls of closures that change what they capture.
@@ -1177,6 +1179,7 @@ impl Maker<'_, '_> {
         let (mut outlives, mut types) = (vec![], vec![]);
         self.fx.implied(a.ty, &p.l, &p.tys, &mut outlives, &mut types);
         s.given.extend(outlives.into_iter().filter(|x| x.1 & PERHAPS == 0));
+        s.given_types.extend(types);
     }
     /// In the type `b` of closure `own`: a new lifetime for each that is any and is asked for as one from outside, by `a` or, for what it returns, by its parameters.
     fn for_one(&mut self, s: &mut Lives, b: &mut Full, a: Option<&Full>, own: u32, one: &mut HashMap<u32, u32>) {
@@ -1286,6 +1289,7 @@ impl Maker<'_, '_> {
             s.any.extend(own.values().map(|r| (*r, e.node)));
             if l.iter().any(|x| *x != STATIC && *x < sig.n) { s.near.extend(own.values()); }
             a.l = l;
+            self.given_by(s, &a);
             s.of[n as usize] = Some(Some(a));
         }
     }
@@ -1404,10 +1408,18 @@ impl Maker<'_, '_> {
             let through = |me: &mut Self, b: u32| (1..sig.n).any(|c| me.lives(sig, &known, t, c) && s.reach(c)[b as usize] != NONE);
             let bad = (0..sig.n).any(|b| asked(b) && !self.lives(sig, &known, t, b) && !through(self, b));
             let kind = if matches!(self.g.tys[(t & BASE) as usize], Tk::Param(_)) { "parameter" } else { "associated" };
+            let bad = bad || self.too_short_for_any(s, sig, &known, t, &by, r);
             if bad { l.push((tk, format!("the {kind} type `{}` may not live long enough", self.fx.tn(t)))); }
         }
         if l.is_empty() { self.captures(s, sig, &known, &mut l); }
         l
+    }
+    /// Parameter `t` has to outlive `r`, and so all that `by` reaches. Is one of these a lifetime that a closure takes any of, though nothing says that `t` outlives that?
+    fn too_short_for_any(&mut self, s: &Lives, sig: &Sig, known: &[Vec<bool>], t: Ty, by: &[u32], r: u32) -> bool {
+        let asked: Vec<u32> = s.any.iter().map(|x| x.0).filter(|x| *x == r || by[*x as usize] != NONE).collect();
+        if asked.is_empty() || !matches!(self.g.tys[(t & BASE) as usize], Tk::Param(_)) || self.lives(sig, known, t, STATIC) { return false; }
+        let given: Vec<u32> = s.given_types.iter().filter(|x| x.0 == t && x.1 < BOUND).flat_map(|x| s.given_to(x.1)).collect();
+        asked.iter().any(|x| !given.contains(x) && !given.contains(&STATIC))
     }
     /// Does a bound that holds here say how long the type lives? Nothing is asked of a constant.
     fn by_env(&mut self, t: Ty) -> bool {

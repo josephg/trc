@@ -1483,4 +1483,15 @@ struct Bounded<'a, 'b: 'static>(&'a u8, [&'b (); 0]);
 fn f() { let n: Box<dyn FnOnce(&u8) -> Bounded<'static, '_>> = Box::new(|x| Bounded(x, [])); }
 fn g<'x>(u: &'x u8) { let n: Box<dyn for<'a> Fn(&'a u8, &'a &'x u8) -> &'a u8> = Box::new(|a, b| a); }
 }
+// What a parameter outlives in a closure.
+mod m348 {
+struct Out<'h: 's, 's>(*mut (&'s (), &'h ()));
+impl<'h, 's> Out<'h, 's> { fn need<T: 'h>(self) {} }
+fn need<'a, T: 'a>(x: &'a T) -> &'a T { x }
+fn take<'s, T>(t: T, f: impl for<'h> FnOnce(Out<'h, 's>, &'h T)) {}
+fn a<T>(t: T) { take(t, |p, t| p.need::<T>()); }
+fn b<T: 'static>(t: T) { take(1, |p, t| p.need::<T>()); }
+fn c<T>(v: Vec<T>) { let k = |x: &T| { need(x); }; v.iter().for_each(k); v.iter().map(|x| need(x)).count(); v.iter().filter(|x| { need(*x); need(x); true }).count(); }
+fn d<T: Clone>(v: Vec<T>, o: &T) { let k: Box<dyn Fn(&T) -> T + '_> = Box::new(|x| need(x).clone()); let j = |x: &T| need(o).clone(); j(&k(o)); }
+}
 fn main() {}

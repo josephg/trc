@@ -141,7 +141,7 @@ impl Maker<'_, '_> {
     /// Which variables of others the closure `gr` has as its own or for a change. All other ones that it captures are behind a `&`: that to the
     /// closure, or the one by which it captures. So a borrow of these is forgotten in it, though a raw pointer in there may be used to write.
     pub(super) fn kept_by(&self, gr: &Graph) -> Option<(u32, Vec<u32>)> {
-        if gr.id == 0 || gr.asy { return None; }
+        if gr.id == 0 || gr.asy || gr.keeps { return None; }
         let outer = |n: u32| { let r = self.root(n); let x = &self.nodes[r as usize]; (matches!(x.el, El::Var(_)) && x.own < gr.id).then_some(r) };
         let mut l: Vec<u32> = gr.sts.iter().filter(|x| matches!(x.what, Do::Mut | Do::Set | Do::Move) && !self.behind_raw(x.node)).filter_map(|x| outer(x.node)).collect();
         // With `move` it has them all: by `&` only if it is an `Fn`. That an `FnMut` was asked for is not known here.
