@@ -356,7 +356,8 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn lub(&mut self, m: &mut Merge, e: E) -> E {
         let (w, f) = (self.sh(m.ty), self.sh(e.ty()));
-        if w == f { return e; }
+        // As rustc: from the second arm on a `&mut` is lent on, not moved.
+        if w == f { if self.tl_on { self.tl_coerce(w); } return e; }
         if self.tl_on { self.tl_coerce(w); self.tl.flush(); }
         let e = self.rv(e);
         // As rustc: once an arm has been converted, those before stay as they are. An `if` in an `else` is a merge of its own there.
@@ -383,6 +384,7 @@ impl<'g> Fx<'g> {
         if !self.dead { self.jmp(out); }
         self.bind(over);
         (m.out, m.ty) = (out, f);
+        for i in m.taken.drain(..) { if let Some(e) = self.tl.l.get_mut(i as usize).filter(|e| e.k == trail::K::Use) { e.k = trail::K::Look; } }
         E::new(f, v)
     }
     /// `e[..]` for a type without builtin indexing; the cursor is at `[`.

@@ -54,8 +54,10 @@ impl Fx<'_> {
         let ask = self.read_ask(x.ty_tok, me);
         for (t, p) in ask.iter().flat_map(|a| a.types.iter().zip(&a.args)) { self.implied(*t, &p.l, &p.tys, &mut outlives, &mut types); }
         self.read_bounds(&[(x.lt.max(x.gt & !GC), None), (g.find_where(x.for_tok), None)], &mut outlives, &mut types, None);
-        let mut l = vec![];
         let tr = &g.traits[t.tr as usize];
+        // What the defaults of the trait's parameters ask holds too, as of `trait Rb<'s, _O = &'s Self>`: it is not known here.
+        if ask.as_ref().map_or(1, |a| a.types.len() + 1) < tr.np as usize { types.push((NONE, UNKNOWN)); }
+        let mut l = vec![];
         for a in g.atys.slice(tr.t0 as usize, tr.nt as usize) {
             let Some(mut q) = self.item_type(i, a.name) else { continue };
             let (mut outlives, mut types) = (outlives.clone(), types.clone());

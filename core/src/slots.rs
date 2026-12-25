@@ -253,10 +253,9 @@ impl Fx<'_> {
     pub(super) fn bind_names(&mut self, q: u32) {
         let end = self.g.skip_angles(q);
         let l: Vec<u32> = (q + 1..end).map(|i| self.g.tok(i)).filter(|t| t & 63 == k::LIFE && t >> 6 != s::STATIC).map(|t| t >> 6).collect();
-        // Those in bounds were or will be declared.
+        // Those in bounds were or will be declared, also by the trait or impl around.
         let names = &mut self.slo.binders.last_mut().unwrap().names;
-        let from = names.len();
-        for n in l { if !names[from..].iter().any(|x| x.0 == n) { names.push((n, NONE)); } }
+        for n in l { if !names.iter().any(|x| x.0 == n) { names.push((n, NONE)); } }
     }
     /// The next argument, or the result, of a fn pointer or `Fn(..)` begins.
     #[cold]
