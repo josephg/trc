@@ -37,7 +37,7 @@ A batch gets the full check once, without quick.py before it.
 - Every bug that rustc's tests do not catch gets a small test of our own that fails without the fix (user), also if a fuzzer found it. Slow compilation gets one with a limit.
 - All test tools set `DERUST_STRICT`: a crash of the compiler then ends it with code 70, also one that it would catch and hide. Set it to 1 when you start the compiler by hand.
 - One target is enough for most work; the others at landings and in fuzzers (user). Fuzz only what is newest (user).
-- No fuzzer without end (user, 2026-12-26: loud, and it found little): short runs in the full check, and the fuzzer of an area by hand, some minutes, after changes there. `tools/fuzzloop.sh` is there for a night, if the user wants it.
+- After each landing all fuzzers run for 5 minutes with new seeds, `landing.py` does that; after changes in an area also its fuzzer by hand. None without end (user, 2026-12-26: loud, and it found little): `tools/fuzzloop.sh` only for a night when the user wants it.
 - `ulimit -c 0` makes core dumps on Linux with systemd rather than preventing them. `busy` and `quiet` see to it, scripts do not touch that limit.
 - Each run of rustc's tests is logged (user); the tools do that.
 

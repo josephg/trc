@@ -86,7 +86,7 @@ def after_landing(landed, before):
     tools = os.path.join(landed.tree, "tools")
     report = [("next batch", *logged(landed, "new", ["python3", f"{tools}/batch.py", "next"], landed.tree)),
               ("tests that do not pass", *logged(landed, "triage", ["python3", f"{tools}/triage.py", "--line"], landed.tree))]
-    jobs = {"main folder, FreeBSD": main_folder_and_freebsd, "compile time": compile_time, "tidying up": tidy}
+    jobs = {"main folder, FreeBSD": main_folder_and_freebsd, "compile time": compile_time, "fuzzers": fuzz, "tidying up": tidy}
     with ThreadPoolExecutor() as pool:
         running = {name: pool.submit(job, landed, before) for name, job in jobs.items()}
         report += [(name, *job.result()) for name, job in running.items()]
@@ -130,6 +130,12 @@ def commit_pending_rows(target):
         f.write(ready.read(PENDING_ROWS))
     git("commit", "-m", batch.with_trailer("CREEP.md: what the last landing cost"), "docs/CREEP.md", cwd=target.tree)
     os.remove(PENDING_ROWS)
+
+
+def fuzz(landed, _):
+    """Every fuzzer in every mode, always with new seeds. Not part of the check: what it finds is mostly older than the batch."""
+    passed, lines = logged(landed, "fuzz", ["tools/fuzzall.sh", "-t", "5", "-j", "5", landed.commit], landed.tree)
+    return passed, [x for x in lines if "programs compared" in x] or lines
 
 
 def tidy(landed, _):
