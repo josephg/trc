@@ -74,6 +74,16 @@ cc -fPIC -O1 -c c1.c c2.c && rm -f libct.a && ar rcs libct.a c1.o c2.o 2> /dev/n
 for o in "" "-O" "-g -C panic=unwind"; do $D c.rs $o -L native=$T -o c; ok "called before main $o" "$(./c)" "3 [101, 200, 7, 1] 7
 at the end 7"; done
 [ $(uname) != Darwin ] || { codesign -v c; ok "signature" $? 0; }
+# A fn of another crate with a name for the linker is in a program only if its C library asks for it: what it calls need not be there else.
+echo 'int back(int); int asks(int n) { return back(n) + 1; }' > b1.c; echo 'int plain(int n) { return n * 2; }' > b2.c
+cc -fPIC -c b1.c b2.c && rm -f libbk.a && ar rcs libbk.a b1.o b2.o 2> /dev/null || { echo "BAD link: cc"; bad=1; }
+for far in nowhere abs; do
+echo "extern \"C\" { fn $far(n: i32) -> i32; } static T: [i32; 2] = [3, 4]; #[no_mangle] extern \"C\" fn back(n: i32) -> i32 { unsafe { $far(n) + T[1] } }" > bl.rs
+$D bl.rs --crate-type lib -o libbl.rlib
+echo '#[link(name = "bk", kind = "static")] extern "C" { fn plain(n: i32) -> i32; } extern crate bl; fn main() { println!("{}", unsafe { plain(4) }); }' > bm.rs
+$D bm.rs --extern bl=libbl.rlib -L native=$T -o bm; ok "a fn that no C asks for, $far" "$(./bm)" 8; done
+echo '#[link(name = "bk", kind = "static")] extern "C" { fn plain(n: i32) -> i32; fn asks(n: i32) -> i32; } extern crate bl; fn main() { println!("{}", unsafe { plain(asks(-7)) }); }' > bm.rs
+$D bm.rs --extern bl=libbl.rlib -L native=$T -o bm; ok "a fn that C asks for" "$(./bm)" 24
 # Thread-local variables of a static library, also of another file of it, with and without -fPIC, and one that has to lie on 16 bytes.
 cat > t1.c <<'C'
 __thread int a = 5; static __thread long z; static __thread char big[64] __attribute__((aligned(16))); extern __thread long far;

@@ -153,14 +153,41 @@ fn members(path: &str) -> Vec<(String, &'static [u8])> {
     }
     l
 }
+/// The object files that `Asked` has read, for `Objects::load`.
+static READ: std::sync::Mutex<Vec<File>> = std::sync::Mutex::new(vec![]);
+fn read(g: &G, l: &[String]) -> Vec<File> {
+    let mac = g.target.os == "macos";
+    l.iter().flat_map(|p| members(p)).filter(|m| !mac || !m.1.starts_with(b"BC")).map(|(p, b)| {
+        if b.starts_with(b"\x7fELF") && !mac { elf(p, b, g.target.os == "freebsd") } else if b.starts_with(&0xFEED_FACFu32.to_le_bytes()) && mac { macho(p, b) } else { no(&p, "an object file of another format") } }).collect()
+}
+/// What the static libraries ask for of what is in the program: only that has to be there of other crates.
+pub struct Asked { has: HashMap<Name, usize>, taken: Vec<bool>, pub names: std::collections::HashSet<Name> }
+impl Asked {
+    pub fn new(g: &G, l: &[String]) -> Asked {
+        let files = read(g, l);
+        let mut has = HashMap::new();
+        for (i, f) in files.iter().enumerate() { for s in &f.syms { if s.global && !matches!(s.def, Def::None { .. }) { has.entry(s.name).or_insert(i); } } }
+        let taken = vec![false; files.len()];
+        *READ.lock().unwrap() = files;
+        Asked { has, taken, names: Default::default() }
+    }
+    /// The program imports `n`.
+    pub fn add(&mut self, n: &str) {
+        let files = READ.lock().unwrap();
+        let mut todo: Vec<usize> = self.has.get(n).copied().into_iter().collect();
+        while let Some(i) = todo.pop() {
+            if std::mem::replace(&mut self.taken[i], true) { continue; }
+            for s in &files[i].syms { if let (true, Def::None { weak }) = (s.global, &s.def) { self.names.insert(s.name); if !weak { todo.extend(self.has.get(s.name)); } } }
+        }
+    }
+}
 impl Objects {
     /// Takes from the static libraries `l` what `names`, the imports, ask for, and what that asks for; more imports go to the end of `names`. `known`: is it certain that the system has this name?
     pub fn load(g: &G, l: &[String], names: &mut Vec<&str>, known: &dyn Fn(&str) -> bool) -> Objects {
         let mut o = Objects { align: 1, ..Default::default() };
         if l.is_empty() { return o; }
-        let mac = g.target.os == "macos";
-        let files: Vec<File> = l.iter().flat_map(|p| members(p)).filter(|m| !mac || !m.1.starts_with(b"BC")).map(|(p, b)| {
-            if b.starts_with(b"\x7fELF") && !mac { elf(p, b, g.target.os == "freebsd") } else if b.starts_with(&0xFEED_FACFu32.to_le_bytes()) && mac { macho(p, b) } else { no(&p, "an object file of another format") } }).collect();
+        let files = std::mem::take(&mut *READ.lock().unwrap());
+        let files = if files.is_empty() { read(g, l) } else { files };
         let own: HashMap<String, u32> = { let l: Vec<u32> = g.exports.lock().unwrap().iter().map(|x| x.0).collect(); l }.into_iter().filter(|f| if f & crate::attr::OWN != 0 { g.consts[(f & !crate::attr::OWN) as usize].import == 0 } else { g.fns[*f as usize].body != 0 }).map(|f| (g.exported_name(f).to_string(), f)).collect();
         let mut has: HashMap<Name, usize> = HashMap::new();
         for (i, f) in files.iter().enumerate() { for s in &f.syms { if s.global && !matches!(s.def, Def::None { .. }) { has.entry(s.name).or_insert(i); } } }

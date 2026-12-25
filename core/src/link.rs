@@ -229,10 +229,11 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let mut w = Walk { g, fnpos, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), fars: vec![], helps: vec![], report: NONE, unw: false, walk: false, tries: false, full: false } };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
-    for f in lates { w.add(RINST | fnpos[f as usize].1); }
+    // Those of other crates only when a static library asks for them.
+    let mut far = if *g.has_static { g.far_exports() } else { vec![] };
+    for f in lates { if !far.contains(&f) { w.add(RINST | fnpos[f as usize].1); } }
     // Code that the values of constants point to.
     for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
-    if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } } w.found(); }
     for s in sections(g) { for c in s.members { reach(g, g.consts[c as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } w.found(); }
     if base > 1 { for o in base..lit { for r in &g.ob(o).relocs { if (r.1 as usize) < base { reach(g, r.1 as usize, lit, &mut w.seen, &mut w.o.lits); } } } w.found(); }
     let wasm = g.target.arch == crate::target::Arch::Wasm32;
@@ -240,7 +241,18 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     if wasm { let l = crate::wasmlink::roots(g, None); w.helped(l); }
     let mut uws = 0;
     let mut i = 0;
-    while i < w.o.all.len() {
+    let mut asked = None;
+    loop {
+        if i == w.o.all.len() {
+            if far.is_empty() { break; }
+            let asked = asked.get_or_insert_with(|| crate::objs::Asked::new(g, &natives(g, &|_| Some(String::new())).1));
+            for f in externs(g, &w.o, false) { asked.add(g.link_name(&g.fns[f as usize])); }
+            for (_, c) in g.cells.lock().unwrap().iter() { asked.add(g.link_name_of(&g.consts[*c as usize])); }
+            let (now, later) = far.into_iter().partition(|f| asked.names.contains(g.exported_name(*f)));
+            far = later;
+            for f in now { if f & OWN == 0 { w.add(RINST | fnpos[f as usize].1); } else { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); w.found(); } }
+            if i == w.o.all.len() { break; }
+        }
         let b = w.o.all[i];
         i += 1;
         if g.unwind { let u = cgs[b.worker as usize].unw(); w.o.unw |= u.any(&b); for t in u.refs(&b) { w.add(t); } }
