@@ -34,10 +34,27 @@ macro_rules! hidden_value { () => { $crate::made::answer!() } }
 #[macro_export]
 macro_rules! hidden_item { () => { $crate::made::function!{} } }
 """
+# As `syn` and `quote`: a library that names `proc_macro`, and one that does not. The crate of macros needs both, and what the compiler has for such crates.
+TOKENS = """
+extern crate proc_macro;
+use proc_macro::{TokenStream, TokenTree};
+pub fn literals(t: TokenStream) -> impl Iterator<Item = TokenTree> { t.into_iter().filter(|x| matches!(x, TokenTree::Literal(_))) }
+"""
+NUMBERS = """
+pub enum List { Some(Vec<u32>), None }
+impl List { pub fn iter(&self) -> std::slice::Iter<'_, u32> { match self { List::Some(l) => l.iter(), List::None => [].iter() } } }
+pub fn below(n: u32) -> impl Iterator<Item = u32> + Clone { (0..n).map(|x| x * 2) }
+"""
 MACROS = """
 extern crate proc_macro;
 use proc_macro::TokenStream;
-#[proc_macro] pub fn answer(_: TokenStream) -> TokenStream { "42u32".parse().unwrap() }
+trait Parts { fn doubled(&self) -> impl Iterator<Item = u32> + '_; }
+impl Parts for numbers::List { fn doubled(&self) -> impl Iterator<Item = u32> + '_ { self.iter().enumerate().map(|(i, n)| *n * 2 + i as u32) } }
+fn parts<'a>(l: &'a [u32]) -> impl Iterator<Item = u32> + 'a { let m = numbers::below(7).max(); l.iter().copied().filter(move |x| Some(*x) > m) }
+#[proc_macro] pub fn answer(_: TokenStream) -> TokenStream {
+    let n: u32 = parts(&[1, 42, 3]).sum::<u32>() + numbers::List::Some(vec![0]).doubled().sum::<u32>();
+    tokens::literals(format!("+ {n}u32 -").parse().unwrap()).collect()
+}
 #[proc_macro] pub fn function(_: TokenStream) -> TokenStream { "pub fn from_function() -> u32 { 7 }".parse().unwrap() }
 #[proc_macro_derive(Hidden)] pub fn hidden(_: TokenStream) -> TokenStream {
     "impl Asks { pub fn value() -> u32 { crate0::hidden_value!() } } pub mod late { crate0::hidden_item!{} }".parse().unwrap()
@@ -81,7 +98,11 @@ def compile_it(folder, compiler, name, text, *options):
 
 
 def libraries(folder, compiler):
-    compile_it(folder, compiler, "made", MACROS, "--crate-type", "proc-macro")
+    needed = []
+    for name, text in (("tokens", TOKENS), ("numbers", NUMBERS)):
+        compile_it(folder, compiler, name, text, "--crate-type", "rlib")
+        needed += ["--extern", f"{name}={folder}/lib{name}.rlib"]
+    compile_it(folder, compiler, "made", MACROS, "--crate-type", "proc-macro", *needed)
     ending = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
     made = "made=" + os.path.join(folder, "libmade" + ending)
     for i in range(CRATES):
