@@ -1,6 +1,6 @@
 // lifetimes
 #![allow(warnings)]
-use std::pin::Pin; pub struct S;
-impl S {
-fn a(self: Pin<&S>, f: &S) -> &S { f } } //~ ERROR
+pub struct F<'s> { b: &'s mut u8 }
+impl F<'_> {
+fn new(b: &mut u8) -> Self { F { b } } } //~ ERROR
 fn main() {}

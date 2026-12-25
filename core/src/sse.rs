@@ -10,7 +10,12 @@ pub fn knows(n: &str) -> bool {
     matches!(n, "asm_" | "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn") || TABLE.lines().any(|l| l.strip_prefix(n).is_some_and(|r| r.starts_with(' ')))
 }
 /// Of an instruction of AVX-512 that does the same with each 16 bytes: the name of the one for 16.
-fn by_lanes(n: &str) -> Option<&str> { n.strip_suffix(".512").filter(|n| n.starts_with("x86.pclmulqdq") || n.starts_with("x86.aesni.")) }
+fn by_lanes(n: &str) -> Option<&str> {
+    Some(match n {
+        "x86.avx512.pavg.b.512" => "x86.sse2.pavg.b", "x86.avx512.pavg.w.512" => "x86.sse2.pavg.w", "x86.avx512.pmulh.w.512" => "x86.sse2.pmulh.w", "x86.avx512.pmulhu.w.512" => "x86.sse2.pmulhu.w",
+        _ => return n.strip_suffix(".512").filter(|n| n.starts_with("x86.pclmulqdq") || n.starts_with("x86.aesni.")),
+    })
+}
 /// Kinds of operands and result, level, bytes: all that `name` has for `types`.
 fn rows<'a>(name: &'a str, types: &'a str) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + 'a {
     TABLE.lines().filter(move |l| l.strip_prefix(name).is_some_and(|r| r.starts_with(' '))).flat_map(move |l| {

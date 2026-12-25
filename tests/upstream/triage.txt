@@ -1,0 +1,647 @@
+# Why tests of rustc's tests/ui do not pass, and what is to be done: read and kept up to date by tools/triage.py.
+
+[fix other-error] rejected as in rustc, but the error is another one
+allocator: two-allocators3
+asm: normalize-offsets-for-crlf
+associated-types: assoc-item-constraint-in-return-type associated-types-unsized hr-associated-type-bound-object issue-20005 issue-38821 issue-54108#current remove-invalid-type-bound-suggest-issue-127555
+async-await: issue-86507
+async-await/async-closures: kind-due-to-rpit
+async-await/in-trait: fn-not-async-err
+autoref-autoderef: deref-ambiguity-becomes-nonambiguous
+cfg: cfg_false_no_std-2
+closures: generic-typed-nested-closures-59494 hrtb-closure-in-recursive-enum-type-error
+codegen/normalization-overflow: recursion-issue-92004#current
+coherence: warn-when-cycle-is-error-in-coherence
+compiletest-self-test: compile-flags-last
+conditional-compilation: cfg-arg-invalid-7
+const-generics/generic_const_exprs: feature-attribute-missing-in-dependent-crate-ice
+const-generics/min_const_generics: macro-fail
+consts: dangling-alloc-id-ice different-fn-ptr-binders-during-ctfe#stable issue-miri-1910 mono-reachable-invalid-const normalize-before-const-arg-has-type-goal
+consts/const-eval: issue-85907 ptr_fragments_in_final ptr_fragments_mixed ub-enum-overwrite
+consts/extra-const-ub: detect-extra-ub#with_flag
+coroutine: stalled-coroutine-obligations
+diagnostic_namespace/do_not_recommend: proc-macro-span#current
+dropck: transitive-outlives#bad
+dyn-compatibility: default-param-self-projection
+editions: edition-imports-2015
+enum-discriminant: issue-41394
+env-macro: error-recovery-issue-55897
+errors: remap-path-prefix-diagnostics#not-diag-in-deps remap-path-prefix-diagnostics#with-diag-in-deps
+for-loop-while: break-while-condition
+impl-trait: cross-return-site-inference
+impl-trait/in-trait: dont-project-to-rpitit-with-no-value
+impl-trait/method: broken-deref-chain#current
+imports: issue-55457 issue-59764 point_macro_input
+include-macros: shebang-in-expr-ctxt
+inference: issue-86094-suggest-add-return-to-coerce-ret-ty question-mark-type-inference-in-chain return-block-type-inference-15965
+lifetimes: issue-17728
+lint: lint-missing-doc-crate-flags
+lto: lto-duplicate-symbols
+macros: global-asm issue-42954 macro-adjacent-ident-on-token macro-interpolation not-utf8 stmt-where-expr-expected-in-macro
+match: match-tail-expr-never-type-error
+mismatched_types: issue-26480
+parser/attribute: properly-recover-from-trailing-outer-attribute-in-body-2
+parser/issues: issue-87812-path
+parser/macro: lit-err-in-macro trait-non-item-macros
+parser/recover: recover-pat-range-macro-span-overlap
+pattern: manually-drop-dangling-ref pat-tuple-bad-type rest-pat-semantic-disallowed
+privacy: projections2
+proc-macro: derive-helper-legacy-limits nonfatal-parsing
+repeat-expr: zero_diverging_consts zero_diverging_type_relative_consts zero_infer_diverging_consts
+rust-2018: dyn-trait-compatibility
+rust-2018/uniform-paths: cross-crate reexport-builtin-attr
+simd: simd-lane-limit-err simd-lane-limit-err-npow2
+span: issue-24356
+structs: multi-line-fru-suggestion
+suggestions: issue-97760
+traits: trivial-unsized-projection-in-coherence
+traits/error-reporting: cow-slice-missing-clone-issue-141241#current
+traits/object: canonicalize-fresh-infer-vars-issue-103626
+traits/solver-cycles: cycle-via-builtin-auto-trait-impl
+transmute: diverging-fn-transmute#current
+type-inference: issue-30225
+type/type-check: issue-88577-check-fn-with-more-than-65535-arguments
+typeck: repeat-expr-checks-wf
+unsafe-fields: unsafe-fields-crate
+unsized-locals: unsized-exprs3
+
+[fix trait-bounds] bounds and impls that rustc does not accept
+associated-types: associated-types-coherence-failure normalization-ice-issue-149746
+methods: rigid-alias-bound-is-not-inherent#current
+
+[fix valid-rejected] a program that rustc accepts
+associated-types: issue-71113
+async-await/async-closures: type-name
+coherence: orphan-check-projections-not-covering#classic
+const-generics/generic_const_exprs: cross-crate-2 dependent-crate-no-gce-128525
+const-generics/min_const_generics: macro
+consts/const-eval: ptr_fragments
+consts/extra-const-ub: detect-extra-ub#no_flag
+hygiene: assoc_ty_bindings
+lint: runtime-symbols-no-std
+lint/non-snake-case: non-snake-ffi-issue-31924
+methods: fulfillment-disqualifies-method#current leak-check-disquality#current
+mir: important-higher-ranked-regions issue-107691
+nll/polonius: array-literal-index-oob-2024
+proc-macro: hygiene_example test
+test-attrs: test-type
+traits/next-solver: closure-signature-inference-hr-ambig-alias-naming-self#current
+traits/trait-upcasting: mono-impossible
+type-alias: lack-of-wfcheck
+type-alias-impl-trait: drop-shim-relates-opaque-issue-114375
+
+[fix lint] a lint that does not report here
+cfg: suggest-alternative-name-on-target
+consts: timeout
+consts/const-eval/stable-metric: ctfe-fn-call ctfe-labelled-loop ctfe-recursion
+editions: edition-raw-pointer-method-2015
+impl-trait/in-trait: refine
+imports: ambiguous-panic issue-114682-6 unused
+lifetimes: issue-91763
+lint: extern-C-fnptr-lints-slices issue-111359 unused_parens_follow_ident
+lint/dead-code-pub-in-binary: library-normal
+lint/improper-ctypes: lint-option-nonnull-unsized
+lint/non-snake-case: lint-non-snake-case-crate#staticlib_
+lint/redundant-semicolon: suggest-remove-semi-in-macro-expansion-issue-142143
+lint/rfc-2383-lint-reason: derive-expect-issue-150553
+privacy: unnameable_types
+reachable: expr_return_in_macro
+regions: transitively-redundant-lifetimes
+single-use-lifetime: anonymous_lifetime_in_impl_trait#with-gate
+suggestions: issue-61963
+
+[fix feature-gate] use of an unstable feature that is not reported
+feature-gates: feature-gate-asm_const_ptr feature-gate-function-arg-const-generics feature-gate-native_link_modifiers_as_needed#in_attr feature-gate-rustc-attrs-1 feature-gate-unsafe_fields#without_gate
+internal: internal-unstable-noallow
+macros: macro-attr-feature-gate-cross-crate test-on-crate-root
+offset-of: offset-of-unstable
+parser/recover: recover-assoc-const-constraint
+proc-macro: inner-attr-file-mod
+traits/const-traits: staged-api-user-crate
+unstable-feature-bound: unstable-feature-bound-two-error unstable-feature-cross-crate-require-bound#fail
+
+[fix other-accept] accepted, each for a reason of its own
+attributes: key-value-expansion-scope
+cfg: cfg-eval-derive-invalid-reparse-no-ice
+derives: derive-deadlock
+duplicate: dupe-symbols-8
+include-macros: invalid-utf8-binary-file
+lifetimes: elided-lifetime-in-const-param-type
+lint: pre-expansion-parsing
+never_type/fallback_change: lint-never-type-fallback-flowing-into-unsafe
+
+[fix wrong-result] runs, with another result
+backtrace: dylib-dep
+drop: issue-90752-raw-ptr-shenanigans
+iterators: rangefrom-overflow-2crates
+proc-macro: span-api-tests
+rfcs/rfc-2091-track-caller: track-caller-ffi
+
+[fix inference] types that rustc does not infer, or another mismatch than in rustc
+cast: casts-differing-anon
+coercion/fudge-inference: fn-ret-trait-object-propagated-to-inputs-issue-149379-3#current
+impl-trait/method: method-resolution5-deref-no-constrain#current
+inference: order-dependent-cast-inference
+lint/unused: unused-doc-comments-edge-cases
+never_type/fallback_change: fallback-closure-wrap
+traits: ice-trait-with-default-method-but-no-impl-broken-mir-109869-1 ice-trait-with-default-method-but-no-impl-broken-mir-109869-2
+traits/next-solver/normalization-shadowing: is-global-norm-concrete-alias-to-generic#current
+traits/object: no-incomplete-inference#current
+typeck: bad-index-modulo-higher-ranked-regions return-dyn-type-mismatch return-dyn-type-mismatch-2
+
+[fix huge-types] types and arrays of 2 GiB or more
+codegen: huge-stacks#optimized huge-stacks#unoptimized
+consts: huge-values issue-66342 issue-66397 large_const_alloc promoted_running_out_of_memory_issue-130687 promoted_size_overflow
+debuginfo: debuginfo-type-name-layout-ice-94961-1
+limits: huge-array#full-debuginfo huge-array#no-debuginfo huge-enum#full-debuginfo huge-enum#no-debuginfo huge-struct issue-75158-64
+
+[fix recursion] recursion without an end: limits and cycles
+generics: cyclic-default-type-param-via-alias
+recursion: issue-26548-recursion-via-normalize
+traits: cycle-cache-err-60010
+traits/solver-cycles: 129541-recursive-enum-and-array-impl#current
+
+[fix const-values] values of constants: dangling, overwritten and split pointers, sizes
+consts: dangling-zst-ice-issue-126393 interior-mut-const-via-union issue-79690 slice-index-overflow-issue-130284
+consts/const-eval: issue-65394#stock ub-write-through-immutable
+layout: too-big-no-dce
+statics: extern-static-promotion-rejected mutable_memory_validation
+traits: trivial-const-with-impossible-bounds
+
+[fix names-and-macros] names, imports and macros
+
+[fix new] Not looked at yet.
+
+[later rustc-feature] an unstable feature that rustc itself uses; comes with compiling rustc
+allocator: 159445-unsize-pin-box
+bootstrap: rustc_bootstrap#cheat_multi_crate rustc_bootstrap#cheat_single_crate rustc_bootstrap#force_stable_disallow_additional_flags rustc_bootstrap#force_stable_disallow_unstable_features rustc_bootstrap#invalid_junk rustc_bootstrap#invalid_zero
+consts: different-fn-ptr-binders-during-ctfe#gated issue-94675
+feature-gates: feature-gate-forget-trait
+lint: clashing-extern-fn invalid_value
+lint_helper_namespace: resolve_as_macro#unregistered
+macros/metavar-expressions: dollar-dollar-has-correct-behavior
+never_type/fallback_change: try-block-never-type-fallback
+nll: trait-associated-constant
+on-unimplemented: malformed-diagnostic-filters#lint_deny
+pattern: complexity_limit
+privacy: private-in-public-non-principal-2
+specialization/min_specialization: allow_internal_unstable bad-const-wf-doesnt-specialize
+traits/const-traits: const-supertraits-dyn-compat self-receiver-type-mismatch syntactical-unstable
+traits/vtable: empty-supertrait-with-nonempty-supersupertrait#dump
+try-block: try-block-as-statement
+
+[later borrow-checker] comes with the branches of the borrow checker and of the lifetimes
+any: any_static#old static_method_bound
+associated-type-bounds: cant-see-copy-bound-from-child-rigid#current
+associated-types: associated-types-outlives associated-types-project-from-hrtb-in-fn-body associated-types-subtyping-1
+associated-types/cache: poison-copy-via-projection project-fn-ret-contravariant#krisskross project-fn-ret-contravariant#transmute project-fn-ret-invariant#krisskross project-fn-ret-invariant#oneuse project-fn-ret-invariant#transmute
+async-await: async-borrowck-escaping-closure-error coroutine-auto-trait-span-issue-155880 drop-live-upvar drop-live-upvar-2#may_not_dangle feature-self-return-type issue-67765-async-diagnostic issue-69446-fnmut-capture issue-74497-lifetime-in-opaque spurious-static-bound-issue-115376
+async-await/async-closures: not-lending without-precise-captures-we-are-powerless
+async-await/issues: issue-78938-async-block
+async-await/multiple-lifetimes: ret-ref
+borrowck: assign-op-invariance-lifetime borrowck-borrow-from-temporary borrowck-in-static borrowck-local-borrow-with-panic-outlives-fn borrowck-mutate-in-guard borrowck-thread-local-static-borrow-outlives-fn buffer-reuse-pattern-issue-147694 cannot-return-ref-to-fn-param-in-filter-map cannot-return-ref-to-temporary-format-args closure-call-static-obligation-ice deref-and-mut-borrow-conflict do-not-suggest-adding-move-when-closure-is-already-marked-as-move dont-kill-shallow-borrows-on-child-writes fn-item-check-trait-ref fn-item-check-type-params format-args-temporary-scopes#e2024 implementation-not-general-enough-ice-133252 issue-102209 issue-17545 issue-25793 issue-53432-nested-closure-outlives-borrowed-value issue-58776-borrowck-scans-children issue-95079-missing-move-in-nested-closure mut-borrow-conflict-in-closures-vec opaque-types-patterns-subtyping-ice-104779#current slice-index-bounds-check-invalidation
+borrowck/alias-liveness: closure-static-interface-lifetime-160979#nll escaping-bounds-2 gat-hide-lifetime-for-swap#edition2015 gat-hide-lifetime-for-swap#edition2024 gat-hide-lifetime-for-swap#polonius_alpha gat-hide-lifetime-in-type-arg-for-swap#edition2015 gat-hide-lifetime-in-type-arg-for-swap#edition2024 gat-hide-lifetime-in-type-arg-for-swap#polonius_alpha gat-outlives-env#edition2015 gat-outlives-env#edition2024 gat-outlives-env#polonius_alpha gat-outlives-implied#edition2024 gat-outlives-implied#polonius_alpha marker-trait-blanket-151861#nll name-region projection-hide-one-bound-153215#nll projection-hide-unrelated-bounds-163886#nll rpit-hidden-erased-unsoundness#edition2024 rpit-hide-lifetime-for-swap#edition2024 rpit-hide-lifetime-for-swap#polonius_alpha rpit-hide-lifetime-in-type-arg-for-swap#edition2015 rpit-hide-lifetime-in-type-arg-for-swap#edition2024 rpit-hide-lifetime-in-type-arg-for-swap#polonius_alpha rpit-shorten-through-impl-161038#nll rpit-static-raw-ptr-160979#nll rpitit-hide-lifetime-for-swap#edition2015 rpitit-hide-lifetime-for-swap#edition2024 rpitit-hide-lifetime-for-swap#polonius_alpha
+c-variadic: issue-86053-2 variadic-ffi-4
+cast: ptr-to-ptr-indirect-different-regions ptr-to-trait-obj-different-regions-id-trait#current
+closures: closure-bounds-static-cant-capture-borrowed hrtb-closure-suggest-type-annotation issue-113087 nested-closure-escape-borrow
+closures/2229_closure_analysis/diagnostics/borrowck: borrowck-3 borrowck-4
+closures/2229_closure_analysis/match: partial-move
+closures/closure-expected-type: expect-region-supply-region-2
+closures/deduce-signature: obligation-with-leaking-placeholders#current
+coercion: structural_identity_dependent_reborrows
+collections/btreemap: btreemap_dropck
+const-generics: const-generic-default-wont-borrowck
+const-generics/adt_const_params: check-type-in-mir
+consts: promoted-const-drop qualif-union
+consts/const-eval: promoted_const_fn_fail promoted_const_fn_fail_deny_const_err
+consts/control-flow: interior-mutability
+coroutine: auto-trait-regions check-resume-ty-lifetimes check-resume-ty-lifetimes-2 coroutine-region-requirements coroutine-with-nll dropck dropck-resume gen_block_move issue-113279 issue-48048 pattern-borrow resume-arg-late-bound resume-arg-outlives resume-arg-outlives-2 retain-resume-ref self_referential_gen_block yield-in-args yield-while-local-borrowed
+diagnostic_namespace/do_not_recommend: with_lifetime#current
+dropck: dropck-union
+ergonomic-clones/closure: expect-region immutable-outer-variable multiple-use-variants mutation2 print spawn-thread#edition2018
+error-codes: E0478
+errors: remap-path-prefix-sysroot#with-remap
+field_representing_types: invariant#old
+fn: implied-bounds-unnorm-associated-type implied-bounds-unnorm-associated-type-2 implied-bounds-unnorm-associated-type-4 implied-bounds-unnorm-associated-type-5
+generic-associated-types: collectivity-regression gat-bounds-not-checked-with-right-substitutions issue-74684-1 issue-84931 issue-91139 issue-91883#current issue-92033 must-prove-where-clauses-on-norm#current projection-type-lifetime-mismatch unsatisfied-item-lifetime-bound unsatisfied-outlives-bound
+generic-associated-types/bugs: hrtb-implied-3
+generics: missing-param-but-has-colon-144215
+higher-ranked: forall-implies-static higher-ranked-lifetime-error hrtb-associated-type-leak-check-55731
+higher-ranked/subtype: hr-subtype#free_inv_x_vs_free_inv_y hr-subtype#free_x_vs_free_y
+higher-ranked/trait-bounds: due-to-where-clause hrtb-cache-issue-54302 hrtb-conflate-regions hrtb-identity-fn-borrows hrtb-just-for-static hrtb-perfect-forwarding issue-59311 trivial-does-not-hold
+higher-ranked/trait-bounds/normalize-under-binder: issue-71955#current
+impl-header-lifetime-elision: dyn-trait
+impl-trait: confusing-lifetime-error-issue-79033 does-not-live-long-enough feature-self-return-type unactionable_diagnostic wf-check-hidden-type#current
+impl-trait/in-trait: async-and-ret-ref rpitit-hidden-types-self-implied-wf signature-mismatch#failure
+impl-trait/multiple-lifetimes: error-handling
+impl-trait/precise-capturing: foreign-2021 migration-note
+implied-bounds: assoc-ty-wf-used-to-get-assoc-ty from-trait-impl impl-header-unnormalized-types impl-implied-bounds-compatibility implied-bounds-on-nested-references-plus-variance implied-bounds-on-nested-references-plus-variance-early-bound implied-bounds-on-nested-references-plus-variance-unnormalized implied-bounds-on-trait-hierarchy-1 normalization-placeholder-leak#fail sod_service_chain
+iterators: generator_capture_2#current generator_capture_fail iterator-scope-collect-suggestion-81584
+lifetimes: copy_modulo_regions do-not-suggest-anon-lifetime issue-105507 issue-105675 issue-55796 issue-79187 issue-90600-expected-return-static-indirect iterator-trait-lifetime-error-13058 lifetime-doesnt-live-long-enough re-empty-in-error temporary-lifetime-extension-tuple-ctor unnamed-closure-doesnt-life-long-enough-issue-67634
+lifetimes/lifetime-errors: ex1-return-one-existing-name-early-bound-in-struct ex3-both-anon-regions-2 issue_74400
+lint/unused: mut-used-despite-borrowck-error
+liveness: liveness-move-in-while
+macros: format-args-temporaries-in-write
+match: privately-uninhabited-issue-137999 slice-move-out-error-12567
+mir: field-projection-mutating-context2 issue-67947
+mismatched_types: closure-mismatch#current
+moves: nested-loop-moved-value-wrong-continue
+nll: closure-malformed-projection-input-issue-102800 do-not-ignore-lifetime-bounds-in-copy do-not-ignore-lifetime-bounds-in-copy-proj enum-drop-access ice-106874 issue-21232-partial-init-and-use issue-27282-mutate-before-diverging-arm-1 issue-27282-mutate-before-diverging-arm-2 issue-27282-mutate-before-diverging-arm-3 issue-27868 issue-31567 issue-40510-3 issue-45696-scribble-on-boxed-borrow issue-46036 issue-50716 issue-52113 issue-52534 issue-54302 issue-54302-cases issue-54382-use-span-of-tail-of-block issue-54556-stephaneyfx issue-54779-anon-static-lifetime issue-55401 issue-55511 issue-57265-return-type-wf-check issue-57280-1-flipped issue-57843 issue-58299 issue-95272 issue-98170 issue-98589-closures-relate-named-regions issue-98693 local-outlives-static-via-hrtb match-cfg-fake-edges2 match-guards-partially-borrow maybe-initialized-drop-implicit-fragment-drop maybe-initialized-drop-with-fragment maybe-initialized-drop-with-uninitialized-fragments mir_check_cast_reify mir_check_cast_unsafe_fn missing-universe-cause-issue-114907 return-ref-mut-issue-46557 snocat-regression type-check-pointer-comparisons type-test-universe
+nll/closure-requirements: propagate-multiple-requirements
+nll/polonius: lending-iterator-sanity-checks#nll lending-iterator-sanity-checks#polonius location-insensitive-scopes-issue-117146#nll location-insensitive-scopes-issue-117146#polonius
+nll/relate_tys: opaque-hrtb var-appears-twice
+nll/ty-outlives: projection-implied-bounds projection-where-clause-env-wrong-lifetime ty-param-fn
+nll/user-annotations: adt-brace-enums adt-brace-structs adt-nullary-enums adt-tuple-enums adt-tuple-struct adt-tuple-struct-calls ascribed-type-wf constant-in-expr-inherent-1 constant-in-expr-inherent-2 constant-in-expr-normalize constant-in-expr-trait-item-1 constant-in-expr-trait-item-2 constant-in-expr-trait-item-3 fns inherent-associated-constants issue-54124 issue-55748-pat-types-constrain-bindings issue-57731-ascibed-coupled-types method-call method-ufcs-1 method-ufcs-2 method-ufcs-3 method-ufcs-inherent-1 method-ufcs-inherent-2 method-ufcs-inherent-3 method-ufcs-inherent-4 normalization normalization-default normalization-infer normalization-self pattern_substs_on_brace_enum_variant pattern_substs_on_brace_struct pattern_substs_on_tuple_enum_variant pattern_substs_on_tuple_struct promoted-annotation type_ascription_static_lifetime
+offload: region_borrow
+pattern/bindings-after-at: borrowck-pat-by-move-and-ref-inverse-promotion
+pattern/usefulness: conflicting_bindings
+pin-macro: lifetime_errors_on_promotion_misusage
+regions: account-for-lifetimes-in-closure-suggestion better-blame-constraint-for-outlives-static closure-in-projection-issue-97405 explicit-static-bound-on-trait forall-wf-ref-reflexive multiple-sources-for-outlives-requirement region-borrow-params-issue-29793-big regions-assoc-type-region-bound-in-trait-not-met regions-assoc-type-static-bound-in-trait-not-met regions-bounded-method-type-parameters regions-bounded-method-type-parameters-trait-bound regions-close-object-into-object-1 regions-close-object-into-object-3 regions-close-object-into-object-5 regions-free-region-ordering-incorrect regions-implied-bounds-projection-gap-1 regions-nested-fns-2 regions-ref-in-fn-arg regions-wf-trait-object wf-bound-region-in-local-issue-115175 wf-bound-region-in-local-soundness-issue-148854
+rfcs/rfc-1238-nonparametric-dropck: reject-ex1
+rfcs/rfc-1623-static: rfc1623-2
+rfcs/rfc-2008-non-exhaustive: borrowck-non-exhaustive
+rfcs/rfc-2093-infer-outlives: dont-infer-static regions-enum-not-wf regions-outlives-nominal-type-region regions-outlives-nominal-type-region-rev regions-outlives-nominal-type-type regions-outlives-nominal-type-type-rev regions-struct-not-wf
+rfcs/rfc-2294-if-let-guard: guard-lifetime-1
+self: issue-61882-2
+span: borrowck-ref-into-rvalue destructor-restrictions dropck_misc_variants issue-11925 issue-25199 send-is-not-static-ensures-scoping
+specialization/min_specialization: specialize_with_generalize_lifetimes
+static: static-lifetime-bound
+thread-local: thread-local-borrow-past-function-end
+traits: lifetime-incomplete-prefer-sized-builtin-over-wc#current self-without-lifetime-constraint
+traits/associated_type_bound: check-trait-object-bounds-3
+traits/next-solver/opaques: implied-bounds-cyclic-reasoning#current implied-bounds-leak-hidden-ty#current implied-bounds-leak-hidden-ty-3#current implied-bounds-leak-hidden-ty-rpitit#current
+traits/object: issue-44454-2
+traits/trait-upcasting: type-checking-test-3 type-checking-test-4
+transmutability/references: lifetime-extension#current
+type-alias-impl-trait: different_args_considered_equal3 implied_lifetime_wf_check3#old implied_lifetime_wf_check4_static#old type_of_a_let#current underconstrained_lifetime wf-nested
+typeck: main-termination-lifetime-issue-148421
+unboxed-closures: issue-30906 unboxed-closures-recursive-fn-using-fn-mut
+unsized: return-unsized-from-trait-method
+unsized-locals: unsized-exprs2
+variance: variance-contravariant-self-trait-match variance-covariant-self-trait-match variance-invariant-self-trait-match
+wf: wf-associated-const wf-fn-def-check-sig-1 wf-fn-def-check-sig-2 wf-impl-associated-type-region wf-in-fn-type-static wf-in-obj-type-static wf-in-where-clause-static#current wf-outlives-ty-in-fn-or-trait wf-where-clauses-pre-normalization
+where-clauses: where-for-self-2
+
+[later lifetimes] types that differ only in their lifetimes: higher-ranked fns, outlives, captures; branch lifetimes2
+associated-consts: associated-const-impl-wrong-lifetime
+associated-type-bounds: dedup-normalized-2-higher-ranked#current
+associated-types: associated-types-project-from-hrtb-in-trait-method higher-ranked-projection#bad hr-associated-type-bound-2 issue-62200 mismatched-types-in-trait-impl-65230
+async-await/multiple-lifetimes: ret-impl-trait-one
+borrowck/alias-liveness: rpit-hide-lifetime-for-swap#edition2015
+closures: closure-to-fn-pointer-lifetime-error
+coercion: subtyping-inhibits-deref-coercion
+error-codes: E0227 E0308-2
+generic-associated-types: issue-78113-lifetime-mismatch-dyn-trait-box missing_lifetime_const
+higher-ranked: higher-ranked-lifetime-equality nested-binder-cmp-fn-sig-print
+higher-ranked/leak-check: candidate-from-env-universe-err-project#current
+higher-ranked/subtype: hr-subtype#bound_a_b_ret_a_vs_bound_a_ret_a hr-subtype#bound_a_vs_free_x hr-subtype#bound_inv_a_b_vs_bound_inv_a
+higher-ranked/trait-bounds: hrtb-doesnt-borrow-self-1 hrtb-doesnt-borrow-self-2 hrtb-exists-forall-fn hrtb-higher-ranker-supertraits hrtb-higher-ranker-supertraits-transitive
+impl-trait: defining-use-captured-non-universal-region#infer defining-use-captured-non-universal-region#statik nested-rpit-hrtb-2 region-escape-via-bound
+impl-trait/in-trait: cannot-capture-intersection do-not-imply-from-trait-impl gat-outlives unconstrained-lt
+impl-trait/member-constraints: min-choice-reject-ambiguous nested-impl-trait-fail
+impl-trait/precise-capturing: bad-lifetimes capture-parent-arg rpitit rpitit-captures-more-method-lifetimes rpitit-impl-captures-too-much
+impl-trait/rpit: early_bound#current non-defining-use-lifetimes#current
+implied-bounds: impl-implied-bounds-compatibility-unnormalized issue-100690 overflow
+lifetimes: conflicting-bounds#current elided-lifetime-mismatch-in-self-type explicit-self-lifetime-mismatch implicit-lifetime-in-assoc-type-projection lifetime-mismatch-between-trait-and-impl trait-impl-mismatch-elided-lifetime-issue-65866
+lifetimes/lifetime-errors: iterator-next-extra-named-lifetime trait-method-return-lifetime-mismatch
+lifetimes/mismatched-lifetime-syntaxes-details: macro
+lub-glb: old-lub-glb-hr-eq old-lub-glb-hr-noteq1#leak old-lub-glb-hr-noteq1#noleak old-lub-glb-hr-noteq2#leak old-lub-glb-object
+mir: field-projection-mutating-context
+mismatched_types: hr-projection-mismatch#current issue-75361-mismatched-impl
+nll: normalization-bounds-error
+nll/relate_tys: fn-subtype hr-fn-aaa-as-aba hr-fn-aau-eq-abu placeholder-outlives-existential trait-hrtb universe-violation
+object-lifetime: object-lifetime-default-gat-binding
+regions: higher-ranked-implied issue-101280 regions-fn-subtyping-return-static-fail regions-normalize-in-where-clause-list resolve-re-error-ice
+rfcs/impl-trait: higher-ranked-regions-diag
+static: static-lifetime
+traits: compare-impl-item-conflicting-lifetime-requirements copy-is-not-modulo-regions#not_static eval-caching-error-region impl-of-supertrait-has-wrong-lifetime-parameters matching-lifetimes param-without-lifetime-constraint
+traits/next-solver: find-param-recursion-issue-152716#current lazy-nested-obligations-2#current unsize-goal-mismatch#current
+traits/next-solver/cycles: cycle-requires-resolving-regions#current
+traits/object: elaborated-predicates-unconstrained-late-bound
+traits/trait-upcasting: higher-ranked-upcasting-ub#current
+type: closure-with-wrong-borrows
+
+[later async-size] futures are larger than those of rustc: locals that never live at once do not share a place
+async-await: async-fn-size async-fn-size-moved-locals async-fn-size-uninit-locals
+
+[later decl-macro] feature decl_macro: hygiene of items, also across crates; rustc uses it
+attributes: macro_export_on_decl_macro
+derives: derive-hygiene
+dyn-keyword: dyn-2015-idents-in-decl-macros-unlinted
+hygiene: arguments assoc_item_ctxt cross-crate-define-and-use cross-crate-fields cross-crate-glob-hygiene cross-crate-methods cross-crate-name-collision cross-crate-name-hiding cross-crate-name-hiding-2 cross-crate-variants dollar-crate-modern extern-prelude-from-opaque-fail extern-prelude-from-opaque-fail-2018 fields fields-definition generic_params impl_items intercrate items macro-metavars-legacy stdlib-prelude-from-opaque-early trait_items trait_items-2 traits-in-scope transparent-basic
+imports: local-modularized-tricky-pass-2
+imports/underscore-imports: macro-expanded
+lint/unused: unused-macro-rules-decl unused-macros-decl
+macros: restricted-shadowing-modern
+privacy: effective-visibilities-macro effective-visibilities-macro-2
+rust-2018/uniform-paths: macro-rules
+single-use-lifetime: issue-104440
+test-attrs: decl-macro-test
+
+[later type-alias-impl-trait] feature type_alias_impl_trait; rustc uses it, comes with compiling rustc
+borrowck/alias-liveness: rpit-hidden-erased-unsoundness#edition2015 tait-hidden-erased-unsoundness tait-hidden-erased-unsoundness-2
+const-generics: opaque_types2
+consts: const-promoted-opaque#atomic const-promoted-opaque#unit
+coroutine: layout-error
+generic-associated-types: issue-87258_b issue-88287
+impl-trait: future-no-bound-vars-ice-112347 recursive-type-alias-impl-trait-declaration recursive-type-alias-impl-trait-declaration-too-subtle-2#old two_tait_defining_each_other#current two_tait_defining_each_other2#current two_tait_defining_each_other3#current type-alias-impl-trait-in-fn-body
+impl-trait/multiple-lifetimes: error-handling-2
+impl-trait/precise-capturing: capturing-implicit
+lazy-type-alias-impl-trait: branches#current recursion4
+lint: opaque-ty-ffi-normalization-cycle
+lint/improper-ctypes: lint-73249-3 lint-73249-5 lint-73251-2
+rfcs/type-alias-impl-trait: higher-ranked-regions-gat
+specialization/min_specialization: impl-on-opaque
+traits/next-solver/normalize: typing_env_transition_for_const_pat#old
+traits/next-solver/opaques: no-define-in-wf-check#current
+type-alias-impl-trait: bounds-are-checked bounds-are-checked3 closure_wf_outlives constrain_in_projection#current constrain_inputs_unsound defined-by-user-annotation defined-in-closure-external-lifetime#current different_args_considered_equal2 different_defining_uses_never_type-3 different_lifetimes_defining_uses drop-analysis-on-unconstrained-tait generic-not-strictly-equal#basic generic-not-strictly-equal#member_constraints higher_kinded_params3 in-where-clause infinite-cycle-involving-free-alias issue-104817#specialized lifetime_mismatch#current match-upvar-discriminant-of-opaque method_resolution_trait_method_from_opaque#current missing_lifetime_bound multiple-def-uses-in-one-fn-lifetimes#current nested-in-anon-const nested-tait-inference#current param_mismatch4#current recursive-fn-tait recursive-tait-conflicting-defn recursive-tait-conflicting-defn-2 reveal_local#current self-referential self-referential-2#current self-referential-3 self-referential-4 taint-polymorphization-ice#current type-alias-impl-trait-with-cycle-error-1 type-alias-impl-trait-with-cycle-error-2 type-alias-impl-trait-with-cycle-error-3 unconstrained-impl-param wf-check-fn-def
+
+[later lint-far] a large lint that is off by default
+drop: lint-tail-expr-drop-order lint-tail-expr-drop-order-borrowck tail_expr_drop_order-on-coroutine-unwind
+impl-trait/precise-capturing: overcapture-suggestion-in-macro-issue-139567 overcaptures-2024 overcaptures-2024-machine-applicable redundant redundant-machine-applicable
+lint: lint-qualification
+lint/rfc-2457-non-ascii-idents: lint-confusable-idents lint-mixed-script-confusables lint-uncommon-codepoints
+resolve: unused-qualifications-suggestion
+rust-2018/edition-lint-inter-outlives: edition-lint-infer-outlives edition-lint-infer-outlives-macro edition-lint-infer-outlives-multispan
+
+[later finds-an-end] rustc's search gives up or errs, and ours finds an answer: accepted
+codegen/normalization-overflow: recursion-issue-139659
+coercion/fudge-inference: expectated-input-not-satisfying-fn-bounds-issue-149881#current fn-ret-trait-object-propagated-to-inputs-issue-149379-2#current
+dropck: dropck-only-error dropck-only-error-ambiguity dropck-only-error-async dropck-only-error-gat
+impl-trait/in-trait: false-positive-predicate-entailment-error#current
+imports: issue-114682-3
+layout: layout-type-err-nested-structs-114435
+recursion: infinite-instantiation-via-nested-closures
+sized-hierarchy: overflow#current
+typeck: issue-103899#current issue-116864#current
+where-clauses: higher-ranked-fn-type#quiet
+
+[later corners] rare: flags of --extern, names of other editions, recovery after a syntax error
+editions: edition-raw-pointer-method-2018 nested-macro-rules-edition#e2021
+extern-flag: multiple-opts noprelude
+imports: extern-prelude-extern-crate-fail
+macros: syntax-error-recovery
+
+[later type-defaults] corners of associated type defaults: generic ones, cycles among them, `Self` without a size, bounds of inherent impls
+associated-types: defaults-cyclic-fail-1 defaults-cyclic-fail-2 issue-63593#current issue-63593#next
+generic-associated-types: issue-74824#current issue-74824#next
+wf: wf-inherent-impl-where-clause wf-trait-associated-type-region
+
+[ignore next-solver] asks for the next trait solver by an unstable flag; look again when rustc makes it the default
+abi: invalid-self-parameter-type-56806#next
+any: any_static#next
+associated-type-bounds: cant-see-copy-bound-from-child-rigid#next
+associated-types: associated-types-match-despite-generic issue-54108#next
+async-await: inference_var_self_argument#next
+cast: ptr-to-trait-obj-different-regions-id-trait#next
+closures/deduce-signature: obligation-with-leaking-placeholders#next
+codegen/normalization-overflow: recursion-issue-92004#next
+coercion/fudge-inference: expectated-input-not-satisfying-fn-bounds-issue-149881#next fn-ret-trait-object-propagated-to-inputs-issue-149379-2#next fn-ret-trait-object-propagated-to-inputs-issue-149379-3#next
+coherence: indirect-impl-for-trait-obj-coherence#next orphan-check-projections-not-covering#next
+coherence/dyn-trait-overlap: pr-review-132289-1#next pr-review-132289-2#next size_of-assumes-sized-115435#next
+consts: const_cmp_type_id
+coroutine: delayed-obligations-emit#next
+diagnostic_namespace/do_not_recommend: proc-macro-span#next with_lifetime#next
+error-codes: E0275#next
+field_representing_types: field-projection-overflow-coherence incoherent-impl#next invariant#next offset#next traits#next
+generic-associated-types: issue-91883#next must-prove-where-clauses-on-norm#next
+higher-ranked/leak-check: candidate-from-env-universe-err-project#next constraint-from-nested-projection#next old-solver-only-leak-check-on-ambig#next old-solver-only-leak-check-on-ambig-async-closure#next old-solver-only-leak-check-on-ambig-closure-sig#next
+higher-ranked/trait-bounds: rigid-equate-projections-in-higher-ranked-fn-signature#next
+impl-trait: failed-to-resolve-instance-ice-105488#next recursive-coroutine-indirect#next recursive-ice-101862#next recursive-impl-trait-type-direct#next recursive-in-exhaustiveness#next unsized_coercion2#next unsized_coercion3#next unsized_coercion5#next wf-check-hidden-type#next
+impl-trait/in-trait: false-positive-predicate-entailment-error#next
+impl-trait/method: broken-deref-chain#next method-resolution2#next
+impl-trait/non-defining-uses: ambiguous-ops#next avoid-inference-constraints-from-blanket-2#next deref-constrains-self-ty#next double-wrap-with-defining-use#next multiple-opaques-ok no-rigid-alias unconstrained-hidden-type-issue-146231#next
+impl-trait/rpit: non-defining-use#next
+implied-bounds: gluon_salsa#next
+iterators: generator_capture_2#next
+lazy-type-alias-impl-trait: recursion3#next
+lint/improper-ctypes: async-extern-fn-next-solver-issue-156352 tait-extern-fn-next-solver-issue-156345
+marker_trait_attr: overlap-marker-trait-with-static-lifetime#next overlap-marker-trait-with-underscore-lifetime#next
+methods: fulfillment-disqualifies-method#next leak-check-disquality#next rigid-alias-bound-is-not-inherent#next
+mismatched_types: closure-mismatch#next hr-projection-mismatch#next
+sized-hierarchy: overflow#next
+specialization: source-impl-requires-constraining-predicates-ambig#next spec-influences-inference-issue-36262#next
+specialization/min_specialization: next-solver-region-resolution unexpected-infer-var-ice-102252#next
+stability-attribute: missing-const-stability
+trait-bounds: prefer-builtin-impl-over-where-clause-in-const-pat#next
+traits: closure-capture-overflow-no-query-cycle lifetime-incomplete-prefer-sized-builtin-over-wc#next
+traits/const-traits: call-const-in-conditionally-const const-closure-with-indestructible-indestructible#next cross-crate#stock item-bound-entailment-fails minicore-const-fn-early-bound minicore-deref-fail minicore-drop-fail minicore-drop-without-feature-gate#no minicore-drop-without-feature-gate#yes minicore-fn-fail minicore-works predicate-entailment-fails staged-api
+traits/error-reporting: cow-slice-missing-clone-issue-141241#next
+traits/next-solver: adt-const-param-projection#next assoc-item-own-bound#next assoc-type-static-lifetime-object-bound closure-capture-uninferred-upvars-with-capture closure-signature-inference-hr-ambig-alias-naming-self#next corecursive-trait-solver-issue-162343 coroutine#fail coroutine_query_cycle find-param-recursion-issue-152716#next gat-wf global-param-env-after-norm lazy-nested-obligations-2#next no-dedup-universes supertrait-alias-1 supertrait-static-lifetime-object-bound unsize-overflow unsound-region-obligation
+traits/next-solver/assembly: ambiguity-due-to-uniquification-3#next ambiguity-due-to-uniquification-4#next
+traits/next-solver/coherence: trait_ref_is_knowable-norm-overflow
+traits/next-solver/cycles: fixpoint-rerun-all-cycle-heads provisional-result-done wf-cyclic-projection-bound-hang-151723#next
+traits/next-solver/cycles/coinduction: incompleteness-unstable-result#with
+traits/next-solver/diagnostics: ambiguous-fail overflowing-opaque-incorrectly-unconstrained
+traits/next-solver/normalization-shadowing: is-global-norm-concrete-alias-to-generic#next
+traits/next-solver/normalize: higher-ranked-param-env-normalization-155977 normalize-param-env-1 normalize-param-env-3 old-solver-caching-bug-151069#next two-projection-param-candidates-are-ambiguous typing_env_transition_for_const_pat#next
+traits/next-solver/opaques: different-bound-vars#next dont-ice-replacing-non-rigid-opaque implied-bounds-cyclic-reasoning#next implied-bounds-leak-hidden-ty#next implied-bounds-leak-hidden-ty-3#next implied-bounds-leak-hidden-ty-rpitit#next implied-bounds-opaque-hidden-in-closure-sig#next non-defining-use-hir-typeck recursive-hidden-type-canonicalization report-all-unexpected-hidden-errors
+traits/next-solver/overflow: dont-drop-obligations-on-overflow-2 global-cache recursive-self-normalization-2#next
+traits/normalize: normalize-diverging-alias-in-struct#next pointee-normalize-equate#next
+traits/object: no-incomplete-inference#next
+traits/solver-cycles: 129541-recursive-enum-and-array-impl#next
+traits/trait-upcasting: higher-ranked-upcasting-ub#next
+transmutability/references: lifetime-extension#next reject_lifetime_extension#next
+transmute: diverging-fn-transmute#next
+trivial-bounds: cant-normalize-fully-concrete-const#next
+type-alias: lack-of-wfcheck-generic-const-args#no_gca
+type-alias-impl-trait: defined-in-closure-external-lifetime#next generic-not-strictly-equal#next_basic generic-not-strictly-equal#next_member_constraints impl_trait_for_tait_bound#next multiple-def-uses-in-one-fn-int-infer#next
+type-inference: generalize-subtyped-variables-old#next
+typeck: issue-103899#next issue-116864#next
+unsized: issue-71659#next
+wf: wf-in-where-clause-static#next
+
+[ignore rustc-internals] tests rustc itself: its dumps, its query cycles, attributes of its library, missing MIR
+abi: sysv64-zst
+abi/numbers-arithmetic: x86-64-sysv64-arg-ext#other
+associated-types: issue-85103-layout-debug
+attributes: args-checked doc-crate-level dump_def_parents dump_generics key-value-expansion-on-mac pass-indirectly rustc_skip_during_method_dispatch
+borrowck: borrowck-describe-field-generic-param-owned-box
+c-variadic: pass-by-value-abi#x86_64
+codegen: incorrect-arch-intrinsic incorrect-llvm-intrinsic-signature no-mangle-on-internal-lang-items
+comptime: comptime_impl comptime_method comptime_method_bounds const_comptime not_callable
+const-generics/adt_const_params: byte-string-u8-validation
+consts: const-unstable-intrinsic recursive-const-in-impl rustc-const-stability-require-const stable-precise-live-drops-in-libcore
+consts/const-eval/heap: ptr_made_global_mutated
+consts/min_const_fn: min_const_unsafe_fn_libstd_stability min_const_unsafe_fn_libstd_stability2
+definition-reachable: transitive
+dep-graph: dep-graph-check-attr
+deprecation: staged-deprecation-in-future suggestion
+error-codes: E0152-duplicate-lang-items E0789
+feature-gates: feature-gate-feature-gate unstable-attribute-rejects-already-stable-features
+impl-trait: capture-lifetime-not-in-hir implicit-capture-late variance#e2024 variance#old
+impl-trait/in-trait: variance
+imports: ambiguous-import-visibility-globglob-cycle ambiguous-import-visibility-globglob-reachable
+internal-lints: rustc_pass_by_value_self
+intrinsics: bad-intrinsic-monomorphization-bounds const-eval-select-stability not-overridden
+lang-items: start_lang_item_with_target_feature
+layout: enum-scalar-pair-int-ptr enum-signedness enum-unusual-variants homogeneous-aggr-transparent homogeneous-aggr-zero-sized-c-struct homogeneous-aggr-zero-sized-repr-rust size-of-val-raw-too-big-64#full-debuginfo struct zero-sized-array-union
+lint: internal_features lint-stability lint-stability-2 lint-stability-deprecated lint-stability-fields
+lint/dead-code: lint-dead-code-2 lint-dead-code-2-under-test
+mir: ssa-analysis-regression-50041
+mir-dataflow: inits-1 liveness-enum liveness-projection liveness-ptr uninits-1 uninits-2
+missing: missing-stability
+object-lifetime: object-lifetime-default
+parallel-rustc: default-trait-shadow-cycle-issue-151358
+privacy: effective_visibilities_full_priv effective_visibilities_glob missing-mir-priv-bounds missing-mir-priv-bounds-2 missing-mir-priv-bounds-3
+query-system: query-cycle-printing-issue-151358 query_depth
+resolve: query-cycle-issue-124901
+rfcs/rfc-2091-track-caller: shim-does-not-modify-symbol
+rfcs/rfc-2093-infer-outlives: cross-crate enum explicit-dyn explicit-enum explicit-projection explicit-struct explicit-union nested-enum nested-regions nested-structs nested-union projection reference self-dyn self-structs
+simd: not-out-of-bounds type-generic-monomorphisation-empty type-generic-monomorphisation-oversized
+simd/intrinsic: splat
+specialization/min_specialization: impl_specialization_trait specialize_on_type_error
+splat: splat-mangling#default
+stability-attribute: allow-unstable-reexport ineffective-unstable-reexports ineffective-unstable-reexports-glob ineffective-unstable-reexports-grouped stability-attribute-sanity-3
+symbol-names: impl2
+tool-attributes: duplicate-canonical-symbols duplicate-diagnostic
+traits: issue-83538-tainted-cache-after-cycle issue-85360-eval-obligation-ice project-modulo-regions#with_clause project-modulo-regions#without_clause
+traits/const-traits: variance
+traits/const-traits/partial: no-const-callers
+traits/next-solver/assembly: ambiguity-due-to-uniquification-3#current
+traits/next-solver/cycles: leak-check-coinductive-cycle#current
+traits/normalize: normalize-diverging-alias-in-struct#current
+traits/trait-upcasting: multiple-supertraits-modulo-binder-vtable multiple-supertraits-modulo-normalization-vtable
+traits/vtable: multiple-auto multiple-markers vtable-diamond vtable-dyn-incompatible vtable-multi-level vtable-multiple vtable-vacant
+transmutability/references: reject_lifetime_extension#old
+treat-err-as-bug: span_delayed_bug
+type/pattern_types: non_null
+unstable-feature-bound: unstable-feature-bound-no-effect unstable-feature-exact-symbol#fail unstable-impl-assoc-type#fail unstable-impl-cannot-use-feature#fail unstable_feature_bound_free_fn#fail unstable_feature_bound_incompatible_stability unstable_feature_bound_multi_attr unstable_feature_bound_on_trait#fail
+variance: variance-associated-types variance-object-types variance-regions-direct variance-regions-indirect variance-trait-bounds variance-trait-object-bound variance-types variance-types-bounds
+
+[ignore unstable-feature] needs a feature that neither std nor rustc needs of us
+abi: unsized-args-in-c-abi-issues-94223-115845
+asm: generic_const_simd_vec_len
+async-await/async-closures: call-once-deduction move-is-async-fn
+attributes: reexport-test-harness-entry-point unstable_removed
+backtrace: line-tables-only
+box: into-boxed-slice-fail
+checked-type-aliases: extern-crate-has-checked-type-aliases#locally_unchecked
+closures: cannot-call-unsized-via-ptr-2 capture-unsized-by-move capture-unsized-by-ref
+closures/2229_closure_analysis/migrations: mir_calls_to_shims
+coherence: coherence-doesnt-use-infcx-evaluate coherence-inherited-assoc-ty-cycle-err
+coherence/negative-coherence: generic_const_type_mismatch
+conditional-compilation: cfg_accessible cfg_accessible-bugs cfg_accessible-not_sure#edition2015 cfg_accessible-not_sure#edition2021 cfg_accessible-private cfg_accessible-stuck
+const-generics: const-param-with-additional-obligations
+const-generics/adt_const_params: alias_const_param_ty-2 const_param_ty_impl_bad_field nested_bad_const_param_ty unsized_field-1
+const-generics/associated-const-bindings: issue-93835
+const-generics/min_adt_const_params: const_param_ty-on-adt-without-adt-gate
+consts: const_transmute_type_id const_transmute_type_id2 const_transmute_type_id3 const_transmute_type_id5 const_transmute_type_id6 const_transmute_type_id7 drop-impl-nonconst-drop-field
+consts/const-eval: atomic valid-const
+consts/control-flow: drop-fail#precise drop-fail#stock
+custom_test_frameworks: dynamic full mismatch test-case-on-use-item-129765
+derives/coercepointee: coerce-pointee-bounds-issue-127647
+diagnostic_namespace/on_const: misplaced_attr
+diagnostic_namespace/opaque: duplicate
+feature-gates: feature-gate-f32_from_f16 issue-43106-gating-of-builtin-attrs stable-features
+ffi-attrs: ffi_const
+field_representing_types: incoherent-impl#old offset#old traits#old
+fn: fn-ptr-trait-run
+functions-closures: trivial-clone-closure
+lifetimes: issue-76168-hr-outlives-3
+link-native-libs: link-attr-validation-late
+linkage-attr: linkage1
+lint: enable-unstable-lib-feature lint-forbid-internal-unsafe lint-strict-provenance-fuzzy-casts lint-strict-provenance-lossy-casts lint-strict-provenance-macro-casts register-tool-lint runtime-symbols-unix
+lint/must_not_suspend: allocator boxed dedup mutex ref trait unit
+lint/unused-features: unused-library-features
+lint_helper_namespace: feature_gates registered_invalid resolve_as_macro#registered
+macros: log_syntax-trace_macros-macro-locations trace_macros-format
+mir: mir_coercions
+mir/validate: project-into-simd
+missing: missing-allocator
+panic-runtime: link-to-abort link-to-unwind
+pattern/bindings-after-at: nested-type-ascription-syntactically-invalid
+proc-macro: expand-expr
+reachable: expr_type
+reflection: reflection_methods_in_runtime_code
+resolve: issue-113808-invalid-unused-qualifications-suggestion prelude-order
+sanitizer/cfi: invalid-attr-encoding
+simd: extern-static-zero-length monomorphize-too-long monomorphize-zero-length type-generic-monomorphisation-extern-nonnull-ptr
+specialization: issue-38091-2 specialization-overlap-projection
+specialization/coherence: default-impl-normalization-ambig-2
+splat: splat-255-limit-pass splat-fn-ptr-cast splat-fn-ptr-cast-fail splat-fn-ptr-generic splat-fn-ptr-ptr-tuple splat-fn-ptr-tuple splat-fn-ptr-tuple-const splat-fn-ptr-tuple-fail splat-fn-tuple-generic-fail
+stability-attribute: const-stability-attribute-implies-using-stable const-stability-attribute-implies-using-unstable generics-default-stability generics-default-stability-trait stability-attribute-implies-using-stable stability-attribute-implies-using-unstable
+statics: check-values-constraints nested_thread_local
+test-attrs: custom_test_frameworks_simple
+test-attrs/custom-test-frameworks: issue-107454
+tool-attributes: cfg-register#split_attr_lint cfg-register#tool multiple-registered
+trait-bounds: prefer-builtin-impl-over-where-clause-in-const-pat#current
+traits: unsize-goal-escaping-bounds#current
+traits/const-traits: const-closure-with-indestructible-indestructible#old const-drop-fail-2#precise const-drop-fail-2#stock const-traits-core inherent-impl-stability
+traits/next-solver: adt-const-param-projection#old
+traits/normalize: pointee-normalize-equate#old
+traits/trait-upcasting: multiple_supertrait_upcastable
+type/pattern_types: or_patterns_invalid reverse_range
+typeck: issue-91267
+unboxed-closures: fn-traits-hrtb-coercion unboxed-closure-sugar-default unboxed-closure-sugar-equiv unboxed-closure-sugar-lifetime-elision unboxed-closure-sugar-wrong-number-number-type-parameters
+unsized: issue-71659#current
+unsized-locals: autoderef borrow-after-move by-value-trait-dyn-compatibility-with-default double-move track-caller-vtable-shim unsized-exprs unsized-exprs-rpass unsized-non-place-exprs unsized-parameters
+unstable-feature-bound: unstable-feature-cross-crate-exact-symbol#fail
+wf: closure-trait-ice-in-wfcheck-diagnostics
+
+[ignore form-of-messages] tests how rustc prints: colours, widths, JSON, its pretty printer, legacy symbol names
+argument-suggestions: wrong-highlight-span-extra-arguments-147070
+associated-types: long-type-E0308#short-color long-type-E0308#shortest-color
+attributes/doc_examples: rustc_comptime rustc_dump_clauses rustc_dump_clauses_super_trait rustc_dump_def_parents rustc_dump_def_path rustc_dump_generics rustc_dump_inferred_outlives rustc_dump_item_bounds rustc_dump_layout_backend_repr rustc_dump_layout_homogeneous_aggregate rustc_dump_layout_largest_niche rustc_dump_object_lifetime_defaults rustc_dump_symbol_name rustc_dump_variances rustc_dump_variances_of_opaques rustc_dump_vtable rustc_on_unimplemented_format
+codemap_tests: huge_multispan_highlight#ascii huge_multispan_highlight#unicode
+const-generics/generic_const_exprs: dependence_lint#full function-call
+const-generics/min_const_generics: const-evaluatable-unchecked
+debuginfo: debuginfo-type-name-layout-ice-94961-2
+diagnostic-width: E0271#ascii E0271#unicode
+error-emitter: E0308-clarification highlighting multiline-multipart-suggestion multiline-removal-suggestion unicode-output
+generic-associated-types/parse: in-trait in-trait-impl
+impl-trait/diagnostics: highlight-difference-between-expected-trait-and-found-trait
+json: json-bom-plus-crlf-multifile
+lint: use_suggestion_json
+macros: highlight-symbols-after-fragment-issue-156458 issue-88228
+parser: impl-qpath
+parser/assoc: assoc-oddities-1
+parser/attribute: attr-unquoted-ident
+splat: splat-mangling#legacy splat-mangling#v0
+suggestions: incorrect-variant-literal
+symbol-names: basic#legacy basic#v0 const-generics-demangling#legacy const-generics-demangling#v0 impl1#legacy impl1#v0 issue-60925#legacy issue-60925#v0 issue-75326#legacy issue-75326#v0 trait-objects#v0 types#legacy types#v0
+traits/const-traits: conditionally-const-trait-bound-syntax parse-const-unsafe-trait
+unpretty: ast-const-trait-bound extern-static unsafe-attr
+
+[ignore coroutines] coroutines by hand; those of async and gen are built
+async-await: async-gen-move-suggestion
+coherence: coherence-with-coroutine#specialized
+coroutine: borrowing discriminant issue-88653 resume-arg-size size-moved-locals sized-yield static-move-suggestion type-mismatch-signature-deduction
+impl-trait: recursive-coroutine-indirect#current
+lint/unnecessary-qualification: lint-unnecessary-qualification-issue-121331
+lint/unused: issue-74883-unused-paren-baren-yield
+
+[ignore eii] feature extern_item_impls
+eii: privacy1
+eii/default: call_default#rlib call_default_panics#rlib call_impl#rlib
+eii/linking: codegen_cross_crate track_caller_cross_crate
+eii/static: cross_crate_decl cross_crate_def#rlib default_cross_crate#rlib default_cross_crate_explicit#rlib
+
+[ignore ergonomic-clones] feature ergonomic_clones: `.use` and `use ||`
+ergonomic-clones/async: basic local-type
+ergonomic-clones/closure: basic const-closure dotuse-no-extra-capture-clone fn-once local-type mutation nested once-move-out-on-heap rfc2229-migration spawn-thread#edition2024
+ergonomic-clones/dotuse: basic block parse
+
+[ignore other-target] asks for a panic runtime, a linker or a crate that is not here
+error-codes: E0462
+extern-flag: force-extern no-force-extern redundant-force-extern
+link-native-libs: modifiers-override-4
+link-native-libs/issue-70093: link-directives link-native-libraries#other
+linkage-attr: issue-10755
+panic-runtime: immediate-abort-default-sysroot need-unwind-got-abort transitive-link-a-bunch two-panic-runtimes want-abort-got-unwind want-abort-got-unwind2 want-unwind-got-abort want-unwind-got-abort2
+runtime/on-broken-pipe: child-processes#default not-used
+
+[ignore private-dependencies] public and private dependencies are unstable (--extern priv:)
+extern-flag: public-and-private
+privacy/pub-priv-dep: diamond_deps pub-priv1 reexport_from_priv shared_both_private shared_indirect
+
+[ignore rejected-otherwise] rejected as well, but the error is told of another place or in other words
+generic-associated-types: unknown-lifetime-ice-119827
+impl-trait: failed-to-resolve-instance-ice-105488#old failed-to-resolve-instance-ice-123145
+impl-trait/auto-trait-leakage: auto-trait-leak
+parallel-rustc: nested-type-alias-cycle-issue-129911 variances-cycle-ice-154560
+recursion/recursion_limit: invalid-attribute-105700
+traits: mutual-recursion-issue-75860 subtype-recursion-limit
+traits/next-solver/cycles: wf-cyclic-projection-bound-hang-151723#current
+traits/next-solver/overflow: recursive-self-normalization-2#current
+type-inference: infinite-type-occurs-check

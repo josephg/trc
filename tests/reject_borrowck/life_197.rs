@@ -1,5 +1,5 @@
-// E0310
+// lifetimes
 #![allow(warnings)]
-fn f(x:
-impl Fn()) -> Box<dyn Fn()> { Box::new(x) } //~ ERROR
+fn f<'a>(x: &'a u8, z:
+impl Into<String>) -> &'static u8 { x } //~ ERROR
 fn main() {}

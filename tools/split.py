@@ -33,7 +33,9 @@ def one(x):
         if k: break
     if k != 1 and not used: return f'{f}: no main'
     open(s, 'w', encoding='utf8', errors='surrogateescape', newline='').write(t)
-    open(d + '/user_.rs', 'w').write('fn main() { main::main(); }')
+    # What the library calls unstable is only for those who ask for it.
+    own = ', '.join(sorted(set(re.findall(r'\bunstable\(feature = "(\w+)"', t))))
+    open(d + '/user_.rs', 'w').write((f'#![feature({own})]\n' if own else '') + 'fn main() { main::main(); }')
     r, _, e = run([cc, 'main.rs', '-o', 'whole'] + target + flags, d)
     if r: return f'{f}: whole: {r} {e[:200]}'
     want = run((['wasmtime', 'run', '--dir', '.'] if wasm else []) + ['./whole'], d)

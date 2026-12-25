@@ -202,7 +202,12 @@ impl Maker<'_, '_> {
             };
             if e.k == K::ClosureEnd {
                 let all = s.clos.get(&e.ty).map_or(NONE, |c| c.all);
-                for (of, change) in caught.drain(..) { add(self, all, of, change, false); }
+                for (of, change) in caught.drain(..) {
+                    add(self, all, of, change, false);
+                    // And what the closure makes of it, which it may give back: the others that it captures have nothing to do with that.
+                    let lent = s.clos.get(&e.ty).map_or(&[][..], |c| &c.lent);
+                    for x in lent.iter().filter(|x| self.is_in(x.0, of) || self.is_in(of, x.0)) { add(self, x.1, of, change, false); }
+                }
             } else if let Some((of, to)) = made {
                 let region = s.of[to as usize].as_ref().and_then(|x| x.as_ref()).and_then(|x| x.l.first().copied()).unwrap_or(NONE);
                 if add(self, region, of, self.for_change(to), was) && was { wait.last_mut().unwrap().0 = w.loans.len() as u32 - 1; }
@@ -225,6 +230,7 @@ impl Maker<'_, '_> {
         w.var.resize(self.nodes.len(), NONE);
         w.drop.resize(self.nodes.len(), NONE);
         let mut named = vec![];
+        let mut caught: Vec<u32> = vec![];
         let (drops, gone) = self.drop_points(gr, &w.holds);
         w.drops = drops;
         if !gone.is_empty() {
@@ -239,6 +245,7 @@ impl Maker<'_, '_> {
             if x.what != Do::Note {
                 let root = self.root(x.node);
                 if !w.holds[root as usize] { continue; }
+                if x.clo { caught.push(x.node); }
                 let new = x.node == root && matches!(x.what, Do::Let | Do::Live | Do::Set | Do::Dead);
                 // The value that a pattern takes apart was given to its place before.
                 if x.what == Do::Let && self.nodes[root as usize].el == El::Value { continue; }
@@ -253,15 +260,18 @@ impl Maker<'_, '_> {
                 continue;
             }
             let e = &l[x.node as usize];
+            if e.k == K::Set { if w.holds[e.node as usize] { self.mentioned(s, gr, w, log, e.node, at, true); } continue; }
             named.clear();
             self.names(e, &mut |n| named.push(n));
+            // What a closure captures goes into it where it is made, which is after that has been read.
+            if e.k == K::ClosureEnd { named.append(&mut caught); }
             let to = self.made_in(e);
             for &n in &named {
                 if n == NONE { continue; }
                 let root = self.root(n);
                 if !w.holds[root as usize] { continue; }
                 // It was read before; what borrows from there needs the pointer.
-                if n != to && !matches!(e.k, K::Lend | K::Bind) && self.pointed(n) && self.copied(s, w, log, n, at, false) { continue; }
+                if n != to && !matches!(e.k, K::Lend | K::Bind | K::ClosureEnd) && self.pointed(n) && self.copied(s, w, log, n, at, false) { continue; }
                 let first = w.var[root as usize] == NONE;
                 // The parts of a value come one after the other.
                 self.mentioned(s, gr, w, log, root, at, n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))));
@@ -320,29 +330,37 @@ impl Maker<'_, '_> {
     fn variable(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32) {
         w.var[root as usize] = NONE - 1;
         let ty = self.ty(root);
+        let outer = self.nodes[root as usize].own != gr.id || gr.id != 0 && self.fx.tl.asked.iter().any(|a| a.0 == gr.id && self.root(a.1) == root);
+        let dropped = !outer && w.drops.iter().any(|st| gr.sts[*st as usize].node == root);
         if !s.clos.is_empty() && ty != NONE {
+            let uses = dropped && self.fx.drop_reaches_captured(ty);
             let mut l = vec![];
             self.closures_in(s, ty, &mut l);
             for c in l {
+                if uses { self.dropped_with(w, log, c.all, root, at); }
                 if log.regions[c.all as usize].vars[0] != NONE { continue; }
                 let v = log.vars.len() as u32;
                 log.vars.push(Var { mention: NONE, last_use: 0, declared: at });
                 log.regions[c.all as usize].vars[0] = v;
+                // Those of its parameters and its result are in its type, too.
+                let own = self.fx.tl.asked.iter().filter(|x| x.0 == c.own).map(|x| x.1).chain([c.ret]);
+                for r in own.filter_map(|n| s.of.get(n as usize)?.as_ref()?.as_ref()).flat_map(|x| x.l.iter()) {
+                    if let Some(r) = log.regions.get_mut(*r as usize).filter(|r| r.flags & UNIVERSAL as u32 == 0 && r.vars[0] == NONE) { r.vars[0] = v; }
+                }
                 if at != 0 { log.mention(v, at, true); }
                 w.clos.push((ty, v));
             }
         }
         let Some(Some(x)) = &s.of[root as usize] else { return };
         if x.l.is_empty() { return; }
-        let outer = self.nodes[root as usize].own != gr.id || gr.id != 0 && self.fx.tl.asked.iter().any(|a| a.0 == gr.id && self.root(a.1) == root);
         let param = gr.id == 0 && self.fx.tl.params.iter().any(|p| self.root(p.1) == root);
         let mut to = vec![];
         self.variances(ty, CO, &mut to);
         let v = log.vars.len() as u32;
         w.var[root as usize] = v;
         log.vars.push(Var { mention: NONE, last_use: 0, declared: if outer || param { 0 } else { at } });
-        let reached = if outer || !w.drops.iter().any(|st| gr.sts[*st as usize].node == root) { None } else { self.fx.drop_reaches(ty) };
-        if reached.is_some() {
+        let reached = if dropped { self.fx.drop_reaches(ty) } else { None };
+        if reached.is_some() && w.drop[root as usize] == NONE {
             w.drop[root as usize] = v + 1;
             log.vars.push(Var { mention: NONE, last_use: 0, declared: if param { 0 } else { at } });
         }
@@ -351,9 +369,18 @@ impl Maker<'_, '_> {
             if r.flags & UNIVERSAL as u32 != 0 { continue; }
             if outer { r.flags = (UNIVERSAL | FORWARD) as u32; continue; }
             r.vars[(r.vars[0] != NONE) as usize] = v;
-            if reached.as_ref().is_some_and(|l| l.len() == x.l.len() && l[i]) { r.vars[1] = v + 1; }
+            if reached.as_ref().is_some_and(|l| l.len() == x.l.len() && l[i]) { r.vars[1] = w.drop[root as usize]; }
             r.flags = to.get(i).copied().filter(|v| *v != 0 && x.l.len() == to.len()).unwrap_or(FORWARD | BACKWARD) as u32;
         }
+    }
+    /// The drop of the variable `root` uses the lifetime `all` of what a closure in it has captured.
+    fn dropped_with(&self, w: &mut Writer, log: &mut Log, all: u32, root: u32, at: u32) {
+        let r = &mut log.regions[all as usize].vars[1];
+        if *r == NONE {
+            *r = if w.drop[root as usize] != NONE { w.drop[root as usize] } else { log.vars.len() as u32 };
+            if *r == log.vars.len() as u32 { log.vars.push(Var { mention: NONE, last_use: 0, declared: at }); }
+        }
+        w.drop[root as usize] = *r;
     }
     /// Conflicts, and what ends loans.
     fn conflicts(&mut self, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
@@ -405,6 +432,8 @@ impl Maker<'_, '_> {
         for e in &s.edges {
             if e.long >= s.n || e.short >= s.n || !w.reached[e.long as usize] { continue; }
             let Some(at) = Self::place_of(s, gr, l, w, e, &self.nodes) else { continue };
+            // What a closure gives back is outside of it.
+            if gr.id != 0 && e.why == Why::Return && s.own[e.short as usize] != gr.id && s.own[e.long as usize] == gr.id { log.regions[e.short as usize].flags = (UNIVERSAL | FORWARD) as u32; }
             log.relate(e.long, e.short, at);
             if at == EVERYWHERE { log.always.push((e.long, e.short)); }
         }

@@ -160,6 +160,8 @@ def all_steps(setup, changed):
     steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)} {for_linux}", {}))
     steps.append(("lists", "python3 tools/check.py --faults", {}))
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
+    steps.append(("loans", f"python3 tests/loans.py {compiler}", {}))
+    steps.append(("polonius", f"python3 tests/polonius.py {compiler}", {}))
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     steps.append(("many-crates", f"python3 tests/many_crates.py {compiler}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below library_stands_on_gone no_room", {}))

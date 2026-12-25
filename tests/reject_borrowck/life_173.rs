@@ -1,4 +1,5 @@
-// E0309
+// lifetimes
 #![allow(warnings)]
-fn f<'a, T>(x: &'a u32, t: T) { let z: Option<&'a T> = None; } //~ ERROR
+pub struct S<'a, 'b: 'a>(&'a u8, &'b u8);
+fn f<'a, 'b>(x: &'a u8, y: &'b u8) { let z: Option<S<'a, 'b>> = None; } //~ ERROR
 fn main() {}

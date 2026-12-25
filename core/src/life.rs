@@ -599,6 +599,7 @@ pub fn given(g: &G, f: &Func, i: u32, method: bool) {
     let mut n = 0;
     w.heads(i, |p, _| n += life(p) as usize);
     // For a method rustc only warns. A path in its parameters may have lifetimes that are left out.
+    if method && some && g.mine(i) { g.lint.note(i + 1, crate::lint::l::late_bound_lifetime_arguments, "cannot specify lifetime arguments explicitly if late bound lifetime parameters are present".into()); }
     if n == early || method && (some || !plain) { return; }
     if some { fail(i + 1, "cannot specify lifetime arguments explicitly if late bound lifetime parameters are present"); }
     fail(i, format!("this function takes {early} lifetime arguments but {n} were supplied"));
@@ -744,6 +745,16 @@ impl W<'_> {
         (all, of_self.or(one))
     }
     /// What the signature of `f` writes in different ways: where, and the message.
+    fn hidden(&mut self, f: &Func) -> Vec<u32> {
+        let pe = f.sig + (self.t(f.sig) >> 6);
+        self.module = f.module;
+        self.names.clear();
+        let a = self.back(f.sig);
+        if a != f.sig { self.list(a); }
+        let mut l = self.inputs(f.sig).0;
+        if self.t(pe + 1) == k::ARROW { l.extend(self.places(pe + 2, self.ext(pe + 2, u32::MAX, true))); }
+        l.into_iter().filter(|x| x.way == Way::Hidden).map(|x| x.at).collect()
+    }
     fn mismatched(&mut self, f: &Func) -> Vec<(u32, String)> {
         let pe = f.sig + (self.t(f.sig) >> 6);
         if self.t(pe + 1) != k::ARROW { return vec![]; }
@@ -778,6 +789,18 @@ impl W<'_> {
             Some((at, format!("{what} a lifetime that's {other} elsewhere is confusing")))
         }).collect()
     }
+}
+/// Where a type in the signature of a fn has lifetimes that are not written.
+pub fn hidden(g: &G) -> Vec<u32> {
+    let long = long(g);
+    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &long, ranks: vec![], all: false, asyn: false };
+    let mut l = vec![];
+    for i in g.base.fns as usize..g.fns.len() {
+        let f = &g.fns[i];
+        if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig) & 63 != k::LP { continue; }
+        l.extend(crate::glob::guard(|| w.hidden(f)).unwrap_or_default());
+    }
+    l
 }
 /// The signatures of this crate in which one lifetime is written in different ways.
 pub fn mismatched(g: &G) -> Vec<(u32, String)> {

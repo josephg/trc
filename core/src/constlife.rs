@@ -1,0 +1,146 @@
+//! Lifetimes of the constants of impls and traits, where one is used: `A::<'a>::C`, `<T as Foo<'a>>::C`. Such a constant is read as a fn is that takes nothing but `Self`
+//! and returns the constant.
+use super::{graph::Maker, lifetimes::*, regions::*, trail::K, *};
+use std::rc::Rc;
+
+/// Constant `c` is named by the text from `from` to `to`. `args`: a tuple of what stands for its parameters. `node`: the value; `at`: the place that a pattern compares it with.
+#[derive(Clone, Copy)]
+pub struct Named { pub c: u32, pub from: u32, pub to: u32, pub args: Ty, pub node: u32, pub at: u32 }
+/// `x` of a `Told` that is about `Trail::named`.
+pub const CONSTANT: u8 = 2;
+
+impl Fx<'_> {
+    /// The path from `from` to the cursor names constant `c`, of type `ty`, in an expression, or in a pattern for the place `at`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_constant(&mut self, c: usize, from: u32, args: Ty, ty: Ty, at: u32) {
+        let g = self.g;
+        let k = &g.consts[c];
+        if k.kind != 0 || k.tr == 0 && k.self_ty == NONE { return; }
+        let of = if k.tr == 0 { None } else if k.tr & IMPLF != 0 { Some(g.timpls[(k.tr & !IMPLF) as usize].tr) } else { Some(k.tr - 1) };
+        let lives = of.is_some_and(|t| g.traits[t as usize].lt != 0) || k.self_ty != NONE && self.life_slots(k.self_ty) != 0;
+        if !lives && self.tl_named(from) == 0 { return; }
+        self.tl.flush();
+        let node = self.tl.root(trail::El::Temp, ty);
+        // It is there for ever.
+        self.tl.kept.push(node);
+        self.tl.named.push(Named { c: c as u32, from, to: self.p, args, node, at });
+        let i = self.tl.named.len() as u32 - 1;
+        self.tl.put(K::Told, CONSTANT, from, node, i);
+        if at == NONE && self.life_slots(ty) != 0 { self.tl.made(node, from); }
+    }
+    /// The lifetimes of constant `c`: `Self` is the parameter if it is of an impl.
+    fn known_const(&mut self, c: u32) -> Option<Rc<Sig>> {
+        if let Some(x) = self.tl.known.consts.get(&c) { return x.clone(); }
+        let r = self.read(|fx| fx.read_const(c)).flatten().map(Rc::new);
+        self.tl.known.consts.insert(c, r.clone());
+        r
+    }
+    fn read_const(&mut self, c: u32) -> Option<Sig> {
+        let g = self.g;
+        let k = g.consts[c as usize];
+        if k.tok == 0 || g.tok(k.tok) != k::COLON { return None; }
+        let im = if k.tr != 0 && k.tr & IMPLF == 0 { None } else { Some(g.impl_of_const(c)?) };
+        self.enter_const(&k);
+        self.inbody = false;
+        self.kb = (k.b0, k.nb);
+        let (lt, list, wheres) = match im {
+            Some(i) => { let x = g.impl_at(i); (x.lt, x.lt.max(x.gt & !GC), g.find_where(x.for_tok.max(x.ty_tok))) }
+            None => { let x = &g.traits[k.tr as usize - 1]; (x.lt, x.lt, g.find_where(x.tok)) }
+        };
+        self.start_record(&[lt], im);
+        let mut r = Sig::default();
+        if let Some(i) = im {
+            let p = self.own_header(i)?;
+            self.implied(k.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+            r.params.push(p);
+        }
+        self.p = k.tok + 1;
+        self.marking = true;
+        self.ty_unsized();
+        r.ret = self.recorded();
+        self.read_bounds(&[(list, None), (wheres, None)], &mut r.outlives, &mut r.types, None);
+        r.n = self.number_names();
+        r.names = self.names_read();
+        self.end_record();
+        Some(r)
+    }
+}
+impl G {
+    /// Which impl of this crate is constant `c` in?
+    fn impl_of_const(&self, c: u32) -> Option<usize> {
+        self.impls.slice(0, self.impls.len()).iter().position(|x| self.items(x).iter().any(|i| i.1 == mkdef(d::CONST, c))).map(|i| i + self.base.impls as usize)
+    }
+}
+impl Maker<'_, '_> {
+    /// What a use of a constant asks for, and which lifetimes its value has.
+    pub(super) fn constant(&mut self, s: &mut Lives, here: &Sig, i: u32, tk: u32) {
+        let u = self.fx.tl.named[i as usize];
+        let k = self.g.consts[u.c as usize];
+        let whole = if k.np == 0 { NONE } else { self.full(u.args) };
+        if k.np != 0 && whole == NONE { return s.lost += 1; }
+        let args: Vec<Ty> = if k.np == 0 { vec![] } else { self.g.tuple_of(whole).to_vec() };
+        let Some(sig) = self.fx.known_const(u.c) else { return s.lost += 1 };
+        let own: Vec<u32> = (1..sig.n).map(|_| s.fresh()).collect();
+        let of: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();
+        let parts: Vec<&[u32]> = of.iter().map(|p| &*p.l).collect();
+        for a in &of { if a.l.len() > 1 && self.has_bounds(a.ty) { self.formed(s, a, tk); } }
+        let me = if k.tr != 0 && k.tr & IMPLF == 0 { self.of_trait(s, here, &u, &sig, &own, &of, tk); of.first().cloned() } else { self.asked(s, &sig.params[0], k.self_ty, &own, &parts, &args) };
+        if let Some(me) = me {
+            if let Some(a) = self.self_said(s, here, &u, me.ty) { self.relate(s, &a, &me, INV, tk, Why::Told); }
+            if me.l.len() > 1 && self.has_bounds(me.ty) { self.formed(s, &me, tk); }
+        }
+        let at = |x: u32| if x == STATIC || x >= BOUND { x } else { own[x as usize - 1] };
+        for (a, b) in sig.outlives.iter().filter(|x| x.1 & PERHAPS == 0) { s.edge(at(*a), at(*b), tk, Why::Predicate); }
+        for (t, b) in &sig.types {
+            let i = t.wrapping_sub(t::PARAM0) as usize;
+            if let Some(a) = of.get(i) { self.all_outlive(s, a.ty, &a.l, at(*b), tk, Why::Predicate); }
+        }
+        let Some(value) = self.asked(s, &sig.ret, k.ty, &own, &parts, &args) else { return };
+        for to in [u.node, u.at] { if let Some(b) = self.held(s, to).filter(|b| b.ty == value.ty) { self.relate(s, &value, &b, CO, tk, Why::Told); } }
+    }
+    /// A constant that a trait declares: the lifetimes of the trait that the text says, and what the impl or the bound for these types takes.
+    fn of_trait(&mut self, s: &mut Lives, here: &Sig, u: &Named, sig: &Sig, own: &[u32], of: &[Full], tk: u32) {
+        let tr = self.g.consts[u.c as usize].tr - 1;
+        let names = own_lifes(self.g, self.g.traits[tr as usize].lt);
+        let lifes: Vec<u32> = names.iter().map(|n| sig.names.iter().find(|x| x.0 == *n).map_or(UNKNOWN, |x| own[x.1 as usize - 1])).collect();
+        if let Some(ask) = self.trait_said(here, u) {
+            for (a, b) in ask.lifes.iter().zip(&lifes) { s.edge(*a, *b, tk, Why::Told); s.edge(*b, *a, tk, Why::Told); }
+            for (p, b) in ask.args.iter().zip(of.iter().skip(1)) { if let Some(a) = self.said(p, b.ty) { self.relate(s, &a, b, INV, tk, Why::Told); } }
+        }
+        self.by_ask(s, here, tr, &lifes, of, tk);
+        self.impl_asks(s, tr, of, tk);
+    }
+    /// The `Foo<'a>` of `<T as Foo<'a>>::C`.
+    fn trait_said(&mut self, here: &Sig, u: &Named) -> Option<Ask> {
+        let g = self.g;
+        if g.tok(u.from) != k::LT { return None; }
+        let q = g.skip_ty(u.from + 1);
+        if g.tok(q) == kw(s::AS) { self.fx.known_ask(q + 1, here) } else { None }
+    }
+    /// What the text says of the type `ty` that a constant is of: `<A<'a>>::C`, `A::<'a>::C`.
+    fn self_said(&mut self, s: &mut Lives, here: &Sig, u: &Named, ty: Ty) -> Option<Full> {
+        let g = self.g;
+        if g.tok(u.from) == k::LT { let p = self.fx.known_at(u.from + 1, here, false)?; return self.said(&p, ty); }
+        let list = (u.from + 1..u.to).find(|q| g.tok(*q) == k::LT)?;
+        let o = g.opened(ty);
+        // Not that of an alias.
+        if self.kind_of(ty).is_none_or(|a| g.adts[a as usize].name != g.tok(list - 2) >> 6) { return None; }
+        let (mut lifes, mut types, mut q, mut i) = (vec![], vec![], list + 1, 0);
+        while !matches!(g.tok(q), k::GT | k::SHR) {
+            if g.tok(q) & 63 == k::LIFE {
+                let name = g.tok(q) >> 6;
+                lifes.push(if name == s::STATIC { STATIC } else { here.names.iter().find(|n| n.0 == name).map_or_else(|| s.fresh(), |n| n.1) });
+                q += 1;
+            } else {
+                let p = self.fx.known_at(q, here, false)?;
+                types.extend_from_slice(&self.said(&p, *o.parts.get(i)?)?.l);
+                (q, i) = (g.skip_ty(q), i + 1);
+            }
+            if g.tok(q) == k::COMMA { q += 1; }
+        }
+        while lifes.len() < o.n as usize { lifes.push(s.fresh()); }
+        lifes.extend(types);
+        (lifes.len() as u32 == self.slots(ty)).then(|| Full { ty, l: lifes.into() })
+    }
+}

@@ -151,7 +151,7 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("super_let", SUPERLET, "`super let` is experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, "to use `strict_coherence` on this trait, the `with_negative_coherence` feature must be enabled"), ("dropck_eyepatch", EYEPATCH, "`may_dangle` has unstable semantics and may be removed in the future"), ("marker_trait_attr", MARKER, "marker traits is an experimental feature"), ("cfg_target_has_reliable_f16_f128", RELY, "`cfg(target_has_reliable_f*)` is experimental and subject to change"), ("f16", FF16, "the type `f16` is unstable"), ("f128", FF128, "the type `f128` is unstable"),
     ("type_alias_impl_trait", TAIT, "`impl Trait` in type aliases is unstable"), ("impl_trait_in_assoc_type", ITIAT, "`impl Trait` in associated types is unstable")];
 /// More of them, which nothing else asks for: `G::gate`.
-const GATES: &[(&str, &str)] = &[("intrinsics", "the `rustc_intrinsic` attribute is used to declare intrinsics as function items: it needs `#![feature(intrinsics)]`"), ("auto_traits", "auto traits are experimental and possibly buggy"), ("negative_impls", "negative impls are experimental"), ("internal_syntax", "this syntax is internal"), ("optimize_attribute", "the `optimize` attribute is an experimental feature"),
+const GATES: &[(&str, &str)] = &[("associated_type_defaults", "associated type defaults are unstable"), ("intrinsics", "the `rustc_intrinsic` attribute is used to declare intrinsics as function items: it needs `#![feature(intrinsics)]`"), ("auto_traits", "auto traits are experimental and possibly buggy"), ("negative_impls", "negative impls are experimental"), ("internal_syntax", "this syntax is internal"), ("optimize_attribute", "the `optimize` attribute is an experimental feature"),
     ("cfg_overflow_checks", "`cfg(overflow_checks)` is experimental and subject to change"), ("cfg_ub_checks", "`cfg(ub_checks)` is experimental and subject to change"), ("cfg_contract_checks", "`cfg(contract_checks)` is experimental and subject to change"),
     ("cfg_target_thread_local", "`cfg(target_thread_local)` is experimental and subject to change"), ("cfg_target_has_atomic", "`cfg(target_has_atomic_load_store)` is experimental and subject to change"), ("cfg_sanitize", "`cfg(sanitize)` is experimental and subject to change"),
     ("cfg_version", "`cfg(version)` is experimental and subject to change"), ("cfg_relocation_model", "`cfg(relocation_model)` is experimental and subject to change"), ("cfg_sanitizer_cfi", "`cfg(sanitizer_cfi_*)` is experimental and subject to change"),
@@ -284,7 +284,7 @@ pub fn norm(t: u32) -> u32 { if t & 63 == k::MACID { t - k::MACID + k::IDENT } e
 #[inline]
 pub fn opens(t: u32) -> bool { matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) }
 #[inline]
-fn closes(t: u32) -> bool { matches!(t & 63, k::RP | k::RB | k::RC | k::NTC) }
+pub fn closes(t: u32) -> bool { matches!(t & 63, k::RP | k::RB | k::RC | k::NTC) }
 /// Also `$crate`, which has a symbol of its own per crate.
 pub fn dollar(t: u32) -> bool { t & 63 == k::KW && t >> 6 >= s::NPRE }
 /// Does a path begin with `t`?
@@ -696,16 +696,17 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
 
 impl G {
     /// An `expr` of a program before 2024 is what `expr_2021` is later.
-    fn frag_name(&self, kind: u32) -> &'static str { let k = if kind == fr::EXPR21 && self.crates.last().is_some_and(|c| c.edition.as_str() < "2024") { fr::EXPR } else { kind }; PRE[(s::FR_BLOCK + k) as usize] }
+    pub fn frag_name(&self, kind: u32) -> &'static str { let k = if kind == fr::EXPR21 && self.crates.last().is_some_and(|c| c.edition.as_str() < "2024") { fr::EXPR } else { kind }; PRE[(s::FR_BLOCK + k) as usize] }
     /// The end of the statement at `q`, without its `;`.
     pub fn stmt_end(&self, q: u32) -> u32 { skim(self).stmt(q) }
-    /// The end of the statement at `q`, which is cut out, with its `;`.
+    /// The end of the statement at `q`, which is cut out, with its `;`. Here and in `skip_arm` the block around may end before `end`.
     pub fn skip_stmt(&self, q: u32, end: u32) -> u32 {
         // `union U {..}` and the like.
         if self.tok(q) == kw(s::PUB) || self.tok(q) & 63 == k::IDENT && (self.tok(q + 1) & 63 == k::IDENT || self.tok(q + 1) & 63 == k::KW && self.tok(q + 1) != kw(s::AS)) && !(self.tok(q) == GENI && self.gen_at(q) && !self.gen_fn(q)) { return self.skip_item(q); }
         let e = self.stmt_end(q);
-        if e < end && self.tok(e) == k::SEMI && self.tok(e - 1) != k::SEMI { return e + 1; }
-        if e < end && !matches!(self.tok((q..e).rev().find(|x| self.tok(*x) & 63 != k::NTC).unwrap_or(q)) & 63, k::RC | k::SEMI) { fail(e, "expected `;` or `}`"); }
+        if e >= end || closes(self.tok(e)) { return e; }
+        if self.tok(e) == k::SEMI && self.tok(e - 1) != k::SEMI { return e + 1; }
+        if !matches!(self.tok((q..e).rev().find(|x| self.tok(*x) & 63 != k::NTC).unwrap_or(q)) & 63, k::RC | k::SEMI) { fail(e, "expected `;` or `}`"); }
         e
     }
     /// The end of the variant at `q`, which is cut out, with its comma.
@@ -737,7 +738,7 @@ impl G {
         if x.at_block(q) { e = x.block_like(q); }
         let block = e != q && x.t(e) != k::DOT && x.t(e) != odd::QUEST;
         if !block { e = x.expr(q, false); }
-        if e < end && self.tok(e) == k::COMMA { e + 1 } else if e < end && !block { fail(e, "expected `,` or `}`") } else { e }
+        if e < end && self.tok(e) == k::COMMA { e + 1 } else if e < end && !block && !closes(self.tok(e)) { fail(e, "expected `,` or `}`") } else { e }
     }
 }
 
@@ -1029,7 +1030,12 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         let mut d = Def_ { g, arm: Def_::new_arm(), uses: vec![], open: 0 };
         if !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
             let kind = [("attr", "macro_attr", "attributes"), ("derive", "macro_derive", "derives")].into_iter().find(|x| g.tok(p) & 63 == k::IDENT && g.name(g.tok(p) >> 6) == x.0);
-            fail(p, match kind { None => "expected macro matcher".into(), Some(x) if g.feature(x.1) => format!("unsupported: `macro_rules!` {}", x.2), Some(x) => format!("`macro_rules!` {} are unstable", x.2) });
+            match kind { None => fail(p, "expected macro matcher"), Some(x) if g.feature(x.1) => {} Some(x) => fail(p, format!("`macro_rules!` {} are unstable", x.2)) }
+            // No attribute finds such a rule, so its use is an error. `attr(..) {..} => {..}`
+            p += 1;
+            while p < end && g.tok(p) != k::SEMI { p += if opens(g.tok(p)) { g.tok(p) >> 6 } else { 0 } + 1; }
+            p += 1;
+            continue;
         }
         let e = p + (g.tok(p) >> 6);
         d.matcher(p + 1, e, &mut vec![]);
@@ -1159,7 +1165,8 @@ impl<'g> X<'g> {
         let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
         if new + size > XMAX || size > 1 << 27 { fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space"); }
         let new = new as u32;
-        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); if self.lines { self.came(new + i, q, 1); } }
+        // `sources` as it is: 0 stands for what `side` says, and that of a context is a place with flags, which `source_of` must not follow.
+        for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); if self.lines { unsafe { *self.g.sources.add((new - X0 + i) as usize) = *self.g.sources.add((q - X0) as usize); } } }
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
     }
     /// The `side` word for the token at `s` of the arguments.
@@ -2379,7 +2386,7 @@ impl G {
         p
     }
     /// Where the token at `q` was written if a macro wrote it, or 0. Only with `lines`.
-    pub fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
+    pub fn source_of(&self, q: u32) -> u32 { if q < X0 { return q; } debug_assert!(((q - X0) as usize) < XMAX, "no position: {q:#x}"); match unsafe { *self.sources.add((q - X0) as usize) } { 0 => { let w = self.sidew(q); if w & CTX == 0 { self.source_of(w) } else { 0 } } s => s } }
     /// Where the token at `q` is for debuggers, as rustc's `walk_chain_collapsed` has it: at the outermost call of a macro that is of another crate than the call, or that the compiler has itself;
     /// without such a one where it is written, be that in a macro.
     #[cold]

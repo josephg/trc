@@ -1,6 +1,5 @@
-// E0621
+// lifetimes
 #![allow(warnings)]
-type A<'a> = &'a isize; type B<'a> = Box<A<'a>>; pub struct C<'a> { f: Box<B<'a>> }
-impl<'a> C<'a> {
-fn n(b: Box<B>) -> Self { C { f: b } } } //~ ERROR
+fn f(a: &u8, b: &str, c: Option<u8>) -> Result<&'static u8, &'static str> {     match c {         Some(_) => Ok(a),         _ => Err("x"),     } } //~ ERROR
+fn g(a: &u8, c: bool) -> &'static u8 {     if c {         a     } else {         &3     } }
 fn main() {}
