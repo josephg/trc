@@ -967,8 +967,22 @@ impl Def_<'_> {
             if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && (b & m(&[k::LT, k::SHL, k::PATH]) != 0 || b & m(&[k::LC]) != 0 && a & m(&[k::SEMI, k::LC, k::RC]) == 0 /* no struct literal, unless as a statement */), fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
             if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && matches!(a, START_ONLY | ARROW_ONLY) && b == 1 << k::BANG /* `$m!(..)` is a call, but not where there must be an expression */ { m2 |= UNFIT; }
+            let kind = self.arm.vars[v as usize].kind;
+            if matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::TY | fr::PAT | fr::PATP | fr::BLOCK) && self.names_attribute(i) { m2 |= UNFIT; }
+            // As the field in `$s.$e`; a `...` ends with that token, too.
+            let dots = i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if n > 1 && self.g.tok(s + n - 2) == k::DOT2);
+            if a == 1 << k::DOT && !dots && matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL) { m2 |= UNFIT; }
             self.arm.out[i] = Out::Var(v, m2);
         }
+    }
+    /// Is step `i` where an attribute has its name: right behind `#[`, or behind the condition of a `#[cfg_attr(`?
+    fn names_attribute(&self, i: usize) -> bool {
+        let out = &self.arm.out;
+        let ends = |i: usize, t: u32| matches!(out[i], Out::Run(s, n) if self.g.tok(s + n - 1) == t);
+        let opens = |i: usize, t: u32| matches!(out[i], Out::Open(k, _) if k == t & 63);
+        let hash = |i: usize| ends(i, k::HASH) || ends(i, k::BANG);
+        i > 1 && opens(i - 1, k::LB) && hash(i - 2)
+            || i > 4 && ends(i - 1, k::COMMA) && opens(i - 2, k::LP) && ends(i - 3, tok(k::IDENT, s::CFG_ATTR)) && opens(i - 4, k::LB) && hash(i - 5)
     }
 }
 /// Reads the rules between `q`, their opening bracket, and its partner.
@@ -2208,7 +2222,23 @@ impl G {
             return;
         }
         if q < X0 { return; }
+        let q = self.of_macro(q, &e.msg);
         if let Ok(p) = guard(|| self.text_of(q)) { if p != e.tok { e.at = self.cut(p).map(|c| (c.file, self.offset(p))); } }
+    }
+    /// The token to blame instead of the one at `q` in an expansion, where a macro and its arguments wrote what is wrong together: one of the macro.
+    #[cold]
+    fn of_macro(&self, q: u32, msg: &str) -> u32 {
+        let given = |q: u32| self.sidew(q) & CTX == 0;
+        if msg.starts_with("unexpected end of an item") {
+            let mut p = q - 1;
+            while p > X0 && q - p < 32 && (given(p) || matches!(self.tok(p) & 63, k::NTO | k::NTC)) { p -= 1; }
+            return if given(p) { q } else { p };
+        }
+        // `mod $i;` and `struct $i;` as a whole.
+        if (msg.starts_with("cannot declare a file module") || msg.ends_with("is defined multiple times")) && given(q) && self.tok(q - 1) & 63 == k::KW && !given(q - 1) { return q - 1; }
+        // `$s::V`, a value.
+        if msg.starts_with("mismatched types") && given(q) && self.tok(q + 1) == k::PATH && !given(q + 1) { return q + 1; }
+        q
     }
     /// Where character `n` of the value of the string literal `q` is in the source.
     #[cold]

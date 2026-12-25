@@ -1,0 +1,6 @@
+// The closure takes the variable, but does not change it.
+#![deny(unused_mut)]
+fn main() {
+    let mut x = 1; //~ ERROR variable does not need to be mutable
+    (move || println!("{x}"))();
+}
