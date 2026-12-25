@@ -4,7 +4,7 @@ What closures and `async` blocks capture of references to types that may have no
 `T: ?Sized`, as fns, as methods that a trait gives (`T` is `Self`) and with an associated type for `T`. Each takes references to
 `T` in some shape (alone, `&mut`, in tuples, structs, arrays, options, behind another reference, in a box), and makes a closure,
 an iterator or a future that uses them, which it calls or gives back: as `impl Trait`, in a box, in a struct. `main` calls them
-with sized types, `str`, slices, `dyn` and structs that end in these, writes over the stack, and only then uses what it got.
+with sized types, `str`, slices, `dyn` and structs that end in these, writes over the stack, and only then uses what it got. Some values say when they are dropped.
 
 Fns that rustc rejects are taken out. What is left runs with rustc and with COMPILER, and must say the same."""
 import argparse
@@ -24,6 +24,9 @@ pub trait Say { fn say(&self) -> u64; fn poke(&mut self, n: u64); }
 impl Say for u8 { fn say(&self) -> u64 { *self as u64 + 100 } fn poke(&mut self, n: u64) { *self = self.wrapping_add(n as u8); } }
 impl Say for u32 { fn say(&self) -> u64 { *self as u64 + 200 } fn poke(&mut self, n: u64) { *self = self.wrapping_mul(3).wrapping_add(n as u32); } }
 impl Say for (u8, u64) { fn say(&self) -> u64 { self.0 as u64 ^ self.1 << 3 } fn poke(&mut self, n: u64) { self.0 ^= n as u8; self.1 = self.1.wrapping_add(n) & 0xffff; } }
+pub struct D(u8);
+impl Drop for D { fn drop(&mut self) { print!("d{} ", self.0); } }
+impl Say for D { fn say(&self) -> u64 { self.0 as u64 + 300 } fn poke(&mut self, n: u64) { self.0 = self.0.wrapping_add(n as u8); } }
 impl Say for () { fn say(&self) -> u64 { 77 } fn poke(&mut self, _: u64) {} }
 impl Say for String { fn say(&self) -> u64 { self[..].say() } fn poke(&mut self, n: u64) { self.push((n % 26) as u8 as char); } }
 impl Say for str { fn say(&self) -> u64 { self.as_bytes().say() } fn poke(&mut self, n: u64) { if n % 2 == 0 { self.make_ascii_uppercase() } else { self.make_ascii_lowercase() } } }
@@ -48,11 +51,13 @@ fn run<F: Future>(f: F) -> F::Output { let mut f = Box::pin(f); clobber(9); loop
 TYPES = [
     ("u8", "{n}u8", False), ("u32", "{n}u32", False), ("(u8, u64)", "({n}u8, {n}u64)", False), ("()", "()", False),
     ("String", 'String::from("s{n}")', False), ("[u32; 3]", "[{n}u32, 1, 2]", False), ("S<u32>", "S {{ hd: 1, tl: {n}u32 }}", False),
+    ("D", "D({n})", False),
     ("str", 'String::from("abc{n}")', True), ("[u8]", "[{n}u8, 2, 3]", False), ("[u32]", "[{n}u32, 5]", False),
     ("[String]", '[String::from("x{n}")]', False), ("dyn Say", "{n}u32", False), ("dyn Say", "({n}u8, 7u64)", False),
     ("S<[u32]>", "S {{ hd: 3, tl: [{n}u32, 1] }}", False), ("S<dyn Say>", "S {{ hd: 3, tl: {n}u8 }}", False),
+    ("[D]", "[D({n}), D(20)]", False), ("dyn Say", "D({n})", False), ("S<dyn Say>", "S {{ hd: 1, tl: D({n}) }}", False),
 ]
-SIZED = 7
+SIZED = 8
 
 
 class Shape:

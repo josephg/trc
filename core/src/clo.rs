@@ -1239,6 +1239,14 @@ impl Fx<'_> {
             // A reference to all that one points to is a copy of that one. So is one to what a box holds, if that has a length or a vtable: these are only in the box.
             if !it.val && it.at.size == INF && (bx == NONE || self.is_fat(t) || self.may_fat(t)) { *it = Item { at: Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }, val: true, reborrow: true, bx, ..*it }; }
         }
+        // Both readings of a body need the same order, and note such pointers at different times: that of the places.
+        if items.iter().any(|it| self.may_fat(self.sh(it.at.ty))) {
+            let way = |it: &Item| { let mut l = vec![(it.at.off, 0)]; let mut n = nodes[it.at.node as usize]; while n.par != NONE { l.push((n.off, match n.step { Step::Field(i, _) => i + 1, _ => 0 })); n = nodes[n.par as usize]; } l.reverse(); l };
+            let mut l: Vec<usize> = (0..items.len()).collect();
+            l.sort_by_key(|&i| (vars.iter().position(|v| *v == items[i].var), way(&items[i])));
+            for o in &mut of { if let Some(k) = l.iter().position(|x| *x as u32 == *o) { *o = k as u32; } }
+            items = l.iter().map(|&i| items[i]).collect();
+        }
         let mut own: Vec<u32> = if self.dr { items.iter().map(|it| self.path_near(&im, &lm, &nodes, it)).collect() } else { vec![] };
         let mut ways: Vec<Vec<(u32, Ty)>> = own.iter().map(|q| { let mut l = self.chain(*q); if let Some(i) = l.iter().position(|x| x.0 == drops::CONTENT) { l.truncate(i); } l }).collect();
         for (q, it) in own.iter_mut().zip(&items) { if !it.val || it.bx != NONE || *q != self.path_for(&im, &lm, it.at) { *q = NONE; } }
