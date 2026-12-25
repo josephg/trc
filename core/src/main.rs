@@ -1923,6 +1923,9 @@ impl G {
         false
     }
 }
+/// `Fx::denied`, by impls that ask for no lifetime: whether `impl<'a, T: 'a> !Tr for &'a T` is for all `&T` is not known.
+#[cold]
+fn denied_for_all(g: &'static G, fx: &mut fx::Fx, a: &TImpl, b: &TImpl) -> bool { fx.denied(a, b) && !(g.base.timpls as usize..g.timpls.len()).any(|i| g.timpls[i].neg && g.head_lifes(g.timpls[i].tok) & 4 != 0) }
 fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
     let spec = g.feat(mac::SPECIAL);
@@ -1948,7 +1951,7 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             g.lint.note(at, lint::l::coherence_leak_check, told());
             return;
         }
-        fail(at, told()); } else if g.traits[a.tr as usize].spec & 4 == 0 && fx.near(&a, &b) {
+        fail(at, told()); } else if g.traits[a.tr as usize].spec & 4 == 0 && fx.near(&a, &b) && !denied_for_all(g, fx, &a, &b) {
             // rustc only warns: types that bind other lifetimes are different ones.
             let l = &g.timpls[i.max(j)];
             g.lint.note(l.tok, lint::l::coherence_leak_check, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &l.args)[0])));
