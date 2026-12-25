@@ -802,8 +802,10 @@ impl Fx<'_> {
         if o.open && t & LOCAL == 0 && matches!(self.g.tys[(t & BASE) as usize], Tk::Proj(..)) {
             // Outside of bodies it would be left as it stands.
             let (inbody, waiting) = (std::mem::replace(&mut self.inbody, true), self.pending.len());
-            let u = guard(|| self.nz(t)).map_or(t, |u| self.norm(u, false));
-            self.inbody = inbody;
+            // Mostly its bound is one of another fn, and cannot be proved here: that is no error, which would cost much to throw and to catch.
+            let missed = std::mem::replace(&mut self.missed, 1);
+            let u = guard(|| self.nz(t)).ok().filter(|_| self.missed == 1).map_or(t, |u| self.norm(u, false));
+            (self.inbody, self.missed) = (inbody, missed);
             self.pending.truncate(waiting);
             if u != t && u & LOCAL == 0 && !self.opened(u).open {
                 let (mut l, mut tys) = (vec![], vec![]);
