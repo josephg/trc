@@ -679,6 +679,7 @@ impl Image {
         let made = g.mac.made.get_mut();
         made.reserve(halves.iter().map(|h| h.0.len() + h.1.len()).sum::<usize>() + 64);
         for l in halves.iter().map(|h| h.0).chain(halves.iter().map(|h| h.1)) { made.extend(l.iter().map(|x| (x[0].0, x[0].1, x[1].0))); }
+        debug_assert!(made.is_sorted(), "each program would sort these again");
         for m in row {
             let i = &m.info;
             exports.extend(i.exports);
