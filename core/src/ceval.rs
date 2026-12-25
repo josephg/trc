@@ -245,7 +245,12 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             if !fat && g.thin_end(to).is_some() { fail(tk, NO_OFFSET); }
             let to_ob = g.ob(x as usize);
             // A static may not have its value yet, and is checked for itself.
-            if to_ob.own != NONE || loose { continue; }
+            if to_ob.own != NONE {
+                let c = &g.consts[to_ob.own as usize];
+                if !loose && c.import == 0 && c.np == 0 && c.ty != NONE && at as u128 + size > g.layout(c.ty).size as u128 { bad("a dangling reference (going beyond the bounds of its allocation)"); }
+                continue;
+            }
+            if loose { continue; }
             if at as u128 + size > to_ob.bytes.len() as u128 { bad("a dangling reference (going beyond the bounds of its allocation)"); }
             if at % align.max(1) != 0 { bad("an unaligned reference"); }
             if size == 0 { todo.push((to, &none, 0, false, n)); } else if seen.insert((x, at, to, n)) { todo.push((to, to_ob, at, false, n)); }

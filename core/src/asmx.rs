@@ -171,10 +171,13 @@ impl Fx<'_> {
         if has(PURE) && !has(NOMEM | READONLY) { fail(tk, "the `pure` option must be combined with either `nomem` or `readonly`"); }
         if has(PURE) && !ops.iter().any(|o| o.to.is_some()) { fail(tk, "asm with the `pure` option must have at least one output"); }
         if has(NORETURN) && ops.iter().any(|o| o.to.is_some()) { fail(tk, "asm outputs are not allowed with the `noreturn` option"); }
-        if has(UNWIND) || has(ATT) { fail(tk, format!("unsupported: `{}` in `asm!`", if has(ATT) { "att_syntax" } else { "may_unwind" })); }
+        if has(UNWIND) { fail(tk, "unsupported: `may_unwind` in `asm!`"); }
         if abi && ops.iter().any(|o| o.out && o.reg.is_none()) { fail(tk, "asm with `clobber_abi` must specify explicit registers for outputs"); }
         self.asm_registers(&mut ops);
-        let text = if has(RAW) { text } else { self.asm_text(tk, &text, &mut ops) };
+        let att = has(ATT) && t.arch == crate::target::Arch::X64;
+        let text = if global { self.asm_labels(text, &mut ops) } else { text };
+        let text = if has(RAW) { text } else { self.asm_text(tk, &text, &mut ops, att) };
+        let text = if att { crate::asm::from_att(t, &text).unwrap_or_else(|m| fail(tk, if m.starts_with("unsupported") { m } else { format!("in `asm!`: {m}") })) } else { text };
         if let Some(o) = ops.iter().find(|o| !o.used && !o.named) { fail(o.tk, if o.name.is_some() { "named argument never used" } else { "argument never used" }); }
         if self.dead { return if has(NORETURN) { Self::never() } else { Self::unit() }; }
         let later: Vec<Ref> = { let mut l: Vec<_> = ops.iter().filter_map(|o| o.later.filter(|_| o.used)).collect(); l.sort_by_key(|l| l.1); l.iter().map(|l| l.0).collect() };
@@ -205,6 +208,23 @@ impl Fx<'_> {
         Self::unit()
     }
     /// Is what starts at `q` a string, or a macro that gives one?
+    /// The text of a `global_asm!`: `{0}:` where `.globl {0}` is and `sym` names a declaration becomes a label with that name. The code begins with what this fn stands for.
+    #[cold]
+    fn asm_labels(&self, mut text: String, ops: &mut [Op]) -> String {
+        let g = self.g;
+        let mac = if g.target.os == "macos" { "_" } else { "" };
+        for n in crate::asm::globals(&text) {
+            let Some(s) = n.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else { continue };
+            let i = if s.is_empty() { Some(0) } else { s.parse().ok().or_else(|| ops.iter().position(|o| o.name.is_some_and(|x| g.name(x) == s))) };
+            let Some((o, r)) = i.and_then(|i: usize| ops.get_mut(i)).and_then(|o| { let r = o.later?.0; Some((o, r)) }) else { continue };
+            let Some(f) = self.b.insts.get(ri(r)).filter(|k| rk(r) == TMP && k.op == op::FNADDR).and_then(|k| match g.tys[(k.b & BASE) as usize] { Tk::FnDef(f, _) => Some(f), _ => None }) else { continue };
+            let name = format!("{mac}{}", g.link_name(&g.fns[f as usize]));
+            o.used = true;
+            text = text.lines().map(|l| if l.trim_start().starts_with(".glob") { l.replace(&n, &name) } else { l.replace(&format!("{n}:"), &format!("{name}:")) }).collect::<Vec<_>>().join("\n");
+        }
+        if !g.exports.lock().unwrap().iter().any(|x| x.0 == self.cur) { return text; }
+        crate::asm::entered(g.target, &text, &format!("{mac}{}", g.export_name(self.cur)))
+    }
     /// The token behind the attributes at the cursor, which can only be `cfg`.
     #[cold]
     fn behind_attrs(&self) -> u32 {
@@ -293,7 +313,7 @@ impl Fx<'_> {
         }
     }
     /// Puts the operands into the text.
-    fn asm_text(&self, tk: u32, text: &str, ops: &mut [Op]) -> String {
+    fn asm_text(&self, tk: u32, text: &str, ops: &mut [Op], att: bool) -> String {
         let bad = |m: &str| -> ! { fail(tk, format!("invalid asm template string: {m}")) };
         let (mut out, mut next) = (String::new(), 0);
         let mut l = text.chars().peekable();
@@ -315,7 +335,7 @@ impl Fx<'_> {
             if let Some((_, n)) = ops[i].later { if m.is_some() { bad("asm template modifiers are not allowed for `const` and `sym` arguments"); } out += &crate::asm::mark(n); continue; }
             if let Some(v) = ops[i].val { if m.is_some() { bad("asm template modifiers are not allowed for `const` arguments"); } out += &v.to_string(); continue; }
             if m.is_some_and(|m| m.chars().count() != 1) { bad("asm template modifier must be a single character"); }
-            match crate::asm::regname(self.g.target, ops[i].class, ops[i].reg.unwrap(), m.and_then(|m| m.chars().next())) { Ok(s) => out += &s, Err(m) => bad(&m) }
+            match crate::asm::regname(self.g.target, ops[i].class, ops[i].reg.unwrap(), m.and_then(|m| m.chars().next())) { Ok(s) => { if att { out.push('%'); } out += &s; } Err(m) => bad(&m) }
         }
         out
     }

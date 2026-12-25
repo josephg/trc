@@ -134,7 +134,7 @@ macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
 macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
 macro_rules! __asm { ($($t:tt)*) => { builtin # asm($($t)*) } }
 macro_rules! __naked_asm { ($($t:tt)*) => { builtin # naked_asm($($t)*) } }
-macro_rules! __global_asm { ($($t:tt)*) => { const _: () = { fn global_asm_() { builtin # global_asm($($t)*) } }; } }
+macro_rules! __global_asm { ($($t:tt)*) => { const _: () = { #[rustc_global_asm] extern "C" fn global_asm_() { builtin # global_asm($($t)*) } }; } }
 macro_rules! pattern_type { ($($t:tt)*) => { ~8 ($($t)*) } }
 "#;
 
@@ -705,6 +705,8 @@ impl G {
     /// The end of the pattern at `q`, without alternatives.
     pub fn skip_pat(&self, q: u32) -> u32 { skim(self).pat(q, false) }
     pub fn skip_expr(&self, q: u32) -> u32 { skim(self).expr(q, false) }
+    /// The next token, or the one behind the brackets that open at `q`.
+    pub fn behind_tree(&self, q: u32) -> u32 { q + if opens(self.tok(q)) { self.tok(q) >> 6 } else { 0 } + 1 }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
         let mut x = skim(self);
@@ -980,7 +982,7 @@ impl Def_<'_> {
             self.arm.out[i] = Out::Var(v, m2);
         }
     }
-    /// Is step `i` where an attribute has its name: right behind `#[`, or behind the condition of a `#[cfg_attr(`?
+    /// Is step `i` where an attribute has its name (which may be a `ty` that is a path): right behind `#[`, or behind the condition of a `#[cfg_attr(`?
     fn names_attribute(&self, i: usize) -> bool {
         let out = &self.arm.out;
         let ends = |i: usize, t: u32| matches!(out[i], Out::Run(s, n) if self.g.tok(s + n - 1) == t);
@@ -2490,7 +2492,7 @@ impl G {
             };
             near
         } else {
-            let near = last.iter().filter(|x| same && q >= x.0 && q - x.0 < 64 && x.0 >= c.base).max_by_key(|x| x.0);
+            let near = last.iter().filter(|x| x.2.0 != 0 && q >= x.0 && q - x.0 < 64 && x.0 >= c.base).max_by_key(|x| x.0);
             let (n, s) = match near {
                 Some(x) => { l = x.2; (q - x.0, x.1) }
                 None if c.n >> 26 != 0 => return self.line(c.file, self.offset(q)),
@@ -2718,7 +2720,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
     for i in 0..g.imports.len() {
         let im = &g.imports[i];
         let (sym, tk) = (im.sym, im.tok);
-        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && im.up != 0 { continue; }
+        if im.flags & GLOB != 0 || im.name == s::UNDERSCORE || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && im.up != 0 { continue; }
         let (mut v, mut new) = (0, false);
         let x = if im.up == 0 {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);

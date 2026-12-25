@@ -1,0 +1,1 @@
+mod a { pub trait T { fn x(&self) {} } impl T for u8 {} } mod b { pub trait T { fn y(&self) {} } impl T for u8 {} } mod c { pub use crate::a::*; pub use crate::b::*; } use c::*; fn main() { 1u8.y(); }

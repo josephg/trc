@@ -233,6 +233,13 @@ impl Emit for Cg<Arm64> {
         self.addi(t, n, off as i64);
         self.w(base | 1 << 24 | r | t << 5);
     }
+    fn wide(&mut self, store: bool, _lg: u8, v: u32, n: u32, off: i32) {
+        let base = 0x3c800000 | (!store as u32) << 22 | v;
+        if off >= 0 && off & 15 == 0 && off >> 4 < 4096 { return self.w(base | 1 << 24 | n << 5 | (off as u32 >> 4) << 10); }
+        if (-256..256).contains(&off) { return self.w(base | n << 5 | (off as u32 & 511) << 12); }
+        self.addi(X8, n, off as i64);
+        self.w(base | 1 << 24 | X8 << 5);
+    }
     fn objaddr(&mut self, r: u32, o: u32) { self.codeaddr(r, ROBJ | o); }
     fn codeaddr(&mut self, r: u32, target: u32) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.w(0x90000000 | r); self.w(0x91000000 | r | r << 5); }
     // The loader has put a fn into the descriptor of the static, which gets it in x0 and gives the address there. It changes x16, x17 and x30 besides.

@@ -131,9 +131,11 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         return attr(g, p + 2, p + 1 + (g.tok(p + 1) >> 6), r);
     }
     let first = p + (t == k::PATH) as u32;
-    if g.tok(first) & 63 != k::IDENT && !(g.tok(first) & 63 == k::KW && g.tok(p + 1) == k::PATH && matches!(g.tok(first) >> 6, s::CRATE | s::SELF | s::SUPER)) { fail(first, "expected identifier"); }
+    if g.tok(first) & 63 != k::IDENT && !(g.tok(first) & 63 == k::KW && g.tok(p + 1) == k::PATH && (matches!(g.tok(first) >> 6, s::CRATE | s::SELF | s::SUPER) || crate::pm::is_crate(g, g.tok(first)))) { fail(first, "expected identifier"); }
     let n = g.name(g.tok(first) >> 6);
     if first != p || g.tok(p + 1) == k::PATH {
+        let mut q = first;
+        while g.tok(q + 1) == k::PATH { q += 2; if !matches!(g.tok(q) & 63, k::IDENT | k::KW) { fail(q, "expected identifier"); } }
         if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { if n == "diagnostic" && g.tok(p + 2) & 63 == k::IDENT { crate::attrform::literal(g, p + 2, end); } return; }
         if n == "lint" || registered(g, g.tok(first)) { return g.needs(p, crate::mac::TOOL); }
         // `core::prelude::v1::derive`: as if it were there without the path.
@@ -245,6 +247,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
         "panic_handler" | "rustc_std_internal_symbol" if lib => *r |= SYMBOL,
+        // Ours, see `Collect::global_asm`.
+        "rustc_global_asm" => *r |= SYMBOL,
         "panic_handler" => {
             placed(g, p, end, FNS);
             *r |= SYMBOL; mark(g, p, end);
@@ -684,6 +688,11 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
 }
 /// `#[link(name = "..")]`: see `link::natives`. `wasm_import_module` matters on wasm only, see `import_module`.
 fn link(g: &G, p: u32, end: u32) {
+    // Many old crates have this one, which does nothing.
+    if g.tok(p + 1) == k::EQ && str_bytes(g.lit(value(g, p, end)), 0)[..] == *b"dl" {
+        if !g.own(p) { return; }
+        fail(p, "valid forms for the attribute are `#[link(name = \"...\")]` and those with more arguments");
+    }
     if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `link` attribute input"); }
     let (mut q, mut name, mut wasm, mut kind, mut on) = (p + 2, None, false, 0, true);
     while q < end - 1 {
@@ -949,10 +958,25 @@ impl G {
     }
     /// Is this std for wasm, all of whose declarations are connected in the image: it has its libc, which is always the same?
     fn joined(&self) -> bool { self.all_of_std() && self.target.arch == crate::target::Arch::Wasm32 }
+    /// Is there more than lifetimes in the generics that begin at `p`, if that is not 0?
+    #[cold]
+    fn takes_types(&self, mut p: u32) -> bool {
+        if p == 0 { return false; }
+        loop {
+            p += 1;
+            while self.tok(p) == k::HASH { p += 2 + (self.tok(p + 1) >> 6); }
+            if self.tok(p) & 63 != k::LIFE { return self.tok(p) != k::GT; }
+            while !matches!(self.tok(p), k::COMMA | k::GT) { p += 1; }
+            if self.tok(p) == k::GT { return false; }
+        }
+    }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
     /// Returns whether there may be some.
     pub fn connect(&self) -> bool {
-        let l = self.exports.lock().unwrap();
+        let mut l = self.exports.lock().unwrap();
+        // Each crate hears of its own.
+        let generic = |x: &(u32, u32)| x.0 & OWN == 0 && { let f = &self.fns[x.0 as usize]; f.igt | f.gt != 0 && x.0 >= self.base.fns && (self.takes_types(f.igt & !GC) || self.takes_types(f.gt & !GC)) };
+        if let Some(x) = l.iter().find(|x| generic(x)) { let q = self.fns[x.0 as usize].sig; if self.own(q) { fail(q - 1, "functions generic over types or consts must be mangled"); } l.retain(|x| !generic(x)); }
         if l.is_empty() { return false; }
         // The images know which of their declarations somebody defines. That holds as long as the program defines nothing with a name for the linker.
         let (ds, making) = (&self.old.decls, self.old.making);

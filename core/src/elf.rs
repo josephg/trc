@@ -205,8 +205,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let more = [(stubs, "stubs"), (panic, "panicked"), (entry, "_start"), (around, "start"), (around + 32, "__rust_try"), (own_end, "")];
         crate::symbols::symbols(g, batches, bases, &p.ipos, fnpos, &more, threads)
     });
+    crate::subt(" symbols");
     // And with `-g` four more, with the lines.
     let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, 0, true, threads));
+    crate::subt(" lines");
     let (thread, many) = (&p.thread, p.thread.size != 0);
     let sections = 13 + bsd as usize * 2 + if tables { 3 } else { 0 } + many as usize * 3;
     let heads = sections + 3 + if lines.is_some() { 4 } else { 0 };
@@ -216,6 +218,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let total = symbols.as_ref().map_or(loaded, |s| a(syms_at + s.n * 24 + 24 + s.text + snames.len() + lines.as_ref().map_or(0, |l| l.size()), 8) + heads * 64);
     let site = Around::new(cgs, batches, bases, total, threads);
     let img = Img(site.img.0);
+    crate::subt(" room");
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     let put64 = |off: usize, v: &[u64]| for (i, x) in v.iter().enumerate() { put(off + i * 8, &x.to_le_bytes()); };
     // Headers.
@@ -292,6 +295,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for &i in &p.objs { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); } }
     for &(i, at) in thread.objs.iter().filter(|x| x.1 < thread.at + thread.file) { put(at, &ob(i).bytes); }
     for (at, n) in &numbers { put(*at, &n.to_le_bytes()); }
+    crate::subt(" objects");
     let m = maddr as u64;
     // After the files: STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), VERSYM, VERNEED, VERNEEDNUM, NULL
     dynamic.extend([5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, 0x0800_0000, 0x6fff_fff0, m + over as u64, 0x6fff_fffe, m + oneed as u64, 0x6fff_ffff, files.len() as u64, 0, 0]);
@@ -299,6 +303,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     put64(got + n * 8, &dynamic);
     put(mfile, os.interp); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
     if let Some((t, at)) = &eh { t.write(unsafe { img.0.add(mfile + at) }, maddr + at, if unw { part_of(2) } else { 0 }, &code, threads); }
+    crate::subt(" unwind");
     if let Some(s) = &symbols {
         let names = syms_at + 24 + s.n * 24;
         put(syms_at, &[0; 24]);
@@ -311,6 +316,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             e[16..].copy_from_slice(&((x.end - x.at) as u64).to_le_bytes());
             e
         });
+        crate::subt(" symbols copied");
         put(names + s.text, &snames);
         let at = |n: &[u8]| snames.windows(n.len() + 1).position(|x| x[..n.len()] == *n && x[n.len()] == 0).unwrap() as u64;
         // Name and type, flags, address, place in the file, size, the other section and how many are local, alignment, size of an entry.
@@ -355,6 +361,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         }
         put64(total - heads.len() * 8, &heads);
     }
+    crate::subt(" lines copied");
+    drop((lines, symbols, eh));
     crate::subt("data");
     // Code: copy and relocate per batch.
     each(threads, bases, |i| {

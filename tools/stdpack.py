@@ -46,7 +46,7 @@ def needed_files(compiler, rust):
             for line in list_file.read_text().splitlines():
                 name, is_root, path = line.split(' ', 2)
                 if '/library/' not in path:
-                    continue  # that of `derust_macros`, which is ours
+                    continue  # of `derust_macros` or `derust_tests`, which are ours
                 path = path.rpartition('/library/')[2]
                 if not (library / path).is_file():
                     sys.exit(f'{path} is not in {library}')
