@@ -275,7 +275,8 @@ class Steps:
         # Those whose sources are in the registry of cargo.
         self.add("realcrates", f"python3 tools/realcrates.py {self.compiler} -j {self.jobs}")
         # Their own tests, of a few crates.
-        self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}")
+        # It sets limits of its own, higher ones.
+        self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}")
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
@@ -318,9 +319,12 @@ def run_step(setup, step):
 
 
 def shorter(done):
-    """What is shown of a step: of one that passed the last lines."""
+    """What is shown of a step: of one that passed the last lines, of one that failed the first and the last."""
     lines = [x[:400] for x in done.stdout.splitlines()]
-    lines = lines[-3:] if done.returncode == 0 else lines[:40]
+    if done.returncode == 0:
+        lines = lines[-3:]
+    elif len(lines) > 60:
+        lines = lines[:40] + ["..."] + lines[-20:]  # a traceback says at its end what is wrong
     return "".join(f"    {x}\n" for x in lines)
 
 
