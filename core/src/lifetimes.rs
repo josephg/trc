@@ -46,7 +46,7 @@ pub struct Head { pub args: Vec<Pat>, pub items: Vec<(u32, Pat)>, pub n: u32 }
 /// What the reader has seen. `starts`: of the types around the cursor, where they began in `l` and in the text. `segs`: types that are done, how deep they were, and
 /// where they are in `l`.
 #[derive(Default)]
-pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, me: Option<Pat>, item: Option<usize>, /** In a body, where more is left to be found out. */ body: bool, /** Where the lifetime of the last object is that has one written. */ own: usize }
+pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, me: Option<Pat>, item: Option<usize>, /** In a body, where more is left to be found out. */ body: bool, /** Where the lifetime of the last object is that has one written. */ own: usize, /** Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they are. */ items: Vec<(Ty, Ty)> }
 
 #[derive(Default)]
 pub struct Known { sigs: std::collections::HashMap<u32, Option<Rc<Sig>>>, fields: std::collections::HashMap<u32, Option<Rc<Fields>>>, aliases: std::collections::HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, pub vars: std::collections::HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: std::collections::HashMap<u32, u8>, heads: std::collections::HashMap<u32, Option<Rc<Head>>> }
@@ -98,7 +98,8 @@ impl Fx<'_> {
             let c = self.slo.rec.as_mut().unwrap();
             c.l.truncate(at);
             c.segs.retain(|x| x.0 <= deep);
-            match l.filter(|l| regions(l) == n) { Some(l) => c.l.extend(l), None => { let mut l = std::mem::take(&mut c.l); let mut tys = std::mem::take(&mut c.tys); self.unknown(t, &mut l, &mut tys); let c = self.slo.rec.as_mut().unwrap(); (c.l, c.tys) = (l, tys); } }
+            let item = c.items.iter().any(|x| x.0 == t);
+            match l.filter(|l| item || regions(l) == n) { Some(l) => c.l.extend(l), None => { let mut l = std::mem::take(&mut c.l); let mut tys = std::mem::take(&mut c.tys); self.unknown(t, &mut l, &mut tys); let c = self.slo.rec.as_mut().unwrap(); (c.l, c.tys) = (l, tys); } }
         }
         let c = self.slo.rec.as_mut().unwrap();
         c.segs.retain(|x| x.0 <= deep);
@@ -169,9 +170,11 @@ impl Fx<'_> {
             if self.p != start + 3 { return None; }
             let name = g.tok(start + 2) >> 6;
             let q = self.item_type(im, name)?;
-            return if g.tok(q) == k::EQ { self.read_at(q + 1) } else { None };
+            if g.tok(q) != k::EQ { return None; }
+            let (r, l) = self.read_at(q + 1)?;
+            if t != r && t < LOCAL && mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) { self.slo.rec.as_mut().unwrap().items.push((t, r)); }
+            return Some(l);
         }
-        let _ = t;
         let a = self.known_alias(alias?)?;
         if !a.0.tys.is_empty() { return None; }
         // Its lifetimes come first, all or none.
@@ -189,25 +192,25 @@ impl Fx<'_> {
     fn own_header(&mut self, im: usize) -> Option<Vec<u32>> {
         if self.slo.rec.as_ref().unwrap().me.is_none() {
             let x = self.g.impl_at(im);
-            let l = self.read_at(if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok })?;
+            let (_, l) = self.read_at(if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok })?;
             self.slo.rec.as_mut().unwrap().me = Some(Pat { l, tys: vec![] });
         }
         Some(self.slo.rec.as_ref().unwrap().me.as_ref().unwrap().l.clone())
     }
     /// What the type at `q` says, outside of the text that is being read.
-    fn read_at(&mut self, q: u32) -> Option<Vec<u32>> {
+    fn read_at(&mut self, q: u32) -> Option<(Ty, Vec<u32>)> {
         let p = std::mem::replace(&mut self.p, q);
         let b = &mut self.slo.binders[0];
         let (inputs, elides) = (b.inputs.clone(), std::mem::replace(&mut b.elides, ARGS));
         let was = std::mem::replace(&mut self.marking, true);
         let n = self.slo.rec.as_ref().unwrap().l.len();
-        self.ty_unsized();
+        let t = self.ty_unsized();
         self.p = p;
         self.marking = was;
         let b = &mut self.slo.binders[0];
         (b.inputs, b.elides) = (inputs, elides);
         let c = self.slo.rec.as_mut().unwrap();
-        Some(c.l.split_off(n))
+        Some((t, c.l.split_off(n)))
     }
 
     // ------------------------------------------------------------ items
@@ -354,12 +357,15 @@ impl Fx<'_> {
         let heads = [own.max(fun.igt & !GC), mine, match im { Some(i) => { let x = g.impl_at(i); g.find_where(x.for_tok.max(x.ty_tok)) }, None => 0 }, g.find_where(end + 1)];
         self.read_bounds(&heads, &mut r.outlives, &mut r.types);
         self.by_traits(fun, &mut r.types);
+        // Of what the impl is for holds what its type asks, even if no parameter has it.
+        if let Some(l) = im.and_then(|i| self.own_header(i)) { self.implied(fun.self_ty, &l, &[], &mut r.outlives, &mut r.types); }
         r.n = self.slo.binders[0].n + 1;
-        r.names = self.end_record().into_iter().filter(|n| n.1 != NONE).map(|n| (n.0, n.1 + 1)).collect();
+        r.names = self.slo.binders[0].names.iter().filter(|n| n.1 != NONE).map(|n| (n.0, n.1 + 1)).collect();
         r.late = self.late(&r, mine & !GC, heads[3]);
         let types: Vec<Ty> = g.tylist.slice(fun.params as usize, fun.nparams as usize).iter().copied().chain([fun.ret]).collect();
         let l: Vec<Pat> = r.params.iter().chain([&r.ret]).cloned().collect();
         for (t, p) in types.iter().zip(&l) { self.implied(*t, &p.l, &p.tys, &mut r.outlives, &mut r.types); }
+        self.end_record();
         for l in [&mut r.outlives, &mut r.types] { l.sort(); l.dedup(); }
         Some(r)
     }
@@ -429,8 +435,10 @@ impl Fx<'_> {
             }
         }
     }
+    fn own_item(&self, t: Ty) -> Ty { self.slo.rec.as_ref().and_then(|c| c.items.iter().find(|x| x.0 == t)).map_or(t, |x| x.1) }
     /// What a type that exists says of its lifetimes: all in `&'a T` outlive `'a`, and what a struct asks for holds. `l` is as in `Pat`.
     fn implied(&mut self, t: Ty, l: &[u32], tys: &[Ty], out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>) {
+        let t = self.own_item(t);
         let o = self.opened(t);
         if o.open || (o.n == 0 && o.parts.is_empty()) { return; }
         let own = &l[..(o.n as usize).min(l.len())];
@@ -448,12 +456,12 @@ impl Fx<'_> {
         if mods(t) != 0 { if let ([y], true) = (own, !matches!(own, [BOUND | UNKNOWN])) { all(parts[0], *y); } return; }
         let Some(a) = self.adt_of(t) else { return };
         let Some(f) = self.known_fields(a) else { return };
-        let to = |y: u32| own.get((y as usize).wrapping_sub(1)).copied().filter(|y| *y < BOUND);
+        let to = |y: u32| if y == STATIC { Some(y) } else { own.get(y as usize - 1).copied().filter(|y| *y < BOUND) };
         for (x, y) in &f.outlives { if let (Some(x), Some(y)) = (to(*x), to(*y)) { all(&[x], y); } }
         for (i, y) in &f.types { if let Some(y) = to(*y) { match parts.get(i.wrapping_sub(t::PARAM0) as usize) { Some(x) => all(x, y), None => all(&[PROJ | tys.len() as u32], y) } } }
     }
     /// How long the list of a `Pat` is for this type.
-    fn entries(&self, t: Ty) -> usize { let o = self.opened(t); if o.open { 1 } else { o.n as usize + o.parts.iter().map(|t| self.entries(*t)).sum::<usize>() } }
+    fn entries(&self, t: Ty) -> usize { let o = self.opened(self.own_item(t)); if o.open { 1 } else { o.n as usize + o.parts.iter().map(|t| self.entries(*t)).sum::<usize>() } }
     /// The lifetimes in the impl number `im` of `G::timpls`.
     pub(super) fn known_head(&mut self, im: u32) -> Option<Rc<Head>> {
         if let Some(x) = self.tl.known.heads.get(&im) { return x.clone(); }
@@ -462,7 +470,6 @@ impl Fx<'_> {
             let mut fx = Fx::new(g);
             fx.tl.known = std::mem::take(&mut self.tl.known);
             let r = guard(|| fx.read_head(i, im as usize));
-            if g.bck >= borrowck::SHOW { if let Err(e) = &r { eprintln!("  DBG head {im}: {}", e.msg); } }
             let r = r.ok().flatten().map(Rc::new);
             self.tl.known = std::mem::take(&mut fx.tl.known);
             r
@@ -547,10 +554,10 @@ impl Fx<'_> {
             }
         }
         self.read_bounds(&[a.lt.max(a.gt & !GC), a.wh], &mut r.outlives, &mut r.types);
-        self.end_record();
         if r.l.len() != a.nf as usize { return None; }
         for (f, p) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&r.l) { self.implied(f.ty, &p.l, &p.tys, &mut r.outlives, &mut r.types); }
-        for l in [&mut r.outlives, &mut r.types] { l.retain(|x| x.1 != STATIC); l.sort(); l.dedup(); }
+        self.end_record();
+        for l in [&mut r.outlives, &mut r.types] { l.sort(); l.dedup(); }
         Some(r)
     }
     fn read_fields(&mut self, q: u32, kind: u8, l: &mut Vec<Pat>) -> Option<()> {

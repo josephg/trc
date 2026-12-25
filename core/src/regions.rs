@@ -310,29 +310,49 @@ impl Maker<'_, '_> {
         let types: Vec<Ty> = of.iter().map(|x| x.ty).collect();
         let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
         let x = guard(|| g.select(tr, args, 0)).ok()??;
-        if g.bck >= borrowck::SHOW { eprintln!("  DBG project {} im {} head {:?}", g.tyname(args), x.im, x.im.checked_sub(1).map(|i| self.fx.known_head(i))); }
         let im = x.im.checked_sub(1)?;
         let head = self.fx.known_head(im)?;
         let params = g.tuple_of(x.iargs).to_vec();
-        let mut own = vec![UNKNOWN; head.n as usize];
-        let mut parts: Vec<Vec<u32>> = params.iter().map(|t| vec![UNKNOWN; g.life_slots(*t) as usize]).collect();
-        for (p, f) in head.args.iter().zip(of) {
-            let mut at = 0;
-            for x in &p.l {
-                match slot(*x) {
-                    Slot::Region(i) => { if let Some(o) = own.get_mut((i as usize).wrapping_sub(1)) { *o = *f.l.get(at)?; } at += 1; }
-                    Slot::Param(i) => { let q = parts.get_mut(i as usize)?; let n = q.len(); *q = f.l.get(at..at + n)?.to_vec(); at += n; }
-                    Slot::Proj(i) => { let t = self.known_as(p.tys[i as usize], &params)?; at += g.life_slots(t) as usize; }
-                }
-            }
-            if at != f.l.len() { return None; }
-        }
+        let mut same = vec![];
+        let (own, parts) = self.matched(&head, &params, of, &mut same)?;
         let p = &head.items.iter().find(|x| x.0 == g.atys[it as usize].name)?.1;
         let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
         self.deep += 1;
         let r = self.put_in(s, p, &own, &parts, &params);
         self.deep -= 1;
         r
+    }
+    /// The impl of `tr` for these types is asked for: what it takes for the same type or lifetime has to be the same.
+    fn required(&mut self, s: &mut Lives, tr: u32, of: &[Full], tk: u32) {
+        let g = self.g;
+        if of.iter().map(|x| x.l.len()).sum::<usize>() < 2 { return; }
+        let types: Vec<Ty> = of.iter().map(|x| x.ty).collect();
+        let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
+        let Some(x) = guard(|| g.select(tr, args, 0)).ok().flatten() else { return };
+        let Some(head) = x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32).and_then(|i| self.fx.known_head(i)) else { return };
+        let params = g.tuple_of(x.iargs).to_vec();
+        let mut same = vec![];
+        if self.matched(&head, &params, of, &mut same).is_none() { return; }
+        for (a, b) in same { s.edge(a, b, tk, Why::Predicate); s.edge(b, a, tk, Why::Predicate); }
+    }
+    /// What the lifetimes and the parameters of an impl stand for, for these arguments of its trait. `same`: two that stand for the same one.
+    fn matched(&mut self, head: &Head, params: &[Ty], of: &[Full], same: &mut Vec<(u32, u32)>) -> Option<(Vec<u32>, Vec<Vec<u32>>)> {
+        let g = self.g;
+        let mut own = vec![UNKNOWN; head.n as usize];
+        let mut put = |at: &mut u32, x: u32| if *at == UNKNOWN { *at = x } else if x != *at { same.push((*at, x)) };
+        let mut parts: Vec<Vec<u32>> = params.iter().map(|t| vec![UNKNOWN; g.life_slots(*t) as usize]).collect();
+        for (p, f) in head.args.iter().zip(of) {
+            let mut at = 0;
+            for x in &p.l {
+                match slot(*x) {
+                    Slot::Region(i) => { let y = *f.l.get(at)?; if i == STATIC { put(&mut { STATIC }, y); } else if let Some(o) = own.get_mut((i as usize).wrapping_sub(1)) { put(o, y); } at += 1; }
+                    Slot::Param(i) => { let q = parts.get_mut(i as usize)?; let n = q.len(); for (q, x) in q.iter_mut().zip(f.l.get(at..at + n)?) { put(q, *x); } at += n; }
+                    Slot::Proj(i) => { let t = self.known_as(p.tys[i as usize], params)?; at += g.life_slots(t) as usize; }
+                }
+            }
+            if at != f.l.len() { return None; }
+        }
+        Some((own, parts))
     }
     /// The type of an associated type of `tr`, its first one, for the types of `of`.
     fn first_type(&mut self, s: &mut Lives, tr: La, of: &[Full], ty: Ty) -> Option<Full> {
@@ -366,11 +386,9 @@ impl Maker<'_, '_> {
     }
     /// The type `t` in terms of an item, for these arguments.
     fn known_as(&mut self, t: Ty, args: &[Ty]) -> Option<Ty> {
-        let gv = self.fx.ltl.len() as u32;
-        self.fx.ltl.extend(args);
-        let t = self.fx.inst(t, gv);
+        if !self.g.hasp(t) && !self.g.hasj(t) { return Some(t); }
+        let t = self.fx.with_args(t, args);
         let t = self.full(t);
-        self.fx.ltl.truncate(gv as usize);
         (t != NONE).then_some(t)
     }
 
@@ -562,7 +580,35 @@ impl Maker<'_, '_> {
             if let Some(b) = self.asked(s, p, *t, &own, &parts, &args) { self.relate(s, &a, &b, CO, tk, Why::Argument); }
         }
         if let (Some(a), Some(b)) = (self.asked(s, &sig.ret, fun.ret, &own, &parts, &args), self.held(s, c.to)) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
-        if !s.clos.is_empty() { for b in self.g.bounds.slice(fun.b0 as usize, fun.nb as usize) { self.called_back(s, b, &own, &parts, &args, tk); } }
+        for b in self.g.bounds.slice(fun.b0 as usize, fun.nb as usize) {
+            if !s.clos.is_empty() { self.called_back(s, b, &own, &parts, &args, tk); }
+            self.bound_asks(s, b, &own, &parts, &args, tk);
+        }
+    }
+    /// What a bound of a fn that is called asks for: which lifetimes are the same.
+    fn bound_asks(&mut self, s: &mut Lives, b: &Bound, own: &[u32], parts: &[&[u32]], args: &[Ty], tk: u32) {
+        let g = self.g;
+        let whole = |me: &mut Self, s: &mut Lives, t: Ty| {
+            let mut p = Pat::default();
+            me.fx.unknown(t, &mut p.l, &mut p.tys);
+            me.asked(s, &p, t, own, parts, args)
+        };
+        if b.tr & BIND == 0 {
+            if (FNONCE..=FN).contains(&b.tr) || g.traits[b.tr as usize].np < 2 { return; }
+            let l: Option<Vec<Full>> = g.trargs(b.tr, &b.args).to_vec().into_iter().map(|t| whole(self, s, t)).collect();
+            if let Some(l) = l { self.required(s, b.tr, &l, tk); }
+            return;
+        }
+        // `I: Iterator<Item = T>`.
+        let it = b.tr & !BIND;
+        if b.tr >= OPQ || g.atys[it as usize].np != 0 || it == g.traits[FNONCE as usize].t0 { return; }
+        let l = g.tuple_of(b.args);
+        let (of, is) = (l[0], l[1]);
+        let Some(is) = whole(self, s, is) else { return };
+        if is.l.is_empty() { return; }
+        let of: Option<Vec<Full>> = g.trargs(g.atys[it as usize].tr, &of).to_vec().into_iter().map(|t| whole(self, s, t)).collect();
+        let Some(l) = of.and_then(|of| self.project(s, it, &of)) else { return };
+        if l.len() == is.l.len() { let a = Full { ty: is.ty, l: l.into() }; self.relate(s, &a, &is, INV, tk, Why::Predicate); }
     }
     /// What the bound `F: Fn(T) -> U` of a fn that is called says of the closure that is given for `F`.
     fn called_back(&mut self, s: &mut Lives, b: &Bound, own: &[u32], parts: &[&[u32]], args: &[Ty], tk: u32) {
@@ -591,7 +637,12 @@ impl Maker<'_, '_> {
     /// A call of a closure, of a pointer to a fn, or of an object.
     fn called_value(&mut self, s: &mut Lives, c: &Called, tk: u32) {
         let Some(mut f) = self.held(s, c.args[0]) else { return };
-        while mods(f.ty) != 0 { let l = self.segments(&f).1[0].into(); f = Full { ty: self.g.deref(f.ty).1, l }; }
+        for _ in 0..12 {
+            if mods(f.ty) != 0 { let l = self.segments(&f).1[0].into(); f = Full { ty: self.g.deref(f.ty).1, l }; continue; }
+            if self.kind_of(f.ty).is_none() { break; }
+            let Some(x) = self.deref_to(f.ty).and_then(|t| self.first_type(s, La::DEREF, &[f], t)) else { return s.lost += 1 };
+            f = x;
+        }
         let (tuple, ret) = if let Some(x) = s.clos.get(&f.ty).cloned() {
             let to: Vec<u32> = self.fx.tl.asked.iter().filter(|a| a.0 == x.own).map(|x| x.1).collect();
             let l: Vec<_> = to.into_iter().map(|n| self.held(s, n).map(|a| s.any_of(x.own, a))).collect();
@@ -642,7 +693,7 @@ impl Maker<'_, '_> {
     fn during_call(&mut self, s: &mut Lives, c: &Inner, ty: Ty) {
         if c.lent.is_empty() || ty == NONE { return; }
         let Tk::Closure(id, _) = self.g.tys[ty as usize] else { return };
-        let Some(kind) = self.fx.pclos.iter().find(|p| p.id == id).map(|p| p.kind) else { return };
+        let kind = self.g.clos.at(id as usize).kind;
         if !(2..=3).contains(&kind) { return; }
         s.cur = c.own;
         let env = s.fresh();
@@ -679,6 +730,9 @@ impl Maker<'_, '_> {
             let m = self.captured(n, by_move, whole);
             if let Some(a) = self.held(s, m) {
                 for x in a.l.iter() { s.edge(*x, all, e.tk, Why::Boring); }
+                let mut inner = vec![];
+                self.closures_in(s, a.ty, &mut inner);
+                for c in inner { s.edge(c.all, all, e.tk, Why::Boring); s.open[i].types.extend(&c.types); }
                 let types = &mut s.open[i].types;
                 self.all_open(a.ty, &mut |t| types.push(t));
             }

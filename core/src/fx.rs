@@ -2620,6 +2620,15 @@ impl<'g> Fx<'g> {
         // Which lifetimes the types bind does not count.
         self.unify(a, b)
     }
+    /// `t` with these types for the parameters, of which nothing stays open.
+    pub(super) fn with_args(&mut self, t: Ty, args: &[Ty]) -> Ty {
+        let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
+        self.ltl.extend(args);
+        let t = self.inst(t, gv as u32);
+        let t = self.norm(t, true);
+        self.ltl.truncate(gv); self.cut_lt(lv); self.cut_env(known.0); self.seenp.truncate(known.1);
+        t
+    }
     /// Do the bounds of the impl that `x` is of allow type `ty`, as far as that is known?
     #[cold]
     #[inline(never)]
@@ -3853,7 +3862,9 @@ impl<'g> Fx<'g> {
         let pl = if clean { let _ = t0; e } else {
             let m = if DR { self.due() } else { 0 };
             if DR { if let M(p, o) = r.v() { self.part(lty, p, o); } }
+            let given = self.tl.val;
             let end = std::mem::replace(&mut self.p, p0); let e = self.binary1::<DR>(1, NONE, ND); self.p = end;
+            self.tl.val = given;
             if e.ty() & LOCAL != 0 { let t = self.sh(e.ty()); if self.is_var(t) { self.unify(t, lty); } }
             if DR { self.land(m); path = self.path_at(e); }
             e
