@@ -986,7 +986,7 @@ impl Vm<'_> {
         while o < size { let st = if (l.align() as usize >= pw || self.relocated(src, o)) && size - o >= pw { pw } else { 1 }; words.push((o, st, self.get(src, o, st, false))); o += st; }
         for _ in 0..n { for &(o, st, v) in &words { self.put(d, o, st, v); } d.v += size as i64; }
     }
-    fn step(&mut self) { self.steps += 1; if self.steps > LIMIT.load(Relaxed) { self.long(); } }
+    fn step(&mut self) { self.steps += 1; if self.steps >= LIMIT.load(Relaxed) { self.long(); } }
     /// Only a lint: what allows it, or has it warn, may take its time.
     #[cold]
     fn long(&mut self) { if self.g.writes("long_running_const_eval") { self.steps = 0; } else { self.bad("constant evaluation is taking a long time"); } }

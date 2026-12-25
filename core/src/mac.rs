@@ -2365,7 +2365,7 @@ impl G {
         q
     }
     /// Where this crate has the token at `q`: in the innermost macro of its own that wrote it, else in the call.
-    fn text_of(&self, q: u32) -> u32 {
+    pub fn text_of(&self, q: u32) -> u32 {
         let mut p = q;
         while p >= X0 && p != NONE {
             let w = self.sidew(p);

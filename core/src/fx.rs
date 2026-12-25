@@ -1126,6 +1126,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn lifetimes(&mut self, q: u32) {
         self.p = self.g.skip_angles(q - 1);
+        for i in q..self.p - 1 { if (i == q || self.g.tok(i - 1) == k::COMMA) && (self.g.tok(i) & 63 == k::IDENT || self.g.tok(i) == kw(s::CONST)) { fail(i, "only lifetime parameters can be used in this context"); } }
         if let Some(q) = (q..self.p - 1).find(|i| if (i - q) & 1 == 0 { self.g.tok(*i) & 63 != k::LIFE } else { self.g.tok(*i) != k::COMMA }).filter(|q| self.g.tok(*q) & 63 == k::LIFE || matches!(self.g.tok(*q), k::PLUS | k::COLON)) { if self.g.tok(q) == k::COLON && self.g.tok(q + 1) & 63 == k::LIFE { fail(q + 1, "bounds cannot be used in this context"); } if self.g.tok(q) == k::COLON { return; } fail(q, "expected one of `,`, `:`, or `>`"); }
     }
     /// `(T, U)`, as a list.

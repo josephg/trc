@@ -588,6 +588,8 @@ pub fn lints(g: &G, p: u32, end: u32) {
         }
         while g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT { q += 2; }
         q += 1;
+        // Read before any `cfg`.
+        if g.tok(q) & 63 == k::LP && g.tok(q + 1) & 63 == k::IDENT { fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
         if q < e && g.tok(q) != k::COMMA { return refuse(g, end, q, "expected `,`"); }
         q += 1;
     }
