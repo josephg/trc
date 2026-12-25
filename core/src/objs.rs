@@ -172,7 +172,8 @@ impl Asked {
         Asked { has, taken, names: Default::default() }
     }
     /// The program imports `n`.
-    pub fn add(&mut self, n: &str) {
+    pub fn add(&mut self, g: &G, n: &str) {
+        if crate::elf::of_system(g, n) { return; }
         let files = READ.lock().unwrap();
         let mut todo: Vec<usize> = self.has.get(n).copied().into_iter().collect();
         while let Some(i) = todo.pop() {
@@ -194,7 +195,7 @@ impl Objects {
         // What is needed, in the order in which that is found.
         let (mut need, mut taken): (Vec<usize>, Vec<bool>) = (vec![], vec![false; files.len()]);
         let mut take = |n: &str, need: &mut Vec<usize>| if !own.contains_key(n) { if let Some(&i) = has.get(n) { if !std::mem::replace(&mut taken[i], true) { need.push(i); } } };
-        for n in names.iter() { take(n, &mut need); }
+        for n in names.iter() { if !crate::elf::of_system(g, n) { take(n, &mut need); } }
         let mut i = 0;
         while i < need.len() { for s in &files[need[i]].syms { if s.global && matches!(s.def, Def::None { weak: false }) { take(s.name, &mut need); } } i += 1; }
         let mut files: Vec<Option<File>> = files.into_iter().map(Some).collect();

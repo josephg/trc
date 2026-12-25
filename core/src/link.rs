@@ -246,8 +246,8 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
         if i == w.o.all.len() {
             if far.is_empty() { break; }
             let asked = asked.get_or_insert_with(|| crate::objs::Asked::new(g, &natives(g, &|_| Some(String::new())).1));
-            for f in externs(g, &w.o, false) { asked.add(g.link_name(&g.fns[f as usize])); }
-            for (_, c) in g.cells.lock().unwrap().iter() { asked.add(g.link_name_of(&g.consts[*c as usize])); }
+            for f in externs(g, &w.o, false) { asked.add(g, g.link_name(&g.fns[f as usize])); }
+            for (_, c) in g.cells.lock().unwrap().iter() { asked.add(g, g.link_name_of(&g.consts[*c as usize])); }
             let (now, later) = far.into_iter().partition(|f| asked.names.contains(g.exported_name(*f)));
             far = later;
             for f in now { if f & OWN == 0 { w.add(RINST | fnpos[f as usize].1); } else { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); w.found(); } }

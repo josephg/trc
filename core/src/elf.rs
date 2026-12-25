@@ -28,6 +28,8 @@ const fn count(t: &str) -> usize { let (t, mut n, mut i) = (t.as_bytes(), 0, 0);
 const fn lines<const N: usize>(t: &str) -> [u32; N] { let (t, mut l, mut n, mut i) = (t.as_bytes(), [0; N], 0, 0); while i < t.len() { if t[i] == b'\n' { l[n] = i as u32 + 1; n += 1; } i += 1; } l }
 /// File and version of a name. `None` if it is newer than the table or not of the system's libraries: then any library that the program has at the start will do.
 /// `list`: that table, for FreeBSD 14.4 by tools/fbsd.py.
+/// Does the C library of the system have `name`? Most who import it are in std, which linkers find behind the static libraries: so it takes no object file out of one of these.
+pub fn of_system(g: &G, name: &str) -> bool { match g.target.os { "linux" => version(&GLIBC, name).is_some(), "freebsd" => version(&FBSD, name).is_some(), _ => false } }
 fn version(list: &'static Names, name: &str) -> Option<(&'static str, &'static str)> {
     let s = list.text.as_bytes();
     let (mut lo, mut hi) = (0, list.lines.len() - 1);
