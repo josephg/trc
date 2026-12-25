@@ -47,12 +47,14 @@ pub struct Graph {
     pub order: Vec<u32>,
     /// A closure with `move`.
     pub mv: bool,
+    /// The body of an `async` closure: it takes the parameters of that, and borrows the rest.
+    pub asy: bool,
     /// What it changes behind a pointer that it captures: whether it may is told in it, not where it stands.
     pub behind: Vec<u32>,
 }
 impl Graph {
-    fn new(id: u32, mv: bool) -> Self {
-        let mut g = Graph { id, mv, ..Default::default() };
+    fn new(id: u32, x: u8) -> Self {
+        let mut g = Graph { id, mv: x == 1, asy: x == OF_ASYNC, ..Default::default() };
         g.blocks.push(Block { start: 0, end: NONE, seen: true });
         g.order.push(0);
         g
@@ -71,7 +73,7 @@ impl Graph {
         self.edges.clear();
         self.order.clear();
         self.behind.clear();
-        (self.id, self.mv) = (0, false);
+        (self.id, self.mv, self.asy) = (0, false, false);
         self.blocks.push(Block { start: 0, end: NONE, seen: true });
         self.order.push(0);
         self
@@ -694,7 +696,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.next();
             }
             K::Closure => {
-                let gr = std::mem::replace(&mut self.gr, Graph::new(n, e.x != 0));
+                let gr = std::mem::replace(&mut self.gr, Graph::new(n, e.x));
                 self.outs.push(Out { gr, cur: std::mem::take(&mut self.cur), dead: std::mem::take(&mut self.dead), frames: std::mem::take(&mut self.frames), exits: std::mem::take(&mut self.exits), scope: std::mem::take(&mut self.scope), brief: std::mem::take(&mut self.brief), tk });
             }
             K::ClosureEnd => {
@@ -794,7 +796,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             if matches!(x.what, Do::Note | Do::Dead) || x.what == Do::Look && self.nothing_read(x.node) { continue; }
             let root = &self.nodes[self.nodes[x.node as usize].root as usize];
             if !matches!(root.el, El::Var(_)) || root.own >= gr.id { continue; }
-            let how = match x.what { Do::Let | Do::Live => continue, _ if gr.mv => 2, Do::Move => 2, Do::Mut | Do::Set => 1, _ => 0 };
+            let how = match x.what { Do::Let | Do::Live => continue, _ if gr.mv || gr.asy && root.own == self.gr.id => 2, Do::Move => 2, Do::Mut | Do::Set => 1, _ => 0 };
             let n = self.captured(x.node, how == 2, whole);
             if how == 1 && self.frozen(x.node).is_some_and(|w| w != n && self.is_in(w, n)) { gr.behind.push(x.node); }
             match l.iter_mut().find(|y| y.0 == n) { Some(y) => y.1 = y.1.max(how), None => l.push((n, how)) }

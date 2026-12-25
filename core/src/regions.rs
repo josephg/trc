@@ -76,7 +76,7 @@ pub struct Lives {
     pub(super) clos: HashMap<Ty, Rc<Inner>>,
 }
 /// A closure. All that it captures outlives `all`, and `types` are the parameters and associated types in the types of that. Its results go to the place `ret`.
-pub(super) struct Inner { pub own: u32, by_move: bool, pub all: u32, types: Vec<Ty>, pub ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
+pub(super) struct Inner { pub own: u32, by_move: bool, asy: bool, pub all: u32, types: Vec<Ty>, pub ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
 impl Lives {
     /// What stands for any lifetime in closure `c` is a new one with each call: not known here.
     fn any_of(&self, c: u32, mut a: Full) -> Full {
@@ -416,7 +416,7 @@ impl Maker<'_, '_> {
         s.lost += 1;
         let none = Some(vec![UNKNOWN; n as usize]);
         let Tk::Proj(it, a) = (if mods(t) == 0 { self.g.tys[t as usize] } else { Tk::Prim }) else { return none };
-        if self.deep > 8 || self.g.atys[it as usize].np != 0 { return none; }
+        if self.deep > 8 || self.g.opaque(it) || self.g.atys[it as usize].np != 0 { return none; }
         let mut l = vec![];
         for t in self.g.trargs(self.g.atys[it as usize].tr, &a).to_vec() {
             let mut p = Pat::default();
@@ -992,7 +992,7 @@ impl Maker<'_, '_> {
     // ------------------------------------------------------------ closures
     fn closure(&mut self, s: &mut Lives, sig: &Sig, e: &Ev) {
         let all = s.fresh();
-        s.open.push(Inner { own: e.node, by_move: e.x != 0, all, types: vec![], ret: e.ty, tk: e.tk, lent: vec![], changed: vec![] });
+        s.open.push(Inner { own: e.node, by_move: e.x == 1, asy: e.x == OF_ASYNC, all, types: vec![], ret: e.ty, tk: e.tk, lent: vec![], changed: vec![] });
         s.cur = e.node;
         let l: Vec<(u32, u32, u32)> = self.fx.tl.asked.iter().filter(|a| a.0 == e.node && a.2 != 0).copied().collect();
         for (_, n, q) in l {
@@ -1051,7 +1051,7 @@ impl Maker<'_, '_> {
         for i in 0..s.open.len() {
             let c = &s.open[i];
             if self.nodes[root].own >= c.own { continue; }
-            let (all, by_move) = (c.all, c.by_move);
+            let (all, by_move) = (c.all, c.by_move || c.asy && self.nodes[root].own == i.checked_sub(1).map_or(0, |i| s.open[i].own));
             // Before 2021 all of the variable.
             let whole = self.g.edition_of(c.tk) < "2021";
             let m = self.captured(n, by_move, whole);

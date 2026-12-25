@@ -61,7 +61,7 @@ pub enum K {
     Continue,
     /// Perhaps to the end of that: a `?` in a `try` block.
     May,
-    /// `x`: with `move`. Its results go to the place `ty`.
+    /// `x`: 1 with `move`, or `OF_ASYNC`. Its results go to the place `ty`.
     Closure,
     /// It is the value `node`, of type `ty`.
     ClosureEnd,
@@ -80,6 +80,8 @@ pub enum K {
 }
 use K::*;
 pub const OF_PARAM: u8 = 64;
+/// `x` of the `Closure` that is the body of an `async` closure.
+pub const OF_ASYNC: u8 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Ev {
