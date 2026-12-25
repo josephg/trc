@@ -256,8 +256,18 @@ impl Maker<'_, '_> {
     }
     fn values(&mut self, s: &mut Lives, sig: &Sig) {
         let l = std::mem::take(&mut self.fx.tl.l);
+        // Behind a `return`, up to where ways may meet again, values go nowhere: only what is written counts. The body of a closure there is one of its own.
+        let (mut dead, mut around) = (false, vec![]);
         for (i, e) in l.iter().enumerate() {
             (s.at, s.here) = (i as u32, e.tk);
+            match e.k {
+                K::Stop | K::Break | K::Continue => dead = true,
+                K::Closure => around.push(std::mem::take(&mut dead)),
+                K::ClosureEnd => dead = around.pop().unwrap_or(false),
+                K::Give | K::Lend | K::Call | K::Bind | K::Item => if dead { continue; },
+                K::Told | K::Let | K::Unset | K::Dead | K::Param | K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change | K::Nothing => {}
+                _ => dead = false,
+            }
             // What a closure does with places outside of it asks for the same as if it was done there.
             if !s.open.is_empty() { self.crossed(s, e); }
             match e.k {
@@ -306,7 +316,8 @@ impl Maker<'_, '_> {
             (self.said(&sig.ret, ret), Why::Return)
         } else {
             let of = s.open.last().filter(|c| c.ret == to).map(|c| c.own);
-            if let Some(of) = of { self.closures_leave(s, of, a.ty); self.goes_out(s, a.ty, tk); }
+            // In a `Box<dyn Fn() + 'a>` the lifetime of the object says how long the closure lives.
+            if let Some(of) = of { self.closures_leave(s, of, a.ty); let ty = self.ty(to); self.goes_out(s, ty, tk); }
             let why = if of.is_some() { Why::Return } else if matches!(self.nodes[self.nodes[to as usize].root as usize].el, El::Var(_)) { Why::Assign } else if s.way { Why::Way } else { Why::Boring };
             (self.held(s, to), why)
         };
@@ -1472,7 +1483,8 @@ impl Maker<'_, '_> {
         let own = |me: &Self, n: u32| me.nodes[me.nodes[n as usize].root as usize].own;
         let mut passed: Vec<(u32, u32, u32)> = vec![];
         for x in &c.lent { if !passed.iter().any(|y| y.0 == x.0) { passed.push((x.0, c.all, x.2)); } }
-        for o in s.open.iter_mut() { o.lent.extend(passed.iter().filter(|x| own(self, x.0) < o.own)); }
+        let around = s.open.len().saturating_sub(c.asy as usize);
+        for o in s.open[..around].iter_mut() { o.lent.extend(passed.iter().filter(|x| own(self, x.0) < o.own)); }
         if ty != NONE { s.clos.insert(ty, Rc::new(c)); }
     }
     /// What a closure has captured by value or to change it is there for the time of a call.
@@ -1528,7 +1540,9 @@ impl Maker<'_, '_> {
             // For those around it that is a loan, but a `&T` is copied out of them.
             let of_ref = self.pointer(self.ty(m)) && self.g.deref(self.ty(m)).0 == REF;
             if i > 0 && !by_move && !of_ref && !self.shared(m) {
-                for o in s.open[..i].iter_mut().filter(|o| self.nodes[root].own < o.own) { o.lent.push((m, all, e.tk)); }
+                // An `async ||` may lend its own future what it holds.
+                let around = i - s.open[i].asy as usize;
+                for o in s.open[..around].iter_mut().filter(|o| self.nodes[root].own < o.own) { o.lent.push((m, all, e.tk)); }
             }
         }
     }
