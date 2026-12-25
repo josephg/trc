@@ -29,12 +29,15 @@ impl Why {
     /// `constraint_interest` of rustc.
     fn rank(self) -> u8 { match self { Why::Return => 0, Why::Cast | Why::Argument | Why::Assign | Why::Told => 2, Why::Predicate => 4, Why::Boring => 5 } }
 }
-/// `long` outlives `short`. `next`: another one with the same `long`.
-struct Edge { long: u32, short: u32, tk: u32, why: Why, next: u32 }
+/// What holds in the whole body, not from an event on.
+pub const EVERYWHERE: u32 = u32::MAX;
+/// `long` outlives `short`, from the event `ev` of the trail on. `next`: another one with the same `long`.
+#[derive(Clone, Copy)]
+pub struct Edge { pub long: u32, pub short: u32, pub ev: u32, tk: u32, why: Why, next: u32 }
 
 /// A type with what stands in its slots.
 #[derive(Clone)]
-struct Full { ty: Ty, l: Rc<[u32]> }
+pub(super) struct Full { pub ty: Ty, pub l: Rc<[u32]> }
 
 /// The variances of the lifetimes and of the types that an ADT has as parameters.
 type Vars = (Vec<u8>, Vec<u8>);
@@ -42,10 +45,12 @@ type Vars = (Vec<u8>, Vec<u8>);
 #[derive(Default)]
 pub struct Lives {
     /// The signature of the fn itself.
-    sig: Option<Rc<Sig>>,
+    pub(super) sig: Option<Rc<Sig>>,
     /// How many there are; first those of the signature.
-    n: u32,
-    edges: Vec<Edge>,
+    pub n: u32,
+    pub edges: Vec<Edge>,
+    /// The event that is looked at.
+    at: u32,
     first: Vec<u32>,
     /// Per place, what is in it.
     of: Vec<Option<Option<Full>>>,
@@ -57,6 +62,8 @@ pub struct Lives {
     cur: u32,
     /// Those in the parameters of closures that stand for any lifetime, and which closure that is.
     any: Vec<(u32, u32)>,
+    /// Those of them that a type names beside one from outside, which may be known to outlive them: rustc asks that one for more then.
+    near: Vec<u32>,
     /// The lifetimes of calls of closures that change what they capture.
     during: Vec<u32>,
     /// The closures around the event, and those that are done, by their types.
@@ -75,7 +82,7 @@ impl Lives {
     fn edge(&mut self, long: u32, short: u32, tk: u32, why: Why) {
         if long >= BOUND || short >= BOUND || long == short || long == STATIC { return; }
         let next = std::mem::replace(&mut self.first[long as usize], self.edges.len() as u32);
-        self.edges.push(Edge { long, short, tk, why, next });
+        self.edges.push(Edge { long, short, ev: self.at, tk, why, next });
     }
     /// The edges on the shortest way from `a` to each one that it has to outlive, as the last edge of the way.
     fn reach(&self, a: u32) -> Vec<u32> {
@@ -113,19 +120,31 @@ impl Maker<'_, '_> {
         if f == NONE { return vec![]; }
         let calm = self.calm();
         if calm && self.g.bck < borrowck::SHOW { return vec![]; }
-        let mut s = Lives { of: vec![None; self.nodes.len()], ..Default::default() };
         let Some(sig) = self.fx.known_sig(f) else { return vec![] };
         // `'static` alone outlives all; a type may not.
         if sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 { return vec![]; }
-        for _ in 0..sig.n { s.fresh(); }
-        s.sig = Some(sig.clone());
-        let params = std::mem::take(&mut self.fx.tl.params);
-        self.params(&mut s, &sig, &params);
-        self.values(&mut s, &sig);
+        let s = self.relations(&sig);
         if self.g.bck >= borrowck::SHOW { for e in &s.edges { eprintln!("  '{} : '{} {:?} at {}", e.long, e.short, e.why, self.g.written(e.tk)); } eprintln!("  lost {}", s.lost); }
+        let params = std::mem::take(&mut self.fx.tl.params);
         let r = self.unproven(&s, &sig, &params);
+        self.fx.tl.params = params;
         if self.g.bck >= borrowck::SHOW { eprintln!("  {}", if !calm { "looked at" } else if r.is_empty() { "calm" } else { "WRONG: calm" }); }
         r
+    }
+    /// All relations between the lifetimes of the body, whose signature is `sig`.
+    pub(super) fn relations(&mut self, sig: &Rc<Sig>) -> Lives {
+        let mut s = Lives { of: vec![None; self.nodes.len()], sig: Some(sig.clone()), at: EVERYWHERE, ..Default::default() };
+        for _ in 0..sig.n { s.fresh(); }
+        let params = std::mem::take(&mut self.fx.tl.params);
+        self.params(&mut s, sig, &params);
+        self.fx.tl.params = params;
+        self.values(&mut s, sig);
+        s
+    }
+    /// The lifetime of the pointer that the event `ev` makes, a `K::Lend` or a `K::Bind` by reference; `UNKNOWN` if nothing is known of it.
+    pub(super) fn region_of(&mut self, s: &mut Lives, ev: u32) -> u32 {
+        let n = self.fx.tl.l[ev as usize].node;
+        self.held(s, n).and_then(|p| p.l.first().copied()).unwrap_or(UNKNOWN)
     }
     fn params(&mut self, s: &mut Lives, sig: &Sig, params: &[(u32, u32)]) {
         for &(i, n) in params {
@@ -143,7 +162,8 @@ impl Maker<'_, '_> {
     }
     fn values(&mut self, s: &mut Lives, sig: &Sig) {
         let l = std::mem::take(&mut self.fx.tl.l);
-        for e in &l {
+        for (i, e) in l.iter().enumerate() {
+            s.at = i as u32;
             // What a closure does with places outside of it asks for the same as if it was done there.
             if !s.open.is_empty() { self.crossed(s, e); }
             match e.k {
@@ -168,6 +188,7 @@ impl Maker<'_, '_> {
             }
         }
         self.fx.tl.l = l;
+        s.at = EVERYWHERE;
     }
     /// The value `from` goes to `to`, or is the result of the fn if that is `NONE`.
     fn give(&mut self, s: &mut Lives, sig: &Sig, to: u32, from: u32, tk: u32) {
@@ -222,7 +243,7 @@ impl Maker<'_, '_> {
 
     // ------------------------------------------------------------ what is in a place
     /// The type of a place, with a lifetime in each of its slots.
-    fn held(&mut self, s: &mut Lives, n: u32) -> Option<Full> {
+    pub(super) fn held(&mut self, s: &mut Lives, n: u32) -> Option<Full> {
         if n == NONE { return None; }
         if let Some(x) = &s.of[n as usize] { return x.clone(); }
         let (x, ty) = (self.nodes[n as usize], self.ty(n));
@@ -615,15 +636,18 @@ impl Maker<'_, '_> {
 
     // ------------------------------------------------------------ calls
     fn called(&mut self, s: &mut Lives, sig: &Sig, i: usize, tk: u32) {
-        let c = std::mem::take(&mut self.fx.tl.calls[i]);
-        if c.f == NONE { return self.called_value(s, sig, &c, tk); }
+        let c = self.fx.tl.calls[i];
+        if c.f == NONE { self.called_value(s, sig, &c, tk); } else { self.called_fn(s, &c, tk); }
+    }
+    fn called_fn(&mut self, s: &mut Lives, c: &Called, tk: u32) {
         let Some(sig) = self.fx.known_sig(c.f) else { s.lost += 1; return };
         let fun = &self.g.fns[c.f as usize];
         let args: Vec<Ty> = (0..fun.np as u32).map(|i| self.full(self.fx.ltl.get((c.gv + i) as usize).copied().unwrap_or(NONE))).collect();
         if args.contains(&NONE) { s.lost += 1; return; }
         // No lifetime goes in or out.
         let none = |t: &Ty| self.about(*t) & (LIVES | OPEN) == 0;
-        if args.iter().all(none) && !self.lives_in(c.to) && !c.args.iter().any(|n| self.lives_in(*n)) { return; }
+        let given = self.fx.tl.args_of(&c);
+        if args.iter().all(none) && !self.lives_in(c.to) && !given.iter().any(|n| self.lives_in(*n)) { return; }
         let own: Vec<u32> = (1..sig.n).map(|_| s.fresh()).collect();
         let parts: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();
         let parts: Vec<&[u32]> = parts.iter().map(|p| &*p.l).collect();
@@ -635,7 +659,7 @@ impl Maker<'_, '_> {
             self.all_outlive(s, args[i as usize], l, at(*b), tk, Why::Predicate);
         }
         let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
-        for (i, n) in c.args.iter().enumerate() {
+        for (i, n) in given.iter().enumerate() {
             let (Some(p), Some(t)) = (sig.params.get(i), types.get(i)) else { break };
             let Some(a) = self.held(s, *n) else { continue };
             if let Some(b) = self.asked(s, p, *t, &own, &parts, &args) { self.relate(s, &a, &b, CO, tk, Why::Argument); }
@@ -726,7 +750,9 @@ impl Maker<'_, '_> {
         for (a, n) in params.into_iter().zip(to) {
             let (Some(a), Some(b)) = (a, self.held(s, n)) else { continue };
             if a.l.len() == b.l.len() { for (x, y) in a.l.iter().zip(b.l.iter()) { if *x > BOUND && s.any.contains(&(*y, c.own)) { any.entry(*x).or_insert(*y); } } }
+            let outside = a.l.iter().any(|x| *x < BOUND);
             let a = self.for_any(s, a, c.own, &mut any);
+            if outside { s.near.extend(a.l.iter().filter(|x| any.values().any(|y| y == *x))); }
             self.relate(s, &a, &b, CO, tk, Why::Boring);
         }
         let (Some(b), Some(a)) = (ret, self.held(s, c.ret)) else { return };
@@ -765,7 +791,8 @@ impl Maker<'_, '_> {
     }
     /// A call of a closure, of a pointer to a fn, or of an object.
     fn called_value(&mut self, s: &mut Lives, sig: &Sig, c: &Called, tk: u32) {
-        let Some(mut f) = self.held(s, c.args[0]) else { return };
+        let given = self.fx.tl.args_of(c);
+        let Some(mut f) = self.held(s, given[0]) else { return };
         for _ in 0..12 {
             if mods(f.ty) != 0 { let l = self.segments(&f).1[0].into(); f = Full { ty: self.g.deref(f.ty).1, l }; continue; }
             if self.kind_of(f.ty).is_none() { break; }
@@ -786,7 +813,7 @@ impl Maker<'_, '_> {
                 a.l = a.l.iter().map(|x| if *x <= BOUND || *x == UNKNOWN { *x } else { *own.entry(*x).or_insert_with(|| s.fresh()) }).collect();
                 Some(a)
             };
-            let l: Vec<_> = ask.args.iter().zip(&c.args[1..]).map(|(p, n)| now(self, s, p, *n)).collect();
+            let l: Vec<_> = ask.args.iter().zip(&given[1..]).map(|(p, n)| now(self, s, p, *n)).collect();
             let ret = ask.items.first().and_then(|x| now(self, s, &x.1, c.to));
             (l, ret)
         } else {
@@ -796,7 +823,7 @@ impl Maker<'_, '_> {
             let (r, ret): (Vec<_>, _) = (l.into_iter().map(|a| a.map(&mut now)).collect(), ret.map(&mut now));
             (r, ret)
         };
-        for (n, b) in c.args[1..].iter().zip(tuple) { if let (Some(a), Some(b)) = (self.held(s, *n), b) { self.relate(s, &a, &b, CO, tk, Why::Argument); } }
+        for (n, b) in given[1..].iter().zip(tuple) { if let (Some(a), Some(b)) = (self.held(s, *n), b) { self.relate(s, &a, &b, CO, tk, Why::Argument); } }
         if let (Some(a), Some(b)) = (ret, self.held(s, c.to)) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
     }
 
@@ -898,7 +925,7 @@ impl Maker<'_, '_> {
         for a in 1..sig.n {
             if s.any.is_empty() { break; }
             let by = s.reach(a);
-            let Some((b, _)) = s.any.iter().find(|x| by[x.0 as usize] != NONE) else { continue };
+            let Some((b, _)) = s.any.iter().find(|x| by[x.0 as usize] != NONE && !s.near.contains(&x.0)) else { continue };
             l.push((s.blame(&by, a, *b).tk, "lifetime may not live long enough".into()));
         }
         for &(a, c) in &s.any {

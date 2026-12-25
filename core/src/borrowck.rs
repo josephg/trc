@@ -37,9 +37,12 @@ impl Fx<'_> {
         let at = self.p;
         let mut m = Maker::new(self);
         if m.g.bck == TRAIL { m.show(name); }
-        m.read();
+        let straight = m.straight();
+        if !straight || m.g.bck >= SHOW { m.read(); }
         if m.g.bck >= SHOW { m.report(name); }
-        let error = if m.gaps.is_empty() { m.check() } else { None };
+        let mut error = if m.gaps.is_empty() { m.check(straight) } else { None };
+        // An error does not count if there is something in the body that is not understood.
+        if straight && error.is_some() && m.done.is_empty() { m.read(); if !m.gaps.is_empty() { error = None; } }
         m.end();
         self.p = at;
         if let Some(e) = error { fail(e.tk, e.msg); }
@@ -69,7 +72,7 @@ impl Maker<'_, '_> {
         }
     }
     /// The first error in the order of the text.
-    fn check(&mut self) -> Option<Error> {
+    fn check(&mut self, straight: bool) -> Option<Error> {
         let mut l: Vec<Error> = std::mem::take(&mut self.early).into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }).collect();
         for i in 0..self.done.len() {
             let gr = std::mem::take(&mut self.done[i]);
@@ -77,6 +80,7 @@ impl Maker<'_, '_> {
             self.changed(&gr, &mut l);
             self.done[i] = gr;
         }
+        if self.g.bck >= SHOW { eprintln!("  {}", if !straight { "in branches" } else if l.is_empty() { "straight" } else { "WRONG: straight" }); }
         // rustc looks at all lifetimes first.
         let risky = self.risky();
         if self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }

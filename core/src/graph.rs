@@ -77,6 +77,7 @@ pub struct Spare {
     bound: Vec<u32>,
     pub flow: Flows,
     pub look: loans::Look,
+    ways: straight::Ways,
 }
 /// What `Maker::flow` works with.
 #[derive(Default)]
@@ -162,6 +163,8 @@ pub struct Maker<'a, 'g> {
     parts: bool,
     /// Errors that depend on nothing that comes before them: where and what.
     pub early: Vec<(u32, String)>,
+    /// What `straight.rs` works with.
+    pub ways: straight::Ways,
     /// What is not understood: no error of this body counts.
     pub gaps: Vec<(u32, &'static str)>,
     /// How many associated types are being looked up, one in another.
@@ -174,7 +177,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false };
         m.types();
         m
     }
@@ -203,7 +206,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         self.frames.clear();
         let gr = self.done.pop().unwrap_or_default();
         self.done.clear();
-        self.fx.tl.spare = Spare { gr, done: self.done, frames: self.frames, bound: self.bound, flow: self.flow, look: self.look };
+        self.fx.tl.spare = Spare { gr, done: self.done, frames: self.frames, bound: self.bound, flow: self.flow, look: self.look, ways: self.ways };
         self.fx.tl.nodes = self.nodes;
         self.fx.tl.clear();
     }
@@ -271,13 +274,14 @@ impl<'a, 'g> Maker<'a, 'g> {
         self.g.is_box(ty).then(|| self.g.boxed(ty))
     }
     pub fn pointer(&self, ty: Ty) -> bool { ty != NONE && mods(ty) != 0 }
-    pub fn moves(&mut self, n: u32) -> bool { self.fx.moves_out(self.nodes[n as usize].ty) }
+    pub(super) fn moves(&mut self, n: u32) -> bool { self.fx.moves_out(self.nodes[n as usize].ty) }
 
     // ------------------------------------------------------------ the graph
     fn label(&mut self) -> u32 {
         self.gr.blocks.push(Block { start: 0, end: 0, seen: false });
         self.gr.blocks.len() as u32 - 1
     }
+    pub(super) fn parts(&self) -> bool { self.parts }
     fn close(&mut self) {
         let n = self.gr.sts.len() as u32;
         let b = &mut self.gr.blocks[self.cur as usize];
@@ -317,7 +321,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     }
     fn push(&mut self, tk: u32, what: Do, node: u32) { if !self.dead { self.gr.sts.push(St { tk, what, node, clo: false, two: false }); } }
     /// If `n` is in a union, that: what moves out of a field, or is put there, counts for all of it.
-    fn union_of(&self, n: u32) -> u32 {
+    pub(super) fn union_of(&self, n: u32) -> u32 {
         let (mut i, mut r) = (n, n);
         loop {
             let x = &self.nodes[i as usize];
@@ -329,7 +333,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     }
     /// What stands before the first own `Deref` or `Index` on the way to `n`: that is borrowed for it. And does what that leads to hold a raw
     /// pointer that is followed? To find that nothing changes.
-    pub fn lent(&self, n: u32) -> (u32, bool) {
+    pub(super) fn lent(&self, n: u32) -> (u32, bool) {
         let (mut i, mut raw, mut read) = (n, false, false);
         while self.nodes[i as usize].over {
             let x = &self.nodes[i as usize];

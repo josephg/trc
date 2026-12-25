@@ -49,6 +49,7 @@ pub enum K {
     /// A guard begins, and ends as `If` says.
     Guard,
     GuardEnd,
+    /// The places from `node` on begin in it.
     Loop,
     /// `x`: a loop that ends by itself.
     Back,
@@ -137,6 +138,8 @@ pub const MINE: u8 = 1;
 pub const UNION: u8 = 2;
 /// Of a variable: it may be without a value somewhere in the graph that is checked.
 pub const LATE: u8 = 4;
+/// Of a variable: something was moved out of it, or it began without a value.
+pub const GONE: u8 = 8;
 
 /// An operand of which nobody has said what is done with it.
 #[derive(Clone, Copy)]
@@ -146,11 +149,12 @@ pub struct Pend {
     pub ty: Ty,
 }
 /// A call of the fn `f`, whose types are from `gv` on in `Fx::ltl`: its arguments and its result, as places. Without `f` it is one of the value that is the first argument.
-#[derive(Default)]
+#[derive(Clone, Copy)]
 pub struct Called {
     pub f: u32,
     pub gv: u32,
-    pub args: Vec<u32>,
+    /// From where to where they are in `Trail::args`.
+    pub args: (u32, u32),
     pub to: u32,
 }
 /// What the patterns are for that are read: a place, and where it is written.
@@ -192,21 +196,21 @@ pub struct Trail {
     pub own: u32,
     /// Per type what `Fx::moves_out` found.
     pub moves: Vec<u8>,
-    /// Types of which it is known whether they have values, as seen from the module `from`.
+    /// 1 for types of which it is known that they have values.
     pub none: Vec<u8>,
-    pub seen_from: u32,
     pub spare: graph::Spare,
     /// The value that was read last: what it is in, and where it is written. `NONE` if that is not known.
     pub val: u32,
     pub val_tk: u32,
     pub calls: Vec<Called>,
+    pub args: Vec<u32>,
     /// Which parameter is in which place.
     pub params: Vec<(u32, u32)>,
     /// The same of closures: which closure, the place, and the type that was written, or 0.
     pub asked: Vec<(u32, u32, u32)>,
     /// Does nothing say what the parameters of the next closure are?
     pub free: bool,
-    /// The arguments read so far of calls of values.
+    /// The arguments read so far of the calls around the cursor, one call after the other.
     pub given: Vec<u32>,
     /// That of the last index by an own `Index`.
     pub by: Ty,
@@ -223,6 +227,7 @@ impl Trail {
         self.rests.clear();
         self.vars.clear();
         self.calls.clear();
+        self.args.clear();
         self.params.clear();
         self.asked.clear();
         self.given.clear();
@@ -259,6 +264,14 @@ impl Trail {
         if k == Set && was != NONE { self.put(Give, 0, p.tk, p.node, was); }
         if k == Use { (self.val, self.val_tk) = (p.node, p.tk); }
     }
+    /// The operand is an argument of a call.
+    pub fn arg(&mut self) {
+        let n = self.here();
+        self.flush();
+        self.given.push(n);
+        self.val = NONE;
+    }
+    pub fn args_of(&self, c: &Called) -> Vec<u32> { self.args[c.args.0 as usize..c.args.1 as usize].to_vec() }
     /// The place that the operand is, or that the value read last is in.
     pub fn here(&self) -> u32 { self.pend.map_or(self.val, |p| p.node) }
     /// The value read last, which is of type `ty` and written at `tk`, is `n`.
@@ -471,7 +484,7 @@ impl Fx<'_> {
         self.tl.flush();
         if ty != t::NEVER && (ty < t::NPRIM || mods(ty) != 0) { return; }
         // Most types have values, which mostly is known already. It cannot be asked here: a closure in the type may not be read yet.
-        if self.tl.none.get(ty as usize) == Some(&1) && self.tl.seen_from == self.module || ty >= LOCAL && matches!(self.lk_any(self.sh(ty)), Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_, _) | Lt::FnDef(..)) { return; }
+        if self.tl.none.get(ty as usize) == Some(&1) || ty >= LOCAL && matches!(self.lk_any(self.sh(ty)), Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_, _) | Lt::FnDef(..)) { return; }
         self.tl.put(Ends, 0, self.p.max(1) - 1, 0, ty);
     }
     /// The operand becomes a value of type `w`: a `&mut` is lent on.
@@ -584,11 +597,16 @@ impl Fx<'_> {
     /// It is done, and of this type.
     #[inline]
     pub(super) fn tl_done(&mut self, whole: u32, tk: u32, ty: Ty) { if self.tl_on && whole != NONE { self.tl.nodes[whole as usize].ty = ty; self.tl.flush(); self.tl.made(whole, tk); } }
-    /// The arguments of the call of `f` are read, whose types are at `gv`; its result is of type `ret`.
+    /// The arguments of the call of `f` are read, in `given` from `from` on, whose types are at `gv`; its result is of type `ret`.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_called(&mut self, f: usize, gv: u32, args: Vec<u32>, tk: u32, ret: Ty) {
+    pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty) {
         let to = self.tl.root(El::Temp, ret);
+        let tl = &mut *self.tl;
+        let at = tl.args.len() as u32;
+        tl.args.extend_from_slice(&tl.given[from..]);
+        tl.given.truncate(from);
+        let args = (at, tl.args.len() as u32);
         self.tl.calls.push(Called { f: f as u32, gv, args, to });
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
@@ -702,17 +720,13 @@ impl Fx<'_> {
     /// Has this type no values, as seen from here?
     pub(super) fn valueless(&mut self, ty: Ty) -> bool {
         if ty == t::NEVER { return true; }
-        if self.tl.seen_from != self.module {
-            self.tl.none.fill(0);
-            self.tl.seen_from = self.module;
-        }
+        if mods(ty) != 0 { return false; }
         let i = ty as usize;
-        match self.tl.none.get(i) { Some(1) => return false, Some(2) => return true, _ => {} }
-        let r = self.has_none(ty);
-        // Those with marks are few and have high numbers.
-        if mods(ty) != 0 { return r; }
+        if self.tl.none.get(i) == Some(&1) { return false; }
+        // Nearly all have some whoever looks.
+        if self.none_from(ty, NONE) { return self.has_none(ty); }
         if self.tl.none.len() <= i { self.tl.none.resize(i + 1024, 0); }
-        self.tl.none[i] = 1 + r as u8;
-        r
+        self.tl.none[i] = 1;
+        false
     }
 }
