@@ -51,6 +51,10 @@ impl Around<'_> {
         while matches!(self.g.tok(p) & 63, k::IDENT | k::PATH) || path_kw(self.g.tok(p)) || self.g.tok(p) == odd::DOLLAR { p -= 1; }
         self.is(p, s::USE)
     }
+    /// Is it the first generic parameter of an item?
+    fn is_parameter(&self) -> bool {
+        self.kind_before() == k::LT && [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE].iter().any(|w| self.named_by(self.before - 1, *w))
+    }
     /// Is it the first field with its type, or the first variant?
     fn is_member(&self) -> bool {
         if self.kind_behind() == k::COLON { return self.kind_before() == k::LC || self.after(s::PUB); }
@@ -83,6 +87,7 @@ pub fn why(g: &G, q: u32, kind: u32) -> Option<String> {
     let written = matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::PAT | fr::PATP | fr::BLOCK | fr::TY | fr::PATH);
     if x.wants_name(kind) || written && x.is_member() { return Some("expected identifier, found metavariable".into()); }
     let wrong = |what: &str| Some(format!("expected {what}, found `{}` metavariable", g.frag_name(kind)));
+    if written && x.is_parameter() { return wrong("one of `#`, `>`, `const`, identifier, or lifetime"); }
     match kind {
         fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK if x.wants_type() => wrong("type"),
         fr::PAT | fr::PATP if x.wants_type() => wrong("type"),
@@ -113,8 +118,9 @@ fn in_attribute(g: &G, q: u32, open: u32) -> bool {
 pub fn mode(g: &G, q: u32, kind: u32, open: u32) -> u32 {
     if matches!(kind, fr::IDENT | fr::TT | fr::LIFETIME) { return 0; }
     let x = Around::new(g, q);
-    // What is around the call is not known.
-    if x.before <= open { return 0; }
+    // What is around the call is not known, but no type goes on like this.
+    let called = kind == fr::TY && matches!(x.kind_behind(), k::LP | k::LC);
+    if x.before <= open && !called { return 0; }
     if why(g, q, kind).is_some() && !in_attribute(g, q, open) { return UNFIT; }
     let pattern = x.after(s::LET) || x.kind_behind() == k::FATARROW || x.after(s::FOR) && x.is(x.behind, s::IN);
     if pattern && matches!(kind, fr::EXPR | fr::EXPR21 | fr::PATH) { NAMED } else { 0 }

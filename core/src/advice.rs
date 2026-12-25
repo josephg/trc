@@ -7,6 +7,8 @@ use crate::{lint::{assigns, begins, close, extent, l, open, regions}, X0};
 pub const GIVEN: u8 = 246; pub const ITERATED: u8 = 245; pub const MAPPED: u8 = 244;
 /// A method was called for a value that nothing holds, which gives a pointer into it.
 pub const POINTED: u8 = 243;
+/// `x as T`.
+pub const CASTED: u8 = 242;
 
 /// Where the path of the call begins whose arguments begin at `from`.
 fn callee(g: &G, from: u32) -> u32 {
@@ -75,7 +77,7 @@ fn in_argument(g: &G, mut q: u32) -> bool {
 }
 impl G {
     /// The identifier at `q`.
-    fn name_at(&self, q: u32) -> Option<&str> { let t = self.tok(q); (t & 63 == k::IDENT).then(|| self.name(t >> 6)) }
+    pub fn name_at(&self, q: u32) -> Option<&str> { let t = self.tok(q); (t & 63 == k::IDENT).then(|| self.name(t >> 6)) }
     /// The attribute that makes what is at `q` deprecated: that of the innermost item around it which has one.
     fn deprecated_by(&self, q: u32) -> Option<(u32, u32)> {
         let items = self.lint.deprecated.get_or_init(|| deprecated_items(self));
@@ -165,6 +167,39 @@ impl Fx<'_> {
     pub(super) fn advise_cast(&self) {
         if self.listens(self.p - 1) { denied::found(self.g, self.p - 1, l::function_casts_as_integer, "direct cast of function item into an integer"); }
     }
+    /// The `as` at `at` casts from one type to the other. `from` is only known later.
+    #[cold]
+    pub(super) fn advise_as(&mut self, at: u32, from: Ty, to: Ty) {
+        let g = self.g;
+        if !(g.lint.wants(l::trivial_casts) || g.lint.wants(l::trivial_numeric_casts)) || g.old.making || !g.mine(at) { return; }
+        self.sures.push((at, CASTED, from, to as i64, 0));
+    }
+    fn is_object(&self, ty: Ty) -> bool { mods(ty) == 0 && if ty & LOCAL != 0 { matches!(self.lk(ty), Lt::Dyn(..)) } else { matches!(self.g.tys[ty as usize], Tk::Dyn(..)) } }
+    /// Would the value at `at` become a `to` by itself, also without the cast?
+    fn settle_cast(&mut self, at: u32, from: Ty, to: Ty) {
+        let g = self.g;
+        let (from, to) = (self.norm(from, true), self.norm(to, true));
+        if from == t::NEVER { return; }
+        let pointer = |ty: Ty| mods(ty) != 0;
+        let trivial = if pointer(from) && pointer(to) {
+            let ((from, old), (to, new)) = (self.der(from), self.der(to));
+            // `(&x as &dyn A).f()` may say which `f` is meant.
+            let upcast = to <= MUTREF && old != new && self.is_object(old) && self.is_object(new);
+            if upcast { let end = g.skip_ty(at + 1); if g.tok(end) & 63 == k::RP && g.tok(end + 1) == k::DOT { return; } }
+            let unsized_ = self.is_object(new) || matches!(self.lk_any(new), Lt::Slice(_)) || new & LOCAL == 0 && mods(new) == 0 && matches!(g.tys[new as usize], Tk::Slice(_));
+            from <= MUTREF && (to <= MUTREF || old == new || unsized_)
+        } else if pointer(from) || pointer(to) {
+            false
+        } else {
+            // What is no number and no fn pointer cannot be cast to anything else than what it is.
+            from == to || !(is_int(to) || is_float(to) || to == t::CHAR || to == t::BOOL)
+        };
+        if !trivial { return; }
+        let number = |ty: Ty| is_int(ty) || is_float(ty);
+        let numeric = number(from) && number(to);
+        let (lint, what) = if numeric { (l::trivial_numeric_casts, "trivial numeric cast") } else { (l::trivial_casts, "trivial cast") };
+        denied::found(g, begins(g, at - 1), lint, format!("{what}: `{}` as `{}`", self.tn(from), self.tn(to)));
+    }
     /// The field name at the cursor is that of a pattern with `:`, which may be a variable of the same name.
     #[cold]
     pub(super) fn advise_field(&mut self) {
@@ -203,6 +238,7 @@ impl Fx<'_> {
                 let what = if a == g.lang[La::OPTION as usize] { "an `Option`" } else if a == g.lang[La::RESULT as usize] { "a `Result`" } else { return };
                 denied::found(g, q, l::for_loops_over_fallibles, format!("for loop over {what}. This is more readably written as an `if let` statement"));
             }
+            CASTED => self.settle_cast(q, ty, x as Ty),
             _ => if ty == t::UNIT { denied::found(g, q, l::map_unit_fn, "`Iterator::map` call that discard the iterator's values"); },
         }
     }

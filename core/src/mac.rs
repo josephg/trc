@@ -11,6 +11,8 @@ use syntax::In;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
 #[path = "syntax.rs"] pub mod syntax;
+#[path = "misfit.rs"] mod misfit;
+#[path = "rules.rs"] pub mod rules;
 
 pub const CTX: u32 = 1 << 31;
 /// Room for the text of literals made by macros, behind the source text.

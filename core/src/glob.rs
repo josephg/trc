@@ -1006,8 +1006,6 @@ impl G {
     pub fn ptr_sig(&self, l: Ty) -> (&[Ty], Ty, u8) { let l = self.tuple_of(l); let (n, m) = marks(l); (&l[..n], l[n], m) }
     /// For a call of a pointer to a C fn with signature `l`: what `cabi::callee` says. `rest`: the types of what is behind its parameters.
     pub fn ptr_csig(&self, l: Ty, rest: &[Ty]) -> Option<crate::cabi::CFn> { let (p, r, m) = self.ptr_sig(l); (m & 1 != 0).then(|| ([p, rest].concat(), r, if m & 4 != 0 { p.len() as u32 } else { NONE })) }
-    /// Is there a `:` in the parameter at `q`?
-    pub fn colon(&self, mut q: u32, end: u32) -> bool { while q < end { let t = self.tok(q); match t & 63 { k::COLON => return true, k::COMMA => return false, k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::LT => { q = self.skip_angles(q); continue; } _ => {} } q += 1; } false }
     /// Skips the name of an ABI. Is it C's? Else it is that of all fns.
     pub fn abi(&self, p: u32) -> (u32, bool) {
         let t = self.tok(p);

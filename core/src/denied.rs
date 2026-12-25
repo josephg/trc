@@ -8,7 +8,7 @@ const UNDROPPED: u8 = 254; const NO_ENUM: u8 = 253; const COUNTED: u8 = 252; con
 /// A comparison with a number, for those who ask, see `limits`.
 const USELESS: u8 = 247;
 /// Whether `o` is one of these.
-pub fn special(o: u8) -> bool { (advice::POINTED..=UNDROPPED).contains(&o) }
+pub fn special(o: u8) -> bool { (advice::CASTED..=UNDROPPED).contains(&o) }
 
 /// Notes a finding.
 #[cold]
@@ -175,6 +175,7 @@ impl Fx<'_> {
             }
             _ => {
                 if ty & LOCAL != 0 { fail(q, "type annotations needed"); }
+                if g.lint.wants(l::let_underscore_drop) && self.nd(ty) { says(l::let_underscore_drop, "non-binding let on a type that has a destructor"); }
                 let Some(mut a) = self.adt_of(ty) else { return };
                 if a == g.lang[La::RESULT as usize] { let Lt::App(_, s, _) = self.lk_any(ty) else { return }; let Some(x) = self.adt_of(self.telem(ty, s, 0)) else { return }; a = x; }
                 let a = &g.adts[a as usize];
