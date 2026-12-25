@@ -55,10 +55,11 @@ impl<'g> Fx<'g> {
         if self.kctx { self.gated_op(at, self.lang(o[(tk - k::STAR) as usize]), l.ty(), r.ty()); }
         if let Some((l, r)) = self.lit_refs(tk, l, r) { self.tl.given.truncate(given); return self.arith(tk, l, r, t0); }
         self.hzv(l.v(), t0);
-        if self.tl_on { if self.tl.given.len() == given { self.tl.given.push(NONE); } self.tl.arg(); }
+        if self.tl_on && self.tl.given.len() == given { self.tl.given.push(NONE); }
         let r = if self.sh(r.ty()) == t::NEVER { let t = self.newvar(false); self.coerce(r, t).typed(t) } else { r };
         let (base, tr) = (self.args.len(), self.lang(o[(tk - k::STAR) as usize]));
         let r = self.operand(tr, self.sh(l.ty()), r);
+        if self.tl_on { self.tl.arg(); }
         self.push_val(l); self.push_val(r);
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         let gv = self.ltl.len() as u32;
@@ -88,6 +89,8 @@ impl<'g> Fx<'g> {
         let a = self.tuple(&[l, v]);
         let args = match self.select(tr, a, 0) { Pick::Impl(i, gv) => { self.by_bounds(i, gv); self.inst(self.g.timpls[i as usize].args, gv) } Pick::Env(i) => self.env[i].args, _ => return r };
         let w = self.pair(args).1;
+        // A `&mut T` where only a `&T` will do is lent, not moved.
+        if self.tl_on { let w = self.sh(w); self.tl_coerce(w); }
         self.coerce(r, w)
     }
     /// What the bounds of impl `i` say of its open parameters: with `K: Borrow<Q>` and a `K` that is borrowed only as itself, `Q` is that.
