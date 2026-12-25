@@ -115,6 +115,8 @@ struct Frame {
     left: bool,
     /// How many variables there were in `Maker::scope`.
     vars: usize,
+    /// What the first arm of a `match` tests was looked at before the ways part, once for all arms.
+    looked: Option<u32>,
 }
 /// A condition was read up to the event `at`: the blocks from which it goes on if it holds, and if not.
 #[derive(Default)]
@@ -167,6 +169,8 @@ pub struct Maker<'a, 'g> {
     bound: Vec<u32>,
     /// The places that it has looked at last.
     tested: Vec<u32>,
+    /// What the first arm of the `match` that begins now tests, and where.
+    opening: Option<(u32, u32)>,
     /// What the pattern of an arm has bound while its guard is read.
     pub guard: Vec<u32>,
     pub done: Vec<Graph>,
@@ -200,7 +204,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     pub fn new(fx: &'a mut Fx<'g>) -> Self {
         let (nodes, g) = (std::mem::take(&mut fx.tl.nodes), fx.g);
         let s = std::mem::take(&mut fx.tl.spare);
-        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, asks: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![], brief: vec![], lives: None };
+        let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], opening: None, guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, asks: false, early: vec![], gaps: vec![], deep: 0, notes: false, met: NONE, scope: vec![], brief: vec![], lives: None };
         m.types();
         m.notes = m.fx.tl.clos != 0;
         m
@@ -211,7 +215,10 @@ impl<'a, 'g> Maker<'a, 'g> {
         self.scope.clear();
         self.brief.clear();
         if self.notes { for i in 0..self.fx.tl.params.len() { let n = self.root(self.fx.tl.params[i].1); self.scope.push(n); } }
-        for (i, e) in l.iter().enumerate() { self.event(i as u32, *e); }
+        for (i, e) in l.iter().enumerate() {
+            if e.k == K::Match && self.notes { self.opening = l[i + 1..].iter().find(|e| !matches!(e.k, K::Alts | K::Alt)).filter(|e| e.k == K::Test).map(|e| (e.tk, e.node)); }
+            self.event(i as u32, *e);
+        }
         self.leaves(l.last().map_or(0, |e| e.tk), 0, true);
         self.close();
         self.done.push(std::mem::take(&mut self.gr));
@@ -501,6 +508,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     fn pattern(&mut self) {
         (self.arm, self.first) = (self.gr.sts.len(), self.cur);
         self.tested.clear();
+        self.tested.extend(self.frames.last().and_then(|f| f.looked));
         self.bound.clear();
     }
     /// The blocks from which the condition that ends with event `i`, which is `e`, holds, and from which it fails.
@@ -585,7 +593,12 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Match => {
                 let l = if self.dead { vec![] } else { vec![self.cur] };
+                let first = self.opening.take().filter(|x| !self.dead && !self.nodes[x.1 as usize].over);
+                if let Some((tk, n)) = first { self.act(tk, Do::Look, n); }
+                let looked = first.map(|x| x.1);
                 self.enter(l.clone(), l);
+                self.frames.last_mut().unwrap().looked = looked;
+                self.tested.extend(looked);
             }
             K::While => {
                 let Some(&c) = self.exits.last() else { return self.gap(tk, "a condition of no loop") };
