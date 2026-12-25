@@ -1638,6 +1638,13 @@ impl<'g> Fx<'g> {
     }
     /// Could both impls apply to one type?
     pub fn conflict(&mut self, a: &TImpl, b: &TImpl) -> bool { self.exact = true; let r = self.conflict1(a, b); self.exact = false; r }
+    /// Is each type of impl `t` one of impl `p`, whichever lifetimes they bind?
+    pub fn holds_all_of(&mut self, p: &TImpl, t: &TImpl) -> bool {
+        self.reset(); self.used = true; self.inbody = true; self.p = t.tok;
+        let x = self.fresh(p.np);
+        let s = self.inst(p.args, x);
+        self.unify(s, t.args)
+    }
     /// Are they only for different types because these bind other lifetimes?
     pub fn near(&mut self, a: &TImpl, b: &TImpl) -> bool { (self.g.marked(a.args) || self.g.marked(b.args)) && self.conflict1(a, b) }
     fn conflict1(&mut self, a: &TImpl, b: &TImpl) -> bool {

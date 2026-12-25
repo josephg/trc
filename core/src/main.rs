@@ -1943,7 +1943,7 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
         if fx.denied(&a, &b) { return; }
         // `&dyn Fn(A)` is for no `&dyn Fn(&u8)`, in which the lifetime is any. As types have none, that is one of the first here; so the other goes before it.
         let (x, y) = (g.takes_any_life(a.tok), g.takes_any_life(b.tok));
-        let fits = |p: &TImpl, t: &TImpl| g.matr(p.args, t.args, &mut vec![NONE; p.np as usize], p.rlx);
+        let mut fits = |p: &TImpl, t: &TImpl| fx.holds_all_of(p, t);
         let (at, told) = { let l = &g.timpls[i.max(j)]; (l.tok, || format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &l.args)[0]))) };
         if x != y && !a.neg && !b.neg && if x { fits(&b, &a) } else { fits(&a, &b) } {
             let (c, p) = if x { (i, j) } else { (j, i) };
