@@ -125,6 +125,8 @@ impl Maker<'_, '_> {
     }
     /// Is there a value at the place `n`?
     fn touched(&self, n: u32) -> bool {
+        // An own `Deref` or `Index` asks for all of what it is of.
+        let n = if self.nodes[n as usize].over { self.lent(n).0 } else { n };
         let x = &self.nodes[n as usize];
         if self.nodes[x.root as usize].way & GONE == 0 { return true; }
         x.way & UNION == 0 && self.ways.gone.len() <= MANY && !self.ways.gone.iter().any(|m| self.is_in(*m, n) || self.is_in(n, *m))
@@ -144,6 +146,7 @@ impl Maker<'_, '_> {
     fn gets(&mut self, n: u32) -> bool {
         let x = self.nodes[n as usize];
         if self.nodes[x.root as usize].way & GONE == 0 { return true; }
+        if x.over { return self.touched(n); }
         let (mut i, from) = (0, self.ways.fence as usize);
         while i < self.ways.gone.len() {
             let m = self.ways.gone[i];

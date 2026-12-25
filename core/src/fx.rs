@@ -7517,11 +7517,12 @@ impl<'g> Fx<'g> {
         self.newlocal(t::USIZE, 0);
         let d = Dst { p: mk(ADDR, l), off: 0 };
         let init = std::mem::replace(&mut self.tl.init, (self.p, self.undo.len() as u32));
+        let from = self.p;
         let e = match if !simple && self.refs(pat, pe) { self.held_all(k::SEMI) } else { None } { Some(e) => e, _ => self.expr1::<DR>(ty, d) };
         let e = self.coerce(e, ty);
         self.tl.init = init;
         if !simple && nt == kw(s::UNDERSCORE) && pe == pat + 1 { self.dropped_at_once(pat, e.ty()); }
-        if self.tl_on { if simple { self.tl_ends(e.ty()); } else { self.tl_val(e); self.tl_scrut(e.ty(), pe + 1, false); if (pat..pe).any(|q| self.g.tok(q) == kw(s::REF)) { self.tl.lasts(self.tl.sc.node); } else { self.tl_scrut_ends(e.ty()); } self.tl.told(self.tl.sc.node, told); } }
+        if self.tl_on { if simple { self.tl_ends(e.ty()); } else { self.tl_val(e); self.tl_scrut(e.ty(), from, false); if (pat..pe).any(|q| self.g.tok(q) == kw(s::REF)) { self.tl.lasts(self.tl.sc.node); } else { self.tl_scrut_ends(e.ty()); } self.tl.told(self.tl.sc.node, told); } }
         if e.v() == Done || matches!(e.v(), M(p, 0) | L(p, 0) if p == d.p) { let x = &mut self.b.locals[l as usize]; x.ty = e.ty(); x.flags |= MEM; }
         let end = self.p;
         if simple && self.sh(e.ty()) == t::NEVER {

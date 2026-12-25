@@ -22,5 +22,9 @@ fn main() {
     println!("{} {} {}", c(1), t(), f(3));
     let d = &|| D(1);
     d();
+    println!("{}", empty().len());
     println!("end");
 }
+// An array without elements lasts for ever, but what it was made of is dropped at once.
+#[allow(dead_code)]
+fn empty() -> &'static [D; 0] { let d = D(7); &[d; 0] }

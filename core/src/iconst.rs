@@ -136,7 +136,14 @@ impl Fx<'_> {
     }
     /// Is what the operand of `&` at `q` begins with there for ever, as in `&[][..]`, `&CONST[i]` and `&mut []`?
     pub(super) fn lasting(&mut self, q: u32, m: bool) -> bool {
-        self.g.tok(q) & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.const_named(q) || !m && { let p = self.p; self.unsure = false; let r = self.ahead(|s| s.prom_primary(q)).is_some(); self.p = p; r }
+        let t = self.g.tok(q);
+        if t & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.const_named(q) { return true; }
+        let p = self.p;
+        self.unsure = false;
+        // `[x; 0]` has nothing in it either, whatever `x` is.
+        let r = !m && self.ahead(|s| s.prom_primary(q)).is_some() || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
+        self.p = p;
+        r
     }
     /// Reads ahead with `f`. What that asks of types is asked again when it is read for good; here not all of them are found.
     fn ahead<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { let old = std::mem::take(&mut self.pending); let r = f(self); self.pending = old; r }
@@ -334,6 +341,12 @@ impl Fx<'_> {
         r.map(|r| (r, after))
     }
     fn prom_mac(&mut self, q: u32) -> Option<u32> { self.in_mac(q, |s, a, e| s.prom_expr(a).filter(|r| *r == e)).map(|r| r.1) }
+    /// Has the fn the attribute `rustc_promotable`?
+    #[cold]
+    fn marked_promotable(&self, f: usize) -> bool {
+        let q = self.g.fns[f].sig - 1;
+        crate::attr::attr_of(self.g, q, "rustc_promotable") != crate::attr::head_of(self.g, q)
+    }
     /// A closure that captures nothing is a constant.
     #[cold]
     fn prom_closure(&mut self, q: u32) -> Option<u32> {
@@ -434,6 +447,12 @@ impl Fx<'_> {
                     d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
                         self.targs.clear(); self.tq.clear();
                         self.pt = match g.name(g.fns[di(vd)].name) { "size_of" | "align_of" => t::USIZE, "min_value" | "max_value" => g.fns[di(vd)].ret, "null" | "null_mut" => t::NEVER, _ => return None };
+                        return Some(q + 2);
+                    }
+                    // As it says itself: only a library may.
+                    d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.fns[di(vd)].sig != 0 && self.marked_promotable(di(vd)) => {
+                        self.targs.clear(); self.tq.clear();
+                        self.pt = g.fns[di(vd)].ret;
                         return Some(q + 2);
                     }
                     d::VARIANT => g.variants[di(vd)].adt,

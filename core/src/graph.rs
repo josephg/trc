@@ -657,7 +657,8 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::GuardEnd => {
                 self.guard.clear();
                 let (yes, no) = self.ends(i, e);
-                if let Some(f) = self.frames.last_mut() { f.from.extend(no); }
+                // A guard may have moved what the arms test: they look again.
+                if let Some(f) = self.frames.last_mut() { f.from.extend(no); f.looked = None; }
                 self.next_from(&yes);
                 self.move_now();
             }
