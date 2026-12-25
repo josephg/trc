@@ -821,7 +821,7 @@ impl Inl {
         } };
         if b.extra[x] & CCALL != 0 { if let Some(d) = self.few(b, w, n).or_else(|| self.set_all(b, w, n)) { return (d, none); } }
         if let Some((f, t)) = to { if !self.s.stack.contains(&(f, t)) { if let Some(k) = self.callee(f, t) {
-            if self.fits(f, k, k.picks != 0 && self.picked(b, w, n, k), told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM)) { self.s.frame += k.frame; if g.old.making && t != t::UNIT && f >= NBF && f & CLOF == 0 { self.keep_code(f, t); } let was = if g.lines { self.s.shim(g, gc) } else { None }; let r = self.take(b, w, n, f, t, k, skip, meta, gret, depth, if k.track { told } else { None }); if g.lines { self.s.exit(was); } return r; }
+            if self.fits(f, k, k.picks != 0 && !self.few && self.picked(b, w, n, k), told.is_some() && !gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM)) { self.s.frame += k.frame; if g.old.making && t != t::UNIT && f >= NBF && f & CLOF == 0 { self.keep_code(f, t); } let was = if g.lines { self.s.shim(g, gc) } else { None }; let r = self.take(b, w, n, f, t, k, skip, meta, gret, depth, if k.track { told } else { None }); if g.lines { self.s.exit(was); } return r; }
         } } }
         self.as_it_was(b, w, n, ty, gc, told)
     }
@@ -1069,13 +1069,13 @@ impl Inl {
         let l = g.layout(t);
         if l.kind != 0 { out.push((off, l.size, t)); return true; }
         // `MaybeUninit<T>` is like a `T`, but for what a `T` always is.
-        if g.is_union(t) {
+        if !self.few && g.is_union(t) {
             let n = out.len();
             for (_, i, ty) in g.parts(t, |t| g.layout(t).size != 0) { if out.len() != n || g.layout(ty).size != l.size || !self.leaves1(ty, off + g.field_off(t, i) as u32, out) { return false; } }
             for x in &mut out[n..] { if is_ref(x.2) || x.2 == t::BOOL || x.2 == t::CHAR { x.2 = t::U8 + x.1.trailing_zeros(); } }
             return out[n..].iter().map(|x| x.1).sum::<u32>() == l.size;
         }
-        if mods(t) != 0 || matches!(g.tys[t as usize], Tk::Prim) || g.vector(t).is_some() { return false; }
+        if mods(t) != 0 || g.is_union(t) || matches!(g.tys[t as usize], Tk::Prim) || g.vector(t).is_some() { return false; }
         if let Tk::Array(e, _) = g.tys[t as usize] {
             let size = g.layout(e).size;
             if size == 0 || l.size / size > 8 { return false; }
@@ -1834,7 +1834,7 @@ impl Inl {
     fn branch(&mut self, c: Ref, yes: bool, l: u32) {
         self.jump_to(l); self.u(c); self.s.brs.push(self.s.ins.len() as u32); self.put(if yes { op::BRT } else { op::BRF }, 0, 0, c, l);
         // Nobody else gets here, so memory is as it was.
-        let cells = if self.s.jump { std::mem::take(&mut self.s.cells) } else { vec![] }; self.begin(); if self.s.jump { self.s.cells = cells; }
+        let cells = if self.s.jump && !self.few { std::mem::take(&mut self.s.cells) } else { vec![] }; self.begin(); if self.s.jump && !self.few { self.s.cells = cells; }
         let f = self.fact(c, yes); if f.r != NOREF { self.s.jumps[l as usize].fact = f; self.s.facts.push(self.fact(c, !yes)); }
     }
     /// At label `l`: a branch to it over a jump is turned around, and the jump goes. True if nothing else jumps to `l`.
@@ -1888,6 +1888,7 @@ impl Inl {
     /// What `x` was before it was a `u8`, if only that is asked whether it is a number.
     fn byte(&self, x: Ref, o: u8) -> Ref {
         let (mut r, g) = (x, self.g);
+        if self.few { return r; }
         while matches!(o, op::EQ | op::NE) && rk(r) == TMP && r != NOREF { let i = self.s.ins[ri(r)]; if i.op == op::CAST && rk(i.a) == TMP && kind(g, i.ty) & (FL | 3) == 0 && kind(g, i.b) & (FL | 3) == 0 { r = i.a; } else { break; } }
         r
     }
@@ -1991,7 +1992,7 @@ impl Inl {
                 if let Some(v) = self.cval(a).filter(|_| g.pw != 4 || i.ty != i.b) { let t = kind(g, i.ty); let v = crate::ir::fcast(v, kind(g, i.b), t); if !(t & FL != 0 && nan(v, t)) { self.s.vals[k] = self.imm(v); return; } }
                 if rk(a) == TMP && a != NOREF && self.s.jump { if alike(g, i.ty, i.b) { self.full(a, i.b); let a = if is_ref(i.b) && !is_ref(i.ty) { self.known_ref(a, i.b, i.ty) } else { a }; self.s.vals[k] = a; if is_ref(i.b) && !is_ref(i.ty) { self.full(a, i.b); } return; } }
                 // There and back, through a type that has room for it.
-                if rk(a) == TMP && a != NOREF && self.s.jump { let c = self.s.ins[ri(a)]; if c.op == op::CAST && rk(c.a) == TMP {
+                if rk(a) == TMP && a != NOREF && self.s.jump && !self.few { let c = self.s.ins[ri(a)]; if c.op == op::CAST && rk(c.a) == TMP {
                     let (from, mid, to) = (kind(g, c.b), kind(g, c.ty), kind(g, i.ty));
                     if from == to && (from | mid) & FL == 0 && mods(c.b) == 0 && mods(i.ty) == 0 && mid & 3 >= from & 3 && i.ty != t::BOOL { self.s.vals[k] = c.a; return; }
                 } }
@@ -2005,7 +2006,7 @@ impl Inl {
                 if x == y && (op::EQ..=op::GE).contains(&o) && x != NOREF && kind(g, i.ty) & FL == 0 { self.s.vals[k] = mk(IMM, matches!(o, op::EQ | op::LE | op::GE) as u32); return; }
                 if matches!(o, op::EQ | op::NE) && rk(x) == TMP { if let Some(v) = self.cval(y).and_then(|c| self.is(x, c)) { self.s.vals[k] = mk(IMM, (v == (o == op::EQ)) as u32); return; } }
                 // How far an address of bytes is from where it came from.
-                if matches!(o, op::WSUB | op::EQ | op::NE) && rk(x) == TMP && x != NOREF { if let Some(n) = self.beyond(x, y) { if o == op::WSUB { self.s.vals[k] = if rk(n) == LOC { self.read(ri(n) as u32, k) } else { n }; return; } if rk(n) != LOC && self.cval(n).is_none() { self.s.vals[k] = self.one(o, t::USIZE, n, mk(IMM, 0)); return; } } }
+                if matches!(o, op::WSUB | op::EQ | op::NE) && !self.few && rk(x) == TMP && x != NOREF { if let Some(n) = self.beyond(x, y) { if o == op::WSUB { self.s.vals[k] = if rk(n) == LOC { self.read(ri(n) as u32, k) } else { n }; return; } if rk(n) != LOC && self.cval(n).is_none() { self.s.vals[k] = self.one(o, t::USIZE, n, mk(IMM, 0)); return; } } }
                 // No variable is at 0.
                 if matches!(o, op::EQ | op::NE) && rk(x) == ADDR && self.cval(y) == Some(0) { self.s.vals[k] = mk(IMM, (o == op::NE) as u32); return; }
                 // A test of the outcome of a test.
@@ -2593,7 +2594,8 @@ impl Inl {
         insts.truncate(p as usize); (o.insts, o.extra, o.cost) = (insts, extra, cost);
         // One that is written is another then.
         for j in 0..np { if picks >> j & 1 != 0 && (o.params[j] >> 30 != PM_REG || o.locals[j].last_mod != 0) { picks = 0; } }
-        o.picks = picks;
+        // One or two questions make a body little shorter.
+        o.picks = if picks >> 16 < 3 { 0 } else { picks };
         if s.ndrops != 0 { o.ndrops = s.ndrops; }
         if !s.into.is_empty() { o.notes.into.extend(&s.into); }
         if !o.due.is_empty() {

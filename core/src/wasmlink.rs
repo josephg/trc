@@ -304,7 +304,8 @@ fn shrink(c: &Wasm, b: &Batch, to: Option<*mut u8>, value: impl Fn(u32) -> (u32,
     // What an address needs, as a signed number.
     let short = |v: u32, n: u32| if n == 4 { unsigned(v) } else { (33 - (v ^ (v as i32 >> 31) as u32).leading_zeros()).div_ceil(7) };
     let relocs = &c.relocs()[b.r0 as usize..b.r1 as usize];
-    let (x, y) = (c.fns.partition_point(|f| f.0 < b.start), c.fns.partition_point(|f| f.0 < b.end));
+    let x = c.fns.partition_point(|f| f.0 < b.start);
+    let y = x + c.fns[x..].iter().take_while(|f| f.0 < b.end).count();
     let (mut n, mut r) = (0, 0);
     for i in x..y {
         let (start, end) = (c.fns[i].0, if i + 1 < y { c.fns[i + 1].0 } else { b.end });
