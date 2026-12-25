@@ -434,6 +434,13 @@ impl Trail {
         let root = p.and_then(|p| self.nodes.get(p.node as usize)).map(|x| x.root);
         if self.l.last().is_some_and(|e| e.k == Give && Some(e.node) == root) { self.l.pop(); }
     }
+    /// The steps from the root of `n` to it, and the types there.
+    fn chain(&self, mut n: u32) -> Vec<(El, Ty)> {
+        let mut l = vec![];
+        while n != NONE { let x = &self.nodes[n as usize]; l.push((x.el, x.ty)); n = x.par; }
+        l.reverse();
+        l
+    }
     pub fn is_temp(&self, n: u32) -> bool { self.nodes[self.nodes[n as usize].root as usize].el == El::Temp }
     /// The pattern at the cursor is for a part of what the last one was for.
     pub fn part(&mut self, el: El) { self.pp = self.step(self.pp, el, NONE); }
@@ -534,16 +541,29 @@ impl Fx<'_> {
         let inside = lb + 1..=lb + (self.g.tok(lb) >> 6);
         if p.is_none() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node) && !inside.contains(&x.tk)) { return; }
         // What was read on the way to the brackets is said by the place itself.
-        if p.is_some() && self.tl.pend.is_some_and(|x| self.tl.is_temp(x.node)) { self.tl.pend = None; }
+        let mut way = vec![];
+        if let Some(x) = self.tl.pend.filter(|x| p.is_some() && self.tl.is_temp(x.node)) {
+            if !inside.contains(&x.tk) { way = self.tl.chain(x.node); }
+            self.tl.pend = None;
+        }
         self.tl.flush();
         for i in n..self.tl.l.len() {
             let e = self.tl.l[i];
-            if e.tk == lb && e.k == Use && self.tl.is_temp(e.node) && self.tl.nodes[e.node as usize].over { self.tl.l[i].k = Nothing; }
+            if e.tk == lb && e.k == Use && self.tl.is_temp(e.node) && self.tl.nodes[e.node as usize].over {
+                if p.is_some() { way = self.tl.chain(e.node); }
+                self.tl.l[i].k = Nothing;
+            }
         }
         self.tl.pend = p;
         if p.is_none() { (self.tl.val, self.tl.val_tk) = val; self.tl.temp(self.p, was); }
         let mut t = self.sh(was);
-        while mods(t) != 0 || self.adt_of(t).is_some_and(|a| a == self.g.lang[La::BOX as usize]) {
+        loop {
+            // The own `Deref`s that were followed to what has an `Index`.
+            if way.first().is_some_and(|x| self.sh(x.1) == t) {
+                for (el, to) in std::mem::take(&mut way).drain(1..) { self.tl.go(el, to); t = self.sh(to); }
+                continue;
+            }
+            if mods(t) == 0 && self.adt_of(t).is_none_or(|a| a != self.g.lang[La::BOX as usize]) { break; }
             if mods(t) != 0 { self.tl_deref(t); t = self.deref_ty(t).1; } else { let Lt::App(_, s, _) = self.lk(t) else { break }; t = self.telem(t, s, 0); self.tl.go(El::Deref, t); }
             t = self.sh(t);
         }
