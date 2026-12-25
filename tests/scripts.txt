@@ -33,3 +33,4 @@ quick linkargs python3 tests/linkargs.py {cc}
 quick second-go {cc} -j 8 tests/realstd/file_in_second_go.rs -o /dev/null
 quick caught python3 tools/caught.py {cc} --only ours
 quick crash python3 tests/crash.py {cc}
+quick steps-of-check python3 tools/check.py --list
