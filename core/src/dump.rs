@@ -40,7 +40,8 @@ pub fn attribute(g: &G, p: u32, end: u32, name: &str) {
     let inner = g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG;
     if at == Crate && !inner { refuse(g, end, p, format!("the `rustc_dump_{name}` attribute can only be used on the crate")); }
     if at != Crate { placed(g, p, end, places); }
-    if stays(g, end, p) { fail(if at == Item { item(g, end) } else { p }, format!("unsupported attribute `rustc_dump_{name}`")); }
+    // `needs` tells it otherwise.
+    if g.feature("rustc_attrs") && stays(g, end, p) { fail(if at == Item { item(g, end) } else { p }, format!("unsupported attribute `rustc_dump_{name}`")); }
 }
 fn layout_attribute(g: &G, p: u32, end: u32) {
     let list = g.tok(p + 1) & 63 == k::LP && p + 2 + (g.tok(p + 1) >> 6) == end;

@@ -501,7 +501,9 @@ impl Fx<'_> {
         items.sort_unstable_by_key(|x| x.0);
         if let Some(w) = items.windows(2).find(|w| w[0].0 == w[1].0) { fail(start, format!("the value of the associated type `{}` is already specified", g.name(g.atys[w[0].0 as usize].name))); }
         let mut l = if let Some(b) = me.filter(|b| g.traits[b.tr as usize].np != 1) { self.elems(b.args).split_off(1) } else { vec![] };
-        if l.contains(&t::NEVER) { fail(start, "a type parameter whose default is `Self` must be given in a trait object"); }
+        // It is also a type that may be given, as `Infallible`.
+        let lacks = |b: Bound| (0..l.len()).any(|i| l[i] == t::NEVER && self.default_at(g.traits[b.tr as usize].gt & !GC, i as u32).is_some_and(|q| g.tok(q) == kw(s::SELFTY)));
+        if l.contains(&t::NEVER) && me.is_some_and(lacks) { fail(start, "a type parameter whose default is `Self` must be given in a trait object"); }
         l.extend(items.iter().map(|x| x.1));
         let d = g.mkshape(me.map_or(NONE, |b| b.tr), &items.iter().map(|x| x.0).collect::<Vec<_>>(), &autos);
         if self.al == super::opaque::ALIAS && g.own(start) { self.aldyn.push(d); g.see_shape(d | IN_ALIAS, start); } else { g.see_shape(d, start); }
