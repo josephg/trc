@@ -33,7 +33,7 @@ impl Why {
 pub const EVERYWHERE: u32 = u32::MAX;
 /// `long` outlives `short`, from the event `ev` of the trail on. `next`: another one with the same `long`.
 #[derive(Clone, Copy)]
-pub struct Edge { pub long: u32, pub short: u32, pub ev: u32, tk: u32, why: Why, next: u32 }
+pub struct Edge { pub long: u32, pub short: u32, pub ev: u32, pub tk: u32, pub(super) why: Why, next: u32 }
 
 /// A type with what stands in its slots.
 #[derive(Clone)]

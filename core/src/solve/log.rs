@@ -189,7 +189,7 @@ impl Log {
             must(self.loops[..i].iter().all(|o| o.1 < l.0 || o.0 <= l.0 && l.1 <= o.1), "loops are apart or one in the other, the outer first");
         }
         for r in &self.regions {
-            must(r.flags as u8 & (FORWARD | BACKWARD | UNIVERSAL) != 0, "a region has a direction, both if it is not known");
+            must(r.flags as u8 & (FORWARD | BACKWARD) != 0, "a region has a direction, both if it is not known");
             must(r.vars[0] != NONE || r.vars[1] == NONE, "the first variable comes first");
         }
         // Between two places a loan stays only in what is alive. A region of a temporary that no variable has must be left where it is entered.

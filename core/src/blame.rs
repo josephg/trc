@@ -56,9 +56,9 @@ impl Maker<'_, '_> {
         if self.g.bck >= SHOW { for x in log.broken() { eprintln!("  BROKEN: {x}"); } }
         solver.solve(log, if self.g.nll { Rules::Nll } else { Rules::Polonius });
         if self.g.bck >= SHOW { eprintln!("  solved {} loans, {} conflicts, {} wrong", log.loans.len(), log.conflicts.len(), solver.guilty.len()); }
-        for (l, at) in &solver.guilty {
-            let l = &w.loans[*l as usize];
-            if let Some(h) = w.hits.iter().find(|h| h.at == *at && h.by != l.ev && h.way.against(l.change) && self.meets(l.of, h.of, h.way.depth())) { let tk = if matches!(h.way, Way::Dead | Way::Drop) { self.fx.tl.l[l.ev as usize].tk } else { gr.sts[h.st as usize].tk }; out.push((tk, self.conflict_of(l, h))); }
+        for (i, at) in &solver.guilty {
+            let l = &w.loans[*i as usize];
+            if let Some(h) = w.hits.iter().find(|h| h.at == *at && h.by != l.ev && h.way.against(l.change) && self.meets(l.of, h.of, h.way.depth())) { out.push(if matches!(h.way, Way::Dead | Way::Drop) { self.outlived(s, gr, l, log.loans[*i as usize].region) } else { (gr.sts[h.st as usize].tk, self.conflict_of(l, h)) }); }
         }
         self.fx.tl.solver = both;
     }
@@ -121,8 +121,8 @@ impl Maker<'_, '_> {
     }
     /// The loans in danger, and all accesses.
     fn loans_of(&mut self, s: &mut Lives, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
-        // Borrows for a change that has not begun: loan and pointer.
-        let mut wait: Vec<(usize, u32)> = vec![];
+        // Borrows for a change that has not begun: loan or `NONE`, event, place and pointer.
+        let mut wait: Vec<(u32, u32, u32, u32)> = vec![];
         let mut caught: Vec<(u32, bool)> = vec![];
         let mut held = false;
         for (st, at) in Self::places(gr) {
@@ -133,11 +133,13 @@ impl Maker<'_, '_> {
             if x.what != Do::Note { continue; }
             let e = &l[x.node as usize];
             self.names(e, &mut |n| {
-                let Some(i) = wait.iter().position(|y| y.1 == n) else { return };
-                let (i, _) = wait.swap_remove(i);
-                w.loans[i].begins = at;
-                w.hits.push(Hit { st: st - 1, at, of: w.loans[i].of, way: Way::Lend, by: w.loans[i].ev });
+                let Some(i) = wait.iter().position(|y| y.3 == n) else { return };
+                let (i, by, of, _) = wait.swap_remove(i);
+                if let Some(l) = w.loans.get_mut(i as usize) { l.begins = at; }
+                w.hits.push(Hit { st, at, of, way: Way::Lend, by });
             });
+            let made = self.made_by(e);
+            if let (true, Some((of, to))) = (was, made) { wait.push((NONE, x.node, of, to)); }
             if self.look.danger.binary_search(&x.node).is_err() { caught.clear(); continue; }
             let mut add = |me: &Self, region: u32, of: u32, change: bool, two: bool| {
                 if region >= s.n || me.forgotten(of) { return false; }
@@ -148,16 +150,16 @@ impl Maker<'_, '_> {
             if e.k == K::ClosureEnd {
                 let all = s.clos.get(&e.ty).map_or(NONE, |c| c.all);
                 for (of, change) in caught.drain(..) { add(self, all, of, change, false); }
-            } else if let Some((of, to)) = self.made_by(e) {
+            } else if let Some((of, to)) = made {
                 let region = s.of[to as usize].as_ref().and_then(|x| x.as_ref()).and_then(|x| x.l.first().copied()).unwrap_or(NONE);
-                if add(self, region, of, self.for_change(to), was) && was { wait.push((w.loans.len() - 1, to)); }
+                if add(self, region, of, self.for_change(to), was) && was { wait.last_mut().unwrap().0 = w.loans.len() as u32 - 1; }
             }
         }
     }
     /// Variables, their lifetimes, and where they are used.
     fn variables(&mut self, s: &mut Lives, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
         log.regions.extend((0..s.n).map(|_| Region { rel: NONE, vars: [NONE; 2], flags: (FORWARD | BACKWARD) as u32 }));
-        for r in 0..s.sig.as_ref().map_or(0, |s| s.n) { log.regions[r as usize].flags = UNIVERSAL as u32; }
+        for r in 0..s.sig.as_ref().map_or(0, |s| s.n) { log.regions[r as usize].flags = (UNIVERSAL | FORWARD) as u32; }
         w.var.resize(self.nodes.len(), NONE);
         for (st, at) in Self::places(gr) {
             let x = gr.sts[st as usize];
@@ -220,7 +222,7 @@ impl Maker<'_, '_> {
         for (i, r) in x.l.iter().enumerate() {
             let Some(r) = log.regions.get_mut(*r as usize) else { continue };
             if r.flags & UNIVERSAL as u32 != 0 { continue; }
-            if outer { r.flags = UNIVERSAL as u32; continue; }
+            if outer { r.flags = (UNIVERSAL | FORWARD) as u32; continue; }
             r.vars[(r.vars[0] != NONE) as usize] = v;
             r.flags = to.get(i).copied().filter(|v| *v != 0 && x.l.len() == to.len()).unwrap_or(FORWARD | BACKWARD) as u32;
         }
@@ -270,11 +272,41 @@ impl Maker<'_, '_> {
     }
 
     // ------------------------------------------------------------ messages
+    /// The borrow `l`, whose pointer has the lifetime `region`, is still in use when its variable is gone: where that is an error, and which.
+    fn outlived(&self, s: &Lives, gr: &Graph, l: &Loaned, region: u32) -> (u32, String) {
+        let (at, root) = (self.fx.tl.l[l.ev as usize], self.root(l.of));
+        let kind = if self.fx.tl.params.iter().any(|p| self.root(p.1) == root) { "function parameter" } else { "local variable" };
+        let name = self.name_of(root);
+        let way = self.way_out(s, gr, region);
+        if at.k == K::ClosureEnd && !way.is_empty() { return (at.tk, format!("closure may outlive the current function, but it borrows `{name}`, which is owned by the current function")); }
+        if let Some(e) = way.iter().find(|e| e.why == Why::Return) {
+            // Is the borrow itself what is returned?
+            let what = if e.tk == at.tk { "reference to" } else { "value referencing" };
+            return (e.tk, format!("cannot return {what} {kind} `{name}`"));
+        }
+        (at.tk, format!("`{}` does not live long enough", self.name_of(l.of)))
+    }
+    /// The relations by which a lifetime has to outlive one from outside.
+    fn way_out(&self, s: &Lives, gr: &Graph, region: u32) -> Vec<regions::Edge> {
+        let out = |r: u32| if gr.id == 0 { r < s.sig.as_ref().map_or(0, |s| s.n) } else { s.own[r as usize] != gr.id };
+        let mut by = vec![NONE; s.n as usize];
+        let mut todo = std::collections::VecDeque::from([region]);
+        while let Some(r) = todo.pop_front() {
+            if out(r) {
+                let (mut l, mut r) = (vec![], r);
+                while r != region { let e = s.edges[by[r as usize] as usize]; l.push(e); r = e.long; }
+                return l;
+            }
+            for (i, e) in s.edges.iter().enumerate() {
+                if e.long == r && e.short < s.n && e.short != region && by[e.short as usize] == NONE { by[e.short as usize] = i as u32; todo.push_back(e.short); }
+            }
+        }
+        vec![]
+    }
     fn conflict_of(&self, l: &Loaned, h: &Hit) -> String {
         let n = self.name_of(h.of);
         match h.way {
-            Way::Dead => return format!("`{}` does not live long enough", self.name_of(l.of)),
-            Way::Drop => return format!("`{}` does not live long enough", self.name_of(l.of)),
+            Way::Dead | Way::Drop => format!("`{n}` does not live long enough"),
             Way::Set => format!("cannot assign to `{n}` because it is borrowed"),
             Way::Move => format!("cannot move out of `{n}` because it is borrowed"),
             Way::Read | Way::Peek => format!("cannot use `{n}` because it was mutably borrowed"),
