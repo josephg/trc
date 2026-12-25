@@ -885,7 +885,7 @@ impl<'g> Fx<'g> {
         if !g.hasp(t) || self.rlx == 0 && !g.hasj(t) { return; }
         let own = |t: Ty| if t.wrapping_sub(t::PARAM0) < t::NPARAM { self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l) } else { g.open_proj(t) && !g.proj_size(t, l) };
         // A tuple or struct has no size if its last field has none.
-        let end = |mut t: Ty| loop { if mods(t) != 0 || t < t::NPRIM { return t::UNIT; } match g.tail_type(t) { t::UNIT => return t, x => t = x } };
+        let end = |mut t: Ty| loop { if mods(t) != 0 || t < t::NPRIM { return t::UNIT; } if let Tk::Tuple(a, n) = g.tys[t as usize] { if n == 0 { return t::UNIT; } t = g.tylist[(a + n - 1) as usize]; continue; } match g.tail_type(t) { t::UNIT => return t, x => t = x } };
         let open = |t: Ty| own(end(t));
         // What a projection stands for is looked at where a value of it is used.
         if value && end(t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) { self.no_size(t, tk); }

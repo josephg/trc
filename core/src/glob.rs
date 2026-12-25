@@ -2215,7 +2215,7 @@ impl G {
     pub fn holds_self(&self, t: Ty, top: bool) -> bool {
         if t == NONE || t & LOCAL != 0 || !self.hasp(t) { return false; }
         if t & BASE == t::PARAM0 { return top && mods(t) == 0; }
-        match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(d, a, n) => (0..n).any(|i| { let x = self.tylist[(a + i) as usize]; self.holds_self(x, true) && !(x == t::PARAM0 && crate::fx::relaxed(self, d, i)) }), Tk::Tuple(a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|t| self.holds_self(*t, true)), _ => false }
+        match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(d, a, n) => (0..n).any(|i| { let x = self.tylist[(a + i) as usize]; self.holds_self(x, false) || self.holds_self(x, true) && !crate::fx::relaxed(self, d, i) }), Tk::Tuple(a, n) => (0..n).any(|i| self.holds_self(self.tylist[(a + i) as usize], i + 1 != n || top && mods(t) == 0)), _ => false }
     }
     pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
         let (m, l) = self.resolved(f, args);

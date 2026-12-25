@@ -215,6 +215,7 @@ pub fn parse(args: &[String]) -> Opts {
     if all("-C").contains(&"panic=immediate-abort") && !(unstable && all("-Z").contains(&"unstable-options")) { bad("`-Cpanic=immediate-abort` requires `-Zunstable-options` and a nightly compiler".into()) }
     // Names that rustc knows are taken, also those that change nothing here; `opt` is our own.
     if let Some(x) = all("-C").iter().map(|x| x.split('=').next().unwrap()).find(|x| !CODEGEN.split(' ').any(|n| n == x.replace('_', "-"))) { bad(format!("unknown codegen option: `{x}`")) }
+    if let Some(x) = all("--cap-lints").iter().find(|x| !matches!(**x, "allow" | "warn" | "deny" | "forbid")) { bad(format!("unknown lint level: `{x}`")) }
     if has("-h") || has("--help") { println!("{USAGE}\n-g, -C debuginfo=1|2 or -C strip=none: names of fns for backtraces and debuggers. Without them there are none, unlike with rustc.\ntargets: {}; without --target: {}", target::TARGETS.map(|t| t.name).join(", "), target::host().name); std::process::exit(0); }
     if has("-V") || has("--version") {
         let version = crate::realstd::head().0;
