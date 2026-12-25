@@ -702,7 +702,7 @@ impl<'g> Collect<'g> {
         self.sc.log(s);
         let depth = std::mem::take(&mut self.x.as_mut().unwrap().depth);
         (self.m, self.p) = (id, p);
-        self.items(e);
+        self.within(e, |c| c.items(e));
         self.x.as_mut().unwrap().depth = depth;
         (self.m, self.p) = (up, after);
         self.sc.leave(after);
@@ -988,6 +988,13 @@ impl<'g> Collect<'g> {
         let l = self.rest.uses.as_ref().unwrap();
         l.binary_search_by_key(&sym, |u| u.0).is_ok_and(|i| l[i].1 >= q)
     }
+    /// Reads with `f` what ends at `end`: an expansion, or the file that a `mod x;` in one asks for. Tables lie between the text of files and of expansions, so `end` must be the end of the same text.
+    fn within<R>(&mut self, end: u32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let rest = std::mem::replace(&mut self.rest, Rest { end, uses: None });
+        let r = f(self);
+        self.rest = rest;
+        r
+    }
     /// Lists the items in the bodies of the item just read. A block with items is a module without a name, in which names are looked up before those in the
     /// module around it.
     #[cold]
@@ -1014,7 +1021,9 @@ impl<'g> Collect<'g> {
         let n = self.made.len();
         self.made.push((p, s, e));
         self.sc.log(s);
-        if !self.stretch(s, e, None, true) { self.made.truncate(n); }
+        // In a file there is nothing around it that is asked.
+        let end = if self.rest.end == 0 { 0 } else { e };
+        if !self.within(end, |c| c.stretch(s, e, None, true)) { self.made.truncate(n); }
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }
@@ -1227,9 +1236,7 @@ impl<'g> Collect<'g> {
         x.depth += 1;
         self.p = s;
         self.sc.log(s);
-        let rest = std::mem::replace(&mut self.rest, Rest { end: e, uses: None });
-        f(self, e);
-        self.rest = rest;
+        self.within(e, |c| f(c, e));
         self.x.as_mut().unwrap().depth -= 1;
         self.p = end;
         self.sc.log(end);
@@ -1346,9 +1353,7 @@ impl<'g> Collect<'g> {
         self.x.as_mut().unwrap().depth += 1;
         self.p = r.0;
         self.sc.log(r.0);
-        let rest = std::mem::replace(&mut self.rest, Rest { end: r.1, uses: None });
-        f(self, r.1);
-        self.rest = rest;
+        self.within(r.1, |c| f(c, r.1));
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }

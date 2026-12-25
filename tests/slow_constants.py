@@ -63,10 +63,20 @@ def calls_in_an_expansion(folder, compiler):
     return compare("6000 calls of a macro in an expansion, and outside", made, plain, 5)
 
 
+def file_in_an_expansion(folder, compiler):
+    """The same for a call in a file that an expansion asks for: all between the text of the file and that of the expansion was read, 139 million empty places."""
+    with open(os.path.join(folder, "other.rs"), "w") as file:
+        file.write("pub fn f() -> u32 { item! { const C: u32 = 3; } C }")
+    item = "macro_rules! item { ($i:item) => { $i } }\n"
+    made = seconds(folder, compiler, "asks", f"{item}macro_rules! file {{ ($n:ident) => {{ mod $n; }} }}\nfile!(other);\nfn main() {{ other::f(); }}")
+    plain = seconds(folder, compiler, "names", f"{item}mod other;\nfn main() {{ other::f(); }}")
+    return compare("a file that a macro asks for, and one of `mod`", made, plain, 2)
+
+
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        results = [included_files(folder, compiler), loops(folder, compiler), calls_in_an_expansion(folder, compiler)]
+        results = [included_files(folder, compiler), loops(folder, compiler), calls_in_an_expansion(folder, compiler), file_in_an_expansion(folder, compiler)]
     sys.exit(not all(results))
 
 
