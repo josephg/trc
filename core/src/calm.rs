@@ -18,7 +18,7 @@ const FOREVER: u32 = 32;
 const SHRINKS: u32 = 64;
 const VARIES: u32 = 128;
 /// Closures and associated types.
-pub(super) const HIDDEN: u32 = 256;
+const HIDDEN: u32 = 256;
 const COUNT: u32 = 9;
 /// What is only true of the type itself, not of one that it is in.
 const OWN: u32 = SHRINKS | VARIES;
