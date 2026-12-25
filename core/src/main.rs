@@ -337,8 +337,8 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
     }
 }
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
-/// Generates code for every requested instance, including those requested while doing so. `next`: the first one that is not done yet. A single thread
-/// gives up once there is work for more, if `more` says that there may be; returns whether it did.
+/// Generates code for every requested instance, including those requested while doing so. `next`: the first one that is not done yet. The threads
+/// give up once there is work for more of them, if `more` says that there may be; returns whether they did.
 fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<link::Batch>, next: &AtomicUsize, more: bool, errs: &Mutex<Vec<CompileError>>) -> bool {
     let (first, next, busy) = (next, Alone(AtomicUsize::new(next.load(Relaxed))), Alone(AtomicUsize::new(0)));
     let (next, busy) = (&next.0, &busy.0);
@@ -354,11 +354,11 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
         show(true);
         loop {
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
-            if g.halt.load(Relaxed) { break; }
+            if g.halt.load(Relaxed) || left.load(Relaxed) { break; }
             busy.fetch_add(1, SeqCst);
             let i = next.load(SeqCst);
             let len = g.insts.len();
-            if more && n == 1 && len > i + 64 { left.store(true, Relaxed); break; }
+            if more && len > i + 64 { left.store(true, Relaxed); break; }
             if i < len {
                 // Several at a time while there are plenty: most instances are tiny.
                 let k = ((len - i) / (2 * n)).clamp(1, 32);
@@ -1021,7 +1021,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if errs.lock().unwrap().is_empty() && g.insts.len() > g.base.insts as usize && !check {
         // Little of the program may be its own, and much be found behind it.
         let all = if base.is_none() { 1 } else if more { 8 } else { threads };
-        if instances(g, &cgs, ibatch, &first, all > 1, &errs) {
+        let few = cgs.lock().unwrap().len() < all;
+        if instances(g, &cgs, ibatch, &first, few, &errs) {
             { let mut l = cgs.lock().unwrap(); for w in l.len()..all { l.push((w, C::new(nt * 64 + (1 << 28), 1 << 16))); } }
             instances(g, &cgs, ibatch, &first, false, &errs);
         }
@@ -1073,6 +1074,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if o.map {
         link::show_all(g, &cgs, &order, &fnpos, batches.len());
     }
+    // How much there is to link shows only now: the program itself may be small, and what it uses of other crates large.
+    // Waking them takes a tenth of a millisecond or two, for which there must be tables to write (`-g`) or much code.
+    let threads = if more && order.all.len() >= if g.lines { 256 } else { 4096 } { threads.max(8) } else { threads };
     let (p, n) = match guard(|| C::link(g, &cgs, done.slice(0, batches.len()), &fnpos, order, threads)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
     mark!("link");
     if o.map {
