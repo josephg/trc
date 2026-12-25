@@ -33,6 +33,14 @@ pub fn chosen(a: Arch, base: &str, cpu: &str, l: &[&str]) -> Result<Vec<String>,
     r.sort();
     Ok(r)
 }
+/// What `--print target-features` says for the target of this name, or nothing if its processor is unknown. We have no names of LLVM's own.
+pub fn listed(target: &str) -> Option<String> {
+    let a = match target.split('-').next()? { "aarch64" | "arm64" => Arch::Arm64, "x86_64" | "i686" | "i586" => Arch::X64, "wasm32" => Arch::Wasm32, _ => return None };
+    let mut names: Vec<&str> = TABLE.lines().filter_map(|l| l.strip_prefix(letter(a))?.split(' ').next()).filter(|n| find(a, n).is_some_and(|x| x.0 != "!")).chain(["crt-static"]).collect();
+    names.sort_unstable();
+    names.dedup();
+    Some(format!("Features supported by rustc for this target:\n{}\nCode-generation features supported by LLVM for this target:\n\nUse +feature to enable a feature, or -feature to disable it.\n", names.iter().map(|n| format!("    {n}\n")).collect::<String>()))
+}
 /// What the processor has on which the compiler runs.
 fn host() -> Vec<&'static str> {
     macro_rules! list { ($m:ident $($n:tt)*) => { [$(($n, std::arch::$m!($n))),*].into_iter().filter(|x| x.1).map(|x| x.0).collect() } }

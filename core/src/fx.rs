@@ -363,7 +363,7 @@ pub struct Fx<'g> {
     rdst: Dst, // where an in-memory return value goes
     gret: Ref, // saved sret pointer if the return type is a bare parameter
     binat: u32, binops: Vec<(u32, u32)>, // operators on a type not known yet, see `late_op`: where the last one is; the end of each, and where it is
-    casts: Vec<(Ty, u32)>, castv: Vec<(u32, Ty)>, // see `late_cast`: variables and where they are; what they turned out to be there
+    casts: Vec<(Ty, u32, Ty)>, castv: Vec<(u32, Ty)>, // see `late_cast`: variables, where they are and what is cast (or `NONE`); what they turned out to be there
     asked: std::cell::RefCell<Vec<(u32, bool)>>, // type variables whose pointers were taken as thin, or as fat if they are in `fatv`; or (true) see `late_move`
     pub(super) rems: (Vec<(u32, Ty)>, bool), // the `%` of floats whose type an earlier reading only found out later; was one found in this?
     movev: Vec<u32>, // types with variables, by number, that an earlier reading of this body found not to be `Copy`
@@ -1031,7 +1031,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn late_fat(&mut self) -> bool {
         let mut again = false;
-        for (v, tk) in std::mem::take(&mut self.casts) {
+        for (v, tk, _) in std::mem::take(&mut self.casts) {
             let to = self.norm(v, false);
             if to & LOCAL != 0 { fail(tk, "type annotations needed"); }
             self.castv.push((tk, to));
@@ -2510,7 +2510,7 @@ impl<'g> Fx<'g> {
         if !self.opens.is_empty() { self.settle_opens(); }
         if !self.anys.is_empty() { self.settle_anys(); }
         // The body is read again, and then more is known.
-        if !self.casts.is_empty() { self.pending.clear(); self.opens.clear(); return; }
+        if !self.casts.is_empty() { self.try_casts(); self.pending.clear(); self.opens.clear(); return; }
         // An impl may ask for the like of what it is for, with ever new types.
         let mut left = self.pending.len() + self.g.limit() as usize;
         while !self.pending.is_empty() && left > 0 && (self.settle_impls() || self.settle_last()) { left -= 1; self.poll(true); }
@@ -4045,9 +4045,25 @@ impl<'g> Fx<'g> {
     fn late_cast(&mut self, e: E, ty: Ty) -> E {
         let at = self.p - 1;
         if let Some(x) = self.castv.iter().find(|x| x.0 == at) { let to = x.1; self.unify(ty, to); return self.cast(e, ty); }
-        self.casts.push((self.sh(ty), at));
+        self.casts.push((self.sh(ty), at, e.ty()));
         let x = self.poison(ty);
         E::new(ty, x)
+    }
+    /// The casts of `late_cast` whose types are known now, only for what follows from them: in `Box::new(W::new(1)) as _` the bounds of an impl may tell the
+    /// other parameters of `W`.
+    #[cold]
+    #[inline(never)]
+    fn try_casts(&mut self) {
+        for i in 0..self.casts.len() {
+            let (v, at, from) = self.casts[i];
+            let to = self.norm(v, false);
+            if from == NONE || to & LOCAL != 0 { continue; }
+            let p = std::mem::replace(&mut self.p, at + 1);
+            let x = self.poison(from);
+            self.cast(E::new(from, x), to);
+            self.p = p;
+        }
+        self.poll(true);
     }
     /// Is the expression at `q`, which never ends, one with blocks whose value is that of an expression in them? Its type is open then, not `!`.
     #[cold]
@@ -6920,7 +6936,7 @@ impl<'g> Fx<'g> {
         if f & LOCAL != 0 || m.at == 0 || self.castv.iter().any(|x| x.0 == m.at) { return; }
         let v = self.poison(w);
         self.coerce(E::new(w, v), f);
-        self.casts.push((f, m.at));
+        self.casts.push((f, m.at, NONE));
         m.ty = f;
     }
     fn join(&mut self, m: &mut Merge, e: E) {
@@ -8877,7 +8893,7 @@ impl<'g> Fx<'g> {
     pub fn finish(&mut self) {
         self.far_ends();
         self.b.ltres.clear();
-        if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() || self.hides || !self.reps.is_empty() || !self.anys.is_empty() || !self.numeq.is_empty() { self.drain(); }
+        if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() || self.hides || !self.reps.is_empty() || !self.anys.is_empty() || !self.numeq.is_empty() || !self.casts.is_empty() { self.drain(); }
         if !self.lt.is_empty() {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }

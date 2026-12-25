@@ -235,6 +235,8 @@ pub fn parse(args: &[String]) -> Opts {
     if has("--licenses") { use std::io::Write; let _ = std::io::stdout().write_all(&crate::realstd::licenses()); std::process::exit(0); }
     // Who writes the program to a pipe must not find it closed, whatever goes wrong from here on: a build script that asks what compiles takes that for its own end.
     if free[..] == ["-"] { crate::realstd::patched("-"); }
+    // Of processors for which we make no code, too: the build script of `cpufeatures` always asks about Linux.
+    if last("--print") == Some("target-features") { if let Some(l) = crate::features::listed(last("--target").unwrap_or(target::host().name)) { print!("{l}"); std::process::exit(0); } }
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); EXTERNS.store(all("--json").iter().any(|x| x.split(',').any(|x| x.starts_with("unused-externs"))), std::sync::atomic::Ordering::Relaxed); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
@@ -389,6 +391,9 @@ fn print(what: &str, target: &'static Target, asserts: bool, unwind: bool, types
         "sysroot" => println!("{}", std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default()),
         "target-list" => for t in target::TARGETS { println!("{}", t.name); },
         // Makes it if it is not there.
+        "host-tuple" => println!("{}", target::host().name),
+        "deployment-target" if target.os == "macos" => println!("MACOSX_DEPLOYMENT_TARGET=11.0"),
+        "deployment-target" => bad("only Apple targets currently support deployment version info".into()),
         "split-debuginfo" => println!("off"),
         "target-libdir" | "native-static-libs" => {}
         _ => bad(format!("`--print {what}` is not supported")),
