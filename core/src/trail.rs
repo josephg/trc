@@ -884,6 +884,13 @@ impl Fx<'_> {
         if mods(t) != 0 && (self.der(t).0 == MUTREF || self.der(t).0 == REF && self.tl.own != 0) && self.deref_ty(t).1 == self.deref_ty(w).1 { self.tl_deref(t); } else if mods(t) != 0 { return; }
         self.tl_relent(m, false);
     }
+    /// The outer `&` of the `&&` at `amp`, of type `ty`: it borrows the pointer that was read last, which has no name.
+    #[cold]
+    pub(super) fn tl_twice(&mut self, amp: u32, ty: Ty, ext: Option<bool>) {
+        let n = self.tl.here();
+        self.tl.point(n, amp, ty);
+        if self.tl.passes(n) { if ext.unwrap_or_else(|| self.tl_extended(amp)) { self.tl.lasts(n) } else { self.tl.passing(n) } }
+    }
     /// Is the receiver a constant that is there for ever? Its type may need drop where this value does not, as `None` of an `Option<String>`.
     #[cold]
     fn lasts(&mut self, by: u32) -> bool { by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv) }
@@ -895,13 +902,16 @@ impl Fx<'_> {
         // Constants and what is made of them are there for ever.
         let made = self.nd(was) && !self.lasts(by) || self.tl_came() || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived() && !(c.args.0 == c.args.1 && self.promotable_fn(c.f as usize))));
         self.tl_way(was, to);
+        // `[a, b].iter()` borrows the array, though the method is one of slices.
+        let mut array = false;
         if self.tl.pend.is_some() { self.tl_relent(by == MUTREF, false); } else {
-            let t = self.sh(to);
-            if self.sh(self.tl.nodes[n as usize].ty) != t { return; }
-            let ty = self.ptr_to(t, by);
+            let (is, t) = (self.sh(self.tl.nodes[n as usize].ty), self.sh(to));
+            array = is != t && matches!(self.lk_any(is), Lt::Array(..)) && matches!(self.lk_any(t), Lt::Slice(_));
+            if is != t && !array { return; }
+            let ty = self.ptr_to(is, by);
             self.tl.point(n, self.tl.val_tk, ty);
         }
-        if made || self.tl.holds_local(n) { if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) { let of = e.ty; self.tl.passing(of); } }
+        if made || array && !self.lasts(by) || self.tl.holds_local(n) { if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) { let of = e.ty; self.tl.passing(of); } }
     }
     /// The operand, a value of type `was`, was followed to one of type `to`, for which a method is looked for once more.
     #[cold]

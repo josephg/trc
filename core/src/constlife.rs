@@ -80,9 +80,9 @@ impl Maker<'_, '_> {
         let u = self.fx.tl.named[i as usize];
         let k = self.g.consts[u.c as usize];
         let whole = if k.np == 0 { NONE } else { self.full(u.args) };
-        if k.np != 0 && whole == NONE { return s.lose(); }
+        if k.np != 0 && whole == NONE { return s.lose([NONE; 2]); }
         let args: Vec<Ty> = if k.np == 0 { vec![] } else { self.g.tuple_of(whole).to_vec() };
-        let Some(sig) = self.fx.known_const(u.c) else { return s.lose() };
+        let Some(sig) = self.fx.known_const(u.c) else { return s.lose([NONE; 2]) };
         let own: Vec<u32> = (1..sig.n).map(|_| s.fresh()).collect();
         let of: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();
         let parts: Vec<&[u32]> = of.iter().map(|p| &*p.l).collect();

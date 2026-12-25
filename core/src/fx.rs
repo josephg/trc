@@ -4480,7 +4480,11 @@ impl<'g> Fx<'g> {
                     if self.tl_on { self.tl.lent(trail::K::Ref, amp); }
                     let r = E::new(self.ptr_to(self.sh(e.ty()), REF), self.addr_of(e));
                     if self.tl_on { self.tl.point(n, amp, r.ty()); }
-                    return if t == k::ANDAND { let v = self.addr_of(r); E::new(self.ptr_to(r.ty(), REF), v) } else { r };
+                    if t != k::ANDAND { return r; }
+                    let v = self.addr_of(r);
+                    let r = E::new(self.ptr_to(r.ty(), REF), v);
+                    if self.tl_on { let n = self.tl.here(); self.tl.point(n, amp, r.ty()); }
+                    return r;
                 }
                 let ext = DR && (self.d.ext || self.d.under);
                 if DR { self.d.under = ext; }
@@ -4508,7 +4512,11 @@ impl<'g> Fx<'g> {
                     self.tl.point(if raw { NONE } else { n }, amp, r.ty());
                     if !raw && self.tl.passes(n) && !self.lasting(q, m) { if if DR { ext } else { self.tl_extended(amp) } { self.tl.lasts(n) } else { self.tl.passing(n) } }
                 }
-                if t == k::ANDAND { let v = self.addr_of(r); r = E::new(self.ptr_to(r.ty(), REF), v); }
+                if t == k::ANDAND {
+                    let v = self.addr_of(r);
+                    r = E::new(self.ptr_to(r.ty(), REF), v);
+                    if self.tl_on { self.tl_twice(amp, r.ty(), if DR { Some(ext) } else { None }); }
+                }
                 r
             }
             // Half of all operands are variables and small numbers: no expected type or destination matters to the first, and nothing to follow it needs a look ahead.
