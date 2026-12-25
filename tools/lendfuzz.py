@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""lendfuzz.py COMPILER [-n FNS] [-s SEED] [-j JOBS] [--tmp DIR] : pointers to the values of random expressions, whose operands change while the pointer lives.
+"""lendfuzz.py COMPILER [-n FNS] [-s SEED] [-j JOBS] [--tmp DIR] : random fns for the borrow checker, of two kinds.
 
-The expressions are made of all operators, casts, blocks, calls and places. rustc says which fns are wrong. The right ones must compile together,
+Pointers to the values of expressions, whose operands change while the pointer lives; the expressions are made of all operators, casts, blocks, calls
+and places. And assignments to elements of a `Vec`, a slice, an array or a map, whose right side uses the same. rustc says which fns are wrong. The right ones must compile together,
 and each wrong one must be rejected by itself. Prints how many fns were what:
   valid, wrong   rustc and derust agree
   FALSE          only derust rejects it
@@ -35,6 +36,15 @@ impl Shl<i32> for N { type Output = i32; fn shl(self, o: i32) -> i32 { o } }
 impl Neg for N { type Output = N; fn neg(self) -> N { self } }
 impl<'a> Not for &'a N { type Output = &'a N; fn not(self) -> &'a N { self } }
 impl AddAssign for N { fn add_assign(&mut self, o: N) { *self = o; } }
+struct Own([usize; 4]);
+impl Index<usize> for Own { type Output = usize; fn index(&self, i: usize) -> &usize { &self.0[i] } }
+impl IndexMut<usize> for Own { fn index_mut(&mut self, i: usize) -> &mut usize { &mut self.0[i] } }
+struct S { v: Vec<usize>, r: [usize; 4], w: Vec<Vec<usize>>, m: std::collections::HashMap<usize, usize>, o: Own, b: Box<Vec<usize>>, n: usize }
+impl S {
+    fn look(&self) -> usize { self.n } fn next(&mut self) -> usize { self.n += 1; self.n } fn with(&mut self, n: usize) -> usize { n }
+    fn at(&mut self, i: usize) -> &mut usize { &mut self.v[i] } fn all(&mut self) -> &mut Vec<usize> { &mut self.v }
+}
+fn len(l: &[usize]) -> usize { l.len() }
 """
 VARIABLES = """    let (mut i, mut j, mut w, mut f, mut b, mut c) = (1i32, 2i32, 3u128, 4.0f64, true, false);
     let (mut n, mut m, mut a, mut p) = (N(1), N(2), [1i32, 2, 3], (1i32, true));
@@ -121,6 +131,12 @@ class Maker:
         ops = {"bool": ["=", "|=", "^=", "&="], "N": ["=", "+="], "f64": ["=", "+=", "*="]}.get(ty, ["=", "+=", "<<=", "|=", "%="])
         return f"{name} {self.rng.choice(ops)} {self.leaf(ty)};"
 
+    def fn(self):
+        """A whole fn on one line; `@` is its number."""
+        if self.rng.random() < 0.5:
+            return f"unsafe fn f@() {{ {VARIABLES.replace(chr(10), ' ')} {self.body()} }}"
+        return Elements(self.rng).fn()
+
     def body(self):
         pointer, change = self.pointer(), self.change()
         forms = [
@@ -138,9 +154,65 @@ class Maker:
         return self.rng.choice(forms)
 
 
+class Elements:
+    """Writes one fn that sets elements of what it also reads."""
+
+    LISTS = ["a", "s", "r", "l", "self.v", "self.v", "self.r", "self.w[{I}]", "self.b", "self.o.0", "o.v", "o.r", "self.all()"]
+
+    def __init__(self, rng):
+        self.rng = rng
+
+    def index(self, deep):
+        return self.rng.choice(["i", "j", "0"]) if deep == 0 or self.rng.random() < 0.7 else self.value(deep - 1)
+
+    def list(self, deep):
+        return self.rng.choice(self.LISTS).replace("{I}", self.index(deep))
+
+    def place(self, deep):
+        """What can be set."""
+        if self.rng.random() < 0.7:
+            return f"{self.list(deep)}[{self.index(deep)}]"
+        forms = ["self.o[{I}]", "o.o[{I}]", "*self.m.get_mut(&{I}).unwrap()", "*self.m.entry({I}).or_insert({I})", "*self.at({I})", "*{L}.last_mut().unwrap()", "self.n", "o.n"]
+        return self.filled(self.rng.choice(forms), deep)
+
+    def filled(self, form, deep):
+        while "{I}" in form:
+            form = form.replace("{I}", self.index(deep), 1)
+        return form.replace("{L}", self.list(deep))
+
+    def value(self, deep):
+        """A `usize`, which no operator overflows at compile time."""
+        if deep == 0:
+            return self.rng.choice(["i", "j", "1", "self.n", "a.len()", "self.v.len()", "self.look()"])
+        forms = ["{L}.len()"] * 3 + ["len(&{L}[..])", "self.look()", "self.next()", "self.with({I})", "o.next()", "self.m[&{I}]", "self.m.len()", "self.w.len()"]
+        forms += ["{L}.iter().filter(|x| **x != {I}).count()", "{ let t = {I}; t }", "{L}.first().copied().unwrap_or_default()", "(if {I} == 1 { {I} } else { {I} })"]
+        kind = self.rng.random()
+        if kind < 0.35:
+            return f"({self.place(deep - 1)})"
+        if kind < 0.55:
+            return f"({self.value(deep - 1)} {self.rng.choice(['+', '^', '|'])} {self.value(deep - 1)})"
+        return self.filled(self.rng.choice(forms), deep - 1)
+
+    def statement(self):
+        deep = self.rng.choice([0, 1, 1, 2])
+        place, value = self.place(self.rng.choice([0, 0, 1])), self.value(deep)
+        if self.rng.random() < 0.7:
+            return f"{place} {self.rng.choice(['=', '=', '+=', '|=', '^='])} {value};"
+        forms = ["{L}.swap({V}, {I});", "a.push({V});", "self.v.insert({I}, {V});", "std::mem::swap(&mut {P}, &mut {V});", "let t = &mut {P}; *t = {V};", "self.with({V});"]
+        forms += ["let t = {V}; {P} = t;", "self.w[{I}] = self.w[{I}].clone();", "self.m.insert({I}, {V});", "({P}, {P}) = ({V}, {I});", "let t = &{L}; {P} = t.len();"]
+        return self.filled(self.rng.choice(forms).replace("{V}", value).replace("{P}", place), 1)
+
+    def fn(self):
+        body = " ".join(self.statement() for _ in range(self.rng.randint(1, 3)))
+        forms = ["{B}"] * 6 + ["for i in 0..{V} { {B} }", "while {V} == 7 { {B} }", "if let Some(i) = self.v.iter().find(|x| **x == j).copied() { {B} }"]
+        forms += ["let mut k = |i: usize| { {B} }; k(1);", "match {V} { 1 => { {B} } i => {} }", "for i in self.v.clone() { if i == {V} { continue; } {B} }"]
+        body = self.rng.choice(forms).replace("{V}", self.value(1)).replace("{B}", body)
+        return "impl S { fn f@(&mut self, o: &mut S, a: &mut Vec<usize>, s: &mut [usize], mut r: [usize; 4], i: usize, j: usize) { let mut l = vec![i, j]; " + body + " } }"
+
+
 def program(bodies):
-    """A program with one line for each body, and the line of the first."""
-    lines = [f"unsafe fn f{k}() {{ {VARIABLES.replace(chr(10), ' ')} {body} }}" for k, body in enumerate(bodies)]
+    """A program with one line for each fn, and the line of the first."""
+    lines = [body.replace("@", str(k)) for k, body in enumerate(bodies)]
     return HEAD + "\n".join(lines) + "\nfn main() {}\n", HEAD.count("\n") + 1
 
 
@@ -156,7 +228,7 @@ def ask_rustc(bodies, tmp):
     text, first = program(bodies)
     path = f"{tmp}/r.rs"
     open(path, "w").write(text)
-    r = run(["rustc", "+1.100.1", "--edition", "2024", "--emit=metadata", "--error-format=json", "-o", f"{tmp}/r.rmeta", path])
+    r = run(["rustc", "--edition", "2024", "--emit=metadata", "--error-format=json", "-o", f"{tmp}/r.rmeta", path])
     said = ["valid"] * len(bodies)
     for line in r.stderr.splitlines():
         error = json.loads(line) if line.startswith("{") else {"level": ""}
@@ -181,7 +253,7 @@ def one(work):
     """Makes and judges FNS fns. An error of types hides those of loans, so the ones with another error go first."""
     seed, cc = work
     rng = random.Random(seed)
-    bodies = [Maker(rng).body() for _ in range(FNS)]
+    bodies = [Maker(rng).fn() for _ in range(FNS)]
     count, found = collections.Counter(), []
     with tempfile.TemporaryDirectory(prefix="lend") as tmp:
         while bodies:

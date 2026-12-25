@@ -409,6 +409,7 @@ impl Trail {
     /// The events from `n` on have not happened.
     pub fn cut(&mut self, n: u32) {
         self.l.truncate(n as usize);
+        while self.within.last().is_some_and(|x| x.2 > n) { self.within.pop(); }
         self.pend = None;
     }
 

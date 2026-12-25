@@ -531,8 +531,10 @@ impl<'g> Fx<'g> {
         self.irrefutable(ity, k0, pat, exh::FOR);
         self.matched(b0);
         self.p = end;
+        let b = self.tl.brief.len() as u32;
         let e = self.body(t::UNIT, ND);
         self.coerce(e, t::UNIT);
+        if self.tl_on { self.tl_past(b, false); }
         self.leave(m);
         self.pop_scope(mark);
         if !self.dead { self.jmp(head); }
