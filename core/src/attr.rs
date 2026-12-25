@@ -365,7 +365,13 @@ fn section(g: &G, p: u32, end: u32, r: &mut u32) {
     if !crate::inside() && matches!(g.target.os, "macos" | "linux" | "freebsd") && of_static(g, end) { *r |= EARLY; }
     if early(g, &v).is_some() { return; }
     let has = |n: &[u8]| v.windows(n.len()).any(|w| w == n);
-    if [&b"init_array"[..], b"fini_array", b".ctors", b".dtors", b"mod_init_func", b"mod_term_func", b".CRT$", b".init", b".fini"].iter().any(|n| has(n)) { refuse(g, end, p, "unsupported: code that runs before `main`"); }
+    // The names of another format are names like any others.
+    let names: &[&[u8]] = match g.target.os {
+        "macos" => &[b"mod_init_func", b"mod_term_func"],
+        "windows" => &[b".CRT$"],
+        _ => &[b"init_array", b"fini_array", b".ctors", b".dtors", b".init", b".fini"],
+    };
+    if names.iter().any(|n| has(n)) { refuse(g, end, p, "unsupported: code that runs before `main`"); }
 }
 /// Is the item with the attribute that ends at `q` a static?
 fn of_static(g: &G, mut q: u32) -> bool {
@@ -1022,7 +1028,7 @@ impl G {
                 if x.import != 0 { if known { } else if x.import & OWN != 0 { lits.insert(f, lit | LINK); } else { x.import = lit | LINK; } continue; }
                 let n = self.linked(x.name, lit);
                 if pass != 0 { names.entry(n).or_insert(f); continue; }
-                if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
+                if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() && !self.codeless { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
                 continue;
             }
             let x = self.fns.at(f as usize);
@@ -1033,7 +1039,7 @@ impl G {
             if lit == HANDLER && self.unseen.std != NONE && f < self.base.fns && self.crate_of(x.module) == self.unseen.std && l.iter().any(|y| y.1 == HANDLER && y.0 != f) { continue; }
             let n = self.linked(x.name, lit);
             if pass != 0 { names.entry(n).or_insert(f); continue; }
-            if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() { fail(x.sig, if lit == HANDLER { format!("found duplicate lang item `{n}`") } else { format!("symbol `{n}` is already defined") }); }
+            if n == "main" && !self.feat(crate::mac::NOMAIN) || names.insert(n, f).is_some() && (lit == HANDLER || !self.codeless) { fail(x.sig, if lit == HANDLER { format!("found duplicate lang item `{n}`") } else { format!("symbol `{n}` is already defined") }); }
         } }
         // The crates of the library find each other's symbols only in a program.
         // But its last one has the code of those below, whose signatures are known by now.

@@ -1412,6 +1412,19 @@ impl<'g> X<'g> {
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item && self.g.name(unsafe { &*m }.name) != "iter" { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
     #[cold]
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | match self.g.name(name) { "const_format_args" => self.g.syms.find("format_args").unwrap(), "asm" => self.g.syms.find("__asm").unwrap(), "naked_asm" => self.g.syms.find("__naked_asm").unwrap(), "global_asm" => self.g.syms.find("__global_asm").unwrap(), _ => name }).ty { 0 => { if self.g.name(name) == "quote" { crate::realstd::want("<quote>"); } self.no_macro(q, self.g.name(name)) } x => self.g.mac_of(di(x)) } }
+    /// The macro called at `p`, by its name at `q`, that is defined in the body of a fn or in a constant: with `#[macro_export]` it is one of the root as well. The root is that of the crate which wrote the call: a library's bodies are compiled here, too.
+    #[cold]
+    #[inline(never)]
+    fn tucked(&self, p: u32, q: u32) -> *const Macro {
+        let g = self.g;
+        let sym = g.tok(q) >> 6;
+        let ours = p == q || p + 2 == q && g.tok(p) == kw(s::CRATE);
+        let is = |i: u32| g.tok(i) == tok(k::MACID, s::MACRO_RULES) && g.tok(i + 2) == tok(k::IDENT, sym);
+        let own = g.crate_at(q).root;
+        let mut at = g.files.all().into_iter().filter(|c| ours && g.crate_at(c.base).root == own).flat_map(|c| c.base..c.base + c.n).filter(|i| is(*i) && crate::collect::item_attr(g, *i, "macro_export").is_some());
+        let Some(i) = at.next() else { self.missing(q) };
+        Box::leak(Box::new(define(g, sym, rules(g, i).1, GLOBAL, 0)))
+    }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
         if matches!(n, "format" | "vec" | "thread_local" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
@@ -1420,8 +1433,8 @@ impl<'g> X<'g> {
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
     pub fn call(&mut self, p: u32) -> (u32, u32, u32) {
-        let (m, q, open) = self.find(p);
-        if m.is_null() { self.missing(q); }
+        let (mut m, q, open) = self.find(p);
+        if m.is_null() { m = self.tucked(p, q); }
         if self.depth >= self.g.limit() { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
         // Those that made items are read as they are.
         if !self.g.mac.made.is_empty() { if let Ok(i) = self.g.mac.made.binary_search_by_key(&p, |x| x.0) {

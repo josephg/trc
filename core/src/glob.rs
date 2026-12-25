@@ -327,7 +327,7 @@ pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub over: bool /* promoted, but an operator overflows: its place panics */, pub holds: u8, pub val: i64, pub obj: u32 }
 #[derive(Clone, Copy)]
-pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32, pub np: u32, pub bad: Ty /* what has no size and needs one, which is wrong only where the alias is used; or 0 */ }
+pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32, pub np: u32, pub bad: Ty /* what has no size and needs one, which is wrong only where the alias is used; or 0 */, /** It names `dyn` types, see `G::aldyns`. */ pub dy: bool }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before them.
 #[derive(Clone, Copy)]
 pub struct Step { pub up: u32, pub sym: u32, pub tok: u32 }
@@ -483,6 +483,8 @@ pub struct G {
     pub docmacs: Mutex<Vec<u32>>,
     /// What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since when, or that; where.
     pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
+    /// The `dyn` types that aliases of this crate name, as (alias, shape): whether their traits allow that is asked where the alias is used.
+    pub aldyns: Mutex<Vec<(u32, u32)>>,
     /// Bounds on types without parameters, see `Fx::closed_bounds`.
     pub flats: Mutex<Vec<(u32, Bound)>>,
     /// With `--test`; then: the attributes `test` (0), `ignore` (1) and `should_panic` (2), and where they are.
@@ -648,6 +650,8 @@ pub struct G {
     /// And one with its lines, see `lines.rs`.
     pub lines: bool,
     pub loud: bool,
+    /// Only the metadata is asked for: what rustc finds while it makes code is not told.
+    pub codeless: bool,
     /// Is the library made with the optimisations of `-O`?
     pub libopt: bool,
     /// `-C borrowck`, see `fx::borrowck`
@@ -1383,11 +1387,6 @@ impl G {
         size(self, t, &mut HashMap::default());
         fail(0, format!("unsupported: `{}`, a type of 2 GiB or more", self.tyname(t)))
     }
-    /// Item `k` of the impl is a type that is not known.
-    #[cold]
-    pub fn no_type_of(&self, im: &TImpl, k: u32) -> ! {
-        fail(im.tok, if self.iitems[(im.items + k) as usize] == 0 { "not all trait items implemented" } else { "unsupported: a constant used in an associated type depends on that type" })
-    }
     #[cold]
     pub fn unlike(&self, a: Ty, b: Ty) -> String { format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(a), self.tyname(b)) }
     /// `needs_drop` in a program where no drop does anything, see `drop_impl`.
@@ -1576,7 +1575,7 @@ impl G {
         let (v, iargs) = self.slot(&s, self.iitem(mkdef(d::ATYPE, it), tr));
         // An impl whose types are yet to be read: it stays as it is until then.
         if v == 0 && *self.ready == 1 { return Some(p); }
-        if v == 0 { self.no_type_of(&self.timpls[s.im as usize - 1], self.iitem(mkdef(d::ATYPE, it), tr)); }
+        if v == 0 { self.no_type(it, &self.timpls[s.im as usize - 1]) }
         DEPTH.set(DEPTH.get() + 1);
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else { unreachable!() };
         let l = self.tylist.slice(a as usize, n as usize);
@@ -1585,6 +1584,19 @@ impl G {
         // Nor is it noted if a part of it stays as it is.
         if *self.ready != 1 || !self.hasj(r) { self.appoff.publish(p as usize, r + 1); }
         Some(self.known(r))
+    }
+    /// `im` does not say what `it` is: it is missing, or was asked for too early.
+    #[cold]
+    pub fn no_type(&self, it: u32, im: &TImpl) -> ! {
+        let (x, t) = (&self.atys[it as usize], &self.traits[im.tr as usize]);
+        let hidden = x.name == crate::lex::s::IMPL;
+        let mut q = im.tok;
+        while !matches!(self.tok(q) & 63, k::LC | k::EOF) { q += 1; }
+        let says = (q..q + (self.tok(q) >> 6)).any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
+        // The `impl` in the result of a fn: that is missing.
+        let gone = (0..t.nf).find(|k| hidden && self.iitems[(im.items + k) as usize] == 0 && self.fns[(t.f0 + k) as usize].body == 0).map(|k| self.fns[(t.f0 + k) as usize].name);
+        let gone = if hidden { gone } else { (im.par == 0 && !says).then_some(x.name) };
+        fail(im.tok, match gone { Some(n) => format!("not all trait items implemented, missing: `{}`", self.name(n)), None => "unsupported: a constant used in an associated type depends on that type".into() })
     }
     // ---- opaque types
     #[inline]
@@ -2244,7 +2256,7 @@ impl G {
     pub fn holds_self(&self, t: Ty, top: bool) -> bool {
         if t == NONE || t & LOCAL != 0 || !self.hasp(t) { return false; }
         if t & BASE == t::PARAM0 { return top && mods(t) == 0; }
-        match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(d, a, n) => (0..n).any(|i| { let x = self.tylist[(a + i) as usize]; self.holds_self(x, true) && !(x == t::PARAM0 && crate::fx::relaxed(self, d, i)) }), Tk::Tuple(a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|t| self.holds_self(*t, true)), _ => false }
+        match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(d, a, n) => (0..n).any(|i| { let x = self.tylist[(a + i) as usize]; self.holds_self(x, false) || self.holds_self(x, true) && !crate::fx::relaxed(self, d, i) }), Tk::Tuple(a, n) => (0..n).any(|i| self.holds_self(self.tylist[(a + i) as usize], i + 1 != n || top && mods(t) == 0)), _ => false }
     }
     pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
         let (m, l) = self.resolved(f, args);

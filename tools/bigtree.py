@@ -11,6 +11,7 @@ import argparse
 import difflib
 import glob
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -58,7 +59,9 @@ def build(compiler, jobs, directory):
     if done.returncode != 0:
         lines = done.stderr.splitlines()
         first = next((i for i, line in enumerate(lines) if line.startswith("error")), max(0, len(lines) - 12))
-        sys.exit("\n".join(["FAIL bigtree: it does not build", *lines[first:first + 20]]))
+        # How the compiler ended stands behind its whole command, where a report cuts the line off.
+        ends = [m[1] for m in re.finditer(r"didn't exit successfully: `.*` \((.*)\)", done.stderr)]
+        sys.exit("\n".join([f"FAIL bigtree: it does not build ({'; '.join(ends)})", *lines[first:first + 20]]))
 
 
 def run(directory):
