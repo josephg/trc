@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import zlib
+import rustversion  # rustc of the version that we follow
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WASM = "wasm32-wasip1"

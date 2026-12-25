@@ -23,6 +23,7 @@ import tempfile
 import time
 
 import stats
+import rustversion  # rustc of the version that we follow
 
 ORDERS = 8
 RUNS = 2

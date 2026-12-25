@@ -4,6 +4,7 @@ Random arithmetic of all integer and float types, 128-bit ones often: each expre
 with values near the edges. The generator computes along and leaves out what would panic; what is printed must be what rustc's program prints."""
 import argparse, math, os, random, re, struct, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('cc'); ap.add_argument('-n', type=int, default=20); ap.add_argument('-s', type=int, default=1); ap.add_argument('-t', default=''); ap.add_argument('-j', type=int, default=4); a = ap.parse_args()
 W = {f'{s}{w}': (w, s == 'i') for w in (8, 16, 32, 64, 128) for s in 'iu'}

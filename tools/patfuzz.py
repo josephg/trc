@@ -4,6 +4,7 @@ A program has N functions with one `match` each over a random type. rustc says w
 each alone. Those that are run on random values must take the same arms."""
 import argparse, json, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 A = argparse.ArgumentParser(); A.add_argument('--cc', required=True); A.add_argument('-n', type=int, default=20); A.add_argument('-s', type=int, default=1); A.add_argument('-j', type=int, default=4); A.add_argument('--fns', type=int, default=150); A.add_argument('--seed', type=int, help=argparse.SUPPRESS)
 A = A.parse_args()
 if A.seed is None:

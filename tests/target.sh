@@ -8,6 +8,7 @@
 # WITH_GOT=DIR: neither compile nor run, compare what is in DIR/<the same name>: output and `exit CODE` (tools/freebsd_host.sh).
 # REMOTE=HOST: run the programs there by ssh (tests/remote.sh, which is careful with it); the only way for x86_64-unknown-freebsd. ORACLE_TARGET: the target
 # whose results count, for FreeBSD that of this host, since rustc has no standard library for it here. Tests that ask for the target need one that is close.
+. "$(dirname "$0")/../tools/rustversion.sh"
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 ulimit -t 20; cc=$1 T=$2; shift 2; cd "$(dirname "$0")/.."; W=$(mktemp -d); OT=${ORACLE_TARGET:-$T}
 case $T in *freebsd) [ -n "$REMOTE$WITH_GOT" ] || { echo "$T: needs REMOTE=HOST"; exit 1; }; OT=${ORACLE_TARGET:-$(rustc -vV | sed -n 's/^host: //p')};; esac

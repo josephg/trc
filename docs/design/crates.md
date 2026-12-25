@@ -67,7 +67,7 @@ proc macros mean loading code that rustc's interface expects, and wait.
 - Impls of a crate may be for traits and types of others; those that others may still add count as possible (`Fx::knowable`), as do those of `Copy` and `Clone` for types of others.
 - `#[macro_export]`, `#[macro_use]` with and without a list, `pub use` of crates, macros and all else, C names (`no_mangle`) defined in one crate and declared in another.
 - Command line: `--crate-type bin|lib|rlib`, `--crate-name`, `--extern`, `--edition`, `--cfg`, `--emit link,metadata,dep-info`, `--out-dir`, `-C metadata|extra-filename`, `-vV`, `--print`, `--error-format=json`, and lints and `-C` options that change nothing for us. `#![crate_type]` and `#![crate_name]` count too.
-  With `RUSTC=derust`, `cargo build` works for workspaces of path dependencies (`tests/cargo.sh`), with a build again only of what changed. It says that it is rustc 1.100.0.
+  With `RUSTC=derust`, `cargo build` works for workspaces of path dependencies (`tests/cargo.sh`), with a build again only of what changed. It says that it is the rustc whose library it has.
 - **Waits:** build scripts and proc macros (host programs with std), `--test`, `dylib`, `cdylib`, `staticlib`, `non_exhaustive` for users of a crate, `--extern noprelude:`, clashes of a crate's name with one that a macro made (E0659).
 
 ## Images

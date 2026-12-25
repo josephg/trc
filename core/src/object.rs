@@ -178,7 +178,10 @@ impl G {
             if y.np != y.nig { return Some(format!("method `{name}` has generic type parameters")); }
             if ps[0] != t::PARAM0 && !self.dispatches(ps[0]) { return Some(format!("the `self` parameter of method `{name}` cannot be dispatched on")); }
             // An auto trait holds for an object only if it is one of its own.
+            // What the trait itself says is no matter of the method.
+            let all = self.bounds.slice((x.b0 + x.na) as usize, (x.nb - x.na) as usize);
             if self.bounds.slice(y.b0 as usize, y.nb as usize).iter().any(|b| {
+                if all.contains(b) { return false; }
                 if b.tr & BIND == 0 { return !self.is_auto(b.tr) && self.trargs(b.tr, &b.args).iter().any(|t| self.names_self(tr, *t, true)); }
                 let (a, v) = self.pair(b.args);
                 self.names_self(tr, v, true) || self.trargs(self.atys[(b.tr & !BIND) as usize].tr, &a).iter().any(|t| self.names_self(tr, *t, true))

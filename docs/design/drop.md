@@ -1,6 +1,6 @@
 # Drop
 
-`impl Drop`, moves, and what is dropped where: SPEC 11.5, with rustc 1.100 as the judge. Code: `core/src/drops.rs`, drop glue and flags in `cg.rs`.
+`impl Drop`, moves, and what is dropped where: SPEC 11.5, with rustc as the judge. Code: `core/src/drops.rs`, drop glue and flags in `cg.rs`.
 
 ## The problem
 The body pass reads tokens once and emits IR while it reads. Whether a value is still there at the end of a scope depends on all paths to that point,

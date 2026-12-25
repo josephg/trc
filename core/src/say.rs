@@ -163,12 +163,20 @@ impl Fx<'_> {
         while self.g.tok(q) & 63 == k::LP { q += 1; }
         matches!(self.g.tok(q) & 63, k::IDENT | k::STR)
     }
-    /// The operand of a unary operator begins at `tk` and is of type `ty`, a variable: is that at least a number?
+    /// The operand of `-` or `!` begins at `tk` and is of type `ty`, a variable: is it not even known to be a number? What comes later may tell; until then it is a call of the trait's fn.
     #[cold]
-    pub(super) fn told_enough(&self, ty: Ty, tk: u32) {
-        if matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { return; }
-        if self.p == tk + 1 { self.untold_of(tk, tk - 1); }
-        fail(tk - 1, "type annotations needed")
+    pub(super) fn told_late(&self, ty: Ty, tk: u32) -> bool {
+        if matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { return false; }
+        if !self.on() { fail(tk - 1, "type annotations needed"); }
+        true
+    }
+    /// Attributes from `p` to `q` are before an expression that has to be there: none may be `#[cfg(..)]`, true or not.
+    #[cold]
+    pub(super) fn no_cfg(&self, mut p: u32, q: u32) {
+        while p < q && self.g.tok(p) == k::HASH && self.g.tok(p + 1) & 63 == k::LB {
+            if self.g.tok(p + 2) & 63 == k::IDENT && self.g.name(self.g.tok(p + 2) >> 6) == "cfg" { fail(p, "`cfg` is not supported in this position"); }
+            p += 2 + (self.g.tok(p + 1) >> 6);
+        }
     }
     /// Is the operand at `tk` a variable that was declared as `x: !`?
     #[cold]

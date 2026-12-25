@@ -362,7 +362,7 @@ impl Walk<'_> {
             let to = mine(o);
             if to != NONE { with(vec![0; g.pw as usize], vec![(0, to, 0)]); continue; }
             let c = g.ob(o).own;
-            if c != NONE && g.consts[c as usize].import != 0 && g.consts[c as usize].val != crate::attr::AT_BOUND {
+            if c != NONE && g.consts[c as usize].import != 0 && g.consts[c as usize].val != crate::attr::AT_BOUND && g.ob(o).relocs.is_empty() {
                 g.cells.lock().unwrap().push((o as u32, c));
             }
         }

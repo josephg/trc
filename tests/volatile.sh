@@ -6,7 +6,7 @@ D=$1
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 # GNU's objdump wants sections in ELF, and our files have none.
-dis=$(command -v llvm-objdump || ls "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-objdump 2>/dev/null | head -1)
+dis=$(command -v llvm-objdump || ls "${RUSTUP_HOME:-$HOME/.rustup}"/toolchains/*/lib/rustlib/*/bin/llvm-objdump 2>/dev/null | head -1)
 dis=${dis:-objdump}
 
 # The number written first tells where `main` is; the calls from there to its end are counted.

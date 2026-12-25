@@ -31,6 +31,7 @@ import threading
 
 import filefuzz
 from filefuzz import MACROS, Toks, edit, items, vis
+import rustversion  # rustc of the version that we follow
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIRECTORIES = ("run", "run_*", "spec_*", "realstd")

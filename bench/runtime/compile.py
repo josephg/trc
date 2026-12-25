@@ -3,6 +3,8 @@
 these compilers and with rustc at each level, and the size of the code of the program itself (of rustc: the symbols of its own crate).
 Variants are interleaved; prints medians summed over all programs, and how many rounds."""
 import sys, os, glob, time, subprocess, statistics as st, json, tempfile, resource
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools"))
+import rustversion  # rustc of the version that we follow
 a = sys.argv[1:]; n = 5; cpu = None; out = None; cs = []
 while a:
     x = a.pop(0)

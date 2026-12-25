@@ -239,6 +239,7 @@ impl Imports {
             let x = path(g, im.module, im.up, false);
             let y = if dk(x) == d::MOD && im.sym == n { member(g, x, n, 0, false, im.module).0 } else { 0 };
             if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) { if g.own(im.tok) { fail(im.tok, format!("use of unstable library feature `core_intrinsics`: `{}`", g.name(im.sym))); } }
+            if dk(x) == d::MOD { g.by_accident(di(x) as u32, im.sym, im.tok); }
         } }
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
         let bad: Vec<u32> = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; (if im.name == s::UNDERSCORE { !unnamed_macro(g, im) } else { g.names.get(im.module, MACSYM | im.name).ty == 0 }) && !attribute(g, im) }).chain(self.globs.iter().copied()).collect();
@@ -274,6 +275,12 @@ impl Imports {
             if last.0 != (im.module, im.up) { last = ((im.module, im.up), path(g, im.module, im.up, false)); }
             let x = last.1;
             if dk(x) == d::MOD && g.modules[di(x)].globs != 0 && (0..2).any(|ns| g.clash(di(x) as u32, im.sym, ns)) { fail(im.tok, format!("`{}` is ambiguous: several glob imports have the name", g.name(im.sym))); }
+        }
+        // A `use` may bring a module with the name of a tool.
+        let tools = ["rustfmt", "clippy", "diagnostic", "miri", "rust_analyzer"].map(|n| g.syms.find(n));
+        for im in (0..g.imports.len()).map(|i| &g.imports[i]).filter(|im| tools.contains(&Some(im.name)) && im.module >= *g.root && im.flags & (GLOB | XCRATE) == 0) {
+            if dk(g.names.get(im.module, im.name).ty) != d::MOD { continue; }
+            if let Some(at) = [im.tok, im.tok + 2].into_iter().find(|p| g.tok(*p) == tok(k::IDENT, im.name)) { crate::attrform::hidden_tool(g, at); }
         }
         // A macro of the name may be as public as that.
         let left = self.more.iter().filter(|o| !o.ok).map(|o| o.i);

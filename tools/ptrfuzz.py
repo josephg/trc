@@ -5,6 +5,7 @@ they print what they print with rustc. One in four ends with one bad pointer: th
 -O: ours with -O, half of them with -C debug-assertions=on as well. A compiler without debug assertions gets no bad pointers. For wasm32-wasip1 programs run with wasmtime."""
 import argparse, os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('--cc', required=True); ap.add_argument('-t'); ap.add_argument('--tmp'); ap.add_argument('-O', action='store_true')
 for x, d in ('n', 20), ('s', 1), ('j', 4): ap.add_argument('-' + x, type=int, default=d)

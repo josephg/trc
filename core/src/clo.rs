@@ -122,8 +122,8 @@ impl Fx<'_> {
         let mut x = me;
         while mods(x) != 0 { x = self.deref_ty(x).1; }
         if self.is_var(x) { return Pick::Maybe; }
-        // Only safe ones with the ABI of Rust, as of 1.100.
-        if match self.lk_any(x) { Lt::FnPtr(l, _) => marks(&self.elems(l)).1 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.unsaf || f.vari || f.cabi } _ => false } { return Pick::No; }
+        // Only safe ones, with any ABI.
+        if match self.lk_any(x) { Lt::FnPtr(l, _) => marks(&self.elems(l)).1 & 6 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.unsaf || f.vari } _ => false } { return Pick::No; }
         if tr != FNONCE && (!self.lend_ok && self.lending(x) || self.is_once(x)) { return Pick::No; }
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
@@ -1033,6 +1033,8 @@ impl Fx<'_> {
     /// The address `r` of a place of type `ty` was taken, by a reference of kind `m`.
     #[cold]
     pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) { if let S(r) | F(r, _) = v { self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r); } }
+    /// Is it a pointer that has a length or a vtable in some instances of this body?
+    fn may_fat(&self, t: Ty) -> bool { t != NONE && mods(t) != 0 && mods(t) >> 3 == 0 && t & BASE >= t::PARAM0 && self.may_open(t & BASE) }
     fn is_raw(&self, t: Ty) -> bool { let t = self.sh(t); mods(t) != 0 && self.der(t).0 > MUTREF }
     /// `e` is a raw pointer that is followed, or a reference that `transmute` makes another of: what it points to, maybe as another type, is no place in a variable that is captured. That is only what its address was taken of.
     #[cold]
@@ -1151,6 +1153,8 @@ impl Fx<'_> {
         for (a, &(i, v)) in notes.roots.iter().enumerate() { im[i as usize] = (add(&mut nodes, Node { par: NONE, off: 0, step: Step::Var(v) }), 0, a as u32 + 1); }
         macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, self.norm($ty, false), $mode); if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 { it.at = self.whole_at(&im, &lm, it.at); } if k < kind { for i in k..kind { notes.why[3 - 1 - i as usize] = (notes.at[m.2 as usize - 1], it.mode); } kind = k; } uses.push(Use { acc: m.2 - 1, it }); } }; }
         macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
+        // A copy: that of a reference borrows its target again.
+        macro_rules! lent { ($m:expr, $ty:expr, $mode:expr) => { { let (m, ty): ((u32, u32, u32), Ty) = ($m, self.sh($ty)); if self.may_fat(ty) && self.der(ty).0 <= MUTREF { let d = add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), NONE) }); used!((d, 0, m.2), NONE, if self.der(ty).0 == MUTREF { WRITE } else { READ }); } else { used!(m, ty, $mode); } } }; }
         blank(&mut peek, n, false);
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
         blank(&mut taken, n, false);
@@ -1170,8 +1174,8 @@ impl Fx<'_> {
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
                     if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 && im[i - 1].0 != 0 { used!(im[i - 1], NONE, READ); } continue; } }
-                    // The second reading of the body copies such a pointer, and must capture the same.
-                    if ins.uses != 0 && mods(ty) != 0 && mods(ty) >> 3 == 0 && ty & BASE >= t::PARAM0 && self.may_open(ty & BASE) { used!(m, ty, READ); }
+                    // The second reading of the body copies such a pointer, and must capture the same. In both a reference counts as what it points to.
+                    if ins.uses != 0 && self.may_fat(ty) && (self.der(ty).0 > MUTREF || notes.boxes.iter().any(|x| x.0 == i as u32)) { used!(m, ty, READ); }
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(self.norm(ty, false), notes.boxes.iter().find(|x| x.0 == i as u32).map_or(NONE, |x| self.sh(x.1))) }), 0, m.2); }
                     else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
@@ -1196,7 +1200,7 @@ impl Fx<'_> {
                     if m.0 != 0 { used!((m.0, m.1 + x[1], m.2), if ins.op == op::COPY { ins.ty } else { let e = self.norm(ins.ty, true); let n = self.ln(x[3]); if e & LOCAL != 0 || Self::ln_open(n) { NONE } else { self.g.intern(Tk::Array(e, n)) } }, WRITE); }
                     let m = at!(x[2]);
                     if m.0 == 0 { continue; }
-                    if ins.op == op::COPY { used!((m.0, m.1 + x[3], m.2), ins.ty, if peek[i] { READ } else { MOVE_ }); } else if ins.x == 1 { used!(m, ins.ty, READ); } else { val!(x[2]); }
+                    if ins.op == op::COPY { lent!((m.0, m.1 + x[3], m.2), ins.ty, if peek[i] { READ } else { MOVE_ }); } else if ins.x == 1 { used!(m, ins.ty, READ); } else { val!(x[2]); }
                 }
                 op::CALL | op::CALLG => { let x = ins.b as usize; let c = (b.extra[x] & NARGS) as usize; if b.extra[x + 1] != NOREF { let m = at!(b.extra[x + 1]); if m.0 != 0 { used!(m, ins.ty, WRITE); } } for j in 0..c { val!(b.extra[x + 2 + j]); } }
                 // Locals that hold an address for good, as patterns make them, stand for it.
@@ -1208,7 +1212,7 @@ impl Fx<'_> {
                 _ => {}
             }
         }
-        for &(r, off, mode, ty) in &notes.uses { let m = at!(r); if m.0 != 0 { used!((m.0, m.1 + off, m.2), ty, mode); } }
+        for &(r, off, mode, ty) in &notes.uses { let m = at!(r); if m.0 != 0 { let m = (m.0, m.1 + off, m.2); if mode == MOVE_ { lent!(m, ty, mode); } else { used!(m, ty, mode); } } }
         // An `async move` closure that uses up what it holds gives all of it to the future.
         if !mv && !self.coro.own.is_empty() && uses.iter().any(|u| u.it.mode == MOVE_ && u.it.var < self.coro.base) {
             b.paths = std::mem::take(&mut self.b.paths);
@@ -1376,7 +1380,7 @@ impl Fx<'_> {
             let n = inner;
             let Step::Deref(t, _) = nodes[n as usize].step else { unreachable!() };
             let (k, inner) = self.der(t);
-            if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
+            if k == REF || self.is_fat(t) || self.may_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
         }
         (kind, Item { var, at, val, mode, reborrow: false, bx: NONE })
     }

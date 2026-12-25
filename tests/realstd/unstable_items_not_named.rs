@@ -45,6 +45,6 @@ fn main() {
     let mut f = std::pin::pin!(later());
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     println!("{:?}", f.as_mut().poll(&mut cx));
-    println!("{}", unsafe { std::intrinsics::transmute::<u32, i32>(7) });
+    println!("{}", unsafe { std::mem::transmute::<u32, i32>(7) });
 }
 use std::future::Future;

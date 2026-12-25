@@ -209,6 +209,8 @@ pub struct Maker<'a, 'g> {
     pub deep: u32,
     /// Are the ways of values written too, and the ends of variables?
     pub notes: bool,
+    /// While a closure is looked at: `Maker::kept_by`.
+    pub inner: Option<(u32, Vec<u32>)>,
 }
 
 impl<'a, 'g> Maker<'a, 'g> {
@@ -219,7 +221,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             w.clear();
             w
         });
-        let mut m = Maker { fx, g, nodes, w, short: false, quiet: false, parts: false, asks: false, deep: 0, notes: false };
+        let mut m = Maker { fx, g, nodes, w, short: false, quiet: false, parts: false, asks: false, deep: 0, notes: false, inner: None };
         m.types();
         m.notes = m.fx.tl.clos != 0;
         m
@@ -846,7 +848,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         n != NONE
     }
     /// Does the way to `n` lead through a raw pointer? That is only read by whoever changes the place.
-    fn behind_raw(&self, mut n: u32) -> bool {
+    pub(super) fn behind_raw(&self, mut n: u32) -> bool {
         while self.nodes[n as usize].par != NONE {
             let (x, up) = (&self.nodes[n as usize], self.ty(self.nodes[n as usize].par));
             if x.el == El::Deref && up != NONE && mods(up) != 0 && self.g.deref(up).0 > MUTREF { return true; }

@@ -1,6 +1,6 @@
 # Tests of files, privacy and cfg
 
-Each case is `name.rs`, or a directory `name/` with `main.rs` as root. rustc (1.100.1, `--edition 2021`) has confirmed every one.
+Each case is `name.rs`, or a directory `name/` with `main.rs` as root. rustc (of the version that `tools/rustversion.py` prints, `--edition 2021`) has confirmed every one.
 
 | Directory | What |
 |---|---|
