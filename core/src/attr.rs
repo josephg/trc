@@ -134,6 +134,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     if g.tok(first) & 63 != k::IDENT && !(g.tok(first) & 63 == k::KW && g.tok(p + 1) == k::PATH && matches!(g.tok(first) >> 6, s::CRATE | s::SELF | s::SUPER)) { fail(first, "expected identifier"); }
     let n = g.name(g.tok(first) >> 6);
     if first != p || g.tok(p + 1) == k::PATH {
+        let mut q = first;
+        while g.tok(q + 1) == k::PATH { q += 2; if !matches!(g.tok(q) & 63, k::IDENT | k::KW) { fail(q, "expected identifier"); } }
         if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { if n == "diagnostic" && g.tok(p + 2) & 63 == k::IDENT { crate::attrform::literal(g, p + 2, end); } return; }
         if n == "lint" || registered(g, g.tok(first)) { return g.needs(p, crate::mac::TOOL); }
         // `core::prelude::v1::derive`: as if it were there without the path.

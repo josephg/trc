@@ -331,7 +331,13 @@ pub fn files_of_docs(g: &G) {
 #[inline(never)]
 pub fn doc(g: &G, p: u32, end: u32) {
     if g.core.1 == u32::MAX { return; }
-    if g.tok(p + 1) == k::EQ { text_of_doc(g, p + 2, end); return literal(g, p, end); }
+    if g.tok(p + 1) == k::EQ {
+        let mut q = p + 2;
+        while g.tok(q) & 63 == k::NTO { q += 1; }
+        if g.tok(q) & 63 == k::MACID { g.docmacs.lock().unwrap().push(q); }
+        text_of_doc(g, p + 2, end);
+        return literal(g, p, end);
+    }
     if g.tok(p + 1) & 63 != k::LP { return; }
     let (mut q, e) = (p + 2, end - 1);
     let top = g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG;
@@ -368,6 +374,18 @@ pub fn doc(g: &G, p: u32, end: u32) {
             _ => {}
         }
         q = to + 1;
+    }
+}
+/// Rejects `#[doc = name!()]` if nothing anywhere is a macro `name`: these are not expanded.
+#[cold]
+pub fn doc_macros(g: &G) {
+    let l = std::mem::take(&mut *g.docmacs.lock().unwrap());
+    let known = |n: u32| matches!(g.name(n), "include_str" | "concat" | "stringify" | "env") || (0..g.mac.list.len()).any(|i| g.mac_of(i).name == n) || (0..g.imports.len()).any(|i| g.imports[i].name == n);
+    let named = |n: u32, (a, b): (u32, u32)| (a..b).any(|q| g.tok(q) >> 6 == n && matches!(g.tok(q) & 63, k::IDENT | k::MACID) && matches!(g.tok(q + 1) & 63, k::LP | k::LB | k::LC) && matches!(g.tok(q - 1) & 63, k::BANG | k::KW));
+    for q in l {
+        let n = g.tok(q) >> 6;
+        if known(n) || crate::lint::regions(g, true).into_iter().any(|x| named(n, x)) { continue; }
+        fail(q, format!("cannot find macro `{}` in this scope", g.name(n)));
     }
 }
 /// What `-F` says.
