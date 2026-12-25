@@ -203,7 +203,7 @@ impl Fx<'_> {
             self.p += 1;
             let mut t0 = 0;
             for (i, &p) in ps.iter().enumerate() {
-                if self.t() == k::RP { self.call_err(format!("this function takes {} arguments", ps.len())); }
+                if self.t() == k::RP { self.arity(ps.len() as u32); }
                 let e = self.expr(p, ND); let e = self.coerce(e, p); let e = self.rv(e);
                 l[i] = if i + 1 < ps.len() { self.over_left(e) } else { e };
                 if i == 0 { t0 = self.pos(); }
@@ -211,7 +211,7 @@ impl Fx<'_> {
             }
             self.hzv(l[0].v(), t0);
             if self.t() == k::HASH { self.elem(); }
-            if !self.eat(k::RP) { self.call_err(format!("this function takes {} arguments", ps.len())); }
+            if !self.eat(k::RP) { self.arity(ps.len() as u32); }
             self.nostruct = ns;
             return self.calc(name, ty, l[0], l[1]);
         }
@@ -516,7 +516,7 @@ impl Fx<'_> {
         self.hints.truncate(h);
         let rest = if vari { self.c_rest() } else { vec![] };
         if self.t() == k::HASH { self.elem(); }
-        if self.p != end { self.call_err(format!("this function takes {} arguments", ps.len())); }
+        if self.p != end { self.arity(ps.len() as u32); }
         self.p += 1;
         self.nostruct = ns;
         if c { self.fat_args(&ps, base + 1, false); }
@@ -775,6 +775,10 @@ impl Fx<'_> {
                 tys.push(t);
                 if !self.eat(k::COMMA) && !matches!(self.t(), k::OR | k::OROR) { self.err("expected `,` or `|`"); }
             }
+        }
+        if let Some(l) = eps.as_ref().filter(|l| !flow && l.len() != tys.len()) {
+            let count = |n: usize| format!("{n} argument{}", if n == 1 { "" } else { "s" });
+            fail(tk, format!("closure is expected to take {}, but it takes {}", count(l.len()), count(tys.len())));
         }
         let block = self.t() == k::ARROW;
         let ret = if self.eat(k::ARROW) { let t = self.ty(); if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, false)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
@@ -1531,6 +1535,7 @@ impl Fx<'_> {
             let (a, b) = (own(a), own(b));
             if a == b || (a | b) & LOCAL != 0 { continue; }
             self.made_mutable(a, b, tk);
+            if self.cmode { self.address_in_const(a, b, tk); }
             self.vain_transmute(a, b, tk);
             if !self.same_skel(a, b) { fail(tk, g.unlike(a, b)); }
         }

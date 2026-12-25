@@ -30,7 +30,8 @@ lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints 
     redundant_imports ALLOW false unused_extern_crates ALLOW false rust_2024_prelude_collisions ALLOW false deprecated_safe_2024 ALLOW false rust_2021_incompatible_closure_captures ALLOW false if_let_rescope ALLOW false rust_2021_incompatible_or_patterns ALLOW false semicolon_in_expressions_from_non_local_macros ALLOW false
     let_underscore_drop ALLOW false unused_macro_rules ALLOW false missing_abi WARN false missing_unsafe_on_extern ALLOW false unsafe_attr_outside_unsafe ALLOW false
     meta_variable_misuse ALLOW false invalid_doc_attributes WARN false dangling_pointers_from_temporaries WARN false drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false
-    unnecessary_transmutes WARN false suspicious_double_ref_op WARN false unconditional_recursion WARN false irrefutable_let_patterns WARN false overlapping_range_endpoints WARN false non_contiguous_range_endpoints WARN false }
+    unnecessary_transmutes WARN false suspicious_double_ref_op WARN false closure_returning_async_block ALLOW false ptr_to_integer_transmute_in_consts WARN false late_bound_lifetime_arguments WARN false unit_bindings ALLOW false variant_size_differences ALLOW false bare_trait_objects WARN false elided_lifetimes_in_paths ALLOW false named_arguments_used_positionally WARN false forbidden_lint_groups WARN false ambiguous_derive_helpers WARN false varargs_without_pattern DENY false unknown_diagnostic_attributes WARN false malformed_diagnostic_format_literals WARN false unsafe_op_in_unsafe_fn ALLOW false unused_crate_dependencies ALLOW false c_void_returns WARN false invalid_macro_export_arguments DENY false
+    unconditional_recursion WARN false irrefutable_let_patterns WARN false overlapping_range_endpoints WARN false non_contiguous_range_endpoints WARN false }
 /// Other names that rustc knows.
 const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_labels default_overrides_default_fields duplicate_features duplicate_tools explicit_builtin_cfgs_in_flags incomplete_include ineffective_unstable_reexports ineffective_unstable_trait_impl invalid_from_utf8_unchecked invalid_macro_export_arguments invalid_runtime_symbol_definitions invalid_type_param_default legacy_derive_helpers long_running_const_eval  named_asm_labels never_type_fallback_flowing_into_unsafe no_link_attributes out_of_scope_macro_calls patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate semicolon_in_expressions_from_macros uninhabited_static unknown_crate_types unstable_imports useless_deprecated varargs_without_pattern x86_softfloat_sse \
 ambiguous_glob_imported_traits ambiguous_glob_reexports ambiguous_import_visibilities ambiguous_panic_imports anonymous_parameters array_into_iter asm_sub_register bad_asm_style bare_trait_objects boxed_slice_into_iter break_with_label_and_loop clashing_extern_declarations confusable_idents const_evaluatable_unchecked const_item_interior_mutations const_item_mutation dangling_pointers_from_locals dangling_pointers_from_temporaries deprecated deprecated_where_clause_location double_negations drop_bounds dropping_copy_types dropping_references duplicate_macro_attributes dyn_drop ellipsis_inclusive_range_patterns exported_private_dependencies float_literal_f32_fallback for_loops_over_fallibles forbidden_lint_groups forgetting_copy_types forgetting_references function_casts_as_integer function_item_references hidden_glob_reexports incomplete_features inline_no_sanitize integer_to_ptr_transmutes internal_eq_trait_method_impls internal_features invalid_doc_attributes invalid_from_utf8 invalid_value irrefutable_let_patterns large_assignments late_bound_lifetime_arguments linker_messages map_unit_fn mismatched_lifetime_syntaxes missing_abi mixed_script_confusables named_arguments_used_positionally non_contiguous_range_endpoints non_local_definitions noop_method_call opaque_hidden_inferred_bound overlapping_range_endpoints path_statements private_bounds private_interfaces ptr_to_integer_transmute_in_consts refining_impl_trait_internal refining_impl_trait_reachable repeated_reprs self_constructor_from_outer_item semicolon_in_expressions_from_non_local_macros special_module_name stable_features suspicious_double_ref_op tail_call_track_caller tyvar_behind_raw_pointer uncommon_codepoints unconditional_recursion uncovered_param_in_projection unexpected_cfgs unfulfilled_lint_expectations unknown_diagnostic_attributes malformed_diagnostic_attributes malformed_diagnostic_format_literals misplaced_diagnostic_attributes unnecessary_transmutes unreachable_patterns unstable_name_collisions unstable_syntax_pre_expansion unsupported_calling_conventions unused_associated_type_bounds unused_doc_comments unused_features unused_labels unused_must_use unused_visibilities \
@@ -42,26 +43,45 @@ const REMOVED: &str = " intra_doc_link_resolution_failure rustdoc unknown_featur
 fn among(list: &str, n: &str) -> bool { list.contains(&format!(" {n} ")) }
 
 const _: () = assert!(NAMES.len() <= 128);
+/// The names that some lints have now, where they are looked for.
+const NOW: &[(&str, &str)] = &[("single_use_lifetime", "single_use_lifetimes"), ("redundant_semicolon", "redundant_semicolons"), ("exceeding_bitshifts", "arithmetic_overflow"), ("overlapping_patterns", "overlapping_range_endpoints"),
+    ("disjoint_capture_migration", "rust_2021_incompatible_closure_captures"), ("or_patterns_back_compat", "rust_2021_incompatible_or_patterns"), ("static_mut_ref", "static_mut_refs"),
+    ("temporary_cstring_as_ptr", "dangling_pointers_from_temporaries"), ("elided_named_lifetimes", "mismatched_lifetime_syntaxes"), ("bare_trait_object", "bare_trait_objects"), ("unused_tuple_struct_fields", "dead_code"),
+    ("elided_lifetime_in_path", "elided_lifetimes_in_paths"),
+    ("unstable_name_collision", "unstable_name_collisions"), ("unused_doc_comment", "unused_doc_comments"), ("async_idents", "keyword_idents_2018"), ("non_fmt_panic", "non_fmt_panics"), ("fuzzy_provenance_casts", "implicit_provenance_casts"), ("lossy_provenance_casts", "implicit_provenance_casts")];
+/// Why some lints are gone, in the words of rustc. Most of the others are errors now.
+const WHY: &[(&str, &str)] = &[("unknown_features", "replaced by an error"), ("negate_unsigned", "cast a signed value instead"), ("raw_pointer_derive", "using derive with raw pointers is ok"),
+    ("raw_pointer_deriving", "using derive with raw pointers is ok"), ("drop_with_repr_extern", "drop flags have been removed"), ("deprecated_attr", "use `deprecated` instead"),
+    ("transmute_from_fn_item_types", "always cast functions before transmuting them"), ("bad_repr", "replaced with a generic attribute input check"), ("plugin_as_library", "plugins have been deprecated and retired"),
+    ("private_no_mangle_fns", "no longer a warning, `#[no_mangle]` functions always exported"), ("private_no_mangle_statics", "no longer a warning, `#[no_mangle]` statics always exported"),
+    ("soft_unstable", "the general soft-unstable mechanism has been removed"), ("wasm_c_abi", "the wasm C ABI has been fixed")];
+#[cold]
+fn renamed(n: &str) -> String { format!("lint `{n}` has been renamed to `{}`", NOW.iter().find(|x| x.0 == n).map_or("", |x| x.1)) }
+#[cold]
+fn removed(n: &str) -> String { format!("lint `{n}` has been removed: {}", WHY.iter().find(|x| x.0 == n).map_or("it is a hard error now, or no longer needed", |x| x.1)) }
 /// The lints of that name or group.
 fn members(n: &str) -> Vec<u8> {
+    let n = NOW.iter().find(|x| x.0 == n).map_or(n, |x| x.1);
     let of = |f: &dyn Fn(&(&str, u8, bool)) -> bool| NAMES.iter().enumerate().filter(|x| f(x.1)).map(|x| x.0 as u8).collect();
     match n { "unused" => of(&|x| x.2), "nonstandard_style" | "bad_style" => of(&|x| matches!(x.0, "non_snake_case" | "non_upper_case_globals" | "non_camel_case_types")),
-        "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs" | "missing_unsafe_on_extern" | "unsafe_attr_outside_unsafe" | "rust_2024_prelude_collisions" | "deprecated_safe_2024" | "if_let_rescope")),
+        "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs" | "missing_unsafe_on_extern" | "unsafe_attr_outside_unsafe" | "rust_2024_prelude_collisions" | "deprecated_safe_2024" | "if_let_rescope" | "unsafe_op_in_unsafe_fn")),
         "rust_2018_idioms" => of(&|x| x.0 == "unused_extern_crates"),
         "future_incompatible" => of(&|x| matches!(x.0, "unstable_imports" | "ambiguous_associated_items" | "aligned_fields_in_packed" | "macro_expanded_macro_exports_accessed_by_absolute_paths")), "let_underscore" => of(&|x| matches!(x.0, "let_underscore_drop" | "let_underscore_lock")),
+        "unknown_or_malformed_diagnostic_attributes" => of(&|x| matches!(x.0, "unknown_diagnostic_attributes" | "malformed_diagnostic_format_literals")),
         "rust_2021_compatibility" => of(&|x| x.0.starts_with("rust_2021_incompatible")),
         "rust_2018_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2018" | "absolute_paths_not_starting_with_crate")), _ => of(&|x| x.0 == n) }
 }
 /// In the tokens `a..b`, the lint has this level.
 #[derive(Clone, Copy)]
-struct Rule { a: u32, b: u32, lint: u8, lvl: u8 }
+struct Rule { a: u32, b: u32, lint: u8, lvl: u8, /** Where its name is. */ at: u32, /** `forbid` with a group. */ all: bool }
 /// What the command line says, in its order.
 #[derive(Clone, Default)]
 pub struct Said { pub levels: Vec<(u8, String)>, /** `--cap-lints` */ pub cap: u8, /** `--warnings`: tell also what rustc tells without being asked. */ pub all: bool }
 #[derive(Default)]
-pub struct Lints { lib: bool, /** See advice.rs. */ pub deprecated: std::sync::OnceLock<Vec<(u32, u32, u32)>>, /** Is anything looked for? */ pub on: bool, /** Has the text been searched for levels? */ looked: bool, /** Was something found in an expansion? Then they are kept from there on, for its place and its level. */ hold: AtomicBool, /** What: a bit per lint. */ want: u128, /** These only warn, whatever is said of them. */ forced: u128, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, facts: Mutex<Facts> }
+pub struct Lints { lib: bool, /** See advice.rs. */ pub deprecated: std::sync::OnceLock<Vec<(u32, u32, u32)>>, /** Is anything looked for? */ pub on: bool, /** Has the text been searched for levels? */ looked: bool, /** Was something found in an expansion? Then they are kept from there on, for its place and its level. */ hold: AtomicBool, /** What: a bit per lint. */ want: u128, /** These only warn, whatever is said of them. */ forced: u128, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, /** The same in the middle of a token, and where that is. */ pub(crate) placed: Mutex<Vec<(u32, u8, String, Option<(&'static crate::load::File, usize)>)>>, facts: Mutex<Facts> }
 /// Those of words.rs.
-const WORDS: &[u8] = &[l::unused_macro_rules, l::missing_abi, l::missing_unsafe_on_extern, l::unsafe_attr_outside_unsafe, l::unused_lifetimes, l::single_use_lifetimes, l::keyword_idents_2018, l::keyword_idents_2024, l::absolute_paths_not_starting_with_crate, l::unused_attributes, l::unused_macros, l::unused_import_braces, l::non_ascii_idents, l::break_with_label_and_loop, l::ambiguous_negative_literals, l::drop_bounds, l::dyn_drop, l::meta_variable_misuse, l::invalid_doc_attributes, l::rust_2021_incompatible_or_patterns];
+const WORDS: &[u8] = &[l::unused_macro_rules, l::missing_abi, l::missing_unsafe_on_extern, l::unsafe_attr_outside_unsafe, l::unused_lifetimes, l::single_use_lifetimes, l::keyword_idents_2018, l::keyword_idents_2024, l::absolute_paths_not_starting_with_crate, l::unused_attributes, l::unused_macros, l::unused_import_braces, l::non_ascii_idents, l::break_with_label_and_loop, l::ambiguous_negative_literals, l::drop_bounds, l::dyn_drop, l::meta_variable_misuse, l::invalid_doc_attributes, l::rust_2021_incompatible_or_patterns,
+    l::closure_returning_async_block, l::ambiguous_derive_helpers, l::varargs_without_pattern, l::unknown_diagnostic_attributes, l::malformed_diagnostic_format_literals, l::c_void_returns];
 /// Has an attribute with a level been read, 1, and has one been read in a body before anything was looked for, 2?
 static SEEN: AtomicU8 = AtomicU8::new(0);
 pub fn seen() { SEEN.fetch_or(1, Relaxed); }
@@ -90,7 +110,7 @@ pub struct Facts {
     /// By the place of the name of a variable: is it read, may it be changed?
     vars: HashMap<u32, u8>,
     /// The outermost `unsafe` block around, or 0. By place: whether it is needed.
-    pub block: u32, blocks: std::cell::RefCell<HashMap<u32, bool>>,
+    pub block: u32, /** In the body of an `unsafe fn`, what needs a block is told, see `Fx::risky`. */ pub open: bool, blocks: std::cell::RefCell<HashMap<u32, bool>>,
     /// Statements and expressions that are never reached.
     dead: Vec<u32>,
     /// Operands that never give a value: where a `return` or the like begins, or a call ends.
@@ -247,6 +267,21 @@ impl crate::fx::Fx<'_> {
         })
     }
     fn no_value(&self, t: Ty) -> bool { t == t::NEVER || t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Enum(a) if self.g.adts[a as usize].nvariants == 0) }
+    /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
+    #[cold]
+    pub fn unit_let(&self, pat: u32, eq: u32, t: Ty) {
+        let g = self.g;
+        let empty = |q: u32| g.tok(q) & 63 == k::LP && g.tok(q + 1) & 63 == k::RP;
+        if !g.lint.wants(l::unit_bindings) || pat >= X0 || empty(pat) || empty(eq + 1) && g.tok(eq + 3) == k::SEMI || self.norm(t, true) != t::UNIT { return; }
+        g.lint.note(pat, l::unit_bindings, "binding has unit type `()`".into());
+    }
+    /// The constant whose name is at `q` stands for a pattern, where a name of small letters looks like a variable.
+    #[cold]
+    pub fn constant_as_pattern(&self, q: u32) {
+        let g = self.g;
+        let Some(n) = g.name_at(q) else { return };
+        if g.tok(q - 1) != k::PATH && g.tok(q + 1) != k::PATH && n.chars().any(char::is_lowercase) { g.lint.note(q, l::non_upper_case_globals, format!("constant in pattern `{n}` should have an upper case name")); }
+    }
     /// An `unsafe` block at the cursor.
     #[cold]
     pub fn noted_unsafe(&mut self, want: Ty, dst: crate::fx::Dst) -> crate::fx::E {
@@ -282,14 +317,16 @@ pub fn start(g: &'static G, lib: bool) {
     let lint = g.lint.get_mut();
     // What was found before the bodies stays.
     *lint = Lints { lib, found: std::mem::take(&mut lint.found), cap: if said.cap == 0 { FORBID } else { said.cap }, all: said.all, ..Default::default() };
+    if g.edition_of(g.base.tok) >= "2024" { lint.said.push((l::unsafe_op_in_unsafe_fn, WARN)); lint.wanted(l::unsafe_op_in_unsafe_fn, WARN); }
     for (lvl, n) in &said.levels {
         let n = n.replace('-', "_");
         for l in members(&n) {
             if *lvl == FORCE { lint.forced |= 1u128 << l; } else { lint.said.push((l, *lvl)); }
             lint.wanted(l, *lvl);
         }
-        if *lvl != ALLOW && among(REMOVED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, format!("lint `{n}` has been removed"))); }
-        if *lvl != ALLOW && among(RENAMED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, format!("lint `{n}` has been renamed"))); }
+        if *lvl != ALLOW && among(REMOVED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, removed(&n))); }
+        if *lvl != ALLOW && among(RENAMED, &n) { lint.found.get_mut().unwrap().push((0, l::renamed_and_removed_lints, renamed(&n))); }
+        if !n.contains("::") && ![RENAMED, REMOVED, OTHERS].iter().any(|l| among(l, &n)) && !NAMES.iter().any(|x| x.0 == n) { lint.found.get_mut().unwrap().push((0, l::unknown_lints, format!("unknown lint: `{n}`"))); }
     }
     // Of a crate that cargo has from elsewhere only what is forced can be told.
     if said.cap == ALLOW { lint.want &= lint.forced; lint.on = lint.want != 0; return; }
@@ -300,6 +337,20 @@ pub fn start(g: &'static G, lib: bool) {
     for r in &l { lint.wanted(r.lint, r.lvl); }
     lint.rules = Mutex::new(l);
     lint.on = lint.want != 0;
+    if lint.wants(l::unused_crate_dependencies) { unused_crates(g); }
+}
+/// Crates given with `--extern nounused:NAME=FILE`: that nothing names them is no lint.
+pub static SILENT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+/// The crates that the command line gives and no token of the program names.
+#[cold]
+fn unused_crates(g: &G) {
+    let own = g.crates.last().unwrap();
+    let regions = regions(g, true);
+    for (n, _) in &own.externs {
+        if n.starts_with('<') || matches!(&n[..], "core" | "alloc" | "std" | "test" | "proc_macro") || SILENT.get().is_some_and(|l| l.contains(n)) { continue; }
+        let named = g.syms.find(n).is_some_and(|s| regions.iter().any(|r| (r.0..r.1).any(|q| g.tok(q) == tok(k::IDENT, s))));
+        if !named { g.lint.note(own.tok, l::unused_crate_dependencies, format!("extern crate `{n}` is unused in crate `{}`", own.name)); }
+    }
 }
 /// The end of the group that opens at `q`, also of one that ends in another chunk.
 pub fn close(g: &G, q: u32) -> u32 {
@@ -428,9 +479,9 @@ fn attr(g: &G, p: u32, end: u32, known: bool, l: &mut Vec<Rule>) {
             let n = g.name(g.tok(q) >> 6);
             // To forbid a group forbids nothing that says otherwise further in.
             let m = members(n); let one = m.len() == 1 && NAMES[m[0] as usize].0 == n;
-            l.extend(m.iter().map(|x| Rule { a: 0, b: 0, lint: *x, lvl: if one { lvl } else { lvl.min(DENY) } }));
+            l.extend(m.iter().map(|x| Rule { a: 0, b: 0, lint: *x, lvl: if one { lvl } else { lvl.min(DENY) }, at: q, all: !one && lvl == FORBID || lvl == FORBID && *x == l::warnings }));
             let say = |l, m| g.lint.get_mut().found.get_mut().unwrap().push((q, l, m));
-            if q >= X0 || !known {} else if among(RENAMED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been renamed")) } else if among(REMOVED, n) { say(l::renamed_and_removed_lints, format!("lint `{n}` has been removed")) }
+            if q >= X0 || !known {} else if among(RENAMED, n) { say(l::renamed_and_removed_lints, renamed(n)) } else if among(REMOVED, n) { say(l::renamed_and_removed_lints, removed(n)) }
             else if !NAMES.iter().any(|x| x.0 == n) && !among(OTHERS, n) { say(l::unknown_lints, format!("unknown lint: `{n}`")) }
         }
         while q < end - 1 && g.tok(q) != k::COMMA { q += 1; }
@@ -504,21 +555,50 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
         let mut lvl = g.said(&rules, l, tk);
         let plain = lvl == 0;
         if plain { lvl = NAMES[l as usize].1; }
-        if lvl == WARN { let w = g.said(&rules, l::warnings, tk); if w != 0 { lvl = w; } else if plain && !lint.all { return ALLOW; } }
+        if lvl == WARN && l != l::forbidden_lint_groups { let w = g.said(&rules, l::warnings, tk); if w != 0 { lvl = w; } else if plain && !lint.all { return ALLOW; } }
         lvl.min(if lint.cap == 0 { FORBID } else { lint.cap })
     };
     for (tk, l, msg) in found { let lvl = level(l, tk); if lvl >= WARN { r.push((CompileError { tok: tk, msg: named(l, msg), at: None }, lvl > WARN)); } }
+    for (tk, l, msg, at) in std::mem::take(&mut *lint.placed.lock().unwrap()) { let lvl = level(l, tk); if lvl >= WARN { r.push((CompileError { tok: if at.is_some() { 0 } else { tk }, msg: named(l, msg), at }, lvl > WARN)); } }
     for (tk, l, at) in turned { let lvl = level(l, tk); if lvl >= WARN { r.push((CompileError { tok: 0, msg: named(l, "unicode codepoint changing visible direction of text present".into()), at: Some(at) }, lvl > WARN)); } }
     r
+}
+/// Attributes that allow what one around them forbids with the name of a group: for now that holds.
+fn overruled(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
+    for f in rules.iter().filter(|x| x.all) {
+        for r in rules.iter().filter(|x| x.lvl < DENY && x.at != f.at && x.a >= f.a && x.b <= f.b) {
+            if r.lint != f.lint && (f.lint != l::warnings || NAMES[r.lint as usize].1 != WARN) { continue; }
+            let how = if r.lvl == ALLOW { "allow" } else { "warn" };
+            found.push((r.at, l::forbidden_lint_groups, format!("{how}({}) incompatible with previous forbid", g.name(g.tok(r.at) >> 6))));
+        }
+    }
+}
+/// The variant of enum `a` that is more than three times as large as the next.
+fn large_variant(g: &G, a: u32) -> Option<(u32, u8, String)> {
+    let ad = &g.adts[a as usize];
+    if ad.kind != 3 || ad.np != 0 || ad.nvariants < 2 { return None; }
+    let tag = g.enc(ad.ty);
+    if tag.one != NONE { return None; }
+    let end = |v: &Variant| (0..v.nfields).map(|i| g.field_off(ad.ty, v.fields + i) + g.layout(g.fields[(v.fields + i) as usize].ty).size as u64).max().unwrap_or(0);
+    let mut sizes: Vec<(u64, u32)> = (ad.variants..ad.variants + ad.nvariants).map(|v| (end(&g.variants[v as usize]).saturating_sub(1 << (tag.kind & 3)), v)).collect();
+    sizes.sort_by_key(|x| std::cmp::Reverse(x.0));
+    let (largest, v) = sizes[0];
+    if sizes[1].0 == 0 || largest <= 3 * sizes[1].0 { return None; }
+    let name = g.variants[v as usize].name;
+    let q = (ad.tok..extent(g, ad.tok, u32::MAX)).find(|q| g.tok(*q) == tok(k::IDENT, name) && matches!(g.tok(q - 1) & 63, k::LC | k::COMMA | k::RB))?;
+    Some((q, l::variant_size_differences, format!("enum variant is more than three times larger ({largest} bytes) than the next largest")))
 }
 /// What is only found if something asks for it.
 fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     let lint = &g.lint;
+    if lint.wants(l::forbidden_lint_groups) { overruled(g, rules, found); }
     let mut t = Text { g, found: vec![] };
     for (a, b) in regions(g, true) { t.read(a, b); }
     found.append(&mut t.found);
     let [fields, filled, methods] = bodies(g, found);
     if WORDS.iter().any(|x| lint.wants(*x)) { found.extend(crate::words::read(g)); }
+    if lint.wants(l::variant_size_differences) { found.extend((g.base.adts as usize..g.adts.len()).filter_map(|a| guard(|| large_variant(g, a as u32)).ok()?)); }
+    if lint.wants(l::elided_lifetimes_in_paths) { found.extend(crate::life::hidden(g).into_iter().map(|q| (q, l::elided_lifetimes_in_paths, "hidden lifetime parameters in types are deprecated".into()))); }
     if lint.wants(l::mismatched_lifetime_syntaxes) { found.extend(crate::life::mismatched(g).into_iter().map(|(q, m)| (q, l::mismatched_lifetime_syntaxes, m))); }
     if lint.wants(l::improper_ctypes) || lint.wants(l::improper_ctypes_definitions) { found.extend(crate::ctypes::read(g)); }
     if lint.wants(l::unused_assignments) { found.extend(crate::stores::read(g)); }
@@ -581,6 +661,12 @@ impl crate::fx::Fx<'_> {
         let ty = self.norm(ty, true);
         if self.conc(ty) && !self.g.hasj(ty) && !self.g.no_size(ty) && self.g.layout(ty).size == 0 { return; }
         self.g.lint.note(q, l::deref_nullptr, "dereferencing a null pointer".into());
+    }
+    /// The same in a constant: an address is no number there. Of a constant that stands alone its value says so.
+    #[cold]
+    pub fn address_in_const(&self, a: Ty, b: Ty, q: u32) {
+        if mods(a) == 0 || self.g.deref(a).0 <= MUTREF || !is_int(b) || !self.g.mine(q) { return; }
+        self.g.lint.note(q, l::ptr_to_integer_transmute_in_consts, "pointers cannot be transmuted to integers during const eval".into());
     }
     /// A `transmute` from `a` to `b` at `q`.
     pub fn made_mutable(&self, a: Ty, b: Ty, q: u32) {

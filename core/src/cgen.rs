@@ -284,18 +284,27 @@ impl Fx<'_> {
             let t = g.tok(q);
             if t & 63 == k::LIFE && t >> 6 != s::STATIC && t >> 6 != s::UNDERSCORE && g.tok(q + 1) != k::COLON && !matches!(g.tok(q - 1), t if t == kw(s::BREAK) || t == kw(s::CONTINUE)) { fail(q, "generic parameters may not be used in const operations"); }
             if t == kw(s::SELFTY) {
+                let mut l = vec![];
+                if self.self_ty != NONE { g.params_in(self.self_ty, &mut l); }
+                let open = || if !l.is_empty() { fail(q, "generic `Self` types are currently not permitted in anonymous constants") };
                 let e = crate::attrform::around(g, p);
                 let mut a = e;
                 while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
                 // The type alone: a trait before it may have lifetimes that it does not.
                 while a < e && g.tok(a) != kw(s::IMPL) { a += 1; }
                 if a >= e {
+                    // The `Self` of a trait is a parameter of it.
+                    let mut a = e;
+                    while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF) { a -= 1; }
+                    if (a..e).any(|i| g.tok(i) == kw(s::TRAIT)) { fail(q, "generic parameters may not be used in const operations"); }
+                    open();
                     // Of a type, whose own parameters count.
                     let mut a = e;
                     while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
                     if let Some(i) = (a..e).find(|i| g.tok(*i) == k::LT) { if (a..i).any(|i| g.tok(i) == kw(s::STRUCT) || g.tok(i) == kw(s::ENUM)) { fail(q, "generic `Self` types are currently not permitted in anonymous constants"); } }
                     continue;
                 }
+                open();
                 a = if g.tok(a + 1) == k::LT { g.skip_angles(a + 1) } else { a + 1 };
                 let to = (a..e).find(|i| g.tok(*i) == kw(s::WHERE)).unwrap_or(e);
                 if let Some(i) = (a..to).find(|i| g.tok(*i) == kw(s::FOR) && g.tok(*i + 1) != k::LT) { a = i + 1; }

@@ -212,10 +212,19 @@ impl Fx<'_> {
         let rlx = self.relaxes;
         self.sized = false;
         self.where_bounds(&mut w);
+        if self.t() == k::EQ { self.default_type(a); self.where_bounds(&mut w); }
         if self.t() != k::SEMI { fail(self.p, "expected `;`"); }
         let x = g.atys.at(a as usize);
         (x.b0, x.nb, x.rlx, x.sized) = (g.bounds.extend(&l), l.len() as u32, rlx, self.sized);
         (x.w0, x.nw) = (g.bounds.extend(&w), w.len() as u32);
+    }
+    /// Reads the type behind the `=` at the cursor, which impls that say nothing about item `a` have, in terms of the parameters of its trait and then its own.
+    #[cold]
+    fn default_type(&mut self, a: u32) {
+        self.g.gate(self.p, "associated_type_defaults");
+        self.p += 1;
+        let t = self.ty_unsized();
+        self.g.atys.at(a as usize).hid = t + 1;
     }
     /// With the cursor behind the name of an associated type in impl `im`: reads its parameters and goes to the type. The bounds are kept for `check_impl`.
     #[cold]

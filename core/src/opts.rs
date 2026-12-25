@@ -184,7 +184,7 @@ pub fn parse(args: &[String]) -> Opts {
         let a = args[i].as_str();
         i += 1;
         if a == "-" || !a.starts_with('-') { free.push(a); continue; }
-        let mut value = || { i += 1; args.get(i - 1).unwrap_or_else(|| bad(format!("`{a}` needs a value"))).as_str() };
+        let mut value = || { i += 1; args.get(i - 1).unwrap_or_else(|| bad(format!("Argument to option '{}' missing", a.trim_start_matches('-')))).as_str() };
         if a.starts_with("--") {
             let (n, v) = a.split_once('=').map_or((a, None), |(n, v)| (n, Some(v)));
             match n {
@@ -211,6 +211,7 @@ pub fn parse(args: &[String]) -> Opts {
     match last("--std") { None => {} Some("real") if !alone => {} Some("real") => bad("`--std real` is for programs and their libraries".into()), Some("own") => bad("`--std own`: derust has no library of its own any more, programs get that of Rust".into()), Some(v) => bad(format!("`--std {v}`: only `real`")) }
     let unstable = alone || std::env::var("RUSTC_BOOTSTRAP").is_ok_and(|v| v == "1" || last("--crate-name").is_some_and(|n| v.split(',').any(|x| x == n)));
     crate::UNSTABLE.store(unstable, std::sync::atomic::Ordering::Relaxed);
+    if all("-Z").contains(&"tiny-const-eval-limit") { crate::ceval::LIMIT.store(crate::ceval::TINY, std::sync::atomic::Ordering::Relaxed); }
     if has("-Z") && !unstable { bad("the option `Z` is only accepted on the nightly compiler".into()) }
     if all("-C").contains(&"panic=immediate-abort") && !(unstable && all("-Z").contains(&"unstable-options")) { bad("`-Cpanic=immediate-abort` requires `-Zunstable-options` and a nightly compiler".into()) }
     // Names that rustc knows are taken, also those that change nothing here; `opt` is our own.
@@ -246,7 +247,7 @@ pub fn parse(args: &[String]) -> Opts {
     if !has("--print") && (types.is_empty() && mixed || types.contains(&"proc-macro") && types.iter().any(|t| *t != "proc-macro")) { bad("cannot mix `proc-macro` crate type with others".into()); }
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
         if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "proc-macro" && !alone) && !(t == "cdylib" && target.arch == target::Arch::Wasm32) {
-            let m = match t.as_str() { "sdylib" => "the crate type `sdylib` is unstable".into(), "dylib" | "staticlib" | "cdylib" | "proc-macro" | "executable" => format!("unsupported: crate type `{t}`"), _ => format!("invalid `crate_type` value `{t}`") };
+            let m = match t.as_str() { "sdylib" => "`sdylib` crate type is unstable".into(), "dylib" | "staticlib" | "cdylib" | "proc-macro" | "executable" => format!("unsupported: crate type `{t}`"), _ => format!("invalid `crate_type` value `{t}`") };
             error(&m, &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
     }
@@ -281,7 +282,7 @@ pub fn parse(args: &[String]) -> Opts {
     let cdylib = !test && target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
     let procmac = types.contains(&"proc-macro") && !alone;
     let mut lib = None;
-    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "proc-macro" if procmac => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
+    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "proc-macro" if procmac => false, "lib" | "rlib" => true, "sdylib" => bad("`sdylib` crate type is unstable".into()), _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
     let lib = !test && lib.unwrap_or(false);
     let out = last("-o");
     let mut opt = crate::opt::Opt::level(level != "0");
@@ -297,6 +298,7 @@ pub fn parse(args: &[String]) -> Opts {
     crate::INSIDE.store(has("--library"), std::sync::atomic::Ordering::Relaxed);
     let _ = OFF.set(if last("--cap-lints").is_some_and(|x| matches!(x, "allow" | "warn")) { vec!["*".into()] } else { l.iter().filter(|x| matches!(x.0, "-A" | "-W" | "--allow" | "--warn" | "--force-warn")).map(|x| x.1.replace('-', "_")).collect() });
     if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target, &name); }
+    if last("--remap-path-scope").is_some_and(|s| s.split(',').any(|x| x == "documentation")) && !all("-Z").contains(&"unstable-options") { bad("remapping `documentation` path scope requested but `-Zunstable-options` not specified".into()); }
     let mut o = Opts {
         features,
         nll: codegen("borrowck") == "nll",
@@ -309,15 +311,18 @@ pub fn parse(args: &[String]) -> Opts {
     };
     if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") { bad(format!("unknown edition `{}`", o.edition)); }
     *crate::image::DIRS.lock().unwrap() = all("-L").iter().map(|d| d.split_once('=').map_or(*d, |d| d.1).to_string()).collect();
+    let mut silent = vec![];
     for e in all("--extern") {
         // `[priv,noprelude,..:]name[=file]`
         let (n, f) = e.split_once('=').unwrap_or((e, ""));
-        let n = n.rsplit_once(':').map_or(n, |x| x.1);
+        let (how, n) = n.rsplit_once(':').unwrap_or(("", n));
+        if how.split(',').any(|x| x == "nounused") { silent.push(n.to_string()); }
         // Of the library, for the loop in `drive`.
         if f.is_empty() && !alone && crate::realstd::NAMED.contains(&n) { crate::realstd::WANTED.lock().unwrap().push(crate::realstd::NAMED.iter().find(|x| **x == n).unwrap()); continue; }
         let f = if !f.is_empty() { f.into() } else { all("-L").iter().map(|d| format!("{}/lib{n}.rlib", d.split_once('=').map_or(*d, |d| d.1))).find(|f| std::path::Path::new(f).exists()).unwrap_or_else(|| bad(format!("can't find crate for `{n}`"))) };
         o.externs.push((n.into(), f));
     }
+    let _ = crate::lint::SILENT.set(silent);
     // `[KIND[:MODIFIERS]=]NAME[:RENAME]`
     for l in all("-l") {
         let (k, n) = l.split_once('=').unwrap_or(("dylib", l));

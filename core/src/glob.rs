@@ -290,7 +290,7 @@ pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pu
 /// Associated type of a trait, with the bounds on it.
 #[derive(Clone, Copy)]
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
-/// `hid` the type that the body returns, + 1, once that is checked. Its arguments are the tuple of all parameters of the fn.
+/// `hid` the type that the body returns, + 1, once that is checked, or of an item of a trait its default, see `Fx::default_type`. Its arguments are the tuple of all parameters of the fn.
 pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32, pub hid: u32,
     /** `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs */ pub gt: u32, pub np: u32, pub w0: u32, pub nw: u32, pub rlx: bool /* `?Sized` */, pub sized: bool /* `where Self: Sized` */, pub al: u32 /* see opaque.rs, `ALIAS` */ }
 /// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
@@ -577,6 +577,8 @@ pub struct G {
     pub lint: Phase<crate::lint::Lints>,
     /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
     pub others: Phase<bool>,
+    /// The modules up to here are of crates that say of their items what is unstable: the library, or all other crates.
+    pub staged: Phase<u32>,
     /// Statics with fns that are called before `main`, and which come first, see `Fx::before_main`; those in other sections, and the bounds of these.
     pub firsts: Mutex<Vec<(u32, u32)>>,
     /// See `ctor_fn`.
@@ -1477,6 +1479,14 @@ impl G {
     #[inline]
     /// The fn of trait `t` that has the `impl Trait` for which `x` stands; a type may also be called `r#impl`.
     pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<u32> { (t.f0..t.f0 + t.nf).filter(|f| self.fns[*f as usize].sig < x.tok).max_by_key(|f| self.fns[*f as usize].sig) }
+    /// What associated type `it` of a trait is (+ 1) in an impl with the arguments `args` and `np` parameters that does not say it, or 0.
+    pub fn default_type(&self, it: u32, args: Ty, np: u32) -> u32 {
+        let x = &self.atys[it as usize];
+        if x.hid == 0 || x.name == s::IMPL { return 0; }
+        let mut l = self.trargs(x.tr, &args).to_vec();
+        l.extend((0..x.np).map(|i| t::PARAM0 + np + i));
+        self.subst(x.hid - 1, &l) + 1
+    }
     /// Where impl `im` gives the associated type `it` of its trait.
     #[cold]
     pub fn given_at(&self, im: &TImpl, it: u32) -> u32 {
@@ -2742,7 +2752,7 @@ impl G {
         while q < end {
             let t = self.tok(q);
             match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); if matches!(self.tok(q + 1) & 63, k::IDENT | k::LIFE) { fail(q + 1, "expected one of `,`, `:`, or `>`"); } } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; if !matches!(self.tok(q + 1), k::COLON | k::COMMA | k::EQ | k::GT | k::GE | k::SHR | k::SHREQ) { fail(q + 1, "expected one of `,`, `:`, `=`, or `>`"); } } _ if head && t != kw(s::CONST) => fail(q, "expected one of `#`, `>`, `const`, identifier, or lifetime"), _ => {} }
-            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if n == 0 && self.tok(q - 1) & 63 == k::LIFE { fail(q, "unexpected default lifetime parameter"); } if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + 1, end); } _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if n == 0 && self.tok(q - 1) & 63 == k::LIFE { fail(q, "unexpected default lifetime parameter"); } if (self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN)) && !self.writes("invalid_type_param_default") { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); self.forward(q0, q + 1, end); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }

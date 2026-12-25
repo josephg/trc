@@ -47,7 +47,10 @@ impl Parse<'_> {
         if s == "r" && self.at(0) == '#' { self.bad("raw identifiers are not supported"); }
         Some(crate::unicode::nfc(s).unwrap_or(s.to_string()))
     }
-    fn position(&mut self, n: usize) -> usize { if n >= self.given { self.wrong(if self.given == 0 { format!("invalid reference to positional argument {n} (no arguments were given)") } else { format!("invalid reference to positional argument {n} (there {} {} argument{})", if self.given == 1 { "is" } else { "are" }, self.given, if self.given == 1 { "" } else { "s" }) }); } self.used[n] = true; n }
+    fn position(&mut self, n: usize) -> usize { if n >= self.given { self.wrong(if self.given == 0 { format!("invalid reference to positional argument {n} (no arguments were given)") } else { format!("invalid reference to positional argument {n} (there {} {} argument{})", if self.given == 1 { "is" } else { "are" }, self.given, if self.given == 1 { "" } else { "s" }) }); } self.used[n] = true;
+        if let Some(x) = self.names.iter().find(|x| x.1 == n) { if self.g.mine(self.tk) { self.g.lint.note(self.tk, crate::lint::l::named_arguments_used_positionally, format!("named argument `{}` is not used by name", x.0)); } }
+        n
+    }
     fn named(&mut self, s: String) -> usize {
         if let Some(x) = self.names.iter().find(|x| x.0 == s) { let n = x.1; if n < self.given { self.used[n] = true; } return n; }
         let n = self.given + self.all.len();
