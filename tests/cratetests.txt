@@ -53,7 +53,7 @@ colorchoice 1.0.5 1 1 1 1
 comfy-table 8.0.0 8 8 8 8
 constant_time_eq 0.4.2 6 6 6 6
 core-foundation-sys 0.8.7 1 1 1 1
-core_detect 1.0.0 1 0 1 0
+core_detect 1.0.0 1 0 1 0 # one compares std's detection of AVX-512 with the processor: 1 more again when AVX-512 has code, see docs/SPEC.md 7.1
 cpufeatures 0.3.1 2 2 2 2
 cranelift-assembler-x64 0.139.0-rc.1 14 14 14 14
 cranelift-bitset 0.139.0-rc.1 4 4 4 4
@@ -146,7 +146,7 @@ lexical-util 1.0.7 11 11 11 11
 lexical-write-integer 1.0.6 50 50 50 50
 libc 0.2.191 17 17 17 17
 libloading 0.8.6 13 13 13 13
-libm 0.2.16 116 115 115 114
+libm 0.2.16 116 115 115 114 # one compares std's detection of AVX-512 with the processor: 1 more again when AVX-512 has code, see docs/SPEC.md 7.1
 linear-map 1.2.0 29 29 29 29
 litemap 0.8.3 22 22 22 22
 litrs 1.0.0 77 77 77 77 quick
