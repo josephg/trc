@@ -87,6 +87,8 @@ def flags(t):
         elif not FLAG_OK.fullmatch(x): t.skip = 'flag ' + re.split('[=: ]', x)[0]
     # Unlike ours, rustc has assertions and checks off when it optimises.
     if any(re.fullmatch('-O|-Copt-level=[123sz]', x) for x in ' '.join(l).replace('-C ', '-C').split()): out.insert(0, '-Cdebug-assertions=off')
+    # The verdicts of rustc 1.100 are those of NLL, unless the test asks for more; ours are those of Polonius.
+    if not re.search(r'-Z ?polonius(?!=off)', ' '.join(l)): out.append('-Cborrowck=nll')
     if t.rev: out += ['--cfg', t.rev.replace('-', '_')]
     return out
 

@@ -321,8 +321,10 @@ impl Maker<'_, '_> {
     /// Is the place in a variable, not behind a pointer? A borrow must not outlive it then.
     fn on_stack(&self, mut n: u32) -> bool {
         while self.nodes[n as usize].par != NONE {
-            if self.nodes[n as usize].el == El::Deref { return false; }
-            n = self.nodes[n as usize].par;
+            let up = self.nodes[n as usize].par;
+            // What is in a `Box` goes with it.
+            if self.nodes[n as usize].el == El::Deref && (self.ty(up) == NONE || mods(self.ty(up)) != 0) { return false; }
+            n = up;
         }
         matches!(self.nodes[n as usize].el, El::Var(_) | El::Value) || self.nodes[n as usize].way & BRIEF != 0
     }
