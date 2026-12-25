@@ -2,7 +2,7 @@
 """What a branch must pass before it goes into a batch, in about three minutes.
 
     tools/quick.py [COMMIT]                 default: HEAD
-    tools/quick.py COMMIT --only real-wasm  only the steps with this in their name
+    tools/quick.py COMMIT --only real-wasm,split  only the steps with one of these in their name
 
 Builds COMMIT on the test machine and runs a sample of the tests there for every kind of target and
 optimisation. The whole tools/check.sh has failed for branches that were tested in only one of these ways.
@@ -113,6 +113,10 @@ def sample(names, changed, prefix):
     return sorted(set(chosen))
 
 
+def changed_to_run(changed):
+    return [f for f in changed if f.startswith(("tests/run", "tests/core"))]
+
+
 def all_steps(setup, changed):
     """[(name, command, more environment)]"""
     compiler = setup.compiler
@@ -120,6 +124,7 @@ def all_steps(setup, changed):
     all_programs = [f for f in files(*directories) if not OTHER_SYSTEMS.match(f)]
     changed_programs = [f for f in changed if not OTHER_SYSTEMS.match(f)]
     programs = shlex.join(sample(all_programs, changed_programs, ("tests/run", "tests/core")))
+    for_linux = shlex.join(files("tests/run_linux/*.rs"))
     # All of them: what makes one wrong program pass seldom shows in a sample.
     rejected = shlex.join(files("tests/reject*/*.rs"))
     cut = shlex.join(files("tests/*_chunks/*.rs", "tests/*_privacy/*.rs", "tests/*_lex/*.rs")[::SAMPLE])
@@ -129,8 +134,8 @@ def all_steps(setup, changed):
 
     steps = []
     for name, options in [("", ""), *OPTIONS.items()]:
-        for target, short in [(LINUX, "linux"), (WASM, "wasm")]:
-            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs}", {"FLAGS": options}))
+        for target, short, more in [(LINUX, "linux", for_linux), (WASM, "wasm", "")]:
+            steps.append((f"{short}{name}", f"tests/target.sh {compiler} {target} {programs} {more}", {"FLAGS": options}))
     # Without the places of panics, which on wasm are in globals. One reads them.
     quiet = shlex.join(f for f in shlex.split(programs) if f != "tests/run_bugs/derive_track.rs")
     steps.append(("wasm-quiet", f"tests/target.sh {compiler} {WASM} {quiet}", {"FLAGS": "--no-panic-messages"}))
@@ -145,15 +150,21 @@ def all_steps(setup, changed):
         steps.append((f"precompiled-{name}", f"tools/precompiled.py -j 4 {compiler} {programs} -- {options}", {}))
     for target in setup.shell(f"{compiler} --print target-list").stdout.split():
         steps.append((f"threads-{target}", f"python3 tools/hashes.py {compiler} -j 1,8 -t {target} -O {programs}", {}))
-    steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)}", {}))
+    steps.append(("split", f"python3 tools/split.py {compiler} -j 4 {shlex.join(all_programs)} {for_linux}", {}))
     steps.append(("lists", "python3 tools/check.py --faults", {}))
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     steps.append(("many-crates", f"python3 tests/many_crates.py {compiler}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below no_room", {}))
     # One process makes the images of several libraries: what is kept of one must not be taken for the next.
-    steps.append(("images-asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM}",
-                  {"DERUST_CACHE": os.path.abspath("target/std-asserts")}))
+    # Then the changed tests with that compiler: what its assertions find shows nowhere else.
+    with_asserts = shlex.join(f for f in changed if "/run_freebsd/" not in f)
+    cache = os.path.abspath("target/std-asserts")
+    steps.append(("asserts", f"tests/asserts.sh --build && core/target/asserts/debug/derust --make-std {LINUX} {WASM} && BUILT=1 tests/asserts.sh {with_asserts}",
+                  {"DERUST_CACHE": cache, "ASSERTS_CACHE": cache}))
+    # Tests for one system or processor have to compile for the others, too.
+    if changed_to_run(changed):
+        steps.append(("changed-everywhere", f"python3 tools/hashes.py {compiler} -j 1,8 {shlex.join(changed_to_run(changed))}", {}))
     steps += [(name, command, {}) for when, name, command in check.scripts(compiler) if when == "quick"]
     steps.append(("crates", f"python3 tests/crates.py tests/crates -j 4 {compiler}", {}))
     # The real library has another crate there, which has to be the same with and without checks.
@@ -224,6 +235,11 @@ def run_there(args):
         remove_copy(args.commit)
 
 
+def chosen(name, only):
+    """ONLY is parts of names with commas between them; nothing means all."""
+    return any(part in name for part in only.split(","))
+
+
 def run_all_steps(args):
     started = time.time()
     setup = Setup(args.commit)
@@ -231,9 +247,9 @@ def run_all_steps(args):
     print(f"built in {time.time() - started:.0f} s", flush=True)
     setup.make_images()
     print(f"with the images of the real library {time.time() - started:.0f} s", flush=True)
-    steps = [s for s in all_steps(setup, args.changed) if args.only in s[0]]
+    steps = [s for s in all_steps(setup, args.changed) if chosen(s[0], args.only)]
     if not steps:
-        sys.exit(f"no step has {args.only!r} in its name")
+        sys.exit(f"no step has any of {args.only!r} in its name")
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda s: run_step(setup, s), steps))
     failed = report(args.commit, results)
@@ -244,7 +260,7 @@ def run_all_steps(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?", default="HEAD")
-    parser.add_argument("--only", default="", help="part of the name of a step")
+    parser.add_argument("--only", default="", help="parts of names of steps, with commas between them")
     parser.add_argument("-j", "--at-once", dest="j", type=int, default=8, help="steps at the same time, each of which may have 4 jobs")
     parser.add_argument("--there", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--changed", nargs="*", default=[], help=argparse.SUPPRESS)

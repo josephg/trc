@@ -426,7 +426,9 @@ impl<'g> Fx<'g> {
             let at = c.1 as usize;
             let args = if self.g.traits[b as usize].np == 1 { self.b.gargs[at] } else { let (t, i) = (self.b.gargs[at], self.b.gargs[at + 1]); self.tuple(&[t, i]) };
             self.oblige(b, args, if self.st != 0 { self.st } else { self.p - 1 });
-            return self.b.extra[x.b as usize + 2];
+            let r = self.b.extra[x.b as usize + 2];
+            if self.incl { self.note_changed(r); }
+            return r;
         }
         NOREF
     }

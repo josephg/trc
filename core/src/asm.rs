@@ -147,6 +147,28 @@ fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
     }
     Ok(l)
 }
+/// The same text in the syntax of Intel.
+#[cold]
+pub fn from_att(t: &Target, text: &str) -> Result<String, String> {
+    let mut s = String::new();
+    for l in lines(t, text)? {
+        for n in &l.labels { s += n; s += ": "; }
+        let (op, args) = if l.op.is_empty() || l.op.starts_with('.') { (l.op, l.args) } else { crate::asm_att::intel(&l.op, &l.args)? };
+        s += &op; s.push(' '); s += &args.join(", "); s.push('\n');
+    }
+    Ok(s)
+}
+/// The labels in `text` that `.globl` makes known to others.
+pub fn globals(text: &str) -> Vec<String> {
+    let names = text.split(['\n', ';']).filter_map(|l| { let l = l.trim(); l.strip_prefix(".globl").or(l.strip_prefix(".global"))?.strip_prefix(char::is_whitespace) });
+    names.flat_map(|l| l.split(',').map(|n| n.trim().to_string()).collect::<Vec<_>>()).collect()
+}
+/// `text`, whose code begins with that behind the label `name`.
+pub fn entered(t: &Target, text: &str, name: &str) -> String {
+    let first = text.split(['\n', ';']).map(|l| l.trim()).find(|l| !l.is_empty() && !l.starts_with('.'));
+    if first.is_some_and(|l| l.strip_prefix(name).is_some_and(|l| l.trim_start().starts_with(':'))) { return text.into(); }
+    format!("{} {name}\n{text}", if t.arch == Arch::X64 { "jmp" } else { "b" })
+}
 /// What stands for the operand `i` in a text of which some operands are known only later, see `late`.
 pub fn mark(i: usize) -> String { format!("\u{1}{i}\u{1}") }
 /// The code of `text`, with `value` of the marked operands that are constants, and where it needs the address of which other one: `true` for a jump.
@@ -244,6 +266,9 @@ fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<(), String> {
         }
         // For the unwinder and the debugger.
         s if s.starts_with(".cfi_") || matches!(s, ".arch" | ".arch_extension" | ".cpu") => return Ok(()),
+        // For the linker, see `Collect::global_asm`. All is in the section of the code anyway.
+        ".globl" | ".global" | ".type" | ".size" | ".hidden" | ".text" | ".weak" | ".private_extern" => return Ok(()),
+        ".section" if x.args.first().is_some_and(|s| s.starts_with(".text") || s.starts_with("__TEXT")) => return Ok(()),
         s => return Err(format!("unsupported: directive `{s}`")),
     };
     for a in &x.args { let v = n(a)?; if size < 8 && !(-(1i64 << (8 * size - 1))..1i64 << (8 * size)).contains(&v) { return Err(format!("`{a}` is out of range")); } out.extend(&v.to_le_bytes()[..size]); }
@@ -256,6 +281,6 @@ mod tests {
     fn table() {
         let (Ok(f), Ok(t)) = (std::env::var("ASM_IN"), std::env::var("ASM_TARGET")) else { return };
         let t = crate::target::find(&t).unwrap();
-        for l in std::fs::read_to_string(f).unwrap().lines() { match super::assemble(t, l) { Ok(b) => println!("= {} | {l}", b.iter().map(|b| format!("{b:02x}")).collect::<String>()), Err(e) => println!("= error {e} | {l}") } }
+        for l in std::fs::read_to_string(f).unwrap().lines() { let s = if std::env::var("ASM_ATT").is_ok() { super::from_att(t, l) } else { Ok(l.to_string()) }; match s.and_then(|s| super::assemble(t, &s)) { Ok(b) => println!("= {} | {l}", b.iter().map(|b| format!("{b:02x}")).collect::<String>()), Err(e) => println!("= error {e} | {l}") } }
     }
 }

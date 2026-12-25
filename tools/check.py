@@ -35,7 +35,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3317, 'tests': 1256, 'wasm': 1239, 'cuts': 721}
+COUNTS = {'rejects': 3343, 'tests': 1265, 'wasm': 1248, 'cuts': 724}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -53,7 +53,7 @@ IMAGE_OPTIONS = [
     f"--target {MAC} -C panic=abort",
 ]
 # These take longest, so they begin first: at the end nobody waits for one of them.
-LONG = ["unwind-O", "unwind-asserts", "precompiled-panic-abort", "realtests", "asserts", "split", "std-images", "hashes"]
+LONG = ["selfhost", "unwind-O", "unwind-asserts", "precompiled-panic-abort", "realtests", "asserts", "split", "std-images", "hashes"]
 CPU_SECONDS = 20
 
 
@@ -279,6 +279,7 @@ class Steps:
         # It sets limits of its own, higher ones.
         self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
+        self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}")
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
     def single_scripts(self):
@@ -380,8 +381,9 @@ root=$HOME/src/derust; cd "$root/$1" || exit 1; shift
 mkdir -p target "$root/target/tmp"; [ -e target/bench ] || ln -s "$root/target/bench" target/bench
 touch core/src/main.rs
 export RUSTUP_AUTO_INSTALL=0 CARGO_HOME=$root/target/cargo-home TMPDIR=$root/target/tmp JOBS=12
-"$root/busy" timeout 1500 tools/check.sh --hashes target/hashes "$@"
+"$root/busy" timeout 3600 tools/check.sh --hashes target/hashes "$@"
 result=$?
+[ $result != 124 ] || echo "FAIL: the check ran out of time (one hour)"
 cat target/hashes
 exit $result
 """

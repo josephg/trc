@@ -126,7 +126,8 @@ pub trait Emit: Sized {
     fn store_i(&mut self, k: u8, v: i64, n: u32, ix: Option<(u32, u32)>, off: i32);
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32);
     /// x86-64: 16 bytes of vector register `v`.
-    fn wide(&mut self, _store: bool, _v: u32, _n: u32, _off: i32) { unreachable!() }
+    /// Loads or stores vector register `v` of `1 << lg` bytes, 16 or more.
+    fn wide(&mut self, store: bool, lg: u8, v: u32, n: u32, off: i32);
     fn objaddr(&mut self, r: u32, o: u32);
     fn codeaddr(&mut self, r: u32, target: u32);
     /// The address of the copy that this thread has of static `o`. Leaves all registers but `r` and scratch ones as they are.
@@ -249,6 +250,7 @@ pub struct Cg<I> {
     pub icache: Vec<(u32, u32, u32)>, // direct-mapped (fn, args tuple) -> instance + 1
     pub busy: u64, // registers that hold a local at some time
     pub depth: u32, // instantiation depth of the function being compiled
+    /** What they have to be aligned to. */ pub out_align: u32,
     pub out: u32, // bytes of stack arguments that calls of C fns need
     /** Moves between registers when the arguments of a C fn are placed: to, from. */ pub then: Vec<(u32, u32)>, /** This is a fn with the convention of Windows. */ pub win: bool,
     pub csig: Option<crate::cabi::CFn>, // of the C fn being called
@@ -257,7 +259,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { then: vec![], win: false, vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], nudge: Nudge::new(if Self::HAS_ZR { 4 } else { 1 }), fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), lines: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { then: vec![], win: false, out_align: 16, vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], nudge: Nudge::new(if Self::HAS_ZR { 4 } else { 1 }), fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), lines: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
     fn old(r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.lines, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(r), Lines::lent(r), Unw::lent(r)); x }
@@ -285,7 +287,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.sites.none(self.start); self.unw.note(n0 as u32, NONE);
             return (n0 as u32, self.code.n as u32);
         }
-        let mut cap = 0; self.out = 0; self.more = 0; self.nudge.pads.clear();
+        let mut cap = 0; (self.out, self.out_align) = (0, 16); self.more = 0; self.nudge.pads.clear();
         loop {
             self.overflow = false;
             self.spill_cap = cap;
@@ -563,7 +565,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn over(&self) -> bool { self.aligns > 31 }
     pub fn homes(&mut self, g: &G, b: &Ir) -> u32 {
         // What a panic drops has to outlive the call of its check.
-        let leaf = b.ncalls == 0 && !b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))); self.leaf = leaf; self.aligns = 0;
+        let leaf = b.ncalls == 0 && !b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))); self.leaf = leaf; self.aligns = if self.out_align > 16 { self.out_align } else { 0 };
         let n = b.locals.len();
         let quiet = leaf && b.ndrops != 0; // its only calls were drops, which turned out to do nothing
         self.home.clear(); self.home.resize(n, i32::MAX);

@@ -18,7 +18,7 @@ pub const PAD: usize = 256;
 /// More than there are chunks in a file: the tokens of each start one further from its bytes than those of the one before.
 const GAPS: usize = 1024;
 /// What a thread takes of text and of token space at a time, and in a large crate, where that pays for huge pages.
-const PIECE: usize = 256 << 10; const BIG: usize = 2 << 20;
+const PIECE: usize = 256 << 10; const BIG: usize = 2 << 20; const SMALL: usize = 16 << 10;
 /// Files within files, as deep as they may be.
 const DEEP: u32 = 256;
 
@@ -71,6 +71,12 @@ pub struct Files {
     /// Where the files go that macros name, one after the other.
     room: Mutex<Room>,
     dirs: Mutex<HashMap<u32, Dir>>,
+    /// Modules whose files a macro named, for `order`, which takes them from here.
+    pub named: Mutex<Vec<(u32, &'static Cut)>>,
+    /// By the place of the name: module, first token and end.
+    pub placed: Mutex<HashMap<u64, (u32, u32, u32)>>,
+    /// Those found there again in this round.
+    pub reused: Mutex<Vec<(u32, u32)>>,
     /// Are bodies read by now? What earlier goes found.
     fixed: std::sync::atomic::AtomicBool, pub known: Phase<Vec<String>>,
     /// Once this much text is taken, the crate is a large one.
@@ -93,7 +99,12 @@ impl Room {
         s
     }
     /// An image that all programs read gets no more than it needs, since each gap in it is one mapping more.
-    fn piece(g: &G, n: usize) -> usize { if lone(g) { n.next_multiple_of(4096) } else if n > PIECE { n } else if g.files.text.load(Relaxed) > *g.files.large { BIG } else { PIECE } }
+    /// When much of the space is taken, by a hundred dependencies say, pieces are small: what is left of the last one of each thread is lost.
+    fn piece(g: &G, n: usize) -> usize {
+        let taken = g.files.text.load(Relaxed);
+        let least = if taken > *g.files.large && taken < X0 as usize / 2 { BIG } else if taken > X0 as usize / 4 { SMALL } else { PIECE };
+        if lone(g) || n > least { n.next_multiple_of(4096) } else { least }
+    }
     fn text(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
         let s = Room::take(&g.files.text, n);
@@ -426,7 +437,7 @@ impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
     pub fn new(at: crate::image::Free, len: usize) -> Files {
         let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
-        Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX) }
+        Files { text: end(at.text).into(), toks: end(at.toks).into(), old: Phase::new(vec![]), cuts: Phase::new(vec![]), late: Default::default(), room: Default::default(), named: Default::default(), placed: Default::default(), reused: Default::default(), dirs: Default::default(), fixed: false.into(), known: Phase::new(vec![]), large: Phase::new(usize::MAX) }
     }
     /// For files, each by where its text begins: its path and a token of it.
     #[cold]
@@ -580,6 +591,7 @@ impl G {
         let (file, p) = read(self, &Task { id: 0, tok, name, path, at, up: file.unwrap() }, &mut room);
         let c = lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
         self.files.late.lock().unwrap().push(c);
+        if *self.mac.procs { self.files.named.lock().unwrap().push((m, c)); }
         self.files.dirs.lock().unwrap().insert(m, Dir::File(file));
         (c.base, c.base + c.n)
     }

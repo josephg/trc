@@ -16,6 +16,15 @@ pub fn same(_: TokenStream, i: TokenStream) -> TokenStream { i }
 pub fn back(i: TokenStream) -> TokenStream { i }
 #[proc_macro]
 pub fn twice(i: TokenStream) -> TokenStream { let mut o = i.clone(); o.extend(TokenStream::from(TokenTree::from(Punct::new('+', Spacing::Alone)))); o.extend(i); o }
+/// Makes every name again of its text, as `syn` does.
+#[proc_macro_attribute]
+pub fn renamed(_: TokenStream, i: TokenStream) -> TokenStream {
+    i.into_iter().map(|t| match t {
+        TokenTree::Ident(i) if i.to_string() != "$crate" => Ident::new(&i.to_string(), i.span()).into(),
+        TokenTree::Group(g) => { let mut n = Group::new(g.delimiter(), renamed(TokenStream::new(), g.stream())); n.set_span(g.span()); n.into() }
+        t => t,
+    }).collect()
+}
 //@ n.rs
 extern crate proc_macro;
 use proc_macro::*;
@@ -42,6 +51,8 @@ pub fn given<T>(x: T) -> T { m::back!(x) }
 #[inline] pub fn doubled(x: u32) -> u32 { let y = m::twice! { x }; #[derive(m::Name)] struct Inner; y + <Inner as Name>::len() as u32 }
 macro_rules! sum { ($x:expr) => { m::twice!(m::back!($x)) } }
 pub fn summed<T: Copy + core::ops::Add<Output = T>>(x: T) -> T { sum!(x) + { m::make!(L); let _ = L(1); x } }
+pub mod size { pub struct N(pub u32); }
+#[macro_export] macro_rules! two { ($t:ty) => { #[$crate::inner::renamed] struct Two($crate::size::N, $t); } }
 //@ other.rs: n
 pub use n::*;
 #[macro_export] macro_rules! eight { () => { $crate::seven! {} } }
@@ -54,6 +65,10 @@ base::both!(Both);
 #[derive(Name)] #[name(x)] struct Mine;
 mod user { use base::inner::*; #[same] #[derive(Name)] pub struct Deep; pub fn f() -> u32 { seven!() } }
 make!(Third);
+mod size { pub struct N(pub u8); }
+macro_rules! mine { () => { base::two!($crate::size::N); } }
+mine!();
+mod unnamed { #[allow(unused_imports)] use m::seven as _; #[allow(unused_imports)] use m::same as _; pub fn seven() {} }
 /// First, "quoted" and \ too
 /* not this one */
 #[derive(other::Docs)] /** a block
@@ -71,6 +86,7 @@ struct D {
     #[cfg(all())] c: (u8, /* "/// no" */ u8)
 }
 fn main() {
+    let two = Two(base::size::N(70000), size::N(4)); s(["", "", "", "", "four"][two.1.0 as usize]); s(if two.0.0 == 70000 { "large" } else { "small" }); unnamed::seven();
     s(Both::NAME); s(Mine::NAME); s(user::Deep::NAME); s(base::Here::NAME);
     s(["six", "seven", "eight"][SEVEN as usize - 6]); s(["six", "seven", "eight"][user::f() as usize - 6]); s(["six", "seven", "eight"][other::eight!() - 6]); s(["six", "seven", "eight"][inner::seven!() - 6]);
     s(["zero", "one", "two", "three"][Mine::len() - Third(1).0 as usize]); let _ = base::Made(3);

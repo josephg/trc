@@ -25,6 +25,8 @@ def one(x):
     # What a `use` brings has to be seen by the program.
     if not re.search(r'(?m)^(?:pub )?fn main\s*\(', t): t, used = re.subn(r'(?m)^use (?=.*(?: as main|\*);)', 'pub use ', t)
     else: used = 0
+    # `main` out of a module, as in tests that are for one processor only.
+    t = re.sub(r'(?m)^use (?=[\w:]+::main;)', 'pub use ', t)
     # The one in the root starts a line, if there are others.
     for q in r'(?m)^fn main\s*\(', r'(?m)^(?:pub(?:\([^)]*\))? )?fn main\s*\(', r'(?:pub(?:\([^)]*\))? )?\bfn main\s*\(':
         t, k = re.subn(q, 'pub fn main(', t, count=1)

@@ -17,6 +17,7 @@ quick moves python3 tests/moves.py {cc}
 quick stable python3 tests/stable.py {cc}
 quick growth python3 tools/growth.py {cc}
 quick same-image python3 tools/sameimage.py {cc} tests/realstd/backtrace_lines.rs tests/realstd/panic_parens.rs tests/realstd/thread_locals.rs
-quick link-threads python3 tests/threads.py {cc}
 quick misfits tests/misfits.py {cc}
 quick bigtree python3 tools/bigtree.py {cc} -j 8
+quick link-threads python3 tests/threads.py {cc}
+quick private-types-g {cc} -g --edition 2021 tests/run_gaps/private_types_seen.rs -o /dev/null
