@@ -566,7 +566,8 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::Set => {
                 self.act(tk, Do::Set, n);
                 // Between the drop of the old value and the new one there is none: the solver wants a place for that.
-                if self.notes && self.nodes[n as usize].par == NONE && self.drop_uses(n) { self.push(tk, Do::Note, i); }
+                // But a new value names the lifetimes of a closure in its type, too.
+                if self.notes && self.nodes[n as usize].par == NONE && self.drop_uses(n) && (self.nodes[n as usize].way & LIVING != 0 || !self.g.hasc(self.ty(n))) { self.push(tk, Do::Note, i); }
             }
             K::Change => {
                 self.act(tk, Do::Copy, n);
@@ -722,7 +723,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::Break | K::Continue => {
                 let Some(f) = self.w.exits.get(n as usize).map(|c| &self.w.frames[*c]) else { return self.gap(tk, "leaves no loop that is known") };
                 let (f, vars, brief) = (if e.k == K::Break { f.end } else { f.head }, f.vars, f.brief);
-                self.leaves(tk, vars, brief, false);
+                self.leaves(tk, vars, if e.x != 0 { self.w.brief.len() } else { brief }, false);
                 self.jump(f);
             }
             K::May => {

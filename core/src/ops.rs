@@ -609,7 +609,7 @@ impl<'g> Fx<'g> {
         if let Some(e) = pay { let (_, dp, doff) = self.fplace(rt, d.p, d.off, bad.fields); self.put(Dst { p: dp, off: doff }, e); }
         let vi = a.variants + 1 - good;
         self.tag(mkdef(d::VARIANT, vi), d, rt);
-        if let Some(i) = to { self.break_with(i, E::new(rt, v)); } else { self.tl.rest = NONE; self.ret_(E::new(rt, v)); }
+        if let Some(i) = to { self.break_with(i, E::new(rt, v), false); } else { self.tl.rest = NONE; self.ret_(E::new(rt, v)); }
         self.div = div;
         (self.dead, self.ghost) = (true, false);
         self.bind(ok);
@@ -662,7 +662,7 @@ impl<'g> Fx<'g> {
         let r = if self.dr && self.nd(rty) { self.moved(rp, ro, rty); M(rp, ro) } else { L(rp, ro) };
         self.push_val(E::new(rty, r));
         let r = self.call_tr(from, 0, &[rt, rty], base, ND, NONE);
-        if let Some(i) = to { self.break_with(i, r); } else { self.tl.rest = NONE; self.ret_(r); }
+        if let Some(i) = to { self.break_with(i, r, false); } else { self.tl.rest = NONE; self.ret_(r); }
         self.div = div;
         (self.dead, self.ghost) = (true, false);
         self.bind(ok);
