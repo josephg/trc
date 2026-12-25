@@ -89,7 +89,8 @@ impl Fx<'_> {
         me
     }
     /// The associated type that the `impl` at `start`, in the result of a fn of trait `t`, stands for.
-    pub(super) fn rets(&self, t: u32, start: u32) -> u32 { let g = self.g; let t = &g.traits[t as usize]; (t.t0..t.t0 + t.nt).find(|i| { let x = &g.atys[*i as usize]; x.name == s::IMPL && x.tok == start }).unwrap() }
+    pub(super) fn rets(&self, t: u32, start: u32) -> u32 { self.ret_at(t, start).unwrap() }
+    pub(super) fn ret_at(&self, t: u32, start: u32) -> Option<u32> { let g = self.g; let t = &g.traits[t as usize]; (t.t0..t.t0 + t.nt).find(|i| { let x = &g.atys[*i as usize]; x.name == s::IMPL && x.tok == start }) }
     /// The associated type for what is at `start` in the result of the fn whose signature is read, and it with the parameters in scope.
     fn ret_ty(&mut self, start: u32) -> (u32, Ty) {
         let g = self.g;
