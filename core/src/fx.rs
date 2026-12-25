@@ -5659,7 +5659,7 @@ impl<'g> Fx<'g> {
         let y = self.g.layout(k.ty);
         // One without size is the same for all.
         if self.g.target.arch == crate::target::Arch::Wasm32 || y.size == 0 { return E::new(k.ty, L(p, 0)); }
-        let p = self.raw(op::THREAD, 0, t::USIZE, k.obj, 0);
+        let p = self.raw(op::THREAD, 0, t::USIZE, p, NOREF);
         E::new(k.ty, L(p, 0))
     }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.

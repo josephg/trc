@@ -119,7 +119,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let ptrs = state + pan.is_some() as usize * 8;
     let around = entry + 48 + parts.len() * 24;
     let own_n = around + if tries || full { AROUND } else { 0 };
-    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: own_n + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE, desc: 0 });
+    let copied = copies(g, &o);
+    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: own_n + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE, desc: 0, each: copied });
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(p.extra + own_n, c.align), p.text + a(ptrs, c.align));
     for &(o, i) in &cells { p.oaddr[o] = (p.text + i * 8) as u64; }
@@ -205,7 +206,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // And with `-g` four more, with the lines.
     let lines = symbols.as_ref().filter(|_| g.lines).map(|s| crate::lines::tables(g, cgs, batches, bases, s, 0, true, threads));
     let (thread, many) = (&p.thread, !p.thread.objs.is_empty());
-    let sections = 13 + bsd as usize * 2 + if tables { 3 } else { 0 } + many as usize * 2;
+    let sections = 13 + bsd as usize * 2 + if tables { 3 } else { 0 } + many as usize * 3;
     let heads = sections + 3 + if lines.is_some() { 4 } else { 0 };
     let snames = [SECTIONS, if lines.is_some() { DEBUG } else { &[] }].concat();
     let loaded = mfile + msize;
@@ -336,8 +337,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             read(b".eh_frame", 1, at + head, at + size - t.rows(), 0, 4, 0);
             read(b".gcc_except_table", 1, at + size - t.rows(), at + size, 0, 1, 0);
         }
-        // Also SHF_TLS.
-        if many { let end = (thread.at + thread.file) as u64; for (n, kind, from, size) in [(&b".tdata"[..], 1, thread.at as u64, thread.file), (b".tbss", 8, end, thread.size - thread.file)] { heads.extend([own(n, kind), 0x403, from, from, size as u64, 0, thread.align as u64, 0]); } }
+        // Also SHF_TLS. Then the rest of the data.
+        if many { let end = (thread.at + thread.file) as u64; for (n, kind, from, size) in [(&b".tdata"[..], 1, thread.at as u64, thread.file), (b".tbss", 8, end, thread.size - thread.file)] { heads.extend([own(n, kind), 0x403, from, from, size as u64, 0, thread.align as u64, 0]); } heads.extend([own(b".data", 1), 3, end, end, p.dat as u64 - end, 0, 1, 0]); }
         debug_assert_eq!(heads.len(), sections * 8);
         heads.extend([own(b".symtab", 2), 0, 0, syms_at as u64, 24 + s.n as u64 * 24, (sections as u64 + 1) | (s.n as u64 + 1) << 32, 8, 24]);
         heads.extend([own(b".strtab", 3), 0, 0, names as u64, s.text as u64, 0, 1, 0]);

@@ -696,7 +696,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     if let Some(o) = vt { self.objaddr(d, o); } else { let target = RADDR | g.code_of(t, self.depth + 1); self.codeaddr(d, target); }
                     self.fin(b, i, d);
                 },
-                op::THREAD => if ins.uses != 0 { let d = self.dst(b, i); self.threadaddr(d, ins.a); self.fin(b, i, d); },
+                op::THREAD => if ins.uses != 0 { let d = self.dst(b, i); self.threadaddr(d, ri(ins.a) as u32); self.fin(b, i, d); },
                 op::RET => {
                     if b.cabi && ins.a != NOREF && self.k(g, b, b.ret) & FL != 0 { let r = self.reg(b, ins.a, 32); if r != 32 { self.mov(32, r); } } else if ins.a != NOREF { self.give(b, *ins); }
                     returns = true;

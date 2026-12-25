@@ -21,6 +21,6 @@ fn use_all(who: &str) {
 }
 fn main() {
     std::thread::spawn(|| use_all("thread")).join().unwrap();
-    std::thread::scope(|s| { s.spawn(|| use_all("scoped")); });
+    std::thread::scope(|s| s.spawn(|| use_all("scoped")).join().unwrap());
     use_all("main");
 }

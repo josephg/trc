@@ -424,10 +424,10 @@ pub fn each(threads: usize, bases: &[usize], f: impl Fn(usize) + Sync) {
 /// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
 /// code; bytes in front of the data; page size.
 /// `desc`: size of what stands for a static of which each thread has a copy, 0: nothing does.
-pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize, pub desc: usize }
+pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize, pub desc: usize, /** The statics of which each thread has a copy: `copies`. */ pub each: Vec<usize> }
 /// What the copies of each thread begin with, at `at` in the data: objects and where each of them is; of `size` bytes `file` are there, the others are zeros.
 #[derive(Default)]
-pub struct Threads { pub objs: Vec<(usize, usize)>, pub at: usize, pub file: usize, pub size: usize, pub align: usize }
+pub struct Threads { pub objs: Vec<(usize, usize)>, pub at: usize, pub file: usize, pub size: usize, pub align: usize, /** Where the descriptors are. */ pub desc: usize }
 impl Threads {
     /// Where the bytes of object `i` are, whose address is `at`.
     #[inline]
@@ -494,19 +494,16 @@ pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
     }
     l
 }
-/// Is it a static of which each thread has a copy?
-fn copies(g: &G, o: &Obj) -> bool { o.own != NONE && g.consts[o.own as usize].tls && !o.bytes.is_empty() }
-/// Has the program such statics?
-pub fn has_copies(g: &G, o: &Order) -> bool { (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()).any(|i| copies(g, g.ob(i))) }
-/// Places the statics `each`, of which threads have copies, at the end of the data. The descriptors of the Mach-O loader: a fn, a key and where the copy is among those of a thread.
+/// The statics of the program of which each thread has a copy.
+pub fn copies(g: &G, o: &Order) -> Vec<usize> { (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()).filter(|i| { let o = g.ob(*i); o.own != NONE && g.consts[o.own as usize].tls && !o.bytes.is_empty() }).collect() }
+/// Places the statics `each`, of which threads have copies, at the start of the data. The descriptors of the Mach-O loader: a fn, a key and where the copy is among those of a thread.
 #[cold]
 fn threads(g: &G, mut each: Vec<usize>, desc: usize, dat: &mut usize, oaddr: &mut [u64]) -> Threads {
-    if desc != 0 { *dat = a(*dat, 8); for i in &each { oaddr[*i] = *dat as u64; *dat += desc; } }
     let blank = |i: usize| desc == 0 && g.ob(i).relocs.is_empty() && g.ob(i).bytes.iter().all(|b| *b == 0);
     each.sort_by_key(|i| blank(*i));
     let align = each.iter().map(|i| g.ob(*i).align as usize).fold(8, usize::max);
     *dat = a(*dat, align);
-    let mut t = Threads { objs: vec![], at: *dat, file: 0, size: 0, align };
+    let mut t = Threads { objs: vec![], at: *dat, file: 0, size: 0, align, desc: 0 };
     for i in each {
         let o = g.ob(i);
         t.size = a(t.size, o.align as usize);
@@ -515,6 +512,7 @@ fn threads(g: &G, mut each: Vec<usize>, desc: usize, dat: &mut usize, oaddr: &mu
         if !blank(i) { t.file = t.size; }
     }
     *dat += t.file;
+    if desc != 0 { *dat = a(*dat, 8); t.desc = *dat; for x in &t.objs { oaddr[x.0] = *dat as u64; *dat += desc; } }
     // Those of the program itself end where that register points to.
     if desc == 0 { for x in &t.objs { oaddr[x.0] = NUMBER | THREAD | (x.1 - t.at).wrapping_sub(a(t.size, align)) as u32 as u64; } }
     t
@@ -546,7 +544,8 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for &i in &lits { let o = ob(i); if oaddr[i] == 0 && o.nowhere() { oaddr[i] = NUMBER | o.align as u64; } if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
     let text = a(at, s.page);
     let mut dat = text + s.dhead;
-    let (mut zeros, mut most, mut each) = (vec![], 0, vec![]);
+    let thread = if s.each.is_empty() { Threads::default() } else { threads(g, s.each, s.desc, &mut dat, &mut oaddr) };
+    let (mut zeros, mut most) = (vec![], thread.align);
     for s in &sections {
         let l = of(s);
         most = l.iter().map(|i| ob(*i).align as usize).fold(most.max(8), usize::max);
@@ -555,11 +554,9 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
         for i in l { dat = a(dat, ob(i).align.max(1) as usize); oaddr[i] = dat as u64; dat += ob(i).bytes.len(); }
         for b in &s.bounds { oaddr[b.0 as usize] = if b.1 { dat } else { from } as u64; }
     }
-    for i in first..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if copies(g, o) { each.push(i); continue; } if zero(o) { zeros.push(i); continue; } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
+    for i in first..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if zero(o) { zeros.push(i); continue; } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
     // Values of associated consts, evaluated for instances, and of consts and statics of other crates.
-    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var { if copies(g, o) { each.push(i); continue; } if zero(o) { zeros.push(i); continue; } } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
-    let thread = if each.is_empty() { Threads::default() } else { threads(g, each, s.desc, &mut dat, &mut oaddr) };
-    most = most.max(thread.align);
+    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var && zero(o) { zeros.push(i); continue; } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
     let dend = a(dat, s.page);
     let mut vend = dend;
     for &i in &zeros { let al = ob(i).align; most = most.max(al as usize); vend = a(vend, al.max(16) as usize); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }

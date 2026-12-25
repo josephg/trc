@@ -632,7 +632,7 @@ impl Inl {
                     self.u(a); (self.put(op::CAST, 0, ty, a, from), 0) }
                 op::ACONST => { let t = rt(i.b); let v = crate::ceval::inst(g, i.a, t); let v = &g.kinsts[v as usize]; if v.over { self.put(op::TRAP, 0, 0, 0, 0); self.s.dead = true; continue; } let v = self.imm(v.val); (v, 0) }
                 op::ACADDR | op::FNADDR => { let t = rt(i.b); if i.op == op::ACADDR && g.kinsts[crate::ceval::inst(g, i.a, t) as usize].over { self.put(op::TRAP, 0, 0, 0, 0); self.s.dead = true; continue; } (self.put(i.op, 0, ty, i.a, t), 0) }
-                op::THREAD => (self.put(op::THREAD, 0, ty, i.a, 0), 0),
+                op::THREAD => (self.put(op::THREAD, 0, ty, i.a, NOREF), 0),
                 op::FCONST => { let v = b.cval(if kind(g, ty) == KF32 { i.b } else { i.a }).unwrap(); (self.imm(v), 0) }
                 op::SIZEOF => { if i.uses != 0 { let v = g.about(i.a, ty); (self.imm(v), 0) } else { continue } }
                 op::NOP | op::INITP | op::MOVEP | op::VARP => continue,
@@ -1694,7 +1694,7 @@ impl Inl {
     /// The instruction, or the value that it had before.
     fn one(&mut self, o: u8, t: Ty, a: Ref, b: Ref) -> Ref {
         if let Some(v) = self.same(o, t, a, b) { return v; }
-        if !self.s.free.is_empty() && match o { op::LOAD => self.fixed(a) && (self.still(a, b, t) || self.s.quiet && (self.s.sure || rk(a) == ADDR)), op::WMUL | op::UMULH => self.fixed(a) && self.fixed(b), op::MUL | op::ADD | op::SUB | op::CHKIDX | op::CHKLE => self.s.sure && self.fixed(a) && self.fixed(b) && kind(self.g, t) & FL == 0, _ => false } {
+        if !self.s.free.is_empty() && match o { op::THREAD => true, op::LOAD => self.fixed(a) && (self.still(a, b, t) || self.s.quiet && (self.s.sure || rk(a) == ADDR)), op::WMUL | op::UMULH => self.fixed(a) && self.fixed(b), op::MUL | op::ADD | op::SUB | op::CHKIDX | op::CHKLE => self.s.sure && self.fixed(a) && self.fixed(b) && kind(self.g, t) & FL == 0, _ => false } {
             // Before the loop.
             let k = self.s.free.start; self.s.free.start += 1;
             self.u(a); if o != op::LOAD { self.u(b); }
@@ -1983,6 +1983,7 @@ impl Inl {
                 if self.same(i.op, i.ty, x, y).is_some() || i.op == op::CHKIDX && (self.same(op::LT, t::USIZE, x, y).is_some_and(|c| self.is(c, 1) == Some(true)) || self.same(op::GE, t::USIZE, x, y).is_some_and(|c| self.is(c, 1) == Some(false))) { return; }
                 self.one(i.op, i.ty, x, y);
             }
+            op::THREAD => self.s.vals[k] = self.one(op::THREAD, i.ty, i.a, NOREF),
             op::ELEM => {
                 let (a, x) = (self.now(i.a), self.now(i.b));
                 if let Some(c) = self.cval(x) { let o = c.wrapping_mul(g.layout(i.ty).size as i64); if (0..65536).contains(&o) { self.s.vals[k] = if o == 0 && rk(a) != LOC { a } else { self.u(a); self.put(op::PADD, 0, 0, a, o as u32) }; return; } }
