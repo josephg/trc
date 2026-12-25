@@ -25,7 +25,9 @@ fn after(v: i128) -> Pt { if v == i128::MAX { (v, true) } else { (v + 1, false) 
 impl Fx<'_> {
     /// Has this type no value, as far as one can see here?
     #[cold]
-    pub(super) fn has_none(&self, ty: Ty) -> bool { Cx { g: self.g, nz: None, n: &[], module: self.module, fuel: 0, tk: 0, led: false }.empty(ty, 0) }
+    pub(super) fn has_none(&self, ty: Ty) -> bool { self.none_from(ty, self.module) }
+    /// The same as seen from a module, or if that is `NONE` by one who sees all fields.
+    pub(super) fn none_from(&self, ty: Ty, module: u32) -> bool { Cx { g: self.g, nz: None, n: &[], module, fuel: 0, tk: 0, led: false }.empty(ty, 0) }
     /// All patterns of a `match` have been read, those of arms with guards are gone; the nodes of the others start at `k0`.
     pub(super) fn covered(&mut self, e: E, k0: usize, tk: u32, valid: bool) {
         if !self.sure(k0) { let nodes = self.pn[k0..].to_vec(); self.chk.push(Chk { ty: e.ty(), valid, tk, what: MATCH, nodes }); }
@@ -246,7 +248,7 @@ impl Cx<'_> {
         crate::ceval::fields(g, a);
         if g.is_union(c.ty) { return false; }
         let (f, n) = if v == NONE { let a = &g.adts[a as usize]; (a.fields, a.nfields) } else { let v = &g.variants[v as usize]; (v.fields, v.nfields) };
-        (f..f + n).any(|i| { let x = &g.fields[i as usize]; (v != NONE || g.sees(x.vis & !LEAK, self.module)) && self.empty(g.subst(x.ty, args), depth + 1) })
+        (f..f + n).any(|i| { let x = &g.fields[i as usize]; (v != NONE || self.module == NONE || g.sees(x.vis & !LEAK, self.module)) && self.empty(g.subst(x.ty, args), depth + 1) })
     }
     /// Goes into one constructor, with the places `fs`: the rows whose node `fits` or that do not look. `at`: which place a part of the node is for.
     fn inside(&mut self, fs: &[Col], rest: &[Col], rows: &[Row], fits: impl Fn(&Pn) -> bool, at: impl Fn(&Pn, u32) -> Option<u32>) -> Option<(Vec<String>, Vec<String>)> {

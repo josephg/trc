@@ -140,7 +140,14 @@ to be written before the code. The front end is also broken on purpose, one rule
 | (c) no relation or conflict missing, no new value or kill unless certain | relations by slot and variance, unknown variance counts as both ways; a new value only for a whole variable, a kill only for a place without index or deref of a shared pointer | `invariant_cell`, `invariant_mut`, `kill_index`, `kill_field_only`, `relation_through_call` |
 | (d) a temporary that carries a loan is a variable | every value whose type has slots gets a number, its uses are told by whoever takes it | `temp_in_call`, `temp_in_match`, `temp_in_tail`, `temp_two_phase` |
 
-**Added in doubt.** Each relation or use that is only there because something was not known has a name. `-C borrowck=show` counts them, and `tools/realcrates.py` sums them per crate; the sums belong here when step 2 is built, as each one may reject a valid program.
+**In doubt, as it is built.** The check of signatures alone must not reject a valid program, so what is not known has no relations there (`UNKNOWN`), and `Lives::lost` counts these places; `-C borrowck=show` prints the
+number per body. In the 258 crates it is 2,720 places in 1,838 of 24,849 bodies (7 %), most in deranged and typenum (results of operators that are associated types), winnow (parsers that are `impl Fn`) and zerocopy. For the
+solver this is the wrong side: there a body with lost places has to count each such lifetime as one that is in use and is related both ways, and the number says how many bodies that concerns.
+
+**Closures.** One of which only `FnOnce` is asked gives away what it holds; any other has it only for the time of a call. A lifetime that the text of a closure leaves open is any one: where the bound asks for one from
+outside, that is a new lifetime at that place (`for_one`). If the bound gave the parameter its type, it is that one lifetime from outside.
+
+**Defaults.** A type argument that is left out has the lifetimes of its default, in terms of the arguments before it (`record_defaults`): `Iter<'a, K, V>` with `M = Map<K, V>` and a field `&'a M` says that `K: 'a`.
 
 **Before the code of associated types**, tests of both kinds, valid and invalid, checked with rustc: an associated type through two impls, one that stays unknown in a generic fn, one with a lifetime of its own (`type Item<'a>`), one whose impl
 names a lifetime twice, `impl Trait` that captures by default in edition 2024, only what is named before that, with `use<..>`, and one that hides an associated type.
@@ -152,4 +159,46 @@ names a lifetime twice, `impl Trait` that captures by default in edition 2024, o
 3. Associated types, closures, higher-ranked types, the marks.
 4. Checks of items.
 
-Speed is measured after 1 and 2. My guess for step 2 alone is +3 to +6 % on r100, as most of its bodies have a reference in the signature, and most of those only `&self`.
+## What it costs
+
+Checker on against off, 25 December 2026, commit 1e6343ec, without loans. Times are medians of 41 runs on the machine for timings. My guess for step 2 before it was built was 3 to 6 % on r100; that was wrong.
+
+| program | instructions | time, all threads | time, one thread |
+|---|---|---|---|
+| r100 | +17.3 % | 22.9 to 26.6 ms, +16 % | +23 % |
+| k100 | +21.8 % | 17.8 to 21.2 ms, +19 % | +27 % |
+| n100l | +16.8 % | 94.4 to 107.6 ms, +14 % | +20 % |
+
+The check of moves alone, before this step, cost 12.0, 16.6 and 4.1 % in instructions.
+
+**Where the 83 million of r100 go** (samples of several runs, each number good to one or two million; the parts were measured in different runs):
+
+| part | M |
+|---|---|
+| main pass: the hooks that write the trail (`coerce_said`, `index_said`, `tl_recv`, `tl_deref`, `tl_called`, `step`, `tl_var`, ..), none above 5 | about 38 |
+| is the body calm (`calm.rs`): the walk over the events 3, `known_sig` 3 to 7, `shrinks` 2, `about` 1; the 175 bodies looked at in full 3 | 14 to 18 |
+| is the body straight (`straight.rs`) | 12 |
+| the types of the places (`Maker::types`): `about` 4, the rest is spread | 11 |
+| memory of `Spare` and `Trail`, cleared and given back per body | 3 |
+
+r100 has 7,135 bodies and 205,000 events (before calls without lifetimes were left out): 29 events each, a call or a value given in every third.
+
+**What brought it down** from +112 % on r100: readers of signatures that are kept instead of made anew (to +60 %), `calm.rs` (to +26 %), calls whose signature asks for nothing need not read it (to +23 %), `straight.rs` (to +18.5 %),
+calls through which no lifetime goes are not recorded (to +17.3 %).
+
+**For the long round at the end**, not tried yet:
+- One walk over the events for `calm.rs`, `straight.rs` and the look for loans in danger, instead of one each.
+- Write less: no event for a variable that holds a number and is never without a value; a `Param` only in closures.
+- Types of places only when they are asked for. Many are asked for by one of the looks, so what that saves is open.
+- Lifetimes of signatures read with the signatures, and kept in the images of the library.
+- `Place` has 36 bytes, `Ev` 20. Time grows more than instructions do, so memory may matter; not looked into.
+
+## Short looks
+
+Most bodies cannot have an error, and two looks at the trail show that. Both are only allowed to err to one side. With `-C borrowck=show` the full check runs too, and says `WRONG:` if it finds what the short look has ruled out.
+
+- **Calm** (`calm.rs`): no lifetime of the signature is asked to outlive another one or `'static`. The parameters may be shortened in all their lifetimes and the result has none, or all is known to outlive what it goes to; nothing in
+  the body names a lifetime, holds an object, or calls a fn that asks for `'static`. Bodies with closures are never calm.
+- **Straight** (`straight.rs`): nothing is touched after it was moved or before it has a value, and all that is changed may be changed. Arms of `if` and `match` are kept apart, a loop counts as run twice. No graph is made for these.
+
+In r100 and k100 all bodies are straight, and all but 175 and 172 of those with lifetimes are calm. In n100l 3,346 of 33,860 are not straight, and 4,819 of 20,845 not calm.

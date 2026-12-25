@@ -129,6 +129,54 @@ impl Fx<'_> {
             _ => false,
         }
     }
+    /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0` and `T::LIST[1..]`? Or one of a list, `([1, 2][i])`?
+    fn in_const(&mut self, mut q: u32) -> bool {
+        let g = self.g;
+        let mut open = 0;
+        while matches!(g.tok(q) & 63, k::LP | k::NTO) { (q, open) = (q + 1, open + 1); }
+        let end = self.tl.consts.iter().rev().find(|c| c.0 == q).map(|c| c.1);
+        q = match end {
+            Some(end) => end,
+            None if open > 0 && g.tok(q) & 63 == k::LB => {
+                let p = self.p;
+                self.unsure = false;
+                let r = self.ahead(|s| s.prom_primary(q));
+                self.p = p;
+                let Some(end) = r else { return false };
+                end
+            }
+            None => return false,
+        };
+        loop {
+            q = match g.tok(q) & 63 {
+                k::RP | k::NTC if open > 0 => { open -= 1; q + 1 }
+                // A method makes something else.
+                k::DOT if matches!(g.tok(q + 2) & 63, k::LP | k::PATH) || g.tok(q + 1) == kw(s::AWAIT) => return false,
+                k::DOT => q + 2,
+                k::LB => q + (g.tok(q) >> 6) + 1,
+                k::LP => return false,
+                _ => return open == 0,
+            };
+        }
+    }
+    /// Does rustc promote the value of a call of `f`, which has no arguments?
+    #[cold]
+    pub(super) fn promotable_fn(&self, f: usize) -> bool {
+        let x = &self.g.fns[f];
+        self.g.in_core(x.module) && matches!(self.g.name(x.name), "size_of" | "align_of" | "min_value" | "max_value" | "null" | "null_mut") || x.sig != 0 && self.marked_promotable(f)
+    }
+    /// Is what the operand of `&` at `q` begins with there for ever, as in `&[][..]`, `&CONST[i]` and `&mut []`?
+    pub(super) fn lasting(&mut self, q: u32, m: bool) -> bool {
+        let t = self.g.tok(q);
+        if t & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.in_const(q) { return true; }
+        let p = self.p;
+        self.unsure = false;
+        // `[x; 0]` has nothing in it either, whatever `x` is.
+        let signs = matches!(t & 63, k::MINUS | k::BANG | k::AND | k::ANDAND);
+        let r = !m && self.ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) }).is_some() || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
+        self.p = p;
+        r
+    }
     /// Reads ahead with `f`. What that asks of types is asked again when it is read for good; here not all of them are found.
     fn ahead<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { let old = std::mem::take(&mut self.pending); let r = f(self); self.pending = old; r }
     /// The end of the operand at `q`, if it is constant. Its type goes to `pt`, or `!` if it is not known: for those that are not numbers an operator is a call.
@@ -227,6 +275,8 @@ impl Fx<'_> {
         Some(e)
     }
     fn number_or_open(&self, t: Ty) -> bool { let t = self.sh(t); is_int(t) || t & LOCAL != 0 && matches!(self.lk_any(t), Lt::IntVar) }
+    /// Does a closure stand here, maybe in parentheses?
+    fn closure_at(&self, mut q: u32) -> bool { while self.g.tok(q) & 63 == k::LP { q += 1; } if self.g.tok(q) == kw(s::MOVE) { q += 1; } matches!(self.g.tok(q), k::OR | k::OROR) }
     /// An operand and the casts behind it.
     fn prom_cast(&mut self, q: u32) -> Option<u32> {
         let mut e = self.prom_unary(q)?;
@@ -236,8 +286,8 @@ impl Fx<'_> {
             let to = self.ty();
             // The address of something is not known.
             if to < t::NPRIM && !self.number() && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].kind == 3)) { return None; }
-            // What `_` stands for is not known yet; for an integer it does not matter.
-            if to & LOCAL != 0 && !self.number_or_open(from) && self.is_var(self.sh(to)) { return None; }
+            // What `_` stands for is not known yet; for an integer it does not matter, and from a closure it is a pointer to a fn.
+            if !self.closure_at(q) && to & LOCAL != 0 && !self.number_or_open(from) && self.is_var(self.sh(to)) { return None; }
             (self.pt, e) = (self.sh(to), self.p);
         }
         Some(e)
@@ -323,11 +373,43 @@ impl Fx<'_> {
         r.map(|r| (r, after))
     }
     fn prom_mac(&mut self, q: u32) -> Option<u32> { self.in_mac(q, |s, a, e| s.prom_expr(a).filter(|r| *r == e)).map(|r| r.1) }
+    /// Has the fn the attribute `rustc_promotable`?
+    #[cold]
+    fn marked_promotable(&self, f: usize) -> bool {
+        let q = self.g.fns[f].sig - 1;
+        crate::attr::attr_of(self.g, q, "rustc_promotable") != crate::attr::head_of(self.g, q)
+    }
+    /// A closure that captures nothing is a constant.
+    #[cold]
+    fn prom_closure(&mut self, q: u32) -> Option<u32> {
+        let g = self.g;
+        let after = |q: u32| q + if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) { g.tok(q) >> 6 } else { 0 } + 1;
+        let from = q + (g.tok(q) == kw(s::MOVE)) as u32;
+        let mut e = from + 1;
+        if g.tok(from) == k::OR { while g.tok(e) != k::OR { if g.tok(e) & 63 == k::EOF { return None; } e = after(e); } e += 1; }
+        let params = from..e;
+        while !matches!(g.tok(e) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::NTC | k::EOF) { e = if g.tok(e) == k::PATH && g.tok(e + 1) == k::LT { g.skip_angles(e + 1) } else { after(e) }; }
+        let own = |n: u32| params.clone().any(|q| g.tok(q) == tok(k::IDENT, n));
+        // A name in a text with `{name}` counts, too.
+        let taken = |s: &Self, q: u32| match g.tok(q) & 63 {
+            k::IDENT | k::KW => { let n = g.tok(q) >> 6; g.tok(q - 1) != k::DOT && g.tok(q + 1) != k::PATH && s.var_at(q, n) != 0 && !own(n) }
+            k::STR => g.lit_str(q).split('{').skip(1).any(|x| {
+                let x = &x[..x.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(x.len())];
+                g.syms.find(x).is_some_and(|n| s.scope.get(n as usize).is_some_and(|v| *v != 0) && !own(n))
+            }),
+            _ => false,
+        };
+        if (params.end..e).any(|q| taken(self, q)) { return None; }
+        self.pt = t::NEVER;
+        Some(e)
+    }
     fn prom_primary(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let t = g.tok(q);
         let end = q + (t >> 6);
         match t & 63 {
+            k::OR | k::OROR => self.prom_closure(q),
+            k::KW if t >> 6 == s::MOVE && matches!(g.tok(q + 1), k::OR | k::OROR) => self.prom_closure(q),
             k::INT..=k::BYTE => { self.pt = match t & 63 { k::FLOAT => t::F64, k::CHAR => t::CHAR, _ => t::I32 }; Some(q + 1) }
             k::LC => self.prom_block(q),
             k::KW if t >> 6 == s::SUPER && g.tok(q + 1) != k::PATH => None, // `super let`
@@ -397,6 +479,12 @@ impl Fx<'_> {
                     d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
                         self.targs.clear(); self.tq.clear();
                         self.pt = match g.name(g.fns[di(vd)].name) { "size_of" | "align_of" => t::USIZE, "min_value" | "max_value" => g.fns[di(vd)].ret, "null" | "null_mut" => t::NEVER, _ => return None };
+                        return Some(q + 2);
+                    }
+                    // As it says itself: only a library may.
+                    d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.fns[di(vd)].sig != 0 && self.marked_promotable(di(vd)) => {
+                        self.targs.clear(); self.tq.clear();
+                        self.pt = g.fns[di(vd)].ret;
                         return Some(q + 2);
                     }
                     d::VARIANT => g.variants[di(vd)].adt,

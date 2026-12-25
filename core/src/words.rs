@@ -9,13 +9,13 @@ const ONCE: &[&str] = &["inline", "must_use", "cold", "used", "no_mangle", "expo
 const CRATE_ONLY: &[&str] = &["crate_name", "crate_type", "recursion_limit", "type_length_limit", "no_std", "no_core", "no_main", "feature", "reexport_test_harness_main", "windows_subsystem"];
 
 pub(crate) struct Reader<'a> { pub(crate) g: &'a G, found: Vec<(u32, u8, String)>, /** Where the names of macros are defined that are not cut out. */ defined: Vec<u32>, /** What `extern crate` names, and those that are always there. */ crates: HashSet<u32>,
-    /** See spelling.rs: names with other letters that were told, where the head of the last item ends, and whether the program has a trait `Drop` of its own. */ pub(crate) told: HashSet<u32>, pub(crate) head: u32, pub(crate) own_drop: bool }
+    /** See spelling.rs: names with other letters that were told, where the head of the last item ends, and whether the program has a trait `Drop` of its own. */ pub(crate) told: HashSet<u32>, pub(crate) head: u32, pub(crate) own_drop: bool, /** The symbol `c_void`, if that lint is on. */ void: Option<u32> }
 
 pub fn read(g: &G) -> Vec<(u32, u8, String)> {
-    let mut r = Reader { g, found: vec![], defined: vec![], crates: HashSet::new(), told: HashSet::new(), head: 0, own_drop: false };
+    let mut r = Reader { g, found: vec![], defined: vec![], crates: HashSet::new(), told: HashSet::new(), head: 0, own_drop: false, void: if g.lint.wants(l::c_void_returns) { g.syms.find("c_void") } else { None } };
     let files = regions(g, false);
     if g.lint.wants(l::absolute_paths_not_starting_with_crate) { r.crates = crates(g, &files); }
-    for &(a, b) in &files { r.file(a, b); if g.lint.wants(l::varargs_without_pattern) { r.unnamed_dots(a, b); } if g.lint.wants(l::c_void_returns) { r.void_returns(a, b); } }
+    for &(a, b) in &files { r.file(a, b); if g.lint.wants(l::varargs_without_pattern) { r.unnamed_dots(a, b); } }
     if g.lint.wants(l::unused_macro_rules) { r.found.extend(crate::mac::rules::unused(g, &r.defined).into_iter().map(|(q, m)| (q, l::unused_macro_rules, m))); }
     if g.lint.wants(l::unused_macros) { r.macros(); }
     if g.lint.wants(l::meta_variable_misuse) { r.found.extend(crate::metavars::read(g).into_iter().map(|(q, m)| (q, l::meta_variable_misuse, m))); }
@@ -60,7 +60,7 @@ impl Reader<'_> {
                 }
                 k::LC if q >= given && hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LP | k::LB | k::LC => around.push(close(g, q)),
-                k::IDENT | k::MACID | k::LIFE => self.keyword(q, old, q < given),
+                k::IDENT | k::MACID | k::LIFE => { if self.void == Some(t >> 6) { self.void_returned(q); } self.keyword(q, old, q < given); }
                 k::PATH if old == "2015" && g.tok(q + 1) & 63 == k::IDENT => self.absolute(q, q + 1),
                 k::KW => { self.word(q, old); if t == kw(s::EXTERN) && q >= given { self.foreign(q, old); } }
                 _ => {}

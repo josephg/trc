@@ -470,6 +470,8 @@ impl Files {
     }
     /// Those of this crate, in the order of the source, and of the macros that name them. (Those of the library are thousands, which `all` reads in.)
     pub fn own(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().collect(); l.sort_by_key(|c| c.base); l }
+    /// The same in any order.
+    pub fn mine(&self) -> impl Iterator<Item = &'static Cut> + '_ { self.cuts.iter().copied().chain(self.late.lock().unwrap().clone()) }
     /// Those of all crates, in the order of these and then of the source.
     pub fn all(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().chain(self.old.iter().flat_map(|o| o.all())).collect(); l.sort_by_key(|c| c.base); l }
     /// The last of those that were there before bodies are compiled that begins at most at token `q`. `before`: before it.

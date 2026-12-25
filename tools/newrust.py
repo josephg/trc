@@ -16,6 +16,7 @@ The steps:
   tables     core/src/features.txt, langitems.txt and intrinsics.txt, by tools/features.py
   library    core/src/lib/std.z, by tools/stdpack.py: the compiler has to take the new library for that
   program    a program with the new library runs
+  own tests  what the new rustc says of our own tests: it may reject programs that the old one took, or the other way round (tools/owntests.py)
 """
 import argparse
 import collections
@@ -28,6 +29,7 @@ import sys
 import tempfile
 import zlib
 
+import owntests
 import rusttests
 import rustversion
 import stdpack
@@ -482,6 +484,14 @@ def previous_version(version):
     sys.exit("there is no earlier version")
 
 
+def look_at_own_tests(version, old):
+    found, number = owntests.differences(version, old)
+    step("own tests", f"{number} and those of several crates, {len(found)} of them differ")
+    if found:
+        stop(f"rustc {version} says something else of these: mend the tests, or the compiler if it is to follow:\n"
+             + "\n".join(f"  {test} {what[:200]}" for test, what in found.items()))
+
+
 def all_steps(version):
     old = previous_version(version)
     source = rust_source(version)
@@ -496,6 +506,7 @@ def all_steps(version):
     build()
     pack_library(version, source)
     run_program(version)
+    look_at_own_tests(version, old)
     stop(f"tools/quick.py and `tools/newrust.py {version} --ui` with a commit; docs/rust/{version}.md to be ticked off;\n"
          "  the messages of rustc that changed: tests of ours that quick.py shows; then the baseline (tools/upstream_leaf.sh HEAD --update)")
 

@@ -1,5 +1,5 @@
 //! More lints that are read from the tokens alone, see words.rs: how closures, variadic fns, and the attributes of macros and messages are written.
-use crate::{lex::{k, kw, s, tok}, lint::{close, l, open}, words::Reader};
+use crate::{lex::{k, kw, s}, lint::{close, l, open}, words::Reader};
 
 /// Attributes of the language that a derive macro could take for its own.
 const BUILTIN: &[&str] = &["allow", "automatically_derived", "cfg", "cfg_attr", "cold", "crate_name", "crate_type", "debugger_visualizer", "deny", "deprecated", "doc", "expect", "export_name", "feature",
@@ -56,22 +56,19 @@ impl<'a> Reader<'a> {
             if named { self.say(dots, l::varargs_without_pattern, "missing pattern for `...` argument".into()); }
         }
     }
-    /// `-> c_void`, also of a pointer to a fn, but not of a bound like `Fn() -> c_void`.
-    pub fn void_returns(&mut self, a: u32, b: u32) {
+    /// `c_void` at `q`: is it what a fn returns, or a pointer to one, but not in a bound like `Fn() -> c_void`?
+    pub fn void_returned(&mut self, q: u32) {
         let g = self.g;
-        let Some(void) = g.syms.find("c_void") else { return };
-        for q in a..b {
-            if g.tok(q) != tok(k::IDENT, void) || g.tok(q + 1) == k::PATH { continue; }
-            let mut start = q;
-            while g.tok(start - 1) == k::PATH { start -= if g.tok(start - 2) & 63 == k::IDENT { 2 } else { 1 }; }
-            if g.tok(start - 1) != k::ARROW || g.tok(start - 2) & 63 != k::RP { continue; }
-            let list = open(g, start - 2);
-            let named = g.tok(list - 1) & 63 == k::IDENT && g.tok(list - 2) != kw(s::FN);
-            if g.tok(list - 1) != kw(s::FN) && named { continue; }
-            let foreign = g.tok(q + 1) & 63 == k::SEMI && self.around(start) == Some(s::EXTERN);
-            let what = if foreign { "declarations returning `c_void` are not compatible with C functions returning `void`" } else { "`c_void` should not be used as a return type" };
-            self.say(start, l::c_void_returns, what.into());
-        }
+        if g.tok(q + 1) == k::PATH { return; }
+        let mut start = q;
+        while g.tok(start - 1) == k::PATH { start -= if g.tok(start - 2) & 63 == k::IDENT { 2 } else { 1 }; }
+        if g.tok(start - 1) != k::ARROW || g.tok(start - 2) & 63 != k::RP { return; }
+        let list = open(g, start - 2);
+        let named = g.tok(list - 1) & 63 == k::IDENT && g.tok(list - 2) != kw(s::FN);
+        if g.tok(list - 1) != kw(s::FN) && named { return; }
+        let foreign = g.tok(q + 1) & 63 == k::SEMI && self.around(start) == Some(s::EXTERN);
+        let what = if foreign { "declarations returning `c_void` are not compatible with C functions returning `void`" } else { "`c_void` should not be used as a return type" };
+        self.say(start, l::c_void_returns, what.into());
     }
     /// Is the item at `q` in a `trait` or an `extern` block?
     fn around(&self, mut q: u32) -> Option<u32> {

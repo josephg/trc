@@ -15,6 +15,7 @@
 #   --recipe-id       print a hash of the recipe, its programs and the toolchain, for use as a cache key, and exit
 # LLVM_PROFDATA overrides the search for an llvm-profdata of rustc's LLVM version.
 export RUSTC_BOOTSTRAP=1 # some of our tests need a feature
+export DERUST_SHIP=1 # the result does not know where it was built, as that goes away: see core/build.rs
 set -euo pipefail
 die() { echo "pgo.sh: $*" >&2; exit 1; }
 trap 'echo "pgo.sh: failed at line $LINENO, no binary was produced" >&2' ERR
@@ -66,7 +67,14 @@ if [ -n "$list" ]; then echo "${#names[@]} programs: ${names[*]}"; exit; fi
 src=$(cd "${src:-$R}" && pwd); [ -f "$src/$crate/Cargo.toml" ] || die "no crate $src/$crate"
 out=${out:-$src/target/pgo/$crate}; mkdir -p "$out"; out=$(cd "$out" && pwd)
 case $crate in core) name=derust;; baseline) name=minibase RUNS=none;; *) die "unknown crate $crate";; esac
-rm -f "$out/$name-pgo" "$out/rejects"; rm -rf "$out/raw" "$out/exe"; mkdir -p "$out/raw" "$out/exe"
+# What only the build needs, several GB, goes when it ends, also if it failed; the logs and the result stay.
+clean() {
+  local d
+  for d in raw exe in cfg instr use std; do rm -rf "${out:?}/$d"; done
+  rm -f "${out:?}/serial.txt" "${out:?}/par.txt" "${out:?}/merged.txt"
+}
+trap clean EXIT
+rm -f "$out/$name-pgo" "$out/rejects"; clean; mkdir -p "$out/raw" "$out/exe"
 # RUSTFLAGS in the environment would replace the flags of .cargo/config.toml (target-cpu, and with it the AVX-512 lexer).
 # Flags given with --config are added to them instead.
 host=$(rustc -vV | sed -n 's/^host: //p') llvm=$(rustc -vV | sed -n 's/^LLVM version: //p')
@@ -93,7 +101,7 @@ stage() { # DIR FLAG.. : builds the crate with extra flags
   grep -qF -- "$1" "$log" || grep -qE "Fresh $name " "$log" || die "$d: cargo did not pass $1"
 }
 
-# Both the generator and the instrumented compiler are cheap to keep: cargo rebuilds them when their sources change.
+# The generator is cheap to keep: cargo rebuilds it when its sources change.
 (cargo build --release --offline --manifest-path "$R/tools/gen/Cargo.toml" --target-dir "$R/tools/gen/target" > "$out/gen.log" 2>&1) & gen=$!
 # Exact counters whatever the threads do; no value profiles, which depend on the order of events.
 # No link-time optimisation or debug info: instrumentation happens before, so the profile is the same. They must be set with these

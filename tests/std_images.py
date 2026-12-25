@@ -27,13 +27,16 @@ class Place:
     """A directory for one case, with the program and a compiler that is not beside its build."""
 
     def __init__(self, directory, compiler):
+        self.original = pathlib.Path(compiler)
         self.path = pathlib.Path(directory)
         self.compiler = self.path / 'derust'
         shutil.copy(compiler, self.compiler)
         (self.path / 'hello.rs').write_text(PROGRAM)
 
     def start(self, output='hello', options=(), **variables):
-        environment = {name: value for name, value in os.environ.items() if name not in ('DERUST_CACHE', 'XDG_CACHE_HOME')}
+        """DERUST_CACHE is empty unless given: then the build that the compiler was copied from does not count, see test_copied."""
+        environment = {name: value for name, value in os.environ.items() if name != 'XDG_CACHE_HOME'}
+        environment['DERUST_CACHE'] = ''
         environment.update({name: str(value) for name, value in variables.items()})
         command = [self.compiler, *options, 'hello.rs', '-o', output]
         return subprocess.Popen(command, cwd=self.path, env=environment, stderr=subprocess.PIPE, text=True)
@@ -51,6 +54,23 @@ class Place:
 
 def images(directory):
     return sorted(path.name for path in directory.glob('derust-std-*')) if directory.exists() else []
+
+
+def small_image(place):
+    """A library with the name of one of the images, which begins as they do."""
+    command = [place.compiler, '--crate-type', 'lib', 'hello.rs', '-o', 'libcfg_if']
+    done = subprocess.run(command, cwd=place.path, env=dict(os.environ, DERUST_CACHE=str(place.path / 'other')), capture_output=True)
+    check(done.returncode == 0, 'no image to try with')
+    return place.path / 'libcfg_if'
+
+
+def pretend(directory, image, age, mark=MARK):
+    """A directory with images of another compiler, last used `age` seconds ago."""
+    directory.mkdir()
+    shutil.copy(image, directory)
+    (directory / 'lock').write_text(mark)
+    os.utime(directory / 'lock', (time.time() - age,) * 2)
+    return directory
 
 
 def test_places(place):
@@ -257,25 +277,21 @@ def test_damaged(place):
 
 def test_old(place):
     """Only images of other builds that nobody has used for a day go, and only if nothing else is with them."""
-    library = subprocess.run([place.compiler, '--crate-type', 'lib', 'hello.rs', '-o', 'libcfg_if'], cwd=place.path, env=dict(os.environ, DERUST_CACHE=str(place.path / 'other')), capture_output=True)
-    check(library.returncode == 0, 'no image to try with')
+    small_image(place)
     first, cache = place.path / 'first', place.path / 'given'
     place.compile(DERUST_CACHE=first)
     target = images(first)[0].removeprefix('derust-std-')[17:]
     cache.mkdir()
 
     def make(build, age=2 * DAY, mark=MARK, suffix=''):
-        directory = cache / f'derust-std-{build}-{target}{suffix}'
-        directory.mkdir()
-        shutil.copy(place.path / 'libcfg_if', directory)
-        (directory / 'lock').write_text(mark)
-        os.utime(directory / 'lock', (time.time() - age,) * 2)
-        return directory
+        return pretend(cache / f'derust-std-{build}-{target}{suffix}', place.path / 'libcfg_if', age, mark)
 
     gone = [make('0000000000000001'), make('0000000000000002'), make('0000000000000003', suffix='-O')]
     shutil.copy(place.path / 'libcfg_if', gone[1] / 'libcore.123-4')  # of a compiler that was killed
     (gone[1] / 'libgetopts.123-0.124-0').write_text('')
     (gone[1] / 'libquote.123-1').write_text('')
+    shutil.copy(place.path / 'libcfg_if', gone[2] / 'derust-set-0123456789abcdef.img')  # of a program with tests
+    (gone[2] / 'derust-set-0123456789abcdef.img.123-4').write_text('')
     stay = [make('1000000000000001', age=DAY / 2), make('1000000000000002'), make('1000000000000003'), make('1000000000000004', mark='x\n')]
     (stay[1] / 'mine.txt').write_text('x')
     (stay[2] / 'libstd').write_text('no image')
@@ -298,7 +314,44 @@ def test_old(place):
     check(time.time() - lock.stat().st_mtime < 60, 'it is not noted that images are used')
 
 
-TESTS = [test_places, test_together, test_killed, test_killed_alone, test_damaged, test_damaged_below, test_library_made_first, test_library_stands_on_gone, test_no_room, test_old]
+def test_many(place):
+    """Only the eight directories that were used last stay, whatever they are for, and all that were used in the last ten minutes."""
+    image, cache = small_image(place), place.path / 'given'
+    targets = ['aarch64-apple-darwin', 'x86_64-unknown-linux-gnu', 'wasm32-wasip1-O']
+    cache.mkdir()
+
+    def make(number, minutes):
+        return pretend(cache / f'derust-std-{number:016x}-{targets[number % 3]}', image, minutes * 60)
+
+    aged = [make(number, minutes=20 + number) for number in range(12)]
+    place.compile(DERUST_CACHE=cache)
+    check([path.exists() for path in aged] == [True] * 7 + [False] * 5, f'eight should be left: {images(cache)}')
+    check(len(images(cache)) == 8, 'the new one is gone')
+
+    shutil.rmtree(cache)
+    cache.mkdir()
+    busy = [make(number, minutes=5) for number in range(12)]
+    make(100, minutes=20)
+    place.compile(DERUST_CACHE=cache)
+    check(all(path.exists() for path in busy), 'images went that others may be using')
+    check(len(images(cache)) == 13, 'one that nobody uses is still there')
+
+
+def test_copied(place):
+    """A compiler that was copied out of cargo's directory uses that one, as long as it is there."""
+    built = place.original.parent
+    if not (built / '.cargo-lock').exists():
+        return
+    home = place.path / 'home'
+    home.mkdir()
+    environment = {name: value for name, value in os.environ.items() if name not in ('DERUST_CACHE', 'XDG_CACHE_HOME')}
+    done = subprocess.run([place.compiler, 'hello.rs', '-o', 'hello'], cwd=place.path, env=dict(environment, HOME=str(home)), capture_output=True, text=True)
+    check(done.returncode == 0 and place.run() == 'hello\n', f'no program: {done.stderr[:300]}')
+    check(images(built), 'nothing beside the build')
+    check(not list(home.iterdir()), "in the user's cache")
+
+
+TESTS = [test_places, test_copied, test_many, test_together, test_killed, test_killed_alone, test_damaged, test_damaged_below, test_library_made_first, test_library_stands_on_gone, test_no_room, test_old]
 
 
 def main():

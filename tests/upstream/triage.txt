@@ -34,6 +34,7 @@ impl-trait/method: broken-deref-chain#current
 imports: issue-55457 issue-59764 point_macro_input
 include-macros: shebang-in-expr-ctxt
 inference: issue-86094-suggest-add-return-to-coerce-ret-ty question-mark-type-inference-in-chain return-block-type-inference-15965
+lifetimes: issue-17728
 lint: lint-missing-doc-crate-flags
 lto: lto-duplicate-symbols
 macros: global-asm issue-42954 macro-adjacent-ident-on-token macro-interpolation not-utf8 stmt-where-expr-expected-in-macro
