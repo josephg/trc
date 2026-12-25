@@ -520,6 +520,7 @@ impl Fx<'_> {
                     if uses.is_none_or(|u| q > u) { h.may.push(i + 1); }
                     if deep == 0 && (g.tok(q - 1) == k::PLUS || q == start + 1) { h.outlives.push(i + 1); }
                 }
+                t if t & 63 == k::IDENT && self.leaves_out(q) => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); },
                 _ => {}
             }
         }
@@ -527,6 +528,21 @@ impl Fx<'_> {
         // With several it is not known which hides what.
         if let Some(l) = &c.hides { h.all |= l.all; h.may.extend(&l.may); h.outlives.clear(); }
         c.hides = Some(h);
+    }
+    /// Does the path that begins at `q` name a type or trait with lifetimes, and leave these out?
+    fn leaves_out(&mut self, q: u32) -> bool {
+        let g = self.g;
+        let sym = g.tok(q) >> 6;
+        if g.tok(q - 1) == k::PATH || g.tok(q + 1) == k::EQ || self.psc.iter().any(|x| x.0 == sym) { return false; }
+        let at = std::mem::replace(&mut self.p, q + 1);
+        let of = guard(|| self.tpath(g.tok(q))).map_or(0, |x| match dk(x) {
+            d::TRAIT => g.traits[di(x)].lt,
+            d::ALIAS => g.aliases[di(x)].lt,
+            d::TYPE => self.adt_of(di(x) as u32).map_or(0, |a| g.adts[a as usize].lt),
+            _ => 0,
+        });
+        let end = std::mem::replace(&mut self.p, at);
+        !g.lifes_of(of).is_empty() && !(g.tok(end) == k::LT && g.tok(end + 1) & 63 == k::LIFE)
     }
     /// `impl Trait` at `start` in a signature that was read before.
     #[cold]
@@ -732,7 +748,30 @@ impl Fx<'_> {
     pub(super) fn implied(&mut self, t: Ty, l: &[u32], tys: &[Ty], out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>) {
         let t = self.own_item(t);
         let o = self.opened(t);
+        // `<T as Tr<'a>>::Of` may be known here, as `&'a T`: what that says holds, though which lifetimes it has is not known.
+        if o.open && t & LOCAL == 0 && matches!(self.g.tys[(t & BASE) as usize], Tk::Proj(..)) {
+            // Outside of bodies it would be left as it stands.
+            let (inbody, waiting) = (std::mem::replace(&mut self.inbody, true), self.pending.len());
+            let u = guard(|| self.nz(t)).map_or(t, |u| self.norm(u, false));
+            self.inbody = inbody;
+            self.pending.truncate(waiting);
+            if u != t && u & LOCAL == 0 && !self.opened(u).open {
+                let (mut l, mut tys) = (vec![], vec![]);
+                self.unknown(u, &mut l, &mut tys);
+                self.implied(u, &l, &tys, out, types);
+            }
+            return;
+        }
         if o.open || (o.n == 0 && o.parts.is_empty()) { return; }
+        // Or the type is as it is known, and `l` as the text has it.
+        if let ([x], [_]) = (l, tys) {
+            if matches!(slot(*x), Slot::Proj(_)) {
+                let (mut l, mut tys) = (vec![], vec![]);
+                self.unknown(t, &mut l, &mut tys);
+                if !matches!(l[..], [x] if matches!(slot(x), Slot::Proj(_))) { self.implied(t, &l, &tys, out, types); }
+                return;
+            }
+        }
         let own = &l[..(o.n as usize).min(l.len())];
         let (mut at, mut parts) = (own.len(), vec![]);
         for t in &o.parts {
