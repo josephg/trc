@@ -386,7 +386,7 @@ impl Fx<'_> {
     pub(super) fn known_sig(&mut self, f: u32) -> Option<Rc<Sig>> {
         if let Some(x) = self.tl.known.sigs.get(&f) { return x.clone(); }
         let fun = &self.g.fns[f as usize];
-        let r = if fun.sig == 0 || fun.derived() || fun.import != 0 || fun.asyn { None } else {
+        let r = if fun.sig == 0 || fun.derived() || fun.asyn { None } else {
             let im = (fun.imp as usize).checked_sub(1);
             self.read(|fx| fx.read_lifetimes(fun, im)).flatten().map(Rc::new)
         };
