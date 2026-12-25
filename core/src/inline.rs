@@ -213,6 +213,8 @@ impl Inl {
     }
     fn callee0(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let t = if t == self.empty { t::UNIT } else { t };
+        // What it calls of the library has the checks of `ub_checks()` or not, as its own crate wants.
+        if !self.g.old.odd.is_empty() && self.g.is_odd(f).is_some_and(|l| l != crate::pre::quiet()) { return None; }
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
         let e = self.seen[self.sort][c];
         if e.2 == 0 || (e.0, e.1) != (f, t) {

@@ -58,9 +58,9 @@ Unpacking the last row takes 7 ms with zlib's own code and 55 ms with that of xz
    Now the compiler itself says which files it read (`STD_FILES`). The binary went from 9.4 to 11.5 MB.
 3. The unpacked text is in memory only, under the name `/rustc/COMMIT/library`, which is also what panics show. Programs have the same bytes as with `--rust-src` [M: five targets, with and without `-O`].
    As comments are gone, the images are smaller too: 100 to 140 MB each.
-4. Images go to `$DERUST_CACHE`; else, for a compiler in cargo's own `target/release`, beside it, as there are many such; else to the cache of the user: `~/Library/Caches/derust`
-   on macOS, `$XDG_CACHE_HOME/derust` or `~/.cache/derust` elsewhere; else, with a line that says so, to the directory for temporary files. Images of other builds go after a day without
-   use, if there is nothing in their directory that we have not made. Several compilers at once: one makes them, the others wait. tests/std_images.py tests all this.
+4. Images go to `$DERUST_CACHE`; else, for a compiler that cargo built, to its `target/release`, also if it was copied elsewhere, as long as that is there (core/build.rs; not with `DERUST_SHIP` set, as in tools/pgo.sh); else to the cache of the user: `~/Library/Caches/derust`
+   on macOS, `$XDG_CACHE_HOME/derust` or `~/.cache/derust` elsewhere; else, with a line that says so, to the directory for temporary files. When images are made, those of other builds go after a day without
+   use, and all but the 8 directories used last, though none of the last ten minutes, if there is nothing in their directory that we have not made. Several compilers at once: one makes them, the others wait. tests/std_images.py tests all this.
 5. `derust --make-std [TARGET..]` makes them ahead, with and without `-O`, and those of `test` and `proc_macro`: for containers, CI and installers.
 6. `--rust-src DIR` stays, for work on the patch and other versions.
 7. The code in the images is made on all cores, up to 8 (`pre::make`, `Gen::absorb`): each worker has its own, and all goes behind that of the first. The image of std takes in the
@@ -89,7 +89,10 @@ but much leads to std's printing of panics. Hello world for x86-64 Linux [M]: 29
   With `-C panic=immediate-abort` a panic is a trap and nothing else. With a check for overflow it is 33 KB, as a panic then calls std's handler; rustc has 15.5.
   For WASI it was 94 KB and is 1.8. Hello world, with `-O`: 43 KB, for WASI 73; rustc's have 36 and 69. What keeps it small: targets.md.
 
-Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers, those that time (bench.py, cratebench.py, layouts.py, bench/runtime/run.py) and freebsd_host.sh set `DERUST_CACHE`. A compiler in cargo's own directory needs none; one that is copied elsewhere and run by hand does.
+Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers, those that time (bench.py, cratebench.py, layouts.py, bench/runtime/run.py) and freebsd_host.sh set `DERUST_CACHE`. A compiler in cargo's own directory needs none, nor does a copy of it; one with a profile that is run by hand does.
+
+What takes the room, on an arm64 Mac: `libstd` is 304 MB long and 221 MB on disk, the rest are holes. MB on disk [M]: IR of the bodies 65, tokens 40, text 27, where tokens came from 26, tables of lines for backtraces and debuggers 22,
+code 7, names 6, fns 4, all other tables 24. No part of it is empty; IR has 40 % words that are zero, tokens and their places compress to a tenth, but the file is mapped as it is.
 
 ## A newer library
 

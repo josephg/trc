@@ -36,7 +36,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3420, 'tests': 1295, 'wasm': 1278, 'cuts': 724}
+COUNTS = {'rejects': 3420, 'tests': 1297, 'wasm': 1280, 'cuts': 724}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -102,7 +102,7 @@ class Tests:
 
     def directories_without_a_step(self):
         """Every directory of tests must be in a list, or be named here because a step of its own has it."""
-        own = {"bigtree", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream"}
+        own = {"bigtree", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream", "said_warnings"}
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
         # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.
@@ -142,6 +142,8 @@ class Setup:
         builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
         good = True
+        # In a new tree each cargo would make this folder and move it over that of the others.
+        os.makedirs("core/target", exist_ok=True)
         with concurrent.futures.ThreadPoolExecutor(len(builds)) as pool:
             for (name, _), (done, seconds) in zip(builds, pool.map(lambda b: self.timed(b[1]), builds)):
                 failed = done.returncode != 0 or "warning: unused" in done.stdout

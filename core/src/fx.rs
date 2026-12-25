@@ -7224,11 +7224,15 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let (m, scope, notes, pends) = (self.mark(), self.undo.len(), self.pn.len(), self.pends());
         let (lent, old) = (self.lent.len(), (self.bind_base, self.tagc, self.div, self.arm, self.lnt.take()));
-        let mut q = self.p;
+        let (mut q, mut first, mut named) = (self.p, true, false);
         while self.partly(e.ty()) {
             if g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q = crate::collect::inner(g, q).0; }
             q = g.present(q, end, |q| g.skip_arm(q, end));
             if q >= end { break; }
+            // The first is read next anyway, and most others only name what is there, as in `Err(e)`: that tells nothing, and to read them twice costs time.
+            let (z, begins) = (g.skip_alts(q), std::mem::take(&mut first));
+            if begins { named = z == q + 1; }
+            if begins || !named && !self.arm_tells(q, z) { q = g.skip_arm(q, end); continue; }
             (self.p, self.bind_base, self.arm, self.d.top) = (q, scope, true, true);
             let fail = self.label();
             self.pattern(e, 0, fail);
@@ -7242,6 +7246,25 @@ impl<'g> Fx<'g> {
             q = g.skip_arm(q, end);
         }
         (self.bind_base, self.tagc, self.div, self.arm, self.lnt) = old;
+    }
+    /// May the pattern at `q..end`, not of the first arm, say more than which variant it is and what the parts of that are called?
+    fn arm_tells(&self, mut q: u32, end: u32) -> bool {
+        let g = self.g;
+        let mut inside = false;
+        while q < end {
+            let t = g.tok(q);
+            let plain = match t & 63 {
+                k::IDENT => !inside || g.patsym.raw_get(t >> 6) & 1 == 0 && !matches!(g.tok(q + 1) & 63, k::PATH | k::LP | k::LC | k::BANG),
+                k::PATH => !inside,
+                k::LP | k::LC => !inside && g.tok(q - 1) & 63 == k::IDENT && { inside = true; true },
+                k::RP | k::RC => { inside = false; true }
+                k::KW => matches!(t >> 6, s::REF | s::MUT | s::UNDERSCORE) || !inside && matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER),
+                _ => matches!(t, k::OR | k::COMMA | k::DOT2 | k::COLON),
+            };
+            if !plain { return true; }
+            q += 1;
+        }
+        false
     }
     /// Is it known that `t` is neither `()` nor `!`?
     #[inline]

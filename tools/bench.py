@@ -17,12 +17,14 @@ def label(c): # the last telling part of the path, and the kind of build: binari
     kind='pgo' if c.endswith('-pgo') else 'plain'
     l=([p for p in c.split('/') if p not in ('core','baseline','target','release','derust','derust-pgo')] or [c])[-1]
     return l if kind in l else f'{l} ({kind})'
-out=os.path.join(tempfile.gettempdir(),'bench.out')
+out=os.path.join(tempfile.gettempdir(),'bench_out')
 def with_library(c):
     """Options for the library, if the compiler knows them. Its images are made here, before anything is timed."""
     empty=out+'.rs'
     with open(empty,'w') as f: f.write('fn main() {}\n')
-    if subprocess.run([c,'--std','real',empty,'-o',out],capture_output=True).returncode==0: return ['--std','real']
+    done=subprocess.run([c,'--std','real',empty,'-o',out],capture_output=True,text=True)
+    if done.returncode==0: return ['--std','real']
+    if '--std' not in done.stderr: sys.exit(f'{label(c)}: does not compile an empty program: {done.stderr[:300]}')
     print(f'{label(c)}: does not know `--std real`, takes its own library')
     return []
 options={c:with_library(c) for c in a[0].split(',')}

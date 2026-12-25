@@ -5,7 +5,8 @@
     tools/macspace.py --go         removes it
     tools/macspace.py --hours 48   only what was neither changed nor read for so long (default: 12, or 5 if less than 40 GB are free)
 
-It looks only into the worktrees of agents, the trees of batches, and the folder "scratch" of target/batch/local.json.
+It looks only into the worktrees of agents, the trees of batches, and the folder "scratch" of target/batch/local.json;
+and into the user's cache of derust, where images go that nobody has used for two hours.
 Only two things are removed, which are made again when they are needed: folders with cargo's CACHEDIR.TAG,
 and images of the library (derust-std-.., derust-core-..). Sources, results and everything else stay.
 """
@@ -20,6 +21,8 @@ import tidy
 CARGO_TAG = "CACHEDIR.TAG"
 SHOWN = 12
 PLENTY = 40 << 30
+USERS_CACHE = os.path.expanduser("~/Library/Caches/derust")
+CACHE_HOURS = 2
 
 
 def places():
@@ -54,16 +57,27 @@ def size_and_last_use(path):
     return sum(s.st_blocks * 512 for s in found), max(max(s.st_mtime, s.st_atime) for s in found)
 
 
-def old_builds(hours):
+def images_in(cache):
+    names = os.listdir(cache) if os.path.isdir(cache) else []
+    return [os.path.join(cache, name) for name in names if tidy.IMAGE.fullmatch(name)]
+
+
+def unused(paths, hours):
+    """Those of `paths` that were neither changed nor read for so long, with their sizes."""
     limit = time.time() - hours * 3600
+    for path in paths:
+        try:
+            size, used = size_and_last_use(path)
+        except OSError:  # somebody is at work in it
+            continue
+        if used < limit and not os.path.islink(path):
+            yield size, path
+
+
+def old_builds(hours):
     for top in places():
-        for path in builds_below(top):
-            try:
-                size, used = size_and_last_use(path)
-            except OSError:  # somebody is at work in it
-                continue
-            if used < limit and not os.path.islink(path):
-                yield size, path
+        yield from unused(builds_below(top), hours)
+    yield from unused(images_in(USERS_CACHE), CACHE_HOURS)
 
 
 def main():
