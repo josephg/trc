@@ -121,7 +121,8 @@ impl Facts {
     pub fn node(&mut self, i: usize, q: u32) { self.at.truncate(i); self.at.resize(i, 0); self.at.push(q); }
     pub fn dead_pattern(&mut self, q: u32) { self.idle.push(q); }
     /// What is at `q` leaves. The arguments of a macro are looked at where they are written.
-    pub fn leaves(&mut self, g: &G, q: u32) { self.gone.extend(g.given(q)); }
+    /// What a procedural macro makes itself has the place of its name, a token that is another one and says nothing about what is around.
+    pub fn leaves(&mut self, g: &G, q: u32) { self.gone.extend(g.given(q).filter(|p| g.tok(*p) == g.tok(q))); }
     pub fn unreached(&mut self, q: u32) { self.dead.push(q); }
     /// The body is done, however often it was read.
     fn done(&mut self, g: &G) {
@@ -294,6 +295,8 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
 pub fn angles(g: &G, q: u32) -> u32 { guard(|| g.skip_angles(q)).unwrap_or(q + 1) }
 /// Is there one of the pairs at `q` that an expansion begins with, see `X::begin`? They are no tokens.
 fn context(g: &G, q: u32) -> bool { q >= X0 && g.tok(q + 1) & 63 == 63 }
+/// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out all of it?
+pub fn hollow(g: &G, q: u32) -> bool { g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && guard(|| crate::collect::hollow(g, q)).unwrap_or(false) }
 /// If the attributes at `q` cut out what is behind them: where that ends. Not only in bodies.
 pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
     let e = guard(|| crate::collect::cut_out(g, q, end)).ok()??;
@@ -344,6 +347,7 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
             while up.len() > 1 && up.last().unwrap().1 <= q { up.pop(); }
             match t & 63 {
                 k::GAP => { q += t >> 6; continue; }
+                k::LC if hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LP | k::LB | k::LC => { let e = close(g, q); up.push((q, e)); }
                 k::MACID if t >> 6 == s::MACRO_RULES && g.tok(q + 1) == k::BANG => { q = close(g, crate::collect::call_group(g, q)) + 1; continue; }
                 k::HASH if g.tok(q + 1) & 63 == k::LB => {
@@ -751,6 +755,7 @@ impl Text {
                     q = c + 1;
                     continue;
                 }
+                k::LC if hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LP | k::LB | k::LC => {
                     if t & 63 == k::LP { self.parens(q, me); }
                     let what = if t & 63 != k::LC { In::Else } else if me == In::Enum { In::Fields } else { std::mem::replace(&mut next, In::Else) };
