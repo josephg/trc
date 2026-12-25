@@ -445,7 +445,7 @@ pub struct G {
     /// Bounds on the parameters of associated types in impls: impl, item.
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
     /// Bounds written with `for<'a>`.
-    pub binders: Mutex<Vec<Bound>>, /** see cond.rs */ pub cmarks: Mutex<Vec<(u32, bool, Bound)>>, /** What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since when, or that; where. */ /** The attributes about lints: name and end. */ pub lintat: Mutex<Vec<(u32, u32)>>, pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
+    pub binders: Mutex<Vec<Bound>>, /** see cond.rs */ pub cmarks: Mutex<Vec<(u32, bool, Bound)>>, /** What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since when, or that; where. */ /** The attributes about lints: name and end. */ pub lintat: Mutex<Vec<(u32, u32)>>, /** The names of macros in `#[doc = name!()]`. */ pub docmacs: Mutex<Vec<u32>>, pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
     /// Bounds on types without parameters, see `Fx::closed_bounds`.
     pub flats: Mutex<Vec<(u32, Bound)>>,
     /// With `--test`; then: the attributes `test` (0), `ignore` (1) and `should_panic` (2), and where they are.
@@ -2001,6 +2001,21 @@ impl G {
     /// Does one of these bounds say that `t` is `Sized`?
     #[cold]
     pub fn asks_size(&self, t: Ty, l: &[Bound]) -> bool { l.iter().any(|b| b.tr & BIND == 0 && self.ends_in(self.bself(b), t) && (b.tr == self.lang[La::TSIZED as usize] || self.self_sized(b.tr))) }
+    /// The same for the associated type `t`, also by what is above the traits in `l`, or do they say which type it is?
+    #[cold]
+    pub fn proj_size(&self, t: Ty, l: &[Bound]) -> bool {
+        let Tk::Proj(it, _) = self.tys[t as usize] else { return false };
+        let mut l = l.to_vec();
+        self.supers(&mut l);
+        // `trait A: Deref<Target: Sized>`
+        for i in 0..l.len() {
+            let Bound { tr, args } = l[i];
+            if tr & BIND != 0 { continue; }
+            let x = self.traits[tr as usize];
+            l.extend(self.bounds.slice((x.b0 + x.ns) as usize, (x.na - x.ns) as usize).iter().map(|s| Bound { tr: s.tr, args: self.subst(s.args, self.trargs(tr, &args)) }));
+        }
+        self.asks_size(t, &l) || l.iter().any(|b| b.tr == BIND | it)
+    }
     /// Must what implements `tr` be `Sized`?
     pub fn self_sized(&self, tr: u32) -> bool { let t = &self.traits[tr as usize]; tr <= CLONE || t.sized || self.bounds.slice(t.b0 as usize, t.ns as usize).iter().any(|b| b.tr & BIND == 0 && self.self_sized(b.tr)) }
     /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
@@ -2615,6 +2630,47 @@ impl G {
             }
         }
         false
+    }
+    /// Trait `tr` comes to module `m` through globs. Is it only by its name, which another trait has there because its glob is the first?
+    #[inline(never)]
+    pub fn outrun(&self, m: u32, tr: u32) -> bool {
+        let one = self.globs[self.modules[m as usize].globs as usize - 1];
+        // Mostly there is one: `use super::*`.
+        if one.next == 0 && dk(one.target) == d::MOD && self.names.get(di(one.target) as u32, SCOPE | tr).ty != 0 { return false; }
+        let r = self.first_glob(m, self.traits[tr as usize].name);
+        dk(r) == d::TRAIT && r != mkdef(d::TRAIT, tr) && !self.renamed_glob(m, tr, &mut vec![])
+    }
+    /// The globs of module `m`, in the order written.
+    fn globs_of(&self, m: u32) -> Vec<Def> {
+        let (mut l, mut gl) = (vec![], self.modules[m as usize].globs);
+        while gl != 0 { let gb = self.globs[gl as usize - 1]; gl = gb.next; l.push(gb.target); }
+        l.reverse();
+        l
+    }
+    /// The trait `sym` of those that module `m` has only from globs: the first of them counts, if all are defined where the globs point, or if there is but one.
+    /// 0 if that is not known: names that such a module imports itself arrive before these, in the order of the steps in which rustc resolves imports.
+    fn first_glob(&self, m: u32, sym: u32) -> Def {
+        let (mut first, mut late, mut from) = (0, true, vec![]);
+        for x in self.globs_of(m) {
+            let t = di(x) as u32;
+            if dk(x) != d::MOD { if self.names.get(TYOWN | t, sym).val != 0 { return 0; } continue; }
+            let (r, v) = self.lookup_vis(t, sym, 0, m);
+            if r == 0 || !self.is_visible(v, m) { continue; }
+            if dk(r) != d::TRAIT { return 0; }
+            if first == 0 { first = r; }
+            // All names of another crate are known from the start.
+            late &= t < *self.root || self.traits[di(r)].module == t;
+            from.push(t);
+        }
+        if from.len() > 1 && !late { return 0; }
+        if from.len() == 1 && from[0] >= *self.root && self.names.get(from[0], sym).ty == 0 { return self.first_glob(from[0], sym); }
+        first
+    }
+    /// Does trait `tr` come through the globs of module `m` under another name than its own?
+    fn renamed_glob(&self, m: u32, tr: u32, seen: &mut Vec<u32>) -> bool {
+        if seen.contains(&m) || self.modules[m as usize].globs == 0 { return false; }
+        seen.push(m);
+        self.globs_of(m).into_iter().any(|x| dk(x) == d::MOD && (self.names.get(di(x) as u32, SCOPE | tr).val != 0 || self.renamed_glob(di(x) as u32, tr, seen)))
     }
     /// What `sym` is in module `m`, and where that is visible, seen from module `from`: a name that arrives in several ways counts as visible if one of them is.
     pub fn lookup_vis(&self, m: u32, sym: u32, ns: usize, from: u32) -> (Def, u32) {
