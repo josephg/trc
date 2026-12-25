@@ -146,9 +146,7 @@ def make_tree(root, rng):
     far = [f"far{i}" for i in range(rng.randint(3, 7))]
     near = [f"near{i}" for i in range(rng.randint(2, 6))]
     version, path = (lambda n: '"1.0.0"'), (lambda n: f'{{ path = "../{n}" }}')
-    for i, name in enumerate(far):
-        library(root / "vendor" / name, name, some(rng, far[:i], version))
-        write(root / "vendor" / name / ".cargo-checksum.json", '{"files":{}}')
+    make_vendor(root, {name: some(rng, far[:i], version) for i, name in enumerate(far)})
     for i, name in enumerate(near):
         library(root / name, name, some(rng, far, version) + some(rng, near[:i], path))
     write(root / "macros/Cargo.toml", manifest("macros", [], "[lib]\nproc-macro = true\n"))
@@ -160,9 +158,20 @@ def make_tree(root, rng):
         text = MAIN.replace("CALLS", calls(n for n, _ in needs) + " + macros::seven!() + MADE")
         write(root / name / "src/main.rs", text.replace("USES", 'include!(concat!(env!("OUT_DIR"), "/made.rs"));'))
         write(root / name / "build.rs", BUILD_SCRIPT)
-    members = ", ".join(f'"{n}"' for n in near + ["macros"] + programs)
-    write(root / "Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = [{members}]\nexclude = ["vendor"]\n')
+    write_workspace(root, near + ["macros"] + programs)
+
+
+def make_vendor(root, crates):
+    """The crates of others, with what each needs, where cargo finds them in place of crates.io."""
+    for name, needs in crates.items():
+        library(root / "vendor" / name, name, needs)
+        write(root / "vendor" / name / ".cargo-checksum.json", '{"files":{}}')
     write(root / ".cargo/config.toml", '[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "vendor"\n')
+
+
+def write_workspace(root, names):
+    members = ", ".join(f'"{n}"' for n in names)
+    write(root / "Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = [{members}]\nexclude = ["vendor"]\n')
 
 
 # ---- edits: each takes the text of a file and gives another, or None if there is no place for it ----
@@ -306,6 +315,34 @@ def difference(after, clean):
     return None
 
 
+def joined(state):
+    """The images of joined crates and when they were made."""
+    return {p: p.stat().st_mtime_ns for p in state.rglob("derust-set-*.img")}
+
+
+def order(compiler, place):
+    """After an edit in a library of the workspace only that one may be joined again, not the crates of others that it does not need. What is wrong, or None."""
+    root, rng = place / "ws", random.Random(0)
+    far = [f"far{i}" for i in range(8)]
+    make_vendor(root, {n: [] for n in far})
+    library(root / "near", "near", [(far[0], '"1.0.0"')])
+    write(root / "app/Cargo.toml", manifest("app", [(n, '"1.0.0"') for n in far] + [("near", '{ path = "../near" }')]))
+    write(root / "app/src/main.rs", MAIN.replace("USES", "").replace("CALLS", calls(far + ["near"])))
+    write_workspace(root, ["near", "app"])
+    builder = Builder(compiler, Tree(root, rng), place, rng)
+    first = builder.cargo("build")
+    before = joined(builder.state)
+    path = root / "near/src/part.rs"
+    path.write_text(body(rng, path.read_text()))
+    second = builder.cargo("build")
+    if not (first[0] and second[0]):
+        return "the workspace for the order does not compile\n" + "\n".join(first[1] | second[1])[:2000]
+    again = [p.name for p, t in joined(builder.state).items() if before.get(p) != t]
+    if not before or len(again) > 1:
+        return f"after an edit in one library {len(again)} crates are joined again, and {len(before)} were at first"
+    return None
+
+
 def run_tree(options, seed, place):
     """The number of steps with a difference, and of those that were errors in both."""
     rng = random.Random(seed)
@@ -353,6 +390,12 @@ def main():
     rustversion.ask_by_number()
     bad = errors = 0
     trees = 1 if options.tree else options.trees
+    if not options.tree:
+        place = pathlib.Path(tempfile.mkdtemp(prefix="rebuild-")).resolve()
+        wrong = order(os.path.abspath(options.compiler), place)
+        shutil.rmtree(place)
+        if wrong:
+            sys.exit(f"BAD rebuild: {wrong}")
     for seed in range(options.seed, options.seed + trees):
         place = pathlib.Path(tempfile.mkdtemp(prefix="rebuild-")).resolve()
         b, e = run_tree(options, seed, place)

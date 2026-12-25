@@ -214,7 +214,7 @@ fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
 fn bottom(l: &[Arc<Image>], all: &mut [(&Image, &Image)]) -> Arc<Image> {
     let most = l.iter().max_by_key(|m| m.count()).unwrap();
     let mut late = std::collections::HashSet::new();
-    for (m, _) in all.iter() { let c = m.krate(); if !c.outer && c.metadata != "std" || c.externs.iter().any(|e| late.contains(&e.1)) { late.insert(c.id); } }
+    for (m, _) in all.iter() { let c = m.krate(); if !c.outer || c.externs.iter().any(|e| late.contains(&e.1)) { late.insert(c.id); } }
     let is_late = |m: &Image| late.contains(&m.krate().id);
     let text = |f: &dyn Fn(&Image) -> bool| all.iter().filter(|x| f(x.0)).map(|x| x.0.size()).sum::<u64>();
     let inside: std::collections::HashSet<u64> = most.down().map(|m| m.krate().id).collect();
