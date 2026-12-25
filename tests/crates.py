@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../tools'))
 import rustversion  # rustc of the version that we follow
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
+os.environ.setdefault('DERUST_STRICT', '1')  # a crash that is caught is a crash
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))
 a, target, jobs, bless = sys.argv[1:], [], 4, False

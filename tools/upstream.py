@@ -21,6 +21,7 @@ Every program and compiler runs with limits of time and file size, in an own dir
 import argparse, collections, glob, json, multiprocessing, os, re, shutil, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import upstream_features as uf
+os.environ.setdefault('DERUST_STRICT', '1') # a crash that is caught is a crash
 os.environ['RUSTC_BOOTSTRAP'] = '1' # as compiletest does
 os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

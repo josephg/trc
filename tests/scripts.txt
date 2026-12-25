@@ -23,3 +23,4 @@ quick polonius python3 tests/polonius.py {cc}
 quick link-threads python3 tests/threads.py {cc}
 quick private-types-g {cc} -g --edition 2021 tests/run_gaps/private_types_seen.rs -o /dev/null
 quick warnings python3 tests/saidwarn.py {cc}
+quick ends-at-first python3 tests/ends_at_first.py

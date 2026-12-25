@@ -200,9 +200,11 @@ def run_step(setup, step):
     """(name, passed, seconds, output)"""
     name, command, environment = step
     started = time.time()
+    file = os.path.abspath(f"target/crashes-{name}")
     try:
-        done = setup.shell(command, **environment)
-        passed, output = done.returncode == 0, done.stdout
+        done = setup.shell(command, **{"DERUST_STRICT": file, **environment})
+        crashed = check.crashes(file)
+        passed, output = done.returncode == 0 and not crashed, crashed + done.stdout
     except subprocess.TimeoutExpired:
         passed, output = False, f"no end after {STEP_SECONDS} s"
     return name, passed, time.time() - started, output

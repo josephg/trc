@@ -48,6 +48,7 @@ cd "$root/$1" || exit 1
 mkdir -p target "$root/target/tmp"
 [ -e target/bench ] || ln -s "$root/target/bench" target/bench
 touch core/src/main.rs
+echo $$ > target/check.pid
 export RUSTUP_AUTO_INSTALL=0
 export CARGO_HOME=$root/target/cargo-home
 export TMPDIR=$root/target/tmp
@@ -452,7 +453,7 @@ def check(args):
 def start_check_script(batch):
     """Copies the sources to HOST and starts tools/check.sh there, without waiting for it."""
     tree = batch.tree
-    directory = f"target/check/next{batch.number}"
+    directory = check_directory(batch)
     run("bash", "-c", ". tools/host.sh; host=$1; put_locks", "batch", HOST, cwd=tree)
     on_host('mkdir -p "$HOME/src/derust/$1"', directory)
     sources = ["core", "tools", "tests", "docs"]
@@ -463,6 +464,16 @@ def start_check_script(batch):
     process.stdin.write(REMOTE_CHECK)
     process.stdin.close()
     return process
+
+
+def stop_check(batch):
+    """After `check` was stopped here: stops what it has started on HOST, and makes the tree clean. tests/ui ends by itself in a minute or two."""
+    on_host('cd "$HOME/src/derust/$1" && python3 tools/together.py --stop "$(cat target/check.pid)" .', check_directory(batch))
+    git("checkout", "--", "tests/upstream", cwd=batch.tree)
+
+
+def check_directory(batch):
+    return f"target/check/next{batch.number}"
 
 
 def keep_new_baselines(batch):
