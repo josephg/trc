@@ -145,7 +145,7 @@ fn test_named(g: &G) {
 #[cold]
 fn named(g: &G) -> bool {
     use lex::{k, kw, s};
-    for c in g.files.cuts.iter() {
+    for c in g.files.own() {
         let l = g.toks_at(c.base, c.base + c.n);
         for w in l.windows(3) { if w[0] == kw(s::EXTERN) && w[1] == kw(s::CRATE) && w[2] & 63 == k::IDENT && g.krate(*g.root, w[2] >> 6) == 0 { realstd::want(g.name(w[2] >> 6)); } }
     }
@@ -164,7 +164,7 @@ fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     if names.is_empty() { return false; }
     let mut open: Vec<(u32, &String)> = names.into_iter().map(|n| (g.sym_of(n, false) << 6 | lex::k::IDENT, n)).collect();
     let mut look = |a: u32, b: u32| for t in g.toks_at(a, b) { if let Some(i) = open.iter().position(|x| x.0 == *t) { open.swap_remove(i); } };
-    for c in g.files.cuts.iter().filter(|c| c.base >= krate.tok) { look(c.base, c.base + c.n); }
+    for c in g.files.own().iter().filter(|c| c.base >= krate.tok) { look(c.base, c.base + c.n); }
     look(krate.xtok, (g.mac.xnext.0.load(Relaxed) as u32).max(krate.xtok));
     *SPARE.lock().unwrap() = open.into_iter().map(|x| x.1.clone()).collect();
     !SPARE.lock().unwrap().is_empty()

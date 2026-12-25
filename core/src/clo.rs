@@ -1175,12 +1175,12 @@ impl Fx<'_> {
             let k0 = items.len();
             for u in us { self.merge_use(&mut items, k0, u.it, &nodes); }
             for u in us { let k = items[k0..].iter().position(|i| self.covers(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
-            let whole = us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE) || twins.contains(&v);
+            let whole = us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE);
             if asks && !whole {
                 let parts: Vec<Part> = items[k0..].iter().map(|i| Part { ty: self.norm(i.at.ty, true), off: i.at.off as u64, mode: if i.val { MOVE_ } else { i.mode } }).collect();
                 if items[k0..].iter().all(|i| !i.val || nodes[i.at.node as usize].par == NONE) { notes.changes |= self.capture_changes(self.vars[v as usize].ty(), &parts, mv); }
             }
-            if whole || old {
+            if whole || old || twins.contains(&v) {
                 // An access that no single part serves: all of the variable.
                 items.truncate(k0);
                 let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;

@@ -3828,7 +3828,14 @@ impl<'g> Fx<'g> {
         let mut from = self.sh(e.ty());
         // A literal: nothing else can tell its type.
         if let (S(r), true) = (e.v(), from & LOCAL != 0 && matches!(self.lk_any(from), Lt::IntVar)) { if self.lit(r).is_some_and(|v| v as i32 as i64 == v) { self.unify(from, t::I32); from = t::I32; } }
-        if want != NONE && !self.is_var(want) && alone { self.hinted += 1; self.unify(ty, want); return self.cast(e, ty); }
+        if want != NONE && !self.is_var(want) && alone {
+            self.hinted += 1;
+            self.unify(ty, want);
+            // `*mut T` for a `*mut [u8]`: which of the pointers with a length it is comes later.
+            let to = self.sh(want);
+            let open = mods(to) != 0 && self.is_var(self.der(to).1) && mods(from) != 0 && self.der(from).0 >= CPTR && self.cls(from) == Cls::Fat;
+            return if open { self.late_cast(e, ty) } else { self.cast(e, ty) };
+        }
         // A thin raw pointer may become another one, or a number.
         let raw = mods(from) != 0 && self.der(from).0 >= CPTR && !self.is_open_ptr(from) && self.cls(from) == Cls::Scalar;
         let fat = mods(from) != 0 && self.der(from).0 >= CPTR && self.cls(from) == Cls::Fat;
@@ -3933,7 +3940,7 @@ impl<'g> Fx<'g> {
             let m = if DR { self.due() } else { 0 };
             if DR { if let M(p, o) = r.v() { self.part(lty, p, o); } }
             let end = std::mem::replace(&mut self.p, p0); let e = self.binary1::<DR>(1, NONE, ND); self.p = end;
-            if e.ty() & LOCAL != 0 { let t = self.sh(e.ty()); if self.is_var(t) { self.unify(t, lty); } }
+            if e.ty() & LOCAL != 0 { let t = self.sh(e.ty()); if t & LOCAL != 0 { self.unify(t, lty); } }
             if DR { self.land(m); path = self.path_at(e); }
             e
         };
@@ -4714,8 +4721,9 @@ impl<'g> Fx<'g> {
     /// it is followed: `map.get(&key)` with a `key: &K`, if `K: Borrow<Q>` holds for one type only. Were they asked?
     #[cold]
     #[inline(never)]
-    fn arg_ref(&mut self, f: usize, gv: u32, pt: Ty) -> bool {
+    fn arg_ref(&mut self, f: usize, gv: u32, pt: Ty, h: usize) -> bool {
         let e = self.expr(pt, ND);
+        if self.hints.len() != h { self.leads_to(pt, e.ty(), h); }
         let t = self.sh(e.ty());
         let to = if mods(t) != 0 && self.der(t).0 <= MUTREF { let i = self.der(t).1; self.sh(i) } else { t::NEVER };
         let asks = !self.is_var(to) && to != t::NEVER && (mods(to) != 0 && self.der(to).0 <= MUTREF || mods(to) == 0 && self.adt_of(to).is_some() && self.has_lang(La::DEREF, to));
@@ -4891,7 +4899,7 @@ impl<'g> Fx<'g> {
             if fun.np != 0 { pt = self.inst(pt, gv); }
             // An argument that has an expected type is made that, whatever the bounds say.
             if early && self.hint(pt, h) == NONE { self.rewatch(); self.poll(false); }
-            if fun.nb != 0 && !obliged && pt & LOCAL != 0 && mods(pt) != 0 && self.is_var(self.der(pt).1) { obliged = self.arg_ref(f, gv, pt); early |= obliged; } else { if self.tl_on && fun.nb != 0 { self.tl.callee = Some((f as u32, gv)); } self.arg(pt, h); }
+            if fun.nb != 0 && !obliged && pt & LOCAL != 0 && mods(pt) != 0 && self.is_var(self.der(pt).1) { obliged = self.arg_ref(f, gv, pt, h); early |= obliged; } else { if self.tl_on && fun.nb != 0 { self.tl.callee = Some((f as u32, gv)); } self.arg(pt, h); }
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
         if self.t() == k::HASH { self.elem(); }
@@ -6688,6 +6696,7 @@ impl<'g> Fx<'g> {
         // Not `&&` and what binds less.
         let e = match if self.refs(pat, self.p) { self.held_all(k::LC) } else { None } { Some(e) => e, _ => self.binary(3, NONE, ND) };
         if self.tl_on { self.tl_val(e); self.tl_scrut(e.ty(), eq + 1, false); self.tl.fails(self.p); }
+        self.d.temps = self.due();
         let e = self.scrut(e);
         self.d.scr = self.due();
         self.d.tail = u32::MAX;
@@ -6783,18 +6792,22 @@ impl<'g> Fx<'g> {
         // Whether it diverges, once that is settled: if a condition does before any branch does not, or else all branches.
         let mut div = None;
         let mut ifs = 0;
+        let mut rescoped = false;
         loop {
             let at = self.p;
             self.p += 1;
             let mark = self.undo.len();
             let live = !self.dead;
+            let due = self.due();
             let f = self.cond();
             if self.tl_on { self.tl.forks(trail::K::If, self.p); }
             if std::mem::take(&mut self.div) { div = div.or(Some(true)); }
             let scr = self.d.scr;
+            let first = base == usize::MAX;
             base = base.min(scr);
             self.d.ext = ext;
             let has_else = { let q = self.p + (self.t() >> 6) + 1; self.t() & 63 == k::LC && self.g.tok(q) == kw(s::ELSE) };
+            if self.lnt.is_some() && !rescoped && (has_else || !first) && self.g.tok(at + 1) == kw(s::LET) { rescoped = self.rescopes(at + 1, due); }
             let (w, d) = if has_else { self.mw(&m) } else { (t::UNIT, ND) };
             self.next_branch(&m, at);
             let e = self.body(w, d);

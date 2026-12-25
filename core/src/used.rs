@@ -1,6 +1,6 @@
 //! The lint `unused_imports`, from the tokens of the program: only read if something asks for it, see lint.rs.
 //! An import is used if its name occurs where it can be seen, or a name that a trait gives. So one may be missed whose name also means
-//! something else, but none is reported that is used. Nothing is said of `*` and of what others can see.
+//! something else, but none is reported that is used. Nothing is said of what others can see, and of `*` only if there is nothing to import.
 use crate::{glob::*, lex::{k, kw, s}, lint::{close, regions}};
 use std::collections::{HashMap, HashSet};
 
@@ -32,7 +32,29 @@ struct Scan<'a> {
 }
 
 /// The first place in each `use`, and the message.
-pub fn unused(g: &G) -> Vec<(u32, String)> { let s = scan(g); s.imports.iter().filter_map(|i| s.report(i)).collect() }
+pub fn unused(g: &G) -> Vec<(u32, String)> {
+    let s = scan(g);
+    s.imports.iter().filter_map(|i| s.report(i)).chain(nothing(g)).collect()
+}
+/// Each `use m::*` of a module that has nothing to be seen from there.
+fn nothing(g: &G) -> Vec<(u32, String)> {
+    let modules = |m: u32| {
+        let mut next = g.modules[m as usize].globs;
+        std::iter::from_fn(move || { if next == 0 { return None; } let x = g.globs[next as usize - 1]; next = x.next; Some(x.target) })
+    };
+    // Where the `*` is told of, the module with the `use`, and the one that it names.
+    let mut l: Vec<(u32, u32, u32)> = vec![];
+    for im in (0..g.imports.len()).map(|i| &g.imports[i]).filter(|im| im.flags & GLOB != 0 && g.mine(im.tok)) {
+        let target = modules(im.module).find(|x| dk(*x) == d::MOD && g.modules[di(*x)].name == im.sym).map(|x| di(x) as u32);
+        if let Some(m) = target.filter(|m| g.own(g.modules[*m as usize].tok) && g.modules[*m as usize].globs == 0) { l.push((im.tok, im.module, m)); }
+    }
+    if l.is_empty() { return vec![]; }
+    g.names.each(|e| {
+        let m = (e.key >> 32) as u32;
+        l.retain(|x| x.2 != m || !(e.ty != 0 && g.sees(e.tvis, x.1) || e.val != 0 && g.sees(e.vvis, x.1)));
+    });
+    l.into_iter().map(|x| (x.0, format!("unused import: `{}::*`", g.name(g.modules[x.2 as usize].name)))).collect()
+}
 /// Imports of what their names mean without them.
 pub fn redundant(g: &G) -> Vec<(u32, String)> {
     let s = scan(g);

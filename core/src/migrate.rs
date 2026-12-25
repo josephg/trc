@@ -1,5 +1,6 @@
 //! The lint `rust_2021_incompatible_closure_captures`: before edition 2021 a closure captures all of each variable, since then only the parts that it uses.
 //! That may change when the rest is dropped, and whether the closure is `Send`, `Clone` and so on. See `compute_2229_migrations` of rustc.
+//! Also `if_let_rescope`.
 use super::{clo::{MOVE_, WRITE}, *};
 
 /// What changes for a closure, as bits.
@@ -70,5 +71,14 @@ impl Fx<'_> {
     pub(super) fn tell_changes(&self, tk: u32, changes: u8) {
         let what = match changes { DROPS => "drop order", TRAITS => "which traits the closure implements", _ => "drop order and which traits the closure implements" };
         self.g.lint.note(tk, crate::lint::l::rust_2021_incompatible_closure_captures, format!("changes to closure capture in Rust 2021 will affect {what}"));
+    }
+    /// The lint `if_let_rescope`: since 2024 the temporaries of the condition with the `let` at `q` are dropped before the `else`. `due`: how much was due before it.
+    #[cold]
+    pub(super) fn rescopes(&self, q: u32, due: usize) -> bool {
+        let g = self.g;
+        if !g.lint.wants(crate::lint::l::if_let_rescope) || self.y24(q) { return false; }
+        let matters = self.d.temporaries(due).any(|t| { let t = self.norm(t, false); self.conc(t) && !g.hasj(t) && self.drop_matters(t) });
+        if matters { g.lint.note(q, crate::lint::l::if_let_rescope, "`if let` assigns a shorter lifetime since Edition 2024".into()); }
+        matters
     }
 }
