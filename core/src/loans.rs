@@ -67,6 +67,11 @@ pub struct Look {
     tail: Vec<u32>,
     /// Per root whether something in it is borrowed.
     own: Vec<bool>,
+    /// The roots that these three have something for: the rest of them is as it should be at the start.
+    used: Vec<u32>,
+    /// The variables that the graph names, and per root whether it is one of them. A body with many closures has as many graphs, which must not all go through all of its places.
+    here: Vec<u32>,
+    is_here: Vec<bool>,
     accesses: Vec<Access>,
     borrows: Vec<Borrow>,
     loops: Vec<(u32, u32)>,
@@ -271,19 +276,20 @@ impl Maker<'_, '_> {
         k.accesses.clear();
         k.ends.clear();
         k.loops.clear();
-        k.list.clear();
-        k.list.resize(self.nodes.len(), NONE);
-        k.tail.clear();
-        k.tail.resize(self.nodes.len(), NONE);
-        for b in &k.borrows { k.list[self.root(b.of) as usize] = NONE - 1; }
+        for r in k.used.drain(..) { (k.list[r as usize], k.tail[r as usize], k.own[r as usize]) = (NONE, NONE, false); }
+        if k.list.len() < self.nodes.len() {
+            k.list.resize(self.nodes.len(), NONE);
+            k.tail.resize(self.nodes.len(), NONE);
+            k.own.resize(self.nodes.len(), false);
+        }
+        for b in &k.borrows {
+            let r = self.root(b.of);
+            if !std::mem::replace(&mut k.own[r as usize], true) { k.list[r as usize] = NONE - 1; k.used.push(r); }
+        }
         if let Some(gr) = gr { gr.back(&mut k.loops); }
         let mut open = vec![];
         // Those whose change has not begun, and the next borrow.
         let (mut wait, mut next): (Vec<usize>, usize) = (vec![], 0);
-        let list = std::mem::take(&mut k.list);
-        k.own.clear();
-        k.own.extend(list.iter().map(|x| *x != NONE));
-        k.list = list;
         let own = std::mem::take(&mut k.own);
         self.walk(l, gr, |r| own[r as usize], |me, i, s| match s {
             Step::Loop => { open.push(k.loops.len()); k.loops.push((i, NONE)) }
@@ -414,23 +420,25 @@ impl Maker<'_, '_> {
     fn trees(&mut self, l: &[Ev], gr: Option<&Graph>, k: &mut Look) {
         let n = self.nodes.len();
         let id = gr.map_or(0, |g| g.id);
-        k.up.clear();
-        k.up.extend(0..2 * n as u32);
+        self.named_here(l, gr, k);
+        let here = std::mem::take(&mut k.here);
+        for v in [&mut k.up, &mut k.first, &mut k.last] { if v.len() < 2 * n { v.resize(2 * n, NONE); } }
+        if k.dropped.len() < 2 * n { k.dropped.resize(2 * n, (0, NONE)); }
+        for r in &here { for r in [*r, *r + n as u32] { let i = r as usize; (k.up[i], k.first[i], k.last[i], k.dropped[i]) = (r, NONE, 0, (0, NONE)); } }
         k.ways.clear();
         let mut always = NONE;
         let mut forever = |k: &mut Look, r: u32| for r in [r, r + n as u32] { if always == NONE { always = r } else { k.tie(always, r) } };
-        for i in 0..self.fx.tl.params.len() { let n = self.fx.tl.params[i].1; if self.living(n) { forever(k, self.root(n)); } }
-        if id != 0 {
-            for x in &self.fx.tl.asked { if x.0 == id { forever(k, self.root(x.1)); } }
-            for (i, x) in self.nodes.iter().enumerate() { if x.par == NONE && x.own != id { forever(k, i as u32); } }
+        if id == 0 {
+            for i in 0..self.fx.tl.params.len() { let n = self.fx.tl.params[i].1; if self.living(n) { forever(k, self.root(n)); } }
+        } else {
+            for r in &here { if self.nodes[*r as usize].own != id { forever(k, *r); } }
+            // They are in the order of the closures.
+            let asked = &self.fx.tl.asked;
+            for x in asked[asked.partition_point(|x| x.0 < id)..].iter().take_while(|x| x.0 == id) { let r = self.root(x.1); if here.contains(&r) { forever(k, r); } }
         }
         k.caught.clear();
         if let Some(gr) = gr { k.caught.extend(gr.sts.iter().filter(|x| x.clo).map(|x| x.node)); }
         k.out.clear();
-        k.first.clear();
-        k.first.resize(2 * n, NONE);
-        k.last.clear();
-        k.last.resize(2 * n, 0);
         if let Some(gr) = gr {
             for x in &gr.sts { if x.what == Do::Note { self.links(k, &l[x.node as usize]); } }
             self.walk(l, Some(gr), |_| true, |me, i, s| {
@@ -455,15 +463,14 @@ impl Maker<'_, '_> {
             }
         }
         for i in 1..k.ways.len() { let (a, b) = (k.ways[i - 1], k.ways[i]); if a == (b.1, b.0) { k.tie(a.0, a.1); } }
-        k.first.copy_within(..n, n);
-        k.last.copy_within(..n, n);
-        for i in 0..2 * n as u32 {
-            if k.first[i as usize] == NONE { continue; }
-            let t = k.find(i) as usize;
-            (k.first[t], k.last[t]) = (k.first[t].min(k.first[i as usize]), k.last[t].max(k.last[i as usize]));
+        for r in &here { let r = *r as usize; (k.first[r + n], k.last[r + n]) = (k.first[r], k.last[r]); }
+        for r in &here {
+            if k.first[*r as usize] == NONE { continue; }
+            for i in [*r, *r + n as u32] {
+                let t = k.find(i) as usize;
+                (k.first[t], k.last[t]) = (k.first[t].min(k.first[i as usize]), k.last[t].max(k.last[i as usize]));
+            }
         }
-        k.dropped.clear();
-        k.dropped.resize(2 * n, (0, NONE));
         if gr.is_none() { self.dropped(k); }
         for n in std::mem::take(&mut k.out) { let t = k.find(n) as usize; k.last[t] = ALWAYS; }
         if always != NONE { let t = k.find(always) as usize; (k.first[t], k.last[t]) = (0, ALWAYS); }
@@ -477,6 +484,22 @@ impl Maker<'_, '_> {
         }
         k.ways.truncate(i);
         k.pass_on();
+        k.here = here;
+    }
+    /// Which variables the graph names, or all if there is none.
+    fn named_here(&self, l: &[Ev], gr: Option<&Graph>, k: &mut Look) {
+        k.here.clear();
+        let Some(gr) = gr else { return k.here.extend(0..self.nodes.len() as u32) };
+        if k.is_here.len() < self.nodes.len() { k.is_here.resize(self.nodes.len(), false); }
+        let Look { here, is_here, .. } = k;
+        let mut name = |n: u32| {
+            if n == NONE { return; }
+            let r = self.root(n);
+            if !std::mem::replace(&mut is_here[r as usize], true) { here.push(r); }
+        };
+        for x in &gr.sts { if x.what == Do::Note { self.names(&l[x.node as usize], &mut name); } else { name(x.node); } }
+        // `Look::out` has what is not covariant too, but no other variables.
+        for r in here.iter() { is_here[*r as usize] = false; }
     }
     /// The node of the pointer that is at the place `n`: its own one if that is a whole variable.
     fn outer(&self, n: u32) -> u32 { let r = self.root(n); if n == r && self.pointer(self.ty(n)) { r + self.nodes.len() as u32 } else { r } }
