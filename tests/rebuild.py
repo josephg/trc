@@ -28,8 +28,8 @@ import rustversion
 
 SECONDS = 120
 RUNS = [["build"], ["build"], ["check"], ["check", "build"], ["build", "check"], ["test"], ["check", "test", "build"]]
-# After an error the rest is compiled too, so that all errors are seen in every order.
-COMMANDS = {"build": ["build", "--keep-going"], "check": ["check", "--keep-going"], "test": ["test", "--no-run", "--no-fail-fast"]}
+# After an error the rest is compiled too, so that all errors are seen in every order. `cargo test` cannot do that; this makes the same programs.
+COMMANDS = {"build": ["build", "--keep-going"], "check": ["check", "--keep-going"], "test": ["build", "--tests", "--keep-going"]}
 INTEGERS = ["u16", "u32", "u64", "i64", "usize"]
 
 # ---- workspaces of our own ----
