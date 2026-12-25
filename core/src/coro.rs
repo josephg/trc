@@ -423,7 +423,9 @@ impl Fx<'_> {
             _ => t::USIZE,
         }; } }
         let regs = sum(nl, yields.iter().map(|y| &inn[label(&b, b.insts[*y].a) as usize]));
-        for &i in &regs.list { field[i] = n + 1 + tys.len() as u32; let t = b.locals[i].ty; tys.push(if b.locals[i].flags & DFLAG != 0 { t::BOOL } else if t == NONE { kept[i] } else { t }); }
+        // A pointer that may be fat by instance is in memory in the second reading of the body: its field has the same place in both.
+        let open: Vec<bool> = b.locals.iter().enumerate().map(|(i, l)| inreg(&b, i) && self.may_fat(l.ty)).collect();
+        for &i in &regs.list { if open[i] { continue; } field[i] = n + 1 + tys.len() as u32; let t = b.locals[i].ty; tys.push(if b.locals[i].flags & DFLAG != 0 { t::BOOL } else if t == NONE { kept[i] } else { t }); }
         // In memory. Where a local is first mentioned, it is made. An address may be in a register, or in a reference.
         let mut first = vec![usize::MAX; nl];
         let mut away = vec![false; nl];
@@ -479,7 +481,7 @@ impl Fx<'_> {
         // Where the scope of each ends. One that begins and ends between two `.await`s is in no field.
         let end: Vec<usize> = { let mut e = vec![len; nl]; for &(l, p) in &self.coro.ends { let e = &mut e[l as usize]; *e = if *e == len { p as usize } else { (*e).max(p as usize) }; } e };
         let over = |l: usize| yields.partition_point(|y| *y < first[l]) == yields.partition_point(|y| *y < end[l]);
-        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && !second(&b, i) && (away[i] && first[i] < last && !over(i) || has(&mems.one, i)) {
+        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && !second(&b, i) && (away[i] && first[i] < last && !over(i) || has(&mems.one, i)) || open[i] && has(&regs.one, i) {
             field[i] = n + 1 + tys.len() as u32;
             if b.locals[i].flags & PAIR != 0 { field[i + 1] = field[i]; }
             tys.push(if b.locals[i].flags & PAIR != 0 { two } else if b.locals[i].ty == NONE { t::USIZE } else { b.locals[i].ty });
@@ -492,7 +494,7 @@ impl Fx<'_> {
             // What may be pointed to is also needed from where it is made to where it ends.
             let (from, to) = if !inreg(&b, i) && away[i] { let at = |p: usize| yields.partition_point(|y| *y < p); (at(first[i]), at(end[i])) } else { (0, 0) };
             let k = match to.saturating_sub(from) { 0 => l.first[i], 1 if l.first[i] == NONE || l.first[i] == from as u32 => from as u32, _ => NONE };
-            if k != NONE && !has(&l.two, i) { only[(field[i] - n - 1) as usize] = k; if !inreg(&b, i) { some.push(i); } }
+            if k != NONE && !has(&l.two, i) { only[(field[i] - n - 1) as usize] = k; if !inreg(&b, i) || open[i] { some.push(i); } }
         } }
         let w = some.len().div_ceil(64);
         let mut meet: Vec<Bits> = vec![vec![0; w]; some.len()];

@@ -1008,7 +1008,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) { if let S(r) | F(r, _) = v { self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r); } }
     /// Is it a pointer that has a length or a vtable in some instances of this body?
-    fn may_fat(&self, t: Ty) -> bool { t != NONE && mods(t) != 0 && mods(t) >> 3 == 0 && t & BASE >= t::PARAM0 && self.may_open(t & BASE) }
+    pub(super) fn may_fat(&self, t: Ty) -> bool { t != NONE && mods(t) != 0 && mods(t) >> 3 == 0 && t & BASE >= t::PARAM0 && self.may_open(t & BASE) }
     fn is_raw(&self, t: Ty) -> bool { let t = self.sh(t); mods(t) != 0 && self.der(t).0 > MUTREF }
     /// `e` is a raw pointer that is followed, or a reference that `transmute` makes another of: what it points to, maybe as another type, is no place in a variable that is captured. That is only what its address was taken of.
     #[cold]

@@ -485,10 +485,12 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                 if ins.f & CLOF == 0 { w } else {
                                     let x = g.clos[(ins.f & !CLOF) as usize];
                                     let (y, kept) = g.wide_clo(fun, x.nth, &mut fx);
-                                    let y = g.clos[y as usize];
+                                    let (yc, y) = (y, g.clos[y as usize]);
                                     // Callers know the first closure: the second must have the same captures.
                                     let caps = |c: &Clo| { let l = g.tuple_of(ins.args); g.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| { let l = g.layout(g.subst(*t, l)); (l.size, l.lg) }).collect::<Vec<_>>() };
-                                    if x.kind != y.kind || caps(&x) != caps(&y) { fail(x.tok, "unsupported: this closure with a type that has no size"); }
+                                    // Fields that share their room, too.
+                                    let whole = |c: u32| { let t = g.intern(Tk::Closure(c, ins.args)); let l = g.layout(t); (l.size, l.lg, (0..g.clos[c as usize].ncaps).map(|i| g.field_off(t, i)).collect::<Vec<_>>()) };
+                                    if x.kind != y.kind || caps(&x) != caps(&y) || x.at != y.at && whole(ins.f & !CLOF) != whole(yc) { fail(x.tok, "unsupported: this closure with a type that has no size"); }
                                     kept
                                 }
                             } else { b };
