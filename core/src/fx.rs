@@ -13,7 +13,7 @@ mod coro;
 #[path = "object.rs"]
 pub mod object;
 #[path = "drops.rs"]
-mod drops;
+pub mod drops;
 #[path = "assign.rs"]
 mod assign;
 #[path = "fxmac.rs"]
@@ -47,6 +47,8 @@ pub mod cond;
 mod ops;
 #[path = "slots.rs"]
 pub mod slots;
+#[path = "tails.rs"]
+mod tails;
 #[path = "trail.rs"]
 pub mod trail;
 #[path = "graph.rs"]
@@ -5848,10 +5850,11 @@ impl<'g> Fx<'g> {
     fn ret1(&mut self, e: E) {
         let rt = self.ret;
         if self.incl { return self.clo_ret(e); }
-        if self.gret != NOREF { let (d, p) = (self.rdst, self.gret); self.put(d, e); self.exit_to(0); self.u(d.p); self.u(p); self.raw(op::RETG, 0, rt, d.p, p); }
-        else if self.rdst.p != NOREF { let d = self.rdst; self.put(d, e); self.exit_to(0); self.raw(op::RET, 0, 0, NOREF, NOREF); } else {
+        if self.gret != NOREF { let (d, p) = (self.rdst, self.gret); self.put(d, e); if self.far() && self.to_far(Inst { op: op::RETG, uses: 0, x: 0, ty: rt, a: d.p, b: p }) { self.ghost = false; return; } self.exit_to(0); self.u(d.p); self.u(p); self.raw(op::RETG, 0, rt, d.p, p); }
+        else if self.rdst.p != NOREF { let d = self.rdst; self.put(d, e); if self.far() && self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: 0, a: NOREF, b: NOREF }) { self.ghost = false; return; } self.exit_to(0); self.raw(op::RET, 0, 0, NOREF, NOREF); } else {
             let e = self.rv(e);
-            let (a, b) = match e.v() { S(a) => (a, NOREF), F(a, b) => (a, b), _ => (NOREF, NOREF) };
+            let (mut a, mut b) = match e.v() { S(a) => (a, NOREF), F(a, b) => (a, b), _ => (NOREF, NOREF) };
+            if self.far() { (a, b) = self.far_gives(rt, matches!(e.v(), F(..)), a, b); if self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: 0, a, b }) { self.ghost = false; return; } }
             if rk(a) == TMP && self.b.insts[ri(a)].uses == 0 && self.b.insts[ri(a)].x == 0 { self.b.insts[ri(a)].x = HARG; }
             self.exit_to(0);
             if a != NOREF { self.u(a); } if b != NOREF { self.u(b); }
@@ -8193,6 +8196,7 @@ impl<'g> Fx<'g> {
     pub fn store_init(&mut self, ty: Ty) { let v = self.cinit; self.put(Dst { p: mk(ADDR, 0), off: 0 }, E::new(ty, v)); }
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
+        self.far_ends();
         self.b.ltres.clear();
         if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() || self.hides || !self.reps.is_empty() || !self.anys.is_empty() { self.drain(); }
         if !self.lt.is_empty() {
@@ -8208,7 +8212,7 @@ impl<'g> Fx<'g> {
         for &(ty, v, tk) in &self.lits { let t = self.norm(ty, true); if is_int(t) { self.fits(t, v, tk); } }
         if !self.chk.is_empty() { self.check_matches(); }
         if !self.odds.is_empty() { self.settle_odds(0); }
-        if self.dr { self.elab(); }
+        if self.dr { self.elab(); self.share_ends(); }
         if !self.later.is_empty() { self.check_later(); }
         if !self.trans.is_empty() { self.check_trans(); }
         if !self.simds.is_empty() { self.check_simds(); }
