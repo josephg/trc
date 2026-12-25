@@ -55,14 +55,15 @@ struct Rule { a: u32, b: u32, lint: u8, lvl: u8 }
 #[derive(Clone, Default)]
 pub struct Said { pub levels: Vec<(u8, String)>, /** `--cap-lints` */ pub cap: u8, /** `--warnings`: tell also what rustc tells without being asked. */ pub all: bool }
 #[derive(Default)]
-pub struct Lints { lib: bool, /** See advice.rs. */ pub deprecated: std::sync::OnceLock<Vec<(u32, u32, u32)>>, /** Is anything looked for? */ pub on: bool, /** Was something found in an expansion? Then they are kept from there on, for its place and its level. */ hold: AtomicBool, /** What: a bit per lint. */ want: u128, /** These only warn, whatever is said of them. */ forced: u128, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, facts: Mutex<Facts> }
+pub struct Lints { lib: bool, /** See advice.rs. */ pub deprecated: std::sync::OnceLock<Vec<(u32, u32, u32)>>, /** Is anything looked for? */ pub on: bool, /** Has the text been searched for levels? */ looked: bool, /** Was something found in an expansion? Then they are kept from there on, for its place and its level. */ hold: AtomicBool, /** What: a bit per lint. */ want: u128, /** These only warn, whatever is said of them. */ forced: u128, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, facts: Mutex<Facts> }
 /// Those of words.rs.
 const WORDS: &[u8] = &[l::unused_macro_rules, l::missing_abi, l::missing_unsafe_on_extern, l::unsafe_attr_outside_unsafe, l::unused_lifetimes, l::single_use_lifetimes, l::keyword_idents_2018, l::keyword_idents_2024, l::absolute_paths_not_starting_with_crate, l::unused_attributes, l::unused_macros, l::unused_import_braces, l::non_ascii_idents, l::break_with_label_and_loop, l::ambiguous_negative_literals, l::drop_bounds, l::dyn_drop, l::meta_variable_misuse, l::invalid_doc_attributes];
 /// Has an attribute with a level been read, 1, and has one been read in a body before anything was looked for, 2?
 static SEEN: AtomicU8 = AtomicU8::new(0);
 pub fn seen() { SEEN.fetch_or(1, Relaxed); }
 /// One that nobody had seen before the bodies: all begins again.
-pub fn late(g: &G) -> bool { !g.lint.on && SEEN.load(Relaxed) & 1 != 0 && SEEN.fetch_or(2, Relaxed) & 2 == 0 }
+/// Not if `start` has looked at them all, nor if none of them asks for a lint that there is, as with `--cap-lints=allow` and `#![deny(clippy::all)]`.
+pub fn late(g: &'static G) -> bool { !g.lint.on && !g.lint.looked && SEEN.load(Relaxed) & 1 != 0 && SEEN.fetch_or(2, Relaxed) & 2 == 0 && levels(g, false).iter().any(|r| r.lvl.min(g.lint.cap) >= WARN) }
 
 /// What the command line says.
 pub static SAID: std::sync::OnceLock<Said> = std::sync::OnceLock::new();
@@ -267,6 +268,7 @@ pub fn start(g: &'static G, lib: bool) {
     }
     if !said.levels.iter().any(|x| x.0 >= WARN) && SEEN.load(Relaxed) == 0 && !said.all { return; }
     if said.all { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { lint.want |= 1u128 << i; } } }
+    lint.looked = true;
     let l = levels(g, false);
     for r in &l { lint.wanted(r.lint, r.lvl); }
     lint.rules = Mutex::new(l);

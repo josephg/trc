@@ -1,5 +1,5 @@
 //! `dyn A + Send`: the type, what is known of it, and vtables. See docs/design/dyn.md.
-//! The type is `Tk::Dyn(shape, types)`. The shape says which trait, which of its associated types are given and which auto traits are there; `types` is a
+//! The type is `Tk::Dyn(shape, types, _)`. The shape says which trait, which of its associated types are given and which auto traits are there; `types` is a
 //! tuple of the trait's arguments behind `Self` and then the associated types.
 use super::*;
 
@@ -34,7 +34,7 @@ impl G {
     pub fn on_self(&self, me: Ty, l: &[Ty]) -> Ty { if l.is_empty() { me } else { self.intern_tuple(&[&[me], l].concat()) } }
     /// The trait of `dyn` type `t`, about `me`.
     pub fn dyn_ref(&self, t: Ty, me: Ty) -> Option<Bound> {
-        let Tk::Dyn(d, l) = self.tys[t as usize] else { unreachable!() };
+        let Tk::Dyn(d, l, _) = self.tys[t as usize] else { unreachable!() };
         let (tr, items, _) = self.shape(d);
         if tr == NONE { return None; }
         let l = self.tuple_of(l);
@@ -47,7 +47,7 @@ impl G {
         if p != 0 { return unsafe { *(p as *const &'static [Bound]) }; }
         if DEPTH.get() > 16 { DEPTH.set(0); fail(0, "unsupported: a supertrait whose arguments depend on an associated type of the object"); }
         DEPTH.set(DEPTH.get() + 1);
-        let Tk::Dyn(d, l) = self.tys[t as usize] else { unreachable!() };
+        let Tk::Dyn(d, l, _) = self.tys[t as usize] else { unreachable!() };
         let (_, items, autos) = self.shape(d);
         let mut out: Vec<Bound> = self.dyn_ref(t, t).into_iter().collect();
         self.supers(&mut out);
@@ -82,7 +82,7 @@ impl G {
     }
     /// What stands for all types of one trait, where inherent impls are looked up.
     #[cold]
-    pub fn dyn_owner(&self, d: u32) -> Ty { let d = self.mkshape(self.shape(d).0, &[], &[]); self.intern(Tk::Dyn(d, t::UNIT)) }
+    pub fn dyn_owner(&self, d: u32) -> Ty { let d = self.mkshape(self.shape(d).0, &[], &[]); self.intern(Tk::Dyn(d, t::UNIT, 0)) }
     /// `tok`: where the text has a type of shape `d`.
     fn see_shape(&self, d: u32, tok: u32) {
         let mut l = self.dynuse.lock().unwrap();
@@ -222,7 +222,7 @@ impl G {
     /// The types that `t` is made of.
     pub fn parts_of(&self, t: Ty) -> Vec<Ty> {
         match self.tys[t as usize] {
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Closure(_, e) | Tk::Proj(_, e) | Tk::Dyn(_, e) => vec![e],
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Closure(_, e) | Tk::Proj(_, e) | Tk::Dyn(_, e, _) => vec![e],
             Tk::App(_, s, n) | Tk::Tuple(s, n) => self.tylist.slice(s as usize, n as usize).to_vec(),
             _ => vec![],
         }
@@ -274,7 +274,7 @@ impl G {
     /// Do the associated types of an object, for which `args: tr` holds, satisfy the bounds that the trait has for them?
     #[cold]
     pub fn dyn_types(&self, tr: u32, args: Ty, depth: u32) -> bool {
-        let Tk::Dyn(d, _) = self.tys[self.trargs(tr, &args)[0] as usize] else { unreachable!() };
+        let Tk::Dyn(d, _, _) = self.tys[self.trargs(tr, &args)[0] as usize] else { unreachable!() };
         self.dyn_asks(tr, d).all(|b| self.holds(b.tr, self.subst(b.args, self.trargs(tr, &args)), depth + 1))
     }
     /// Is fn `f` of a trait, with these arguments of the fn, one of an object?
@@ -428,7 +428,7 @@ impl G {
     }
     /// The name of `dyn` type `t`.
     pub fn dyn_name(&self, t: Ty) -> String {
-        let Tk::Dyn(d, l) = self.tys[t as usize] else { unreachable!() };
+        let Tk::Dyn(d, l, _) = self.tys[t as usize] else { unreachable!() };
         let (tr, items, autos) = self.shape(d);
         let l = self.tuple_of(l);
         let mut p = vec![];
@@ -462,7 +462,7 @@ impl Fx<'_> {
         if t & 63 != k::IDENT || g.traits[tr as usize].np as usize != self.tq.len() + 1 || g.names.get(TROWN | tr, t >> 6).val != 0 || g.edition_of(start) >= "2021" { return None; }
         let l = std::mem::take(&mut self.tq);
         let l = self.tuple(&l);
-        Some(self.mkdyn(g.mkshape(tr, &[], &[]), l))
+        Some(self.mkdyn(g.mkshape(tr, &[], &[]), l, 0))
     }
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
@@ -473,8 +473,10 @@ impl Fx<'_> {
         if self.t() == kw(s::DYN) { self.p += 1; }
         let (binds, sized, relaxes) = (std::mem::take(&mut self.binds), self.sized, std::mem::take(&mut self.relaxes));
         let mut l = vec![];
+        self.binder(true);
         // `!` stands for `Self`, which has no name here.
         self.bound_list(t::NEVER, &mut l);
+        let mark = self.binder_end();
         if l.iter().any(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].spec == 3) { self.expand_aliases(&mut l, start); }
         if std::mem::replace(&mut self.relaxes, relaxes) { fail(start, "`?Trait` is not permitted in trait object types"); }
         (self.binds, self.sized) = (binds, sized);
@@ -495,13 +497,13 @@ impl Fx<'_> {
         let d = g.mkshape(me.map_or(NONE, |b| b.tr), &items.iter().map(|x| x.0).collect::<Vec<_>>(), &autos);
         g.see_shape(d, start);
         let l = self.tuple(&l);
-        self.mkdyn(d, l)
+        self.mkdyn(d, l, mark)
     }
-    pub(super) fn mkdyn(&mut self, d: u32, l: Ty) -> Ty { let l = self.norm(l, false); if l & LOCAL == 0 { self.intern(Tk::Dyn(d, l)) } else { self.newlt(Lt::Dyn(d, l)) } }
+    pub(super) fn mkdyn(&mut self, d: u32, l: Ty, m: Ty) -> Ty { let l = self.norm(l, false); if l & LOCAL == 0 { self.intern(Tk::Dyn(d, l, m)) } else { self.newlt(Lt::Dyn(d, l, m)) } }
     /// The trait of `dyn` type `t`, about `me`, and behind it what is asked of its associated types and its auto traits.
     fn dyn_parts(&mut self, t: Ty, me: Ty) -> Vec<Bound> {
         let g = self.g;
-        let Lt::Dyn(d, l) = self.lk(t) else { unreachable!() };
+        let Lt::Dyn(d, l, _) = self.lk(t) else { unreachable!() };
         let (tr, items, autos) = g.shape(d);
         let l = self.elems(l);
         let mut out = vec![];
@@ -545,7 +547,7 @@ impl Fx<'_> {
         let me = self.trself(tr, args);
         let me = self.sh(me);
         if !self.dynamic(me) { return; }
-        let Lt::Dyn(d, _) = self.lk(me) else { unreachable!() };
+        let Lt::Dyn(d, _, _) = self.lk(me) else { unreachable!() };
         if self.proofs.contains(&(tr, args)) { fail(tk, format!("overflow evaluating the requirement `{}`", g.brname(tr, self.norm(args, false)))); }
         self.proofs.push((tr, args));
         let l = if g.traits[tr as usize].np == 1 { vec![args] } else { self.elems(args) };
@@ -558,7 +560,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn of_object(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         let g = self.g;
-        let Lt::Dyn(d, _) = self.lk(x) else { unreachable!() };
+        let Lt::Dyn(d, _, _) = self.lk(x) else { unreachable!() };
         let tr = g.shape(d).0;
         if tr == NONE { return false; }
         let mut l = vec![Bound { tr, args: self.identity(tr) }];
@@ -584,8 +586,8 @@ impl Fx<'_> {
     pub(super) fn to_dyn(&mut self, e: E, w: Ty, o: Ty, f: Ty) -> Option<E> {
         let g = self.g;
         let tk = self.p.saturating_sub(1);
-        if let Lt::Dyn(d2, l2) = if mods(f) == 0 { self.lk(f) } else { Lt::Var } {
-            let Lt::Dyn(d1, l1) = self.lk(o) else { unreachable!() };
+        if let Lt::Dyn(d2, l2, _) = if mods(f) == 0 { self.lk(f) } else { Lt::Var } {
+            let Lt::Dyn(d1, l1, _) = self.lk(o) else { unreachable!() };
             if d1 == d2 { return self.unify(l1, l2).then(|| e.typed(w)); }
             let ((t1, ..), (_, _, a2)) = (g.shape(d1), g.shape(d2));
             self.know_dyn(f);
@@ -686,7 +688,7 @@ impl Fx<'_> {
         if self.is_var(a) || self.is_var(b) { return e.typed(to); }
         let len = |s: &Self, t: Ty| t == t::STR || mods(t) == 0 && matches!(s.lk(t), Lt::Slice(_));
         let ok = if self.dynamic(a) && self.dynamic(b) {
-            let (Lt::Dyn(d1, l1), Lt::Dyn(d2, l2)) = (self.lk(a), self.lk(b)) else { unreachable!() };
+            let (Lt::Dyn(d1, l1, _), Lt::Dyn(d2, l2, _)) = (self.lk(a), self.lk(b)) else { unreachable!() };
             let ((t1, i1, a1), (t2, i2, a2)) = (g.shape(d1), g.shape(d2));
             t1 == t2 && (t1 == NONE || i1 == i2 && self.unify(l1, l2) && { let me = self.dyn_parts(a, a)[0]; a2.iter().all(|x| a1.contains(x) || self.sup_args(me, *x).is_some()) })
         } else { len(self, a) && len(self, b) || !self.dynamic(a) && !self.dynamic(b) && !len(self, a) && !len(self, b) && self.unify(a, b) };
@@ -791,7 +793,7 @@ impl Fx<'_> {
             let (w, f) = (self.sh(w), self.sh(f));
             if self.by_unsize(f, w) { return true; }
             if self.dynamic(w) && self.is_var(f) && !self.diverges(f) { self.guess_dyn(f); return false; }
-            if self.dynamic(w) { return self.diverges(f) || w != f && !self.is_var(f) && !matches!((self.lk_any(w), self.lk_any(f)), (Lt::Dyn(x, _), Lt::Dyn(y, _)) if x == y); }
+            if self.dynamic(w) { return self.diverges(f) || w != f && !self.is_var(f) && !matches!((self.lk_any(w), self.lk_any(f)), (Lt::Dyn(x, _, _), Lt::Dyn(y, _, _)) if x == y); }
             return mods(w) == 0 && mods(f) == 0 && (matches!((self.lk(w), self.lk(f)), (Lt::Slice(_), Lt::Array(..))) || matches!((self.lk(w), self.lk(f)), (Lt::App(x, ..), Lt::App(y, ..)) if x == y && self.g.adts[x as usize].tail != t::UNIT) && self.shrinks(w, f));
         }
         if mods(w) | mods(f) != 0 { return false; }
@@ -888,7 +890,7 @@ impl Fx<'_> {
         }
         if g.is_c(u) {
             // Its arguments and result are as C has them.
-            let (ptr, m) = match g.tys[u as usize] { Tk::FnPtr(l) => (true, g.ptr_sig(l).2 as usize), Tk::FnDef(f, _) => (false, g.fn_marks(&g.fns[f as usize])), _ => unreachable!() };
+            let (ptr, m) = match g.tys[u as usize] { Tk::FnPtr(l, _) => (true, g.ptr_sig(l).2 as usize), Tk::FnDef(f, _) => (false, g.fn_marks(&g.fns[f as usize])), _ => unreachable!() };
             if g.win_abi(m) { fail(0, format!("unsupported: a call of an {}fn", abi_text(m as u8))); }
             if ptr { let e = self.rv(at); self.push_arg(e); }
             self.pass_args(&l[1..], &pls[1..]);
@@ -1095,7 +1097,7 @@ impl Fx<'_> {
             let c = self.bin(op::NE, t::USIZE, f, z);
             self.br(false, c, end);
             let l = self.tuple(&[t::USIZE, t::UNIT]);
-            let ty = self.mkfnptr(l);
+            let ty = self.mkfnptr(l, 0);
             let base = self.args.len();
             self.push_arg(E::new(ty, S(f))); self.push_arg(E::new(t::USIZE, S(p)));
             self.b.gcalls.push((FPTR, self.b.gargs.len() as u32, 1)); self.b.gargs.push(ty);

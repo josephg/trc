@@ -33,7 +33,7 @@ impl Fx<'_> {
         let args: &[Ty] = match g.tys[t as usize] {
             Tk::Param(_) | Tk::Slice(_) | Tk::Dyn(..) => return Err(No::Generic),
             Tk::Proj(it, _) => return Err(if g.opaque(it) { No::Unsure } else { No::Generic }),
-            Tk::FnPtr(_) => return Ok(Known { size: g.pw as u64, align: g.pw }),
+            Tk::FnPtr(_, _) => return Ok(Known { size: g.pw as u64, align: g.pw }),
             Tk::FnDef(..) => return Ok(Known { size: 0, align: 1 }),
             Tk::Array(e, n) => return self.array_skel(e, n, deep),
             Tk::App(_, a, n) => g.tylist.slice(a as usize, n as usize),

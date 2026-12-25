@@ -62,7 +62,7 @@ fn pointers(g: &G, t: Ty) -> Option<String> {
     match g.tys[b as usize] {
         Tk::Ptr(e) | Tk::Slice(e) | Tk::Array(e, _) => pointers(g, e),
         Tk::Tuple(a, n) | Tk::App(_, a, n) => any(a, n),
-        Tk::FnPtr(l) if g.ptr_sig(l).2 & 1 != 0 => { let mut c = Types { g, own: true, seen: vec![] }; let r = c.of(b); c.name(r, b) }
+        Tk::FnPtr(l, _) if g.ptr_sig(l).2 & 1 != 0 => { let mut c = Types { g, own: true, seen: vec![] }; let r = c.of(b); c.name(r, b) }
         _ => None,
     }
 }
@@ -88,7 +88,7 @@ impl Types<'_> {
             Tk::Tuple(..) | Tk::Slice(_) | Tk::Dyn(..) | Tk::Closure(..) => bad(),
             Tk::Array(e, _) => self.of(e),
             Tk::Proj(it, _) if g.opaque(it) => bad(),
-            Tk::FnPtr(l) => {
+            Tk::FnPtr(l, _) => {
                 let (p, r, m) = g.ptr_sig(l);
                 if m & 1 == 0 { return bad(); }
                 for x in p { if let Type(n) = self.of(*x) { return Type(n); } }
@@ -154,7 +154,7 @@ impl Types<'_> {
         if x & BASE & LOCAL != 0 { return true; }
         if is_ptr(x) { return g.deref(x).0 < 3; }
         match g.tys[x as usize] {
-            Tk::FnPtr(_) | Tk::Param(_) => true,
+            Tk::FnPtr(_, _) | Tk::Param(_) => true,
             Tk::Proj(it, _) => !g.opaque(it),
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
                 let args = if let Tk::App(_, s, n) = g.tys[x as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };

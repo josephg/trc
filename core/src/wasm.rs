@@ -6,14 +6,16 @@
 //! only the linker knows, which has a fixed size, so that code can be made in parallel and does not depend on who makes it.
 use crate::{cabi::{callee, classify, sig_of, By, CSig, Pass}, cg::*, glob::*, ir::*, places::pn};
 use std::sync::Mutex;
+#[path = "wasmtree.rs"]
+mod tree;
 
 /// Relocation targets beside those of `cg`: types of indirect calls, from `isigs`; `RPANIC` is one of `HELP`.
 pub const RSIG: u32 = RPANIC | 1 << 29;
-/// Fns of the runtime that generated code calls, but for the first and the last, which are ours: they panic with what is in the globals `WHAT` and `CALLER`, the last for overflow.
-pub const HELP: [&str; 8] = ["__trap", "__umul", "__smul", "__fail", "__report", "__panic", "__locate", "__over"];
-const FAIL: u32 = RPANIC | 3; const REPORT: u32 = RPANIC | 4; const QUIET: u32 = RPANIC | 5; const LOCATE: u32 = RPANIC | 6; const OVER: u32 = RPANIC | 7;
+/// Fns of the runtime that generated code calls, but for the first and the last, which are ours: they panic with what is in the globals `WHAT` and `WHERE`, the last for overflow.
+pub const HELP: [&str; 9] = ["__trap", "__umul", "__smul", "__fail", "__report", "__panic", "__locate", "__over", "__bounds"];
+const FAIL: u32 = RPANIC | 3; const REPORT: u32 = RPANIC | 4; const QUIET: u32 = RPANIC | 5; const LOCATE: u32 = RPANIC | 6; const OVER: u32 = RPANIC | 7; const BOUNDS: u32 = RPANIC | 8;
 /// Globals: the place that a fn with `track_caller` was called from; what a routine says if it panics, see `places::record`.
-pub const CALLER: u8 = 1; pub const WHAT: u8 = 2;
+pub const CALLER: u8 = 1; pub const WHAT: u8 = 2; pub const WHERE: u8 = 3;
 pub const I32: u8 = 0; const I64: u8 = 1; const F32: u8 = 2;
 /// Parameters and results of a function: result (0 none, 1 + type, 5 two i32) in 3 bits, number of parameters in 5, then 2 bits for each: its type.
 /// With more than `SMAX` parameters: `1 << 63` and a place in `MANY`, where that is for the first of them, and the types of the others.
@@ -47,7 +49,7 @@ pub fn imported(g: &G, f: u32) -> Sig {
 }
 
 // Opcodes. Those of i64 follow from those of i32 (see `Wasm::num`).
-const BLOCK: u8 = 2; const LOOP: u8 = 3; const IF: u8 = 4; const END: u8 = 0xb; const BR: u8 = 0xc; const BR_IF: u8 = 0xd; const RETURN: u8 = 0xf;
+const BLOCK: u8 = 2; const LOOP: u8 = 3; const IF: u8 = 4; const ELSE: u8 = 5; const END: u8 = 0xb; const BR: u8 = 0xc; const BR_IF: u8 = 0xd; const RETURN: u8 = 0xf;
 const DROP_: u8 = 0x1a; const GET: u8 = 0x20; const SETL: u8 = 0x21; const TEE: u8 = 0x22; const GGET: u8 = 0x23; const GSET: u8 = 0x24;
 const EQZ: u8 = 0x45; const EQ: u8 = 0x46; const LT: u8 = 0x48; const GT: u8 = 0x4a; const LE: u8 = 0x4c; const GE: u8 = 0x4e; // unsigned: + 1
 const ADD: u8 = 0x6a; const SUB: u8 = 0x6b; const MUL: u8 = 0x6c; const DIV: u8 = 0x6d; const REM: u8 = 0x6f; const AND: u8 = 0x71; const OR: u8 = 0x72; const XOR: u8 = 0x73; const SHL: u8 = 0x74; const SHR: u8 = 0x75;
@@ -61,6 +63,10 @@ struct Tmp { k: Tk_, ty: u8, own: bool, n: u32, off: i32 }
 /// which that many more loads lead to it.
 #[derive(Clone, Copy)]
 pub struct Opd { pub r: Ref, pub ty: u8, pub load: u8, pub more: u8, pub off: i32 }
+/// In `Wasm::ctrl`: an `if` in front of its `else`. That ends at the label, but not what is in front.
+const THEN: u32 = 1 << 30;
+/// Beside the kinds of `Ref`: a place in `Wasm::early`.
+const EARLY_: u32 = 6;
 pub fn od(r: Ref, ty: u8) -> Opd { Opd { r, ty, load: 0, more: 0, off: 0 } }
 /// An address: wasm local plus offset.
 type At = (u32, i32);
@@ -76,13 +82,16 @@ pub struct Wasm {
     groups: Vec<(u32, u8)>, nloc: u32, idle: [Vec<u32>; 4], dying: Vec<(u32, u8)>,
     pub fp: u32, frame: u32, osp: u32, // where the stack was before a frame that is aligned to `al`
     al: u32, leaf: bool, cold: bool,
-    ctrl: Vec<u32>, // what is open: label, or NONE
+    ctrl: Vec<u32>, // what is open: label, or something from NONE - 2 on
     start: Vec<(u32, u32, u32)>, // (position, !end, label) of blocks and loops
     first: Vec<u32>, last: Vec<u32>, pos: Vec<u32>, evs: Vec<(u32, u32)>, top: Vec<(u32, u32, u32)>, ends: Vec<u32>,
-    ops: Vec<Opd>, fl: Vec<(Ref, i32, u8)>, setat: usize,
+    ops: Vec<Opd>, fl: Vec<(Ref, i32, u8)>, setat: usize, /** Behind a comparison | a second `EQZ`. */ condat: usize, twice: usize,
+    /// Of each label: how many jumps lead to it from before | the only one, if it has a condition | where the jump right before it goes. Of a block that becomes an `if`: its `else` ends at that label, or `NONE - 1`.
+    cnt: Vec<u8>, by: Vec<u32>, prev: Vec<u32>, ifs: Vec<u32>, rets: u32, /** In `ctrl`: the block that all returns leave, with one end of the frame behind it. */ epi: usize,
     csig: Option<crate::cabi::CFn>, // of the C fn being called
     cpar: Option<CSig>, // of the C fn being compiled
     seq: Vec<u32>, // the instructions in the order they execute, if that is not theirs
+    trees: tree::Trees, /** Operands that are on the stack early, `EARLY_` in `st`; may what is to be added to them wait? */ early: Vec<(Ref, bool, u8)>,
 }
 #[inline]
 pub fn wt(k: u8) -> u8 { (k & 3 == 3) as u8 | (k & FL) >> 3 }
@@ -93,7 +102,7 @@ fn result(g: &G, t: Ty) -> u64 { let t = g.inner(t); if t == t::NEVER || g.is_un
 impl Gen for Wasm {
     fn new(cap: usize, sure: usize) -> Self {
         Wasm { says: false, cur: 0, place: NONE, code: Code::new(cap, sure), relocs: vec![], sites: Default::default(), stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], quiet: false, fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
-            ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, csig: None, cpar: None, seq: vec![] }
+            ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, condat: 0, twice: 0, cnt: vec![], by: vec![], prev: vec![], ifs: vec![], rets: 0, epi: 0, csig: None, cpar: None, seq: vec![], trees: Default::default(), early: vec![] }
     }
     fn old(r: &crate::pre::Raw) -> Self { use crate::pre::{lent, list}; let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.fns, x.isigs) = (Code::old(r.code), lent(list(r.relocs)), crate::places::Sites::lent(r), lent(list(r.sigs)), lent(list(r.isigs))); x }
     fn raw_sigs(&self) -> (&[u8], &[u8]) { (crate::pre::bytes(&self.fns), crate::pre::bytes(&self.isigs)) }
@@ -124,6 +133,7 @@ impl Gen for Wasm {
         if self.tmp.len() < b.insts.len() { self.tmp.resize(b.insts.len() * 2, Tmp { k: Tk_::Dead, ty: 0, own: false, n: 0, off: 0 }); }
         let rt = res(g, b.ltres, b.ret);
         self.order(b);
+        let mut seq = std::mem::take(&mut self.seq); self.trees.plan(g, b, &mut seq); self.seq = seq;
         self.kinds.clear(); self.kinds.extend(b.locals.iter().map(|l| if l.ty == NONE { 0 } else { match g.layout(res(g, b.ltres, l.ty)).kind { 0 => g.pk, k => k } }));
         self.nest(g, b);
         let sig = self.homes(g, b, rt);
@@ -132,37 +142,53 @@ impl Gen for Wasm {
         if b.track && g.loud { 
             // 0 if it was called through a pointer: then it is the place of this fn.
             let l = self.new_local(I32);
-            self.op2(GGET, CALLER); self.set(l);
+            // Who calls it through a pointer does not know that it is such a fn, so it is always 0 otherwise.
+            self.op2(GGET, CALLER); self.set(l); self.cons(I32, 0); self.op2(GSET, CALLER);
             if b.def != 0 { let o = crate::places::caller(g, b.def); self.op(0x41); self.rel(ROBJ | o, 5); self.get(l); self.get(l); self.op(0x45); self.op(SELECT); self.set(l); }
             self.place = l;
         }
         self.ctrl.clear(); self.ctrl.push(NONE);
         if self.cold { self.op2(BLOCK, 0x40); self.ctrl.push(NONE); }
+        self.epi = 0;
+        let kind = parts(sig).0;
+        if self.rets > 1 && self.frame != 0 && !self.leaf && kind != TWO { self.epi = self.ctrl.len(); self.op2(BLOCK, if kind == 0 { 0x40 } else { 0x80 - kind as u8 }); self.ctrl.push(NONE - 2); }
         self.start.sort_unstable();
+        self.arms();
         let mut next = 0;
         self.open(&mut next, 0);
-        let (n, mut p) = (self.len(b), 0);
+        let (n, mut p, mut done) = (self.len(b), 0, false);
         while p < n {
             let i = self.sq(p);
             let ins = b.insts[i];
             self.cur = i as u32;
             self.flush();
+            if !self.seq.is_empty() && self.seq[p] >= tree::EARLY { self.ahead(g, b, i, (self.seq[p] >> 26 & 31) as usize); p += 1; continue; }
             match ins.op {
                 op::LABEL => {
-                    while let Some(p) = self.st.pop() { self.tmp[p as usize].k = Tk_::Dead; self.op(DROP_); }
+                    self.unpend();
                     let l = root(b, ins.a);
                     while *self.ctrl.last().unwrap() == l { self.ctrl.pop(); self.op(END); }
                     self.open(&mut next, 2 * p as u32 + 1);
                 }
-                op::JMP => { let l = root(b, ins.a); if !self.falls(b, p, l) { self.br(BR, l); } p = self.skip(b, p, &mut next); continue; }
+                op::JMP => { let l = root(b, ins.a); if self.orelse(b, p, l) { self.unpend(); self.op(ELSE); let x = self.ctrl.last_mut().unwrap(); debug_assert!(*x == l | THEN); *x = l; } else if !self.falls(b, p, l) { self.br(BR, l); } p = self.skip(b, p, &mut next); continue; }
                 op::BRT | op::BRF => {
                     let l = root(b, ins.b);
-                    if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED { let c = b.insts[ri(ins.a)]; if c.op == op::ISVAR { self.on_variant(g, b, c); if ins.op == op::BRF { self.op(EQZ); } } else { let k = self.k(g, b, c.ty); let no = ins.op == op::BRF; let nan = k & FL != 0 && c.op > op::NE; self.cmp(b, k, if no && !nan { not(c.op) } else { c.op }, c.a, c.b); if no && nan { self.op(EQZ); } } }
-                    else { self.take(b, &[od(ins.a, I32)]); if ins.op == op::BRF { self.op(EQZ); } }
-                    self.br(BR_IF, l);
+                    let no = ins.op == op::BRF;
+                    let no = if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED { let c = b.insts[ri(ins.a)]; if c.op == op::ISVAR { self.on_variant(g, b, c); no } else { let k = self.k(g, b, c.ty); let nan = k & FL != 0 && c.op > op::NE; self.cmp(b, k, if no && !nan { not(c.op) } else { c.op }, c.a, c.b); no && nan } }
+                    else { self.take(b, &[od(ins.a, I32)]); no };
+                    let els = self.ifs[l as usize];
+                    if els != NONE {
+                        self.test(!no);
+                        // What waits on the stack is out of reach inside.
+                        if !self.st.is_empty() { let c = self.local(I32); self.set(c); self.spill(0); self.get(c); self.free(c, I32); }
+                        // Its `then` ends with a jump to where the innermost block around it ends: so does the `if` with an `else`.
+                        let to = self.prev[l as usize];
+                        let els = if els == NONE - 1 && to != NONE && *self.ctrl.last().unwrap() == to && self.pos[to as usize] > p as u32 { self.ifs[l as usize] = to; to } else { els };
+                        self.op2(IF, 0x40); self.ctrl.push(if els == NONE - 1 { l } else { els | THEN });
+                    } else { self.test(no); self.br(BR_IF, l); }
                     self.loops(p); self.open(&mut next, 2 * p as u32 + 2);
                 }
-                op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.op(0); } else if self.says { self.fail(g, b, false, None); } else { self.br(BR, NONE - 1); } p = self.skip(b, p, &mut next); continue; }
+                op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.op(0); } else if self.says { self.fail(g, b, false, None); self.op(0); } else { self.br(BR, NONE - 1); } p = self.skip(b, p, &mut next); continue; }
                 op::RET | op::RETG => {
                     if ins.op == op::RETG {
                         let r = result(g, rt);
@@ -172,8 +198,9 @@ impl Gen for Wasm {
                         else if agg(g, rt) || c == By::Ref { let s = self.at(b, ins.a); let d = self.at(b, ins.b); self.copy(d, s, g.layout(rt).size); }
                         else if r != 0 { let s = self.at(b, ins.a); let k = if r == TWO { g.pk } else { self.kt(g, rt) }; self.load(k, s); if r == TWO { self.load(k, (s.0, s.1 + 4)); } }
                     } else if ins.a != NOREF { let y = result(g, rt).saturating_sub(1) as u8; if ins.b == NOREF { self.take1(b, ins.a, y); } else { self.take2(b, ins.a, ins.b, I32); } }
-                    self.leave();
-                    self.op(RETURN);
+                    let last = self.after(b, p) == n && self.st.is_empty(); done = self.after(b, p) == n;
+                    if self.epi == 0 { self.leave(); if !last || self.ctrl.len() != 1 { self.op(RETURN); } }
+                    else if !last || self.ctrl.len() != self.epi + 1 { self.opl(BR, (self.ctrl.len() - 1 - self.epi) as u32); }
                     p = self.skip(b, p, &mut next);
                     continue;
                 }
@@ -182,7 +209,7 @@ impl Gen for Wasm {
                     let (l, h) = (ins.a as usize, self.home[ins.a as usize]);
                     if h == i32::MAX { self.drop1(b, ins.b); }
                     else if h >= 0 { self.take1(b, ins.b, wt(self.kinds[l])); self.set(h as u32); }
-                    else { let k = self.kinds[l]; self.store(b, k, od(ins.b, wt(k)), (self.fp, !h)); }
+                    else { let k = self.kinds[l]; self.store(b, k, od(mk(ADDR, ins.a), I32), od(ins.b, wt(k))); }
                 }
                 op::SETVAR => {
                     let Some((o, k, v, wide)) = g.says(res(g, b.ltres, ins.ty), ins.b) else { self.drop1(b, ins.a); p += 1; continue };
@@ -214,7 +241,8 @@ impl Gen for Wasm {
             }
             p += 1;
         }
-        if !self.cold && !matches!(b.insts[self.sq(n - 1)].op, op::RET | op::RETG) { self.op(0); }
+        if (!self.cold || self.epi != 0) && !done { self.op(0); }
+        if self.epi != 0 { self.op(END); self.leave(); if self.cold { self.op(RETURN); } }
         self.end(n0, r0, sig, b.insts.len());
         (n0 as u32, self.code.n as u32)
     }
@@ -297,6 +325,8 @@ impl Gen for Wasm {
     }
 }
 fn root(b: &Ir, mut l: u32) -> u32 { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l }
+/// Of a comparison of integers, as an opcode.
+fn opposite(o: u8) -> u8 { let base = if o < 0x50 { EQ } else { EQ + 11 }; base + match o - base { i @ (0 | 1) => i ^ 1, i @ (2 | 3) => i + 6, i @ (4 | 5) => i + 2, i @ (6 | 7) => i - 2, i => i - 6 } }
 fn not(o: u8) -> u8 { match o { op::EQ => op::NE, op::NE => op::EQ, op::LT => op::GE, op::GE => op::LT, op::GT => op::LE, _ => op::GT } }
 /// Size of the header in front of a body, at most; the body is made after such a gap.
 const GAP: usize = 64;
@@ -316,7 +346,21 @@ impl Wasm {
     fn cons(&mut self, ty: u8, v: i64) { self.op(0x41 + ty); if ty >= F32 { unsafe { (self.code.p.add(self.code.n) as *mut i64).write_unaligned(v); } self.code.n += if ty == F32 { 4 } else { 8 }; return; } self.sleb(if ty == I32 { v as i32 as i64 } else { v }); }
     /// Operation `o` of i32, or that of i64.
     #[inline]
-    fn num(&mut self, o: u8, ty: u8) { self.op(if ty == I32 { o } else if o == EQZ { 0x50 } else if o < 0x50 { o + 11 } else { o + 18 }); }
+    fn num(&mut self, o: u8, ty: u8) {
+        if o < 0x50 {
+            // The opposite of a comparison is another one.
+            if (o, ty, self.condat) == (EQZ, I32, self.code.n) {
+                let last = unsafe { &mut *self.code.p.add(self.code.n - 1) };
+                if *last != EQZ && *last != 0x50 { *last = opposite(*last); return; }
+                if self.twice == self.code.n { self.code.n -= 1; (self.condat, self.twice) = (self.code.n, 0); return; }
+                if *last == EQZ { self.twice = self.code.n + 1; }
+            }
+            self.condat = self.code.n + 1;
+        }
+        self.op(if ty == I32 { o } else if o == EQZ { 0x50 } else if o < 0x50 { o + 11 } else { o + 18 });
+    }
+    /// Only whether what is on the stack is 0 matters, for a jump or an `if`; `no`: the other way round.
+    fn test(&mut self, no: bool) { if no { self.num(EQZ, I32); } if self.twice == self.code.n { self.code.n -= 2; } (self.condat, self.twice) = (0, 0); }
     pub fn get(&mut self, l: u32) {
         if self.setat == self.code.n && l < 128 && unsafe { *self.code.p.add(self.code.n - 1) } == l as u8 { unsafe { *self.code.p.add(self.code.n - 2) = TEE; } self.setat = 0; return; }
         self.opl(GET, l);
@@ -345,22 +389,25 @@ impl Wasm {
     /// Panics if what is on the stack is not 0.
     fn trap(&mut self, g: &G, b: &Ir) { self.trap_if(g, b, false, None); }
     fn trap_if(&mut self, g: &G, b: &Ir, zero: bool, x: Option<[(u32, i64); 2]>) {
-        if !self.says { return self.br(BR_IF, NONE - 1); }
+        if !self.says { self.test(false); return self.br(BR_IF, NONE - 1); }
+        self.test(false);
         self.op2(IF, 0x40); self.fail(g, b, zero, x); self.op(END);
     }
     /// The panic of the current instruction. `zero`: see `places::record`; `x`: the locals with its operands, or `NONE` and what they are.
     fn fail(&mut self, g: &G, b: &Ir, zero: bool, x: Option<[(u32, i64); 2]>) {
-        let Some(o) = crate::places::record(g, b, self.cur as usize, zero) else { self.bl(QUIET); return self.op(0); };
+        let Some(o) = crate::places::record(g, b, self.cur as usize, zero) else { return self.bl(QUIET); };
         // What is not in the message is not needed.
         let x = x.filter(|_| b.at.binary_search_by_key(&self.cur, |a| a.i).is_ok_and(|a| b.at[a].what() >= pn::INDEX));
         self.op(0x41); self.rel(ROBJ | o, 5);
         let place = self.caller(b);
-        if x.is_none() && place == NONE { self.bl(FAIL); return self.op(0); }
-        if place != NONE { self.get(place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
+        if x.is_none() && place == NONE { return self.bl(FAIL); }
         let ins = b.insts[self.cur as usize];
         let k = if ins.op == op::CHKNE { self.k(g, b, ins.ty) } else { g.pk };
+        // The shortest way for most.
+        if let (true, Some(x), I32, 0) = (place == NONE, x, wt(k), k & 4) { for x in x { if x.0 == NONE { self.cons(I32, x.1); } else { self.get(x.0); } } return self.bl(BOUNDS); }
+        if place != NONE { self.get(place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
         for i in 0..2 { match x { None => self.cons(I64, 0), Some(x) if x[i].0 == NONE => self.cons(I64, x[i].1), Some(x) => { self.get(x[i].0); if wt(k) == I32 { self.op(if k & 4 != 0 { EXT_S } else { EXT_U }); } } } }
-        self.bl(REPORT); self.op(0);
+        self.bl(REPORT);
     }
     /// Panics if `o` holds of the operands of `ins`, of kind `k`.
     fn check(&mut self, g: &G, b: &Ir, k: u8, o: u8, ins: Inst) {
@@ -381,11 +428,11 @@ impl Wasm {
         if what { self.op(0x41); self.rel(ROBJ | o, 5); self.op2(GSET, WHAT); }
         let place = self.caller(b);
         if place != NONE { self.get(place); } else { self.op(0x41); self.rel(ROBJ | o, 5); }
-        self.op2(GSET, CALLER);
+        self.op2(GSET, if what { WHERE } else { CALLER });
     }
-    fn br(&mut self, o: u8, l: u32) { let i = if l == NONE - 1 || self.pos[l as usize] == NONE { 1 } else { self.ctrl.iter().rposition(|x| *x == l).expect("target of a jump is open") }; let d = self.ctrl.len() - 1 - i; self.opl(o, d as u32); }
+    fn br(&mut self, o: u8, l: u32) { let i = if l == NONE - 1 || self.pos[l as usize] == NONE { 1 } else { self.ctrl.iter().rposition(|x| *x & !THEN == l).expect("target of a jump is open") }; let d = self.ctrl.len() - 1 - i; self.opl(o, d as u32); }
     // ---- functions
-    fn begin(&mut self) -> usize { let n = self.code.n; self.code.n += GAP; self.groups.clear(); for l in &mut self.idle { l.clear(); } self.dying.clear(); self.st.clear(); self.setat = 0; n }
+    fn begin(&mut self) -> usize { let n = self.code.n; self.code.n += GAP; self.groups.clear(); for l in &mut self.idle { l.clear(); } self.dying.clear(); self.st.clear(); self.early.clear(); (self.setat, self.condat, self.twice) = (0, 0, 0); n }
     /// Completes the function that `begin` began at `n0`: header, and moves the body up to it.
     fn end(&mut self, n0: usize, r0: usize, sig: Sig, insts: usize) {
         if self.cold { self.op(END); self.bl(RPANIC); self.op(0); }
@@ -423,7 +470,7 @@ impl Wasm {
     }
     fn len(&self, b: &Ir) -> usize { if self.seq.is_empty() { b.insts.len() } else { self.seq.len() } }
     #[inline]
-    fn sq(&self, p: usize) -> usize { if self.seq.is_empty() { p } else { self.seq[p] as usize } }
+    fn sq(&self, p: usize) -> usize { if self.seq.is_empty() { p } else { (self.seq[p] & tree::INST) as usize } }
     /// Is label `l` what comes after `p`?
     fn falls(&self, b: &Ir, p: usize, l: u32) -> bool { p + 1 < self.len(b) && { let x = b.insts[self.sq(p + 1)]; x.op == op::LABEL && root(b, x.a) == l } }
     /// The next label.
@@ -435,9 +482,11 @@ impl Wasm {
         self.start.clear(); self.evs.clear(); self.top.clear(); self.cold = false;
         let nl = b.labels.len();
         self.first.clear(); self.first.resize(nl, NONE); self.last.clear(); self.last.resize(nl, 0); self.pos.clear(); self.pos.resize(nl, NONE);
-        self.ends.clear();
+        self.cnt.clear(); self.cnt.resize(nl, 0); self.by.clear(); self.by.resize(nl, NONE); self.prev.clear(); self.prev.resize(nl, NONE); self.ifs.clear(); self.ifs.resize(nl, NONE);
+        self.ends.clear(); self.rets = 0;
+        let mut before = (0, NONE);
         let (n, mut p, mut bb) = (self.len(b), 0, 0u32);
-        let jump = |s: &mut Self, l: u32, p: usize, bb: u32| { let l = root(b, l) as usize; if s.pos[l] != NONE { s.last[l] = p as u32 + 1; } else if s.first[l] == NONE { s.first[l] = bb; } s.evs.push((p as u32, l as u32)); };
+        let jump = |s: &mut Self, l: u32, p: usize, bb: u32| { let l = root(b, l) as usize; if s.pos[l] != NONE { s.last[l] = p as u32 + 1; } else { if s.first[l] == NONE { s.first[l] = bb; } s.cnt[l] = s.cnt[l].saturating_add(1); } s.evs.push((p as u32, l as u32)); };
         while p < n {
             let i = self.sq(p);
             let ins = b.insts[i];
@@ -445,12 +494,14 @@ impl Wasm {
             if ins.x & CROSS != 0 && ins.uses != 0 { let l = cross(b, i); if self.kinds[l] == 0 { self.kinds[l] = self.made(g, b, i); } }
             match ins.op {
                 op::SET => { let l = ins.a as usize; if self.kinds[l] == 0 { self.kinds[l] = match rk(ins.b) { TMP => self.made(g, b, ri(ins.b)), LOC => self.kinds[ri(ins.b)], _ => 0 }; } }
-                op::LABEL => { let l = root(b, ins.a) as usize; if self.pos[l] == NONE { self.pos[l] = p as u32; } bb = 2 * p as u32 + 1; self.evs.push((p as u32, l as u32)); }
-                op::BRT | op::BRF => { jump(self, ins.b, p, bb); bb = 2 * p as u32 + 2; }
+                op::LABEL => { let l = root(b, ins.a) as usize; if self.pos[l] == NONE { self.pos[l] = p as u32; } if before.0 == p { self.prev[l] = before.1; } bb = 2 * p as u32 + 1; self.evs.push((p as u32, l as u32)); }
+                op::BRT | op::BRF => { jump(self, ins.b, p, bb); self.by[root(b, ins.b) as usize] = bb; bb = 2 * p as u32 + 2; }
                 op::JMP | op::TRAP | op::RET | op::RETG => {
                     if ins.op == op::JMP && !self.falls(b, p, root(b, ins.a)) { jump(self, ins.a, p, bb); }
                     if ins.op == op::TRAP && (ins.a, ins.b) != (0, 1) { self.cold = !self.says; }
+                    if ins.op == op::RET || ins.op == op::RETG { self.rets += 1; }
                     p = self.after(b, p);
+                    if ins.op == op::JMP { before = (p, root(b, ins.a)); }
                     continue;
                 }
                 op::MUL..=op::SHR | op::NEG | op::CHKIDX..=op::CHKNE => self.cold = !self.says,
@@ -490,19 +541,36 @@ impl Wasm {
         // Of those that end at the same place the inner ones come first.
         if wider { let pos = &self.pos; self.evs.sort_by_key(|x| (x.0, !pos[x.1 as usize])); }
     }
+    /// Which blocks become an `if`: the only jump to its end has a condition, and is in the basic block where the block would begin, with nothing between.
+    /// Where the jump at the end of such a one leads to the end of the block around it, that is not needed: it is the `if` with an `else`.
+    fn arms(&mut self) {
+        for i in 0..self.start.len() {
+            let (s, _, l) = self.start[i];
+            if l >> 31 != 0 || self.cnt[l as usize] != 1 || self.by[l as usize] != s || self.start.get(i + 1).is_some_and(|x| x.0 == s) { continue; }
+            let to = self.prev[l as usize];
+            let whole = i != 0 && self.start[i - 1].0 == s && self.start[i - 1].2 == to;
+            self.ifs[l as usize] = if whole { to } else { NONE - 1 };
+        }
+    }
+    /// Is this jump the end of an `if` with an `else`?
+    fn orelse(&self, b: &Ir, p: usize, l: u32) -> bool {
+        let q = self.after(b, p);
+        q < self.len(b) && { let k = root(b, b.insts[self.sq(q)].a) as usize; self.ifs[k] == l && self.pos[k] == q as u32 }
+    }
+    fn unpend(&mut self) { while let Some(p) = self.st.pop() { if rk(p) == TMP { self.tmp[p as usize].k = Tk_::Dead; } self.op(DROP_); } }
     /// Opens what begins at positions up to `p`.
     fn open(&mut self, next: &mut usize, p: u32) {
         if *next >= self.start.len() || self.start[*next].0 > p { return; }
         self.spill(0);
-        while *next < self.start.len() && self.start[*next].0 <= p { let l = self.start[*next].2; self.op2(if l >> 31 != 0 { LOOP } else { BLOCK }, 0x40); self.ctrl.push(l & !(1 << 31)); *next += 1; }
+        while *next < self.start.len() && self.start[*next].0 <= p { let l = self.start[*next].2; *next += 1; if l >> 31 == 0 && self.ifs[l as usize] != NONE || self.start.get(*next).is_some_and(|x| x.2 >> 31 == 0 && self.ifs[x.2 as usize] == l) { continue; } self.op2(if l >> 31 != 0 { LOOP } else { BLOCK }, 0x40); self.ctrl.push(l & !(1 << 31)); }
     }
     /// Closes the loops whose last jump is instruction `i`.
     fn loops(&mut self, i: usize) {
-        while let Some(&l) = self.ctrl.last() { if l >= NONE - 1 || self.last[l as usize] != i as u32 + 1 || self.pos[l as usize] > i as u32 { break; } self.spill(0); self.ctrl.pop(); self.last[l as usize] = 0; self.op(END); }
+        while let Some(&l) = self.ctrl.last() { if l >= THEN || self.last[l as usize] != i as u32 + 1 || self.pos[l as usize] > i as u32 { break; } self.spill(0); self.ctrl.pop(); self.last[l as usize] = 0; self.op(END); }
     }
     /// Skips unreachable instructions after a jump.
     fn skip(&mut self, b: &Ir, i: usize, next: &mut usize) -> usize {
-        for p in self.st.drain(..) { self.tmp[p as usize].k = Tk_::Dead; }
+        for p in self.st.drain(..) { if rk(p) == TMP { self.tmp[p as usize].k = Tk_::Dead; } }
         self.loops(i);
         let j = self.after(b, i);
         self.open(next, 2 * j as u32);
@@ -593,9 +661,11 @@ impl Wasm {
     fn kt(&self, g: &G, t: Ty) -> u8 { g.layout(g.inner(t)).kind }
     fn is_tmp(b: &Ir, r: Ref) -> bool { rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 }
     pub fn pending(&self, b: &Ir, r: Ref) -> bool { Self::is_tmp(b, r) && self.tmp[ri(r)].k == Tk_::Stack }
+    /// Is `y` on the stack, and `x` not, or above it?
+    fn swapped(&self, b: &Ir, x: Ref, y: Ref) -> bool { self.pending(b, y) && (!self.pending(b, x) || { let at = |r: Ref| self.st.iter().rposition(|t| *t == r); at(y) < at(x) }) }
     /// Moves the temporaries on the stack from the `from`th on to locals.
     pub fn spill(&mut self, from: usize) {
-        while self.st.len() > from { let t = self.st.pop().unwrap() as usize; let ty = self.tmp[t].ty; let l = self.local(ty); self.set(l); (self.tmp[t].k, self.tmp[t].n, self.tmp[t].own) = (Tk_::Local, l, true); self.stats.spills += 1; }
+        while self.st.len() > from { let t = self.st.pop().unwrap() as usize; if rk(t as u32) != TMP { self.op(DROP_); continue; } let ty = self.tmp[t].ty; let l = self.local(ty); self.set(l); (self.tmp[t].k, self.tmp[t].n, self.tmp[t].own) = (Tk_::Local, l, true); self.stats.spills += 1; }
     }
     fn done(&mut self, t: usize) {
         if self.uses[t] == 255 { return; }
@@ -612,17 +682,37 @@ impl Wasm {
         if lazy && off >= 0 { return off; }
         self.addi(off); 0
     }
+    /// Operand `k` of instruction `i` goes on the stack now; `take` finds it there, unless something else had to go to locals.
+    fn ahead(&mut self, g: &G, b: &Ir, i: usize, k: usize) {
+        let ins = b.insts[i];
+        let r = match ins.op { op::SET => mk(ADDR, ins.a), op::CALL => { let n = (b.extra[ins.b as usize] & NARGS) as usize; b.extra[ins.b as usize + if k == n { 1 } else { 2 + k }] } _ => ins.a };
+        let wait = matches!(ins.op, op::SET | op::STORE);
+        let (mut off, mut ty) = (0, 255); // only a constant has a type here
+        if Self::is_tmp(b, r) {
+            let x = self.tmp[ri(r)];
+            match x.k { Tk_::Local => self.get(x.n), Tk_::Frame => self.get(self.fp), _ => return }
+            off = x.off;
+            if off < 0 { self.addi(off); off = 0; }
+        } else if rk(r) == ADDR { if self.home[ri(r)] == i32::MAX { return; } self.get(self.fp); off = !self.home[ri(r)]; }
+        else { ty = if ins.op == op::SUB || ins.op == op::WSUB { wt(self.k(g, b, ins.ty)) } else { I32 }; self.push(b, od(r, ty), false); }
+        if !wait { self.addi(off); }
+        self.st.push(mk(EARLY_, self.early.len() as u32));
+        self.early.push((r, wait && off != 0, ty));
+    }
     /// Gets all operands on the stack in order; those that are pending there already in this order stay. Returns what must still be added to the first.
     fn take(&mut self, b: &Ir, ops: &[Opd]) -> i32 {
         let n = ops.len();
         let j = if self.st.is_empty() { 0 } else { loop {
             let mut j = n.min(self.st.len());
             // Only the first can wait for its offset, and the last of those on the stack gets it now.
-            while j > 0 && !(0..j).all(|i| ops[i].load == 0 && ops[i].r == self.st[self.st.len() - j + i] && (i == 0 || i + 1 == j || self.tmp[ri(ops[i].r)].off + ops[i].off == 0)) { j -= 1; }
+            while j > 0 && !(0..j).all(|i| { let t = self.st[self.st.len() - j + i]; ops[i].load == 0 && if rk(t) != EARLY_ { ops[i].r == t && (i == 0 || i + 1 == j || self.tmp[ri(t)].off + ops[i].off == 0) } else { let e = self.early[ri(t)]; e.0 == ops[i].r && (e.2 == 255 || e.2 == ops[i].ty) && ops[i].off == 0 && (!e.1 || i == 0) } }) { j -= 1; }
             match ops[j..].iter().filter(|o| self.pending(b, o.r)).map(|o| self.st.iter().position(|t| *t == o.r).unwrap()).min() { Some(p) => self.spill(p), None => break j }
         } };
         let mut off = 0;
-        for i in 0..j { let t = ri(ops[i].r); let o = self.tmp[t].off + ops[i].off; if i == 0 && o >= 0 { off = o; } else if i + 1 == j { self.addi(o); } else if o != 0 { fail(0, "negative offset"); } self.tmp[t].k = Tk_::Dead; self.uses[t] = 0; }
+        for i in 0..j {
+            let t = self.st[self.st.len() - j + i];
+            if rk(t) == EARLY_ { let (r, wait, _) = self.early[ri(t)]; if wait { off = if rk(r) == ADDR { !self.home[ri(r)] } else { self.tmp[ri(r)].off }; } if Self::is_tmp(b, r) { self.done(ri(r)); } continue; }
+            let t = ri(ops[i].r); let o = self.tmp[t].off + ops[i].off; if i == 0 && o >= 0 { off = o; } else if i + 1 == j { self.addi(o); } else if o != 0 { fail(0, "negative offset"); } self.tmp[t].k = Tk_::Dead; self.uses[t] = 0; }
         self.st.truncate(self.st.len() - j);
         for (i, o) in ops.iter().enumerate().skip(j) { let r = self.push(b, *o, i == 0); if i == 0 { off = r; } }
         off
@@ -676,8 +766,8 @@ impl Wasm {
     fn cmp(&mut self, b: &Ir, k: u8, o: u8, x: Ref, y: Ref) {
         let ty = wt(k);
         // In the order that keeps what is pending on the stack.
-        let (x, y, o) = if self.pending(b, y) && !self.pending(b, x) { (y, x, match o { op::LT => op::GT, op::GT => op::LT, op::LE => op::GE, op::GE => op::LE, _ => o }) } else { (x, y, o) };
-        if ty < F32 && b.cval(y) == Some(0) && matches!(o, op::EQ | op::NE) { self.take1(b, x, ty); self.num(EQZ, ty); if o == op::NE { self.op(EQZ); } return; }
+        let (x, y, o) = if self.swapped(b, x, y) { (y, x, match o { op::LT => op::GT, op::GT => op::LT, op::LE => op::GE, op::GE => op::LE, _ => o }) } else { (x, y, o) };
+        if ty < F32 && b.cval(y) == Some(0) && matches!(o, op::EQ | op::NE) { self.take1(b, x, ty); self.num(EQZ, ty); if o == op::NE { self.num(EQZ, I32); } return; }
         self.take2(b, x, y, ty);
         if ty >= F32 { return self.op(0x5b + (ty - F32) * 6 + match o { op::EQ => 0, op::NE => 1, op::LT => 2, op::GT => 3, op::LE => 4, _ => 5 }); }
         let u = (k & 4 == 0) as u8;
@@ -689,9 +779,9 @@ impl Wasm {
         let mut o = 0;
         for k in [3u8, 2, 1, 0] { while n - o >= 1 << k { self.get(d.0); self.get(s.0); self.mem(false, k, s.1 + o as i32); self.mem(true, k, d.1 + o as i32); o += 1 << k; } }
     }
-    fn store(&mut self, b: &Ir, k: u8, v: Opd, a: At) {
-        if self.pending(b, v.r) { let l = self.dup(b, v.r, v.ty); self.get(a.0); self.get(l); } else { self.get(a.0); self.push(b, v, false); }
-        self.mem(true, k, a.1);
+    fn store(&mut self, b: &Ir, k: u8, a: Opd, v: Opd) {
+        let off = self.take(b, &[a, v]);
+        self.mem(true, k, off);
     }
     /// Counts down from `n`, and does `f` as often.
     fn each(&mut self, n: u32, f: impl FnOnce(&mut Self, u32)) {
@@ -774,7 +864,7 @@ impl Wasm {
             op::UN => { self.take1(b, x, ty); self.op([0x69, 0x67, 0x68][y as usize] + 18 * (ty == I64) as u8); }
             op::ROR => { self.take2(b, x, y, ty); self.op(if ty == I64 { 0x8a } else { 0x78 }); }
             op::NOT => {
-                if res(g, b.ltres, ins.ty) == t::BOOL { self.take1(b, x, ty); self.op(EQZ); } else { self.take1(b, x, ty); self.cons(ty, if small && !sg { (1 << bits) - 1 } else { -1 }); self.num(XOR, ty); }
+                if res(g, b.ltres, ins.ty) == t::BOOL { self.take1(b, x, ty); self.num(EQZ, I32); } else { self.take1(b, x, ty); self.cons(ty, if small && !sg { (1 << bits) - 1 } else { -1 }); self.num(XOR, ty); }
             }
             op::WNEG => { let l = self.dup(b, x, ty); self.cons(ty, 0); self.get(l); self.num(SUB, ty); if small { self.ext(k); } }
             op::NEG => {
@@ -785,7 +875,7 @@ impl Wasm {
             op::ADD | op::SUB | op::MUL => self.checked(g, b, ins.op, k, x, y),
             op::WADD | op::WSUB | op::WMUL | op::AND | op::OR | op::XOR => {
                 let o = match ins.op { op::WADD => ADD, op::WSUB => SUB, op::WMUL => MUL, op::AND => AND, op::OR => OR, _ => XOR };
-                let (x, y) = if o != SUB && self.pending(b, y) && !self.pending(b, x) { (y, x) } else { (x, y) };
+                let (x, y) = if o != SUB && self.swapped(b, x, y) { (y, x) } else { (x, y) };
                 self.take2(b, x, y, ty); self.num(o, ty);
                 if small && o < AND { self.ext(k); }
             }
@@ -853,7 +943,7 @@ impl Wasm {
                 }
             }
             _ => {
-                let (x, y) = if matches!(ins.op, op::ADD | op::MUL) && self.pending(b, y) && !self.pending(b, x) { (y, x) } else { (x, y) };
+                let (x, y) = if matches!(ins.op, op::ADD | op::MUL) && self.swapped(b, x, y) { (y, x) } else { (x, y) };
                 self.take2(b, x, y, ty);
                 self.op(o + match ins.op { op::ADD => 0x92, op::SUB => 0x93, op::MUL => 0x94, op::DIV => 0x95, o => unreachable!("op {o} of floats") });
             }
@@ -952,8 +1042,7 @@ impl Wasm {
         if o != 0 { if ops.len() == 1 { self.addi(o); } else { self.shift(&ops, b, o); } }
         self.ops = ops;
         if virt.is_some() { self.mem(false, g.pk, ((target & SLOT) * g.pw) as i32); target = NONE; }
-        // What is called there may be `track_caller` without that this is known here.
-        if g.loud { if target == NONE && !g.rt { self.cons(I32, 0); self.op2(GSET, CALLER); } self.called(g, b, target); }
+        if g.loud { self.called(g, b, target); }
         if target == RPANIC | 1 { if self.place != NONE { self.get(self.place); } else { self.i32(0); } target = LOCATE; }
         if target == NONE { let small = if c.is_some() && result(g, rt) == 1 { self.kt(g, rt) } else { 0 }; let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| { self.isigs.push(sig); self.isigs.len() - 1 }); self.op(0x11); self.rel(RSIG | s as u32, 4); self.op(0); if small != 0 && small & 3 < 2 { self.ext(small); } } else { self.bl(target); if target < RINST && g.fns[target as usize].body == 0 { let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) }; if k != 0 && k & 3 < 2 { self.ext(k); } } }
         if let Some(k) = one { let l = self.local(wt(k)); self.set(l); let d = self.at(b, sret); self.get(d.0); self.get(l); self.mem(true, k, d.1); self.free(l, wt(k)); return 0; }
@@ -1004,7 +1093,7 @@ impl Wasm {
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
         if f == FCALLM && !(d == 0 && g.is_dyn(t)) { let m = self.fl.remove(1).0; self.drop1(b, m); }
         match g.tys[t as usize] {
-            Tk::FnPtr(l) if f == FPTR || !g.is_c(t) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
+            Tk::FnPtr(l, _) if f == FPTR || !g.is_c(t) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
             _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => (self.callee(g, FONCE, g.intern_tuple(&[t])), (NOREF, 0), 0),
             _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
@@ -1036,7 +1125,7 @@ impl Wasm {
     fn says(&mut self, is: Is) {
         let (Is::In(_, k, v, n) | Is::Out(_, k, v, n)) = is else { return self.i32((is == Is::Always) as i32) };
         self.among(k, v, n);
-        if let Is::Out(..) = is { self.op(EQZ); }
+        if let Is::Out(..) = is { self.num(EQZ, I32); }
     }
     fn among(&mut self, k: u8, v: i64, n: u32) {
         let ty = wt(k);

@@ -8,7 +8,7 @@ A design, written before it is built. 25 December 2026. What is a guess says so.
 - The lists come from the text of signatures, fields and impls, each read once and kept. The main pass is not asked for anything new there.
 - What the main pass must add is **which value goes where**: the trail knows today what happens to places, not where a value comes from.
 - `for<'a> fn(&'a T)` and `fn(&'x T)` **become different types in the main pass**, by a mark at the end of the list that a fn pointer or `dyn` type has already.
-  The usual form has no mark, so its number and its cost stay as they are.
+  Without a mark nothing is bound.
 
 ## A type and its lifetimes
 
@@ -99,9 +99,11 @@ which is not captured (E0700). They come last in this step, each a small fn on w
 
 **Yes, in the main pass.** `TypeId` must tell them apart, or safe code gets a dangling reference (`lifetimes/any-lifetime-escape-higher-rank`), so the checker alone cannot be enough.
 
-*How.* The types in a fn pointer are a list, which can have marks at its end, as `extern "C"` has. One more kind of mark stands for the way in which lifetimes are bound. It is the number of a short sequence, one entry for each slot:
-bound here and by which name, bound further out, `'static`, or free. After rustc's erasure all free ones are alike. Names do not count. If each reference has its own lifetime bound by the pointer itself, as in `fn(&T)`, there is no mark. The same for `dyn for<'a> Tr<'a>`.
-The mark comes from the text alone, so it is the same for every `-j` and in every crate.
+*How* (`core/src/slots.rs`). A fn pointer and an object have a mark: the slots within them that hold a lifetime which is bound right there, and which of the bound ones each holds, numbered as they turn up, so names do not count.
+In `for<'a> fn(&'a u8, fn(&u8, &'a u8))` the outer mark has the first slot and the third, the inner one that between them. So what is taken out of such a type is an ordinary type, and a call needs no care. No mark means that nothing is bound,
+as in `fn(&'static u8)`: after rustc's erasure all free lifetimes are alike. That way round, an alias, `Self` or the type for a parameter, which can only bring free ones, needs no mark either.
+The mark comes from the text alone, so it is the same for every `-j` and in every crate. Where a type comes in for a parameter, the slots behind it in the same argument move (`mark_with`).
+For a pointer made of a fn item whose type nothing says, the signature is read again (`sig_mark`): only lifetimes from its own `<..>` that its parameters name are bound.
 
 *Types that differ only in marks* are often still compatible: a `for<'a> fn(&'a u8)` may be used as a `fn(&'x u8)`. So where the main pass finds two types unequal, and only then, it compares once more without marks, and accepts. Whether it is right, the
 checker decides. This second look is behind a flag that is set when the first type with a mark is made.

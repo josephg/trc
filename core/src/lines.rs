@@ -310,7 +310,7 @@ impl G {
         loop {
             let to = mods(t) != 0;
             let is_mut = to && self.deref(t).0 == MUTREF;
-            if !to && !matches!(self.tys[t as usize], Tk::FnDef(..) | Tk::FnPtr(_)) { return r; }
+            if !to && !matches!(self.tys[t as usize], Tk::FnDef(..) | Tk::FnPtr(_, _)) { return r; }
             if let Some(s) = if to { x.refs[is_mut as usize][k] } else { x.calls[k] } { r.push((FSHIM, self.intern_tuple(&[t, args, FKIND[k]]), s)); }
             if !to { return r; }
             t = self.deref(t).1;

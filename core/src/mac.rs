@@ -973,7 +973,7 @@ impl Def_<'_> {
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
             if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && matches!(a, START_ONLY | ARROW_ONLY) && b == 1 << k::BANG /* `$m!(..)` is a call, but not where there must be an expression */ { m2 |= UNFIT; }
             let kind = self.arm.vars[v as usize].kind;
-            if matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::TY | fr::PAT | fr::PATP | fr::BLOCK) && self.names_attribute(i) { m2 |= UNFIT; }
+            if matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::PAT | fr::PATP | fr::BLOCK) && self.names_attribute(i) { m2 |= UNFIT; }
             // As the field in `$s.$e`; a `...` ends with that token, too.
             let dots = i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if n > 1 && self.g.tok(s + n - 2) == k::DOT2);
             if a == 1 << k::DOT && !dots && matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL) { m2 |= UNFIT; }
@@ -2580,8 +2580,13 @@ impl G {
     }
     /// The same for a byte string.
     fn new_bytes(&self, b: &[u8]) -> u32 {
-        let mut v = b"b\"".to_vec();
-        for c in b { match c { b'"' | b'\\' => v.extend([b'\\', *c]), b'\r' => v.extend(b"\\r"), 128.. => v.extend(format!("\\x{c:02x}").as_bytes()), _ => v.push(*c) } }
+        // Files of megabytes come here: no branches. Each byte as it is written, and in the last place how long that is.
+        const WRITTEN: [[u8; 5]; 256] = { let (mut l, mut c, hex) = ([[0; 5]; 256], 0, b"0123456789abcdef"); while c < 256 { let b = c as u8; l[c] = match b { b'"' | b'\\' => [b'\\', b, 0, 0, 2], b'\r' => [b'\\', b'r', 0, 0, 2], 128.. => [b'\\', b'x', hex[c >> 4], hex[c & 15], 4], _ => [b, 0, 0, 0, 1] }; c += 1; } l };
+        let mut v = vec![0; b.len() * 4 + 3];
+        v[..2].copy_from_slice(b"b\"");
+        let mut n = 2;
+        for &c in b { let w = &WRITTEN[c as usize]; v[n..n + 4].copy_from_slice(&w[..4]); n += w[4] as usize; }
+        v.truncate(n);
         v.push(b'"');
         self.new_text(&v)
     }
