@@ -668,4 +668,437 @@ fn g<'a>(&'a self, w: &'a W<T::O>) -> Option<&'a W<T::O>> { Some(w) }
 fn h<'c>(&self, w: &'c W<T::O>) -> bool { let s = self.me(); s.g(w).is_some() }
 fn me(&self) -> &Self { self } }
 }
+mod m174 {
+trait Tr {}
+fn f<'a>(a: *mut *mut (dyn Tr + 'a)) -> *mut *mut (dyn Tr + 'static) { a as _ }
+}
+mod m175 {
+trait Tr {}
+fn f<'a: 'b, 'b>(a: *mut (dyn Tr + 'a)) -> *mut (dyn Tr + 'b) { a as _ }
+}
+mod m176 {
+trait Tr<'a> {}
+fn f<'a>(a: *mut (dyn Tr<'a> + Send)) -> *mut dyn Tr<'a> { a as _ }
+}
+mod m177 {
+fn f<'a, 'b>(a: *const &'a u8) -> *const &'b u8 { a as *const &'b u8 }
+}
+mod m178 {
+struct C<'a>(fn(&'a u8));
+fn f<'a>(c: C<'a>) { let _: C<'static> = c; }
+}
+mod m179 {
+fn f<'a>(c: &'static u8, d: &'a u8) { let _: &'a u8 = c; let (_x, _): (&'a u8, &'a u8) = (c, d); }
+}
+mod m180 {
+trait S<'a, 'b> {} trait U<'a, 'b>: S<'a, 'b> {}
+fn f(x: &dyn for<'a, 'b> U<'a, 'b>) -> &dyn for<'a> S<'a, 'a> { x }
+}
+mod m181 {
+fn s<T: 'static>() {}
+fn f<A: Iterator<Item: 'static>>() { s::<A::Item>() }
+}
+mod m182 {
+struct M<I>(I) where I: IntoIterator, I::Item: 'static;
+fn f<'x>(_: M<Vec<&'x ()>>, s: &'x str) -> &'static str { s }
+}
+mod m183 {
+pub struct R<'a> { a: &'a u32 }
+fn f(x: Vec<R>, y: R) { let mut x = x; x.push(y); }
+}
+mod m184 {
+fn f(mut x: &u8, y: &u8) { x = &3; }
+}
+mod m185 {
+fn f<'a: 'b, 'b>(mut x: &'b u8, y: &'a u8) -> u8 { x = y; *x }
+}
+mod m186 {
+fn f(x: &mut [u8], mut y: &[u8]) -> usize { while !y.is_empty() { x[0] = y[0]; y = &y[1..]; } y.len() }
+}
+mod m187 {
+fn f(x: &mut &u8, y: &u8) { let ref mut z = *x; }
+}
+mod m188 {
+fn f((mut x, y): (&u8, &u8)) { x = y; }
+}
+mod m189 {
+pub struct F<'s> { b: &'s mut u8 }
+impl<'s> F<'s> {
+fn new(b: &'s mut u8) -> Self { F { b } } }
+}
+mod m190 {
+use std::pin::Pin; pub struct S;
+impl S {
+fn a(self: Pin<&S>, f: &S) -> &S { self.get_ref() } }
+}
+mod m191 {
+pub struct S { x: u32 }
+impl S {
+fn a(self: &S, f: &u32) -> &u32 { &self.x } }
+}
+mod m192 {
+pub struct S { x: u32 }
+impl S {
+fn a(self: Box<&Self>, f: &u32) -> &u32 { &self.x } }
+}
+mod m193 {
+pub struct S<'a> { d: &'a u32 }
+impl<'a> S<'a> {
+fn a(self: &Self, f: &u32) -> &u32 { self.d }
+fn b(self: &S<'a>, f: &u32) -> &u32 { self.d } }
+}
+mod m194 {
+fn id<'a>(x: &'a u32) -> &'a u32 { x }
+fn same<T>(x: T) -> T { x }
+fn f<'a>(x: &'a u32) -> &'a u32 { same::<&'a u32>(x) }
+}
+mod m195 {
+fn one<'x: 'x>(x: &'x u32) {}
+fn f<'a>(x: &'a u32) { one::<'a>(x); one::<'_>(x); }
+}
+mod m196 {
+fn two<'x: 'x, 'y: 'y>(x: &'x u32, y: &'y u32) {}
+fn f<'a, 'b>(x: &'a u32, y: &'b u32) { two::<'a, 'b>(x, y); }
+}
+mod m197 {
+fn none<T>() {}
+fn f<'a>(x: &'a u32) { none::<&'a u32>(); none::<Vec<(&'a u32, &'static str)>>(); }
+}
+mod m198 {
+pub struct S<T>(T);
+impl<T> S<T> {
+fn m<U>(&self, u: U) -> U { u } }
+fn f<'a, 'b>(s: S<&'a u32>, x: &'b u32) { s.m::<&'b u32>(x); }
+}
+mod m199 {
+fn f<'a: 'b, 'b>(x: &'a u32, y: &'b u32) { let z: Option<&'b &'a u32> = None; }
+}
+mod m200 {
+fn f<'a, 'b>(x: &'b &'a u32) { let z: Option<&'b &'a u32> = None; }
+}
+mod m201 {
+pub struct S<'a, 'b: 'a>(&'a u8, &'b u8);
+fn f<'a, 'b: 'a>(x: &'a u8, y: &'b u8) { let z: Option<S<'a, 'b>> = None; }
+}
+mod m202 {
+fn f<'a, T: 'a>(x: &'a u32, t: T) { let z: Option<&'a T> = None; }
+}
+mod m203 {
+pub trait T<'a> {
+fn g(&'a self);
+fn e(&'a self) { self.g() } }
+}
+mod m204 {
+fn f<'a>(v: &'a [u32]) -> Vec<&'a u32> { v.iter().collect::<Vec<&'a u32>>() }
+}
+mod m205 {
+fn f<'a>(v: &'a [&'a str]) -> Vec<&'a str> { v.iter().map(|x| *x).collect::<Vec<&'a str>>() }
+}
+mod m206 {
+fn f<'a>(v: &'a str) -> std::borrow::Cow<'a, str> { std::convert::identity::<std::borrow::Cow<'a, str>>(v.into()) }
+}
+mod m207 {
+type A<'a> = &'a isize; type B<'a> = Box<A<'a>>; pub struct C<'a> { f: Box<B<'a>> }
+impl<'a> C<'a> {
+fn n(b: Box<B<'a>>) -> Self { C { f: b } } }
+}
+mod m208 {
+type A<'a> = &'a isize;
+fn f(x: A) -> A { x }
+}
+mod m209 {
+pub trait G<'a, T> {
+fn get(&self) -> &'a T; }
+fn f<'a: 'b, 'b, X: G<'a, u8>>(x: X, b: &'b u8) -> &'b u8 { x.get() }
+}
+mod m210 {
+pub trait G<T> {
+fn get(&self) -> T; }
+fn need<X: G<T>, T>() {}
+fn f<'a: 'b, 'b, X: G<&'a u8>>() { need::<X, &'a u8>() }
+}
+mod m211 {
+pub trait G<T> {
+fn get(&self) -> T; }
+fn f<'a, X: G<&'a u8>>(x: X) -> &'a u8 { x.get() }
+}
+mod m212 {
+pub trait G<'a> {
+fn get(&self) -> &'a u8; }
+fn f<'b, X: for<'a> G<'a>>(x: X) -> &'b u8 { x.get() }
+}
+mod m213 {
+pub trait G<'a> {
+fn get(&'a self) -> &'a u8; }
+fn f<X: for<'a> G<'a>>(x: X) -> u8 { *x.get() }
+}
+mod m214 {
+pub trait P<'a> { type O;
+fn go(&'a mut self) -> Self::O; }
+fn f<'a, X: P<'a>>(x: &'a mut X) -> X::O { x.go() }
+}
+mod m215 {
+pub trait St<T> {} pub trait Re { type O; } pub struct Cx<T, S: St<T>>(T, S); pub struct Tb<'c, R: Re, S: St<R::O>>(&'c mut Cx<R::O, S>, Option<R>);
+fn rows<'c, R: Re, S: St<R::O>>(c: &'c mut Cx<R::O, S>) -> Tb<'c, R, S> { Tb(c, None) } pub
+fn f<'c, R: Re, S: St<R::O>>(r: &R, c: &'c mut Cx<R::O, S>) -> Option<&'c Cx<R::O, S>> { let t: Tb<R, S> = rows(c); Some(t.0) }
+}
+mod m216 {
+pub trait C<B> where B: Iterator<Item: 'static> {
+fn b() {
+fn st<T: 'static>() {} st::<B::Item>(); } }
+}
+mod m217 {
+use std::pin::Pin;
+fn u1(mut a: Pin<&mut &[u8]>, n: usize) { *a = &a[n..]; }
+}
+mod m218 {
+use std::cell::Cell; pub struct F<'a: 'b, 'b>(Cell<&'a u32>, Cell<&'b u32>);
+fn f<'a, 'b>(x: Cell<&'a u32>, y: Cell<&'b u32>) -> F<'a, 'b> { F(x, y) }
+}
+mod m219 {
+pub struct F<'a: 'b, 'b> { x: &'a u32, y: &'b u32 }
+fn f<'a, 'b>(x: &'a u32, y: &'b u32) { let z = F { x, y }; }
+}
+mod m220 {
+pub struct W<'a, T>(&'a T);
+fn f<'a, 'b>(x: &'a &'b u8) -> W<'a, &'b u8> { W(x) }
+}
+mod m221 {
+use std::cell::Cell; pub struct F<'a: 'b, 'b>(Cell<&'a u32>, Cell<&'b u32>);
+fn f<'a: 'b, 'b>(x: Cell<&'a u32>, y: Cell<&'b u32>) -> F<'a, 'b> { F(x, y) }
+}
+mod m222 {
+fn lt<'a: 'a>() -> &'a () { &() }
+fn f<'a, 'b, 'u>(v: bool) where 'u: 'a, 'u: 'b { let _: &'u () = match v { true => lt::<'u>(), false => lt::<'u>() }; }
+}
+mod m223 {
+pub trait T {
+fn s(&self) -> &'static u8 where Self: 'static; }
+impl<'a> T for &'a u8 {
+fn s(&self) -> &'static u8 where Self: 'static { *self } }
+}
+mod m224 {
+pub trait F<'a, 'b, T> {
+fn e(u: &'b u32) -> &'a u32; } pub struct E<'a, 'b: 'a>(Option<&'a &'b ()>);
+impl<'a, 'b> F<'a, 'b, E<'a, 'b>> for () {
+fn e(u: &'b u32) -> &'a u32 { u } }
+}
+mod m225 {
+pub trait F<T> {
+fn e(t: T, u: &'static u32); }
+impl<'a, 'b> F<&'a &'b u8> for () {
+fn e(t: &'a &'b u8, u: &'static u32) { let x: &'a u8 = *t; } }
+}
+mod m226 {
+pub trait T { type A<'a, 'b: 'a>; }
+fn f<'a, 'b, X: T>(_: <X as T>::A<'a, 'b>, x: &'b str) -> &'a str { x }
+}
+mod m227 {
+pub struct Sp<'p, P, V> { data: V, separator: &'p P, tail: usize } pub struct St<'ch, 'sep, P> { splitter: Sp<'sep, P, &'ch str>, skip: bool }
+fn mk<'p, P, V>(v: V, p: &'p P) -> Sp<'p, P, V> { Sp { data: v, separator: p, tail: 0 } }
+impl<'ch, 'sep, P: 'sep> St<'ch, 'sep, P> {
+fn new(c: &'ch str, t: &'sep P) -> Self { St { splitter: mk(c, t), skip: false } } }
+}
+mod m228 {
+pub trait B {}
+impl<T> B for T {}
+fn f<'a>(x: &'a u8) ->
+impl B + 'a { x }
+}
+mod m229 {
+pub trait B {}
+impl<T> B for T {}
+fn f(x: &u8) ->
+impl B + '_ { x }
+}
+mod m230 {
+pub trait B {}
+impl<T> B for T {}
+fn f<'a>(x: &'a u8) ->
+impl B { 1u8 }
+}
+mod m231 {
+fn f(x: &Vec<u8>) ->
+impl Iterator<Item = &u8> { x.iter() }
+}
+mod m232 {
+fn f(x: &Vec<u8>) ->
+impl Iterator<Item = u8> + '_ { x.iter().map(|x| *x) }
+}
+mod m233 {
+fn f<'a, 'b: 'a>(x: &'a u8, y: &'b u8) ->
+impl Copy + 'a { y }
+}
+mod m234 {
+fn f<'a, 'b>(x: &'a u8, y: &'b u8) ->
+impl Copy + 'a { x }
+}
+mod m235 {
+fn f<'a>(x: &'a u8) ->
+impl Copy + use<'a> { x }
+}
+mod m236 {
+fn f<'a>(x: &'a u8) ->
+impl Fn() -> u8 + 'a { move || *x }
+}
+mod m237 {
+fn f<'a>(x: &'a u8) ->
+impl Fn() -> &'a u8 { move || x }
+}
+mod m238 {
+fn f(x:
+impl Fn(&u8) -> &u8, y: &u8) -> u8 { *x(y) }
+}
+mod m239 {
+fn f<'a>(x:
+impl Fn(&'a u8), y: &'a u8) { x(y) }
+}
+mod m240 {
+fn f<'a>(x:
+impl Iterator<Item = &'a u8>) -> Vec<&'a u8> { x.collect() }
+}
+mod m241 {
+fn f(x:
+impl Fn() + 'static) {}
+fn g(y: &u8) { f(move || { let _ = *y; }) }
+}
+mod m242 {
+fn f(x:
+impl Fn()) {}
+fn g(y: &u8) { f(move || { let _ = *y; }) }
+}
+mod m243 {
+fn f(x:
+impl Fn() + 'static) -> Box<dyn Fn()> { Box::new(x) }
+}
+mod m244 {
+fn f<'a>(x:
+impl Fn() + 'a) -> Box<dyn Fn() + 'a> { Box::new(x) }
+}
+mod m245 {
+pub struct S { v: Vec<u8> }
+impl S {
+fn i(&self, o: &u8) ->
+impl Iterator<Item = &u8> { self.v.iter() }
+fn j<'a>(&'a self, o: &'a u8) ->
+impl Iterator<Item = &'a u8> { self.v.iter().chain(Some(o)) } }
+}
+mod m246 {
+pub trait T {
+fn f(&self) ->
+impl Copy; }
+impl T for u8 {
+fn f(&self) ->
+impl Copy { self } }
+}
+mod m247 {
+pub trait T {
+fn g(&self) -> &u8;
+fn f(&self) ->
+impl Copy { self.g() } }
+}
+mod m248 {
+fn f<'a, T: Copy>(x: &'a T) ->
+impl Copy + 'a { x }
+}
+mod m249 {
+fn f<T: Copy>(x: T) ->
+impl Copy { x }
+}
+mod m250 {
+fn f<'a>(x: &'a [u8], n: usize) ->
+impl Iterator<Item = usize> + 'a { x.iter().enumerate().filter(move |x| x.0 > n).map(|x| x.0) }
+}
+mod m251 {
+fn f<'a>(x: &'a u8, y:
+impl Fn(&u8) -> bool + 'a) ->
+impl Iterator<Item = &'a u8> + 'a { Some(x).into_iter().filter(move |x| y(x)) }
+}
+mod m252 {
+use std::fmt::Debug;
+fn f<'a, 'b>(x: &'a u8, y: &'b u8) -> (impl Debug + 'a,
+impl Debug + 'b) { (x, y) }
+}
+mod m253 {
+use std::fmt::Debug;
+fn f<'a, 'b>(x: &'a u8, y: &'b u8) -> (impl Debug + 'a, &'b u8) { (x, y) }
+}
+mod m254 {
+use std::fmt::Debug;
+fn e(x: &dyn Debug) {}
+fn f<'a>(x: &'a u8, y:
+impl Debug) -> &'a u8 { e(&y); x }
+}
+mod m255 {
+pub struct S(u32);
+impl S { pub async
+fn r(&self, f: &u32) -> &u32 { &self.0 } }
+}
+mod m256 {
+pub async
+fn g(x: &u32) -> &u32 { h().await; x } async
+fn h() {}
+}
+mod m257 {
+pub async
+fn g<'a, 'b>(x: &'a u32, y: &'b u32) -> &'b u32 { if *x > 1 { return y; } &3 }
+}
+mod m258 {
+pub async
+fn g<'a>(v: &mut Vec<&'a u32>, y: &'a u32) { v.push(y); h().await; } async
+fn h() {}
+}
+mod m259 {
+pub async
+fn g(x: &u32) -> Result<&u32, String> { let y = h(x).await?; Ok(y) } async
+fn h(x: &u32) -> Result<&u32, String> { Ok(x) }
+}
+mod m260 {
+pub async
+fn g<F: Fn(&u8) -> &u8>(f: F, x: &u8) -> u8 { let y = |z: &u8| *f(z); h().await; y(x) } async
+fn h() {}
+}
+mod m261 {
+pub trait T { async
+fn a(&self, x: &u8) -> &u8; }
+impl T for u8 { async
+fn a(&self, x: &u8) -> &u8 { self } }
+}
+mod m262 {
+pub struct S; type Al = S;
+impl S {
+fn f(self: &Al, x: &u32) -> &u32 { x } }
+}
+mod m263 {
+pub struct F<'a>(&'a ()); type Al = F<'static>;
+impl Al {
+fn f<'a>(self: &Al, x: &'a ()) -> &() { x } }
+}
+mod m264 {
+pub trait R<'a> { type A; }
+impl<'a, T: 'a> R<'a> for T { type A = &'a T; }
+fn o<'a, T: 'a>() {}
+fn t<'a, T>(_: <T as R<'a>>::A) { o::<'a, T>(); }
+}
+mod m265 {
+pub trait R<'a> { type A; }
+impl<'a, T: 'a> R<'a> for T { type A = &'a T; }
+fn o<'a, T: 'a>() {} pub trait Q<'a, T> {
+fn t(); }
+impl<'a, T> Q<'a, T> for <T as R<'a>>::A {
+fn t() { o::<'a, T>(); } }
+}
+mod m266 {
+pub trait T1 { type A; } pub trait B { type A; } pub trait F<'a, T: 'a>: B<A = &'a T> {}
+fn o<'a, T: 'a>() {}
+fn i<'a, T: T1>(x: &dyn F<'a, T::A>) { o::<'a, T::A>(); }
+}
+mod m267 {
+pub trait S1<'a> {}
+impl<'a> S1<'a> for &'a u32 {} pub struct S2<'a>(&'a u32);
+fn f(x: &u32) ->
+impl S1 { x }
+fn g(x: S2) ->
+impl Into<S2> { x }
+}
 fn main() {}
