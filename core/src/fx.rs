@@ -7648,7 +7648,9 @@ impl<'g> Fx<'g> {
         // So do parameters of the fn behind items of the same name.
         let mut hid = vec![];
         for i in 0..self.psc.len() { let (sym, _, c) = self.psc[i]; if sym != s::SELFTY && sym != opaque::NONAME && self.lookup(self.module, sym, (c != 0) as usize) != 0 { self.psc[i].0 = opaque::NONAME; hid.push((i, sym)); } }
+        let from = self.p;
         let r = self.block_(want, dst);
+        if self.tl_on { self.tl.mods.push((from, self.p, self.module)); }
         for (i, sym) in hid { self.psc[i].0 = sym; }
         self.pop_scope(mark);
         self.module = old;

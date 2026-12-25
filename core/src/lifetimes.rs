@@ -322,10 +322,13 @@ impl Fx<'_> {
         for (i, n) in self.slo.binders[0].names.iter_mut().enumerate() { n.1 = i as u32; }
         self.slo.binders[0].n = self.slo.binders[0].names.len() as u32;
     }
+    /// Where names at `q` in the body are looked up: a block may have items of its own.
+    fn module_at(&self, q: u32) -> u32 { self.tl.mods.iter().find(|m| (m.0..m.1).contains(&q)).map_or(self.module, |m| m.2) }
     /// The type at `q` in the body of a fn with these lifetimes.
     /// `own`: one that is left out gets a number of its own, behind those of the fn.
     pub(super) fn known_at(&mut self, q: u32, sig: &Sig, own: bool) -> Option<Pat> {
-        let (p, old, marking) = (self.p, std::mem::take(&mut self.slo), self.marking);
+        let (p, old, marking, module) = (self.p, std::mem::take(&mut self.slo), self.marking, self.module);
+        self.module = self.module_at(q);
         self.start_record(&[], None);
         let b = &mut self.slo.binders[0];
         b.names = sig.names.iter().map(|n| (n.0, n.1 - 1)).collect();
@@ -334,7 +337,7 @@ impl Fx<'_> {
         self.slo.rec.as_mut().unwrap().body = true;
         self.p = q;
         let r = guard(|| { self.ty_unsized(); self.recorded() }).ok();
-        (self.p, self.slo, self.marking) = (p, old, marking);
+        (self.p, self.slo, self.marking, self.module) = (p, old, marking, module);
         r
     }
     /// Numbers also the names that no type has, as a body may name them: how many lifetimes there are, with `'static`.
@@ -347,14 +350,15 @@ impl Fx<'_> {
     pub(super) fn names_read(&self) -> Vec<(u32, u32)> { self.slo.binders[0].names.iter().filter(|n| n.1 != NONE).map(|n| (n.0, n.1 + 1)).collect() }
     /// The trait at `q` in the body of a fn with these lifetimes, and what it is given.
     pub(super) fn known_ask(&mut self, q: u32, sig: &Sig) -> Option<Ask> {
-        let (p, old, marking) = (self.p, std::mem::take(&mut self.slo), self.marking);
+        let (p, old, marking, module) = (self.p, std::mem::take(&mut self.slo), self.marking, self.module);
+        self.module = self.module_at(q);
         self.start_record(&[], None);
         let b = &mut self.slo.binders[0];
         (b.names, b.n) = (sig.names.iter().map(|n| (n.0, n.1 - 1)).collect(), sig.n - 1);
         self.slo.rec.as_mut().unwrap().body = true;
         self.p = q;
         let r = guard(|| self.ask(NONE)).ok().flatten();
-        (self.p, self.slo, self.marking) = (p, old, marking);
+        (self.p, self.slo, self.marking, self.module) = (p, old, marking, module);
         r
     }
     pub(super) fn end_record(&mut self) -> Vec<(u32, u32)> {

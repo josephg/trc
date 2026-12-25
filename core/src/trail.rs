@@ -246,6 +246,8 @@ pub struct Trail {
     pub params: Vec<(u32, u32)>,
     /// The same of closures: which closure, the place, and the type that was written, or 0. `ALONE`: nothing says its type, neither the text nor what the closure is for.
     pub asked: Vec<(u32, u32, u32)>,
+    /// Blocks with items of their own that have been read, the inner ones first: from where, to where, and their module.
+    pub mods: Vec<(u32, u32, u32)>,
     /// The closures of which only `FnOnce` is asked where they stand.
     pub once: Vec<u32>,
     /// Is the next closure such a one?
@@ -282,6 +284,7 @@ impl Trail {
         self.args.clear();
         self.params.clear();
         self.asked.clear();
+        self.mods.clear();
         self.once.clear();
         self.only = false;
         self.given.clear();

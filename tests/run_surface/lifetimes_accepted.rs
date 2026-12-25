@@ -1450,4 +1450,31 @@ impl FnOnce(&mut [u8]) -> usize) -> usize { f(b) }
 fn o(b: &mut [u8], g:
 impl FnOnce(&mut [u8]) -> usize) -> usize { let c = |b: &mut [u8]| g(b); i(b, c) }
 }
+// Types that name an item of the block that a closure is in.
+mod m346 {
+mod g { pub type Ty = u32; }
+fn f(i: &mut [u32]) {
+    use g::Ty;
+    let mut n = 0;
+    let mut slot = |t: &mut Ty| { n += *t; };
+    for i in i { slot(i); if *i == 1 { *i = 2; } slot(i); }
+}
+fn h(k: u32) {
+    #[derive(Clone, Copy)] struct M { a: u32 }
+    let mut ms = vec![M { a: 1 }];
+    let root = |ms: &[M], l: u32| ms[l as usize].a;
+    let a = root(&ms, k);
+    ms[0].a = 2;
+    if a == 1 { root(&ms, 1); }
+}
+fn inner() {
+    struct M(u8);
+    {
+        struct M(u16);
+        let mut m = M(1);
+        let c = |m: &mut M| m.0 += 1u16;
+        c(&mut m); m.0 = 3; c(&mut m);
+    }
+}
+}
 fn main() {}
