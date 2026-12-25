@@ -148,7 +148,9 @@ pub fn eval(g: &G, c: usize) {
         if g.no_size(ty) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
         if let Err(e) = crate::glob::guard(|| g.layout(ty)) { if crate::glob::too_big(&e.msg) && !e.msg.starts_with("unsupported") { fail(kc.tok - 1, "extern static is too large for the target architecture"); } }
         kc.obj = g.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true, val: false });
-        if crate::attr::bound(g, g.link_name_of(kc)).is_some() { kc.val = crate::attr::AT_BOUND; g.firsts.lock().unwrap().push((c as u32, crate::attr::BOUND)); } else { g.cells.lock().unwrap().push((kc.obj, c as u32)); }
+        // Every linker has one in each program or library, which tells it from others: here it is this slot itself. std (linux_like.rs) keeps to its own list of what to drop if there is none.
+        if g.pw == 8 && g.link_name_of(kc) == "__dso_handle" { g.objs.set(kc.obj as usize, Box::into_raw(Box::new(Obj { unset: vec![], bytes: vec![0; 8], relocs: vec![(0, kc.obj, 0)], align: 8, cst: false, own: c as u32, var: true, val: false }))); }
+        else if crate::attr::bound(g, g.link_name_of(kc)).is_some() { kc.val = crate::attr::AT_BOUND; g.firsts.lock().unwrap().push((c as u32, crate::attr::BOUND)); } else { g.cells.lock().unwrap().push((kc.obj, c as u32)); }
     } else if kc.kind != 0 && !g.no_size(ty) && !(g.aliased.load(Relaxed) && g.has_opaque(ty, 0)) { crate::glob::moved(0, || kc.tok - 1, || g.layout(ty)); }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();

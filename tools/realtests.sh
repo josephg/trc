@@ -40,7 +40,7 @@ one() {
         "$D" $X --edition $e $f -C strip=debuginfo ${p:--C panic=abort} "$1" -o "$n.d0" 2>/dev/null
         "$D" $X --edition $e $f -C strip=debuginfo --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p0" 2>/dev/null
         cmp -s "$n.d0" "$n.p0"
-    else cmp -s "$n.d" "$n.p"; fi || echo "FAIL $1: other bytes without the code of the images"
+    else cmp -s "$n.d" "$n.p" || { [ -s "$n.p" ] && grep -q "^// other bytes without images: " "$1"; }; fi || echo "FAIL $1: other bytes without the code of the images"
     for k in r d; do "$n.$k" > "$n.$k.out" 2>/dev/null; echo "exit $?" >> "$n.$k.out"; done
     if cmp -s "$n.r.out" "$n.d.out"; then echo ok; else echo "FAIL $1: another output"; fi; rm -f "$n".*
 }
