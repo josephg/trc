@@ -578,6 +578,7 @@ impl<'g> Fx<'g> {
         if let (Some(a), true) = (self.adt_of(ty), n != NONE) {
             let opt = a == self.lang(La::OPTION);
             if opt || a == self.lang(La::RESULT) {
+                if !opt { self.tl_error_out(n, tk, ty); }
                 let v = self.g.variants[(self.g.adts[a as usize].variants + opt as u32) as usize];
                 let n = self.tl.step(n, trail::El::Field(v.fields), r.ty());
                 self.tl.made(n, tk);

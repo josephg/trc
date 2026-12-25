@@ -8,6 +8,8 @@ use std::rc::Rc;
 pub struct Named { pub c: u32, pub from: u32, pub to: u32, pub args: Ty, pub node: u32, pub at: u32 }
 /// `x` of a `Told` that is about `Trail::named`.
 pub const CONSTANT: u8 = 2;
+/// The same for the arguments that the path of a constructor names, see `tl_ctor`.
+pub const WRITTEN: u8 = 3;
 
 impl Fx<'_> {
     /// The path from `from` to the cursor names constant `c`, of type `ty`, in an expression, or in a pattern for the place `at`.
@@ -118,14 +120,46 @@ impl Maker<'_, '_> {
         let q = g.skip_ty(u.from + 1);
         if g.tok(q) == kw(s::AS) { self.fx.known_ask(q + 1, here) } else { None }
     }
+    /// The value `e.node` was made, or is taken apart, by a constructor with these arguments.
+    pub(super) fn told_args(&mut self, s: &mut Lives, here: &Sig, e: &super::trail::Ev) {
+        let Some(a) = self.held(s, e.node) else { return };
+        let b = if self.g.tok(e.ty) == kw(s::SELFTY) { here.me.as_ref().and_then(|p| self.said(p, a.ty)) } else { self.args_said(s, here, e.ty, a.ty) };
+        if let Some(b) = b { self.relate(s, &a, &b, INV, e.tk, Why::Told); }
+    }
+    /// The type before the name of the fn `f` that is called at `tk`: `A::<'a>::new(..)`, `<A<'a>>::new(..)`.
+    pub(super) fn said_type(&mut self, s: &mut Lives, here: &Sig, f: u32, sig: &Sig, own: &[u32], parts: &[&[u32]], args: &[Ty], tk: u32) {
+        let g = self.g;
+        let Some(me) = &sig.me else { return };
+        let fun = &g.fns[f as usize];
+        if g.tok(tk) == kw(s::SELFTY) {
+            if g.tok(tk + 1) != k::PATH || g.tok(tk + 2) != fun.name << 6 | k::IDENT || fun.of_trait().is_some() { return; }
+            let Some(b) = self.asked(s, me, fun.self_ty, own, parts, args) else { return };
+            if let Some(a) = here.me.as_ref().and_then(|p| self.said(p, b.ty)) { self.relate(s, &a, &b, INV, tk, Why::Told); }
+            return;
+        }
+        let mut q = tk;
+        while g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::PATH { q += 2; }
+        if g.tok(q) != k::LT || q > tk && g.tok(q - 1) != k::PATH { return; }
+        let end = g.skip_angles(q);
+        if g.tok(end) != k::PATH || g.tok(end + 1) != fun.name << 6 | k::IDENT || !(q..end).any(|i| g.tok(i) & 63 == k::LIFE) { return; }
+        let Some(b) = self.asked(s, me, fun.self_ty, own, parts, args) else { return };
+        let a = if q > tk { self.args_said(s, here, q, b.ty) } else { self.fx.known_at(q + 1, here, false).and_then(|p| self.said(&p, b.ty)) };
+        if let Some(a) = a { self.relate(s, &a, &b, INV, tk, Why::Told); }
+    }
     /// What the text says of the type `ty` that a constant is of: `<A<'a>>::C`, `A::<'a>::C`.
     fn self_said(&mut self, s: &mut Lives, here: &Sig, u: &Named, ty: Ty) -> Option<Full> {
         let g = self.g;
         if g.tok(u.from) == k::LT { let p = self.fx.known_at(u.from + 1, here, false)?; return self.said(&p, ty); }
         let list = (u.from + 1..u.to).find(|q| g.tok(*q) == k::LT)?;
+        self.args_said(s, here, list, ty)
+    }
+    /// The struct or enum type `ty` with what the list at `list` says of its arguments, as in `A::<'a, &'static u8>`.
+    fn args_said(&mut self, s: &mut Lives, here: &Sig, list: u32, ty: Ty) -> Option<Full> {
+        let g = self.g;
         let o = g.opened(ty);
         // Not that of an alias.
-        if self.kind_of(ty).is_none_or(|a| g.adts[a as usize].name != g.tok(list - 2) >> 6) { return None; }
+        let (a, name) = (&g.adts[self.kind_of(ty)? as usize], g.tok(list - 2) >> 6);
+        if a.name != name && !g.variants.slice(a.variants as usize, a.nvariants as usize).iter().any(|v| v.name == name) { return None; }
         let (mut lifes, mut types, mut q, mut i) = (vec![], vec![], list + 1, 0);
         while !matches!(g.tok(q), k::GT | k::SHR) {
             if g.tok(q) & 63 == k::LIFE {

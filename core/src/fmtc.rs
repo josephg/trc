@@ -234,6 +234,9 @@ impl Fx<'_> {
         if self.p < end { self.x.module = self.module; self.x.live = self.scope[*g.nsym]; self.p = self.x.piece(tk, false, &mut text); }
         // Type and address of each argument, and the text of those that are a string.
         let (mut args, mut names, mut lits): (Vec<(Ty, Ref)>, Vec<(String, usize)>, Vec<Lit>) = (vec![], vec![], vec![]);
+        // The last place where an argument calls something, and what the arguments before that point to.
+        let calls = if self.tl_on { (self.p..end).rev().find(|q| matches!(g.tok(*q) & 63, k::LP | k::LC | k::MACID) || g.tok(*q) == kw(s::MUT)).unwrap_or(0) } else { 0 };
+        let mut held = vec![];
         while self.p < end {
             self.want(k::COMMA, "`,`");
             if self.p == end { break; }
@@ -248,6 +251,7 @@ impl Fx<'_> {
             lits.push((matches!(g.tok(q) & 63, k::STR | k::INT) && matches!(g.tok(q + 1) & 63, k::COMMA | k::NTC | k::RB | k::RP) && names.is_empty()).then(|| g.tok(q)).map_or(Lit::No, Lit::Tok));
             self.last_text.0 = NOREF;
             let a = self.fmt_arg(ext, make);
+            if self.tl_on && (calls > self.p || !held.is_empty() || self.tl.here() != NONE) { let n = self.tl_format_arg(a.0, calls > self.p); held.push(n); }
             if a.1 == self.last_text.0 && a.1 != NOREF { *lits.last_mut().unwrap() = Lit::Obj(self.last_text.1); }
             args.push(a);
         }
@@ -258,10 +262,12 @@ impl Fx<'_> {
         if line { p.text('\n'); }
         if let Some(i) = p.used.iter().position(|x| !x) { fail(tk, if p.names.iter().any(|x| x.1 == i) { "named argument never used" } else { "argument never used" }); }
         let out = p.out;
+        let more = !all.is_empty();
         // What a macro makes names no variables.
         if let Some(s) = all.first() { let mut q = tk; while g.tok(q) & 63 == k::NTO { q += 1; } if g.tok(q) & 63 != k::STR || self.old_unreachable(tk) { fail(tk, format!("there is no argument named `{s}`")); } }
         for s in all { let (a, z) = self.x.word(tk, &s); self.p = a; let e = self.fmt_arg(ext, make); if self.p != z { self.err("invalid format string"); } args.push(e); lits.push(Lit::No); }
         self.p = end;
+        if held.len() > 1 || more { self.tl_format_read(&held, end - 1); }
         for x in &out { if let Piece::Arg { arg, kind, width, prec, .. } = x {
             self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, tk);
             for c in [width, prec] { if let Count::Arg(a) = c { self.must(t::USIZE, args[*a].0); } }
@@ -333,11 +339,11 @@ impl Fx<'_> {
         let e = self.expr(NONE, ND);
         (self.d.ext, self.d.under, self.d.extm) = (false, false, ext);
         let ty = self.sh(e.ty());
-        if ty == t::NEVER { return (ty, self.imm(0)); }
+        if ty == t::NEVER { self.tl.shown = NONE; return (ty, self.imm(0)); }
         // Nobody reads it. A field of a packed struct has to be looked at, but not in the library, whose code would depend on whether any crate has such a struct.
-        if !make && !self.incl && matches!(e.v(), Var(_)) && (!self.pk || self.g.in_lib(self.module)) { if self.tl_on { self.tl.take_as(trail::K::Look); } return (ty, NOREF); }
+        if !make && !self.incl && matches!(e.v(), Var(_)) && (!self.pk || self.g.in_lib(self.module)) { if self.tl_on { self.tl.shown = self.tl.pend.as_ref().map_or(NONE, |p| p.node); self.tl.take_as(trail::K::Look); } return (ty, NOREF); }
         if self.pk { self.aligned(e); }
-        if self.tl_on { self.tl.take_as(trail::K::Ref); }
+        if self.tl_on { self.tl.shown = self.tl.pend.as_ref().map_or(NONE, |p| p.node); self.tl.take_as(trail::K::Ref); }
         self.fmt = self.fmtm;
         let v = self.addr_of(e);
         self.fmt = 0;

@@ -171,7 +171,7 @@ pub struct Called {
     /// From where to where they are in `Trail::args`.
     pub args: (u32, u32),
     pub to: u32,
-    /// The `<` of its `::<..>` if that names lifetimes, else 0.
+    /// The `<` of its `::<..>`, or of the type before its name, if that names lifetimes, or that type if it is a `Self` with lifetimes, else 0.
     pub said: u32,
 }
 /// What the patterns are for that are read: a place, and where it is written.
@@ -205,6 +205,8 @@ pub struct Trail {
     pub within: Vec<(u32, u32, u32)>,
     /// Those that a `let` keeps until its block ends, and its `init`.
     pub longer: Vec<(u32, (u32, u32))>,
+    /// The place that the argument of a format string read last is, if it is one.
+    pub shown: u32,
     /// From which of `brief` on those of the last end of a block are, which live on. `NONE`: there was none.
     pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
@@ -348,6 +350,15 @@ impl Trail {
         self.flush();
         let (from, tk) = (std::mem::replace(&mut self.val, NONE), self.val_tk);
         if from != NONE && from != to && self.carries(from) { self.put(Give, 0, tk, to, from); }
+    }
+    /// The value of a branch goes to `to`, that of all branches. It is made there, and so before the values without a name in the branch end.
+    /// But a pointer is lent anew behind that.
+    pub fn give_branch(&mut self, to: u32, pointer: bool) {
+        self.flush();
+        let before = self.l.len();
+        let ends = self.l.last().is_some_and(|e| e.k == Dead && e.x == 1);
+        self.give(to);
+        if ends && !pointer && self.l.len() == before + 1 { self.l.swap(before - 1, before); }
     }
     /// The variables among the places from `n` on do not end with their block.
     pub fn keep(&mut self, n: u32) { for i in n..self.nodes.len() as u32 { if matches!(self.nodes[i as usize].el, El::Var(_)) { self.kept.push(i); } } }
@@ -931,7 +942,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
         // No lifetime and no loan goes through it.
-        if f != NONE as usize && (self.g.fns[f].still || said == 0 && self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk)) {
+        if f != NONE as usize && said == 0 && (self.g.fns[f].still || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk)) {
             let none = self.tl.given.len() == from;
             self.tl.given.truncate(from);
             self.tl.flush();
@@ -948,6 +959,57 @@ impl Fx<'_> {
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
+    }
+    /// Of an argument of a format string, which is of type `ty`: the pointer that is kept until all arguments are there.
+    /// `busy`: one that follows calls something, and could conflict with a pointer to a variable.
+    pub(super) fn tl_format_arg(&mut self, ty: Ty, busy: bool) -> u32 {
+        self.tl.flush();
+        let n = self.tl.shown;
+        if n != NONE {
+            if !busy { return NONE; }
+            let to = self.ptr_to(ty, REF);
+            self.tl.point(n, self.p - 1, to);
+        }
+        std::mem::replace(&mut self.tl.val, NONE)
+    }
+    /// All arguments are there: `held` are read.
+    pub(super) fn tl_format_read(&mut self, held: &[u32], tk: u32) {
+        for n in held {
+            if *n != NONE && self.tl.carries(*n) { let ty = self.tl.nodes[*n as usize].ty; self.tl.put(Look, 0, tk, *n, ty); }
+        }
+    }
+    /// The `Result` in `n`, of type `ty`, has a `?` behind it: a way of its own on which the fn returns the error, if that can hold a borrow.
+    #[inline]
+    pub(super) fn tl_error_out(&mut self, n: u32, tk: u32, ty: Ty) {
+        let err = { let gv = self.app_args(ty); self.sh(self.ltl[gv as usize + 1]) };
+        if self.life_slots(err) != 0 && !self.cx.iter().any(|c| c.label >= TRYBIKE) { self.tl_error_way(n, tk, ty, err); }
+    }
+    #[cold]
+    #[inline(never)]
+    fn tl_error_way(&mut self, n: u32, tk: u32, ty: Ty, err: Ty) {
+        let to = self.sh(self.ret);
+        let Some(a) = self.adt_of(ty).filter(|a| self.adt_of(to) == Some(*a)) else { return };
+        let field = El::Field(self.g.variants[self.g.adts[a as usize].variants as usize + 1].fields);
+        let into = { let gv = self.app_args(to); self.sh(self.ltl[gv as usize + 1]) };
+        self.tl.put(Match, 0, tk, 0, 0);
+        let from = self.tl.step(n, field, err);
+        self.tl.made(from, tk);
+        if self.same(err, into) != 2 {
+            // `From::from`, which `question0` calls without noting it.
+            let gv = self.ltl.len() as u32;
+            self.ltl.extend([into, err]);
+            let at = self.tl.given.len();
+            self.tl.given.push(from);
+            self.tl_called(self.g.traits[self.lang(La::CFROM) as usize].f0 as usize, gv, at, tk, into, 0);
+        }
+        let whole = self.tl.root(El::Temp, to);
+        let part = self.tl.step(whole, field, into);
+        self.tl.give(part);
+        self.tl.made(whole, tk);
+        self.tl.give(NONE);
+        self.tl.put(Stop, 1, tk, 0, 0);
+        self.tl.put(Arm, 0, tk, 0, 0);
+        self.tl.put(Join, 0, tk, 0, 0);
     }
     /// The operator at `tk` calls the fn of trait `tr` with the operands from `from` on. An operand that is changed may take what the other one holds.
     #[cold]
@@ -1059,6 +1121,25 @@ impl Fx<'_> {
     }
     /// Where the type from `q` to the cursor begins if it names lifetimes, else 0.
     #[cold]
+    /// The arguments in the path of a constructor that ends at `p`, `S::<&'a u8>(..)` or `E::<&'a u8>::V(..)`, if they name lifetimes, or its `Self`: `n` has the type.
+    #[inline]
+    pub(super) fn tl_ctor(&mut self, n: u32, p: u32) {
+        let gt = |t: u32| matches!(t, k::GT | k::SHR);
+        if !self.tl_on || n == NONE { return; }
+        let q = if self.g.tok(p - 2) == k::PATH && !gt(self.g.tok(p - 1)) { p - 2 } else { p };
+        if gt(self.g.tok(q - 1)) || self.g.tok(q - 1) == kw(s::SELFTY) { self.tl_ctor_said(n, q); }
+    }
+    #[cold]
+    #[inline(never)]
+    fn tl_ctor_said(&mut self, n: u32, p: u32) {
+        let mut list = p - 1;
+        if self.g.tok(list) == kw(s::SELFTY) { if self.life_slots(self.tl.nodes[n as usize].ty) == 0 { return; } } else {
+            list = super::lifetimes::own_list(self.g, p);
+            if self.g.tok(list - 1) != k::PATH || self.tl_named(list) == 0 { return; }
+        }
+        self.tl.flush();
+        self.tl.put(Told, super::constlife::WRITTEN, list, n, list);
+    }
     pub(super) fn tl_named(&self, q: u32) -> u32 { if (q..self.p).any(|i| self.g.tok(i) & 63 == k::LIFE && self.g.tok(i) >> 6 != s::UNDERSCORE) { q } else { 0 } }
     /// The last variable is bound at `tk`.
     #[cold]

@@ -5147,7 +5147,8 @@ impl<'g> Fx<'g> {
         let ret = if fun.np != 0 || fun.opaques != 0 { self.inst(fun.ret, gv) } else { fun.ret };
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
-        let said = if self.tl_on && matches!(g.tok(self.p - 1), k::GT | k::SHR) { self.tl_said() } else { 0 };
+        let gt = |t: u32| matches!(t, k::GT | k::SHR);
+        let said = if self.tl_on && (gt(g.tok(self.p - 1)) || g.tok(self.p - 2) == k::PATH && (gt(g.tok(self.p - 3)) || g.tok(self.p - 3) == kw(s::SELFTY))) { self.tl_said() } else { 0 };
         self.p += 1;
         // The receiver is an argument that was read already.
         let given = self.tl.given.len();
@@ -6343,6 +6344,7 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     let s0 = self.due();
                     let whole = self.tl_whole(tk, ty);
+                    self.tl_ctor(whole, self.p - 1);
                     for i in 0..n {
                         self.d.ext = ext;
                         if self.t() == k::HASH { self.elem(); }
@@ -6599,6 +6601,7 @@ impl<'g> Fx<'g> {
         let (ds, v) = self.aggdst(ty, dst);
         self.tag(x, ds, ty);
         let whole = self.tl_whole(tk, ty);
+        self.tl_ctor(whole, self.p - 1);
         let (s0, ext) = (self.due(), std::mem::take(&mut self.d.ext));
         let mut seen = 0u128;
         let mut cnt = 0;
@@ -6936,7 +6939,7 @@ impl<'g> Fx<'g> {
         let e = if w == NONE { self.decay(e) } else if m.want == NONE && mods(self.sh(w)) != 0 && mods(self.sh(e.ty())) != 0 { self.lub(m, e) } else { self.coerce(e, w) };
         if !m.any { m.any = true; m.ty = if w != NONE { w } else { e.ty() }; }
         let e = E::new(m.ty, self.rv(e).v());
-        if self.tl_on { if self.tl.pend.is_some() && mods(m.ty) != 0 && self.der(m.ty).0 == MUTREF { m.taken.push(self.tl.l.len() as u32); } self.tl.flush(); if m.node == NONE { m.node = self.tl.root(trail::El::Temp, m.ty); } self.tl.give(m.node); }
+        if self.tl_on { if self.tl.pend.is_some() && mods(m.ty) != 0 && self.der(m.ty).0 == MUTREF { m.taken.push(self.tl.l.len() as u32); } self.tl.flush(); if m.node == NONE { m.node = self.tl.root(trail::El::Temp, m.ty); } let pointer = mods(m.ty) != 0; self.tl.give_branch(m.node, pointer); }
         match self.cls(m.ty) {
             Cls::Unit => {}
             c if c == Cls::Agg || m.mem => { m.mem |= self.is_open(m.ty); let d = m.dst; if m.slot != NOREF { self.b.locals[m.slot as usize].ty = m.ty; self.b.locals[m.slot as usize].flags |= MEM; } self.put(d, e); }

@@ -34,6 +34,8 @@ pub fn slot(x: u32) -> Slot { if x == UNKNOWN || x & PARAM == 0 { Slot::Region(x
 pub struct Sig {
     pub params: Vec<Pat>,
     pub ret: Pat,
+    /// The type that the impl around it is for.
+    pub me: Option<Pat>,
     /// How many lifetimes it has, `'static` included, and their names.
     pub n: u32,
     pub names: Vec<(u32, u32)>,
@@ -512,7 +514,7 @@ impl Fx<'_> {
         self.read_bounds(&heads, &mut r.outlives, &mut r.types, Some(&mut r.asks));
         self.by_traits(fun, &mut r.types);
         // Of what the impl is for holds what its type asks, even if no parameter has it.
-        if let Some(p) = im.and_then(|i| self.own_header(i)) { self.implied(fun.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types); }
+        if let Some(p) = im.and_then(|i| self.own_header(i)) { self.implied(fun.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types); r.me = Some(p); }
         r.n = self.number_names();
         // Also what the arguments of the trait in the header ask.
         if let Some(x) = im.map(|i| g.impl_at(i)).filter(|x| x.for_tok != 0) {
@@ -1018,7 +1020,10 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_said(&self) -> u32 {
         let q = own_list(self.g, self.p);
-        if q == 0 || self.g.tok(q - 1) != k::PATH { 0 } else { self.tl_named(q) }
+        // Else of the type before the name: `A::<'a>::new(..)`, `<A<'a>>::new(..)`.
+        if q == 0 && self.g.tok(self.p - 3) == kw(s::SELFTY) { return if self.self_ty == NONE || self.life_slots(self.self_ty) == 0 { 0 } else { self.p - 3 }; }
+        if q == 0 { return self.tl_named(own_list(self.g, self.p - 2)); }
+        if self.g.tok(q - 1) != k::PATH { 0 } else { self.tl_named(q) }
     }
 }
 /// Where the type `impl A + B` at `q` ends.

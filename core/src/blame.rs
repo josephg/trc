@@ -304,11 +304,17 @@ impl Maker<'_, '_> {
         }
         false
     }
+    /// Can values of type `t` hold a borrow of this body that is not among the lifetimes of the type? Those of a type parameter cannot.
+    fn holds_more(&self, s: &Lives, t: Ty) -> bool {
+        let mut l = vec![];
+        self.closures_in(s, t, &mut l);
+        !l.is_empty() || self.about(t) & super::calm::HIDDEN != 0
+    }
     /// The value at `n`, behind a pointer, is copied, or that copy is used: only the lifetimes in it matter from then on, not that of the pointer.
     /// They have a variable of their own for it. False if that is not possible.
     fn copied(&mut self, s: &Lives, w: &mut Writer, log: &mut Log, n: u32, at: u32, new: bool) -> bool {
         let t = self.ty(n);
-        if t == NONE || self.nodes[n as usize].way & OPENS != 0 || self.moves(n) { return false; }
+        if t == NONE || self.nodes[n as usize].way & OPENS != 0 && self.holds_more(s, t) || self.moves(n) { return false; }
         let Some(Some(x)) = &s.of[n as usize] else { return true };
         let mine = |r: &&u32| log.regions.get(**r as usize).is_some_and(|r| r.flags & UNIVERSAL as u32 == 0);
         let regions: Vec<u32> = x.l.iter().filter(mine).copied().collect();
@@ -454,6 +460,7 @@ impl Maker<'_, '_> {
             log.relate(e.long, e.short, at);
             if at == EVERYWHERE { log.always.push((e.long, e.short)); }
         }
+        for (_, r) in s.leaving.iter().filter(|x| x.0 == gr.id) { if let Some(r) = log.regions.get_mut(*r as usize) { r.flags = (UNIVERSAL | FORWARD) as u32; } }
     }
 
     // ------------------------------------------------------------ messages

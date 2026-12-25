@@ -310,6 +310,7 @@ impl Fx<'_> {
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
                 self.must(e.ty(), ty);
+                if self.tl_on { self.tl_ctor(self.tl.sc.node, self.p); }
                 let ty = self.sh(e.ty());
                 let scalar = self.is_cenum(ty);
                 let (mut pl, mut pm) = ((0, 0), NOREF);
