@@ -153,7 +153,7 @@ impl Maker<'_, '_> {
         let Some(sig) = self.fx.known_sig(f) else { return vec![] };
         // `'static` alone outlives all; a type may not.
         if sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 { return vec![]; }
-        let s = match self.lives.take() { Some(s) => s, None => self.relations(&sig) };
+        let s = match self.w.lives.take() { Some(s) => s, None => self.relations(&sig) };
         if self.g.bck >= borrowck::SHOW { for e in &s.edges { eprintln!("  '{} : '{} {:?} at {}", e.long, e.short, e.why, self.g.written(e.tk)); } eprintln!("  lost {}", s.lost); }
         let params = std::mem::take(&mut self.fx.tl.params);
         let r = self.unproven(&s, &sig, &params);
@@ -170,11 +170,6 @@ impl Maker<'_, '_> {
         self.fx.tl.params = params;
         self.values(&mut s, sig);
         s
-    }
-    /// The lifetime of the pointer that the event `ev` makes, a `K::Lend` or a `K::Bind` by reference; `UNKNOWN` if nothing is known of it.
-    pub(super) fn region_of(&mut self, s: &mut Lives, ev: u32) -> u32 {
-        let n = self.fx.tl.l[ev as usize].node;
-        self.held(s, n).and_then(|p| p.l.first().copied()).unwrap_or(UNKNOWN)
     }
     fn params(&mut self, s: &mut Lives, sig: &Sig, params: &[(u32, u32)]) {
         for &(i, n) in params {

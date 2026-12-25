@@ -54,20 +54,20 @@ impl Maker<'_, '_> {
             if risky && self.g.bck >= SHOW { self.why_risky(); }
             if !risky { return out; }
             self.read_again();
-            if !self.gaps.is_empty() { return out; }
+            if !self.w.gaps.is_empty() { return out; }
         }
         let mut lives: Option<Lives> = None;
-        for i in 0..self.done.len() {
-            let gr = std::mem::take(&mut self.done[i]);
+        for i in 0..self.w.done.len() {
+            let gr = std::mem::take(&mut self.w.done[i]);
             let risky = !closures || self.risky(Some(&gr));
             if closures && self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }
             if risky {
                 if lives.is_none() { lives = self.fx.known_sig(f).map(|s| self.relations(&s)); }
                 if let Some(s) = &mut lives { self.solve(s, &gr, &mut out); }
             }
-            self.done[i] = gr;
+            self.w.done[i] = gr;
         }
-        self.lives = lives;
+        self.w.lives = lives;
         if self.short && !out.is_empty() { eprintln!("  WRONG: short"); }
         out
     }
@@ -94,7 +94,7 @@ impl Maker<'_, '_> {
             let q = self.g.written(e.tk);
             format!("{:?} `{}`", e.k, (q.max(4) - 4..q + 8).map(|q| self.word(q)).collect::<Vec<_>>().join(" ").replace('\n', " "))
         };
-        let Some(look) = &self.look else { return };
+        let Some(look) = &self.w.look else { return };
         for (i, c) in look.danger.iter().zip(&look.cause).take(3) { eprintln!("  WHY {} | {} | {} | {}", self.g.tyname(self.ty(l[*i as usize].node)), text(*i), text(c.0), text(c.1)); }
     }
     fn solve(&mut self, s: &mut Lives, gr: &Graph, out: &mut Vec<(u32, String)>) {
@@ -193,7 +193,7 @@ impl Maker<'_, '_> {
             });
             let made = self.made_by(e);
             if let (true, Some((of, to))) = (was, made) { wait.push((NONE, x.node, of, to)); }
-            if self.look.as_ref().is_none_or(|k| k.danger.binary_search(&x.node).is_err()) { caught.clear(); continue; }
+            if self.w.look.as_ref().is_none_or(|k| k.danger.binary_search(&x.node).is_err()) { caught.clear(); continue; }
             let mut add = |me: &Self, region: u32, of: u32, change: bool, two: bool| {
                 if region >= s.n || me.forgotten(of) { return false; }
                 w.loans.push(Loaned { ev: x.node, of, change, begins: if two { NONE } else { at }, at });

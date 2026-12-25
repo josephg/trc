@@ -158,11 +158,11 @@ impl Maker<'_, '_> {
     /// `Look::danger` then says which borrows.
     pub fn risky(&mut self, gr: Option<&Graph>) -> bool {
         let l = std::mem::take(&mut self.fx.tl.l);
-        let mut k = self.look.take().unwrap_or_default();
+        let mut k = self.w.look.take().unwrap_or_default();
         k.danger.clear();
         k.cause.clear();
         let fine = gr.is_none() && self.fine(&l, &mut k);
-        if fine && self.g.bck < borrowck::SHOW { (self.look, self.fx.tl.l) = (Some(k), l); return false; }
+        if fine && self.g.bck < borrowck::SHOW { (self.w.look, self.fx.tl.l) = (Some(k), l); return false; }
         if self.accesses(&l, gr, &mut k) {
             let one = gr.is_none();
             if one { self.events(&l, &mut k); }
@@ -177,7 +177,7 @@ impl Maker<'_, '_> {
         let r = !k.danger.is_empty();
         self.short = fine;
         if self.g.bck >= borrowck::SHOW && gr.is_none() { eprintln!("  {}", if fine { "short" } else { "not short" }); }
-        self.look = Some(k);
+        self.w.look = Some(k);
         self.fx.tl.l = l;
         r
     }

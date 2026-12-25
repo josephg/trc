@@ -156,7 +156,7 @@ impl Maker<'_, '_> {
         // What there is before the body begins.
         let mut start = vec![0; bits.words];
         for r in &roots { if self.nodes[*r as usize].own != gr.id || self.fx.tl.params.iter().any(|p| self.root(p.1) == *r) || !gr.sts.iter().any(|x| x.node == *r && matches!(x.what, Do::Let | Do::Live)) { self.within(*r, &mut |n| bits.put(n, true, &mut start)); } }
-        let mut f = std::mem::take(&mut self.flow);
+        let mut f = std::mem::take(&mut self.w.flow);
         let mut l = vec![];
         let step = |x: &St, now: &mut [u64]| {
             let on = match x.what { Do::Let | Do::Set => true, Do::Live | Do::Dead => false, Do::Move if self.owned(x.node) => false, _ => return };
@@ -173,7 +173,7 @@ impl Maker<'_, '_> {
             let there = &f.states[to as usize * w..][..w];
             for r in &roots { if !bits.has(*r, &ends.1) && bits.has(*r, there) && !gone.contains(&(from, *r)) { gone.push((from, *r)); } }
         }
-        self.flow = f;
+        self.w.flow = f;
         l.sort();
         (l, gone)
     }

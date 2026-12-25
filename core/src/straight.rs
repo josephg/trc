@@ -81,9 +81,9 @@ impl Maker<'_, '_> {
     /// Is there surely no error about what is moved, set or changed? On the same way through the trail `quiet` is found, and what `short.rs` has to look at.
     pub fn straight(&mut self) -> bool {
         if self.fx.tl.clos != 0 { return false; }
-        self.ways.clear();
+        self.w.ways.clear();
         let l = std::mem::take(&mut self.fx.tl.l);
-        let mut k = self.look.take().unwrap_or_default();
+        let mut k = self.w.look.take().unwrap_or_default();
         k.short.clear();
         let (mut r, mut quiet, mut generic) = (!self.parts(), false, false);
         if self.fx.cur != NONE { let f = &self.g.fns[self.fx.cur as usize]; (quiet, generic) = (f.opaques == 0 && !self.asks, f.np != 0); }
@@ -109,7 +109,7 @@ impl Maker<'_, '_> {
             }
         }
         self.quiet = quiet;
-        self.look = Some(k);
+        self.w.look = Some(k);
         self.fx.tl.l = l;
         r
     }
@@ -127,19 +127,19 @@ impl Maker<'_, '_> {
                 _ => if self.moves(e.ty) { self.goes(e.ty) } else { self.touched(e.ty) },
             },
             K::Unset => { self.begone(n); true }
-            K::Ends => { let t = self.full(e.ty); self.ways.dead |= t != NONE && self.fx.valueless(t); true }
-            K::Stop => { self.ways.dead = true; true }
-            K::Break | K::May => { self.ways.exit(); true }
-            K::Continue => { self.ways.dead = true; true }
-            K::If | K::Match | K::Else | K::Block | K::Logic => { self.ways.enter(); true }
-            K::Loop => { self.ways.loops.push(n); self.ways.enter(); true }
-            K::Back => { self.ways.loops.pop(); self.ways.leave() }
-            K::Exit | K::LogicEnd => self.ways.leave(),
-            K::Arm => self.ways.arm(),
-            K::Join => self.ways.join(),
-            K::Fails | K::While | K::Alts | K::Alt | K::AltEnd => { self.ways.part(); true }
-            K::Guard => { self.ways.guard = true; true }
-            K::GuardEnd => { self.ways.guard = false; self.ways.part(); true }
+            K::Ends => { let t = self.full(e.ty); self.w.ways.dead |= t != NONE && self.fx.valueless(t); true }
+            K::Stop => { self.w.ways.dead = true; true }
+            K::Break | K::May => { self.w.ways.exit(); true }
+            K::Continue => { self.w.ways.dead = true; true }
+            K::If | K::Match | K::Else | K::Block | K::Logic => { self.w.ways.enter(); true }
+            K::Loop => { self.w.ways.loops.push(n); self.w.ways.enter(); true }
+            K::Back => { self.w.ways.loops.pop(); self.w.ways.leave() }
+            K::Exit | K::LogicEnd => self.w.ways.leave(),
+            K::Arm => self.w.ways.arm(),
+            K::Join => self.w.ways.join(),
+            K::Fails | K::While | K::Alts | K::Alt | K::AltEnd => { self.w.ways.part(); true }
+            K::Guard => { self.w.ways.guard = true; true }
+            K::GuardEnd => { self.w.ways.guard = false; self.w.ways.part(); true }
             K::Closure | K::ClosureEnd => false,
             K::Scrut | K::Let | K::Param | K::Not | K::Give | K::Lend | K::Call | K::Told | K::Item | K::Dead | K::Nothing => true,
         }
@@ -147,7 +147,7 @@ impl Maker<'_, '_> {
     fn begone(&mut self, n: u32) {
         let r = self.nodes[n as usize].root;
         self.nodes[r as usize].way |= GONE;
-        self.ways.gone.push(n);
+        self.w.ways.gone.push(n);
     }
     /// Is there a value at the place `n`?
     fn touched(&self, n: u32) -> bool {
@@ -155,16 +155,16 @@ impl Maker<'_, '_> {
         let n = if self.nodes[n as usize].over { self.lent(n).0 } else { n };
         let x = &self.nodes[n as usize];
         if self.nodes[x.root as usize].way & GONE == 0 { return true; }
-        x.way & UNION == 0 && self.ways.gone.len() <= MANY && !self.ways.gone.iter().any(|m| self.is_in(*m, n) || self.is_in(n, *m))
+        x.way & UNION == 0 && self.w.ways.gone.len() <= MANY && !self.w.ways.gone.iter().any(|m| self.is_in(*m, n) || self.is_in(n, *m))
     }
     /// The place `n` is moved.
     fn goes(&mut self, n: u32) -> bool {
         let x = self.nodes[n as usize];
-        if self.ways.guard || x.way & MINE == 0 || x.way & UNION != 0 || !self.touched(n) { return false; }
+        if self.w.ways.guard || x.way & MINE == 0 || x.way & UNION != 0 || !self.touched(n) { return false; }
         // A value without a name cannot be used again.
         if !matches!(self.nodes[x.root as usize].el, El::Var(_) | El::Value) { return true; }
         // The next round of a loop would find nothing.
-        if self.ways.loops.last().is_some_and(|l| x.root < *l) { return false; }
+        if self.w.ways.loops.last().is_some_and(|l| x.root < *l) { return false; }
         self.begone(n);
         true
     }
@@ -173,17 +173,17 @@ impl Maker<'_, '_> {
         let x = self.nodes[n as usize];
         if self.nodes[x.root as usize].way & GONE == 0 { return true; }
         if x.over { return self.touched(n); }
-        let (mut i, from) = (0, self.ways.fence as usize);
-        while i < self.ways.gone.len() {
-            let m = self.ways.gone[i];
-            if self.is_in(m, n) && i >= from { self.ways.gone.remove(i); continue; }
+        let (mut i, from) = (0, self.w.ways.fence as usize);
+        while i < self.w.ways.gone.len() {
+            let m = self.w.ways.gone[i];
+            if self.is_in(m, n) && i >= from { self.w.ways.gone.remove(i); continue; }
             if self.is_in(m, n) || self.is_in(n, m) { return false; }
             i += 1;
         }
         true
     }
     fn may_change(&mut self, n: u32) -> bool {
-        if self.ways.guard { return false; }
+        if self.w.ways.guard { return false; }
         let n = if self.nodes[n as usize].way & UNION != 0 { self.union_of(n) } else { n };
         if !self.nodes[n as usize].over { return self.frozen(n).is_none(); }
         let (base, read) = self.lent(n);
