@@ -3919,7 +3919,7 @@ impl<'g> Fx<'g> {
     fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, m: usize, st: u32) -> E {
         loop {
             let t = self.t();
-            if t == kw(s::AS) { let at = self.p; self.p += 1; let ty = self.ty(); if mods(ty) != 0 && l.ty() & LOCAL != 0 { self.address(at, l.ty()); } l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
+            if t == kw(s::AS) { let at = self.p; self.p += 1; let ty = self.ty(); if mods(ty) != 0 && l.ty() & LOCAL != 0 { self.address(at, l.ty()); } if self.lnt.is_some() { self.advise_as(at, l.ty(), ty); } l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
             if t >= 64 { return l; }
             let pr = PREC[t as usize];
             if pr < min || pr == 0 { return l; }
@@ -7847,7 +7847,13 @@ impl<'g> Fx<'g> {
     /// Is the parameter at the cursor but a type?
     #[cold]
     #[inline(never)]
-    fn unnamed(&self, end: u32) -> bool { (self.g.crate_at(self.p).edition == "2015" || self.p > crate::X0 && self.g.edition_of(self.p - 1) == "2015") && !self.g.colon(self.p, end) }
+    fn unnamed(&self) -> bool {
+        if self.g.crate_at(self.p).edition != "2015" && !(self.p > crate::X0 && self.g.edition_of(self.p - 1) == "2015") { return false; }
+        // `&x: T`, `&&x: T` and `mut x: T` have a name. Any other pattern is read as a type.
+        let q = self.p + (matches!(self.t() & 63, k::AND | k::ANDAND) || self.t() == kw(s::MUT)) as u32;
+        let name = self.g.tok(q) & 63 == k::IDENT || matches!(self.g.tok(q), t if t == kw(s::UNDERSCORE) || t == kw(s::SELF));
+        !(name && self.g.tok(q + 1) == k::COLON)
+    }
     pub fn signature(&mut self, f: usize, out: &mut Vec<Ty>) {
         let g = self.g;
         let fun = g.fns.at(f);
@@ -7875,7 +7881,7 @@ impl<'g> Fx<'g> {
             let dots = |s: &Self| s.t() == k::DOT2 && s.peek(1) == k::DOT;
             if dots(self) { self.variadic(fun, end); continue; }
             // `fn f(u8);` in a trait, before 2018.
-            let anon = (fun.body == 0 || tr) && self.peek(1) != k::COLON && self.t() & 63 != k::NTO && { let a = tr && self.unnamed(end); if !a && fun.body == 0 { self.err("patterns aren't allowed in functions without bodies"); } a };
+            let anon = (fun.body == 0 || tr) && self.peek(1) != k::COLON && self.t() & 63 != k::NTO && { let a = tr && self.unnamed(); if !a && fun.body == 0 { self.err("patterns aren't allowed in functions without bodies"); } a };
             if !anon { self.skip_to(k::COLON); self.p += 1; if dots(self) { self.variadic(fun, end); continue; } }
             // Without a body nothing is passed.
             let t = if fun.body == 0 || self.has_feat(crate::mac::UNSZ) && !fun.asyn { self.ty_unsized() } else { self.ty() }; out.push(t); n += 1;
@@ -8049,7 +8055,7 @@ impl<'g> Fx<'g> {
             let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
             if self.dr { self.declare(ty, v, true); }
             let nt = g.tok(q);
-            let anon = g.tok(q + 1) != k::COLON && fun.of_trait().is_some() && self.unnamed(fun.sig + (g.tok(fun.sig) >> 6));
+            let anon = g.tok(q + 1) != k::COLON && fun.of_trait().is_some() && self.unnamed();
             if anon {} else if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt >> 6) { let n = self.bsym(q, nt >> 6); self.bound_at = q; self.push_var(n, ty, v); self.p = q; if self.tl_on { self.tl_let(q, ty, trail::K::Param); } } else { self.bind_base = self.undo.len(); let q = self.p; if self.tl_on { self.tl_scrut(ty, q, true); } let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
             if !anon { self.skip_to(k::COLON); }
             while self.p < fun.sig + (g.tok(fun.sig) >> 6) && self.t() != k::COMMA { if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } if self.at_lt(0) { self.p = self.g.skip_angles(self.p); } else { self.p += 1; } }

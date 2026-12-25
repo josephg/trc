@@ -5,6 +5,27 @@
 #![deny(warnings)]
 #[cfg(all(debug_assertions, not(debug_assertions)))] macro_rules! gone { () => {} }
 #[cfg(all(debug_assertions, not(debug_assertions)))] mod gone { macro_rules! gone_too { () => {} } }
+// As in tokio: what a macro is given may begin with `#![..]` too, and it makes of it what it likes.
+macro_rules! feature { (#![$m:meta] $($i:item)*) => { $(#[cfg($m)] $i)* } }
+macro_rules! never { (#![cfg(any())] $($t:tt)*) => { $($t)* } }
+macro_rules! deep { ({ #![cfg(any())] $($t:tt)* }) => { $($t)* } }
+struct T;
+impl T {
+    feature! {
+        #![all(unix, not(unix))]
+        fn number(&self) -> u8 { missing!() }
+    }
+    feature! {
+        #![any(unix, not(unix))]
+        fn number(&self) -> u8 { 8 }
+    }
+}
+fn used() -> u8 { 1 }
+fn used_deep() -> u8 { 2 }
+mod given {
+    never! { #![cfg(any())] use super::used; a::made! {} pub fn one() -> u8 { used() } }
+}
+deep! { { #![cfg(any())] fn two() -> u8 { used_deep() } } }
 fn main() {
     fn cut() {
         #![cfg(all(debug_assertions, not(debug_assertions)))]
@@ -14,7 +35,7 @@ fn main() {
         macro_rules! idle { () => {} }
     }
     a::made!();
-    println!("{}", seven());
+    println!("{} {} {} {} {}", seven(), T.number(), given::seven(), given::one(), two());
 }
 //@ expected
-7
+7 8 7 1 2

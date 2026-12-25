@@ -163,19 +163,26 @@ pub fn stmt_attrs(g: &G, p: u32) -> (u32, u32) { let r = item_attrs(g, p); if r.
 pub fn variant_attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } let r = attrs1(g, p, 1, attr::HELPER); if r.1 & PROC != 0 { unknown(g, p); } r }
 /// The same for those like `#![..]`, where a file or a block starts.
 pub fn inner(g: &G, p: u32) -> (u32, u32) { let r = attrs1(g, p, 2, 0); if r.1 & PROC != 0 { unknown(g, p); } r }
-/// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out the fn or module?
+/// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out the fn or module? Not if a macro is given it, for which `#![..]` may mean anything.
 #[inline]
-pub fn hollow(g: &G, q: u32) -> bool { g.tok(q) & 63 == k::LC && g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && inner(g, q + 1).1 & OFF != 0 }
+pub fn hollow(g: &G, q: u32) -> bool { g.tok(q) & 63 == k::LC && g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && g.tok(q - 1) != k::BANG && hollow1(g, q + 1) }
+#[cold]
+fn hollow1(g: &G, mut q: u32) -> bool {
+    let mut r = false;
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB { cuts(g, q + 3, &mut r); q += (g.tok(q + 2) >> 6) + 3; }
+    r
+}
+/// Sets `r` if the attribute at `a` is a `cfg` that does not hold, or a `cfg_attr` that gives one.
+fn cuts(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { if g.tok(a + 1) & 63 == k::LP && plain(g, a + 2, first_in(g, a + 1)) { each_cfg_attr(g, a, |a, _| cuts(g, a, r)); } } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1, a + 1 + (g.tok(a + 1) >> 6)) { *r |= !g.cfg(&mut (a + 2)); } }
+// Not in a macro's rule or in the arguments of `quote!`.
+fn plain(g: &G, a: u32, e: u32) -> bool { (a..e).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
+// Where the first of what is in the parentheses at `a` ends.
+fn first_in(g: &G, a: u32) -> u32 { let (mut q, e) = (a + 1, a + (g.tok(a) >> 6)); while q < e && g.tok(q) != k::COMMA { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; } q }
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
 pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
-    fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { if g.tok(a + 1) & 63 == k::LP && plain(g, a + 2, first(g, a + 1)) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP && plain(g, a + 1, a + 1 + (g.tok(a + 1) >> 6)) { *r |= !g.cfg(&mut (a + 2)); } }
-    // Not in a macro's rule or in the arguments of `quote!`.
-    fn plain(g: &G, a: u32, e: u32) -> bool { (a..e).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
-    // Where the first of what is in the parentheses at `a` ends.
-    fn first(g: &G, a: u32) -> u32 { let (mut q, e) = (a + 1, a + (g.tok(a) >> 6)); while q < e && g.tok(q) != k::COMMA { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; } q }
     let (mut r, first) = (false, q);
-    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { one(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { cuts(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
     if !r { return None; }
     // A statement that ends with its block.
     let t = g.tok(q);
@@ -934,7 +941,7 @@ impl<'g> Collect<'g> {
         let mut makes = false;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
-            if hollow(g, q) { q += g.tok(q) >> 6; continue; }
+            if q >= args && hollow(g, q) { q += g.tok(q) >> 6; continue; }
             if g.tok(q) & 63 != k::MACID { q += 1; continue; }
             let sym = g.tok(q) >> 6;
             let open = call_group(g, q);
