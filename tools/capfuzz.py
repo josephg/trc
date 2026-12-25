@@ -36,6 +36,8 @@ impl<X: Say, const N: usize> Say for [X; N] { fn say(&self) -> u64 { self[..].sa
 impl<X: ?Sized + Say> Say for S<X> { fn say(&self) -> u64 { self.tl.say() + self.hd as u64 } fn poke(&mut self, n: u64) { self.hd = self.hd.wrapping_add(1); self.tl.poke(n) } }
 pub struct Q<'a, X: ?Sized> { n: u64, r: &'a X, o: Option<&'a X>, l: [&'a X; 2] }
 pub struct M<'a, X: ?Sized> { n: u64, w: &'a mut X, r: &'a X }
+pub struct V1<'a, X: ?Sized> { f: &'a X, n: u64 }
+pub struct V2<'a, X: ?Sized> { f: &'a mut X, n: u64 }
 pub struct H<F>(u8, F);
 pub trait Has { type Out: ?Sized + Say; }
 fn help<X: ?Sized + Say>(x: &X) -> u64 { x.say() ^ size_of_val(x) as u64 }
@@ -92,14 +94,26 @@ READS = [
     "{ let x = &*R; help(x) }", "match R { x => x.say() }", "same(R).say()", "{ let x = same(R); help(x) + x.say() }",
     "{ let x = Some(R); x.map_or(0, |x| x.say()) }", "{ let x = (R, 1u8); x.0.say() + x.1 as u64 }", "(|| R.say())()",
     "{ let f = move || R.say(); f() ^ f() }", "[R, R].iter().map(|x| x.say()).sum::<u64>()", "T::say(R)", "<T as Say>::say(&*R)",
+    "{ let x: &T = R; x.say() }", "{ let x: &T = &*R; help(x) }", "{ let x: &T; x = R; x.say() }", "{ let x: (&T, u8) = (R, 2); x.0.say() }",
+    "V1 { f: R, n: 1 }.f.say()", "{ let x = V1::<T> { f: R, n: k }; help(x.f) + x.n }", "{ let V1 { f, n } = V1 { f: R, n: 2 }; f.say() ^ n }",
+    "{ let g = || R; g().say() }", "{ let g = || -> &T { R }; help(g()) }", "{ let g = || { let x: &T = R; x.say() }; g() + g() }",
+    "{ let g = |x: &T| x.say() ^ R.say(); g(R) }", "match (R, k) { (x, 1) => x.say(), (x, n) => help(x) ^ n }", "match R { x if x.say() > 3 => help(x), x => x.say() }",
+    "{ let x: Option<&T> = Some(R); if let Some(x) = x { x.say() } else { 0 } }", "{ let x: [&T; 1] = [R]; x[0].say() }", "(if k == 1 { R } else { same(R) }).say()",
+    "{ let x: &T = R; size_of_val(x) as u64 }", "{ let x: &T = R; LEN(x) }", "LEN(R)", "{ let x = &*R; LEN(x) }", "{ let x = V1 { f: R, n: 1 }; LEN(x.f) }",
+    "match R { x => LEN(x) }", "{ let g = || { let x: &T = R; LEN(x) }; g() }", "{ let x: (&T, u8) = (R, 2); LEN(x.0) }",
+    "{ let x: &&T = &R; x.say() }", "{ let ref x = *R; x.say() }", "{ let x: Box<&T> = Box::new(R); x.say() }", "{ let mut x: &T = same(R); x = R; x.say() }",
 ]
 WRITES = [
     "{ W.poke(k); W.say() }", "change(W, 2)", "change(&mut *W, k)", "{ let x = &mut *W; x.poke(3); x.say() }", "W.say()", "help(W)", "help(&*W)",
     "{ (*W).poke(1); size_of_val(W) as u64 }", "{ let mut f = || W.poke(5); f(); f(); W.say() }", "{ let x = &*W; x.say() + help(x) }", "T::say(W)",
     "{ let mut f = |n| { W.poke(n); W.say() }; f(1) ^ f(k) }",
+    "{ let x: &mut T = W; x.poke(1); x.say() }", "{ let x: &mut T = &mut *W; change(x, k) }", "{ let x: &T = W; help(x) }",
+    "{ let x = V2 { f: &mut *W, n: k }; x.f.poke(x.n); x.f.say() }", "{ let x: V2<T> = V2 { f: W, n: k }; change(x.f, 2) }",
+    "{ let x: &mut T = W; LEN(x) }", "LEN(W)", "{ let x: &T = W; LEN(x) }",
+    "{ let mut g = || { let x: &mut T = W; x.poke(2); x.say() }; g() ^ g() }", "match &mut *W { x => { x.poke(1); x.say() } }", "{ let ref mut x = *W; x.poke(6); x.say() }",
 ]
-AWAITS = ["{ let x = R; Y(1).await; x.say() }", "{ Y(1).await; R.say() }", "later(R).await", "async { Y(1).await; R.say() }.await", "{ let x = &R; Y(2).await; help(*x) }"]
-AWAITS_MUT = ["{ let x = &mut *W; Y(1).await; x.poke(4); x.say() }", "{ W.poke(1); Y(1).await; W.poke(2); W.say() }", "async { Y(1).await; W.poke(k); W.say() }.await"]
+AWAITS = ["{ let x = R; Y(1).await; x.say() }", "{ Y(1).await; R.say() }", "later(R).await", "{ let x: &T = R; Y(1).await; x.say() }", "{ let x = V1 { f: R, n: 1 }; Y(1).await; x.f.say() }", "async { let x: &T = R; Y(1).await; help(x) }.await", "async { Y(1).await; R.say() }.await", "{ let x = &R; Y(2).await; help(*x) }"]
+AWAITS_MUT = ["{ let x = &mut *W; Y(1).await; x.poke(4); x.say() }", "{ let x: &mut T = W; Y(1).await; x.poke(1); x.say() }", "{ W.poke(1); Y(1).await; W.poke(2); W.say() }", "async { Y(1).await; W.poke(k); W.say() }.await"]
 LATER = "async fn later<X: ?Sized + Say>(x: &X) -> u64 { let n = x.say(); Y(1).await; n ^ x.say() }\n"
 
 
@@ -110,13 +124,13 @@ class Case:
         self.rng, self.name = rng, f"f{number}"
         self.shapes = [rng.choice(SHAPES) for _ in range(rng.choice((1, 1, 2, 3)))]
         self.names = ["pa", "pb", "pc"][: len(self.shapes)]
-        self.form = rng.choice(("fn", "fn", "trait", "assoc", "plain"))
+        self.form = rng.choice(("fn", "fn", "trait", "assoc", "plain", "plain", "plain"))
         if self.form == "trait":
             self.shapes[0] = rng.choice(SHAPES[:2])
         self.asy = rng.random() < 0.25
         self.types = rng.sample(TYPES[:SIZED], 1) + rng.sample(TYPES[SIZED:], 2)
         if self.form == "plain":
-            self.types = self.types[1:2]
+            self.types = rng.sample(self.types, 1)
         self.locals = ""
         self.places()
         self.text = self.build()
@@ -154,7 +168,7 @@ class Case:
     def body(self, later=False):
         r, parts = self.rng, []
         for _ in range(r.choice((0, 0, 1, 2))):
-            kind = r.randrange(6)
+            kind = r.randrange(7)
             if kind == 0:
                 parts.append(f"if k % 2 == 0 {{ n ^= {self.value(later)}; }} ")
             elif kind == 1 and self.changed:
@@ -163,6 +177,8 @@ class Case:
                 parts.append(f"if k > 1 {{ return n.wrapping_add({self.value(later)}); }} ")
             elif kind == 3 and self.refs and "la" in self.refs:
                 parts.append(f"la = {r.choice(self.refs)}; ")
+            elif kind == 5 and self.refs:
+                parts.append(f"if k > 1 {{ let x: &T = {r.choice(self.refs)}; return x.say(); }} ")
             elif kind == 4:
                 parts.append(f"for i in 0..2 {{ n = n.wrapping_mul(5).wrapping_add({self.value(later)}); }} ")
             else:
@@ -201,8 +217,14 @@ class Case:
             return "impl Iterator<Item = u64>", True, f"(0..2u64).flat_map({move}|j: u64| (0..2u64).map(move |i| i ^ j)).map({closure})", "x.fold(0, |a, b| a * 3 ^ b)"
         return "u64", False, f"{{ let mut f = {closure}; f(1) ^ f(2) << 1 }}", "x"
 
+    def length(self, text):
+        """`LEN(x)`: the length alone, by the method that the type has if it is known."""
+        direct = self.form == "plain" and self.types[0][0] in ("str", "[u8]", "[u32]", "[String]", "[D]")
+        return re.sub(r"\bLEN\(([^()]*(?:\([^()]*\))?[^()]*)\)", r"(\1).len() as u64" if direct else r"size_of_val(\1) as u64", text)
+
     def build(self):
         ty, opaque, value, self.use = self.maker()
+        value = self.length(value)
         params = ", ".join(f"mut {n}: {s.ty}" for n, s in zip(self.names, self.shapes))
         body = f"{{ {self.locals}let k = 1u64; {value} }}"
         catch = lambda what: " + use<" + what + ">" if opaque and not ty.startswith("H<") else ""
