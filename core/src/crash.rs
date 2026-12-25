@@ -2,7 +2,7 @@
 //! what lies behind the table; so one message has to be enough to find the place: the offset into the code, for `addr2line` with the same build, and the command.
 //! With `DERUST_STRICT`, as in all tests, `addr2line` or `atos` is asked at once, because the build is often gone afterwards.
 //!
-//! In the handler only calls that are allowed there: no memory is taken, no lock.
+//! In the handler only calls that are allowed there: no memory is taken, and no lock but that of the loader, by `dladdr`; `alarm` is for that one.
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::Relaxed};
 
@@ -26,10 +26,6 @@ mod system {
     pub const FLAGS: i32 = 4 | 0x0800_0000;
     pub const SIGNALS: [i32; 1] = [11];
     pub const ADDRESS: usize = 16;
-    unsafe extern "C" {
-        #[link_name = "__ehdr_start"]
-        pub static START: u8;
-    }
     /// The place in the code, and the stack pointer.
     pub unsafe fn place(context: *const u8) -> (usize, usize) {
         let (ip, sp) = if cfg!(target_arch = "x86_64") {
@@ -58,10 +54,6 @@ mod system {
     /// It may also be SIGBUS there.
     pub const SIGNALS: [i32; 2] = [11, 10];
     pub const ADDRESS: usize = 24;
-    unsafe extern "C" {
-        #[link_name = "_mh_execute_header"]
-        pub static START: u8;
-    }
     pub unsafe fn place(context: *const u8) -> (usize, usize) {
         let (ip, sp) = if cfg!(target_arch = "x86_64") {
             (144, 72)
@@ -75,7 +67,7 @@ mod system {
     }
     pub const LOOK_UP: [&std::ffi::CStr; 3] = [c"atos", c"-offset", c"-o"];
 }
-use system::{Action, ADDRESS, FLAGS, LOOK_UP, NONE, SIGNALS, START};
+use system::{Action, ADDRESS, FLAGS, LOOK_UP, NONE, SIGNALS};
 
 unsafe extern "C" {
     fn sigaction(signal: i32, new: *const Action, old: *mut Action) -> i32;
@@ -88,6 +80,27 @@ unsafe extern "C" {
     fn alarm(seconds: u32) -> u32;
     fn pause() -> i32;
     fn _exit(code: i32) -> !;
+    fn dladdr(address: *const c_void, found: *mut Object) -> i32;
+}
+
+/// `Dl_info`: the program or library that an address is in.
+#[repr(C)]
+struct Object {
+    file: *const i8,
+    start: usize,
+    symbol: *const i8,
+    symbol_at: usize,
+}
+/// Where the program or library begins that has `address`.
+fn start_of(address: usize) -> usize {
+    let mut found = Object {
+        file: std::ptr::null(),
+        start: 0,
+        symbol: std::ptr::null(),
+        symbol_at: 0,
+    };
+    unsafe { dladdr(address as *const c_void, &mut found) };
+    found.start
 }
 
 /// The arguments of the compiler.
@@ -99,8 +112,6 @@ static TOUCH: AtomicBool = AtomicBool::new(false);
 static NOTES: AtomicPtr<i8> = AtomicPtr::new(std::ptr::null_mut());
 /// The handler of Rust's library, which knows whether a stack is full.
 static LIBRARY: AtomicUsize = AtomicUsize::new(0);
-/// How much code there may be. What is further away from the start is in a library of the system.
-const CODE: usize = 1 << 26;
 
 /// From here on a crash is explained. Costs two calls of the system.
 pub fn explain(args: &'static [String]) {
@@ -195,7 +206,8 @@ extern "C" fn handler(signal: i32, info: *const u8, context: *const u8) {
     unsafe {
         alarm(20);
     }
-    let place = ip.wrapping_sub(&raw const START as usize);
+    let start = start_of(ip);
+    let place = (start != 0 && start == start_of(handler as *const () as usize)).then(|| ip - start);
     say(&Out(2), "\nerror: internal compiler error: ", address, place);
     let notes = NOTES.load(Relaxed);
     if !notes.is_null() {
@@ -213,15 +225,15 @@ extern "C" fn handler(signal: i32, info: *const u8, context: *const u8) {
     name(2, place);
     // The same happens again when this returns, and ends the program as if nobody had listened.
 }
-fn say(to: &Out, what: &str, address: usize, place: usize) {
+fn say(to: &Out, what: &str, address: usize, place: Option<usize>) {
     to.text(what);
     to.text("memory was touched that is not there, at ");
     to.hex(address);
-    if place < CODE {
+    if let Some(place) = place {
         to.text(", by the code at derust+");
         to.hex(place);
     } else {
-        to.text(", by a library of the system");
+        to.text(", by code that is not the compiler's");
     }
     to.text(concat!(", build ", env!("DERUST_ID"), "\n   "));
     let args = unsafe { std::slice::from_raw_parts(ARGS.load(Relaxed), COUNT.load(Relaxed)) };
@@ -232,11 +244,11 @@ fn say(to: &Out, what: &str, address: usize, place: usize) {
     to.text("\n");
 }
 /// Has another program write which fn that is, to the file `to`.
-fn name(to: i32, place: usize) {
+fn name(to: i32, place: Option<usize>) {
     let program = PROGRAM.load(Relaxed);
-    if program.is_null() || place >= CODE {
+    let Some(place) = place.filter(|_| !program.is_null()) else {
         return;
-    }
+    };
     let mut b = [0; 20];
     let place = hex(place, &mut b).as_ptr() as *const i8;
     let [tool, option, before] = LOOK_UP.map(|s| s.as_ptr() as *const i8);
