@@ -1381,6 +1381,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         let o = match guard(|| link::order(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), &mut miss)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
         subt("order");
         if miss.is_empty() { break o; }
+        subt("made late");
         // Only code and objects of an image have named these instances, whose own code does not do.
         miss.sort_unstable();
         for i in miss { if i < g.base.insts { g.again(i, 0); } }

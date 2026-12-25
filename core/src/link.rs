@@ -232,7 +232,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     lates.sort_unstable();
     // Those of other crates only when a static library asks for them.
     let mut far = if *g.has_static { g.far_exports() } else { vec![] };
-    for f in lates { if !far.contains(&f) { w.add(RINST | fnpos[f as usize].1); } }
+    for f in lates { if fnpos[f as usize].1 != UNMADE && !far.contains(&f) { w.add(RINST | fnpos[f as usize].1); } }
     // Code that the values of constants point to.
     for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
     for s in sections(g) { for c in s.members { reach(g, g.consts[c as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } w.found(); }

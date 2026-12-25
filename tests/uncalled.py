@@ -68,6 +68,7 @@ def verdicts(compiler):
 
 
 def programs():
+    """`far` is the one crate whose macros name a fn that is known too late: all others must be found by their names."""
     pathlib.Path("far.rs").write_text(FAR)
     subprocess.run([COMPILER, "--crate-type", "lib", "far.rs", "-o", "libfar.rlib"], check=True)
     for what, (source, crates, there) in PROGRAMS.items():
@@ -76,6 +77,9 @@ def programs():
             if done.returncode:
                 check(f"{what} {options}", done.stderr, "a program")
                 continue
+            if not options:
+                late = subprocess.run([COMPILER, "--edition", "2024", "p.rs", "-o", "p", "--time", *(x for c in crates for x in ["--extern", f"{c}=lib{c}.rlib"])], capture_output=True, text=True, env=dict(os.environ, SUBT="1")).stderr.count("made late")
+                check(f"{what}, found too late", late > 0, bool(crates))
             said = subprocess.run(["./p"], capture_output=True, text=True, timeout=10).stdout
             check(f"{what} {options}", (said, MARK.encode() in pathlib.Path("p").read_bytes()), (MARK + "\n" if there and what != "from outside" else "1\n", there))
     done = compile(TEST.replace("MARK", MARK), "--test")
