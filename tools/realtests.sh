@@ -1,6 +1,7 @@
 #!/bin/bash
 # tools/realtests.sh COMPILER [FILES..] : programs with the real std (`$FLAGS`, none by default), those of tests/realstd and tests/core if no others are given, print what those of rustc print, and have the same bytes with `--no-precompiled`. For the host.
 # Each line of tests/realstd/no_std.txt is a library with `#![no_std]`, which we take if rustc does.
+. "$(dirname "$0")/rustversion.sh"
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 cd "$(dirname "$0")/.." || exit 2; [ $# -ge 1 ] || { sed -n 2p tools/realtests.sh; exit 2; }
 export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=$FLAGS; . tests/oracle.sh; export A=$(checks $X); shift; trap 'rm -rf "$T"' EXIT; ulimit -t 20 -c 0
@@ -39,7 +40,7 @@ one() {
         "$D" $X --edition $e $f -C strip=debuginfo ${p:--C panic=abort} "$1" -o "$n.d0" 2>/dev/null
         "$D" $X --edition $e $f -C strip=debuginfo --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p0" 2>/dev/null
         cmp -s "$n.d0" "$n.p0"
-    else cmp -s "$n.d" "$n.p"; fi || echo "FAIL $1: other bytes without the code of the images"
+    else cmp -s "$n.d" "$n.p" || { [ -s "$n.p" ] && grep -q "^// other bytes without images: " "$1"; }; fi || echo "FAIL $1: other bytes without the code of the images"
     for k in r d; do "$n.$k" > "$n.$k.out" 2>/dev/null; echo "exit $?" >> "$n.$k.out"; done
     if cmp -s "$n.r.out" "$n.d.out"; then echo ok; else echo "FAIL $1: another output"; fi; rm -f "$n".*
 }

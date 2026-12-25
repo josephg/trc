@@ -91,8 +91,8 @@ pub struct Known {
 /// By kind of a panic from `ADD` on, up to `INDEX`.
 const CHECKS: [&str; 12] = ["panic_const_add_overflow", "panic_const_sub_overflow", "panic_const_mul_overflow", "panic_const_neg_overflow", "panic_const_shl_overflow", "panic_const_shr_overflow",
     "panic_const_div_overflow", "panic_const_rem_overflow", "panic_const_div_by_zero", "panic_const_rem_by_zero", "panic", "panic_bounds_check"];
-/// Texts that a macro without arguments panics with, by `panic`.
-const PLAINLY: [&[u8]; 3] = [b"not implemented", b"not yet implemented", b"internal error: entered unreachable code"];
+/// Texts that a macro without arguments panics with, by `panic`, and the fn that it calls for that.
+const PLAINLY: [(&[u8], &str); 3] = [(b"not implemented", "unimplemented_default_msg"), (b"not yet implemented", "todo_default_msg"), (b"internal error: entered unreachable code", "unreachable_default_msg")];
 impl Known {
     fn new(g: &G) -> Known {
         let mut r = Known { glue: None, calls: [None; 3], refs: [[None; 3]; 2], boxes: [None; 3], start: None, checks: HashMap::default() };
@@ -117,7 +117,7 @@ impl Known {
             match (module, name) {
                 ("ptr", "drop_glue") => r.glue = g.spot(g.fn_start(f.sig)),
                 ("panicking", "panic_fmt") => r.start = calls(f, &["panic_impl"]),
-                ("panicking" | "panic_const", _) if name.starts_with("panic_") || name == "panic" => { r.checks.insert(name.to_string(), (i, calls(f, &["panic_fmt", "panic", "panic_nounwind_fmt"]))); }
+                ("panicking" | "panic_const", _) if name.starts_with("panic_") || name == "panic" || name.ends_with("_default_msg") => { r.checks.insert(name.to_string(), (i, calls(f, &["panic_fmt", "panic", "panic_nounwind_fmt"]))); }
                 _ => {}
             }
         }
@@ -125,14 +125,19 @@ impl Known {
     }
     /// The fns that a check of this kind goes through before `panic_fmt`; `said` is what a macro says.
     fn through(&self, kind: u32, said: &[u8]) -> Vec<(u32, Ty, Spot)> {
-        let l: &[&str] = match kind {
+        let plain = if kind == pn::TEXT { PLAINLY.iter().find(|x| x.0 == said) } else { None };
+        if let Some(x) = plain { return self.way(&[x.1, "panic"]); }
+        self.way(match kind {
+            pn::EXPLICIT => &["panic_default_msg", "panic"],
             pn::ADD..=pn::INDEX => &CHECKS[kind as usize - 1..kind as usize],
             pn::COND => &["panic"],
-            pn::TEXT if PLAINLY.contains(&said) => &["panic"],
             pn::NULL => &["panic_null_pointer_dereference"], pn::NULLREF => &["panic_null_reference_constructed"],
             pn::ALIGN => &["panic_misaligned_pointer_dereference"], pn::ENUM => &["panic_invalid_enum_construction"],
             _ => &[],
-        };
+        })
+    }
+    /// These fns, from the outermost on, and where each calls the next one.
+    fn way(&self, l: &[&str]) -> Vec<(u32, Ty, Spot)> {
         l.iter().filter_map(|n| { let (f, at) = self.checks.get(*n)?; Some((*f, t::UNIT, (*at)?)) }).collect()
     }
 }
@@ -264,7 +269,7 @@ impl G {
         let is = |f: &Func| match modules[f.module as usize] {
             0 => false,
             1 => METHODS.contains(&self.name(f.name)),
-            _ => { let n = self.name(f.name); n.starts_with("panic") || n == "drop_glue" }
+            _ => { let n = self.name(f.name); n.starts_with("panic") || n.ends_with("_default_msg") || n == "drop_glue" }
         };
         (from..self.fns.len() as u32).filter(|f| is(&self.fns[*f as usize])).collect()
     }

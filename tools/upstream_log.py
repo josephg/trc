@@ -35,7 +35,7 @@ for c in git('log', 'HEAD', '--format=%h %cI', '--abbrev=12', '--', 'tests/upstr
         if f.endswith('bugs.txt'): continue
         head = git('show', f'{sha}:{f}').split('\n', 2); n = ast.literal_eval(re.search(r'\{.*\}', head[1]).group())
         g = lambda k: n.get(k, 0); tests = sum(n.values()); rel = tests - g('skip'); ok = g('pass') + g('shim')
-        r = [when, sha, when, 'main', 'baseline', '-', os.path.basename(f)[:-4], ','.join([x for x, y in (('shim', '--shim'), ('helpers', ' with helpers')) if y in head[0]] + re.findall(r'\brules\d+', head[0])) or '-', '-', tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', g('wrong-accept'), g('wrong-run'), g('wrong-crash'), g('gap'), g('weak'), '-']
+        r = [when, sha, when, 'main', 'baseline', '-', os.path.basename(f)[:-4], ','.join([x for x, y in (('shim', '--shim'), ('helpers', ' with helpers')) if y in head[0]] + re.findall(r'\brules\d+|\btests-[\w.]+\w', head[0])) or '-', '-', tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', g('wrong-accept'), g('wrong-run'), g('wrong-crash'), g('gap'), g('weak'), '-']
         rows[tuple(map(str, r))] = 1
 near = os.path.join(os.path.dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir').strip()), 'upstream-runs.tsv')
 if os.path.exists(near): take(open(near).read(), near)

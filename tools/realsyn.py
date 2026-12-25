@@ -7,6 +7,7 @@ must be the same, byte for byte, with and without -O. proc-macro2 is built witho
 What our library does not have yet is replaced by a few lines (STUBS), in the same way for both compilers, and is listed. The times are those of one run each.
 """
 import glob, os, re, resource, shutil, subprocess, sys, tempfile, time
+import rustversion  # rustc of the version that we follow
 STUBS = { # name: what it becomes, the text, in which crates
     'std::error::Error': ('crate::stubs::Error', '''pub trait Error: core::fmt::Debug + core::fmt::Display { fn source(&self) -> Option<&(dyn Error + 'static)> { None } fn description(&self) -> &str { "" } fn cause(&self) -> Option<&dyn Error> { None } }''', 'proc-macro2 syn'),
     'std::sync::Once': ('crate::stubs::Once', '''pub struct Once(core::sync::atomic::AtomicBool); impl Once { pub const fn new() -> Once { Once(core::sync::atomic::AtomicBool::new(false)) }

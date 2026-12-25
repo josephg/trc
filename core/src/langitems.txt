@@ -6,7 +6,6 @@ CStr Struct
 Context Struct
 Continue Variant
 Err Variant
-Fn Trait 1
 FnPtr Struct
 From Trait 1
 None Variant
@@ -14,7 +13,6 @@ Ok Variant
 Option Enum
 Ordering Enum 0
 Pending Variant
-Pin Struct
 Poll Enum
 Range Struct
 RangeCopy Struct
@@ -105,7 +103,7 @@ field_base AssocTy 0
 field_offset AssocConst 0
 field_representing_type Struct 3
 field_type AssocTy 0
-fn
+fn Trait 1
 fn_mut Trait 1
 fn_once Trait 1
 fn_once_output AssocTy
@@ -113,6 +111,7 @@ fn_ptr_as_ptr Method
 fn_ptr_from_ptr Method
 fn_ptr_trait Trait 0
 fn_static Trait 1
+forget Trait
 format_argument Struct
 format_arguments Struct
 freeze Trait 0
@@ -187,10 +186,11 @@ panic_null_pointer_dereference Fn
 panic_null_reference_constructed Fn
 partial_ord Trait 1
 phantom_data Struct 1
-pin
+pin Struct
 pointee_sized Trait 0
 pointee_trait Trait
 poll Method
+ppcf128 Struct
 range_inclusive_new Method
 reborrow Trait 0
 receiver Trait

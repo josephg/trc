@@ -387,7 +387,9 @@ impl Fx<'_> {
         for (i, &(v, name, kind, f0, nf)) in list.iter().enumerate() {
             let next = self.label();
             if i + 1 < list.len() { let c = self.has(ty, a.0, a.1, v); self.br(false, c, next); }
-            let text = g.name(name).as_bytes().to_vec();
+            // `Name` or `Name field1 field2`.
+            let mut text = g.name(name).as_bytes().to_vec();
+            if kind == 0 { for x in g.fields.slice(f0 as usize, nf as usize) { text.push(b' '); text.extend(g.name(x.name).as_bytes()); } }
             let len = self.imm(text.len() as i64);
             let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }));
             if nf == 0 && plain { self.set(p, o); self.set(n, len); self.jmp(short); self.bind(next); continue; }
@@ -401,24 +403,12 @@ impl Fx<'_> {
             let base = self.args.len();
             self.push_arg(f);
             self.push_arg(E::new(t::STR | REF << 24, F(o, len)));
-            let name = if nf == 0 { "write_str".to_string() } else { format!("debug_{}_field{}_finish", if kind != 0 { "tuple" } else { "struct" }, if nf > 5 { "s".to_string() } else { nf.to_string() }) };
+            let name = if nf == 0 { "write_str".to_string() } else { format!("debug_struct_field{}_finish", if nf > 5 { "s".to_string() } else { nf.to_string() }) };
             let d = self.core_def(ft, if nf == 0 { "debug_struct_field1_finish" } else { &name });
             // The list of values, or the last of them.
             let dynd = g.tylist[(g.fns[d].params + g.fns[d].nparams - 1) as usize];
             let (dynt, arr) = if nf > 5 { let Tk::Slice(e) = g.tys[g.deref(dynd).1 as usize] else { unreachable!() }; (g.deref(e).1, self.memlocal(g.intern(Tk::Array(e, nf)))) } else { (g.deref(dynd).1, ND) };
-            // The names of the fields go in one by one, or as a list.
-            let named = kind == 0;
-            let mut names = vec![];
-            if named { for x in g.fields.slice(f0 as usize, nf as usize) { let s = g.name(x.name).as_bytes().to_vec(); let n = self.imm(s.len() as i64); names.push(F(mk(OBJ, g.obj(Obj { unset: vec![], bytes: s, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false })), n)); } }
-            if named && nf > 5 {
-                let st = t::STR | REF << 24;
-                let l = self.memlocal(g.intern(Tk::Array(st, nf)));
-                for (i, x) in names.iter().enumerate() { let F(p, n) = *x else { unreachable!() }; let off = l.off + i as u32 * 2 * g.pw; self.store(t::USIZE, l.p, off, p); self.store(t::USIZE, l.p, off + g.pw, n); }
-                let n = self.imm(nf as i64);
-                self.push_arg(E::new(g.tylist[(g.fns[d].params + 2) as usize], F(l.p, n)));
-            }
             for (i, &(r, t)) in vals.iter().enumerate() {
-                if named && nf <= 5 { self.push_arg(E::new(t::STR | REF << 24, names[i])); }
                 let l = self.tuple(&[t, dynt]);
                 let m = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
                 if nf > 5 { let off = arr.off + i as u32 * 2 * g.pw; self.store(t::USIZE, arr.p, off, r); self.store(t::USIZE, arr.p, off + g.pw, m); } else { self.push_arg(E::new(dynd, F(r, m))); }

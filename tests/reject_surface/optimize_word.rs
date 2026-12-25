@@ -1,0 +1,2 @@
+#[optimize(fast)]
+fn main() {}

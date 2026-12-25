@@ -9,6 +9,7 @@ Many programs go into one file, each a module: rustc is what takes the time. Wha
 --reduce SEED[:FN] cuts the program down as long as COMPILER still gets it wrong. `--cc rustc` compares rustc with optimisations to rustc without."""
 import argparse, hashlib, os, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 INTS = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'u128', 'i128']; FLS = ['f32', 'f64']; NUM = INTS + FLS
 def bits(t): return int(t[1:])
 # Other types: ('A', T, N) array, ('R', T) reference, ('L', T) slice of 4 or more, ('Q', T) and ('K', T) the same for 'static, ('S', I) struct,

@@ -8,6 +8,7 @@ Variadic C fns too; on macOS that is `snprintf`. `--win`: with the convention of
 `--vectors`: also with vectors of 16 bytes, and with more alignment; `--avx`: also those of 32 and 64, on a processor that has AVX-512."""
 import argparse, glob, os, platform, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ("Option<&'static u8>", 'const uint8_t *', 0), ('Option<std::ptr::NonNull<u8>>', 'const uint8_t *', 0), ('Option<extern "C" fn()>', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
 FLOATS = [('f32', 'float', 4), ('f64', 'double', 8)]
 class T: pass

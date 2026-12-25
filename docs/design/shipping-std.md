@@ -96,9 +96,10 @@ code 7, names 6, fns 4, all other tables 24. No part of it is empty; IR has 40 %
 
 ## A newer library
 
-The library belongs to the version of the compiler, as with rustc: `std.patch` names the version, the commit and a sum. For a new one: rust-src of that version,
-`tools/realstd.sh` for each target finds what stops us, `tools/stdpatch.py` writes the patch, `tools/stdpack.py` the text, then the tests. The fewer entries
-the patch has the less work this is. Two versions in one binary would cost 1.4 MB more, but no one has asked for that.
+The library belongs to the version of the compiler, as with rustc: `std.patch` names the version, the commit and a sum. `tools/newrust.py VERSION` goes to a new one:
+it moves each piece of the patch to where its lines are in the new text and shows those that do not fit, makes the tables of features and lang items, packs the text, and writes docs/rust/VERSION.md, the
+news of that version as a list to tick off. `--ui` runs the tests of both versions and names those that differ. It stops where a person has to do something, and says what. From nothing, `tools/realstd.sh` for each target
+finds what stops us and `tools/stdpatch.py` writes the patch. The fewer entries the patch has the less work this is. Two versions in one binary would cost 1.4 MB more, but no one has asked for that.
 
 What is in the patch, and what would take it out:
 

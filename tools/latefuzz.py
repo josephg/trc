@@ -5,6 +5,7 @@
 # --flags=-O: options for DERUST.
 # With -d: random traits, supertraits, associated types and impls, all used through `dyn`.
 import argparse, collections, concurrent.futures, os, random, resource, subprocess, sys, tempfile
+import rustversion  # rustc of the version that we follow
 HEAD='''use std::mem::{size_of_val, align_of_val};
 extern "C" { fn putchar(c: i32) -> i32; }
 fn num(n: usize) { if n > 9 { num(n / 10); } unsafe { putchar(48 + (n % 10) as i32); } }

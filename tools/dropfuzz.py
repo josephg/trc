@@ -4,6 +4,7 @@ Random programs about what is dropped when: moves of variables and their parts, 
 closures, and every way out of a scope; a third of them end in a fn that cannot return, only panic. All are accepted by rustc, whose output is compared with that of COMPILER."""
 import re, argparse, copy, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import rustversion  # rustc of the version that we follow
 
 HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
 fn ch(c: i32) { unsafe { putchar(c); } }

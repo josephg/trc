@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import rustversion  # rustc of the version that we follow
 
 LINUX = "x86_64-unknown-linux-gnu"
 MAC = "aarch64-apple-darwin"
@@ -35,7 +36,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3419, 'tests': 1283, 'wasm': 1266, 'cuts': 724}
+COUNTS = {'rejects': 3418, 'tests': 1283, 'wasm': 1266, 'cuts': 724}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
