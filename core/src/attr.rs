@@ -688,7 +688,7 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
 fn link(g: &G, p: u32, end: u32) {
     // Many old crates have this one, which does nothing.
     if g.tok(p + 1) == k::EQ && str_bytes(g.lit(value(g, p, end)), 0)[..] == *b"dl" {
-        if !g.own(p) || g.writes("ill_formed_attribute_input") { return; }
+        if !g.own(p) { return; }
         fail(p, "valid forms for the attribute are `#[link(name = \"...\")]` and those with more arguments");
     }
     if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `link` attribute input"); }
@@ -972,7 +972,7 @@ impl G {
     /// Returns whether there may be some.
     pub fn connect(&self) -> bool {
         let mut l = self.exports.lock().unwrap();
-        // That is a lint, which nobody hears of in the crates that this one uses.
+        // Each crate hears of its own.
         let generic = |x: &(u32, u32)| x.0 & OWN == 0 && { let f = &self.fns[x.0 as usize]; f.igt | f.gt != 0 && x.0 >= self.base.fns && (self.takes_types(f.igt & !GC) || self.takes_types(f.gt & !GC)) };
         if let Some(x) = l.iter().find(|x| generic(x)) { let q = self.fns[x.0 as usize].sig; if self.own(q) { fail(q - 1, "functions generic over types or consts must be mangled"); } l.retain(|x| !generic(x)); }
         if l.is_empty() { return false; }

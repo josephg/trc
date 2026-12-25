@@ -770,7 +770,7 @@ pub fn moved<R>(from: u32, to: impl FnOnce() -> u32, f: impl FnOnce() -> R) -> R
 }
 /// Is this the error of a type without a layout, because of its size?
 #[cold]
-pub fn too_big(msg: &str) -> bool { msg.starts_with("values of t") && msg.contains("too big for the target") || msg == "unsupported: a type of 2 GiB or more" }
+pub fn too_big(msg: &str) -> bool { msg.starts_with("values of t") && msg.contains("too big for the target") || msg.starts_with("unsupported: `") && msg.ends_with("a type of 2 GiB or more") }
 /// Runs `f`; an error comes back as one.
 pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() { Ok(c) => *c, Err(e) => { let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); CompileError { tok: 0, msg: format!("internal compiler error: {m}"), at: None } } })
@@ -1263,17 +1263,19 @@ impl G {
     /// `t` is bigger than `Layout` can tell: for rustc, too, if it has 2^61 bytes. What is in it tells that of itself first.
     #[cold]
     fn too_big(&self, t: Ty) -> ! {
-        fn size(g: &G, t: Ty) -> u64 {
+        fn size(g: &G, t: Ty, known: &mut HashMap<Ty, u64>) -> u64 {
+            if let Some(n) = known.get(&t) { return *n; }
             let n = match g.tys[(t & BASE) as usize] {
                 _ if mods(t) != 0 => 8,
-                Tk::Array(e, n) => size(g, e).saturating_mul(g.count(n)),
-                Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Tuple(..) | Tk::Closure(..) => g.parts(t, |_| true).chunk_by(|a, b| a.0 == b.0).map(|l| l.iter().fold(0, |n: u64, f| n.saturating_add(size(g, f.2)))).max().unwrap_or(0),
+                Tk::Array(e, n) => size(g, e, known).saturating_mul(g.count(n)),
+                Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Tuple(..) | Tk::Closure(..) => g.parts(t, |_| true).chunk_by(|a, b| a.0 == b.0).map(|l| l.iter().fold(0, |n: u64, f| n.saturating_add(size(g, f.2, known)))).max().unwrap_or(0),
                 _ => g.layout(t).size as u64,
             };
             if n >= (if g.pw == 8 { 1 << 61 } else { 1 << 31 }) { fail(0, format!("values of the type `{}` are too big for the target architecture", g.tyname(t))); }
+            known.insert(t, n);
             n
         }
-        size(self, t);
+        size(self, t, &mut HashMap::default());
         fail(0, format!("unsupported: `{}`, a type of 2 GiB or more", self.tyname(t)))
     }
     #[cold]
