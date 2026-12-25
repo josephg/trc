@@ -358,7 +358,7 @@ impl Maker<'_, '_> {
         for (i, e) in l.iter().enumerate() {
             let i = i as u32;
             match e.k {
-                K::Use | K::Look | K::Ref | K::Mut | K::Set | K::Change => k.see(self.root(e.node), i),
+                K::Use | K::Look | K::Ref | K::Mut | K::Set | K::Change => { k.see(self.root(e.node), i); if e.k == K::Set { self.replaced(k, e.node); } }
                 K::Test => if !self.nothing_read(e.node) { k.see(self.root(e.node), i) },
                 K::Give | K::Lend | K::Call | K::Told | K::Item | K::Bind => self.names(e, &mut |n| if n != NONE {
                     let r = self.root(n);
@@ -371,6 +371,8 @@ impl Maker<'_, '_> {
         }
         for i in 0..self.fx.tl.params.len() { let x = self.fx.tl.params[i].1; if self.living(x) { let r = self.root(x) as usize; (k.ever[r], k.ever[r + n]) = (true, true); } }
     }
+    /// The place gets a new value. If the drop of the old one uses lifetimes, that has lived until now, perhaps since the last time round.
+    fn replaced(&mut self, k: &mut Look, n: u32) { if self.drop_uses(n) { let r = self.root(n) as usize; k.first[r] = 0; } }
     /// From where to where a borrow whose pointer is at the node `from` is in use, as `trees` finds it for all, and the drop at the end of the last block.
     /// `mark` is another number each time. `None`: it takes too many steps.
     fn span(&mut self, l: &[Ev], k: &mut Look, from: u32, mark: u32) -> Option<(u32, u32, (u32, u32))> {
@@ -437,15 +439,14 @@ impl Maker<'_, '_> {
             for x in asked[asked.partition_point(|x| x.0 < id)..].iter().take_while(|x| x.0 == id) { let r = self.root(x.1); if here.contains(&r) { forever(k, r); } }
         }
         k.caught.clear();
-        if let Some(gr) = gr { k.caught.extend(gr.sts.iter().filter(|x| x.clo).map(|x| x.node)); }
         k.out.clear();
         if let Some(gr) = gr {
-            for x in &gr.sts { if x.what == Do::Note { self.links(k, &l[x.node as usize]); } }
+            for x in &gr.sts { if x.clo { k.caught.push(x.node); } if x.what == Do::Note { self.links(k, &l[x.node as usize]); } }
             self.walk(l, Some(gr), |_| true, |me, i, s| {
                 match s {
                     Step::Access(n, Way::Drop) => if me.drop_uses(n) { k.see(me.root(n), i) },
                     Step::Access(_, Way::Dead) => {}
-                    Step::Access(n, _) => k.see(me.root(n), i),
+                    Step::Access(n, way) => { k.see(me.root(n), i); if matches!(way, Way::Set) { me.replaced(k, n); } }
                     Step::Event(e) => me.names(e, &mut |n| if n != NONE { k.see(me.root(n), i) }),
                     _ => {}
                 }
@@ -453,9 +454,10 @@ impl Maker<'_, '_> {
         } else {
             for (i, e) in l.iter().enumerate() {
                 let i = i as u32;
+                if e.k == K::Set { k.see(self.root(e.node), i); self.replaced(k, e.node); continue; }
                 let mut see = |n: u32| if n != NONE { k.see(self.root(n), i) };
                 match e.k {
-                    K::Use | K::Look | K::Ref | K::Mut | K::Set | K::Change => see(e.node),
+                    K::Use | K::Look | K::Ref | K::Mut | K::Change => see(e.node),
                     K::Test => if !self.nothing_read(e.node) { see(e.node) },
                     K::Give | K::Lend | K::Call | K::Told | K::Item | K::Bind => { self.names(e, &mut see); self.links(k, e); }
                     _ => {}
@@ -528,7 +530,7 @@ impl Maker<'_, '_> {
                 { let named = &mut k.named; self.names(e, &mut |n| named.push(n)); }
                 // The result, or the closure: all may be in it, and in what is not covariant.
                 let to = k.named.pop().filter(|n| *n != NONE);
-                // What the closures here capture is taken together.
+                // What it captures stands before it.
                 if e.k == K::ClosureEnd { k.named.append(&mut k.caught); }
                 let mut one = to.map_or(NONE, |n| self.root(n));
                 if let Some(to) = to { k.ways.push((one, self.outer(to))); }
