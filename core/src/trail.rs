@@ -491,6 +491,7 @@ impl Fx<'_> {
     pub(super) fn tl_relent(&mut self, m: bool, raw: bool) {
         let Some(p) = self.tl.pend else { return };
         self.tl.take_as(if m { Mut } else { Ref });
+        if m { if let Some(e) = self.tl.l.last_mut().filter(|e| e.k == Mut) { e.x = 1; } }
         let t = self.sh(p.ty);
         if raw { self.tl.val = NONE; } else { let ty = self.ptr_to(t, if m { MUTREF } else { REF }); self.tl.point(p.node, p.tk, ty); }
     }
