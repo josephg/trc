@@ -228,7 +228,7 @@ impl crate::fx::Fx<'_> {
         if let Some(a) = self.adt_of(t) {
             let known = t & LOCAL == 0;
             if known && g.is_box(t) { return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}")); }
-            let args = if let (true, Tk::App(_, p, n)) = (known, g.tys[(t & BASE) as usize]) { g.tylist.slice(p as usize, n as usize) } else { &[] };
+            let args = if let Tk::App(_, p, n) = if known { g.tys[t as usize] } else { Tk::Prim } { g.tylist.slice(p as usize, n as usize) } else { &[] };
             let a = &g.adts[a as usize];
             if g.name(a.name) == "Pin" && args.len() == 1 && !g.mine(a.tok) { return self.needs_use(args[0], many).map(|n| format!("pinned {n}")); }
             let mut q = a.tok;

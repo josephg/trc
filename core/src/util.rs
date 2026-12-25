@@ -241,6 +241,7 @@ extern "C" fn let_go() {
 /// the command are added to that file: a test of a wrong program is content with any code.
 pub fn strict() {
     let Some(to) = std::env::var_os("DERUST_STRICT").filter(|x| !x.is_empty()) else { return };
+    crate::crash::look_up(to.to_str().unwrap_or(""));
     let tell = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
         tell(p);
