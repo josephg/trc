@@ -352,10 +352,12 @@ impl Maker<'_, '_> {
         }
         self.is_in(of, n)
     }
+    /// The relations. A loan comes to the lifetimes of a closure's parameters when it is called, but where they lead is known since it was made:
+    /// that holds everywhere.
     fn related(&mut self, s: &Lives, gr: &Graph, l: &[Ev], w: &Writer, log: &mut Log) {
         for e in &s.edges {
             if e.long >= s.n || e.short >= s.n || !w.reached[e.long as usize] { continue; }
-            let at = if e.ev == EVERYWHERE || l[e.ev as usize].k == K::Told && self.nodes[l[e.ev as usize].node as usize].own == gr.id { EVERYWHERE } else { w.of_event[e.ev as usize] };
+            let at = if e.ev == EVERYWHERE || s.own[e.long as usize] != gr.id && w.of_event[e.ev as usize] != NONE || l[e.ev as usize].k == K::Told && self.nodes[l[e.ev as usize].node as usize].own == gr.id { EVERYWHERE } else { w.of_event[e.ev as usize] };
             if at == NONE && e.ev != EVERYWHERE && l[e.ev as usize].k != K::Told { continue; }
             log.relate(e.long, e.short, at);
             if at == EVERYWHERE { log.always.push((e.long, e.short)); }
