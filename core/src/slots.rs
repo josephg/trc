@@ -251,9 +251,9 @@ impl Fx<'_> {
     /// The names in the `for<..>` before the cursor, whose `<` is at `q`.
     #[cold]
     pub(super) fn bind_names(&mut self, q: u32) {
-        let end = self.g.skip_angles(q);
-        let l: Vec<u32> = (q + 1..end).map(|i| self.g.tok(i)).filter(|t| t & 63 == k::LIFE && t >> 6 != s::STATIC).map(|t| t >> 6).collect();
-        // Those in bounds were or will be declared, also by the trait or impl around.
+        // In the order in which they are declared: in `<'a: 'd, 'o, 'd>` the bound does not count.
+        let l = super::lifetimes::own_lifes(self.g, q);
+        // The trait or impl around may have declared them.
         let names = &mut self.slo.binders.last_mut().unwrap().names;
         for n in l { if !names.iter().any(|x| x.0 == n) { names.push((n, NONE)); } }
     }

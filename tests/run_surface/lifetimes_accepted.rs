@@ -1643,4 +1643,28 @@ fn a() -> impl K { W((|x| 1) as fn(&_) -> _) }
 fn b() -> impl K { W((|x| 1) as fn(&u32) -> _) }
 fn c() -> impl K { W((|x| 1) as fn(&_) -> u32) }
 }
+// specs, by nougat: the default of a parameter of the trait says how long the type lives.
+mod m379 {
+trait Of<'n, _B = &'n Self> { type Type; }
+struct Store<'b, T, D>(&'b T, D);
+struct Entry<'a, 'b: 'a, T: 'a, D: 'a>(&'a mut Store<'b, T, D>);
+struct Entries<'a, 'b: 'a, T: 'a, D: 'a>(&'a mut Store<'b, T, D>);
+impl<'n, 'a, 'b: 'a, T: 'a, D: 'a> Of<'n> for Entries<'a, 'b, T, D> { type Type = Entry<'n, 'b, T, D>; }
+trait Gat<'n, __ImplicitBounds = (&'n Self,)> { type T; }
+impl<'n, 'a, 'b: 'a, T: 'a, D: 'a> Gat<'n> for Entries<'a, 'b, T, D> { type T = Entry<'n, 'b, T, D>; }
+}
+// temporal_rs: the value of a `const` block borrows for ever.
+mod m380 {
+#[derive(Clone, Copy)] struct Ch(u8); impl Ch { const fn new() -> Self { Ch(3) } }
+enum Any { A(Ch), B(u8), C(Ch, u8) }
+const fn a(k: u8) -> &'static Any { match k { 0 => &Any::B(1), 1 => const { &Any::A(Ch::new()) }, _ => { const { &Any::C(Ch::new(), 1) } } } }
+const fn c(k: u8) -> &'static Any { let c = match k { 0 => &Any::B(1), 1 => const { &Any::A(Ch::new()) }, _ => { const { &Any::C(Ch::new(), 1) } } }; c }
+fn b() -> &'static Ch { let k = 1; const { let c = Ch::new; &c() } }
+}
+// comrak: a lifetime that a bound names before it is declared.
+mod m381 {
+struct S<'a: 'd, 'o, 'd> { o: &'o u8, p: (&'a (), &'d ()) }
+impl<'a, 'o, 'd> S<'a, 'o, 'd> { fn new(o: &'o u8) -> Self { let mut s = S { o, p: (&(), &()) }; s } }
+fn f<'a: 'd, 'o, 'd>(o: &'o u8, a: &'a u8, d: &'d u8) -> S<'a, 'o, 'd> { S { o, p: (&(), &()) } }
+}
 fn main() {}

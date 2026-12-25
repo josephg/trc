@@ -70,8 +70,17 @@ impl Fx<'_> {
         for (t, p) in ask.iter().flat_map(|a| a.types.iter().zip(&a.args)) { self.implied(*t, &p.l, &p.tys, &mut outlives, &mut types); }
         self.read_bounds(&[(x.lt.max(x.gt & !GC), None), (g.find_where(x.for_tok), None)], &mut outlives, &mut types, None);
         let tr = &g.traits[t.tr as usize];
-        // What the defaults of the trait's parameters ask holds too, as of `trait Rb<'s, _O = &'s Self>`: it is not known here.
-        if ask.as_ref().map_or(1, |a| a.types.len() + 1) < tr.np as usize { types.push((NONE, UNKNOWN)); }
+        // What the defaults of the trait's parameters ask holds too.
+        let given = ask.as_ref().map_or(1, |a| a.types.len() + 1) as u32;
+        for i in given..tr.np {
+            // `trait Of<'n, _B = &'n Self>`: all in the type lives as long as the lifetime that is given. Others are not known here.
+            types.push((NONE, UNKNOWN));
+            for n in self.lent_self(tr.lt, tr.gt & !GC, i) {
+                let Some(y) = ask.as_ref().and_then(|a| a.lifes.get(n)).filter(|_| mods(me) == 0) else { continue };
+                let l: Vec<u32> = std::iter::once(*y).chain(p.l.iter().copied()).collect();
+                self.implied(me | REF << 24, &l, &p.tys, &mut outlives, &mut types);
+            }
+        }
         let mut l = vec![];
         for a in g.atys.slice(tr.t0 as usize, tr.nt as usize) {
             let Some(mut q) = self.item_type(i, a.name) else { continue };
@@ -97,6 +106,14 @@ impl Fx<'_> {
             l.extend(self.unformed(&env, ty, &p, false).or_else(|| self.too_short(&env, ty, &p, &bounds)).map(|m| (q + 1, m)));
         }
         l
+    }
+    /// The default of parameter `i`, of which `Self` is the first, is `&'n Self`, or has that in a tuple: which of the trait's lifetimes, in the list at `lt`, these are.
+    fn lent_self(&self, lt: u32, gt: u32, i: u32) -> Vec<usize> {
+        let g = self.g;
+        let Some(q) = self.default_at(gt, i - 1).filter(|_| lt != 0) else { return vec![] };
+        let names = own_lifes(g, lt);
+        let parts = if g.tok(q) & 63 == k::LP { q + 1..q + (g.tok(q) >> 6) } else { q..q + 1 };
+        parts.filter(|q| g.tok(*q) == k::AND && g.tok(q + 1) & 63 == k::LIFE && g.tok(q + 2) == kw(s::SELFTY)).filter_map(|q| names.iter().position(|n| *n == g.tok(q + 1) >> 6)).collect()
     }
     /// How long the trait says that its type `a` lives: `type Of<'x>: 'x`. `own`: the names of its lifetimes in the impl, `given`: the lifetimes of the trait there.
     fn said_of_item(&mut self, a: &AType, own: &[u32], given: &[u32]) -> Vec<u32> {
