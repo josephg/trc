@@ -32,6 +32,7 @@ mod lex;
 mod life;
 mod lines;
 mod link;
+mod linkargs;
 mod lint;
 mod load;
 mod mac;

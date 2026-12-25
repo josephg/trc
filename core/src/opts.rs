@@ -367,6 +367,15 @@ pub fn parse(args: &[String]) -> Opts {
     }
     o.dir = last("--out-dir").filter(|_| !(o.bin.is_empty() && o.rlib.is_empty() && o.rmeta.is_empty())).unwrap_or("").into();
     harmless(&o);
+    if !o.bin.is_empty() {
+        let given: Vec<(bool, &str)> = all("-C").iter().filter_map(|x| x.split_once('=')).filter(|x| matches!(x.0, "link-arg" | "link_arg" | "link-args" | "link_args")).map(|x| (x.0.ends_with('s'), x.1)).collect();
+        if !given.is_empty() {
+            crate::linkargs::set(&given);
+            let a = crate::linkargs::args();
+            o.libs.extend(a.libs.iter().cloned());
+            crate::image::DIRS.lock().unwrap().extend(a.dirs.iter().cloned());
+        }
+    }
     // `--image`: on that instead, or on `none`.
     if !alone && last("--image").is_none() {
         let failed = |e: String| -> ! { error(&e, ""); std::process::exit(1) };
