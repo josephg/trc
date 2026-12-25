@@ -289,6 +289,7 @@ impl Maker<'_, '_> {
                 let v = log.vars.len() as u32;
                 log.vars.push(Var { mention: NONE, last_use: 0, declared: at });
                 log.regions[c.all as usize].vars[0] = v;
+                if at != 0 { log.mention(v, at, true); }
                 w.clos.push((ty, v));
             }
         }
@@ -352,13 +353,19 @@ impl Maker<'_, '_> {
         }
         self.is_in(of, n)
     }
-    /// The relations. A loan comes to the lifetimes of a closure's parameters when it is called, but where they lead is known since it was made:
+    /// Where the relation holds, if this graph has it: a place or EVERYWHERE. A loan comes to the lifetimes of a closure's parameters when it is called, but where they lead is known since it was made:
     /// that holds everywhere.
+    fn place_of(s: &Lives, gr: &Graph, l: &[Ev], w: &Writer, e: &regions::Edge, nodes: &[Place]) -> Option<u32> {
+        if e.ev == EVERYWHERE { return Some(EVERYWHERE); }
+        let x = &l[e.ev as usize];
+        if x.k == K::Told && nodes[x.node as usize].own == gr.id { return Some(EVERYWHERE); }
+        let at = Some(w.of_event[e.ev as usize]).filter(|at| *at != NONE)?;
+        Some(if s.own[e.long as usize] != gr.id { EVERYWHERE } else { at })
+    }
     fn related(&mut self, s: &Lives, gr: &Graph, l: &[Ev], w: &Writer, log: &mut Log) {
         for e in &s.edges {
             if e.long >= s.n || e.short >= s.n || !w.reached[e.long as usize] { continue; }
-            let at = if e.ev == EVERYWHERE || s.own[e.long as usize] != gr.id && w.of_event[e.ev as usize] != NONE || l[e.ev as usize].k == K::Told && self.nodes[l[e.ev as usize].node as usize].own == gr.id { EVERYWHERE } else { w.of_event[e.ev as usize] };
-            if at == NONE && e.ev != EVERYWHERE && l[e.ev as usize].k != K::Told { continue; }
+            let Some(at) = Self::place_of(s, gr, l, w, e, &self.nodes) else { continue };
             log.relate(e.long, e.short, at);
             if at == EVERYWHERE { log.always.push((e.long, e.short)); }
         }
