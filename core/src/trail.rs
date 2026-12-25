@@ -1108,7 +1108,11 @@ impl Fx<'_> {
             }
         };
         let root = self.tl.nodes[node as usize].root as usize;
-        if self.tl.nodes[root].el == El::Temp { self.tl.nodes[root].el = El::Value; }
+        if self.tl.nodes[root].el == El::Temp {
+            self.tl.nodes[root].el = El::Value;
+            // `CONST[1]` is an element of what is there for ever.
+            if !param && p.is_some() && self.lasting(st, false) { self.tl.forever.push(root as u32); }
+        }
         self.tl.put(Scrut, 0, tk, node, ty);
         self.tl_back(Sc { node, tk, param });
     }
