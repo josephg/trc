@@ -260,7 +260,10 @@ pub fn parse(args: &[String]) -> Opts {
     let named = last("--crate-name").or(own.as_deref());
     let files = Files::new(Path::new(last("--out-dir").unwrap_or("")), named, free.first().map_or("", |i| i), &extra, false);
     // The last of these counts, as in rustc; what `-C opt` says comes on top.
-    let level = l.iter().rev().find_map(|x| match *x { ("-O", _) => Some("3"), ("-C", v) => v.strip_prefix("opt-level="), _ => None }).unwrap_or("0");
+    let level = l.iter().rev().find_map(|x| match *x { ("-O", _) => Some("3"), ("-C", v) => v.strip_prefix("opt-level="), _ => None });
+    // A crate of macros runs at each compilation of what uses it, so it is optimised unless told otherwise (cargo says nothing for level 0). All else is as at level 0.
+    let faster = level.is_none() && types.contains(&"proc-macro");
+    let level = level.unwrap_or("0");
     if !matches!(level, "0" | "1" | "2" | "3" | "s" | "z") { bad(format!("`-C opt-level={level}`: 0, 1, 2, 3, s or z")); }
     let on = |n: &str| all("-C").iter().rev().find_map(|x| { let (a, b) = x.split_once('=').unwrap_or((x, "on")); (a == n).then(|| match b { "on" | "yes" | "y" | "true" => true, "off" | "no" | "n" | "false" => false, v => bad(format!("`-C {n}={v}`: on or off")) }) });
     // As in rustc: assertions go when it optimises, and the checks for overflow and of what `unsafe` code promises go where the assertions go.
@@ -285,7 +288,7 @@ pub fn parse(args: &[String]) -> Opts {
     for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "proc-macro" if procmac => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
     let lib = !test && lib.unwrap_or(false);
     let out = last("-o");
-    let mut opt = crate::opt::Opt::level(level != "0");
+    let mut opt = crate::opt::Opt::level(level != "0" || faster);
     let libopt = !all("-C").iter().filter_map(|x| x.strip_prefix("opt=")).any(|x| x.split(',').any(|x| !matches!(x, "" | "lib" | "+lib" | "-lib")));
     for x in all("-C") { if let Some(x) = x.strip_prefix("opt=") { opt.change(x).unwrap_or_else(|e| bad(e)); } }
     if !on("overflow-checks").unwrap_or(asserts) { opt.on |= crate::opt::WRAP; }
