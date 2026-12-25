@@ -60,6 +60,8 @@ pub struct Look {
     dropped: Vec<(u32, u32, u32)>,
     /// The borrows that are in danger: their events, in order.
     pub danger: Vec<u32>,
+    /// What conflicts with each of them, and until when it is in use: for `-C borrowck=show`.
+    pub cause: Vec<(u32, u32)>,
 }
 impl Look {
     fn find(&mut self, mut n: u32) -> u32 {
@@ -118,6 +120,7 @@ impl Maker<'_, '_> {
         let l = std::mem::take(&mut self.fx.tl.l);
         let mut k = std::mem::take(&mut self.look);
         k.danger.clear();
+        k.cause.clear();
         if self.accesses(&l, gr, &mut k) {
             self.trees(&l, gr, &mut k);
             self.meet(&mut k);
@@ -401,13 +404,13 @@ impl Maker<'_, '_> {
             // In one block the last variable goes first.
             let of = self.root(b.of);
             let later = |d: &(u32, u32, u32)| d.0 as usize == t && d.1 == b.dead && d.2 < of;
-            if b.own && (end > b.dead || k.dropped.iter().any(later)) { k.danger.push(b.at); continue; }
+            if b.own && (end > b.dead || k.dropped.iter().any(later)) { k.danger.push(b.at); k.cause.push((b.dead, end)); continue; }
             let mut at = k.list[self.root(b.of) as usize];
             while let Some(a) = k.accesses.get(at as usize) {
                 if a.at > end { break; }
                 // Before its change begins it is like a `&`.
                 let held = a.at > b.at && a.at < b.from && !a.way.against(false);
-                if a.at >= from && a.by != b.at && !held && self.clash(b, a) { k.danger.push(b.at); break; }
+                if a.at >= from && a.by != b.at && !held && self.clash(b, a) { k.danger.push(b.at); k.cause.push((a.at, end)); break; }
                 at = a.next;
             }
         }

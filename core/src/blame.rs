@@ -49,6 +49,7 @@ impl Maker<'_, '_> {
         if !closures {
             let risky = self.risky(None);
             if self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }
+            if risky && self.g.bck >= SHOW { self.why_risky(); }
             if !risky || super::borrowck::stage() == 2 { return out; }
             self.read_again();
             if super::borrowck::stage() == 3 || !self.gaps.is_empty() { return out; }
@@ -81,6 +82,16 @@ impl Maker<'_, '_> {
             let way = match way { _ if !x.1 => way, Way::Read => Way::Share, Way::Set => Way::Lend, _ => way };
             self.meets(of, x.0, way.depth()).then(|| (e.tk, self.conflict_of(true, x.0, way)))
         })
+    }
+    /// For `-C borrowck=show`: why it is in danger.
+    fn why_risky(&self) {
+        let l = &self.fx.tl.l;
+        let text = |i: u32| {
+            let Some(e) = l.get(i as usize) else { return "-".to_string() };
+            let q = self.g.written(e.tk);
+            format!("{:?} `{}`", e.k, (q.max(4) - 4..q + 8).map(|q| self.g.tok_text(self.g.tok(q))).collect::<Vec<_>>().join(" ").replace('\n', " "))
+        };
+        for (i, c) in self.look.danger.iter().zip(&self.look.cause).take(3) { eprintln!("  WHY {} | {} | {} | {}", self.g.tyname(self.ty(l[*i as usize].node)), text(*i), text(c.0), text(c.1)); }
     }
     fn solve(&mut self, s: &mut Lives, gr: &Graph, out: &mut Vec<(u32, String)>) {
         let mut both = std::mem::take(&mut self.fx.tl.solver);
