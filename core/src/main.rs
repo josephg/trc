@@ -1938,7 +1938,7 @@ fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
     let name = g.name(g.traits[tr as usize].name);
     let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.tys[(ty & BASE) as usize], mods(ty)) else { fail(im.ty_tok, format!("the trait `{name}` may only be implemented for structs and enums")) };
     let a = g.adts.at(a as usize);
-    if a.derive >> tr & 1 != 0 { fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`: it is derived too", g.tyname(ty))); }
+    if a.derive >> tr & 1 != 0 && !g.odd_arg(ty) { fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`: it is derived too", g.tyname(ty))); }
     a.derive |= 1 << (HAND + tr);
     *g.hc.get_mut() = true;
 }

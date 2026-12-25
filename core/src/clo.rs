@@ -331,8 +331,24 @@ impl Fx<'_> {
                 return r.typed(w);
             }
         }
+        if self.env.iter().any(|b| b.tr & BIND != 0) && self.at_field_end() && self.said_same(w, f) { let L(p, o) = self.temp(e).v() else { return e }; return E::new(w, L(p, o)); }
         self.must(w, f);
         e
+    }
+    /// Is a field the last that was read? The value of a body is looked at with the cursor behind the first token of it.
+    fn at_field_end(&self) -> bool {
+        let g = self.g;
+        let mut q = self.p;
+        if q == self.tail { while !matches!(g.tok(q) & 63, k::RC | k::SEMI | k::EOF) { q += if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) { g.tok(q) >> 6 } else { 0 } + 1; } }
+        g.tok(q - 2) == k::DOT || g.tok(q - 1) & 63 == k::RC && g.tok(q - 3) == k::DOT
+    }
+    /// Does a bound say of an associated type that it is `w`, and the only impl that it is `f`? `where Back: Backend<Layout = T>`. Only a field is asked
+    /// that: its type was read where nobody knew of the bound.
+    fn said_same(&self, w: Ty, f: Ty) -> bool {
+        self.env.iter().filter(|b| b.tr & BIND != 0 && b.args & LOCAL == 0).any(|b| {
+            let (a, t) = self.g.pair(b.args);
+            t == w && (a | f) & LOCAL == 0 && !self.g.hasp(a) && self.g.type_by_impl(b.tr & !BIND, a, &[], 0) == Some(f)
+        })
     }
     /// An operator whose left operand has a type not known yet. As in rustc nothing follows until it is, not even that both operands
     /// have the same type.
