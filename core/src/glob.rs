@@ -28,7 +28,15 @@ pub mod t {
     /// After the result in the tuple of a `FnPtr`: the pointer is `extern "C"`. A result is never `str`.
     pub const CABI: u32 = STR;
     /// `PARAM0 + i` is generic parameter `i` of the enclosing item (impl parameters come first).
-    pub const PARAM0: u32 = NPRIM; pub const NPARAM: u32 = 64;
+    pub const PARAM0: u32 = NPRIM; pub const NPARAM: u32 = 512;
+    /// More parameters than any list has had so far, and at least 64: what makes room for all of them need not do so for `NPARAM`.
+    #[inline]
+    pub fn params() -> u32 { ROOM.load(Relaxed) }
+    static ROOM: AtomicU32 = AtomicU32::new(64);
+    /// There is a parameter `n`, of which no type has been made yet.
+    #[cold]
+    pub fn one_more(n: u32) { ROOM.fetch_max(n + 1, Relaxed); }
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 /// `App(adt, start, n)`: generic struct or enum applied to `tylist[start..start + n]`.
@@ -1791,10 +1799,10 @@ impl G {
     }
     /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold. `env`: bounds in scope.
     #[cold]
-    fn bind_rest(&self, l: &[Bound], b: &mut [Ty], env: &[Bound], depth: u32) -> bool {
+    fn bind_rest(&self, l: &[Bound], b: &mut [Ty], rlx: u64, env: &[Bound], depth: u32) -> bool {
         while b.contains(&NONE) {
             let n = b.iter().filter(|x| **x == NONE).count();
-            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.output_of(x.tr & !BIND, self.led_in(self.subst(a, b), env, depth), env) else { return false }; let r = if self.hasj(r) && depth < 32 { self.led(r, env, depth) } else { r }; if !self.mat(t, r, b) { return false; } } } }
+            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.output_of(x.tr & !BIND, self.led_in(self.subst(a, b), env, depth), env) else { return false }; let r = if self.hasj(r) && depth < 32 { self.led(r, env, depth) } else { r }; if !self.matr(t, r, b, rlx) { return false; } } } }
             if n == b.iter().filter(|x| **x == NONE).count() { return false; }
         }
         true
@@ -1895,7 +1903,7 @@ impl G {
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if im.par != 0 { return None; }
                 // Of impls only one holds for a type.
-                if !self.bind_rest(l, &mut b, env, depth) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth)) { continue; }
+                if !self.bind_rest(l, &mut b, im.rlx, env, depth) || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth)) { continue; }
                 if r.im != 0 { return None; }
                 (r.im, r.iargs) = (c, self.intern_tuple(&b));
             }
@@ -2019,7 +2027,7 @@ impl G {
             while let Some((_, im)) = l.next(self) {
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
-                if self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(l, &mut b, env, depth)) && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
+                if self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, depth)) && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
             }
             false
         })
@@ -2096,7 +2104,7 @@ impl G {
                 if !self.matr(im.args, t, &mut b, im.rlx) { c = im.next; continue; }
                 // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer would be kept. `Fx` does it, see `LEFT`.
                 if !im.neg && l.iter().any(|x| matches!(x.tr & !BIND, FNONCE..=FN) || x.tr == BIND | OUTPUT) && b.iter().any(|t| *t != NONE && self.unread(*t)) { LEFT.with_borrow_mut(|l| if !l.contains(&(tr, t)) { l.push((tr, t)); }); r = 2; }
-                else if !b.contains(&NONE) || self.bind_rest(l, &mut b, env, 0) {
+                else if !b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, 0) {
                     let x = if im.neg { 0 } else { l.iter().map(|x| { let a = self.subst(x.args, &b); if self.is_auto(x.tr) { self.auto(x.tr, a, env, caps, seen) } else if a & LOCAL != 0 { 1 } else { self.follows(x.tr, a, env, 0) as u8 * 2 } }).min().unwrap_or(2) };
                     // One that says no is not outdone by another.
                     if im.neg { return 0; }
@@ -2122,7 +2130,7 @@ impl G {
                 if said != t { return self.auto(tr, said, env, caps, seen); }
                 if let Some(t) = self.type_by_impl(it, whole, env, 1) { return self.auto(tr, t, env, caps, seen); }
                 // Of one that names an opaque type, once it is known what that is.
-                let own: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
+                let own: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
                 let real = if shown() { self.subst(t, &own) } else { t };
                 if real != t { self.auto(tr, real, env, caps, seen) } else { 0 }
             }
@@ -2217,7 +2225,7 @@ impl G {
         let mut b = vec![NONE; im.np as usize];
         // An associated type, also one in the header, is there only if the other bounds hold.
         let holds = |b: &[Ty], assoc: bool| self.bounds.slice(im.b0 as usize, im.nb as usize).iter().filter(|x| self.hasj(x.args) == assoc).all(|x| self.holds(x.tr, self.subst(x.args, b), depth + 1));
-        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[], depth)) && (!self.hasj(im.args) || holds(&b, false) && (!self.projects(im.args, 1) || holds(&b, true)) && self.subst(im.args, &b) == args) && holds(&b, false) && holds(&b, true)).then_some(b)
+        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, im.rlx, &[], depth)) && (!self.hasj(im.args) || holds(&b, false) && (!self.projects(im.args, 1) || holds(&b, true)) && self.subst(im.args, &b) == args) && holds(&b, false) && holds(&b, true)).then_some(b)
     }
     /// Does impl `c` specialize impl `p` (numbers + 1)?
     #[cold]

@@ -78,6 +78,8 @@ impl Macro {
 /// How `Out::Var` puts its fragment: within the arguments of another macro (then it stays recognisable), no brackets needed,
 /// where a statement may start, always in brackets.
 const INARG: u32 = 1; const SAFE: u32 = 2; const STMT: u32 = 4; const WRAP: u32 = 8;
+/// In a name in `X::uses`: it is that of a module.
+pub const IS_MOD: u32 = 1 << 31;
 /// Before a comparison; where rustc never takes one; before a `;`.
 const CMP: u32 = 16; const UNFIT: u32 = 32; const ENDED: u32 = 64;
 /// A pattern: a name alone is not the name of a new variable.
@@ -699,6 +701,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
 impl G {
     /// An `expr` of a program before 2024 is what `expr_2021` is later.
     pub fn frag_name(&self, kind: u32) -> &'static str { let k = if kind == fr::EXPR21 && self.crates.last().is_some_and(|c| c.edition.as_str() < "2024") { fr::EXPR } else { kind }; PRE[(s::FR_BLOCK + k) as usize] }
+    /// Is the expression `q..e`, a fragment, one that needs no `;` as a statement: a block, an `if` and so on?
+    #[cold]
+    pub fn is_block(&self, mut q: u32, mut e: u32) -> bool {
+        while self.tok(q) & 63 == k::NTO && q + (self.tok(q) >> 6) + 1 == e { (q, e) = (q + 1, e - 1); }
+        let mut x = skim(self);
+        x.at_block(q) && x.block_like(q) == e
+    }
     /// The end of the statement at `q`, without its `;`.
     pub fn stmt_end(&self, q: u32) -> u32 { skim(self).stmt(q) }
     /// The end of the statement at `q`, which is cut out, with its `;`. Here and in `skip_arm` the block around may end before `end`.
@@ -1105,7 +1114,7 @@ pub struct X<'g> {
     pub first: bool, pub expr: bool,
     /// The textual scope of the fn (`NONE`: not looked up yet), and is it in the source?
     home: Cell<(u32, bool)>,
-    /// What the `use`s in bodies name, while the items there are collected: (block, name, macro), or (block, `NONE`, module) for a glob.
+    /// What the `use`s in bodies name, while the items there are collected: (block, name, macro), (block, `NONE`, module) for a glob, or (block, `IS_MOD | name`, module).
     pub uses: Vec<(u32, u32, Def)>,
     /// What names mean: (textual scope, name, module).
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
@@ -1398,16 +1407,25 @@ impl<'g> X<'g> {
             let t = g.tok(q);
             match t & 63 {
                 k::STAR => { if dk(x) == d::MOD { self.uses.push((m, NONE, x)); } return q + 1; }
-                k::LC => { let end = q + (t >> 6); q += 1; while q < end { let n = if any && x == 0 { end } else { self.note_use(m, q, x) }; q = if n > q { n + 1 } else { end }; } return end + 1; }
-                k::IDENT | k::KW if g.tok(q + 1) == k::PATH => { x = if !any { g.first(m, t >> 6, 0) } else if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, m) }; any = true; q += 2; }
+                k::LC => { let (open, end) = (q, q + (t >> 6)); q += 1; while q < end { if g.tok(q) == kw(s::SELF) && any { self.note_mod(m, if g.tok(q + 1) == kw(s::AS) { g.tok(q + 2) } else { g.tok(open - 2) } >> 6, x); } let n = if any && x == 0 { end } else { self.note_use(m, q, x) }; q = if n > q { n + 1 } else { end }; } return end + 1; }
+                k::IDENT | k::KW if g.tok(q + 1) == k::PATH => { x = if !any { match self.noted_mod(m, t >> 6) { 0 => g.first(m, t >> 6, 0), x => x } } else if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, m) }; any = true; q += 2; }
                 k::IDENT => {
                     let (name, end) = if g.tok(q + 1) == kw(s::AS) { (g.tok(q + 2) >> 6, q + 3) } else { (t >> 6, q + 1) };
-                    if dk(x) == d::MOD { let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m); if r != 0 && g.sees(v, m) { self.uses.push((m, name, r)); } }
+                    if dk(x) == d::MOD { self.note_mod(m, name, g.member(x, t >> 6, 0, m)); let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m); if r != 0 && g.sees(v, m) { self.uses.push((m, name, r)); } }
                     else if !any && name != t >> 6 && !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 { let r = g.global_mac(m, t >> 6); if r != 0 { self.uses.push((m, name, r)); } }
                     return end;
                 }
                 _ => return q + if g.tok(q + 1) == kw(s::AS) { 3 } else { 1 },
             }
+        }
+    }
+    /// A `use` in block `m` names module `x`, by which the path of another one there may begin.
+    fn note_mod(&mut self, m: u32, name: u32, x: Def) { if dk(x) == d::MOD { self.uses.push((m, IS_MOD | name, x)); } }
+    fn noted_mod(&self, mut m: u32, name: u32) -> Def {
+        loop {
+            if let Some(x) = self.uses.iter().find(|x| x.0 == m && x.1 == IS_MOD | name) { return x.2; }
+            if !self.g.modules[m as usize].block { return 0; }
+            m = self.g.modules[m as usize].parent;
         }
     }
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item && self.g.name(unsafe { &*m }.name) != "iter" { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }

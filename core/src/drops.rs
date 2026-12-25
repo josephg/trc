@@ -104,7 +104,7 @@ pub struct Drops {
     wide: std::collections::HashMap<u32, std::collections::HashMap<u32, u32>>, // of paths with many parts: these by their fields
     at: Vec<(Ref, u32)>, // per path: a place it was seen at
     pend: Vec<Pend>,
-    moves: u32,
+    moves: u32, /** A type was still open when a value of it moved: maybe it is one that is only copied. */ open: bool,
     /// Set just before an expression is read: its value, or that of the place it borrows (`under`), goes to the variable of a `let`.
     pub ext: bool,
     pub under: bool,
@@ -158,7 +158,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn y24(&self, q: u32) -> bool { if q < crate::load::X0 { self.d.y24 } else { self.g.edition_of(q) >= "2024" } }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.truncate(0); d.seen.clear(); d.tops.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.wide.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.l.clear(); d.chain.n = 0; d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.truncate(0); d.seen.clear(); d.tops.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.wide.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.l.clear(); d.chain.n = 0; d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; d.open = false; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
     pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr, self.unw) = (true, true, self.g.unwinds); self.reset_drops(); } }
     /// May a value of this type need drop?
@@ -257,7 +257,9 @@ impl Fx<'_> {
         if self.dead && !self.ghost || !self.nd(ty) { return; }
         let q = self.path_of(p, off, ty);
         if q == NONE { return self.unowned(p, off, ty); }
-        if self.builtin(COPY, ty) != 2 { self.movable(q); let tk = self.p.saturating_sub(1); self.ev(op::MOVEP, q, tk); }
+        let copy = self.builtin(COPY, ty);
+        self.d.open |= copy == 1;
+        if copy != 2 { self.movable(q); let tk = self.p.saturating_sub(1); self.ev(op::MOVEP, q, tk); }
     }
     /// Rejects a move out of what keeps its value: a static, and what is behind a pointer or an index. It needs no flow.
     #[inline]
@@ -708,7 +710,9 @@ impl Fx<'_> {
             let x = self.d.pend[i].clone();
             if x.done { continue; }
             self.d.pend[i].done = true;
-            if x.src != NONE && self.builtin(COPY, x.ty) != 2 {
+            let copy = if x.src == NONE { 2 } else { self.builtin(COPY, x.ty) };
+            self.d.open |= copy == 1;
+            if copy != 2 {
                 let tk = self.p.saturating_sub(1);
                 if x.sel.is_empty() { self.ev(op::MOVEP, x.src, tk); } else if !self.dead {
                     let l = self.label();
@@ -815,11 +819,21 @@ impl Fx<'_> {
         }
         lent
     }
+    /// Takes away the moves whose types turned out to be `Copy`: `if let Ok(n) = r { f(n) }`, where only the call says what `n` is.
+    #[cold]
+    #[inline(never)]
+    fn only_copied(&mut self) {
+        for i in 0..self.b.insts.len() {
+            let x = self.b.insts[i];
+            if x.op == op::MOVEP && x.b != NONE && self.builtin(COPY, self.b.paths[x.a as usize].ty) == 2 { let x = &mut self.b.insts[i]; (x.op, x.a, x.b) = (op::NOP, 0, 0); }
+        }
+    }
     /// Decides for every `DROP` what is left to drop there: a forward dataflow over the finished IR.
     #[inline(never)]
     pub(super) fn elab(&mut self) {
         if self.b.ndrops == 0 && self.b.due.is_empty() { return; }
         if self.d.moves == 0 { for n in &mut self.b.nodes { n.b = NONE; } return; }
+        if self.d.open { self.only_copied(); }
         let np = self.b.paths.len();
         // A value with a `drop` of its own is there as a whole or not at all: its fields may have paths too, but they are no parts.
         // Whoever assigns to one finds it there.

@@ -44,7 +44,7 @@ impl Fx<'_> {
         if at & !MET == TRET { return self.opaque_ret(start); }
         let ret = at & 3 == RET;
         let n = self.psc.len() as u32;
-        if !ret && n >= t::NPARAM { fail(start, "too many generic parameters"); }
+        if !ret && n >= 64 { if n >= t::NPARAM { fail(start, "too many generic parameters"); } t::one_more(n); }
         let g = self.g;
         let (me, it) = if ret {
             let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
@@ -165,7 +165,7 @@ impl Fx<'_> {
                 }
             }
             let mut q = tf.sig + (g.tok(tf.sig) >> 6) + 1;
-            while !matches!(g.tok(q) & 63, k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) { if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))] == 0 { fail(f.sig - 1, format!("method `{}` has an incompatible type for its trait: there is no type where the result of the trait's fn has `impl Trait`", g.name(f.name))); } q += 1; }
+            while !matches!(g.tok(q) & 63, k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) { if g.tok(q) & 63 == k::MACID { q = crate::collect::past_call(g, q); continue; } if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))] == 0 { fail(f.sig - 1, format!("method `{}` has an incompatible type for its trait: there is no type where the result of the trait's fn has `impl Trait`", g.name(f.name))); } q += 1; }
         }
     }
     /// `use<'a, T>`: which parameters the hidden type may name. That must be all types and constants, so it tells of lifetimes only.
@@ -459,10 +459,10 @@ impl Fx<'_> {
         let tk = self.def_tok();
         if a & LOCAL != 0 { fail(tk, "type annotations needed"); }
         let l = g.tuple_of(a);
-        let (mut to, id) = (vec![NONE; t::NPARAM as usize], (0..t::NPARAM).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>());
+        let (mut to, id) = (vec![NONE; t::params() as usize], (0..t::params()).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>());
         for (i, x) in l.iter().enumerate() {
             let p = x.wrapping_sub(t::PARAM0);
-            if p >= t::NPARAM { fail(tk, format!("expected generic parameter, found `{}`", g.tyname(*x))); }
+            if p >= to.len() as u32 { fail(tk, format!("expected generic parameter, found `{}`", g.tyname(*x))); }
             if to[p as usize] != NONE { fail(tk, "non-defining opaque type use in defining scope"); }
             to[p as usize] = t::PARAM0 + i as u32;
         }
@@ -505,7 +505,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         // rustc tells it where the fn gives the value, if a fn does.
         let f = x.tr & !OPAQUE;
         let place = if f != NOFN && g.fns[f as usize].body != 0 { last_value(g, g.fns[f as usize].body) } else { x.tok };
-        let id: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
+        let id: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
         // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
         let mut l = vec![];
         g.closures_in(x.hid - 1, &mut l);

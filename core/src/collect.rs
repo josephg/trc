@@ -954,6 +954,7 @@ impl<'g> Collect<'g> {
         loop {
             let t = self.g.tok(q);
             if matches!(t & 63, k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) { return; }
+            if t & 63 == k::MACID { q = past_call(self.g, q); continue; }
             if t == kw(s::IMPL) { self.ret_type(q, id); }
             q += 1;
         }
@@ -1206,6 +1207,16 @@ impl<'g> Collect<'g> {
     }
     /// Macros that a `use` in the block at `b` names, or that are defined there, may make items there.
     fn note_uses(&mut self, b: u32, l: &[(u32, u32, u8)]) {
+        // A path may begin with what a `use` further down names.
+        let g = self.g;
+        let is_use = |x: &&(u32, u32, u8)| x.0 == b && x.2 == 0 && g.tok(x.1) == kw(s::USE);
+        if l.iter().filter(is_use).count() > 1 {
+            let (x, m) = (self.x.as_mut().unwrap(), self.m);
+            let n = x.uses.len();
+            for u in l.iter().filter(is_use) { x.note_use(m, u.1 + 1, 0); }
+            let mods: Vec<_> = x.uses.drain(n..).filter(|u| u.1 != NONE && u.1 & IS_MOD != 0).collect();
+            x.uses.extend(mods);
+        }
         for x in l.iter().filter(|x| x.0 == b && x.2 == 0) {
             let mut q = x.1;
             while self.g.tok(q) == k::HASH { q += (self.g.tok(q + 1) >> 6) + 2; }
@@ -2015,6 +2026,8 @@ fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); called(g, q) && (named
 fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.makes(t >> 6) }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
 pub fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
+/// Where the call `m!(..)` of a macro at `q` ends.
+pub fn past_call(g: &G, q: u32) -> u32 { let o = call_group(g, q); o + 1 + if matches!(g.tok(o) & 63, k::LP | k::LB | k::LC) { g.tok(o) >> 6 } else { 0 } }
 /// Is `unsafe extern "C" fn(..)` at `q`, a type?
 fn fn_type(g: &G, mut q: u32) -> bool { while matches!(g.tok(q), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN) || x & 63 == k::STR) { q += 1; } g.tok(q) == kw(s::FN) && g.tok(q + 1) & 63 == k::LP }
 /// Which macros of the file at `p..end`, that another one has asked for, make items?

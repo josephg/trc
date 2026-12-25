@@ -91,7 +91,7 @@ impl<'g> Fx<'g> {
         let asked: Vec<(Bound, u32)> = g.binders.lock().unwrap().iter().filter(|b| b.0.tr == tr).copied().collect();
         for (b, q) in asked {
             if !g.asked_by(q, tk) { continue; }
-            if self.tried(|s| { let gv = s.fresh(t::NPARAM); let a = s.inst(b.args, gv); s.unify(a, args) }) {
+            if self.tried(|s| { let gv = s.fresh(t::params()); let a = s.inst(b.args, gv); s.unify(a, args) }) {
                 let Some((at, names)) = g.for_names(q, tr) else { continue };
                 fit.retain(|im| !self.leaks(im, at, &names, args, 0));
             }
@@ -242,6 +242,8 @@ impl G {
     }
     /// Of a bound with `for<..>` that begins at `q`: where trait `tr` is named, if it has arguments, and all lifetimes that are bound.
     fn for_names(&self, mut q: u32, tr: u32) -> Option<(u32, Vec<u32>)> {
+        // What it says of an associated type is told with the trait.
+        if tr & BIND != 0 { return None; }
         let name = tok(k::IDENT, self.traits[tr as usize].name);
         let mut names = vec![];
         for _ in 0..1000 {

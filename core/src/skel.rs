@@ -103,7 +103,7 @@ impl Fx<'_> {
         if all_known {
             if matches!(variants[..], [(_, 0, _)]) && adt.is_none_or(|a| a.repr & crate::attr::ALIGNED == 0) { return Ok(Known { size: 0, align: 1 }); }
             if g.hasj(t) { return Err(No::Unsure); }
-            let probe = g.subst(t, &vec![t::UNIT; t::NPARAM as usize]);
+            let probe = g.subst(t, &vec![t::UNIT; t::params() as usize]);
             return crate::glob::guard(|| of_layout(g, probe)).map_err(|_| No::Unsure);
         }
         let Some(a) = adt else { return Err(No::Generic) };
