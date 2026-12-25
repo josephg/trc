@@ -41,6 +41,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [(f'difftest --fuzz {m}'.strip(), f'DIFFTEST --cc CC -j 1 --fuzz N --seed S --tmp TMP --cache TMP/cache {m}', 24, DIFFT) for m in ('', '--panics', '--numbers', '--lines 900')] \
   + [('cratefuzz', 'P/cratefuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok', 'ok changed'], ['FAIL']))] \
   + [('borrowfuzz', 'P/borrowfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 12, counts(['valid', 'wrong'], ['FALSE', 'MISSED']))] \
+  + [('lendfuzz', 'P/lendfuzz.py CC -j 1 -n N -s S --tmp TMP', 400, counts(['valid', 'wrong', 'MISSED'], ['FALSE']))] \
   + [('simdfuzz', 'P/simdfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 100, OKBAD)] \
   + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('abifuzz --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --win', 20, OKBAD), ('abifuzz --vectors', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors', 20, OKBAD), ('abifuzz --vectors --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors --win', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]

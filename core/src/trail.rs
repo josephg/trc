@@ -697,11 +697,17 @@ impl Fx<'_> {
     /// The value read last, of type `ty`, is a value of its own from here on, if it was that of a place.
     pub(super) fn tl_value(&mut self, ty: Ty) {
         self.tl.flush();
-        if self.tl.val == NONE || self.tl.is_temp(self.tl.val) { return; }
+        if self.tl.val == NONE || self.tl.is_temp(self.tl.val) && self.tl.nodes[self.tl.val as usize].par == NONE { return; }
         let n = self.tl.root(El::Temp, ty);
         let tk = self.tl.val_tk;
         self.tl.give(n);
         self.tl.made(n, tk);
+    }
+    /// An operator made a value of type `ty`. A number or a `bool` has nothing to do with the operands, which are read here if they were not yet.
+    pub(super) fn tl_made(&mut self, ty: Ty) {
+        self.tl.flush();
+        let ty = if ty & LOCAL != 0 { self.sh(ty) } else { ty };
+        if ty < t::NPRIM || ty & LOCAL != 0 && matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar) { self.tl.val = NONE; }
     }
     /// A pointer to the operand is made without a `&` that says so. `raw`: one without a lifetime.
     pub(super) fn tl_relent(&mut self, m: bool, raw: bool) {
@@ -844,7 +850,8 @@ impl Fx<'_> {
     pub(super) fn tl_placed(&mut self, ty: Ty) -> u32 {
         let n = self.tl.here();
         let place = self.tl.pend.is_some();
-        if n != NONE && (place || self.tl.is_temp(n)) { return n; }
+        // A value that was read from a place in one without a name, as in `*s.first()`, is no part of that any more.
+        if n != NONE && (place || self.tl.is_temp(n) && self.tl.nodes[n as usize].par == NONE) { return n; }
         let ty = self.sh(ty);
         // What was read from a place last, as in `&(x + 1)` and `&{ x }`, is not in it any more.
         if n != NONE && self.life_slots(ty) != 0 { self.tl_value(ty); return self.tl.val; }
@@ -918,7 +925,8 @@ impl Fx<'_> {
     fn tl_vars_dead(&mut self, mark: usize) {
         // The first one: what its name stood for before the next one of that name, or stands for now.
         let bound = |i: usize| { let sym = self.undo[i].0; self.undo[i + 1..].iter().find(|x| x.0 == sym).map_or(self.scope[sym as usize], |x| x.1) };
-        let Some(v) = (mark..self.undo.len()).map(bound).find(|v| *v != 0) else { return };
+        // A `macro_rules!` is there too, under no name.
+        let Some(v) = (mark..self.undo.len()).filter(|i| self.undo[*i].0 as usize != *self.g.nsym).map(bound).find(|v| *v != 0) else { return };
         let Some(&from) = self.tl.vars.get(v as usize - 1).filter(|n| **n != NONE) else { return };
         self.tl.flush();
         // The value of the block is a part of something: only that part is still needed when its variables end.
