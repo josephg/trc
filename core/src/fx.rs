@@ -4106,13 +4106,16 @@ impl<'g> Fx<'g> {
     fn binary1<const DR: bool>(&mut self, min: u8, want: Ty, dst: Dst) -> E { let m = if DR { self.due() } else { 0 }; let st = self.p; let mut l = self.unary::<DR>(want, dst); if let Done = l.v() { if self.wide(l.ty()) { l.set_v(M(dst.p, dst.off)); } } self.binary_since::<DR>(l, min, want, m, st) }
     /// `m`: `due` when `l` began; `st`: where.
     fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, m: usize, st: u32) -> E {
+        let mut made = false;
         loop {
+            if made && self.tl_on { self.tl_made(l.ty()); }
             let t = self.t();
             if t == kw(s::AS) { let at = self.p; self.p += 1; let ty = self.ty(); if mods(ty) != 0 && l.ty() & LOCAL != 0 { self.address(at, l.ty()); } if self.lnt.is_some() { self.advise_as(at, l.ty(), ty); } l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else if self.tl_on { self.cast_said(l, ty, at + 1) } else if ty >= t::NPRIM && l.ty() & LOCAL != 0 { self.cast_open(l, ty) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
             if t >= 64 { return l; }
             let pr = PREC[t as usize];
             if pr < min || pr == 0 { return l; }
             self.p += 1;
+            made = true;
             match pr {
                 _ if DR && self.due() > m && self.unextend(m) => unreachable!(),
                 1 | 2 => {
@@ -4222,6 +4225,7 @@ impl<'g> Fx<'g> {
                 if self.on() && !self.prim(e.ty()) { return self.over_un(La::NEG, e); }
                 self.need_num(e.ty(), true);
                 self.negs.push((e.ty(), tk));
+                if self.tl_on { self.tl_made(e.ty()); }
                 if self.wide(e.ty()) { let e = self.rv(e); return self.wneg(e, lit); }
                 let a = self.s(e);
                 if let Some(v) = self.b.cval(a) {
@@ -4247,6 +4251,7 @@ impl<'g> Fx<'g> {
                 self.as_wanted(e.ty(), want);
                 if self.tl_on { self.tl.not(self.p); }
                 if self.sh(e.ty()) == t::NEVER { return e; }
+                if self.tl_on && !(self.on() && !self.prim(e.ty())) { self.tl_made(e.ty()); }
                 if self.sh(e.ty()) == t::BOOL { let J(c, l) = self.boolv(e) else { unreachable!() }; let (t, f) = self.jl[l as usize]; let c = self.not(c); return E::new(t::BOOL, if l == 0 { S(c) } else { self.pend(c, f, t) }); }
                 if self.is_var(e.ty()) && !self.learn(e.ty()) { if self.of_never(tk) { return Self::never(); } self.told_enough(e.ty(), tk); }
                 if self.on() && !self.prim(e.ty()) { return self.over_un(La::NOT, e); }

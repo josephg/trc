@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""lendfuzz.py COMPILER [-n FNS] [-s SEED] [-j JOBS] [--tmp DIR] : pointers to the values of random expressions, whose operands change while the pointer lives.
+
+The expressions are made of all operators, casts, blocks, calls and places. rustc says which fns are wrong. The right ones must compile together,
+and each wrong one must be rejected by itself. Prints how many fns were what:
+  valid, wrong   rustc and derust agree
+  FALSE          only derust rejects it
+  MISSED         only rustc rejects it
+  other          rustc has an error that is not of its borrow checker
+Each FALSE and MISSED is kept in DIR.
+"""
+import argparse
+import collections
+import json
+import multiprocessing
+import os
+import random
+import re
+import subprocess
+import tempfile
+
+FNS = 40
+HEAD = """#![allow(warnings, arithmetic_overflow, unconditional_panic)]
+use std::ops::*;
+trait Pick: Sized { fn pick(&self) -> &Self { self } fn me(self) -> Self { self } }
+impl<T> Pick for T {}
+fn both<A, B>(a: A, b: B) -> (A, B) { (a, b) }
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+struct N(i32);
+impl Add for N { type Output = N; fn add(self, o: N) -> N { o } }
+impl<'a> Mul<&'a N> for &'a N { type Output = &'a N; fn mul(self, o: &'a N) -> &'a N { o } }
+impl<'a> Sub<&'a N> for &'a N { type Output = N; fn sub(self, o: &'a N) -> N { *o } }
+impl BitOr for N { type Output = N; fn bitor(self, o: N) -> N { o } }
+impl Shl<i32> for N { type Output = i32; fn shl(self, o: i32) -> i32 { o } }
+impl Neg for N { type Output = N; fn neg(self) -> N { self } }
+impl<'a> Not for &'a N { type Output = &'a N; fn not(self) -> &'a N { self } }
+impl AddAssign for N { fn add_assign(&mut self, o: N) { *self = o; } }
+"""
+VARIABLES = """    let (mut i, mut j, mut w, mut f, mut b, mut c) = (1i32, 2i32, 3u128, 4.0f64, true, false);
+    let (mut n, mut m, mut a, mut p) = (N(1), N(2), [1i32, 2, 3], (1i32, true));
+    let (mut e, mut g, mut h) = (5i32, 6i32, 7u128); let (q, u, mut x, o) = (&raw mut e, &mut g, Box::new(8i32), &raw mut h);
+"""
+NAMES = {
+    "i32": ["i", "j", "a[1]", "p.0", "n.0", "(*q)", "(*u)", "(*x)"],
+    "u128": ["w", "(*o)"],
+    "f64": ["f"],
+    "bool": ["b", "c", "p.1"],
+    "N": ["n", "m"],
+}
+LITERALS = {"i32": ["1", "7"], "u128": ["1", "9"], "f64": ["1.0", "2.5"], "bool": ["true", "false"], "N": ["N(3)"]}
+ARITHMETIC = ["+", "-", "*", "/", "%"]
+BITS = ["&", "|", "^"]
+OPERATORS = {
+    "i32": ARITHMETIC + BITS + ["<<", ">>"],
+    "u128": ARITHMETIC + BITS + ["<<", ">>"],
+    "f64": ARITHMETIC,
+    "bool": BITS + ["&&", "||"],
+    "N": ["+", "|"],
+}
+SIGNS = {"i32": ["-", "!"], "u128": ["!"], "f64": ["-"], "bool": ["!"], "N": ["-"]}
+
+
+class Maker:
+    """Writes one fn. No constant is 0 or large: rustc finds what overflows only after its borrow checker, which is where it is stopped."""
+
+    def __init__(self, rng):
+        self.rng = rng
+
+    def leaf(self, ty):
+        return self.rng.choice(NAMES[ty] * 3 + LITERALS[ty])
+
+    def value(self, ty, deep):
+        """An expression of type `ty`, in parentheses if it needs them."""
+        if deep == 0 or self.rng.random() < 0.15:
+            return self.leaf(ty)
+        kinds = [self.operator] * 6 + [self.sign] * 2 + [self.wrapped] * 3 + [self.other_type] * 2
+        return self.rng.choice(kinds)(ty, deep - 1)
+
+    def operator(self, ty, deep):
+        op = self.rng.choice(OPERATORS[ty])
+        return f"({self.value(ty, deep)} {op} {self.value(ty, deep)})"
+
+    def sign(self, ty, deep):
+        return f"({self.rng.choice(SIGNS[ty])}{self.value(ty, deep)})"
+
+    def wrapped(self, ty, deep):
+        """The same value by way of a block, a pointer, a call and so on."""
+        value = self.value(ty, deep)
+        forms = [
+            "({V})", "{ {V} }", "(*&{V})", "({V}, 1).0", "[{V}][0]", "{V}.me()", "(*{V}.pick())", "{V}.clone()", "(unsafe { {V} })",
+            "(if b { {V} } else { {W} })", "(match {V} { x => x })", "(loop { break {V} })", "(|| {V})()", "Some({V}).unwrap()", "{ let x = {V}; x }",
+        ]
+        return self.rng.choice(forms).replace("{V}", value).replace("{W}", self.value(ty, deep))
+
+    def other_type(self, ty, deep):
+        """A value made of ones of another type."""
+        if ty == "bool":
+            of = self.rng.choice(["i32", "u128", "f64", "N"])
+            return f"({self.value(of, deep)} {self.rng.choice(['==', '!=', '<', '>='])} {self.value(of, deep)})"
+        if ty == "N":
+            left, right = self.value("N", deep), self.value("N", deep)
+            return self.rng.choice([f"N({self.value('i32', deep)})", f"(&{left} - &{right})", f"(*(&{left} * &{right}))", f"(*!&{left})"])
+        if ty == "i32" and self.rng.random() < 0.3:
+            return f"({self.value('N', deep)} << {self.value('i32', deep)})"
+        of = self.rng.choice(["i32", "u128", "bool"] if ty != "f64" else ["i32", "u128"])
+        return f"({self.value(of, deep)} as {ty})"
+
+    def pointer(self):
+        """A pointer to a value."""
+        ty = self.rng.choice(list(NAMES))
+        value = self.value(ty, self.rng.randint(1, 3))
+        forms = ["&{V}"] * 4 + ["{V}.pick()"] * 2 + ["&&{V}", "&mut {V}", "Some(&{V})", "(&{V}, 1)", "{ &{V} }"]
+        if ty == "N":
+            forms += ["(&{V} * &n)", "(!&{V})", "&(&{V} - &m)"]
+        return self.rng.choice(forms).replace("{V}", value)
+
+    def change(self):
+        """A statement that changes a variable."""
+        ty = self.rng.choice(list(NAMES))
+        name = self.rng.choice(NAMES[ty])
+        ops = {"bool": ["=", "|=", "^=", "&="], "N": ["=", "+="], "f64": ["=", "+=", "*="]}.get(ty, ["=", "+=", "<<=", "|=", "%="])
+        return f"{name} {self.rng.choice(ops)} {self.leaf(ty)};"
+
+    def body(self):
+        pointer, change = self.pointer(), self.change()
+        forms = [
+            f"let r = {pointer}; {change} both(r, 0);",
+            f"both({pointer}, {{ {change} 0 }});",
+            f"both(both(1, {pointer}), {{ {change} i }});",
+            f"let r; r = {pointer}; {change} both(r, 0);",
+            f"for _ in 0..2 {{ both({pointer}, {{ {change} 0 }}); }}",
+            f"let mut k = || {{ both({pointer}, {{ {change} 0 }}); }}; k();",
+            f"match {pointer} {{ r => {{ {change} both(r, 0); }} }}",
+            f"let mut k = || {{ {change} }}; both({pointer}, 0); k();",
+            f"let mut k = || {{ {change} }}; let mut l = || {{ both({pointer}, 0); }}; k(); l();",
+            f"let r = {pointer}; {{ macro_rules! m {{ () => {{ {change} }} }} m!(); }} both(r, 0);",
+        ]
+        return self.rng.choice(forms)
+
+
+def program(bodies):
+    """A program with one line for each body, and the line of the first."""
+    lines = [f"unsafe fn f{k}() {{ {VARIABLES.replace(chr(10), ' ')} {body} }}" for k, body in enumerate(bodies)]
+    return HEAD + "\n".join(lines) + "\nfn main() {}\n", HEAD.count("\n") + 1
+
+
+def run(command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=120)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 124, "", "error: no end")
+
+
+def ask_rustc(bodies, tmp):
+    """For each body `valid`, `wrong` or `other`."""
+    text, first = program(bodies)
+    path = f"{tmp}/r.rs"
+    open(path, "w").write(text)
+    r = run(["rustc", "+1.100.1", "--edition", "2024", "--emit=metadata", "--error-format=json", "-o", f"{tmp}/r.rmeta", path])
+    said = ["valid"] * len(bodies)
+    for line in r.stderr.splitlines():
+        error = json.loads(line) if line.startswith("{") else {"level": ""}
+        if error["level"] != "error" or not error["spans"]:
+            continue
+        code = (error["code"] or {}).get("code") or ""
+        k = error["spans"][0]["line_start"] - first
+        if 0 <= k < len(bodies) and said[k] != "other":
+            said[k] = "wrong" if re.fullmatch("E0(38[124]|49[69]|50[0-9]|510|515|59[467]|71[36]|52[14]|373)", code) else "other"
+    return said, r.returncode
+
+
+def takes(cc, bodies, tmp):
+    """Does derust compile these? And what does it say?"""
+    path = f"{tmp}/d.rs"
+    open(path, "w").write(program(bodies)[0])
+    r = run([cc, "-j", "1", "--edition", "2024", path, "-o", f"{tmp}/d"])
+    return r.returncode == 0, r.stderr.strip()[:300]
+
+
+def one(work):
+    """Makes and judges FNS fns. An error of types hides those of loans, so the ones with another error go first."""
+    seed, cc = work
+    rng = random.Random(seed)
+    bodies = [Maker(rng).body() for _ in range(FNS)]
+    count, found = collections.Counter(), []
+    with tempfile.TemporaryDirectory(prefix="lend") as tmp:
+        while bodies:
+            said, code = ask_rustc(bodies, tmp)
+            if "other" not in said:
+                break
+            count["other"] += said.count("other")
+            bodies = [b for b, s in zip(bodies, said) if s != "other"]
+        if bodies and code != 0 and "wrong" not in said:
+            return seed, collections.Counter(other=len(bodies)), []
+        valid = [b for b, s in zip(bodies, said) if s == "valid"]
+        together = takes(cc, valid, tmp)[0]
+        for body, s in zip(bodies, said):
+            good, text = (True, "") if s == "valid" and together else takes(cc, [body], tmp)
+            what = s if good == (s == "valid") else "MISSED" if good else "FALSE"
+            count[what] += 1
+            if what != s:
+                found.append((what, body, text))
+    return seed, count, found
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("cc")
+    p.add_argument("-n", type=int, default=4000)
+    p.add_argument("-s", type=int, default=0)
+    p.add_argument("-j", type=int, default=4)
+    p.add_argument("--tmp")
+    a = p.parse_args()
+    keep = a.tmp or tempfile.mkdtemp(prefix="lendfuzz")
+    os.makedirs(keep, exist_ok=True)
+    count = collections.Counter()
+    with multiprocessing.Pool(a.j) as pool:
+        for seed, some, found in pool.imap(one, [(a.s + k, a.cc) for k in range((a.n + FNS - 1) // FNS)]):
+            count += some
+            for k, (what, body, text) in enumerate(found):
+                print(f"{what} {keep}/{seed}_{k}.rs: {body}", flush=True)
+                with open(f"{keep}/{seed}_{k}.rs", "w") as f:
+                    f.write(program([body])[0] + "// " + text.replace("\n", "\n// ") + "\n")
+    print(dict(count))
+    return 1 if count["FALSE"] or count["MISSED"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

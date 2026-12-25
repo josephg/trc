@@ -5,7 +5,7 @@ DIR/found. --run NAME: several calls add up to one table, which --report prints.
 --native leaves wasm out. A third of the portions, and the first of each mode with --unwind, is compiled with -O, if the compiler knows that: half of them as it is, against
 a rustc without debug assertions and checks for overflow too, half with them. --opt="FLAGS": all of them with these.
 --list compares that with the files that are there."""
-import argparse, ast, fcntl, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import platform, argparse, ast, fcntl, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 T = os.path.dirname(os.path.abspath(__file__)); W = 'wasm32-wasip1'
 # How to read what they print: each gives (programs, compared, differences, note).
@@ -41,6 +41,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [(f'difftest --fuzz {m}'.strip(), f'DIFFTEST --cc CC -j 1 --fuzz N --seed S --tmp TMP --cache TMP/cache {m}', 24, DIFFT) for m in ('', '--panics', '--numbers', '--lines 900')] \
   + [('cratefuzz', 'P/cratefuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok', 'ok changed'], ['FAIL']))] \
   + [('borrowfuzz', 'P/borrowfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 12, counts(['valid', 'wrong'], ['FALSE', 'MISSED']))] \
+  + [('lendfuzz', 'P/lendfuzz.py CC -j 1 -n N -s S --tmp TMP', 400, counts(['valid', 'wrong', 'MISSED'], ['FALSE']))] \
   + [('simdfuzz', 'P/simdfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 100, OKBAD)] \
   + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('abifuzz --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --win', 20, OKBAD), ('abifuzz --vectors', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors', 20, OKBAD), ('abifuzz --vectors --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors --win', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
@@ -94,6 +95,7 @@ def main():
     p.add_argument('--cc'); p.add_argument('-t', type=float, default=600); p.add_argument('-j', type=int, default=5); p.add_argument('--dir', default=os.path.join(T, '../target/fuzzall')); p.add_argument('--run', default=time.strftime('%m%d-%H%M%S'))
     p.add_argument('--report', action='store_true'); p.add_argument('--list', action='store_true'); p.add_argument('--opt', default=''); p.add_argument('--native', action='store_true'); p.add_argument('--only', default=''); p.add_argument('--commit', default='?'); p.add_argument('--gen', default=os.path.join(T, 'gen/target/release/minigen')); p.add_argument('--difftest', default=os.path.join(T, 'difftest/target/release/difftest'))
     a = p.parse_args(); a.dir = os.path.abspath(a.dir); os.makedirs(a.dir + '/found', exist_ok=True); os.makedirs(a.dir + '/runs', exist_ok=True); a.state = f'{a.dir}/runs/{a.run}.json'
+    if platform.machine() == 'arm64': MODES[:] = [m for m in MODES if '--win' not in m[0]]  # no such calls there
     if a.native: MODES[:] = [m for m in MODES if share(m[0]) == 1]
     lost = {os.path.basename(f)[:-3] for f in glob.glob(T + '/*fuzz.py')} - {m[0].split()[0] for m in MODES}
     if lost: print('NOT IN MODES of fuzzall.py: ' + ', '.join(sorted(lost)))
