@@ -28,7 +28,8 @@ import rustversion
 
 SECONDS = 120
 RUNS = [["build"], ["build"], ["check"], ["check", "build"], ["build", "check"], ["test"], ["check", "test", "build"]]
-COMMANDS = {"build": ["build"], "check": ["check"], "test": ["test", "--no-run"]}
+# After an error the rest is compiled too, so that all errors are seen in every order.
+COMMANDS = {"build": ["build", "--keep-going"], "check": ["check", "--keep-going"], "test": ["test", "--no-run", "--no-fail-fast"]}
 INTEGERS = ["u16", "u32", "u64", "i64", "usize"]
 
 # ---- workspaces of our own ----
@@ -302,14 +303,12 @@ class Builder:
 
 
 def difference(after, clean):
-    """What differs, as a text, or None. After an error cargo stops at different places, so then only the verdict counts and that an error of the one is one of the other."""
+    """What differs, as a text, or None."""
     if after[0] != clean[0]:
         good, bad = ("clean build", after) if clean[0] else ("build after the edit", clean)
         return f"only the {good} succeeds; the other says\n" + "\n".join(sorted(bad[1]))[:2000]
-    if not after[0]:
-        return None if after[1] & clean[1] else "different errors:\n" + "\n--\n".join(sorted(after[1] | clean[1]))[:2000]
     if after[1] != clean[1]:
-        return "different warnings:\n" + "\n--\n".join(sorted(after[1] ^ clean[1]))[:2000]
+        return "different messages:\n" + "\n--\n".join(sorted(after[1] ^ clean[1]))[:2000]
     if after[2] != clean[2]:
         return "different programs: " + ", ".join(sorted(k for k in after[2].keys() | clean[2].keys() if after[2].get(k) != clean[2].get(k)))
     return None
