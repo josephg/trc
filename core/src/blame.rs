@@ -65,7 +65,7 @@ impl Maker<'_, '_> {
             if risky && self.g.bck >= SHOW { self.why_risky(); }
             if !risky { return out; }
             self.read_again();
-            if !self.w.gaps.is_empty() { return out; }
+            if let Some((tk, why)) = self.w.gaps.first() { out.push((*tk, format!("the borrow checker does not understand this: {why}"))); return out; }
         }
         let mut lives: Option<Lives> = None;
         for i in 0..self.w.done.len() {

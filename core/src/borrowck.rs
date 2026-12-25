@@ -45,9 +45,8 @@ impl Fx<'_> {
         match error {
             Ok(None) => {}
             Ok(Some(e)) => fail(e.tk, e.msg),
-            // A question about types to which there is no answer is a gap of ours, not a mistake in the program, which the main pass has accepted.
-            Err(e) if std::env::var_os("DERUST_STRICT").is_some_and(|x| !x.is_empty()) => fail(e.tok, format!("the borrow checker has no answer: {}", e.msg)),
-            Err(_) => {}
+            // The program may be right, but nothing passes unchecked: that is a bug of ours, to be mended there.
+            Err(e) => fail(e.tok, format!("the borrow checker has no answer: {}", e.msg)),
         }
     }
 }
@@ -58,10 +57,18 @@ impl Maker<'_, '_> {
         let straight = self.straight();
         if !straight || self.g.bck >= SHOW { self.read(); }
         if self.g.bck >= SHOW { self.report(name); }
-        let mut error = if self.w.gaps.is_empty() { self.check(straight) } else { None };
-        // An error does not count if there is something in the body that is not understood.
-        if straight && error.is_some() && self.w.done.is_empty() { self.read(); if !self.w.gaps.is_empty() { error = None; } }
+        if let Some(e) = self.not_understood() { return Some(e); }
+        let error = self.check(straight);
+        if straight && error.is_some() && self.w.done.is_empty() {
+            self.read();
+            if let Some(e) = self.not_understood() { return Some(e); }
+        }
         error
+    }
+    /// Something in the body that the checker cannot read. It is an error, as nothing passes unchecked.
+    fn not_understood(&self) -> Option<Error> {
+        let (tk, why) = self.w.gaps.first()?;
+        Some(Error { tk: *tk, msg: format!("the borrow checker does not understand this: {why}"), of: NONE })
     }
     pub(super) fn word(&self, tk: u32) -> String {
         let t = self.g.tok(tk);
