@@ -44,6 +44,14 @@ def files_in_use():
     return {path for process in filter(str.isdigit, os.listdir("/proc")) for path in links_of(process)}
 
 
+def changed(path):
+    """When. What another job has just removed is new, so that nobody touches it."""
+    try:
+        return os.path.getmtime(path)
+    except FileNotFoundError:
+        return time.time()
+
+
 def measure(path):
     """The size of a file or of all in a folder, and when the newest of it was changed. Links are not followed."""
     paths = [path]
@@ -64,7 +72,7 @@ class Tidy:
         for name in sorted(os.listdir(parent)) if os.path.isdir(parent) else []:
             path = os.path.join(parent, name)
             used = any(u == path or u.startswith(path + "/") for u in self.used)
-            if not used and not os.path.islink(path) and os.path.getmtime(path) < self.limit:
+            if not used and not os.path.islink(path) and changed(path) < self.limit:
                 yield name, path
 
     def temporary(self):
