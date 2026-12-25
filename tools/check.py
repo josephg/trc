@@ -301,7 +301,10 @@ class Steps:
         self.add("trees", f"python3 tools/realcrates.py {self.compiler} --trees -j {self.jobs}", limit=False)
         # Their own tests, of a few crates.
         # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
-        self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}", limit=False)
+        # Foreign code only runs shut in, for which Linux needs bwrap; simbox has none. tools/maccheck.py runs them too.
+        shut_in = sys.platform == "darwin" or shutil.which("bwrap")
+        run = f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}"
+        self.add("cratetests", run if shut_in else "echo SKIPPED: no bwrap here", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}", limit=False)
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
