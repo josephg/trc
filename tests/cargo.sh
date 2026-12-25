@@ -22,6 +22,10 @@ c check || bad check; c run --release || bad "run --release"; grep -q '^300$' $T
 # As `autocfg` tries things: without a real result, but it must tell what does not compile.
 mkdir $T/probe; probe() { echo "$1" | $cc --crate-name p --crate-type=lib --out-dir $T/probe --emit=llvm-ir - 2> $T/log; }
 probe 'pub fn p() { let _ = 1u8.count_ones(); }' && [ -s $T/probe/p.ll ] || bad "a probe"; probe 'pub type P = u7;' && bad "a probe that fails"
+# As the build script of `cpufeatures` asks: names from the second line to the first empty one, of Linux on each machine.
+features() { $cc --print target-features --target "$1" | sed '1d; /^$/,$d' | grep -qx " *$2"; }
+features aarch64-unknown-linux-gnu sha3 && features x86_64-unknown-linux-gnu avx2 && ! features x86_64-unknown-linux-gnu fpmr || bad "--print target-features"
+[ "$($cc --print host-tuple)" = "$($cc -vV | sed -n 's/^host: //p')" ] || bad "--print host-tuple"
 # `cargo test`: two pass, then one fails.
 echo '#[cfg(test)] mod t { use super::*; #[test] fn one() { m::say(1); } #[test] #[should_panic(expected = "text")] fn two() { panic!("some text") } }' >> a/src/lib.rs
 c test -p a --lib || bad test; grep -q '^test t::one ... ok' $T/log && grep -q '^test t::two - should panic ... ok' $T/log && grep -q '^test result: ok. 2 passed; 0 failed' $T/log || bad "output of test"
