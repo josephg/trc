@@ -1,8 +1,6 @@
 # Why tests of rustc's tests/ui do not pass, and what is to be done: read and kept up to date by tools/triage.py.
 
 [fix other-error] rejected as in rustc, but the error is another one
-associated-types: assoc-item-constraint-in-return-type
-macros: global-asm
 
 [fix trait-bounds] bounds and impls that rustc does not accept
 
@@ -24,7 +22,6 @@ regions: transitively-redundant-lifetimes
 suggestions: issue-61963
 
 [fix feature-gate] use of an unstable feature that is not reported
-feature-gates: feature-gate-rustc-attrs-1
 internal: internal-unstable-noallow
 offset-of: offset-of-unstable
 traits/const-traits: staged-api-user-crate
@@ -57,12 +54,6 @@ typeck: bad-index-modulo-higher-ranked-regions return-dyn-type-mismatch return-d
 [fix recursion] recursion without an end: limits and cycles
 
 [fix const-values] values of constants: dangling, overwritten and split pointers, sizes
-consts: dangling-zst-ice-issue-126393 interior-mut-const-via-union issue-79690 issue-miri-1910 slice-index-overflow-issue-130284
-consts/const-eval: issue-65394#stock ptr_fragments ptr_fragments_in_final ptr_fragments_mixed ub-write-through-immutable
-consts/extra-const-ub: detect-extra-ub#no_flag detect-extra-ub#with_flag
-layout: too-big-no-dce
-statics: extern-static-promotion-rejected mutable_memory_validation
-traits: trivial-const-with-impossible-bounds
 
 [fix names-and-macros] names, imports and macros
 
@@ -70,6 +61,7 @@ traits: trivial-const-with-impossible-bounds
 codegen: huge-stacks#optimized huge-stacks#unoptimized
 consts: huge-values issue-66342 issue-66397 large_const_alloc promoted_running_out_of_memory_issue-130687 promoted_size_overflow
 debuginfo: debuginfo-type-name-layout-ice-94961-1
+layout: too-big-no-dce
 limits: huge-array#full-debuginfo huge-array#no-debuginfo huge-enum#full-debuginfo huge-enum#no-debuginfo huge-struct issue-75158-64
 
 [later rustc-feature] an unstable feature that rustc itself uses; comes with compiling rustc
@@ -272,9 +264,15 @@ sized-hierarchy: overflow#current
 typeck: issue-103899#current issue-116864#current
 where-clauses: higher-ranked-fn-type#quiet
 
+[later const-ub] undefined behaviour in a constant that rustc sees and we do not: writes through a `&`, addresses of temporaries that are gone, a vtable read as something else
+consts: dangling-zst-ice-issue-126393 interior-mut-const-via-union issue-79690
+consts/const-eval: ub-write-through-immutable
+statics: extern-static-promotion-rejected
+
 [later vain-bounds] a bound on a type without parameters that does not hold, as `where &'a [u8]: Trait`: rustc takes it for granted there and makes no code
 associated-types: issue-71113
 mir: issue-107691
+traits: trivial-const-with-impossible-bounds
 traits/trait-upcasting: mono-impossible
 
 [later corners] rare: flags of --extern, names of other editions, recovery after a syntax error
@@ -370,6 +368,7 @@ comptime: comptime_impl comptime_method comptime_method_bounds const_comptime no
 const-generics/adt_const_params: byte-string-u8-validation
 consts: const-unstable-intrinsic recursive-const-in-impl rustc-const-stability-require-const stable-precise-live-drops-in-libcore
 consts/const-eval/heap: ptr_made_global_mutated
+consts/extra-const-ub: detect-extra-ub#with_flag
 consts/min_const_fn: min_const_unsafe_fn_libstd_stability min_const_unsafe_fn_libstd_stability2
 definition-reachable: transitive
 dep-graph: dep-graph-check-attr
@@ -433,7 +432,7 @@ const-generics/adt_const_params: alias_const_param_ty-2 const_param_ty_impl_bad_
 const-generics/associated-const-bindings: issue-93835
 const-generics/generic_const_exprs: cross-crate-2 dependent-crate-no-gce-128525 feature-attribute-missing-in-dependent-crate-ice
 const-generics/min_adt_const_params: const_param_ty-on-adt-without-adt-gate
-consts: const_transmute_type_id const_transmute_type_id2 const_transmute_type_id3 const_transmute_type_id5 const_transmute_type_id6 const_transmute_type_id7 drop-impl-nonconst-drop-field
+consts: const_transmute_type_id2 const_transmute_type_id3 const_transmute_type_id5 const_transmute_type_id6 const_transmute_type_id7 drop-impl-nonconst-drop-field
 consts/const-eval: atomic valid-const
 consts/control-flow: drop-fail#precise drop-fail#stock
 custom_test_frameworks: dynamic full mismatch test-case-on-use-item-129765
@@ -543,6 +542,7 @@ extern-flag: public-and-private
 privacy/pub-priv-dep: diamond_deps pub-priv1 reexport_from_priv shared_both_private shared_indirect
 
 [ignore rustc-slip] what rustc does here is an accident of its own: a lint that misses a case, a value that is not dropped
+consts/const-eval: issue-65394#stock
 drop: issue-90752-raw-ptr-shenanigans
 nll/polonius: array-literal-index-oob-2024
 

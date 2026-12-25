@@ -236,6 +236,8 @@ pub struct Trail {
     /// The value that was read last: what it is in, and where it is written. `NONE` if that is not known.
     pub val: u32,
     pub val_tk: u32,
+    /// Where the operand begins of which a method is called.
+    pub recv: u32,
     /// The paths that led to constants, first token and end.
     pub consts: Vec<(u32, u32)>,
     /// Behind the last call of which nothing was noted, and where that is written: its result ends with its statement as any does.
@@ -838,7 +840,7 @@ impl Fx<'_> {
         // The method was found behind a pointer that has no place.
         if self.tl.pend.is_none() && by != REF { self.tl_way(was.ty(), e.ty()); }
         // The value of a call of which nothing was noted, as no lifetime is in it: its end matters now.
-        if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val == NONE && (self.nd(was.ty()) || self.tl_came()) {
+        if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val == NONE && (self.nd(was.ty()) && !self.lasts(by) || self.tl_came()) {
             let (n, tk) = (self.tl.root(El::Temp, was.ty()), if self.tl_came() { self.tl.came.1 } else { self.p });
             self.tl.made(n, tk);
         }
@@ -854,13 +856,16 @@ impl Fx<'_> {
         if mods(t) != 0 && (self.der(t).0 == MUTREF || self.der(t).0 == REF && self.tl.own != 0) && self.deref_ty(t).1 == self.deref_ty(w).1 { self.tl_deref(t); } else if mods(t) != 0 { return; }
         self.tl_relent(m, false);
     }
+    /// Is the receiver a constant that is there for ever? Its type may need drop where this value does not, as `None` of an `Option<String>`.
+    #[cold]
+    fn lasts(&mut self, by: u32) -> bool { by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv) }
     /// Is what the method whose name was read last is called of the result of a call of which nothing was noted?
     fn tl_came(&self) -> bool { let q = self.tl.came.0; q != 0 && q + 2 <= self.p && (q..self.p - 2).all(|q| self.g.tok(q) == k::RP) }
     /// The method takes a pointer to a value without a name, of type `was`, or to what that leads to, of type `to`.
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
-        let made = self.nd(was) || self.tl_came() || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived() && !(c.args.0 == c.args.1 && self.promotable_fn(c.f as usize))));
+        let made = self.nd(was) && !self.lasts(by) || self.tl_came() || self.tl.calls.last().is_some_and(|c| c.to == n && (c.f == NONE || !self.g.fns[c.f as usize].derived() && !(c.args.0 == c.args.1 && self.promotable_fn(c.f as usize))));
         self.tl_way(was, to);
         if self.tl.pend.is_some() { self.tl_relent(by == MUTREF, false); } else {
             let t = self.sh(to);
