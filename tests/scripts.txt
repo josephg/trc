@@ -13,7 +13,10 @@ quick wasm-exports bash tests/wasm_exports.sh {cc}
 quick strip bash tests/strip.sh {cc}
 quick routines tools/routines.sh {cc} --check
 quick names python3 tests/names.py {cc}
+quick moves python3 tests/moves.py {cc}
 quick stable python3 tests/stable.py {cc}
 quick growth python3 tools/growth.py {cc}
 quick same-image python3 tools/sameimage.py {cc} tests/realstd/backtrace_lines.rs tests/realstd/panic_parens.rs tests/realstd/thread_locals.rs
 quick link-threads python3 tests/threads.py {cc}
+quick misfits tests/misfits.py {cc}
+quick bigtree python3 tools/bigtree.py {cc} -j 8

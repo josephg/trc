@@ -265,7 +265,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             Tk::Slice(el) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n as u32 } { todo.push((el, ob, off + i * z, loose, 0)); } } }
             // One from a library is checked there, and its type not known here.
             Tk::Dyn(..) => { if let Some(c) = g.vtable_of(n as u32) { todo.push((c, ob, off, loose, 0)); } }
-            Tk::FnPtr(_) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
+            Tk::FnPtr(_, _) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
             _ if g.is_union(t) => {}
             Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {}
             _ => {
@@ -796,7 +796,7 @@ fn run1(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32, prom
 const STEPS: u32 = 2_000_000;
 /// A body, ready to be run: `labels` has the position of each label. `home`: where a scalar lives whose address is taken, as object (counted from
 /// the frame's first, plus 1; 0: not in memory), offset, size, signed. The second half of a fat pointer is behind the first.
-struct Code<'a> { ir: Ir<'a>, labels: Vec<u32>, home: Vec<(u32, u32, u32, bool)> }
+struct Code<'a> { ir: Ir<'a>, labels: Vec<u32>, home: Vec<(u32, u32, u32, bool)>, /** It is `len` of a slice or `str`: loops call it in each round, and it is several calls deep. */ len: bool }
 impl<'a> Code<'a> {
     fn new(g: &G, b: Ir<'a>) -> Code<'a> {
         let mut at = vec![0; b.labels.len()];
@@ -807,7 +807,7 @@ impl<'a> Code<'a> {
             if i != 0 && b.locals[i - 1].flags & PAIR != 0 { return (i as u32, g.pw, g.pw, false); }
             match if l.ty == NONE { 0 } else { g.layout(res(g, b.ltres, l.ty)).kind } { 0 if l.flags & PAIR == 0 => (0, 0, 0, false), 0 => (i as u32 + 1, 0, g.pw, false), k => (i as u32 + 1, 0, 1 << (k & 3), k & 4 != 0) }
         }).collect();
-        Code { ir: b, labels, home }
+        Code { ir: b, labels, home, len: false }
     }
 }
 /// The interpreter. All frames keep their locals in `mem`, those of the innermost last.
@@ -970,7 +970,9 @@ impl Vm<'_> {
         let _shown = Shown(crate::glob::show(true));
         let ir = if fun.np == 0 && !k.late { k } else { let own: &'static mut Own = unsafe { &mut *(&mut *own as *mut Own) }; k.instance(g, if fun.np == 0 { g.intern_tuple(&[]) } else { args }, own) };
         if ir.deadb && f >= g.base.fns { ir.required(g); }
-        let c = std::rc::Rc::new((Code::new(g, ir), own));
+        let mut code = Code::new(g, ir);
+        code.len = g.name(fun.name) == "len" && g.in_core(fun.module) && fun.nparams == 1 && fun.tr == 0 && (fun.self_ty == t::STR || mods(fun.self_ty) == 0 && fun.self_ty & LOCAL == 0 && matches!(g.tys[fun.self_ty as usize], Tk::Slice(_)));
+        let c = std::rc::Rc::new((code, own));
         self.codes.insert((f, args), c.clone());
         c
     }
@@ -999,6 +1001,7 @@ impl Vm<'_> {
             // Here a transparent struct goes by address, as others do: parts of it may be unset.
             let whole = p >> 30 != PM_REG && g.by_addr(ty);
             if whole && p >> 30 == PM_HI && !b.cabi { continue; }
+            if b.win && g.is_unit(ty) { continue; }
             let Some(&a) = args.next() else { break };
             if b.cabi && p >> 30 == PM_HI { if b.locals[l].flags & MEM != 0 { self.put(mem(l), 0, 8, a); self.put(mem(l), 8, 8, Cv::default()); } else { set!(l, a); } continue; }
             match p >> 30 {
@@ -1178,7 +1181,7 @@ impl Vm<'_> {
                         let t = rt(t);
                         if mods(t) != 0 && g.is_fat(t) { for o in [0, g.pw] { l.push(self.get(a, o as usize, g.pw as usize, false)); } } else { let k = kd(t); if k != 0 { l.push(self.get(a, 0, 1 << (k & 3), k & 4 != 0)); } else if !g.is_unit(g.inner(t)) { l.push(a); } }
                     }
-                    if f & CLOF == 0 && g.fns[f as usize].vari && i.a & GENF != 0 { let (p, _, n) = crate::cabi::callee(g, b, i.a); self.variadic(&mut l, &p, n as usize); targs = if g.fns[f as usize].np == 0 { NONE } else { g.own_args(f, targs) }; }
+                    if f & CLOF == 0 && g.fns[f as usize].vari && i.a & GENF != 0 { let (p, _, n, _) = crate::cabi::callee(g, b, i.a); self.variadic(&mut l, &p, n as usize); targs = if g.fns[f as usize].np == 0 { NONE } else { g.own_args(f, targs) }; }
                     let to = b.extra[x + 1];
                     let to = if to != NOREF { val!(to) } else { Cv::default() };
                     let at = b.at.binary_search_by_key(&(pc as u32), |a| a.i).ok().map(|a| b.at[a]);
@@ -1190,7 +1193,7 @@ impl Vm<'_> {
                     if self.depth >= g.limits().min(1000) { self.bad("reached the configured maximum number of stack frames"); }
                     let code = self.code(f, targs);
                     self.depth += 1;
-                    let r = self.exec(&code.0, &l, to);
+                    let r = match l[..] { [p, n] if code.0.len && p.un | n.un == 0 && n.obj == 0 => [n, Cv::default()], _ => self.exec(&code.0, &l, to) };
                     self.depth -= 1; self.who = who;
                     if b.extra[x] & GRET != 0 {
                         if mods(ty) != 0 && g.is_fat(ty) { self.put(to, 0, g.pw as usize, r[0]); self.put(to, g.pw as usize, g.pw as usize, r[1]); } else { let y = g.layout(ty); if y.kind != 0 { self.put(to, 0, y.size as usize, r[0]); } }

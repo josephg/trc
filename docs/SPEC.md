@@ -38,7 +38,7 @@ derust must produce programs for all of these. A program accepted for one target
 
 A program is a tree of UTF-8 files (4.7); the one given to the compiler is the crate root module. It must contain `fn main()` with no parameters and no return type.
 Of the standard library there is a small core with its prelude (docs/design/core.md); macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
-`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in the signature of one that is defined or called are errors. `"system"`, `"cdecl"`, `"sysv64"`, `"efiapi"` and their `-unwind` forms are called as C's, but fn pointers with different ones are different types.
+`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in the signature of one that is defined or called are errors. `"system"`, `"cdecl"`, `"sysv64"` (x86-64) and their `-unwind` forms are called as C's, `"win64"` and `"efiapi"` on x86-64 as Windows does it, `"efiapi"` on arm64 as C's; fn pointers with different ones are different types.
 
 What is written has the names that rustc gives (tests/names.py): without `-o` the program is `x` (`x.wasm`) for `x.rs`, a library `libx.rlib`, after the name of the crate if that is given (`--crate-name`, `#![crate_name]`), in the
 directory of `--out-dir`, with `-C extra-filename` behind it. With several kinds of output, `--emit`, only the stem of what `-o` says counts. The source is never written over.
@@ -570,7 +570,7 @@ Each has a name and can be switched alone.
 
 | Option | Meaning |
 |---|---|
-| `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
+| `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set, and with `s` and `z` on wasm fewer bodies in place of calls; 0: only what is on by default. The last one counts, as in rustc |
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name. Without it, bodies of the library are made with the whole set, whatever `-O` says, as rustc's are; with it, it counts for them too |
 | `--std real` | says nothing new, for scripts that also call older compilers: programs stand on the core, alloc and std of Rust. Their text is in the compiler, unchanged but for core/src/lib/std.patch and without comments (docs/design/shipping-std.md). Compiled at the first use for each target into a cache, `DERUST_CACHE` or that of the user; `--make-std [TARGET..]` does it ahead, `--rust-src DIR` takes another place for the text, `--licenses` prints the notices. On arm64 macOS, x86-64 Linux and FreeBSD, wasm32-wasip1 and wasm32-unknown-unknown. On WASI below it is a small libc of ours, core/src/wasi/libc.rs, tested against wasi-libc: files, folders, the environment, arguments, stdio, clocks, `sleep`, random numbers; no sockets, no threads (`spawn` returns an error). Without WASI all that needs a system does what rustc's does there: `println!` prints nothing, a panic is `unreachable` |
 | `-C opt=+lib`, `-lib` | generic fns of the library, whose code is made with the program, get the whole set also without `-O`. By default; with `-O` all fns have it. What the image of the library has ready is as before. `all` does not mean it |

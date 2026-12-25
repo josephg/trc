@@ -582,7 +582,7 @@ fn lex1<const POS: bool, const AT: bool>(src: &[u8], begin: usize, end: usize, o
                     while CLASS[at!(p) as usize] & 1 != 0 { p += 1; }
                     let mut sym = 0;
                     if matches!(at!(p), b'\'' | b'#' | 128..) && !(at!(p) == b'#' && !strict) {
-                        if at!(p) == b'#' && p == st + 2 && d == b'r' && named(src, p + 1) { (sym, p) = raw_name(src, p + 1, syms)?; if sym < NKW && sym != s::STATIC { sym = syms.intern(key_of(src, st + 1, p - st - 1), st as u32 + 1); } } // `'r#loop` is another than `'loop`, which nothing may be called
+                        if at!(p) == b'#' && p == st + 2 && d == b'r' && named(src, p + 1) { (sym, p) = raw_name(src, p + 1, syms)?; if sym < NKW && sym != s::STATIC { sym = syms.intern(key_of(src, st + 1, p - st - 1), st as u32 + 1); } if at!(p) == b'\'' { return Err(LexErr(st, ONE)); } } // `'r#loop` is another than `'loop`, which nothing may be called
                         else if at!(p) == b'#' { return Err(LexErr(st, PREFIX)); }
                         else if at!(p) == b'\'' { return Err(LexErr(st, ONE)); }
                         // Else the name goes on, see `wide`.
@@ -899,11 +899,39 @@ pub fn lit_text(t: &[u8]) -> String { if t[0] == b'/' {
 } else { String::from_utf8_lossy(&t[..lit_end(t)]).into() } }
 /// Is it a C string?
 pub fn is_cstr(t: &[u8]) -> bool { t[0] == b'c' }
+/// The value of the byte string whose text begins at `t`, behind its quote, if it has no other escapes than those of `G::new_bytes`. Included files are long: no branches for what is common.
+fn hexed(t: &[u8]) -> Option<Vec<u8>> {
+    const DIGIT: [u8; 256] = { let (mut l, mut i, hex) = ([0; 256], 0, b"0123456789abcdef"); while i < 16 { l[hex[i] as usize] = i as u8; l[hex[i].to_ascii_uppercase() as usize] = i as u8; i += 1; } l };
+    let mut v = Vec::new();
+    let mut p = 0;
+    loop {
+        // A part at a time, as nothing tells the length.
+        let mut part = [0; 4096];
+        for i in 0..part.len() {
+            let w: &[u8; 4] = t[p..].first_chunk()?;
+            let x = w[0] == b'\\' && w[1] == b'x';
+            if !x && matches!(w[0], b'\\' | b'"' | b'\r') {
+                match w[..2] {
+                    [b'"', _] => { v.extend_from_slice(&part[..i]); return Some(v); }
+                    [b'\\', b'r'] => part[i] = b'\r',
+                    [b'\\', c @ (b'"' | b'\\')] => part[i] = c,
+                    _ => return None,
+                }
+                p += 2;
+                continue;
+            }
+            part[i] = std::hint::select_unpredictable(x, DIGIT[w[2] as usize] << 4 | DIGIT[w[3] as usize], w[0]);
+            p += std::hint::select_unpredictable(x, 4, 1);
+        }
+        v.extend_from_slice(&part);
+    }
+}
 /// The value of the string literal at `off`; the lexer has checked it.
 pub fn str_bytes(src: &[u8], off: usize) -> Vec<u8> {
     let t = &src[off..];
+    let (kind, q, raw) = if t[0] == b'/' { (Lit::Str, 0, false) } else { lit_kind(t, 0) };
+    if kind == Lit::Byte && !raw { if let Some(v) = hexed(&t[q + 1..]) { return v; } }
     let e = lit_end(t);
-    let (kind, q, raw) = lit_kind(t, 0);
     let mut v = vec![];
     if t[0] == b'/' || raw {
         let (s, e) = if raw { let h = t[q..].iter().take_while(|c| **c == b'#').count(); (q + h + 1, e - h - 1) } else if t[1] == b'/' { (3, e) } else { (3, e - 2) };

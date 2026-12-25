@@ -14,6 +14,7 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
     if g.lint.wants(l::absolute_paths_not_starting_with_crate) { r.crates = crates(g, &files); }
     for &(a, b) in &files { r.file(a, b); }
     if g.lint.wants(l::unused_macros) { r.macros(); }
+    if g.lint.wants(l::unused_macro_rules) { r.found.extend(crate::mac::rules::unused(g).into_iter().map(|(q, m)| (q, l::unused_macro_rules, m))); }
     if g.lint.wants(l::meta_variable_misuse) { r.found.extend(crate::metavars::read(g).into_iter().map(|(q, m)| (q, l::meta_variable_misuse, m))); }
     if g.lint.wants(l::break_with_label_and_loop) { r.breaks(); }
     if r.own_drop { r.found.retain(|x| x.1 != l::drop_bounds && x.1 != l::dyn_drop); }
@@ -58,7 +59,7 @@ impl Reader<'_> {
                 k::LP | k::LB | k::LC => around.push(close(g, q)),
                 k::IDENT | k::MACID | k::LIFE => self.keyword(q, old),
                 k::PATH if old == "2015" && g.tok(q + 1) & 63 == k::IDENT => self.absolute(q, q + 1),
-                k::KW => self.word(q, old),
+                k::KW => { self.word(q, old); if t == kw(s::EXTERN) && q >= given { self.foreign(q, old); } }
                 _ => {}
             }
             // The text of a macro is only looked at for keywords.
@@ -90,6 +91,16 @@ impl Reader<'_> {
             }
             _ => {}
         }
+    }
+
+    /// An `extern` at `q`.
+    fn foreign(&mut self, q: u32, old: &str) {
+        let g = self.g;
+        let n = g.tok(q + 1);
+        if n == kw(s::CRATE) { return; }
+        if n & 63 != k::STR { self.say(q, l::missing_abi, "`extern` declarations without an explicit ABI are deprecated".into()); }
+        let block = if n & 63 == k::STR { q + 2 } else { q + 1 };
+        if g.tok(block) & 63 == k::LC && g.tok(q - 1) != kw(s::UNSAFE) && old != "2024" { self.say(q, l::missing_unsafe_on_extern, "extern blocks should be unsafe".into()); }
     }
 
     // ------------------------------------------------------------ lifetimes
@@ -173,6 +184,7 @@ impl Reader<'_> {
         if g.tok(at + 1) & 63 != k::IDENT { return; }
         let n = g.name(g.tok(at + 1) >> 6);
         if n == "doc" { self.doc_attribute(at + 2, inner && root); }
+        if matches!(n, "no_mangle" | "export_name" | "link_section") && g.edition_of(q) != "2024" { self.say(at + 1, l::unsafe_attr_outside_unsafe, "unsafe attribute used without unsafe".into()); }
         if CRATE_ONLY.contains(&n) {
             if !inner { self.say(q, l::unused_attributes, format!("crate-level attribute should be an inner attribute: add an exclamation mark: `#![{n}]`")); }
             if inner && !root { self.say(q, l::unused_attributes, format!("the `#![{n}]` attribute can only be used at the crate root")); }
@@ -217,9 +229,12 @@ impl Reader<'_> {
                 *names.entry(t >> 6).or_default() += 1;
             }
         }
-        for q in std::mem::take(&mut self.defined) {
+        let defined = std::mem::take(&mut self.defined);
+        let mut times: HashMap<u32, u32> = HashMap::new();
+        for q in &defined { *times.entry(g.tok(*q) >> 6).or_default() += 1; }
+        for q in defined {
             let n = g.tok(q) >> 6;
-            if names.get(&n) != Some(&1) || g.name(n).starts_with('_') || collect::item_attr(g, q - 2, "macro_export").is_some() || collect::item_attr(g, q - 2, "macro_use").is_some() { continue; }
+            if names.get(&n) != times.get(&n) || g.name(n).starts_with('_') || collect::item_attr(g, q - 2, "macro_export").is_some() || collect::item_attr(g, q - 2, "macro_use").is_some() { continue; }
             self.say(q, l::unused_macros, format!("unused macro definition: `{}`", g.name(n)));
         }
     }

@@ -289,6 +289,7 @@ pub fn parse(args: &[String]) -> Opts {
     let lib = !test && lib.unwrap_or(false);
     let out = last("-o");
     let mut opt = crate::opt::Opt::level(level != "0" || faster);
+    if matches!(level, "s" | "z") && target.arch == crate::target::Arch::Wasm32 { opt.on |= crate::opt::SMALL; }
     let libopt = !all("-C").iter().filter_map(|x| x.strip_prefix("opt=")).any(|x| x.split(',').any(|x| !matches!(x, "" | "lib" | "+lib" | "-lib")));
     for x in all("-C") { if let Some(x) = x.strip_prefix("opt=") { opt.change(x).unwrap_or_else(|e| bad(e)); } }
     if !on("overflow-checks").unwrap_or(asserts) { opt.on |= crate::opt::WRAP; }
@@ -303,7 +304,7 @@ pub fn parse(args: &[String]) -> Opts {
     let mut o = Opts {
         features,
         bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, "trail" => crate::fx::borrowck::TRAIL, v => bad(format!("`-C borrowck={v}`: yes, no, show or trail")) } },
-        pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !crate::opt::WRAP == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
+        pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !(crate::opt::WRAP | crate::opt::SMALL) == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         symbols: tables(&l, &codegen("strip")).0, lines: tables(&l, &codegen("strip")).1 && target.unwinds(),
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), layout, cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),

@@ -1,10 +1,9 @@
-// What a macro of the crate wrote is told in the text of the macro, not at the call.
-macro_rules! twice {
-    ($e:expr) => {
-        $e.doubled() //~ ERROR
+// Where a macro and its arguments wrote together what is wrong, the place is in the macro.
+macro_rules! make {
+    ($n:ident) => {
+        struct $n; //~ ERROR
     };
 }
-
-fn main() {
-    let x = twice!(3);
-}
+make!(A);
+make!(A);
+fn main() {}
