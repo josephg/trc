@@ -8,3 +8,6 @@ struct S; impl S { #[optimize(none)] fn m(&self) -> u8 { 1 } }
 #[cfg(target_arch = "aarch64")] #[inline(always)] #[target_feature(enable = "neon")] fn e(x: u32) -> u32 { x + 1 }
 #[cfg(target_arch = "wasm32")] fn e(x: u32) -> u32 { x + 1 }
 fn main() { let _ = d(); println!("{} {} {} {} {}", a(1), b(2), c(3), S.m(), unsafe { e(1) }); }
+#[optimize(none)] #[inline(never)] #[allow(dead_code)] fn beside_never() {}
+#[inline] #[optimize(speed,)] #[allow(dead_code)] fn beside_inline() {}
+#[doc = concat!("a", "b")] #[allow(unused)] macro_rules! documented { () => {} }

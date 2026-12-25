@@ -162,9 +162,9 @@ const fn type_part(id: *const (), i: usize) -> *const () { ptr::null() }
 const fn type_auto(id: *const (), i: usize) -> bool { false }
 /// Null if the type does not implement the trait whatever its lifetimes are.
 const fn type_vtable(id: *const (), of: *const ()) -> *const () { ptr::null() }
-#[rustc_intrinsic] pub const fn size_of_type_id(id: TypeId) -> Option<usize> { let n = type_about(id.data[0], 0); if n < 0 { None } else { Some(n as usize) } }
+#[rustc_intrinsic] pub const fn type_id_size_of(id: TypeId) -> Option<usize> { let n = type_about(id.data[0], 0); if n < 0 { None } else { Some(n as usize) } }
 #[rustc_intrinsic] pub const fn type_id_vtable(id: TypeId, of: TypeId) -> Option<ptr::DynMetadata<*const ()>> { let v = type_vtable(id.data[0], of.data[0]); if v.is_null() { None } else { Some(unsafe { cut(&v) }) } }
-#[rustc_intrinsic] pub const fn type_of(id: TypeId) -> Type {
+#[rustc_intrinsic] pub const fn type_id_type_of(id: TypeId) -> Type {
     let id = id.data[0];
     Type { kind: match type_about(id, 1) {
         0 => TypeKind::Tuple, 1 => TypeKind::Array, 2 => TypeKind::Slice, 4 => TypeKind::Struct, 5 => TypeKind::Enum, 6 => TypeKind::Union, 7 => TypeKind::Bool, 8 => TypeKind::Char,

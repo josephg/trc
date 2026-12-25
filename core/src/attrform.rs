@@ -18,6 +18,8 @@ pub fn literal(g: &G, p: u32, end: u32) {
     let (mut q, mut e) = (p + 2, end);
     while g.tok(q) & 63 == k::NTO { (q, e) = (q + 1, q + (g.tok(q) >> 6)); }
     let t = g.tok(q);
+    // Before the call of a macro nothing would compute it.
+    if t & 63 == k::MACID && word(g, p) == "doc" && { let q = item(g, end); g.tok(q) & 63 == k::MACID && g.tok(q) >> 6 != s::MACRO_RULES } { return refuse(g, end, q, "attribute value must be a literal"); }
     if t & 63 == k::MACID || t & 63 == k::IDENT && g.tok(q + 1) == k::PATH || t == k::PATH || matches!(t >> 6, s::CRATE | s::SELF | s::SUPER) && t & 63 == k::KW || dollar(t) { return; }
     if !matches!(t & 63, k::INT..=k::BSTR) && t != kw(s::TRUE) && t != kw(s::FALSE) || q + 1 < e && g.tok(q + 1) & 63 != k::ODD { return refuse(g, end, q, "attribute value must be a literal"); }
     if matches!(t & 63, k::INTBIG | k::FLOAT) {
@@ -62,7 +64,11 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
             let right = list && matches!(word(g, p + 2), "natvis_file" | "gdb_script_file") && g.tok(p + 3) == k::EQ && is_str(g, p + 4) && (p + 6 == end || p + 7 == end && g.tok(p + 5) == k::COMMA);
             if !right { bad(); }
         }
-        "optimize" => at(FNS),
+        "optimize" => {
+            if !list || !matches!(word(g, p + 2), "size" | "speed" | "none") || !(p + 4 == end || p + 5 == end && g.tok(p + 3) == k::COMMA) { return bad(); }
+            twice(g, p, end, n); at(FNS);
+            if word(g, p + 2) == "none" && beside(g, p, end, |q| word(g, q) == "inline" && word(g, q + 2) != "never") { refuse(g, end, p, "`#[optimize(none)]` cannot be used with `#[inline]` attributes"); }
+        }
         "must_not_suspend" => at(ADTS | TRAIT),
         "rustc_lint_query_instability" | "rustc_inherit_overflow_checks" | "rustc_nounwind" | "rustc_deprecated_safe_2024" | "rustc_conversion_suggestion" => at(FNS),
         "rustc_comptime" => { at(FNS); if required(g, p, end) { refuse(g, end, p, format!("the `{n}` attribute cannot be used on required trait methods")); } if is_const(g, end) { refuse(g, end, p, "a function cannot be both `comptime` and `const`"); } }
