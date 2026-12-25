@@ -297,7 +297,9 @@ impl Maker<'_, '_> {
                     let (a, b) = (e.ty, e.node);
                     if a == NONE || !me.lives_in(a) && !me.open(a) && me.made_by(e).is_none() { return; }
                     if b == NONE { return forever(k, me.root(a)); }
-                    if (me.lives_in(a) || me.open(a)) && !matches!(me.nodes[me.root(a) as usize].el, El::Static | El::Frozen(_)) { k.tie(me.root(a), me.root(b)); }
+                    // A pointer to what is behind another one lives no longer than that.
+                    let r = me.root(a);
+                    if (me.lives_in(a) || me.open(a) || a != r && me.lives_in(r)) && !matches!(me.nodes[r as usize].el, El::Static | El::Frozen(_)) { k.tie(r, me.root(b)); }
                 }
             }
         });

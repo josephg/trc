@@ -208,7 +208,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         self.brief.clear();
         if self.notes { for i in 0..self.fx.tl.params.len() { let n = self.root(self.fx.tl.params[i].1); self.scope.push(n); } }
         for (i, e) in l.iter().enumerate() { self.event(i as u32, *e); }
-        self.leaves(l.last().map_or(0, |e| e.tk), 0);
+        self.leaves(l.last().map_or(0, |e| e.tk), 0, true);
         self.close();
         self.done.push(std::mem::take(&mut self.gr));
         self.fx.tl.l = l;
@@ -345,11 +345,11 @@ impl<'a, 'g> Maker<'a, 'g> {
         for b in l { self.edge(*b, n); }
         self.start(n);
     }
-    /// The way from here leaves the block in which the variables from number `n` on are.
-    fn leaves(&mut self, tk: u32, n: usize) {
+    /// The way from here leaves the block in which the variables from number `n` on are; `all`: the fn.
+    fn leaves(&mut self, tk: u32, n: usize, all: bool) {
         if !self.notes { return; }
-        if n == 0 { for i in (0..self.brief.len()).rev() { let x = self.brief[i]; self.push(tk, Do::Dead, x); } }
-        for i in (n..self.scope.len()).rev() { let x = self.scope[i]; if n == 0 || !self.fx.tl.kept.contains(&x) { self.push(tk, Do::Dead, x); } }
+        if all { for i in (0..self.brief.len()).rev() { let x = self.brief[i]; self.push(tk, Do::Dead, x); } }
+        for i in (n..self.scope.len()).rev() { let x = self.scope[i]; if all || !self.fx.tl.kept.contains(&x) { self.push(tk, Do::Dead, x); } }
     }
     fn push(&mut self, tk: u32, what: Do, node: u32) {
         if self.notes && matches!(what, Do::Let | Do::Live) && self.nodes[node as usize].par == NONE && !self.scope.contains(&node) { self.scope.push(node); }
@@ -526,7 +526,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 if t != NONE && self.fx.valueless(t) { self.dead = true; }
             }
             K::Stop => {
-                if e.x != 0 { self.leaves(tk, 0); }
+                if e.x != 0 { self.leaves(tk, 0, true); }
                 self.dead = true;
             }
             K::Dead if e.x != 0 => if self.notes {
@@ -534,7 +534,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             },
             K::Dead => if self.notes {
                 let i = self.scope.partition_point(|x| *x < n);
-                self.leaves(tk, i);
+                self.leaves(tk, i, false);
                 self.scope.truncate(i);
             },
             K::Fails => {
@@ -640,7 +640,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::Break | K::Continue => {
                 let Some(f) = self.exits.get(n as usize).map(|c| &self.frames[*c]) else { return self.gap(tk, "leaves no loop that is known") };
                 let (f, vars) = (if e.k == K::Break { f.end } else { f.head }, f.vars);
-                self.leaves(tk, vars);
+                self.leaves(tk, vars, false);
                 self.jump(f);
             }
             K::May => {

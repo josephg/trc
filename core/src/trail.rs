@@ -525,6 +525,15 @@ impl Fx<'_> {
         if mods(t) == 0 || self.der(t).0 != MUTREF { return if k > MUTREF { self.tl.flush(); self.tl_raw() } }
         let m = matches!(k, MUTREF | MPTR);
         self.tl_deref(t);
+        // `&mut &mut T` to `&mut T` is one step.
+        let to = self.der(w).1;
+        let (mut x, to) = (self.deref_ty(t).1, self.sh(to));
+        x = self.sh(x);
+        while x != to && mods(x) != 0 && mods(to) == 0 && self.derefs_to(x, to).is_some() {
+            self.tl_deref(x);
+            x = self.deref_ty(x).1;
+            x = self.sh(x);
+        }
         self.tl_relent(m, k > MUTREF);
     }
     /// The value read last becomes a raw pointer: what it points to may end now.
