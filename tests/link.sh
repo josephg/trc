@@ -75,8 +75,11 @@ for o in "" "-O" "-g -C panic=unwind"; do $D c.rs $o -L native=$T -o c; ok "call
 at the end 7"; done
 [ $(uname) != Darwin ] || { codesign -v c; ok "signature" $? 0; }
 # A fn of another crate with a name for the linker is in a program only if its C library asks for it: what it calls need not be there else.
+# On Linux what its library has under a name of C's is not taken for the memcmp of std.
 echo 'int back(int); int asks(int n) { return back(n) + 1; }' > b1.c; echo 'int plain(int n) { return n * 2; }' > b2.c
-cc -fPIC -c b1.c b2.c && rm -f libbk.a && ar rcs libbk.a b1.o b2.o 2> /dev/null || { echo "BAD link: cc"; bad=1; }
+[ $(uname) = Darwin ] || echo '#include <stddef.h>
+int nobody(void); int memcmp(const void *a, const void *b, size_t n) { return nobody(); }' > b3.c
+cc -fPIC -c b[123].c && rm -f libbk.a && ar rcs libbk.a b[123].o 2> /dev/null || { echo "BAD link: cc"; bad=1; }
 for far in nowhere abs; do
 echo "extern \"C\" { fn $far(n: i32) -> i32; } static T: [i32; 2] = [3, 4]; #[no_mangle] extern \"C\" fn back(n: i32) -> i32 { unsafe { $far(n) + T[1] } }" > bl.rs
 $D bl.rs --crate-type lib -o libbl.rlib
