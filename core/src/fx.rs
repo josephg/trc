@@ -5753,7 +5753,10 @@ impl<'g> Fx<'g> {
         let a = self.fresh_on(x, self.g.traits[tr as usize].np);
         let a = self.trref(tr, a);
         self.fuel = FUEL;
+        // Only asked: nothing of it may stay in `pending`.
+        let old = std::mem::replace(&mut self.spec, true);
         let r = match self.select(tr, a, 0) { Pick::No => false, Pick::Impl(i, gv) => self.told_by_bounds(i, gv, 0), _ => true };
+        self.spec = old;
         self.ltl.truncate(l); self.cut_lt(m); self.cut_env(known.0); self.seenp.truncate(known.1);
         r
     }
@@ -8266,7 +8269,8 @@ impl<'g> Fx<'g> {
         let e = self.rv(e);
         let c = self.cls(e.ty());
         let x = &mut self.b.locals[l as usize];
-        x.ty = if c == Cls::Fat { t::USIZE } else { e.ty() };
+        // `Done`: all of it is in `l` already, both words of a string too.
+        x.ty = if c == Cls::Fat && !matches!(e.v(), Done) { t::USIZE } else { e.ty() };
         let v = match e.v() {
             S(r) => { self.set(l, r); Var(l) }
             F(a, b) => { if self.unsized_(e.ty()) { self.no_size(e.ty(), self.p - 1); } self.set(l, a); self.set(l + 1, b); Var(l) }

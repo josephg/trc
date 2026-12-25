@@ -375,6 +375,7 @@ def summary(app, result):
 def cause(error):
     """The first line of an error without its names, so that the same ones come together."""
     first = next((x for x in error.splitlines() if x.strip()), "")
+    first = re.sub(r"[^ \"]*/registry/src/[^/]*/", "", first)
     return re.sub(r"`[^`]*`", "`_`", re.sub(r"\d+", "N", first))[:150]
 
 
