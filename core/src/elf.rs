@@ -114,7 +114,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for &i in &weak { known[i] = None; }
     for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == os.libc) == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
-    let ndyn = 12 + files.len() + bsd as usize + libs.len() + 2 * c.calls[..3].iter().filter(|x| x.1 != 0).count();
+    let rpath = crate::linkargs::args().rpath.join(":");
+    let ndyn = 12 + !rpath.is_empty() as usize + files.len() + bsd as usize + libs.len() + 2 * c.calls[..3].iter().filter(|x| x.1 != 0).count();
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`; what `AROUND` is for.
     let (panic, entry) = (n * 6, (n * 6 + 16 + pan.as_ref().map_or(0, |p| p.size(TELL))).next_multiple_of(8));
     // The state of the panic routine comes last in front of the data.
@@ -150,6 +151,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for v in &vers { versym.extend((v.map_or(1, |(f, i)| first[f] + i) as u16).to_le_bytes()); }
     let (mut need, mut dynamic): (Vec<u8>, Vec<u64>) = (vec![], vec![]);
     for l in &libs { dynamic.extend([1, str(l.as_bytes(), &mut strs) as u64]); }
+    // DT_RUNPATH
+    if !rpath.is_empty() { dynamic.extend([29, str(rpath.as_bytes(), &mut strs) as u64]); }
     // INIT_ARRAY and INIT_ARRAYSZ, the same of FINI and PREINIT
     for (&(at, size), tags) in c.calls.iter().zip([[25, 27], [26, 28], [32, 33]]) { if size != 0 { dynamic.extend([tags[0], (c.db + at) as u64, tags[1], size as u64]); } }
     for (i, (f, vs)) in files.iter().enumerate() {
@@ -228,7 +231,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut phdrs: Vec<(u32, u32, usize, usize, usize, usize, usize)> = vec![ // type, flags, file offset, address, size in the file, in memory, alignment
         (6, 4, 64, 64, 56 * nph, 56 * nph, 8), (3, 4, mfile, maddr, os.interp.len(), os.interp.len(), 1),
         (1, 5, 0, 0, p.at, p.at, PAGE), (1, 6, p.text, p.text, p.dat - p.text, p.vend - p.text, PAGE.max(p.most)), (1, 4, mfile, maddr, msize, msize, PAGE),
-        (2, 6, got + n * 8, got + n * 8, ndyn * 16, ndyn * 16, 8), (0x6474_e551, 6, 0, 0, 0, 0, 16),
+        (2, 6, got + n * 8, got + n * 8, ndyn * 16, ndyn * 16, 8), (0x6474_e551, 6, 0, 0, 0, crate::linkargs::args().stack.unwrap_or(0) as usize, 16),
     ];
     if many { phdrs.push((7, 4, thread.at, thread.at, thread.file, thread.size, thread.align)); }
     if bsd { phdrs.push((4, 4, mfile + note, maddr + note, 24, 24, 4)); }
