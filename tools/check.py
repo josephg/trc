@@ -128,8 +128,12 @@ class Setup:
 
     def shell(self, command, limit=True, **more):
         begin = f"ulimit -t {CPU_SECONDS}; " if limit else ""
-        return subprocess.run(["bash", "-c", begin + command], env=dict(self.environment, **more), text=True,
-                              errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # From a file, as the names of all tests are too long for one argument: Linux allows 128 KB.
+        with tempfile.NamedTemporaryFile("w", dir=self.folder, prefix="step-", suffix=".sh") as script:
+            script.write(begin + command + "\n")
+            script.flush()
+            return subprocess.run(["bash", script.name], env=dict(self.environment, **more), text=True,
+                                  errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def build(self):
         """The compiler, the one with assertions and the unit tests, each in a directory of its own, so at the same time."""
