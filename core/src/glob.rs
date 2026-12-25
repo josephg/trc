@@ -1691,6 +1691,12 @@ impl G {
         let mut done = vec![false; self.atys.len() - self.base.atys as usize];
         for it in self.base.atys..self.atys.len() as u32 { if self.opaque(it) { walk(self, self.intern(Tk::Proj(it, self.intern_tuple(&[]))), &mut vec![], &mut done); } }
     }
+    /// Do the supertraits of `tr`, or theirs, name associated types?
+    pub fn supers_name(&self, tr: u32, depth: u32) -> bool {
+        if depth > 8 || tr & BIND != 0 { return false; }
+        let t = &self.traits[tr as usize];
+        self.bounds.slice(t.b0 as usize, t.ns as usize).iter().any(|b| self.hasj(b.args) || self.supers_name(b.tr, depth + 1))
+    }
     pub fn proj(&self, it: u32, args: Ty) -> Ty { self.try_proj(it, args).unwrap_or_else(|| self.no_proj(it, args)) }
     #[cold]
     #[inline(never)]
@@ -2045,6 +2051,9 @@ impl G {
             // What its trait says of it, or else what it is by an impl.
             Tk::Proj(it, whole) => {
                 if self.item_says(it, whole, tr, t) { return 2; }
+                // What a bound says that it is: `S: Service<R, Future = F>` with `F: Send`.
+                let named = env.iter().filter(|b| b.tr == BIND | it && b.args & LOCAL == 0).map(|b| self.pair(b.args)).find(|x| x.0 == whole && x.1 != t);
+                if let Some((_, t)) = named { return self.auto(tr, t, env, caps, seen); }
                 if let Some(t) = self.type_by_impl(it, whole, env, 1) { return self.auto(tr, t, env, caps, seen); }
                 // Of one that names an opaque type, once it is known what that is.
                 let own: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();

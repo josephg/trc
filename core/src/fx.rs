@@ -1628,7 +1628,7 @@ impl<'g> Fx<'g> {
                 let mut t = self.inst(v - 1, gw);
                 if !first && self.norm(t, false) & LOCAL != 0 { if !self.spec { settle(self); } else if self.is_var(t) { t = self.said_of(&im, gv, t, tk).unwrap_or(t); } }
                 // Only a bound could settle it, and nobody has asked for that yet.
-                if self.spec && key.is_some() && (gv..gv + im.np).any(|i| { let v = self.ltl[i as usize]; self.is_var(v) && self.occurs(self.sh(v), t) && !self.occurs(self.sh(v), ta) }) { self.loose.0 += 1; }
+                if self.spec && key.is_some() && ((gv..gv + im.np).any(|i| { let v = self.ltl[i as usize]; self.is_var(v) && self.occurs(self.sh(v), t) && !self.occurs(self.sh(v), ta) }) || self.has_new(t, ta)) { self.loose.0 += 1; }
                 Some(self.norm(t, false))
             }
         };
@@ -2047,7 +2047,8 @@ impl<'g> Fx<'g> {
         let l = g.bounds.slice(t.b0 as usize, t.nb as usize);
         let me = Bound { tr, args: self.identity(tr) };
         let (sup, rest) = l.split_at(t.ns as usize);
-        if !sup.iter().any(|b| g.hasj(b.args)) { return self.assume(me); }
+        // Also through others: `trait A<B: Body>: E<B>` with `trait E<B: Body>: D<B::Data>`.
+        if !sup.iter().any(|b| g.hasj(b.args) || !rest.is_empty() && g.supers_name(b.tr, 0)) { return self.assume(me); }
         for b in rest { if !g.hasj(b.args) { self.assume(*b); } }
         if !rest.iter().any(|b| g.hasj(b.args)) || self.env.contains(&me) { return self.assume(me); }
         // And others about its own: `trait A: B<<(Self::T,) as C>::D> where (Self::T,): C`. What needs a supertrait comes later.
@@ -2443,6 +2444,8 @@ impl<'g> Fx<'g> {
         }
         self.proofs.pop();
     }
+    /// Has `t` a variable that is not one of `of`, from which it was found?
+    fn has_new(&self, t: Ty, of: Ty) -> bool { let v = self.open_var(t); v != NONE && !self.occurs(LOCAL | v, of) }
     fn plainly(&self, tr: u32, a: Ty) -> bool { (a | tr >> 7) & LOCAL == 0 && !self.g.hasj(a) && if self.g.hasp(a) { self.env.iter().any(|b| (b.tr, b.args) == (tr, a)) && !(self.g.has_dyn() && self.g.traits[tr as usize].nt != 0) } else { self.g.plain(a) && self.g.holds(tr, a, 0) && !(self.g.has_dyn() && self.dyn_self(tr, a)) } }
     fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { let args = self.sh(args); if !self.plainly(tr, args) && !self.prove(tr, args, tk) { self.used = true; let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
     /// The first unsolved variable in a type.
