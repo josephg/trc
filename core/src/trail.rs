@@ -841,7 +841,7 @@ impl Fx<'_> {
     }
     /// Is the receiver a constant that is there for ever? Its type may need drop where this value does not, as `None` of an `Option<String>`.
     #[cold]
-    fn lasts(&mut self, by: u32) -> bool { by == REF && self.lasting_recv(self.tl.recv) }
+    fn lasts(&mut self, by: u32) -> bool { by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv) }
     /// The method takes a pointer to a value without a name, of type `was`, or to what that leads to, of type `to`.
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
