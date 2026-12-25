@@ -63,7 +63,7 @@ cranelift-entity 0.139.0-rc.1 52 52 46 46
 cranelift-isle 0.139.0-rc.1 60 60 60 60
 cranelift-srcgen 0.139.0-rc.1 9 9 9 9
 crc 3.2.1 11 11 11 11
-crc32fast 1.5.6 5 3 5 3
+crc32fast 1.5.6 5 5 5 5
 criterion-plot 0.8.2 4 4 4 4
 crossbeam 0.8.4 5 5 5 5
 crossbeam-channel 0.5.17 388 388 381 381
@@ -210,7 +210,7 @@ quick-error 1.2.3 18 18 18 18
 quick-xml 0.42.0 245 245 245 245
 quinn-udp 0.5.16 12 12 12 12
 quote 1.0.47 41 41 41 41
-r-efi 6.0.0 4 0 4 0
+r-efi 6.0.0 6 6 6 6
 radium 0.7.0 5 5 5 5
 rand 0.10.4 104 104 104 104
 rand_chacha 0.9.0 12 12 12 12
