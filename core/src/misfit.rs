@@ -92,7 +92,8 @@ pub fn why(g: &G, q: u32, kind: u32) -> Option<String> {
         fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK if x.wants_type() => wrong("type"),
         fr::PAT | fr::PATP if x.wants_type() => wrong("type"),
         fr::PAT | fr::PATP if x.wants_value() || matches!(x.kind_before(), k::EQ | k::PLUS | k::STAR) => wrong("expression"),
-        fr::TY if x.after(s::LET) || x.kind_behind() == k::FATARROW => wrong("pattern"),
+        // `s if s >= MAX as $t =>`
+        fr::TY if x.after(s::LET) || x.kind_behind() == k::FATARROW && !x.after(s::AS) => wrong("pattern"),
         fr::TY if x.wants_value() || x.is_statement() => wrong("expression"),
         _ => None,
     }

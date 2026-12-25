@@ -146,6 +146,36 @@ impl Fx<'_> {
         }
         once && !more
     }
+    /// The fn pointer type that the closure at `tk` is cast to, with nothing around it but parentheses and blocks, or `NONE`: `(|x| *x) as fn(&u32) -> u32`.
+    #[inline]
+    fn cast_to_fn(&mut self, tk: u32) -> Ty { if matches!(self.g.tok(tk - 1) & 63, k::LP | k::LC | k::NTO) { self.cast_to_fn0(tk) } else { NONE } }
+    #[inline(never)]
+    fn cast_to_fn0(&mut self, tk: u32) -> Ty {
+        let g = self.g;
+        let (mut l, mut r) = (tk - 1, 0);
+        loop {
+            let open = g.tok(l) & 63;
+            if !matches!(open, k::LP | k::LC | k::NTO) { return NONE; }
+            let end = l + (g.tok(l) >> 6);
+            // All of the group, and no tuple or statement.
+            if r == 0 && self.has_semi(l + 1, end) || r != 0 && end != r + 1 || open == k::LP && self.comma(l + 1, end) != end { return NONE; }
+            (l, r) = (l - 1, end);
+            if open == k::LC && matches!(g.tok(l), x if x == kw(s::UNSAFE) || x == kw(s::CONST)) { l -= 1; }
+            // A call, or the block of an `if`.
+            let before = g.tok(l) & 63;
+            if open == k::LP && matches!(before, k::IDENT | k::MACID | k::RP | k::RB | k::GT | k::SHR | k::NTC) || open == k::LC && !matches!(before, k::LP | k::LB | k::LC | k::NTO | k::COMMA | k::EQ) { return NONE; }
+            if g.tok(r + 1) == kw(s::AS) { break; }
+        }
+        let p = std::mem::replace(&mut self.p, r + 2);
+        let to = self.ty();
+        self.p = p;
+        if matches!(self.lk_any(to), Lt::FnPtr(..)) { to } else { NONE }
+    }
+    /// Is there a `;` from `q` to `end` that is not in a group?
+    fn has_semi(&self, mut q: u32, end: u32) -> bool {
+        while q < end { match self.g.tok(q) & 63 { k::SEMI => return true, k::LP | k::LB | k::LC | k::NTO => q += self.g.tok(q) >> 6, _ => {} } q += 1; }
+        false
+    }
     /// The signature that is expected of a closure where `want` is: from a fn pointer type, or from the bounds on a type not known yet.
     fn expected_sig(&mut self, want: Ty) -> (Option<Ty>, Option<Ty>) {
         if want == NONE { return (None, None); }
@@ -394,7 +424,7 @@ impl Fx<'_> {
         if tr == 0 { return false; }
         let args = self.tuple(&[x, y]);
         let r = self.item_ty(Bound { tr, args }, s::OUTPUT, tk);
-        self.casts.push((x, at));
+        self.casts.push((x, at, NONE));
         self.unify(r, out)
     }
     /// The left operand of the operator at `at`, if an earlier reading of the body has found its type.
@@ -494,7 +524,7 @@ impl Fx<'_> {
         // It may be the type of a fn, but then nobody can call that.
         let gives = if let Lt::FnPtr(l, _) = self.lk_any(ty) { let l = self.elems(l); l[marks(&l).0] } else { self.callable(ty).map_or(NONE, |c| c.2) };
         if self.unsized_(gives) { self.no_size(gives, self.g.callee_start(tk)); }
-        let Some((mut kind, ps, ret)) = self.callable(ty) else { fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
+        let Some((mut kind, ps, ret)) = self.callable(ty) else { if ty == t::NEVER { fail(tk, "type annotations needed"); } fail(self.past_marks(crate::attr::expr_start(self.g, tk, false)), format!("expected function, found `{}`", self.tn(ty))) };
         if kind != 1 && self.is_once(ty) { kind = 1; }
         if over && kind == 2 { e = self.own(e); }
         if self.tl_on { if matches!(self.lk_any(ty), Lt::FnPtr(_, _)) || kind == 1 { self.tl.flush(); } else { self.tl_recv(if kind == 2 { MUTREF } else { REF }, e0, e.typed(ty)); } }
@@ -755,6 +785,7 @@ impl Fx<'_> {
         let asy = self.eat(kw(s::ASYNC)) || iter;
         let mv = self.eat(kw(s::MOVE));
         let mut yt = NONE;
+        let want = if want == NONE && !flow { self.cast_to_fn(tk) } else { want };
         let once = self.tl_on && !flow && self.asked_once(want);
         let (eps, mut eret) = if flow { let l = self.expected_flow(want); yt = l[1]; ((l[0] != NONE).then(|| self.plist(&l[..1])), (l[2] != NONE).then_some(l[2])) } else { self.expected_sig(want) };
         if asy && !iter { eret = self.expected_out(want, eret); }

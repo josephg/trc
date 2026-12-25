@@ -6,7 +6,7 @@
 ## The answer
 1. **We are not "much better than rustc" yet when a few lines change.** `cargo build` after an edit in a body takes us 0.6 to 0.9 of rustc's time in three of the four programs, and 0.14 in the one with much code of its own. `cargo check` and `cargo test` are slower than rustc's in several cases [M].
 2. **Most of the time has nothing to do with the edit.** In `dt` 130 ms of 197 are cargo, opening libraries and running macros, before any code is made. An engine that tracks dependencies between fns would save the smaller part.
-3. **The largest saving is the order in which we join libraries**: 150 to 290 ms of 530 to 660 after an edit in a library of a workspace [M, prototype].
+3. **The largest saving is the order in which we join libraries.** Done: 130 to 200 ms less of 420 to 600 after an edit in a library of a workspace [M].
 4. **No daemon, no dependency graph between fns.** Mapped files and a few keys by content get nearly all of it, and a clean build stays the same bytes.
 5. **The linker is enough for programs.** Missing: `cdylib` and `staticlib`. Bad: link arguments are ignored without a word.
 
@@ -74,7 +74,23 @@ Compiler without PGO, so "now" is a little slower than above:
 | body in `diamond_types` | 527 | 377 | 344 |
 | body in `rle` | 658 | 454 | 369 |
 
-- **a** is a change in the order of `stand`. `--cap-lints` in cargo's call tells crates of others from those of the workspace.
+- **a is built** (`bottom` in main.rs). `--cap-lints` in cargo's call tells crates of others from those of the workspace. It is done only if the text of the workspace's crates, and of what needs them, is shorter than that of the crates joined otherwise.
+
+What was built, whole time of `dt` [M]. simbox, debug, medians of 9, both without PGO and with the borrow checker on; before is main 2993ffff, after is b109ecc4:
+
+| Edit | build before | after | check before | after |
+|---|---|---|---|---|
+| none | 35 | 36 | 35 | 35 |
+| comment in the program | 172 | 173 | 104 | 104 |
+| body in the program | 173 | 172 | 105 | 104 |
+| comment in `diamond_types` | 497 | 362 | 432 | 290 |
+| body in `diamond_types` | 497 | 364 | 421 | 292 |
+| new method in `diamond_types` | 491 | 359 | 430 | 283 |
+| comment in `rle` | 596 | 395 | 531 | 333 |
+| body in `rle` | 592 | 403 | 530 | 330 |
+| clean build, median of 3 | 1406 | 1507 | | |
+
+The clean build pays about 100 ms: the workspace's crates are joined once more. `grep` stays the same: build 79, check 24. `mix` could not be measured: the borrow checker's landing rejects its hyper server until that is mended. `self` has no dependencies to join and was not measured again.
 - **b** is "images for dependencies as for std". It needs to know all crates of the lock file: from the calls of the build before. The first build joins as now.
 - **Risk of b**: a crate would see impls of crates that it does not depend on, which can make a type ambiguous (`superfluous` in main.rs is about that already). Impls of crates that are not below it have to be hidden. Without that, no b.
 
@@ -113,7 +129,7 @@ Works [M]: programs with `ring`, `zstd-sys`, `libsqlite3-sys` (bundled), `blake3
 |---|---|---|
 | Static C libraries | `cc` in 5 of the 278 trees, and in 27 of 1610 crates (each version counted) in the registry here; `cmake` in 4 | works |
 | System libraries, frameworks | `#[link]` in 65, frameworks in 8 | works; `raw-dylib` waits for Windows |
-| `cargo:rustc-link-arg` | 3 of 1610: two for MSVC, and wasm-bindgen's `--export` | **ignored**, also `-C link-args`, `linker`, `rpath`, `relocation-model`, `+crt-static`, `instrument-coverage`. `-C link-arg=-lz` compiles, and the program dies at its start |
+| `cargo:rustc-link-arg` | 3 of 1610: two for MSVC, and wasm-bindgen's `--export` | done, see below. Still ignored: `-C rpath`, `relocation-model`, `+crt-static`, `instrument-coverage` |
 | `-fuse-ld=mold`, `linker = "clang"` | usual in configurations of users [K] | ignored, rightly |
 | LTO | profiles of many programs [K] | ignored; harmless, as we always see all code |
 | `cdylib` | none in our lists, as they are libraries; Python and Node modules, plugins, Android [K] | only wasm; others are an error |
@@ -121,7 +137,7 @@ Works [M]: programs with `ring`, `zstd-sys`, `libsqlite3-sys` (bundled), `blake3
 | `--emit=obj`, own linker scripts | kernels, embedded [K] | error, or ignored |
 
 Recommendation: keep writing finished programs. Then in this order:
-1. **Arguments** (small): a list of those that we carry out (`-l`, `-L`, `-rpath`, `--export`, stack size), those that change nothing (`-fuse-ld`, `-O1`, `--as-needed`), and an error for the rest. This is about wrong programs, so it comes first.
+1. **Arguments**: done (`core/src/linkargs.rs`). Carried out: `-l`, `-L`, `-F`, `-framework`, `-rpath`, an archive by its file, `-Bstatic`, stack size (the Mac and wasm; Linux takes that of the shell for `main`), `--export`. Lists of those that change nothing. All else is an error where a program is linked, with the constant `UNKNOWN_IS_ERROR` as the switch to a warning: `-static`, `-u`, `-T`, `--defsym`, `-nostartfiles`, `-sectcreate`, object files. `-rdynamic` and `--export-dynamic` are a warning in any case: `pkg-config` passes them on, and few programs need them.
 2. **`cdylib`** (medium): our writers with exported names and without an entry. ELF is position independent already; thread-locals need the general form.
 3. **`staticlib`** with object files (medium to large): relocations and unwind tables have to be written instead of being resolved. It also gives `-C linker` and `--emit=obj`. With iOS or Android at the latest.
 
@@ -138,7 +154,7 @@ Gains of `cargo build` after an edit in a body. They do not simply add up.
 |---|---|---|---|---|
 | 0 | Mends found on the way | 38 dt, check 40 | done | small |
 | 1 | Link arguments: carried out, known as harmless, or an error | correctness | small | an argument that we do not know rejects a valid build: list from real configurations |
-| 2 | 1a: unchanged crates below | 150 to 204 after an edit in a library | small, about 100 lines | small: the way programs are joined exists |
+| 2 | 1a: unchanged crates below | 133 to 201 after an edit in a library [M] | done | a clean build of `dt` is 100 slower |
 | 3 | No code for fns that nobody calls | up to 90 in `cargo test` [E] | medium | errors in such fns must still be found |
 | 4 | 1b: the workspace on one image | 33 to 85 more | medium | impls that must stay hidden |
 | 5 | Kept code of dependencies | 13 to 87 | medium, prototype exists | its key; see cached-code.md |
@@ -149,7 +165,7 @@ Gains of `cargo build` after an edit in a body. They do not simply add up.
 
 With 0 and 2 to 7: `mix` 240 to about 80, `dt` after an edit in `diamond_types` 506 to about 190 [E]. Measure again before 8.
 
-**Tests for each step**: edit at random, build, build clean, compare bytes. Times may only decide that something *is* compiled again; to reuse something takes a hash of its content.
+**Tests for each step**: `tests/rebuild.py` edits at random, builds, builds clean, compares programs and messages. Times may only decide that something *is* compiled again; to reuse something takes a hash of its content.
 
 ## Decisions for Seph
 1. **`derust build` beside cargo (6)?** It is the only way to get below cargo's own 35 ms, and a second command that people have to know. I would do it, after 2 to 5.
@@ -158,7 +174,7 @@ With 0 and 2 to 7: `mix` 240 to about 80, `dt` after an edit in `diamond_types` 
 4. **`cdylib` now, or with the new targets?** It is what keeps Python modules and plugins from using derust at all.
 
 ## Not measured
-- With the borrow checker, which landed during this work, and with `-O`.
+- With `-O`; with the borrow checker only step 1a.
 - Real workspaces of 20 and more crates; `dt` has three of its own.
 - Rebuilds on the Mac; only the start of programs and signing.
 - 1b in `cargo check`: the prototype's image was that of `build`, so its times mean nothing.

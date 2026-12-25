@@ -30,7 +30,8 @@ pub struct Opts {
     /// `-C panic=abort` was asked for: a panic ends the program with a signal, not with 101.
     pub aborts: bool,
     /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
-    pub remap: Vec<(String, String)>, /** See `tables`. */ pub symbols: bool, pub lines: bool,
+    /// A crate of others, that nobody here edits: one of the library, or cargo wants no lints of it.
+    pub outer: bool, pub remap: Vec<(String, String)>, /** See `tables`. */ pub symbols: bool, pub lines: bool,
     /// Files to write; none if empty.
     pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String, /** `--emit llvm-ir`: see `outputs`. */ pub ll: String,
     /// See `opt.rs`.
@@ -234,10 +235,16 @@ pub fn parse(args: &[String]) -> Opts {
     if has("--licenses") { use std::io::Write; let _ = std::io::stdout().write_all(&crate::realstd::licenses()); std::process::exit(0); }
     // Who writes the program to a pipe must not find it closed, whatever goes wrong from here on: a build script that asks what compiles takes that for its own end.
     if free[..] == ["-"] { crate::realstd::patched("-"); }
+    // Of processors for which we make no code, too: the build script of `cpufeatures` always asks about Linux.
+    if last("--print") == Some("target-features") { if let Some(l) = crate::features::listed(last("--target").unwrap_or(target::host().name)) { print!("{l}"); std::process::exit(0); } }
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); EXTERNS.store(all("--json").iter().any(|x| x.split(',').any(|x| x.starts_with("unused-externs"))), std::sync::atomic::Ordering::Relaxed); } }
     let _ = crate::attrform::FORBID.set(l.iter().filter(|x| matches!(x.0, "-F" | "--forbid")).flat_map(|x| x.1.split(',')).map(|x| x.replace('-', "_")).collect());
     let _ = crate::lint::SAID.set(crate::lint::Said::new(&l));
+    if has("--check-cfg") && !has("--library") {
+        let x = crate::checkcfg::Expected::new(&all("--check-cfg")).unwrap_or_else(|e| bad(e));
+        if last("--cap-lints") != Some("allow") { let _ = crate::checkcfg::EXPECTED.set(x); }
+    }
     if !has("--library") { for c in all("--cfg") { if let Some(m) = crate::lint::own_cfg(c) { bad(m); } } }
     if has("--make-std") {
         let l: Vec<_> = if free.is_empty() { vec![target] } else { free.iter().map(|t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`")))).collect() };
@@ -315,7 +322,7 @@ pub fn parse(args: &[String]) -> Opts {
         bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" | "nll" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, "trail" => crate::fx::borrowck::TRAIL, v => bad(format!("`-C borrowck={v}`: yes, no, nll, show or trail")) } },
         pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !(crate::opt::WRAP | crate::opt::SMALL) == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         symbols: tables(&l, &codegen("strip")).0, lines: tables(&l, &codegen("strip")).1 && target.unwinds(),
-        remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
+        outer: alone || last("--cap-lints").is_some(), remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), layout, cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, procmac, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), dir: String::new(), ll: String::new(), about: String::new(), name,
     };
@@ -364,6 +371,15 @@ pub fn parse(args: &[String]) -> Opts {
     }
     o.dir = last("--out-dir").filter(|_| !(o.bin.is_empty() && o.rlib.is_empty() && o.rmeta.is_empty())).unwrap_or("").into();
     harmless(&o);
+    if !o.bin.is_empty() {
+        let given: Vec<(bool, &str)> = all("-C").iter().filter_map(|x| x.split_once('=')).filter(|x| matches!(x.0, "link-arg" | "link_arg" | "link-args" | "link_args")).map(|x| (x.0.ends_with('s'), x.1)).collect();
+        if !given.is_empty() {
+            crate::linkargs::set(&given);
+            let a = crate::linkargs::args();
+            o.libs.extend(a.libs.iter().cloned());
+            crate::image::DIRS.lock().unwrap().extend(a.dirs.iter().cloned());
+        }
+    }
     // `--image`: on that instead, or on `none`.
     if !alone && last("--image").is_none() {
         let failed = |e: String| -> ! { error(&e, ""); std::process::exit(1) };
@@ -388,6 +404,9 @@ fn print(what: &str, target: &'static Target, asserts: bool, unwind: bool, types
         "sysroot" => println!("{}", std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default()),
         "target-list" => for t in target::TARGETS { println!("{}", t.name); },
         // Makes it if it is not there.
+        "host-tuple" => println!("{}", target::host().name),
+        "deployment-target" if target.os == "macos" => println!("MACOSX_DEPLOYMENT_TARGET=11.0"),
+        "deployment-target" => bad("only Apple targets currently support deployment version info".into()),
         "split-debuginfo" => println!("off"),
         "target-libdir" | "native-static-libs" => {}
         _ => bad(format!("`--print {what}` is not supported")),

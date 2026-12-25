@@ -4,6 +4,7 @@
 use crate::{cg::*, glob::*, link::*, util::*, wasm::*};
 use std::{collections::HashMap, sync::atomic::{AtomicUsize, Ordering::Relaxed}};
 
+/// How large the stack is, unless `-z stack-size=` says it. The data comes behind it, on a page.
 const STACK: usize = 1 << 20;
 const RT: &str = include_str!("wasmrt.rs");
 /// The crate of the library with what wasm lacks: `CRATE`. Its fns are C's, but for those that only it calls.
@@ -53,6 +54,7 @@ fn cons(o: &mut Vec<u8>, v: usize) { o.push(0x41); let mut v = v as i64; while !
 fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![]; leb(&mut c, n); o.push(id); leb(o, c.len() + body.len()); o.extend(&c); o.extend(body); }
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
 pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+    let stack = crate::linkargs::args().stack.map_or(STACK, |n| (n as usize).next_multiple_of(4096));
     let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let fnobjs = std::mem::take(&mut o.fnobjs);
     if let Some(f) = natives(g, &|_| None).1.first() { fail(0, format!("unsupported: linking the static library `{f}` for wasm")); }
@@ -134,7 +136,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     }
     // Data.
     let ob = |i: usize| g.ob(i);
-    let mut at = STACK;
+    let mut at = stack;
     let mut zeros = vec![];
     // The slots that are filled in at the end: their objects have no bytes.
     for x in &ends { oaddr[x.0] = at as u32; at += 4; }
@@ -165,8 +167,27 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     s.clear(); s.push(0); leb(&mut s, heap.div_ceil(65536)); section(&mut o, 5, 1, &s);
     // The routines are made once, for programs that tell where a panic comes from; those without messages have them too.
     let told = g.loud || (0..g.insts.len()).any(|i| ipos[i] != u32::MAX && (FRT..NBF).contains(&g.insts[i].f));
-    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); if told { for _ in 0..3 { s.extend([0x7f, 1, 0x41, 0, 0xb]); } } section(&mut o, 6, if told { 4 } else { 1 }, &s);
-    s.clear(); str(&mut s, "memory"); s.extend([2, 0]);
+    s.clear(); s.extend([0x7f, 1]); cons(&mut s, stack); s.push(0xb); if told { for _ in 0..3 { s.extend([0x7f, 1, 0x41, 0, 0xb]); } } 
+    let mut globals = if told { 4 } else { 1 };
+    // `--export`: fns with a name of their own are exports anyway; what is left are the names that a linker makes.
+    let mut known = vec![("memory", 2, 0)];
+    for (n, must) in &crate::linkargs::args().exports {
+        if known.iter().any(|x| x.0 == n) { continue; }
+        let value = match &n[..] {
+            "__stack_pointer" => { known.push((n, 3, 0)); continue; }
+            "__data_end" => dend,
+            "__heap_base" => heap,
+            "__heap_end" => heap.next_multiple_of(65536),
+            _ if !must || g.exported().iter().any(|&f| g.export_name(f) == n) => continue,
+            _ => fail(0, format!("symbol exported via --export not found: {n}")),
+        };
+        s.extend([0x7f, 0]); cons(&mut s, value); s.push(0xb);
+        known.push((n, 3, globals));
+        globals += 1;
+    }
+    section(&mut o, 6, globals, &s);
+    s.clear();
+    for (n, kind, i) in &known { str(&mut s, n); s.push(*kind); leb(&mut s, *i); }
     let (main, out) = (*g.main != u32::MAX, g.exported());
     // Without WASI, whoever calls `main` gets the number.
     let real = main && g.real_std("rt", "lang_start", 1).is_some();
@@ -174,7 +195,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let main = main && (wasi || !out.iter().any(|&f| g.export_name(f) == "main"));
     if main || wasi { str(&mut s, match (wasi, main) { (true, true) => "_start", (true, _) => "_initialize", _ => "main" }); s.push(0); leb(&mut s, if real && !wasi { fidx[*g.main as usize] } else { base + 1 } as usize); }
     for &f in &out { str(&mut s, g.export_name(f)); s.push(0); leb(&mut s, fidx[f as usize] as usize); }
-    section(&mut o, 7, 1 + (main || wasi) as usize + out.len(), &s);
+    section(&mut o, 7, known.len() + (main || wasi) as usize + out.len(), &s);
     if !table.is_empty() { s.clear(); s.push(0); cons(&mut s, 1); s.push(0xb); leb(&mut s, table.len()); for f in &table { leb(&mut s, *f as usize); } section(&mut o, 9, 1, &s); }
     // Code: our own fns first.
     // What nothing leads to is not there: see `roots`.
@@ -207,21 +228,21 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let mut at = o.len();
     for x in &sizes { bases.push(at); at += x.load(Relaxed); }
     let mut d = [3, 0, 0, 0xb].repeat(gone.len());
-    if dend > STACK { s.clear(); s.extend([1, 0]); cons(&mut s, STACK); s.push(0xb); leb(&mut s, dend - STACK); d.push(11); leb(&mut d, s.len() + dend - STACK); d.extend(&s); }
+    if dend > stack { s.clear(); s.extend([1, 0]); cons(&mut s, stack); s.push(0xb); leb(&mut s, dend - stack); d.push(11); leb(&mut d, s.len() + dend - stack); d.extend(&s); }
     let data = at + d.len();
     let section = if g.symbols { name_section(g, cgs, &all, if named.is_empty() { &ipos } else { &named }, fnpos, (&imports, &first), threads) } else { vec![] };
-    let end = data + dend - STACK;
+    let end = data + dend - stack;
     let total = end + section.len();
     let img = Img({ let p = reserve(total); all_used(threads, &[(p, total)]); p });
     let put = |off: usize, b: &[u8]| unsafe { debug_assert!(off + b.len() <= total); std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     put(0, &o); put(at, &d); put(end, &section);
     for i in 0..g.objs.len() {
-        if (oaddr[i] as usize) < STACK || oaddr[i] as usize >= dend { continue; }
-        let p = data + oaddr[i] as usize - STACK;
+        if (oaddr[i] as usize) < stack || oaddr[i] as usize >= dend { continue; }
+        let p = data + oaddr[i] as usize - stack;
         put(p, &ob(i).bytes);
         for &(q, t, add) in &ob(i).relocs { put(p + q as usize, &oaddr[t as usize].wrapping_add(add).to_le_bytes()); }
     }
-    for x in &ends { let v = match names[x.1] { "__data_end" => dend, "__heap_base" => heap, _ => heap.next_multiple_of(65536) }; put(data + oaddr[x.0] as usize - STACK, &(v as u32).to_le_bytes()); }
+    for x in &ends { let v = match names[x.1] { "__data_end" => dend, "__heap_base" => heap, _ => heap.next_multiple_of(65536) }; put(data + oaddr[x.0] as usize - stack, &(v as u32).to_le_bytes()); }
     each(threads, &bases, |i| { write(i, Some(unsafe { { let r = &img; r.0 }.add(bases[i]) })); });
     (img.0, total)
 }

@@ -132,6 +132,8 @@ def cast(n):
     row(n, 'v>v', '.v2f32.v2f64', 0, 'cvtpd2ps xmm0, xmm0'); row(n, 'v>v', '.v4f32.v4f64', 4, 'yvcvtpd2ps xmm0, ymm0')
     if n == 'simd_cast': row(n, 'v>v', '.v2i32.v2f64', 0, 'cvttpd2dq xmm0, xmm0'); row(n, 'v>v', '.v4i32.v4f64', 4, 'yvcvttpd2dq xmm0, ymm0')
 cast('simd_cast'); cast('simd_as')
+# `f16`: who has them as vectors has F16C.
+row('simd_cast', 'v>v', '.v4f32.v4h16', 4, 'vcvtph2ps xmm0, xmm0'); row('simd_cast', 'v>v', '.v8f32.v8h16', 4, 'yvcvtph2ps ymm0, xmm0')
 each('simd_mul', 'vv>v', I, lambda t: (0, '=movdqa 2 0; =psrlq 2 2 32; pmuludq 2 1; =movdqa 3 1; =psrlq 3 3 32; pmuludq 3 0; paddq 2 3; =psllq 2 2 32; pmuludq 0 1; paddq 0 2') if t[1] == 64 else None)
 each('simd_shr', 'vk>v', I[3:4], lambda t: (0, '=pshufd 1 0 0xf5; =psrad 1 1 31; pxor 0 1; =psrlq 0 0 II; pxor 0 1'))
 # 64 bits compared by halves.

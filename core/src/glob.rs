@@ -1024,7 +1024,8 @@ impl G {
     pub fn subst(&self, t: Ty, args: &[Ty]) -> Ty {
         if !self.hasv(t) { return t; }
         let r = match self.tys[(t & BASE) as usize] {
-            Tk::Param(i) => args[i as usize],
+            // Without any it is only for opaque types, see `known`: the parameters of the fn that is read stay.
+            Tk::Param(i) => if args.is_empty() { t & BASE } else { args[i as usize] },
             Tk::Array(e, n) => { let e = self.subst(e, args); if n < LEN { self.intern(Tk::Array(e, n)) } else { self.array(e, self.subst(n & !LEN, args)) } }
             Tk::Slice(e) => self.intern(Tk::Slice(self.subst(e, args))),
             Tk::Ptr(e) => self.intern(Tk::Ptr(self.subst(e, args))),
@@ -1034,7 +1035,7 @@ impl G {
             Tk::Closure(c, e) => self.intern(Tk::Closure(c, self.subst(e, args))),
             Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
             Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
-            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a)) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
+            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 1 && self.hasj(a) || *self.ready == 0 && !self.metadata(it) && !(it < self.base.atys && self.of_base(a)) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
             _ => t & BASE,
         };
         self.remod(r, mods(t))
@@ -1361,7 +1362,7 @@ impl G {
         let (e, n) = self.vector(t).unwrap_or((t, 1));
         let k = self.layout(e).kind;
         let to = if mods(e) != 0 { self.layout(self.deref(e).1).size } else { 0 };
-        ((k & 7) | if k & FL != 0 { 8 } else { 0 }) as i64 | (n as i64) << 8 | (to as i64) << 32
+        (if e == t::F16 { 9 } else { (k & 7) | if k & FL != 0 { 8 } else { 0 } }) as i64 | (n as i64) << 8 | (to as i64) << 32
     }
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
@@ -1589,7 +1590,7 @@ impl G {
     }
     /// `im` does not say what `it` is: it is missing, or was asked for too early.
     #[cold]
-    fn no_type(&self, it: u32, im: &TImpl) -> ! {
+    pub fn no_type(&self, it: u32, im: &TImpl) -> ! {
         let (x, t) = (&self.atys[it as usize], &self.traits[im.tr as usize]);
         let hidden = x.name == crate::lex::s::IMPL;
         let mut q = im.tok;
@@ -1759,6 +1760,10 @@ impl G {
     pub fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
         self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
     }
+    /// Does associated type `it`, of any type, occur in `t`?
+    pub fn names_type(&self, t: Ty, it: u32) -> bool {
+        self.hasj(t) && match self.tys[(t & BASE) as usize] { Tk::Proj(i, e) => i == it || self.names_type(e, it), Tk::Array(e, n) => self.names_type(e, it) || n >= LEN && self.names_type(n & !LEN, it), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.names_type(e, it), Tk::FnDef(_, e) | Tk::Closure(_, e) => self.names_type(e, it), Tk::Tuple(a, l) | Tk::App(_, a, l) => self.tylist.slice(a as usize, l as usize).iter().any(|e| self.names_type(*e, it)), _ => true }
+    }
     /// Is there an associated type of an associated type in `t`, and so on, more than `n` times?
     pub fn projects(&self, t: Ty, n: u32) -> bool {
         self.hasj(t) && match self.tys[(t & BASE) as usize] { Tk::Proj(_, e) => n == 0 || self.projects(e, n - 1), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.projects(e, n), Tk::Tuple(a, l) | Tk::App(_, a, l) => self.tylist.slice(a as usize, l as usize).iter().any(|e| self.projects(*e, n)), _ => false }
@@ -1779,7 +1784,7 @@ impl G {
         match self.tys[(t & BASE) as usize] { Tk::Closure(x, _) => x == c, Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.has_closure(e, c), _ => false }
     }
     /// Does a closure occur in `t` whose fn is still being read?
-    fn unread(&self, t: Ty) -> bool {
+    pub fn unread(&self, t: Ty) -> bool {
         if t & LOCAL != 0 || !self.hasc(t) { return false; }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.unread(*t));
         match self.tys[(t & BASE) as usize] { Tk::Closure(c, a) => self.clos[c as usize].kind == 0 || self.unread(a), Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => self.unread(e), _ => false }
@@ -1981,7 +1986,8 @@ impl G {
     pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
-        if !self.hasp(args) { return self.holds(tr, args, depth); }
+        // Of a closure that is still being read `env` tells.
+        if !self.hasp(args) && !(tr <= CLONE && self.unread(args)) { return self.holds(tr, args, depth); }
         if tr & BIND != 0 {
             let ((a, t), it) = (self.pair(args), tr & !BIND);
             // Both sides may name others: `B: Future<Output = A::Output>`.

@@ -26,7 +26,7 @@ const LONG: usize = 1 << 24;
 pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub impls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub insts: u32, pub clos: u32, pub kinsts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, /* one behind the other, each with a 0 after it */ pub cfgs: &'static str, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)>, /* see `mac::FEATS`; known when its image is made */ pub feats: u64, /* the names of all its features */ pub named: &'static str, /* `#![recursion_limit]`, also then */ pub limit: u32 }
+pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, /* one behind the other, each with a 0 after it */ pub cfgs: &'static str, /* `Opts::outer` */ pub outer: bool, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)>, /* see `mac::FEATS`; known when its image is made */ pub feats: u64, /* the names of all its features */ pub named: &'static str, /* `#![recursion_limit]`, also then */ pub limit: u32 }
 impl Crate {
     pub fn cfgs(&self) -> std::str::SplitTerminator<'static, char> { self.cfgs.split_terminator('\0') }
     pub fn has(&self, cfg: &str) -> bool { self.cfgs().any(|x| x == cfg) }
@@ -86,7 +86,7 @@ impl Info {
         let mut o = Out::default();
         o.l(self.below.as_slice(), |o, x| { o.s(&x.0); o.n(x.1); });
         o.l(std::slice::from_ref(&self.krate), |o, c| {
-            o.n(c.id); o.s(&c.name); o.s(&c.metadata); o.s(&c.edition); o.s(c.cfgs); o.l(&c.remap, |o, x| { o.s(&x.0); o.s(&x.1); }); o.l(&c.externs, |o, x| { o.s(&x.0); o.n(x.1); });
+            o.n(c.id); o.s(&c.name); o.s(&c.metadata); o.s(&c.edition); o.s(c.cfgs); o.n(c.outer as u64); o.l(&c.remap, |o, x| { o.s(&x.0); o.s(&x.1); }); o.l(&c.externs, |o, x| { o.s(&x.0); o.n(x.1); });
             for x in [c.root, c.dollar, c.tok, c.xtok] { o.n(x as u64); }
             o.l(&c.libs, |o, x| { o.s(&x.0); o.n(x.1); });
             o.l(&c.procs, |o, x| { o.s(&x.0); o.s(&x.1); });
@@ -100,7 +100,7 @@ impl Info {
     fn unpack(b: &'static [u8]) -> Option<Info> {
         let mut i = In(b);
         let below = i.l(|i| Some((i.s()?, i.n()?)))?.pop();
-        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.str()?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))?, feats: i.n()?, limit: i.n()? as u32, named: i.str()? }))?.pop()?;
+        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.str()?, outer: i.n()? != 0, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))?, feats: i.n()?, limit: i.n()? as u32, named: i.str()? }))?.pop()?;
         let files = crate::load::Lib { paths: i.raw()?, files: i.raw()?, cuts: i.raw()? };
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
         let mut pairs = || i.raw();
@@ -586,6 +586,10 @@ impl Image {
     pub fn is_on(&self, m: &Image) -> bool { self.below.as_ref().is_some_and(|b| b.head.sum == m.head.sum) }
     /// This one and all below it, from the lowest on.
     pub fn row(&self) -> Vec<&Image> { let mut l: Vec<&Image> = std::iter::successors(Some(self), |m| m.below.as_deref()).collect(); l.reverse(); l }
+    /// This one and all below it, from this one on.
+    pub fn down(self: &Arc<Image>) -> impl Iterator<Item = &Arc<Image>> { std::iter::successors(Some(self), |m| m.below.as_ref()) }
+    /// How long the text of its crate is.
+    pub fn size(&self) -> u64 { self.info.files.files.iter().map(|f| f[2] - f[1]).sum() }
     /// The sections that together are all there is in the row.
     fn laid(&self) -> Vec<(&Image, &Sec)> {
         let (mut l, mut next) = (vec![], self.head.nth);

@@ -121,7 +121,7 @@ impl Fx<'_> {
                 if t & 63 == k::LP && self.p != end && !self.is_rest(self.p, end) && !self.has_comma(self.p, end) { self.take_apart(e, end, out); self.p = end + 1; return; }
                 let l = self.parts(end);
                 let rest = l.iter().position(|q| self.is_rest(q.0, q.1));
-                if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty()) { let s = self.fresh(l.len() as u32); let t = self.newlt(Lt::Tuple(s, l.len() as u32)); self.unify(e.ty(), t); }
+                if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty()) { let s = self.fresh(l.len() as u32); let t = if l.is_empty() { t::UNIT } else { self.newlt(Lt::Tuple(s, l.len() as u32)) }; self.unify(e.ty(), t); }
                 self.learn(e.ty());
                 let e = e.typed(self.sh(e.ty()));
                 let (n, known) = match self.lk_any(e.ty()) { Lt::Tuple(_, n) if t & 63 == k::LP => (n, true), Lt::Array(_, n) if t & 63 == k::LB => (self.known_len(n, l.len() as u32, rest.is_none(), self.p), true), _ if t & 63 == k::LP && l.is_empty() => { self.must(e.ty(), t::UNIT); (0, true) } _ if t & 63 == k::LP && e.ty() == t::UNIT => (0, true), _ => (0, false) };
