@@ -1031,10 +1031,8 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn late_fat(&mut self) -> bool {
         let mut again = false;
-        for (v, tk, from) in std::mem::take(&mut self.casts) {
-            let mut to = self.norm(v, false);
-            // Nothing said more: it stays what it is.
-            if to & LOCAL != 0 && from != NONE && self.unify(v, from) { to = self.norm(v, false); }
+        for (v, tk, _) in std::mem::take(&mut self.casts) {
+            let to = self.norm(v, false);
             if to & LOCAL != 0 { fail(tk, "type annotations needed"); }
             self.castv.push((tk, to));
             again = true;
@@ -2524,12 +2522,22 @@ impl<'g> Fx<'g> {
         if !self.opens.is_empty() { self.settle_opens(); }
         if !self.anys.is_empty() { self.settle_anys(); }
         // The body is read again, and then more is known.
-        if !self.casts.is_empty() { self.pending.clear(); self.opens.clear(); return; }
+        if !self.casts.is_empty() { self.casts_stay(); self.pending.clear(); self.opens.clear(); return; }
         // An impl may ask for the like of what it is for, with ever new types.
         let mut left = self.pending.len() + self.g.limit() as usize;
         while !self.pending.is_empty() && left > 0 && (self.settle_impls() || self.settle_last()) { left -= 1; self.poll(true); }
         if let Some(&Ob { tr, args, tk, .. }) = self.pending.first() { if self.about_object(tr, args) { let a = self.norm(args, false); self.unproved(tr, a, tk); } fail(tk, "type annotations needed"); }
         if let Some(o) = self.opens.first() { fail(o.2, "type annotations needed"); }
+    }
+    /// Casts of which nothing said more: each stays what it is, a pointer perhaps of another kind.
+    #[cold]
+    fn casts_stay(&mut self) {
+        for i in 0..self.casts.len() {
+            let (to, _, from) = self.casts[i];
+            if from == NONE || self.norm(to, false) & LOCAL == 0 { continue; }
+            let (to, from) = (self.sh(to), self.sh(from));
+            if mods(to) != 0 && mods(from) != 0 { let (a, b) = (self.der(to).1, self.der(from).1); self.unify(a, b); } else { self.unify(to, from); }
+        }
     }
     /// Both sides of an operator have one type, once that of the right one is known.
     #[cold]
@@ -8943,7 +8951,7 @@ impl<'g> Fx<'g> {
     pub fn finish(&mut self) {
         self.far_ends();
         self.b.ltres.clear();
-        if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() || self.hides || !self.reps.is_empty() || !self.anys.is_empty() || !self.numeq.is_empty() { self.drain(); }
+        if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() || self.hides || !self.reps.is_empty() || !self.anys.is_empty() || !self.numeq.is_empty() || !self.casts.is_empty() { self.drain(); }
         if !self.lt.is_empty() {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }
