@@ -2,6 +2,9 @@
 use crate::{collect, glob::*, lex::{k, kw, odd, s}, lint::{angles, close, cut_out, extent, hollow, l, open, regions}};
 use std::collections::{HashMap, HashSet};
 
+/// Attributes that count once.
+const ONCE: &[&str] = &["inline", "must_use", "cold", "used", "no_mangle", "export_name", "link_section", "link_name", "track_caller", "non_exhaustive", "automatically_derived", "macro_use", "macro_export", "no_link", "path",
+    "crate_name", "recursion_limit", "type_length_limit", "no_std", "no_implicit_prelude", "windows_subsystem", "no_builtins"];
 /// Attributes that are only for a whole crate.
 const CRATE_ONLY: &[&str] = &["crate_name", "crate_type", "recursion_limit", "type_length_limit", "no_std", "no_core", "no_main", "feature", "reexport_test_harness_main", "windows_subsystem"];
 
@@ -200,6 +203,10 @@ impl Reader<'_> {
         let n = g.name(g.tok(at + 1) >> 6);
         if n == "doc" { self.doc_attribute(at + 2, inner && root); }
         if matches!(n, "no_mangle" | "export_name" | "link_section") && g.edition_of(q) != "2024" { self.say(at + 1, l::unsafe_attr_outside_unsafe, "unsafe attribute used without unsafe".into()); }
+        if ONCE.contains(&n) && self.repeated(q, n) { self.say(q, l::unused_attributes, "unused attribute".into()); }
+        if matches!(n, "allow" | "expect" | "warn" | "deny" | "forbid") { self.level_attribute(q, at + 2, n, inner && root); }
+        if n == "repr" && g.tok(at + 2) & 63 == k::LP && g.tok(at + 3) & 63 == k::RP { self.say(q, l::unused_attributes, "unused attribute".into()); }
+        if n == "doc" { self.aliases(q); }
         if CRATE_ONLY.contains(&n) {
             if !inner { self.say(q, l::unused_attributes, format!("crate-level attribute should be an inner attribute: add an exclamation mark: `#![{n}]`")); }
             if inner && !root { self.say(q, l::unused_attributes, format!("the `#![{n}]` attribute can only be used at the crate root")); }
@@ -215,11 +222,81 @@ impl Reader<'_> {
         while g.tok(p) == k::HASH && g.tok(p + 1) & 63 == k::LB { p = close(g, p + 1) + 1; }
         while g.tok(p) & 63 == k::KW && matches!(g.tok(p) >> 6, s::PUB | s::UNSAFE | s::ASYNC) { p += 1; }
         let t = g.tok(p);
+        if n == "inline" && t == kw(s::FN) && !self.without_body(p) && !(at + 2..e).any(|q| g.name_at(q) == Some("never")) && self.has_symbol(p) {
+            return self.say(q, l::unused_attributes, "`#[inline]` is ignored on externally exported functions".into());
+        }
         let on = if t & 63 == k::MACID && t >> 6 == s::MACRO_RULES && matches!(n, "path" | "macro_use") { "macro defs" }
             else if n == "cold" && t == kw(s::STRUCT) { "structs" }
             else if n == "inline" && t == kw(s::FN) && self.without_body(p) { if self.in_trait(q) { "required trait methods" } else { "foreign functions" } }
             else { return };
         self.say(at + 1, l::unused_attributes, format!("the `{n}` attribute cannot be used on {on}"));
+    }
+    /// The attributes of one item that end before `q`, the last first: where the bracket of each opens.
+    fn before(&self, mut q: u32) -> Vec<u32> {
+        let (g, inner, mut l) = (self.g, self.g.tok(q + 1) == k::BANG, vec![]);
+        while g.tok(q - 1) & 63 == k::RB {
+            let at = open(g, q - 1);
+            let hash = at - 1 - inner as u32;
+            if g.tok(hash) != k::HASH || inner && g.tok(at - 1) != k::BANG { break; }
+            l.push(at);
+            q = hash;
+        }
+        l
+    }
+    /// Does an attribute before the one at `q` have the name `n` too?
+    fn repeated(&self, q: u32, n: &str) -> bool {
+        let g = self.g;
+        // What is behind the name in the bracket at `at`; for `used`, which has two kinds.
+        let args = |at: u32| (at + 2..close(g, at)).find_map(|q| g.name_at(q)).unwrap_or("linker");
+        let at = q + 1 + (g.tok(q + 1) == k::BANG) as u32;
+        self.before(q).into_iter().any(|a| self.named(a) == Some(n) && (n != "used" || args(a) == args(at)))
+    }
+    /// The name of the attribute whose bracket opens at `at`, also in `unsafe(..)`.
+    fn named(&self, at: u32) -> Option<&str> { let g = self.g; g.name_at(if g.tok(at + 1) == kw(s::UNSAFE) { at + 3 } else { at + 1 }) }
+    /// Does the fn at `q` have an attribute that gives it a symbol of its own?
+    fn has_symbol(&self, mut q: u32) -> bool {
+        let g = self.g;
+        while g.tok(q - 1) & 63 != k::RB { if matches!(g.tok(q - 1) & 63, k::SEMI | k::RC | k::LC | k::GAP | k::EOF) { return false; } q -= 1; }
+        self.before(q).into_iter().any(|a| match self.named(a) {
+            Some("no_mangle" | "export_name") => true,
+            Some("linkage") => g.tok(a + 3) & 63 == k::STR && g.lit_str(a + 3).trim_matches('"') == "external",
+            _ => false,
+        })
+    }
+    /// `#[allow(..)]` at `q`, with its list at `list`; `krate`: it is one of the whole crate.
+    fn level_attribute(&mut self, q: u32, list: u32, n: &str, krate: bool) {
+        let g = self.g;
+        if g.tok(list) & 63 != k::LP { return; }
+        let end = close(g, list);
+        if list + 1 == end || g.name_at(list + 1) == Some("reason") && g.tok(list + 2) == k::EQ { return self.say(q, l::unused_attributes, "unused attribute".into()); }
+        if krate { return; }
+        let of_crate = |q: &u32| matches!(g.name_at(*q), Some("non_ascii_idents" | "uncommon_codepoints" | "confusable_idents" | "mixed_script_confusables")) && matches!(g.tok(*q - 1) & 63, k::LP | k::COMMA);
+        if let Some(p) = (list + 1..end).find(of_crate) { self.say(p, l::unused_attributes, format!("{n}({}) is ignored unless specified at crate level", g.name(g.tok(p) >> 6))); }
+    }
+    /// Does `#[doc(alias = "x")]` at `q` say what it or one before it has said?
+    fn aliases(&mut self, q: u32) {
+        let at = q + 1 + (self.g.tok(q + 1) == k::BANG) as u32;
+        let mine = self.aliases_in(at);
+        if mine.is_empty() { return; }
+        let mut seen: Vec<u32> = self.before(q).into_iter().filter(|a| self.named(*a) == Some("doc")).flat_map(|a| self.aliases_in(a)).map(|p| self.g.tok(p)).collect();
+        for p in mine {
+            if seen.contains(&self.g.tok(p)) { self.say(p, l::unused_attributes, "doc alias is duplicated".into()); }
+            seen.push(self.g.tok(p));
+        }
+    }
+    /// The texts of `alias = ".."` and `alias("..", "..")` in the bracket at `at`.
+    fn aliases_in(&self, at: u32) -> Vec<u32> {
+        let g = self.g;
+        let (mut q, end, mut l) = (at + 3, close(g, at), vec![]);
+        while q + 2 < end {
+            if g.name_at(q) == Some("alias") {
+                let z = if g.tok(q + 1) & 63 == k::LP { close(g, q + 1) } else { q + 3 };
+                l.extend((q + 2..z).filter(|p| g.tok(*p) & 63 == k::STR));
+                q = z;
+            }
+            q += 1;
+        }
+        l
     }
     fn without_body(&self, mut q: u32) -> bool {
         while !matches!(self.g.tok(q) & 63, k::SEMI | k::LC | k::EOF) { q = if matches!(self.g.tok(q) & 63, k::LP | k::LB) { close(self.g, q) } else { q } + 1; }

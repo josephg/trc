@@ -29,11 +29,15 @@ struct Scan<'a> {
     /// The names in what macros have made. Where these belong is not looked at.
     made: HashSet<u32>,
     modules: HashSet<u32>,
+    /// By the place of the name of a method: the names of the traits that gave it, `NONE` for the type itself.
+    methods: HashMap<u32, HashSet<u32>>,
 }
 
 /// The first place in each `use`, and the message.
-pub fn unused(g: &G) -> Vec<(u32, String)> {
-    let s = scan(g);
+/// `methods`: where methods are named, and the traits they were found in.
+pub fn unused(g: &G, methods: &[(u32, u32)]) -> Vec<(u32, String)> {
+    let mut s = scan(g);
+    for (q, t) in methods { s.methods.entry(*q).or_default().insert(if *t == NONE { NONE } else { g.traits[*t as usize].name }); }
     s.imports.iter().filter_map(|i| s.report(i)).chain(nothing(g)).chain(s.idle_macros()).collect()
 }
 /// Each `use m::*` of a module that has nothing to be seen from there.
@@ -80,7 +84,7 @@ pub fn crates(g: &G) -> Vec<(u32, String)> {
     found
 }
 fn scan(g: &G) -> Scan<'_> {
-    let mut s = Scan { g, imports: vec![], crates: vec![], first: HashMap::new(), other: HashMap::new(), made: HashSet::new(), modules: HashSet::new() };
+    let mut s = Scan { g, imports: vec![], crates: vec![], first: HashMap::new(), other: HashMap::new(), made: HashSet::new(), modules: HashSet::new(), methods: HashMap::new() };
     let files = regions(g, false);
     for &(a, b) in &files { s.modules_of(a, b); }
     for &(a, b) in &files { s.file(a, b); }
@@ -240,6 +244,8 @@ impl Scan<'_> {
         let traits = || (0..g.traits.len()).map(|t| &g.traits[t]).filter(|t| t.name == l.old);
         // Without a name others can only use a trait.
         if i.public { return l.name != s::UNDERSCORE || traits().next().is_some(); }
+        // The `main` of a program may come from a module.
+        if g.name(l.name) == "main" { return true; }
         if l.name != s::UNDERSCORE && (self.made.contains(&l.name) || self.seen(&self.first, l.name, i)) { return true; }
         // A name of a macro and the like is not known here, so any trait of that name counts.
         traits().any(|t| self.gives(t, i))
@@ -249,10 +255,15 @@ impl Scan<'_> {
         let g = self.g;
         let fns = (t.f0..t.f0 + t.nf).map(|f| g.fns[f as usize].name);
         let consts = (t.c0..t.c0 + t.nc).map(|c| g.consts[c as usize].name);
-        fns.chain(consts).any(|n| self.made.contains(&n) || self.seen(&self.first, n, i) || self.seen(&self.other, n, i))
+        fns.chain(consts).any(|n| self.made.contains(&n) || self.seen(&self.first, n, i) || self.called(n, t.name, i))
     }
     fn seen(&self, names: &HashMap<u32, Vec<u32>>, n: u32, i: &Import) -> bool {
         names.get(&n).is_some_and(|l| l.iter().any(|q| self.within(*q, i)))
+    }
+    /// Does `n` occur where a method of the trait `of` may be meant?
+    fn called(&self, n: u32, of: u32, i: &Import) -> bool {
+        let may = |q: &u32| self.methods.get(q).is_none_or(|l| l.contains(&of));
+        self.other.get(&n).is_some_and(|l| l.iter().any(|q| may(q) && self.within(*q, i)))
     }
     /// Is the name used behind a path, as `self::name`? Then it is needed there.
     fn by_path(&self, n: u32, i: &Import) -> bool {
@@ -281,7 +292,7 @@ impl Scan<'_> {
         r
     }
     /// Was the crate given by an option, or is it always there?
-    fn by_option(&self, name: u32) -> bool { let n = self.g.name(name); n == "core" || n == "std" || self.g.crates.last().is_some_and(|c| c.externs.iter().any(|x| x.0 == n)) }
+    fn by_option(&self, name: u32) -> bool { let n = self.g.name(name); n == "core" || n == "std" && !self.g.feat(crate::mac::NOSTD) || self.g.crates.last().is_some_and(|c| c.externs.iter().any(|x| x.0 == n)) }
     /// `#[macro_use]` of an `extern crate` of whose macros none is named, or those named in it that nothing else names.
     fn idle_macros(&self) -> Vec<(u32, String)> {
         let g = self.g;

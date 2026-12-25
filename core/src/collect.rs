@@ -1626,7 +1626,7 @@ pub fn older(g: &G, x: Def) -> bool {
 }
 /// Where item `x` of another crate is: at its keyword, or at the name of a variant.
 #[cold]
-fn def_at(g: &G, x: Def) -> Option<u32> {
+pub fn def_at(g: &G, x: Def) -> Option<u32> {
     let i = di(x);
     let back = |mut q: u32, w: u32| { while q != 0 && g.tok(q) != kw(w) { q -= 1; } q };
     let q = match dk(x) {
@@ -1726,7 +1726,16 @@ pub fn fn_attr(g: &G, f: u32, name: &str) -> Option<(u32, u32)> {
 }
 /// The same for the item whose keyword is at `q`.
 #[cold]
-pub fn item_attr(g: &G, mut q: u32, name: &str) -> Option<(u32, u32)> {
+pub fn item_attr(g: &G, q: u32, name: &str) -> Option<(u32, u32)> { find_attr(g, q, |a| g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == name) }
+/// The same for a path that ends in `name`, as `::core::prelude::v1::derive`.
+pub fn item_attr_path(g: &G, q: u32, name: &str) -> Option<(u32, u32)> {
+    find_attr(g, q, |mut a| {
+        while g.tok(a) == k::PATH || g.tok(a + 1) == k::PATH { a += 1; }
+        g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == name
+    })
+}
+/// The attribute of the item at `q` for whose first token `is` holds, and its end.
+fn find_attr(g: &G, mut q: u32, is: impl Fn(u32) -> bool) -> Option<(u32, u32)> {
     let head = |t: u32| t & 63 == k::STR || t & 63 == k::KW && matches!(t >> 6, s::EXTERN | s::UNSAFE | s::CONST | s::ASYNC | s::PUB);
     loop {
         if head(g.tok(q - 1)) { q -= 1; continue; }
@@ -1741,7 +1750,7 @@ pub fn item_attr(g: &G, mut q: u32, name: &str) -> Option<(u32, u32)> {
         let (end, mut d) = (q - 1, 0);
         loop { q -= 1; match g.tok(q) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } if d == 0 { break; } }
         if g.tok(q - 1) != k::HASH { return None; }
-        if g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == name { return Some((q + 1, end)); }
+        if is(q + 1) { return Some((q + 1, end)); }
         q -= 1;
     }
     None
