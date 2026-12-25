@@ -1207,4 +1207,31 @@ mod m294 {
 pub trait A { type I: Clone + 'static; }
 impl<T> A for Vec<T> { type I = fn(&u8) -> Box<dyn Fn(u8)>; }
 }
+mod m295 {
+pub trait Foo<'t> {
+fn foo(&'t self) -> &'t isize; }
+fn any<F: for<'t> Foo<'t>>(f: &F) {}
+fn some<F: for<'x> Foo<'x>>(f: &F) { any(f); }
+}
+mod m296 {
+pub trait Foo<'t> {} pub trait Bar<'c>: for<'t> Foo<'t> {}
+fn any<F: for<'t> Foo<'t>>(f: &F) {}
+fn some<'x, F: Bar<'x>>(f: &F) { any(f); }
+}
+mod m297 {
+pub trait Foo<'t> {}
+impl<'a, T> Foo<'a> for T {}
+fn any<F: for<'t> Foo<'t>>(f: &F) {}
+fn some<F>(f: &F) { any(f); }
+}
+mod m298 {
+pub trait Foo<'t> {}
+fn any<F>(f: &F) where for<'t> F: Foo<'t> {}
+fn some<F>(f: &F) where for<'t> F: Foo<'t> { any(f); }
+}
+mod m299 {
+pub trait Foo<'t> {}
+fn any<F>(f: F) where for<'t> &'t F: Foo<'t> {}
+fn some<F>(f: F) where for<'t> &'t F: Foo<'t> { any(f); }
+}
 fn main() {}
