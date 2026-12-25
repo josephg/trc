@@ -118,6 +118,8 @@ const VECS: &[(&str, u32, u32, u32)] = &[("movaps", 0, 0x28, 4), ("movups", 0, 0
     ("addsd", 0xf2, 0x58, 3), ("addss", 0xf3, 0x58, 2), ("subsd", 0xf2, 0x5c, 3), ("subss", 0xf3, 0x5c, 2), ("mulsd", 0xf2, 0x59, 3), ("mulss", 0xf3, 0x59, 2), ("divsd", 0xf2, 0x5e, 3), ("divss", 0xf3, 0x5e, 2), ("ucomisd", 0x66, 0x2e, 3), ("ucomiss", 0, 0x2e, 2), ("cvtss2sd", 0xf3, 0x5a, 2), ("cvtsd2ss", 0xf2, 0x5a, 3), ("cvtps2pd", 0, 0x5a, 3), ("cvtpd2ps", 0x66, 0x5a, 4),
     ("addps", 0, 0x58, 4), ("addpd", 0x66, 0x58, 4), ("mulps", 0, 0x59, 4), ("mulpd", 0x66, 0x59, 4), ("xorps", 0, 0x57, 4), ("xorpd", 0x66, 0x57, 4), ("andps", 0, 0x54, 4), ("andpd", 0x66, 0x54, 4), ("orps", 0, 0x56, 4), ("pxor", 0x66, 0xef, 4), ("pand", 0x66, 0xdb, 4), ("por", 0x66, 0xeb, 4), ("pandn", 0x66, 0xdf, 4), ("paddb", 0x66, 0xfc, 4), ("paddw", 0x66, 0xfd, 4), ("paddd", 0x66, 0xfe, 4), ("paddq", 0x66, 0xd4, 4),
     ("psubb", 0x66, 0xf8, 4), ("psubd", 0x66, 0xfa, 4), ("psubq", 0x66, 0xfb, 4), ("pcmpeqb", 0x66, 0x74, 4), ("pcmpeqw", 0x66, 0x75, 4), ("pcmpeqd", 0x66, 0x76, 4), ("pcmpgtb", 0x66, 0x64, 4), ("pminub", 0x66, 0xda, 4), ("pmaxub", 0x66, 0xde, 4), ("punpcklqdq", 0x66, 0x6c, 4), ("punpckhqdq", 0x66, 0x6d, 4), ("pshufb", 0x66, 0x3800, 4), ("aesenc", 0x66, 0x38dc, 4), ("aesenclast", 0x66, 0x38dd, 4), ("aesdec", 0x66, 0x38de, 4), ("aesdeclast", 0x66, 0x38df, 4), ("aesimc", 0x66, 0x38db, 4), ("ptest", 0x66, 0x3817, 4)];
+/// Opcode and, in the place of a register, which one it is.
+const SHIFTS: [(&str, u32, u32); 10] = [("psrlw", 0x71, 2), ("psraw", 0x71, 4), ("psllw", 0x71, 6), ("psrld", 0x72, 2), ("psrad", 0x72, 4), ("pslld", 0x72, 6), ("psrlq", 0x73, 2), ("psrldq", 0x73, 3), ("psllq", 0x73, 6), ("pslldq", 0x73, 7)];
 
 pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, String>) -> Result<Vec<u8>, String> {
     // What stands before an instruction may stand before its name.
@@ -184,6 +186,18 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
     if let Some((op, pre)) = [("bsf", 0x0fbc, 0), ("bsr", 0x0fbd, 0), ("tzcnt", 0x0fbc, 0xf3), ("lzcnt", 0x0fbd, 0xf3), ("popcnt", 0x0fb8, 0xf3)].iter().find(|x| x.0 == n).map(|x| (x.1, x.2)) {
         return match &o[..] { [a @ R(r, z @ 1.., _), b @ (R(..) | A(_))] if same(a, b) => { let mut o = if *z == 1 { vec![0x66] } else { vec![] }; o.extend(put(E { pre, w: *z == 3, op }, *r, b, false, 0, to)?); Ok(o) } _ => Err(bad()) };
     }
+    // Shifts of vectors by a constant or by what is in another one.
+    if let Some(&(name, op, k)) = SHIFTS.iter().find(|x| x.0 == n.strip_prefix('v').unwrap_or(n)) {
+        let by = 0xd0 + 8 * (k - 2) + op % 16;
+        let count = |m: &O| !name.ends_with("dq") && matches!(m, X(_, 4) | A(_)) && !matches!(m, A(m) if m.z.is_some_and(|z| z != 4));
+        return match &o[..] {
+            [a @ X(_, 4), I(v @ 0..256)] if name == n => Ok(imm(put(E { pre: 0x66, w: false, op: 0x0f00 | op }, k, a, false, 1, to)?, *v, 0)),
+            [X(r, 4), m] if name == n && count(m) => put(E { pre: 0x66, w: false, op: 0x0f00 | by }, *r, m, false, 0, to),
+            [X(d, y), a @ X(_, z), I(v @ 0..256)] if name != n && y == z => Ok(imm(vexed(0x66, op, false, k, *d, a, *y, 1, to)?, *v, 0)),
+            [X(d, y), X(a, z), m] if name != n && y == z && count(m) => vexed(0x66, by, false, *d, *a, m, *y, 0, to),
+            _ => Err(bad()),
+        };
+    }
     // Vectors, also with a `v`: then there may be one register more.
     if let Some(v) = n.strip_prefix('v').filter(|n| n.starts_with("mov") || VECS.iter().any(|x| x.0 == *n)).or(Some(n)) {
         let vex = v.len() != n.len();
@@ -226,7 +240,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
         };
     }
     let vec = |pre: u32, w: bool, op: u32, r: u32, m: &O, tail: u32| put(E { pre, w, op }, r, m, false, tail, to);
-    if let [A(a), b] | [b, A(a)] = &o[..] { if matches!(b, X(..)) && a.z.is_some_and(|z| z != match n { "movd" | "movss" => 2, "movq" | "movsd" => 3, _ => z }) { return Err(bad()); } }
+    if let [A(a), b] | [b, A(a)] = &o[..] { if matches!(b, X(..)) && a.z.is_some_and(|z| z != match n { "movd" | "vmovd" | "movss" => 2, "movq" | "vmovq" | "movsd" => 3, _ => z }) { return Err(bad()); } }
     match (n, &o[..]) {
         ("mov", [a, I(v)]) if matches!(a, R(..)) => {
             let R(r, z, _) = *a else { return Err(bad()) };
@@ -294,6 +308,9 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
         ("movd", [X(r, 4), b @ (R(_, 2, _) | A(_))]) => vec(0x66, false, 0x0f6e, *r, b, 0), ("movd", [a @ (R(_, 2, _) | A(_)), X(r, 4)]) => vec(0x66, false, 0x0f7e, *r, a, 0),
         ("movq", [X(r, 4), b @ R(_, 3, _)]) => vec(0x66, true, 0x0f6e, *r, b, 0), ("movq", [a @ R(_, 3, _), X(r, 4)]) => vec(0x66, true, 0x0f7e, *r, a, 0),
         ("movq", [X(r, 4), b @ (X(_, 4) | A(_))]) => vec(0xf3, false, 0x0f7e, *r, b, 0), ("movq", [a @ A(_), X(r, 4)]) => vec(0x66, false, 0x0fd6, *r, a, 0),
+        ("vmovd", [X(r, 4), b @ (R(_, 2, _) | A(_))]) => vexed(0x66, 0x6e, false, *r, 0, b, 4, 0, to), ("vmovd", [a @ (R(_, 2, _) | A(_)), X(r, 4)]) => vexed(0x66, 0x7e, false, *r, 0, a, 4, 0, to),
+        ("vmovq", [X(r, 4), b @ R(_, 3, _)]) => vexed(0x66, 0x6e, true, *r, 0, b, 4, 0, to), ("vmovq", [a @ R(_, 3, _), X(r, 4)]) => vexed(0x66, 0x7e, true, *r, 0, a, 4, 0, to),
+        ("vmovq", [X(r, 4), b @ (X(_, 4) | A(_))]) => vexed(0xf3, 0x7e, false, *r, 0, b, 4, 0, to), ("vmovq", [a @ A(_), X(r, 4)]) => vexed(0x66, 0xd6, false, *r, 0, a, 4, 0, to),
         ("movntss" | "movntsd", [a @ A(m), X(r, 4)]) if m.z.is_none_or(|z| z == if n == "movntss" { 2 } else { 3 }) => vec(if n == "movntss" { 0xf3 } else { 0xf2 }, false, 0x0f2b, *r, a, 0),
         ("movnti", [a @ A(m), R(r, z @ 2.., _)]) if m.z.is_none_or(|k| k == *z) => put(E { pre: 0, w: *z == 3, op: 0x0fc3 }, *r, a, false, 0, to),
         ("movss" | "movsd", [X(r, 4), b @ (X(_, 4) | A(_))]) => vec(if n == "movss" { 0xf3 } else { 0xf2 }, false, 0x0f10, *r, b, 0), ("movss" | "movsd", [a @ A(_), X(r, 4)]) => vec(if n == "movss" { 0xf3 } else { 0xf2 }, false, 0x0f11, *r, a, 0),

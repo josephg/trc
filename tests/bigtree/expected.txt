@@ -1,0 +1,28 @@
+ INFO bigtree: begins answer=42
+Point { x: 3, y: Some(1.5), name: "a" } {"b":2}
+x = 3; y = 1.5; n = "a"; 
+<Point><x>3</x><y>1.5</y><n>a</n></Point>
+5 ["one", "two"]
+no number here / invalid digit found in string
+f 1
+[8, 172, 2, 18, 1, 98]
+home of me
+https://example.org/b?q=1
+2024-02-29 00000000-0000-0000-0000-000000000000
+60
+0.3
+Header { kind: 1, length: [2, 3] }
+[1, 0, 0, 0, 2, 0, 0, 0]
+Red,blue-ish
+5
+[Number, Plus, Number]
+332833500
+{"b": 0, "a": 1}
+one
+7
+4
+true
+IBM: 20
+1 true
+true
+2

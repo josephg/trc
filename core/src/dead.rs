@@ -463,6 +463,8 @@ impl Scan<'_> {
     /// The next field of a tuple struct or variant.
     fn place(&mut self, q: u32, of: u32, _end: u32) -> u32 {
         let g = self.g;
+        // The end of a tuple with a comma before it, `S((u8,),)`, is no place.
+        if matches!(g.tok(q) & 63, k::RP | k::RB) { return q + 1; }
         let first = self.group().end;
         let from = open(g, first);
         if q != from + 1 && g.tok(q - 1) != k::COMMA && g.tok(q - 1) & 63 != k::RB { if g.tok(q) & 63 == k::IDENT { self.name(g.tok(q) >> 6, q); } return q + 1; }

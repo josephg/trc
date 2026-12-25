@@ -890,8 +890,7 @@ impl Fx<'_> {
         }
         if g.is_c(u) {
             // Its arguments and result are as C has them.
-            let (ptr, m) = match g.tys[u as usize] { Tk::FnPtr(l, _) => (true, g.ptr_sig(l).2 as usize), Tk::FnDef(f, _) => (false, g.fn_marks(&g.fns[f as usize])), _ => unreachable!() };
-            if g.win_abi(m) { fail(0, format!("unsupported: a call of an {}fn", abi_text(m as u8))); }
+            let ptr = matches!(g.tys[u as usize], Tk::FnPtr(..));
             if ptr { let e = self.rv(at); self.push_arg(e); }
             self.pass_args(&l[1..], &pls[1..]);
             self.fat_args(&l[1..], base + ptr as usize, false);

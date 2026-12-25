@@ -1025,7 +1025,7 @@ impl Wasm {
         let (mut c, mut one) = (self.csig.take(), None);
         if let (true, Some(c)) = (virt.is_some(), &mut c) { c.0[0] = t::USIZE; ops[0].load = if target & AGGR != 0 { g.pk } else { ops[0].load }; }
         if let Some(c) = &mut c { if c.2 != NONE { self.c_rest(g, b, c, &mut ops); } }
-        if let Some((ps, r, _)) = &c {
+        if let Some((ps, r, ..)) = &c {
             let cs = classify(g, ps, *r);
             // Aggregates are at addresses already, of copies that nobody else uses.
             let mut j = 0;
@@ -1070,7 +1070,7 @@ impl Wasm {
     }
     /// Puts the arguments behind the parameters of a variadic fn into memory, at the last operand, which is what the fn gets.
     #[cold]
-    fn c_rest(&mut self, g: &G, b: &Ir, (ps, _, fixed): &mut crate::cabi::CFn, ops: &mut Vec<Opd>) {
+    fn c_rest(&mut self, g: &G, b: &Ir, (ps, _, fixed, _): &mut crate::cabi::CFn, ops: &mut Vec<Opd>) {
         let buf = ops.pop().unwrap();
         let mut at = 0;
         let l: Vec<(u8, i32)> = ps.drain(*fixed as usize..).map(|t| { let k = self.kt(g, t); let z = 1 << (k & 3); at = (at + z - 1) & -z; at += z; (k, at - z) }).collect();

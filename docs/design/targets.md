@@ -181,7 +181,10 @@ Destructors are the affair of std: `__cxa_thread_atexit_impl`, `_tlv_atexit`, on
 - What has no size is not passed. Without floats an aggregate of up to 16 bytes is INTEGER; `leaves` walks its scalars, which is where SSE classes and HFAs will come from.
 - `extern "C" fn` can be defined (also generic, with any types of the subset), named as a type, and used as a value; extern fns too. The type is a `FnPtr` with a marker after the result. As in rustc, C fns do not have the `Fn` traits.
 - Calls whose parameters are at most 6 scalars and whose result is one stay ordinary calls, so output for existing programs is the same.
-- Rejected ("unsupported"): fat pointers in such signatures (rustc warns), ABIs other than "C", "system" and "C-unwind", pointers to variadic fns.
+- `extern "win64"` and `"efiapi"` on x86-64 (`Func::win`, `classify_win`): each argument has a place, what has no size too; rcx, rdx, r8, r9 or xmm0 to xmm3 for the first four, then the stack behind 32 bytes that belong to the callee. 1, 2, 4 or 8 bytes go as an
+  integer, all else as the address of a copy; `i128` comes back in xmm0. Behind `...` floats are in both sorts of registers. `place` puts arguments where System V has them, and at most four moves (`Cg::then`) bring them to their registers. Our own such fns save
+  rdi, rsi and xmm6 to xmm15 (`win_regs`), always, as nearly all fns make calls. `tools/abifuzz.py --win` compares with gcc's `ms_abi`. Definitions with `...` are only for `"C"` (or naked), as in rustc. `"sysv64"` is C's.
+- ABIs that the target does not have are rejected with rustc's words (`G::no_abi`); those behind a feature are "unsupported".
 - Variadic arguments: macOS puts all of them on the stack, in 8 bytes each; x86-64 passes them like others and says in `al` how many vector registers are used; wasm gets the address of a buffer that holds them, each aligned to its size.
 - Definitions, `unsafe extern "C" fn f(n: i32, mut ap: ...)`, with the real library: the prologue (`cabi::c_params`) puts into a hidden last parameter, marked `REST`, where the arguments on the stack begin,
   and on x86-64 how much of the registers is taken and all argument registers; `Fx::rest_param` makes the `VaList` of it. `next_arg` is `intrinsics_::va_arg`, in Rust. In constants the caller puts them into memory, 16 bytes each (`ceval::variadic`).

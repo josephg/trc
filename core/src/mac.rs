@@ -2140,8 +2140,9 @@ pub fn in_prelude(q: u32) -> bool { (X0 - PTOKS as u32..X0).contains(&q) }
 // The word where `G::around` was last.
 thread_local! { static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl G {
-    /// The macro `sym` that module `m` has without a `use`: of the prelude or built in.
+    /// The macro `sym` that module `m` has without a `use`: by `#[macro_use] extern crate`, of the prelude or built in.
     fn global_mac(&self, m: u32, sym: u32) -> Def {
+        if *self.mac.uses { let x = self.names.get(*self.root, EXT | MACSYM | sym).ty; if x != 0 { return x; } }
         let p = self.prel_in(m);
         let x = if p != 0 && p != NONE { self.lookup(p, MACSYM | sym, 0) } else { 0 };
         if x != 0 { x } else { self.names.get(CORE, MACSYM | sym).ty }
@@ -2723,8 +2724,8 @@ fn imports_of(g: &G, prel: bool) -> bool {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
             new = x != 0;
             if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok }).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
-            // One that every module has.
-            if x == 0 && prel && g.root15(im.module).is_none() && macs.paths.raw_get(sym) != 0 && !g.in_core(im.module) && !g.bare(im.module) && g.lexical(im.module, MACSYM | sym, 0) == 0 { x = g.global_mac(im.module, sym); if x != 0 { (v, new) = (0, true); } }
+            // One that a block sees, and one that every module has.
+            if x == 0 && prel && g.root15(im.module).is_none() && (*macs.uses || macs.paths.raw_get(sym) != 0) && !g.in_core(im.module) && !g.bare(im.module) { x = g.lexical(im.module, MACSYM | sym, 0); if x == 0 { x = g.global_mac(im.module, sym); } else if !g.modules[im.module as usize].block { x = 0; } if x != 0 { (v, new) = (0, true); } }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
