@@ -1,9 +1,17 @@
-//! `const { .. }` in a body: read with it, since their types are inferred together, but into a `Body` of its own, which the evaluator runs.
+//! `const { .. }` in a body: read with it, since their types are inferred together, but into a `Body` of its own, which
+//! the evaluator runs.
 use super::*;
 
-pub struct IConst { pub c: u32, pub ty: Ty, pub tok: u32, pub body: Body, /// Nothing gets there: it need not have a value.
-    pub off: bool, /// See `Fx::cmut`.
-    pub cmut: bool }
+pub struct IConst {
+    pub c: u32,
+    pub ty: Ty,
+    pub tok: u32,
+    pub body: Body,
+    /// Nothing gets there: it need not have a value.
+    pub off: bool,
+    /// See `Fx::cmut`.
+    pub cmut: bool,
+}
 
 impl Fx<'_> {
     /// The cursor is at `const`.
@@ -13,37 +21,126 @@ impl Fx<'_> {
         let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
         let e = self.apart(want, false);
         // What its value borrows is there for ever, as that of a constant.
-        if self.tl_on { self.tl.lasting(longer, from); }
-        if let L(..) = e.v() { self.const_use(e, 3) } else { e }
+        if self.tl_on {
+            self.tl.lasting(longer, from);
+        }
+        if let L(..) = e.v() {
+            self.const_use(e, 3)
+        } else {
+            e
+        }
     }
-    /// `&expr`, the cursor at `expr`, where that is constant: rustc makes it a static of its own, so that the reference lives on.
+    /// `&expr`, the cursor at `expr`, where that is constant: rustc makes it a static of its own, so that the reference
+    /// lives on.
     #[inline(never)]
     pub(super) fn promoted(&mut self, want: Ty) -> E {
         self.bhd = 1;
-        let e = if !self.whole && matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE) && !matches!(self.peek(1), k::DOT | k::LB) { self.unary::<false>(want, ND) } else { self.apart(want, true) };
-        if std::mem::replace(&mut self.bhd, 0) == 2 { self.unsure = false; let e = self.pre(e); let e = self.deref(e); self.bhd = 2; return e; }
-        if std::mem::take(&mut self.unsure) && matches!(e.v(), L(..)) && !self.settled(e.ty()) { return self.temp(e); }
-        if self.wide(e.ty()) && matches!(e.v(), M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: true, own: NONE, var: false, val: true }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
+        let e = if !self.whole
+            && matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE)
+            && !matches!(self.peek(1), k::DOT | k::LB)
+        {
+            self.unary::<false>(want, ND)
+        } else {
+            self.apart(want, true)
+        };
+        if std::mem::replace(&mut self.bhd, 0) == 2 {
+            self.unsure = false;
+            let e = self.pre(e);
+            let e = self.deref(e);
+            self.bhd = 2;
+            return e;
+        }
+        if std::mem::take(&mut self.unsure) && matches!(e.v(), L(..)) && !self.settled(e.ty()) {
+            return self.temp(e);
+        }
+        if self.wide(e.ty()) && matches!(e.v(), M(..)) {
+            let h = self.halves(e);
+            if let Some(v) = self.wval(h) {
+                let o = self.g.obj(Obj {
+                    unset: vec![],
+                    bytes: v.to_le_bytes().to_vec(),
+                    relocs: vec![],
+                    align: 16,
+                    cst: true,
+                    own: NONE,
+                    var: false,
+                    val: true,
+                });
+                return E::new(e.ty(), L(mk(OBJ, o), 0));
+            }
+        }
         // Eight bytes do for any size it may turn out to have.
-        if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false, val: true }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
+        if let S(r) = e.v() {
+            if let Some(v) = self.b.cval(r) {
+                let o = self.g.obj(Obj {
+                    unset: vec![],
+                    bytes: v.to_le_bytes().to_vec(),
+                    relocs: vec![],
+                    align: 8,
+                    cst: true,
+                    own: NONE,
+                    var: false,
+                    val: true,
+                });
+                return E::new(e.ty(), L(mk(OBJ, o), 0));
+            }
+        }
         e
     }
     /// The same for `&&expr`, the cursor at the `&&`.
-    pub(super) fn promoted2(&mut self, want: Ty) -> E { let want = if want != NONE && !self.is_var(want) && mods(self.sh(want)) != 0 { want } else { NONE }; let e = self.apart(want, true); if let L(..) = e.v() { self.pre(e) } else { e } }
+    pub(super) fn promoted2(&mut self, want: Ty) -> E {
+        let want = if want != NONE && !self.is_var(want) && mods(self.sh(want)) != 0 {
+            want
+        } else {
+            NONE
+        };
+        let e = self.apart(want, true);
+        if let L(..) = e.v() {
+            self.pre(e)
+        } else {
+            e
+        }
+    }
     /// Is there a `ref`, and no `ref mut`, in the pattern `a..b`?
-    pub(super) fn refs(&self, a: u32, b: u32) -> bool { let g = self.g; let mut r = false; for q in a..b { if g.tok(q) == kw(s::REF) { if g.tok(q + 1) == kw(s::MUT) { return false; } r = true; } } r }
-    /// The primary at the cursor, the last bracket of which is at `q`, if it is constant and a method is called on it, or something taken by `[..]` out of it:
-    /// what borrows it then may live on, as in `[1, 2].iter()`.
+    pub(super) fn refs(&self, a: u32, b: u32) -> bool {
+        let g = self.g;
+        let mut r = false;
+        for q in a..b {
+            if g.tok(q) == kw(s::REF) {
+                if g.tok(q + 1) == kw(s::MUT) {
+                    return false;
+                }
+                r = true;
+            }
+        }
+        r
+    }
+    /// The primary at the cursor, the last bracket of which is at `q`, if it is constant and a method is called on it,
+    /// or something taken by `[..]` out of it: what borrows it then may live on, as in `[1, 2].iter()`.
     #[inline]
     pub(super) fn borrowed(&mut self, q: u32) -> Option<E> {
         let g = self.g;
         // Most have a variable in them. What is behind them is far away.
         let t = g.tok(q + 1);
-        if t & 63 == k::IDENT && self.scope.get((t >> 6) as usize).is_some_and(|v| *v != 0) && g.tok(q + 2) != k::PATH || t == kw(s::SELF) && g.tok(q + 2) != k::PATH || self.cmode { return None; }
+        if t & 63 == k::IDENT && self.scope.get((t >> 6) as usize).is_some_and(|v| *v != 0) && g.tok(q + 2) != k::PATH
+            || t == kw(s::SELF) && g.tok(q + 2) != k::PATH
+            || self.cmode
+        {
+            return None;
+        }
         let e = q + (g.tok(q) >> 6) + 1;
         // What is written to is no constant.
-        if g.tok(e) & 63 == k::LB && g.tok(e + (g.tok(e) >> 6) + 1).wrapping_sub(k::EQ) <= k::OREQ - k::EQ { return None; }
-        if matches!(g.tok(e) & 63, k::DOT | k::LB) && (g.tok(e) & 63 != k::DOT || matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT)) && self.mutp != self.p { self.held_prim() } else { None }
+        if g.tok(e) & 63 == k::LB && g.tok(e + (g.tok(e) >> 6) + 1).wrapping_sub(k::EQ) <= k::OREQ - k::EQ {
+            return None;
+        }
+        if matches!(g.tok(e) & 63, k::DOT | k::LB)
+            && (g.tok(e) & 63 != k::DOT || matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT))
+            && self.mutp != self.p
+        {
+            self.held_prim()
+        } else {
+            None
+        }
     }
     #[cold]
     #[inline(never)]
@@ -63,9 +160,35 @@ impl Fx<'_> {
         let (n, m, own) = (self.targs.len(), self.tq.len(), self.pty);
         // What the path asked of types is asked again if it is read again.
         let mut asked = vec![];
-        if !self.pending.is_empty() { self.pending.retain(|o| { let own = o.tk >= tk && o.tk < q; if own { asked.push(*o); } !own }); }
-        let r = if call { self.borrowed(q) } else if self.cmode || self.mutp == tk { None } else { self.held_prim() };
-        if r.is_none() { if self.targs.len() != n || self.tq.len() != m { self.targs.clear(); self.tq.clear(); if let P::Def(a, b) = self.path() { *d = (a, b); } } else { self.pty = own; self.pending.append(&mut asked); } self.p = q; }
+        if !self.pending.is_empty() {
+            self.pending.retain(|o| {
+                let own = o.tk >= tk && o.tk < q;
+                if own {
+                    asked.push(*o);
+                }
+                !own
+            });
+        }
+        let r = if call {
+            self.borrowed(q)
+        } else if self.cmode || self.mutp == tk {
+            None
+        } else {
+            self.held_prim()
+        };
+        if r.is_none() {
+            if self.targs.len() != n || self.tq.len() != m {
+                self.targs.clear();
+                self.tq.clear();
+                if let P::Def(a, b) = self.path() {
+                    *d = (a, b);
+                }
+            } else {
+                self.pty = own;
+                self.pending.append(&mut asked);
+            }
+            self.p = q;
+        }
         r
     }
     #[inline]
@@ -79,30 +202,68 @@ impl Fx<'_> {
     }
     /// A scrutinee that is constant and ends at the token `t`, if the patterns have a `ref`.
     pub(super) fn held_all(&mut self, t: u32) -> Option<E> {
-        if self.cmode || !matches!(self.t() & 63, k::INT..=k::BSTR | k::LP | k::LB | k::IDENT | k::LT | k::NTO | k::MACID | k::LC | k::MINUS | k::BANG | k::KW | k::PATH | k::SHL) || self.t() & 63 == k::IDENT && self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH { return None; }
+        if self.cmode
+            || !matches!(
+                self.t() & 63,
+                k::INT
+                    ..=k::BSTR
+                        | k::LP
+                        | k::LB
+                        | k::IDENT
+                        | k::LT
+                        | k::NTO
+                        | k::MACID
+                        | k::LC
+                        | k::MINUS
+                        | k::BANG
+                        | k::KW
+                        | k::PATH
+                        | k::SHL
+            )
+            || self.t() & 63 == k::IDENT
+                && self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0)
+                && self.peek(1) != k::PATH
+        {
+            return None;
+        }
         let p = self.p;
         let ends = |s: &Self, q: &u32| s.g.tok(*q) & 63 == t || t == k::SEMI && s.g.tok(*q) == kw(s::ELSE);
         self.unsure = false;
         let one = self.ahead(|s| s.prom_unary(p));
-        let end = match one { Some(q) if !ends(self, &q) => self.ahead(|s| s.prom_expr(p)), _ => one };
+        let end = match one {
+            Some(q) if !ends(self, &q) => self.ahead(|s| s.prom_expr(p)),
+            _ => one,
+        };
         self.p = p;
         let q = end.filter(|q| ends(self, q))?;
         if t == k::LC && self.g.tok(p - 1) == kw(s::MATCH) {
-            if !self.refs(q + 1, q + (self.g.tok(q) >> 6)) { return None; }
+            if !self.refs(q + 1, q + (self.g.tok(q) >> 6)) {
+                return None;
+            }
         }
         self.whole = end != one;
         self.hold(NONE)
     }
     /// `&K[0]` and `&K.x`, where the constant `K` is a pointer, are in what that points to, say a static, and no copy.
     pub(super) fn behind(&mut self, e: E) -> E {
-        if std::mem::replace(&mut self.bhd, 0) != 1 { return e; }
+        if std::mem::replace(&mut self.bhd, 0) != 1 {
+            return e;
+        }
         // One without a size can only be borrowed.
-        if self.unsized_(e.ty()) { self.bhd = 2; let v = self.addr_of(e); return E::new(self.ptr_to(self.sh(e.ty()), REF), v); }
+        if self.unsized_(e.ty()) {
+            self.bhd = 2;
+            let v = self.addr_of(e);
+            return E::new(self.ptr_to(self.sh(e.ty()), REF), v);
+        }
         let L(p, o) = e.v() else { return e };
         let mut q = p;
-        while rk(q) == TMP && matches!(self.b.insts[ri(q)].op, op::ELEM | op::FIELD | op::PADD) { q = self.b.insts[ri(q)].a; }
+        while rk(q) == TMP && matches!(self.b.insts[ri(q)].op, op::ELEM | op::FIELD | op::PADD) {
+            q = self.b.insts[ri(q)].a;
+        }
         // `&b"ab"[0]`: in the text.
-        if rk(q) != OBJ && (rk(q) != TMP || self.b.insts[ri(q)].op != op::LOAD) { return e; }
+        if rk(q) != OBJ && (rk(q) != TMP || self.b.insts[ri(q)].op != op::LOAD) {
+            return e;
+        }
         self.bhd = 2;
         E::new(self.ptr_to(self.sh(e.ty()), REF), S(self.addr(p, o)))
     }
@@ -115,33 +276,102 @@ impl Fx<'_> {
     }
     fn settled(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        if t & LOCAL == 0 { return !self.nd(t) && !self.g.cells(t); }
-        if mods(t) != 0 { return true; }
-        match self.lk(t) { Lt::IntVar | Lt::FloatVar => true, Lt::Array(e, _) => self.settled(e), Lt::Tuple(a, n) => !self.nd(t) && (a..a + n).all(|i| self.settled(self.telem(t, i, 0))),
+        if t & LOCAL == 0 {
+            return !self.nd(t) && !self.g.cells(t);
+        }
+        if mods(t) != 0 {
+            return true;
+        }
+        match self.lk(t) {
+            Lt::IntVar | Lt::FloatVar => true,
+            Lt::Array(e, _) => self.settled(e),
+            Lt::Tuple(a, n) => !self.nd(t) && (a..a + n).all(|i| self.settled(self.telem(t, i, 0))),
             // Its own cells are those it has with any arguments.
-            Lt::App(d, a, n) => !self.nd(t) && (a..a + n).all(|i| self.settled(self.telem(t, i, 0))) && { let l: Vec<Ty> = (a..a + n).map(|i| { let x = self.sh(self.telem(t, i, 0)); if x & LOCAL != 0 { t::I32 } else { x } }).collect(); !self.g.cells(self.g.intern_app(d, &l)) },
-            _ => false }
+            Lt::App(d, a, n) => {
+                !self.nd(t) && (a..a + n).all(|i| self.settled(self.telem(t, i, 0))) && {
+                    let l: Vec<Ty> = (a..a + n)
+                        .map(|i| {
+                            let x = self.sh(self.telem(t, i, 0));
+                            if x & LOCAL != 0 {
+                                t::I32
+                            } else {
+                                x
+                            }
+                        })
+                        .collect();
+                    !self.g.cells(self.g.intern_app(d, &l))
+                }
+            }
+            _ => false,
+        }
     }
     /// A constant number that is borrowed gets an address.
     #[inline]
-    pub(super) fn fixed(&mut self, e: E) -> E { if let S(r) = e.v() { if matches!(rk(r), IMM | BIG) && !self.cmode && mods(self.sh(e.ty())) == 0 { return self.pinned(e, r); } } e }
+    pub(super) fn fixed(&mut self, e: E) -> E {
+        if let S(r) = e.v() {
+            if matches!(rk(r), IMM | BIG) && !self.cmode && mods(self.sh(e.ty())) == 0 {
+                return self.pinned(e, r);
+            }
+        }
+        e
+    }
     #[cold]
     #[inline(never)]
-    fn pinned(&mut self, e: E, r: Ref) -> E { let v = self.b.cval(r).unwrap(); let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false, val: true }); E::new(e.ty(), L(mk(OBJ, o), 0)) }
+    fn pinned(&mut self, e: E, r: Ref) -> E {
+        let v = self.b.cval(r).unwrap();
+        let o = self.g.obj(Obj {
+            unset: vec![],
+            bytes: v.to_le_bytes().to_vec(),
+            relocs: vec![],
+            align: 8,
+            cst: true,
+            own: NONE,
+            var: false,
+            val: true,
+        });
+        E::new(e.ty(), L(mk(OBJ, o), 0))
+    }
     /// May the operand of `&` at the cursor be promoted?
     #[inline]
     pub(super) fn promotable(&mut self) -> bool {
         match self.t() & 63 {
-            k::IDENT | k::KW if self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH => false,
-            k::INT..=k::BSTR | k::MACID | k::LP | k::LB | k::LC | k::MINUS | k::BANG | k::AND | k::ANDAND | k::IDENT | k::KW | k::LT | k::SHL | k::PATH | k::NTO => { let p = self.p; self.unsure = false; let r = self.ahead(|s| s.prom_unary(p)).is_some(); self.p = p; r }
+            k::IDENT | k::KW
+                if self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH =>
+            {
+                false
+            }
+            k::INT..=k::BSTR
+            | k::MACID
+            | k::LP
+            | k::LB
+            | k::LC
+            | k::MINUS
+            | k::BANG
+            | k::AND
+            | k::ANDAND
+            | k::IDENT
+            | k::KW
+            | k::LT
+            | k::SHL
+            | k::PATH
+            | k::NTO => {
+                let p = self.p;
+                self.unsure = false;
+                let r = self.ahead(|s| s.prom_unary(p)).is_some();
+                self.p = p;
+                r
+            }
             _ => false,
         }
     }
-    /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0` and `T::LIST[1..]`? Or one of a list, `([1, 2][i])`?
+    /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0`
+    /// and `T::LIST[1..]`? Or one of a list, `([1, 2][i])`?
     fn in_const(&mut self, mut q: u32) -> bool {
         let g = self.g;
         let mut open = 0;
-        while matches!(g.tok(q) & 63, k::LP | k::NTO) { (q, open) = (q + 1, open + 1); }
+        while matches!(g.tok(q) & 63, k::LP | k::NTO) {
+            (q, open) = (q + 1, open + 1);
+        }
         let end = self.tl.consts.iter().rev().find(|c| c.0 == q).map(|c| c.1);
         q = match end {
             Some(end) => end,
@@ -157,7 +387,10 @@ impl Fx<'_> {
         };
         loop {
             q = match g.tok(q) & 63 {
-                k::RP | k::NTC if open > 0 => { open -= 1; q + 1 }
+                k::RP | k::NTC if open > 0 => {
+                    open -= 1;
+                    q + 1
+                }
                 // A method makes something else.
                 k::DOT if matches!(g.tok(q + 2) & 63, k::LP | k::PATH) || g.tok(q + 1) == kw(s::AWAIT) => return false,
                 k::DOT => q + 2,
@@ -171,29 +404,46 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn promotable_fn(&self, f: usize) -> bool {
         let x = &self.g.fns[f];
-        self.g.in_core(x.module) && matches!(self.g.name(x.name), "size_of" | "align_of" | "min_value" | "max_value" | "null" | "null_mut") || x.sig != 0 && self.marked_promotable(f)
+        self.g.in_core(x.module)
+            && matches!(self.g.name(x.name), "size_of" | "align_of" | "min_value" | "max_value" | "null" | "null_mut")
+            || x.sig != 0 && self.marked_promotable(f)
     }
     /// Is what the operand of `&` at `q` begins with there for ever, as in `&[][..]`, `&CONST[i]` and `&mut []`?
     pub(super) fn lasting(&mut self, q: u32, m: bool) -> bool {
         let t = self.g.tok(q);
-        if t & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.in_const(q) { return true; }
+        if t & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.in_const(q) {
+            return true;
+        }
         let p = self.p;
         self.unsure = false;
         // `[x; 0]` has nothing in it either, whatever `x` is.
         let signs = matches!(t & 63, k::MINUS | k::BANG | k::AND | k::ANDAND);
-        let r = !m && self.ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) }).is_some() || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
+        let r = !m
+            && self
+                .ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) })
+                .is_some()
+            || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
         self.p = p;
         r
     }
-    /// Does the value of the operand that begins at `q`, of type `ty` and without lifetimes, end with its statement when a method borrows it? A constant does not.
+    /// Does the value of the operand that begins at `q`, of type `ty` and without lifetimes, end with its statement
+    /// when a method borrows it? A constant does not.
     #[cold]
     #[inline(never)]
     pub(super) fn ends_soon(&mut self, q: u32, ty: Ty, m: bool) -> bool {
         let t = self.sh(ty);
-        if self.cmode || t == t::NEVER || mods(t) != 0 || self.is_var(t) && !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar) || self.life_slots(t) != 0 { return false; }
+        if self.cmode
+            || t == t::NEVER
+            || mods(t) != 0
+            || self.is_var(t) && !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar)
+            || self.life_slots(t) != 0
+        {
+            return false;
+        }
         !self.lasting(q, m) && !self.unsure
     }
-    /// Is the operand that begins at `q` a constant that is promoted, and the method that is called at the cursor the first of it?
+    /// Is the operand that begins at `q` a constant that is promoted, and the method that is called at the cursor the
+    /// first of it?
     #[cold]
     #[inline(never)]
     pub(super) fn lasting_recv(&mut self, q: u32) -> bool {
@@ -202,37 +452,76 @@ impl Fx<'_> {
         self.unsure = false;
         let end = self.ahead(|s| s.prom_primary(q));
         self.p = p;
-        let Some(mut e) = end.filter(|_| !self.unsure) else { return false };
-        while g.tok(e) == k::DOT && !matches!(g.tok(e + 2) & 63, k::LP | k::PATH) { e += 2; }
-        g.tok(e) == k::DOT && (e + 2 == p || g.tok(e + 2) == k::PATH && matches!(g.tok(e + 3), k::LT | k::SHL) && g.skip_angles(e + 3) == p)
+        let Some(mut e) = end.filter(|_| !self.unsure) else {
+            return false;
+        };
+        while g.tok(e) == k::DOT && !matches!(g.tok(e + 2) & 63, k::LP | k::PATH) {
+            e += 2;
+        }
+        g.tok(e) == k::DOT
+            && (e + 2 == p
+                || g.tok(e + 2) == k::PATH && matches!(g.tok(e + 3), k::LT | k::SHL) && g.skip_angles(e + 3) == p)
     }
-    /// Reads ahead with `f`. What that asks of types is asked again when it is read for good; here not all of them are found.
-    fn ahead<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { let old = std::mem::take(&mut self.pending); let r = f(self); self.pending = old; r }
-    /// The end of the operand at `q`, if it is constant. Its type goes to `pt`, or `!` if it is not known: for those that are not numbers an operator is a call.
+    /// Reads ahead with `f`. What that asks of types is asked again when it is read for good; here not all of them are
+    /// found.
+    fn ahead<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let old = std::mem::take(&mut self.pending);
+        let r = f(self);
+        self.pending = old;
+        r
+    }
+    /// The end of the operand at `q`, if it is constant. Its type goes to `pt`, or `!` if it is not known: for those
+    /// that are not numbers an operator is a call.
     fn prom_unary(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let p = q;
         let mut q = match g.tok(q) & 63 {
             // Attributes on an argument that a macro passes on.
-            k::HASH => { let after = self.prom_there(q); return if after > q { self.prom_unary(after) } else { None }; }
+            k::HASH => {
+                let after = self.prom_there(q);
+                return if after > q { self.prom_unary(after) } else { None };
+            }
             k::MINUS | k::BANG => return self.prom_unary(q + 1).filter(|_| self.number()),
-            k::AND | k::ANDAND if g.tok(q + 1) != kw(s::MUT) => { let e = self.prom_unary(q + 1); self.pt = t::NEVER; return e.filter(|_| !self.unsure); }
+            k::AND | k::ANDAND if g.tok(q + 1) != kw(s::MUT) => {
+                let e = self.prom_unary(q + 1);
+                self.pt = t::NEVER;
+                return e.filter(|_| !self.unsure);
+            }
             _ => self.prom_primary(q)?,
         };
         let mut first = true;
         loop {
             q = match g.tok(q) & 63 {
-                k::DOT if matches!(g.tok(q + 1) & 63, k::INT | k::FLOAT) || g.tok(q + 1) & 63 == k::IDENT && !matches!(g.tok(q + 2) & 63, k::LP | k::PATH) => { self.pt = self.prom_field(self.pt, g.tok(q + 1)); q + 2 }
+                k::DOT
+                    if matches!(g.tok(q + 1) & 63, k::INT | k::FLOAT)
+                        || g.tok(q + 1) & 63 == k::IDENT && !matches!(g.tok(q + 2) & 63, k::LP | k::PATH) =>
+                {
+                    self.pt = self.prom_field(self.pt, g.tok(q + 1));
+                    q + 2
+                }
                 // `Index::index` is a call.
                 k::LB if mods(self.pt) == 0 && self.adt_of(self.pt).is_some() => return None,
                 k::LB => {
-                    let (el, n) = if mods(self.pt) != 0 { (t::NEVER, None) } else { match self.lk_any(self.pt) { Lt::Array(e, n) => (e, (n < LEN).then_some(n)), _ => (t::NEVER, None) } };
+                    let (el, n) = if mods(self.pt) != 0 {
+                        (t::NEVER, None)
+                    } else {
+                        match self.lk_any(self.pt) {
+                            Lt::Array(e, n) => (e, (n < LEN).then_some(n)),
+                            _ => (t::NEVER, None),
+                        }
+                    };
                     let n = if first { self.prom_len(p, q).or(n) } else { n };
                     let end = q + (g.tok(q) >> 6);
                     // It must be known to be within.
                     let lit = g.tok(q + 1) & 63 == k::INT && q + 2 == end;
-                    let i = if lit { (g.tok(q + 1) >> 6) as i128 } else { self.prom_val(q + 1).filter(|e| e.0 == end)?.1 };
-                    if n.map_or(!lit, |n| i as u128 >= n as u128) { return None; }
+                    let i = if lit {
+                        (g.tok(q + 1) >> 6) as i128
+                    } else {
+                        self.prom_val(q + 1).filter(|e| e.0 == end)?.1
+                    };
+                    if n.map_or(!lit, |n| i as u128 >= n as u128) {
+                        return None;
+                    }
                     self.pt = self.sh(el);
                     end + 1
                 }
@@ -243,38 +532,81 @@ impl Fx<'_> {
         }
     }
     /// Has the last operand the type of a number, a `bool` or a `char`?
-    fn number(&self) -> bool { (t::BOOL..t::STR).contains(&self.pt) || is_float(self.pt) }
+    fn number(&self) -> bool {
+        (t::BOOL..t::STR).contains(&self.pt) || is_float(self.pt)
+    }
     /// The type of field `f`, a name, number or two numbers, of `t`, also behind a reference.
     fn prom_field(&mut self, t: Ty, f: u32) -> Ty {
         let g = self.g;
-        if f & 63 == k::FLOAT { let l = g.tok_text(f); return l.split('.').fold(t, |t, n| n.parse().map_or(t::NEVER, |n| self.prom_field(t, tok(k::INT, n)))); }
+        if f & 63 == k::FLOAT {
+            let l = g.tok_text(f);
+            return l
+                .split('.')
+                .fold(t, |t, n| n.parse().map_or(t::NEVER, |n| self.prom_field(t, tok(k::INT, n))));
+        }
         let mut t = self.sh(t);
-        while mods(t) != 0 { let (k, i) = self.der(t); if k > MUTREF { return t::NEVER; } t = self.sh(i); }
+        while mods(t) != 0 {
+            let (k, i) = self.der(t);
+            if k > MUTREF {
+                return t::NEVER;
+            }
+            t = self.sh(i);
+        }
         let r = match self.lk_any(t) {
             Lt::Tuple(s, n) if f & 63 == k::INT && f >> 6 < n => self.telem(t, s, f >> 6),
             _ => {
                 let Some(a) = self.adt_of(t) else { return t::NEVER };
                 let (i, l) = self.prom_fields(a);
-                let Some(x) = (if f & 63 == k::INT { l.get((f >> 6) as usize) } else { l.iter().find(|x| x.name == f >> 6) }) else { return t::NEVER };
-                if i == 0 { x.ty } else { let gv = self.app_args(t); let r = self.inst(x.ty, gv); self.norm(r, false) }
+                let Some(x) = (if f & 63 == k::INT {
+                    l.get((f >> 6) as usize)
+                } else {
+                    l.iter().find(|x| x.name == f >> 6)
+                }) else {
+                    return t::NEVER;
+                };
+                if i == 0 {
+                    x.ty
+                } else {
+                    let gv = self.app_args(t);
+                    let r = self.inst(x.ty, gv);
+                    self.norm(r, false)
+                }
             }
         };
         self.sh(r)
     }
     /// How many parameters struct `a` has, and its fields.
-    fn prom_fields(&self, a: u32) -> (u32, &'static [Field]) { let g = self.g; crate::ceval::fields(g, a); let a = &g.adts[a as usize]; (a.np as u32, unsafe { &*(g.fields.slice(a.fields as usize, a.nfields as usize) as *const [Field]) }) }
+    fn prom_fields(&self, a: u32) -> (u32, &'static [Field]) {
+        let g = self.g;
+        crate::ceval::fields(g, a);
+        let a = &g.adts[a as usize];
+        (a.np as u32, unsafe { &*(g.fields.slice(a.fields as usize, a.nfields as usize) as *const [Field]) })
+    }
     /// How many elements the constant operand `p..q` has, if it is an array that shows it.
     fn prom_len(&mut self, p: u32, q: u32) -> Option<u32> {
         let g = self.g;
         let (t, end) = (g.tok(p), q - 1);
-        if t & 63 != k::LB || p + (t >> 6) != end { return None; }
+        if t & 63 != k::LB || p + (t >> 6) != end {
+            return None;
+        }
         let (mut n, mut i, mut last) = (0, p + 1, k::COMMA);
         while i < end {
             last = g.tok(i);
-            if last == k::HASH { return None; }
-            if last == k::SEMI { return self.prom_val(i + 1).filter(|e| e.0 == end).and_then(|e| u32::try_from(e.1).ok()); }
+            if last == k::HASH {
+                return None;
+            }
+            if last == k::SEMI {
+                return self
+                    .prom_val(i + 1)
+                    .filter(|e| e.0 == end)
+                    .and_then(|e| u32::try_from(e.1).ok());
+            }
             n += (last == k::COMMA) as u32;
-            i += if matches!(last & 63, k::LP | k::LB | k::LC | k::NTO) { (last >> 6) + 1 } else { 1 };
+            i += if matches!(last & 63, k::LP | k::LB | k::LC | k::NTO) {
+                (last >> 6) + 1
+            } else {
+                1
+            };
         }
         Some(n + (last != k::COMMA) as u32)
     }
@@ -282,32 +614,83 @@ impl Fx<'_> {
         let g = self.g;
         let range = |q: u32| matches!(g.tok(q), k::DOT2 | k::DOT2EQ);
         let q = if range(q) { q } else { self.prom_ops(q)? };
-        if !range(q) { return Some(q); }
-        let e = if matches!(g.tok(q + 1) & 63, k::RP | k::RB | k::RC | k::NTC | k::COMMA | k::SEMI | k::EOF) || self.nostruct && g.tok(q + 1) & 63 == k::LC { Some(q + 1) } else { self.prom_ops(q + 1) };
+        if !range(q) {
+            return Some(q);
+        }
+        let e = if matches!(g.tok(q + 1) & 63, k::RP | k::RB | k::RC | k::NTC | k::COMMA | k::SEMI | k::EOF)
+            || self.nostruct && g.tok(q + 1) & 63 == k::LC
+        {
+            Some(q + 1)
+        } else {
+            self.prom_ops(q + 1)
+        };
         self.pt = t::NEVER;
         e
     }
     fn prom_ops(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
-        let binary = |t: u32| matches!(t & 63, k::PLUS | k::MINUS | k::STAR | k::SLASH | k::PCT | k::AND | k::OR | k::XOR | k::SHL | k::SHR | k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE | k::ANDAND | k::OROR);
+        let binary = |t: u32| {
+            matches!(
+                t & 63,
+                k::PLUS
+                    | k::MINUS
+                    | k::STAR
+                    | k::SLASH
+                    | k::PCT
+                    | k::AND
+                    | k::OR
+                    | k::XOR
+                    | k::SHL
+                    | k::SHR
+                    | k::EQEQ
+                    | k::NE
+                    | k::LT
+                    | k::GT
+                    | k::LE
+                    | k::GE
+                    | k::ANDAND
+                    | k::OROR
+            )
+        };
         let mut lhs = q;
         let mut e = self.prom_cast(q)?;
-        if !binary(g.tok(e)) { return Some(e); }
+        if !binary(g.tok(e)) {
+            return Some(e);
+        }
         while binary(g.tok(e)) {
             let (o, ty) = (g.tok(e), self.pt);
-            if !self.number() || matches!(o, k::SLASH | k::PCT) && !is_float(ty) && !self.prom_div(lhs, e, ty) { return None; }
+            if !self.number() || matches!(o, k::SLASH | k::PCT) && !is_float(ty) && !self.prom_div(lhs, e, ty) {
+                return None;
+            }
             lhs = e + 1;
             e = self.prom_cast(lhs)?;
-            if !self.number() { return None; }
-            if matches!(o, k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE) { self.pt = t::BOOL; }
+            if !self.number() {
+                return None;
+            }
+            if matches!(o, k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE) {
+                self.pt = t::BOOL;
+            }
             // Not a constant any more, see `prom_div`.
-            if matches!(o, k::STAR | k::SLASH | k::PCT) { lhs = NONE; }
+            if matches!(o, k::STAR | k::SLASH | k::PCT) {
+                lhs = NONE;
+            }
         }
         Some(e)
     }
-    fn number_or_open(&self, t: Ty) -> bool { let t = self.sh(t); is_int(t) || t & LOCAL != 0 && matches!(self.lk_any(t), Lt::IntVar) }
+    fn number_or_open(&self, t: Ty) -> bool {
+        let t = self.sh(t);
+        is_int(t) || t & LOCAL != 0 && matches!(self.lk_any(t), Lt::IntVar)
+    }
     /// Does a closure stand here, maybe in parentheses?
-    fn closure_at(&self, mut q: u32) -> bool { while self.g.tok(q) & 63 == k::LP { q += 1; } if self.g.tok(q) == kw(s::MOVE) { q += 1; } matches!(self.g.tok(q), k::OR | k::OROR) }
+    fn closure_at(&self, mut q: u32) -> bool {
+        while self.g.tok(q) & 63 == k::LP {
+            q += 1;
+        }
+        if self.g.tok(q) == kw(s::MOVE) {
+            q += 1;
+        }
+        matches!(self.g.tok(q), k::OR | k::OROR)
+    }
     /// An operand and the casts behind it.
     fn prom_cast(&mut self, q: u32) -> Option<u32> {
         let mut e = self.prom_unary(q)?;
@@ -316,9 +699,17 @@ impl Fx<'_> {
             self.p = e + 1;
             let to = self.ty();
             // The address of something is not known.
-            if to < t::NPRIM && !self.number() && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].kind == 3)) { return None; }
-            // What `_` stands for is not known yet; for an integer it does not matter, and from a closure it is a pointer to a fn.
-            if !self.closure_at(q) && to & LOCAL != 0 && !self.number_or_open(from) && self.is_var(self.sh(to)) { return None; }
+            if to < t::NPRIM
+                && !self.number()
+                && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].kind == 3))
+            {
+                return None;
+            }
+            // What `_` stands for is not known yet; for an integer it does not matter, and from a closure it is a
+            // pointer to a fn.
+            if !self.closure_at(q) && to & LOCAL != 0 && !self.number_or_open(from) && self.is_var(self.sh(to)) {
+                return None;
+            }
             (self.pt, e) = (self.sh(to), self.p);
         }
         Some(e)
@@ -328,54 +719,114 @@ impl Fx<'_> {
         let g = self.g;
         let t = g.tok(q);
         match t & 63 {
-            k::LP | k::NTO => { let end = q + (t >> 6); return self.prom_val(q + 1).filter(|e| e.0 == end).map(|e| (end + 1, e.1)); }
+            k::LP | k::NTO => {
+                let end = q + (t >> 6);
+                return self.prom_val(q + 1).filter(|e| e.0 == end).map(|e| (end + 1, e.1));
+            }
             k::INT => return Some((q + 1, (t >> 6) as i128)),
             k::INTBIG => return int_lit(g.lit(t >> 6), 0).map(|(v, _)| (q + 1, v as i128)),
-            k::MINUS if matches!(g.tok(q + 1) & 63, k::INT | k::INTBIG) => return self.prom_val(q + 1).map(|e| (e.0, -e.1)),
+            k::MINUS if matches!(g.tok(q + 1) & 63, k::INT | k::INTBIG) => {
+                return self.prom_val(q + 1).map(|e| (e.0, -e.1))
+            }
             k::MACID => return self.val_mac(q),
-            _ if !crate::mac::path_start(t) || matches!(t & 63, k::IDENT | k::KW) && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH => return None,
+            _ if !crate::mac::path_start(t)
+                || matches!(t & 63, k::IDENT | k::KW) && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH =>
+            {
+                return None
+            }
             _ => {}
         }
         self.p = q;
         let (v, ty) = match self.path() {
             P::Mac => return self.val_mac(q),
-            P::MinMax(ty, max) => (match (ty, max) { (t::I128, false) => i128::MIN, (t::I128 | t::U128, true) => i128::MAX, (_, false) => if is_signed(ty) { -1i128 << (g.layout(ty).size * 8 - 1) } else { 0 }, _ => u64::MAX as i128 >> (64 - g.layout(ty).size * 8 + is_signed(ty) as u32) }, ty),
+            P::MinMax(ty, max) => (
+                match (ty, max) {
+                    (t::I128, false) => i128::MIN,
+                    (t::I128 | t::U128, true) => i128::MAX,
+                    (_, false) => {
+                        if is_signed(ty) {
+                            -1i128 << (g.layout(ty).size * 8 - 1)
+                        } else {
+                            0
+                        }
+                    }
+                    _ => u64::MAX as i128 >> (64 - g.layout(ty).size * 8 + is_signed(ty) as u32),
+                },
+                ty,
+            ),
             P::Def(_, v) if dk(v) == d::CONST && g.consts[di(v)].kind == 0 => {
                 let c = &g.consts[di(v)];
-                if c.np == 0 { if self.kclo && crate::ceval::active(g, di(v)) { return None; } crate::ceval::need(g, di(v)); if !c.scalar { return None; } (c.val as i128, c.ty) } else {
+                if c.np == 0 {
+                    if self.kclo && crate::ceval::active(g, di(v)) {
+                        return None;
+                    }
+                    crate::ceval::need(g, di(v));
+                    if !c.scalar {
+                        return None;
+                    }
+                    (c.val as i128, c.ty)
+                } else {
                     let own = self.pty;
                     let (a, ty) = self.const_args(di(v), own, q);
-                    if !self.conc(a) { return None; }
+                    if !self.conc(a) {
+                        return None;
+                    }
                     let x = &g.kinsts[crate::ceval::inst(g, di(v) as u32, a) as usize];
-                    if !x.scalar { return None; }
+                    if !x.scalar {
+                        return None;
+                    }
                     (x.val as i128, self.sh(ty))
                 }
             }
             _ => return None,
         };
-        self.targs.clear(); self.tq.clear();
+        self.targs.clear();
+        self.tq.clear();
         is_int(ty).then_some((self.p, if is_signed(ty) { v } else { v as u64 as i128 }))
     }
-    fn val_mac(&mut self, q: u32) -> Option<(u32, i128)> { self.in_mac(q, |s, a, e| s.prom_val(a).filter(|r| r.0 == e)).map(|((_, v), after)| (after, v)) }
-    /// May the integer `lhs..o`, of type `ty`, be divided by what follows the `/` at `o`? That must be a number that is known, and if it is -1 the first as well.
+    fn val_mac(&mut self, q: u32) -> Option<(u32, i128)> {
+        self.in_mac(q, |s, a, e| s.prom_val(a).filter(|r| r.0 == e))
+            .map(|((_, v), after)| (after, v))
+    }
+    /// May the integer `lhs..o`, of type `ty`, be divided by what follows the `/` at `o`? That must be a number that is
+    /// known, and if it is -1 the first as well.
     fn prom_div(&mut self, lhs: u32, o: u32, ty: Ty) -> bool {
-        let Some((e, v)) = self.prom_val(o + 1) else { return false };
+        let Some((e, v)) = self.prom_val(o + 1) else {
+            return false;
+        };
         // Something may bind closer.
-        if v == 0 || matches!(self.g.tok(e) & 63, k::DOT | k::LB | k::LP) || self.g.tok(e) == kw(s::AS) { return false; }
-        if v != -1 { return true; }
+        if v == 0 || matches!(self.g.tok(e) & 63, k::DOT | k::LB | k::LP) || self.g.tok(e) == kw(s::AS) {
+            return false;
+        }
+        if v != -1 {
+            return true;
+        }
         let least = -1i128 << (self.g.layout(ty).size * 8 - 1);
         lhs != NONE && self.prom_val(lhs).is_some_and(|(e, v)| e == o && v != least)
     }
     /// Behind the attributes at `q`, and what they leave out.
     #[cold]
-    fn prom_there(&mut self, q: u32) -> u32 { let p = std::mem::replace(&mut self.p, q); self.elem(); std::mem::replace(&mut self.p, p) }
+    fn prom_there(&mut self, q: u32) -> u32 {
+        let p = std::mem::replace(&mut self.p, q);
+        self.elem();
+        std::mem::replace(&mut self.p, p)
+    }
     /// Expressions up to the closing bracket at `end`; their types go to `out`.
     fn prom_list(&mut self, mut q: u32, end: u32, out: &mut Vec<Ty>) -> Option<u32> {
         let ns = std::mem::replace(&mut self.nostruct, false);
         while q < end {
-            if self.g.tok(q) == k::HASH { q = self.prom_there(q); continue; }
+            if self.g.tok(q) == k::HASH {
+                q = self.prom_there(q);
+                continue;
+            }
             let e = self.prom_expr(q).filter(|e| *e == end || self.g.tok(*e) == k::COMMA);
-            q = match e { Some(e) => e + (e != end) as u32, _ => { self.nostruct = ns; return None; } };
+            q = match e {
+                Some(e) => e + (e != end) as u32,
+                _ => {
+                    self.nostruct = ns;
+                    return None;
+                }
+            };
             out.push(self.pt);
         }
         self.nostruct = ns;
@@ -386,7 +837,9 @@ impl Fx<'_> {
         let end = q + (self.g.tok(q) >> 6);
         let ns = std::mem::replace(&mut self.nostruct, false);
         let mut e = self.prom_expr(q + 1);
-        while let Some(q) = e.filter(|q| self.g.tok(*q) == k::SEMI) { e = self.prom_expr(q + 1); }
+        while let Some(q) = e.filter(|q| self.g.tok(*q) == k::SEMI) {
+            e = self.prom_expr(q + 1);
+        }
         self.nostruct = ns;
         e.filter(|e| *e == end).map(|e| e + 1)
     }
@@ -403,7 +856,9 @@ impl Fx<'_> {
         self.x.depth -= 1;
         r.map(|r| (r, after))
     }
-    fn prom_mac(&mut self, q: u32) -> Option<u32> { self.in_mac(q, |s, a, e| s.prom_expr(a).filter(|r| *r == e)).map(|r| r.1) }
+    fn prom_mac(&mut self, q: u32) -> Option<u32> {
+        self.in_mac(q, |s, a, e| s.prom_expr(a).filter(|r| *r == e)).map(|r| r.1)
+    }
     /// Has the fn the attribute `rustc_promotable`?
     #[cold]
     fn marked_promotable(&self, f: usize) -> bool {
@@ -414,23 +869,50 @@ impl Fx<'_> {
     #[cold]
     fn prom_closure(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
-        let after = |q: u32| q + if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) { g.tok(q) >> 6 } else { 0 } + 1;
+        let after = |q: u32| {
+            q + if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) {
+                g.tok(q) >> 6
+            } else {
+                0
+            } + 1
+        };
         let from = q + (g.tok(q) == kw(s::MOVE)) as u32;
         let mut e = from + 1;
-        if g.tok(from) == k::OR { while g.tok(e) != k::OR { if g.tok(e) & 63 == k::EOF { return None; } e = after(e); } e += 1; }
+        if g.tok(from) == k::OR {
+            while g.tok(e) != k::OR {
+                if g.tok(e) & 63 == k::EOF {
+                    return None;
+                }
+                e = after(e);
+            }
+            e += 1;
+        }
         let params = from..e;
-        while !matches!(g.tok(e) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::NTC | k::EOF) { e = if g.tok(e) == k::PATH && g.tok(e + 1) == k::LT { g.skip_angles(e + 1) } else { after(e) }; }
+        while !matches!(g.tok(e) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::NTC | k::EOF) {
+            e = if g.tok(e) == k::PATH && g.tok(e + 1) == k::LT {
+                g.skip_angles(e + 1)
+            } else {
+                after(e)
+            };
+        }
         let own = |n: u32| params.clone().any(|q| g.tok(q) == tok(k::IDENT, n));
         // A name in a text with `{name}` counts, too.
         let taken = |s: &Self, q: u32| match g.tok(q) & 63 {
-            k::IDENT | k::KW => { let n = g.tok(q) >> 6; g.tok(q - 1) != k::DOT && g.tok(q + 1) != k::PATH && s.var_at(q, n) != 0 && !own(n) }
+            k::IDENT | k::KW => {
+                let n = g.tok(q) >> 6;
+                g.tok(q - 1) != k::DOT && g.tok(q + 1) != k::PATH && s.var_at(q, n) != 0 && !own(n)
+            }
             k::STR => g.lit_str(q).split('{').skip(1).any(|x| {
                 let x = &x[..x.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(x.len())];
-                g.syms.find(x).is_some_and(|n| s.scope.get(n as usize).is_some_and(|v| *v != 0) && !own(n))
+                g.syms
+                    .find(x)
+                    .is_some_and(|n| s.scope.get(n as usize).is_some_and(|v| *v != 0) && !own(n))
             }),
             _ => false,
         };
-        if (params.end..e).any(|q| taken(self, q)) { return None; }
+        if (params.end..e).any(|q| taken(self, q)) {
+            return None;
+        }
         self.pt = t::NEVER;
         Some(e)
     }
@@ -441,80 +923,173 @@ impl Fx<'_> {
         match t & 63 {
             k::OR | k::OROR => self.prom_closure(q),
             k::KW if t >> 6 == s::MOVE && matches!(g.tok(q + 1), k::OR | k::OROR) => self.prom_closure(q),
-            k::INT..=k::BYTE => { self.pt = match t & 63 { k::FLOAT => t::F64, k::CHAR => t::CHAR, _ => t::I32 }; Some(q + 1) }
+            k::INT..=k::BYTE => {
+                self.pt = match t & 63 {
+                    k::FLOAT => t::F64,
+                    k::CHAR => t::CHAR,
+                    _ => t::I32,
+                };
+                Some(q + 1)
+            }
             k::LC => self.prom_block(q),
             k::KW if t >> 6 == s::SUPER && g.tok(q + 1) != k::PATH => None, // `super let`
             k::KW if t >> 6 == s::UNSAFE && g.tok(q + 1) & 63 == k::LC => self.prom_block(q + 1),
             // Whatever is in it. What type it has is not known yet, but what the borrow depends on is seen later.
             k::KW if t >> 6 == s::CONST && g.tok(q + 1) & 63 == k::LC => {
                 let e = self.prom_block(q + 1);
-                if e.is_none() { (self.unsure, self.pt) = (true, t::NEVER); return Some(q + 2 + (g.tok(q + 1) >> 6)); }
+                if e.is_none() {
+                    (self.unsure, self.pt) = (true, t::NEVER);
+                    return Some(q + 2 + (g.tok(q + 1) >> 6));
+                }
                 e
             }
             // These choose nothing.
-            k::KW if t >> 6 == s::LOOP && g.tok(q + 1) & 63 == k::LC && g.tok(q + 2) == kw(s::BREAK) => { let end = q + 1 + (g.tok(q + 1) >> 6); self.prom_expr(q + 3).filter(|e| *e + (g.tok(*e) == k::SEMI) as u32 == end).map(|_| end + 1) }
+            k::KW if t >> 6 == s::LOOP && g.tok(q + 1) & 63 == k::LC && g.tok(q + 2) == kw(s::BREAK) => {
+                let end = q + 1 + (g.tok(q + 1) >> 6);
+                self.prom_expr(q + 3)
+                    .filter(|e| *e + (g.tok(*e) == k::SEMI) as u32 == end)
+                    .map(|_| end + 1)
+            }
             k::KW if t >> 6 == s::MATCH => {
                 let ns = std::mem::replace(&mut self.nostruct, true);
                 let e = self.prom_expr(q + 1);
                 self.nostruct = ns;
-                let q = e.filter(|e| g.tok(*e) & 63 == k::LC && g.tok(*e + 1) == kw(s::UNDERSCORE) && g.tok(*e + 2) == k::FATARROW)?;
+                let q = e.filter(|e| {
+                    g.tok(*e) & 63 == k::LC && g.tok(*e + 1) == kw(s::UNDERSCORE) && g.tok(*e + 2) == k::FATARROW
+                })?;
                 let end = q + (g.tok(q) >> 6);
-                self.prom_expr(q + 3).filter(|e| *e + (g.tok(*e) == k::COMMA) as u32 == end).map(|_| end + 1)
+                self.prom_expr(q + 3)
+                    .filter(|e| *e + (g.tok(*e) == k::COMMA) as u32 == end)
+                    .map(|_| end + 1)
             }
             // An item in a block.
             k::MACID if t >> 6 == s::MACRO_RULES => None,
             k::MACID => self.prom_mac(q),
-            k::STR | k::BSTR => { self.pt = t::NEVER; Some(q + 1) }
+            k::STR | k::BSTR => {
+                self.pt = t::NEVER;
+                Some(q + 1)
+            }
             k::LP | k::NTO => {
                 let mut l = vec![];
                 let e = self.prom_list(q + 1, end, &mut l);
-                if t & 63 == k::LP && (l.len() != 1 || g.tok(end - 1) == k::COMMA) { self.pt = self.tuple(&l); }
+                if t & 63 == k::LP && (l.len() != 1 || g.tok(end - 1) == k::COMMA) {
+                    self.pt = self.tuple(&l);
+                }
                 e
             }
             k::LB => {
                 self.pt = t::NEVER;
-                let a = if g.tok(q + 1) == k::HASH { self.prom_there(q + 1) } else { q + 1 };
-                if a >= end { return Some(end + 1); }
+                let a = if g.tok(q + 1) == k::HASH {
+                    self.prom_there(q + 1)
+                } else {
+                    q + 1
+                };
+                if a >= end {
+                    return Some(end + 1);
+                }
                 let e = self.prom_expr(a)?;
                 let el = self.pt;
-                if g.tok(e) != k::SEMI && e != end { self.prom_list(e + 1, end, &mut vec![])?; }
+                if g.tok(e) != k::SEMI && e != end {
+                    self.prom_list(e + 1, end, &mut vec![])?;
+                }
                 // One that is not known must not be asked for anyway.
-                if el != t::NEVER { let n = self.prom_len(q, end + 1).filter(|n| *n < LEN); self.pt = if let Some(n) = n { self.newlt(Lt::Array(el, n)) } else { t::NEVER }; }
+                if el != t::NEVER {
+                    let n = self.prom_len(q, end + 1).filter(|n| *n < LEN);
+                    self.pt = if let Some(n) = n {
+                        self.newlt(Lt::Array(el, n))
+                    } else {
+                        t::NEVER
+                    };
+                }
                 Some(end + 1)
             }
-            k::KW if matches!(t >> 6, s::TRUE | s::FALSE) => { self.pt = t::BOOL; Some(q + 1) }
+            k::KW if matches!(t >> 6, s::TRUE | s::FALSE) => {
+                self.pt = t::BOOL;
+                Some(q + 1)
+            }
             _ if crate::mac::path_start(t) => {
-                if matches!(t & 63, k::IDENT | k::KW) && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH { return None; }
+                if matches!(t & 63, k::IDENT | k::KW) && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH {
+                    return None;
+                }
                 self.p = q;
-                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(ty, _) | P::Par(_, ty) => { self.pt = self.sh(ty); return Some(self.p); } P::SizeOf(_) if g.tok(self.p) & 63 == k::LP && g.tok(self.p + 1) == k::RP => { self.pt = t::USIZE; return Some(self.p + 2); } P::Mac => return self.prom_mac(q), _ => return None };
+                let (td, vd) = match self.path() {
+                    P::Def(a, b) => (a, b),
+                    P::MinMax(ty, _) | P::Par(_, ty) => {
+                        self.pt = self.sh(ty);
+                        return Some(self.p);
+                    }
+                    P::SizeOf(_) if g.tok(self.p) & 63 == k::LP && g.tok(self.p + 1) == k::RP => {
+                        self.pt = t::USIZE;
+                        return Some(self.p + 2);
+                    }
+                    P::Mac => return self.prom_mac(q),
+                    _ => return None,
+                };
                 let (q, u) = (self.p, g.tok(self.p));
                 if dk(vd) == d::CONST {
                     let c = &g.consts[di(vd)];
                     let own = self.pty;
-                    if c.kind != 0 || self.kclo && c.np == 0 && crate::ceval::active(g, di(vd)) { self.targs.clear(); self.tq.clear(); return None; }
-                    self.pt = if c.np == 0 { crate::ceval::need(g, di(vd)); c.ty } else if c.ty != 0 && c.ty < t::NPRIM { c.ty } else { let ty = self.const_args(di(vd), own, q).1; let ty = self.norm(ty, false); self.sh(ty) };
-                    self.targs.clear(); self.tq.clear();
-                    return (c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0)).then_some(q);
+                    if c.kind != 0 || self.kclo && c.np == 0 && crate::ceval::active(g, di(vd)) {
+                        self.targs.clear();
+                        self.tq.clear();
+                        return None;
+                    }
+                    self.pt = if c.np == 0 {
+                        crate::ceval::need(g, di(vd));
+                        c.ty
+                    } else if c.ty != 0 && c.ty < t::NPRIM {
+                        c.ty
+                    } else {
+                        let ty = self.const_args(di(vd), own, q).1;
+                        let ty = self.norm(ty, false);
+                        self.sh(ty)
+                    };
+                    self.targs.clear();
+                    self.tq.clear();
+                    return (c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0))
+                        .then_some(q);
                 }
-                let (td, vd) = if u & 63 == k::LC && !self.nostruct { (self.unalias(td), braced(td, vd)) } else { (0, vd) };
+                let (td, vd) = if u & 63 == k::LC && !self.nostruct {
+                    (self.unalias(td), braced(td, vd))
+                } else {
+                    (0, vd)
+                };
                 let own = self.pty;
                 self.pt = t::NEVER;
                 let adt = match dk(vd) {
                     // Those that rustc marks as `rustc_promotable`.
                     d::FN if u & 63 == k::LP && g.tok(q + 1) != k::RP && g.in_core(g.fns[di(vd)].module) => {
-                        self.targs.clear(); self.tq.clear();
+                        self.targs.clear();
+                        self.tq.clear();
                         let f = &g.fns[di(vd)];
-                        if g.name(f.name) != "new" || !matches!(self.adt_of(f.ret), Some(a) if matches!(g.name(g.adts[a as usize].name), "RawWakerVTable" | "RangeInclusive")) { return None; }
+                        if g.name(f.name) != "new"
+                            || !matches!(self.adt_of(f.ret), Some(a)
+                                if matches!(g.name(g.adts[a as usize].name), "RawWakerVTable" | "RangeInclusive"))
+                        {
+                            return None;
+                        }
                         return self.prom_list(q + 1, q + (u >> 6), &mut vec![]);
                     }
                     d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
-                        self.targs.clear(); self.tq.clear();
-                        self.pt = match g.name(g.fns[di(vd)].name) { "size_of" | "align_of" => t::USIZE, "min_value" | "max_value" => g.fns[di(vd)].ret, "null" | "null_mut" => t::NEVER, _ => return None };
+                        self.targs.clear();
+                        self.tq.clear();
+                        self.pt = match g.name(g.fns[di(vd)].name) {
+                            "size_of" | "align_of" => t::USIZE,
+                            "min_value" | "max_value" => g.fns[di(vd)].ret,
+                            "null" | "null_mut" => t::NEVER,
+                            _ => return None,
+                        };
                         return Some(q + 2);
                     }
                     // As it says itself: only a library may.
-                    d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.fns[di(vd)].sig != 0 && self.marked_promotable(di(vd)) => {
-                        self.targs.clear(); self.tq.clear();
+                    d::FN
+                        if u & 63 == k::LP
+                            && g.tok(q + 1) == k::RP
+                            && g.fns[di(vd)].sig != 0
+                            && self.marked_promotable(di(vd)) =>
+                    {
+                        self.targs.clear();
+                        self.tq.clear();
                         self.pt = g.fns[di(vd)].ret;
                         return Some(q + 2);
                     }
@@ -524,28 +1099,66 @@ impl Fx<'_> {
                     d::CTOR => di(vd) as u32,
                     // What an opaque type stands for is not known to constants.
                     d::FN if u & 63 != k::LP => return (g.fns[di(vd)].opaques == 0).then_some(q),
-                    _ if td != 0 && dk(td) == d::TYPE => match g.tys[di(td)] { Tk::Struct(a) | Tk::App(a, ..) => a, _ => return None },
+                    _ if td != 0 && dk(td) == d::TYPE => match g.tys[di(td)] {
+                        Tk::Struct(a) | Tk::App(a, ..) => a,
+                        _ => return None,
+                    },
                     _ => return None,
                 };
-                if g.adts[adt as usize].drop != 0 { self.targs.clear(); self.tq.clear(); return None; }
+                if g.adts[adt as usize].drop != 0 {
+                    self.targs.clear();
+                    self.tq.clear();
+                    return None;
+                }
                 let end = q + (u >> 6);
                 let mut l = vec![];
                 let kind = dk(vd) == d::CTOR || u & 63 == k::LC;
                 // Its own arguments are found from what is in it.
-                let me = if g.adts[adt as usize].np == 0 { g.adts[adt as usize].ty } else if kind { self.ctor(mkdef(d::CTOR, adt), own).0 } else { t::NEVER };
-                self.targs.clear(); self.tq.clear();
+                let me = if g.adts[adt as usize].np == 0 {
+                    g.adts[adt as usize].ty
+                } else if kind {
+                    self.ctor(mkdef(d::CTOR, adt), own).0
+                } else {
+                    t::NEVER
+                };
+                self.targs.clear();
+                self.tq.clear();
                 let r = match u & 63 {
-                    k::LP => { let r = self.prom_list(q + 1, end, &mut l); if me & LOCAL != 0 { for (i, x) in l.iter().enumerate() { self.prom_arg(me, tok(k::INT, i as u32), *x); } } r }
+                    k::LP => {
+                        let r = self.prom_list(q + 1, end, &mut l);
+                        if me & LOCAL != 0 {
+                            for (i, x) in l.iter().enumerate() {
+                                self.prom_arg(me, tok(k::INT, i as u32), *x);
+                            }
+                        }
+                        r
+                    }
                     k::LC if td != 0 || dk(vd) == d::VARIANT && !self.nostruct => {
                         let mut q = q + 1;
                         while q < end {
-                            if g.tok(q) == k::HASH { q = self.prom_there(q); continue; }
-                            if g.tok(q) == k::DOT2 { self.prom_expr(q + 1).filter(|e| *e == end)?; break; }
+                            if g.tok(q) == k::HASH {
+                                q = self.prom_there(q);
+                                continue;
+                            }
+                            if g.tok(q) == k::DOT2 {
+                                self.prom_expr(q + 1).filter(|e| *e == end)?;
+                                break;
+                            }
                             let f = g.tok(q);
-                            if g.tok(q + 1) != k::COLON { return None; }
+                            if g.tok(q + 1) != k::COLON {
+                                return None;
+                            }
                             q = self.prom_expr(q + 2)?;
-                            if me & LOCAL != 0 { let x = self.pt; self.prom_arg(me, f, x); }
-                            if q < end { if g.tok(q) != k::COMMA { return None; } q += 1; }
+                            if me & LOCAL != 0 {
+                                let x = self.pt;
+                                self.prom_arg(me, f, x);
+                            }
+                            if q < end {
+                                if g.tok(q) != k::COMMA {
+                                    return None;
+                                }
+                                q += 1;
+                            }
                         }
                         Some(end + 1)
                     }
@@ -558,7 +1171,12 @@ impl Fx<'_> {
         }
     }
     /// Field `f` of the generic struct `me` is given something of type `x`.
-    fn prom_arg(&mut self, me: Ty, f: u32, x: Ty) { let t = self.prom_field(me, f); if x != t::NEVER && self.is_var(t) { self.unify(t, x); } }
+    fn prom_arg(&mut self, me: Ty, f: u32, x: Ty) {
+        let t = self.prom_field(me, f);
+        if x != t::NEVER && self.is_var(t) {
+            self.unify(t, x);
+        }
+    }
     /// The block, or if `one` the operand, at the cursor, read as a constant.
     #[cold]
     #[inline(never)]
@@ -568,44 +1186,131 @@ impl Fx<'_> {
         let tk = self.p;
         let want = if want == NONE && !one { self.newvar(false) } else { want };
         // In a branch that is not taken it must have one.
-        let off = self.dead && (self.cold == NONE || self.b.insts[(self.cold as usize).min(self.b.insts.len())..].iter().any(|i| matches!(i.op, op::JMP | op::RET | op::RETG | op::TRAP)));
+        let off = self.dead
+            && (self.cold == NONE
+                || self.b.insts[(self.cold as usize).min(self.b.insts.len())..]
+                    .iter()
+                    .any(|i| matches!(i.op, op::JMP | op::RET | op::RETG | op::TRAP)));
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         let outer = replace(&mut self.b, inner);
-        let flow = (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, std::mem::replace(&mut self.cold, NONE), std::mem::take(&mut self.cmut));
-        let saved = (self.ret, self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), self.tagc, self.bind_base);
+        let flow = (
+            self.block_start,
+            self.last_call,
+            self.last_side,
+            self.dead,
+            self.div,
+            self.nostruct,
+            (self.cmode, self.kctx),
+            self.holes,
+            std::mem::replace(&mut self.cold, NONE),
+            std::mem::take(&mut self.cmut),
+        );
+        let saved =
+            (self.ret, self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, self.dr, take(&mut self.d), self.other_body());
-        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx)) = (0, 0, 0, false, false, one && flow.5, (true, true));
-        (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) = (NONE, ND, NOREF, NOTAG, false, 0, self.bdr);
+        (
+            self.block_start,
+            self.last_call,
+            self.last_side,
+            self.dead,
+            self.div,
+            self.nostruct,
+            (self.cmode, self.kctx),
+        ) = (0, 0, 0, false, false, one && flow.5, (true, true));
+        (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) =
+            (NONE, ND, NOREF, NOTAG, false, 0, self.bdr);
         self.whalf.0 = NOREF;
-        self.d.el.0 = NOREF; if self.dr { self.reset_drops(); }
+        self.d.el.0 = NOREF;
+        if self.dr {
+            self.reset_drops();
+        }
         // Variables are not to be seen in here, macros are.
         let mac = *g.nsym;
         let mark = self.undo.len();
         let mut hid: Vec<(u32, u32)> = vec![];
-        for i in 0..mark { let n = self.undo[i].0; if n as usize != mac && !hid.iter().any(|h| h.0 == n) { hid.push((n, replace(&mut self.scope[n as usize], 0))); } }
+        for i in 0..mark {
+            let n = self.undo[i].0;
+            if n as usize != mac && !hid.iter().any(|h| h.0 == n) {
+                hid.push((n, replace(&mut self.scope[n as usize], 0)));
+            }
+        }
         let prom = (replace(&mut self.prom, one), take(&mut self.over));
         let odds = self.odds.len();
         let (ty, known) = self.const_expr(want, one, !one);
-        if self.odds.len() > odds { self.settle_odds(odds); }
-        let over = replace(&mut self.over, prom.1); self.prom = prom.0;
+        if self.odds.len() > odds {
+            self.settle_odds(odds);
+        }
+        let over = replace(&mut self.over, prom.1);
+        self.prom = prom.0;
         let ty = if one { ty } else { want };
-        for (n, v) in hid { self.scope[n as usize] = v; }
+        for (n, v) in hid {
+            self.scope[n as usize] = v;
+        }
         let plain = known.filter(|_| !self.gener && self.b.insts.iter().all(|i| i.op == op::NOP));
-        if plain.is_none() { self.store_init(ty); if self.dr { self.elab(); } }
+        if plain.is_none() {
+            self.store_init(ty);
+            if self.dr {
+                self.elab();
+            }
+        }
         let body = replace(&mut self.b, outer);
         self.whalf.0 = NOREF;
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, self.tagc, self.bind_base) = saved;
         let cmut = self.cmut;
-        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, self.cold, self.cmut) = flow;
+        (
+            self.block_start,
+            self.last_call,
+            self.last_side,
+            self.dead,
+            self.div,
+            self.nostruct,
+            (self.cmode, self.kctx),
+            self.holes,
+            self.cold,
+            self.cmut,
+        ) = flow;
         self.this_body(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
-        if over && !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.tell(pn::EXPLICIT); self.dead = true; }
+        if over && !self.dead {
+            self.raw(op::TRAP, 0, 0, 0, 0);
+            self.tell(pn::EXPLICIT);
+            self.dead = true;
+        }
         // A part of a constant keeps its place in it, and with that the alignment of the whole.
-        if let Some((p, o)) = self.within.take() { if body.insts.iter().all(|i| !matches!(i.op, op::CALL | op::TRAP)) && !over { self.pool.push(body); return E::new(ty, L(p, o)); } }
-        if let Some(v) = plain { self.pool.push(body); return E::new(ty, S(self.imm(v))); }
+        if let Some((p, o)) = self.within.take() {
+            if body.insts.iter().all(|i| !matches!(i.op, op::CALL | op::TRAP)) && !over {
+                self.pool.push(body);
+                return E::new(ty, L(p, o));
+            }
+        }
+        if let Some(v) = plain {
+            self.pool.push(body);
+            return E::new(ty, S(self.imm(v)));
+        }
         let np = self.psc.len() as u32;
-        let c = g.new_const(Konst { name: if one { s::REF } else { s::UNDERSCORE }, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0, tls: false });
+        let c = g.new_const(Konst {
+            name: if one { s::REF } else { s::UNDERSCORE },
+            module: self.module,
+            self_ty: NONE,
+            tok: tk,
+            ty: NONE,
+            state: 1,
+            kind: 0,
+            unsaf: false,
+            val: 0,
+            obj: 0,
+            scalar: false,
+            holds: 0,
+            import: 0,
+            igt: 0,
+            tr: 0,
+            np,
+            b0: 0,
+            nb: 0,
+            vis: 0,
+            tls: false,
+        });
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);
@@ -616,7 +1321,13 @@ impl Fx<'_> {
     /// An operator on numbers that are known overflows, in a constant.
     #[cold]
     #[inline(never)]
-    pub(super) fn fails(&mut self, why: impl FnOnce(&Self) -> String) { if !self.prom { let m = why(self); self.err(m); } self.over = true; }
+    pub(super) fn fails(&mut self, why: impl FnOnce(&Self) -> String) {
+        if !self.prom {
+            let m = why(self);
+            self.err(m);
+        }
+        self.over = true;
+    }
     /// Types are known now. Those outside of generic fns get their values, the others are kept for the instances.
     #[cold]
     #[inline(never)]
@@ -624,7 +1335,9 @@ impl Fx<'_> {
         let g = self.g;
         for mut c in std::mem::take(&mut self.iconsts) {
             let ty = self.norm(c.ty, true);
-            if ty & LOCAL != 0 { fail(c.tok, "type annotations needed"); }
+            if ty & LOCAL != 0 {
+                fail(c.tok, "type annotations needed");
+            }
             std::mem::swap(&mut self.b, &mut c.body);
             self.b.ltres = std::mem::take(&mut c.body.ltres);
             self.p = c.tok;
@@ -632,11 +1345,18 @@ impl Fx<'_> {
             self.settle_calls();
             let k = g.consts.at(c.c as usize);
             k.ty = ty;
-            if k.np != 0 { self.b.settle(g); }
+            if k.np != 0 {
+                self.b.settle(g);
+            }
             c.body.ltres = std::mem::take(&mut self.b.ltres);
-            if k.np != 0 { g.kbodies.set(c.c as usize, self.b.keep(g)); }
+            if k.np != 0 {
+                g.kbodies.set(c.c as usize, self.b.keep(g));
+            }
             std::mem::swap(&mut self.b, &mut c.body);
-            if k.np == 0 && !c.off { c.body.ltres.clone_from(&self.b.ltres); crate::ceval::settle_value(g, c.c as usize, &mut c.body, c.cmut, self.opqs); }
+            if k.np == 0 && !c.off {
+                c.body.ltres.clone_from(&self.b.ltres);
+                crate::ceval::settle_value(g, c.c as usize, &mut c.body, c.cmut, self.opqs);
+            }
             k.state = 2;
             self.pool.push(c.body);
         }

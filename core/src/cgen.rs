@@ -1,6 +1,6 @@
-//! Const generics: `const N: T` in parameter lists, constants as generic arguments, lengths of arrays that depend on them.
-//! A constant argument is the type `Tk::Val`, so that it is inferred, substituted and compared as types are; a parameter is `Tk::Param` as others
-//! are. Only an array type looks into them: see `LEN`.
+//! Const generics: `const N: T` in parameter lists, constants as generic arguments, lengths of arrays that depend on
+//! them. A constant argument is the type `Tk::Val`, so that it is inferred, substituted and compared as types are; a
+//! parameter is `Tk::Param` as others are. Only an array type looks into them: see `LEN`.
 use super::*;
 
 /// In place of the type of a const parameter: not known here.
@@ -9,44 +9,111 @@ const ANYT: Ty = t::NEVER;
 impl Fx<'_> {
     /// A length as it is now: a number if that is known.
     #[inline]
-    pub(super) fn ln(&self, n: u32) -> u32 { if n < LEN { n } else { let t = self.sh(n & !LEN); if t & LOCAL != 0 { LEN | t } else { self.g.len_of(t) } } }
+    pub(super) fn ln(&self, n: u32) -> u32 {
+        if n < LEN {
+            n
+        } else {
+            let t = self.sh(n & !LEN);
+            if t & LOCAL != 0 {
+                LEN | t
+            } else {
+                self.g.len_of(t)
+            }
+        }
+    }
     /// The length `n` of an array that a pattern takes apart, which has `k` elements, or as many with `exact`.
     pub(super) fn known_len(&mut self, n: u32, k: u32, exact: bool, tk: u32) -> u32 {
-        if n < LEN { return n; }
-        if exact && Self::ln_open(self.ln(n)) { let v = self.g.val(t::USIZE, k as i64); self.unify(n & !LEN, v); }
+        if n < LEN {
+            return n;
+        }
+        if exact && Self::ln_open(self.ln(n)) {
+            let v = self.g.val(t::USIZE, k as i64);
+            self.unify(n & !LEN, v);
+        }
         let n = self.ln(n);
-        if n >= LEN && !Self::ln_open(n) && matches!(self.g.tys[(n & !LEN) as usize], Tk::Val(..)) { fail(tk, "unsupported: a pattern for an array of 2^31 or more elements"); }
-        if n >= LEN { fail(tk, if Self::ln_open(n) { "type annotations needed" } else { "cannot pattern-match on an array without a fixed length" }); }
+        if n >= LEN && !Self::ln_open(n) && matches!(self.g.tys[(n & !LEN) as usize], Tk::Val(..)) {
+            fail(tk, "unsupported: a pattern for an array of 2^31 or more elements");
+        }
+        if n >= LEN {
+            fail(
+                tk,
+                if Self::ln_open(n) {
+                    "type annotations needed"
+                } else {
+                    "cannot pattern-match on an array without a fixed length"
+                },
+            );
+        }
         n
     }
     #[inline]
-    pub(super) fn ln_open(n: u32) -> bool { n >= LEN && n & LOCAL != 0 }
+    pub(super) fn ln_open(n: u32) -> bool {
+        n >= LEN && n & LOCAL != 0
+    }
     pub(super) fn mkarr(&mut self, e: Ty, n: u32) -> Ty {
         let (e, n) = (self.norm(e, false), self.ln(n));
-        if e & LOCAL == 0 && !Self::ln_open(n) { self.intern(Tk::Array(e, n)) } else { self.newlt(Lt::Array(e, n)) }
+        if e & LOCAL == 0 && !Self::ln_open(n) {
+            self.intern(Tk::Array(e, n))
+        } else {
+            self.newlt(Lt::Array(e, n))
+        }
     }
     #[inline]
-    pub(super) fn same_len(&mut self, n: u32, m: u32) -> bool { n == m || n | m >= LEN && { let (a, b) = (self.g.len_ty(n), self.g.len_ty(m)); self.unify(a, b) } }
+    pub(super) fn same_len(&mut self, n: u32, m: u32) -> bool {
+        n == m
+            || n | m >= LEN && {
+                let (a, b) = (self.g.len_ty(n), self.g.len_ty(m));
+                self.unify(a, b)
+            }
+    }
     /// The value of a length.
     #[inline]
-    pub(super) fn len_val(&mut self, n: u32) -> Ref { let n = self.ln(n); if n < LEN { self.imm(n as i64) } else { self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR, n & !LEN) } }
+    pub(super) fn len_val(&mut self, n: u32) -> Ref {
+        let n = self.ln(n);
+        if n < LEN {
+            self.imm(n as i64)
+        } else {
+            self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR, n & !LEN)
+        }
+    }
     /// What const parameter `sym` stands for, and its type.
     #[inline]
-    pub(super) fn cpar(&self, sym: u32) -> Option<(Ty, Ty)> { if self.psc.is_empty() { None } else { self.psc.iter().rev().find(|x| x.0 == sym).filter(|x| x.2 != 0).map(|x| (x.1, x.2)) } }
+    pub(super) fn cpar(&self, sym: u32) -> Option<(Ty, Ty)> {
+        if self.psc.is_empty() {
+            None
+        } else {
+            self.psc
+                .iter()
+                .rev()
+                .find(|x| x.0 == sym)
+                .filter(|x| x.2 != 0)
+                .map(|x| (x.1, x.2))
+        }
+    }
     /// The same for `N`, `{ N }` or the like at `q`, and what follows it.
     fn bare(&mut self, q: u32) -> Option<(Ty, Ty, u32)> {
-        if self.psc.is_empty() { return None; }
+        if self.psc.is_empty() {
+            return None;
+        }
         let t = self.g.tok(q);
         match t & 63 {
             // `{ { N } }` is an operation with one.
             k::LC if self.g.tok(q + 1) & 63 == k::LC => None,
             k::NTO => self.bare(q + 1).filter(|r| r.2 == q + (t >> 6)).map(|r| (r.0, r.1, r.2 + 1)),
-            k::LC => { let end = q + (t >> 6); let q = self.nothing(q + 1, end); self.bare(q).filter(|r| self.nothing(r.2, end) == end).map(|r| (r.0, r.1, end + 1)) }
+            k::LC => {
+                let end = q + (t >> 6);
+                let q = self.nothing(q + 1, end);
+                self.bare(q)
+                    .filter(|r| self.nothing(r.2, end) == end)
+                    .map(|r| (r.0, r.1, end + 1))
+            }
             k::IDENT => self.cpar(t >> 6).map(|(a, b)| (a, b, q + 1)),
             // A macro may give the parameter.
             k::MACID => {
                 let (s, e, after) = self.expand_early(q);
-                if s == e || self.g.tok(s) & 63 == k::LC && self.g.tok(q - 1) & 63 == k::LC { return None; }
+                if s == e || self.g.tok(s) & 63 == k::LC && self.g.tok(q - 1) & 63 == k::LC {
+                    return None;
+                }
                 self.bare(s).filter(|r| r.2 == e).map(|r| (r.0, r.1, after))
             }
             _ => None,
@@ -54,7 +121,9 @@ impl Fx<'_> {
     }
     /// What the call at `q` makes; who reads it as an expression takes that.
     fn expand_early(&mut self, q: u32) -> (u32, u32, u32) {
-        if let Some(x) = self.early.iter().find(|x| x.0 == q) { return x.1; }
+        if let Some(x) = self.early.iter().find(|x| x.0 == q) {
+            return x.1;
+        }
         let p = std::mem::replace(&mut self.p, q);
         let r = self.expand();
         self.p = p;
@@ -65,7 +134,9 @@ impl Fx<'_> {
     fn nothing(&mut self, mut q: u32, end: u32) -> u32 {
         while q < end && self.g.tok(q) & 63 == k::MACID {
             let (s, e, after) = self.expand_early(q);
-            if self.nothing(s, e) != e { break; }
+            if self.nothing(s, e) != e {
+                break;
+            }
             q = after;
         }
         q
@@ -74,97 +145,214 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn cpar_ty(&mut self, q: u32) -> Ty {
-        if self.cparq.contains(&q) { self.cparq.clear(); fail(q, format!("cycle detected when computing the type of `{}`", self.g.name(self.g.tok(q) >> 6))); }
+        if self.cparq.contains(&q) {
+            self.cparq.clear();
+            fail(q, format!("cycle detected when computing the type of `{}`", self.g.name(self.g.tok(q) >> 6)));
+        }
         self.cparq.push(q);
         let p = std::mem::replace(&mut self.p, q + 1);
         self.want(k::COLON, "`:`");
         let at = self.p;
         // Without the feature it must be a name, not what a path through a type leads to.
-        let path = matches!(self.t(), k::LT | k::SHL) && !self.g.in_core(self.module) && self.g.own(at) && !self.g.feat(crate::mac::ADTC);
+        let path = matches!(self.t(), k::LT | k::SHL)
+            && !self.g.in_core(self.module)
+            && self.g.own(at)
+            && !self.g.feat(crate::mac::ADTC);
         let ty = self.ty();
-        if !self.deferred && (path || !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty)) { fail(at, { let n = self.tn(ty); if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() { format!("`{n}` can't be used as a const parameter type") } else { format!("`{n}` is forbidden as the type of a const generic parameter") } }); }
+        if !self.deferred && (path || !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty)) {
+            fail(at, {
+                let n = self.tn(ty);
+                if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() {
+                    format!("`{n}` can't be used as a const parameter type")
+                } else {
+                    format!("`{n}` is forbidden as the type of a const generic parameter")
+                }
+            });
+        }
         self.cparq.pop();
         self.p = p;
         ty
     }
-    /// May a constant argument be of this type, which is no number? One of an enum without fields is the number of the variant, others are `Tk::Val(type, tuple, 0)`,
-    /// where the tuple has a constant for each field, after the variant of an enum. See `ceval::tree`. (That it derives `ConstParamTy` is not checked, but it must derive `PartialEq`.)
+    /// May a constant argument be of this type, which is no number? One of an enum without fields is the number of the
+    /// variant, others are `Tk::Val(type, tuple, 0)`, where the tuple has a constant for each field, after the variant
+    /// of an enum. See `ceval::tree`. (That it derives `ConstParamTy` is not checked, but it must derive `PartialEq`.)
     #[cold]
     fn adt_const(&self, ty: Ty) -> bool {
         let g = self.g;
         let lib = g.in_core(self.module) || !g.own(self.p);
-        ty & LOCAL == 0 && (lib || g.feat(crate::mac::ADTC)) && (mods(ty) == 0 && g.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, lib || g.feat(crate::mac::UCP), &mut vec![]))
+        ty & LOCAL == 0
+            && (lib || g.feat(crate::mac::ADTC))
+            && (mods(ty) == 0 && g.is_cenum(ty)
+                || self.conc(ty) && self.in_tree(ty, lib || g.feat(crate::mac::UCP), &mut vec![]))
     }
     /// The same where a parameter of this type is given.
-    fn as_tree(&self, ty: Ty) -> bool { mods(ty) == 0 && self.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, true, &mut vec![]) }
+    fn as_tree(&self, ty: Ty) -> bool {
+        mods(ty) == 0 && self.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, true, &mut vec![])
+    }
     /// `seen`: the structs and enums around, one may refer to itself.
     fn in_tree(&self, ty: Ty, refs: bool, seen: &mut Vec<Ty>) -> bool {
         let g = self.g;
-        if mods(ty) != 0 { let (k, to) = g.deref(ty); return k == REF && refs && (to == t::STR || self.in_tree(match g.tys[(to & BASE) as usize] { Tk::Slice(e) if mods(to) == 0 => e, _ => to }, refs, seen)); }
-        if ty == t::UNIT || (t::BOOL..t::STR).contains(&ty) { return true; }
+        if mods(ty) != 0 {
+            let (k, to) = g.deref(ty);
+            return k == REF
+                && refs
+                && (to == t::STR
+                    || self.in_tree(
+                        match g.tys[(to & BASE) as usize] {
+                            Tk::Slice(e) if mods(to) == 0 => e,
+                            _ => to,
+                        },
+                        refs,
+                        seen,
+                    ));
+        }
+        if ty == t::UNIT || (t::BOOL..t::STR).contains(&ty) {
+            return true;
+        }
         match g.tys[ty as usize] {
             Tk::Array(e, _) => self.in_tree(e, refs, seen),
             Tk::Tuple(..) => g.all_fields(ty).iter().all(|f| self.in_tree(f.2, refs, seen)),
             _ if seen.contains(&ty) => true,
-            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => !g.is_union(ty) && g.adts[a as usize].drop == 0 && g.adts[a as usize].der & 1 << DERIVES.iter().position(|d| d.1 == La::EQ).unwrap() != 0 && { seen.push(ty); g.all_fields(ty) }.iter().all(|f| self.in_tree(f.2, refs, seen)),
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
+                !g.is_union(ty)
+                    && g.adts[a as usize].drop == 0
+                    && g.adts[a as usize].der & 1 << DERIVES.iter().position(|d| d.1 == La::EQ).unwrap() != 0
+                    && {
+                        seen.push(ty);
+                        g.all_fields(ty)
+                    }
+                    .iter()
+                    .all(|f| self.in_tree(f.2, refs, seen))
+            }
             _ => false,
         }
     }
     /// Is a constant of this type a number?
-    pub(super) fn plain(&self, ty: Ty) -> bool { mods(ty) == 0 && self.cls(ty) == Cls::Scalar || is_wide(ty) }
+    pub(super) fn plain(&self, ty: Ty) -> bool {
+        mods(ty) == 0 && self.cls(ty) == Cls::Scalar || is_wide(ty)
+    }
     /// A body that makes constant argument `v`, of type `ty`, in local 0.
-    pub fn whole_tree(&mut self, ty: Ty, v: Ty) { self.reset(); (self.cmode, self.inbody) = (true, true); self.newlocal(ty, MEM); self.plant(v, 0); }
+    pub fn whole_tree(&mut self, ty: Ty, v: Ty) {
+        self.reset();
+        (self.cmode, self.inbody) = (true, true);
+        self.newlocal(ty, MEM);
+        self.plant(v, 0);
+    }
     /// Writes constant argument `v` into local 0, at `off`.
     fn plant(&mut self, v: Ty, off: u32) {
         let g = self.g;
-        let Tk::Val(ty, lo, _) = g.tys[v as usize] else { unreachable!() };
+        let Tk::Val(ty, lo, _) = g.tys[v as usize] else {
+            unreachable!()
+        };
         let d = Dst { p: mk(ADDR, 0), off };
-        if is_wide(ty) { let v = crate::ceval::wide_of(g, v); let e = self.wlit(ty, v); return self.put(d, e); }
-        if self.plain(ty) { let c = self.imm(g.num(v)); return self.put(d, E::new(ty, S(c))); }
+        if is_wide(ty) {
+            let v = crate::ceval::wide_of(g, v);
+            let e = self.wlit(ty, v);
+            return self.put(d, e);
+        }
+        if self.plain(ty) {
+            let c = self.imm(g.num(v));
+            return self.put(d, E::new(ty, S(c)));
+        }
         let l = g.tuple_of(lo);
         if mods(ty) != 0 {
             let to = g.deref(ty).1;
-            let el = if to == t::STR { t::U8 } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[(to & BASE) as usize]) { e } else {
+            let el = if to == t::STR {
+                t::U8
+            } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[(to & BASE) as usize]) {
+                e
+            } else {
                 let o = crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, l[0]));
                 return self.put(d, E::new(ty, S(mk(OBJ, o))));
             };
             let a = g.intern(Tk::Val(g.intern(Tk::Array(el, l.len() as u32)), lo, 0));
-            let (p, n) = (mk(OBJ, crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, a))), self.imm(l.len() as i64));
+            let (p, n) =
+                (mk(OBJ, crate::ceval::obj(g, crate::ceval::inst(g, crate::ceval::CPAR, a))), self.imm(l.len() as i64));
             return self.put(d, E::new(ty, F(p, n)));
         }
-        if let Tk::Array(e, _) = g.tys[ty as usize] { let z = g.layout(e).size; for (i, v) in l.iter().enumerate() { self.plant(*v, off + i as u32 * z); } return; }
-        let (is, l) = if g.adt(ty).is_some_and(|a| a.kind == 3) { (g.num(l[0]) as u32, &l[1..]) } else { (NONE, l) };
-        if is != NONE { self.tag(mkdef(d::VARIANT, is), d, ty); }
-        for ((_, f, _), v) in g.all_fields(ty).into_iter().filter(|f| f.0 == is).zip(l) { self.plant(*v, off + g.field_off(ty, f) as u32); }
+        if let Tk::Array(e, _) = g.tys[ty as usize] {
+            let z = g.layout(e).size;
+            for (i, v) in l.iter().enumerate() {
+                self.plant(*v, off + i as u32 * z);
+            }
+            return;
+        }
+        let (is, l) = if g.adt(ty).is_some_and(|a| a.kind == 3) {
+            (g.num(l[0]) as u32, &l[1..])
+        } else {
+            (NONE, l)
+        };
+        if is != NONE {
+            self.tag(mkdef(d::VARIANT, is), d, ty);
+        }
+        for ((_, f, _), v) in g.all_fields(ty).into_iter().filter(|f| f.0 == is).zip(l) {
+            self.plant(*v, off + g.field_off(ty, f) as u32);
+        }
     }
     /// Of each parameter in the list at `gt`, in `module`: its type if it is a constant, else 0.
     pub(super) fn cpars(&mut self, gt: u32, module: u32) -> Vec<Ty> {
         let mut l = vec![];
         let g = self.g;
-        if gt == 0 { return l; }
+        if gt == 0 {
+            return l;
+        }
         g.generics(gt, |_, q| l.push(if g.tok(q - 1) == kw(s::CONST) { q } else { 0 }));
         if gt & GC != 0 {
-            let save = (std::mem::replace(&mut self.module, module), std::mem::take(&mut self.psc), std::mem::replace(&mut self.self_ty, NONE));
-            for q in &mut l { if *q != 0 { *q = self.cpar_ty(*q); } }
+            let save = (
+                std::mem::replace(&mut self.module, module),
+                std::mem::take(&mut self.psc),
+                std::mem::replace(&mut self.self_ty, NONE),
+            );
+            for q in &mut l {
+                if *q != 0 {
+                    *q = self.cpar_ty(*q);
+                }
+            }
             (self.module, self.psc, self.self_ty) = save;
         }
         l
     }
-    /// May the generic argument at the cursor be a constant, going by its first token? Names are looked up as types first.
+    /// May the generic argument at the cursor be a constant, going by its first token? Names are looked up as types
+    /// first.
     #[inline]
     pub(super) fn at_carg(&self) -> bool {
         let t = self.t();
-        const M: u64 = 1 << k::INT | 1 << k::INTBIG | 1 << k::CHAR | 1 << k::BYTE | 1 << k::MINUS | 1 << k::LC | 1 << k::STR | 1 << k::BSTR;
-        M >> (t & 63) & 1 != 0 || t == kw(s::TRUE) || t == kw(s::FALSE) || t & 63 == k::NTO && matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK)
+        const M: u64 = 1 << k::INT
+            | 1 << k::INTBIG
+            | 1 << k::CHAR
+            | 1 << k::BYTE
+            | 1 << k::MINUS
+            | 1 << k::LC
+            | 1 << k::STR
+            | 1 << k::BSTR;
+        M >> (t & 63) & 1 != 0
+            || t == kw(s::TRUE)
+            || t == kw(s::FALSE)
+            || t & 63 == k::NTO && matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK)
     }
     /// The type that is argument `i` of `of`, as far as that is known: an item whose parameters have types.
     fn carg_ty(&mut self, of: Def, i: usize) -> Ty {
         let g = self.g;
         let (gt, m) = match dk(of) {
-            d::TYPE if di(of) >= t::NPRIM as usize => match self.adt_of(di(of) as u32) { Some(a) => { let a = &g.adts[a as usize]; (a.gt, a.module) } _ => return NONE },
-            d::TRAIT => { let x = &g.traits[di(of)]; (x.gt, x.module) }
-            d::ALIAS => { let x = &g.aliases[di(of)]; (x.gt, x.module) }
-            d::FN => { let x = &g.fns[di(of)]; (x.gt, x.module) }
+            d::TYPE if di(of) >= t::NPRIM as usize => match self.adt_of(di(of) as u32) {
+                Some(a) => {
+                    let a = &g.adts[a as usize];
+                    (a.gt, a.module)
+                }
+                _ => return NONE,
+            },
+            d::TRAIT => {
+                let x = &g.traits[di(of)];
+                (x.gt, x.module)
+            }
+            d::ALIAS => {
+                let x = &g.aliases[di(of)];
+                (x.gt, x.module)
+            }
+            d::FN => {
+                let x = &g.fns[di(of)];
+                (x.gt, x.module)
+            }
             _ => return NONE,
         };
         self.cpars(gt, m).get(i).copied().filter(|t| *t != 0).unwrap_or(NONE)
@@ -172,33 +360,80 @@ impl Fx<'_> {
     /// The constant argument at the cursor, number `i` of `of`.
     #[cold]
     #[inline(never)]
-    pub(super) fn carg(&mut self, of: Def, i: usize) -> Ty { self.carg_as(|f| f.carg_ty(of, i)) }
+    pub(super) fn carg(&mut self, of: Def, i: usize) -> Ty {
+        self.carg_as(|f| f.carg_ty(of, i))
+    }
     /// The same where `want` gives its type, which is asked for only if it is no parameter.
     pub(super) fn carg_as(&mut self, want: impl FnOnce(&mut Self) -> Ty) -> Ty {
         self.cargs = true;
-        if let Some((ty, _, end)) = self.bare(self.p) { self.p = end; return ty; }
-        if self.nolazy { self.deferred = true; self.p += self.eat(k::MINUS) as u32; self.p += if matches!(self.t() & 63, k::LC | k::NTO) { self.t() >> 6 } else { 0 } + 1; while self.eat(k::PATH) { self.p += 1; } return t::UNIT; }
+        if let Some((ty, _, end)) = self.bare(self.p) {
+            self.p = end;
+            return ty;
+        }
+        if self.nolazy {
+            self.deferred = true;
+            self.p += self.eat(k::MINUS) as u32;
+            self.p += if matches!(self.t() & 63, k::LC | k::NTO) {
+                self.t() >> 6
+            } else {
+                0
+            } + 1;
+            while self.eat(k::PATH) {
+                self.p += 1;
+            }
+            return t::UNIT;
+        }
         let w = want(self);
         self.carg1(w, true)
     }
     /// The same for an expression, as an argument of a call.
     pub(super) fn carg_expr(&mut self, of: Def, i: usize) -> Ty {
         self.cargs = true;
-        if let Some((ty, _, end)) = self.bare(self.p) { if matches!(self.g.tok(end) & 63, k::COMMA | k::RP) { self.p = end; return ty; } }
+        if let Some((ty, _, end)) = self.bare(self.p) {
+            if matches!(self.g.tok(end) & 63, k::COMMA | k::RP) {
+                self.p = end;
+                return ty;
+            }
+        }
         let w = self.carg_ty(of, i);
         self.carg1(w, false)
     }
     fn carg1(&mut self, want: Ty, one: bool) -> Ty {
         let p = self.p;
         let (ty, v) = self.const_num(want, one);
-        if ty == t::NEVER { return self.g.val(ty, v as i64); }
-        if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) { fail(p, if ty == t::UNIT && want == NONE { "constant provided when a type was expected".into() } else if matches!(self.lk_any(ty), Lt::FnDef(..)) { "a function where a type or a constant was expected as generic argument".into() } else { format!("unsupported: a constant of type `{}` as generic argument", self.tn(ty)) }); }
-        if !self.plain(ty) { return v as Ty; }
-        if is_wide(ty) { self.g.val128(ty, v as u128) } else { self.g.val(ty, v as i64) }
+        if ty == t::NEVER {
+            return self.g.val(ty, v as i64);
+        }
+        if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) {
+            fail(
+                p,
+                if ty == t::UNIT && want == NONE {
+                    "constant provided when a type was expected".into()
+                } else if matches!(self.lk_any(ty), Lt::FnDef(..)) {
+                    "a function where a type or a constant was expected as generic argument".into()
+                } else {
+                    format!("unsupported: a constant of type `{}` as generic argument", self.tn(ty))
+                },
+            );
+        }
+        if !self.plain(ty) {
+            return v as Ty;
+        }
+        if is_wide(ty) {
+            self.g.val128(ty, v as u128)
+        } else {
+            self.g.val(ty, v as i64)
+        }
     }
-    /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type) and value.
+    /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type)
+    /// and value.
     pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i128) {
-        let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.dr, false), std::mem::replace(&mut self.holes, true), std::mem::replace(&mut self.kctx, true));
+        let old = (
+            std::mem::replace(&mut self.cmode, true),
+            std::mem::replace(&mut self.dr, false),
+            std::mem::replace(&mut self.holes, true),
+            std::mem::replace(&mut self.kctx, true),
+        );
         // An `unsafe` around it does not reach into it.
         let uns = std::mem::replace(&mut self.uns, false);
         let block = self.lnt.as_mut().map_or(0, |l| std::mem::take(&mut l.block));
@@ -210,43 +445,112 @@ impl Fx<'_> {
         // What a path around it has so far.
         let path = (self.pty, std::mem::take(&mut self.targs), std::mem::take(&mut self.tq));
         let (p, checks, n0) = (self.p, self.chk.len(), self.pos());
-        let e = if !one { self.expr(want, ND) } else { self.unary::<false>(want, ND) };
+        let e = if !one {
+            self.expr(want, ND)
+        } else {
+            self.unary::<false>(want, ND)
+        };
         let e = if want != NONE { self.coerce(e, want) } else { e };
         self.psc = psc;
         (self.pty, self.targs, self.tq) = path;
         (self.cmode, self.dr, self.holes, self.kctx) = old;
         (self.uns, self.inner, self.prom) = (uns, inner, prom);
-        if let Some(l) = &mut self.lnt { l.block = block; }
+        if let Some(l) = &mut self.lnt {
+            l.block = block;
+        }
         let ty = self.norm(e.ty(), false);
-        if (p..self.p).any(|q| self.g.tok(q) & 63 == k::LIFE || self.g.tok(q) == kw(s::SELFTY)) { self.no_generics(p); }
+        if (p..self.p).any(|q| self.g.tok(q) & 63 == k::LIFE || self.g.tok(q) == kw(s::SELFTY)) {
+            self.no_generics(p);
+        }
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         // In the head of an impl nothing else looks at it.
-        if (one || p + 2 == self.p) && self.g.tok(p) == k::MINUS && ty & LOCAL == 0 && is_int(ty) && !is_signed(ty) { fail(p, format!("cannot apply unary operator `-` to type `{}`", self.tn(ty))); }
-        if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
-        if is_wide(ty) { self.chk.truncate(checks); return (ty, crate::ceval::anon128(self.g, p, self.module, (self.self_ty, self.own, self.owna), ty, one).0); }
-        if !int && !self.plain(ty) { return if (ty == want || want == NONE && ty != t::UNIT) && self.as_tree(ty) { self.chk.truncate(checks); (ty, crate::ceval::anon_tree(self.g, p, self.module, (self.self_ty, self.own, self.owna), ty, one) as i128) } else { (t::UNIT, 0) }; }
+        if (one || p + 2 == self.p) && self.g.tok(p) == k::MINUS && ty & LOCAL == 0 && is_int(ty) && !is_signed(ty) {
+            fail(p, format!("cannot apply unary operator `-` to type `{}`", self.tn(ty)));
+        }
+        if ty & LOCAL != 0 && !int {
+            fail(p, "type annotations needed");
+        }
+        if is_wide(ty) {
+            self.chk.truncate(checks);
+            return (ty, crate::ceval::anon128(self.g, p, self.module, (self.self_ty, self.own, self.owna), ty, one).0);
+        }
+        if !int && !self.plain(ty) {
+            return if (ty == want || want == NONE && ty != t::UNIT) && self.as_tree(ty) {
+                self.chk.truncate(checks);
+                (
+                    ty,
+                    crate::ceval::anon_tree(self.g, p, self.module, (self.self_ty, self.own, self.owna), ty, one)
+                        as i128,
+                )
+            } else {
+                (t::UNIT, 0)
+            };
+        }
         let r = self.s(e);
-        // What does not fold on the way is run; so is what may fail on the way, or has a pattern to check, which only the end of a body does.
+        // What does not fold on the way is run; so is what may fail on the way, or has a pattern to check, which only
+        // the end of a body does.
         let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);
         self.chk.truncate(checks);
-        let v = known.unwrap_or_else(|| crate::ceval::anon(self.g, p, self.module, (self.self_ty, self.own, self.owna), if int { t::I8 + 3 } else { ty }, one).0);
+        let v = known.unwrap_or_else(|| {
+            crate::ceval::anon(
+                self.g,
+                p,
+                self.module,
+                (self.self_ty, self.own, self.owna),
+                if int { t::I8 + 3 } else { ty },
+                one,
+            )
+            .0
+        });
         (if int { t::NEVER } else { ty }, v as i128)
     }
     /// The default `{ .. }` of a constant parameter from `q` on: it may be another parameter, but not depend on one.
     #[cold]
     pub(super) fn const_default(&mut self, q: u32, of: Ty) {
         self.no_generics(q);
-        if self.of_lib() || !self.g.own(q) || self.g.feature("generic_const_exprs") || self.g.feature("min_generic_const_args") { return; }
+        if self.of_lib()
+            || !self.g.own(q)
+            || self.g.feature("generic_const_exprs")
+            || self.g.feature("min_generic_const_args")
+        {
+            return;
+        }
         // Items and variables of its own may have the same names.
-        let own = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::IMPL, s::CONST, s::STATIC, s::USE, s::MOD, s::LET, s::MATCH];
+        let own = [
+            s::FN,
+            s::STRUCT,
+            s::ENUM,
+            s::TRAIT,
+            s::TYPE,
+            s::IMPL,
+            s::CONST,
+            s::STATIC,
+            s::USE,
+            s::MOD,
+            s::LET,
+            s::MATCH,
+        ];
         let l = q + 1..self.p;
-        let names = l.clone().any(|i| { let t = self.g.tok(i); t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6) });
-        if l.clone().any(|i| { let t = self.g.tok(i); matches!(t & 63, k::MACID | k::NTO) || names && (matches!(t, k::OR | k::OROR) || own.iter().any(|x| t == kw(*x))) }) { return; }
+        let names = l.clone().any(|i| {
+            let t = self.g.tok(i);
+            t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6)
+        });
+        if l.clone().any(|i| {
+            let t = self.g.tok(i);
+            matches!(t & 63, k::MACID | k::NTO)
+                || names && (matches!(t, k::OR | k::OROR) || own.iter().any(|x| t == kw(*x)))
+        }) {
+            return;
+        }
         for i in l {
             let t = self.g.tok(i);
-            if t & 63 != k::IDENT || !self.psc.iter().any(|x| x.0 == t >> 6) || i == q + 1 && i + 1 == self.p { continue; }
+            if t & 63 != k::IDENT || !self.psc.iter().any(|x| x.0 == t >> 6) || i == q + 1 && i + 1 == self.p {
+                continue;
+            }
             // Not a field, a segment of a path or the name of an argument.
-            if matches!(self.g.tok(i - 1), k::DOT | k::PATH) || matches!(self.g.tok(i + 1), k::COLON | k::EQ) { continue; }
+            if matches!(self.g.tok(i - 1), k::DOT | k::PATH) || matches!(self.g.tok(i + 1), k::COLON | k::EQ) {
+                continue;
+            }
             fail(i, "generic parameters may not be used in const operations");
         }
         // What is only computed has a value whoever uses it.
@@ -256,19 +560,35 @@ impl Fx<'_> {
             self.p = end;
         }
     }
-    /// The default of a constant parameter of type `of`, at the cursor, which is a literal or a name. Leaves the cursor at its last token.
+    /// The default of a constant parameter of type `of`, at the cursor, which is a literal or a name. Leaves the cursor
+    /// at its last token.
     #[cold]
     pub(super) fn literal_default(&mut self, of: Ty) {
         let (q, neg) = (self.p, self.eat(k::MINUS));
         let of = self.sh(of);
         let fits = match self.t() {
             t if t == kw(s::TRUE) || t == kw(s::FALSE) => of == t::BOOL,
-            t => match t & 63 { k::INT | k::INTBIG => is_int(of), k::CHAR => of == t::CHAR, k::BYTE => of == t::U8, k::FLOAT | k::STR | k::BSTR => false, k::LP | k::LB => self.err("expressions must be enclosed in braces to be used as const generic arguments"), k::IDENT if !self.psc.iter().any(|x| tok(k::IDENT, x.0) == t) => true, _ => return },
+            t => match t & 63 {
+                k::INT | k::INTBIG => is_int(of),
+                k::CHAR => of == t::CHAR,
+                k::BYTE => of == t::U8,
+                k::FLOAT | k::STR | k::BSTR => false,
+                k::LP | k::LB => {
+                    self.err("expressions must be enclosed in braces to be used as const generic arguments")
+                }
+                k::IDENT if !self.psc.iter().any(|x| tok(k::IDENT, x.0) == t) => true,
+                _ => return,
+            },
         };
-        if !fits { fail(self.p, format!("mismatched types: expected `{}`", self.tn(of))); }
-        if neg && !is_signed(of) { fail(q, format!("cannot apply unary operator `-` to type `{}`", self.tn(of))); }
+        if !fits {
+            fail(self.p, format!("mismatched types: expected `{}`", self.tn(of)));
+        }
+        if neg && !is_signed(of) {
+            fail(q, format!("cannot apply unary operator `-` to type `{}`", self.tn(of)));
+        }
         // What it is, and whether it fits, is seen by reading it.
-        if matches!(self.t() & 63, k::INT | k::INTBIG | k::IDENT) && of & LOCAL == 0 && !self.of_lib() && self.g.own(q) {
+        if matches!(self.t() & 63, k::INT | k::INTBIG | k::IDENT) && of & LOCAL == 0 && !self.of_lib() && self.g.own(q)
+        {
             let end = std::mem::replace(&mut self.p, q);
             self.const_num(of, true);
             self.p = end;
@@ -278,82 +598,201 @@ impl Fx<'_> {
     #[cold]
     fn no_generics(&self, p: u32) {
         let g = self.g;
-        if self.of_lib() || !g.own(p) || ["generic_const_exprs", "min_generic_const_args", "generic_const_args"].iter().any(|n| g.feature(n)) { return; }
-        if (p..self.p).any(|q| matches!(g.tok(q), t if [s::FOR, s::FN, s::IMPL, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE].iter().any(|x| t == kw(*x)))) { return; }
+        if self.of_lib()
+            || !g.own(p)
+            || ["generic_const_exprs", "min_generic_const_args", "generic_const_args"]
+                .iter()
+                .any(|n| g.feature(n))
+        {
+            return;
+        }
+        if (p..self.p).any(|q| {
+            matches!(g.tok(q), t
+            if [s::FOR, s::FN, s::IMPL, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE].iter().any(|x| t == kw(*x)))
+        }) {
+            return;
+        }
         for q in p..self.p {
             let t = g.tok(q);
-            if t & 63 == k::LIFE && t >> 6 != s::STATIC && t >> 6 != s::UNDERSCORE && g.tok(q + 1) != k::COLON && !matches!(g.tok(q - 1), t if t == kw(s::BREAK) || t == kw(s::CONTINUE)) { fail(q, "generic parameters may not be used in const operations"); }
+            if t & 63 == k::LIFE
+                && t >> 6 != s::STATIC
+                && t >> 6 != s::UNDERSCORE
+                && g.tok(q + 1) != k::COLON
+                && !matches!(g.tok(q - 1), t if t == kw(s::BREAK) || t == kw(s::CONTINUE))
+            {
+                fail(q, "generic parameters may not be used in const operations");
+            }
             if t == kw(s::SELFTY) {
                 let mut l = vec![];
-                if self.self_ty != NONE { g.params_in(self.self_ty, &mut l); }
-                let open = || if !l.is_empty() { fail(q, "generic `Self` types are currently not permitted in anonymous constants") };
+                if self.self_ty != NONE {
+                    g.params_in(self.self_ty, &mut l);
+                }
+                let open = || {
+                    if !l.is_empty() {
+                        fail(q, "generic `Self` types are currently not permitted in anonymous constants")
+                    }
+                };
                 let e = crate::attrform::around(g, p);
                 let mut a = e;
-                while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
+                while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) {
+                    a -= 1;
+                }
                 // The type alone: a trait before it may have lifetimes that it does not.
-                while a < e && g.tok(a) != kw(s::IMPL) { a += 1; }
+                while a < e && g.tok(a) != kw(s::IMPL) {
+                    a += 1;
+                }
                 if a >= e {
                     // The `Self` of a trait is a parameter of it.
                     let mut a = e;
-                    while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF) { a -= 1; }
-                    if (a..e).any(|i| g.tok(i) == kw(s::TRAIT)) { fail(q, "generic parameters may not be used in const operations"); }
+                    while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF) {
+                        a -= 1;
+                    }
+                    if (a..e).any(|i| g.tok(i) == kw(s::TRAIT)) {
+                        fail(q, "generic parameters may not be used in const operations");
+                    }
                     open();
                     // Of a type, whose own parameters count.
                     let mut a = e;
-                    while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) { a -= 1; }
-                    if let Some(i) = (a..e).find(|i| g.tok(*i) == k::LT) { if (a..i).any(|i| g.tok(i) == kw(s::STRUCT) || g.tok(i) == kw(s::ENUM)) { fail(q, "generic `Self` types are currently not permitted in anonymous constants"); } }
+                    while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) {
+                        a -= 1;
+                    }
+                    if let Some(i) = (a..e).find(|i| g.tok(*i) == k::LT) {
+                        if (a..i).any(|i| g.tok(i) == kw(s::STRUCT) || g.tok(i) == kw(s::ENUM)) {
+                            fail(q, "generic `Self` types are currently not permitted in anonymous constants");
+                        }
+                    }
                     continue;
                 }
                 open();
-                a = if g.tok(a + 1) == k::LT { g.skip_angles(a + 1) } else { a + 1 };
+                a = if g.tok(a + 1) == k::LT {
+                    g.skip_angles(a + 1)
+                } else {
+                    a + 1
+                };
                 let to = (a..e).find(|i| g.tok(*i) == kw(s::WHERE)).unwrap_or(e);
-                if let Some(i) = (a..to).find(|i| g.tok(*i) == kw(s::FOR) && g.tok(*i + 1) != k::LT) { a = i + 1; }
-                if (a..to).any(|i| g.tok(i) & 63 == k::LIFE && g.tok(i) >> 6 != s::STATIC) { fail(q, "generic `Self` types are currently not permitted in anonymous constants"); }
+                if let Some(i) = (a..to).find(|i| g.tok(*i) == kw(s::FOR) && g.tok(*i + 1) != k::LT) {
+                    a = i + 1;
+                }
+                if (a..to).any(|i| g.tok(i) & 63 == k::LIFE && g.tok(i) >> 6 != s::STATIC) {
+                    fail(q, "generic `Self` types are currently not permitted in anonymous constants");
+                }
             }
         }
     }
     /// Is there only a `_` in the parentheses at the cursor?
     #[cold]
-    fn shut_hole(&self) -> bool { let mut q = self.p; while self.g.tok(q) & 63 == k::LP { q += 1; } self.g.tok(q) == kw(s::UNDERSCORE) && self.g.tok(q + 1) & 63 == k::RP }
+    fn shut_hole(&self) -> bool {
+        let mut q = self.p;
+        while self.g.tok(q) & 63 == k::LP {
+            q += 1;
+        }
+        self.g.tok(q) == kw(s::UNDERSCORE) && self.g.tok(q + 1) & 63 == k::RP
+    }
     pub fn const_usize(&mut self) -> u32 {
         let t = self.t();
-        if t & 63 == k::INT && self.peek(1) == k::RB { self.p += 1; return t >> 6; }
+        if t & 63 == k::INT && self.peek(1) == k::RB {
+            self.p += 1;
+            return t >> 6;
+        }
         if let Some((n, ty, end)) = self.bare(self.p) {
             if self.g.tok(end) & 63 == k::RB {
-                if ty != t::USIZE && ty != ANYT { let m = format!("mismatched types: expected `usize`, found `{}`", self.tn(ty)); self.err(m); }
+                if ty != t::USIZE && ty != ANYT {
+                    let m = format!("mismatched types: expected `usize`, found `{}`", self.tn(ty));
+                    self.err(m);
+                }
                 self.p = end;
                 return self.ln(LEN | n);
             }
             self.err("generic parameters may not be used in const operations");
         }
-        if self.holes && self.inbody && (t == kw(s::UNDERSCORE) || t & 63 == k::LP && self.shut_hole()) { self.p += 1 + if t & 63 == k::LP { t >> 6 } else { 0 }; return LEN | self.newvar(false); }
-        if self.nolazy { self.deferred = true; while self.t() & 63 != k::RB { if matches!(self.t() & 63, k::LP | k::LB | k::LC) { self.p += self.t() >> 6; } self.p += 1; } return 0; }
+        if self.holes && self.inbody && (t == kw(s::UNDERSCORE) || t & 63 == k::LP && self.shut_hole()) {
+            self.p += 1 + if t & 63 == k::LP { t >> 6 } else { 0 };
+            return LEN | self.newvar(false);
+        }
+        if self.nolazy {
+            self.deferred = true;
+            while self.t() & 63 != k::RB {
+                if matches!(self.t() & 63, k::LP | k::LB | k::LC) {
+                    self.p += self.t() >> 6;
+                }
+                self.p += 1;
+            }
+            return 0;
+        }
         let v = self.const_num(t::USIZE, false).1 as u64 as i128;
-        if (0..LEN as i128).contains(&v) { v as u32 } else if v >= LEN as i128 && v <= if self.g.pw == 8 { u64::MAX } else { u32::MAX as u64 } as i128 { LEN | self.g.val(t::USIZE, v as i64) } else { self.err("expected constant array length") }
+        if (0..LEN as i128).contains(&v) {
+            v as u32
+        } else if v >= LEN as i128 && v <= if self.g.pw == 8 { u64::MAX } else { u32::MAX as u64 } as i128 {
+            LEN | self.g.val(t::USIZE, v as i64)
+        } else {
+            self.err("expected constant array length")
+        }
     }
-    /// Checks arguments `l` against the parameters in the list at `gt` of an item of `module`: constants and types each where they are due.
+    /// Checks arguments `l` against the parameters in the list at `gt` of an item of `module`: constants and types each
+    /// where they are due.
     #[inline]
-    pub(super) fn fit(&mut self, gt: u32, module: u32, l: &mut [Ty], tk: u32) { if gt & GC != 0 || self.cargs { self.fit1(gt, module, l, tk); } }
+    pub(super) fn fit(&mut self, gt: u32, module: u32, l: &mut [Ty], tk: u32) {
+        if gt & GC != 0 || self.cargs {
+            self.fit1(gt, module, l, tk);
+        }
+    }
     #[cold]
     #[inline(never)]
     fn fit1(&mut self, gt: u32, module: u32, l: &mut [Ty], tk: u32) {
-        if self.deferred { return; }
+        if self.deferred {
+            return;
+        }
         let due = self.cpars(gt, module);
         for (x, due) in l.iter_mut().zip(due) {
             let y = self.sh(*x);
-            if y & LOCAL != 0 { if due != 0 && !self.is_var(y) { fail(tk, "type provided when a constant was expected"); } continue; }
-            let is = if mods(y) != 0 { 0 } else { match self.g.tys[y as usize] { Tk::Val(ty, ..) => ty, Tk::Param(_) => self.psc.iter().find(|p| p.1 == y).map_or(0, |p| p.2), _ => 0 } };
-            if is == 0 && due != 0 { fail(tk, "type provided when a constant was expected"); }
-            if is != 0 && due == 0 { fail(tk, "constant provided when a type was expected"); }
-            if is == due || due == ANYT { continue; }
+            if y & LOCAL != 0 {
+                if due != 0 && !self.is_var(y) {
+                    fail(tk, "type provided when a constant was expected");
+                }
+                continue;
+            }
+            let is = if mods(y) != 0 {
+                0
+            } else {
+                match self.g.tys[y as usize] {
+                    Tk::Val(ty, ..) => ty,
+                    Tk::Param(_) => self.psc.iter().find(|p| p.1 == y).map_or(0, |p| p.2),
+                    _ => 0,
+                }
+            };
+            if is == 0 && due != 0 {
+                fail(tk, "type provided when a constant was expected");
+            }
+            if is != 0 && due == 0 {
+                fail(tk, "constant provided when a type was expected");
+            }
+            if is == due || due == ANYT {
+                continue;
+            }
             if let (Tk::Val(t::NEVER, lo, hi), true) = (self.g.tys[y as usize], is_int(due)) {
                 let v = lo as i64 | (hi as i64) << 32;
-                if is_wide(due) && (v >= 0 || due == t::I128) { *x = self.g.val128(due, v as i128 as u128); continue; }
-                if is_wide(due) || wrap(v, self.g.layout(due).kind) != v { fail(tk, format!("literal out of range for `{}`", self.g.tyname(due))); }
+                if is_wide(due) && (v >= 0 || due == t::I128) {
+                    *x = self.g.val128(due, v as i128 as u128);
+                    continue;
+                }
+                if is_wide(due) || wrap(v, self.g.layout(due).kind) != v {
+                    fail(tk, format!("literal out of range for `{}`", self.g.tyname(due)));
+                }
                 *x = self.g.val(due, v);
                 continue;
             }
-            fail(tk, format!("mismatched types: expected `{}`, found {}", self.g.tyname(due), if is == t::NEVER { "integer".into() } else { format!("`{}`", self.g.tyname(is)) }));
+            fail(
+                tk,
+                format!(
+                    "mismatched types: expected `{}`, found {}",
+                    self.g.tyname(due),
+                    if is == t::NEVER {
+                        "integer".into()
+                    } else {
+                        format!("`{}`", self.g.tyname(is))
+                    }
+                ),
+            );
         }
     }
 }

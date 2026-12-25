@@ -1,6 +1,7 @@
-//! Fragments of macros where rustc never takes one: `struct $t` with a type `$t`, `return $t`, `let x: $e` with an expression.
-//! Once a fragment of one token is written it looks like any other token. So this is looked at in the rule itself, when the
-//! macro is defined, from the tokens around the variable. What cannot be told from those is let through.
+//! Fragments of macros where rustc never takes one: `struct $t` with a type `$t`, `return $t`, `let x: $e` with an
+//! expression. Once a fragment of one token is written it looks like any other token. So this is looked at in the rule
+//! itself, when the macro is defined, from the tokens around the variable. What cannot be told from those is let
+//! through.
 use super::*;
 
 /// The tokens around a variable of a rule.
@@ -14,50 +15,83 @@ struct Around<'a> {
 impl Around<'_> {
     fn new(g: &G, q: u32) -> Around<'_> {
         let mut before = q - 1;
-        while g.tok(before) & 63 == k::LP && g.tok(before - 1) == odd::DOLLAR { before -= 2; }
+        while g.tok(before) & 63 == k::LP && g.tok(before - 1) == odd::DOLLAR {
+            before -= 2;
+        }
         Around { g, before, behind: q + 2 }
     }
-    fn is(&self, q: u32, word: u32) -> bool { self.g.tok(q) == kw(word) && self.g.tok(q - 1) != odd::DOLLAR }
-    fn after(&self, word: u32) -> bool { self.is(self.before, word) }
-    fn kind_before(&self) -> u32 { self.g.tok(self.before) & 63 }
-    fn kind_behind(&self) -> u32 { self.g.tok(self.behind) & 63 }
+    fn is(&self, q: u32, word: u32) -> bool {
+        self.g.tok(q) == kw(word) && self.g.tok(q - 1) != odd::DOLLAR
+    }
+    fn after(&self, word: u32) -> bool {
+        self.is(self.before, word)
+    }
+    fn kind_before(&self) -> u32 {
+        self.g.tok(self.before) & 63
+    }
+    fn kind_behind(&self) -> u32 {
+        self.g.tok(self.behind) & 63
+    }
     /// The name that ends at `q`, also if it is a variable itself: where the token before it is.
     fn name(&self, q: u32) -> Option<u32> {
-        if self.g.tok(q) & 63 != k::IDENT { return None; }
+        if self.g.tok(q) & 63 != k::IDENT {
+            return None;
+        }
         Some(if self.g.tok(q - 1) == odd::DOLLAR { q - 2 } else { q - 1 })
     }
     /// Is the name at `q` the one that `word` gives to something?
-    fn named_by(&self, q: u32, word: u32) -> bool { self.name(q).is_some_and(|p| self.is(p, word)) }
+    fn named_by(&self, q: u32, word: u32) -> bool {
+        self.name(q).is_some_and(|p| self.is(p, word))
+    }
     /// The same for `let`, also with `mut`.
     fn variable(&self, q: u32) -> bool {
-        self.name(q).is_some_and(|p| self.is(p, s::LET) || self.is(p, s::MUT) && self.is(p - 1, s::LET))
+        self.name(q)
+            .is_some_and(|p| self.is(p, s::LET) || self.is(p, s::MUT) && self.is(p - 1, s::LET))
     }
     /// Must a name follow what is before it?
     fn wants_name(&self, kind: u32) -> bool {
         let (g, q) = (self.g, self.before);
-        if [s::STRUCT, s::ENUM, s::TRAIT, s::MOD, s::TYPE, s::STATIC, s::FN].iter().any(|w| self.is(q, *w)) { return true; }
+        if [s::STRUCT, s::ENUM, s::TRAIT, s::MOD, s::TYPE, s::STATIC, s::FN]
+            .iter()
+            .any(|w| self.is(q, *w))
+        {
+            return true;
+        }
         if self.is(q, s::CONST) {
             // Not in `*const T`, `&raw const x`, `T: const A`, `impl const A` and `const { .. }`.
-            let other = matches!(g.tok(q - 1) & 63, k::STAR | k::COLON | k::PLUS | k::ODD | k::LT) || g.tok(q - 2) == odd::DOLLAR
-                || self.is(q - 1, s::IMPL) || self.is(q - 1, s::DYN) || g.tok(q - 1) & 63 == k::IDENT;
+            let other = matches!(g.tok(q - 1) & 63, k::STAR | k::COLON | k::PLUS | k::ODD | k::LT)
+                || g.tok(q - 2) == odd::DOLLAR
+                || self.is(q - 1, s::IMPL)
+                || self.is(q - 1, s::DYN)
+                || g.tok(q - 1) & 63 == k::IDENT;
             return kind != fr::BLOCK && !other;
         }
         self.is(q, s::CRATE) && self.is(q - 1, s::EXTERN) || g.tok(q) == k::PATH || self.renames()
     }
     /// Is it behind the `as` of a `use`?
     fn renames(&self) -> bool {
-        if !self.after(s::AS) { return false; }
+        if !self.after(s::AS) {
+            return false;
+        }
         let mut p = self.before - 1;
-        while matches!(self.g.tok(p) & 63, k::IDENT | k::PATH) || path_kw(self.g.tok(p)) || self.g.tok(p) == odd::DOLLAR { p -= 1; }
+        while matches!(self.g.tok(p) & 63, k::IDENT | k::PATH) || path_kw(self.g.tok(p)) || self.g.tok(p) == odd::DOLLAR
+        {
+            p -= 1;
+        }
         self.is(p, s::USE)
     }
     /// Is it the first generic parameter of an item?
     fn is_parameter(&self) -> bool {
-        self.kind_before() == k::LT && [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE].iter().any(|w| self.named_by(self.before - 1, *w))
+        self.kind_before() == k::LT
+            && [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE]
+                .iter()
+                .any(|w| self.named_by(self.before - 1, *w))
     }
     /// Is it the first field with its type, or the first variant?
     fn is_member(&self) -> bool {
-        if self.kind_behind() == k::COLON { return self.kind_before() == k::LC || self.after(s::PUB); }
+        if self.kind_behind() == k::COLON {
+            return self.kind_before() == k::LC || self.after(s::PUB);
+        }
         self.kind_before() == k::LC && self.named_by(self.before - 1, s::ENUM)
     }
     /// Is this surely where a type is written?
@@ -65,18 +99,28 @@ impl Around<'_> {
         let q = self.before;
         match self.kind_before() {
             k::ARROW => true,
-            k::COLON => self.variable(q - 1) || self.name(q - 1).is_some_and(|p| self.g.tok(p) & 63 == k::LP && self.named_by(p - 1, s::FN)),
+            k::COLON => {
+                self.variable(q - 1)
+                    || self
+                        .name(q - 1)
+                        .is_some_and(|p| self.g.tok(p) & 63 == k::LP && self.named_by(p - 1, s::FN))
+            }
             k::EQ => self.named_by(q - 1, s::TYPE),
             k::LP => self.named_by(q - 1, s::STRUCT),
             _ => self.after(s::IMPL) || self.after(s::DYN) || self.after(s::FOR) && self.kind_behind() == k::LC,
         }
     }
     /// Is this surely where an expression is written, if not a type?
-    fn wants_value(&self) -> bool { self.after(s::RETURN) || self.kind_before() == k::EQ && self.variable(self.before - 1) }
+    fn wants_value(&self) -> bool {
+        self.after(s::RETURN) || self.kind_before() == k::EQ && self.variable(self.before - 1)
+    }
     /// Is it a statement, or the first part of one that no type begins?
     fn is_statement(&self) -> bool {
         matches!(self.kind_before(), k::LC | k::SEMI)
-            && matches!(self.kind_behind(), k::LP | k::LC | k::SEMI | k::COMMA | k::RC | k::DOT | k::EQ | k::COLON | k::FATARROW)
+            && matches!(
+                self.kind_behind(),
+                k::LP | k::LC | k::SEMI | k::COMMA | k::RC | k::DOT | k::EQ | k::COLON | k::FATARROW
+            )
     }
 }
 
@@ -84,14 +128,21 @@ impl Around<'_> {
 #[cold]
 pub fn why(g: &G, q: u32, kind: u32) -> Option<String> {
     let x = Around::new(g, q);
-    let written = matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::PAT | fr::PATP | fr::BLOCK | fr::TY | fr::PATH);
-    if x.wants_name(kind) || written && x.is_member() { return Some("expected identifier, found metavariable".into()); }
+    let written =
+        matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::PAT | fr::PATP | fr::BLOCK | fr::TY | fr::PATH);
+    if x.wants_name(kind) || written && x.is_member() {
+        return Some("expected identifier, found metavariable".into());
+    }
     let wrong = |what: &str| Some(format!("expected {what}, found `{}` metavariable", g.frag_name(kind)));
-    if written && x.is_parameter() { return wrong("one of `#`, `>`, `const`, identifier, or lifetime"); }
+    if written && x.is_parameter() {
+        return wrong("one of `#`, `>`, `const`, identifier, or lifetime");
+    }
     match kind {
         fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK if x.wants_type() => wrong("type"),
         fr::PAT | fr::PATP if x.wants_type() => wrong("type"),
-        fr::PAT | fr::PATP if x.wants_value() || matches!(x.kind_before(), k::EQ | k::PLUS | k::STAR) => wrong("expression"),
+        fr::PAT | fr::PATP if x.wants_value() || matches!(x.kind_before(), k::EQ | k::PLUS | k::STAR) => {
+            wrong("expression")
+        }
         // `s if s >= MAX as $t =>`
         fr::TY if x.after(s::LET) || x.kind_behind() == k::FATARROW && !x.after(s::AS) => wrong("pattern"),
         fr::TY if x.wants_value() || x.is_statement() => wrong("expression"),
@@ -115,15 +166,28 @@ fn in_attribute(g: &G, q: u32, open: u32) -> bool {
     false
 }
 
-/// How the fragment at `q`, not in the arguments of a macro, is written: `UNFIT` if it cannot be there, `NAMED` if it is a pattern.
+/// How the fragment at `q`, not in the arguments of a macro, is written: `UNFIT` if it cannot be there, `NAMED` if it
+/// is a pattern.
 pub fn mode(g: &G, q: u32, kind: u32, open: u32) -> u32 {
-    if matches!(kind, fr::IDENT | fr::TT | fr::LIFETIME) { return 0; }
+    if matches!(kind, fr::IDENT | fr::TT | fr::LIFETIME) {
+        return 0;
+    }
     let x = Around::new(g, q);
     // What is around the call is not known, but no type goes on like this.
     let called = kind == fr::TY && matches!(x.kind_behind(), k::LP | k::LC);
-    if x.before <= open && !called { return 0; }
-    if why(g, q, kind).is_some() && !in_attribute(g, q, open) { return UNFIT; }
-    if kind == fr::TY && x.after(s::AS) && g.tok(x.behind) == k::GT && g.tok(x.behind + 1) == k::PATH { return TRAITPOS; }
+    if x.before <= open && !called {
+        return 0;
+    }
+    if why(g, q, kind).is_some() && !in_attribute(g, q, open) {
+        return UNFIT;
+    }
+    if kind == fr::TY && x.after(s::AS) && g.tok(x.behind) == k::GT && g.tok(x.behind + 1) == k::PATH {
+        return TRAITPOS;
+    }
     let pattern = x.after(s::LET) || x.kind_behind() == k::FATARROW || x.after(s::FOR) && x.is(x.behind, s::IN);
-    if pattern && matches!(kind, fr::EXPR | fr::EXPR21 | fr::PATH) { NAMED } else { 0 }
+    if pattern && matches!(kind, fr::EXPR | fr::EXPR21 | fr::PATH) {
+        NAMED
+    } else {
+        0
+    }
 }

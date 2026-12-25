@@ -9,14 +9,20 @@ extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
 }
 
-/// Each table of the compiler asks for a reservation, about seventy in all: they are cut from one, so the system is asked once.
-/// Without huge pages: most tables stay small, and where these are the default the first write to each would clear one.
+/// Each table of the compiler asks for a reservation, about seventy in all: they are cut from one, so the system is
+/// asked once. Without huge pages: most tables stay small, and where these are the default the first write to each
+/// would clear one.
 pub fn reserve(bytes: usize) -> *mut u8 {
     const ALL: usize = 32 << 30;
     static ROOM: Spin<(usize, usize)> = Spin(AtomicUsize::new(0), UnsafeCell::new((0, 0)));
     // What is smaller than this is there to be used.
-    if !(64 << 20..=ALL / 8).contains(&bytes) { let p = reserve_one(bytes); mapped(p as usize, bytes); return p; }
-    let mut l = ROOM.lock(); let l = &mut *l;
+    if !(64 << 20..=ALL / 8).contains(&bytes) {
+        let p = reserve_one(bytes);
+        mapped(p as usize, bytes);
+        return p;
+    }
+    let mut l = ROOM.lock();
+    let l = &mut *l;
     let n = bytes.next_multiple_of(PAGE);
     if l.1 - l.0 < n {
         let p = reserve_one(ALL) as usize;
@@ -27,12 +33,24 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     (l.0 - n) as *mut u8
 }
 fn reserve_one(bytes: usize) -> *mut u8 {
-    let flags = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1002 | 0x20000 } else { 0x22 | 0x4000 }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
+    let flags = if cfg!(target_os = "macos") {
+        0x1002 | 0x40
+    } else if cfg!(target_os = "freebsd") {
+        0x1002 | 0x20000
+    } else {
+        0x22 | 0x4000
+    }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
     let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags, -1, 0) };
     assert!(p as isize != -1, "mmap of {bytes} bytes failed");
-    // A crash should not write all of this to a core file. And where all get huge pages without asking, threads that write to the same new one at once would each clear one, and throw away all but one.
+    // A crash should not write all of this to a core file. And where all get huge pages without asking, threads that
+    // write to the same new one at once would each clear one, and throw away all but one.
     #[cfg(target_os = "linux")]
-    if bytes >= 64 << 20 { unsafe { madvise(p, bytes, 16); madvise(p, bytes, 15); } } // MADV_DONTDUMP, MADV_NOHUGEPAGE
+    if bytes >= 64 << 20 {
+        unsafe {
+            madvise(p, bytes, 16);
+            madvise(p, bytes, 15);
+        }
+    } // MADV_DONTDUMP, MADV_NOHUGEPAGE
     p as *mut u8
 }
 
@@ -41,55 +59,103 @@ pub const PAGE: usize = 1 << 16;
 /// Zeroing one huge page costs about as much as this many bytes' worth of faults on small ones.
 const SMALL: usize = 256 << 10;
 #[cfg(target_os = "linux")]
-extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
+extern "C" {
+    fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32;
+}
 pub const HUGE: usize = 2 << 20;
 /// So much source pays for huge pages.
 pub const MUCH: usize = 2 << 20;
-/// Huge pages, or none. Where Linux gives them to everybody, the first byte of each large table costs one: a small program clears more memory than it uses.
+/// Huge pages, or none. Where Linux gives them to everybody, the first byte of each large table costs one: a small
+/// program clears more memory than it uses.
 pub fn huge_pages(on: bool) {
     #[cfg(target_os = "linux")]
-    { extern "C" { fn prctl(o: i32, ...) -> i32; } unsafe { prctl(41, !on as u64, 0u64, 0u64, 0u64); } } // PR_SET_THP_DISABLE; may fail
+    {
+        extern "C" {
+            fn prctl(o: i32, ...) -> i32;
+        }
+        unsafe {
+            prctl(41, !on as u64, 0u64, 0u64, 0u64);
+        }
+    } // PR_SET_THP_DISABLE; may fail
     let _ = on;
 }
-/// This thread will soon write about these bytes of a reservation. On Linux one call gets all the pages, instead of a fault for each.
+/// This thread will soon write about these bytes of a reservation. On Linux one call gets all the pages, instead of a
+/// fault for each.
 #[inline]
 pub fn soon_used(p: *mut u8, bytes: usize) {
     #[cfg(target_os = "linux")]
-    { let s = p as usize & !4095; unsafe { madvise(s as *mut c_void, (p as usize + bytes).next_multiple_of(4096) - s, 23); } } // MADV_POPULATE_WRITE; may fail
+    {
+        let s = p as usize & !4095;
+        unsafe {
+            madvise(s as *mut c_void, (p as usize + bytes).next_multiple_of(4096) - s, 23);
+        }
+    } // MADV_POPULATE_WRITE; may fail
     let _ = (p, bytes);
 }
-/// One thread will fill these `n` bytes, front to back. On Linux it gets the pages at once, huge ones where a whole one fits.
+/// One thread will fill these `n` bytes, front to back. On Linux it gets the pages at once, huge ones where a whole one
+/// fits.
 pub fn will_fill(p: *mut u8, n: usize) {
     #[cfg(target_os = "linux")]
-    if n >= HUGE { unsafe { let s = p.add(p.align_offset(HUGE)); madvise(s as *mut c_void, (p as usize + n - s as usize) & !(HUGE - 1), 14); } return; } // MADV_HUGEPAGE
+    if n >= HUGE {
+        unsafe {
+            let s = p.add(p.align_offset(HUGE));
+            madvise(s as *mut c_void, (p as usize + n - s as usize) & !(HUGE - 1), 14);
+        }
+        return;
+    } // MADV_HUGEPAGE
     soon_used(p, n);
 }
-/// Writes `b` to a new file. On Linux in pieces that it reads before: the kernel copies a page with one instruction, which on x86-64 waits for line after line
-/// if they are not in the cache of this core. Here the processor asks for many at once, which saves a third.
+/// Writes `b` to a new file. On Linux in pieces that it reads before: the kernel copies a page with one instruction,
+/// which on x86-64 waits for line after line if they are not in the cache of this core. Here the processor asks for
+/// many at once, which saves a third.
 pub fn write_all(f: &mut std::fs::File, b: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    if cfg!(not(all(target_os = "linux", target_arch = "x86_64"))) { return f.write_all(b); }
-    b.chunks(128 << 10).try_for_each(|b| { for l in b.chunks(64) { unsafe { (&raw const l[0]).read_volatile(); } } f.write_all(b) })
+    if cfg!(not(all(target_os = "linux", target_arch = "x86_64"))) {
+        return f.write_all(b);
+    }
+    b.chunks(128 << 10).try_for_each(|b| {
+        for l in b.chunks(64) {
+            unsafe {
+                (&raw const l[0]).read_volatile();
+            }
+        }
+        f.write_all(b)
+    })
 }
-/// Several threads will write all of these stretches of memory, each of them everywhere. On Linux they first get the pages, each thread its
-/// own part: faults of several threads close to each other wait for one another, and on a huge page each clears one and all but one are thrown away.
+/// Several threads will write all of these stretches of memory, each of them everywhere. On Linux they first get the
+/// pages, each thread its own part: faults of several threads close to each other wait for one another, and on a huge
+/// page each clears one and all but one are thrown away.
 pub fn all_used(threads: usize, l: &[(*mut u8, usize)]) {
     if cfg!(target_os = "linux") && threads > 1 {
         let mut parts = vec![];
         for &(p, n) in l {
             let (mut s, e) = (p as usize, p as usize + n);
             #[cfg(target_os = "linux")]
-            { let (a, b) = (s.next_multiple_of(HUGE), e & !(HUGE - 1)); if a < b { unsafe { madvise(a as *mut c_void, b - a, 14); } } } // MADV_HUGEPAGE
-            while s < e { let t = e.min((s + 1).next_multiple_of(HUGE)); parts.push((s, t)); s = t; }
+            {
+                let (a, b) = (s.next_multiple_of(HUGE), e & !(HUGE - 1));
+                if a < b {
+                    unsafe {
+                        madvise(a as *mut c_void, b - a, 14);
+                    }
+                }
+            } // MADV_HUGEPAGE
+            while s < e {
+                let t = e.min((s + 1).next_multiple_of(HUGE));
+                parts.push((s, t));
+                s = t;
+            }
         }
         crate::par::map(threads, parts.len(), |_| (), |_, i| soon_used(parts[i].0 as *mut u8, parts[i].1 - parts[i].0));
     }
 }
-/// Like `reserve`, for memory filled front to back, of which about the first `sure` bytes will certainly be written. Linux
-/// backs it with huge pages: one fault per 2 MB instead of 512. If it is not known whether enough gets used to pay for one, the first
-/// `SMALL` bytes stay on small pages. (Advising more than gets used costs more than it saves.)
-pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 { reserve_more(0, bytes, sure, 0) }
-/// The same with `more` bytes behind it that will hardly ever be used, and `front` before it, a multiple of `PAGE`, that something else fills. Returns the start of all.
+/// Like `reserve`, for memory filled front to back, of which about the first `sure` bytes will certainly be written.
+/// Linux backs it with huge pages: one fault per 2 MB instead of 512. If it is not known whether enough gets used to
+/// pay for one, the first `SMALL` bytes stay on small pages. (Advising more than gets used costs more than it saves.)
+pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 {
+    reserve_more(0, bytes, sure, 0)
+}
+/// The same with `more` bytes behind it that will hardly ever be used, and `front` before it, a multiple of `PAGE`,
+/// that something else fills. Returns the start of all.
 pub fn reserve_more(front: usize, bytes: usize, sure: usize, more: usize) -> *mut u8 {
     #[cfg(target_os = "linux")]
     {
@@ -108,22 +174,29 @@ pub fn reserve_more(front: usize, bytes: usize, sure: usize, more: usize) -> *mu
     reserve(front + bytes + more)
 }
 
-/// Maps a file read-only at offset `at`, a multiple of `PAGE`, of `size` bytes, of which the rest reads as zeros and can be written to from the next multiple of `PAGE` on.
-/// Pages are faulted in by whoever touches them first, which moves the cost of reading into the parallel lexer. The file must not
-/// be truncated while the compiler runs. Returns all of it and the length of the file.
+/// Maps a file read-only at offset `at`, a multiple of `PAGE`, of `size` bytes, of which the rest reads as zeros and
+/// can be written to from the next multiple of `PAGE` on. Pages are faulted in by whoever touches them first, which
+/// moves the cost of reading into the parallel lexer. The file must not be truncated while the compiler runs. Returns
+/// all of it and the length of the file.
 pub fn map_file(path: &str, at: usize, size: usize) -> std::io::Result<(&'static [u8], usize)> {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(path)?;
     let md = f.metadata()?;
-    if !md.is_file() { return Err(std::io::Error::other("not a regular file")); }
+    if !md.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
     let len = md.len() as usize;
-    if at + len + PAGE > size { return Err(std::io::Error::other("file too large")); }
+    if at + len + PAGE > size {
+        return Err(std::io::Error::other("file too large"));
+    }
     let p = reserve(size + HUGE);
     let p = unsafe { p.add(p.align_offset(HUGE)) };
     if len != 0 {
         // PROT_READ, MAP_PRIVATE | MAP_FIXED (over our own reservation)
         let q = unsafe { mmap(p.add(at) as *mut c_void, len, 1, 2 | 0x10, f.as_raw_fd(), 0) };
-        if q as isize == -1 { return Err(std::io::Error::last_os_error()); }
+        if q as isize == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
     }
     Ok((unsafe { std::slice::from_raw_parts(p, size) }, len))
 }
@@ -131,67 +204,125 @@ pub fn map_file(path: &str, at: usize, size: usize) -> std::io::Result<(&'static
 /// The same for text that is in memory.
 pub fn copied(t: &[u8], at: usize, size: usize) -> (&'static [u8], usize) {
     let p = reserve(size + HUGE);
-    unsafe { let p = p.add(p.align_offset(HUGE)); std::ptr::copy_nonoverlapping(t.as_ptr(), p.add(at), t.len()); (std::slice::from_raw_parts(p, size), t.len()) }
+    unsafe {
+        let p = p.add(p.align_offset(HUGE));
+        std::ptr::copy_nonoverlapping(t.as_ptr(), p.add(at), t.len());
+        (std::slice::from_raw_parts(p, size), t.len())
+    }
 }
 /// `n` bytes of a file from `at` on, to read.
 pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'static [u8]> {
     use std::os::fd::AsRawFd;
     let p = unsafe { mmap(std::ptr::null_mut(), n, 1, 2, f.as_raw_fd(), at as i64) };
-    if p as isize == -1 { return Err(std::io::Error::last_os_error()); }
+    if p as isize == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
     // Of a file any part may have been read.
-    for at in (0..n).step_by(64 << 20) { mapped(p as usize + at | KEPT, (n - at).min(64 << 20)); }
+    for at in (0..n).step_by(64 << 20) {
+        mapped(p as usize + at | KEPT, (n - at).min(64 << 20));
+    }
     Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
 }
 /// Where our memory is, for `let_go`: start and length. What finds no room here is left to the system.
 static MAPS: [(AtomicUsize, AtomicUsize); 1024] = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 1024];
 static MAPPED: AtomicUsize = AtomicUsize::new(0);
 /// Memory that does not belong to one compilation, see `give_back`.
-pub fn reserve_kept(bytes: usize) -> *mut u8 { let p = reserve_one(bytes); mapped(p as usize | KEPT, bytes); p }
+pub fn reserve_kept(bytes: usize) -> *mut u8 {
+    let p = reserve_one(bytes);
+    mapped(p as usize | KEPT, bytes);
+    p
+}
 /// In the place where memory starts: it stays.
 const KEPT: usize = 1;
 /// How many places of `MAPS` are taken.
-pub fn maps() -> usize { MAPPED.load(Acquire) }
-/// Gives back the memory of a compilation that is over, and whose tables nobody has a pointer to: all that was reserved since `maps` returned `from`. No other thread may work now.
+pub fn maps() -> usize {
+    MAPPED.load(Acquire)
+}
+/// Gives back the memory of a compilation that is over, and whose tables nobody has a pointer to: all that was reserved
+/// since `maps` returned `from`. No other thread may work now.
 pub fn give_back(from: usize) {
-    extern "C" { fn munmap(p: *mut c_void, n: usize) -> i32; }
+    extern "C" {
+        fn munmap(p: *mut c_void, n: usize) -> i32;
+    }
     let mut to = from;
     for m in &MAPS[from.min(MAPS.len())..maps().min(MAPS.len())] {
         let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
-        if p & KEPT == 0 { unsafe { munmap(p as *mut c_void, n); } continue; }
+        if p & KEPT == 0 {
+            unsafe {
+                munmap(p as *mut c_void, n);
+            }
+            continue;
+        }
         (MAPS[to].0.store(p, Relaxed), MAPS[to].1.store(n, Relaxed));
         to += 1;
     }
     MAPPED.store(to, Release);
 }
-fn mapped(p: usize, n: usize) { if let Some(m) = MAPS.get(MAPPED.fetch_add(1, Relaxed)) { m.0.store(p, Relaxed); m.1.store(n, Release); } }
+fn mapped(p: usize, n: usize) {
+    if let Some(m) = MAPS.get(MAPPED.fetch_add(1, Relaxed)) {
+        m.0.store(p, Relaxed);
+        m.1.store(n, Release);
+    }
+}
 /// How many threads that are no workers still need the heap, see `aside`.
 static ASIDE: AtomicUsize = AtomicUsize::new(0);
 /// Does something small on a thread of its own, which does not come back.
 pub fn aside(f: impl FnOnce() + Send + 'static) {
     ASIDE.fetch_add(1, AcqRel);
-    let r = std::thread::Builder::new().stack_size(64 << 10).spawn(move || { f(); ASIDE.fetch_sub(1, AcqRel); rest() });
-    if r.is_err() { ASIDE.fetch_sub(1, AcqRel); }
+    let r = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
+        f();
+        ASIDE.fetch_sub(1, AcqRel);
+        rest()
+    });
+    if r.is_err() {
+        ASIDE.fetch_sub(1, AcqRel);
+    }
 }
 /// For a thread that nobody needs any more: it touches nothing until the process ends.
-fn rest() -> ! { loop { std::thread::sleep(std::time::Duration::from_secs(1)); } }
-/// Waits until `f` is true, but not for long: a thread that is stopped from outside, or is gone, must not keep a process whose work is done. Was it?
+fn rest() -> ! {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+/// Waits until `f` is true, but not for long: a thread that is stopped from outside, or is gone, must not keep a
+/// process whose work is done. Was it?
 #[cfg(target_os = "linux")]
 fn soon(f: impl Fn() -> bool) -> bool {
     let start = std::time::Instant::now();
-    while !f() { if start.elapsed().as_millis() >= 50 { return f(); } std::thread::yield_now(); }
+    while !f() {
+        if start.elapsed().as_millis() >= 50 {
+            return f();
+        }
+        std::thread::yield_now();
+    }
     true
 }
-/// Ends the process. Linux gives the memory back on one thread, which takes 1 ms for 12 MB: if there is much, the workers that there are do most of it before.
-/// `STUCK=1` is for tests/threads.py: one of them does not come then, however much memory there is.
+/// Ends the process. Linux gives the memory back on one thread, which takes 1 ms for 12 MB: if there is much, the
+/// workers that there are do most of it before. `STUCK=1` is for tests/threads.py: one of them does not come then,
+/// however much memory there is.
 pub fn end(code: i32) -> ! {
     #[cfg(target_os = "linux")]
     {
-        let much = || std::fs::read_to_string("/proc/self/statm").is_ok_and(|t| t.split(' ').nth(1).is_some_and(|n| n.parse().is_ok_and(|n: usize| n >= MUCH_LEFT >> 12)));
+        let much = || {
+            std::fs::read_to_string("/proc/self/statm").is_ok_and(|t| {
+                t.split(' ')
+                    .nth(1)
+                    .is_some_and(|n| n.parse().is_ok_and(|n: usize| n >= MUCH_LEFT >> 12))
+            })
+        };
         STUCK.store(std::env::var_os("STUCK").is_some(), Relaxed);
-        if (2..=32).contains(&crate::par::size()) && (STUCK.load(Relaxed) || much()) && soon(|| ASIDE.load(Acquire) == 0) {
-            extern "C" { fn atexit(f: extern "C" fn()) -> i32; }
-            // Runs when Rust has flushed its output, and before what was registered earlier: the profile of an instrumented build.
-            unsafe { atexit(let_go); }
+        if (2..=32).contains(&crate::par::size())
+            && (STUCK.load(Relaxed) || much())
+            && soon(|| ASIDE.load(Acquire) == 0)
+        {
+            extern "C" {
+                fn atexit(f: extern "C" fn()) -> i32;
+            }
+            // Runs when Rust has flushed its output, and before what was registered earlier: the profile of an
+            // instrumented build.
+            unsafe {
+                atexit(let_go);
+            }
         }
     }
     std::process::exit(code)
@@ -200,105 +331,180 @@ pub fn end(code: i32) -> ! {
 const MUCH_LEFT: usize = 64 << 20;
 #[cfg(target_os = "linux")]
 static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The workers do not come back: what they would wait with is gone too. So nothing here may use the heap or the stack of the caller.
+/// The workers do not come back: what they would wait with is gone too. So nothing here may use the heap or the stack
+/// of the caller.
 #[cfg(target_os = "linux")]
 extern "C" fn let_go() {
     const PIECE: usize = 8 << 20;
     /// Tables fill from the front: so many pieces of one, and then the rest, which is mostly empty, as the last.
     const FRONT: usize = 8;
     static HERE: AtomicUsize = AtomicUsize::new(0);
-    /// 0 while some are still to come, then for good either `ALL_HERE` or `GIVEN_UP`: who comes later touches nothing, and the process ends the ordinary way.
+    /// 0 while some are still to come, then for good either `ALL_HERE` or `GIVEN_UP`: who comes later touches nothing,
+    /// and the process ends the ordinary way.
     static STATE: AtomicUsize = AtomicUsize::new(0);
-    const ALL_HERE: usize = 1; const GIVEN_UP: usize = 2;
+    const ALL_HERE: usize = 1;
+    const GIVEN_UP: usize = 2;
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     static DONE: AtomicUsize = AtomicUsize::new(0);
-    fn all() -> usize { MAPPED.load(Relaxed).min(MAPS.len()) * (FRONT + 1) }
+    fn all() -> usize {
+        MAPPED.load(Relaxed).min(MAPS.len()) * (FRONT + 1)
+    }
     fn part(w: usize) {
-        if w == 1 && STUCK.load(Relaxed) { rest(); }
-        // All of them: one that is not here may be starting, or ending its last piece of work, and needs the heap for that.
-        if HERE.fetch_add(1, AcqRel) + 1 == crate::par::size() { let _ = STATE.compare_exchange(0, ALL_HERE, AcqRel, Acquire); }
-        if w != 0 { while STATE.load(Acquire) == 0 { std::thread::yield_now(); } }
-        else if !soon(|| STATE.load(Acquire) != 0) { let _ = STATE.compare_exchange(0, GIVEN_UP, AcqRel, Acquire); }
+        if w == 1 && STUCK.load(Relaxed) {
+            rest();
+        }
+        // All of them: one that is not here may be starting, or ending its last piece of work, and needs the heap for
+        // that.
+        if HERE.fetch_add(1, AcqRel) + 1 == crate::par::size() {
+            let _ = STATE.compare_exchange(0, ALL_HERE, AcqRel, Acquire);
+        }
+        if w != 0 {
+            while STATE.load(Acquire) == 0 {
+                std::thread::yield_now();
+            }
+        } else if !soon(|| STATE.load(Acquire) != 0) {
+            let _ = STATE.compare_exchange(0, GIVEN_UP, AcqRel, Acquire);
+        }
         if STATE.load(Acquire) == ALL_HERE {
             loop {
                 let i = NEXT.fetch_add(1, Relaxed);
-                if i >= all() { break; }
+                if i >= all() {
+                    break;
+                }
                 // Not all pieces of one after another, as they share what the kernel locks.
                 let (m, k) = (&MAPS[i % (all() / (FRONT + 1))], i / (all() / (FRONT + 1)));
                 let (p, n) = (m.0.load(Relaxed) & !KEPT, m.1.load(Relaxed));
                 let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
-                if at < end { unsafe { madvise((p + at) as *mut c_void, end - at, 4); } } // MADV_DONTNEED
+                if at < end {
+                    unsafe {
+                        madvise((p + at) as *mut c_void, end - at, 4);
+                    }
+                } // MADV_DONTNEED
                 DONE.fetch_add(1, Release);
             }
         }
-        if w != 0 { rest(); }
+        if w != 0 {
+            rest();
+        }
         // What is not done by then, the system does.
-        if STATE.load(Acquire) == ALL_HERE { soon(|| DONE.load(Acquire) >= all()); } else if STUCK.load(Relaxed) { eprintln!("a worker did not come"); }
+        if STATE.load(Acquire) == ALL_HERE {
+            soon(|| DONE.load(Acquire) >= all());
+        } else if STUCK.load(Relaxed) {
+            eprintln!("a worker did not come");
+        }
     }
     crate::par::last(crate::par::size(), part);
 }
-/// For tests: with `DERUST_STRICT` set, a crash ends the compiler with code 70, also one that would be caught, as in the lints. Is it a path, the crash and
-/// the command are added to that file: a test of a wrong program is content with any code. `count:PATH` adds them, too, but goes on: tools/caught.py.
+/// For tests: with `DERUST_STRICT` set, a crash ends the compiler with code 70, also one that would be caught, as in
+/// the lints. Is it a path, the crash and the command are added to that file: a test of a wrong program is content with
+/// any code. `count:PATH` adds them, too, but goes on: tools/caught.py.
 pub fn strict() {
-    let Some(to) = std::env::var_os("DERUST_STRICT").filter(|x| !x.is_empty()) else { return };
+    let Some(to) = std::env::var_os("DERUST_STRICT").filter(|x| !x.is_empty()) else {
+        return;
+    };
     crate::crash::look_up(to.to_str().unwrap_or(""));
     let tell = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
         tell(p);
         // Whoever read it has gone, as in `derust --map .. | grep -q ..`.
-        if p.payload().downcast_ref::<String>().is_some_and(|m| m.starts_with("failed printing to ")) { return; }
+        if p.payload()
+            .downcast_ref::<String>()
+            .is_some_and(|m| m.starts_with("failed printing to "))
+        {
+            return;
+        }
         let counts = to.to_str().and_then(|t| t.strip_prefix("count:"));
         if to != "1" {
-            let text = format!("CRASH {}\n    {}\n", p.to_string().replace('\n', " "), std::env::args().collect::<Vec<_>>().join(" "));
-            let file = std::fs::File::options().create(true).append(true).open(counts.map_or(to.as_os_str(), |f| f.as_ref()));
-            if let Err(e) = file.and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())) { eprintln!("error: cannot write {to:?}: {e}"); }
+            let text = format!(
+                "CRASH {}\n    {}\n",
+                p.to_string().replace('\n', " "),
+                std::env::args().collect::<Vec<_>>().join(" ")
+            );
+            let file = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(counts.map_or(to.as_os_str(), |f| f.as_ref()));
+            if let Err(e) = file.and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())) {
+                eprintln!("error: cannot write {to:?}: {e}");
+            }
         }
-        if counts.is_some() { return; }
-        extern "C" { fn _exit(c: i32) -> !; }
+        if counts.is_some() {
+            return;
+        }
+        extern "C" {
+            fn _exit(c: i32) -> !;
+        }
         unsafe { _exit(70) }
     }));
 }
-/// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is only read, if no memory is left for it.
+/// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is
+/// only read, if no memory is left for it.
 #[cfg(target_os = "linux")]
 pub fn no_page() {
-    extern "C" { fn signal(s: i32, f: extern "C" fn(i32)) -> usize; fn write(f: i32, p: *const u8, n: usize) -> isize; fn _exit(c: i32) -> !; }
-    extern "C" fn tell(_: i32) {
-        let t = "error: cannot read a page of a file: it has become shorter, or its disk, or the memory for temporary files, is full\n";
-        static SAID: AtomicUsize = AtomicUsize::new(0);
-        while SAID.swap(1, Relaxed) != 0 { std::hint::spin_loop(); }
-        unsafe { write(2, t.as_ptr(), t.len()); _exit(1) }
+    extern "C" {
+        fn signal(s: i32, f: extern "C" fn(i32)) -> usize;
+        fn write(f: i32, p: *const u8, n: usize) -> isize;
+        fn _exit(c: i32) -> !;
     }
-    unsafe { signal(7, tell); } // SIGBUS
+    extern "C" fn tell(_: i32) {
+        let t = "error: cannot read a page of a file: it has become shorter, or its disk, or the memory for temporary \
+            files, is full\n";
+        static SAID: AtomicUsize = AtomicUsize::new(0);
+        while SAID.swap(1, Relaxed) != 0 {
+            std::hint::spin_loop();
+        }
+        unsafe {
+            write(2, t.as_ptr(), t.len());
+            _exit(1)
+        }
+    }
+    unsafe {
+        signal(7, tell);
+    } // SIGBUS
 }
-/// Makes room for many open files, as each crate that a program stands on is one. To be called before there is a second thread: from then on the kernel
-/// waits for all processors when its table of 64 has to grow, 10 to 30 ms.
+/// Makes room for many open files, as each crate that a program stands on is one. To be called before there is a second
+/// thread: from then on the kernel waits for all processors when its table of 64 has to grow, 10 to 30 ms.
 #[cfg(target_os = "linux")]
 pub fn many_files() {
-    extern "C" { fn fcntl(f: i32, what: i32, ...) -> i32; fn close(f: i32) -> i32; }
+    extern "C" {
+        fn fcntl(f: i32, what: i32, ...) -> i32;
+        fn close(f: i32) -> i32;
+    }
     const DUPFD: i32 = 0;
     let f = unsafe { fcntl(2, DUPFD, 500) };
-    if f >= 0 { unsafe { close(f) }; }
+    if f >= 0 {
+        unsafe { close(f) };
+    }
 }
-/// Gives back the place on the disk for these parts of a file (start, length), which were not written. Only macOS has to be told; and whether it does it does not matter.
+/// Gives back the place on the disk for these parts of a file (start, length), which were not written. Only macOS has
+/// to be told; and whether it does it does not matter.
 pub fn punch(_f: &std::fs::File, _l: &[(usize, usize)]) {
     #[cfg(target_os = "macos")]
     for &(at, n) in _l {
         use std::os::fd::AsRawFd;
-        extern "C" { fn fcntl(f: i32, cmd: i32, ...) -> i32; }
+        extern "C" {
+            fn fcntl(f: i32, cmd: i32, ...) -> i32;
+        }
         // F_PUNCHHOLE: two words of 32 bits that are zero, start, length.
-        unsafe { fcntl(_f.as_raw_fd(), 99, &[0, at as i64, n as i64] as *const [i64; 3]); }
+        unsafe {
+            fcntl(_f.as_raw_fd(), 99, &[0, at as i64, n as i64] as *const [i64; 3]);
+        }
     }
 }
 /// Puts them at `p`, over a reservation. What is written there does not get into the file.
 pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let p = unsafe { mmap(p as *mut c_void, n, 3, 2 | 0x10, f.as_raw_fd(), at as i64) };
-    if p as isize == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    if p as isize == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
-/// Append-only array with a stable address. `push` needs external synchronisation; reads of
-/// published elements are free.
-/// The length sits in front of the elements: it changes while other threads read the pointers here, which must not share its cache line.
+/// Append-only array with a stable address. `push` needs external synchronisation; reads of published elements are
+/// free. The length sits in front of the elements: it changes while other threads read the pointers here, which must
+/// not share its cache line.
 pub struct VArr<T> {
     ptr: *mut T,
     cap: usize,
@@ -318,24 +524,57 @@ impl<T> Spin<T> {
     pub fn lock(&self) -> Held<'_, T> {
         let mut n = 0u32;
         while self.0.compare_exchange_weak(0, 1, Acquire, Relaxed).is_err() {
-            while self.0.load(Relaxed) != 0 { n += 1; if n % 256 == 0 { std::thread::yield_now(); } else { std::hint::spin_loop(); } }
+            while self.0.load(Relaxed) != 0 {
+                n += 1;
+                if n % 256 == 0 {
+                    std::thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
         }
         Held(self)
     }
 }
-impl<T> Drop for Held<'_, T> { #[inline] fn drop(&mut self) { self.0.0.store(0, Release); } }
-impl<T> Deref for Held<'_, T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.0.1.get() } } }
-impl<T> std::ops::DerefMut for Held<'_, T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.0.1.get() } } }
+impl<T> Drop for Held<'_, T> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0 .0.store(0, Release);
+    }
+}
+impl<T> Deref for Held<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        unsafe { &*self.0 .1.get() }
+    }
+}
+impl<T> std::ops::DerefMut for Held<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.0 .1.get() }
+    }
+}
 unsafe impl<T> Sync for VArr<T> {}
 unsafe impl<T> Send for VArr<T> {}
 /// Macros can make any amount of code of a few lines.
 #[cold]
 #[inline(never)]
-fn full() -> ! { crate::glob::fail(0, "the program is too big: a table of the compiler is full") }
+fn full() -> ! {
+    crate::glob::fail(0, "the program is too big: a table of the compiler is full")
+}
 impl<T: Copy> VArr<T> {
     /// For arrays that are filled front to back and may get large.
-    pub fn large(cap: usize) -> Self { VArr { ptr: unsafe { reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0).add(FRONT) } as *mut T, cap } }
-    pub fn new(cap: usize) -> Self { VArr { ptr: unsafe { reserve(cap * std::mem::size_of::<T>() + FRONT).add(FRONT) } as *mut T, cap } }
+    pub fn large(cap: usize) -> Self {
+        VArr {
+            ptr: unsafe { reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0).add(FRONT) } as *mut T,
+            cap,
+        }
+    }
+    pub fn new(cap: usize) -> Self {
+        VArr {
+            ptr: unsafe { reserve(cap * std::mem::size_of::<T>() + FRONT).add(FRONT) } as *mut T,
+            cap,
+        }
+    }
     #[inline]
     pub fn len(&self) -> usize {
         self.count().load(Acquire)
@@ -343,22 +582,32 @@ impl<T: Copy> VArr<T> {
     #[inline]
     pub fn push(&self, v: T) -> u32 {
         let n = self.count().load(Relaxed);
-        if n >= self.cap { full(); }
+        if n >= self.cap {
+            full();
+        }
         unsafe { self.ptr.add(n).write(v) };
-        if cfg!(debug_assertions) { assert_eq!(self.count().swap(n + 1, AcqRel), n, "two threads push to one table"); } else { self.count().store(n + 1, Release); }
+        if cfg!(debug_assertions) {
+            assert_eq!(self.count().swap(n + 1, AcqRel), n, "two threads push to one table");
+        } else {
+            self.count().store(n + 1, Release);
+        }
         n as u32
     }
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.
     pub fn extend(&self, v: &[T]) -> u32 {
         let n = self.count().fetch_add(v.len(), AcqRel);
-        if n + v.len() > self.cap { full(); }
+        if n + v.len() > self.cap {
+            full();
+        }
         unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
         n as u32
     }
     /// Claims `n` consecutive elements, to be written by the caller. Thread-safe like `extend`.
     pub fn alloc(&self, n: usize) -> *mut T {
         let i = self.count().fetch_add(n, AcqRel);
-        if i + n > self.cap { full(); }
+        if i + n > self.cap {
+            full();
+        }
         unsafe { self.ptr.add(i) }
     }
     #[inline]
@@ -393,18 +642,31 @@ impl<T: Copy> VArr<T> {
         debug_assert!((i as usize) < self.cap);
         unsafe { *self.ptr.add(i as usize) }
     }
-    /// `set` for values that other threads look for without a lock: they see (with `read`) the whole value, and all that was written before it.
+    /// `set` for values that other threads look for without a lock: they see (with `read`) the whole value, and all
+    /// that was written before it.
     #[inline]
     pub fn publish(&self, i: usize, v: T) {
         debug_assert!(i < self.cap);
         const { assert!(std::mem::align_of::<T>() == std::mem::size_of::<T>()) };
-        unsafe { match std::mem::size_of::<T>() { 4 => (*(self.ptr.add(i) as *const AtomicU32)).store(std::mem::transmute_copy(&v), Release), 8 => (*(self.ptr.add(i) as *const AtomicU64)).store(std::mem::transmute_copy(&v), Release), _ => unreachable!() } }
+        unsafe {
+            match std::mem::size_of::<T>() {
+                4 => (*(self.ptr.add(i) as *const AtomicU32)).store(std::mem::transmute_copy(&v), Release),
+                8 => (*(self.ptr.add(i) as *const AtomicU64)).store(std::mem::transmute_copy(&v), Release),
+                _ => unreachable!(),
+            }
+        }
     }
     #[inline]
     pub fn read(&self, i: u32) -> T {
         debug_assert!((i as usize) < self.cap);
         let p = unsafe { self.ptr.add(i as usize) };
-        unsafe { match std::mem::size_of::<T>() { 4 => std::mem::transmute_copy(&(*(p as *const AtomicU32)).load(Acquire)), 8 => std::mem::transmute_copy(&(*(p as *const AtomicU64)).load(Acquire)), _ => unreachable!() } }
+        unsafe {
+            match std::mem::size_of::<T>() {
+                4 => std::mem::transmute_copy(&(*(p as *const AtomicU32)).load(Acquire)),
+                8 => std::mem::transmute_copy(&(*(p as *const AtomicU64)).load(Acquire)),
+                _ => unreachable!(),
+            }
+        }
     }
     /// Where entry `i` is, for what is read and written in some other way.
     #[inline]
@@ -418,7 +680,10 @@ impl<T: Copy> VArr<T> {
 }
 impl<T> VArr<T> {
     #[inline]
-    fn count(&self) -> &AtomicUsize { const { assert!(std::mem::align_of::<T>() <= FRONT) }; unsafe { &*((self.ptr as *mut u8).sub(FRONT) as *const AtomicUsize) } }
+    fn count(&self) -> &AtomicUsize {
+        const { assert!(std::mem::align_of::<T>() <= FRONT) };
+        unsafe { &*((self.ptr as *mut u8).sub(FRONT) as *const AtomicUsize) }
+    }
 }
 impl<T> Index<usize> for VArr<T> {
     type Output = T;
@@ -453,24 +718,53 @@ impl<T> Deref for Phase<T> {
 
 /// Equality of short lists, without a call of `memcmp`.
 #[inline]
-pub fn same(a: &[u32], b: &[u32]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y) }
+pub fn same(a: &[u32], b: &[u32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
+}
 /// A list of types that is rarely long: up to 8 without an allocation.
-pub struct Few { n: usize, a: [u32; 8], v: Vec<u32> }
+pub struct Few {
+    n: usize,
+    a: [u32; 8],
+    v: Vec<u32>,
+}
 impl Few {
     /// `f(i)` for each `i` in `s..s + n`.
     #[inline]
     pub fn new(s: u32, n: u32, mut f: impl FnMut(u32) -> u32) -> Self {
         let mut l = Few { n: n as usize, a: [0; 8], v: vec![] };
-        if n <= 8 { for i in 0..n { l.a[i as usize] = f(s + i); } } else { l.v.extend((s..s + n).map(f)); }
+        if n <= 8 {
+            for i in 0..n {
+                l.a[i as usize] = f(s + i);
+            }
+        } else {
+            l.v.extend((s..s + n).map(f));
+        }
         l
     }
     #[inline]
     pub fn push(&mut self, x: u32) {
-        if self.n < 8 { self.a[self.n] = x; } else { if self.n == 8 { self.v.extend(self.a); } self.v.push(x); }
+        if self.n < 8 {
+            self.a[self.n] = x;
+        } else {
+            if self.n == 8 {
+                self.v.extend(self.a);
+            }
+            self.v.push(x);
+        }
         self.n += 1;
     }
 }
-impl Deref for Few { type Target = [u32]; #[inline] fn deref(&self) -> &[u32] { if self.n <= 8 { &self.a[..self.n] } else { &self.v } } }
+impl Deref for Few {
+    type Target = [u32];
+    #[inline]
+    fn deref(&self) -> &[u32] {
+        if self.n <= 8 {
+            &self.a[..self.n]
+        } else {
+            &self.v
+        }
+    }
+}
 
 #[inline]
 pub fn mix(a: u64, b: u64) -> u64 {

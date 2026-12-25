@@ -1,18 +1,33 @@
-//! What is wrong where no expression, type, pattern or item begins: programs that are not Rust, or not stable Rust, get here by a few known ways.
+//! What is wrong where no expression, type, pattern or item begins: programs that are not Rust, or not stable Rust, get
+//! here by a few known ways.
 use super::*;
 
 /// Is it no part of a path without arguments?
-fn not_path(t: u32) -> bool { t != k::PATH && !matches!(t & 63, k::IDENT | k::KW) }
+fn not_path(t: u32) -> bool {
+    t != k::PATH && !matches!(t & 63, k::IDENT | k::KW)
+}
 impl Fx<'_> {
     /// `yes` if the program may use the feature, which we do not have, else that it is experimental.
     pub(super) fn gate(&self, feature: &str, what: &str) -> ! {
-        if self.g.feature(feature) { self.err(format!("unsupported: {what}")) }
+        if self.g.feature(feature) {
+            self.err(format!("unsupported: {what}"))
+        }
         self.err(format!("{what} is experimental, see the feature `{feature}`"))
     }
     /// The text of the tokens `a..b`, names and `::` only.
     pub(super) fn path_text(&self, a: u32, b: u32) -> String {
-        if (a..b).any(|q| not_path(self.g.tok(q))) { return "<..>::..".into(); }
-        (a..b).map(|q| if self.g.tok(q) == k::PATH { "::" } else { self.g.name(self.g.tok(q) >> 6) }).collect()
+        if (a..b).any(|q| not_path(self.g.tok(q))) {
+            return "<..>::..".into();
+        }
+        (a..b)
+            .map(|q| {
+                if self.g.tok(q) == k::PATH {
+                    "::"
+                } else {
+                    self.g.name(self.g.tok(q) >> 6)
+                }
+            })
+            .collect()
     }
     /// No expression begins at the cursor.
     #[cold]
@@ -20,122 +35,233 @@ impl Fx<'_> {
         let next = self.peek(1);
         let bar = |t: u32| t == k::OR || t == k::OROR;
         match self.t() {
-            t if t == kw(s::UNDERSCORE) => self.err("in expressions, `_` can only be used on the left-hand side of an assignment"),
-            t if [s::SUPER, s::CRATE, s::SELFTY].iter().any(|x| t == kw(*x)) => self.err(format!("cannot find a value, unit struct or constant `{}` in this scope", self.g.name(t >> 6))),
+            t if t == kw(s::UNDERSCORE) => {
+                self.err("in expressions, `_` can only be used on the left-hand side of an assignment")
+            }
+            t if [s::SUPER, s::CRATE, s::SELFTY].iter().any(|x| t == kw(*x)) => self
+                .err(format!("cannot find a value, unit struct or constant `{}` in this scope", self.g.name(t >> 6))),
             t if t == kw(s::BECOME) => self.gate("explicit_tail_calls", "`become`"),
-            t if t == kw(s::DO) && next & 63 == k::IDENT && self.g.name(next >> 6) == "yeet" => self.gate("yeet_expr", "`do yeet`"),
-            t if t == kw(s::USE) && (bar(next) || next == kw(s::MOVE)) => self.gate("ergonomic_clones", "a `use` closure"),
+            t if t == kw(s::DO) && next & 63 == k::IDENT && self.g.name(next >> 6) == "yeet" => {
+                self.gate("yeet_expr", "`do yeet`")
+            }
+            t if t == kw(s::USE) && (bar(next) || next == kw(s::MOVE)) => {
+                self.gate("ergonomic_clones", "a `use` closure")
+            }
             t if t == kw(s::STATIC) && (bar(next) || next == kw(s::MOVE)) => self.err("closures cannot be static"),
             _ => self.err("expected expression"),
         }
     }
-    /// The pattern at `start` of what has `n` fields from `fields` on does not name all, `named` tells which, and the cursor is at its end.
+    /// The pattern at `start` of what has `n` fields from `fields` on does not name all, `named` tells which, and the
+    /// cursor is at its end.
     #[cold]
     pub(super) fn unnamed_fields(&self, start: u32, fields: u32, n: u32, named: &dyn Fn(u32) -> bool) -> ! {
         let g = self.g;
-        if self.g.tok(self.p) & 63 != k::RC { self.err("pattern does not mention all fields"); }
-        let hidden = (0..n).filter(|i| !named(*i)).all(|i| !self.sees_at(g.real(g.fields[(fields + i) as usize].vis & !LEAK), start));
-        fail(start, if hidden { "pattern requires `..` due to inaccessible fields" } else { "pattern does not mention all fields" })
+        if self.g.tok(self.p) & 63 != k::RC {
+            self.err("pattern does not mention all fields");
+        }
+        let hidden = (0..n)
+            .filter(|i| !named(*i))
+            .all(|i| !self.sees_at(g.real(g.fields[(fields + i) as usize].vis & !LEAK), start));
+        fail(
+            start,
+            if hidden {
+                "pattern requires `..` due to inaccessible fields"
+            } else {
+                "pattern does not mention all fields"
+            },
+        )
     }
     /// No type begins at the cursor.
     #[cold]
     pub(super) fn no_type(&self) -> ! {
         let t = self.t() & 63;
-        if self.p > 0 && self.g.tok(self.p - 1) == k::EQ && matches!(t, k::INT | k::INTBIG | k::CHAR | k::BYTE | k::STR | k::MINUS | k::LC) { self.err("a value for an associated constant in a bound is experimental, and the design is incomplete"); }
-        if t == k::HASH { self.gate("where_clause_attrs", "an attribute in a `where` clause"); }
-        if self.t() == k::DOT2 && self.peek(1) == k::DOT { self.err("C-variadic type `...` may not be nested inside another type"); }
+        if self.p > 0
+            && self.g.tok(self.p - 1) == k::EQ
+            && matches!(t, k::INT | k::INTBIG | k::CHAR | k::BYTE | k::STR | k::MINUS | k::LC)
+        {
+            self.err("a value for an associated constant in a bound is experimental, and the design is incomplete");
+        }
+        if t == k::HASH {
+            self.gate("where_clause_attrs", "an attribute in a `where` clause");
+        }
+        if self.t() == k::DOT2 && self.peek(1) == k::DOT {
+            self.err("C-variadic type `...` may not be nested inside another type");
+        }
         self.err("expected type")
     }
     /// What the path from `q` to the cursor names is no value of a pattern.
     #[cold]
     pub(super) fn unknown_pat(&self, q: u32) -> ! {
         let name = self.path_text(q, self.p);
-        fail(q, match self.t() & 63 {
-            k::LP => format!("cannot find tuple struct or tuple variant `{name}`"),
-            k::LC => format!("cannot find struct, variant or union type `{name}`"),
-            _ => format!("cannot find constant, unit struct or unit variant `{name}` for this pattern"),
-        })
+        fail(
+            q,
+            match self.t() & 63 {
+                k::LP => format!("cannot find tuple struct or tuple variant `{name}`"),
+                k::LC => format!("cannot find struct, variant or union type `{name}`"),
+                _ => format!("cannot find constant, unit struct or unit variant `{name}` for this pattern"),
+            },
+        )
     }
     /// The path from `q` to the cursor names something else than a pattern needs.
     #[cold]
-    pub(super) fn not_pat(&self, q: u32) -> ! { fail(q, format!("`{}` is not a struct, a variant or a constant, which a pattern needs here", self.path_text(q, self.p))) }
+    pub(super) fn not_pat(&self, q: u32) -> ! {
+        fail(
+            q,
+            format!(
+                "`{}` is not a struct, a variant or a constant, which a pattern needs here",
+                self.path_text(q, self.p)
+            ),
+        )
+    }
     /// The token at the cursor names no field of `ty` in `S { name: .. }`.
     #[cold]
     pub(super) fn no_field(&self, ty: Ty) -> ! {
         let t = self.t();
-        let name = match t & 63 { k::IDENT => self.g.name(t >> 6).to_string(), k::INT => (t >> 6).to_string(), k::INTBIG | k::FLOAT => "..".into(), _ => self.err("expected field name") };
+        let name = match t & 63 {
+            k::IDENT => self.g.name(t >> 6).to_string(),
+            k::INT => (t >> 6).to_string(),
+            k::INTBIG | k::FLOAT => "..".into(),
+            _ => self.err("expected field name"),
+        };
         self.err(format!("`{}` has no field named `{name}`", self.tn(ty)))
     }
-    /// If nothing says what type `ty` is: tells it at the variable in front of the `.` before `q`, where that is declared, or else at the end of the value there.
+    /// If nothing says what type `ty` is: tells it at the variable in front of the `.` before `q`, where that is
+    /// declared, or else at the end of the value there.
     #[cold]
     pub(super) fn untold(&self, mut ty: Ty, q: u32) {
         ty = self.sh(ty);
-        while mods(ty) != 0 { ty = self.deref_ty(ty).1; }
-        if !self.is_var(ty) || matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { return; }
+        while mods(ty) != 0 {
+            ty = self.deref_ty(ty).1;
+        }
+        if !self.is_var(ty) || matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) {
+            return;
+        }
         self.untold_of(q - 2, q - 2)
     }
     /// The same for the variable at `var`, else at `q`.
     #[cold]
-    pub(super) fn untold_of(&self, var: u32, q: u32) -> ! { fail(self.declared(var).unwrap_or(q), "type annotations needed") }
+    pub(super) fn untold_of(&self, var: u32, q: u32) -> ! {
+        fail(self.declared(var).unwrap_or(q), "type annotations needed")
+    }
     /// Where the value of the block-like statement at `q` is written, which nobody takes.
     #[cold]
     pub(super) fn value_at(&self, q: u32) -> Option<u32> {
         let g = self.g;
-        let body = |mut q: u32| loop { let t = g.tok(q); match t & 63 { k::LC => return Some(q), k::LP | k::LB | k::NTO => q += (t >> 6) + 1, k::EOF | k::SEMI => return None, _ => q += 1 } };
+        let body = |mut q: u32| loop {
+            let t = g.tok(q);
+            match t & 63 {
+                k::LC => return Some(q),
+                k::LP | k::LB | k::NTO => q += (t >> 6) + 1,
+                k::EOF | k::SEMI => return None,
+                _ => q += 1,
+            }
+        };
         let t = g.tok(q);
         let at = if t & 63 == k::LC {
             let end = q + (t >> 6);
-            if end == q + 1 { return Some(q); }
+            if end == q + 1 {
+                return Some(q);
+            }
             crate::attr::start_of(g, end)
-        } else if t == kw(s::UNSAFE) { q + 1 } else if t == kw(s::IF) { body(q + 1)? } else if t == kw(s::MATCH) {
+        } else if t == kw(s::UNSAFE) {
+            q + 1
+        } else if t == kw(s::IF) {
+            body(q + 1)?
+        } else if t == kw(s::MATCH) {
             let open = body(q + 1)?;
             let end = open + (g.tok(open) >> 6);
             let mut arm = open + 1;
             let several = g.skip_arm(arm, end) < end;
             while arm < end {
                 let mut a = arm;
-                while a < end && g.tok(a) & 63 != k::FATARROW { a = g.behind_tree(a); }
-                let at = if self.is_blocklike(a + 1) { self.value_at(a + 1)? } else { a + 1 };
+                while a < end && g.tok(a) & 63 != k::FATARROW {
+                    a = g.behind_tree(a);
+                }
+                let at = if self.is_blocklike(a + 1) {
+                    self.value_at(a + 1)?
+                } else {
+                    a + 1
+                };
                 // With numbers alone the arms agree, and all of it is wrong.
-                if !several || !matches!(g.tok(at) & 63, k::INT | k::FLOAT) { return Some(at); }
+                if !several || !matches!(g.tok(at) & 63, k::INT | k::FLOAT) {
+                    return Some(at);
+                }
                 arm = g.skip_arm(arm, end);
             }
             return Some(q);
-        } else { return None };
-        if self.is_blocklike(at) { self.value_at(at) } else { Some(at) }
+        } else {
+            return None;
+        };
+        if self.is_blocklike(at) {
+            self.value_at(at)
+        } else {
+            Some(at)
+        }
     }
-    /// The type of an argument is wrong, at `q`. If the call has another number of arguments than the fn has parameters, that is told, as rustc does.
+    /// The type of an argument is wrong, at `q`. If the call has another number of arguments than the fn has
+    /// parameters, that is told, as rustc does.
     #[cold]
     pub(super) fn miscounted(&self, q: u32) {
         let (g, (open, wanted)) = (self.g, self.counted);
-        if g.tok(open) & 63 != k::LP { return; }
+        if g.tok(open) & 63 != k::LP {
+            return;
+        }
         let end = open + (g.tok(open) >> 6);
-        if q <= open || q >= end { return; }
+        if q <= open || q >= end {
+            return;
+        }
         let (mut p, mut n) = (open + 1, 0);
         while p < end {
             let t = g.tok(p);
             match t & 63 {
-                // The error is within a block or another call, or commas may stand between angles or the bars of a closure.
-                k::LP | k::LB | k::LC | k::NTO => { let close = p + (t >> 6); if p < q && q < close { return; } p = close; }
+                // The error is within a block or another call, or commas may stand between angles or the bars of a
+                // closure.
+                k::LP | k::LB | k::LC | k::NTO => {
+                    let close = p + (t >> 6);
+                    if p < q && q < close {
+                        return;
+                    }
+                    p = close;
+                }
                 k::OR | k::OROR | k::PATH if t != k::PATH || matches!(g.tok(p + 1), k::LT | k::SHL) => return,
                 k::COMMA => n += 1,
                 _ => {}
             }
             p += 1;
         }
-        if end > open + 1 && g.tok(end - 1) != k::COMMA { n += 1; }
-        if wanted >> 31 == 0 && n != wanted { self.miscalled(open, wanted); }
+        if end > open + 1 && g.tok(end - 1) != k::COMMA {
+            n += 1;
+        }
+        if wanted >> 31 == 0 && n != wanted {
+            self.miscalled(open, wanted);
+        }
     }
-    /// `&x as *const u8`, where `x` is an integer or a float of which no more is known, or an array of such: the cast does not
-    /// tell what it is. When all else is known it must be right as it is.
+    /// `&x as *const u8`, where `x` is an integer or a float of which no more is known, or an array of such: the cast
+    /// does not tell what it is. When all else is known it must be right as it is.
     #[cold]
     pub(super) fn cast_later(&mut self, e: E, from: Ty, to: Ty) -> Option<E> {
         let ((kf, a), (kt, b)) = (self.der(from), self.der(to));
-        if kf > MUTREF { return None; }
-        let open = |x: &Self, t: Ty| { let t = x.sh(t); (mods(t) == 0 && t & LOCAL != 0 && matches!(x.lk(t), Lt::IntVar | Lt::FloatVar)).then_some(t) };
-        let known = |x: &Self, t: Ty| { let t = x.sh(t); (mods(t) == 0 && t & LOCAL == 0 && (is_int(t) || is_float(t))).then_some(t) };
-        let list = if let Lt::Array(el, n) = self.lk_any(a) { Some((el, n)) } else { None };
-        let slice = if let Lt::Slice(el) = self.lk_any(b) { Some(el) } else { None };
+        if kf > MUTREF {
+            return None;
+        }
+        let open = |x: &Self, t: Ty| {
+            let t = x.sh(t);
+            (mods(t) == 0 && t & LOCAL != 0 && matches!(x.lk(t), Lt::IntVar | Lt::FloatVar)).then_some(t)
+        };
+        let known = |x: &Self, t: Ty| {
+            let t = x.sh(t);
+            (mods(t) == 0 && t & LOCAL == 0 && (is_int(t) || is_float(t))).then_some(t)
+        };
+        let list = if let Lt::Array(el, n) = self.lk_any(a) {
+            Some((el, n))
+        } else {
+            None
+        };
+        let slice = if let Lt::Slice(el) = self.lk_any(b) {
+            Some(el)
+        } else {
+            None
+        };
         let (is, wants) = match (list, slice) {
             (Some((el, _)), Some(b)) => (open(self, el)?, known(self, b)?),
             (Some((el, _)), None) if kt >= CPTR => (open(self, el)?, known(self, b)?),
@@ -143,7 +269,9 @@ impl Fx<'_> {
             _ => return None,
         };
         self.ptr_casts.push((is, wants, from, to, self.p - 1));
-        let (Some((_, n)), Some(_)) = (list, slice) else { return Some(e.typed(to)) };
+        let (Some((_, n)), Some(_)) = (list, slice) else {
+            return Some(e.typed(to));
+        };
         let p = self.s(e);
         Some(E::new(to, F(p, self.len_val(n))))
     }
@@ -151,68 +279,116 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn settle_casts(&mut self) {
         for (is, wants, from, to, tk) in std::mem::take(&mut self.ptr_casts) {
-            if self.norm(is, true) == wants { continue; }
+            if self.norm(is, true) == wants {
+                continue;
+            }
             let g = self.g;
-            let at = (0..tk).rev().find(|q| g.tok(*q) == kw(s::AS)).map_or(tk, |q| crate::attr::expr_start(g, q, false));
+            let at = (0..tk)
+                .rev()
+                .find(|q| g.tok(*q) == kw(s::AS))
+                .map_or(tk, |q| crate::attr::expr_start(g, q, false));
             fail(at, format!("casting `{}` as `{}` is invalid", self.tn(from), self.tn(to)));
         }
     }
-    /// Does the operand at `q` of a unary operator begin with a name or a string, so that what is wanted of the result says nothing of it?
+    /// Does the operand at `q` of a unary operator begin with a name or a string, so that what is wanted of the result
+    /// says nothing of it?
     #[inline]
     pub(super) fn untold_operand(&self, mut q: u32) -> bool {
-        while self.g.tok(q) & 63 == k::LP { q += 1; }
+        while self.g.tok(q) & 63 == k::LP {
+            q += 1;
+        }
         matches!(self.g.tok(q) & 63, k::IDENT | k::STR)
     }
-    /// The operand of `-` or `!` begins at `tk` and is of type `ty`, a variable: is it not even known to be a number? What comes later may tell; until then it is a call of the trait's fn.
+    /// The operand of `-` or `!` begins at `tk` and is of type `ty`, a variable: is it not even known to be a number?
+    /// What comes later may tell; until then it is a call of the trait's fn.
     #[cold]
     pub(super) fn told_late(&self, ty: Ty, tk: u32) -> bool {
-        if matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) { return false; }
-        if !self.on() { fail(tk - 1, "type annotations needed"); }
+        if matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar) {
+            return false;
+        }
+        if !self.on() {
+            fail(tk - 1, "type annotations needed");
+        }
         true
     }
     /// Attributes from `p` to `q` are before an expression that has to be there: none may be `#[cfg(..)]`, true or not.
     #[cold]
     pub(super) fn no_cfg(&self, mut p: u32, q: u32) {
         while p < q && self.g.tok(p) == k::HASH && self.g.tok(p + 1) & 63 == k::LB {
-            if self.g.tok(p + 2) & 63 == k::IDENT && self.g.name(self.g.tok(p + 2) >> 6) == "cfg" { fail(p, "`cfg` is not supported in this position"); }
+            if self.g.tok(p + 2) & 63 == k::IDENT && self.g.name(self.g.tok(p + 2) >> 6) == "cfg" {
+                fail(p, "`cfg` is not supported in this position");
+            }
             p += 2 + (self.g.tok(p + 1) >> 6);
         }
     }
     /// Is the operand at `tk` a variable that was declared as `x: !`?
     #[cold]
     pub(super) fn of_never(&self, tk: u32) -> bool {
-        self.p == tk + 1 && self.declared(tk).is_some_and(|q| (q + 1..q + 4).map(|q| self.g.tok(q)).eq([k::COLON, k::BANG, k::EQ]))
+        self.p == tk + 1
+            && self
+                .declared(tk)
+                .is_some_and(|q| (q + 1..q + 4).map(|q| self.g.tok(q)).eq([k::COLON, k::BANG, k::EQ]))
     }
     /// What the `as` at `at` makes a pointer is of type `ty`: a literal, also `-1`, `!0` and `(1)`, is a `usize`.
     #[cold]
     pub(super) fn address(&mut self, at: u32, ty: Ty) {
         let ty = self.sh(ty);
-        if ty & LOCAL == 0 || mods(ty) != 0 || !matches!(self.lk(ty), Lt::IntVar) { return; }
+        if ty & LOCAL == 0 || mods(ty) != 0 || !matches!(self.lk(ty), Lt::IntVar) {
+            return;
+        }
         let mut q = at - 1;
-        while self.g.tok(q) & 63 == k::RP { q -= 1; }
-        if !matches!(self.g.tok(q) & 63, k::INT | k::INTBIG) { return; }
+        while self.g.tok(q) & 63 == k::RP {
+            q -= 1;
+        }
+        if !matches!(self.g.tok(q) & 63, k::INT | k::INTBIG) {
+            return;
+        }
         let mut open = at - 1 - q;
-        while open != 0 && q > 0 { q -= 1; match self.g.tok(q) & 63 { k::LP => open -= 1, k::MINUS | k::BANG => {} _ => return } }
+        while open != 0 && q > 0 {
+            q -= 1;
+            match self.g.tok(q) & 63 {
+                k::LP => open -= 1,
+                k::MINUS | k::BANG => {}
+                _ => return,
+            }
+        }
         self.unify(ty, t::USIZE);
     }
-    /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a closure.
+    /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a
+    /// closure.
     fn declared(&self, q: u32) -> Option<u32> {
         let name = self.g.tok(q);
-        if name & 63 != k::IDENT || matches!(self.g.tok(q - 1) & 63, k::DOT | k::PATH) { return None; }
-        let first = if q >= crate::X0 { q - (q - crate::X0).min(4096) } else { self.g.fns[self.cur as usize].body };
-        let binds = |p: &u32| self.g.tok(*p) == name && matches!(self.g.tok(p - 1), t if t == kw(s::LET) || t == kw(s::MUT) || t == kw(s::REF) || t == k::OR);
+        if name & 63 != k::IDENT || matches!(self.g.tok(q - 1) & 63, k::DOT | k::PATH) {
+            return None;
+        }
+        let first = if q >= crate::X0 {
+            q - (q - crate::X0).min(4096)
+        } else {
+            self.g.fns[self.cur as usize].body
+        };
+        let binds = |p: &u32| {
+            self.g.tok(*p) == name
+                && matches!(self.g.tok(p - 1), t if t == kw(s::LET) || t == kw(s::MUT) || t == kw(s::REF) || t == k::OR)
+        };
         (first..q).skip(1).rev().find(binds)
     }
-    /// Where a move is told: at the end of what is moved, or if a pattern does it, at the value that the pattern takes apart.
+    /// Where a move is told: at the end of what is moved, or if a pattern does it, at the value that the pattern takes
+    /// apart.
     #[cold]
     pub(super) fn moves_at(&self) -> u32 {
         let end = self.p.saturating_sub(1);
-        if self.d.binds { self.scrutinee().unwrap_or(end) } else { end }
+        if self.d.binds {
+            self.scrutinee().unwrap_or(end)
+        } else {
+            end
+        }
     }
-    /// The first token of what the `let` or `match` around the cursor, which is in a pattern of it, takes apart. It goes back out of each bracket.
+    /// The first token of what the `let` or `match` around the cursor, which is in a pattern of it, takes apart. It
+    /// goes back out of each bracket.
     fn scrutinee(&self) -> Option<u32> {
         let g = self.g;
-        // `inner`: how many brackets are to be skipped. `near`: has it met nothing yet that separates patterns, since the last bracket that it left?
+        // `inner`: how many brackets are to be skipped. `near`: has it met nothing yet that separates patterns, since
+        // the last bracket that it left?
         let (mut inner, mut near, mut left) = (0u32, true, false);
         let mut q = self.p;
         loop {
@@ -233,20 +409,44 @@ impl Fx<'_> {
     }
     /// The token before the one at `q`, without the marks around what a macro was given.
     #[cold]
-    pub(super) fn before(&self, q: u32) -> u32 { (1..q).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).unwrap_or(q) }
+    pub(super) fn before(&self, q: u32) -> u32 {
+        (1..q).rev().find(|q| self.g.tok(*q) & 63 != k::NTC).unwrap_or(q)
+    }
     /// The first token from `q` on that is not the mark in front of what a macro was given.
-    pub(super) fn past_marks(&self, mut q: u32) -> u32 { while self.g.tok(q) & 63 == k::NTO { q += 1; } q }
+    pub(super) fn past_marks(&self, mut q: u32) -> u32 {
+        while self.g.tok(q) & 63 == k::NTO {
+            q += 1;
+        }
+        q
+    }
     /// `name` is bound at the cursor as it was in an alternative before: `ref`, `mut`, both or none in all of them?
     #[cold]
     pub(super) fn same_mode(&self, name: u32) {
         let g = self.g;
         let at = self.p - 1;
-        if at >= crate::X0 || g.tok(at) != tok(k::IDENT, name) { return; }
-        let mode = |q: u32| { let m = g.tok(q - 1) == kw(s::MUT); (m, g.tok(q - 1 - m as u32) == kw(s::REF)) };
+        if at >= crate::X0 || g.tok(at) != tok(k::IDENT, name) {
+            return;
+        }
+        let mode = |q: u32| {
+            let m = g.tok(q - 1) == kw(s::MUT);
+            (m, g.tok(q - 1 - m as u32) == kw(s::REF))
+        };
         for q in (at.saturating_sub(200)..at).rev() {
-            if g.tok(q) & 63 == k::EOF || g.tok(q) == kw(s::MATCH) || g.tok(q) == kw(s::LET) { return; }
-            if g.tok(q) != g.tok(at) || matches!(g.tok(q + 1), k::COLON | k::PATH) || matches!(g.tok(q + 1) & 63, k::LP | k::LC) { continue; }
-            if mode(q) != mode(at) { fail(at, format!("variable `{}` is bound inconsistently across alternatives separated by `|`", g.name(name))); }
+            if g.tok(q) & 63 == k::EOF || g.tok(q) == kw(s::MATCH) || g.tok(q) == kw(s::LET) {
+                return;
+            }
+            if g.tok(q) != g.tok(at)
+                || matches!(g.tok(q + 1), k::COLON | k::PATH)
+                || matches!(g.tok(q + 1) & 63, k::LP | k::LC)
+            {
+                continue;
+            }
+            if mode(q) != mode(at) {
+                fail(
+                    at,
+                    format!("variable `{}` is bound inconsistently across alternatives separated by `|`", g.name(name)),
+                );
+            }
             return;
         }
     }
@@ -254,17 +454,34 @@ impl Fx<'_> {
     #[cold]
     fn no_global_asm(&self, q: u32) {
         let g = self.g;
-        let Some(i) = (q..g.skip_item(q)).find(|i| g.tok(*i) & 63 == k::IDENT && g.name(g.tok(*i) >> 6) == "global_asm") else { return };
-        fail(q, if g.tok(i + 1) >> 6 == 1 { "requires at least a template string argument" } else { "non-statement macro in statement position: global_asm" });
+        let Some(i) =
+            (q..g.skip_item(q)).find(|i| g.tok(*i) & 63 == k::IDENT && g.name(g.tok(*i) >> 6) == "global_asm")
+        else {
+            return;
+        };
+        fail(
+            q,
+            if g.tok(i + 1) >> 6 == 1 {
+                "requires at least a template string argument"
+            } else {
+                "non-statement macro in statement position: global_asm"
+            },
+        );
     }
     /// What begins like an item at `q`, in a body, is none.
     #[cold]
     pub(super) fn no_item_here(&self, q: u32) -> ! {
         let next = self.g.tok(q + 1);
-        if self.g.tok(q) == kw(s::CONST) { self.no_global_asm(q); }
+        if self.g.tok(q) == kw(s::CONST) {
+            self.no_global_asm(q);
+        }
         self.err(match self.g.tok(q) {
-            t if t == kw(s::UNSAFE) && next & 63 == k::LIFE => "a block label is not supported behind `unsafe`: it belongs in front of it",
-            t if t == kw(s::PUB) && matches!(next & 63, k::RC | k::EOF) => "visibility `pub` is not followed by an item",
+            t if t == kw(s::UNSAFE) && next & 63 == k::LIFE => {
+                "a block label is not supported behind `unsafe`: it belongs in front of it"
+            }
+            t if t == kw(s::PUB) && matches!(next & 63, k::RC | k::EOF) => {
+                "visibility `pub` is not followed by an item"
+            }
             t if t == kw(s::PUB) && next & 63 == k::IDENT => "missing `struct`, `enum`, `fn` or the like behind `pub`",
             _ => "unsupported: an item that a macro makes in a fn",
         })
@@ -285,8 +502,14 @@ impl Fx<'_> {
 #[cold]
 pub fn left_over(g: &G, q: u32, else_: &str) -> String {
     let t = g.tok(q);
-    if q < crate::X0 || t == k::EOF { return else_.to_string(); }
-    let what = if t & 63 == k::NTO { format!("`{}` metavariable", g.frag_name(g.tok(q + (t >> 6)) >> 6)) } else { format!("`{}`", g.tok_text(t)) };
+    if q < crate::X0 || t == k::EOF {
+        return else_.to_string();
+    }
+    let what = if t & 63 == k::NTO {
+        format!("`{}` metavariable", g.frag_name(g.tok(q + (t >> 6)) >> 6))
+    } else {
+        format!("`{}`", g.tok_text(t))
+    };
     format!("macro expansion ignores {what} and any tokens following")
 }
 /// No item begins at `q`.
@@ -294,12 +517,27 @@ pub fn left_over(g: &G, q: u32, else_: &str) -> String {
 pub fn no_item(g: &G, q: u32) -> ! {
     let word = |q: u32, w: &str| matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.name(g.tok(q) >> 6) == w;
     let is_fn = |q: u32| g.tok(q) == kw(s::FN) || g.tok(q) == kw(s::UNSAFE);
-    let gated = |feature: &str, what: &str| if g.feature(feature) { format!("unsupported: {what}") } else { format!("{what} is experimental, see the feature `{feature}`") };
-    fail(q, match () {
-        _ if word(q, "async") && (is_fn(q + 1) || word(q + 1, "gen")) && g.edition_of(q) == "2015" => "`async fn` is not permitted in Rust 2015".to_string(),
-        _ if word(q, "reuse") && matches!(g.tok(q + 1) & 63, k::IDENT | k::KW | k::PATH | k::LT) => gated("fn_delegation", "`reuse`, the delegation to another fn,"),
-        _ if (q..q + 3).all(|q| g.tok(q) == k::MINUS) => gated("frontmatter", "a frontmatter"),
-        _ if g.tok(q) & 63 == k::IDENT && g.tok(q + 1) & 63 == k::EOF => "expected one of `!` or `::`, found `<eof>`".to_string(),
-        _ => left_over(g, q, "expected item"),
-    })
+    let gated = |feature: &str, what: &str| {
+        if g.feature(feature) {
+            format!("unsupported: {what}")
+        } else {
+            format!("{what} is experimental, see the feature `{feature}`")
+        }
+    };
+    fail(
+        q,
+        match () {
+            _ if word(q, "async") && (is_fn(q + 1) || word(q + 1, "gen")) && g.edition_of(q) == "2015" => {
+                "`async fn` is not permitted in Rust 2015".to_string()
+            }
+            _ if word(q, "reuse") && matches!(g.tok(q + 1) & 63, k::IDENT | k::KW | k::PATH | k::LT) => {
+                gated("fn_delegation", "`reuse`, the delegation to another fn,")
+            }
+            _ if (q..q + 3).all(|q| g.tok(q) == k::MINUS) => gated("frontmatter", "a frontmatter"),
+            _ if g.tok(q) & 63 == k::IDENT && g.tok(q + 1) & 63 == k::EOF => {
+                "expected one of `!` or `::`, found `<eof>`".to_string()
+            }
+            _ => left_over(g, q, "expected item"),
+        },
+    )
 }

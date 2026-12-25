@@ -1,5 +1,11 @@
-//! The lint `meta_variable_misuse`: whether the `$x` in the rules of a `macro_rules!` repeat as they do in its patterns, also in the macros that it defines.
-use crate::{collect, glob::*, lex::{k, kw, odd, s, tok}, lint::{close, regions}};
+//! The lint `meta_variable_misuse`: whether the `$x` in the rules of a `macro_rules!` repeat as they do in its
+//! patterns, also in the macros that it defines.
+use crate::{
+    collect,
+    glob::*,
+    lex::{k, kw, odd, s, tok},
+    lint::{close, regions},
+};
 use std::collections::HashMap;
 
 /// The operators of the repetitions around a place, from the outermost in: the tokens `*`, `+` or `?`.
@@ -7,12 +13,24 @@ type Ops = Vec<u32>;
 /// For each variable of a macro the repetitions in which its pattern has it.
 type Binders = HashMap<u32, Ops>;
 /// What is known where a macro is defined within the rule of another one.
-struct Outer { binders: Binders, ops: Ops }
+struct Outer {
+    binders: Binders,
+    ops: Ops,
+}
 
 /// What stands at a token, with the end of it.
-enum Tree { Var(u32), Repeat { from: u32, to: u32, op: u32 }, Group(u32, u32), Other }
+enum Tree {
+    Var(u32),
+    Repeat { from: u32, to: u32, op: u32 },
+    Group(u32, u32),
+    Other,
+}
 
-struct Check<'a> { g: &'a G, found: Vec<(u32, String)>, outer: Vec<Outer> }
+struct Check<'a> {
+    g: &'a G,
+    found: Vec<(u32, String)>,
+    outer: Vec<Outer>,
+}
 
 /// The places and messages, for all macros of this crate.
 pub fn read(g: &G) -> Vec<(u32, String)> {
@@ -21,11 +39,18 @@ pub fn read(g: &G) -> Vec<(u32, String)> {
         let mut q = a;
         while q < b {
             let t = g.tok(q);
-            if t & 63 == k::GAP { q += t >> 6; continue; }
+            if t & 63 == k::GAP {
+                q += t >> 6;
+                continue;
+            }
             q += 1;
-            if t != tok(k::MACID, s::MACRO_RULES) || g.tok(q) != k::BANG { continue; }
+            if t != tok(k::MACID, s::MACRO_RULES) || g.tok(q) != k::BANG {
+                continue;
+            }
             let body = collect::call_group(g, q - 1);
-            if !matches!(g.tok(body) & 63, k::LP | k::LB | k::LC) { continue; }
+            if !matches!(g.tok(body) & 63, k::LP | k::LB | k::LC) {
+                continue;
+            }
             let end = close(g, body);
             check.rules(body + 1, end);
             q = end + 1;
@@ -35,12 +60,21 @@ pub fn read(g: &G) -> Vec<(u32, String)> {
 }
 
 impl Check<'_> {
-    fn t(&self, q: u32) -> u32 { self.g.tok(q) }
-    fn is_group(&self, q: u32) -> bool { matches!(self.t(q) & 63, k::LP | k::LB | k::LC) }
+    fn t(&self, q: u32) -> u32 {
+        self.g.tok(q)
+    }
+    fn is_group(&self, q: u32) -> bool {
+        matches!(self.t(q) & 63, k::LP | k::LB | k::LC)
+    }
     /// What begins at `q`, and where the next one does.
     fn tree(&self, q: u32) -> (Tree, u32) {
-        if self.is_group(q) { let e = close(self.g, q); return (Tree::Group(q + 1, e), e + 1); }
-        if self.t(q) != odd::DOLLAR { return (Tree::Other, q + 1); }
+        if self.is_group(q) {
+            let e = close(self.g, q);
+            return (Tree::Group(q + 1, e), e + 1);
+        }
+        if self.t(q) != odd::DOLLAR {
+            return (Tree::Other, q + 1);
+        }
         let n = self.t(q + 1);
         match n & 63 {
             k::LP => {
@@ -61,14 +95,18 @@ impl Check<'_> {
     fn rules(&mut self, mut q: u32, end: u32) -> u32 {
         while q < end && self.is_group(q) {
             let pattern_end = close(self.g, q);
-            if self.t(pattern_end + 1) != k::FATARROW || !self.is_group(pattern_end + 2) { break; }
+            if self.t(pattern_end + 1) != k::FATARROW || !self.is_group(pattern_end + 2) {
+                break;
+            }
             let mut binders = Binders::new();
             self.pattern(q + 1, pattern_end, &mut binders, &vec![]);
             let body = pattern_end + 2;
             let body_end = close(self.g, body);
             self.body(body + 1, body_end, &binders, &vec![]);
             q = body_end + 1;
-            if self.t(q) != k::SEMI { break; }
+            if self.t(q) != k::SEMI {
+                break;
+            }
             q += 1;
         }
         q
@@ -80,11 +118,20 @@ impl Check<'_> {
             match tree {
                 Tree::Var(name) if binders.contains_key(&name) => {
                     // At the top it is an error in any case.
-                    if !self.outer.is_empty() { self.found.push((q, "duplicate matcher binding".into())); }
+                    if !self.outer.is_empty() {
+                        self.found.push((q, "duplicate matcher binding".into()));
+                    }
                 }
-                Tree::Var(name) if self.outer.iter().any(|o| o.binders.contains_key(&name)) => self.occurs(q, name, binders, ops),
-                Tree::Var(name) => { binders.insert(name, ops.clone()); }
-                Tree::Repeat { from, to, op } => { let inner = [ops.as_slice(), &[op]].concat(); self.pattern(from, to, binders, &inner); }
+                Tree::Var(name) if self.outer.iter().any(|o| o.binders.contains_key(&name)) => {
+                    self.occurs(q, name, binders, ops)
+                }
+                Tree::Var(name) => {
+                    binders.insert(name, ops.clone());
+                }
+                Tree::Repeat { from, to, op } => {
+                    let inner = [ops.as_slice(), &[op]].concat();
+                    self.pattern(from, to, binders, &inner);
+                }
                 Tree::Group(from, to) => self.pattern(from, to, binders, ops),
                 Tree::Other => {}
             }
@@ -97,7 +144,9 @@ impl Check<'_> {
             if self.t(q) & 63 == k::MACID && self.t(q) >> 6 == s::MACRO_RULES && self.t(q + 1) == k::BANG {
                 let named = self.t(q + 2) == odd::DOLLAR;
                 let rules = q + 3 + named as u32;
-                if named { self.body(q + 2, rules, binders, ops); }
+                if named {
+                    self.body(q + 2, rules, binders, ops);
+                }
                 if self.t(rules) & 63 == k::LC {
                     let e = close(self.g, rules);
                     self.outer.push(Outer { binders: binders.clone(), ops: ops.clone() });
@@ -113,7 +162,10 @@ impl Check<'_> {
             let (tree, next) = self.tree(q);
             match tree {
                 Tree::Var(name) => self.occurs(q, name, binders, ops),
-                Tree::Repeat { from, to, op } => { let inner = [ops.as_slice(), &[op]].concat(); self.body(from, to, binders, &inner); }
+                Tree::Repeat { from, to, op } => {
+                    let inner = [ops.as_slice(), &[op]].concat();
+                    self.body(from, to, binders, &inner);
+                }
                 Tree::Group(from, to) => self.body(from, to, binders, ops),
                 Tree::Other => {}
             }
@@ -125,7 +177,9 @@ impl Check<'_> {
         let mut around = ops.clone();
         let mut declared = binders.get(&name);
         for outer in self.outer.iter().rev() {
-            if declared.is_some() { break; }
+            if declared.is_some() {
+                break;
+            }
             around = [outer.ops.as_slice(), &around].concat();
             declared = outer.binders.get(&name);
         }

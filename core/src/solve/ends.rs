@@ -1,10 +1,10 @@
 //! Question 1: until where is anything used that a loan may get into?
-//!
-//! Nearly always it is enough to know that all of it is used for the last time before the first conflict: `all_before` looks at each region once
-//! for the whole body. Only for the loans that are left `of` finds the last place itself.
+//!  Nearly always it is enough to know that all of it is used for the last time before the first conflict: `all_before`
+//! looks at each region once for the whole body. Only for the loans that are left `of` finds the last place itself.
 use super::log::*;
 
-/// The last place at which a region is used, or may be alive: in a loop until the loop ends, if its variable was there before.
+/// The last place at which a region is used, or may be alive: in a loop until the loop ends, if its variable was there
+/// before.
 #[inline]
 fn last_use(log: &Log, region: &Region) -> u32 {
     if region.flags & UNIVERSAL as u32 != 0 {
@@ -22,7 +22,8 @@ fn last_use(log: &Log, region: &Region) -> u32 {
 /// A place that nothing may be used at or after, made so that one comparison is enough for most variables.
 struct Limit {
     place: u32,
-    /// Where the outermost loop around the place begins, or the place: what is used for the last time before this is not used later either.
+    /// Where the outermost loop around the place begins, or the place: what is used for the last time before this is
+    /// not used later either.
     early: u32,
     /// The innermost loop around it, or NONE.
     around: u32,
@@ -44,11 +45,15 @@ impl Limit {
             let x = &log.vars[v as usize];
             x.last_use < self.early || self.after_loops(log, x)
         };
-        region.flags & UNIVERSAL as u32 == 0 && (region.vars[0] == NONE || before(region.vars[0]) && (region.vars[1] == NONE || before(region.vars[1])) && log.more_of(region).iter().all(|v| before(*v)))
+        region.flags & UNIVERSAL as u32 == 0
+            && (region.vars[0] == NONE
+                || before(region.vars[0])
+                    && (region.vars[1] == NONE || before(region.vars[1]))
+                    && log.more_of(region).iter().all(|v| before(*v)))
     }
 
-    /// The same for a variable that a loop may carry on to the place: one that begins after it is declared and before its last use.
-    /// Out of line, so that nothing has to be saved for it on the usual way.
+    /// The same for a variable that a loop may carry on to the place: one that begins after it is declared and before
+    /// its last use. Out of line, so that nothing has to be saved for it on the usual way.
     #[cold]
     #[inline(never)]
     fn after_loops(&self, log: &Log, x: &Var) -> bool {
@@ -73,8 +78,8 @@ struct Node {
     done: bool,
 }
 
-/// The last use of all that a region may flow into, for each region asked for: strongly connected components after Tarjan, so that a body takes
-/// no more than one look at each relation, however many loans it has.
+/// The last use of all that a region may flow into, for each region asked for: strongly connected components after
+/// Tarjan, so that a body takes no more than one look at each relation, however many loans it has.
 #[derive(Default)]
 pub struct Ends {
     nodes: Vec<Node>,
@@ -115,14 +120,18 @@ impl Ends {
         self.nodes[r as usize] = Node { number: self.count, low: self.count, end, done: false };
         self.stack.push(r);
         self.calls.push((r, region.rel));
-        debug_assert!(self.stack.len() <= log.regions.len() && self.calls.len() <= log.regions.len(), "each region is entered once");
+        debug_assert!(
+            self.stack.len() <= log.regions.len() && self.calls.len() <= log.regions.len(),
+            "each region is entered once"
+        );
     }
 
-    /// Is all that region `r` may flow into used for the last time before `limit`? If not, `of` has to be asked for the same region.
+    /// Is all that region `r` may flow into used for the last time before `limit`? If not, `of` has to be asked for the
+    /// same region.
     #[inline(never)]
     pub fn all_before(&mut self, log: &Log, r: u32, limit: u32) -> bool {
-        // Loans mostly come in the order of their conflicts. Where they do not, it is cheaper to forget what was seen than to ask `of`,
-        // if that does not happen again and again.
+        // Loans mostly come in the order of their conflicts. Where they do not, it is cheaper to forget what was seen
+        // than to ask `of`, if that does not happen again and again.
         if limit < self.bound && self.fresh < 4 {
             self.fresh += 1;
             self.forget();

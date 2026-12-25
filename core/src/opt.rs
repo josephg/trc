@@ -1,7 +1,22 @@
 //! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
 
 /// Name; is it on without `-O`?
-const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false), ("loops", false), ("modes", true), ("drops", false), ("select", false), ("fills", false), ("place", false)];
+const TABLE: &[(&str, bool)] = &[
+    ("floats", true),
+    ("div", false),
+    ("arrays", true),
+    ("inline", false),
+    ("split", false),
+    ("values", false),
+    ("cse", false),
+    ("jumps", false),
+    ("loops", false),
+    ("modes", true),
+    ("drops", false),
+    ("select", false),
+    ("fills", false),
+    ("place", false),
+];
 /// Temporaries that wait across jumps and calls stay in float registers if they are floats.
 pub const FLOATS: u32 = 1;
 /// Division by a constant without a division.
@@ -10,15 +25,18 @@ pub const DIV: u32 = 2;
 pub const ARRAYS: u32 = 4;
 /// Bodies of small fns in place of calls, see `inline.rs`.
 pub const INLINE: u32 = 8;
-/// Aggregates whose address goes nowhere as one local per part; what is known in place of what is read (also in `inline.rs`).
-pub const SPLIT: u32 = 16; pub const VALUES: u32 = 32;
+/// Aggregates whose address goes nowhere as one local per part; what is known in place of what is read (also in
+/// `inline.rs`).
+pub const SPLIT: u32 = 16;
+pub const VALUES: u32 = 32;
 /// What was computed or loaded before is not computed again (there too).
 pub const CSE: u32 = 64;
 /// A jump goes at once where it ends up, also through a test whose outcome is known there.
 pub const JUMPS: u32 = 128;
 /// What is the same in every round of a loop is loaded or computed before it.
 pub const LOOPS: u32 = 256;
-/// An element of an array is read and written by base and index in one instruction, a constant is written without a register.
+/// An element of an array is read and written by base and index in one instruction, a constant is written without a
+/// register.
 pub const MODES: u32 = 512;
 /// The pass also changes and takes in bodies with something to drop.
 pub const DROPS: u32 = 1024;
@@ -28,53 +46,125 @@ pub const SELECT: u32 = 2048;
 pub const FILLS: u32 = 4096;
 /// Small loops lie within one line of the cache, see `nudge.rs`.
 pub const PLACE: u32 = 8192;
-/// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all` does not mean it.
+/// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all`
+/// does not mean it.
 pub const LIB: u32 = 1 << 30;
 /// `opt-level=s` or `z`, which only wasm knows: fewer bodies in place of calls. Not in the table.
 pub const SMALL: u32 = 1 << 29;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
-const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, LIB, WRAP, SMALL]));
+const _: () = assert!(crate::attr::apart(&[
+    FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, LIB, WRAP, SMALL
+]));
 
 #[derive(Clone, Copy)]
-pub struct Opt { pub on: u32, /// How many instructions a fn may have to be taken in.
-    pub limit: u32 }
+pub struct Opt {
+    pub on: u32,
+    /// How many instructions a fn may have to be taken in.
+    pub limit: u32,
+}
 impl Opt {
     #[inline(always)]
-    pub fn has(self, x: u32) -> bool { self.on & x != 0 }
-    pub fn level(o: bool) -> Opt { Opt { on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum::<u32>() | LIB, limit: 16 } }
+    pub fn has(self, x: u32) -> bool {
+        self.on & x != 0
+    }
+    pub fn level(o: bool) -> Opt {
+        Opt {
+            on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum::<u32>() | LIB,
+            limit: 16,
+        }
+    }
     /// `+div,-floats`, one after the other; `+all` and `-all` for every one.
     pub fn change(&mut self, l: &str) -> Result<(), String> {
         for x in l.split(',').filter(|x| !x.is_empty()) {
             let n = x.trim_start_matches(['+', '-']);
-            if let Some(v) = n.strip_prefix("inline=") { self.limit = v.parse().map_err(|_| format!("`{n}` needs a number"))?; self.on |= INLINE; continue; }
-            let m = match TABLE.iter().position(|t| t.0 == n) { Some(i) => 1 << i, None if n == "all" => (1 << TABLE.len()) - 1, None if n == "lib" => LIB, None => return Err(format!("unknown optimisation `{n}`; known: all, lib, {}", TABLE.iter().map(|t| t.0).collect::<Vec<_>>().join(", "))) };
-            if x.starts_with('-') { self.on &= !m; } else { self.on |= m; }
+            if let Some(v) = n.strip_prefix("inline=") {
+                self.limit = v.parse().map_err(|_| format!("`{n}` needs a number"))?;
+                self.on |= INLINE;
+                continue;
+            }
+            let m = match TABLE.iter().position(|t| t.0 == n) {
+                Some(i) => 1 << i,
+                None if n == "all" => (1 << TABLE.len()) - 1,
+                None if n == "lib" => LIB,
+                None => {
+                    return Err(format!(
+                        "unknown optimisation `{n}`; known: all, lib, {}",
+                        TABLE.iter().map(|t| t.0).collect::<Vec<_>>().join(", ")
+                    ))
+                }
+            };
+            if x.starts_with('-') {
+                self.on &= !m;
+            } else {
+                self.on |= m;
+            }
         }
         Ok(())
     }
 }
 
-/// `x / d` is `x * m >> n + s` for `x` of `n` bits, where `d` is no power of two; `m` may have one bit more than `n` (Granlund and Montgomery 1994).
+/// `x / d` is `x * m >> n + s` for `x` of `n` bits, where `d` is no power of two; `m` may have one bit more than `n`
+/// (Granlund and Montgomery 1994).
 pub fn magic(d: u64, n: u32) -> Option<(u128, u32)> {
     let mut s = 64 - (d - 1).leading_zeros();
-    if s == 64 { return None; }
+    if s == 64 {
+        return None;
+    }
     let (mut lo, mut hi) = ((1u128 << (n + s)) / d as u128, ((1u128 << (n + s)) + (1 << s)) / d as u128);
-    while s > 0 && lo >> 1 < hi >> 1 { lo >>= 1; hi >>= 1; s -= 1; }
+    while s > 0 && lo >> 1 < hi >> 1 {
+        lo >>= 1;
+        hi >>= 1;
+        s -= 1;
+    }
     Some((hi, s))
 }
 /// The same for signed `x` and the absolute value `d`: `(x * m >> n + s) + (x < 0)`, where `m` has at most `n` bits.
-pub fn smagic(d: u64, n: u32) -> (u64, u32) { let l = 64 - (d - 1).leading_zeros(); (((1u128 << (n + l - 1)) / d as u128 + 1) as u64, l - 1) }
+pub fn smagic(d: u64, n: u32) -> (u64, u32) {
+    let l = 64 - (d - 1).leading_zeros();
+    (((1u128 << (n + l - 1)) / d as u128 + 1) as u64, l - 1)
+}
 
 #[test]
 fn magic_divides() {
-    let ds: Vec<u64> = (3..300).chain((4..64).flat_map(|i| [(1u64 << i) - 1, (1 << i) + 1, (1 << i) + (1 << (i / 2))])).chain([10, 1000, 1_000_000_007, 641, 6_700_417, u64::MAX / 3, u64::MAX / 5 * 2]).filter(|d| !d.is_power_of_two()).collect();
-    for n in [8, 16, 32, 64] { for &d in ds.iter().filter(|d| n == 64 || **d >> n == 0) {
-        let max = u64::MAX >> (64 - n);
-        let xs = [0, 1, d - 1, d, d.wrapping_add(1), max, max - 1, max / d * d, (max / d * d).wrapping_sub(1), max / 2, max / 2 + 1, 12345678912345 & max];
-        if let Some((m, s)) = magic(d, n) { for x in xs { let x = x & max; let h = x as u128 * (m & max as u128) >> n; let q = if m >> n != 0 { (h + x as u128) >> s } else { h >> s }; assert_eq!(q as u64, x / d, "{x} / {d}, {n} bits"); } }
-        if d > max / 2 { continue; }
-        let (m, s) = smagic(d, n);
-        for x in xs { let x = ((x << (64 - n)) as i64 >> (64 - n)) as i128; assert_eq!((x * m as i128 >> (n + s)) + (x < 0) as i128, x / d as i128, "{x} / {d}, {n} bits"); }
-    } }
+    let ds: Vec<u64> = (3..300)
+        .chain((4..64).flat_map(|i| [(1u64 << i) - 1, (1 << i) + 1, (1 << i) + (1 << (i / 2))]))
+        .chain([10, 1000, 1_000_000_007, 641, 6_700_417, u64::MAX / 3, u64::MAX / 5 * 2])
+        .filter(|d| !d.is_power_of_two())
+        .collect();
+    for n in [8, 16, 32, 64] {
+        for &d in ds.iter().filter(|d| n == 64 || **d >> n == 0) {
+            let max = u64::MAX >> (64 - n);
+            let xs = [
+                0,
+                1,
+                d - 1,
+                d,
+                d.wrapping_add(1),
+                max,
+                max - 1,
+                max / d * d,
+                (max / d * d).wrapping_sub(1),
+                max / 2,
+                max / 2 + 1,
+                12345678912345 & max,
+            ];
+            if let Some((m, s)) = magic(d, n) {
+                for x in xs {
+                    let x = x & max;
+                    let h = x as u128 * (m & max as u128) >> n;
+                    let q = if m >> n != 0 { (h + x as u128) >> s } else { h >> s };
+                    assert_eq!(q as u64, x / d, "{x} / {d}, {n} bits");
+                }
+            }
+            if d > max / 2 {
+                continue;
+            }
+            let (m, s) = smagic(d, n);
+            for x in xs {
+                let x = ((x << (64 - n)) as i64 >> (64 - n)) as i128;
+                assert_eq!((x * m as i128 >> (n + s)) + (x < 0) as i128, x / d as i128, "{x} / {d}, {n} bits");
+            }
+        }
+    }
 }

@@ -1,9 +1,11 @@
-//! What `-C link-arg` and `-C link-args` ask of a linker, which we have none of: we do it, or know that it changes nothing for a finished program, or say that we cannot.
-//! Cargo passes the `cargo:rustc-link-arg` of build scripts in the same way.
+//! What `-C link-arg` and `-C link-args` ask of a linker, which we have none of: we do it, or know that it changes
+//! nothing for a finished program, or say that we cannot. Cargo passes the `cargo:rustc-link-arg` of build scripts in
+//! the same way.
 use crate::link::{ARCHIVE, FRAMEWORK, LIB, STATIC};
 use std::sync::OnceLock;
 
-/// What to do with an argument that is neither carried out nor in the lists below: `true` is an error, `false` a warning. This is the only place that decides it.
+/// What to do with an argument that is neither carried out nor in the lists below: `true` is an error, `false` a
+/// warning. This is the only place that decides it.
 const UNKNOWN_IS_ERROR: bool = true;
 
 #[derive(Default)]
@@ -21,13 +23,15 @@ pub struct Args {
 }
 static ARGS: OnceLock<Args> = OnceLock::new();
 /// Those of the program that is made.
-pub fn args() -> &'static Args { ARGS.get_or_init(Args::default) }
+pub fn args() -> &'static Args {
+    ARGS.get_or_init(Args::default)
+}
 
 /// Carried out, with a value: behind `=`, as the next argument, or right behind it for those of one letter.
 const VALUED: &str = "-l --library -L --library-path -F -framework -rpath --rpath -R -z -stack_size \
     --export --export-if-defined";
-/// They change how fast, how large or how well checked a program is, or its symbols and addresses, but not what it does.
-/// For the driver (`cc`), then for linkers of ELF, of the Mac, and of wasm. A `*` stands for any end.
+/// They change how fast, how large or how well checked a program is, or its symbols and addresses, but not what it
+/// does. For the driver (`cc`), then for linkers of ELF, of the Mac, and of wasm. A `*` stands for any end.
 const HARMLESS: &str = "-fuse-ld=* --ld-path=* -B* -O* -g* -s -S -x -w -v -m64 -march=* -mcpu=* -mtune=* \
     -pthread -pipe -flto* -fno-lto -fPIC -fpic -fPIE -fpie -pie -no-pie -nodefaultlibs -W* --target=* \
     --sysroot=* \
@@ -58,35 +62,87 @@ const HARMLESS_Z: &str = "now lazy relro norelro noexecstack text notext defs un
     pack-relative-relocs nopack-relative-relocs \
     combreloc nocombreloc keep-text-section-prefix max-page-size=* common-page-size=* rosegment norosegment";
 
-/// They let a program or its plugins find its own fns by name when it runs, which few do; but the crate `pkg-config` passes them on for GTK. We do not do it, and always say so as a warning.
+/// They let a program or its plugins find its own fns by name when it runs, which few do; but the crate `pkg-config`
+/// passes them on for GTK. We do not do it, and always say so as a warning.
 const EXPORT_ALL: &str = "-rdynamic --export-dynamic -export_dynamic -E";
 
-fn listed(list: &str, a: &str) -> bool { list.split_whitespace().any(|x| x.strip_suffix('*').map_or(a == x, |x| a.starts_with(x))) }
+fn listed(list: &str, a: &str) -> bool {
+    list.split_whitespace()
+        .any(|x| x.strip_suffix('*').map_or(a == x, |x| a.starts_with(x)))
+}
 
 /// The arguments one by one, without `-Wl,` and `-Xlinker`, by which the driver passes them on.
 fn single<'a>(given: &[(bool, &'a str)]) -> Vec<&'a str> {
-    let words = given.iter().flat_map(|&(many, x)| if many { x.split_whitespace().collect() } else { vec![x] });
-    words.filter(|x| *x != "-Xlinker" && !x.is_empty()).flat_map(|x| x.strip_prefix("-Wl,").map_or_else(|| vec![x], |x| x.split(',').collect())).collect()
+    let words = given
+        .iter()
+        .flat_map(|&(many, x)| if many { x.split_whitespace().collect() } else { vec![x] });
+    words
+        .filter(|x| *x != "-Xlinker" && !x.is_empty())
+        .flat_map(|x| x.strip_prefix("-Wl,").map_or_else(|| vec![x], |x| x.split(',').collect()))
+        .collect()
 }
 /// `0x100000` or `1048576`; the linker of the Mac takes only the first, with or without `0x`.
-fn number(s: &str, hex: bool) -> Option<u64> { match s.strip_prefix("0x") { Some(s) => u64::from_str_radix(s, 16).ok(), None => u64::from_str_radix(s, if hex { 16 } else { 10 }).ok() } }
+fn number(s: &str, hex: bool) -> Option<u64> {
+    match s.strip_prefix("0x") {
+        Some(s) => u64::from_str_radix(s, 16).ok(),
+        None => u64::from_str_radix(s, if hex { 16 } else { 10 }).ok(),
+    }
+}
 
 fn read(given: &[(bool, &str)]) -> Args {
     let mut o = Args::default();
     let mut kind = LIB;
     let mut l = single(given).into_iter();
     while let Some(x) = l.next() {
-        match x { "-Bstatic" | "-static-libgcc" => { if x == "-Bstatic" { kind = STATIC; } continue; } "-Bdynamic" => { kind = LIB; continue; } _ => {} }
-        if x.ends_with(".a") && !x.starts_with('-') { o.libs.push((x.into(), ARCHIVE)); continue; }
-        // `--name=value`, `--name value`, `-nvalue`.
-        let (name, value) = match x.split_once('=') { Some((n, v)) if listed(VALUED, n) => (n, Some(v)), _ => (x, None) };
-        let short = VALUED.split(' ').find(|n| n.len() == 2 && x.len() > 2 && x.starts_with(n) && x != "-ld_classic" && x != "-ld_new" && x != "-ld64" && x != "-lto_library");
-        let (name, value) = match short { Some(n) if value.is_none() && !listed(VALUED, name) => (n, Some(&x[2..])), _ => (name, value) };
-        if !listed(VALUED, name) {
-            if listed(EXPORT_ALL, x) { o.not_done.push(x.into()); } else if listed(HARMLESS_VALUED, x) { l.next(); } else if !listed(HARMLESS, x) { o.unknown.push(x.into()); }
+        match x {
+            "-Bstatic" | "-static-libgcc" => {
+                if x == "-Bstatic" {
+                    kind = STATIC;
+                }
+                continue;
+            }
+            "-Bdynamic" => {
+                kind = LIB;
+                continue;
+            }
+            _ => {}
+        }
+        if x.ends_with(".a") && !x.starts_with('-') {
+            o.libs.push((x.into(), ARCHIVE));
             continue;
         }
-        let Some(v) = value.or_else(|| l.next()) else { o.unknown.push(x.into()); continue };
+        // `--name=value`, `--name value`, `-nvalue`.
+        let (name, value) = match x.split_once('=') {
+            Some((n, v)) if listed(VALUED, n) => (n, Some(v)),
+            _ => (x, None),
+        };
+        let short = VALUED.split(' ').find(|n| {
+            n.len() == 2
+                && x.len() > 2
+                && x.starts_with(n)
+                && x != "-ld_classic"
+                && x != "-ld_new"
+                && x != "-ld64"
+                && x != "-lto_library"
+        });
+        let (name, value) = match short {
+            Some(n) if value.is_none() && !listed(VALUED, name) => (n, Some(&x[2..])),
+            _ => (name, value),
+        };
+        if !listed(VALUED, name) {
+            if listed(EXPORT_ALL, x) {
+                o.not_done.push(x.into());
+            } else if listed(HARMLESS_VALUED, x) {
+                l.next();
+            } else if !listed(HARMLESS, x) {
+                o.unknown.push(x.into());
+            }
+            continue;
+        }
+        let Some(v) = value.or_else(|| l.next()) else {
+            o.unknown.push(x.into());
+            continue;
+        };
         match name {
             // `-l:file` is a file with that very name.
             "-l" | "--library" if v.starts_with(':') => o.unknown.push(format!("-l{v}")),
@@ -95,21 +151,44 @@ fn read(given: &[(bool, &str)]) -> Args {
             "-L" | "--library-path" | "-F" => o.dirs.push(v.into()),
             "-rpath" | "--rpath" | "-R" => o.rpath.push(v.into()),
             "--export" | "--export-if-defined" => o.exports.push((v.into(), name == "--export")),
-            "-stack_size" => match number(v, true) { Some(n) => o.stack = Some(n), None => o.unknown.push(format!("-stack_size {v}")) },
-            _ => match v.strip_prefix("stack-size=").map(|n| number(n, false)) { Some(Some(n)) => o.stack = Some(n), None if listed(HARMLESS_Z, v) => {} _ => o.unknown.push(format!("-z {v}")) },
+            "-stack_size" => match number(v, true) {
+                Some(n) => o.stack = Some(n),
+                None => o.unknown.push(format!("-stack_size {v}")),
+            },
+            _ => match v.strip_prefix("stack-size=").map(|n| number(n, false)) {
+                Some(Some(n)) => o.stack = Some(n),
+                None if listed(HARMLESS_Z, v) => {}
+                _ => o.unknown.push(format!("-z {v}")),
+            },
         }
     }
     o
 }
 
-/// Reads those of the command line, for a crate that is linked. `given`: is it a list with spaces, as of `link-args`, and the text.
+/// Reads those of the command line, for a crate that is linked. `given`: is it a list with spaces, as of `link-args`,
+/// and the text.
 pub fn set(given: &[(bool, &str)]) {
     let o = read(given);
-    if let Some(x) = o.not_done.first() { crate::opts::tell("warning", &format!("the link argument `{x}` is not carried out: the program will not find its own functions by name with `dlsym`"), ""); }
+    if let Some(x) = o.not_done.first() {
+        crate::opts::tell(
+            "warning",
+            &format!(
+                "the link argument `{x}` is not carried out: the program will not find its own functions by name \
+                with `dlsym`"
+            ),
+            "",
+        );
+    }
     if !o.unknown.is_empty() {
-        let text = format!("derust links programs itself, and does not know what to do for the link argument{} `{}`", if o.unknown.len() == 1 { "" } else { "s" }, o.unknown.join("`, `"));
+        let text = format!(
+            "derust links programs itself, and does not know what to do for the link argument{} `{}`",
+            if o.unknown.len() == 1 { "" } else { "s" },
+            o.unknown.join("`, `")
+        );
         crate::opts::tell(if UNKNOWN_IS_ERROR { "error" } else { "warning" }, &text, "");
-        if UNKNOWN_IS_ERROR { std::process::exit(1); }
+        if UNKNOWN_IS_ERROR {
+            std::process::exit(1);
+        }
     }
     let _ = ARGS.set(o);
 }
@@ -117,13 +196,19 @@ pub fn set(given: &[(bool, &str)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn of(s: &str) -> Args { read(&[(true, s)]) }
+    fn of(s: &str) -> Args {
+        read(&[(true, s)])
+    }
     #[test]
     fn carried_out() {
-        let o = of("-lz -l ssl -Wl,-Bstatic,-lx,-Bdynamic -Wl,-rpath,$ORIGIN/lib -Wl,-rpath=/b -L/c -L /d -framework Metal ./libk.a -Wl,-z,stack-size=65536 --export=f --export-if-defined=g -Xlinker -rpath -Xlinker /e");
+        let o = of("-lz -l ssl -Wl,-Bstatic,-lx,-Bdynamic -Wl,-rpath,$ORIGIN/lib -Wl,-rpath=/b -L/c -L /d -framework \
+            Metal ./libk.a -Wl,-z,stack-size=65536 --export=f --export-if-defined=g -Xlinker -rpath -Xlinker /e");
         let libs: Vec<_> = o.libs.iter().map(|x| (&x.0[..], x.1)).collect();
         assert_eq!(libs, [("z", LIB), ("ssl", LIB), ("x", STATIC), ("Metal", FRAMEWORK), ("./libk.a", ARCHIVE)]);
-        assert_eq!((o.rpath.join(" "), o.dirs.join(" "), o.stack), ("$ORIGIN/lib /b /e".into(), "/c /d".into(), Some(65536)));
+        assert_eq!(
+            (o.rpath.join(" "), o.dirs.join(" "), o.stack),
+            ("$ORIGIN/lib /b /e".into(), "/c /d".into(), Some(65536))
+        );
         assert_eq!(o.exports, [("f".into(), true), ("g".into(), false)]);
         assert!(o.unknown.is_empty(), "{:?}", o.unknown);
         assert_eq!(of("-Wl,-stack_size,0x800000").stack, Some(0x800000));
@@ -132,13 +217,25 @@ mod tests {
     }
     #[test]
     fn harmless() {
-        let l = "-fuse-ld=mold -fuse-ld=/usr/bin/mold -Wl,-O1,--as-needed,--sort-common -Wl,-z,relro,-z,now -znow -Wl,--icf=all -Wl,--threads=1 -Wl,-ld_classic -ld_new -undefined dynamic_lookup -Wl,-dead_strip -isysroot /x -Wl,--build-id=sha1 -s -pthread -arch arm64 -Wl,-headerpad_max_install_names -Wl,--no-rosegment -Wl,--compress-debug-sections=zstd";
+        let l = "-fuse-ld=mold -fuse-ld=/usr/bin/mold -Wl,-O1,--as-needed,--sort-common -Wl,-z,relro,-z,now -znow \
+            -Wl,--icf=all -Wl,--threads=1 -Wl,-ld_classic -ld_new -undefined dynamic_lookup -Wl,-dead_strip -isysroot \
+            /x -Wl,--build-id=sha1 -s -pthread -arch arm64 -Wl,-headerpad_max_install_names -Wl,--no-rosegment \
+            -Wl,--compress-debug-sections=zstd";
         let o = of(l);
-        assert!(o.unknown.is_empty() && o.libs.is_empty() && o.dirs.is_empty(), "{:?} {:?} {:?}", o.unknown, o.libs, o.dirs);
+        assert!(
+            o.unknown.is_empty() && o.libs.is_empty() && o.dirs.is_empty(),
+            "{:?} {:?} {:?}",
+            o.unknown,
+            o.libs,
+            o.dirs
+        );
     }
     #[test]
     fn unknown() {
         assert_eq!(of("-Wl,--export-dynamic -rdynamic").not_done.len(), 2);
-        assert_eq!(of("-Tlink.x -nostartfiles -static -Wl,--defsym=a=1 -sectcreate -z odd a.o -l:libz.so.1").unknown, ["-Tlink.x", "-nostartfiles", "-static", "--defsym=a=1", "-sectcreate", "-z odd", "a.o", "-l:libz.so.1"]);
+        assert_eq!(
+            of("-Tlink.x -nostartfiles -static -Wl,--defsym=a=1 -sectcreate -z odd a.o -l:libz.so.1").unknown,
+            ["-Tlink.x", "-nostartfiles", "-static", "--defsym=a=1", "-sectcreate", "-z odd", "a.o", "-l:libz.so.1"]
+        );
     }
 }

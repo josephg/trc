@@ -1,14 +1,24 @@
-//! Operations that panic or overflow for certain because of what variables hold: `let y = 0; 1 / y`. rustc finds them by
-//! propagating constants through its MIR, and denies them (`unconditional_panic`, `arithmetic_overflow`). Here each operation asks,
-//! when it is written, what its operands were last set to. Only if that would fail is the body looked at: was it surely that value?
-//! In doubt nothing is said.
+//! Operations that panic or overflow for certain because of what variables hold: `let y = 0; 1 / y`. rustc finds them
+//! by propagating constants through its MIR, and denies them (`unconditional_panic`, `arithmetic_overflow`). Here each
+//! operation asks, when it is written, what its operands were last set to. Only if that would fail is the body looked
+//! at: was it surely that value? In doubt nothing is said.
 use crate::fx::Fx;
 use crate::glob::{t, Ty, G, LOCAL};
 use crate::ir::{fold, op, ri, rk, Ref, ADDR, BIG, IMM, LOC, MEM, NOREF, TMP};
 use crate::lex::{k, kw, s};
 
-/// Such an operation: instruction `at`, written at token `q`, of `a` and `b`, which hold `x` and `y`; `a` is `NOREF` if it does not matter.
-pub struct Odd { at: u32, q: u32, op: u8, ty: Ty, a: Ref, b: Ref, x: i64, y: i64 }
+/// Such an operation: instruction `at`, written at token `q`, of `a` and `b`, which hold `x` and `y`; `a` is `NOREF` if
+/// it does not matter.
+pub struct Odd {
+    at: u32,
+    q: u32,
+    op: u8,
+    ty: Ty,
+    a: Ref,
+    b: Ref,
+    x: i64,
+    y: i64,
+}
 
 /// How many variables one is a copy of another.
 const CHAIN: usize = 3;
@@ -20,19 +30,28 @@ impl Fx<'_> {
     #[inline]
     fn last_set(&self, mut r: Ref) -> Option<i64> {
         for _ in 0..CHAIN {
-            if rk(r) != LOC { break; }
+            if rk(r) != LOC {
+                break;
+            }
             let i = self.b.insts.get((self.b.locals[ri(r)].last_mod as usize).wrapping_sub(1))?;
-            if i.op != op::SET || i.a as usize != ri(r) { return None; }
+            if i.op != op::SET || i.a as usize != ri(r) {
+                return None;
+            }
             r = i.b;
         }
         self.b.cval(r).or_else(|| self.folded(r, SUM))
     }
     /// What operations on constants give, whose type is not known yet: `2 * 3 + 1`. As wide as constants are here.
     fn folded(&self, r: Ref, left: usize) -> Option<i64> {
-        if rk(r) != TMP || r == NOREF || left == 0 { return self.b.cval(r); }
+        if rk(r) != TMP || r == NOREF || left == 0 {
+            return self.b.cval(r);
+        }
         let i = &self.b.insts[ri(r)];
         match i.op {
-            op::MUL..=op::SHR => { let y = self.folded(i.b, left - 1)?; fold(i.op, self.folded(i.a, left - 1)?, y, 8 | 7) }
+            op::MUL..=op::SHR => {
+                let y = self.folded(i.b, left - 1)?;
+                fold(i.op, self.folded(i.a, left - 1)?, y, 8 | 7)
+            }
             op::NEG => fold(op::SUB, 0, self.folded(i.a, left - 1)?, 8 | 7),
             _ => None,
         }
@@ -41,69 +60,123 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn may_fail(&mut self, o: u8, ty: Ty, a: Ref, b: Ref) {
         let alone = matches!(o, op::DIV | op::REM | op::SHL | op::SHR);
-        if rk(b) != LOC && rk(a) != LOC && !alone && ty & LOCAL == 0 { return; }
+        if rk(b) != LOC && rk(a) != LOC && !alone && ty & LOCAL == 0 {
+            return;
+        }
         let Some(y) = self.last_set(b) else { return };
         // `x / 2` and `x << 3` are always right.
-        if alone && (1..8).contains(&y) { return; }
+        if alone && (1..8).contains(&y) {
+            return;
+        }
         let x = self.last_set(a);
-        if x.is_none() && !alone { return; }
+        if x.is_none() && !alone {
+            return;
+        }
         let v = x.unwrap_or(1);
         let kd = self.kind(ty);
         // Of a type that is not known yet: what fits the smallest ones fits all.
-        let fits = if kd != 0 { fold(o, v, y, kd).is_some() } else { fold(o, v, y, 0).is_some() && fold(o, v, y, 4).is_some() };
-        if !fits { self.odd(o, ty, if x.is_none() { NOREF } else { a }, b, v, y); }
+        let fits = if kd != 0 {
+            fold(o, v, y, kd).is_some()
+        } else {
+            fold(o, v, y, 0).is_some() && fold(o, v, y, 4).is_some()
+        };
+        if !fits {
+            self.odd(o, ty, if x.is_none() { NOREF } else { a }, b, v, y);
+        }
     }
     /// The next instruction checks that index `a` is below `b`.
     #[inline]
     pub(super) fn may_miss(&mut self, a: Ref, b: Ref) {
-        if rk(a) != LOC && rk(b) != LOC { return; }
-        let (Some(x), Some(y)) = (self.last_set(a), self.last_set(b)) else { return };
-        if x as u64 >= y as u64 { self.odd(op::CHKIDX, t::USIZE, a, b, x, y); }
+        if rk(a) != LOC && rk(b) != LOC {
+            return;
+        }
+        let (Some(x), Some(y)) = (self.last_set(a), self.last_set(b)) else {
+            return;
+        };
+        if x as u64 >= y as u64 {
+            self.odd(op::CHKIDX, t::USIZE, a, b, x, y);
+        }
     }
     #[cold]
     #[inline(never)]
     fn odd(&mut self, op: u8, ty: Ty, a: Ref, b: Ref, x: i64, y: i64) {
         let q = self.p - 1;
-        if self.doubts_here(q) { self.odds.push(Odd { at: self.b.insts.len() as u32, q, op, ty, a, b, x, y }); }
+        if self.doubts_here(q) {
+            self.odds.push(Odd { at: self.b.insts.len() as u32, q, op, ty, a, b, x, y });
+        }
     }
     /// The body is complete whose operations are in `odds` from `from` on: those that fail for certain go to `sures`.
     #[cold]
     #[inline(never)]
     pub(super) fn settle_odds(&mut self, from: usize) {
         for i in self.odds.split_off(from) {
-            let vars = [i.a, i.b].iter().filter(|r| rk(**r) == LOC && **r != NOREF).count() - (i.a == i.b && rk(i.b) == LOC) as usize;
+            let vars = [i.a, i.b].iter().filter(|r| rk(**r) == LOC && **r != NOREF).count()
+                - (i.a == i.b && rk(i.b) == LOC) as usize;
             let sure = |r: Ref| r == NOREF || self.set_once(r, i.at as usize, CHAIN);
-            if sure(i.a) && sure(i.b) && !self.steered(i.at as usize) && told(self.g, i.q, vars, i.a == NOREF) { self.sures.push((i.q, i.op, i.ty, i.x, i.y)); }
+            if sure(i.a) && sure(i.b) && !self.steered(i.at as usize) && told(self.g, i.q, vars, i.a == NOREF) {
+                self.sures.push((i.q, i.op, i.ty, i.x, i.y));
+            }
         }
     }
     /// Does operand `r` of instruction `at` have the value for certain that `last_set` gave?
     fn set_once(&self, r: Ref, at: usize, left: usize) -> bool {
-        if rk(r) != LOC { return true; }
-        left != 0 && self.b.locals[ri(r)].flags & MEM == 0 && self.setter(r, at).is_some_and(|def| self.set_once(self.b.insts[def].b, def, left - 1))
+        if rk(r) != LOC {
+            return true;
+        }
+        left != 0
+            && self.b.locals[ri(r)].flags & MEM == 0
+            && self
+                .setter(r, at)
+                .is_some_and(|def| self.set_once(self.b.insts[def].b, def, left - 1))
     }
-    /// What sets variable `r` for its use in instruction `at`, if nothing else can. As in rustc: it is set once, or in the same block.
+    /// What sets variable `r` for its use in instruction `at`, if nothing else can. As in rustc: it is set once, or in
+    /// the same block.
     fn setter(&self, r: Ref, at: usize) -> Option<usize> {
-        if self.b.params.contains(&(ri(r) as u32)) { return None; }
+        if self.b.params.contains(&(ri(r) as u32)) {
+            return None;
+        }
         let sets = |i: &crate::ir::Inst| i.op == op::SET && i.a as usize == ri(r);
         let def = self.b.insts[..at].iter().rposition(sets)?;
-        let near = || self.b.insts[def..at].iter().all(|i| matches!(i.op, op::SET | op::NOP | op::CAST | op::EQ..=op::GE | op::NOT));
+        let near = || {
+            self.b.insts[def..at]
+                .iter()
+                .all(|i| matches!(i.op, op::SET | op::NOP | op::CAST | op::EQ..=op::GE | op::NOT))
+        };
         (self.b.insts.iter().filter(|i| sets(i)).count() == 1 || near()).then_some(def)
     }
     /// Does a branch before `at` depend only on what may be known? Then rustc may see that nothing gets to `at`.
-    fn steered(&self, at: usize) -> bool { (0..at).any(|p| matches!(self.b.insts[p].op, op::BRT | op::BRF) && self.from_consts(self.b.insts[p].a, p, 8)) }
+    fn steered(&self, at: usize) -> bool {
+        (0..at).any(|p| matches!(self.b.insts[p].op, op::BRT | op::BRF) && self.from_consts(self.b.insts[p].a, p, 8))
+    }
     /// May rustc know what `r` is in instruction `at`?
     fn from_consts(&self, r: Ref, at: usize, left: usize) -> bool {
-        if r == NOREF || left == 0 { return true; }
+        if r == NOREF || left == 0 {
+            return true;
+        }
         match rk(r) {
             IMM | BIG => true,
             // Not what a call has put there or may have changed.
-            ADDR => !self.b.insts[..at].iter().any(|i| matches!(i.op, op::CALL | op::CALLG) && self.call_has(i, r)),
-            LOC => self.setter(r, at).is_some_and(|def| self.from_consts(self.b.insts[def].b, def, left - 1)),
+            ADDR => !self.b.insts[..at]
+                .iter()
+                .any(|i| matches!(i.op, op::CALL | op::CALLG) && self.call_has(i, r)),
+            LOC => self
+                .setter(r, at)
+                .is_some_and(|def| self.from_consts(self.b.insts[def].b, def, left - 1)),
             TMP => {
                 let i = &self.b.insts[ri(r)];
                 match i.op {
-                    op::MUL..=op::GE => self.from_consts(i.a, ri(r), left - 1) && self.from_consts(i.b, ri(r), left - 1),
-                    op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::FIELD | op::PADD | op::ISVAR | op::DISC => self.from_consts(i.a, ri(r), left - 1),
+                    op::MUL..=op::GE => {
+                        self.from_consts(i.a, ri(r), left - 1) && self.from_consts(i.b, ri(r), left - 1)
+                    }
+                    op::NEG
+                    | op::NOT
+                    | op::WNEG
+                    | op::CAST
+                    | op::LOAD
+                    | op::FIELD
+                    | op::PADD
+                    | op::ISVAR
+                    | op::DISC => self.from_consts(i.a, ri(r), left - 1),
                     op::CALL | op::CALLG => false,
                     _ => true,
                 }
@@ -117,20 +190,32 @@ impl Fx<'_> {
         self.b.extra[at + 1..at + 2 + (self.b.extra[at] & crate::ir::NARGS) as usize].contains(&r)
     }
 }
-/// The operation that ends at `z` is of `vars` variables. Is it written without a call, whose result rustc does not know, and what
-/// they are set to as well? `right`: only the right operand matters.
+/// The operation that ends at `z` is of `vars` variables. Is it written without a call, whose result rustc does not
+/// know, and what they are set to as well? `right`: only the right operand matters.
 fn told(g: &G, z: u32, vars: usize, right: bool) -> bool {
-    let mut from = if g.tok(z) & 63 == k::RB { crate::lint::open(g, z) + 1 } else { crate::lint::begins(g, z) };
-    let divides = |q: &u32| matches!(g.tok(*q) & 63, k::SLASH | k::PCT | k::SHL | k::SHR | k::DIVEQ | k::REMEQ | k::SHLEQ | k::SHREQ);
-    if right { from = (from..z).rev().find(divides).map_or(from, |q| q + 1); }
-    if (from..z).any(|q| g.tok(q + 1) & 63 == k::LP && matches!(g.tok(q) & 63, k::IDENT | k::GT | k::BANG)) { return false; }
+    let mut from = if g.tok(z) & 63 == k::RB {
+        crate::lint::open(g, z) + 1
+    } else {
+        crate::lint::begins(g, z)
+    };
+    let divides = |q: &u32| {
+        matches!(g.tok(*q) & 63, k::SLASH | k::PCT | k::SHL | k::SHR | k::DIVEQ | k::REMEQ | k::SHLEQ | k::SHREQ)
+    };
+    if right {
+        from = (from..z).rev().find(divides).map_or(from, |q| q + 1);
+    }
+    if (from..z).any(|q| g.tok(q + 1) & 63 == k::LP && matches!(g.tok(q) & 63, k::IDENT | k::GT | k::BANG)) {
+        return false;
+    }
     let mut names: Vec<u32> = (from..=z).map(|q| g.tok(q)).filter(|t| t & 63 == k::IDENT).collect();
     names.sort_unstable();
     names.dedup();
     let mut found = 0;
     for n in names {
         let Some(q) = declared(g, from, n) else { continue };
-        if calls(g, q) { return false; }
+        if calls(g, q) {
+            return false;
+        }
         found += 1;
     }
     found >= vars
@@ -140,8 +225,12 @@ fn declared(g: &G, mut q: u32, n: u32) -> Option<u32> {
     loop {
         q -= 1;
         let t = g.tok(q);
-        if t == kw(s::FN) || matches!(t & 63, k::EOF | k::GAP) { return None; }
-        if t == n && (g.tok(q - 1) == kw(s::LET) || g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) == kw(s::LET)) { return Some(q + 1); }
+        if t == kw(s::FN) || matches!(t & 63, k::EOF | k::GAP) {
+            return None;
+        }
+        if t == n && (g.tok(q - 1) == kw(s::LET) || g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) == kw(s::LET)) {
+            return Some(q + 1);
+        }
     }
 }
 /// Is there a call, or a macro that may be one, from `q` to the end of the statement?
@@ -152,10 +241,19 @@ fn calls(g: &G, mut q: u32) -> bool {
         match t & 63 {
             k::LP | k::LB | k::LC => {
                 let before = g.tok(q - 1);
-                if t & 63 == k::LP && matches!(before & 63, k::IDENT | k::GT | k::RP) || before == k::BANG && g.tok(q - 2) >> 6 != s::CFG { return true; }
+                if t & 63 == k::LP && matches!(before & 63, k::IDENT | k::GT | k::RP)
+                    || before == k::BANG && g.tok(q - 2) >> 6 != s::CFG
+                {
+                    return true;
+                }
                 depth += 1;
             }
-            k::RP | k::RB | k::RC => { if depth == 0 { return false; } depth -= 1; }
+            k::RP | k::RB | k::RC => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
             k::SEMI if depth == 0 => return false,
             k::EOF | k::GAP => return true,
             _ => {}
