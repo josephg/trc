@@ -71,7 +71,9 @@ const AROUND: usize = 96;
 /// The numbers of the sections `.dynsym` and `.dynstr`.
 const DYNSYM: u64 = 8; const DYNSTR: u64 = 9;
 /// Every part that is loaded has a section: `strip` leaves out what has none.
-const SECTIONS: &[u8] = b"\0.text\0.rodata\0.got\0.dynamic\0.data\0.bss\0.interp\0.dynsym\0.dynstr\0.rela.dyn\0.gnu.version_r\0.gnu.version\0.note.tag\0.hash\0.eh_frame_hdr\0.eh_frame\0.gcc_except_table\0.tdata\0.tbss\0.symtab\0.strtab\0.shstrtab\0"; const DEBUG: &[u8] = b".debug_abbrev\0.debug_info\0.debug_line\0.debug_str\0";
+const SECTIONS: &[u8] = b"\0.text\0.rodata\0.got\0.dynamic\0.data\0.bss\0.interp\0.dynsym\0.dynstr\
+    \0.rela.dyn\0.gnu.version_r\0.gnu.version\0.note.tag\0.hash\0.eh_frame_hdr\0.eh_frame\
+    \0.gcc_except_table\0.tdata\0.tbss\0.symtab\0.strtab\0.shstrtab\0"; const DEBUG: &[u8] = b".debug_abbrev\0.debug_info\0.debug_line\0.debug_str\0";
 pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let fnobjs = std::mem::take(&mut o.fnobjs);

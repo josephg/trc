@@ -54,7 +54,7 @@ Put what belongs together into one job: each end of a job costs a turn. If somet
 - Old builds on the Mac are removed after 12 hours (tools/macspace.py): keep nothing below a cargo target folder.
 
 ## Code and tools
-- Readable, scripts and compiler alike (user): Python for scripts, small functions, one statement per line, normal line lengths. The compiler is formatted by rustfmt.
+- Readable, scripts and compiler alike (user): Python for scripts, small functions, one statement per line, normal line lengths. The compiler is formatted by `tools/format.py`, which is rustfmt and what that leaves alone; `quick.py` checks it. A branch from before that takes in main with `tools/formatmerge.py`.
   Simple, clear, idiomatic; where beauty clashes with performance or correctness, these two win (user).
 - No `rm -rf` on a path from a variable that may be empty.
 - If something goes wrong in our setup, mend the tool instead of promising care (user).

@@ -24,21 +24,38 @@ static ARGS: OnceLock<Args> = OnceLock::new();
 pub fn args() -> &'static Args { ARGS.get_or_init(Args::default) }
 
 /// Carried out, with a value: behind `=`, as the next argument, or right behind it for those of one letter.
-const VALUED: &str = "-l --library -L --library-path -F -framework -rpath --rpath -R -z -stack_size --export --export-if-defined";
+const VALUED: &str = "-l --library -L --library-path -F -framework -rpath --rpath -R -z -stack_size \
+    --export --export-if-defined";
 /// They change how fast, how large or how well checked a program is, or its symbols and addresses, but not what it does.
 /// For the driver (`cc`), then for linkers of ELF, of the Mac, and of wasm. A `*` stands for any end.
-const HARMLESS: &str = "-fuse-ld=* --ld-path=* -B* -O* -g* -s -S -x -w -v -m64 -march=* -mcpu=* -mtune=* -pthread -pipe -flto* -fno-lto -fPIC -fpic -fPIE -fpie -pie -no-pie -nodefaultlibs -W* --target=* --sysroot=* \
+const HARMLESS: &str = "-fuse-ld=* --ld-path=* -B* -O* -g* -s -S -x -w -v -m64 -march=* -mcpu=* -mtune=* \
+    -pthread -pipe -flto* -fno-lto -fPIC -fpic -fPIE -fpie -pie -no-pie -nodefaultlibs -W* --target=* \
+    --sysroot=* \
     -mmacosx-version-min=* -mmacos-version-min=* \
-    --as-needed --no-as-needed --push-state --pop-state --gc-sections --no-gc-sections --print-gc-sections --icf=* --threads* --thread-count=* --no-threads --hash-style=* --build-id* --compress-debug-sections=* \
-    --gdb-index --no-gdb-index --debug-names --eh-frame-hdr --no-eh-frame-hdr --no-undefined --rosegment --no-rosegment --enable-new-dtags --disable-new-dtags --rpath-link=* --exclude-libs=* --allow-multiple-definition \
-    --no-allow-shlib-undefined --allow-shlib-undefined --unresolved-symbols=* --warn-* --no-warn-* --fatal-warnings --no-fatal-warnings --color-diagnostics* --demangle --no-demangle --verbose --stats --time-trace* --pack-dyn-relocs=* \
-    --sort-section=* --sort-common --relax --no-relax --no-copy-dt-needed-entries --start-group --end-group --strip-all --strip-debug --discard-all --discard-locals --no-keep-memory --reduce-memory-overheads --Map=* -Map=* -Bsymbolic* \
-    -dead_strip -dead_strip_dylibs -headerpad* -search_paths_first -ld_classic -ld_new -ld64 -no_deduplicate -no_uuid -random_uuid -reproducible -no_compact_unwind -no_fixup_chains -fixup_chains -no_warn_* -no_pie \
+    --as-needed --no-as-needed --push-state --pop-state --gc-sections --no-gc-sections \
+    --print-gc-sections --icf=* --threads* --thread-count=* --no-threads --hash-style=* --build-id* \
+    --compress-debug-sections=* \
+    --gdb-index --no-gdb-index --debug-names --eh-frame-hdr --no-eh-frame-hdr --no-undefined --rosegment \
+    --no-rosegment --enable-new-dtags --disable-new-dtags --rpath-link=* --exclude-libs=* \
+    --allow-multiple-definition \
+    --no-allow-shlib-undefined --allow-shlib-undefined --unresolved-symbols=* --warn-* --no-warn-* \
+    --fatal-warnings --no-fatal-warnings --color-diagnostics* --demangle --no-demangle --verbose --stats \
+    --time-trace* --pack-dyn-relocs=* \
+    --sort-section=* --sort-common --relax --no-relax --no-copy-dt-needed-entries --start-group \
+    --end-group --strip-all --strip-debug --discard-all --discard-locals --no-keep-memory \
+    --reduce-memory-overheads --Map=* -Map=* -Bsymbolic* \
+    -dead_strip -dead_strip_dylibs -headerpad* -search_paths_first -ld_classic -ld_new -ld64 \
+    -no_deduplicate -no_uuid -random_uuid -reproducible -no_compact_unwind -no_fixup_chains -fixup_chains \
+    -no_warn_* -no_pie \
     --stack-first --export-memory --no-entry --no-check-features --no-merge-data-segments";
 /// The same, and the argument behind it belongs to it.
-const HARMLESS_VALUED: &str = "-target -arch -isysroot --sysroot -syslibroot -lto_library -object_path_lto -Map -undefined -m --build-id -rpath-link --rpath-link --exclude-libs -soname --soname -install_name";
+const HARMLESS_VALUED: &str = "-target -arch -isysroot --sysroot -syslibroot -lto_library \
+    -object_path_lto -Map -undefined -m --build-id -rpath-link --rpath-link --exclude-libs -soname \
+    --soname -install_name";
 /// What may stand behind `-z`, besides `stack-size=`.
-const HARMLESS_Z: &str = "now lazy relro norelro noexecstack text notext defs undefs muldefs origin separate-code noseparate-code separate-loadable-segments nostart-stop-gc start-stop-gc pack-relative-relocs nopack-relative-relocs \
+const HARMLESS_Z: &str = "now lazy relro norelro noexecstack text notext defs undefs muldefs origin \
+    separate-code noseparate-code separate-loadable-segments nostart-stop-gc start-stop-gc \
+    pack-relative-relocs nopack-relative-relocs \
     combreloc nocombreloc keep-text-section-prefix max-page-size=* common-page-size=* rosegment norosegment";
 
 /// They let a program or its plugins find its own fns by name when it runs, which few do; but the crate `pkg-config` passes them on for GTK. We do not do it, and always say so as a warning.
