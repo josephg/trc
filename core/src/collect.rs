@@ -197,12 +197,16 @@ fn cuts(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR)
 fn plain(g: &G, a: u32, e: u32) -> bool { (a..e).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)) }
 // Where the first of what is in the parentheses at `a` ends.
 fn first_in(g: &G, a: u32) -> u32 { let (mut q, e) = (a + 1, a + (g.tok(a) >> 6)); while q < e && g.tok(q) != k::COMMA { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; } q }
+/// If the attributes at `q` cut out what is behind them: where that begins.
+pub fn cut_from(g: &G, mut q: u32) -> Option<u32> {
+    let mut r = false;
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { cuts(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
+    r.then_some(q)
+}
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
-pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
-    let (mut r, first) = (false, q);
-    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { cuts(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
-    if !r { return None; }
+pub fn cut_out(g: &G, first: u32, mut end: u32) -> Option<u32> {
+    let q = cut_from(g, first)?;
     // A statement that ends with its block.
     let t = g.tok(q);
     if (t & 63 == k::LC || t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE)) && matches!(g.tok(first - 1) & 63, k::LC | k::RC | k::SEMI) { let e = g.stmt_end(q); if g.tok(e) == k::SEMI { return Some(e + 1); } if g.tok(e) & 63 == k::RC || g.tok(e - 1) & 63 == k::RC && g.tok(e) != k::COMMA { return Some(e); } }

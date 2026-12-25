@@ -7,8 +7,8 @@ use crate::{fx::advice::old_note, glob::{d, di, dk, mkdef, Def}, load::X0};
 /// The macros of the library whose arguments are expressions.
 const PLAIN: &[&str] = &["assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne", "print", "println", "eprint", "eprintln", "format", "write", "writeln", "panic", "vec", "dbg", "matches"];
 
-pub fn read(g: &G) -> Vec<(u32, String)> {
-    let mut s = scan(g, &[]);
+pub fn read(g: &G, items: &mut Items) -> Vec<(u32, String)> {
+    let s = &mut items.0;
     let modules: HashMap<u32, u32> = (*g.root..g.modules.len() as u32).map(|m| (g.modules[m as usize].tok, m)).collect();
     let mut found = vec![];
     for (q, module) in std::mem::take(&mut s.paths) {
@@ -32,6 +32,7 @@ pub fn read(g: &G) -> Vec<(u32, String)> {
     found
 }
 
+fn upper(g: &G, sym: u32) -> bool { match g.lit(sym).first() { Some(c) if c.is_ascii() => c.is_ascii_uppercase(), _ => g.name(sym).starts_with(char::is_uppercase) } }
 fn is_variant(g: &G, x: Def, name: u32) -> bool { let e = g.names.get(crate::glob::TYOWN | di(x) as u32, name); dk(e.ty) == d::VARIANT || dk(e.val) == d::VARIANT }
 /// Item `x` is named at `q`.
 fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
@@ -56,7 +57,7 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
     let outside = g.tok(a - 1) == k::PATH;
     if outside && matches!(g.tok(a - 2) & 63, k::GT | k::SHR | k::IDENT | k::MACID) { return vec![]; }
     if a == q {
-        if outside || !g.name(first >> 6).starts_with(char::is_uppercase) { return vec![]; }
+        if outside || !upper(g, first >> 6) { return vec![]; }
         return (0..2).map(|ns| g.lookup(m, first >> 6, ns)).collect();
     }
     let mut cur = if first == kw(s::CRATE) { mkdef(d::MOD, *g.root) } else if first == kw(s::SELF) { mkdef(d::MOD, g.real(m)) } else if first == kw(s::SUPER) { g.up(mkdef(d::MOD, m)) }
@@ -80,7 +81,7 @@ impl Scan<'_> {
         let g = self.g;
         if q >= X0 || g.tok(q) & 63 != k::IDENT || matches!(g.tok(q - 1), k::DOT | crate::lex::odd::DOLLAR) { return; }
         // A module on the way is not told.
-        if g.tok(q + 1) == k::PATH && !g.name(g.tok(q) >> 6).starts_with(char::is_uppercase) { return; }
+        if g.tok(q + 1) == k::PATH && !upper(g, g.tok(q) >> 6) { return; }
         if self.group().what == In::Macro && !self.in_plain_macro() { return; }
         let module = self.group().module;
         self.paths.push((q, module));

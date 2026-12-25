@@ -6,9 +6,9 @@ use crate::{attr, glob::{d, di, dk, Adt, Def, La, COPY}, lint::l, load::X0};
 /// The largest type for which rustc says that it could be `Copy`.
 const LARGEST: u32 = 256;
 
-pub fn read(g: &G) -> Vec<(u32, u8, String)> {
-    let mut s = scan(g, &[]);
-    let reach = Reach::new(&s);
+pub fn read(g: &G, items: &mut Items) -> Vec<(u32, u8, String)> {
+    let s = &mut items.0;
+    let reach = Reach::new(s);
     let mut found = vec![];
     if g.lint.wants(l::missing_docs) { s.undocumented(&reach, &mut found); }
     if g.lint.wants(l::async_fn_in_trait) { s.async_traits(&reach, &mut found); }
@@ -188,7 +188,7 @@ impl Scan<'_> {
         let g = self.g;
         let open = self.until(x.tok, |t| t & 63 == k::LC || t == k::SEMI);
         if g.tok(open) & 63 == k::LC { return hides(g, open + 1); }
-        g.files.all().into_iter().any(|c| c.file.at == x.tok && c.s == c.file.s && hides(g, c.base))
+        g.files.mine().any(|c| c.file.at == x.tok && c.s == c.file.s && hides(g, c.base))
     }
     /// Can others name it? Not known of what is in the arguments of a macro.
     fn exported(&self, reach: &Reach, i: usize) -> bool {
@@ -296,7 +296,7 @@ impl Scan<'_> {
 
 /// Does the module whose name is at `q` have documentation in a file of its own?
 fn documented_in_file(g: &G, q: u32) -> bool {
-    g.files.all().into_iter().any(|c| c.file.at == q && c.s == c.file.s && (documented_inside(g, c.base) || allows_none(g, c.base)))
+    g.files.mine().any(|c| c.file.at == q && c.s == c.file.s && (documented_inside(g, c.base) || allows_none(g, c.base)))
 }
 /// Do the attributes at `q`, the first in the file of a module, say that nothing in it needs documentation? That is also for the module.
 fn allows_none(g: &G, mut q: u32) -> bool {
