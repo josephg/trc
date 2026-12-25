@@ -1477,4 +1477,10 @@ fn inner() {
     }
 }
 }
+// A closure may count on what the types say that it is asked to give.
+mod m347 {
+struct Bounded<'a, 'b: 'static>(&'a u8, [&'b (); 0]);
+fn f() { let n: Box<dyn FnOnce(&u8) -> Bounded<'static, '_>> = Box::new(|x| Bounded(x, [])); }
+fn g<'x>(u: &'x u8) { let n: Box<dyn for<'a> Fn(&'a u8, &'a &'x u8) -> &'a u8> = Box::new(|a, b| a); }
+}
 fn main() {}

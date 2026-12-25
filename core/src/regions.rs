@@ -74,6 +74,8 @@ pub struct Lives {
     pub(super) narrow: Vec<(u32, u32)>,
     /// Those of them that a type names beside one from outside, which may be known to outlive them: rustc asks that one for more then.
     near: Vec<u32>,
+    /// What the types that a closure is asked to take and to give say of its lifetimes that stand for any: which outlives which.
+    given: Vec<(u32, u32)>,
     /// Those that stand for several others, of which each has to outlive them: what these have to outlive is not known by them.
     vague: Vec<u32>,
     /// The lifetimes of calls of closures that change what they capture.
@@ -110,6 +112,16 @@ impl Lives {
             }
         }
         r
+    }
+    /// What `a` is known to outlive by `given`.
+    fn given_to(&self, a: u32) -> Vec<u32> {
+        let mut l = vec![a];
+        let mut i = 0;
+        while i < l.len() {
+            for x in &self.given { if x.0 == l[i] && !l.contains(&x.1) { l.push(x.1); } }
+            i += 1;
+        }
+        l
     }
     /// The edges on the shortest way from `a` to each one that it has to outlive, as the last edge of the way.
     fn reach(&self, a: u32) -> Vec<u32> {
@@ -379,12 +391,16 @@ impl Maker<'_, '_> {
     /// What the type asks of its lifetimes.
     pub(super) fn formed(&mut self, s: &mut Lives, a: &Full, tk: u32) {
         if a.ty & LOCAL != 0 { return; }
-        // What stands for a parameter has a place in the pattern.
+        let p = self.pattern_of(a);
+        self.ask_form(s, a.ty, &p, tk);
+    }
+    /// As a pattern, in which what stands for a parameter has a place.
+    fn pattern_of(&mut self, a: &Full) -> Pat {
         let mut p = Pat::default();
         self.fx.unknown(a.ty, &mut p.l, &mut p.tys);
         let mut l = a.l.iter();
         for x in &mut p.l { if *x == UNKNOWN { *x = l.next().copied().unwrap_or(UNKNOWN); } }
-        self.ask_form(s, a.ty, &p, tk);
+        p
     }
     /// The type itself must be one that there can be.
     fn ask_form(&mut self, s: &mut Lives, ty: Ty, p: &Pat, tk: u32) {
@@ -1144,6 +1160,7 @@ impl Maker<'_, '_> {
             let a = self.for_any(s, a, c.own, &mut any);
             if outside { s.near.extend(a.l.iter().filter(|x| any.values().any(|y| y == *x))); }
             self.relate(s, &a, &b, CO, tk, Why::Boring);
+            self.given_by(s, &a);
         }
         let (Some(b), Some(mut a)) = (ret, self.held(s, c.ret)) else { return };
         if free { self.for_one(s, &mut a, None, c.own, &mut one); }
@@ -1151,6 +1168,15 @@ impl Maker<'_, '_> {
         if a.l.len() == b.l.len() { for (x, y) in a.l.iter().zip(b.l.iter()) { if *y > BOUND && *x < BOUND { s.own[*x as usize] = c.own; } } }
         let b = self.for_any(s, b, c.own, &mut any);
         self.relate(s, &a, &b, CO, tk, Why::Boring);
+        self.given_by(s, &b);
+    }
+    /// The type `a`, which a closure is asked to take or to give, is one that there can be: who calls it has to see to that.
+    fn given_by(&mut self, s: &mut Lives, a: &Full) {
+        if a.ty & LOCAL != 0 { return; }
+        let p = self.pattern_of(a);
+        let (mut outlives, mut types) = (vec![], vec![]);
+        self.fx.implied(a.ty, &p.l, &p.tys, &mut outlives, &mut types);
+        s.given.extend(outlives.into_iter().filter(|x| x.1 & PERHAPS == 0));
     }
     /// In the type `b` of closure `own`: a new lifetime for each that is any and is asked for as one from outside, by `a` or, for what it returns, by its parameters.
     fn for_one(&mut self, s: &mut Lives, b: &mut Full, a: Option<&Full>, own: u32, one: &mut HashMap<u32, u32>) {
@@ -1238,7 +1264,11 @@ impl Maker<'_, '_> {
             (r, ret)
         };
         for (n, b) in given[1..].iter().zip(tuple) { if let (Some(a), Some(b)) = (self.held(s, *n), b) { self.relate(s, &a, &b, CO, tk, Why::Argument); } }
-        if let (Some(a), Some(b)) = (ret, self.held(s, c.to)) { self.relate(s, &a, &b, CO, tk, Why::Boring); }
+        if let (Some(a), Some(b)) = (ret, self.held(s, c.to)) {
+            self.relate(s, &a, &b, CO, tk, Why::Boring);
+            // A closure may count on it: see `given_by`.
+            self.formed(s, &a, tk);
+        }
     }
 
     // ------------------------------------------------------------ closures
@@ -1355,7 +1385,9 @@ impl Maker<'_, '_> {
         for &(a, c) in &s.any {
             let by = s.reach(a);
             let out = |b: u32| s.own[b as usize] < c || s.any.contains(&(b, c));
-            let Some(b) = (0..s.n).find(|b| *b != a && by[*b as usize] != NONE && out(*b)) else { continue };
+            let given = s.given_to(a);
+            if given.contains(&STATIC) { continue; }
+            let Some(b) = (0..s.n).find(|b| *b != a && by[*b as usize] != NONE && out(*b) && !given.contains(b)) else { continue };
             let e = s.blame(&by, a, b);
             let what = if e.why == Why::Return && s.during.contains(&a) { "captured variable cannot escape `FnMut` closure body" } else if matches!(e.why, Why::Argument | Why::Assign) { "borrowed data escapes outside of closure" } else { "lifetime may not live long enough" };
             l.push((e.tk, what.into()));
