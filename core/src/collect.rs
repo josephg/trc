@@ -575,7 +575,7 @@ impl<'g> Collect<'g> {
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }
             s::CONST => { if flags & attr::SYMBOL != 0 { attr::no_symbol(g, first, start, self.p - 1); } let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
-            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & (attr::GALLOC | attr::EARLY) != 0 { self.special(first, start, c, flags); } self.define(n, 0, c, vis, at); }
+            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8 | crate::attrform::per_thread(g, first, start) as u8 * WEAK); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & (attr::GALLOC | attr::EARLY) != 0 { self.special(first, start, c, flags); } self.define(n, 0, c, vis, at); }
             s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); self.to_eq(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at);
                 let q = self.p; self.skip_to_semi(); self.heads(start); if let Some(q) = (q..self.p).find(|q| g.tok(*q) == kw(s::WHERE)) { fail(q, "where clauses are not allowed after the type for type aliases"); } }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } if self.asyn(start) { fail(start, "expected `extern` or `fn`, found `async`"); } crate::fx::say::no_item(g, start) }
@@ -1091,7 +1091,7 @@ impl<'g> Collect<'g> {
             }
         }
     }
-    /// `kind`: that of `Konst`, and 4 in an `extern` block, 8 if it is safe there, `WEAK`.
+    /// `kind`: that of `Konst`, and 4 in an `extern` block, 8 if it is safe there, `WEAK`, which else is one with `#[thread_local]`.
     fn assoc_const(&mut self) -> (u32, Def) { if self.t() == kw(s::UNDERSCORE) { fail(self.p, "`const` items in this context need a name"); } self.konst(0) }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
         if self.t() & 63 == k::LC { fail(self.p - 1, if self.g.feature("const_block_items") { "unsupported: const block items" } else { "const block items are experimental" }); }
@@ -2190,7 +2190,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
-        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & WEAK != 0) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0, tls: false });
+        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & (WEAK | 4) == WEAK | 4) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0, tls: x.kind & (WEAK | 4) == WEAK });
     }
     for (i, x) in p.adts.iter().enumerate() {
         let (id, ty) = (b.adts + i as u32, b.ty + i as u32);

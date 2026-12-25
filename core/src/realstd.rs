@@ -313,8 +313,8 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool, l
         for x in if i == 0 { CORE_CFGS } else { cfgs }.split_whitespace() { c.extend(["--cfg", x]); }
         // It then has `sin`, `pow` and so on, which our libc for WASI does not.
         if name == "compiler_builtins" && target.name == "wasm32-wasip1" { c.extend(["--cfg", "target_os=\"unknown\""]); }
-        // A `#[thread_local]` is an ordinary static there, and costs less than a key of the system.
-        if name == "std" && target.name == "wasm32-wasip1" { c.extend(["--cfg", "target_thread_local"]); }
+        // Costs less than a key of the system. For WASI it is an ordinary static.
+        if name == "std" && target.name != "wasm32-unknown-unknown" { c.extend(["--cfg", "target_thread_local"]); }
         // With metadata of their own: a program may use another cfg_if or libc.
         if i == 0 { c.push("--no-core"); } else if i > 1 && name != "std" { c.extend(["-C", "metadata=std"]); }
         let on = (i != 0).then(|| file(l[i - 1].0).to_string_lossy().into_owned());
