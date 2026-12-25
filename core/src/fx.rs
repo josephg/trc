@@ -51,6 +51,8 @@ mod ops;
 pub mod slots;
 #[path = "lifetimes.rs"]
 pub mod lifetimes;
+#[path = "formed.rs"]
+pub mod formed;
 #[path = "regions.rs"]
 pub mod regions;
 #[path = "calm.rs"]

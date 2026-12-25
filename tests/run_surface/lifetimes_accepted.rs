@@ -1101,4 +1101,110 @@ impl S1 { x }
 fn g(x: S2) ->
 impl Into<S2> { x }
 }
+mod m268 {
+pub struct S<T: 'static>(&'static T);
+}
+mod m269 {
+pub struct S<T>(&'static T) where T: 'static;
+}
+mod m270 {
+pub struct S<'a, T>(&'a T);
+}
+mod m271 {
+pub struct S<'a, 'b>(&'a &'b u8);
+}
+mod m272 {
+pub struct S<'a: 'static>(&'static &'a u8);
+}
+mod m273 {
+pub struct N<T: 'static>(T); pub enum S<T: 'static> { A, B { x: u8, y: N<T> } }
+}
+mod m274 {
+pub trait E: 'static {} pub struct S<T: E>(&'static T);
+}
+mod m275 {
+pub trait E: 'static {} pub trait F: E {} pub struct N<T: 'static>(T); pub struct S<T: F>(N<T>);
+}
+mod m276 {
+pub trait T1 { type O; } pub struct S<'a, T>(&'a T);
+impl<'a, T> T1 for S<'a, T> { type O = &'a T; }
+}
+mod m277 {
+pub trait T1<'a> { type O; }
+impl<'a, T: 'a> T1<'a> for Vec<T> { type O = &'a T; }
+}
+mod m278 {
+pub trait T1<'a> { type O; }
+impl<'a, T> T1<'a> for &'a Vec<T> { type O = &'a T; }
+}
+mod m279 {
+pub trait T1<'a> { type O; }
+impl<'a, 'b: 'a> T1<'a> for &'b u8 { type O = &'a &'b u8; }
+}
+mod m280 {
+pub trait T1<X> { type O; }
+impl<'a, T> T1<&'a T> for u8 { type O = &'a T; }
+}
+mod m281 {
+pub trait T1 { type O<'a> where Self: 'a; }
+impl<T> T1 for Vec<T> { type O<'a> = &'a T where Self: 'a; }
+}
+mod m282 {
+pub trait T1 { type O<'a> where Self: 'a; }
+impl<T> T1 for Vec<T> { type O<'a> = &'a T where T: 'a; }
+}
+mod m283 {
+pub trait T1 { type O<'a>; }
+impl<T: 'static> T1 for Vec<T> { type O<'a> = &'a T; }
+}
+mod m284 {
+pub trait T1 { type O<'a>; }
+impl<T> T1 for Vec<T> { type O<'a> = Option<&'a u8>; }
+}
+mod m285 {
+pub trait T1 { type O; }
+impl<T> T1 for Vec<T> { type O = Box<dyn Fn(&T) -> &T>; }
+}
+mod m286 {
+pub struct S<'a, I: Iterator>(&'a I::Item);
+impl<'a, I: Iterator> Iterator for S<'a, I> { type Item = &'a I::Item;
+fn next(&mut self) -> Option<Self::Item> { None } }
+}
+mod m287 {
+pub struct S<K>(K);
+impl<'a, K> IntoIterator for &'a S<K> { type Item = &'a K; type IntoIter = std::slice::Iter<'a, K>;
+fn into_iter(self) -> Self::IntoIter { [].iter() } }
+}
+mod m288 {
+use std::io::Write; pub struct W<'p>(&'p mut Vec<u8>);
+impl<'p> Write for W<'p> {
+fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { Ok(b.len()) }
+fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
+fn f<'p>(mut w: W<'p>, g:
+impl FnOnce(&mut dyn Write)) -> W<'p> { g(&mut w); w }
+}
+mod m289 {
+use std::cell::Cell;
+fn f<'a, F: FnOnce(Cell<&'a u8>, u8) -> Cell<&'a u8>>(g: F, x: Cell<&'a u8>) -> Cell<&'a u8> { g(x, 1) }
+}
+mod m290 {
+pub trait A { type I<'a>: 'a where Self: 'a; }
+impl<'b> A for &'b () { type I<'a> = &'b () where Self: 'a; }
+}
+mod m291 {
+pub trait A { type I: 'static + Sized; }
+impl<T: 'static> A for Vec<T> { type I = T; }
+}
+mod m292 {
+pub trait A<'a> { type I: 'a; }
+impl<'x, 'y: 'x, T: 'x> A<'x> for (&'y u8, T) { type I = (&'y u8, T); }
+}
+mod m293 {
+pub trait A<'a, 'b> { type I: 'b; }
+impl<'x, 'y> A<'x, 'y> for u8 { type I = &'y u8; }
+}
+mod m294 {
+pub trait A { type I: Clone + 'static; }
+impl<T> A for Vec<T> { type I = fn(&u8) -> Box<dyn Fn(u8)>; }
+}
 fn main() {}

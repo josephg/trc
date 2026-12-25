@@ -1,6 +1,5 @@
-// lifetimes
+// E0521
 #![allow(warnings)]
-struct S { v: Vec<u8> }
-impl S {
-fn m<'a>(&'a mut self, i: Vec<usize>) -> Vec<&'a mut u8> { i.into_iter().map(move |i| self.v.get_mut(i).unwrap()).collect() } } //~ ERROR
+fn h(f: &dyn Fn(&u8)) {}
+fn f() { let mut v: std::cell::RefCell<Vec<&u8>> = Default::default(); h(&|x| v.borrow_mut().push(x)); } //~ ERROR
 fn main() {}

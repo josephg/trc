@@ -1,6 +1,6 @@
 // lifetimes
 #![allow(warnings)]
-pub async
-fn g(x: &u32) -> &'static u32 { h().await; x } async //~ ERROR
-fn h() {}
+pub struct S(u32);
+impl S { pub async
+fn r(&self, f: &u32) -> &u32 { f } } //~ ERROR
 fn main() {}

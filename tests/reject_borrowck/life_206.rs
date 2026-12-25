@@ -1,5 +1,7 @@
-// E0309
+// lifetimes
 #![allow(warnings)]
-fn o<'a, T: 'a>() {}
-fn i<'a, T>(x: T, y: &'a u8) { o::<'a, T>(); } //~ ERROR
+pub trait T { async
+fn a(&self, x: &u8) -> &u8; }
+impl T for u8 { async
+fn a(&self, x: &u8) -> &u8 { x } } //~ ERROR
 fn main() {}

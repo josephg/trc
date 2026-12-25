@@ -56,7 +56,7 @@ pub struct Hides { /** All of the fn: since 2024, and in traits. */ pub all: boo
 pub struct Ask { pub who: Ty, pub tr: u32, pub lifes: Vec<u32>, pub types: Vec<Ty>, pub args: Vec<Pat>, pub items: Vec<(u32, Pat)> }
 /// The fields of a struct, or of all variants of an enum, one after the other.
 #[derive(Default, Debug)]
-pub struct Fields { pub l: Vec<Pat>, /** As in `Sig`. */ pub outlives: Vec<(u32, u32)>, pub types: Vec<(Ty, u32)> }
+pub struct Fields { pub l: Vec<Pat>, /** Where the type of each is. */ pub at: Vec<u32>, /** How many lifetimes it has, as in `Sig`, and what it says of them and of its parameters itself. */ pub n: u32, pub said: Vec<(u32, u32)>, pub said_types: Vec<(Ty, u32)>, /** As in `Sig`. */ pub outlives: Vec<(u32, u32)>, pub types: Vec<(Ty, u32)> }
 
 /// The header of an impl of a trait, in terms of its own parameters: the type, the arguments of the trait, and the associated types by name. `n`: as in `Sig`.
 #[derive(Default, Debug)]
@@ -65,7 +65,7 @@ pub struct Head { pub args: Vec<Pat>, pub items: Vec<(u32, Pat)>, pub n: u32 }
 /// What the reader has seen. `starts`: of the types around the cursor, where they began in `l` and in the text. `segs`: types that are done, how deep they were, and
 /// where they are in `l`.
 #[derive(Default)]
-pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, me: Option<Pat>, item: Option<usize>, /** In a body, where more is left to be found out. */ body: bool, /** Where the lifetime of the last object is that has one written. */ own: usize, /** Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they are. */ items: Vec<(Ty, Ty)>, /** A bound is read: its own lifetimes have numbers. */ bound: bool, /** The `impl Trait` of the parameters: where they are, and which parameters they are. */ impls: Vec<(u32, Ty)>, /** Of the fn: the last opaque type of its result, and the trait it is of; the result is read. */ opaques: (u32, Option<u32>, bool), hides: Option<Hides> }
+pub struct Record { l: Vec<u32>, tys: Vec<Ty>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, pub(super) me: Option<Pat>, item: Option<usize>, /** In a body, where more is left to be found out. */ body: bool, /** Where the lifetime of the last object is that has one written. */ own: usize, /** Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they are. */ items: Vec<(Ty, Ty)>, /** A bound is read: its own lifetimes have numbers. */ bound: bool, /** The `impl Trait` of the parameters: where they are, and which parameters they are. */ impls: Vec<(u32, Ty)>, /** Of the fn: the last opaque type of its result, and the trait it is of; the result is read. */ opaques: (u32, Option<u32>, bool), hides: Option<Hides> }
 
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 #[derive(Default)]
@@ -306,7 +306,7 @@ impl Fx<'_> {
 
     // ------------------------------------------------------------ items
     /// Begins to read lifetimes: those in the lists at `lists` are the item's.
-    fn start_record(&mut self, lists: &[u32], item: Option<usize>) {
+    pub(super) fn start_record(&mut self, lists: &[u32], item: Option<usize>) {
         self.slo = Default::default();
         self.marking = false;
         self.binder(false);
@@ -341,10 +341,10 @@ impl Fx<'_> {
         names
     }
     /// The type that was read since `at`.
-    fn recorded(&mut self) -> Pat { let c = self.slo.rec.as_mut().unwrap(); c.segs.clear(); Pat { l: std::mem::take(&mut c.l), tys: std::mem::take(&mut c.tys) } }
+    pub(super) fn recorded(&mut self) -> Pat { let c = self.slo.rec.as_mut().unwrap(); c.segs.clear(); Pat { l: std::mem::take(&mut c.l), tys: std::mem::take(&mut c.tys) } }
 
     /// Reads something elsewhere, with what is known here. `None` if there is an error in it.
-    fn read<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+    pub(super) fn read<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let mut fx = self.readers.pop().unwrap_or_else(|| Box::new(Fx::new(self.g)));
         std::mem::swap(&mut fx.tl.known, &mut self.tl.known);
         let r = guard(|| f(&mut fx)).ok();
@@ -369,14 +369,14 @@ impl Fx<'_> {
         r
     }
     /// The impl number `im` of `G::timpls`, as `G::impl_at` counts: by a fn in it, or else only one of this crate.
-    fn impl_of_trait(&self, im: u32) -> Option<usize> {
+    pub(super) fn impl_of_trait(&self, im: u32) -> Option<usize> {
         let g = self.g;
         let x = &g.timpls[im as usize];
         if let Some(f) = g.iitems.slice(x.items as usize, g.traits[x.tr as usize].nf as usize).iter().find(|f| **f != 0) { return (g.fns[di(*f)].imp as usize).checked_sub(1); }
         g.impls.slice(0, g.impls.len()).iter().position(|x| x.for_tok != 0 && x.id == im).map(|i| i + g.base.impls as usize)
     }
     /// Behind the name of the type `name` in impl `im`.
-    fn item_type(&self, im: usize, name: u32) -> Option<u32> {
+    pub(super) fn item_type(&self, im: usize, name: u32) -> Option<u32> {
         let g = self.g;
         let x = g.impl_at(im);
         if im >= g.base.impls as usize { return g.items(x).iter().find(|x| x.0 == name && dk(x.1) == d::ATYPE).map(|x| di(x.1) as u32); }
@@ -628,7 +628,7 @@ impl Fx<'_> {
         for (i, tr) in l { match self.trait_lives(tr, 0) { 0 => {} 1 => types.push((t::PARAM0 + i, STATIC)), _ => types.push((t::PARAM0 + i, UNKNOWN)) } }
     }
     /// `'a: 'b + 'c` and `T: .. + 'a` in the lists of parameters and the `where`s at `heads`, and of the `impl Trait` that is the parameter there.
-    fn read_bounds(&mut self, heads: &[(u32, Option<Ty>)], out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>, mut asks: Option<&mut Vec<Ask>>) {
+    pub(super) fn read_bounds(&mut self, heads: &[(u32, Option<Ty>)], out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>, mut asks: Option<&mut Vec<Ask>>) {
         let g = self.g;
         for &(q, param) in heads {
             let q = q & !GC;
@@ -687,7 +687,7 @@ impl Fx<'_> {
     }
     fn own_item(&self, t: Ty) -> Ty { self.slo.rec.as_ref().and_then(|c| c.items.iter().find(|x| x.0 == t)).map_or(t, |x| x.1) }
     /// The bound at `q`, if it is on a trait that is given something.
-    fn read_ask(&mut self, q: u32, who: Ty) -> Option<Ask> {
+    pub(super) fn read_ask(&mut self, q: u32, who: Ty) -> Option<Ask> {
         let g = self.g;
         let mut p = if g.tok(q) == kw(s::FOR) { g.skip_angles(q + 1) } else { q };
         while matches!(g.tok(p) & 63, k::IDENT | k::KW | k::PATH) && g.tok(p) != kw(s::WHERE) { p += 1; }
@@ -861,12 +861,12 @@ impl Fx<'_> {
         self.slo.rec.as_mut().unwrap().me = Some(Pat { l: own, tys: vec![] });
         self.slo.rec.as_mut().unwrap().item = Some(0);
         let mut r = Fields::default();
-        if a.kind != 3 { self.read_fields(a.tok, a.kind, &mut r.l)?; } else {
+        if a.kind != 3 { self.read_fields(a.tok, a.kind, &mut r)?; } else {
             let mut p = a.tok + 1;
             for v in a.variants..a.variants + a.nvariants {
                 p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
                 let v = g.variants[v as usize];
-                self.read_fields(p, v.kind, &mut r.l)?;
+                self.read_fields(p, v.kind, &mut r)?;
                 if v.kind != 2 { p += (g.tok(p) >> 6) + 1; }
                 if v.tok != 0 { p = g.skip_expr(p + 1); }
                 p += 1;
@@ -874,12 +874,13 @@ impl Fx<'_> {
         }
         self.read_bounds(&[(a.lt.max(a.gt & !GC), None), (a.wh, None)], &mut r.outlives, &mut r.types, None);
         if r.l.len() != a.nf as usize { return None; }
+        (r.n, r.said, r.said_types) = (self.slo.binders[0].n + 1, r.outlives.clone(), r.types.clone());
         for (f, p) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&r.l) { self.implied(f.ty, &p.l, &p.tys, &mut r.outlives, &mut r.types); }
         self.end_record();
         for l in [&mut r.outlives, &mut r.types] { l.sort(); l.dedup(); }
         Some(r)
     }
-    fn read_fields(&mut self, q: u32, kind: u8, l: &mut Vec<Pat>) -> Option<()> {
+    fn read_fields(&mut self, q: u32, kind: u8, r: &mut Fields) -> Option<()> {
         if kind == 2 { return Some(()); }
         let g = self.g;
         let end = q + (g.tok(q) >> 6);
@@ -891,7 +892,8 @@ impl Fx<'_> {
             if kind == 0 { p += 2; }
             self.p = p;
             self.ty_unsized();
-            l.push(self.recorded());
+            r.l.push(self.recorded());
+            r.at.push(p);
             p = self.p;
             if p < end { if g.tok(p) != k::COMMA { return None; } p += 1; }
         }
