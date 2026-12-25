@@ -52,7 +52,7 @@ impl G {
     #[cold]
     pub fn unused(&self, q: u32, kind: u32) {
         if self.features() { return; }
-        known(self, || { let mut x = cut(self); match kind { crate::mac::fr::ITEM => x.one_item(q, Around::Module), crate::mac::fr::TY => x.ty(q, true), _ => x.expr(q, false) } });
+        known(self, || { let mut x = cut(self); let q = x.attrs(q); match kind { crate::mac::fr::ITEM => x.one_item(q, Around::Module), crate::mac::fr::TY => x.ty(q, true), crate::mac::fr::BLOCK => { x.inside(q, In::Block); q } _ => x.expr(q, false) } });
     }
     /// Is the text at `q` that of a file of this crate, and not of the library? Who asks for features may use syntax that is not known here.
     pub fn reads_cut(&self, q: u32) -> bool { q < X0 && !crate::inside() && self.own(q) }
