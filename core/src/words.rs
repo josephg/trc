@@ -1,5 +1,5 @@
 //! Lints that are read from the tokens alone, as they stand in the files: only if something asks for one, see lint.rs.
-use crate::{collect, glob::*, lex::{k, kw, odd, s, tok}, lint::{angles, close, cut_out, extent, hollow, l, open, regions}};
+use crate::{collect, glob::*, lex::{k, kw, odd, s}, lint::{angles, close, cut_out, extent, hollow, l, open, regions}};
 use std::collections::{HashMap, HashSet};
 
 /// Attributes that are only for a whole crate.
