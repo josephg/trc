@@ -286,7 +286,10 @@ impl Imports {
             let name = first_name(g, im);
             let Some(j) = (0..self.n).find(|j| (g.imports[*j].module, g.imports[*j].name) == (im.module, name) && g.imports[*j].flags & GLOB == 0) else { return i };
             if j == i { return first; }
-            (at, first) = (j, first.min(j));
+            // One that finds a value is right as far as that goes.
+            let x = &g.imports[j];
+            let value = x.up == 0 && { let v = g.names.get(x.module, x.sym).val; v != 0 && dk(v) != d::IMPORT };
+            (at, first) = (j, if value { first } else { first.min(j) });
         }
         i
     }
@@ -328,7 +331,7 @@ fn cause(g: &G, i: u32, bad: &[u32]) -> u32 {
     while !met.contains(&at) {
         met.push(at);
         let im = &g.imports[at as usize];
-        let of = if im.up == 0 { by_name(g.near(im.tok, im.module, im.sym), im.sym) } else {
+        let of = if im.up == 0 { by_name(g.root15(im.module).unwrap_or_else(|| g.near(im.tok, im.module, im.sym)), im.sym) } else {
             let x = path(g, im.module, im.up, false);
             if dk(x) == d::MOD { by_name(di(x) as u32, im.sym) } else { by_name(im.module, first_name(g, im)) }
         };

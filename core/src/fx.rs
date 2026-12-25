@@ -2988,8 +2988,7 @@ impl<'g> Fx<'g> {
         let (mut r, mut szd, mut l) = (0, 0, vec![s::SELFTY]);
         if t.gt != 0 { g.generics(t.gt, |n, _| l.push(n)); }
         self.relaxed_in(&l, &[(t.gt & !GC, 0), (t.tok, u32::MAX)], &mut r, &mut szd);
-        let said = g.bounds.slice(im.b0 as usize, im.nb as usize);
-        for i in i..args.len() { if g.lacking(args[i]) && !g.asks_size(args[i], said) && if i == 0 { g.self_sized(im.tr) } else { r & !szd & 1 << i == 0 } { self.no_size(args[i], im.tok); } }
+        for i in i..args.len() { if g.lacking(args[i]) && if i == 0 { g.self_sized(im.tr) } else { r & !szd & 1 << i == 0 } { self.no_size(args[i], im.tok); } }
     }
     /// Those that `impl A + ?Sized` in the parameters at `sig` stands for, which are numbered from `i` on.
     fn relaxed_impls(&self, fun: &Func, mut i: u32, r: &mut u64, szd: &mut u64) {
@@ -7714,7 +7713,7 @@ impl<'g> Fx<'g> {
     fn with_size(&mut self, t: Ty, q: u32) -> Ty { if t >= t::STR && mods(t) == 0 && self.lacking(t) && !self.granted(self.lang(La::TSIZED), t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { fail(q, format!("recursive type `{}` has infinite size", self.tn(t))); } t }
     /// In a signature: does a `where` there or of the impl say `args: tr`, though it is wrong?
     #[cold]
-    pub fn granted(&mut self, tr: u32, args: Ty) -> bool {
+    fn granted(&mut self, tr: u32, args: Ty) -> bool {
         if self.inbody || args & LOCAL != 0 || self.granting { return self.granting; }
         let g = self.g;
         let said = |l: &[Bound]| l.iter().any(|b| b.tr == tr && b.args == args);
