@@ -15,9 +15,11 @@ pub enum K { Abs, Rel, Rel8, Got, Branch, Page, Off, GotPage, GotOff, /* S + A m
 /// The symbol that is subtracted: section and offset.
 pub type To2 = (usize, i64);
 pub struct Rel { pub sec: usize, pub at: usize, pub kind: K, pub to: To, pub add: i64 }
-struct Sec { bytes: &'static [u8], size: usize, align: usize, data: bool, at: usize }
+struct Sec { bytes: &'static [u8], size: usize, align: usize, data: bool, at: usize, /** A list of fns that the loader calls: before `main` or at the end, and which come first. */ calls: Option<(bool, u32)> }
 #[derive(Default)]
 pub struct Objects { secs: Vec<Sec>, pub rels: Vec<Rel>, /* sizes and alignment of the two parts, and where they are */ pub text: usize, pub data: usize, pub align: usize, pub tb: usize, pub db: usize,
+    /// The lists of fns to call before `main` and at the end: where in the data and the size, 0 if there are none.
+    pub calls: [(usize, usize); 2],
     /// Imports that are in the program.
     pub local: HashMap<usize, Spot> }
 
@@ -35,7 +37,7 @@ fn n64(b: &[u8], at: usize) -> usize { u64::from_le_bytes(b[at..at + 8].try_into
 fn text(b: &'static [u8], at: usize) -> Name { std::str::from_utf8(b[at..].split(|c| *c == 0).next().unwrap()).unwrap_or("?") }
 fn no(path: &str, m: &str) -> ! { fail(0, format!("unsupported: {m} in `{path}`")) }
 
-fn elf(path: String, b: &'static [u8]) -> File {
+fn elf(path: String, b: &'static [u8], bsd: bool) -> File {
     if n16(b, 16) != 1 || n16(b, 18) != 62 { no(&path, "an object file for another target"); }
     let (sh, n) = (n64(b, 40), n16(b, 60));
     let sec = |i: usize| { let p = sh + i * 64; (n32(b, p), n32(b, p + 4), n64(b, p + 8), n64(b, p + 24), n64(b, p + 32), n32(b, p + 40), n32(b, p + 44), n64(b, p + 48)) };
@@ -46,8 +48,10 @@ fn elf(path: String, b: &'static [u8]) -> File {
         let nm = text(b, names + nm);
         let keep = fl & 2 != 0 && size != 0 && nm != ".eh_frame" && !nm.starts_with(".note");
         if keep && fl & 0x400 != 0 { no(&f.path, "thread-local data"); }
-        if keep && matches!(ty, 14..=16) { no(&f.path, "code that runs before `main`"); }
-        f.secs.push(keep.then(|| Sec { bytes: if ty == 8 { &[] } else { &b[off..off + size] }, size, align: al.max(1), data: fl & 1 != 0, at: 0 }));
+        let calls = (matches!(ty, 14 | 15) && !bsd).then(|| (ty == 15, nm.rsplit('.').next().unwrap().parse().unwrap_or(1 << 16)));
+        if keep && (ty == 16 || ty == 14 && bsd) { no(&f.path, "code that runs before `main`"); }
+        if keep && calls.is_some() && size % 8 != 0 { no(&f.path, "an odd list of fns"); }
+        f.secs.push(keep.then(|| Sec { bytes: if ty == 8 { &[] } else { &b[off..off + size] }, size, align: al.max(1), data: fl & 1 != 0, at: 0, calls }));
     }
     for i in 0..n {
         let (_, ty, _, off, size, link, _, _) = sec(i);
@@ -84,10 +88,10 @@ fn macho(path: String, b: &'static [u8]) -> File {
         if n32(b, at) == 0x19 { for i in 0..n32(b, at + 64) { let p = at + 72 + i * 80; l.push((n64(b, p + 32), n32(b, p + 56), n32(b, p + 60))); 
             let (sect, seg, size, off, fl) = (text16(b, p), text16(b, p + 16), n64(b, p + 40), n32(b, p + 48), n32(b, p + 64));
             let keep = size != 0 && !matches!(seg, "__LD" | "__DWARF" | "__LLVM") && sect != "__eh_frame";
-            if keep && matches!(fl & 255, 9 | 10 | 22) { no(&f.path, "code that runs before `main`"); }
+            if keep && matches!(fl & 255, 10 | 22) { no(&f.path, "code that runs before `main`"); }
             if keep && matches!(fl & 255, 17..=21) { no(&f.path, "thread-local data"); }
             let zero = matches!(fl & 255, 1 | 12);
-            f.secs.push(keep.then(|| Sec { bytes: if zero { &[] } else { &b[off..off + size] }, size, align: 1 << n32(b, p + 52), data: seg != "__TEXT", at: 0 }));
+            f.secs.push(keep.then(|| Sec { bytes: if zero { &[] } else { &b[off..off + size] }, size, align: 1 << n32(b, p + 52), data: seg != "__TEXT", at: 0, calls: (fl & 255 == 9).then_some((false, 0)) }));
         } }
         if n32(b, at) == 2 { tab = (n32(b, at + 8), n32(b, at + 12), n32(b, at + 16)); }
         at += n32(b, at + 4);
@@ -149,7 +153,7 @@ impl Objects {
         if l.is_empty() { return o; }
         let mac = g.target.os == "macos";
         let files: Vec<File> = l.iter().flat_map(|p| members(p)).filter(|m| !mac || !m.1.starts_with(b"BC")).map(|(p, b)| {
-            if b.starts_with(b"\x7fELF") && !mac { elf(p, b) } else if b.starts_with(&0xFEED_FACFu32.to_le_bytes()) && mac { macho(p, b) } else { no(&p, "an object file of another format") } }).collect();
+            if b.starts_with(b"\x7fELF") && !mac { elf(p, b, g.target.os == "freebsd") } else if b.starts_with(&0xFEED_FACFu32.to_le_bytes()) && mac { macho(p, b) } else { no(&p, "an object file of another format") } }).collect();
         let own: HashMap<String, u32> = { let l: Vec<u32> = g.exports.lock().unwrap().iter().map(|x| x.0).collect(); l }.into_iter().filter(|f| if f & crate::attr::OWN != 0 { g.consts[(f & !crate::attr::OWN) as usize].import == 0 } else { g.fns[*f as usize].body != 0 }).map(|f| (g.exported_name(f).to_string(), f)).collect();
         let mut has: HashMap<Name, usize> = HashMap::new();
         for (i, f) in files.iter().enumerate() { for s in &f.syms { if s.global && !matches!(s.def, Def::None { .. }) { has.entry(s.name).or_insert(i); } } }
@@ -180,8 +184,18 @@ impl Objects {
                 rels.push((n + sec, at, kind, to, add));
             }
         }
-        for (n, size, align) in commons { if defs.contains_key(n) || own.contains_key(n) { continue; } defs.insert(n, (Spot::Sec(secs.len(), 0), false)); secs.push((Some(Sec { bytes: &[], size, align: align.max(1), data: true, at: 0 }), String::new())); }
-        for (s, _) in &mut secs { if let Some(s) = s { o.align = o.align.max(s.align); let end = if s.data { &mut o.data } else { &mut o.text }; s.at = a(*end, s.align); *end = s.at + s.size; } }
+        for (n, size, align) in commons { if defs.contains_key(n) || own.contains_key(n) { continue; } defs.insert(n, (Spot::Sec(secs.len(), 0), false)); secs.push((Some(Sec { bytes: &[], size, align: align.max(1), data: true, at: 0, calls: None }), String::new())); }
+        for (s, _) in &mut secs { if let Some(s) = s.as_mut().filter(|s| s.calls.is_none()) { o.align = o.align.max(s.align); let end = if s.data { &mut o.data } else { &mut o.text }; s.at = a(*end, s.align); *end = s.at + s.size; } }
+        // The lists of all files one behind the other, as the linker script of a C compiler has it.
+        for end in [false, true] {
+            let mut l: Vec<_> = secs.iter_mut().filter_map(|s| s.0.as_mut()).filter(|s| s.calls.is_some_and(|c| c.0 == end)).collect();
+            if l.is_empty() { continue; }
+            l.sort_by_key(|s| s.calls);
+            (o.data, o.align) = (a(o.data, 8), o.align.max(8));
+            let from = o.data;
+            for s in l { s.at = o.data; o.data += s.size; }
+            o.calls[end as usize] = (from, o.data - from);
+        }
         let place = |n: &str| own.get(n).map(|f| Spot::Own(*f)).or(defs.get(n).map(|d| d.0));
         for (i, n) in names.iter().enumerate() { if let Some(x) = place(n) { o.local.insert(i, x); } }
         for (sec, at, kind, to, add) in rels {
@@ -196,7 +210,7 @@ impl Objects {
             if let To::At(Spot::Sec(s, _)) = to { if secs[s].0.is_none() { no(&secs[sec].1, "a reference to a section that is left out"); } }
             o.rels.push(Rel { sec, at, kind, to, add });
         }
-        o.secs = secs.into_iter().map(|s| s.0.unwrap_or(Sec { bytes: &[], size: 0, align: 1, data: false, at: 0 })).collect();
+        o.secs = secs.into_iter().map(|s| s.0.unwrap_or(Sec { bytes: &[], size: 0, align: 1, data: false, at: 0, calls: None })).collect();
         o
     }
     /// Offset in the image of a place in section `s`.
