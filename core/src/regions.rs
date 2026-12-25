@@ -1002,6 +1002,7 @@ impl Maker<'_, '_> {
             let mut own: HashMap<u32, u32> = HashMap::default();
             let l: Rc<[u32]> = a.l.iter().map(|x| if *x < sig.n || *x >= BOUND { *x } else { *own.entry(*x).or_insert_with(|| s.fresh()) }).collect();
             s.any.extend(own.values().map(|r| (*r, e.node)));
+            if l.iter().any(|x| *x != STATIC && *x < sig.n) { s.near.extend(own.values()); }
             a.l = l;
             s.of[n as usize] = Some(Some(a));
         }

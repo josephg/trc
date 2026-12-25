@@ -43,7 +43,14 @@ async fn closures<'a>(value: &'a i32) -> usize {
     n + twice(g).await
 }
 
+// The parameter of the closure says that `'a` lives longer than the scope.
+struct Scope<'s, 'e: 's>(std::sync::Mutex<Vec<Boxed<'s, i32>>>, std::marker::PhantomData<&'e ()>);
+impl<'s, 'e: 's> Scope<'s, 'e> { fn spawn(&'s self, f: impl Future<Output = i32> + Send + 's) { self.0.lock().unwrap().push(Box::pin(f)); } }
+fn scoped<'e, B>(_: B) where for<'s> B: AsyncFnOnce(&'s Scope<'s, 'e>) {}
+fn spawns<'a>(value: &'a i32) { scoped(async |s: &Scope<'_, 'a>| s.spawn(async { *value })); }
+
 fn main() {
+    spawns(&1);
     println!("{} {}", run(count(3)), run(owned()));
     println!("{}", run(Client("x".into()).later("y")));
     println!("{}", run(closures(&1)));
