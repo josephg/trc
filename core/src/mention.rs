@@ -3,7 +3,7 @@
 use crate::ceval::Shown;
 use crate::glob::*;
 use crate::ir::*;
-use crate::lex::k;
+use crate::lex::{k, tok};
 use std::collections::HashSet;
 
 /// What a body mentions: a fn or closure, a value to drop, a vtable of a type for a `dyn` type, a constant.
@@ -73,9 +73,17 @@ pub fn endless(g: &G, raw: &Kept, b: &Ir, f: u32) {
     while let Some(a) = l.pop() {
         if !seen.insert(a) { continue; }
         n += 1;
-        if n > g.limits().max(128) { fail(g.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+        if n > g.limits().max(128) { fail(own_call(g, f), "reached the recursion limit while instantiating a generic function"); }
         next(&raw.instance(g, a, &mut Own::default()), &mut l);
     }
+}
+
+/// Where generic fn `f` calls itself by its name, else where it is.
+fn own_call(g: &G, f: u32) -> u32 {
+    if f & CLOF != 0 { return g.ftok(f); }
+    let fun = &g.fns[f as usize];
+    let called = |q: u32| g.tok(q) == tok(k::IDENT, fun.name) && matches!(g.tok(q + 1) & 63, k::LP | k::PATH);
+    (fun.body..fun.body + (g.tok(fun.body) >> 6)).find(|q| called(*q)).unwrap_or(fun.sig)
 }
 
 struct Walk { g: &'static G, fx: Option<crate::fx::Fx<'static>>, seen: HashSet<Item>, todo: Vec<Item>, objs: HashSet<u32>, errs: Vec<CompileError> }

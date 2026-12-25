@@ -405,6 +405,8 @@ pub struct Fx<'g> {
     pub szd: u64, // and with `Sized`
     /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references without. See life.rs.
     pub lf: u8,
+    risk: (std::cell::Cell<u32>, std::cell::Cell<String>), // the first place that needs `unsafe` and has none, and what to say of it: told if all else is right
+    never: u32, // the last label that nothing jumps to because a condition is known
     ghost: bool, // in a branch that is not taken, whose drops are asked for all the same: see `mention`
     gener: bool, // in a fn with type parameters
     used: bool, // the fields for traits and bounds need a reset
@@ -497,7 +499,7 @@ impl<'g> Fx<'g> {
             coh: false, missed: 0, projd: 0, projs: Default::default(), projt: 0, projp: false, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, loose: (0, vec![]), behind: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, foreign: false, own_rlx: (NOWN, 0), szd: 0, lf: 0, gener: false, ghost: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
-            need_safe: false, hints: vec![], mwant: NONE, counted: (0, 0), hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
+            need_safe: false, hints: vec![], never: NONE, risk: (std::cell::Cell::new(NONE), Default::default()), mwant: NONE, counted: (0, 0), hinted: 0, guess: false, strict: false, opens: vec![], asms: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, ends: vec![], ln: 0, cmode: false, kclo: false, inner: false, kctx: false,
             nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0, arm: false, lent: vec![],
@@ -663,7 +665,7 @@ impl<'g> Fx<'g> {
         self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.cut_lt(0); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.late.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.ptr_casts.clear(); self.dyns.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.ltat = 0; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.arm = false; self.lent.clear(); self.raws.clear(); self.good.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
+        self.arm = false; self.lent.clear(); self.raws.clear(); self.good.clear(); self.reps.clear(); self.anys.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.never = NONE; self.risk.0.set(NONE); self.mwant = NONE; self.hinted = 0; self.guess = false; self.asms.clear(); self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -2497,10 +2499,14 @@ impl<'g> Fx<'g> {
         self.given_item = NONE;
         for b in g.bounds.slice(t.b0 as usize, t.nb as usize) {
             let a = g.subst(b.args, g.trargs(im.tr, &im.args));
+            // `trait Tr: Iterator<Item = Self::X>`: it is the `X` that is wrong.
+            let is = if b.tr & BIND != 0 && b.tr < OPQ { g.pair(b.args).1 } else { NONE };
+            self.given_item = if is == NONE || mods(is) != 0 { NONE } else if let Tk::Proj(it, _) = g.tys[is as usize] { if g.atys[it as usize].tr == im.tr { it } else { NONE } } else { NONE };
             match if b.tr & BIND == 0 && mods(g.bself(b)) == 0 { g.tys[g.bself(b) as usize] } else { Tk::Prim } { Tk::Proj(it, _) if g.atys[it as usize].tr == im.tr => { self.prove_item(b.tr, a, im, it); } _ => { self.prove(b.tr, a, im.tok); } }
             // Those of the supertraits too: an impl of one may lean on this one.
             if b.tr & BIND == 0 && g.traits[b.tr as usize].ns != 0 { self.supers(b.tr, a, im.tok, 0); }
         }
+        self.given_item = NONE;
         if im.konst && g.feat(crate::mac::CONSTT) { self.cimpl(id, im); }
         // Is there a `where` at a type of this impl?
         let says = t.nt != 0 && g.wheres.lock().unwrap().iter().any(|w| w.0 == id);
@@ -3135,15 +3141,17 @@ impl<'g> Fx<'g> {
     }
     fn lk_any(&self, t: Ty) -> Lt { let t = self.sh(t); if mods(t) != 0 { Lt::Link(t) } else { self.lk(t) } }
     fn tn(&self, t: Ty) -> String { let n = self.norm(t, false); if n & LOCAL != 0 && n != NONE && mods(n) == 0 { match self.lt[(n & (LOCAL - 1)) as usize] { Lt::IntVar => return "{integer}".into(), Lt::FloatVar => return "{float}".into(), _ => {} } } self.g.tyname(n) }
-    /// `&{ e }` for a `&want`: the value of the block has to be a `want`, unless that is not sized.
+    /// `&{ e }` or `&e.await` for a `&want`: the value of the block has to be a `want`, unless that is not sized.
     #[cold]
     fn block_tail(&mut self, want: Ty, e: E) -> E {
-        if !matches!(self.g.tok(self.p - 1) & 63, k::RC) { return e; }
+        if self.g.tok(self.p - 1) & 63 != k::RC && self.g.tok(self.p - 1) != kw(s::AWAIT) { return e; }
         let (a, b) = (self.sh(want), self.sh(e.ty()));
         if a == b || b == t::NEVER || self.is_var(a) || self.is_var(b) || self.unsized_(a) || self.may_open(a) { return e; }
         self.coerce(e, a)
     }
-    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { if !self.dyns.is_empty() { self.no_object(a, b); } self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.miscounted(self.p - 1); let unit = self.sh(b) == t::UNIT; fail(self.place_of_branch(unit).unwrap_or_else(|| if self.p == self.tail && !unit { self.p } else { crate::attr::expr_start(self.g, self.p, unit) }), m); } }
+    fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { if !self.dyns.is_empty() { self.no_object(a, b); } self.uncover_for(a, b); let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.miscounted(self.p - 1); let unit = self.sh(b) == t::UNIT; fail(self.place_of_branch(unit).unwrap_or_else(|| if self.p == self.tail && !unit { self.p } else if self.g.tok(self.p - 1) & 63 == k::RC && self.is_closure(b) { crate::attr::start_of(self.g, self.p) } else { crate::attr::expr_start(self.g, self.p, unit) }), m); } }
+    #[cold]
+    fn is_closure(&self, t: Ty) -> bool { let t = self.sh(t); mods(t) == 0 && t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) && self.g.coro(t).is_none() }
     /// Where a branch at the cursor is told to have another type than those before it: an `else if` as a whole, a block without a value at its last statement.
     #[cold]
     fn place_of_branch(&self, unit: bool) -> Option<u32> {
@@ -3318,7 +3326,7 @@ impl<'g> Fx<'g> {
     fn addr(&mut self, p: Ref, off: u32) -> Ref { if off == 0 && (rk(p) != LOC || !self.safe) { p } else { self.e1(op::PADD, 0, p, off) } }
     fn label(&mut self) -> u32 { self.b.labels.push(Lab { refs: 0, alias: 0 }); self.b.labels.len() as u32 - 1 }
     fn lref(&mut self, l: u32) { if !self.dead { self.b.labels[l as usize].refs += 1; } }
-    fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { (self.dead, self.ghost) = (false, false); self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
+    fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { (self.dead, self.ghost) = (false, false); self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } else if self.dead && l == self.never { self.dead_branch(); } }
     /// What follows is not reached because a condition is known.
     fn dead_branch(&mut self) {
         self.cold = self.pos();
@@ -3328,7 +3336,7 @@ impl<'g> Fx<'g> {
     }
     fn jmp(&mut self, l: u32) { self.lref(l); self.raw(op::JMP, 0, 0, l, 0); self.dead = true; }
     fn br(&mut self, sense: bool, c: Ref, l: u32) {
-        if let Some(v) = self.b.cval(c) { if (v != 0) == sense { let live = !self.dead; self.jmp(l); if live { self.dead_branch(); } } return; }
+        if let Some(v) = self.b.cval(c) { if (v != 0) == sense { let live = !self.dead; self.jmp(l); if live { self.dead_branch(); } } else if self.gener && !self.dead { self.never = l; } return; }
         self.lref(l);
         if rk(c) == TMP && ri(c) as u32 + 1 == self.pos() { let i = &mut self.b.insts[ri(c)]; if ((op::EQ..=op::GE).contains(&i.op) || i.op == op::ISVAR) && i.uses == 0 { i.x = FUSED; } }
         self.u(c);
@@ -4181,7 +4189,7 @@ impl<'g> Fx<'g> {
                 if DR { self.d.under = ext; }
                 let q = self.p;
                 let e = self.unary::<DR>(iw, ND);
-                let e = if iw != NONE && !raw && matches!(self.g.tok(q), t if t & 63 == k::LC || t == kw(s::MATCH) || t == kw(s::IF) || t == kw(s::UNSAFE)) { self.block_tail(iw, e) } else { e };
+                let e = if iw != NONE && !raw && matches!(self.g.tok(q), t if t & 63 == k::LC || t == kw(s::MATCH) || t == kw(s::IF) || t == kw(s::UNSAFE)) || iw != NONE && !raw && self.g.tok(self.p - 1) == kw(s::AWAIT) { self.block_tail(iw, e) } else { e };
                 let e = if self.sh(e.ty()) == t::NEVER && self.yields(q) { let v = self.newvar(false); self.coerce(e, v) } else { e };
                 if self.tl_on { self.tl_val(e); if self.sh(e.ty()) == t::NEVER { self.tl_ends(t::NEVER); } self.tl.lent(if m { trail::K::Mut } else if raw { trail::K::Look } else { trail::K::Ref }, amp); }
                 if DR { self.d.extm = ext; }
@@ -5100,11 +5108,15 @@ impl<'g> Fx<'g> {
     #[cold]
     fn non_const(&self, f: &Func) -> ! { fail(self.p - 1, format!("cannot call non-const {} `{}` in constants and `const fn`s", if f.tr != 0 { "method" } else { "function" }, self.g.name(f.name))) }
     #[cold]
-    fn risky(&self, what: &str, tk: u32) { if !self.uns && !self.lnt.as_ref().is_some_and(|l| l.need()) { fail(tk, format!("{what} is unsafe and requires unsafe function or block")); } }
+    fn risky(&self, what: &str, tk: u32) {
+        if self.uns || self.lnt.as_ref().is_some_and(|l| l.need()) || tk >= self.risk.0.get() { return; }
+        self.risk.0.set(tk);
+        self.risk.1.set(format!("{what} is unsafe and requires unsafe function or block"));
+    }
     #[cold]
     fn unsafe_call(&self, f: usize, fun: &Func) {
         // `std::env::set_var` became unsafe with an edition.
-        if !fun.feat && f < self.g.base.fns as usize && self.g.edition_of(self.p - 1) < "2024" && crate::collect::fn_attr(self.g, f as u32, "rustc_deprecated_safe_2024").is_some() { if let Some(l) = &self.lnt { if !l.need() { self.safe_before(f, fun); } } return; }
+        if !fun.feat && f < self.g.base.fns as usize && self.g.edition_of(self.p - 1) < "2024" && crate::collect::fn_attr(self.g, f as u32, "rustc_deprecated_safe_2024").is_some() { if let Some(l) = &self.lnt { if !l.need() { self.safe_before(fun); } } return; }
         if !fun.feat { self.risky("call to unsafe function", self.p - 1); }
         else if !self.g.has_features(f as u32, self.cur) { self.risky(&format!("call to function `{}` with `#[target_feature]`", self.g.name(fun.name)), self.p - 1); }
     }
@@ -5115,6 +5127,7 @@ impl<'g> Fx<'g> {
         let mut e = e.typed(self.sh(e.ty()));
         let (e0, plain) = (e, std::mem::take(&mut self.plain));
         if !plain && self.g.patsym.raw_get(name) & ODD != 0 { return self.probe(e0, name, nt); }
+        let mut refs = 0;
         loop {
             let ty = e.ty();
             let own = if mods(ty) == 0 { match self.adt_of(ty) { Some(a) => self.g.adts[a as usize].ty, _ if self.on() => self.own_prim(ty, name), _ => NONE } } else if self.on() && self.der(ty).0 > MUTREF { let i = self.der(ty).1; if i & LOCAL != 0 && self.is_var(i) && !self.learn(i) { fail(nt, "type annotations needed"); } self.own_prim(ty, name) } else { NONE };
@@ -5191,6 +5204,8 @@ impl<'g> Fx<'g> {
                 if self.is_var(inner) { fail(nt, "type annotations needed"); }
                 break;
             }
+            refs += 1;
+            if refs > 3 && refs > self.g.limit() { fail(nt, format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(inner))); }
             e = self.deref(e);
         }
         if self.learn(e.ty()) { return self.method(e0, name); }
@@ -7704,7 +7719,7 @@ impl<'g> Fx<'g> {
             cnt += 1;
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }
         }
-        if cnt != n { self.err("pattern does not mention all fields"); }
+        if cnt != n { fail(if nx == k::LC { start } else { self.p }, "pattern does not mention all fields"); }
         self.p += 1;
         ty
     }
@@ -8378,6 +8393,7 @@ impl<'g> Fx<'g> {
         if self.dr { self.elab(); self.share_ends(); }
         if !self.later.is_empty() { self.check_later(); }
         if !self.trans.is_empty() { self.check_trans(); }
+        if self.risk.0.get() != NONE { fail(self.risk.0.get(), self.risk.1.take()); }
         if !self.simds.is_empty() { self.check_simds(); }
         if !self.pclos.is_empty() { self.finish_closures(); }
         if !self.iconsts.is_empty() { self.finish_consts(); }

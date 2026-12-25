@@ -583,7 +583,8 @@ impl Fx<'_> {
         // What is asked of the closure says what its parameters are.
         self.oblige_call(f, gv);
         let fun = self.g.fns[f];
-        let ps: Vec<Ty> = (i..fun.nparams).map(|i| { let t = self.g.tylist[(fun.params + i) as usize]; self.inst(t, gv) }).collect();
+        let mut ps: Vec<Ty> = (i..fun.nparams).map(|i| { let t = self.g.tylist[(fun.params + i) as usize]; self.inst(t, gv) }).collect();
+        if self.hints.len() > h { self.told_by_result(f, &mut ps, h); }
         self.args_from(&ps, h);
     }
     /// Evaluates arguments up to the `)`.

@@ -292,7 +292,7 @@ impl<'g> Fx<'g> {
         if !self.has_lang(La::DEREF, t) { return None; }
         // `deref` may lead to ever new types.
         self.derefs = if self.derefs.0 == self.p { (self.p, self.derefs.1 + 1) } else { (self.p, 0) };
-        if self.derefs.1 > 128 { self.err("reached the recursion limit while auto-dereferencing"); }
+        if self.derefs.1 > self.g.limit() { self.err("reached the recursion limit while auto-dereferencing"); }
         let base = self.args.len();
         self.push_ref(e);
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);

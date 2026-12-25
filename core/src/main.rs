@@ -2657,6 +2657,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut flats = std::mem::take(&mut *g.flats.lock().unwrap());
     flats.sort_by_key(|x| x.0);
     for (q, b) in flats { fx.reset(); let a = fx.nz(b.args); if !g.holds(b.tr, a, 0) { fail(q, if b.tr & BIND != 0 { "type mismatch resolving an associated type in a bound".into() } else { g.unmet(b.tr, a) }); } }
+    if !inside() && *g.main != NONE && g.mac.limit.load(Relaxed) == 0 { fail(0, "queries overflow the depth limit!"); }
     if *g.procmac { macro_crate(g, &mut fx); }
     let mut nostd = false;
     if *g.procmac && !*g.testing {
