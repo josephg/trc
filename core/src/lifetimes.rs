@@ -194,7 +194,7 @@ impl Fx<'_> {
         }
     }
     /// The trait of an object.
-    fn object_of(&self, t: Ty) -> Option<u32> {
+    pub(super) fn object_of(&self, t: Ty) -> Option<u32> {
         if t == NONE || mods(t) != 0 { return None; }
         let d = if t & LOCAL != 0 { let Lt::Dyn(d, ..) = self.lk(t) else { return None }; d } else { let Tk::Dyn(d, ..) = self.g.tys[t as usize] else { return None }; d };
         Some(self.g.shape(d).0).filter(|t| *t != NONE)
