@@ -734,6 +734,11 @@ impl Fx<'_> {
         self.tl_step_back(was.ty(), e.ty());
         // The method was found behind a pointer that has no place.
         if self.tl.pend.is_none() && by != REF { self.tl_way(was.ty(), e.ty()); }
+        // The value of a call of which nothing was noted, as no lifetime is in it: its end matters now.
+        if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val == NONE && self.nd(was.ty()) {
+            let n = self.tl.root(El::Temp, was.ty());
+            self.tl.made(n, self.p);
+        }
         if self.tl.pend.is_none() && matches!(by, REF | MUTREF) && self.tl.val != NONE { return self.tl_value_lent(by, was.ty(), e.ty()); }
         let Some(p) = self.tl.pend else { return };
         if by != 0 { return self.tl_relent(by == MUTREF, by > MUTREF); }
