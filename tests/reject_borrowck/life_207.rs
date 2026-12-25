@@ -1,8 +1,5 @@
-// E0700
+// E0309
 #![allow(warnings)]
-pub trait S1<'a> {}
-impl<'a> S1<'a> for &'a u32 {} pub trait P {}
-impl P for &u32 {}
-fn f(x: &u32) ->
-impl P { x } //~ ERROR
+fn o<'a, T: 'a>() {}
+fn i<'a, T>(x: T, y: &'a u8) { o::<'a, T>(); } //~ ERROR
 fn main() {}

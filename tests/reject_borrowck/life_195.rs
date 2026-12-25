@@ -1,5 +1,5 @@
-// lifetimes
+// E0621
 #![allow(warnings)]
-fn f<'a, 'b>(mut x:
-impl Iterator<Item = &'a u8>, y: &'b u8) -> &'b u8 { x.next().unwrap() } //~ ERROR
+fn f<'a>(x:
+impl Fn(&'a u8), y: &u8) { x(y) } //~ ERROR
 fn main() {}

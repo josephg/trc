@@ -1,6 +1,5 @@
-// lifetimes
+// E0310
 #![allow(warnings)]
-pub struct S(u32);
-impl S { pub async
-fn r(&self, f: &u32) -> &u32 { f } } //~ ERROR
+fn f<T: Copy>(x: T) ->
+impl Copy + 'static { x } //~ ERROR
 fn main() {}

@@ -1,5 +1,5 @@
-// lifetimes
+// E0621
 #![allow(warnings)]
-fn f<T, F>(mut a: F) where F: FnMut(&mut Vec<&'static u8>, &u8) -> T {}
-fn g() { let p = |v: &mut Vec<&u8>, x: &u8| v.push(x); f(p); } //~ ERROR
+pub struct A<T, const N: usize = 2>([T; N]);
+fn f<'a>(x: A<&'a u8>, y: &u8) -> &'a u8 { y } //~ ERROR
 fn main() {}

@@ -47,6 +47,8 @@ pub struct Graph {
     pub order: Vec<u32>,
     /// A closure with `move`.
     pub mv: bool,
+    /// The body of an `async move` block: what it captures ends with it.
+    pub keeps: bool,
     /// The body of an `async` closure: it takes the parameters of that, and borrows the rest.
     pub asy: bool,
     /// What it changes behind a pointer that it captures: whether it may is told in it, not where it stands.
@@ -73,7 +75,7 @@ impl Graph {
         self.edges.clear();
         self.order.clear();
         self.behind.clear();
-        (self.id, self.mv, self.asy) = (0, false, false);
+        (self.id, self.mv, self.asy, self.keeps) = (0, false, false, false);
         self.blocks.push(Block { start: 0, end: NONE, seen: true });
         self.order.push(0);
         self
@@ -368,6 +370,19 @@ impl<'a, 'g> Maker<'a, 'g> {
         if !self.notes { return; }
         if all { for i in (0..self.brief.len()).rev() { let x = self.brief[i]; self.push(tk, Do::Dead, x); } }
         for i in (n..self.scope.len()).rev() { let x = self.scope[i]; if (all || !self.fx.tl.kept.contains(&x)) && !self.fx.tl.forever.contains(&x) { self.push(tk, Do::Dead, x); } }
+        if all && self.gr.keeps { self.captured_end(tk); }
+    }
+    /// What an `async move` block has captured ends with it.
+    fn captured_end(&mut self, tk: u32) {
+        let mut l: Vec<u32> = vec![];
+        for x in self.gr.sts.iter().filter(|x| matches!(x.what, Do::Ref | Do::Mut)) {
+            let root = &self.nodes[self.nodes[x.node as usize].root as usize];
+            if matches!(root.el, El::Var(_)) && root.own < self.gr.id && !l.contains(&x.node) { l.push(x.node); }
+        }
+        for n in l {
+            let n = self.captured(n, true, false);
+            self.push(tk, Do::Dead, n);
+        }
     }
     /// The place `n` is in a value: one that ends with its statement?
     fn begins(&mut self, n: u32) {
@@ -533,7 +548,11 @@ impl<'a, 'g> Maker<'a, 'g> {
                 self.act(tk, Do::Mut, n);
                 if e.x != 0 { if let Some(x) = self.gr.sts.last_mut() { x.two = x.what == Do::Mut; } }
             }
-            K::Set => self.act(tk, Do::Set, n),
+            K::Set => {
+                self.act(tk, Do::Set, n);
+                // Between the drop of the old value and the new one there is none: the solver wants a place for that.
+                if self.notes && self.nodes[n as usize].par == NONE && self.drop_uses(n) { self.push(tk, Do::Note, i); }
+            }
             K::Change => {
                 self.act(tk, Do::Copy, n);
                 self.act(tk, Do::Set, n);
@@ -699,6 +718,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Closure => {
                 let gr = std::mem::replace(&mut self.gr, Graph::new(n, e.x));
+                self.gr.keeps = self.gr.mv && self.g.tok(tk) == kw(s::ASYNC) && self.g.tok(tk + 2) & 63 == k::LC;
                 self.outs.push(Out { gr, cur: std::mem::take(&mut self.cur), dead: std::mem::take(&mut self.dead), frames: std::mem::take(&mut self.frames), exits: std::mem::take(&mut self.exits), scope: std::mem::take(&mut self.scope), brief: std::mem::take(&mut self.brief), tk });
             }
             K::ClosureEnd => {

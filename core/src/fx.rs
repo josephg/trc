@@ -51,6 +51,12 @@ mod ops;
 pub mod slots;
 #[path = "lifetimes.rs"]
 pub mod lifetimes;
+#[path = "formed.rs"]
+pub mod formed;
+#[path = "constlife.rs"]
+pub mod constlife;
+#[path = "general.rs"]
+pub mod general;
 #[path = "regions.rs"]
 pub mod regions;
 #[path = "calm.rs"]
@@ -256,6 +262,8 @@ pub struct Fx<'g> {
     gone: u32,
     /// The same for an element of an array, which is then none. Was it so?
     elem1: u32, none: bool,
+    /// Where a macro that is a whole element of a list begins to be read: attributes may stand there.
+    listed: u32,
     /** `<` of the parameters of an associated type that is read, or 0. */ pub gat: u32, kpath: (u32, u32), reps: Vec<(u32, Ty, u32)>, anys: Vec<(Ty, Ty, u32)>, /* see `cast_any` */ numeq: Vec<(Ty, Ty, u32)>, /* see `cast_open` */
     /// Blocks in what is read may have items in them.
     pub inner: bool,
@@ -522,7 +530,7 @@ impl<'g> Fx<'g> {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx { g, opat: 0, huge: false, own_adt: NONE, tl_on: false, marking: false, nominal_ty: false, exact: false, slo: Default::default(), tl: Default::default(), readers: vec![], bound_at: 0, lents: vec![], named: vec![], cheads: vec![], cut: (0, NOREF), low: crate::par::low(0), tail: 0, branch: (0, 0), p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: { let mut v = vec![0; *g.nsym + 1 + (1 << 13)]; v.truncate(*g.nsym + 1); v }, // Room for `own_sym`: the first push would copy all of it.
             undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], numeq: vec![], bad: 0, gat: 0, cargs: false,
+            cur: u32::MAX, asked: Default::default(), binat: 0, binops: vec![], casts: vec![], castv: vec![], fatv: vec![], movev: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, reached: [(0, 0, 0); 16], mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, gone: 0, elem1: 0, none: false, listed: 0, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], numeq: vec![], bad: 0, gat: 0, cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, hides: false, defs: vec![], known: vec![], al: 0, alw: 0, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, lnt: None, sures: vec![], odds: vec![], anylf: false, stars: vec![], refcasts: vec![], nulls: vec![], smut: 0, raws: vec![], ub: g.ub, theirs: (NONE, false, false), fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -2225,6 +2233,22 @@ impl<'g> Fx<'g> {
         loop { t = self.sh(t); if mods(t) == 0 { break; } t = self.der(t).1; }
         (!matches!(self.lk(t), Lt::Var | Lt::IntVar | Lt::FloatVar | Lt::Opq(..))).then(|| self.head(t))
     }
+    /// The impl of `tr` for `args`, types without variables, and what its parameters are, also those that only its bounds tell.
+    #[cold]
+    pub(super) fn impl_for(&mut self, tr: u32, args: Ty) -> Option<(u32, Vec<Ty>)> {
+        let Pick::Impl(i, gv) = self.select(tr, args, 0) else { return None };
+        let g = self.g;
+        let im = g.timpls[i as usize];
+        for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
+            if b.tr & BIND == 0 || b.tr >= OPQ { continue; }
+            let l = self.inst(b.args, gv);
+            let (of, is) = self.pair(l);
+            let t = self.proj(b.tr & !BIND, of, self.p);
+            self.unify(is, t);
+        }
+        let l: Vec<Ty> = (gv..gv + im.np).map(|i| self.norm(self.ltl[i as usize], true)).collect();
+        l.iter().all(|t| *t != NONE && t & LOCAL == 0).then_some((i, l))
+    }
     fn select_impl(&mut self, tr: u32, args: Ty, me: Ty, depth: u32) -> Pick {
         let g = self.g;
         let (mut n, mut hit) = (0, Pick::No);
@@ -2512,6 +2536,7 @@ impl<'g> Fx<'g> {
         if (tf.cabi || f.cabi) && (g.fn_marks(tf) ^ g.fn_marks(f)) & !6 != 0 { bad("has an incompatible type for its trait: they have different ABIs"); }
         if g.feat(crate::mac::SPLAT) && !f.derived() && g.splat(tf, false) != g.splat(f, false) { bad("has an incompatible type for trait: only one of them has `rustc_splat`"); }
         if tf.nparams != f.nparams { fail(if f.nparams != 0 { f.sig + 1 } else { f.sig - 1 }, format!("method `{}` has the wrong number of parameters for its trait", g.name(f.name))); }
+        if g.hasj(tf.ret) { self.refines(&im, tf, f); }
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((f.nig..f.np).map(|i| t::PARAM0 + i as u32));
         let list = |f: &Func| g.tylist.slice(f.params as usize, f.nparams as usize);
@@ -3817,6 +3842,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn cast_said(&mut self, e: E, to: Ty, q: u32) -> E {
         let named = self.tl_named(q);
+        if self.tl_on { self.tl_clo_told(); }
         let r = if to >= t::NPRIM && e.ty() & LOCAL != 0 { self.cast_open(e, to) } else { self.cast(e, to) };
         self.tl_cast(to, named);
         r
@@ -5533,11 +5559,12 @@ impl<'g> Fx<'g> {
                             let f = &self.g.fns[di(m)];
                             if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || odd && self.g.odd_self(f) || adj | rm == 0 && tr == self.lang(La::INTO_ITER) && self.by_ref_before(x, nt) || !self.applies(tr, x, env) { continue; }
                             if self.passed_over(di(m), name, x) { continue; }
-                            if let Some((old, _)) = hit { let o = self.g.fns[old].of_trait().unwrap_or(0); if self.shadows(tr, o) { hit = Some((di(m), x)); } else if !self.shadows(o, tr) { fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name))); } continue; }
+                            if let Some((old, _)) = hit { let o = self.g.fns[old].of_trait().unwrap_or(0); if o == tr && !env { continue; } if self.shadows(tr, o) { hit = Some((di(m), x)); } else if !self.shadows(o, tr) { fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name))); } continue; }
                             hit = Some((di(m), x));
                         }
                     }
-                    if hit.is_some() { break; }
+                    // What bounds say of a parameter goes before all else, but not what they say of an associated or opaque type.
+                    if hit.is_some_and(|h| !self.g.is_proj(h.1) && !(h.1 & LOCAL != 0 && mods(h.1) == 0 && matches!(self.lk(h.1), Lt::Opq(..)))) { break; }
                 }
                 if hit.is_none() && odd { if let Some((f, x)) = self.odd_method(c, adj, name, nt, false) { if self.tl_on { self.tl_recv(adj, e0, e.typed(c)); } let e = self.receiver(e, c, adj); return self.odd_call(f, x, e, nt); }
                     // `*mut T` will do for `*const T`.
@@ -6011,6 +6038,7 @@ impl<'g> Fx<'g> {
         } else if own != NONE { let st = self.inst(k.self_ty, gv); self.unify(st, own); }
         let l: Vec<Ty> = (gv..gv + k.np).map(|i| self.norm(self.ltl[i as usize], false)).collect();
         let a = self.tuple(&l);
+        if self.tl_on { self.tl.of_const = a; }
         (a, self.inst(k.ty, gv))
     }
     /// Const or static `c`, named by a closure in its own value: it is there before the closure is called.
@@ -6175,11 +6203,12 @@ impl<'g> Fx<'g> {
                     if self.cmode { self.err("return statement outside of function body"); }
                     if let Some(l) = &mut self.lnt { l.leaves(self.g, tk); }
                     self.p += 1;
-                    let rt = self.ret;
+                    let (rt, was) = (self.ret, self.div);
                     let mut d = self.rdst;
                     if self.dr && self.clash(d, 0) { d = ND; }
                     let ns = std::mem::replace(&mut self.nostruct, false);
                     let e = if self.at_end() || self.t() == k::DOT { Self::unit() } else { self.expr(rt, d) };
+                    if self.div && !was { if let Some(l) = &mut self.lnt { l.outer(tk); } }
                     self.nostruct = ns;
                     self.ret_(e);
                     self.div = true;
@@ -6198,7 +6227,7 @@ impl<'g> Fx<'g> {
                 _ => self.no_expr(),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
-            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p && !self.starts_stmt() { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::attr::TRACK != 0 { self.tracked(q); } if r & crate::collect::OFF != 0 { if self.elem1 == self.p { self.none = true; self.p = self.g.stmt_end(q); return Self::never(); } if self.gone != self.p { self.err("`cfg` is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } if self.elem1 != self.p && self.gone != self.p && !self.starts_stmt() { self.no_cfg(self.p, q); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
+            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC && self.gone != self.p && !self.starts_stmt() && self.listed != self.unwrapped() { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::attr::TRACK != 0 { self.tracked(q); } if r & crate::collect::OFF != 0 { if self.elem1 == self.p { self.none = true; self.p = self.g.stmt_end(q); return Self::never(); } if self.gone != self.p { self.err("`cfg` is not supported in this position"); } self.p = self.g.stmt_end(q); return Self::unit(); } if self.elem1 != self.p && self.gone != self.p && !self.starts_stmt() && self.listed != self.unwrapped() { self.no_cfg(self.p, q); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
             _ => self.mac_expr(want, dst),
         }
     }
@@ -6318,7 +6347,7 @@ impl<'g> Fx<'g> {
                 self.no_targs(tk);
                 let e = self.const_ref(di(vd), own, tk);
                 let e = E::new(self.plain_ty(e.ty()), e.v());
-                if self.tl_on { self.tl_static(di(vd) as usize, tk, e.ty()); }
+                if self.tl_on { self.tl_static(di(vd) as usize, tk, e.ty()); let args = self.tl.of_const; self.tl_constant(di(vd) as usize, tk, args, e.ty(), NONE); }
                 self.see_ty(e.ty(), tk);
                 let mut q = tk - 1;
                 while matches!(self.g.tok(q) & 63, k::LP | k::NTO) { q -= 1; }
@@ -7723,7 +7752,9 @@ impl<'g> Fx<'g> {
         // So do parameters of the fn behind items of the same name.
         let mut hid = vec![];
         for i in 0..self.psc.len() { let (sym, _, c) = self.psc[i]; if sym != s::SELFTY && sym != opaque::NONAME && self.lookup(self.module, sym, (c != 0) as usize) != 0 { self.psc[i].0 = opaque::NONAME; hid.push((i, sym)); } }
+        let from = self.p;
         let r = self.block_(want, dst);
+        if self.tl_on { self.tl.mods.push((from, self.p, self.module)); }
         for (i, sym) in hid { self.psc[i].0 = sym; }
         self.pop_scope(mark);
         self.module = old;
@@ -7854,6 +7885,8 @@ impl<'g> Fx<'g> {
     }
     /// Is the cursor in a fragment of a macro that begins a statement?
     #[cold]
+    /// Before the brackets of a macro's arguments that begin at the cursor.
+    pub(super) fn unwrapped(&self) -> u32 { let mut q = self.p; while self.g.tok(q - 1) & 63 == k::NTO { q -= 1; } q }
     fn starts_stmt(&self) -> bool { let mut q = self.p - 1; while self.g.tok(q) & 63 == k::NTO { q -= 1; } q + 1 != self.p && matches!(self.g.tok(q) & 63, k::LC | k::SEMI) }
     /// Force side effects of a pending bool.
     fn discard<const DR: bool>(&mut self, e: E) {

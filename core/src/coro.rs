@@ -191,6 +191,7 @@ impl Fx<'_> {
         // The arguments of the calls here are no operands of the expression around.
         let term = std::mem::take(&mut self.d.term);
         self.learn(e.ty());
+        let of = if self.tl_on { self.tl.flush(); (std::mem::replace(&mut self.tl.val, NONE), self.tl.val_tk) } else { (NONE, 0) };
         let base = self.args.len();
         self.push_val(e);
         let t = self.sh(e.ty());
@@ -246,6 +247,14 @@ impl Fx<'_> {
         self.dead = gone;
         let (vt, p, o) = self.fplace(r.ty(), p, o, self.g.variants[a.variants as usize].fields);
         self.learn(vt);
+        if self.tl_on {
+            self.tl.val = NONE;
+            if of.0 != NONE {
+                let n = self.tl.root(trail::El::Temp, vt);
+                self.tl.put(trail::K::Item, 1, of.1, n, of.0);
+                self.tl.made(n, of.1);
+            }
+        }
         let mut e = self.rv(E::new(vt, L(p, o)));
         if let L(p, o) = e.v() { e.set_v(M(p, o)); }
         self.leave(m);

@@ -31,7 +31,8 @@ lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints 
     let_underscore_drop ALLOW false unused_macro_rules ALLOW false missing_abi WARN false missing_unsafe_on_extern ALLOW false unsafe_attr_outside_unsafe ALLOW false
     meta_variable_misuse ALLOW false invalid_doc_attributes WARN false dangling_pointers_from_temporaries WARN false drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false
     unnecessary_transmutes WARN false suspicious_double_ref_op WARN false closure_returning_async_block ALLOW false ptr_to_integer_transmute_in_consts WARN false late_bound_lifetime_arguments WARN false unit_bindings ALLOW false variant_size_differences ALLOW false bare_trait_objects WARN false elided_lifetimes_in_paths ALLOW false named_arguments_used_positionally WARN false forbidden_lint_groups WARN false ambiguous_derive_helpers WARN false varargs_without_pattern DENY false unknown_diagnostic_attributes WARN false malformed_diagnostic_format_literals WARN false unsafe_op_in_unsafe_fn ALLOW false unused_crate_dependencies ALLOW false c_void_returns WARN false invalid_macro_export_arguments DENY false
-    unconditional_recursion WARN false irrefutable_let_patterns WARN false overlapping_range_endpoints WARN false non_contiguous_range_endpoints WARN false }
+    unconditional_recursion WARN false irrefutable_let_patterns WARN false overlapping_range_endpoints WARN false non_contiguous_range_endpoints WARN false
+    unnameable_types ALLOW false refining_impl_trait_reachable WARN false refining_impl_trait_internal WARN false }
 /// Other names that rustc knows.
 const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_labels default_overrides_default_fields duplicate_features duplicate_tools explicit_builtin_cfgs_in_flags incomplete_include ineffective_unstable_reexports ineffective_unstable_trait_impl invalid_from_utf8_unchecked invalid_macro_export_arguments invalid_runtime_symbol_definitions invalid_type_param_default legacy_derive_helpers long_running_const_eval  named_asm_labels never_type_fallback_flowing_into_unsafe no_link_attributes out_of_scope_macro_calls patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate semicolon_in_expressions_from_macros uninhabited_static unknown_crate_types unstable_imports useless_deprecated varargs_without_pattern x86_softfloat_sse \
 ambiguous_glob_imported_traits ambiguous_glob_reexports ambiguous_import_visibilities ambiguous_panic_imports anonymous_parameters array_into_iter asm_sub_register bad_asm_style bare_trait_objects boxed_slice_into_iter break_with_label_and_loop clashing_extern_declarations confusable_idents const_evaluatable_unchecked const_item_interior_mutations const_item_mutation dangling_pointers_from_locals dangling_pointers_from_temporaries deprecated deprecated_where_clause_location double_negations drop_bounds dropping_copy_types dropping_references duplicate_macro_attributes dyn_drop ellipsis_inclusive_range_patterns exported_private_dependencies float_literal_f32_fallback for_loops_over_fallibles forbidden_lint_groups forgetting_copy_types forgetting_references function_casts_as_integer function_item_references hidden_glob_reexports incomplete_features inline_no_sanitize integer_to_ptr_transmutes internal_eq_trait_method_impls internal_features invalid_doc_attributes invalid_from_utf8 invalid_value irrefutable_let_patterns large_assignments late_bound_lifetime_arguments linker_messages map_unit_fn mismatched_lifetime_syntaxes missing_abi mixed_script_confusables named_arguments_used_positionally non_contiguous_range_endpoints non_local_definitions noop_method_call opaque_hidden_inferred_bound overlapping_range_endpoints path_statements private_bounds private_interfaces ptr_to_integer_transmute_in_consts refining_impl_trait_internal refining_impl_trait_reachable repeated_reprs self_constructor_from_outer_item semicolon_in_expressions_from_non_local_macros special_module_name stable_features suspicious_double_ref_op tail_call_track_caller tyvar_behind_raw_pointer uncommon_codepoints unconditional_recursion uncovered_param_in_projection unexpected_cfgs unfulfilled_lint_expectations unknown_diagnostic_attributes malformed_diagnostic_attributes malformed_diagnostic_format_literals misplaced_diagnostic_attributes unnecessary_transmutes unreachable_patterns unstable_name_collisions unstable_syntax_pre_expansion unsupported_calling_conventions unused_associated_type_bounds unused_doc_comments unused_features unused_labels unused_must_use unused_visibilities \
@@ -65,6 +66,7 @@ fn members(n: &str) -> Vec<u8> {
     let of = |f: &dyn Fn(&(&str, u8, bool)) -> bool| NAMES.iter().enumerate().filter(|x| f(x.1)).map(|x| x.0 as u8).collect();
     match n { "unused" => of(&|x| x.2), "nonstandard_style" | "bad_style" => of(&|x| matches!(x.0, "non_snake_case" | "non_upper_case_globals" | "non_camel_case_types")),
         "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs" | "missing_unsafe_on_extern" | "unsafe_attr_outside_unsafe" | "rust_2024_prelude_collisions" | "deprecated_safe_2024" | "if_let_rescope" | "unsafe_op_in_unsafe_fn")),
+        "refining_impl_trait" => of(&|x| x.0.starts_with(n)),
         "rust_2018_idioms" => of(&|x| x.0 == "unused_extern_crates"),
         "future_incompatible" => of(&|x| matches!(x.0, "unstable_imports" | "ambiguous_associated_items" | "aligned_fields_in_packed" | "macro_expanded_macro_exports_accessed_by_absolute_paths")), "let_underscore" => of(&|x| matches!(x.0, "let_underscore_drop" | "let_underscore_lock")),
         "unknown_or_malformed_diagnostic_attributes" => of(&|x| matches!(x.0, "unknown_diagnostic_attributes" | "malformed_diagnostic_format_literals")),
@@ -115,6 +117,8 @@ pub struct Facts {
     dead: Vec<u32>,
     /// Operands that never give a value: where a `return` or the like begins, or a call ends.
     gone: Vec<u32>,
+    /// Where a `return` begins whose operand never has a value.
+    outer: Vec<u32>,
     /// Was something told that is not reached because of what ended last?
     pub told: bool,
     /// The fns called last, with the ends of the arguments; values that are not used but should be.
@@ -164,6 +168,8 @@ impl Facts {
         self.gone.push(p);
         self.told |= after(g, p).is_some() || in_format(g, p);
     }
+    /// The operand of the `return` at `q` never has a value.
+    pub fn outer(&mut self, q: u32) { if !self.told { self.told = true; self.outer.push(q); } }
     /// A statement begins at `q`; `never`: nothing comes there. Of all that is behind one end only the first is told.
     pub fn statement(&mut self, g: &G, q: u32, never: bool) {
         if !never { self.told = false; } else if !self.told && !g.item_at(q) { self.told = true; self.dead.push(q); }
@@ -173,7 +179,7 @@ impl Facts {
         let mut all = g.lint.facts.lock().unwrap();
         for (q, x) in self.vars.drain() { *all.vars.entry(q).or_insert(0) |= x; }
         for (q, x) in self.blocks.get_mut().drain() { *all.blocks.get_mut().entry(q).or_insert(false) |= x; }
-        all.dead.append(&mut self.dead); all.gone.append(&mut self.gone); all.unused.append(&mut self.unused); all.paths.append(&mut self.paths); all.idle.append(&mut self.idle); all.fields.append(&mut self.fields); all.methods.append(&mut self.methods); all.filled.append(&mut self.filled);
+        all.dead.append(&mut self.dead); all.gone.append(&mut self.gone); all.outer.append(&mut self.outer); all.unused.append(&mut self.unused); all.paths.append(&mut self.paths); all.idle.append(&mut self.idle); all.fields.append(&mut self.fields); all.methods.append(&mut self.methods); all.filled.append(&mut self.filled);
         self.names.clear(); self.block = 0;
     }
 }
@@ -605,7 +611,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     if lint.wants(l::mismatched_lifetime_syntaxes) { found.extend(crate::life::mismatched(g).into_iter().map(|(q, m)| (q, l::mismatched_lifetime_syntaxes, m))); }
     if lint.wants(l::improper_ctypes) || lint.wants(l::improper_ctypes_definitions) { found.extend(crate::ctypes::read(g)); }
     if lint.wants(l::unused_assignments) { found.extend(crate::stores::read(g)); }
-    let public = [l::async_fn_in_trait, l::missing_docs, l::missing_debug_implementations, l::missing_copy_implementations].iter().any(|x| lint.wants(*x));
+    let public = [l::async_fn_in_trait, l::missing_docs, l::unnameable_types, l::missing_debug_implementations, l::missing_copy_implementations].iter().any(|x| lint.wants(*x));
     let (old, dead) = (lint.wants(l::deprecated), (lint.wants(l::dead_code) || lint.wants(l::dead_code_pub_in_binary)) && !*g.mac.procs);
     let mut items = (public || old || dead).then(|| crate::dead::items(g, &fields, old));
     if let Some(items) = items.as_mut().filter(|_| public) { found.extend(crate::dead::public::read(g, items)); }
@@ -678,6 +684,59 @@ impl crate::fx::Fx<'_> {
         self.g.lint.note(q, l::mutable_transmutes, m.into());
     }
 }
+/// The names of the traits in `impl A + ?Sized + 'a` at `q`, but not `Sized`, which is always one.
+fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {
+    let mut l = std::collections::BTreeSet::new();
+    loop {
+        // Behind `impl` or `+`.
+        q += 1;
+        let maybe = g.tok(q) == crate::lex::odd::QUEST;
+        let mut name = NONE;
+        while !matches!(g.tok(q) & 63, k::PLUS | k::LC | k::SEMI | k::EOF | k::GAP) && g.tok(q) != kw(s::WHERE) {
+            if g.tok(q) == k::LT { q = angles(g, q); continue; }
+            if matches!(g.tok(q) & 63, k::LP | k::LB) { q = close(g, q); } else if g.tok(q) & 63 == k::IDENT { name = g.tok(q) >> 6; }
+            q += 1;
+        }
+        if name != NONE && !maybe && name != s::SIZED { l.insert(name); }
+        if g.tok(q) != k::PLUS { return l; }
+    }
+}
+/// `names`, with those of all traits that the traits of these names ask for.
+fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collections::BTreeSet<u32> {
+    let mut open: Vec<u32> = names.iter().copied().collect();
+    while let Some(n) = open.pop() {
+        for i in (0..g.traits.len()).filter(|i| g.traits[*i].name == n) {
+            if g.traits[i].state == 0 { crate::trait_bounds(g, i); }
+            let t = &g.traits[i];
+            for b in g.bounds.slice(t.b0 as usize, t.nb as usize).iter().filter(|b| b.tr & crate::glob::BIND == 0) {
+                let up = g.traits[b.tr as usize].name;
+                if names.insert(up) { open.push(up); }
+            }
+        }
+    }
+    names
+}
+impl crate::fx::Fx<'_> {
+    /// Fn `f` of an impl may say more of what it returns than fn `tf` of the trait, which returns `impl ..`: callers can use that.
+    #[cold]
+    pub fn refines(&self, im: &TImpl, tf: &Func, f: &Func) {
+        let g = self.g;
+        if !g.lint.wants(l::refining_impl_trait_reachable) && !g.lint.wants(l::refining_impl_trait_internal) || f.derived() || f.asyn || tf.asyn { return; }
+        let result = |f: &Func| { let e = f.sig + (g.tok(f.sig) >> 6) + 1; (g.tok(f.sig) & 63 == k::LP && g.tok(e) == k::ARROW).then_some(e + 1) };
+        let Some(of) = result(tf).filter(|q| g.tok(*q) == kw(s::IMPL)) else { return };
+        let same = match result(f) {
+            Some(q) if g.tok(q) == kw(s::IMPL) => bound_names(g, q).is_subset(&with_supers(g, bound_names(g, of))),
+            // Another way to write an opaque type.
+            Some(_) => matches!(g.tys[(f.ret & BASE) as usize], Tk::Proj(..)),
+            None => false,
+        };
+        if same { return; }
+        let public = |module: u32, name: u32| g.open(g.names.get(module, name).tvis);
+        let of = &g.traits[im.tr as usize];
+        let lint = if public(of.module, of.name) && self.adt_of(g.trargs(im.tr, &im.args)[0]).is_none_or(|a| { let a = &g.adts[a as usize]; public(a.module, a.name) }) { l::refining_impl_trait_reachable } else { l::refining_impl_trait_internal };
+        g.lint.note(result(f).unwrap_or(f.sig), lint, "impl trait in impl method signature does not match trait method signature".into());
+    }
+}
 /// From the facts about bodies.
 fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 3] {
     let f = std::mem::take(&mut *g.lint.facts.lock().unwrap());
@@ -703,6 +762,7 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 3] {
     for (q, m) in f.unused { found.push((q, l::unused_must_use, m)); }
     // What macros make is often so, and an item is always there.
     for q in f.dead.into_iter().filter(|q| *q < X0 && !g.item_at(*q)) { found.push((q, l::unreachable_code, "unreachable statement".into())); }
+    for q in f.outer { found.push((q, l::unreachable_code, "unreachable expression".into())); }
     for q in f.gone { if let Some((q, m)) = after(g, q) { found.push((q, l::unreachable_code, m.into())); } }
     [f.fields, f.filled, f.methods]
 }

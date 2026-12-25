@@ -1101,4 +1101,404 @@ impl S1 { x }
 fn g(x: S2) ->
 impl Into<S2> { x }
 }
+mod m268 {
+pub struct S<T: 'static>(&'static T);
+}
+mod m269 {
+pub struct S<T>(&'static T) where T: 'static;
+}
+mod m270 {
+pub struct S<'a, T>(&'a T);
+}
+mod m271 {
+pub struct S<'a, 'b>(&'a &'b u8);
+}
+mod m272 {
+pub struct S<'a: 'static>(&'static &'a u8);
+}
+mod m273 {
+pub struct N<T: 'static>(T); pub enum S<T: 'static> { A, B { x: u8, y: N<T> } }
+}
+mod m274 {
+pub trait E: 'static {} pub struct S<T: E>(&'static T);
+}
+mod m275 {
+pub trait E: 'static {} pub trait F: E {} pub struct N<T: 'static>(T); pub struct S<T: F>(N<T>);
+}
+mod m276 {
+pub trait T1 { type O; } pub struct S<'a, T>(&'a T);
+impl<'a, T> T1 for S<'a, T> { type O = &'a T; }
+}
+mod m277 {
+pub trait T1<'a> { type O; }
+impl<'a, T: 'a> T1<'a> for Vec<T> { type O = &'a T; }
+}
+mod m278 {
+pub trait T1<'a> { type O; }
+impl<'a, T> T1<'a> for &'a Vec<T> { type O = &'a T; }
+}
+mod m279 {
+pub trait T1<'a> { type O; }
+impl<'a, 'b: 'a> T1<'a> for &'b u8 { type O = &'a &'b u8; }
+}
+mod m280 {
+pub trait T1<X> { type O; }
+impl<'a, T> T1<&'a T> for u8 { type O = &'a T; }
+}
+mod m281 {
+pub trait T1 { type O<'a> where Self: 'a; }
+impl<T> T1 for Vec<T> { type O<'a> = &'a T where Self: 'a; }
+}
+mod m282 {
+pub trait T1 { type O<'a> where Self: 'a; }
+impl<T> T1 for Vec<T> { type O<'a> = &'a T where T: 'a; }
+}
+mod m283 {
+pub trait T1 { type O<'a>; }
+impl<T: 'static> T1 for Vec<T> { type O<'a> = &'a T; }
+}
+mod m284 {
+pub trait T1 { type O<'a>; }
+impl<T> T1 for Vec<T> { type O<'a> = Option<&'a u8>; }
+}
+mod m285 {
+pub trait T1 { type O; }
+impl<T> T1 for Vec<T> { type O = Box<dyn Fn(&T) -> &T>; }
+}
+mod m286 {
+pub struct S<'a, I: Iterator>(&'a I::Item);
+impl<'a, I: Iterator> Iterator for S<'a, I> { type Item = &'a I::Item;
+fn next(&mut self) -> Option<Self::Item> { None } }
+}
+mod m287 {
+pub struct S<K>(K);
+impl<'a, K> IntoIterator for &'a S<K> { type Item = &'a K; type IntoIter = std::slice::Iter<'a, K>;
+fn into_iter(self) -> Self::IntoIter { [].iter() } }
+}
+mod m288 {
+use std::io::Write; pub struct W<'p>(&'p mut Vec<u8>);
+impl<'p> Write for W<'p> {
+fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { Ok(b.len()) }
+fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
+fn f<'p>(mut w: W<'p>, g:
+impl FnOnce(&mut dyn Write)) -> W<'p> { g(&mut w); w }
+}
+mod m289 {
+use std::cell::Cell;
+fn f<'a, F: FnOnce(Cell<&'a u8>, u8) -> Cell<&'a u8>>(g: F, x: Cell<&'a u8>) -> Cell<&'a u8> { g(x, 1) }
+}
+mod m290 {
+pub trait A { type I<'a>: 'a where Self: 'a; }
+impl<'b> A for &'b () { type I<'a> = &'b () where Self: 'a; }
+}
+mod m291 {
+pub trait A { type I: 'static + Sized; }
+impl<T: 'static> A for Vec<T> { type I = T; }
+}
+mod m292 {
+pub trait A<'a> { type I: 'a; }
+impl<'x, 'y: 'x, T: 'x> A<'x> for (&'y u8, T) { type I = (&'y u8, T); }
+}
+mod m293 {
+pub trait A<'a, 'b> { type I: 'b; }
+impl<'x, 'y> A<'x, 'y> for u8 { type I = &'y u8; }
+}
+mod m294 {
+pub trait A { type I: Clone + 'static; }
+impl<T> A for Vec<T> { type I = fn(&u8) -> Box<dyn Fn(u8)>; }
+}
+mod m295 {
+pub trait Foo<'t> {
+fn foo(&'t self) -> &'t isize; }
+fn any<F: for<'t> Foo<'t>>(f: &F) {}
+fn some<F: for<'x> Foo<'x>>(f: &F) { any(f); }
+}
+mod m296 {
+pub trait Foo<'t> {} pub trait Bar<'c>: for<'t> Foo<'t> {}
+fn any<F: for<'t> Foo<'t>>(f: &F) {}
+fn some<'x, F: Bar<'x>>(f: &F) { any(f); }
+}
+mod m297 {
+pub trait Foo<'t> {}
+impl<'a, T> Foo<'a> for T {}
+fn any<F: for<'t> Foo<'t>>(f: &F) {}
+fn some<F>(f: &F) { any(f); }
+}
+mod m298 {
+pub trait Foo<'t> {}
+fn any<F>(f: &F) where for<'t> F: Foo<'t> {}
+fn some<F>(f: &F) where for<'t> F: Foo<'t> { any(f); }
+}
+mod m299 {
+pub trait Foo<'t> {}
+fn any<F>(f: F) where for<'t> &'t F: Foo<'t> {}
+fn some<F>(f: F) where for<'t> &'t F: Foo<'t> { any(f); }
+}
+mod m300 {
+pub struct F<'a>(&'a u32);
+impl<'a> F<'a> { const C: &'a u32 = &22; }
+fn f<'a>(_: &'a u32) -> &'a u32 { <F<'a>>::C }
+}
+mod m301 {
+pub struct F<'a>(&'a u32);
+impl<'a> F<'a> { const C: &'a u32 = &22; }
+fn f<'a>(_: &'a u32) -> &'static u32 { F::C }
+}
+mod m302 {
+pub trait F<'a> { const C: &'a u32; }
+impl<'a, T> F<'a> for T { const C: &'a u32 = &22; }
+fn f<'a>(_: &'a u32) -> &'static u32 { <()>::C }
+}
+mod m303 {
+pub trait F<'a> { const C: &'a u32; }
+fn f<'a, T: F<'a>>() -> &'a u32 { T::C }
+}
+mod m304 {
+pub trait F<'a> { const C: &'a u32; }
+impl<'a, T> F<'a> for T { const C: &'a u32 = &22; }
+fn f() { let a = 22; match &a { <() as F<'static>>::C => {} &_ => {} } }
+}
+mod m305 {
+pub struct A<'a>(&'a ());
+impl A<'static> { const IC: i32 = 10; }
+fn f<'a>(x: i32) { A::<'static>::IC; A::IC; }
+}
+mod m306 {
+pub trait Y { const X: i32; } pub struct A<'a>(&'a ());
+impl Y for A<'static> { const X: i32 = 10; }
+fn f<'a>(x: i32) { match x { A::<'static>::X => (), _ => () } }
+}
+mod m307 {
+pub trait Y { const X: i32; } pub struct A<'a>(&'a ());
+impl<'a> Y for A<'a> { const X: i32 = 10; }
+fn f<'a>(x: i32) -> i32 { A::<'a>::X + <A<'a> as Y>::X }
+}
+mod m308 {
+pub struct E<'a, 'b: 'a>(Option<&'a &'b ()>);
+impl<'a, 'b> E<'a, 'b> { const I: fn(&'b u32) -> &'a u32 = { |u| u }; }
+fn f<'a, 'b: 'a>(b: &'b u32) -> &'a u32 { <E>::I(b) }
+}
+mod m309 {
+pub struct P<'a> { s: &'a str }
+impl<'a> P<'a> { const E: &'static str = "x"; const N: Option<&'a str> = None;
+fn g(&self) -> &'static str { Self::E }
+fn h(&self) -> Option<&'a str> { Self::N }
+fn i(&mut self) -> &'a str { let r = &Self::N; self.s = "a"; r.unwrap_or(Self::E) } }
+}
+mod m310 {
+pub struct P<'a> { s: &'a str }
+impl<'a> P<'a> { const N: Option<&'a str> = None;
+fn h(&self) -> &'static Option<&'a str> { &Self::N }
+fn k(&self) -> &'static str { match Self::N { Some(x) => "a", None => "b" } } }
+}
+mod m311 {
+pub trait V<'d> { const E: &'static [&'static str]; type T: 'd; const D: Option<Self::T>;
+fn v(&self) -> Option<Self::T> { Self::D } } pub struct S<'a>(&'a u8);
+impl<'d: 'a, 'a> V<'d> for S<'a> { const E: &'static [&'static str] = &["a"]; type T = &'d str; const D: Option<&'d str> = None; }
+fn f<'d>(s: &S<'_>) -> Option<&'d str> { let _ = <S as V<'d>>::E.len(); <S<'_> as V<'d>>::D }
+}
+mod m312 {
+fn f() { let v: Vec<Vec<i32>> = vec![vec![1]]; let mut w = vec![2]; let l: Vec<&i32> = v.iter().chain(std::iter::once(&w)).filter_map(|x| x.first()).collect(); drop(l); w.push(1); }
+}
+mod m313 {
+fn f() { let mut w = vec![1, 2]; let l: Vec<i32> = w.iter().scan(0, |a, x| { *a += 1; Some(*x) }).collect(); w.push(1); drop(l); }
+}
+mod m314 {
+fn f<'a>(v: &'a [&'static str]) -> Vec<&'static str> { v.iter().filter_map(|x| x.strip_prefix("a")).collect() }
+}
+mod m315 {
+fn u3(mut a: std::pin::Pin<&mut &[u8]>, n: usize) { *a = &a[n..]; }
+}
+mod m316 {
+fn f() { let mut w = vec![1, 2]; let l: Vec<&i32> = w.iter().map(|x| x).collect(); drop(l); w.push(1); }
+}
+mod m317 {
+fn f() { let mut w = vec![1, 2]; let l: Vec<&i32> = w.iter().map(|x: &i32| -> &i32 { x }).collect(); drop(l); w.push(1); }
+}
+mod m318 {
+fn f() { let mut w = vec![1, 2]; let l: Vec<i32> = w.iter().map(|x| *x).collect(); w.push(1); drop(l); }
+}
+mod m319 {
+fn f() { let mut w = vec![1, 2]; let l = w.iter().map(|x| x.clone()).max(); w.push(1); drop(l); }
+}
+mod m320 {
+fn f() { let (mut u, mut w) = (1, 2); let g = |x| x; let a = g(&u); w = 3; drop(a); let b = g(&w); drop(b); }
+}
+mod m321 {
+fn f() { let (mut u, mut w) = (1, 2); let a = { let g = |x| x; g(&u) }; let b = &w; w = 3; drop(a); }
+}
+mod m322 {
+fn f() { let mut w = vec![1, 2]; for i in 0..3 { let l: Vec<&i32> = w.iter().map(|x| x).collect(); let n = l.len() as i32; w.push(n); } }
+}
+mod m323 {
+fn f() { let mut w = vec![1, 2]; let mut k: Vec<&i32> = vec![]; for i in 0..3 { k = w.iter().map(|x| x).collect(); w.push(i); } }
+}
+mod m324 {
+fn f() { let mut w = vec![1, 2]; let mut k: Vec<&i32> = vec![]; for i in 0..3 { w.push(i); k = w.iter().map(|x| x).collect(); println!("{:?}", k); } }
+}
+mod m325 {
+pub trait D<'a> {} pub trait O: for<'a> D<'a> {}
+impl<T> O for T where T: for<'a> D<'a> {}
+impl<'d, 'a> D<'d> for &'a str {}
+fn w<T: O>() {}
+fn f() { w::<&'static str>(); }
+}
+mod m326 {
+pub trait D<'a> {} pub trait O: for<'a> D<'a> {}
+impl<T> O for T where T: for<'a> D<'a> {}
+impl<'d> D<'d> for String {}
+impl<'d, T: D<'d>> D<'d> for Vec<T> {}
+fn w<T: O>(_: T) {}
+fn f() { w(vec![String::new()]); w(vec![vec![String::new()]]); }
+}
+mod m327 {
+pub trait F<'a> {} pub struct S<'a>(&'a mut u32);
+impl<'a, 'b> F<'b> for S<'a> {}
+fn t<'a, T>(d: &'a mut u32) where T: for<'b> F<'b> {}
+fn f() { t::<S>(&mut 42); }
+}
+mod m328 {
+pub trait F<X> {} pub struct S;
+impl<'a> F<(&'a u8, &'a u8)> for S {}
+fn w<T>() where T: for<'a> F<(&'a u8, &'a u8)> {}
+fn f() { w::<S>(); }
+}
+mod m329 {
+pub trait F<X> {} pub struct S;
+impl<'a, 'b> F<(&'a u8, &'b u8)> for S {}
+fn w<T>() where T: for<'a> F<(&'a u8, &'a u8)> {}
+fn f() { w::<S>(); }
+}
+mod m330 {
+pub trait F<X> {} pub struct S;
+impl<'a> F<&'a u8> for S {}
+fn w<T>() where T: for<'a> F<&'a u8> {}
+fn f() { w::<S>(); }
+}
+mod m331 {
+pub trait F<X> {}
+impl<'a, 'b> F<&'a u8> for &'b u32 {}
+fn w<T>() where T: for<'a> F<&'a u8> {}
+fn f<'a>() { w::<&'a u32>(); }
+}
+mod m332 {
+pub trait F<X> {} pub trait B<X> {}
+impl<'a, X, T> F<X> for &'a mut T where T: F<X> + B<X> {}
+impl<'a, X, T> B<X> for &'a mut T where T: B<X> {}
+fn n<T>(mut t: T) where T: for<'a> F<&'a u8> + for<'b> B<&'b u8> { n(&mut t); }
+}
+mod m333 {
+pub trait F<X> {} pub trait B<X> {}
+impl<'a, X, T> F<X> for &'a mut T where T: F<X> + B<X> {}
+impl<'a, X, T> B<X> for &'a mut T where T: B<X> {}
+fn n<'b, T>(mut t: T) where T: B<&'b u8> { n(&mut t); }
+}
+mod m334 {
+fn t(x:
+impl FnOnce(&u32)) {}
+fn f() { let g = |_: &u32| (); t(g); t(|_| ()); t(|x| drop(x)); }
+}
+mod m335 {
+fn t(x:
+impl FnOnce(&u32)) {}
+fn f() { let g = |_: &_| (); t(g); }
+}
+mod m336 {
+fn t(x:
+impl FnOnce(&u32, &u32, u32)) {}
+fn f() { let g = |x: &u32, y: &_, z| (); t(g); }
+}
+mod m337 {
+fn t(x:
+impl FnOnce(u32)) {}
+fn f() { let g = |_| (); t(g); }
+}
+mod m338 {
+fn t<'a>(y: &'a u32, x:
+impl FnOnce(&'a u32)) {}
+fn f() { let g = |_| (); t(&1, g); }
+}
+mod m339 {
+fn t(x:
+impl FnOnce((&u32, u8))) {}
+fn f() { let g = |(a, b): (&u32, u8)| (); t(g); t(|(a, b)| ()); }
+}
+mod m340 {
+pub trait Foo {}
+impl<T: Fn(&())> Foo for T {}
+fn baz<T: Foo>(_: T) {}
+fn f() { baz(|_: &()| ()); }
+}
+mod m341 {
+pub trait Foo {}
+impl<T: Fn(u8)> Foo for T {}
+fn baz<T: Foo>(_: T) {}
+fn f() { baz(|_| ()); }
+}
+mod m342 {
+fn f() { let g = |x| (); let h: fn(u8) = g; h(1); }
+}
+mod m343 {
+fn f() { let g: fn(&u8) = |x| (); let b: Box<dyn Fn(&u8)> = Box::new(|x| ()); g(&1); b(&1); }
+}
+mod m344 {
+fn f() { let mut v = vec![(1, "a")]; let k = |x: &(i32, &str)| x.0; v.sort_by_key(k); let c = |a: &_, b: &_| std::cmp::Ord::cmp(a, b); v.sort_by(c); }
+}
+mod m345 {
+fn i(b: &mut [u8], f:
+impl FnOnce(&mut [u8]) -> usize) -> usize { f(b) }
+fn o(b: &mut [u8], g:
+impl FnOnce(&mut [u8]) -> usize) -> usize { let c = |b: &mut [u8]| g(b); i(b, c) }
+}
+// Types that name an item of the block that a closure is in.
+mod m346 {
+mod g { pub type Ty = u32; }
+fn f(i: &mut [u32]) {
+    use g::Ty;
+    let mut n = 0;
+    let mut slot = |t: &mut Ty| { n += *t; };
+    for i in i { slot(i); if *i == 1 { *i = 2; } slot(i); }
+}
+fn h(k: u32) {
+    #[derive(Clone, Copy)] struct M { a: u32 }
+    let mut ms = vec![M { a: 1 }];
+    let root = |ms: &[M], l: u32| ms[l as usize].a;
+    let a = root(&ms, k);
+    ms[0].a = 2;
+    if a == 1 { root(&ms, 1); }
+}
+fn inner() {
+    struct M(u8);
+    {
+        struct M(u16);
+        let mut m = M(1);
+        let c = |m: &mut M| m.0 += 1u16;
+        c(&mut m); m.0 = 3; c(&mut m);
+    }
+}
+}
+// A closure may count on what the types say that it is asked to give.
+mod m347 {
+struct Bounded<'a, 'b: 'static>(&'a u8, [&'b (); 0]);
+fn f() { let n: Box<dyn FnOnce(&u8) -> Bounded<'static, '_>> = Box::new(|x| Bounded(x, [])); }
+fn g<'x>(u: &'x u8) { let n: Box<dyn for<'a> Fn(&'a u8, &'a &'x u8) -> &'a u8> = Box::new(|a, b| a); }
+}
+// What a parameter outlives in a closure.
+mod m348 {
+struct Out<'h: 's, 's>(*mut (&'s (), &'h ()));
+impl<'h, 's> Out<'h, 's> { fn need<T: 'h>(self) {} }
+fn need<'a, T: 'a>(x: &'a T) -> &'a T { x }
+fn take<'s, T>(t: T, f: impl for<'h> FnOnce(Out<'h, 's>, &'h T)) {}
+fn a<T>(t: T) { take(t, |p, t| p.need::<T>()); }
+fn b<T: 'static>(t: T) { take(1, |p, t| p.need::<T>()); }
+fn c<T>(v: Vec<T>) { let k = |x: &T| { need(x); }; v.iter().for_each(k); v.iter().map(|x| need(x)).count(); v.iter().filter(|x| { need(*x); need(x); true }).count(); }
+fn d<T: Clone>(v: Vec<T>, o: &T) { let k: Box<dyn Fn(&T) -> T + '_> = Box::new(|x| need(x).clone()); let j = |x: &T| need(o).clone(); j(&k(o)); }
+}
+mod m349 {
+struct Out<'h, 's: 'h>(*mut (&'s (), &'h ()));
+impl<'h, 's> Out<'h, 's> { fn need<T: 'h>(self) {} }
+fn take<'s>(f: impl for<'h> FnOnce(Out<'h, 's>)) {}
+fn a<T>() { take(|p| p.need::<T>()); }
+fn b<W: Fn(u8) + Sync>(w: W) { std::thread::scope(|s| { let w = &w; let mut k = |t: u8| { std::thread::Builder::new().spawn_scoped(s, move || w(t)).unwrap(); }; k(1); k(2); }) }
+}
 fn main() {}

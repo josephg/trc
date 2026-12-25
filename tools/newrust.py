@@ -15,6 +15,7 @@ The steps:
              Its first line says from then on which version derust is
   tables     core/src/features.txt, langitems.txt and intrinsics.txt, by tools/features.py
   library    core/src/lib/std.z, by tools/stdpack.py: the compiler has to take the new library for that
+  llvm       names of LLVM's that core::arch did not call before and that the compiler has no code for: programs that reach one are rejected
   program    a program with the new library runs
   own tests  what the new rustc says of our own tests: it may reject programs that the old one took, or the other way round (tools/owntests.py)
 """
@@ -371,6 +372,34 @@ def make_tables(version):
         print(f"           new intrinsics; those without a body in core/src/intrinsics need one in core/src/lib/intrins.rs: {' '.join(new)}")
 
 
+ARCH_FOLDERS = ["library/stdarch/crates/core_arch/src/" + folder for folder in ("x86", "x86_64", "aarch64", "arm_shared", "wasm32")]
+
+
+def llvm_names(version):
+    """What core::arch declares of LLVM's for the processors that we have."""
+    found = output("git", "-C", rusttests.checkout(version), "grep", "-hoE", r'"llvm\.[A-Za-z0-9_.]+"', version, "--", *ARCH_FOLDERS)
+    names = {line.strip('"') for line in found.splitlines()}
+    return {name for name in names if not name.startswith("llvm.arm.")}
+
+
+def has_code(name, ours):
+    """Is the name in `ours`, as it is or without the types at its end?"""
+    name = name.removeprefix("llvm.")
+    without_types = re.sub(r"(\.(v\d+)?[ifpu]\d+)+$", "", name)
+    return bool({name, without_types, name.removeprefix("wasm.")} & ours)
+
+
+def look_at_llvm_names(version, old):
+    source = ROOT / "core/src"
+    ours = {line.split(" ")[0] for table in ("sse.txt", "neon.txt") for line in (source / table).read_text().splitlines()}
+    ours |= {name for file in ("sse.rs", "v128.rs") for name in re.findall(r'"([\w.]+)"', (source / file).read_text())}
+    new = llvm_names(version) - llvm_names(old)
+    missing = sorted(name for name in new if not has_code(name, ours))
+    step("llvm", f"{len(new)} new names, {len(missing)} of them without code")
+    if missing:
+        print("           for tools/simdtab_x86.py, tools/simdtab.py or core/src/v128.rs, if the fns that call them worked before: " + " ".join(missing))
+
+
 def pack_library(version, source):
     if any(path.startswith("std/") for path in packed_texts()) and packed_is(source):
         step("library", "is packed")
@@ -505,6 +534,7 @@ def all_steps(version):
     make_tables(version)
     build()
     pack_library(version, source)
+    look_at_llvm_names(version, old)
     run_program(version)
     look_at_own_tests(version, old)
     stop(f"tools/quick.py and `tools/newrust.py {version} --ui` with a commit; docs/rust/{version}.md to be ticked off;\n"

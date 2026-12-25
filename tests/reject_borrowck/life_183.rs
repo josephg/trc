@@ -1,5 +1,5 @@
 // lifetimes
 #![allow(warnings)]
-fn lt<'a: 'a>() -> &'a () { &() }
-fn f<'a, 'b, 'u>(v: bool) where 'u: 'a, 'u: 'b { let _: &'u () = match v { true => lt::<'a>(), false => lt::<'b>() }; } //~ ERROR
+use std::cell::Cell; pub struct F<'a: 'b, 'b> { x: Cell<&'a u32>, y: Cell<&'b u32> }
+fn f<'a, 'b>(x: Cell<&'a u32>, y: Cell<&'b u32>) { let z = F { x, y }; } //~ ERROR
 fn main() {}

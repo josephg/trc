@@ -1,5 +1,6 @@
 // lifetimes
 #![allow(warnings)]
-fn same<T>(x: T) -> T { x }
-fn f<'a, 'b>(x: &'a u32) { same::<&'b u32>(x); } //~ ERROR
+pub struct S<'a> { d: &'a u32 }
+impl<'a> S<'a> {
+fn b(self: &S<'a>, f: &u32) -> &u32 { f } } //~ ERROR
 fn main() {}

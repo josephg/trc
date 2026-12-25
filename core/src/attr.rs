@@ -440,7 +440,9 @@ fn naked(g: &G, end: u32, p: u32) {
     // Blocks around it, then the path of the macro.
     loop {
         q += 1;
-        if g.tok(q) & 63 != k::LC { break; }
+        let u = (g.tok(q) == kw(s::UNSAFE)) as u32;
+        if g.tok(q + u) & 63 != k::LC { break; }
+        q += u;
         let i = q + (g.tok(q) >> 6);
         if i + 1 != e && !(g.tok(i + 1) == k::SEMI && i + 2 == e) { break; }
         e = i;
@@ -720,6 +722,7 @@ fn link(g: &G, p: u32, end: u32) {
         if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "modifiers" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
         if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| no_link_kind(g, q, &v)); }
+        else if v.windows(9).any(|w| w == b"as-needed") && g.own(p) && !g.feature("native_link_modifiers_as_needed") { fail(q, "linking modifier `as-needed` is unstable"); }
         q += 3;
         if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
     }

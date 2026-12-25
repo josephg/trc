@@ -1663,7 +1663,7 @@ impl Inl {
     }
     fn ver(&self, r: Ref) -> u32 { if r != NOREF && rk(r) == LOC { self.s.ver[ri(r)] } else { 0 } }
     /// By this such an instruction is found in `had`.
-    fn hash(o: u8, a: Ref, b: Ref) -> u32 { let f = |r: Ref| if r != NOREF && rk(r) == OBJ { 0 } else { r }; ((f(a) ^ if o == op::CAST { 0 } else { f(b).rotate_left(13) } ^ (o as u32) << 9).wrapping_mul(0x9E37_79B1)) }
+    fn hash(o: u8, a: Ref, b: Ref) -> u32 { let f = |r: Ref| if r != NOREF && rk(r) == OBJ { 0 } else { r }; (f(a) ^ if o == op::CAST { 0 } else { f(b).rotate_left(13) } ^ (o as u32) << 9).wrapping_mul(0x9E37_79B1) }
     /// The value of such an instruction that was made before, if it is the same now.
     fn same(&self, o: u8, t: Ty, a: Ref, b: Ref) -> Option<Ref> {
         if !self.s.cse { return None; }
