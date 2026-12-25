@@ -1020,10 +1020,12 @@ impl<'g> Collect<'g> {
         self.named.0 = (self.done.len(), self.o.imports.len());
         if self.named.1.contains(&sym) { return true; }
         // Read once: a large expansion has thousands of such calls.
-        let (from, l) = self.ahead.entry(self.rest).or_insert((u32::MAX, HashMap::new()));
+        // In a file that a macro has asked for, with `mod`, no more than that.
+        let end = if q < crate::load::X0 && self.rest != 0 { g.cut(q).map_or(q, |c| c.base + c.n) } else { self.rest };
+        let (from, l) = self.ahead.entry(end).or_insert((u32::MAX, HashMap::new()));
         if q < *from {
             let mut on = false;
-            for i in q..self.rest.min(*from) {
+            for i in q..end.min(*from) {
                 let t = g.tok(i);
                 if t == kw(s::USE) { on = g.tok(i + 1) != k::LT; } else if t == k::SEMI { on = false; }
                 if on && t & 63 == k::IDENT { let last = l.entry(t >> 6).or_insert(i); *last = i.max(*last); }
