@@ -1894,7 +1894,7 @@ impl G {
         let x = &self.atys[it as usize];
         // An `impl Trait` is in no trait: its arguments are the parameters of the fn, and its bounds are about itself, not about what it is.
         let opaque = self.opaque(it);
-        let l = if opaque { self.tuple_of(whole).to_vec() } else {
+        let l = if opaque { if whole == t::UNIT { vec![] } else { self.tuple_of(whole).to_vec() } } else {
             let (a, own) = self.own_split(it, whole);
             let mut l = self.trargs(x.tr, &a).to_vec();
             if own != t::UNIT { l.extend(self.tuple_of(own)); }

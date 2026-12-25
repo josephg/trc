@@ -1,8 +1,7 @@
-// E0521
+// lifetimes
 #![allow(warnings)]
 pub trait T {
-fn s(&self) -> u8 where Self: 'static; }
+fn s(&self) -> &'static u8; }
 impl<'a> T for &'a u8 {
-fn s(&self) -> u8 where Self: 'static { 1 } }
-fn f<'a>(x: &'a u8) { (&x).s(); } //~ ERROR
+fn s(&self) -> &'static u8 { *self } } //~ ERROR
 fn main() {}

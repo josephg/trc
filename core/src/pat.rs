@@ -172,7 +172,9 @@ impl Fx<'_> {
                     let own = self.pty;
                     if self.g.consts[di(v)].kind != 0 { fail(q, "statics cannot be referenced in patterns"); }
                     self.learn(ty);
-                    let (t, v) = self.const_val(di(v), own, self.p - 1, ty);
+                    let c = di(v);
+                    let (t, v) = self.const_val(c, own, self.p - 1, ty);
+                    if self.tl_on { let args = self.tl.of_const; self.tl_constant(c, q, args, t, NONE); }
                     self.must(ty, t);
                     let v = if self.wide(ty) { self.wide_cv(v) } else { v };
                     let Cv::Num(v) = v else { fail(q, "only `char` and numeric types are allowed in range patterns") };
@@ -293,6 +295,7 @@ impl Fx<'_> {
             }
             k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
+                self.tl.path = start;
                 let (td, mut vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => self.not_pat(start) };
                 let nx = self.t() & 63;
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
@@ -642,6 +645,7 @@ impl Fx<'_> {
         let (ty, v) = self.const_val(c, own, tk, e.ty());
         self.must(e.ty(), ty);
         let ty = self.norm(ty, true);
+        if self.tl_on { let (from, args, at) = (self.tl.path, self.tl.of_const, self.tl.pp); self.tl_constant(c, from, args, ty, at); }
         if self.g.hasj(ty) && ty & LOCAL == 0 && matches!(self.g.tys[(ty & BASE) as usize], Tk::Proj(it, _) if self.g.opaque(it)) { fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty))); }
         if !self.matchable(ty) { fail(tk, format!("constant of non-structural type `{}` in a pattern: it must be annotated with `#[derive(PartialEq)]`", self.g.tyname(ty))); }
         self.cpat(e.typed(self.sh(e.ty())), ty, v, fl, tk);

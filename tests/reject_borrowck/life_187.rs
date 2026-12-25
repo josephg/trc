@@ -1,7 +1,7 @@
-// E0700
+// lifetimes
 #![allow(warnings)]
-pub trait B {}
-impl<T> B for T {}
-fn f(x: &u8) ->
-impl B { x } //~ ERROR
+pub trait F<'a, 'b, T> {
+fn e(u: &'b u32) -> &'a u32; }
+impl<'a, 'b> F<'a, 'b, ()> for () {
+fn e(u: &'b u32) -> &'a u32 { u } } //~ ERROR
 fn main() {}

@@ -1,0 +1,146 @@
+//! Types in structs, enums and impls that ask more of their lifetimes than is known: `&'static T` in a field, `type Of = &'a T` for any `T`. What a type asks is
+//! `Fx::implied`. In a field rustc adds what is missing by itself, but not that something lives for ever.
+use super::{lifetimes::*, regions::outlived, slots::Slots, *};
+
+/// What is known where the types stand.
+struct Env { known: Vec<Vec<bool>>, types: Vec<(Ty, u32)>, bounds: Vec<Bound> }
+
+/// All errors in the items of the crate.
+pub fn check(g: &G, fx: &mut Fx) -> Vec<CompileError> {
+    let mut l = vec![];
+    for a in g.base.adts as usize..g.adts.len() { l.extend(fx.formed_adt(a as u32)); }
+    for i in g.base.timpls as usize..g.timpls.len() { l.extend(fx.formed_impl(i)); }
+    l.into_iter().map(|(tok, msg)| CompileError { tok, msg, at: None }).collect()
+}
+
+impl Fx<'_> {
+    fn formed_adt(&mut self, id: u32) -> Vec<(u32, String)> {
+        let g = self.g;
+        let a = &g.adts[id as usize];
+        if a.nf == 0 || a.tok == 0 { return vec![]; }
+        let Some(f) = self.known_fields(id) else { return vec![] };
+        let bounds = g.bounds.slice(a.b0 as usize, a.nb as usize).to_vec();
+        let env = Env { known: outlived(&Sig { n: f.n, outlives: f.said.clone(), ..Default::default() }), types: f.said_types.clone(), bounds };
+        let types = g.fields.slice(a.f0 as usize, a.nf as usize);
+        let mut l = vec![];
+        for ((t, p), at) in types.iter().zip(&f.l).zip(&f.at) { l.extend(self.unformed(&env, t.ty, p, true).map(|m| (*at, m))); }
+        l
+    }
+    fn formed_impl(&mut self, im: usize) -> Vec<(u32, String)> {
+        let g = self.g;
+        let t = &g.timpls[im];
+        if t.neg || g.traits[t.tr as usize].nt == 0 { return vec![]; }
+        let Some(i) = self.impl_of_trait(im as u32) else { return vec![] };
+        self.read(|fx| fx.read_items(i, im)).unwrap_or_default()
+    }
+    /// Impl `i` of `G::impl_at`, which is `im` of `G::timpls`: its associated types.
+    fn read_items(&mut self, i: usize, im: usize) -> Vec<(u32, String)> {
+        let g = self.g;
+        let (x, t) = (g.impl_at(i), &g.timpls[im]);
+        if x.for_tok == 0 { return vec![]; }
+        self.reset();
+        self.enter_impl(x, t.tr, t.args);
+        self.kb = (t.b0, t.nb);
+        self.module = x.module;
+        if x.gt != 0 { self.generics(x.gt, 0, false); }
+        self.start_record(&[x.lt], Some(i));
+        self.p = x.for_tok + 1;
+        let me = self.ty_unsized();
+        self.self_ty = me;
+        let p = self.recorded();
+        self.slo.rec.as_mut().unwrap().me = Some(p.clone());
+        let (mut outlives, mut types) = (vec![], vec![]);
+        self.implied(me, &p.l, &p.tys, &mut outlives, &mut types);
+        let ask = self.read_ask(x.ty_tok, me);
+        for (t, p) in ask.iter().flat_map(|a| a.types.iter().zip(&a.args)) { self.implied(*t, &p.l, &p.tys, &mut outlives, &mut types); }
+        self.read_bounds(&[(x.lt.max(x.gt & !GC), None), (g.find_where(x.for_tok), None)], &mut outlives, &mut types, None);
+        let mut l = vec![];
+        let tr = &g.traits[t.tr as usize];
+        for a in g.atys.slice(tr.t0 as usize, tr.nt as usize) {
+            let Some(mut q) = self.item_type(i, a.name) else { continue };
+            let (mut outlives, mut types) = (outlives.clone(), types.clone());
+            let own = if g.tok(q) == k::LT { own_lifes(g, q) } else { vec![] };
+            // Its own parameters: only lifetimes are read.
+            if g.tok(q) == k::LT {
+                if a.gt != 0 { continue; }
+                self.bind_names(q);
+                self.read_bounds(&[(q, None)], &mut outlives, &mut types, None);
+                q = g.skip_angles(q);
+            }
+            if g.tok(q) != k::EQ { continue; }
+            self.p = q + 1;
+            // What is read between two items leaves it off.
+            self.marking = true;
+            let ty = self.ty_unsized();
+            let p = self.recorded();
+            if self.t() == kw(s::WHERE) { let w = self.p; self.read_bounds(&[(w, None)], &mut outlives, &mut types, None); }
+            let bounds = self.said_of_item(a, &own, ask.as_ref().map_or(&[], |x| &x.lifes));
+            let n = self.slo.binders[0].n + 1;
+            let env = Env { known: outlived(&Sig { n, outlives, ..Default::default() }), types, bounds: g.bounds.slice(t.b0 as usize, t.nb as usize).to_vec() };
+            l.extend(self.unformed(&env, ty, &p, false).or_else(|| self.too_short(&env, ty, &p, &bounds)).map(|m| (q + 1, m)));
+        }
+        l
+    }
+    /// How long the trait says that its type `a` lives: `type Of<'x>: 'x`. `own`: the names of its lifetimes in the impl, `given`: the lifetimes of the trait there.
+    fn said_of_item(&mut self, a: &AType, own: &[u32], given: &[u32]) -> Vec<u32> {
+        let g = self.g;
+        // `tok` is behind the list of its own.
+        let name = (0..a.tok).rev().find(|q| g.tok(*q) == kw(s::TYPE)).map_or(a.tok, |q| q + 1);
+        let list = if g.tok(name + 1) == k::LT { own_lifes(g, name + 1) } else { vec![] };
+        let of_trait = match g.traits[a.tr as usize].lt { 0 => vec![], lt => own_lifes(g, lt) };
+        let mut p = a.tok;
+        let (mut l, mut deep) = (vec![], 0);
+        while !matches!(g.tok(p) & 63, k::SEMI | k::EOF) && g.tok(p) != k::EQ && g.tok(p) != kw(s::WHERE) {
+            match g.tok(p) {
+                k::LT => deep += 1,
+                k::SHL => deep += 2,
+                k::GT => deep -= 1,
+                k::SHR => deep -= 2,
+                t if t & 63 == k::LIFE && deep == 0 && matches!(g.tok(p - 1), k::COLON | k::PLUS) => {
+                    let name = t >> 6;
+                    if name == s::STATIC { l.push(STATIC); }
+                    if let Some(n) = list.iter().position(|x| *x == name).and_then(|i| own.get(i)) { if let Some((0, i)) = self.bound_by(*n) { l.push(i + 1); } }
+                    if let Some(x) = of_trait.iter().position(|x| *x == name).and_then(|i| given.get(i)) { l.push(*x); }
+                }
+                t if matches!(t & 63, k::LP | k::LB) => p += t >> 6,
+                _ => {}
+            }
+            p += 1;
+        }
+        l.retain(|x| *x < BOUND);
+        l
+    }
+    /// Does something in `t` live shorter than one of `to`?
+    fn too_short(&mut self, env: &Env, t: Ty, p: &Pat, to: &[u32]) -> Option<String> {
+        let known = |a: u32, b: u32| a == b || env.known.get(a as usize).and_then(|l| l.get(b as usize)).is_none_or(|x| *x);
+        for b in to {
+            for x in &p.l {
+                match slot(*x) {
+                    Slot::Region(x) if x != STATIC && x < BOUND && !known(x, *b) => return Some(format!("the type `{}` does not fulfill the required lifetime", self.tn(t))),
+                    Slot::Param(i) if !self.param_lives(env, t::PARAM0 + i, *b, &known) => return Some(format!("the parameter type `{}` may not live long enough", self.tn(t::PARAM0 + i))),
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+    /// What the type `t` asks that is not known. `field`: only what has to live for ever.
+    fn unformed(&mut self, env: &Env, t: Ty, p: &Pat, field: bool) -> Option<String> {
+        let (mut outlives, mut types) = (vec![], vec![]);
+        self.implied(t, &p.l, &p.tys, &mut outlives, &mut types);
+        let known = |a: u32, b: u32| env.known.get(a as usize).and_then(|l| l.get(b as usize)).is_none_or(|x| *x);
+        for (a, b) in outlives {
+            if b & PERHAPS != 0 || field && b != STATIC || known(a, b) { continue; }
+            return Some(if mods(t) != 0 { format!("in type `{}`, reference has a longer lifetime than the data it references", self.tn(t)) } else { "lifetime bound not satisfied".into() });
+        }
+        for (u, b) in types {
+            if b >= BOUND || field && b != STATIC || !matches!(self.g.tys[(u & BASE) as usize], Tk::Param(_)) || self.param_lives(env, u, b, &known) { continue; }
+            return Some(format!("the parameter type `{}` may not live long enough", self.tn(u)));
+        }
+        None
+    }
+    fn param_lives(&mut self, env: &Env, t: Ty, b: u32, known: &impl Fn(u32, u32) -> bool) -> bool {
+        env.types.iter().any(|(u, x)| (*u == t || *u == NONE) && (*x >= BOUND || known(*x, b)))
+            || env.bounds.iter().any(|x| x.tr & BIND == 0 && self.g.trargs(x.tr, &x.args)[0] == t && self.trait_lives(x.tr, 0) != 0)
+    }
+}

@@ -22,7 +22,9 @@ impl Fx<'_> {
     fn inline(&self, sig: u32) -> bool {
         let Some(n) = self.g.syms.find("inline") else { return false };
         let (g, mut q) = (self.g, sig - 1);
-        loop { q -= 1; let t = g.tok(q); match t & 63 { k::SEMI | k::LC | k::RC => return false, k::IDENT if t >> 6 == n => return g.tok(q + 1) & 63 != k::LP || g.name(g.tok(q + 2) >> 6) != "never", _ => {} } }
+        // The first one counts.
+        let mut r = false;
+        loop { q -= 1; let t = g.tok(q); match t & 63 { k::SEMI | k::LC | k::RC => return r, k::IDENT if t >> 6 == n => r = g.tok(q + 1) & 63 != k::LP || g.name(g.tok(q + 2) >> 6) != "never", _ => {} } }
     }
     /// `e` is `*p`, with `p` a raw pointer: only what is done with that place says whether, and what, there is to check.
     #[cold]

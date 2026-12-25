@@ -184,6 +184,8 @@ impl Fx<'_> {
         let g = self.g;
         let p = q;
         let mut q = match g.tok(q) & 63 {
+            // Attributes on an argument that a macro passes on.
+            k::HASH => { let after = self.prom_there(q); return if after > q { self.prom_unary(after) } else { None }; }
             k::MINUS | k::BANG => return self.prom_unary(q + 1).filter(|_| self.number()),
             k::AND | k::ANDAND if g.tok(q + 1) != kw(s::MUT) => { let e = self.prom_unary(q + 1); self.pt = t::NEVER; return e.filter(|_| !self.unsure); }
             _ => self.prom_primary(q)?,

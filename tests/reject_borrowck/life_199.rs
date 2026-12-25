@@ -1,5 +1,7 @@
-// E0310
+// lifetimes
 #![allow(warnings)]
-fn f<T: Copy>(x: T) ->
-impl Copy + 'static { x } //~ ERROR
+pub struct S { v: Vec<u8> }
+impl S {
+fn i(&self, o: &u8) ->
+impl Iterator<Item = &u8> { Some(o).into_iter() } } //~ ERROR
 fn main() {}

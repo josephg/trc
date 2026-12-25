@@ -146,6 +146,17 @@ impl<'g> Fx<'g> {
         if g.lint.wants(l::semicolon_in_expressions_from_non_local_macros) && g.mine(call) { g.lint.note(call, l::semicolon_in_expressions_from_non_local_macros, "trailing semicolon in macro used in expression position".into()); }
         true
     }
+    /// Is what stands from `q` to `after` one of a list: an argument, or in an array or a tuple?
+    fn is_element(&self, q: u32, after: u32) -> bool {
+        let last = |t: u32| matches!(t & 63, k::RP | k::RB);
+        let t = self.g.tok(after);
+        if t != k::COMMA && !last(t) { return false; }
+        match self.g.tok(q - 1) & 63 {
+            k::COMMA | k::LB => true,
+            k::LP => t == k::COMMA || matches!(self.g.tok(q - 2) & 63, k::IDENT | k::GT | k::RP | k::RB) || self.g.tok(q - 2) == kw(s::SELFTY),
+            _ => false,
+        }
+    }
     /// Reads the expansion of the call at the cursor with `f`.
     pub(super) fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
         let q = self.p;
@@ -159,6 +170,7 @@ impl<'g> Fx<'g> {
         if self.rawp == q && !matches!(self.g.tok(after) & 63, k::DOT | k::LB | k::LP) && self.g.tok(after) != odd::QUEST { self.rawp = self.raw_from(s); }
         if self.gone == q { self.gone = s; }
         if self.elem1 == q { self.elem1 = s; }
+        if self.g.tok(s) & 63 == k::NTO || self.g.tok(s) == k::HASH || self.listed != 0 { let on = { self.p = q; self.listed == self.unwrapped() || self.is_element(q, after) }; self.p = s; if on { self.listed = s; } }
         let r = f(self);
         // `;` behind an expression is an error only in this crate: `semicolon_in_expressions_from_macros`.
         if self.p != e && !(what == "expression" && self.far_semi(q, e)) { self.err(format!("the expansion of a macro has more than one {what}")); }
