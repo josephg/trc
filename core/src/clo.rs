@@ -53,6 +53,8 @@ pub struct Scratch { im: Vec<Addr>, lm: Vec<Addr>, nset: Vec<u8>, peek: Vec<bool
 fn blank<T: Clone>(v: &mut Vec<T>, n: usize, x: T) { v.clear(); v.resize(n, x); }
 const INF: u64 = 1 << 40;
 
+/// Is the closure at `tk` that of an `iter!`?
+pub(super) fn of_iter(g: &G, tk: u32) -> bool { g.tok(tk - 2) == k::BANG && g.tok(tk - 3) & 63 == k::MACID && g.name(g.tok(tk - 3) >> 6) == "iter" }
 impl Fx<'_> {
     // ------------------------------------------------------------ callable types
     pub(super) fn clo_of(&self, t: Ty) -> &PClo {
@@ -747,7 +749,7 @@ impl Fx<'_> {
         let flow = g.tok(tk - 1) & 63 == k::RB && self.marked(tk);
         if fixed && !flow { fail(tk, "closures cannot be static"); }
         // In `iter!` it makes a `gen` block as an `async` one makes a future.
-        let iter = g.tok(tk - 2) == k::BANG && g.tok(tk - 3) & 63 == k::MACID && g.name(g.tok(tk - 3) >> 6) == "iter";
+        let iter = of_iter(g, tk);
         let asy = self.eat(kw(s::ASYNC)) || iter;
         let mv = self.eat(kw(s::MOVE));
         let mut yt = NONE;

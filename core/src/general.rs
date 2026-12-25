@@ -30,11 +30,11 @@ impl Maker<'_, '_> {
     /// What the impl for these types asks of their lifetimes, and what it needs itself.
     fn by_impl(&mut self, s: &mut Lives, here: &Sig, a: &Asked, tk: u32, depth: u32) {
         let g = self.g;
-        if depth > DEEP { return; }
+        if depth > DEEP || g.is_auto(a.tr) { return; }
         let types: Vec<Ty> = a.of.iter().map(|x| x.ty).collect();
         let args = if types.len() == 1 { types[0] } else { g.intern_tuple(&types) };
         let found = guard(|| g.select(a.tr, args, 0)).ok().flatten().and_then(|x| Some((x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32)?, x.iargs)));
-        let Some((im, iargs)) = found else { return if a.lifes.len() + a.of.len() > 1 { self.by_ask(s, here, a.tr, &a.lifes, &a.of, tk) } };
+        let Some((im, iargs)) = found else { return if a.lifes.len() + a.of.len() > 1 && !self.known_otherwise(a.of[0].ty, a.tr) { self.by_ask(s, here, a.tr, &a.lifes, &a.of, tk) } };
         let Some(head) = self.fx.known_needs(im) else { return };
         let params = g.tuple_of(iargs).to_vec();
         let mut same = vec![];

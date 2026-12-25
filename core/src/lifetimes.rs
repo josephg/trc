@@ -545,10 +545,28 @@ impl Fx<'_> {
                 _ => {}
             }
         }
+        if self.outlives_any(start) { h.outlives = vec![STATIC]; }
         let c = self.slo.rec.as_mut().unwrap();
         // With several it is not known which hides what.
         if let Some(l) = &c.hides { h.all |= l.all; h.may.extend(&l.may); h.items.extend(&l.items); h.outlives.clear(); }
         c.hides = Some(h);
+    }
+    /// Has it a bound as `for<'a> Tr<'a>`, with a `trait Tr<'a>: 'a`? Then it outlives all.
+    fn outlives_any(&mut self, start: u32) -> bool {
+        let g = self.g;
+        (start..self.p).any(|q| {
+            if g.tok(q) != kw(s::FOR) || g.tok(q + 1) != k::LT || g.tok(q + 2) & 63 != k::LIFE { return false; }
+            let (any, name) = (g.tok(q + 2), g.skip_angles(q + 1));
+            if g.tok(name) & 63 != k::IDENT || g.tok(name + 1) != k::LT || g.tok(name + 2) != any { return false; }
+            let at = std::mem::replace(&mut self.p, name + 1);
+            let of = guard(|| self.tpath(g.tok(name)));
+            self.p = at;
+            let Some(tr) = of.ok().filter(|x| dk(*x) == d::TRAIT) else { return false };
+            let own = g.traits[di(tr)].lt;
+            if own == 0 { return false; }
+            let end = g.skip_angles(own);
+            g.tok(end) == k::COLON && g.tok(end + 1) == g.tok(own + 1)
+        })
     }
     /// Does the path that begins at `q` name a type or trait with lifetimes, and leave these out?
     fn leaves_out(&mut self, q: u32) -> bool {

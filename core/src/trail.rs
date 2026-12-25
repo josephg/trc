@@ -898,6 +898,14 @@ impl Fx<'_> {
         if let Some(e) = self.tl.l.get_mut(end).filter(|e| e.k == ClosureEnd) { (e.node, e.ty) = (n, ty); }
         self.tl.made(n, tk);
     }
+    /// The closure that has just been read, if it is one, is told its type by a cast.
+    pub(super) fn tl_clo_told(&mut self) {
+        if self.tl.l.last().is_none_or(|e| e.k != ClosureEnd) { return; }
+        let mut deep = 0;
+        let begin = self.tl.l.iter().rev().find(|e| { deep += (e.k == ClosureEnd) as i32 - (e.k == Closure) as i32; deep == 0 });
+        let Some(own) = begin.map(|e| e.node) else { return };
+        for a in self.tl.asked.iter_mut().filter(|a| a.0 == own && a.2 == ALONE) { a.2 = 0; }
+    }
     /// The value read last becomes one of type `ty`, which is written at `q` if that names lifetimes.
     pub(super) fn tl_cast(&mut self, ty: Ty, q: u32) {
         self.tl.flush();

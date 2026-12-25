@@ -266,12 +266,11 @@ impl Maker<'_, '_> {
         self.relate(s, &a, &b, CO, tk, Why::Return);
     }
     fn is_opaque(&self, t: Ty) -> bool { t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.opaque(it) || self.g.atys[it as usize].name == s::IMPL) }
-    /// Where the type behind an `impl Trait` has a lifetime that this may not have: each has to outlive one that it may.
-    /// Where the slots of each `impl Trait` in `t` are, from `at` on.
-    fn opaques_in(&self, t: Ty, at: &mut usize, out: &mut Vec<usize>) {
+    /// Where the slots of each `impl Trait` in `t` are, from `at` on, and how many it has with those of its arguments.
+    fn opaques_in(&self, t: Ty, at: &mut usize, out: &mut Vec<(usize, usize)>) {
         if t == NONE { return; }
         let o = self.g.opened(t);
-        if t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.opaque(it)) { out.push(*at); }
+        if t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.opaque(it)) { out.push((*at, self.slots(t) as usize)); }
         *at += o.n as usize;
         for t in o.parts { self.opaques_in(t, at, out); }
     }
@@ -305,9 +304,18 @@ impl Maker<'_, '_> {
             _ => { let y = s.fresh(); s.vague.push(y); for x in all { s.edge(x, y, tk, Why::Boring); } y }
         };
         // Of several it is not known which is where.
-        let item = if let [x] = items[..] { x } else { UNKNOWN };
+        let item = match items[..] {
+            // What says itself how long it lives keeps nothing else alive.
+            [x] if x == all || !sig.hides.as_ref().is_some_and(|h| !h.outlives.is_empty()) => x,
+            _ => UNKNOWN,
+        };
         let mut to = a.l.to_vec();
-        for i in l { (to[i], to[i + 1]) = (all, item); }
+        // So nothing in the types that it captures is kept alive either.
+        let forever = all == STATIC && sig.hides.as_ref().is_some_and(|h| !h.outlives.is_empty());
+        for (i, n) in l {
+            (to[i], to[i + 1]) = (all, item);
+            if forever { to[i + 2..i + n].fill(UNKNOWN); }
+        }
         a.l = to.into();
     }
     /// The associated type `it` of an `impl Trait`.
@@ -528,6 +536,8 @@ impl Maker<'_, '_> {
     /// The impl of `tr` for `args`, and what its parameters are.
     fn chosen(&mut self, tr: u32, args: Ty) -> Option<(u32, Vec<Ty>)> {
         let g = self.g;
+        // These have no impl to choose, and `select` would keep it as the answer for all that there is none.
+        if g.is_auto(tr) { return None; }
         if let Some(x) = guard(|| g.select(tr, args, 0)).ok()? { return x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32).map(|i| (i, g.tuple_of(x.iargs).to_vec())); }
         // What an `impl Trait` gives is known only here.
         if !super::dropck::opaque_in(g, args) { return None; }
@@ -974,7 +984,7 @@ impl Maker<'_, '_> {
         depth > 20 || self.g.bounds.slice(x.b0 as usize, x.ns as usize).iter().any(|b| b.tr & BIND == 0 && (b.tr == tr || self.asks_for(b.tr, tr, depth + 1)))
     }
     /// May the parameter `who` have the trait by something else than the bounds on it: an impl for all types, or a trait that asks for it?
-    fn known_otherwise(&mut self, who: Ty, tr: u32) -> bool {
+    pub(super) fn known_otherwise(&mut self, who: Ty, tr: u32) -> bool {
         let g = self.g;
         for i in 0..self.fx.env.len() {
             let b = self.fx.env[i];
@@ -1260,14 +1270,16 @@ impl Maker<'_, '_> {
         self.held(s, c.ret);
         // What it captures from outside of the one around it goes on from there.
         let own = |me: &Self, n: u32| me.nodes[me.nodes[n as usize].root as usize].own;
-        let passed: Vec<_> = c.lent.iter().map(|x| (x.0, c.all, x.2)).collect();
+        let mut passed: Vec<(u32, u32, u32)> = vec![];
+        for x in &c.lent { if !passed.iter().any(|y| y.0 == x.0) { passed.push((x.0, c.all, x.2)); } }
         for o in s.open.iter_mut() { o.lent.extend(passed.iter().filter(|x| own(self, x.0) < o.own)); }
         if ty != NONE { s.clos.insert(ty, Rc::new(c)); }
     }
     /// What a closure has captured by value or to change it is there for the time of a call.
     fn during_call(&mut self, s: &mut Lives, c: &Inner, ty: Ty) {
         // One that is asked for as `FnOnce` gives away what it holds.
-        if c.lent.is_empty() || ty == NONE || self.fx.tl.once.contains(&c.own) { return; }
+        // That of an `iter!` may lend its block what it holds.
+        if c.lent.is_empty() || ty == NONE || self.fx.tl.once.contains(&c.own) || crate::fx::clo::of_iter(self.g, c.tk) { return; }
         let Tk::Closure(id, _) = self.g.tys[ty as usize] else { return };
         let kind = self.g.clos.at(id as usize).kind;
         if !(2..=3).contains(&kind) { return; }
@@ -1356,7 +1368,9 @@ impl Maker<'_, '_> {
             if r >= BOUND { continue; }
             let by = s.reach(r);
             let asked = |b: u32| b == r || by[b as usize] != NONE;
-            let bad = (0..sig.n).any(|b| asked(b) && !self.lives(sig, &known, t, b));
+            // One that it is known to outlive may have to outlive the other here, which is an error of its own.
+            let through = |me: &mut Self, b: u32| (1..sig.n).any(|c| me.lives(sig, &known, t, c) && s.reach(c)[b as usize] != NONE);
+            let bad = (0..sig.n).any(|b| asked(b) && !self.lives(sig, &known, t, b) && !through(self, b));
             let kind = if matches!(self.g.tys[(t & BASE) as usize], Tk::Param(_)) { "parameter" } else { "associated" };
             if bad { l.push((tk, format!("the {kind} type `{}` may not live long enough", self.fx.tn(t)))); }
         }

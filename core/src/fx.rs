@@ -3805,6 +3805,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn cast_said(&mut self, e: E, to: Ty, q: u32) -> E {
         let named = self.tl_named(q);
+        if self.tl_on { self.tl_clo_told(); }
         let r = if to >= t::NPRIM && e.ty() & LOCAL != 0 { self.cast_open(e, to) } else { self.cast(e, to) };
         self.tl_cast(to, named);
         r
