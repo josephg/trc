@@ -102,15 +102,9 @@ impl<A: Tuple, F: ?Sized + FnMut<A, Output: Future>> AsyncFnMut<A> for F {}
 impl<A: Tuple, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
 """
 RULES = [
-    ('files with documentation', r'\binclude!\(~+\);', ''),
-    ('vectors of f16: their modules', r'\bmod\s+(?=(?:avx512fp16|avxneconvert)\s*;)|\buse self::(?=(?:avx512fp16|avxneconvert)::)', whole),
-    ('what drops a box and what is in it', r'\bunsafe impl<#\[may_dangle\] T: \?Sized, A: Allocator> Drop for Box<T, A>', lambda m, f: '#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } ' + m[0]),
     ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'(?s)\A.*\Z', lambda m, f: ASYNC if f.path.endswith('/core/src/ops/async_function.rs') else None),
     ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'\bimpl<[^{;]*>\s+(?=AsyncFn(?:Once|Mut)?<\w+>\s+for\s+(?:Box|SyncView)<)', lambda m, f: (m.start(), f.pair[f.mask.index('{', m.end())] + 1, '')),
-    ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
-# On wasm `core::arch` is there without atomics.
-wasm = any('wasm' in x for x in more)
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):
@@ -131,11 +125,6 @@ for d, _, l in [x for c in [crate] + ['backtrace'] * (crate == 'std') for x in o
 # `core::arch`, when a caller leaves the rule for it out: what has numbers of 16 or 128 bits goes at once.
 if crate == 'core':
     RULES = [('f16, f128 in core_arch', r'\b(?!\w*(?:extract|insert|perm2|permute2|broadcast)f128)\w*(?:float16|f16|f128)\w*|\b(?:mod|use self::)\s*(?:avx512fp16|avxneconvert)\b', lambda m, f: whole(m, f) if f.item(m.start()) else None)]
-    if wasm:
-        there = lambda m, f: whole(m, f) if f.path.endswith('/wasm32/mod.rs') else None
-        RULES += [('atomics on wasm', r'\b(?:mod|use self::)\s*atomic\b', there),
-                  ('the memory of wasm', r'\bunsafe extern ~+ \{[^}]*\}', lambda m, f: 'unsafe extern "C" { #[link_name = "__memory_grow"] fn llvm_memory_grow(pages: usize) -> usize; #[link_name = "__memory_size"] fn llvm_memory_size() -> usize; }' if f.path.endswith('/wasm32/memory.rs') else None),
-                  ('the memory of wasm', r'(?<=llvm_memory_grow\()MEM, |(?<=llvm_memory_size\()MEM(?=\))', '')]
     for d, _, l in os.walk(f'{src}/stdarch/crates/core_arch/src'):
         for n in l:
             if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
@@ -145,13 +134,18 @@ if crate == 'core':
     for d, _, l in os.walk(f'{src}/portable-simd/crates/core_simd/src'):
         for n in l:
             if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
-if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 # What the compiler has no instructions for is not found at run time either: programs then go the way for processors without it, instead of to a panic.
 NO_CODE = """avx512f avx512dq avx512ifma avx512pf avx512er avx512cd avx512bw avx512vl avx512vbmi avx512vbmi2 avx512vnni avx512bitalg avx512vpopcntdq avx512vp2intersect
     avx512fp16 avx512bf16 avx10_1 avxvnni avxifma avxvnniint8 avxneconvert avxvnniint16 sha512 sm3 sm4 kl widekl""".split()
 if crate == 'std':
     f = file(f'{src}/std_detect/src/detect/os/x86.rs'); present = 'let present = bit::test(r as usize, rb)'; assert present in f.text
     f.text = f.text.replace(present, f"{present} && !matches!(f, {' | '.join('Feature::' + x for x in NO_CODE)})"); f.look(); f.save()
+BOX = """
+#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); }
+impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } }
+"""
+# What drops a box and what is in it.
+if crate == 'alloc': f = file(f'{src}/alloc/src/boxed.rs'); f.text += BOX; f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
 flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core', '--library', *more] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
 def ask(emit=False):

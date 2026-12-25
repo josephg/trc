@@ -87,7 +87,7 @@ echo '#[link(name = "bk", kind = "static")] extern "C" { fn plain(n: i32) -> i32
 $D bm.rs --extern bl=libbl.rlib -L native=$T -o bm; ok "a fn that no C asks for, $far" "$(./bm)" 8; done
 echo '#[link(name = "bk", kind = "static")] extern "C" { fn plain(n: i32) -> i32; fn asks(n: i32) -> i32; } extern crate bl; fn main() { println!("{}", unsafe { plain(asks(-7)) }); }' > bm.rs
 $D bm.rs --extern bl=libbl.rlib -L native=$T -o bm; ok "a fn that C asks for" "$(./bm)" 24
-# Thread-local variables of a static library, also of another file of it, with and without -fPIC, and one that has to lie on 16 bytes.
+# Thread-local variables of a static library, also of another file of it, with and without -fPIC, and one that has to lie on 16 bytes; beside those of the program, one of which has to on 64.
 cat > t1.c <<'C'
 __thread int a = 5; static __thread long z; static __thread char big[64] __attribute__((aligned(16))); extern __thread long far;
 int bump(void) { z += 2; big[3]++; far++; return a++ + z * 10 + big[3] * 100 + far * 1000; }
@@ -95,12 +95,16 @@ int lies(void) { return ((unsigned long)big & 15) == 0; }
 C
 echo '__thread long far = 6; __thread short last = 3; int *of(int n) { static __thread int l[9]; l[n] += last++; return l + n; }' > t2.c
 echo '#[link(name = "tl", kind = "static")] extern "C" { fn bump() -> i32; fn lies() -> i32; fn of(n: i32) -> *mut i32; } fn all() -> (i32, i32, i32, i32) { unsafe { of(2); (bump(), bump(), lies(), *of(2)) } }
-fn main() { for _ in 0..2 { println!("{:?}", all()); println!("{:?}", std::thread::spawn(all).join().unwrap()); } }' > t.rs
+#[repr(align(64))] struct Wide(std::cell::Cell<u32>); static FAR: u32 = 40; thread_local! { static WIDE: Wide = const { Wide(std::cell::Cell::new(3)) }; static AT: std::cell::Cell<&u32> = const { std::cell::Cell::new(&FAR) }; static NONE: std::cell::Cell<[u64; 9]> = const { std::cell::Cell::new([0; 9]) }; }
+fn own() -> (u32, u32, u64, bool) { WIDE.with(|w| { w.0.set(w.0.get() + 1); let mut l = NONE.get(); l[8] += 2; NONE.set(l); (w.0.get(), *AT.get(), l[8], &raw const *w as usize % if cfg!(target_os = "macos") { 16 } else { 64 } == 0) }) }
+fn main() { for _ in 0..2 { println!("{:?}", all()); println!("{:?}", std::thread::spawn(all).join().unwrap()); println!("{:?} {:?}", own(), std::thread::spawn(own).join().unwrap()); } }' > t.rs
 for f in "-O0 -fPIC" "-O2 -fPIC" "-O1 -fPIE"; do cc $f -c t1.c t2.c && rm -f libtl.a && ar rcs libtl.a t1.o t2.o 2> /dev/null || { echo "BAD link: cc"; bad=1; }
 for o in "" "-O"; do $D t.rs $o -L native=$T -o t; ok "thread-local $f $o" "$(./t)" "(7125, 8246, 1, 7)
 (7125, 8246, 1, 7)
+(4, 40, 2, true) (4, 40, 2, true)
 (9367, 10488, 1, 18)
-(7125, 8246, 1, 7)"; done; done
+(7125, 8246, 1, 7)
+(5, 40, 4, true) (4, 40, 2, true)"; done; done
 grep -v 'fn main' s.rs > sl.rs; echo 'pub fn go() -> i32 { unsafe { work(2) } }' >> sl.rs; echo 'extern crate sl; fn main() { assert!(sl::go() == 5344); }' > sm.rs
 $D sl.rs --crate-type lib -o libsl.rlib 2> /dev/null; ok "a library without its static one" $? 1
 $D sl.rs --crate-type lib -L $T -o libsl.rlib && $D sm.rs --extern sl=libsl.rlib -L $T -o sm && ./sm; ok "static, of a library" $? 0

@@ -88,18 +88,8 @@ impl Varg for f64 { const FLOAT: bool = true; }
     }
 }
 #[cfg(not(target_family = "wasm"))] #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
-#[cfg(not(target_family = "wasm"))] #[inline] unsafe fn back(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
-/// 16 at a time.
-#[cfg(target_family = "wasm")] #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) {
-    let mut i = 0;
-    while i + 16 <= n { let p = offset(d, i) as *mut [u64; 2]; let v = read_via_copy(offset(s, i) as *const [u64; 2]); *p = v; i += 16; }
-    while i < n { *offset(d, i) = *offset(s, i); i += 1; }
-}
-#[cfg(target_family = "wasm")] unsafe fn back(s: *const u8, d: *mut u8, n: usize) {
-    let mut i = n;
-    while i >= 16 { i -= 16; let v = read_via_copy(offset(s, i) as *const [u64; 2]); *(offset(d, i) as *mut [u64; 2]) = v; }
-    while i > 0 { i -= 1; *offset(d, i) = *offset(s, i); }
-}
+#[cfg(target_family = "wasm")] mod bytes { unsafe extern "C" { pub fn __memory_copy(d: *mut u8, s: *const u8, n: usize); pub fn __memory_fill(d: *mut u8, v: i32, n: usize); } }
+#[cfg(target_family = "wasm")] #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) { bytes::__memory_copy(d, s, n); }
 #[rustc_intrinsic] pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
     // Mostly it is one value.
     if !in_const() { if count == 1 { *(dst as *mut MU<T>) = read_via_copy(src as *const MU<T>); } else { ahead(src as *const u8, dst as *mut u8, count * size_of::<T>()); } return; }
@@ -112,21 +102,27 @@ impl Varg for f64 { const FLOAT: bool = true; }
     let mut i = 0; while i < count { *(dst.wrapping_add(i) as *mut MU<T>) = read_via_copy(src.wrapping_add(i) as *const MU<T>); i += 1; }
 }
 #[rustc_intrinsic] pub const unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
-    if !in_const() { if count == 1 { *(dst as *mut MU<T>) = read_via_copy(src as *const MU<T>); return; } let n = count * size_of::<T>(); return if (dst as usize).wrapping_sub(src as usize) >= n { ahead(src as *const u8, dst as *mut u8, n) } else { back(src as *const u8, dst as *mut u8, n) }; }
+    if !in_const() { if count == 1 { *(dst as *mut MU<T>) = read_via_copy(src as *const MU<T>); return; } return ahead(src as *const u8, dst as *mut u8, count * size_of::<T>()); }
     if (dst as *const T) < src { let mut i = 0; while i < count { *(dst.wrapping_add(i) as *mut MU<T>) = read_via_copy(src.wrapping_add(i) as *const MU<T>); i += 1; } return; }
     let mut i = count; while i > 0 { i -= 1; *(dst.wrapping_add(i) as *mut MU<T>) = read_via_copy(src.wrapping_add(i) as *const MU<T>); }
 }
 #[rustc_intrinsic] pub const unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) {
     let (d, n) = (dst as *mut u8, count * size_of::<T>());
     #[cfg(not(target_family = "wasm"))] if !in_const() { bytes::memset(d, val as i32, n); return; }
+    #[cfg(target_family = "wasm")] if !in_const() { bytes::__memory_fill(d, val as i32, n); return; }
     let mut i = 0;
-    #[cfg(target_family = "wasm")] if !in_const() { let v = val as u64 * 0x0101_0101_0101_0101; while i + 16 <= n { *(d.wrapping_add(i) as *mut [u64; 2]) = [v, v]; i += 16; } }
     while i < n { *d.wrapping_add(i) = val; i += 1; }
 }
 #[rustc_intrinsic] pub const unsafe fn compare_bytes(left: *const u8, right: *const u8, bytes: usize) -> i32 {
     #[cfg(not(target_family = "wasm"))] if !in_const() { return bytes::memcmp(left, right, bytes); }
+    #[cfg(target_family = "wasm")] if !in_const() { return compare(left, right, bytes); }
     let mut i = 0;
-    #[cfg(target_family = "wasm")] if !in_const() { while i + 8 <= bytes && read_via_copy(left.wrapping_add(i) as *const u64) == read_via_copy(right.wrapping_add(i) as *const u64) { i += 8; } }
+    while i < bytes { let (x, y) = (*left.wrapping_add(i), *right.wrapping_add(i)); if x != y { return x as i32 - y as i32; } i += 1; }
+    0
+}
+#[cfg(target_family = "wasm")] #[inline(never)] unsafe fn compare(left: *const u8, right: *const u8, bytes: usize) -> i32 {
+    let mut i = 0;
+    while i + 8 <= bytes && read_via_copy(left.wrapping_add(i) as *const u64) == read_via_copy(right.wrapping_add(i) as *const u64) { i += 8; }
     while i < bytes { let (x, y) = (*left.wrapping_add(i), *right.wrapping_add(i)); if x != y { return x as i32 - y as i32; } i += 1; }
     0
 }
@@ -197,60 +193,30 @@ fn no_offset<T: crate::marker::PointeeSized>() {
     crate::panicking::panic_nounwind_fmt(format_args!("attempted to compute the size or alignment of extern type `{}`", type_name::<T>().split_once("::").map_or("", |x| x.1)), false)
 }
 
-/// Where this thread has its copy of the `#[thread_local]` static at `from`, made when it asks first. The copies are in a list behind one key of pthread.
-#[cfg(not(target_family = "wasm"))]
-fn thread_copy(from: usize, size: usize, align: usize) -> usize {
-    use crate::sync::atomic::AtomicUsize;
-    #[cfg(target_vendor = "apple")] type Key = usize;
-    #[cfg(not(target_vendor = "apple"))] type Key = u32;
-    unsafe extern "C" {
-        fn pthread_key_create(k: *mut Key, f: Option<unsafe extern "C" fn(*mut Copy)>) -> i32; fn pthread_key_delete(k: Key) -> i32;
-        fn pthread_getspecific(k: Key) -> *mut Copy; fn pthread_setspecific(k: Key, v: *mut Copy) -> i32;
-        fn posix_memalign(p: *mut *mut u8, align: usize, size: usize) -> i32; fn free(p: *mut Copy);
-    }
-    struct Copy { next: *mut Copy, of: usize }
-    unsafe extern "C" fn forget(mut p: *mut Copy) { unsafe { while !p.is_null() { let next = (*p).next; free(p); p = next; } } }
-    /// The key, + 1.
-    static KEY: AtomicUsize = AtomicUsize::new(0);
-    unsafe {
-        let mut key = KEY.load(Acquire);
-        if key == 0 {
-            let mut k: Key = 0;
-            if pthread_key_create(&mut k, Some(forget)) != 0 { stop(); }
-            key = match KEY.compare_exchange(0, k as usize + 1, Release, Acquire) { Ok(_) => k as usize + 1, Err(x) => { pthread_key_delete(k); x } };
-        }
-        let key = (key - 1) as Key;
-        let head = if align > 16 { align } else { 16 };
-        let all = pthread_getspecific(key);
-        let mut p = all;
-        while !p.is_null() { if (*p).of == from { return p as usize + head; } p = (*p).next; }
-        let mut new = ptr::null_mut();
-        if posix_memalign(&mut new, head, head + size) != 0 { stop(); }
-        let p = new as *mut Copy;
-        p.write(Copy { next: all, of: from });
-        ptr::copy_nonoverlapping(from as *const u8, new.add(head), size);
-        if pthread_setspecific(key, p) != 0 { stop(); }
-        new as usize + head
-    }
-}
-
 // Places.
 /// Those that `caller_location` was asked for, by a hash of where they are. When there is no more room it says nothing about others.
-const PLACES: usize = 4096;
-static mut KNOWN: [MU<Location<'static>>; PLACES] = [const { MU::uninit() }; PLACES];
+#[cfg(not(target_family = "wasm"))] const PLACES: usize = 4096;
+#[cfg(not(target_family = "wasm"))] static mut KNOWN: [MU<Location<'static>>; PLACES] = [const { MU::uninit() }; PLACES];
 /// 1: being written, 2: done.
-static STATE: [AtomicU32; PLACES] = [const { AtomicU32::new(0) }; PLACES];
+#[cfg(not(target_family = "wasm"))] static STATE: [AtomicU32; PLACES] = [const { AtomicU32::new(0) }; PLACES];
 /// As `rt_report` writes it.
 #[repr(C)] #[derive(Copy, Clone)] struct Place { file: &'static str, line: u32, col: u32 }
 /// The place of the caller of the fn that calls this, which is `track_caller`; without `out` the beginning of the message of a panic there is printed.
-unsafe fn locate(out: *mut Place) {}
+#[cfg(not(target_family = "wasm"))] unsafe fn locate(out: *mut Place) {}
 /// Its body is only for callers that are `track_caller`.
-#[track_caller] pub fn caller_location() -> &'static Location<'static> {
+#[cfg(not(target_family = "wasm"))] #[track_caller] pub fn caller_location() -> &'static Location<'static> {
     let mut l = Place { file: "<unknown>", line: 0, col: 0 };
     unsafe { locate(&mut l); }
     known(l)
 }
-fn known(l: Place) -> &'static Location<'static> {
+/// On wasm there is data for each, and `at` is where that is.
+#[cfg(target_family = "wasm")] unsafe fn locate(at: *mut *const Place) {}
+#[cfg(target_family = "wasm")] #[track_caller] pub fn caller_location() -> &'static Location<'static> {
+    static NONE: Place = Place { file: "<unknown>", line: 0, col: 0 };
+    let mut at = &raw const NONE;
+    unsafe { locate(&mut at); &*(at as *const Location<'static>) }
+}
+#[cfg(not(target_family = "wasm"))] fn known(l: Place) -> &'static Location<'static> {
     let mut i = l.file.as_ptr() as usize ^ l.line as usize * 31 ^ l.col as usize * 1999;
     for _ in 0..PLACES {
         i = (i + 1) % PLACES;
@@ -330,7 +296,7 @@ fn known(l: Place) -> &'static Location<'static> {
     #[unsafe(no_mangle)] unsafe extern "C" fn __derust_said(at: *const Place, p: *const u8, n: usize, how: i32) -> ! {
         unsafe {
             if p.is_null() { panic_impl(&PanicInfo::new(&Arguments::from_str("explicit panic"), Location::caller(), true, false)) }
-            let (at, s) = (known(*at), conv::<Fat<*const u8, usize>, &'static str>(Fat { d: p, m: n }));
+            let (at, s) = (&*(at as *const Location<'static>), conv::<Fat<*const u8, usize>, &'static str>(Fat { d: p, m: n }));
             if how & 1 != 0 { panic_impl(&PanicInfo::new(&Arguments::from_str(s), at, how & 2 == 0, false)) }
             panic_impl(&PanicInfo::new(&crate::format_args!("{}", s), at, how & 2 == 0, false))
         }

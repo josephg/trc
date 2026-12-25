@@ -3,6 +3,15 @@
 //! works out from the finished IR what is left at each `DROP`: all, nothing, or what a flag says. See docs/design/drop.md.
 //! In a crate without an impl of `Drop` (`Fx::dr`), nothing of this ever happens.
 use super::*;
+fn root_of(b: &Body, mut q: u32) -> u32 { while b.paths[q as usize].par != NONE { q = b.paths[q as usize].par; } q }
+/// Which paths can a flag speak for: those of values that are moved somewhere and of which no pattern finds out what parts they have.
+fn by_flag(b: &Body) -> Vec<bool> {
+    let (mut moved, mut known) = (vec![false; b.paths.len()], vec![true; b.paths.len()]);
+    for x in &b.insts { match x.op { op::MOVEP => moved[root_of(b, x.a) as usize] = true, op::VARP => known[root_of(b, x.a) as usize] = false, _ => {} } }
+    (0..b.paths.len() as u32).map(|q| { let r = root_of(b, q) as usize; moved[r] && known[r] }).collect()
+}
+/// With no more paths than this, `elab` never lets flags speak for what is there.
+const FEW: usize = 32;
 /// `Sch::lim`, from the end of a `super let` until `super_let` goes on: a temporary that belongs to the statement around.
 const AROUND: u32 = u32::MAX - 1;
 
@@ -21,6 +30,13 @@ pub enum Own {
 /// of the last expression of a block, which began at that height: a jump drops it before what is below, after what is above. `cond`: such a one that may not come to be.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Sch { ty: Ty, p: Ref, off: u32, path: u32, lim: u32, tail: u32, own: Own, cond: bool, out: u32 /* label + 1 in `cx` of the outermost labelled block around, if it is a temporary of the statement around that */ }
+impl Sch {
+    pub(super) fn own(&self) -> Own { self.own }
+    pub(super) fn ty(&self) -> Ty { self.ty }
+    pub(super) fn node(&self) -> Node { Node { ty: self.ty, p: self.p, off: self.off, x: 0, b: self.path, up: 0 } }
+    /// By this it is dropped, the highest first.
+    fn rank(&self, i: usize) -> u32 { if self.lim != u32::MAX { 2 * self.lim } else if self.tail != u32::MAX { 2 * self.tail + 1 } else { 2 * i as u32 + 2 } }
+}
 /// What is due. The first `same` are as `note_due` last saw them: whatever changes one says so here.
 #[derive(Default)]
 struct Stack { l: Vec<Sch>, same: usize }
@@ -45,6 +61,21 @@ impl Stack {
     fn put(&mut self, l: Vec<Sch>) -> Vec<Sch> {
         self.same = self.l.iter().zip(&l).take(self.same).take_while(|(a, b)| a == b).count();
         std::mem::replace(&mut self.l, l)
+    }
+}
+/// The nodes of what is due, the lowest first, each with its number; it goes on with the one before it. Behind the first `n` are those of the time before, as
+/// long as they are on top of these: a way out takes all away, and what comes after it has them again.
+#[derive(Default)]
+struct Chain { l: Vec<(Node, u32)>, n: usize }
+impl Chain {
+    fn top(&self) -> u32 { if self.n == 0 { NONE } else { self.l[self.n - 1].1 } }
+    /// The first `base` stay, `ns` are those above. The number of the highest.
+    fn set(&mut self, nodes: &mut Vec<Node>, base: usize, ns: &[Node]) -> u32 {
+        let same = self.l[base..].iter().zip(ns).take_while(|(a, b)| Node { up: 0, ..a.0 } == **b).count();
+        if same < ns.len() { self.l.truncate(base + same); }
+        for n in &ns[same..] { let up = self.l.last().map_or(NONE, |x| x.1); nodes.push(Node { up, ..*n }); self.l.push((*n, nodes.len() as u32 - 1)); }
+        self.n = base + ns.len();
+        self.top()
     }
 }
 /// A binding by value of a pattern not known to match yet: moves path `src` to `p`. `sel`: only if each of these locals has the
@@ -84,7 +115,7 @@ pub struct Drops {
     pub tail: u32,
     /// The nodes of what was due last, the lowest first; what else is due in the next call, on top.
     /// `low`: what a pattern has bound goes below what is due from this height on.
-    chain: Vec<(Node, u32)>, low: usize, /** The variable of a `let`, whose temporaries are being dropped. */ newest: Option<Node>, /** For `note_due`. */ bufs: (Vec<(u32, u32)>, Vec<Node>), pub more: Vec<Node>,
+    chain: Chain, low: usize, /** The variable of a `let`, whose temporaries are being dropped. */ newest: Option<Node>, /** For `note_due`. */ bufs: (Vec<(u32, u32)>, Vec<Node>), pub more: Vec<Node>,
     /// `sch` when `chain` was made; how many of `chain` and `keep` there are up to each of its entries, if they are in that order; was nothing else due then?
     /// The last instruction that `note_due` saw; has a path changed since?
     seen: Vec<Sch>, tops: Vec<(u32, u32)>, /** The locals that say where what is in `chain` is: a panic reads them. */ keep: Vec<u32>, plain: bool, noted: u32, moved: bool,
@@ -118,7 +149,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn y24(&self, q: u32) -> bool { if q < crate::load::X0 { self.d.y24 } else { self.g.edition_of(q) >= "2024" } }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.truncate(0); d.seen.clear(); d.tops.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.wide.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.truncate(0); d.seen.clear(); d.tops.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.wide.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.l.clear(); d.chain.n = 0; d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
     pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr, self.unw) = (true, true, self.g.unwinds); self.reset_drops(); } }
     /// May a value of this type need drop?
@@ -278,7 +309,7 @@ impl Fx<'_> {
         if plain && self.d.plain && equal {
             // The same, and it is not another way that leads here: what `last` has found counts on.
             for k in 0..self.d.keep.len() { let l = self.d.keep[k]; self.stays(l); }
-            if moved || self.block_start > last { let top = self.d.chain.last().map_or(NONE, |x| x.1); self.due_at(i, top); }
+            if moved || self.block_start > last { let top = self.d.chain.top(); self.due_at(i, top); }
             return;
         }
         self.d.plain = plain;
@@ -322,7 +353,7 @@ impl Fx<'_> {
         }
         for t in &mut tops[t..] { t.1 = keep.len() as u32; }
         (self.d.keep, self.d.tops) = (keep, tops);
-        let top = Self::nodes(&mut self.b.nodes, &mut self.d.chain, base, &ns);
+        let top = self.d.chain.set(&mut self.b.nodes, base, &ns);
         self.due_at(i, top);
         self.d.bufs = (l, ns);
     }
@@ -330,14 +361,6 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn again_due(&mut self) { self.d.plain = false; self.d.tops.clear(); }
     fn due_at(&mut self, i: u32, top: u32) { if top != NONE || self.b.due.last().is_some_and(|d| d.1 != NONE) || !self.b.paths.is_empty() && !self.b.due.is_empty() { self.b.due.push((i, top)); } }
-    /// The node for `ns`, the lowest first, where `last` are those of the one made before.
-    /// The first `base` of `last` stay, `ns` are those above.
-    fn nodes(nodes: &mut Vec<Node>, last: &mut Vec<(Node, u32)>, base: usize, ns: &[Node]) -> u32 {
-        let same = last[base..].iter().zip(ns).take_while(|(a, b)| Node { up: 0, ..a.0 } == **b).count();
-        last.truncate(base + same);
-        for n in &ns[same..] { let up = last.last().map_or(NONE, |x| x.1); nodes.push(Node { up, ..*n }); last.push((*n, nodes.len() as u32 - 1)); }
-        last.last().map_or(NONE, |x| x.1)
-    }
     /// Takes entry `i` out before its drop, if somebody asks for what is due then. Puts nothing back: see `restore`. In the middle something stays for it, so that the others keep their places.
     fn popped(&mut self, i: usize) {
         if self.g.lines { self.drop_line(i); }
@@ -379,6 +402,16 @@ impl Fx<'_> {
     pub(super) fn under(&mut self, m: usize, n: usize) { self.d.sch.from(m).rotate_left(n - m); }
     /// The values due between these heights are dropped here, on one way of several.
     pub(super) fn drop_run(&mut self, m: usize, n: usize) { let old = self.unw.then(|| self.d.sch.to_vec()); for i in (m..n).rev() { let s = self.d.sch[i]; self.popped(i); self.drop_due(s); } if let Some(l) = old { self.d.sch.put(l); } }
+    /// Is nothing due but what is on the stack?
+    pub(super) fn quiet_due(&self) -> bool { self.d.pend.is_empty() && self.d.newest.is_none() && self.d.more.is_empty() && self.d.low == usize::MAX }
+    /// All that is due, the last one to be dropped first.
+    pub(super) fn in_order(&self) -> Vec<Sch> {
+        let mut l: Vec<(u32, usize)> = self.d.sch.iter().enumerate().map(|(i, s)| (s.rank(i), i)).collect();
+        if !l.is_sorted() { l.sort_unstable(); }
+        l.into_iter().map(|(_, i)| self.d.sch[i]).collect()
+    }
+    /// One drop of the common chain.
+    pub(super) fn drop_far(&mut self, s: Sch) { self.drop_due(s); if let Some(l) = self.findable(s.p) { self.stays(l); } }
     /// A jump out of all scopes since the stack was `m` high.
     #[inline]
     pub(super) fn exit_to(&mut self, m: usize) { if self.due() > m { self.exit_far(m, 0); } }
@@ -390,10 +423,13 @@ impl Fx<'_> {
     #[inline(never)]
     fn exit_far(&mut self, m: usize, to: u32) {
         if self.dead && !self.ghost { return; }
-        let mut l: Vec<(u32, usize)> = (m..self.due()).filter(|&i| { let s = &self.d.sch[i]; s.lim > m as u32 && s.out.wrapping_sub(1) >= to }).map(|i| { let x = self.d.sch[i]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i as u32 + 2 }, i) }).collect();
+        let mut l: Vec<(u32, usize)> = (m..self.due()).filter(|&i| { let s = &self.d.sch[i]; s.lim > m as u32 && s.out.wrapping_sub(1) >= to }).map(|i| (self.d.sch[i].rank(i), i)).collect();
         l.sort_unstable();
         let old = self.unw.then(|| self.d.sch.to_vec());
-        for (_, i) in l.into_iter().rev() { let s = self.d.sch[i]; self.popped(i); self.drop_due(s); }
+        // Another one may go on at any drop of the second or a later one, see `tails.rs`.
+        let (start, room) = (self.pos(), !self.dead && !self.b.outs.is_empty());
+        for (_, i) in l.into_iter().rev() { let s = self.d.sch[i]; self.popped(i); if room { self.raw(op::NOP, 0, 0, 0, 0); } self.drop_due(s); }
+        if !self.dead && self.pos() > start { let end = self.pos(); self.b.outs.push(Out { start, end }); }
         if let Some(l) = old { self.d.sch.put(l); }
     }
     /// Forgets what is due since then: all ways on have dropped it.
@@ -786,21 +822,26 @@ impl Fx<'_> {
         for n in &b.nodes { up(&mut own, n.b); }
         let idle: Vec<bool> = (0..np).map(|q| if elem[q] { !used[q] } else { !own[q] }).collect();
         let w = np.div_ceil(64);
+        // With many paths, flags may have to speak for what is there (`budget`); then the state also tells of which paths the flag says nothing.
+        let much = np > FEW && self.coro.out == NONE;
+        let sw = if much { 3 * w } else { 2 * w };
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
         for q in (0..np).rev() { let p = b.paths[q].par; if p != NONE && !solid[p as usize] && !idle[q] { next[q] = first[p as usize]; first[p as usize] = q as u32; } }
         // The state: bit sets of paths that may be there and that may be gone.
         let set = |s: &mut [u64], q: u32, on: bool| { let m = 1u64 << (q & 63); if on { s[q as usize / 64] |= m; } else { s[q as usize / 64] &= !m; } };
         let has = |s: &[u64], q: u32| s[q as usize / 64] >> (q & 63) & 1 != 0;
+        // `q` is there from now on, or gone; `told`: do the flags know? Only `INITP` and `MOVEP` tell them.
+        let put = |s: &mut [u64], q: u32, on: bool, told: bool| { set(s, q, on); set(&mut s[w..], q, !on); if much { set(&mut s[2 * w..], q, !told); } };
         let mut todo = vec![];
         let mut below = |q: u32, f: &mut dyn FnMut(u32)| { todo.push(q); while let Some(q) = todo.pop() { f(q); let mut c = first[q as usize]; while c != NONE { todo.push(c); c = next[c as usize]; } } };
-        let mut entry = vec![0u64; 2 * w];
-        for q in 0..np as u32 { let x = b.paths[q as usize]; let on = if x.par == NONE { x.fld == LIVE_IN } else { has(&entry, x.par) }; set(&mut entry[..w], q, on); set(&mut entry[w..], q, !on); }
+        let mut entry = vec![0u64; sw];
+        for q in 0..np as u32 { let x = b.paths[q as usize]; let on = if x.par == NONE { x.fld == LIVE_IN } else { has(&entry, x.par) }; let told = much && matches!(b.paths[root_of(b, q) as usize].fld, LIVE_IN | COND); put(&mut entry, q, on, told); }
         let mut nd = 0;
         let evs: Vec<u32> = (0..b.insts.len() as u32).filter(|&i| { while b.due.get(nd).is_some_and(|d| d.0 < i) { nd += 1; } b.due.get(nd).is_some_and(|d| d.0 == i) || matches!(b.insts[i as usize].op, op::LABEL | op::JMP | op::BRT | op::BRF | op::YIELD | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP) || strict && b.insts[i as usize].op == op::NOP }).collect();
-        let (mut nodes, mut due, mut chain, mut sets): (Vec<Node>, Vec<(u32, u32)>, _, std::collections::HashMap<Vec<(u32, u32)>, u32>) = (vec![], vec![], vec![], Default::default());
+        let (mut nodes, mut due, mut chain, mut sets): (Vec<Node>, Vec<(u32, u32)>, Chain, std::collections::HashMap<Vec<(u32, u32)>, u32>) = Default::default();
         let label = |b: &Body, mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l as usize };
-        let mut at = vec![0u64; 2 * w * b.labels.len()];
+        let mut at = vec![0u64; sw * b.labels.len()];
         let mut reached = vec![false; b.labels.len()];
         let mut flag = vec![NONE; np];
         let mut late: Vec<(u32, u32)> = vec![];
@@ -813,8 +854,13 @@ impl Fx<'_> {
         // Only from the first one on that is another now, or whose path has changed since, is it worked out again.
         let mut run: Vec<(u32, u32, u32)> = vec![];
         // The state that it was found with, the place of each node in `run`, the lowest one with a path, and those with `N_TO`.
-        let (mut was, mut place, mut lowest, mut tos) = (vec![0u64; 2 * w], vec![NONE; b.nodes.len()], vec![NONE; np], Vec::<usize>::new());
+        let (mut was, mut place, mut lowest, mut tos) = (vec![0u64; sw], vec![NONE; b.nodes.len()], vec![NONE; np], Vec::<usize>::new());
         let mut fresh: Vec<u32> = vec![];
+        // If values far down are moved again and again, all above them would be written anew each time. When that has become too much (`budget`), flags say from then on which
+        // values are there, and a list depends on what is due alone. Not where a pattern decides which parts there are, nor where the flag says nothing: before the first
+        // `INITP`, after a `DROP`, and for what the instruction itself is about, which is gone or already new for a panic in it.
+        let mut budget = 2048 + 8 * evs.len();
+        let (mut soft, mut mask): (Vec<bool>, Vec<u64>) = (vec![], vec![0; w]);
         let mut last = false;
         // Paths from the root down with their state, `ST_*` or a flag, without those that are as their parents are. Empty if nothing is there.
         fn walk(q: u32, l: &mut Vec<(u32, u32)>, st: &dyn Fn(u32) -> u32, first: &[u32], next: &[u32]) {
@@ -825,9 +871,9 @@ impl Fx<'_> {
             while c != NONE { walk(c, l, st, first, next); c = next[c as usize]; }
             if s != 0 && l[k..].iter().all(|x| x.1 == s) { l.truncate(k + 1); }
         }
-        macro_rules! left { ($q:expr, $cur:expr) => { {
+        macro_rules! left { ($q:expr, $cur:expr, $soft:expr) => { {
             let mut l: Vec<(u32, u32)> = vec![];
-            walk($q, &mut l, &|q| if !has(&$cur, q) { ST_DEAD } else if !has(&$cur[w..], q) { ST_LIVE } else { 0 }, &first, &next);
+            walk($q, &mut l, &|q| if $soft(&$cur, q) { 0 } else if !has(&$cur, q) { ST_DEAD } else if !has(&$cur[w..], q) { ST_LIVE } else { 0 }, &first, &next);
             if l.iter().all(|x| x.1 == ST_DEAD) { l.clear(); }
             for x in &mut l { if x.1 == 0 {
                 if flag[x.0 as usize] == NONE {
@@ -848,14 +894,14 @@ impl Fx<'_> {
             let mut nd = 0;
             for &i in &evs {
                 let x = b.insts[i as usize];
-                let join = |at: &mut Vec<u64>, reached: &mut Vec<bool>, l: usize, cur: &[u64]| { let mut grew = !reached[l]; reached[l] = true; for (a, c) in at[2 * w * l..2 * w * (l + 1)].iter_mut().zip(cur) { grew |= *c & !*a != 0; *a |= *c; } grew };
+                let join = |at: &mut Vec<u64>, reached: &mut Vec<bool>, l: usize, cur: &[u64]| { let mut grew = !reached[l]; reached[l] = true; for (a, c) in at[sw * l..sw * (l + 1)].iter_mut().zip(cur) { grew |= *c & !*a != 0; *a |= *c; } grew };
                 while b.due.get(nd).is_some_and(|d| d.0 < i) { nd += 1; }
                 // Often nothing has changed since the last entry.
                 if last && live && b.due.get(nd).is_some_and(|d| d.0 == i && !((x.op != op::DROP || x.b == NONE) && tos.is_empty() && run.last().map_or(NONE, |r| r.0) == d.1 && was == cur)) {
                     // What a drop is about is gone if it panics, or the new value is there instead.
                     then.clone_from(&cur);
                     let cur = &mut then;
-                    if x.op == op::DROP && x.b != NONE { let (a, u) = cur.split_at_mut(w); below(x.b, &mut |q| { set(a, q, false); set(u, q, true); }); }
+                    if x.op == op::DROP && x.b != NONE { below(x.b, &mut |q| put(cur, q, false, false)); }
                     let cut = |run: &mut Vec<(u32, u32, u32)>, lowest: &mut Vec<u32>, k: usize| for (i, r) in run.drain(k..).enumerate() { if r.1 != NONE && lowest[r.1 as usize] == (k + i) as u32 { lowest[r.1 as usize] = NONE; } };
                     // Parameters of an `async fn` are parts of what the future holds, which is due below them: one more or less of them is a change there.
                     let asy = self.coro.out != NONE;
@@ -869,9 +915,13 @@ impl Fx<'_> {
                     cut(&mut run, &mut lowest, k);
                     while tos.last().is_some_and(|t| *t >= k) { tos.pop(); }
                     k = k.min(k0);
-                    for n in tos.iter().map(|t| run[*t].0).chain(fresh.iter().copied()) { let n = b.nodes[n as usize]; if n.x & N_TO != 0 && n.b != NONE { let (a, u) = cur.split_at_mut(w); below(n.b, &mut |q| { set(a, q, true); set(u, q, false); }); } }
+                    for n in tos.iter().map(|t| run[*t].0).chain(fresh.iter().copied()) { let n = b.nodes[n as usize]; if n.x & N_TO != 0 && n.b != NONE { below(n.b, &mut |q| put(cur, q, true, false)); } }
+                    if budget == 0 && much && soft.is_empty() {
+                        (soft, k) = (by_flag(b), 0);
+                        for q in 0..np { if soft[q] { set(&mut mask, q as u32, true); } }
+                    }
                     for (i, (a, c)) in was.iter().zip(&*cur).enumerate() {
-                        let mut d = a ^ c;
+                        let mut d = (a ^ c) & if i >= 2 * w { mask[i - 2 * w] } else if much { !mask[i % w] | cur[2 * w + i % w] } else { !0 };
                         while d != 0 { let mut q = (i % w * 64) as u32 + d.trailing_zeros(); d &= d - 1; while q != NONE { k = k.min(lowest[q as usize] as usize); q = b.paths[q as usize].par; } }
                     }
                     was.clone_from(cur);
@@ -880,6 +930,8 @@ impl Fx<'_> {
                     while tos.last().is_some_and(|t| *t >= k) { tos.pop(); }
                     let base = run.last().map_or(0, |r| r.2 as usize);
                     ns.clear();
+                    let mut parts = fresh.len();
+                    let by = |cur: &[u64], q: u32| !soft.is_empty() && soft[q as usize] && !has(&cur[2 * w..], q);
                     // The highest first.
                     for n in &mut fresh {
                         let (id, mut x) = (*n, Node { up: 0, ..b.nodes[*n as usize] });
@@ -887,8 +939,9 @@ impl Fx<'_> {
                         x.b = NONE;
                         let mut there = true;
                         if path != NONE {
-                            let l = left!(path, cur);
-                            if asy { let (a, u) = cur.split_at_mut(w); below(path, &mut |q| { set(a, q, false); set(u, q, true); }); }
+                            let l = left!(path, cur, by);
+                            parts += l.len();
+                            if asy { below(path, &mut |q| put(cur, q, false, false)); }
                             if l.len() == 1 && l[0].1 != ST_LIVE { (x.x, x.b) = (DF_FLAG as u32, l[0].1); }
                             else if l.len() > 1 { let at = match sets.get(&l) { Some(s) => *s, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.insert(l.clone(), at); at } }; (x.x, x.b) = (DF_OPEN as u32, at); }
                             there = !l.is_empty();
@@ -896,6 +949,7 @@ impl Fx<'_> {
                         if there { ns.push(x); }
                         run.push((id, path, ns.len() as u32));
                     }
+                    if soft.is_empty() { budget = budget.saturating_sub(parts); }
                     // Now the lowest first, and counted from there.
                     ns.reverse(); run[k..].reverse();
                     let n = ns.len() as u32;
@@ -907,24 +961,24 @@ impl Fx<'_> {
                         if path != NONE && lowest[path as usize] == NONE { lowest[path as usize] = i as u32; }
                         if b.nodes[id as usize].x & N_TO != 0 { tos.push(i); }
                     }
-                    let top = Self::nodes(&mut nodes, &mut chain, base, &ns);
+                    let top = chain.set(&mut nodes, base, &ns);
                     if due.last().map_or(NONE, |d| d.1) != top { due.push((i, top)); }
                 }
                 match x.op {
                     _ if live && !matches!(x.op, op::LABEL | op::JMP | op::BRT | op::BRF | op::YIELD | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP) => {}
-                    op::LABEL => { let l = label(b, x.a); if live { join(&mut at, &mut reached, l, &cur); } seen[l] = true; live = reached[l]; cur.copy_from_slice(&at[2 * w * l..2 * w * (l + 1)]); ghost = false; }
+                    op::LABEL => { let l = label(b, x.a); if live { join(&mut at, &mut reached, l, &cur); } seen[l] = true; live = reached[l]; cur.copy_from_slice(&at[sw * l..sw * (l + 1)]); ghost = false; }
                     // A branch that is not taken: what would be dropped there, see `mention`.
                     op::NOP if !live => ghost = x.x == DEADB,
                     _ if !live && ghost => match x.op {
-                        op::INITP | op::MOVEP => { let on = x.op == op::INITP; let (a, u) = cur.split_at_mut(w); below(x.a, &mut |q| { set(a, q, on); set(u, q, !on); }); }
-                        op::DROP => { if last { let mut there = x.b == NONE; if x.b != NONE { below(x.b, &mut |q| there |= has(&cur, q)); } if there { ghosts.push(i); } late.push((i, NONE)); } if x.b != NONE { let (a, u) = cur.split_at_mut(w); below(x.b, &mut |q| { set(a, q, false); set(u, q, true); }); } }
+                        op::INITP | op::MOVEP => { let on = x.op == op::INITP; below(x.a, &mut |q| put(&mut cur, q, on, true)); }
+                        op::DROP => { if last { let mut there = x.b == NONE; if x.b != NONE { below(x.b, &mut |q| there |= has(&cur, q)); } if there { ghosts.push(i); } late.push((i, NONE)); } if x.b != NONE { below(x.b, &mut |q| put(&mut cur, q, false, false)); } }
                         op::JMP | op::RET | op::RETG | op::TRAP => ghost = false,
                         _ => {}
                     }
                     _ if !live => { if last && x.op == op::DROP { late.push((i, NONE)); } }
                     op::JMP | op::BRT | op::BRF | op::YIELD => { let l = label(b, if matches!(x.op, op::JMP | op::YIELD) { x.a } else { x.b }); if join(&mut at, &mut reached, l, &cur) && seen[l] { again = true; } live = x.op != op::JMP; }
                     op::RET | op::RETG | op::TRAP => live = false,
-                    op::INITP => { let (a, u) = cur.split_at_mut(w); below(x.a, &mut |q| { set(a, q, true); set(u, q, false); }); }
+                    op::INITP => { below(x.a, &mut |q| put(&mut cur, q, true, true)); }
                     op::VARP => if known(b, x.a) {
                         // Parts of other variants are neither there nor gone.
                         let v = &self.g.variants[(x.b & !(1 << 31)) as usize];
@@ -937,12 +991,12 @@ impl Fx<'_> {
                             below(x.a, &mut |q| gone |= has(&cur[w..], q));
                             if gone { late.push((i, x.a)); }
                         }
-                        let (a, u) = cur.split_at_mut(w); below(x.a, &mut |q| { set(a, q, false); set(u, q, true); });
+                        below(x.a, &mut |q| put(&mut cur, q, false, true));
                     }
                     _ => {
                         if x.b == NONE || inner[x.b as usize] { continue; }
                         if last {
-                            let l = left!(x.b, cur);
+                            let l = left!(x.b, cur, |_: &[u64], _| false);
                             if l.is_empty() { late.push((i, NONE)); }
                             else if l.len() > 1 || l[0].1 != ST_LIVE {
                                 let y = &mut b.insts[i as usize];
@@ -953,7 +1007,7 @@ impl Fx<'_> {
                                 }
                             }
                         }
-                        let (a, u) = cur.split_at_mut(w); below(x.b, &mut |q| { set(a, q, false); set(u, q, true); });
+                        below(x.b, &mut |q| put(&mut cur, q, false, false));
                     }
                 }
             }

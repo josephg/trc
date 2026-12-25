@@ -266,7 +266,8 @@ class Project:
                                RUSTDOCFLAGS=f"-Zunstable-options --test-builder {self.builder}")
             readable += [os.path.dirname(derust.compiler), CACHE]
         os.makedirs(f"{self.directory}/tmp", exist_ok=True)
-        chosen = ["--exact", test] if test else []
+        # rustdoc takes these apart at each space, so a whole name like `src/a.rs - a::B (line 9)` finds nothing: all of `a::B` are run.
+        chosen = [test.split(" - ")[-1].split(" (line")[0].split()[0]] if test else []
         command = sandboxed(["cargo", "test", "--doc", *self.options, "--", "--test-threads=4", *chosen], self.directory, readable)
         try:
             done = subprocess.run(command, capture_output=True, text=True, errors="replace", cwd=self.sources, env=environment,

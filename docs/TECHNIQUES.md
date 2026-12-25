@@ -1109,5 +1109,5 @@ Instructions per token are the best guide, because they depend little on the mac
 2. **Can a cold build be 2x faster on one thread?** No tested idea supports it.
 3. **Branch prediction.** Branch history is the leading explanation for the gap between warm and new functions, but it has not been measured in isolation.
 4. **Serial phases.** The item walk, imports, impl headers and consts take about a quarter of the time at 8 threads (M1 Pro). Since then the first three are parallel (EXPERIMENTS 28).
-5. **Duplicate instances.** Instances with equal layouts could share code if detected before codegen. Not built.
+5. **Duplicate instances.** Instances with equal layouts could share code if detected before codegen. Not built; on wasm the linker makes one of those whose code came out the same (`wasmlink::merge`), which saves size, not time.
 6. **Not doing the work.** Caching machine code of unchanged functions, or skipping unused bodies of dependencies, promises more than any further tuning of a cold build **[Inference]**. Tokens already carry relative distances and no positions, which helps; symbol ids depend on lexing order, which does not.

@@ -400,7 +400,7 @@ impl Fx<'_> {
         self.tl.flush();
         if ty != t::NEVER && (ty < t::NPRIM || mods(ty) != 0) { return; }
         // Most types have values, which mostly is known already. It cannot be asked here: a closure in the type may not be read yet.
-        if self.tl.none.get(ty as usize) == Some(&1) && self.tl.seen_from == self.module || ty >= LOCAL && matches!(self.lk_any(self.sh(ty)), Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_) | Lt::FnDef(..)) { return; }
+        if self.tl.none.get(ty as usize) == Some(&1) && self.tl.seen_from == self.module || ty >= LOCAL && matches!(self.lk_any(self.sh(ty)), Lt::IntVar | Lt::FloatVar | Lt::Ptr(_) | Lt::FnPtr(_, _) | Lt::FnDef(..)) { return; }
         self.tl.put(Ends, 0, self.p.max(1) - 1, 0, ty);
     }
     /// The operand becomes a value of type `w`: a `&mut` is lent on.

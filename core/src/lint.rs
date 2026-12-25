@@ -26,6 +26,8 @@ lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints 
     dropping_references WARN false dropping_copy_types WARN false forgetting_references WARN false forgetting_copy_types WARN false for_loops_over_fallibles WARN false map_unit_fn WARN true unused_allocation WARN true
     function_casts_as_integer WARN false deprecated WARN false non_shorthand_field_patterns WARN false unused_import_braces ALLOW false non_ascii_idents ALLOW false break_with_label_and_loop WARN false
     ambiguous_negative_literals ALLOW false mismatched_lifetime_syntaxes WARN false
+    missing_docs ALLOW false missing_debug_implementations ALLOW false missing_copy_implementations ALLOW false trivial_casts ALLOW false trivial_numeric_casts ALLOW false
+    let_underscore_drop ALLOW false unused_macro_rules ALLOW false missing_abi WARN false missing_unsafe_on_extern ALLOW false unsafe_attr_outside_unsafe ALLOW false
     meta_variable_misuse ALLOW false invalid_doc_attributes WARN false dangling_pointers_from_temporaries WARN false drop_bounds WARN false dyn_drop WARN false coherence_leak_check WARN false }
 /// Other names that rustc knows.
 const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_labels default_overrides_default_fields duplicate_features duplicate_tools explicit_builtin_cfgs_in_flags ill_formed_attribute_input incomplete_include ineffective_unstable_reexports ineffective_unstable_trait_impl invalid_from_utf8_unchecked invalid_macro_export_arguments invalid_runtime_symbol_definitions invalid_type_param_default legacy_derive_helpers long_running_const_eval  named_asm_labels never_type_fallback_flowing_into_unsafe no_link_attributes out_of_scope_macro_calls patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate semicolon_in_expressions_from_macros uninhabited_static unknown_crate_types unstable_imports useless_deprecated varargs_without_pattern x86_softfloat_sse \
@@ -42,8 +44,8 @@ const _: () = assert!(NAMES.len() <= 128);
 fn members(n: &str) -> Vec<u8> {
     let of = |f: &dyn Fn(&(&str, u8, bool)) -> bool| NAMES.iter().enumerate().filter(|x| f(x.1)).map(|x| x.0 as u8).collect();
     match n { "unused" => of(&|x| x.2), "nonstandard_style" | "bad_style" => of(&|x| matches!(x.0, "non_snake_case" | "non_upper_case_globals" | "non_camel_case_types")),
-        "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs")),
-        "future_incompatible" => of(&|x| matches!(x.0, "ambiguous_associated_items" | "aligned_fields_in_packed" | "macro_expanded_macro_exports_accessed_by_absolute_paths")), "let_underscore" => of(&|x| x.0 == "let_underscore_lock"),
+        "keyword_idents" => of(&|x| x.0.starts_with(n)), "rust_2024_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2024" | "static_mut_refs" | "missing_unsafe_on_extern" | "unsafe_attr_outside_unsafe")),
+        "future_incompatible" => of(&|x| matches!(x.0, "ambiguous_associated_items" | "aligned_fields_in_packed" | "macro_expanded_macro_exports_accessed_by_absolute_paths")), "let_underscore" => of(&|x| x.0.starts_with(n)),
         "rust_2018_compatibility" => of(&|x| matches!(x.0, "keyword_idents_2018" | "absolute_paths_not_starting_with_crate")), _ => of(&|x| x.0 == n) }
 }
 /// In the tokens `a..b`, the lint has this level.
@@ -53,14 +55,15 @@ struct Rule { a: u32, b: u32, lint: u8, lvl: u8 }
 #[derive(Clone, Default)]
 pub struct Said { pub levels: Vec<(u8, String)>, /** `--cap-lints` */ pub cap: u8, /** `--warnings`: tell also what rustc tells without being asked. */ pub all: bool }
 #[derive(Default)]
-pub struct Lints { lib: bool, /** See advice.rs. */ pub deprecated: std::sync::OnceLock<Vec<(u32, u32, u32)>>, /** Is anything looked for? */ pub on: bool, /** Was something found in an expansion? Then they are kept from there on, for its place and its level. */ hold: AtomicBool, /** What: a bit per lint. */ want: u128, /** These only warn, whatever is said of them. */ forced: u128, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, facts: Mutex<Facts> }
+pub struct Lints { lib: bool, /** See advice.rs. */ pub deprecated: std::sync::OnceLock<Vec<(u32, u32, u32)>>, /** Is anything looked for? */ pub on: bool, /** Has the text been searched for levels? */ looked: bool, /** Was something found in an expansion? Then they are kept from there on, for its place and its level. */ hold: AtomicBool, /** What: a bit per lint. */ want: u128, /** These only warn, whatever is said of them. */ forced: u128, said: Vec<(u8, u8)>, cap: u8, all: bool, rules: Mutex<Vec<Rule>>, pub(crate) found: Mutex<Vec<(u32, u8, String)>>, facts: Mutex<Facts> }
 /// Those of words.rs.
-const WORDS: &[u8] = &[l::unused_lifetimes, l::single_use_lifetimes, l::keyword_idents_2018, l::keyword_idents_2024, l::absolute_paths_not_starting_with_crate, l::unused_attributes, l::unused_macros, l::unused_import_braces, l::non_ascii_idents, l::break_with_label_and_loop, l::ambiguous_negative_literals, l::drop_bounds, l::dyn_drop, l::meta_variable_misuse, l::invalid_doc_attributes];
+const WORDS: &[u8] = &[l::unused_macro_rules, l::missing_abi, l::missing_unsafe_on_extern, l::unsafe_attr_outside_unsafe, l::unused_lifetimes, l::single_use_lifetimes, l::keyword_idents_2018, l::keyword_idents_2024, l::absolute_paths_not_starting_with_crate, l::unused_attributes, l::unused_macros, l::unused_import_braces, l::non_ascii_idents, l::break_with_label_and_loop, l::ambiguous_negative_literals, l::drop_bounds, l::dyn_drop, l::meta_variable_misuse, l::invalid_doc_attributes];
 /// Has an attribute with a level been read, 1, and has one been read in a body before anything was looked for, 2?
 static SEEN: AtomicU8 = AtomicU8::new(0);
 pub fn seen() { SEEN.fetch_or(1, Relaxed); }
 /// One that nobody had seen before the bodies: all begins again.
-pub fn late(g: &G) -> bool { !g.lint.on && SEEN.load(Relaxed) & 1 != 0 && SEEN.fetch_or(2, Relaxed) & 2 == 0 }
+/// Not if `start` has looked at them all, nor if none of them asks for a lint that there is, as with `--cap-lints=allow` and `#![deny(clippy::all)]`.
+pub fn late(g: &'static G) -> bool { !g.lint.on && !g.lint.looked && SEEN.load(Relaxed) & 1 != 0 && SEEN.fetch_or(2, Relaxed) & 2 == 0 && levels(g, false).iter().any(|r| r.lvl.min(g.lint.cap) >= WARN) }
 
 /// What the command line says.
 pub static SAID: std::sync::OnceLock<Said> = std::sync::OnceLock::new();
@@ -121,8 +124,9 @@ impl Facts {
     /// Node `i` of a pattern is made at `q`.
     pub fn node(&mut self, i: usize, q: u32) { self.at.truncate(i); self.at.resize(i, 0); self.at.push(q); }
     pub fn dead_pattern(&mut self, q: u32) { self.idle.push(q); }
-    /// What is at `q` leaves. The arguments of a macro are looked at where they are written. What a macro that is a program makes is something else than what is there.
-    pub fn leaves(&mut self, g: &G, q: u32) { self.gone.extend(g.given(q).filter(|p| g.tok(*p) & 63 == g.tok(q) & 63)); }
+    /// What is at `q` leaves. The arguments of a macro are looked at where they are written.
+    /// What a procedural macro makes itself has the place of its name, a token that is another one and says nothing about what is around.
+    pub fn leaves(&mut self, g: &G, q: u32) { self.gone.extend(g.given(q).filter(|p| g.tok(*p) == g.tok(q))); }
     pub fn unreached(&mut self, q: u32) { self.dead.push(q); }
     /// The body is done, however often it was read.
     fn done(&mut self, g: &G) {
@@ -268,6 +272,7 @@ pub fn start(g: &'static G, lib: bool) {
     if said.cap == ALLOW { lint.want &= lint.forced; lint.on = lint.want != 0; return; }
     if !said.levels.iter().any(|x| x.0 >= WARN) && SEEN.load(Relaxed) == 0 && !said.all { return; }
     if said.all { for (i, n) in NAMES.iter().enumerate() { if n.1 == WARN { lint.want |= 1u128 << i; } } }
+    lint.looked = true;
     let l = levels(g, false);
     for r in &l { lint.wanted(r.lint, r.lvl); }
     lint.rules = Mutex::new(l);
@@ -297,6 +302,8 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
 pub fn angles(g: &G, q: u32) -> u32 { guard(|| g.skip_angles(q)).unwrap_or(q + 1) }
 /// Is there one of the pairs at `q` that an expansion begins with, see `X::begin`? They are no tokens.
 fn context(g: &G, q: u32) -> bool { q >= X0 && g.tok(q + 1) & 63 == 63 }
+/// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out all of it?
+pub fn hollow(g: &G, q: u32) -> bool { g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && guard(|| crate::collect::hollow(g, q)).unwrap_or(false) }
 /// If the attributes at `q` cut out what is behind them: where that ends. Not only in bodies.
 pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
     let e = guard(|| crate::collect::cut_out(g, q, end)).ok()??;
@@ -347,6 +354,7 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
             while up.len() > 1 && up.last().unwrap().1 <= q { up.pop(); }
             match t & 63 {
                 k::GAP => { q += t >> 6; continue; }
+                k::LC if hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LP | k::LB | k::LC => { let e = close(g, q); up.push((q, e)); }
                 k::MACID if t >> 6 == s::MACRO_RULES && g.tok(q + 1) == k::BANG => { q = close(g, crate::collect::call_group(g, q)) + 1; continue; }
                 k::HASH if g.tok(q + 1) & 63 == k::LB => {
@@ -477,6 +485,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     if WORDS.iter().any(|x| lint.wants(*x)) { found.extend(crate::words::read(g)); }
     if lint.wants(l::mismatched_lifetime_syntaxes) { found.extend(crate::life::mismatched(g).into_iter().map(|(q, m)| (q, l::mismatched_lifetime_syntaxes, m))); }
     if lint.wants(l::improper_ctypes) || lint.wants(l::improper_ctypes_definitions) { found.extend(crate::ctypes::read(g)); }
+    if [l::missing_docs, l::missing_debug_implementations, l::missing_copy_implementations].iter().any(|x| lint.wants(*x)) { found.extend(crate::dead::public::read(g)); }
     if lint.wants(l::unused_imports) { found.extend(crate::used::unused(g).into_iter().map(|(q, m)| (q, l::unused_imports, m))); }
     let me = g.crates.last().unwrap();
     if lint.lib && !snake(&me.name) {
@@ -770,6 +779,7 @@ impl Text {
                     q = c + 1;
                     continue;
                 }
+                k::LC if hollow(g, q) => { q = close(g, q) + 1; continue; }
                 k::LP | k::LB | k::LC => {
                     if t & 63 == k::LP { self.parens(q, me); }
                     let what = if t & 63 != k::LC { In::Else } else if me == In::Enum { In::Fields } else { std::mem::replace(&mut next, In::Else) };

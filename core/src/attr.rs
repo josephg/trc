@@ -218,6 +218,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
         }
         // The one named `prelude`, see `prelude_of`.
         "prelude_import" if lib || g.core.1 == u32::MAX => {}
+        // How a type is written in checks of calls that we do not make.
+        "cfi_encoding" if lib => {}
         "register_tool" | "register_attribute_tool" | "register_lint_tool" => g.needs(p, crate::mac::TOOL),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
         "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
@@ -289,18 +291,35 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
                 _ => malformed(g, p, end),
             }
         }
-        "link_section" if !lib => section(g, p, end, r),
+        "link_section" => section(g, p, end, r),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
         "lang" if lib => {}
-        // There is one thread.
-        "thread_local" if lib && g.target.arch == crate::target::Arch::Wasm32 => {}
         "thread_local" => { g.needs(p, crate::mac::TLS); placed(g, p, end, STATIC); mark(g, p, end); }
         _ if lib && n.starts_with("rustc_") => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, missing(g, n)),
         // Of a derive, or a macro.
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
-        _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
+        _ => match renamed(g, p).map(|s| (s, g.name(s))) {
+            Some((s, "derive")) => crate::collect::attr_as(g, p, end, r, s),
+            Some((_, n @ ("test" | "bench" | "global_allocator" | "cfg_eval"))) => plain(g, p, end, n, r),
+            _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
+        }
     }
+}
+/// What of the library the name at `p`, of an attribute, stands for by a `use X as name;` in this file: the nearest one before it, or else behind it.
+#[cold]
+pub fn renamed(g: &G, p: u32) -> Option<u32> {
+    let t = g.tok(p);
+    let ends = |i: &u32| *i == 0 || g.tok(*i) & 63 == k::EOF;
+    let of = |i: &u32| {
+        if g.tok(*i) != t || g.tok(*i - 1) != kw(s::AS) || g.tok(*i - 2) & 63 != k::IDENT { return None; }
+        let mut q = *i - 2;
+        while !matches!(g.tok(q), k::SEMI | k::EOF) && g.tok(q) != kw(s::USE) { q -= 1; }
+        if g.tok(q) != kw(s::USE) { return None; }
+        q += 1 + (g.tok(q + 1) == k::PATH) as u32;
+        (q == *i - 2 || g.tok(q) & 63 == k::LC || matches!(g.name(g.tok(q) >> 6), "core" | "std")).then(|| g.tok(*i - 2) >> 6)
+    };
+    (4..p).rev().take_while(|i| !ends(i)).find_map(|i| of(&i)).or_else(|| (p..).take_while(|i| !ends(i)).find_map(|i| of(&i)))
 }
 /// Is there a closure at `q`, behind other attributes?
 #[cold]
@@ -541,7 +560,8 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
 /// The names of lints in the attribute at `p`: `(a, b::c, reason = "..")`.
 #[inline(never)]
 pub fn lints(g: &G, p: u32, end: u32) {
-    if !crate::inside() { g.lintat.lock().unwrap().push((p, end)); if g.tok(p) & 63 == k::IDENT && matches!(g.name(g.tok(p) >> 6), "warn" | "deny" | "forbid") { crate::lint::seen(); } }
+    // Those of a dependency, in a body that is read again, are not for this crate.
+    if !crate::inside() && g.own(p) { g.lintat.lock().unwrap().push((p, end)); if g.tok(p) & 63 == k::IDENT && matches!(g.name(g.tok(p) >> 6), "warn" | "deny" | "forbid") { crate::lint::seen(); } }
     if p + 1 == end || g.tok(p + 1) & 63 != k::LP { if g.tok(p + 1) & 63 != k::NTO { malformed(g, p, end); } return; }
     let (mut q, e) = (p + 2, end - 1);
     while q < e {
@@ -1133,7 +1153,7 @@ impl G {
 /// `unit` says that there is none; of the block of a fn with a return type then that type.
 #[cold]
 pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
-    if !unit && g.tok(p - 1) & 63 == k::RC {
+    if g.tok(p - 1) & 63 == k::RC && (!unit || !matches!(g.tok(p - 2) & 63, k::SEMI | k::LC | k::RC) && !cut_off(g, start_of(g, p))) {
         // The bracket that it belongs to.
         let (mut q, mut depth) = (p, 0);
         loop { q -= 1; match g.tok(q) & 63 { k::RC | k::RP | k::RB | k::NTC => depth += 1, k::EOF | k::GAP => return p - 1, t if t == k::LC || crate::mac::opens(g.tok(q)) => depth -= 1, _ => {} } if depth == 0 { break; } }

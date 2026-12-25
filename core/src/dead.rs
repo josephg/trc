@@ -2,11 +2,13 @@
 //! Every item has the names that occur in it. From the roots (`main`, what others can see, tests, what `allow` is said of) one gets to
 //! all items with a name that occurs in one that is reached. Two items with one name are used together: so an unused one may be missed,
 //! but none is reported that is used.
-use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{angles, close, cut_out, extent, open, regions}, mac};
+use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{angles, close, cut_out, extent, hollow, open, regions}, mac};
 use std::collections::{HashMap, HashSet};
 
+#[path = "public.rs"] pub mod public;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind { Fn, Struct, Enum, Union, Variant, Field, Place, Const, Static, Alias, Trait, Impl, Mod, Use }
+pub enum Kind { Macro, Fn, Struct, Enum, Union, Variant, Field, Place, Const, Static, Alias, Trait, Impl, Mod, Use }
 
 struct Item {
     kind: Kind,
@@ -56,10 +58,8 @@ struct Scan<'a> {
     main: Option<u32>,
 }
 
-/// What is dead: where, what, and whether it is only so because this is a program and nobody else can use it.
-pub fn dead(g: &G, library: bool, allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, String, bool)> {
-    // Nobody knows what these make.
-    if *g.mac.procs { return vec![]; }
+/// All items of the program.
+fn scan(g: &G) -> Scan<'_> {
     let mut s = Scan {
         g, items: vec![], groups: vec![], pattern: 0, bar: 0, read: HashSet::new(), places: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"),
     };
@@ -68,6 +68,14 @@ pub fn dead(g: &G, library: bool, allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, St
     s.items[0].root = true;
     for (a, b) in regions(g, false) { s.file(a, b); }
     s.settle_modules();
+    s
+}
+
+/// What is dead: where, what, and whether it is only so because this is a program and nobody else can use it.
+pub fn dead(g: &G, library: bool, allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, String, bool)> {
+    // Nobody knows what these make.
+    if *g.mac.procs { return vec![]; }
+    let mut s = scan(g);
     s.roots(allowed);
     let mut found = vec![];
     s.find_open();
@@ -128,12 +136,18 @@ impl Scan<'_> {
                 let p = collect::call_group(g, q);
                 if g.tok(p) & 63 != k::LP && g.tok(p) & 63 != k::LB && g.tok(p) & 63 != k::LC { return p; }
                 self.name(t >> 6, q);
+                if t >> 6 == s::MACRO_RULES && n == k::BANG && g.tok(q + 2) & 63 == k::IDENT && collect::item_attr(g, q, "macro_export").is_some() {
+                    let i = self.add(Kind::Macro, g.tok(q + 2) >> 6, q + 2, 0, 0);
+                    (self.items[i as usize].root, self.items[i as usize].public) = (true, true);
+                }
                 // What a macro writes may be used anywhere.
                 let owner = if t >> 6 == s::MACRO_RULES { 0 } else { owner };
                 if g.name(t >> 6) == "offset_of" { for i in p..close(g, p) { if g.tok(i) & 63 == k::INT { self.numbers.insert(g.tok(i) >> 6); } } }
                 self.push(close(g, p), In::Macro, owner, module);
                 return p + 1;
             }
+            // Such a fn is not there, so that nothing is said of it.
+            k::LC if what != In::Macro && hollow(g, q) => { self.items[owner as usize].root = true; return close(g, q) + 1; }
             k::LP | k::LB | k::LC => {
                 let e = close(g, q);
                 // The parts of a pattern are patterns; a block in one is not looked at closer.
@@ -166,6 +180,7 @@ impl Scan<'_> {
             s::STATIC if n & 63 == k::IDENT || n == kw(s::MUT) => self.simple(q, q + 1 + (n == kw(s::MUT)) as u32, Kind::Static),
             // Not a parameter of something generic.
             s::CONST if !matches!(g.tok(q - 1) & 63, k::LT | k::COMMA) && (n & 63 == k::IDENT || n == kw(s::UNDERSCORE)) && g.tok(q + 2) == k::COLON => self.simple(q, q + 1, Kind::Const),
+            s::MACRO if n & 63 == k::IDENT => { let i = self.item(q, q + 1, Kind::Macro); self.items[i as usize].root = true; q + 2 }
             s::USE if g.item_at(q) => self.import(q),
             s::MATCH if what != In::Macro => {
                 let mut p = q + 1;
@@ -453,8 +468,8 @@ impl Scan<'_> {
     /// The next field of a tuple struct or variant.
     fn place(&mut self, q: u32, of: u32, _end: u32) -> u32 {
         let g = self.g;
-        // The end of a tuple within the type: `X((A, B,),)`.
-        if matches!(g.tok(q) & 63, k::RP | k::RB | k::RC) { return q + 1; }
+        // The end of a tuple with a comma before it, `S((u8,),)`, is no place.
+        if matches!(g.tok(q) & 63, k::RP | k::RB) { return q + 1; }
         let first = self.group().end;
         let from = open(g, first);
         if q != from + 1 && g.tok(q - 1) != k::COMMA && g.tok(q - 1) & 63 != k::RB { if g.tok(q) & 63 == k::IDENT { self.name(g.tok(q) >> 6, q); } return q + 1; }

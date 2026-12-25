@@ -184,7 +184,8 @@ impl Asked {
 }
 impl Objects {
     /// Takes from the static libraries `l` what `names`, the imports, ask for, and what that asks for; more imports go to the end of `names`. `known`: is it certain that the system has this name?
-    pub fn load(g: &G, l: &[String], names: &mut Vec<&str>, known: &dyn Fn(&str) -> bool) -> Objects {
+    /// `most`: what the statics of the program are aligned to of which each thread has a copy. Those of the libraries come last, and `link::threads` goes on behind them.
+    pub fn load(g: &G, l: &[String], names: &mut Vec<&str>, most: usize, known: &dyn Fn(&str) -> bool) -> Objects {
         let mut o = Objects { align: 1, ..Default::default() };
         if l.is_empty() { return o; }
         let files = std::mem::take(&mut *READ.lock().unwrap());
@@ -222,11 +223,11 @@ impl Objects {
         for (n, size, align) in commons { if defs.contains_key(n) || own.contains_key(n) { continue; } defs.insert(n, (Spot::Sec(secs.len(), 0), false)); secs.push((Some(Sec { bytes: &[], size, align: align.max(1), data: true, at: 0, calls: None }), String::new())); }
         for (s, _) in &mut secs { if let Some(s) = s.as_mut().filter(|s| s.calls.is_none()) { o.align = o.align.max(s.align); let end = if s.data { &mut o.data } else { &mut o.text }; s.at = a(*end, s.align); *end = s.at + s.size; } }
         // The lists of all files one behind the other, as the linker script of a C compiler has it.
-        for end in 0..5 {
+        for end in [0, 1, 2, 4, 3] {
             let mut l: Vec<_> = secs.iter_mut().filter_map(|s| s.0.as_mut()).filter(|s| s.calls.is_some_and(|c| c.0 == end)).collect();
             if l.is_empty() { continue; }
             l.sort_by_key(|s| s.calls);
-            let most = l.iter().map(|s| s.align).max().unwrap().max(8);
+            let most = l.iter().map(|s| s.align).max().unwrap().max(if end == 3 { most } else { 8 }).max(8);
             (o.data, o.align) = (a(o.data, most), o.align.max(most));
             if end == 3 { o.tls = most; }
             let from = o.data;

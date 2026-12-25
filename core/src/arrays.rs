@@ -119,7 +119,7 @@ fn read_there(b: &mut Body, whole: &[(u32, u32)]) {
         let i = b.insts[n];
         let mut no = |k: usize| if k != 0 { bad[k - 1] = true; };
         match i.op {
-            op::NOP | op::LABEL | op::JMP | op::INITP | op::MOVEP | op::VARP | op::TRAP | op::FENCE | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::FCONST => {}
+            op::NOP | op::LABEL | op::JMP | op::INITP | op::MOVEP | op::VARP | op::TRAP | op::FENCE | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::THREAD | op::FCONST => {}
             op::LOAD | op::ISVAR | op::DISC => { if rk(i.a) == LOC { no(of(&from, i.a)); } }
             op::PADD | op::FIELD => { let k = of(&from, i.a); if rk(i.a) == LOC { no(k); } from[n] = k as u8; }
             op::ELEM => { let k = of(&from, i.a); if rk(i.a) == LOC { no(k); } from[n] = k as u8; no(of(&from, i.b)); }

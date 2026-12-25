@@ -87,7 +87,7 @@ but much leads to std's printing of panics. Hello world for x86-64 Linux [M]: 29
 - Time: the link phase of hello world is 0.70 of 2.5 ms (simbox, `-j1`). Without rustc-demangle, 88 KB, it is 0.64: most is the walk over 400 fns and the pages of the image, not copying.
 - wasm: what the linker calls for panics (`wasmlink::HELP`) is in a module only if code leads to it. A wasm32-unknown-unknown module with one `add` was 37 KB and is 180 bytes with `-O`, 62 with rustc.
   With `-C panic=immediate-abort` a panic is a trap and nothing else. With a check for overflow it is 33 KB, as a panic then calls std's handler; rustc has 15.5.
-  For WASI it was 94 KB and is 1.8. Hello world: 63 KB, for WASI 112; rustc's, stripped, have 27 and 52. Not looked into: how our code for wasm compares fn by fn (dlmalloc alone is 13 KB).
+  For WASI it was 94 KB and is 1.8. Hello world, with `-O`: 43 KB, for WASI 73; rustc's have 36 and 69. What keeps it small: targets.md.
 
 Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers, those that time (bench.py, cratebench.py, layouts.py, bench/runtime/run.py) and freebsd_host.sh set `DERUST_CACHE`. A compiler in cargo's own directory needs none; one that is copied elsewhere and run by hand does.
 
@@ -96,6 +96,19 @@ Tests never use the cache of the user: tools/turn.sh (`quiet` and `busy` on the 
 The library belongs to the version of the compiler, as with rustc: `std.patch` names the version, the commit and a sum. For a new one: rust-src of that version,
 `tools/realstd.sh` for each target finds what stops us, `tools/stdpatch.py` writes the patch, `tools/stdpack.py` the text, then the tests. The fewer entries
 the patch has the less work this is. Two versions in one binary would cost 1.4 MB more, but no one has asked for that.
+
+What is in the patch, and what would take it out:
+
+| What | How it is made | What it needs |
+|---|---|---|
+| f16 and f128 in `core_arch` and `core::simd` (most lines, 40 files) | the two f16 rules of tools/realcore.py, and what does not compile without them | f16 as a type with its operations and vectors; nothing else |
+| `AsyncFn*`: async_function.rs is replaced; the impls for `Box` and `SyncView` are blank | the two `AsyncFn` rules | the compiler implements the three traits for closures, fns and fn pointers, with `CallRefFuture`, `CallOnceFuture` and `Output`, and calls through `async_call*` |
+| `BoxDrop`, at the end of boxed.rs | appended by realcore.py | drop glue of a box: what is in it, `Drop::drop`, the allocator, made in the compiler as that of other types |
+| `__rg_oom` in std/src/alloc.rs | by hand | the compiler makes it, as rustc does |
+| `derust_test` and others at the end of test/src/lib.rs | by hand | the program of `--test` builds the list of `TestDescAndFn` itself |
+| `pub` before `use` in proc_macro/src/quote.rs | by hand | not looked into |
+
+tools/stdpatch.py keeps what is by hand. Text that is only appended hardly ever hinders a newer version.
 
 ## Licences
 

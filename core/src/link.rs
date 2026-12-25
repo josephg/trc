@@ -435,7 +435,16 @@ pub fn each(threads: usize, bases: &[usize], f: impl Fn(usize) + Sync) {
 }
 /// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
 /// code; bytes in front of the data; page size.
-pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize }
+/// `desc`: size of what stands for a static of which each thread has a copy, 0: nothing does.
+pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize, pub desc: usize, /** The statics of which each thread has a copy: `copies`. */ pub each: Vec<usize>, /** Size and alignment of what C libraries have for each thread, right in front of the data. */ pub theirs: (usize, usize) }
+/// What the copies of each thread begin with, at `at` in the data: objects and where each of them is; of `size` bytes `file` are there, the others are zeros.
+#[derive(Default)]
+pub struct Threads { pub objs: Vec<(usize, usize)>, pub at: usize, pub file: usize, pub size: usize, pub align: usize, /** Where the descriptors are. */ pub desc: usize }
+impl Threads {
+    /// Where the bytes of object `i` are, whose address is `at`.
+    #[inline]
+    pub fn bytes(&self, i: usize, at: u64) -> usize { if self.objs.is_empty() { at as usize } else { self.objs.iter().find(|x| x.0 == i).map_or(at as usize, |x| x.1) } }
+}
 /// With `-Z layout-seed=N`, for timings: some bytes in front of each batch, less than a line of the cache, others for each N. The code is the same and in the same order, only elsewhere:
 /// how fast a program is must not be judged by one place of its code. Then each fn is a batch of its own. Without a seed there are none.
 struct Gaps { state: Option<u64>, step: usize }
@@ -452,7 +461,7 @@ impl Gaps {
 }
 /// Where everything goes, as offsets from the start of the image, which is also the file up to `dend`: code of each batch, `extra`,
 /// constants from `cstart` to `at`; a new page at `text`: data from there to `dat`, zeros from `dend` to `vend`. `oaddr`: per object, 0 if left out.
-pub struct Place { /** The objects that may have an address, but for those that stand for code. */ pub objs: Vec<usize>, pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
+pub struct Place { pub thread: Threads, /** The objects that may have an address, but for those that stand for code. */ pub objs: Vec<usize>, pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
 /// Large and all zeros: takes no room in the file.
 pub fn zero(o: &Obj) -> bool { o.bytes.len() >= 4096 && o.relocs.is_empty() && o.bytes.chunks(64).all(|c| c.iter().fold(0, |a, b| a | b) == 0) }
 /// `MAP=1`: where each fn of the program is, for profiles, as there is no table of symbols. `tools/profile.py` reads it.
@@ -476,6 +485,8 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     if fi.import & OWN != 0 { return code_at(g, batches, bases, ipos, fnpos, stubs, stub, fi.import & !OWN); }
     if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; if q.0 == LATE { return bases[ipos[q.1 as usize] as usize]; } bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
 }
+/// With this bit besides `NUMBER` it is that of a copy, from the register that says where those of a thread are.
+pub const THREAD: u64 = 1 << 62;
 /// With this bit an address is a number, that of something that is nowhere, see `Obj::nowhere`.
 const NUMBER: u64 = 1 << 63;
 /// Is an address in `Place::oaddr` a number, which nobody moves? Whoever asks the object itself makes the image build it.
@@ -494,6 +505,31 @@ pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
         }
     }
     l
+}
+/// The statics of the program of which each thread has a copy.
+pub fn copies(g: &G, o: &Order) -> Vec<usize> { (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()).filter(|i| { let o = g.ob(*i); o.own != NONE && g.consts[o.own as usize].tls && !o.bytes.is_empty() }).collect() }
+/// What they are aligned to.
+pub fn most(g: &G, each: &[usize]) -> usize { each.iter().map(|i| g.ob(*i).align as usize).fold(0, usize::max) }
+/// Places the statics `each`, of which threads have copies, at the start of the data. The descriptors of the Mach-O loader: a fn, a key and where the copy is among those of a thread.
+#[cold]
+fn threads(g: &G, mut each: Vec<usize>, (size, align): (usize, usize), desc: usize, dat: &mut usize, oaddr: &mut [u64]) -> Threads {
+    let blank = |i: usize| desc == 0 && g.ob(i).relocs.is_empty() && g.ob(i).bytes.iter().all(|b| *b == 0);
+    each.sort_by_key(|i| blank(*i));
+    let align = most(g, &each).max(align).max(8);
+    if size == 0 { *dat = a(*dat, align); }
+    let mut t = Threads { objs: vec![], at: *dat - size, file: size, size, align, desc: 0 };
+    for i in each {
+        let o = g.ob(i);
+        t.size = a(t.size, o.align as usize);
+        t.objs.push((i, t.at + t.size));
+        t.size += o.bytes.len();
+        if !blank(i) { t.file = t.size; }
+    }
+    *dat = t.at + t.file;
+    if desc != 0 && !t.objs.is_empty() { *dat = a(*dat, 8); t.desc = *dat; for x in &t.objs { oaddr[x.0] = *dat as u64; *dat += desc; } }
+    // Those of the program itself end where that register points to.
+    if desc == 0 { for x in &t.objs { oaddr[x.0] = NUMBER | THREAD | (x.1 - t.at).wrapping_sub(a(t.size, align)) as u32 as u64; } }
+    t
 }
 pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
     let (first, lit) = (g.base.objs as usize, *g.nstr1 as usize);
@@ -522,7 +558,8 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for &i in &lits { let o = ob(i); if oaddr[i] == 0 && o.nowhere() { oaddr[i] = NUMBER | o.align as u64; } if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
     let text = a(at, s.page);
     let mut dat = text + s.dhead;
-    let (mut zeros, mut most) = (vec![], 0);
+    let thread = if s.each.is_empty() && s.theirs.0 == 0 { Threads::default() } else { threads(g, s.each, s.theirs, s.desc, &mut dat, &mut oaddr) };
+    let (mut zeros, mut most) = (vec![], thread.align);
     for s in &sections {
         let l = of(s);
         most = l.iter().map(|i| ob(*i).align as usize).fold(most.max(8), usize::max);
@@ -539,5 +576,5 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for &i in &zeros { let al = ob(i).align; most = most.max(al as usize); vend = a(vend, al.max(16) as usize); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
     for &(i, j) in &same { oaddr[i] = oaddr[j]; }
     let mut objs = lits; objs.extend(first..lit);
-    Place { objs, most, bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
+    Place { objs, thread, most, bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
 }
