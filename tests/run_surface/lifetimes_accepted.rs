@@ -1501,4 +1501,177 @@ fn take<'s>(f: impl for<'h> FnOnce(Out<'h, 's>)) {}
 fn a<T>() { take(|p| p.need::<T>()); }
 fn b<W: Fn(u8) + Sync>(w: W) { std::thread::scope(|s| { let w = &w; let mut k = |t: u8| { std::thread::Builder::new().spawn_scoped(s, move || w(t)).unwrap(); }; k(1); k(2); }) }
 }
+// What crates have: rustls, zerovec, serde_bytes, tar, specs, hashbrown, skrifa, virtue, boa, cranelift, lsm-tree, process-wrap, jsonschema, xcursor.
+mod m350 {
+struct G<F: FnMut(&mut u32)>(F); impl<F: FnMut(&mut u32)> Drop for G<F> { fn drop(&mut self) {} } fn mk(a: &u32) -> G<impl FnMut(&mut u32)> { G(|t: &mut u32| *t = 0) }
+fn f(a: &mut u32) { let g = mk(a); *a = 1; }
+}
+mod m351 {
+struct G<'a, F: FnMut(&mut u32)>(F, &'a u8); fn mk(a: &u32) -> G<'static, impl FnMut(&mut u32)> { G(|t: &mut u32| *t = 0, &0) }
+fn f(a: &mut u32) { let g = mk(a); *a = 1; drop(g); }
+}
+mod m352 {
+struct G<F: FnMut(&mut u32)>(F); fn mk(a: &u32) -> Result<G<impl FnMut(&mut u32)>, String> { Ok(G(|t: &mut u32| *t = 0)) }
+fn f(a: &mut u32) -> Result<(), String> { let g = mk(a)?; *a = 1; drop(g); Ok(()) }
+}
+mod m353 {
+struct T(u32); impl T { fn mk(&self) -> impl FnMut(&mut u32) { |t: &mut u32| *t = 0 }
+fn f(&mut self) { let g = self.mk(); self.0 = 1; drop(g); } }
+}
+mod m354 {
+struct T(u32); impl T { fn mk(&self) -> impl FnMut(&mut T) { |t: &mut T| t.0 = 0 }
+fn f(&mut self, h: &dyn Fn(&mut Self, usize) -> u64) { let mut g = self.mk(); h(self, 1); drop(g); } }
+}
+mod m355 {
+struct N<'a>(&'a u32); impl<'a> From<&'a u32> for N<'a> { fn from(a: &'a u32) -> Self { N(a) } } trait V<'t>: Sized { fn b(&mut self, n: &'t u32) {} fn a<M: Into<N<'t>>>(&mut self, n: M) { let n = n.into(); self.b(n.0) } }
+}
+mod m356 {
+struct N<'a>(&'a u32); trait V<'t>: Sized { fn b(&mut self, n: &'t u32) {} fn a<M: Into<N<'t>>>(&mut self, n: M) { let n: N<'t> = n.into(); self.b(n.0) } }
+}
+mod m357 {
+struct N<'a, 'b> { s: &'a str, p: Option<&'b N<'b, 'a>> } fn push<'a, 'b, 'n>(me: &'n N<'a, 'b>, s: &'a str) -> N<'a, 'n> { N { s, p: Some(me) } }
+}
+mod m358 {
+use std::any::Any; trait C: Any {} impl dyn C + '_ { fn d<T: 'static>(&self) -> Option<&T> { (self as &dyn Any).downcast_ref() } fn r(&self) -> bool { self.d::<u32>().is_some() } }
+}
+mod m359 {
+trait De<'de> {} fn o<'de, T: De<'de>>(i: &'de str, k: u8) -> impl Iterator<Item = Option<T>> + 'de { let _ = (i, k); std::iter::empty::<u8>().map(|_| None) } fn it<'de, T: De<'de>>(i: &'de str) -> impl Iterator<Item = Option<T>> + 'de { o(i, 1) }
+}
+mod m360 {
+fn c<'a, K: AsRef<[u8]> + 'a>(k: &'a K, n: u8) -> impl Iterator<Item = u8> + 'static { let _ = k; 0..n } fn r<K: AsRef<[u8]>>(k: K) -> Box<dyn Iterator<Item = u8>> { Box::new(c(&k, 3)) }
+}
+mod m361 {
+mod m { pub trait W<'a>: 'a { type Output: 'a; } impl<'a, F: 'a, R: 'a> W<'a> for F where F: FnOnce(&u8) -> R { type Output = R; } } struct P(u64); impl P { fn g(&self) -> impl crate::m361::m::W<Output = u64> { move |s: &u8| self.0 / *s as u64 } }
+}
+mod m362 {
+fn p(c: &str) -> String { let is = |&ch: &char| -> bool { ch == ';' }; c.chars().skip_while(is).take_while(|ch| !is(ch)).collect() }
+}
+mod m363 {
+struct T<'a, C, U: Default, F: Fn(&mut C) -> &mut U> { c: &'a mut C, v: U, p: F } impl<'a, C, U: Default, F: Fn(&mut C) -> &mut U> T<'a, C, U, F> { fn new(c: &'a mut C, p: F) -> Self { let v = std::mem::take(p(c)); T { c, v, p } } fn get(&mut self) -> (&mut C, &mut U) { (&mut *self.c, &mut self.v) } } struct X<'a, 'b> { o: Vec<u8>, l: &'a mut Vec<&'b str> } impl<'a, 'b> X<'a, 'b> { fn f(&mut self) { let mut g = T::new(self, |x| &mut x.o); let (c, o) = g.get(); o.push(1); c.l.clear(); } }
+}
+mod m364 {
+use std::fmt::Display; type B = Box<dyn Display + Send + Sync>; struct N(Vec<B>); impl N { fn v(&self) -> impl Iterator<Item = &B> + ExactSizeIterator { self.0.iter() } } fn fv<'a, I: ExactSizeIterator + Iterator<Item = &'a B>>(mut v: I) -> String { v.next().unwrap().to_string() } struct W { n: N } impl Display for W { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}", fv(self.n.v())) } }
+}
+mod m365 {
+struct U<const L: usize>([u64; L]); trait M { type P: 'static; fn p(&self) -> &Self::P; } struct F<const L: usize>(U<L>); impl<const L: usize> M for F<L> { type P = U<L>; fn p(&self) -> &U<L> { &self.0 } }
+}
+mod m366 {
+fn p(c: &str) { let is = |&ch: &char| -> bool { ch == ';' }; let f = |ch: &char| !is(ch); }
+}
+mod m367 {
+use std::fmt::Display; type B = Box<dyn Display>; struct N(Vec<B>); impl N { fn v(&self) -> impl Iterator<Item = &B> { self.0.iter() } fn w(&self) { fv(self.v()) } } fn fv<'a, I: Iterator<Item = &'a B>>(mut v: I) {}
+}
+mod m368 {
+struct T<'a, C, F: Fn(&mut C) -> &mut u8> { c: &'a mut C, p: F } impl<'a, C, F: Fn(&mut C) -> &mut u8> T<'a, C, F> { fn new(c: &'a mut C, p: F) -> Self { todo!() } fn get(&mut self) { } } struct X<'a> { o: u8, l: &'a mut u8 } impl<'a> X<'a> { fn f(&mut self) { let mut g = T::new(self, |x| &mut x.o); g.get(); } }
+}
+mod m369 {
+struct S(Vec<String>);
+impl S { fn group(&mut self, f: impl FnOnce(&mut S) -> Result<(), String>) -> Result<&mut Self, String> { f(self)?; Ok(self) } fn punct(&mut self, c: char) -> &mut Self { self.0.push(c.into()); self } }
+fn go(b: &mut S, k: u8) -> Result<(), String> { match k { 0 => b.group(|b| { b.punct('0'); Ok(()) })?, 1 => b.group(|b| { b.punct('1'); Ok(()) })?, _ => b, }; b.punct(','); Ok(()) }
+fn run() { let mut s = S(vec![]); for k in 0..3 { go(&mut s, k).unwrap(); } println!("{:?}", s.0); }
+}
+mod m370 {
+struct A<const N: usize>([u8; N]);
+trait Visitor<'de>: Sized { type Value; fn visit<E>(self, v: &'de [u8]) -> Result<Self::Value, E> { let _ = v; loop {} } }
+struct B<const N: usize>;
+impl<'de, const N: usize> Visitor<'de> for B<N> { type Value = &'de A<N>;
+  fn visit<E>(self, v: &'de [u8]) -> Result<Self::Value, E> { let b: &[u8; N] = v.try_into().ok().unwrap(); let b = unsafe { &*(b as *const [u8; N] as *const A<N>) }; Ok(b) } }
+struct C<T, const N: usize>(std::marker::PhantomData<T>);
+fn run() { println!("{}", B::<2>.visit::<()>(&[1, 2]).unwrap().0[1]); let _ = C::<u8, 1>(std::marker::PhantomData); }
+}
+mod m371 {
+struct T { items: usize, l: Vec<u8> }
+struct Guard<'a, F: FnMut(&mut T)>(T, F, std::marker::PhantomData<&'a ()>);
+impl<'a, F: FnMut(&mut T)> Drop for Guard<'a, F> { fn drop(&mut self) { (self.1)(&mut self.0) } }
+impl T { fn prepare(&self, n: usize) -> Result<Guard<'static, impl FnMut(&mut T)>, String> { Ok(Guard(T { items: 0, l: vec![0; n] }, |t: &mut T| t.items = 0, std::marker::PhantomData)) }
+  fn resize(&mut self, n: usize, hasher: &dyn Fn(&mut Self, usize) -> u64) -> Result<u64, String> { let mut new = self.prepare(n)?; let mut h = 0; for i in 0..self.l.len() { h += hasher(self, i); new.0.l[i] = self.l[i]; } std::mem::swap(self, &mut new.0); Ok(h) } }
+fn run() { let mut t = T { items: 3, l: vec![1, 2, 3] }; println!("{:?} {}", t.resize(5, &|t, i| t.l[i] as u64), t.l.len()); }
+}
+mod m372 {
+struct Kem<const K: usize>(usize); static KEM: Kem<4> = Kem(4);
+struct H<const S: usize, const K: usize> { kem: &'static Kem<K>, n: &'static dyn Fn() -> usize }
+struct Sealer<const S: usize, const K: usize> { kem: &'static Kem<K>, k: [u8; S] }
+trait T { fn go(&self) -> Result<Box<dyn D + 'static>, String>; } trait D { fn d(&self) -> usize; }
+impl<const S: usize, const K: usize> D for Sealer<S, K> { fn d(&self) -> usize { self.kem.0 + K + self.k.len() } }
+impl<const S: usize, const K: usize> T for H<S, K> { fn go(&self) -> Result<Box<dyn D + 'static>, String> { let _ = (self.n)(); Ok(Box::new(Sealer::<S, K> { kem: self.kem, k: [0; S] })) } }
+fn run() { println!("{}", H::<3, 4> { kem: &KEM, n: &|| 3 }.go().unwrap().d()); }
+}
+mod m373 {
+trait Ule { type U: 'static; }
+trait Zmkv<'a> { type Container; type Get: 'static; }
+struct Niched<T, const N: usize>(Option<T>); struct NU<U, const N: usize>(U);
+impl<U: Ule, const N: usize> Ule for Niched<U, N> where U::U: Copy { type U = NU<U::U, N>; }
+struct ZV<'a, T: Ule>(&'a [T::U]);
+impl<'a, T: Ule + 'static, const N: usize> Zmkv<'a> for Niched<T, N> where T::U: Copy { type Container = ZV<'a, Niched<T, N>>; type Get = <Niched<T, N> as Ule>::U; }
+impl Ule for u8 { type U = u8; }
+fn run() { let z: <Niched<u8, 3> as Zmkv>::Container = ZV(&[NU(4)]); println!("{}", z.0[0].0); }
+}
+mod m374 {
+trait Rb<'s, _O = &'s Self> { type Target; fn rb(&'s self) -> Self::Target; }
+impl<'s, 'a, T> Rb<'s> for &'a T where T: ?Sized { type Target = &'s T; fn rb(&'s self) -> Self::Target { *self } }
+impl<'s, 'a, T> Rb<'s> for &'a mut T where T: ?Sized { type Target = &'s T; fn rb(&'s self) -> Self::Target { &**self } }
+fn run() { let x = &5; println!("{} {}", x.rb(), (&mut 6).rb()); }
+}
+mod m375 {
+enum M<'a> { Mut(&'a mut [u32]), Ref(&'a [u32]) }
+impl<'a> M<'a> { fn get(&self, k: usize) -> Option<&u32> { let d = match self { Self::Mut(d) => *d, Self::Ref(d) => *d }; d.get(k) } }
+fn run() { println!("{:?} {:?}", M::Mut(&mut [1, 2]).get(1), M::Ref(&[1]).get(1)); }
+}
+mod m376 {
+use std::cell::RefCell;
+trait SeekRead { fn n(&self) -> u32; } impl SeekRead for u32 { fn n(&self) -> u32 { *self } }
+struct Inner<R: ?Sized> { pos: u32, obj: RefCell<R> } struct Archive<R: ?Sized> { inner: Inner<R> }
+struct Entries<'a> { archive: &'a Archive<dyn SeekRead + 'a>, seek: Option<&'a Archive<dyn SeekRead + 'a>> }
+impl<R: SeekRead> Archive<R> { fn entries(&self) -> Entries<'_> { let me: &Archive<dyn SeekRead> = self; me._entries(Some(me)) } }
+impl Archive<dyn SeekRead + '_> { fn _entries<'a>(&'a self, seek: Option<&'a Archive<dyn SeekRead + 'a>>) -> Entries<'a> { Entries { archive: self, seek } } }
+fn run() { let a = Archive { inner: Inner { pos: 1, obj: RefCell::new(4u32) } }; let e = a.entries(); println!("{} {} {}", e.archive.inner.obj.borrow().n(), e.seek.is_some(), a.inner.pos); }
+}
+mod m377 {
+use std::ops::ControlFlow;
+enum Node<'a> { A(&'a A), B(&'a B) } struct A(B); struct B(u32);
+impl<'a> From<&'a A> for Node<'a> { fn from(a: &'a A) -> Self { Node::A(a) } } impl<'a> From<&'a B> for Node<'a> { fn from(a: &'a B) -> Self { Node::B(a) } }
+trait Visitor<'ast>: Sized { type Break; fn a(&mut self, n: &'ast A) -> ControlFlow<Self::Break> { n.walk(self) } fn b(&mut self, n: &'ast B) -> ControlFlow<Self::Break> { let _ = n; ControlFlow::Continue(()) }
+  fn visit<N: Into<Node<'ast>>>(&mut self, n: N) -> ControlFlow<Self::Break> { let n = n.into(); match n { Node::A(n) => self.a(n), Node::B(n) => self.b(n) } } }
+trait Walk { fn walk<'a, V: Visitor<'a>>(&'a self, v: &mut V) -> ControlFlow<V::Break>; } impl Walk for A { fn walk<'a, V: Visitor<'a>>(&'a self, v: &mut V) -> ControlFlow<V::Break> { v.visit(&self.0) } }
+struct F<'a>(Option<&'a u32>); impl<'ast> Visitor<'ast> for F<'ast> { type Break = &'ast u32; fn b(&mut self, n: &'ast B) -> ControlFlow<&'ast u32> { self.0 = Some(&n.0); ControlFlow::Break(&n.0) } }
+fn run() { let a = A(B(7)); let mut f = F(None); println!("{:?} {:?}", f.visit(&a), f.0); }
+}
+// ariadne: a cast to a type that is known in part tells the closure what it takes.
+mod m378 {
+struct W<F>(F); trait K {} impl<F: for<'a> Fn(&'a u32) -> u32> K for W<F> {}
+fn a() -> impl K { W((|x| 1) as fn(&_) -> _) }
+fn b() -> impl K { W((|x| 1) as fn(&u32) -> _) }
+fn c() -> impl K { W((|x| 1) as fn(&_) -> u32) }
+}
+// specs, by nougat: the default of a parameter of the trait says how long the type lives.
+mod m379 {
+trait Of<'n, _B = &'n Self> { type Type; }
+struct Store<'b, T, D>(&'b T, D);
+struct Entry<'a, 'b: 'a, T: 'a, D: 'a>(&'a mut Store<'b, T, D>);
+struct Entries<'a, 'b: 'a, T: 'a, D: 'a>(&'a mut Store<'b, T, D>);
+impl<'n, 'a, 'b: 'a, T: 'a, D: 'a> Of<'n> for Entries<'a, 'b, T, D> { type Type = Entry<'n, 'b, T, D>; }
+trait Gat<'n, __ImplicitBounds = (&'n Self,)> { type T; }
+impl<'n, 'a, 'b: 'a, T: 'a, D: 'a> Gat<'n> for Entries<'a, 'b, T, D> { type T = Entry<'n, 'b, T, D>; }
+}
+// temporal_rs: the value of a `const` block borrows for ever.
+mod m380 {
+#[derive(Clone, Copy)] struct Ch(u8); impl Ch { const fn new() -> Self { Ch(3) } }
+enum Any { A(Ch), B(u8), C(Ch, u8) }
+const fn a(k: u8) -> &'static Any { match k { 0 => &Any::B(1), 1 => const { &Any::A(Ch::new()) }, _ => { const { &Any::C(Ch::new(), 1) } } } }
+const fn c(k: u8) -> &'static Any { let c = match k { 0 => &Any::B(1), 1 => const { &Any::A(Ch::new()) }, _ => { const { &Any::C(Ch::new(), 1) } } }; c }
+fn b() -> &'static Ch { let k = 1; const { let c = Ch::new; &c() } }
+}
+// comrak: a lifetime that a bound names before it is declared.
+mod m381 {
+struct S<'a: 'd, 'o, 'd> { o: &'o u8, p: (&'a (), &'d ()) }
+impl<'a, 'o, 'd> S<'a, 'o, 'd> { fn new(o: &'o u8) -> Self { let mut s = S { o, p: (&(), &()) }; s } }
+fn f<'a: 'd, 'o, 'd>(o: &'o u8, a: &'a u8, d: &'d u8) -> S<'a, 'o, 'd> { S { o, p: (&(), &()) } }
+}
+// tonic: what a closure within a closure gives back stays in the outer one.
+mod m382 {
+struct W(u8); impl Drop for W { fn drop(&mut self) {} } trait Tr {} impl<T: ?Sized> Tr for &mut T {}
+fn changed<'a>(w: &'a mut W) -> impl Tr + use<'a> { w }
+fn f<S>(s: S) { let _ = move || { let mut w = W(1); let mut g = Some(&mut w).map(|w| changed(w)); let mut c = s; let f = (&mut c, &mut g); }; }
+fn g<S>(s: S) { let _ = move || { let mut w = Some(W(1)); { let mut g = w.as_mut().map(|w| changed(w)); let mut c = vec![s]; let f = (&mut c, &mut g); } drop(w); }; }
+}
 fn main() {}

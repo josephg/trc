@@ -33,7 +33,7 @@ Branches are gathered in `merge-nextN`, each batch in a worktree of its own unde
 
 - `tools/batch.py new`, then `add COMMIT "TEXT"` for each branch. On conflicts: `tools/mergelists.py FILE...` settles those in long lines
   that are lists, the rest by hand, then `add --continue "TEXT"`.
-- `tools/quick.py COMMIT` (3 minutes) before a branch is handed over; `tools/batch.py check` (8 minutes) for the batch; `land` takes only the
+- `tools/ready.py check` before a branch is handed over; `tools/batch.py check` for the batch, without quick.py before it; `land` takes only the
   commit that passed. Tests run on the machine in `DERUST_HOST`; any that has the mirror will do.
 - After landing: `tools/fuzzloop.sh main`, `tools/batch.py new` and `baselines`, tools/freebsd.sh, `tools/creep.sh --note "batch N: .." NEW OLD`.
 - `tools/fuzzsort.py --all` says which finds of the endless fuzzer still fail.
@@ -56,8 +56,7 @@ of the log and into the baselines (`rules3`): raise it with each change of the r
 - 2026-12-22: Linux/x86-64 and wasm are required targets (SPEC 0). `leaf` may be used again, for building, testing and benchmarks.
 - PGO iterations should take under 20 s.
 - 2026-12-23: **work on autonomously** (add features, review, test, fix, extend the benchmarks) until the user says otherwise.
-  - Speed: may regress more than 5%. With the whole language in, up to 30%, even 50% if needed, against the baseline (b2e0b12: `k100`, `m1`), above all with
-    borrow checking on. That is room for features, not a reason to stop measuring.
+  - Speed: docs/WORKING.md, "Speed".
   - Where the spec is unclear, one version of rustc decides, in all things (the user, 2026-12-24): its compiler, its source and its tests. Which one stands in the first line of core/src/lib/std.patch and nowhere else
     (`tools/rustversion.py` prints it; 1.101.0 since 2026-12-25); scripts that call rustc ask rustup for it by number. The next one: `tools/newrust.py VERSION`, docs/design/shipping-std.md. The checkout `~/3rdparty/rust` is read-only for us
     and stands at a 1.103 development version, so read the source with `git -C CHECKOUT show VERSION:PATH`, where CHECKOUT is that or target/rust-VERSION.git; the tests come from `tools/rusttests.py` (tools/upstream_leaf.sh
@@ -78,7 +77,7 @@ From 3 on, every feature is done when it works on all three targets. The share o
 
 ## Order of work for the optimiser (decided by the user 2026-12-23; docs/research/runtime.md has the reasons and the numbers of the items)
 Items 1 to 8 are to be supported, each with a flag of its own for on and off (one table; the spelling in SPEC), `-O` for the whole set, the limit of
-inlining a number that one can set. Without `-O` at most +0.5% of compile time and the same output, but for items that cost nothing and are on by default.
+inlining a number that one can set.
 `-C overflow-checks=on|off` (8) is separate. One hand-over each:
 1. The flags; floats (3), division by constants (4), overflow checks (8).
 2. Constant arrays to read-only data (part of 6).
@@ -106,13 +105,13 @@ Speed, PGO, source file to executable, minimum ms. leaf: fdc9bf8, quiet, pinned 
 | `m1` (1.57M lines, 55 MB, no traits) | 228 | 43 | 36 | 259 | 55 |
 | `r100m` (closures, `Drop`, macros too) | 55 | 13.0 | 11.7 | 50 | 15.5 |
 
-Against b2e0b12, before traits, all features together cost nothing on leaf (k100 and m1: -2% and -1% at `-j 1`, over 20% faster at `-j 8`); the limit is +5%. `baseline/` (conventional
+Against b2e0b12, before traits, all features together cost nothing on leaf (k100 and m1: -2% and -1% at `-j 1`, over 20% faster at `-j 8`). `baseline/` (conventional
 AST compiler, one thread) took 851 ms for m1 on leaf with PGO.
 
 Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with rustc, and 1,248 files give the same output or error on both machines at `-j` 1 to 32.
 
 ## Files
-- `docs/SPEC.md` language (Tier 1 in section 11), `docs/research/*.md` compiler research, `docs/EXPERIMENTS.md` numbered log of
+- `docs/SPEC.md` targets and options, `docs/old/mini-spec.md` the first small language (section numbers in comments), `docs/research/*.md` compiler research, `docs/EXPERIMENTS.md` numbered log of
   every experiment with numbers and verdicts. Read the last one first.
 - `core/src/`: `lex.rs` SIMD lexer (NEON, AVX-512, SSE2) and lock-free symbols; `load.rs` files and chunks, positions of tokens; `collect.rs`, `imports.rs` items and `use`, per chunk (docs/design/collect.md); `glob.rs` types, names, `crowd.rs` long lists of trait items and impls; `fx.rs` fused parse + check + IR
   pass, with `wide.rs` `i128` and `u128`, `intrin.rs` intrinsics, `clo.rs` closures, `drops.rs` moves and drops, `assign.rs` destructuring assignment; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs`, `sha.rs` linker and signature; `ceval.rs` constants; `par.rs` worker threads;
@@ -123,9 +122,8 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
   run against rustc.
 - `tools/cratetests.py COMPILER [CRATE..]` runs the own tests of 311 real crates as `cargo test` does: those in src/ and tests/ and the examples of the documentation. Only what passes with rustc counts. `tests/cratetests.txt` has the numbers for x86-64 Linux: 19889 of 19892, with `-O` 19822 of 19825 (2026-12-26, the first with the examples; 14700 of 14702 before were the same crates without them). The three that are missing: two compare the detection of AVX-512, one needs an unstable feature. A crate that waits for a clock may count less in a full machine.
 - `tools/apps.py run COMPILER` builds 164 well-known programs and frameworks of crates.io in their present versions (`tests/apps.txt`), with all they depend on, their tests and examples, and compares with rustc: what builds, what the tests say, what the programs print. On leaf, below target/apps; it goes on where it was stopped, about an hour with `-j 4`. `show` prints the failures by cause, `why COMPILER NAME` builds one and prints all it says, `table` writes `tests/apps-results.tsv`: each cause, who works on it, and each program
-- `tools/armfuzz.py COMPILER`: values that come from several arms, `break` or `let .. else`, some of a type that is known only later
-- How agents work and hand over: docs/WORKING.md.
-- **Every bug that rustc's tests do not catch gets a small test of our own that fails without the fix** (the user, 2026-12-25), also if a fuzzer found it; slow compilation gets a test with a limit.
+- `tools/armfuzz.py COMPILER`: values that come from several arms, `break` or `let .. else`, some of a type that is known only later. `tools/tempfuzz.py COMPILER`: when temporaries are dropped
+- **The rules, all of them: docs/WORKING.md.** Where this file says something else, that one counts.
 - `tests/crates*`: programs of several crates in one file each (`//@ name.rs: dependencies`), `tests/crates.py DIR COMPILER`; `crates_err` must be rejected at the `//~`. `tests/damage.py` damages libraries, `tests/cargo.sh` builds a workspace with cargo, `tools/split.py` compiles every other test as
   library and program. `tools/cratebench.py COMPILER` times programs of several crates (EXPERIMENTS 36).
 - `--reproducible`: a library whose bytes do not depend on `-j` (docs/design/crates.md). Programs never do.

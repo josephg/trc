@@ -30,6 +30,10 @@ A = None
 # --- directives of compiletest
 DIRECTIVE = re.compile(r'^[ \t]*//@[ \t]*(?:\[([^\]\n]*)\][ \t]*)?([\w-]+)(?:[ \t]*:[ \t]*(.*?)|[ \t]+(.*?))?[ \t\r]*$', re.M)
 class Test: pass
+def words(v):
+    """The options in `v`; single quotes keep blanks together, as in compiletest."""
+    return [x.replace("'", '') for x in re.findall(r"(?:'[^']*'|\S)+", v)]
+
 def facts(target):
     if 'darwin' in target: return {'macos', 'apple', 'unix', '64bit', 'aarch64', target}
     if 'wasm' in target: return {'wasm', 'wasm32', '32bit', 'wasi', target}
@@ -52,7 +56,7 @@ def load(path, name, rev=None):
         t.d[k].append(v)
         if k in ('run-pass', 'build-pass', 'check-pass', 'run-fail', 'run-crash', 'run-fail-or-crash', 'check-fail', 'build-fail'): t.mode = k
         elif k == 'edition': t.edition = '2015' if v.startswith('..') else v.split('..')[0].strip() or '2015'
-        elif k == 'compile-flags': t.flags += v.replace('{{src-base}}', os.path.join(A.rust, 'tests/ui')).split()
+        elif k == 'compile-flags': t.flags += words(v.replace('{{src-base}}', os.path.join(A.rust, 'tests/ui')))
         elif k in ('ignore-test', 'ignore-auxiliary', 'ignore-tidy', 'should-fail', 'known-bug', 'add-minicore', 'pp-exact', 'incremental', 'ignore-pass'):
             if k != 'ignore-tidy' and k != 'ignore-pass': t.skip = {'ignore-test': 'switched off upstream', 'ignore-auxiliary': 'part of another test', 'should-fail': 'test of compiletest', 'known-bug': 'known bug of rustc', 'add-minicore': 'nightly: no_core with minicore', 'pp-exact': 'rustc output', 'incremental': 'incremental compilation'}[k]
         elif k.startswith('ignore-') and k[7:] in fx: t.skip = 'not for this target'
@@ -80,7 +84,7 @@ def flags(t):
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name') or LINTS.match(x): out.append(x)
-        elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
+        elif x.startswith(('-Cmetadata', '--remap-path', '--check-cfg')): out.append(x)
         elif x in ('--test', '-Ztiny-const-eval-limit', '-Zunstable-options'): out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
         elif x == '-Zpolonius=legacy': t.skip = 'the first Polonius'
@@ -93,6 +97,8 @@ def flags(t):
     # The verdicts of rustc 1.100 are those of NLL, unless the test asks for more; ours are those of Polonius.
     if not re.search(r'-Z ?polonius(?!=off)', ' '.join(l)): out.append('-Cborrowck=nll')
     if t.rev: out += ['--cfg', t.rev.replace('-', '_')]
+    # As compiletest does: any such option has the names and values of all others checked too.
+    if 'no-auto-check-cfg' not in t.d: out.append(f"--check-cfg=cfg({','.join(['test', 'FALSE', *(r.replace('-', '_') for r in t.revs)])})")
     return out
 
 # --- unstable features

@@ -35,6 +35,17 @@ def compiler(cc):
     """The command that compiles with `cc`: for derust, with the real library."""
     return [cc] if cc == 'rustc' else [cc, *REAL]
 
+def expected_cfgs(t):
+    """The options `--check-cfg` that cargo gives a package with the Cargo.toml `t`."""
+    tables = [t, *t.get('target', {}).values()]
+    features = t.get('features', {})
+    hidden = {x[4:] for l in features.values() for x in l if x.startswith('dep:')}
+    optional = {n for x in tables for kind in ('dependencies', 'build-dependencies') for n, v in x.get(kind, {}).items() if isinstance(v, dict) and v.get('optional')}
+    values = ', '.join(json.dumps(x) for x in sorted({*features, *(optional - hidden)}))
+    lint = t.get('lints', {}).get('rust', {}).get('unexpected_cfgs', {})
+    more = lint.get('check-cfg', []) if isinstance(lint, dict) else []
+    return [x for c in ('cfg(docsrs,test)', f'cfg(feature, values({values}))', *more) for x in ('--check-cfg', c)]
+
 def setup(d):
     """How cargo would compile the crate in `d`: options, root, environment; or None if it cannot stand alone."""
     try: t = tomllib.load(open(d + '/Cargo.toml', 'rb'))
@@ -55,6 +66,7 @@ def setup(d):
     env = dict(CARGO_PKG_NAME=p['name'], CARGO_PKG_VERSION=v, CARGO_PKG_VERSION_MAJOR=n[1], CARGO_PKG_VERSION_MINOR=n[2], CARGO_PKG_VERSION_PATCH=n[3], CARGO_PKG_VERSION_PRE=n[4] or '', CARGO_MANIFEST_DIR=d, CARGO_CRATE_NAME=name)
     o = ['--edition', str(p.get('edition', '2015')), '--crate-type', 'lib', '--crate-name', name]
     for x in sorted(on): o += ['--cfg', f'feature="{x}"']
+    o += expected_cfgs(t)
     return o, root, env
 
 def limits(): resource.setrlimit(resource.RLIMIT_CPU, (20, 20))

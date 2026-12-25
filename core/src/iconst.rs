@@ -7,7 +7,15 @@ pub struct IConst { pub c: u32, pub ty: Ty, pub tok: u32, pub body: Body, /// No
 
 impl Fx<'_> {
     /// The cursor is at `const`.
-    pub(super) fn inline_const(&mut self, want: Ty) -> E { self.p += 1; let want = if self.unsized_(want) { NONE } else { want }; let e = self.apart(want, false); if let L(..) = e.v() { self.const_use(e, 3) } else { e } }
+    pub(super) fn inline_const(&mut self, want: Ty) -> E {
+        self.p += 1;
+        let want = if self.unsized_(want) { NONE } else { want };
+        let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
+        let e = self.apart(want, false);
+        // What its value borrows is there for ever, as that of a constant.
+        if self.tl_on { self.tl.lasting(longer, from); }
+        if let L(..) = e.v() { self.const_use(e, 3) } else { e }
+    }
     /// `&expr`, the cursor at `expr`, where that is constant: rustc makes it a static of its own, so that the reference lives on.
     #[inline(never)]
     pub(super) fn promoted(&mut self, want: Ty) -> E {

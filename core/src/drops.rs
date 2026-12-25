@@ -109,6 +109,8 @@ pub struct Drops {
     pub ext: bool,
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
+    pub rel: bool, // a path with an alias was read
+    pub unit: u32, // a `None` in a constant ended here: no cell is in it, whatever its type says
     sup: bool, // the next `let` is a `super let`
     pub lim: u32,
     /// `Sch::tail` of what becomes due now, or `LABT`.
