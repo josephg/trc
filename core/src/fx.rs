@@ -6824,7 +6824,7 @@ impl<'g> Fx<'g> {
             let (w, d) = self.mw(&m);
             // As a statement, such a body ends with its block, whatever comes next.
             let start = self.p;
-            let blk = self.is_blocklike(start) && self.g.tok(if self.t() & 63 == k::LC { start + (self.t() >> 6) + 1 } else { self.stmt_end(start) }) != k::DOT;
+            let blk = self.is_blocklike(start) && !matches!(self.g.tok(if self.t() & 63 == k::LC { start + (self.t() >> 6) + 1 } else { self.stmt_end(start) }), k::DOT | odd::QUEST);
             self.d.ext = ext;
             self.d.tail = self.due() as u32;
             self.next_branch(&m, 0);
