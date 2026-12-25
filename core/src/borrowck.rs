@@ -82,7 +82,10 @@ impl Maker<'_, '_> {
         }
         if self.g.bck >= SHOW { eprintln!("  {}", if !straight { "in branches" } else if l.is_empty() { "straight" } else { "WRONG: straight" }); }
         // rustc looks at all lifetimes first.
-        l.extend(self.borrowed().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
+        let mut borrowed = self.borrowed();
+        // What may not be changed at all is not told of a second time, at the call that it is for.
+        borrowed.retain(|b| !l.iter().any(|e| self.fx.tl.begun.contains(&(e.tk, b.0))));
+        l.extend(borrowed.into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.extend(self.outlives().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.into_iter().min_by_key(|e| self.g.written(e.tk))
     }
