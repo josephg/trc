@@ -87,7 +87,8 @@ static SPARE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 /// rustc does not even load such a crate. Then another go is without these. `<test>` and the like are for what the compiler adds.
 #[cold]
 fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
-    if !errs.iter().any(|e| e.msg.contains("type annotations needed")) { return false; }
+    // An open type may also have become one that a literal has by default, which then lacks a trait.
+    if !errs.iter().any(|e| ["type annotations needed", "the trait bound"].iter().any(|m| e.msg.contains(m))) { return false; }
     let krate = g.crates.last().unwrap();
     let names: Vec<&String> = krate.externs.iter().map(|e| &e.0).filter(|n| !n.starts_with('<') && o.externs.iter().any(|e| e.0 == **n)).collect();
     if names.is_empty() { return false; }

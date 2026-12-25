@@ -90,7 +90,7 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2;
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Mark::Uses` */ uses: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* where the expansion being read ends */ rest: u32, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
+pub struct Collect<'g> { g: &'g G, /* the fn just read has `#![cfg(..)]` in its body that cuts it out */ cut: bool, /* levels out of the start of the chunk up to which there are blocks */ blocks: u32, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* where the expansion being read ends */ rest: u32, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, uses: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32>, /* `Func::inl` of the next fn, from its attributes */ inl: u8 }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 const WEAK: u8 = 16;
@@ -163,6 +163,9 @@ pub fn stmt_attrs(g: &G, p: u32) -> (u32, u32) { let r = item_attrs(g, p); if r.
 pub fn variant_attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } let r = attrs1(g, p, 1, attr::HELPER); if r.1 & PROC != 0 { unknown(g, p); } r }
 /// The same for those like `#![..]`, where a file or a block starts.
 pub fn inner(g: &G, p: u32) -> (u32, u32) { let r = attrs1(g, p, 2, 0); if r.1 & PROC != 0 { unknown(g, p); } r }
+/// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out the fn or module?
+#[inline]
+pub fn hollow(g: &G, q: u32) -> bool { g.tok(q) & 63 == k::LC && g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && inner(g, q + 1).1 & OFF != 0 }
 /// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
 #[cold]
 pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
@@ -311,7 +314,7 @@ impl<'g> Collect<'g> {
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
-    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, rest: 0, sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, cut: false, blocks: 0, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, rest: 0, sc: Default::default(), again: (0, 0), exports: vec![], uses: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None, inl: 0 } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -462,9 +465,9 @@ impl<'g> Collect<'g> {
             s::UNSAFE | s::FN | s::EXTERN if t == kw(s::EXTERN) || self.t() == kw(s::EXTERN) => {
                 self.eat(kw(s::EXTERN)); let c; (self.p, c) = g.abi(self.p);
                 if konst && self.t() != kw(s::FN) { fail(self.p, "expected `fn`"); }
-                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= if c { CDEF } else { 0 } | if t == kw(s::UNSAFE) { UNSAFE } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } if t != kw(s::UNSAFE) && g.edition_of(at - 1) >= "2024" { fail(at - 1, "extern blocks must be unsafe"); } if first != start && g.target.arch == crate::target::Arch::Wasm32 { self.from = attr::import_module(g, first, start); } self.block(first, |x, e| x.extern_items(e, t == kw(s::UNSAFE), c)); self.from = None; }
+                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); if self.cut { return self.uncollect(); } self.o.fns[di(f)].tr |= if c { CDEF } else { 0 } | if t == kw(s::UNSAFE) { UNSAFE } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } if t != kw(s::UNSAFE) && g.edition_of(at - 1) >= "2024" { fail(at - 1, "extern blocks must be unsafe"); } if first != start && g.target.arch == crate::target::Arch::Wasm32 { self.from = attr::import_module(g, first, start); } self.block(first, |x, e| x.extern_items(e, t == kw(s::UNSAFE), c)); self.from = None; }
             }
-            s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
+            s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if self.cut { return self.uncollect(); } if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) || self.t() & 63 == k::LP && g.tok(self.p + (self.t() >> 6) + 1) == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
@@ -782,6 +785,7 @@ impl<'g> Collect<'g> {
                 else if self.eat(kw(s::CONST)) { self.assoc_const() }
                 else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.g.tok(start) == kw(s::PUB) { fail(start, "can't qualify macro invocation with `pub`"); } if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }); continue; }
                 else { self.qualified(0) };
+            if self.cut { self.uncollect(); continue; }
             if konst { self.o.fns[di(x.1)].tr |= KONST; }
             if flags & attr::TRACK != 0 && dk(x.1) == d::FN { self.o.fns[di(x.1)].tr |= TRACKED; }
             if flags & attr::FEAT != 0 && dk(x.1) == d::FN { self.o.fns[di(x.1)].tr |= FEATF; }
@@ -900,6 +904,7 @@ impl<'g> Collect<'g> {
         let start = q;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
+            if hollow(g, q) { q += g.tok(q) >> 6; continue; }
             // Imports in the body, also those behind a call, are not resolved before the items there are known. As if they were around it, for now.
             if g.tok(q) == kw(s::USE) {
                 let x = self.x.as_mut().unwrap();
@@ -924,6 +929,7 @@ impl<'g> Collect<'g> {
         let mut makes = false;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
+            if hollow(g, q) { q += g.tok(q) >> 6; continue; }
             if g.tok(q) & 63 != k::MACID { q += 1; continue; }
             let sym = g.tok(q) >> 6;
             let open = call_group(g, q);
@@ -1101,10 +1107,13 @@ impl<'g> Collect<'g> {
         let body = if kind == 1 { loop { match self.t() & 63 { k::SEMI => break, k::LC if self.at_body() => fail(at, "incorrect function inside `extern` block: it cannot have a body"), k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p, "expected `;`"), _ => self.p += 1 } } self.heads(at); self.p += 1; 0 } else {
             loop { match self.t() & 63 { k::LC if self.at_body() => break, k::LC | k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind >= 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             self.heads(at);
-            if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.body(b, self.o.fns.len() as u32 + 1); b } };
+            if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.cut = kind == 0 && hollow(self.g, b); if !self.cut { self.body(b, self.o.fns.len() as u32 + 1); } b } };
         self.o.fns.push(Fun { name, module: self.m, sig, body, gt, tr: if self.g.is_async(at) { ASYNC } else { 0 }, inl });
         (name, mkdef(d::FN, self.o.fns.len() as u32 - 1))
     }
+    /// The fn that was read last is not there: `fn f() { #![cfg(off)] .. }`.
+    #[cold]
+    fn uncollect(&mut self) { self.cut = false; self.o.fns.pop(); }
     /// What follows in a `use` after the path that ends with step `up`.
     fn use_tree(&mut self, mut up: u32, vis: u32) {
         loop {
