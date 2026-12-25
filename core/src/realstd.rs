@@ -45,6 +45,8 @@ const MORE: &[(&str, &str, &str, &str)] = &[
     ("proc_macro", "2024", "proc_macro", "rustc_literal_escaper"),
     // Ours, `MACROS`.
     ("derust_macros", "2021", "", "proc_macro"),
+    // Ours, lib/test_main.rs.
+    ("derust_tests", "2024", "", "test"),
 ];
 /// The `main` of crates of macros, with the other side of the bridge that the real `proc_macro` calls.
 const MACROS: &str = concat!("#![feature(proc_macro_internals, proc_macro_diagnostic)]\n#![allow(internal_features)]\nextern crate proc_macro;\n#[allow(dead_code, unused_macros, unused_imports)]\nmod ours {\n", include_str!("lib/proc_macro.rs"), "}\n", include_str!("lib/pm_server.rs"), include_str!("lib/pm_main.rs"));
@@ -122,7 +124,7 @@ pub fn overlay(src: &str, target: &Target, krate: &str) {
     for l in PATCH.lines().skip(1) {
         if let Some(t) = l.strip_prefix("? ") { on = t.split(' ').any(|t| t == target.name); } else if let Some(f) = l.strip_prefix("= ") { file = f; } else if on { m.entry(file).or_default().push(l); }
     }
-    let ours = match krate { crate::wasmlink::CRATE => Some(crate::wasmlink::library(target)), "derust_macros" => Some(MACROS.into()), _ => None };
+    let ours = match krate { crate::wasmlink::CRATE => Some(crate::wasmlink::library(target)), "derust_macros" => Some(MACROS.into()), "derust_tests" => Some(include_str!("lib/test_main.rs").into()), _ => None };
     if let Some(t) = ours { let _ = OURS.set((place_of_ours(krate), t.leak().as_bytes())); }
     let _ = OVER.set((clean(&Path::new(src).join("library")), m, (Path::new(src) == own()).then(|| stdpack::files(krate).unwrap_or_default())));
 }

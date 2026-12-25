@@ -27,7 +27,7 @@ for t, d in dirs.items():
                 p = os.path.relpath(f'{at}/{n}', top); a, b = open(f'{rust}/library/{p}', 'rb').read(), open(f'{top}/{p}', 'rb').read()
                 if a != b: sets[t] |= {(p, *e) for e in edits(a, b)}
 # What is written by hand, in crates that realstd.sh does not make, or for all to see: it stays as it is.
-KEPT = ('test/', 'proc_macro/', 'std/src/alloc.rs')
+KEPT = ('proc_macro/', 'std/src/alloc.rs')
 def by_hand():
     text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../core/src/lib/std.patch')).read().split('\n'); out, on = [], False
     for x in text:
