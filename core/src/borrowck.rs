@@ -82,8 +82,7 @@ impl Maker<'_, '_> {
         }
         if self.g.bck >= SHOW { eprintln!("  {}", if !straight { "in branches" } else if l.is_empty() { "straight" } else { "WRONG: straight" }); }
         // rustc looks at all lifetimes first.
-        let risky = self.risky();
-        if self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }
+        l.extend(self.borrowed().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.extend(self.outlives().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.into_iter().min_by_key(|e| self.g.written(e.tk))
     }

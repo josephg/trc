@@ -217,6 +217,7 @@ pub struct Trail {
     /// The type of the index that leads to a place.
     pub indices: std::collections::HashMap<u32, Ty>,
     pub known: lifetimes::Known,
+    pub solver: Box<(solve::Solver, solve::log::Log)>,
 }
 impl Trail {
     pub fn clear(&mut self) {

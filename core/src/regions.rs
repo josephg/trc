@@ -53,12 +53,12 @@ pub struct Lives {
     at: u32,
     first: Vec<u32>,
     /// Per place, what is in it.
-    of: Vec<Option<Option<Full>>>,
+    pub(super) of: Vec<Option<Option<Full>>>,
     /// Parameters and associated types that have to outlive a lifetime: which, that, where.
     types: Vec<(Ty, u32, u32)>,
     pub lost: u32,
     /// Per lifetime the closure that the place belongs to in whose type it is; 0: the fn itself.
-    own: Vec<u32>,
+    pub(super) own: Vec<u32>,
     cur: u32,
     /// Those in the parameters of closures that stand for any lifetime, and which closure that is.
     any: Vec<(u32, u32)>,
@@ -68,10 +68,10 @@ pub struct Lives {
     during: Vec<u32>,
     /// The closures around the event, and those that are done, by their types.
     open: Vec<Inner>,
-    clos: HashMap<Ty, Rc<Inner>>,
+    pub(super) clos: HashMap<Ty, Rc<Inner>>,
 }
 /// A closure. All that it captures outlives `all`, and `types` are the parameters and associated types in the types of that. Its results go to the place `ret`.
-struct Inner { own: u32, by_move: bool, all: u32, types: Vec<Ty>, ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
+pub(super) struct Inner { pub own: u32, by_move: bool, pub all: u32, types: Vec<Ty>, pub ret: u32, tk: u32, /** Pointers made to places outside of it, where they live, and which of these places it changes. */ lent: Vec<(u32, u32, u32)>, changed: Vec<u32> }
 impl Lives {
     /// What stands for any lifetime in closure `c` is a new one with each call: not known here.
     fn any_of(&self, c: u32, mut a: Full) -> Full {
@@ -558,7 +558,7 @@ impl Maker<'_, '_> {
             s.types.extend(c.types.iter().map(|i| (*i, y, tk)));
         }
     }
-    fn closures_in(&self, s: &Lives, t: Ty, l: &mut Vec<Rc<Inner>>) {
+    pub(super) fn closures_in(&self, s: &Lives, t: Ty, l: &mut Vec<Rc<Inner>>) {
         if s.clos.is_empty() { return; }
         if let Some(c) = s.clos.get(&t) { return l.push(c.clone()); }
         for t in self.g.opened(t).parts { self.closures_in(s, t, l); }

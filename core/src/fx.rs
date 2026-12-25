@@ -61,6 +61,8 @@ pub mod trail;
 mod graph;
 #[path = "loans.rs"]
 pub mod loans;
+#[path = "blame.rs"]
+pub mod blame;
 #[path = "solve/mod.rs"]
 pub mod solve;
 #[path = "denied.rs"]

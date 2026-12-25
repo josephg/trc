@@ -55,6 +55,13 @@ impl Graph {
         g.order.push(0);
         g
     }
+    /// Its loops: the statement before the first one and that after the last, counted from 1 on.
+    pub fn back(&self, l: &mut Vec<(u32, u32)>) {
+        for (a, b) in &self.edges {
+            let (a, b) = (&self.blocks[*a as usize], &self.blocks[*b as usize]);
+            if b.start < a.end || b.start == a.end && b.end <= b.start { l.push((b.start, a.end + 1)); }
+        }
+    }
     /// The graph of a body, in the memory of the one before.
     fn anew(mut self) -> Self {
         self.sts.clear();
@@ -179,6 +186,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         let s = std::mem::take(&mut fx.tl.spare);
         let mut m = Maker { fx, g, nodes, gr: s.gr.anew(), cur: 0, dead: false, frames: s.frames, exits: vec![], outs: vec![], cond: Cond::default(), logic: vec![], alts: vec![], fails: vec![], before: 0, arm: 0, first: 0, last: 0, kept: vec![], shape: vec![], bound: s.bound, tested: vec![], guard: vec![], done: s.done, flow: s.flow, look: s.look, ways: s.ways, parts: false, early: vec![], gaps: vec![], deep: 0, notes: false };
         m.types();
+        m.notes = m.fx.tl.clos != 0;
         m
     }
     /// Reads the whole trail.
@@ -192,7 +200,7 @@ impl<'a, 'g> Maker<'a, 'g> {
     /// Reads it once more, now with the ways of values.
     pub fn read_again(&mut self) {
         let n = self.early.len();
-        self.gr = std::mem::take(&mut self.done).pop().unwrap_or_default().anew();
+        if let Some(gr) = self.done.pop() { self.gr = gr.anew(); }
         (self.notes, self.cur, self.dead) = (true, 0, false);
         self.frames.clear();
         self.exits.clear();

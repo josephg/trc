@@ -36,7 +36,7 @@ pub struct Opts {
     /// See `opt.rs`.
     pub opt: crate::opt::Opt,
     /// Are bodies of the library made with the optimisations of `-O`, as they are in its image? Not with `-C opt=`, which counts for all.
-    /** `-C borrowck`: 0 for no, else one of `fx::borrowck` */ pub bck: u8, pub libopt: bool, /** May code that is in the image be used? */ pub pre: bool, /** `--no-checks`, of a library with its code: made for programs without checks for overflow and `ub_checks()`. */ pub bare: bool,
+    /** `-C borrowck`: 0 for no, else one of `fx::borrowck` */ pub bck: u8, /** With the verdicts of rustc 1.100 without `-Zpolonius`. */ pub nll: bool, pub libopt: bool, /** May code that is in the image be used? */ pub pre: bool, /** `--no-checks`, of a library with its code: made for programs without checks for overflow and `ub_checks()`. */ pub bare: bool,
     /// `--out-dir`, which is made if it is not there.
     pub dir: String,
     /// The program or library that a file for make is about.
@@ -299,7 +299,8 @@ pub fn parse(args: &[String]) -> Opts {
     if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target, &name); }
     let mut o = Opts {
         features,
-        bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, "trail" => crate::fx::borrowck::TRAIL, v => bad(format!("`-C borrowck={v}`: yes, no, show or trail")) } },
+        nll: codegen("borrowck") == "nll",
+        bck: if has("--library") { 0 } else { match codegen("borrowck").as_str() { "" | "yes" | "on" | "nll" => crate::fx::borrowck::CHECK, "no" | "off" => 0, "show" => crate::fx::borrowck::SHOW, "trail" => crate::fx::borrowck::TRAIL, v => bad(format!("`-C borrowck={v}`: yes, no, nll, show or trail")) } },
         pre: !has("--no-precompiled") && (libopt || (opt.on | crate::opt::LIB) & !crate::opt::WRAP == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         symbols: tables(&l, &codegen("strip")).0, lines: tables(&l, &codegen("strip")).1 && target.unwinds(),
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),

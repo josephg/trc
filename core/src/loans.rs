@@ -1,6 +1,6 @@
 //! Borrows that something conflicts with. `risky` is a short look at the trail that clears most bodies; for the others a log is written, on which `solve` decides.
 //! What conflicts with what is as in `check_access_for_conflict` and places_conflict.rs of rustc 1.100.1.
-use super::{graph::*, trail::*, *};
+use super::{calm::*, graph::*, trail::*, *};
 
 /// How much of a place something needs.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -12,19 +12,30 @@ pub enum Depth {
 }
 /// What an access does to its place.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Way {
+pub(super) enum Way {
+    /// `Peek`: which variant is it?
+    Peek,
     Read,
-    /// It is borrowed for a change.
+    Share,
+    /// It is borrowed for a change; `Hold`: that begins later, with the call for which it is.
     Lend,
+    Hold,
     Set,
     Move,
 }
-/// A borrow in the trail: the event, the place that is borrowed, for a change?, the place of the pointer.
-struct Borrow { ev: u32, of: u32, change: bool, to: u32 }
-/// An access: the event, the place, what it does, and the next one of the same root.
-struct Access { ev: u32, of: u32, way: Way, next: u32 }
+impl Way {
+    pub(super) fn depth(self) -> Depth { if matches!(self, Way::Set | Way::Peek) { Depth::Shallow } else { Depth::Deep } }
+    /// Does it conflict with a borrow of the same memory, which is for a `change`?
+    pub(super) fn against(self, change: bool) -> bool { change || !matches!(self, Way::Peek | Way::Read | Way::Share | Way::Hold) }
+}
+/// A borrow: the number of its event, the place that is borrowed, for a change?, the place of the pointer. `two`: the change begins later, at `from`.
+struct Borrow { at: u32, of: u32, change: bool, two: bool, to: u32, from: u32 }
+/// An access: the number of its event, the place, what it does, the borrow whose change begins with it, and the next one of the same root.
+struct Access { at: u32, of: u32, way: Way, by: u32, next: u32 }
+/// A step through a body.
+enum Step<'a> { Access(u32, Way), Event(&'a Ev), Loop, Back }
 
-/// Memory for `risky`, by places.
+/// Memory for the short look, by places.
 #[derive(Default)]
 pub struct Look {
     /// Per place: those that a borrow may pass between are one tree.
@@ -38,6 +49,8 @@ pub struct Look {
     accesses: Vec<Access>,
     borrows: Vec<Borrow>,
     loops: Vec<(u32, u32)>,
+    /// The borrows that are in danger: their events, in order.
+    pub danger: Vec<u32>,
 }
 impl Look {
     fn find(&mut self, mut n: u32) -> u32 {
@@ -51,15 +64,21 @@ impl Look {
         let (a, b) = (self.find(a), self.find(b));
         self.up[a.max(b) as usize] = a.min(b);
     }
+    fn add(&mut self, at: u32, root: u32, of: u32, way: Way, by: u32) {
+        let (root, i) = (root as usize, self.accesses.len() as u32);
+        self.accesses.push(Access { at, of, way, by, next: NONE });
+        if self.tail[root] == NONE { self.list[root] = i; } else { self.accesses[self.tail[root] as usize].next = i; }
+        self.tail[root] = i;
+    }
 }
 /// For ever: the tree of what comes from outside of the body or leaves it.
 const ALWAYS: u32 = u32::MAX - 1;
 
 impl Maker<'_, '_> {
-    fn root(&self, n: u32) -> u32 { self.nodes[n as usize].root }
+    pub(super) fn root(&self, n: u32) -> u32 { self.nodes[n as usize].root }
     fn named(&self, n: u32) -> bool { matches!(self.nodes[self.root(n) as usize].el, El::Var(_) | El::Value | El::Temp) }
     /// May a borrow of this place be forgotten? Behind a `&` or a raw pointer nothing that is done to the way there matters (`ignore_borrow`).
-    fn forgotten(&self, mut n: u32) -> bool {
+    pub(super) fn forgotten(&self, mut n: u32) -> bool {
         while self.nodes[n as usize].par != NONE {
             let x = &self.nodes[n as usize];
             n = x.par;
@@ -68,30 +87,110 @@ impl Maker<'_, '_> {
         !self.named(n)
     }
     /// The place that the operand needs: as `act` does it.
-    fn needed(&self, n: u32) -> (u32, bool) { if self.nodes[n as usize].over { let (base, read) = self.lent(n); (base, !read) } else { (n, false) } }
+    pub(super) fn needed(&self, n: u32) -> (u32, bool) { if self.nodes[n as usize].over { let (base, read) = self.lent(n); (base, !read) } else { (n, false) } }
+    /// Is the place `to`, to which a pointer goes, one for a change?
+    pub(super) fn for_change(&self, to: u32) -> bool { let t = self.ty(to); self.pointer(t) && self.g.deref(t).0 == MUTREF }
+    /// What the statement does to its place, if that matters to a borrow.
+    pub(super) fn way_of(x: &St) -> Option<Way> {
+        Some(match x.what { Do::Look => Way::Peek, Do::Copy => Way::Read, Do::Ref => Way::Share, Do::Mut if x.two => Way::Hold, Do::Mut => Way::Lend, Do::Set => Way::Set, Do::Move => Way::Move, _ => return None })
+    }
 
-    /// Can it be that something conflicts with a borrow while that is in use? If not, there is nothing more to do.
-    pub fn risky(&mut self) -> bool {
+    /// Can it be that something conflicts with a borrow while that is in use? If not, there is nothing more to do. Without a graph the trail itself is looked at.
+    /// `Look::danger` then says which borrows.
+    pub fn risky(&mut self, gr: Option<&Graph>) -> bool {
         let l = std::mem::take(&mut self.fx.tl.l);
         let mut k = std::mem::take(&mut self.look);
-        let r = self.accesses(&l, &mut k) && { self.trees(&l, &mut k); self.meet(&mut k) };
+        k.danger.clear();
+        if self.accesses(&l, gr, &mut k) {
+            self.trees(&l, gr, &mut k);
+            self.meet(&mut k);
+        }
+        if let Some(gr) = gr { for x in &mut k.danger { *x = gr.sts[*x as usize - 1].node; } }
+        let r = !k.danger.is_empty();
         self.look = k;
         self.fx.tl.l = l;
         r
     }
-    /// Collects borrows and accesses. False if no root has both a borrow and something that could conflict with it.
-    fn accesses(&mut self, l: &[Ev], k: &mut Look) -> bool {
-        k.borrows.clear();
+    /// Goes through a body. In a graph the events are its notes, and the numbers are those of its statements, from 1 on.
+    #[inline(always)]
+    fn walk(&mut self, l: &[Ev], gr: Option<&Graph>, mut f: impl FnMut(&mut Self, u32, Step)) {
+        if let Some(gr) = gr {
+            for (i, x) in gr.sts.iter().enumerate() {
+                let i = i as u32 + 1;
+                if x.what == Do::Note { f(self, i, Step::Event(&l[x.node as usize])); } else if let Some(way) = Self::way_of(x) { f(self, i, Step::Access(x.node, way)); }
+            }
+            return;
+        }
         for (i, e) in l.iter().enumerate() {
-            let (of, to) = match e.k {
-                K::Lend => (e.ty, e.node),
-                K::Bind if matches!((e.x & !OF_PARAM) as u32, REF | MUTREF) => (e.ty, e.node),
-                _ => continue,
+            let i = i as u32;
+            let mut act = |me: &mut Self, n: u32, way: Way| {
+                let (n, over) = me.needed(n);
+                let way = if !over { way } else if matches!(way, Way::Lend | Way::Hold | Way::Set) { Way::Lend } else { Way::Share };
+                f(me, i, Step::Access(n, way));
             };
-            let t = self.ty(to);
-            let change = self.pointer(t) && self.g.deref(t).0 == MUTREF;
-            let of = self.needed(of).0;
-            if !self.forgotten(of) { k.borrows.push(Borrow { ev: i as u32, of, change, to }); }
+            match e.k {
+                K::Use => { let way = if self.moves(e.node) { Way::Move } else { Way::Read }; act(self, e.node, way); }
+                K::Look => act(self, e.node, Way::Read),
+                K::Test => act(self, e.node, Way::Peek),
+                K::Ref => act(self, e.node, Way::Share),
+                K::Mut => act(self, e.node, if e.x != 0 { Way::Hold } else { Way::Lend }),
+                K::Set => act(self, e.node, Way::Set),
+                K::Change => { act(self, e.node, Way::Read); act(self, e.node, Way::Set); }
+                K::Bind => {
+                    let way = match (e.x & !OF_PARAM) as u32 { REF => Way::Share, MUTREF => Way::Lend, _ => if self.moves(e.ty) { Way::Move } else { Way::Read } };
+                    act(self, e.ty, way);
+                    f(self, i, Step::Event(e));
+                }
+                K::Loop => f(self, i, Step::Loop),
+                K::Back => f(self, i, Step::Back),
+                K::Give | K::Lend | K::Call | K::Told | K::Item => f(self, i, Step::Event(e)),
+                _ => {}
+            }
+        }
+    }
+    /// The borrow that event `e` makes: of which place, and where the pointer goes.
+    pub(super) fn made_by(&self, e: &Ev) -> Option<(u32, u32)> {
+        if e.k != K::Lend && !(e.k == K::Bind && matches!((e.x & !OF_PARAM) as u32, REF | MUTREF)) { return None; }
+        let of = self.needed(e.ty).0;
+        (!self.forgotten(of)).then_some((of, e.node))
+    }
+    /// The places that event `e` names.
+    pub(super) fn names(&self, e: &Ev, f: &mut impl FnMut(u32)) {
+        match e.k {
+            K::Give | K::Bind | K::Lend | K::Item => { f(e.ty); f(e.node) }
+            K::ClosureEnd | K::Told => f(e.node),
+            K::Call => {
+                let c = &self.fx.tl.calls[e.node as usize];
+                for n in &self.fx.tl.args[c.args.0 as usize..c.args.1 as usize] { f(*n); }
+                f(c.to);
+            }
+            _ => {}
+        }
+    }
+    /// Collects borrows and accesses. False if no root has both a borrow and something that could conflict with it.
+    fn accesses(&mut self, l: &[Ev], gr: Option<&Graph>, k: &mut Look) -> bool {
+        k.borrows.clear();
+        let mut held = false;
+        let mut caught = vec![];
+        let borrow = |me: &Self, i: u32, e: &Ev, two: bool, k: &mut Look| {
+            if let Some((of, to)) = me.made_by(e) { k.borrows.push(Borrow { at: i, of, change: me.for_change(to), two, to, from: i + 1 }); }
+        };
+        if let Some(gr) = gr {
+            for (i, x) in gr.sts.iter().enumerate() {
+                if x.clo && matches!(x.what, Do::Ref | Do::Mut) { caught.push((x.node, x.what == Do::Mut)); }
+                if x.what != Do::Note { continue; }
+                let e = &l[x.node as usize];
+                if e.k == K::ClosureEnd { for (of, change) in caught.drain(..) { if !self.forgotten(of) { k.borrows.push(Borrow { at: i as u32 + 1, of, change, two: false, to: e.node, from: i as u32 + 2 }); } } }
+                borrow(self, i as u32 + 1, e, i > 0 && gr.sts[i - 1].two, k);
+            }
+        } else {
+            for (i, e) in l.iter().enumerate() {
+                match e.k {
+                    K::Mut => held = e.x != 0,
+                    K::Lend | K::Bind => { borrow(self, i as u32, e, held, k); held = false; }
+                    _ => held = false,
+                }
+            }
         }
         if k.borrows.is_empty() { return false; }
         k.accesses.clear();
@@ -101,107 +200,113 @@ impl Maker<'_, '_> {
         k.tail.clear();
         k.tail.resize(self.nodes.len(), NONE);
         for b in &k.borrows { k.list[self.root(b.of) as usize] = NONE - 1; }
+        if let Some(gr) = gr { gr.back(&mut k.loops); }
         let mut open = vec![];
-        for (i, e) in l.iter().enumerate() {
-            let (n, way) = match e.k {
-                K::Loop => { open.push(k.loops.len()); k.loops.push((i as u32, NONE)); continue }
-                K::Back => { if let Some(o) = open.pop() { k.loops[o].1 = i as u32; } continue }
-                K::Use => (e.node, if self.moves(e.node) { Way::Move } else { Way::Read }),
-                K::Look | K::Test | K::Ref => (e.node, Way::Read),
-                K::Mut => (e.node, Way::Lend),
-                K::Set | K::Change => (e.node, Way::Set),
-                K::Bind => (e.ty, match (e.x & !OF_PARAM) as u32 { REF => Way::Read, MUTREF => Way::Lend, _ => if self.moves(e.ty) { Way::Move } else { Way::Read } }),
-                _ => continue,
-            };
-            let root = self.root(n) as usize;
-            if k.list[root] == NONE { continue; }
-            let (n, over) = self.needed(n);
-            let way = if over { if matches!(way, Way::Lend | Way::Set) { Way::Lend } else { Way::Read } } else { way };
-            let at = k.accesses.len() as u32;
-            k.accesses.push(Access { ev: i as u32, of: n, way, next: NONE });
-            if k.tail[root] == NONE { k.list[root] = at; } else { k.accesses[k.tail[root] as usize].next = at; }
-            k.tail[root] = at;
-        }
+        // Those whose change has not begun, and the next borrow.
+        let (mut wait, mut next): (Vec<usize>, usize) = (vec![], 0);
+        self.walk(l, gr, |me, i, s| match s {
+            Step::Loop => { open.push(k.loops.len()); k.loops.push((i, NONE)) }
+            Step::Back => if let Some(o) = open.pop() { k.loops[o].1 = i; },
+            Step::Access(n, way) => if k.list[me.root(n) as usize] != NONE { k.add(i, me.root(n), n, way, NONE); },
+            Step::Event(e) => {
+                if !wait.is_empty() {
+                    me.names(e, &mut |n| {
+                        let Some(w) = wait.iter().position(|w| k.borrows[*w].to == n) else { return };
+                        let w = wait.swap_remove(w);
+                        k.borrows[w].from = i + 1;
+                        let (of, at) = (k.borrows[w].of, k.borrows[w].at);
+                        k.add(i, me.root(of), of, Way::Lend, at);
+                    });
+                }
+                while k.borrows.get(next).is_some_and(|b| b.at <= i) { if k.borrows[next].two { wait.push(next); } next += 1; }
+            }
+        });
+        for l in &mut k.loops { if l.1 == NONE { l.1 = ALWAYS; } }
         let Look { borrows, accesses, list, loops, .. } = &mut *k;
         borrows.retain(|b| {
-            let round = loops.iter().any(|l| l.0 < b.ev && b.ev < l.1);
+            let round = loops.iter().any(|l| l.0 < b.at && b.at < l.1);
             let mut at = list[self.root(b.of) as usize];
             while let Some(a) = accesses.get(at as usize) {
-                if (a.ev > b.ev || round) && (b.change || a.way != Way::Read) && self.meets(b.of, a.of, if a.way == Way::Set { Depth::Shallow } else { Depth::Deep }) { return true; }
+                if (a.at > b.at || round) && a.by != b.at && self.clash(b, a) { return true; }
                 at = a.next;
             }
             false
         });
         !borrows.is_empty()
     }
+    fn clash(&self, b: &Borrow, a: &Access) -> bool { a.way.against(b.change) && self.meets(b.of, a.of, a.way.depth()) }
     /// Which places may hold the same borrows.
-    fn trees(&mut self, l: &[Ev], k: &mut Look) {
+    fn trees(&mut self, l: &[Ev], gr: Option<&Graph>, k: &mut Look) {
         let n = self.nodes.len();
+        let id = gr.map_or(0, |g| g.id);
         k.up.clear();
         k.up.extend(0..n as u32);
         let mut always = NONE;
         let mut forever = |k: &mut Look, n: u32| if always == NONE { always = n } else { k.tie(always, n) };
         for i in 0..self.fx.tl.params.len() { let n = self.fx.tl.params[i].1; if self.lives_in(n) { forever(k, self.root(n)); } }
-        let mut open: Vec<(u32, u32)> = vec![];
-        for e in l {
-            let (a, b) = match e.k {
-                K::Give => (e.ty, e.node),
-                K::Bind | K::Lend => (e.ty, e.node),
-                K::Item => (e.node, e.ty),
-                K::Closure => { open.push((e.node, self.fx.tl.nodes.len() as u32)); continue }
-                K::Call => {
-                    let c = std::mem::take(&mut self.fx.tl.calls[e.node as usize]);
-                    let mut one = NONE;
-                    for n in c.args.iter().copied().chain([c.to]) {
-                        if n == NONE || !self.lives_in(n) { continue; }
-                        if one == NONE { one = self.root(n); } else { k.tie(one, self.root(n)); }
-                    }
-                    self.fx.tl.calls[e.node as usize] = c;
-                    continue;
-                }
-                _ => continue,
-            };
-            if a == NONE || a as usize >= n || !self.lives_in(a) && e.k != K::Lend { continue; }
-            if b == NONE { forever(k, self.root(a)); continue; }
-            if matches!(self.nodes[self.root(a) as usize].el, El::Static | El::Frozen(_)) || !self.lives_in(a) { continue; }
-            k.tie(self.root(a), self.root(b));
+        if id != 0 {
+            for x in &self.fx.tl.asked { if x.0 == id { forever(k, self.root(x.1)); } }
+            for (i, x) in self.nodes.iter().enumerate() { if x.par == NONE && x.own != id { forever(k, i as u32); } }
         }
+        let mut caught: Vec<u32> = vec![];
+        if let Some(gr) = gr { caught.extend(gr.sts.iter().filter(|x| x.clo).map(|x| x.node)); }
+        self.walk(l, gr, |me, _, s| {
+            let Step::Event(e) = s else { return };
+            let mut one = NONE;
+            match e.k {
+                K::Call | K::ClosureEnd => {
+                    let mut l = vec![];
+                    me.names(e, &mut |n| l.push(n));
+                    // What the closures here capture is taken together.
+                    if e.k == K::ClosureEnd { l.append(&mut caught); }
+                    for n in l {
+                        if n == NONE || !me.lives_in(n) && !me.open(n) { continue; }
+                        if one == NONE { one = me.root(n); } else { k.tie(one, me.root(n)); }
+                    }
+                }
+                K::Told => if me.lives_in(e.node) { forever(k, me.root(e.node)); },
+                _ => {
+                    let (a, b) = (e.ty, e.node);
+                    if a == NONE || !me.lives_in(a) && !me.open(a) && me.made_by(e).is_none() { return; }
+                    if b == NONE { return forever(k, me.root(a)); }
+                    if (me.lives_in(a) || me.open(a)) && !matches!(me.nodes[me.root(a) as usize].el, El::Static | El::Frozen(_)) { k.tie(me.root(a), me.root(b)); }
+                }
+            }
+        });
         k.first.clear();
         k.first.resize(n, NONE);
         k.last.clear();
         k.last.resize(n, 0);
-        for (i, e) in l.iter().enumerate() {
+        self.walk(l, gr, |me, i, s| {
             let mut see = |n: u32| {
-                if n as usize >= self.nodes.len() { return; }
-                let t = k.find(self.nodes[n as usize].root) as usize;
-                k.first[t] = k.first[t].min(i as u32);
-                k.last[t] = i as u32;
+                if n == NONE { return; }
+                let t = k.find(me.root(n)) as usize;
+                k.first[t] = k.first[t].min(i);
+                k.last[t] = i;
             };
-            match e.k {
-                K::Use | K::Look | K::Test | K::Ref | K::Mut | K::Set | K::Change | K::ClosureEnd | K::Scrut => see(e.node),
-                K::Give | K::Bind | K::Lend | K::Item => { see(e.node); see(e.ty) }
-                K::Call => { let c = &self.fx.tl.calls[e.node as usize]; for a in &c.args { see(*a); } see(c.to) }
-                _ => {}
-            }
-        }
+            match s { Step::Access(n, _) => see(n), Step::Event(e) => me.names(e, &mut see), _ => {} }
+        });
         if always != NONE { let t = k.find(always) as usize; (k.first[t], k.last[t]) = (0, ALWAYS); }
     }
-    /// Is there an access that conflicts with a borrow whose tree is still named later?
-    fn meet(&mut self, k: &mut Look) -> bool {
-        if self.fx.tl.clos != 0 { return true; }
+    /// Is there a closure or a parameter in the type of the place, in which borrows may be?
+    fn open(&self, n: u32) -> bool { n != NONE && self.fx.tl.clos != 0 && self.about(self.ty(n)) & OPEN != 0 }
+    /// Which borrows have an access that conflicts with them while their tree is still named later?
+    fn meet(&mut self, k: &mut Look) {
         for i in 0..k.borrows.len() {
-            let (ev, of, change, to) = { let b = &k.borrows[i]; (b.ev, b.of, b.change, b.to) };
+            let to = k.borrows[i].to;
             let t = k.find(self.root(to)) as usize;
-            let (mut from, mut end) = (ev + 1, k.last[t]);
-            for l in &k.loops { if l.0 < ev && ev < l.1 && k.first[t] < l.0 { (from, end) = (from.min(l.0), end.max(l.1)); } }
-            let mut at = k.list[self.root(of) as usize];
+            let b = &k.borrows[i];
+            let (mut from, mut end) = (b.at + 1, k.last[t]);
+            for l in &k.loops { if l.0 < b.at && b.at < l.1 && k.first[t] <= l.0 { (from, end) = (from.min(l.0), end.max(l.1)); } }
+            let mut at = k.list[self.root(b.of) as usize];
             while let Some(a) = k.accesses.get(at as usize) {
-                if a.ev > end { break; }
-                if a.ev >= from && (change || a.way != Way::Read) && self.meets(of, a.of, if a.way == Way::Set { Depth::Shallow } else { Depth::Deep }) { return true; }
+                if a.at > end { break; }
+                // Before its change begins it is like a `&`.
+                let held = a.at > b.at && a.at < b.from && !a.way.against(false);
+                if a.at >= from && a.by != b.at && !held && self.clash(b, a) { k.danger.push(b.at); break; }
                 at = a.next;
             }
         }
-        false
     }
 
     // ------------------------------------------------------------ places

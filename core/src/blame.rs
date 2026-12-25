@@ -1,0 +1,282 @@
+//! Uses of places that are borrowed. For a body in danger (`loans.rs`) this writes the log of its graph: places, variables, loans, conflicts, and the relations of
+//! `regions.rs`. `solve` finds the conflicts that are errors in it; here they get their messages.
+use super::{borrowck::SHOW, graph::*, loans::*, regions::*, solve::{log::{Loan, Log, Region, Start, Var, BACKWARD, FORWARD, UNIVERSAL}, Rules}, trail::*, *};
+
+/// A loan of the log: the event that makes it, its place, and whether it is for a change. `begins`: where that change begins, if later.
+struct Loaned { ev: u32, of: u32, change: bool, begins: u32, at: u32 }
+/// What happens at a place of the log: number of the statement, the place that is accessed, how, and the loan whose change begins with it.
+struct Hit { st: u32, at: u32, of: u32, way: Way, by: u32 }
+
+/// What is written about one graph.
+#[derive(Default)]
+struct Writer {
+    /// Per event its place, or `NONE`.
+    of_event: Vec<u32>,
+    /// Per root its number as a variable, or `NONE`.
+    var: Vec<u32>,
+    /// The closures that are values here, and their variables.
+    clos: Vec<(Ty, u32)>,
+    loans: Vec<Loaned>,
+    hits: Vec<Hit>,
+}
+
+impl Maker<'_, '_> {
+    /// The errors about borrows.
+    pub fn borrowed(&mut self) -> Vec<(u32, String)> {
+        let mut out = vec![];
+        let f = self.fx.cur;
+        if f == NONE { return out; }
+        let closures = self.fx.tl.clos != 0;
+        if !closures {
+            let risky = self.risky(None);
+            if self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }
+            if !risky { return out; }
+            self.read_again();
+            if !self.gaps.is_empty() { return out; }
+        }
+        let mut lives: Option<Lives> = None;
+        for i in 0..self.done.len() {
+            let gr = std::mem::take(&mut self.done[i]);
+            let risky = !closures || self.risky(Some(&gr));
+            if closures && self.g.bck >= SHOW { eprintln!("  {}", if risky { "risky" } else { "no conflicts" }); }
+            if risky {
+                if lives.is_none() { lives = self.fx.known_sig(f).map(|s| self.relations(&s)); }
+                if let Some(s) = &mut lives { self.solve(s, &gr, &mut out); }
+            }
+            self.done[i] = gr;
+        }
+        out
+    }
+    fn solve(&mut self, s: &mut Lives, gr: &Graph, out: &mut Vec<(u32, String)>) {
+        let mut both = std::mem::take(&mut self.fx.tl.solver);
+        let mut w = Writer::default();
+        let (solver, log) = &mut *both;
+        log.clear();
+        self.write(s, gr, &mut w, log);
+        if self.g.bck >= SHOW { for x in log.broken() { eprintln!("  BROKEN: {x}"); } }
+        solver.solve(log, if self.g.nll { Rules::Nll } else { Rules::Polonius });
+        if self.g.bck >= SHOW { eprintln!("  solved {} loans, {} conflicts, {} wrong", log.loans.len(), log.conflicts.len(), solver.guilty.len()); }
+        for (l, at) in &solver.guilty {
+            let l = &w.loans[*l as usize];
+            if let Some(h) = w.hits.iter().find(|h| h.at == *at && h.by != l.ev && h.way.against(l.change) && self.meets(l.of, h.of, h.way.depth())) { out.push((gr.sts[h.st as usize].tk, self.conflict_of(l, h))); }
+        }
+        self.fx.tl.solver = both;
+    }
+
+    // ------------------------------------------------------------ the log
+    fn write(&mut self, s: &mut Lives, gr: &Graph, w: &mut Writer, log: &mut Log) {
+        let l = std::mem::take(&mut self.fx.tl.l);
+        self.blocks(gr, &l, w, log);
+        self.loans_of(s, gr, &l, w, log);
+        self.variables(s, gr, &l, w, log);
+        self.conflicts(gr, w, log);
+        self.related(s, gr, &l, w, log);
+        self.fx.tl.l = l;
+    }
+    /// Blocks, loops, and the place of each event.
+    fn blocks(&mut self, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
+        w.of_event.resize(l.len(), NONE);
+        let mut number = vec![NONE; gr.blocks.len()];
+        let used: Vec<u32> = gr.order.iter().copied().filter(|b| gr.blocks[*b as usize].seen).collect();
+        for (i, b) in used.iter().enumerate() { number[*b as usize] = i as u32; }
+        let mut edges: Vec<(u32, u32)> = gr.edges.iter().map(|e| (number[e.0 as usize], number[e.1 as usize])).filter(|e| e.0 != NONE && e.1 != NONE).collect();
+        edges.sort();
+        edges.dedup();
+        let (mut at, mut e) = (0, 0);
+        for (i, b) in used.iter().enumerate() {
+            log.blocks.push(Start { at, succ: log.succ.len() as u32 });
+            while let Some(x) = edges.get(e).filter(|x| x.0 == i as u32) { log.succ.push(x.1); e += 1; }
+            let b = &gr.blocks[*b as usize];
+            for st in b.start..b.end { let x = &gr.sts[st as usize]; if x.what == Do::Note { w.of_event[x.node as usize] = at + st - b.start; } }
+            at += (b.end - b.start).max(1);
+        }
+        log.blocks.push(Start { at, succ: log.succ.len() as u32 });
+        for x in &edges { if x.1 <= x.0 { log.loops.push((log.blocks[x.1 as usize].at, log.blocks[x.0 as usize + 1].at - 1)); } }
+        log.nest();
+        self.within_closures(gr.id, l, &mut w.of_event);
+    }
+    /// What happens in a closure happens where that ends, for what is around it.
+    fn within_closures(&self, id: u32, l: &[Ev], of: &mut [u32]) {
+        let mut open: Vec<(u32, usize)> = vec![];
+        for (i, e) in l.iter().enumerate() {
+            match e.k {
+                K::Closure => open.push((e.node, i)),
+                K::ClosureEnd => {
+                    let Some((_, from)) = open.pop() else { return };
+                    // The one around it is that of this graph.
+                    if open.last().map_or(0, |o| o.0) == id { let at = of[i]; of[from..i].fill(at); }
+                }
+                _ => {}
+            }
+        }
+    }
+    /// The places of a graph in the order of the log: statement and place.
+    fn places(gr: &Graph) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let mut at = 0;
+        gr.order.iter().map(|b| &gr.blocks[*b as usize]).filter(|b| b.seen).flat_map(move |b| {
+            let from = at;
+            at += (b.end - b.start).max(1);
+            (b.start..b.end).map(move |i| (i, from + i - b.start))
+        })
+    }
+    /// The loans in danger, and all accesses.
+    fn loans_of(&mut self, s: &mut Lives, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
+        // Borrows for a change that has not begun: loan and pointer.
+        let mut wait: Vec<(usize, u32)> = vec![];
+        let mut caught: Vec<(u32, bool)> = vec![];
+        let mut held = false;
+        for (st, at) in Self::places(gr) {
+            let x = gr.sts[st as usize];
+            if let Some(way) = Self::way_of(&x) { w.hits.push(Hit { st, at, of: x.node, way, by: NONE }); }
+            if x.clo && matches!(x.what, Do::Ref | Do::Mut) { caught.push((x.node, x.what == Do::Mut)); }
+            let was = std::mem::replace(&mut held, x.two);
+            if x.what != Do::Note { continue; }
+            let e = &l[x.node as usize];
+            self.names(e, &mut |n| {
+                let Some(i) = wait.iter().position(|y| y.1 == n) else { return };
+                let (i, _) = wait.swap_remove(i);
+                w.loans[i].begins = at;
+                w.hits.push(Hit { st: st - 1, at, of: w.loans[i].of, way: Way::Lend, by: w.loans[i].ev });
+            });
+            if self.look.danger.binary_search(&x.node).is_err() { caught.clear(); continue; }
+            let mut add = |me: &Self, region: u32, of: u32, change: bool, two: bool| {
+                if region >= s.n || me.forgotten(of) { return false; }
+                w.loans.push(Loaned { ev: x.node, of, change, begins: if two { NONE } else { at }, at });
+                log.loans.push(Loan { region, place: at, conflict: NONE, kill: NONE, first: NONE });
+                true
+            };
+            if e.k == K::ClosureEnd {
+                let all = s.clos.get(&e.ty).map_or(NONE, |c| c.all);
+                for (of, change) in caught.drain(..) { add(self, all, of, change, false); }
+            } else if let Some((of, to)) = self.made_by(e) {
+                let region = s.of[to as usize].as_ref().and_then(|x| x.as_ref()).and_then(|x| x.l.first().copied()).unwrap_or(NONE);
+                if add(self, region, of, self.for_change(to), was) && was { wait.push((w.loans.len() - 1, to)); }
+            }
+        }
+    }
+    /// Variables, their lifetimes, and where they are used.
+    fn variables(&mut self, s: &mut Lives, gr: &Graph, l: &[Ev], w: &mut Writer, log: &mut Log) {
+        log.regions.extend((0..s.n).map(|_| Region { rel: NONE, vars: [NONE; 2], flags: (FORWARD | BACKWARD) as u32 }));
+        for r in 0..s.sig.as_ref().map_or(0, |s| s.n) { log.regions[r as usize].flags = UNIVERSAL as u32; }
+        w.var.resize(self.nodes.len(), NONE);
+        for (st, at) in Self::places(gr) {
+            let x = gr.sts[st as usize];
+            if x.what != Do::Note {
+                let root = self.root(x.node);
+                let new = x.node == root && matches!(x.what, Do::Let | Do::Live | Do::Set);
+                self.mentioned(s, gr, w, log, root, at, new);
+                continue;
+            }
+            let e = &l[x.node as usize];
+            let mut l = vec![];
+            self.names(e, &mut |n| l.push(n));
+            let to = match e.k { K::Call => self.fx.tl.calls[e.node as usize].to, K::Told => NONE, _ => e.node };
+            for n in l {
+                if n == NONE { continue; }
+                let root = self.root(n);
+                let first = w.var[root as usize] == NONE;
+                // The parts of a value come one after the other.
+                self.mentioned(s, gr, w, log, root, at, n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))));
+            }
+        }
+    }
+    fn mentioned(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32, new: bool) {
+        if w.var[root as usize] == NONE { self.variable(s, gr, w, log, root, at); }
+        let v = w.var[root as usize];
+        if v < NONE - 1 { log.mention(v, at, new); }
+        if w.clos.is_empty() { return; }
+        let ty = self.ty(root);
+        if ty == NONE || new { return; }
+        let mut l = vec![];
+        self.closures_in(s, ty, &mut l);
+        for c in l { if let Some(x) = w.clos.iter().find(|x| x.1 != NONE && log.regions[c.all as usize].vars[0] == x.1) { log.mention(x.1, at, false); } }
+    }
+    /// The first time that a variable is named.
+    fn variable(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32) {
+        w.var[root as usize] = NONE - 1;
+        let ty = self.ty(root);
+        if !s.clos.is_empty() && ty != NONE {
+            let mut l = vec![];
+            self.closures_in(s, ty, &mut l);
+            for c in l {
+                if log.regions[c.all as usize].vars[0] != NONE { continue; }
+                let v = log.vars.len() as u32;
+                log.vars.push(Var { mention: NONE, last_use: 0, declared: at });
+                log.regions[c.all as usize].vars[0] = v;
+                w.clos.push((ty, v));
+            }
+        }
+        let Some(Some(x)) = &s.of[root as usize] else { return };
+        if x.l.is_empty() { return; }
+        let outer = self.nodes[root as usize].own != gr.id || gr.id != 0 && self.fx.tl.asked.iter().any(|a| a.0 == gr.id && self.root(a.1) == root);
+        let param = gr.id == 0 && self.fx.tl.params.iter().any(|p| self.root(p.1) == root);
+        let mut to = vec![];
+        self.variances(ty, CO, &mut to);
+        let v = log.vars.len() as u32;
+        w.var[root as usize] = v;
+        log.vars.push(Var { mention: NONE, last_use: 0, declared: if outer || param { 0 } else { at } });
+        for (i, r) in x.l.iter().enumerate() {
+            let Some(r) = log.regions.get_mut(*r as usize) else { continue };
+            if r.flags & UNIVERSAL as u32 != 0 { continue; }
+            if outer { r.flags = UNIVERSAL as u32; continue; }
+            r.vars[(r.vars[0] != NONE) as usize] = v;
+            r.flags = to.get(i).copied().filter(|v| *v != 0 && x.l.len() == to.len()).unwrap_or(FORWARD | BACKWARD) as u32;
+        }
+    }
+    /// Conflicts, and what ends loans.
+    fn conflicts(&mut self, gr: &Graph, w: &mut Writer, log: &mut Log) {
+        let mut hits = std::mem::take(&mut w.hits);
+        hits.sort_by_key(|h| h.at);
+        let mut of_root: std::collections::HashMap<u32, Vec<u32>> = Default::default();
+        for (i, l) in w.loans.iter().enumerate() { of_root.entry(self.root(l.of)).or_default().push(i as u32); }
+        for h in &hits {
+            let Some(l) = of_root.get(&self.root(h.of)) else { continue };
+            for i in l {
+                let l = &w.loans[*i as usize];
+                let again = log.loop_around(l.at, |x| x.0 <= h.at && h.at <= x.1).is_some() || log.loops.iter().any(|x| x.0 <= l.at.min(h.at) && l.at.max(h.at) <= x.1);
+                if h.at <= l.at && !again || h.by == l.ev || !h.way.against(l.change) { continue; }
+                // Before its change begins it is like a `&`.
+                if h.at > l.at && h.at < l.begins && l.begins != NONE && !h.way.against(false) { continue; }
+                if self.meets(l.of, h.of, h.way.depth()) { log.conflict(*i, h.at); }
+            }
+        }
+        w.hits = hits;
+        for (st, at) in Self::places(gr) {
+            let x = &gr.sts[st as usize];
+            if !matches!(x.what, Do::Let | Do::Live | Do::Set) { continue; }
+            let Some(l) = of_root.get(&self.root(x.node)) else { continue };
+            for i in l { if self.nodes[x.node as usize].par == NONE || self.ends_loan(w.loans[*i as usize].of, x.node) { log.kill(*i, at); } }
+        }
+    }
+    /// Is a loan of `of` over when the place `n` gets a new value? Two elements by an index may be different ones.
+    fn ends_loan(&self, of: u32, n: u32) -> bool {
+        let mut i = n;
+        while self.nodes[i as usize].par != NONE {
+            if matches!(self.nodes[i as usize].el, El::Index | El::Over | El::Rest(_) | El::At(_)) { return false; }
+            i = self.nodes[i as usize].par;
+        }
+        self.is_in(of, n)
+    }
+    fn related(&mut self, s: &Lives, gr: &Graph, l: &[Ev], w: &Writer, log: &mut Log) {
+        for e in &s.edges {
+            if e.long >= s.n || e.short >= s.n { continue; }
+            let at = if e.ev == EVERYWHERE || l[e.ev as usize].k == K::Told && self.nodes[l[e.ev as usize].node as usize].own == gr.id { EVERYWHERE } else { w.of_event[e.ev as usize] };
+            if at == NONE && e.ev != EVERYWHERE && l[e.ev as usize].k != K::Told { continue; }
+            log.relate(e.long, e.short, at);
+            if at == EVERYWHERE { log.always.push((e.long, e.short)); }
+        }
+    }
+
+    // ------------------------------------------------------------ messages
+    fn conflict_of(&self, l: &Loaned, h: &Hit) -> String {
+        let n = self.name_of(h.of);
+        match h.way {
+            Way::Set => format!("cannot assign to `{n}` because it is borrowed"),
+            Way::Move => format!("cannot move out of `{n}` because it is borrowed"),
+            Way::Read | Way::Peek => format!("cannot use `{n}` because it was mutably borrowed"),
+            Way::Share => format!("cannot borrow `{n}` as immutable because it is also borrowed as mutable"),
+            Way::Lend | Way::Hold if l.change => format!("cannot borrow `{n}` as mutable more than once at a time"),
+            Way::Lend | Way::Hold => format!("cannot borrow `{n}` as mutable because it is also borrowed as immutable"),
+        }
+    }
+}
