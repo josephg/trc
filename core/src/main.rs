@@ -89,6 +89,8 @@ fn main() {
     util::no_page();
     util::strict();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if args.len() > 16 { util::many_files(); }
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
     let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || -> i32 { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } util::end(c) }).unwrap().join().unwrap_or(101);

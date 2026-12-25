@@ -267,6 +267,15 @@ pub fn no_page() {
     }
     unsafe { signal(7, tell); } // SIGBUS
 }
+/// Makes room for many open files, as each crate that a program stands on is one. To be called before there is a second thread: from then on the kernel
+/// waits for all processors when its table of 64 has to grow, 10 to 30 ms.
+#[cfg(target_os = "linux")]
+pub fn many_files() {
+    extern "C" { fn fcntl(f: i32, what: i32, ...) -> i32; fn close(f: i32) -> i32; }
+    const DUPFD: i32 = 0;
+    let f = unsafe { fcntl(2, DUPFD, 500) };
+    if f >= 0 { unsafe { close(f) }; }
+}
 /// Gives back the place on the disk for these parts of a file (start, length), which were not written. Only macOS has to be told; and whether it does it does not matter.
 pub fn punch(_f: &std::fs::File, _l: &[(usize, usize)]) {
     #[cfg(target_os = "macos")]
