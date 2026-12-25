@@ -20,6 +20,8 @@ struct Writer {
     drops: Vec<u32>,
     /// The places after which a variable has no value, while it may have one further on by another way.
     gone: Vec<(u32, u32)>,
+    /// Variables for what was copied from behind a pointer: root of the pointer, variable of the log.
+    copies: Vec<(u32, u32)>,
     /// The closures that are values here, and their variables.
     clos: Vec<(Ty, u32)>,
     loans: Vec<Loaned>,
@@ -245,6 +247,7 @@ impl Maker<'_, '_> {
                     if w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], at, false); }
                 }
                 self.mentioned(s, gr, w, log, root, at, new);
+                if x.what == Do::Copy && self.pointed(x.node) { self.copied(s, w, log, x.node, at, true); }
                 continue;
             }
             let e = &l[x.node as usize];
@@ -255,12 +258,46 @@ impl Maker<'_, '_> {
                 if n == NONE { continue; }
                 let root = self.root(n);
                 if !w.holds[root as usize] { continue; }
+                // It was read before.
+                if n != to && self.pointed(n) && self.copied(s, w, log, n, at, false) { continue; }
                 let first = w.var[root as usize] == NONE;
                 // The parts of a value come one after the other.
                 self.mentioned(s, gr, w, log, root, at, n == to && (n == root || first && !matches!(self.nodes[root as usize].el, El::Var(_))));
             }
         }
         while let Some((p, root)) = w.gone.pop() { if w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], p, true); } }
+    }
+    /// Is that behind a pointer?
+    fn pointed(&self, mut n: u32) -> bool {
+        while self.nodes[n as usize].par != NONE {
+            if self.nodes[n as usize].el == El::Deref { return true; }
+            n = self.nodes[n as usize].par;
+        }
+        false
+    }
+    /// The value at `n`, behind a pointer, is copied, or that copy is used: only the lifetimes in it matter from then on, not that of the pointer.
+    /// They have a variable of their own for it. False if that is not possible.
+    fn copied(&mut self, s: &Lives, w: &mut Writer, log: &mut Log, n: u32, at: u32, new: bool) -> bool {
+        let t = self.ty(n);
+        if t == NONE || self.nodes[n as usize].way & OPENS != 0 || self.moves(n) { return false; }
+        let Some(Some(x)) = &s.of[n as usize] else { return true };
+        let mine = |r: &&u32| log.regions.get(**r as usize).is_some_and(|r| r.flags & UNIVERSAL as u32 == 0);
+        let regions: Vec<u32> = x.l.iter().filter(mine).copied().collect();
+        if regions.is_empty() { return true; }
+        let root = self.root(n) as usize;
+        let old = w.copies.iter().find(|c| c.0 == root as u32).map(|c| c.1);
+        if regions.iter().any(|r| { let v = log.regions[*r as usize].vars; v[0] == NONE || v[1] != NONE && Some(v[1]) != old }) { return false; }
+        // Without the copy that it is of there is no beginning.
+        if old.is_none() && !new { return false; }
+        let v = old.unwrap_or(log.vars.len() as u32);
+        if old.is_none() {
+            log.vars.push(Var { mention: NONE, last_use: 0, declared: 0 });
+            w.copies.push((root as u32, v));
+        }
+        if !new && regions.iter().any(|r| log.regions[*r as usize].vars[1] != v) { return false; }
+        for r in regions { log.regions[r as usize].vars[1] = v; }
+        log.mention(v, at, new);
+        true
     }
     /// The place that gets a value by the event.
     fn made_in(&self, e: &Ev) -> u32 { match e.k { K::Call => self.fx.tl.calls[e.node as usize].to, K::Told => NONE, _ => e.node } }
