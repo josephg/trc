@@ -129,9 +129,9 @@ def commit_pending_rows(target):
 
 
 def tidy(landed, _):
-    there, lines = logged(landed, "tidy", ["python3", "tools/tidy.py", "--go"], landed.tree)
-    here, more = logged(landed, "macspace", ["python3", "tools/macspace.py", "--go"], landed.tree)
-    return there and here, lines[-1:] + more[-1:]
+    jobs = [(f"tidy-{host}", "tidy.py", {"DERUST_HOST": host}) for host in ("leaf", "simbox")] + [("macspace", "macspace.py", {})]
+    done = [(name, *logged(landed, name, ["python3", f"tools/{tool}", "--go"], landed.tree, **more)) for name, tool, more in jobs]
+    return all(passed for _, passed, _ in done), [f"{name}: {line}" for name, _, lines in done for line in lines[-1:]]
 
 
 def main():
