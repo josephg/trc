@@ -14681,9 +14681,18 @@ impl<'g> Fx<'g> {
             .1
             .set(format!("{what} is unsafe and requires unsafe function or block"));
     }
+    /// Is what has just been called a variable?
+    fn calls_variable(&self) -> bool {
+        let callee = self.g.tok(crate::attr::start_of(self.g, self.p));
+        callee & 63 == k::IDENT && self.scope[(callee >> 6) as usize] != 0
+    }
     #[cold]
     fn unsafe_call(&mut self, f: usize, fun: &Func, gv: u32) {
-        if self.lnt.is_some() {
+        if self.lnt.is_some() && self.calls_variable() {
+            // Its arguments are a matter of where it was named.
+            let ret = self.inst(fun.ret, gv);
+            self.note_risk(self.p - 1, fallen::Kind::Call, ret);
+        } else if self.lnt.is_some() {
             for i in gv..gv + fun.np as u32 {
                 self.note_risk(self.p - 1, fallen::Kind::Call, self.ltl[i as usize]);
             }
@@ -15576,6 +15585,15 @@ impl<'g> Fx<'g> {
         }
     }
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
+    /// Is trait `tr` in scope here, so that its methods can be called?
+    pub(super) fn is_in_scope(&mut self, tr: u32) -> bool {
+        !((tr > CLONE || *self.g.prel != 0 && self.g.prel_in(self.module) == NONE)
+            && tr != self.own
+            && (self.scoped(self.module, SCOPE | tr, 0) == 0
+                || self.g.modules[self.module as usize].globs != 0 && self.hidden(tr))
+            && !self.by_alias(tr)
+            && !self.implemented_around(tr))
+    }
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
         if env
             && !self
@@ -15586,14 +15604,7 @@ impl<'g> Fx<'g> {
             return false;
         }
         // Bounds on a parameter bring its methods with them; those on other types do not.
-        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x))
-            && (tr > CLONE || *self.g.prel != 0 && self.g.prel_in(self.module) == NONE)
-            && tr != self.own
-            && (self.scoped(self.module, SCOPE | tr, 0) == 0
-                || self.g.modules[self.module as usize].globs != 0 && self.hidden(tr))
-            && !self.by_alias(tr)
-            && !self.implemented_around(tr)
-        {
+        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && !self.is_in_scope(tr) {
             return false;
         }
         if env {
@@ -20755,6 +20766,10 @@ impl<'g> Fx<'g> {
         let l = match v {
             Var(l) => l as usize,
             L(r, _) | M(r, _) if rk(r) == ADDR => ri(r),
+            // A parameter that is given by its address.
+            L(r, _) if rk(r) == LOC && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(r)) => {
+                return self.named.push((ri(r) as u32, self.bound_at));
+            }
             _ => return,
         };
         self.named.push((l as u32, self.bound_at));
@@ -23753,7 +23768,7 @@ impl<'g> Fx<'g> {
         } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) {
             self.check_values(fun.body);
         }
-        if self.kctx && self.b.ndrops != 0 {
+        if self.kctx {
             self.const_drops(fun.body);
         }
     }
@@ -23777,6 +23792,9 @@ impl<'g> Fx<'g> {
         if self.is_param(t) {
             return d != 0 && self.env.iter().any(|b| b.tr == d && self.sh(b.args) == t);
         }
+        if let (0, 0, Tk::Array(of, _)) = (mods(t), t & LOCAL, self.g.tys[(t & BASE) as usize]) {
+            return self.const_drop(of);
+        }
         mods(t) == 0
             && t & LOCAL == 0
             && !matches!(self.g.tys[t as usize], Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..))
@@ -23784,7 +23802,7 @@ impl<'g> Fx<'g> {
                 let a = &self.g.adts[a as usize];
                 a.drop == 0
                     || self.g.timpls[a.drop as usize - 1].konst
-                        && (!self.g.in_core(a.module) || self.g.writes("const_destruct"))
+                        && (!self.g.in_lib(a.module) || self.g.writes("const_destruct"))
             })
             && self.g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
     }
@@ -23798,10 +23816,13 @@ impl<'g> Fx<'g> {
             return true;
         }
         let g = self.g;
+        if let Tk::Array(of, n) = g.tys[t as usize] {
+            return n != 0 && self.sure_drop(of);
+        }
         if let Some(a) = self.adt_of(t) {
             let a = &g.adts[a as usize];
             if a.drop != 0
-                && (!g.timpls[a.drop as usize - 1].konst || g.in_core(a.module) && !g.writes("const_destruct"))
+                && (!g.timpls[a.drop as usize - 1].konst || g.in_lib(a.module) && !g.writes("const_destruct"))
             {
                 return true;
             }
@@ -23812,13 +23833,17 @@ impl<'g> Fx<'g> {
         matches!(g.tys[t as usize], Tk::App(..) | Tk::Struct(_) | Tk::Tuple(..) | Tk::Closure(..))
             && g.drop_fields(t).iter().any(|x| self.sure_drop(x.2))
     }
-    /// Rejects a `const fn` that drops a parameter, what surely needs it, or what a `&mut` may have changed. Other
-    /// values may turn out to need none, which shows when it runs.
-    #[cold]
-    fn const_drops(&self, tk: u32) {
-        if self.of_lib() {
-            return;
+    /// Rejects a constant or `const fn` that drops a parameter, or only what is left of it, as rustc knows of no parts,
+    /// what surely needs it, or what a `&mut` may have changed. Other values may turn out to need none, which shows
+    /// when it runs.
+    pub(crate) fn const_drops(&mut self, tk: u32) {
+        if self.b.ndrops != 0 && !self.of_lib() {
+            self.const_drops1(tk);
         }
+    }
+    #[cold]
+    fn const_drops1(&mut self, tk: u32) {
+        let knows_parts = self.g.writes("const_precise_live_drops");
         let lent: Vec<usize> = self
             .lents
             .iter()
@@ -23834,19 +23859,29 @@ impl<'g> Fx<'g> {
                 matches!(rk(p), LOC | ADDR).then_some(ri(p))
             })
             .collect();
+        let mut wrong = vec![];
         for i in &self.b.insts {
             if i.op == op::DROP
-                && i.x & (DF_OPEN | DF_ONCE) == 0
+                && i.x & DF_ONCE == 0
+                && !(knows_parts && i.x & DF_OPEN != 0)
                 && (matches!(rk(i.a), LOC | ADDR)
                     && (self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) || lent.contains(&ri(i.a)))
+                    // Moved in parts, so there were some.
+                    || i.x & DF_OPEN != 0
                     || self.sure_drop(self.norm(i.ty, true)))
                 && !self.const_drop(self.norm(i.ty, true))
             {
-                fail(
-                    self.named_at(i.a, tk),
-                    format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty)),
-                );
+                wrong.push((self.named_at(i.a, tk), self.tn(i.ty)));
             }
+        }
+        wrong.sort();
+        wrong.dedup();
+        let mut errors = wrong.into_iter().map(|(at, of)| {
+            CompileError::new(at, format!("destructor of `{of}` cannot be evaluated at compile-time")).with_code(493)
+        });
+        if let Some(first) = errors.next() {
+            self.others = errors.collect();
+            first.raise();
         }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not

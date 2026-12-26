@@ -410,13 +410,14 @@ fn block_end(g: &G, q: u32) -> u32 {
     p
 }
 
-/// Which pass of rustc finds the error: 1 for types, 2 for patterns and what else needs all types, 3 for borrows.
+/// Which pass of rustc finds the error: 1 for types, 2 for patterns and what else needs all types, 3 for borrows and
+/// what is dropped in constants.
 fn stage(e: &CompileError) -> u8 {
     const PATTERNS: [&str; 5] = ["E0004", "E0005", "E0133", "E0511", "E0512"];
     const NOT_STRUCTURAL: &str = "constant of non-structural type";
-    const BORROWS: [&str; 20] = [
-        "E0373", "E0381", "E0382", "E0384", "E0499", "E0501", "E0502", "E0503", "E0505", "E0506", "E0507", "E0508",
-        "E0509", "E0515", "E0521", "E0594", "E0596", "E0597", "E0713", "E0716",
+    const BORROWS: [&str; 21] = [
+        "E0373", "E0381", "E0382", "E0384", "E0493", "E0499", "E0501", "E0502", "E0503", "E0505", "E0506", "E0507",
+        "E0508", "E0509", "E0515", "E0521", "E0594", "E0596", "E0597", "E0713", "E0716",
     ];
     match e.code() {
         Some(code) if PATTERNS.contains(&&code[..]) => 2,

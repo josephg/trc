@@ -26,6 +26,22 @@ struct Asker {
     args: usize,
 }
 
+/// Where the item `name` is written whose call, or which itself, ends at `tk`.
+fn name_before(g: &G, name: u32, tk: u32) -> Option<u32> {
+    let word = crate::lex::tok(k::IDENT, name);
+    let is_called = |q: u32| {
+        let mut open = q + 1;
+        if g.tok(open) == k::PATH && g.tok(open + 1) == k::LT {
+            open = g.skip_angles(open + 1);
+        }
+        // Not a call within the arguments.
+        g.tok(open) & 63 == k::LP && open + (g.tok(open) >> 6) >= tk
+    };
+    (tk.saturating_sub(MOST_BEFORE)..tk + 1)
+        .rev()
+        .find(|q| g.tok(*q) == word && (*q == tk || is_called(*q)))
+}
+
 impl Fx<'_> {
     /// `tr` for `a` does not hold, which the impl of `asker` asks for: the type does not have that item.
     #[cold]
@@ -39,8 +55,7 @@ impl Fx<'_> {
             let f = &g.fns[item as usize];
             Asker { name: f.name, of: f.self_ty, params: f.nig as usize, args }
         };
-        let word = crate::lex::tok(k::IDENT, asker.name);
-        let Some(at) = (tk.saturating_sub(MOST_BEFORE)..tk + 1).rev().find(|q| g.tok(*q) == word) else {
+        let Some(at) = name_before(g, asker.name, tk) else {
             return;
         };
         if self.told_later(&asker, at) {
@@ -141,7 +156,8 @@ impl Fx<'_> {
             let is_derived = self.adt_of(ty).is_some_and(|a| g.adts[a as usize].derive & 3 != 0);
             let mut named = self.named_here(name);
             while let Some((tr, item)) = named.next(g) {
-                if dk(item) != d::FN || !g.fns[di(item)].has_self || g.traits[tr as usize].np != 1 {
+                let is_method = dk(item) == d::FN && g.fns[di(item)].has_self;
+                if !is_method || g.traits[tr as usize].np != 1 || !self.is_in_scope(tr) {
                     continue;
                 }
                 let mut impls = g.impls_for(tr, head, || None);

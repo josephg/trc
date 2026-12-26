@@ -69,6 +69,12 @@ pub(super) fn other_length(open: u32, n: u32, given: u32, has_rest: bool) -> ! {
     let msg = format!("pattern requires {least}{} but array has {n}", elements(given));
     CompileError::new(open, msg).label(label).raise()
 }
+/// The second `..` in a pattern is at `at`.
+#[cold]
+pub(super) fn second_rest(at: u32, in_tuple: bool) -> ! {
+    let kind = if in_tuple { "tuple" } else { "slice" };
+    fail(at, format!("`..` can only be used once per {kind} pattern"))
+}
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
         self.bound_at = self.p - 1;
@@ -1358,7 +1364,7 @@ impl Fx<'_> {
                 fail(a, "`X..` patterns in slices are experimental");
             }
             if rest.is_some() {
-                fail(a, "`..` can only be used once per slice pattern");
+                second_rest(a, false);
             }
             rest = Some(i);
         }
