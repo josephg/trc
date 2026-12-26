@@ -32,6 +32,8 @@ pub mod odd {
     pub const TRAP: u32 = tok(k::ODD, 3);
     /// What stands directly behind a string, byte or char literal: only macros and attributes may have that.
     pub const SUFFIX: u32 = tok(k::ODD, 4);
+    /// A value that fits everywhere, in the place of a wrong part, see recover.rs.
+    pub const ANYTHING: u32 = tok(k::ODD, 5);
 }
 
 macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel_case_types,

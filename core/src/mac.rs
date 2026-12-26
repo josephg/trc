@@ -5907,6 +5907,10 @@ impl G {
         {
             return q - 1;
         }
+        // `$e` as a whole.
+        if self.tok(q) & 63 == k::NTO && msg.starts_with("non-exhaustive patterns") {
+            return q + 1;
+        }
         // `$s::V`, a value.
         if msg.starts_with("mismatched types") && given(q) && self.tok(q + 1) == k::PATH && !given(q + 1) {
             return q + 1;
