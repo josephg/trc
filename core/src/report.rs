@@ -1,6 +1,6 @@
 //! Tells errors and warnings, and what is wrong with `main`.
 use crate::excerpt::{self, Mark, Part, Section};
-use crate::fail::Labelled;
+use crate::fail::{Labelled, Remark};
 use crate::marks::{self, Extent};
 use crate::{attr, drive::Stop, fx::Fx, glob::*, labels, lex, mac, opts};
 use std::sync::atomic::Ordering::*;
@@ -132,6 +132,8 @@ pub struct Told {
     pub place: String,
     /// The error with its lines, and what is said below. Empty if the text is not known.
     pub parts: Vec<Part>,
+    /// What is told behind it.
+    pub next: Vec<Told>,
     /// Is its place known? Else it is the start of the crate.
     pub placed: bool,
 }
@@ -335,7 +337,7 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
         all = vec![told_as(g, &syntax)];
     }
     for e in &all {
-        opts::tell_with("error", e.code.as_deref(), &e.msg, &e.news());
+        e.tell("error");
     }
     Err(Stop::Failed)
 }
@@ -457,8 +459,7 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
 
 pub fn tell(g: &G, level: &str, e: &CompileError) {
     let told = told_as(g, e);
-    let code = told.code.as_deref().filter(|_| level == "error");
-    opts::tell_with(level, code, &told.msg, &told.news());
+    told.tell(level);
 }
 
 /// `e` with its place, in the words in which it is told.
@@ -491,6 +492,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         msg: msg.to_string(),
         place: format!("\n --> {}:{}:{}", path, line, column),
         parts: parts(g, &e, tok, msg),
+        next: e.more.iter().flat_map(|more| &more.next).map(|next| told_as(g, next)).collect(),
     }
 }
 
@@ -502,19 +504,52 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let mut derived = labels::derived(g, msg, tok);
     let given = e.more.as_ref().map(|more| more.label.clone()).filter(|label| !label.is_empty());
     let label = derived.label.take().or(given).unwrap_or(usual);
-    let extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
+    let in_text = e.more.as_ref().map_or(&[][..], |more| &more.in_text);
+    let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
+    let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
+    let (mut beside, mut remarks) = (beside.to_vec(), remarks.to_vec());
+    let start = if e.spot == 0 { tok } else { e.spot };
+    if let Some(wanted) = e.more.as_ref().and_then(|more| more.wanted.as_ref()) {
+        let reasons = crate::around::reasons(g, start, wanted, &label);
+        beside.extend(reasons.beside);
+        remarks.extend(reasons.remarks);
+        extent = reasons.extent.unwrap_or(extent);
+    }
+    let of_size = msg
+        .starts_with("the size for values of type `")
+        .then(|| g.lang[La::TSIZED as usize]);
+    let unmet = e.more.as_ref().and_then(|more| more.unmet.as_ref());
+    let implementers = unmet.and_then(|unmet| guard(|| crate::implementers::remark(g, unmet)).ok().flatten());
+    if let Some(tr) = unmet.map(|unmet| unmet.asked).or(of_size) {
+        let reasons = crate::requires::reasons(g, start, tr);
+        beside.extend(reasons.beside);
+        let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
+        remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks));
+    }
     let place = match e.at {
         Some((file, start)) if e.spot == 0 => Stretch { file, start, end: start + 1 },
-        _ => match Stretch::of(g, if e.spot == 0 { tok } else { e.spot }, extent, msg) {
+        _ => match Stretch::of(g, start, extent, msg) {
             Some(place) => place,
             None => return vec![],
         },
     };
-    let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
-    let first = Marked { place, primary: true, label };
-    let error = Part { sections: sections(g, vec![first], beside, false), ..Part::default() };
+    // Why a lint is on comes last.
+    let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
+    let is_new = |note: &Remark| remarks.iter().all(|remark| remark.text != note.text);
+    let notes: Vec<Remark> = marks::notes(msg).into_iter().filter(is_new).collect();
+    remarks.splice(at..at, notes);
+    let first = Marked { place, primary: true, label, unmarked: false };
+    let of_text = in_text.iter().map(|x| Marked {
+        place: Stretch { file: first.place.file, start: x.start, end: x.end },
+        primary: x.primary,
+        label: x.label.clone(),
+        unmarked: false,
+    });
+    let marked: Vec<Marked> = of_text.collect();
+    let marked = std::iter::once(first).chain(marked).collect();
+    let error = Part { sections: sections(g, marked, &beside, false), ..Part::default() };
     let own = derived.remark.into_iter();
-    let remarks = own.chain(remarks.iter().cloned()).map(|remark| Part {
+    let remarks = own.chain(remarks).map(|remark| Part {
         level: remark.level,
         text: remark.text,
         once: remark.once,
@@ -528,13 +563,19 @@ struct Marked {
     place: Stretch,
     primary: bool,
     label: String,
+    unmarked: bool,
 }
 
 /// The lines with `marked` and `others`, those of each file together. `first`: is the first of the others where it is?
 fn sections(g: &G, mut marked: Vec<Marked>, others: &[Labelled], first: bool) -> Vec<Section> {
     for (i, other) in others.iter().enumerate() {
         if let Some(place) = Stretch::of(g, other.tok, other.extent, "") {
-            marked.push(Marked { place, primary: first && i == 0, label: other.label.clone() });
+            marked.push(Marked {
+                place,
+                primary: first && i == 0,
+                label: other.label.clone(),
+                unmarked: other.extent == Extent::Line,
+            });
         }
     }
     let mut out = vec![];
@@ -567,6 +608,7 @@ fn section(g: &G, marked: Vec<Marked>) -> Section {
         end: x.place.end.clamp(from, to) - from,
         primary: x.primary,
         label: x.label,
+        unmarked: x.unmarked,
     };
     Section {
         path: file.path.into(),
@@ -593,6 +635,11 @@ impl Stretch {
 }
 
 impl Told {
+    fn tell(&self, level: &str) {
+        let code = self.code.as_deref().filter(|_| level == "error");
+        opts::tell_with(level, code, &self.msg, &self.news());
+        self.next.iter().for_each(|next| next.tell(level));
+    }
     /// All below the first line.
     pub fn below(&self) -> String {
         self.drawn(&self.parts)

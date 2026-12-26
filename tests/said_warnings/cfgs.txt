@@ -4,6 +4,7 @@ warning: unexpected `cfg` condition value: `sdt`
 7 | #[cfg(any(feature = "sdt", feature, docsrs = "1", maybe = "y", unknown, target_os = "linucks", unix = "x"))] pub fn d() {}
   |           ^^^^^^^^^^^^^^^
   |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
   = note: `#[warn(unexpected_cfgs)]` on by default
 
 warning: unexpected `cfg` condition value: (none)
@@ -17,120 +18,160 @@ warning: unexpected `cfg` condition value: `1`
   |
 7 | #[cfg(any(feature = "sdt", feature, docsrs = "1", maybe = "y", unknown, target_os = "linucks", unix = "x"))] pub fn d() {}
   |                                     ^^^^^^^^^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition value: `y`
  --> cfgs.rs:7:51
   |
 7 | #[cfg(any(feature = "sdt", feature, docsrs = "1", maybe = "y", unknown, target_os = "linucks", unix = "x"))] pub fn d() {}
   |                                                   ^^^^^^^^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `unknown`
  --> cfgs.rs:7:64
   |
 7 | #[cfg(any(feature = "sdt", feature, docsrs = "1", maybe = "y", unknown, target_os = "linucks", unix = "x"))] pub fn d() {}
   |                                                                ^^^^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition value: `linucks`
  --> cfgs.rs:7:73
   |
 7 | #[cfg(any(feature = "sdt", feature, docsrs = "1", maybe = "y", unknown, target_os = "linucks", unix = "x"))] pub fn d() {}
   |                                                                         ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition value: `x`
  --> cfgs.rs:7:96
   |
 7 | #[cfg(any(feature = "sdt", feature, docsrs = "1", maybe = "y", unknown, target_os = "linucks", unix = "x"))] pub fn d() {}
   |                                                                                                ^^^^^^^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `active`
  --> cfgs.rs:8:11
   |
 8 | #[cfg(not(active))] pub fn e() {}
   |           ^^^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `r#true`
  --> cfgs.rs:9:11
   |
 9 | #[cfg(any(r#true, r#fn, r#async, r#other))] pub fn f() {}
   |           ^^^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `r#fn`
  --> cfgs.rs:9:19
   |
 9 | #[cfg(any(r#true, r#fn, r#async, r#other))] pub fn f() {}
   |                   ^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `r#async`
  --> cfgs.rs:9:25
   |
 9 | #[cfg(any(r#true, r#fn, r#async, r#other))] pub fn f() {}
   |                         ^^^^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `other`
  --> cfgs.rs:9:34
   |
 9 | #[cfg(any(r#true, r#fn, r#async, r#other))] pub fn f() {}
   |                                  ^^^^^^^
+  |
+  = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `gone`
   --> cfgs.rs:10:12
    |
 10 | #[cfg_attr(gone, inline)] pub fn g() -> bool { cfg!(also_gone) }
    |            ^^^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `also_gone`
   --> cfgs.rs:10:53
    |
 10 | #[cfg_attr(gone, inline)] pub fn g() -> bool { cfg!(also_gone) }
    |                                                     ^^^^^^^^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `first`
   --> cfgs.rs:12:7
    |
 12 | #[cfg(first)] #[cfg(second)] pub fn h() {}
    |       ^^^^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `in_macro`
   --> cfgs.rs:16:12
    |
 16 | m! { #[cfg(in_macro)] pub fn j() {} }
    |            ^^^^^^^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `in_field`
   --> cfgs.rs:17:22
    |
 17 | pub struct S { #[cfg(in_field)] pub x: u8, pub y: u8 }
    |                      ^^^^^^^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `in_variant`
   --> cfgs.rs:18:20
    |
 18 | pub enum E { #[cfg(in_variant)] A, B }
    |                    ^^^^^^^^^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `in_body`
   --> cfgs.rs:20:11
    |
 20 |     #[cfg(in_body)] return 1;
    |           ^^^^^^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `in_arm`
   --> cfgs.rs:21:21
    |
 21 |     match e { #[cfg(in_arm)] E::A => 1, E::B => 2 }
    |                     ^^^^^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `no`
   --> cfgs.rs:26:36
    |
 26 | macro_rules! twice { () => { #[cfg(no)] pub fn n() {} #[cfg(not(no))] pub fn n() {} }; }
    |                                    ^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: unexpected `cfg` condition name: `no`
   --> cfgs.rs:26:65
    |
 26 | macro_rules! twice { () => { #[cfg(no)] pub fn n() {} #[cfg(not(no))] pub fn n() {} }; }
    |                                                                 ^^
+   |
+   = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
 warning: 22 warnings emitted
 

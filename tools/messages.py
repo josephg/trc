@@ -122,6 +122,7 @@ def whole(test, text):
     """The changes to the whole text that compiletest makes, beside those of `normal`."""
     text = re.sub(r"(--> |::: )\S*/library/(\S+?):\d+:\d+", r"\1$SRC_DIR/\2:LL:COL", in_form_of_tests(text))
     text = re.sub(r"\s*//(\[.*\])?~.*", "", text.replace("\t", "\\t"))
+    text = re.sub(r"(compiler was built on )\d{4}-\d\d-\d\d", r"\1YYYY-MM-DD", text)
     text = re.sub(r"\b(alloc|ALLOC)\d+\b", "ALLOC$ID", text)
     return normal(test, text)
 

@@ -5823,6 +5823,10 @@ impl G {
         named(&mut e.msg);
         if let Some(more) = &mut e.more {
             named(&mut more.label);
+            more.wanted.iter_mut().for_each(named);
+            for remark in &mut more.remarks {
+                named(&mut remark.text);
+            }
         }
     }
     /// There is no `;` behind `q`: that is missed at the end of the first line behind which an item or nothing more

@@ -1722,7 +1722,7 @@ impl Fx<'_> {
             let x = E::new(tf, L(p, o));
             let x = if self.differs(tw, tf) {
                 if one {
-                    self.mismatched(self.mismatch_label(w, f));
+                    self.unlike(self.p, w, f).raise();
                 }
                 one = true;
                 self.coerce(x, tw)

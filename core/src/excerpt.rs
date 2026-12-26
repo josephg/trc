@@ -23,6 +23,8 @@ pub struct Mark {
     /// Is this where the error is? Else it is a place that has to do with it.
     pub primary: bool,
     pub label: String,
+    /// Is only the line shown, without a mark?
+    pub unmarked: bool,
 }
 
 /// Some lines of a file, and marks in them.
@@ -70,7 +72,8 @@ pub fn below(parts: &[Part]) -> String {
         }
         for (j, section) in part.sections.iter().enumerate() {
             out += "\n";
-            out += &section.drawn(digits, j == 0);
+            let is_last = j + 1 == part.sections.len() && (i > 0 || parts.len() == 1);
+            out += &section.drawn(digits, j == 0, is_last);
         }
         // The lines of the error itself are set apart from what follows, those of a note are not.
         if i == 0 && parts.len() > 1 {
@@ -100,8 +103,9 @@ fn digits(section: &Section) -> usize {
 }
 
 impl Section {
-    /// `first`: is this the file with the error itself? Else it follows that.
-    fn drawn(&self, digits: usize, first: bool) -> String {
+    /// `first`: is this the file with the error itself? Else it follows that. `last`: does nothing follow that begins
+    /// with a line of its own?
+    fn drawn(&self, digits: usize, first: bool, last: bool) -> String {
         let source = Source::new(self);
         let (depth, lines) = source.lines_with(&self.marks);
         let mut page = Page { digits, code: digits + 3 + if depth == 0 { 0 } else { depth + 1 }, rows: vec![] };
@@ -114,6 +118,10 @@ impl Section {
         page.write(row, digits, &format!("{arrow} {}:{line}:{}", self.path, column + 1));
         page.separator(row + 1);
         page.lines(&source, &lines);
+        let is_unmarked = |line: &Line| line.notes.iter().all(|note| note.piece == Piece::Between);
+        if last && lines.last().is_some_and(is_unmarked) {
+            page.separator(page.rows.len());
+        }
         let rows: Vec<String> = page.rows.iter().map(|row| row.iter().collect()).collect();
         rows.join("\n")
     }
@@ -251,6 +259,11 @@ impl<'a> Source<'a> {
         let mut in_order: Vec<&Mark> = marks.iter().collect();
         in_order.sort_by_key(|mark| self.find(mark.start).0);
         for mark in in_order {
+            if mark.unmarked {
+                let number = self.find(mark.start).0;
+                add(number, Note { start: 0, end: 0, primary: false, label: "", piece: Piece::Between });
+                continue;
+            }
             let (start, mut end) = (self.spot(mark.start), self.spot(mark.end));
             if start.line != end.line {
                 // The end of a line is a column of its own.

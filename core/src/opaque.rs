@@ -832,8 +832,7 @@ impl Fx<'_> {
                 let ((it, v, a), (it2, w, b)) = (self.hid[i], self.hid[j]);
                 if it == it2 && a != NONE && b != NONE && self.norm(a, true) == self.norm(b, true) && !self.unify(v, w)
                 {
-                    let m = self.mismatch_label(w, v);
-                    self.mismatched(m);
+                    self.unlike(self.p, w, v).raise();
                 }
             }
         }

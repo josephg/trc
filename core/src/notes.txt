@@ -1,0 +1,1060 @@
+"cdecl" is not a supported ABI for the current target|help: use `extern "C"` instead
+"cdecl" is not a supported ABI for the current target|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+"cdecl" is not a supported ABI for the current target|note: for more information, see issue #137018 <https://github.com/rust-lang/rust/issues/137018>
+"cdecl-unwind" is not a supported ABI for the current target|help: use `extern "C-unwind"` instead
+"cdecl-unwind" is not a supported ABI for the current target|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+"cdecl-unwind" is not a supported ABI for the current target|note: for more information, see issue #137018 <https://github.com/rust-lang/rust/issues/137018>
+"stdcall" is not a supported ABI for the current target|help: if you need `extern "stdcall"` on win32 and `extern "C"` everywhere else, use `extern "system"`
+"stdcall-unwind" is not a supported ABI for the current target|help: if you need `extern "stdcall-unwind"` on win32 and `extern "C-unwind"` everywhere else, use `extern "system-unwind"`
+0 nightly option was parsed|note: for more information about Rust's stability policy, see <https://doc.rust-lang.org/book/appendix-07-nightly-rust.html#unstable-features>
+C-variadic function definitions on this target are unstable|note: see issue #155973 <https://github.com/rust-lang/rust/issues/155973> for more information
+C-variadic function definitions on this target are unstable|help: add `#![feature(c_variadic_experimental_arch)]` to the crate attributes to enable
+C-variadic function definitions on this target are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+Rust has no ternary operator|help: use an `if-else` expression instead
+SIMD types are experimental and possibly buggy|note: see issue #27731 <https://github.com/rust-lang/rust/issues/27731> for more information
+SIMD types are experimental and possibly buggy|help: add `#![feature(repr_simd)]` to the crate attributes to enable
+SIMD types are experimental and possibly buggy|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` and `*` are not allowed in the same function argument list|help: remove `{1}` or remove `{0}`
+`*` assigns a shorter lifetime since Edition 0|warning: this changes meaning in Rust 2024
+`*` assigns a shorter lifetime since Edition 0|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/temporary-if-let-scope.html>
+`*` associated items of traits is unstable|note: see issue #134691 <https://github.com/rust-lang/rust/issues/134691> for more information
+`*` associated items of traits is unstable|help: add `#![feature(import_trait_associated_functions)]` to the crate attributes to enable
+`*` associated items of traits is unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` attribute is specified more than once|note: for consistency, only specify the representation once
+`*` attributes are unstable|note: see issue #143547 <https://github.com/rust-lang/rust/issues/143547> for more information
+`*` attributes are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` binders for closures are experimental|note: see issue #97362 <https://github.com/rust-lang/rust/issues/97362> for more information
+`*` binders for closures are experimental|help: add `#![feature(closure_lifetime_binder)]` to the crate attributes to enable
+`*` binders for closures are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` binders for closures are experimental|help: consider using a type annotation instead: `let closure: {0} fn(...) -> ... = /* closure */;`
+`*` blocks are not allowed in constants|note: see issue #85368 <https://github.com/rust-lang/rust/issues/85368> for more information
+`*` blocks are not allowed in constants|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` blocks are unstable|note: see issue #154391 <https://github.com/rust-lang/rust/issues/154391> for more information
+`*` blocks are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` blocks are unstable|warning: unstable syntax can change at any point in the future, causing a hard error!
+`*` blocks are unstable|note: for more information, see issue #154045 <https://github.com/rust-lang/rust/issues/154045>
+`*` call that discard the iterator's values|note: `Iterator::map`, like many of the methods on `Iterator`, gets executed lazily, meaning that its effects won't be visible until it is iterated
+`*` cannot be unpinned|note: consider using the `pin!` macro\nconsider using `Box::pin` if you need to access the pinned value outside of the current scope
+`*` cannot be used as the type of `*` without the `*` feature|note: see issue #44874 <https://github.com/rust-lang/rust/issues/44874> for more information
+`*` cannot be used as the type of `*` without the `*` feature|help: add `#![feature({2})]` to the crate attributes to enable
+`*` cannot be used as the type of `*` without the `*` feature|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` cannot be used as the type of `*` without the `*` feature|help: consider changing to `self`, `&self`, `&mut self`, or a type implementing `Receiver` such as `self: Box<Self>`, `self: Rc<Self>`, or `self: Arc<Self>`
+`*` cannot be used on internal language items|note: Rustc requires this item to have a specific mangled name.
+`*` clause of `*` does not diverge|help: try adding a diverging expression, such as `return` or `panic!(..)`
+`*` clause of `*` does not diverge|help: ...or use `match` instead of `let...else`
+`*` couldn't convert the error to `*`|note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+`*` crate type is unstable|note: see issue #139939 <https://github.com/rust-lang/rust/issues/139939> for more information
+`*` crate type is unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` declarations without an explicit ABI are disallowed|help: prior to Rust 2024, a default ABI was inferred
+`*` enum discriminant does not fit into C `*` nor into C `*`|note: `{0}` enums with big discriminants are non-portable, and their size in Rust might not match their size in C
+`*` enum discriminant does not fit into C `*` nor into C `*`|help: use `repr($int_ty)` instead to explicitly set the size of this enum
+`*` enum discriminant does not fit into C `*` nor into C `*`|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+`*` enum discriminant does not fit into C `*` nor into C `*`|note: for more information, see issue #124403 <https://github.com/rust-lang/rust/issues/124403>
+`*` enum discriminant does not fit into C `*`, and a previous discriminant does not fit into C `*`|note: `{0}` enums with big discriminants are non-portable, and their size in Rust might not match their size in C
+`*` enum discriminant does not fit into C `*`, and a previous discriminant does not fit into C `*`|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+`*` enum discriminant does not fit into C `*`, and a previous discriminant does not fit into C `*`|note: for more information, see issue #124403 <https://github.com/rust-lang/rust/issues/124403>
+`*` expression is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` fields are experimental|note: see issue #132922 <https://github.com/rust-lang/rust/issues/132922> for more information
+`*` fields are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` has lower precedence than method calls, which might be unexpected|note: e.g. `-4.abs()` equals `-4`; while `(-4).abs()` equals `4`
+`*` impl doesn't use the declared default field values|help: use the default values in the `impl` with `Struct { mandatory_field, .. }` to avoid them diverging over time
+`*` import is not supported in `*`s or `*`s|help: consider moving the `{0}` import out to a nearby module scope
+`*` in associated types is unstable|note: see issue #63063 <https://github.com/rust-lang/rust/issues/63063> for more information
+`*` in associated types is unstable|help: add `#![feature(impl_trait_in_assoc_type)]` to the crate attributes to enable
+`*` in associated types is unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` in type aliases is unstable|note: see issue #63063 <https://github.com/rust-lang/rust/issues/63063> for more information
+`*` in type aliases is unstable|help: add `#![feature(type_alias_impl_trait)]` to the crate attributes to enable
+`*` in type aliases is unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` is ambiguous|help: consider adding an explicit import of `{0}` to disambiguate
+`*` is currently unstable|note: see issue #93798 <https://github.com/rust-lang/rust/issues/93798> for more information
+`*` is currently unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` is currently unstable on `*` functions|note: see issue #138997 <https://github.com/rust-lang/rust/issues/138997> for more information
+`*` is currently unstable on `*` functions|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` is experimental|note: see issue #39412 <https://github.com/rust-lang/rust/issues/39412> for more information
+`*` is experimental|help: add `#![feature(decl_{0})]` to the crate attributes to enable
+`*` is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` is not a logical operator|note: unlike in e.g., Python and PHP, `&&` and `||` are used for logical operators
+`*` is not a valid base type for range patterns|help: the following other types implement trait `core::pat::RangePattern`:\n  char\n  i128\n  i16\n  i32\n  i64\n  i8\n  isize\n  u128\nand 5 others
+`*` is not allowed in `*` pointer parameters|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in `*` pointer return types|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in a tuple|help: remove this and bind each tuple field independently
+`*` is not allowed in a tuple struct|help: remove this and bind each tuple field independently
+`*` is not allowed in bounds|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in field types|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in generic parameter defaults|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in generics|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in impl headers|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in paths|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in the arguments of functions with the `*` ABI|help: remove `{0}` or change the ABI
+`*` is not allowed in the parameters of `*` trait bounds|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in the return type of `*` trait bounds|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in the type of variable bindings|note: `{0}` is only allowed in arguments and return types of functions and methods
+`*` is not allowed in the type of variable bindings|note: see issue #63065 <https://github.com/rust-lang/rust/issues/63065> for more information
+`*` is not allowed in the type of variable bindings|help: add `#![feature(impl_trait_in_bindings)]` to the crate attributes to enable
+`*` is not allowed in the type of variable bindings|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` is not an unsafe attribute|note: extraneous unsafe is not allowed in attributes
+`*` is not generating a valid identifier|note: see <https://doc.rust-lang.org/reference/identifiers.html> for the definition of valid identifiers
+`*` is not permitted in Rust 0|help: pass `--edition 2024` to `rustc`
+`*` is not permitted in Rust 0|note: for more on editions, read https://doc.rust-lang.org/edition-guide
+`*` is not supported for `*` functions|help: only `extern "C"` and `extern "C-unwind"` functions may have a C variable argument list
+`*` is not supported for `*` naked functions|help: C-variadic function must have a compatible calling convention
+`*` is not supported for non-extern functions|help: only `extern "C"` and `extern "C-unwind"` functions may have a C variable argument list
+`*` is not supported with the next-generation trait solver|note: the currently stable trait solver will be used for this crate
+`*` is not supported with the next-generation trait solver|note: see issues #160895 <https://github.com/rust-lang/rust/issues/160895> for more information
+`*` is not valid in the self type of an impl block|note: replace `{0}` with a different type
+`*` is not valid syntax for field accesses and method calls|help: the `.` operator will automatically dereference the value, except if the value is a raw pointer
+`*` is only supported on argument index 0 or less, this `*` is on index 0|help: remove `{0}`, or use it on an argument closer to the start of the argument list
+`*` is parsed as a prefix in Rust 0 and onward|warning: this changes meaning in Rust 2021
+`*` is parsed as a prefix in Rust 0 and onward|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/reserving-syntax.html>
+`*` loops are experimental|note: see issue #118898 <https://github.com/rust-lang/rust/issues/118898> for more information
+`*` loops are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` may be followed by `*`, which is not allowed for `*` fragments|note: allowed there are: `=>`, `,` or `;`
+`*` may be missing an `*` clause|help: consider adding an `{1}` block that evaluates to the expected type
+`*` must be attached to each individual binding|note: `mut` may be followed by `variable` and `variable @ pattern`
+`*` must be followed by a named binding|note: `mut` may be followed by `variable` and `variable @ pattern`
+`*` must implement `*`|help: structurally pinned types must keep `Pin`'s safety contract
+`*` must mention all type parameters in scope in `*`|note: currently, all type parameters are required to be mentioned in the precise captures list
+`*` on async functions is a no-op|note: see issue #110011 <https://github.com/rust-lang/rust/issues/110011> for more information
+`*` on async functions is a no-op|help: add `#![feature(async_fn_track_caller)]` to the crate attributes to enable
+`*` on async functions is a no-op|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` on closures is currently unstable|note: see issue #87417 <https://github.com/rust-lang/rust/issues/87417> for more information
+`*` on closures is currently unstable|help: add `#![feature(closure_track_caller)]` to the crate attributes to enable
+`*` on closures is currently unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` on trait functions is experimental|note: see issue #131179 <https://github.com/rust-lang/rust/issues/131179> for more information
+`*` on trait functions is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` parameter is only allowed in associated functions|note: associated functions are those in `impl` or `trait` definitions
+`*` patterns are experimental|note: see issue #118155 <https://github.com/rust-lang/rust/issues/118155> for more information
+`*` patterns are experimental|help: add `#{0}[feature(never_patterns)]` to the crate attributes to enable
+`*` patterns are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` patterns are not allowed here|note: only allowed in tuple, tuple struct, and slice patterns
+`*` patterns in slices are experimental|note: see issue #67264 <https://github.com/rust-lang/rust/issues/67264> for more information
+`*` patterns in slices are experimental|help: add `#![feature(half_open_range_patterns_in_slices)]` to the crate attributes to enable
+`*` patterns in slices are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` range patterns are deprecated|warning: this is accepted in the current edition (Rust 2015) but is a hard error in Rust 2021!
+`*` range patterns are deprecated|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/warnings-promoted-to-error.html>
+`*` requires -Znext-solver=globally to be enabled|help: enable all of these features
+`*` restrictions are experimental|note: see issue #105077 <https://github.com/rust-lang/rust/issues/105077> for more information
+`*` restrictions are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` specializes an item from a parent `*`, but that item is not marked `*`|note: to specialize, `{0}` in the parent `{1}` must be marked `{2}`
+`*` trait bounds are only allowed in Rust 0 or later|note: for more on editions, read https://doc.rust-lang.org/edition-guide
+`*` trait bounds are unstable|note: see issue #62290 <https://github.com/rust-lang/rust/issues/62290> for more information
+`*` trait bounds are unstable|help: add `#![feature(async_trait_bounds)]` to the crate attributes to enable
+`*` trait bounds are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` trait bounds are unstable|help: use the desugared name of the async trait, such as `AsyncFn`
+`*` used on a struct with multiple fields|note: `{0}` can only be used on structs with exactly one field
+`*` used on a struct with no fields|note: `{0}` can only be used on structs with exactly one field
+`*` will capture more lifetimes than possibly intended in edition 0|note: all lifetimes in scope will be captured by `impl Trait`s in edition 2024
+`*` will capture more lifetimes than possibly intended in edition 0|warning: this changes meaning in Rust 2024
+`*` will capture more lifetimes than possibly intended in edition 0|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/rpit-lifetime-capture.html>
+`*`'s failure ordering may not be `*` or `*`, since a failed `*` does not result in a write|help: consider using `Acquire` or `Relaxed` failure ordering instead
+`*`s inside `*` blocks cannot have `*` clauses|note: for more information, visit https://doc.rust-lang.org/std/keyword.extern.html
+`*`s inside `*` blocks cannot have generic parameters|note: for more information, visit https://doc.rust-lang.org/std/keyword.extern.html
+a `*` import cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+a macro definition cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+a method with this name may be added to the standard library in the future|warning: once this associated item is added to the standard library, the ambiguity may cause an error or change in behavior!
+a method with this name may be added to the standard library in the future|note: for more information, see issue #48919 <https://github.com/rust-lang/rust/issues/48919>
+a module cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+a static item cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+a struct cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+a trait alias cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+a trait cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+a union cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+a value of type `*` cannot be made by summing an iterator over elements of type `*`|help: the trait `Sum<{1}>` is not implemented for `{0}`
+a value of type `*` cannot be made by summing an iterator over elements of type `*`|note: `Sum`
+a value of type `*` cannot be made by summing an iterator over elements of type `*`|note: `Sum<&{0}>`
+absolute paths must start with `*`, `*`, `*`, or an external crate name in the 0 edition|warning: this is accepted in the current edition (Rust 2015) but is a hard error in Rust 2018!
+absolute paths must start with `*`, `*`, `*`, or an external crate name in the 0 edition|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2018/path-changes.html>
+access to union field is unsafe and requires unsafe function or block|note: the field may not be properly initialized: using uninitialized data will cause undefined behavior
+allow(unused_variables) incompatible with previous forbid|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+allow(unused_variables) incompatible with previous forbid|note: for more information, see issue #81670 <https://github.com/rust-lang/rust/issues/81670>
+ambiguous associated item|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+ambiguous associated item|note: for more information, see issue #57644 <https://github.com/rust-lang/rust/issues/57644>
+ambiguous import visibility: pub(crate) or pub|note: ambiguous because of a conflict between a name from a glob import and an outer scope during import or macro resolution
+ambiguous import visibility: pub(crate) or pub|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+ambiguous import visibility: pub(crate) or pub|note: for more information, see issue #149145 <https://github.com/rust-lang/rust/issues/149145>
+an `*` annotation here has no effect|note: see issue #55436 <https://github.com/rust-lang/rust/issues/55436> for more information
+an `*` pointer type cannot be `*`|note: allowed qualifiers are: `unsafe` and `extern`
+an enum cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+an extern block cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+an extern crate cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+an inner attribute is not permitted following an outer attribute|note: inner attributes, like `#![no_std]`, annotate the item enclosing them, and are usually found at the beginning of source files
+an inner attribute is not permitted in this context|note: inner attributes, like `#![no_std]`, annotate the item enclosing them, and are usually found at the beginning of source files
+an inner attribute is not permitted in this context|note: outer attributes, like `#[test]`, annotate the item following them
+an item macro invocation cannot be `*`|note: only associated `fn`, `const`, and `type` items can be `default`
+anonymous lifetimes in `*` are unstable|help: add `#![feature(anonymous_lifetime_in_impl_trait)]` to the crate attributes to enable
+anonymous lifetimes in `*` are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+anonymous parameters are deprecated and will be removed in the next edition|warning: this is accepted in the current edition (Rust 2015) but is a hard error in Rust 2018!
+anonymous parameters are deprecated and will be removed in the next edition|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2018/trait-fn-parameters.html>
+arbitrary expressions aren't allowed in patterns|note: the `expr` fragment specifier forces the metavariable's content to be an expression
+arguments for `*` function too large to pass via registers|note: functions with the `{0}` ABI must pass all their arguments via the 4 32-bit argument registers
+assigning to `*` is undefined behavior, consider using an `*`|note: for more information, visit <https://doc.rust-lang.org/book/ch15-05-interior-mutability.html>
+associated const equality is incomplete|note: see issue #132980 <https://github.com/rust-lang/rust/issues/132980> for more information
+associated const equality is incomplete|help: add `#![feature(gca_min_const_items)]` to the crate attributes to enable
+associated const equality is incomplete|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+associated type defaults are unstable|note: see issue #29661 <https://github.com/rust-lang/rust/issues/29661> for more information
+associated type defaults are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+atomic loads cannot have `*` or `*` ordering|help: consider using ordering modes `Acquire`, `SeqCst` or `Relaxed`
+atomic stores cannot have `*` or `*` ordering|help: consider using ordering modes `Release`, `SeqCst` or `Relaxed`
+attempting to modify a `*` item|note: each usage of a `{0}` item creates a new temporary; the original `{0}` item will not be modified
+attribute macro `*` is ambiguous|note: ambiguous because of a name conflict with a tool namespace
+attribute should be applied to an `*` block with non-Rust ABI|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+attributes in `*` clause are unstable|note: see issue #115590 <https://github.com/rust-lang/rust/issues/115590> for more information
+attributes in `*` clause are unstable|help: add `#![feature(where_clause_attrs)]` to the crate attributes to enable
+attributes in `*` clause are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+attributes on expressions are experimental|note: see issue #15701 <https://github.com/rust-lang/rust/issues/15701> for more information
+attributes on expressions are experimental|help: add `#![feature(stmt_expr_attributes)]` to the crate attributes to enable
+attributes on expressions are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+auto traits are experimental and possibly buggy|note: see issue #13231 <https://github.com/rust-lang/rust/issues/13231> for more information
+auto traits are experimental and possibly buggy|help: add `#![feature(auto_traits)]` to the crate attributes to enable
+auto traits are experimental and possibly buggy|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+avoid using labels containing only the digits `*` and `*` in inline assembly|help: start numbering with `2` instead
+avoid using labels containing only the digits `*` and `*` in inline assembly|note: an LLVM bug makes these labels ambiguous with a binary literal number on x86
+avoid using labels containing only the digits `*` and `*` in inline assembly|note: see <https://github.com/llvm/llvm-project/issues/99547> for more information
+avoid using named labels in inline assembly|help: only local labels of the form `<number>:` should be used in inline asm
+avoid using named labels in inline assembly|note: see the asm section of Rust By Example <https://doc.rust-lang.org/nightly/rust-by-example/unsafe/asm.html#labels> for more information
+binding cannot be both mutable and by-reference|note: see issue #123076 <https://github.com/rust-lang/rust/issues/123076> for more information
+binding cannot be both mutable and by-reference|help: add `#![feature(mut_ref)]` to the crate attributes to enable
+binding cannot be both mutable and by-reference|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+binding for associated type `*` references an anonymous lifetime, which does not appear in the trait input types|note: lifetimes appearing in an associated or opaque type are not considered constrained
+binding for associated type `*` references an anonymous lifetime, which does not appear in the trait input types|note: consider introducing a named lifetime parameter
+bounds on generic parameters in type aliases are not enforced|note: this is a known limitation of the type checker that may be lifted in a future edition.\nsee issue #112792 <https://github.com/rust-lang/rust/issues/112792> for more information
+bounds on generic parameters in type aliases are not enforced|help: add `#![feature(checked_type_aliases)]` to the crate attributes to enable the desired semantics
+c-variadic const function definitions are unstable|note: see issue #151787 <https://github.com/rust-lang/rust/issues/151787> for more information
+c-variadic const function definitions are unstable|help: add `#![feature(const_c_variadic)]` to the crate attributes to enable
+c-variadic const function definitions are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+call to deprecated safe function `*` is unsafe and requires unsafe block|warning: this is accepted in the current edition (Rust 2015) but is a hard error in Rust 2024!
+call to deprecated safe function `*` is unsafe and requires unsafe block|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/newly-unsafe-functions.html>
+call to unsafe function `*` is unsafe and requires unsafe block|note: consult the function's documentation for information on how to avoid undefined behavior
+call to unsafe function `*` is unsafe and requires unsafe function or block|note: consult the function's documentation for information on how to avoid undefined behavior
+call to unsafe function is unsafe and requires unsafe function or block|note: consult the function's documentation for information on how to avoid undefined behavior
+calling this function with a null pointer is undefined behavior, even if the result of the function is unused|help: for more information, visit <https://doc.rust-lang.org/std/ptr/index.html> and <https://doc.rust-lang.org/reference/behavior-considered-undefined.html>
+can't pass a function item to a variadic function|help: a function item is zero-sized and needs to be cast into a function pointer to be used in FFI
+can't pass a function item to a variadic function|note: for more information on function items, visit https://doc.rust-lang.org/reference/types/function-item.html
+can't qualify macro invocation with `*`|help: try adjusting the macro to put `{0}` inside the invocation
+can't reassign to an uninitialized variable|help: if you meant to overwrite, remove the `let` binding
+can't transmute zero-sized type|help: cast with `as` to a pointer instead
+can't use `*` from outer item|note: nested items are independent from their parent item for everything except for privacy and name resolution
+can't use generic parameters from outer item|note: nested items are independent from their parent item for everything except for privacy and name resolution
+cannot assign to `*`, as it is immutable for the pattern guard|note: variables bound in patterns are immutable until the end of the pattern guard
+cannot borrow `*` as mutable, as it is immutable for the pattern guard|note: variables bound in patterns are immutable until the end of the pattern guard
+cannot call conditionally-const associated function `*` in constant functions|note: calls in constant functions are limited to constant functions, tuple structs and tuple variants
+cannot call conditionally-const associated function `*` in constant functions|note: see issue #143874 <https://github.com/rust-lang/rust/issues/143874> for more information
+cannot call conditionally-const associated function `*` in constant functions|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+cannot call conditionally-const method `*` in constant functions|note: calls in constant functions are limited to constant functions, tuple structs and tuple variants
+cannot call conditionally-const method `*` in constant functions|note: see issue #143874 <https://github.com/rust-lang/rust/issues/143874> for more information
+cannot call conditionally-const method `*` in constant functions|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+cannot call conditionally-const operator in constant functions|note: calls in constant functions are limited to constant functions, tuple structs and tuple variants
+cannot call conditionally-const operator in constant functions|note: see issue #143874 <https://github.com/rust-lang/rust/issues/143874> for more information
+cannot call conditionally-const operator in constant functions|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+cannot call non-const associated function `*` in constant functions|note: calls in constant functions are limited to constant functions, tuple structs and tuple variants
+cannot call non-const associated function `*` in constants|note: calls in constants are limited to constant functions, tuple structs and tuple variants
+cannot call non-const associated function `*` in statics|note: calls in statics are limited to constant functions, tuple structs and tuple variants
+cannot call non-const closure in constants|note: closures need an RFC before allowed to be called in constants
+cannot call non-const closure in constants|note: calls in constants are limited to constant functions, tuple structs and tuple variants
+cannot call non-const formatting macro in constant functions|note: calls in constant functions are limited to constant functions, tuple structs and tuple variants
+cannot call non-const function `*` in constant functions|note: calls in constant functions are limited to constant functions, tuple structs and tuple variants
+cannot call non-const function `*` in constants|note: calls in constants are limited to constant functions, tuple structs and tuple variants
+cannot call non-const function `*` in statics|note: calls in statics are limited to constant functions, tuple structs and tuple variants
+cannot call non-const function `*` in statics|note: consider wrapping this expression in `std::sync::LazyLock::new(|| ...)`
+cannot call non-const method `*` in constant functions|note: calls in constant functions are limited to constant functions, tuple structs and tuple variants
+cannot call non-const method `*` in constants|note: calls in constants are limited to constant functions, tuple structs and tuple variants
+cannot call non-const operator in constants|note: calls in constants are limited to constant functions, tuple structs and tuple variants
+cannot cast to a pointer of an unknown kind|note: the type information given here is insufficient to check whether the pointer cast is valid
+cannot coerce functions which must be inlined to function pointers|note: fn items are distinct from fn pointers
+cannot concatenate C string literals|note: concatenating C strings is ambiguous about including the '\0'
+cannot declare a file module inside a block unless it has a path attribute|note: file modules are usually placed outside of blocks, at the top level of the file
+cannot define inherent `*` for a dyn auto trait|note: define and implement a new trait or type instead
+cannot define inherent `*` for primitive types|help: consider using an extension trait instead
+cannot divide `*` by `*`|help: the trait `Div<{1}>` is not implemented for `{0}`
+cannot explicitly borrow or dereference within an implicitly-borrowing pattern in Rust 0|warning: this changes meaning in Rust 2024
+cannot explicitly borrow or dereference within an implicitly-borrowing pattern in Rust 0|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/match-ergonomics.html>
+cannot explicitly borrow within an implicitly-borrowing pattern|note: for more information, see <https://doc.rust-lang.org/reference/patterns.html#binding-modes>
+cannot explicitly borrow within an implicitly-borrowing pattern in Rust 0|warning: this changes meaning in Rust 2024
+cannot explicitly borrow within an implicitly-borrowing pattern in Rust 0|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/match-ergonomics.html>
+cannot explicitly dereference within an implicitly-borrowing pattern|note: for more information, see <https://doc.rust-lang.org/reference/patterns.html#binding-modes>
+cannot explicitly dereference within an implicitly-borrowing pattern in Rust 0|warning: this changes meaning in Rust 2024
+cannot explicitly dereference within an implicitly-borrowing pattern in Rust 0|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/match-ergonomics.html>
+cannot find macro `*` in the current scope when looking from module `*`|help: import `macro_rules` with `use` to make it callable above its definition
+cannot find macro `*` in the current scope when looking from module `*`|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+cannot find macro `*` in the current scope when looking from module `*`|note: for more information, see issue #124535 <https://github.com/rust-lang/rust/issues/124535>
+cannot find macro `*` in the current scope when looking from the crate root|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+cannot find macro `*` in the current scope when looking from the crate root|note: for more information, see issue #124535 <https://github.com/rust-lang/rust/issues/124535>
+cannot find tuple struct or tuple variant `*` in trait `*`|note: an associated type named `{1}::{0}` exists in another namespace
+cannot find tuple struct or tuple variant `*` in trait `*`|note: can't use a type alias as tuple pattern
+cannot infer an appropriate lifetime for lifetime parameter `*` in generic type due to conflicting requirements|note: but, the lifetime must be valid for the static lifetime...
+cannot move out of `*` in pattern guard|note: variables bound in patterns cannot be moved from until after the end of the pattern guard
+cannot mutably bind by value within an implicitly-borrowing pattern|note: for more information, see <https://doc.rust-lang.org/reference/patterns.html#binding-modes>
+cannot mutably bind by value within an implicitly-borrowing pattern in Rust 0|warning: this changes meaning in Rust 2024
+cannot mutably bind by value within an implicitly-borrowing pattern in Rust 0|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/match-ergonomics.html>
+cannot use NaN in patterns|note: NaNs compare inequal to everything, even themselves, so this pattern would never match
+cannot use NaN in patterns|help: try using the `is_nan` method instead
+cannot use `*` loop on `*` in constants|note: calls in constants are limited to constant functions, tuple structs and tuple variants
+cannot use a comma after the base struct|note: the base struct must always be the last field
+cannot use constants which depend on generic parameters in types|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+cannot use constants which depend on generic parameters in types|note: for more information, see issue #76200 <https://github.com/rust-lang/rust/issues/76200>
+cannot use value of type `*` for inline assembly|note: only integers, floats, SIMD vectors, scalable vectors, pointers and function pointers can be used as arguments for inline assembly
+cannot use value of unsized pointer type `*` for inline assembly|note: only sized pointers can be used in inline assembly
+captured variable cannot escape `*` closure body|note: `{0}` closures only have access to their captured variables while they are executing...
+captured variable cannot escape `*` closure body|note: ...therefore, they cannot allow references to captured variables to escape
+cast from `*` to `*` implicitly exposes pointer provenance|help: if conforming to strict provenance is not possible, use `.expose_provenance()`
+cast from `*` to `*` implicitly exposes pointer provenance|note: for more information, visit <https://doc.rust-lang.org/std/ptr/index.html#provenance>
+cast from `*` to `*` implicitly relies on exposed provenance|note: for more information, visit <https://doc.rust-lang.org/std/ptr/index.html#provenance>
+casting `*` to `*` is undefined behavior, even if the reference is unused, consider instead using an `*`|note: for more information, visit <https://doc.rust-lang.org/book/ch15-05-interior-mutability.html>
+changes to closure capture in Rust 0 will affect drop order|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/disjoint-capture-in-closures.html>
+changes to closure capture in Rust 0 will affect drop order and which traits the closure implements|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/disjoint-capture-in-closures.html>
+changes to closure capture in Rust 0 will affect which traits the closure implements|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/disjoint-capture-in-closures.html>
+closure/coroutine type that references itself|note: closures cannot capture themselves or take themselves as argument;\nthis error may be the result of a recent compiler bug-fix,\nsee issue #46062 <https://github.com/rust-lang/rust/issues/46062>\nfor more information
+compact `*` is experimental and subject to change|note: see issue #96901 <https://github.com/rust-lang/rust/issues/96901> for more information
+compact `*` is experimental and subject to change|help: add `#![feature(cfg_target_compact)]` to the crate attributes to enable
+compact `*` is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+conflicting doc inlining attributes|help: remove one of the conflicting attributes
+const `*` for trait `*` which is not `*`|note: marking a trait with `{2}` ensures all default method bodies are `{2}`
+const `*` for trait `*` which is not `*`|note: adding a non-const method body in the future would be a breaking change
+const blocks cannot be used as patterns|help: use a named `const`-item or an `if`-guard (`x if x == const { ... }`) instead
+const closures are experimental|note: see issue #106003 <https://github.com/rust-lang/rust/issues/106003> for more information
+const closures are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+const trait impls are experimental|note: see issue #143874 <https://github.com/rust-lang/rust/issues/143874> for more information
+const trait impls are experimental|help: add `#![feature(const_trait_impl)]` to the crate attributes to enable
+const trait impls are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+constant C cannot be used as pattern|note: constants whose type references itself cannot be used as patterns
+constant expression depends on a generic parameter|note: this may fail depending on what value the parameter takes
+constructing invalid value of type &Atomic<i0>: at .<deref>.v, encountered `*` in read-only memory|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &Bar: encountered a reference pointing to uninhabited type `*`|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &MySlice<[bool; 0]>: at .<deref>.0, encountered 0x0, but expected a boolean|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &MySlice<[bool; 0]>: at .<deref>.0[0], encountered 0x0, but expected a boolean|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &MyStr: at .<deref>.0, encountered a pointer, but expected a string|help: this code performed an operation that depends on the underlying bytes representing a pointer
+constructing invalid value of type &MyStr: at .<deref>.0, encountered a pointer, but expected a string|help: the absolute address of a pointer is not known at compile-time, so such operations are not supported
+constructing invalid value of type &MyStr: at .<deref>.0, encountered a pointer, but expected a string|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &MyStr: at .<deref>.0, encountered uninitialized memory, but expected a string|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &MyStr: encountered invalid reference metadata: slice is bigger than largest supported object|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &S: at .<deref>.y.<enum-variant(B)>.0, encountered `*` in read-only memory|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &[!; 0]: encountered a reference pointing to uninhabited type `*`|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &[!]: at .<deref>[0], encountered a value of the never type `*`|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &[bool; 0]: at .<deref>[0], encountered 0x0, but expected a boolean|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &[bool]: at .<deref>[0], encountered 0x0, but expected a boolean|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &[u0]: at .<deref>[0], encountered a pointer, but expected an integer|help: this code performed an operation that depends on the underlying bytes representing a pointer
+constructing invalid value of type &[u0]: at .<deref>[0], encountered a pointer, but expected an integer|help: the absolute address of a pointer is not known at compile-time, so such operations are not supported
+constructing invalid value of type &[u0]: at .<deref>[0], encountered a pointer, but expected an integer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &[u0]: at .<deref>[0], encountered uninitialized memory, but expected an integer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &[u0]: encountered a dangling reference (going beyond the bounds of its allocation)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &[u0]: encountered a null reference|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &[u0]: encountered a null reference|note: the raw bytes of the constant (size: $SIZE, align: $ALIGN) {\n    HEX_DUMP\n}
+constructing invalid value of type &[u0]: encountered invalid reference metadata: slice is bigger than largest supported object|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &dyn FnOnce(): at .<deref>.<dyn-downcast({closure@$DIR/ub-upvars.rs:0:0: 0:0})>.<captured-var(bad_ref)>, encountered a null reference|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &dyn Trait: at .<deref>.<dyn-downcast(bool)>, encountered 0x0, but expected a boolean|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &dyn Trait: encountered ALLOC$ID<imm>, but expected a vtable pointer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &i0: at .<deref>, encountered uninitialized memory, but expected an integer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &mut i0: encountered mutable reference or box pointing to read-only memory|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &mut u0: encountered mutable reference or box pointing to read-only memory|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &mut u0: encountered mutable reference or box pointing to read-only memory|note: the raw bytes of the constant (size: $SIZE, align: $ALIGN) {\n    ╾ALLOC$ID╼ │ ╾─╼\n}
+constructing invalid value of type &str: at .<deref>, encountered uninitialized memory, but expected a string|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &str: encountered a dangling reference (going beyond the bounds of its allocation)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &u0: encountered a dangling reference (0x0[noalloc] has no provenance)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &u0: encountered a null reference|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type &u0: encountered an unaligned reference (required 0 byte alignment but found 0)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type (&str,): at .0, encountered invalid reference metadata: slice is bigger than largest supported object|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type *const dyn Trait: encountered ALLOC$ID<imm>, but expected a vtable pointer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type *const dyn Trait: encountered null pointer, but expected a vtable pointer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Box<[u0]>: encountered a dangling box (going beyond the bounds of its allocation)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Box<u0>: encountered a dangling box (0x0[noalloc] has no provenance)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Box<u0>: encountered a null box|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Box<u0>: encountered an unaligned box (required 0 byte alignment but found 0)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Enum0: at .<enum-tag>, encountered 0x0, but expected a valid enum tag|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Enum: at .<enum-tag>, encountered 0x0, but expected a valid enum tag|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Meh: at .x.<deref>, encountered `*` in read-only memory|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Meh: at .x.<deref>, encountered `*` in read-only memory|note: the raw bytes of the constant (size: $SIZE, align: $ALIGN) {\n    ╾ALLOC$ID╼ │ ╾─╼\n}
+constructing invalid value of type NonNull<dyn Send>: at .pointer, encountered 0, but expected something greater or equal to 0|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type NonNull<u0>: at .pointer, encountered 0, but expected something greater or equal to 0|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type NonZero<u0>: at .0.0, encountered 0, but expected something greater or equal to 0|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type NonZero<usize>: at .0.0, encountered 0, but expected something greater or equal to 0|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Option<&mut i0>: at .<enum-variant(Some)>.0, encountered a dangling reference (0x0a[noalloc] has no provenance)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Option<&mut i0>: at .<enum-variant(Some)>.0, encountered a dangling reference (0x0a[noalloc] has no provenance)|note: the raw bytes of the constant (size: $SIZE, align: $ALIGN) {\n    HEX_DUMP\n}
+constructing invalid value of type Option<&mut i0>: at .<enum-variant(Some)>.0, encountered a dangling reference (use-after-free)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Option<&mut i0>: at .<enum-variant(Some)>.0, encountered a dangling reference (use-after-free)|note: the raw bytes of the constant (size: $SIZE, align: $ALIGN) {\n    ╾ALLOC$ID╼ │ ╾─╼\n}
+constructing invalid value of type Option<(char, char)>: at .<enum-variant(Some)>.0.0, encountered 0xffffffff, but expected a valid unicode scalar value (in `*` but not in `*`)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type RestrictedRange0: at .0, encountered 0, but expected something in the range 0..=0|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type RestrictedRange0: at .0, encountered 0, but expected something in the range 0..=0|note: the raw bytes of the constant (size: 4, align: 4) {\n    2a 00 00 00                                     │ *...\n}
+constructing invalid value of type RestrictedRange0: at .0, encountered 0, but expected something less or equal to 0, or greater or equal to 0|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type RestrictedRange0: at .0, encountered 0, but expected something less or equal to 0, or greater or equal to 0|note: the raw bytes of the constant (size: 4, align: 4) {\n    14 00 00 00                                     │ ....\n}
+constructing invalid value of type UninhDiscriminant: at .<enum-tag>, encountered 0x0, but expected a valid enum tag|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type UninhDiscriminant: at .<enum-tag>, encountered an uninhabited enum variant|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type W<&dyn Trait>: at .0, encountered 0x0[noalloc], but expected a vtable pointer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type W<&dyn Trait>: at .0, encountered ALLOC$ID<imm>, but expected a vtable pointer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type Wide<'_>: at .0, encountered a dangling reference (going beyond the bounds of its allocation)|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type [u0; 0]: at [0], encountered uninitialized memory, but expected an integer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type bool: encountered 0x0, but expected a boolean|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type bool: encountered 0x0a, but expected a boolean|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type bool: encountered 0x0a, but expected a boolean|note: the raw bytes of the constant (size: 1, align: 1) {\n    2a                                              │ *\n}
+constructing invalid value of type fn(): encountered 0xd[noalloc], but expected a function pointer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type fn(): encountered ALLOC$ID<imm>, but expected a function pointer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+constructing invalid value of type fn(): encountered null pointer, but expected a function pointer|note: the rules on what exactly is undefined behavior aren't clear, so this check might be overzealous. Please open an issue on the rustc repository if you believe it should not be considered undefined behavior.
+contract internal machinery is for internal use only|note: see issue #128044 <https://github.com/rust-lang/rust/issues/128044> for more information
+contract internal machinery is for internal use only|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+coroutine syntax is experimental|note: see issue #43122 <https://github.com/rust-lang/rust/issues/43122> for more information
+coroutine syntax is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+creating a mutable reference to mutable static|note: mutable references to mutable statics are dangerous; it's undefined behavior if any other pointer to the static is used or if any other reference is created for the static while the mutable reference lives
+creating a mutable reference to mutable static|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+creating a shared reference to mutable static|note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+creating a shared reference to mutable static|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+custom message|note: custom note
+custom test frameworks are an unstable feature|note: see issue #50297 <https://github.com/rust-lang/rust/issues/50297> for more information
+custom test frameworks are an unstable feature|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+cycle detected when building an abstract representation for `*`|note: ...which requires building THIR for `{0}`...
+cycle detected when building an abstract representation for `*`|note: ...which requires type-checking `{0}`...
+cycle detected when building an abstract representation for `*`|note: ...which again requires building an abstract representation for `{0}`, completing the cycle
+cycle detected when building an abstract representation for `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when checking if `*` is a trivial const|note: ...which requires building MIR for `{0}`...
+cycle detected when checking if `*` is a trivial const|note: ...which again requires checking if `{0}` is a trivial const, completing the cycle
+cycle detected when checking if `*` is a trivial const|note: cycle used when simplifying constant for the type system `{0}`
+cycle detected when checking if `*` is a trivial const|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when checking if trait `*` is dyn-compatible|note: ...which requires determining dyn-compatibility of trait `{0}`...
+cycle detected when checking if trait `*` is dyn-compatible|note: ...which again requires checking if trait `{0}` is dyn-compatible, completing the cycle
+cycle detected when checking if trait `*` is dyn-compatible|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when computing layout of `*`|note: ...which again requires computing layout of `{0}`, completing the cycle
+cycle detected when computing layout of `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when computing the implied clauses of `*`|note: ...which immediately requires computing the implied clauses of `{0}` again
+cycle detected when computing the implied clauses of `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when computing the super clauses of `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when computing the super traits of `*` with associated type name `*`|note: ...which immediately requires computing the super traits of `{0}` with associated type name `{1}` again
+cycle detected when computing the super traits of `*` with associated type name `*`|note: cycle used when computing the super clauses of `{0}`
+cycle detected when computing the super traits of `*` with associated type name `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when computing the type-level value for `*`|note: ...which immediately requires computing the type-level value for `{0}` again
+cycle detected when computing the type-level value for `*`|note: cycle used when checking that `{0}` is well-formed
+cycle detected when computing the type-level value for `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when computing type of `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when computing type of opaque `*`|note: ...which again requires computing type of opaque `{0}`, completing the cycle
+cycle detected when computing type of opaque `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when computing whether `*` has a guaranteed unsized self type|note: ...which requires computing normalized predicates of `{0}`...
+cycle detected when computing whether `*` has a guaranteed unsized self type|note: ...which again requires computing whether `{0}` has a guaranteed unsized self type, completing the cycle
+cycle detected when computing whether `*` has a guaranteed unsized self type|note: cycle used when checking that `{0}` is well-formed
+cycle detected when computing whether `*` has a guaranteed unsized self type|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when computing whether impls specialize one another|note: ...which again requires computing whether impls specialize one another, completing the cycle
+cycle detected when computing whether impls specialize one another|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when evaluating initializer of static `*`|note: ...which again requires evaluating initializer of static `{0}`, completing the cycle
+cycle detected when evaluating initializer of static `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when evaluating type-level constant|note: ...which again requires evaluating type-level constant, completing the cycle
+cycle detected when evaluating type-level constant|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when expanding type alias `*`|note: ...which immediately requires expanding type alias `{0}` again
+cycle detected when expanding type alias `*`|note: type aliases cannot be recursive
+cycle detected when expanding type alias `*`|help: consider using a struct, enum, or union instead to break the cycle
+cycle detected when expanding type alias `*`|help: see <https://doc.rust-lang.org/reference/types.html#recursive-types> for more information
+cycle detected when expanding type alias `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when getting the resolver for lowering|note: ...which requires resolving type relative delegations...
+cycle detected when getting the resolver for lowering|note: ...which requires getting the AST for lowering...
+cycle detected when getting the resolver for lowering|note: ...which requires perform lints prior to AST lowering...
+cycle detected when getting the resolver for lowering|note: ...which again requires getting the resolver for lowering, completing the cycle
+cycle detected when getting the resolver for lowering|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+cycle detected when simplifying constant for the type system `*`|note: ...which again requires simplifying constant for the type system `{0}`, completing the cycle
+cycle detected when simplifying constant for the type system `*`|note: for more information, see <https://rustc-dev-guide.rust-lang.org/overview.html#queries> and <https://rustc-dev-guide.rust-lang.org/query.html>
+default values on fields are experimental|note: see issue #132162 <https://github.com/rust-lang/rust/issues/132162> for more information
+default values on fields are experimental|help: add `#![feature(default_field_values)]` to the crate attributes to enable
+default values on fields are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+dereference of raw pointer is unsafe and requires unsafe block|note: raw pointers may be null, dangling or unaligned; they can violate aliasing rules and cause data races: all of these are undefined behavior
+dereference of raw pointer is unsafe and requires unsafe block|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+dereference of raw pointer is unsafe and requires unsafe function or block|note: raw pointers may be null, dangling or unaligned; they can violate aliasing rules and cause data races: all of these are undefined behavior
+derive helper attribute is used before it is introduced|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+derive helper attribute is used before it is introduced|note: for more information, see issue #79202 <https://github.com/rust-lang/rust/issues/79202>
+eliding a lifetime that's named elsewhere is confusing|help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+encountered `*` pointer in final value that was not made global|note: use `const_make_global` to turn allocated pointers into immutable globals before returning
+encountered diff marker|note: conflict markers indicate that a merge was started but could not be completed due to merge conflicts\nto resolve a conflict, keep only the code you want and then delete the lines containing conflict markers
+encountered diff marker|help: if you are in a merge, the top section is the code you already had checked out and the bottom section is the new code\nif you are in a rebase, the top section is the code being rebased onto and the bottom section is the code you had checked out which is being rebased
+encountered diff marker|note: for an explanation on these markers from the `git` documentation, visit <https://git-scm.com/book/en/v2/Git-Tools-Advanced-Merging#_checking_out_conflicts>
+encountered partial pointer in final value of constant|note: while pointers can be broken apart into individual bytes during const-evaluation, only complete pointers (with all their bytes in the right order) are supported in the final value
+enum is not supported in `*` blocks|help: consider moving the enum out to a nearby module scope
+enum is not supported in `*`s or `*`s|help: consider moving the enum out to a nearby module scope
+ergonomic clones are experimental|note: see issue #132290 <https://github.com/rust-lang/rust/issues/132290> for more information
+ergonomic clones are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+expected `*`, found end of `*` input|note: for more information, visit <https://doc.rust-lang.org/reference/conditional-compilation.html#the-cfg_attr-attribute>
+expected a byte literal|note: only byte literals (like `b"foo"`, `b's'` and `[3, 4, 5]`) can be passed to `concat_bytes!()`
+expected a literal|note: only literals (like `"foo"`, `-42` and `3.14`) can be passed to `concat!()`
+expected a pattern range bound, found an expression|note: arbitrary expressions are not allowed in patterns: <https://doc.rust-lang.org/book/ch19-00-patterns.html>
+expected a pattern, found a function call|note: function calls are not allowed in patterns: <https://doc.rust-lang.org/book/ch19-00-patterns.html>
+expected a pattern, found an expression|note: arbitrary expressions are not allowed in patterns: <https://doc.rust-lang.org/book/ch19-00-patterns.html>
+expected expression, found `*` statement|note: only supported directly in conditions of `if` and `while` expressions
+expected item, found keyword `*`|note: for a full list of items that can appear in modules, see <https://doc.rust-lang.org/reference/items.html>
+expected item, found reserved keyword `*`|note: for a full list of items that can appear in modules, see <https://doc.rust-lang.org/reference/items.html>
+expected this to be of the form `*`|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+expected tuple struct or tuple variant, found associated function `*`|help: for more information, visit https://doc.rust-lang.org/book/ch19-00-patterns.html
+extern block is not supported in `*`s or `*`s|help: consider moving the extern block out to a nearby module scope
+extern crate `*` is private and cannot be re-exported|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+extern crate `*` is private and cannot be re-exported|note: for more information, see issue #127909 <https://github.com/rust-lang/rust/issues/127909>
+extern crate `*` is unused in crate `*`|help: remove the dependency or add `use {0} as _;` to the crate root
+extern crate is not supported in `*`s or `*`s|help: consider moving the extern crate out to a nearby module scope
+extern items cannot be `*`|note: for more information, visit https://doc.rust-lang.org/std/keyword.extern.html
+extern types are experimental|note: see issue #43467 <https://github.com/rust-lang/rust/issues/43467> for more information
+extern types are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+falling back to `*` as the trait bound `*` is not satisfied|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+falling back to `*` as the trait bound `*` is not satisfied|note: for more information, see issue #154024 <https://github.com/rust-lang/rust/issues/154024>
+field `*` has a default value that is only checked when a value of `*` is constructed|help: structs and enums with type and const parameters only evaluate their default field values during construction, not eagerly when declared
+field must implement `*` or be wrapped in `*` to be used in a union|note: union fields must not have drop side-effects, which is currently enforced via either `{0}` or `{1}`
+forced keywords are experimental|note: see issue #153839 <https://github.com/rust-lang/rust/issues/153839> for more information
+forced keywords are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+foreign items may not have const parameters|help: replace the const parameters with concrete consts
+found a documentation comment that doesn't document anything|help: doc comments must come before what they document, if a comment was intended use `//`
+found possibly newer version of crate `*` which `*` depends on|note: perhaps that crate needs to be recompiled?
+found possibly newer version of crate `*` which `*` depends on|note: the following crate versions were found:\ncrate `{0}`: $PATH_a\ncrate `{1}`: $PATH_b
+frontmatters are experimental|note: see issue #136889 <https://github.com/rust-lang/rust/issues/136889> for more information
+frontmatters are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+function cannot return without recursing|help: a `loop` may express intention better if this is on purpose
+function pointer comparisons do not produce meaningful results since their addresses are not guaranteed to be unique|note: the address of the same function can vary between different codegen units
+function pointer comparisons do not produce meaningful results since their addresses are not guaranteed to be unique|note: furthermore, different functions could have the same address after being merged together
+function pointer comparisons do not produce meaningful results since their addresses are not guaranteed to be unique|note: for more information visit <https://doc.rust-lang.org/nightly/core/ptr/fn.fn_addr_eq.html>
+function pointers and raw pointers not derived from integers in patterns behave unpredictably and should not be relied upon|note: see https://github.com/rust-lang/rust/issues/70861 for details
+function pointers are not nullable, so checking them for null will always return false|help: wrap the function pointer inside an `Option` and use `Option::is_none` to check for null pointer value
+function returns a dangling pointer to dropped local variable `*`|note: a dangling pointer is safe, but dereferencing one is undefined behavior
+function returns a dangling pointer to dropped local variable `*`|note: for more information, see <https://doc.rust-lang.org/reference/destructors.html>
+function with the "gpu-kernel" ABI has a mangled name|note: mangled names make it hard to find the kernel, this is usually not intended
+functions delegation is not yet fully implemented|note: see issue #118212 <https://github.com/rust-lang/rust/issues/118212> for more information
+functions delegation is not yet fully implemented|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+functions names are duplicated|note: all `#[rustc_must_implement_one_of]` arguments must be unique
+gen blocks are experimental|note: see issue #117078 <https://github.com/rust-lang/rust/issues/117078> for more information
+gen blocks are experimental|help: add `#![feature(gen_blocks)]` to the crate attributes to enable
+gen blocks are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+general type equality constraints are not supported|note: see issue #20041 <https://github.com/rust-lang/rust/issues/20041> for more information
+generic `*` types are currently not permitted in anonymous constants|help: add `#![feature(generic_const_exprs)]` to allow generic const expressions
+generic `*` types are currently not permitted in anonymous constants|help: alternatively, you can use `#![feature(gca_const_items)]` and wrap the expression in the `gca!` macro
+generic const items are experimental|note: see issue #113521 <https://github.com/rust-lang/rust/issues/113521> for more information
+generic const items are experimental|help: add `#![feature(generic_const_items)]` to the crate attributes to enable
+generic const items are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+generic parameters in const blocks are not allowed; use a named `*` item instead|help: consider wrapping the expression in the `gca!` macro
+generic parameters may not be used in const operations|help: add `#![feature(generic_const_exprs)]` to allow generic const expressions
+generic parameters may not be used in const operations|help: alternatively, you can use `#![feature(gca_const_items)]` and wrap the expression in the `gca!` macro
+glob import doesn't reexport anything with visibility `*` because no imported item is public enough|help: reduce the glob import's visibility or increase visibility of imported items
+guard patterns are experimental|note: see issue #129967 <https://github.com/rust-lang/rust/issues/129967> for more information
+guard patterns are experimental|help: add `#![feature(guard_patterns)]` to the crate attributes to enable
+guard patterns are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+guard patterns are experimental|help: consider using match arm guards
+hiding a lifetime that's elided elsewhere is confusing|help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+hiding a lifetime that's named elsewhere is confusing|help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+hiding or eliding a lifetime that's named elsewhere is confusing|help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+identifier contains 0 non normalized (NFKC) characters: '𝕟', '𝕠', '𝕥', '𝕒', '𝕔', '𝕒', '𝕞', '𝕖', and '𝕝'|note: these characters are included in the Not_NFKC Unicode general security profile
+impl trait in impl method captures fewer lifetimes than in trait|note: we are soliciting feedback, see issue #121718 <https://github.com/rust-lang/rust/issues/121718> for more information
+impl trait in impl method signature does not match trait method signature|note: add `#[allow(refining_impl_trait)]` if it is intended for this to be part of the public API of this crate
+impl trait in impl method signature does not match trait method signature|note: we are soliciting feedback, see issue #121718 <https://github.com/rust-lang/rust/issues/121718> for more information
+implementation is not supported in `*` blocks|help: consider moving the implementation out to a nearby module scope
+implementation is not supported in `*`s or `*`s|help: consider moving the implementation out to a nearby module scope
+implementing `*` currently requires source and target to have at most one non-ZST reborrow data field|note: this is a temporary restriction until `{0}` lowering supports non-trivially memcpy-compatible field layouts
+implementing `*` requires a field to be coerced|note: expected a single field to be coerced, none found
+implicit autoref creates a reference to the dereference of a raw pointer|note: creating a reference requires the pointer target to be valid and imposes aliasing requirements
+inclusive range with no end|note: inclusive ranges must be bounded at the end (`..=b` or `a..=b`)
+incompatible types for asm inout argument|note: asm inout arguments must have the same type, unless they are both pointers or integers of the same size
+incorrect `*` inside `*` block|note: for more information, visit https://doc.rust-lang.org/std/keyword.extern.html
+incorrect function inside `*` block|help: you might have meant to write a function accessible through FFI, which can be done by writing `{0} fn` outside of the `{0}` block
+incorrect function inside `*` block|note: for more information, visit https://doc.rust-lang.org/std/keyword.extern.html
+incorrect visibility restriction|help: some possible visibility restrictions are:\n`pub(crate)`: visible only on the current crate\n`pub(super)`: visible only in the current module's parent\n`pub(in path::to::module)`: visible only on the specified path
+inherent associated types are unstable|note: see issue #8995 <https://github.com/rust-lang/rust/issues/8995> for more information
+inherent associated types are unstable|help: add `#![feature(inherent_associated_types)]` to the crate attributes to enable
+inherent associated types are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+inherent impls cannot be default|note: only trait implementations may be annotated with `default`
+initializing type with an unsafe field is unsafe and requires unsafe block|note: unsafe fields may carry library invariants
+inner macro attributes are unstable|note: see issue #54726 <https://github.com/rust-lang/rust/issues/54726> for more information
+inner macro attributes are unstable|help: add `#![feature(custom_inner_attributes)]` to the crate attributes to enable
+inner macro attributes are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed|note: temporaries in constants and statics can have their lifetime extended until the end of the program
+interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed|note: to avoid accidentally creating global mutable state, such temporaries must be immutable
+interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed|help: if you really want global mutable state, try replacing the temporary by an interior mutable `static` or a `static mut`
+internal compiler error: query cycle when printing cycle detected|note: ...which requires resolving type relative delegations...
+internal compiler error: query cycle when printing cycle detected|note: ...which requires getting the AST for lowering...
+internal compiler error: query cycle when printing cycle detected|note: ...which requires perform lints prior to AST lowering...
+internal compiler error: query cycle when printing cycle detected|note: cycle used when getting the resolver for lowering
+internal compiler error: query cycle when printing cycle detected|note: see https://rustc-dev-guide.rust-lang.org/overview.html#queries and https://rustc-dev-guide.rust-lang.org/query.html for more information
+invalid ABI: found `*`|note: invoke `rustc --print=calling-conventions` for a full list of supported calling conventions
+invalid Mach-O section specifier|note: a Mach-O section specifier requires a segment and a section, separated by a comma
+invalid `*` argument: `*`|note: visit <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more details
+invalid `*` operand|help: `{0}` operands must refer to either a function or a static
+invalid arguments to pair macro invocation|note: see the macro documentation for accepted forms
+invalid asm template string: unmatched `*` found|note: if you intended to print `{0}`, you can escape it using `{0}{0}`
+invalid base prefix for number literal|note: base prefixes (`0xff`, `0b1010`, `0o755`) are lowercase
+invalid format string: expected `*` but string was terminated|note: if you intended to print `{`, you can escape it using `{{`
+invalid format string: expected `*`, found `*`|note: if you intended to print `{`, you can escape it using `{{`
+invalid format string: field access isn't supported|note: consider moving this expression to a local variable and then using the local here instead
+invalid format string: invalid argument name `*`|note: argument name cannot be a single underscore
+invalid format string: python's f-string debug `*` is not supported in rust, use `*` instead|note: to print `{`, you can escape it using `{{`
+invalid format string: raw identifiers are not supported|note: identifiers in format strings can be keywords and don't need to be prefixed with `r#`
+invalid format string: the `*` sign flag must appear after `*` in a format string|note: `{0}` comes after `{1}`, try `{{1}{0}}` instead of `{{0}}`
+invalid format string: tuple index access isn't supported|note: consider moving this expression to a local variable and then using the local here instead
+invalid format string: unmatched `*` found|note: if you intended to print `{0}`, you can escape it using `{0}{0}`
+invalid fragment specifier `*`|help: valid fragment specifiers are `ident`, `block`, `stmt`, `expr`, `pat`, `ty`, `lifetime`, `literal`, `path`, `meta`, `tt`, `item` and `vis`, along with `expr_2021` and `pat_param` for edition compatibility
+invalid generic `*` parameter type: `*`|note: type of `{0}` must not be a method generic parameter type
+invalid generic `*` parameter type: `*`|help: use a concrete type such as `self`, `&self`, `&mut self`, `self: Box<Self>`, `self: Rc<Self>`, `self: Arc<Self>`, or `self: Pin<P>` (where P is one of the previous types except `Self`)
+invalid infostring for frontmatter|note: frontmatter infostrings must be a single identifier immediately following the opening
+invalid match on `*` state|note: a local variable must be the scrutinee within a `{0}`
+invalid reference to positional argument 0 (no arguments were given)|note: positional arguments are zero-based
+invalid reference to positional argument 0 (no arguments were given)|note: for information about formatting flags, visit https://doc.rust-lang.org/std/fmt/index.html
+invalid reference to positional argument 0 (there are 0 arguments)|note: positional arguments are zero-based
+invalid reference to positional argument 0 (there is 0 argument)|note: positional arguments are zero-based
+invalid register class `*`: unknown register class|note: the following register classes are supported on this target: `reg`, `reg_abcd`, `reg_byte`, `xmm_reg`, `ymm_reg`, `zmm_reg`, `kreg`, `kreg0`, `mmx_reg`, `x87_reg`, and `tmm_reg`
+invalid string literal|note: unprefixed guarded string literals are reserved for future use since Rust 2024
+invalid suffix `*` for float literal|help: valid suffixes are `f32` and `f64`
+invalid suffix `*` for number literal|help: the suffix must be one of the numeric types (`u32`, `isize`, `f32`, etc.)
+invalid type for `*` operand|help: `{0}` operands must be of an integer or thin pointer type
+invalid width `*` for float literal|help: valid widths are 32 and 64
+invalid width `*` for integer literal|help: valid widths are 8, 16, 32, 64 and 128
+irrefutable `*` guard pattern|note: this pattern will always match, so the guard is useless
+irrefutable `*` guard pattern|help: consider removing the guard and adding a `let` inside the match arm
+it works `*` `*`|note: cannot find value `{1}` in module `{0}`
+it works `*` `*`|note: note it works
+item does not constrain `*`|note: consider removing `#[define_opaque]` or adding an empty `#[define_opaque()]`
+items in `*` blocks cannot use non-ascii identifiers|note: this limitation may be lifted in the future; see issue #83942 <https://github.com/rust-lang/rust/issues/83942> for more information
+labeled expression must be followed by `*`|note: labels are used before loops and blocks, allowing e.g., `break 'label` to them
+lang items are subject to change|help: add `#![feature(lang_items)]` to the crate attributes to enable
+lang items are subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+lifetime parameters do not match the trait definition|note: lifetime parameters differ in whether they are early- or late-bound
+lifetime provided when a type was expected|note: lifetime arguments must be provided before type arguments
+link cfg is unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+link kind `*` is unstable on ELF platforms|note: see issue #135694 <https://github.com/rust-lang/rust/issues/135694> for more information
+link kind `*` is unstable on ELF platforms|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+linking to Enzyme intrinsics is experimental|help: add `#![feature(link_enzyme_intrinsics)]` to the crate attributes to enable
+linking to Enzyme intrinsics is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+linking to LLVM intrinsics is experimental|note: see issue #29602 <https://github.com/rust-lang/rust/issues/29602> for more information
+linking to LLVM intrinsics is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+macro attributes on expressions are unstable|note: see issue #54727 <https://github.com/rust-lang/rust/issues/54727> for more information
+macro attributes on expressions are unstable|help: add `#![feature(proc_macro_hygiene)]` to the crate attributes to enable
+macro attributes on expressions are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+macro attributes on statements are unstable|note: see issue #54727 <https://github.com/rust-lang/rust/issues/54727> for more information
+macro attributes on statements are unstable|help: add `#![feature(proc_macro_hygiene)]` to the crate attributes to enable
+macro attributes on statements are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+macro definition is not supported in `*` blocks|help: consider moving the macro definition out to a nearby module scope
+macro definition is not supported in `*`s or `*`s|help: consider moving the macro definition out to a nearby module scope
+macro-expanded `*` macros from the current crate cannot be referred to by absolute paths|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+macro-expanded `*` macros from the current crate cannot be referred to by absolute paths|note: for more information, see issue #52234 <https://github.com/rust-lang/rust/issues/52234>
+malformed `*` macro input|note: for more information, visit <https://doc.rust-lang.org/reference/conditional-compilation.html#the-cfg-attribute>
+manual implementations of `*` are experimental|help: add `#![feature(unboxed_closures)]` to the crate attributes to enable
+meta-variable expressions are unstable|note: see issue #83527 <https://github.com/rust-lang/rust/issues/83527> for more information
+meta-variable expressions are unstable|help: add `#![feature(macro_metavar_expr)]` to the crate attributes to enable
+meta-variable expressions are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+metavariables of `*` must be of type `*`, `*` or `*`|note: currently only string and integer literals are supported
+method call on a diverging inference variable|help: consider providing a type annotation
+method call on a diverging inference variable|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+method call on a diverging inference variable|note: for more information, see issue #156047 <https://github.com/rust-lang/rust/issues/156047>
+mismatched function ABIs|note: `become` requires caller and callee to have the same ABI
+mismatched signatures|note: `become` requires caller and callee to have matching signatures
+missing fragment specifier|note: fragment specifiers must be provided
+missing fragment specifier|help: valid fragment specifiers are `ident`, `block`, `stmt`, `expr`, `pat`, `ty`, `lifetime`, `literal`, `path`, `meta`, `tt`, `item` and `vis`, along with `expr_2021` and `pat_param` for edition compatibility
+missing pattern for `*` argument|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+missing pattern for `*` argument|note: for more information, see issue #145544 <https://github.com/rust-lang/rust/issues/145544>
+missing required bound on `*`|note: this bound is currently required to ensure that impls have maximum flexibility
+missing required bound on `*`|note: we are soliciting feedback, see issue #87479 <https://github.com/rust-lang/rust/issues/87479> for more information
+missing required bounds on `*`|note: these bounds are currently required to ensure that impls have maximum flexibility
+missing required bounds on `*`|note: we are soliciting feedback, see issue #87479 <https://github.com/rust-lang/rust/issues/87479> for more information
+mixing `*` will cause an ABI mismatch in crate `*`|help: the `{0}` flag modifies the ABI so Rust crates compiled with different values of this flag cannot be used together safely
+module is not supported in `*`s or `*`s|help: consider moving the module out to a nearby module scope
+most attributes are not supported in `*` clauses|help: only `#[cfg]` and `#[cfg_attr]` are supported
+moving 0 bytes|note: the current maximum size is 1000, but it can be customized with the move_size_limit attribute: `#![move_size_limit = "..."]`
+multiple `*`s are not allowed in the same function argument list|help: remove `{0}` from all but one argument
+multiple candidates for `*` dependency `*` found|note: candidate #1: $TEST_BUILD_DIR/auxiliary/libcrateresolve1-1.somelib
+multiple candidates for `*` dependency `*` found|note: candidate #2: $TEST_BUILD_DIR/auxiliary/libcrateresolve1-2.somelib
+multiple candidates for `*` dependency `*` found|note: candidate #3: $TEST_BUILD_DIR/auxiliary/libcrateresolve1-3.somelib
+multiple declared defaults|note: only one variant can be default
+multiple implementations of `*`|help: an "externally implementable item" can only have a single implementation in the final artifact. When multiple implementations are found, also in different crates, they conflict
+multiple patterns overlap on their endpoints|note: you likely meant to write mutually exclusive ranges
+multiple unused asm arguments|help: if these arguments are intentionally unused, consider using them in an asm comment: `"/* {0} {1} */"`
+mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed|note: temporaries in constants and statics can have their lifetime extended until the end of the program
+mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed|note: to avoid accidentally creating global mutable state, such temporaries must be immutable
+mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed|help: if you really want global mutable state, try replacing the temporary by an interior mutable `static` or a `static mut`
+mutable by-reference bindings are experimental|note: see issue #123076 <https://github.com/rust-lang/rust/issues/123076> for more information
+mutable by-reference bindings are experimental|help: add `#![feature(mut_ref)]` to the crate attributes to enable
+mutable by-reference bindings are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+mutation of an interior mutable `*` item with call to `*`|note: each usage of a `{0}` item creates a new temporary
+mutation of an interior mutable `*` item with call to `*`|note: only the temporaries and never the original `{0} A` will be modified
+mutation of an interior mutable `*` item with call to `*`|help: for more details on interior mutability see <https://doc.rust-lang.org/reference/interior-mutability.html>
+negative impls are experimental|note: see issue #68318 <https://github.com/rust-lang/rust/issues/68318> for more information
+negative impls are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+never type fallback affects this `*` function|help: specify the type explicitly
+never type fallback affects this call to an `*` function|help: specify the type explicitly
+no associated function or constant named `*` found for fn pointer `*` in the current scope|help: items from traits can only be used if the trait is implemented and in scope
+no nominal type found for inherent implementation|note: either implement a trait on it or create a newtype to wrap it instead
+no rules expected `*` metavariable|note: captured metavariables except for `:tt`, `:ident` and `:lifetime` cannot be compared to other tokens
+no rules expected `*` metavariable|note: see <https://doc.rust-lang.org/nightly/reference/macros-by-example.html#forwarding-a-matched-fragment> for more information
+no rules expected `*` metavariable|help: try using `:tt` instead in the macro definition
+non-exhaustive patterns: type `*` is non-empty|note: the matched value is of type `{0}`
+non-local `*` definition, `*` blocks should be written at the same level as their item|note: an `{0}` is never scoped, even when it is nested inside an item, as it may impact type checking outside of that item, which can be the case if neither the trait or the self type are at the same nesting level as the `{0}`
+non-local `*` definition, `*` macro should be written at top level module|note: a `{0}` definition is non-local if it is nested inside an item and has a `{1}` attribute
+not automatically applying `*` on `*` union field|help: writing to this reference calls the destructor for the old value
+not automatically applying `*` on `*` union field|help: add an explicit `*` if that is desired, or call `ptr::write` to not run the destructor
+not sure whether the path is accessible or not|note: the type may have associated items, but we are currently not checking them
+oh no, `*` is not in module `*`|note: unresolved import `{1}::{0}`
+only auto traits can be used as additional traits in a trait object|note: auto-traits like `Send` and `Sync` are traits that have special properties; for more information on them, visit <https://doc.rust-lang.org/reference/special-types-and-traits.html#auto-traits>
+only lifetime parameters can be used in this context|note: see issue #108185 <https://github.com/rust-lang/rust/issues/108185> for more information
+only lifetime parameters can be used in this context|help: add `#![feature(non_lifetime_binders)]` to the crate attributes to enable
+only lifetime parameters can be used in this context|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+only traits defined in the current crate can be implemented for arbitrary types|note: impl doesn't have any local type before any uncovered type parameters
+only traits defined in the current crate can be implemented for arbitrary types|note: for more information see https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules
+only traits defined in the current crate can be implemented for arbitrary types|note: define and implement a trait or new type instead
+only traits defined in the current crate can be implemented for primitive types|note: impl doesn't have any local type before any uncovered type parameters
+only traits defined in the current crate can be implemented for primitive types|note: for more information see https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules
+only traits defined in the current crate can be implemented for primitive types|note: define and implement a trait or new type instead
+only traits defined in the current crate can be implemented for types defined outside of the crate|note: impl doesn't have any local type before any uncovered type parameters
+only traits defined in the current crate can be implemented for types defined outside of the crate|note: for more information see https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules
+only traits defined in the current crate can be implemented for types defined outside of the crate|note: define and implement a trait or new type instead
+overflow normalizing the type alias `*`|note: in case this is a recursive type alias, consider using a struct, enum, or union instead
+overly complex generic constant|help: consider moving this anonymous constant into a `const` function
+overly complex generic constant|note: this operation may be supported in the future
+panic message contains a brace|note: this message is not used as a format string, but will be in Rust 2021
+panic message contains a brace|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/panic-macro-consistency.html>
+panic message contains an unused formatting placeholder|note: this message is not used as a format string when given without arguments, but will be in Rust 2021
+panic message contains an unused formatting placeholder|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/panic-macro-consistency.html>
+panic message contains braces|note: this message is not used as a format string, but will be in Rust 2021
+panic message contains braces|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/panic-macro-consistency.html>
+panic message is not a string literal|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/panic-macro-consistency.html>
+parameters in parenthesized generic argument lists with names, attributes, or c-variadics are experimental|note: see issue #158499 <https://github.com/rust-lang/rust/issues/158499> for more information
+parameters in parenthesized generic argument lists with names, attributes, or c-variadics are experimental|help: add `#![feature(named_fn_trait_parameters)]` to the crate attributes to enable
+parameters in parenthesized generic argument lists with names, attributes, or c-variadics are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+partially assigned binding `*` isn't fully initialized|help: partial initialization isn't supported, fully initialize the binding with a default value and mutate it, or use `std::mem::MaybeUninit`
+passing type `*` to a function with "gpu-kernel" ABI may have unexpected behavior|help: use primitive types and raw pointers to get reliable behavior
+pinned reference syntax is experimental|note: see issue #130494 <https://github.com/rust-lang/rust/issues/130494> for more information
+pinned reference syntax is experimental|help: add `#![feature(pin_ergonomics)]` to the crate attributes to enable
+pinned reference syntax is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+pointers cannot be cast to integers during const eval|note: at compile-time, pointers do not have an integer value
+pointers cannot be cast to integers during const eval|note: avoiding this restriction via `transmute`, `union`, or raw pointers leads to compile-time undefined behavior
+pointers cannot be reliably compared during const eval|note: see issue #53020 <https://github.com/rust-lang/rust/issues/53020> for more information
+pointers cannot be transmuted to integers during const eval|note: at compile-time, pointers do not have an integer value
+pointers cannot be transmuted to integers during const eval|note: avoiding this restriction via `union` or raw pointers leads to compile-time undefined behavior
+pointers cannot be transmuted to integers during const eval|help: for more information, see https://doc.rust-lang.org/std/mem/fn.transmute.html
+positional arguments are not permitted in diagnostic attributes|help: you can print empty braces by escaping them
+postfix match is experimental|note: see issue #121618 <https://github.com/rust-lang/rust/issues/121618> for more information
+postfix match is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+prefix `*` is unknown|note: prefixed identifiers and literals are reserved since Rust 2021
+reached the type-length limit while instantiating `*`|note: the full name for the type has been written to '$TEST_BUILD_DIR/type-length-limit-enforcement.long-type-$LONG_TYPE_HASH.txt'
+reading memory at ALLOC$ID[0x%..0x%], but memory is uninitialized at [0x%..0x%], and this operation requires initialized memory|note: the raw bytes of the constant (size: $SIZE, align: $ALIGN) {\n    HEX_DUMP\n}
+recursion in an async fn requires boxing|note: a recursive `async fn` call must introduce indirection such as `Box::pin` to avoid an infinitely sized future
+reference to field of packed struct is unaligned|note: this struct is 1-byte aligned, but the type of this field may require higher alignment
+reference to field of packed struct is unaligned|note: creating a misaligned reference is undefined behavior (even if that reference is never dereferenced)
+reference to field of packed struct is unaligned|help: copy the field contents to a local variable, or replace the reference with a raw pointer and use `read_unaligned`/`write_unaligned` (loads and stores via `*p` must be properly aligned even when using raw pointers)
+referencing function parameters is not allowed in naked functions|help: follow the calling convention in asm block to use parameters
+refutable pattern in assignment|note: for more information, visit https://doc.rust-lang.org/book/ch19-02-refutability.html
+refutable pattern in local binding|note: `let` bindings require an "irrefutable pattern", like a `struct` or an `enum` with only one variant
+refutable pattern in local binding|note: for more information, visit https://doc.rust-lang.org/book/ch19-02-refutability.html
+register class `*` can only be used as a clobber in stable|note: see issue #133416 <https://github.com/rust-lang/rust/issues/133416> for more information
+register class `*` can only be used as a clobber in stable|help: add `#![feature(asm_experimental_reg)]` to the crate attributes to enable
+register class `*` can only be used as a clobber in stable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+relative drop order changing in Rust 0|note: most of the time, changing drop order is harmless; inspect the `impl Drop`s for side effects like releasing locks or sending messages
+relative drop order changing in Rust 0|warning: this changes meaning in Rust 2024
+relative drop order changing in Rust 0|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/temporary-tail-expr-scope.html>
+requested DWARF version 0 is not supported|help: supported DWARF versions are 2, 3, 4 and 5
+reserved multi-hash token is forbidden|note: sequences of two or more # are reserved for future use since Rust 2024
+return type notation is experimental|note: see issue #109417 <https://github.com/rust-lang/rust/issues/109417> for more information
+return type notation is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+return type references an anonymous lifetime, which is not constrained by the fn input types|note: lifetimes appearing in an associated or opaque type are not considered constrained
+return type references an anonymous lifetime, which is not constrained by the fn input types|note: consider introducing a named lifetime parameter
+return value of `*` function too large to pass via registers|note: functions with the `{0}` ABI must pass their result via the available return registers
+return value of `*` function too large to pass via registers|note: the result must either be a (transparently wrapped) i64, u64 or f64, or be at most 4 bytes in size
+scalable vector tuples must have at least one field|help: tuples of scalable vectors can only contain multiple of the same scalable vector type
+scalable vectors must have a single field|help: scalable vector types' only field must be a primitive scalar type
+some fields are not explicitly listed|help: ensure that all fields are mentioned explicitly by adding the suggested fields
+some variants are not matched explicitly|help: ensure that all variants are matched explicitly by adding the suggested match arms
+specialization is experimental|note: see issue #31844 <https://github.com/rust-lang/rust/issues/31844> for more information
+specialization is experimental|help: add `#![feature(specialization)]` to the crate attributes to enable
+specialization is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+static of uninhabited type|note: uninhabited statics cannot be initialized, and any access would be an immediate error
+static of uninhabited type|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+static of uninhabited type|note: for more information, see issue #74840 <https://github.com/rust-lang/rust/issues/74840>
+struct is not supported in `*` blocks|help: consider moving the struct out to a nearby module scope
+struct is not supported in `*`s or `*`s|help: consider moving the struct out to a nearby module scope
+suffixed literals are not allowed in attributes|help: instead of using a suffixed literal (`1u8`, `1.0f32`, etc.), use an unsuffixed version (`1`, `1.0`, etc.)
+suspicious definition of the runtime `*` symbol used by the standard library|help: allow this lint if the signature is compatible
+symbol-name(_RMNvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFwThmEEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<fn(#[splat] (u8, u32))>>)
+symbol-name(_RMNvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFwThmEEuE)|note: demangling-alt(<splat_mangling::main::Type<fn(#[splat] (u8, u32))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFTThmEEEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<fn(((u8, u32),))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFTThmEEEuE)|note: demangling-alt(<splat_mangling::main::Type<fn(((u8, u32),))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFTmaEdEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<fn((u32, i8), f64)>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFTmaEdEuE)|note: demangling-alt(<splat_mangling::main::Type<fn((u32, i8), f64)>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFwTThmEEEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<fn(#[splat] ((u8, u32),))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFwTThmEEEuE)|note: demangling-alt(<splat_mangling::main::Type<fn(#[splat] ((u8, u32),))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFwTmaEdEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<fn(#[splat] (u32, i8), f64)>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFwTmaEdEuE)|note: demangling-alt(<splat_mangling::main::Type<fn(#[splat] (u32, i8), f64)>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeOFmaTdEEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<*mut fn(u32, i8, (f64,))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeOFmaTdEEuE)|note: demangling-alt(<splat_mangling::main::Type<*mut fn(u32, i8, (f64,))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeOFmawTdEEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<*mut fn(u32, i8, #[splat] (f64,))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeOFmawTdEEuE)|note: demangling-alt(<splat_mangling::main::Type<*mut fn(u32, i8, #[splat] (f64,))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypePFTmaEEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<*const fn((u32, i8))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypePFTmaEEuE)|note: demangling-alt(<splat_mangling::main::Type<*const fn((u32, i8))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypePFwTmaEEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<*const fn(#[splat] (u32, i8))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypePFwTmaEEuE)|note: demangling-alt(<splat_mangling::main::Type<*const fn(#[splat] (u32, i8))>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeRFmTafjEdEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<&fn(u32, (i8, f32, usize), f64)>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeRFmTafjEdEuE)|note: demangling-alt(<splat_mangling::main::Type<&fn(u32, (i8, f32, usize), f64)>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeRFmwTafjEdEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<&fn(u32, #[splat] (i8, f32, usize), f64)>>)
+symbol-name(_RMs0_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeRFmwTafjEdEuE)|note: demangling-alt(<splat_mangling::main::Type<&fn(u32, #[splat] (i8, f32, usize), f64)>>)
+symbol-name(_RMs_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFThmEEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<fn((u8, u32))>>)
+symbol-name(_RMs_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeFThmEEuE)|note: demangling-alt(<splat_mangling::main::Type<fn((u8, u32))>>)
+symbol-name(_RMsa_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeQFmwudEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<&mut fn(u32, #[splat] (), f64)>>)
+symbol-name(_RMsa_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeQFmwudEuE)|note: demangling-alt(<splat_mangling::main::Type<&mut fn(u32, #[splat] (), f64)>>)
+symbol-name(_RMsb_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeQFmudEuE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<&mut fn(u32, (), f64)>>)
+symbol-name(_RMsb_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeQFmudEuE)|note: demangling-alt(<splat_mangling::main::Type<&mut fn(u32, (), f64)>>)
+symbol-name(_RMsc_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeINtNtCsCRATE_HASH_0alloc0boxed0BoxFmwTFwuEuaEdEuEE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<alloc[CRATE_HASH]::boxed::Box<fn(u32, #[splat] (fn(#[splat] ()), i8), f64)>>>)
+symbol-name(_RMsc_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeINtNtCsCRATE_HASH_0alloc0boxed0BoxFmwTFwuEuaEdEuEE)|note: demangling-alt(<splat_mangling::main::Type<alloc::boxed::Box<fn(u32, #[splat] (fn(#[splat] ()), i8), f64)>>>)
+symbol-name(_RMsd_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeINtNtCsCRATE_HASH_0alloc0boxed0BoxFmTFwuEuaEdEuEE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<alloc[CRATE_HASH]::boxed::Box<fn(u32, (fn(#[splat] ()), i8), f64)>>>)
+symbol-name(_RMsd_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeINtNtCsCRATE_HASH_0alloc0boxed0BoxFmTFwuEuaEdEuEE)|note: demangling-alt(<splat_mangling::main::Type<alloc::boxed::Box<fn(u32, (fn(#[splat] ()), i8), f64)>>>)
+symbol-name(_RMse_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeINtNtCsCRATE_HASH_0alloc0boxed0BoxFmwTFuEuaEdEuEE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<alloc[CRATE_HASH]::boxed::Box<fn(u32, #[splat] (fn(()), i8), f64)>>>)
+symbol-name(_RMse_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeINtNtCsCRATE_HASH_0alloc0boxed0BoxFmwTFuEuaEdEuEE)|note: demangling-alt(<splat_mangling::main::Type<alloc::boxed::Box<fn(u32, #[splat] (fn(()), i8), f64)>>>)
+symbol-name(_RMsf_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeINtNtCsCRATE_HASH_0alloc0boxed0BoxFmTFuEuaEdEuEE)|note: demangling(<splat_mangling[CRATE_HASH]::main::Type<alloc[CRATE_HASH]::boxed::Box<fn(u32, (fn(()), i8), f64)>>>)
+symbol-name(_RMsf_NvCsCRATE_HASH_0splat_mangling0mainINtB<REF>_0TypeINtNtCsCRATE_HASH_0alloc0boxed0BoxFmTFuEuaEdEuEE)|note: demangling-alt(<splat_mangling::main::Type<alloc::boxed::Box<fn(u32, (fn(()), i8), f64)>>>)
+symbol-name(_ZN0a0b0Type$LT$$BP$const$u0$u0$GT$0h[HASH]E)|note: demangling(a::b::Type<*const u8>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$BP$const$u0$u0$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<*const u8>)
+symbol-name(_ZN0a0b0Type$LT$$BP$mut$u0$u0$GT$0h[HASH]E)|note: demangling(a::b::Type<*mut u8>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$BP$mut$u0$u0$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<*mut u8>)
+symbol-name(_ZN0a0b0Type$LT$$LP$$RP$$GT$0h[HASH]E)|note: demangling(a::b::Type<()>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$LP$$RP$$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<()>)
+symbol-name(_ZN0a0b0Type$LT$$LP$u0$C$$RP$$GT$0h[HASH]E)|note: demangling(a::b::Type<(u8,)>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$LP$u0$C$$RP$$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<(u8,)>)
+symbol-name(_ZN0a0b0Type$LT$$LP$u0$C$u0$C$u0$RP$$GT$0h[HASH]E)|note: demangling(a::b::Type<(u8,u16,u32)>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$LP$u0$C$u0$C$u0$RP$$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<(u8,u16,u32)>)
+symbol-name(_ZN0a0b0Type$LT$$LP$u0$C$u0$RP$$GT$0h[HASH]E)|note: demangling(a::b::Type<(u8,u16)>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$LP$u0$C$u0$RP$$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<(u8,u16)>)
+symbol-name(_ZN0a0b0Type$LT$$RF$mut$u0$str$GT$0h[HASH]E)|note: demangling(a::b::Type<&mut str>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$RF$mut$u0$str$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<&mut str>)
+symbol-name(_ZN0a0b0Type$LT$$RF$str$GT$0h[HASH]E)|note: demangling(a::b::Type<&str>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$RF$str$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<&str>)
+symbol-name(_ZN0a0b0Type$LT$$u0$$GT$0h[HASH]E)|note: demangling(a::b::Type<!>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$u0$$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<!>)
+symbol-name(_ZN0a0b0Type$LT$$u0b$T$u0b$$u0$N$u0d$$GT$0h[HASH]E)|note: demangling(a::b::Type<[T; N]>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$u0b$T$u0b$$u0$N$u0d$$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<[T; N]>)
+symbol-name(_ZN0a0b0Type$LT$$u0b$u0$u0b$$u0$0$u0d$$GT$0h[HASH]E)|note: demangling(a::b::Type<[u8; 0]>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$$u0b$u0$u0b$$u0$0$u0d$$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<[u8; 0]>)
+symbol-name(_ZN0a0b0Type$LT$bool$GT$0h[HASH]E)|note: demangling(a::b::Type<bool>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$bool$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<bool>)
+symbol-name(_ZN0a0b0Type$LT$char$GT$0h[HASH]E)|note: demangling(a::b::Type<char>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$char$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<char>)
+symbol-name(_ZN0a0b0Type$LT$fn$LP$$RP$$GT$0h[HASH]E)|note: demangling(a::b::Type<fn()>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$fn$LP$$RP$$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<fn()>)
+symbol-name(_ZN0a0b0Type$LT$str$GT$0h[HASH]E)|note: demangling(a::b::Type<str>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$str$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<str>)
+symbol-name(_ZN0a0b0Type$LT$unsafe$u0$extern$u0$$u0$C$u0$$u0$fn$LP$$RP$$GT$0h[HASH]E)|note: demangling(a::b::Type<unsafe extern "C" fn()>::h[HASH])
+symbol-name(_ZN0a0b0Type$LT$unsafe$u0$extern$u0$$u0$C$u0$$u0$fn$LP$$RP$$GT$0h[HASH]E)|note: demangling-alt(a::b::Type<unsafe extern "C" fn()>)
+taking a mutable reference to a `*` item|note: each usage of a `{0}` item creates a new temporary
+taking a mutable reference to a `*` item|note: the mutable reference will refer to this temporary, not the original `{0}` item
+target feature `*` cannot be enabled with `*`: unsupported ABI-configuration feature|note: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+target feature `*` cannot be enabled with `*`: unsupported ABI-configuration feature|note: for more information, see issue #162235 <https://github.com/rust-lang/rust/issues/162235>
+target feature `*` cannot be enabled with `*`: use `*` compiler flag instead|note: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+target feature `*` cannot be enabled with `*`: use `*` compiler flag instead|note: for more information, see issue #162235 <https://github.com/rust-lang/rust/issues/162235>
+target feature `*` must be disabled to ensure that the ABI of the current target can be implemented correctly|note: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+target feature `*` must be disabled to ensure that the ABI of the current target can be implemented correctly|note: for more information, see issue #162235 <https://github.com/rust-lang/rust/issues/162235>
+the `*` attribute cannot be used on macro calls|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+the `*` attribute cannot be used on macro calls|note: attributes on a macro invocation apply to the invocation itself and are not forwarded to its expansion
+the `*` attribute is an experimental feature|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the `*` attribute is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the `*` attribute is experimental and not portable across platforms|note: see issue #29603 <https://github.com/rust-lang/rust/issues/29603> for more information
+the `*` attribute is experimental and not portable across platforms|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the `*` attribute is used to declare intrinsics as function items|help: add `#![feature(intrinsics)]` to the crate attributes to enable
+the `*` attribute is used to declare intrinsics as function items|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the `*` attribute may only be used on unit enum variants|help: consider a manual implementation of `Default`
+the `*` attribute side-steps feature gating and stability checks|help: add `#![feature({0})]` to the crate attributes to enable
+the `*` attribute side-steps feature gating and stability checks|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the `*` attribute side-steps the `*` lint|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the `*` fragment specifier will accept more expressions in the 0 edition|warning: this changes meaning in Rust 2024
+the `*` fragment specifier will accept more expressions in the 0 edition|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/macro-fragment-specifiers.html>
+the `*` meta-variable expression is unstable|note: see issue #124225 <https://github.com/rust-lang/rust/issues/124225> for more information
+the `*` meta-variable expression is unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the const parameter `*` is not constrained by the impl trait, self type, or predicates|note: expressions using a const parameter must map each value to a distinct output value
+the const parameter `*` is not constrained by the impl trait, self type, or predicates|note: proving the result of expressions other than the parameter are unique is not supported
+the extern "Swift" ABI is experimental and subject to change|note: see issue #156481 <https://github.com/rust-lang/rust/issues/156481> for more information
+the extern "Swift" ABI is experimental and subject to change|help: add `#![feature(abi_swift)]` to the crate attributes to enable
+the extern "Swift" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "avr-interrupt" ABI is experimental and subject to change|note: see issue #69664 <https://github.com/rust-lang/rust/issues/69664> for more information
+the extern "avr-interrupt" ABI is experimental and subject to change|help: add `#![feature(abi_avr_interrupt)]` to the crate attributes to enable
+the extern "avr-interrupt" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "avr-non-blocking-interrupt" ABI is experimental and subject to change|note: see issue #69664 <https://github.com/rust-lang/rust/issues/69664> for more information
+the extern "avr-non-blocking-interrupt" ABI is experimental and subject to change|help: add `#![feature(abi_avr_interrupt)]` to the crate attributes to enable
+the extern "avr-non-blocking-interrupt" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "gpu-kernel" ABI is experimental and subject to change|note: see issue #135467 <https://github.com/rust-lang/rust/issues/135467> for more information
+the extern "gpu-kernel" ABI is experimental and subject to change|help: add `#![feature(abi_gpu_kernel)]` to the crate attributes to enable
+the extern "gpu-kernel" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "msp0-interrupt" ABI is experimental and subject to change|note: see issue #38487 <https://github.com/rust-lang/rust/issues/38487> for more information
+the extern "msp0-interrupt" ABI is experimental and subject to change|help: add `#![feature(abi_msp430_interrupt)]` to the crate attributes to enable
+the extern "msp0-interrupt" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "ptx-kernel" ABI is experimental and subject to change|note: see issue #38788 <https://github.com/rust-lang/rust/issues/38788> for more information
+the extern "ptx-kernel" ABI is experimental and subject to change|help: add `#![feature(abi_ptx)]` to the crate attributes to enable
+the extern "ptx-kernel" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "riscv-interrupt-m" ABI is experimental and subject to change|note: see issue #111889 <https://github.com/rust-lang/rust/issues/111889> for more information
+the extern "riscv-interrupt-m" ABI is experimental and subject to change|help: add `#![feature(abi_riscv_interrupt)]` to the crate attributes to enable
+the extern "riscv-interrupt-m" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "rust-call" ABI is experimental and subject to change|note: see issue #29625 <https://github.com/rust-lang/rust/issues/29625> for more information
+the extern "rust-call" ABI is experimental and subject to change|help: add `#![feature(unboxed_closures)]` to the crate attributes to enable
+the extern "rust-call" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "rust-cold" ABI is experimental and subject to change|note: see issue #97544 <https://github.com/rust-lang/rust/issues/97544> for more information
+the extern "rust-cold" ABI is experimental and subject to change|help: add `#![feature(rust_cold_cc)]` to the crate attributes to enable
+the extern "rust-cold" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "rust-preserve-none" ABI is experimental and subject to change|note: see issue #151401 <https://github.com/rust-lang/rust/issues/151401> for more information
+the extern "rust-preserve-none" ABI is experimental and subject to change|help: add `#![feature(rust_preserve_none_cc)]` to the crate attributes to enable
+the extern "rust-preserve-none" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "tail" ABI is experimental and subject to change|note: see issue #157427 <https://github.com/rust-lang/rust/issues/157427> for more information
+the extern "tail" ABI is experimental and subject to change|help: add `#![feature(rust_tail_cc)]` to the crate attributes to enable
+the extern "tail" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "vectorcall" ABI is experimental and subject to change|note: see issue #124485 <https://github.com/rust-lang/rust/issues/124485> for more information
+the extern "vectorcall" ABI is experimental and subject to change|help: add `#![feature(abi_vectorcall)]` to the crate attributes to enable
+the extern "vectorcall" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the extern "x0-interrupt" ABI is experimental and subject to change|note: see issue #40180 <https://github.com/rust-lang/rust/issues/40180> for more information
+the extern "x0-interrupt" ABI is experimental and subject to change|help: add `#![feature(abi_x86_interrupt)]` to the crate attributes to enable
+the extern "x0-interrupt" ABI is experimental and subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the feature `*` is internal to the compiler or standard library|note: using it is strongly discouraged
+the lint level must be set on the whole match|help: it no longer has any effect to set the lint level on an individual match arm
+the meaning of the `*` fragment specifier is changing in Rust 0, which may affect this macro|warning: this is accepted in the current edition (Rust 2015) but is a hard error in Rust 2021!
+the meaning of the `*` fragment specifier is changing in Rust 0, which may affect this macro|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/or-patterns-macro-rules.html>
+the method `*` exists for enum `*`, but its trait bounds were not satisfied|note: the following trait bounds were not satisfied:\n`{integer}: Deref`
+the precise format of `*`-family traits' type parameters is subject to change|note: see issue #29625 <https://github.com/rust-lang/rust/issues/29625> for more information
+the precise format of `*`-family traits' type parameters is subject to change|help: add `#![feature(unboxed_closures)]` to the crate attributes to enable
+the precise format of `*`-family traits' type parameters is subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the target feature `*` is currently unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the type `*` cannot be indexed by `*`|help: the trait `SliceIndex<{0}>` is not implemented for `{1}`
+the type `*` cannot be indexed by `*`|note: `SliceIndex<[T]>`
+the type `*` cannot be indexed by `*`|note: `SliceIndex<ByteStr>`
+the type `*` does not implement `*`|note: consider using `{0}::clone`
+the type `*` is unstable|note: see issue #116909 <https://github.com/rust-lang/rust/issues/116909> for more information
+the type `*` is unstable|help: add `#![feature({0})]` to the crate attributes to enable
+the type `*` is unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+the type parameter `*` must be explicitly specified|note: because the parameter default references `Self`, the parameter must be specified on the trait object type
+the usage of Script Group `*` in this crate consists solely of mixed script confusables|note: please recheck to make sure their usages are indeed what you want
+there is no parameter `*` on trait `*`|help: expect either a generic argument name or `{Self}` as format argument
+this attribute can only be applied at the crate level|note: read <https://doc.rust-lang.org/nightly/rustdoc/the-doc-attribute.html#at-the-crate-level> for more information
+this attribute can only be applied to a `*` item|note: read <https://doc.rust-lang.org/nightly/rustdoc/the-doc-attribute.html#inline-and-no_inline> for more information
+this creates a dangling pointer because temporary `*` is dropped at end of statement|note: a dangling pointer is safe, but dereferencing one is undefined behavior
+this creates a dangling pointer because temporary `*` is dropped at end of statement|note: returning a pointer to a local variable will always result in a dangling pointer
+this creates a dangling pointer because temporary `*` is dropped at end of statement|note: for more information, see <https://doc.rust-lang.org/reference/destructors.html>
+this format argument is not allowed in `*`|note: only `this` is allowed as a format argument, referring to the failed import
+this function call requires the `*` target feature, which is not enabled in the caller|note: the function has type `std::arch::x86_64::__m256` in its signature, which is passed in SIMD vector registers under the "C" ABI
+this function call requires the `*` target feature, which is not enabled in the caller|help: consider enabling the missing target feature globally (`-C target-feature=+{0}`) or locally (`#[target_feature(enable="{0}")]`)
+this function call uses unsized type `*` which is not supported with the chosen ABI|help: only rustic ABIs support unsized parameters
+this function definition requires the `*` target feature, which is not enabled|help: consider enabling the missing target feature globally (`-C target-feature=+{0}`) or locally (`#[target_feature(enable="{0}")]`)
+this function definition uses unsized type `*` which is not supported with the chosen ABI|help: only rustic ABIs support unsized parameters
+this is parsed as a C string literal in Rust 0 and onward|warning: this changes meaning in Rust 2021
+this is parsed as a C string literal in Rust 0 and onward|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/reserving-syntax.html>
+this is parsed as a guarded string literal in Rust 0 and onward|warning: this is accepted in the current edition (Rust 2021) but is a hard error in Rust 2024!
+this is parsed as a guarded string literal in Rust 0 and onward|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/reserved-syntax.html>
+this is parsed as a reserved token in Rust 0 and onward|warning: this is accepted in the current edition (Rust 2021) but is a hard error in Rust 2024!
+this is parsed as a reserved token in Rust 0 and onward|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/reserved-syntax.html>
+this message|note: a note
+this relaxed bound is not permitted here|note: in this context, relaxed bounds are only allowed on type parameters defined on the closest item
+this subset of the `*` attribute is meant for internal use only|help: add `#![feature(rustdoc_internals)]` to the crate attributes to enable
+this subset of the `*` attribute is meant for internal use only|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+trailing semicolon in macro used in expression position|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+trailing semicolon in macro used in expression position|note: for more information, see issue #79813 <https://github.com/rust-lang/rust/issues/79813>
+trait alias is not supported in `*`s or `*`s|help: consider moving the trait alias out to a nearby module scope
+trait aliases are experimental|note: see issue #41517 <https://github.com/rust-lang/rust/issues/41517> for more information
+trait aliases are experimental|help: add `#![feature(trait_alias)]` to the crate attributes to enable
+trait aliases are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+trait implementations cannot be const stable yet|note: see issue #143874 <https://github.com/rust-lang/rust/issues/143874> for more information
+trait is not supported in `*`s or `*`s|help: consider moving the trait out to a nearby module scope
+trait objects without an explicit `*` are deprecated|warning: this is accepted in the current edition (Rust 2015) but is a hard error in Rust 2021!
+trait objects without an explicit `*` are deprecated|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/warnings-promoted-to-error.html>
+trait-associated function `*` will become ambiguous in Rust 0|warning: this is accepted in the current edition (Rust 2018) but is a hard error in Rust 2021!
+trait-associated function `*` will become ambiguous in Rust 0|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/prelude.html>
+traits with a default impl, like `*`, cannot be implemented for generic type `*`|note: a trait object implements `{0}` if and only if `{0}` is one of the trait object's trait bounds
+traits with a default impl, like `*`, cannot be implemented for trait object `*`|note: a trait object implements `{0}` if and only if `{0}` is one of the trait object's trait bounds
+transmuting an integer to a pointer creates a pointer without provenance|note: this is dangerous because dereferencing the resulting pointer is undefined behavior
+transmuting an integer to a pointer creates a pointer without provenance|note: exposed provenance semantics can be used to create a pointer based on some previously exposed provenance
+transmuting an integer to a pointer creates a pointer without provenance|help: for more information about transmute, see <https://doc.rust-lang.org/std/mem/fn.transmute.html#transmutation-between-pointers-and-integers>
+transmuting an integer to a pointer creates a pointer without provenance|help: for more information about exposed provenance, see <https://doc.rust-lang.org/std/ptr/index.html#exposed-provenance>
+transmuting an integer to a pointer creates a pointer without provenance|help: if you truly mean to create a pointer without provenance, use `std::ptr::without_provenance_mut`
+trivial cast: `*` as `*`|help: cast can be replaced by coercion; this might require a temporary variable
+trivial numeric cast: `*` as `*`|help: cast can be replaced by coercion; this might require a temporary variable
+type `*` cannot be used with this register class in stable|note: see issue #133416 <https://github.com/rust-lang/rust/issues/133416> for more information
+type `*` cannot be used with this register class in stable|help: add `#![feature(asm_experimental_reg)]` to the crate attributes to enable
+type `*` cannot be used with this register class in stable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+type arguments are not allowed on tuple variant `*`|note: generic arguments are not allowed on both an enum and its variant's path segments simultaneously; they are only valid in one place or the other
+type arguments are not allowed on unit variant `*`|note: generic arguments are not allowed on both an enum and its variant's path segments simultaneously; they are only valid in one place or the other
+type parameter `*` is only used recursively|note: all type parameters must be used in a non-recursive way in order to constrain their variance
+type parameter `*` must be covered by another type when it appears before the first local type (`*`)|note: implementing a foreign trait is only possible if at least one of the types for which it is implemented is local,\nand no uncovered type parameters appear before that first local type
+type parameter `*` must be used as an argument to some local type (e.g., `*`)|note: implementing a foreign trait is only possible if at least one of the types for which it is implemented is local
+type parameter `*` must be used as an argument to some local type (e.g., `*`)|note: only traits defined in the current crate can be implemented for a type parameter
+unable to read parts of a pointer from memory at ALLOC$ID|help: this code performed an operation that depends on the underlying bytes representing a pointer
+unable to read parts of a pointer from memory at ALLOC$ID|help: the absolute address of a pointer is not known at compile-time, so such operations are not supported
+unable to turn pointer into integer|help: this code performed an operation that depends on the underlying bytes representing a pointer
+unable to turn pointer into integer|help: the absolute address of a pointer is not known at compile-time, so such operations are not supported
+unbraced const blocks as const args are experimental|note: see issue #132980 <https://github.com/rust-lang/rust/issues/132980> for more information
+unbraced const blocks as const args are experimental|help: add `#![feature(gca_min_const_items)]` to the crate attributes to enable
+unbraced const blocks as const args are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+unexpected `*` condition name: `*`|note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
+unexpected `*` condition value: `*`|note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
+unexpected `*` flag|note: manually setting a built-in cfg can and does create incoherent behaviors
+unexpected keyword `*` in generic parameters|note: you cannot use `{0}` as a generic parameter because it is reserved for associated items
+unicode codepoint changing visible direction of text present in comment|note: these kind of unicode codepoints change the way text flows on applications that support them, but can cause confusion because they change the order of characters on the screen
+unicode codepoint changing visible direction of text present in comment|help: if their presence wasn't intentional, you can remove them
+unicode codepoint changing visible direction of text present in doc comment|note: these kind of unicode codepoints change the way text flows on applications that support them, but can cause confusion because they change the order of characters on the screen
+unicode codepoint changing visible direction of text present in doc comment|note: if their presence wasn't intentional, you can remove them
+unicode codepoint changing visible direction of text present in literal|note: these kind of unicode codepoints change the way text flows on applications that support them, but can cause confusion because they change the order of characters on the screen
+unicode codepoint changing visible direction of text present in literal|help: if their presence wasn't intentional, you can remove them
+unicode escape in byte string|help: unicode escape sequences cannot be used as a byte or in a byte string
+union is not supported in `*`s or `*`s|help: consider moving the union out to a nearby module scope
+unknown and unstable feature specified for `*`: `*`|note: it is still passed through to the codegen backend, but use of this feature might be unsound and the behavior of this feature can change in the future
+unknown and unstable feature specified for `*`: `*`|note: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+unknown and unstable feature specified for `*`: `*`|note: for more information, see issue #162235 <https://github.com/rust-lang/rust/issues/162235>
+unknown byte escape: `*`|help: for more information, visit <https://doc.rust-lang.org/reference/tokens.html#literals>
+unknown character escape: `*`|help: for more information, visit <https://doc.rust-lang.org/reference/tokens.html#literals>
+unknown parameter `*`|help: expect either a generic argument name or `{Self}` as format argument
+unknown print request: `*`|help: for more information, see the rustc book: https://doc.rust-lang.org/rustc/command-line-arguments.html#--print-print-compiler-information
+unknown start of token: \u{0b}|help: invisible characters like '\u{200b}' are not usually visible in text editors
+unknown start of token: \u{0}|help: source files must contain UTF-8 encoded text, unexpected null bytes might occur when a different encoding is used
+unknown tool name `*` found in scoped lint: `*`|help: add `#![register_tool({0})]` to the crate root
+unnecessary associated type bound for dyn-incompatible associated type|note: this associated type has a `where Self: Sized` bound, and while the associated type can be specified, it cannot be used because trait objects are never `Sized`
+unreachable `*` clause|note: this pattern always matches, so the else clause is unreachable
+unreachable `*` item|help: or consider exporting it for use by other crates
+unsized arguments cannot be used in a tail call|note: unsized argument of type `[u8]`
+unstable feature `*` is used without being enabled.|help: The feature can be enabled by marking the current item with `#[unstable_feature_bound({0})]`
+unstable feature specified for `*`: `*`|note: this feature is not stably supported; its behavior can change in the future
+unused `*` in tuple element 0 that must be used|note: this `Result` may be an `Err` variant, which should be handled
+unused closure that must be used|note: closures are lazy and do nothing unless called
+unused coroutine that must be used|note: coroutines are lazy and do nothing unless resumed
+unused doc comment|help: use `//` for a plain comment
+unwinding panics are not supported without std|help: using nightly cargo, use -Zbuild-std with panic="abort" to avoid unwinding
+unwinding panics are not supported without std|note: since the core library is usually precompiled with panic="unwind", rebuilding your crate with panic="abort" may not be enough to fix the problem
+usage of qualified paths in this context is experimental|note: see issue #86935 <https://github.com/rust-lang/rust/issues/86935> for more information
+usage of qualified paths in this context is experimental|help: add `#![feature(more_qualified_paths)]` to the crate attributes to enable
+usage of qualified paths in this context is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+use of a double negation|note: the prefix `--` could be misinterpreted as a decrement operator which exists in other languages
+use of a double negation|note: use `-= 1` if you meant to decrement the value
+use of ambiguously glob imported trait `*`|help: import `{0}` explicitly
+use of ambiguously glob imported trait `*`|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+use of ambiguously glob imported trait `*`|note: for more information, see issue #152822 <https://github.com/rust-lang/rust/issues/152822>
+use of an internal attribute|help: add `#![feature(rustc_attrs)]` to the crate attributes to enable
+use of deprecated `*` attribute|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+use of deprecated `*` attribute|note: for more information, see issue #164032 <https://github.com/rust-lang/rust/issues/164032>
+use of deprecated `*` macro|note: in the 2018 edition `{0}` is a reserved keyword, and the `{0}!()` macro is deprecated
+use of deprecated import through accidentally stabilized module `*`|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+use of deprecated import through accidentally stabilized module `*`|note: for more information, see issue #163160 <https://github.com/rust-lang/rust/issues/163160>
+use of extern static is unsafe and requires unsafe block|note: extern statics are not controlled by the Rust type system: invalid data, aliasing violations or data races will cause undefined behavior
+use of extern static is unsafe and requires unsafe function or block|note: extern statics are not controlled by the Rust type system: invalid data, aliasing violations or data races will cause undefined behavior
+use of mutable static is unsafe and requires unsafe block|note: mutable statics can be mutated by multiple threads: aliasing violations or data races will cause undefined behavior
+use of mutable static is unsafe and requires unsafe block|note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+use of mutable static is unsafe and requires unsafe function or block|note: mutable statics can be mutated by multiple threads: aliasing violations or data races will cause undefined behavior
+use of unreachable label `*`|note: labels are unreachable through functions, closures, async blocks and modules
+use of unsafe field is unsafe and requires unsafe block|note: unsafe fields may carry library invariants
+use of unstable const library feature `*`|help: add `#![feature({0})]` to the crate attributes to enable
+use of unstable const library feature `*`|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+use of unstable library feature `*`|help: add `#![feature({0})]` to the crate attributes to enable
+use of unstable library feature `*`|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+use of unstable library feature `*`: MIR is an implementation detail and extremely unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+use of unstable library feature `*`: `*` has open design concerns|note: see issue #63063 <https://github.com/rust-lang/rust/issues/63063> for more information
+use of unstable library feature `*`: `*` has open design concerns|help: add `#![feature({0})]` to the crate attributes to enable
+use of unstable library feature `*`: `*` has open design concerns|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+use of unstable library feature `*`: `*` is a part of custom test frameworks which are unstable|note: see issue #50297 <https://github.com/rust-lang/rust/issues/50297> for more information
+use of unstable library feature `*`: `*` is a part of custom test frameworks which are unstable|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+use of unstable library feature `*`: `*` is not stable enough for use and is subject to change|note: see issue #29598 <https://github.com/rust-lang/rust/issues/29598> for more information
+use of unstable library feature `*`: `*` is not stable enough for use and is subject to change|help: add `#![feature({0})]` to the crate attributes to enable
+use of unstable library feature `*`: `*` is not stable enough for use and is subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+use of unstable library feature `*`: `*` is only for internal language use and is subject to change|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+use of unstable library feature `*`: intrinsics are unlikely to ever be stabilized, instead they should be used through stabilized interfaces in the rest of the standard library|help: add `#![feature({0})]` to the crate attributes to enable
+use of unstable library feature `*`: intrinsics are unlikely to ever be stabilized, instead they should be used through stabilized interfaces in the rest of the standard library|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+use of unstable library feature `*`: text|help: add `#![feature({0})]` to the crate attributes to enable
+use of unstable library feature `*`: text|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+using enums in offset_of is experimental|note: see issue #120141 <https://github.com/rust-lang/rust/issues/120141> for more information
+using enums in offset_of is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+using pointers in asm `*` operand is experimental|note: see issue #128464 <https://github.com/rust-lang/rust/issues/128464> for more information
+using pointers in asm `*` operand is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+valid forms for the attribute are `*` and `*`|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+valid forms for the attribute are `*` and `*`|note: for more information, see issue #57571 <https://github.com/rust-lang/rust/issues/57571>
+valid forms for the attribute are `*`, `*`, and `*`|warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+valid forms for the attribute are `*`, `*`, and `*`|note: for more information, see issue #57571 <https://github.com/rust-lang/rust/issues/57571>
+value captured by `*` is never read|help: did you mean to capture by reference instead?
+value exceeds maximum `*` value|note: maximum valid `char` value is `0x10FFFF`
+variable `*` is assigned to, but never used|note: consider using `_{0}` instead
+visibility `*` is not followed by an item|help: you likely meant to define an item, e.g., `{0} fn foo() {}`
+visibility qualifiers have no effect on `*` declarations|note: `{0}` does not declare a name, so there is nothing for the qualifier to apply to
+where clause not allowed here|note: see issue #89122 <https://github.com/rust-lang/rust/issues/89122> for more information
+where clauses are not allowed after the type for type aliases|note: see issue #112792 <https://github.com/rust-lang/rust/issues/112792> for more information
+where clauses are not allowed before the type for type aliases|note: see issue #89122 <https://github.com/rust-lang/rust/issues/89122> for more information
+where clauses on type aliases are not enforced|note: this is a known limitation of the type checker that may be lifted in a future edition.\nsee issue #112792 <https://github.com/rust-lang/rust/issues/112792> for more information
+where clauses on type aliases are not enforced|help: add `#![feature(checked_type_aliases)]` to the crate attributes to enable the desired semantics
+yield syntax is experimental|note: see issue #43122 <https://github.com/rust-lang/rust/issues/43122> for more information
+yield syntax is experimental|help: add `#![feature(yield_expr)]` to the crate attributes to enable
+yield syntax is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date

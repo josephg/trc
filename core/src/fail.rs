@@ -22,12 +22,39 @@ pub struct More {
     pub code: u16,
     /// What rustc writes beside the place.
     pub label: String,
+    /// Of a value of another type: which one it should be of.
+    pub wanted: Option<String>,
+    /// Of a type that does not implement a trait.
+    pub unmet: Option<Unmet>,
     /// How much is marked.
     pub extent: Option<crate::marks::Extent>,
     /// Other places, with what is said there.
     pub beside: Vec<Labelled>,
+    /// The same for a text without tokens, as it could not be cut into them.
+    pub in_text: Vec<InText>,
     /// What it says below all.
     pub remarks: Vec<Remark>,
+    /// Errors that are told behind it.
+    pub next: Vec<CompileError>,
+}
+/// A stretch of the text of the file that the error is in.
+#[derive(Clone)]
+pub struct InText {
+    pub start: usize,
+    pub end: usize,
+    pub primary: bool,
+    pub label: String,
+}
+/// `name` does not implement trait `tr` with the arguments `args`.
+#[derive(Clone)]
+pub struct Unmet {
+    pub tr: u32,
+    /// The type, or `NONE` if it is not known.
+    pub me: u32,
+    pub name: String,
+    pub args: Vec<String>,
+    /// The trait that is asked for, if that is implemented only for what implements `tr`; else the same.
+    pub asked: u32,
 }
 /// `note: the lint level is defined here`
 #[derive(Clone, Default)]
@@ -68,6 +95,16 @@ impl CompileError {
     #[cold]
     pub fn marking(mut self, extent: crate::marks::Extent) -> CompileError {
         self.more.get_or_insert_default().extent = Some(extent);
+        self
+    }
+    #[cold]
+    pub fn wanting(mut self, name: String) -> CompileError {
+        self.more.get_or_insert_default().wanted = Some(name);
+        self
+    }
+    #[cold]
+    pub fn unmet(mut self, unmet: Unmet) -> CompileError {
+        self.more.get_or_insert_default().unmet = Some(unmet);
         self
     }
     /// Another place that is marked, with what is said there.

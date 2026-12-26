@@ -1,0 +1,326 @@
+//! Why a value has to be of another type than it is: rustc marks beside it what asks for that type, as the type of a
+//! `let` or the result of the fn. That stands in the tokens around the value, so nothing is noted while a body is read.
+//! Only for errors.
+use crate::attr;
+use crate::fail::{Labelled, Remark};
+use crate::glob::*;
+use crate::lex::{k, kw, s};
+use crate::marks::Extent;
+use crate::spans;
+
+/// What `reasons` finds: other places in the same lines, and notes.
+#[derive(Default)]
+pub struct Reasons {
+    pub beside: Vec<Labelled>,
+    pub remarks: Vec<Remark>,
+    /// How much is marked at the place itself, if that is not what the text says.
+    pub extent: Option<Extent>,
+}
+
+/// What asks for the type `wanted` of the value at `from`. `label`: what stands beside that.
+#[cold]
+pub fn reasons(g: &G, from: u32, wanted: &str, label: &str) -> Reasons {
+    let mut found = guard(|| reason(g, from, wanted)).unwrap_or_default();
+    let parameter = |role: &str| guard(|| type_parameter(g, from, role, label)).ok().flatten();
+    let (expected, other) = (parameter("expected"), parameter("found"));
+    if expected.is_some() && other.is_some() {
+        found.remarks.extend(of_two_parameters());
+    }
+    found.beside.extend(expected.into_iter().chain(other));
+    found
+}
+
+fn marked(tok: u32, extent: Extent, label: impl Into<String>) -> Reasons {
+    Reasons {
+        beside: vec![Labelled { tok, extent, label: label.into() }],
+        ..Reasons::default()
+    }
+}
+
+fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
+    if let Some(name) = fn_without_value(g, from) {
+        return marked(name, Extent::Token, "implicitly returns `()` as its body has no tail or `return` expression");
+    }
+    if let Some(reasons) = of_pattern(g, from, wanted) {
+        return reasons;
+    }
+    let value = Value::around(g, from);
+    if let Some(result) = value.result_of_fn(g) {
+        return marked(result, Extent::Type, format!("expected `{wanted}` because of return type"));
+    }
+    let before = value.from - 1;
+    match g.tok(before) {
+        k::EQ => match type_given(g, before) {
+            Some((ty, None)) => marked(ty, Extent::Type, "expected due to this"),
+            Some((ty, Some(kind))) => marked(ty, Extent::Type, format!("expected because of the type of the {kind}")),
+            None => Reasons::default(),
+        },
+        // Of `+` rustc looks for an impl for these operands.
+        k::EQEQ..=k::GE | k::ANDAND | k::OROR if spans::ends_operand(g.tok(before - 1)) => {
+            let left = spans::operand_start(g, before);
+            marked(left, Extent::Operand, format!("expected because this is `{wanted}`"))
+        }
+        _ => argument_of_call(g, &value).unwrap_or_default(),
+    }
+}
+
+/// Does all of a pattern begin at `from`, behind a `let`, `for` or `|`, or as that of an arm?
+fn begins_pattern(g: &G, from: u32) -> bool {
+    let mut q = from - 1;
+    loop {
+        match g.tok(q) {
+            t if t == kw(s::LET) || t == kw(s::FOR) => return true,
+            // Behind another arm, or the first.
+            t if matches!(t & 63, k::COMMA | k::RC | k::LC) => {
+                let open = if t & 63 == k::LC { q } else { opener(g, q) };
+                return g.tok(open) & 63 == k::LC && spans::head_words(g, open).contains(&kw(s::MATCH));
+            }
+            t if matches!(t & 63, k::RP | k::RB) => q = attr::open_of(g, q) - 1,
+            t if matches!(t & 63, k::LP | k::LB | k::SEMI | k::FATARROW | k::EQ | k::EOF | k::GAP) => return false,
+            _ => q -= 1,
+        }
+    }
+}
+
+/// What is said of the pattern at `from`, which is no part of another: of a part nobody knows the type of the whole.
+fn of_pattern(g: &G, from: u32, wanted: &str) -> Option<Reasons> {
+    if !begins_pattern(g, from) {
+        return None;
+    }
+    let behind = g.skip_alts(from);
+    let mut reasons = if g.tok(behind) == k::COLON {
+        marked(behind + 1, Extent::Type, "expected due to this")
+    } else {
+        let value = spans::matched_value(g, from).filter(|value| *value != from)?;
+        let of_loop = g.tok(behind) == kw(s::IN);
+        let label = if of_loop {
+            format!("this is an iterator with items of type `{wanted}`")
+        } else {
+            format!("this expression has type `{wanted}`")
+        };
+        marked(value, Extent::Scrutinee, label)
+    };
+    reasons.extent = Some(Extent::Pattern);
+    Some(reasons)
+}
+
+/// The name of the fn whose result type is at `at`: an error there says that its body ends without a value.
+fn fn_without_value(g: &G, at: u32) -> Option<u32> {
+    if g.tok(at - 1) != k::ARROW || g.tok(at - 2) & 63 != k::RP {
+        return None;
+    }
+    let sig = attr::open_of(g, at - 2);
+    own_fns(g).find(|f| f.sig == sig && f.body != 0).map(|f| name_of(g, f))
+}
+
+pub fn own_fns(g: &G) -> impl Iterator<Item = &Func> {
+    (g.base.fns as usize..g.fns.len()).map(|i| &g.fns[i])
+}
+
+/// The token with the name of a fn.
+pub fn name_of(g: &G, f: &Func) -> u32 {
+    let mut q = f.sig;
+    while g.tok(q) != kw(s::FN) {
+        q -= 1;
+    }
+    q + 1
+}
+
+/// Where the type parameter is declared that the label says was expected, or found.
+fn type_parameter(g: &G, at: u32, role: &str, label: &str) -> Option<Labelled> {
+    let (_, name) = label.split_once(&format!("{role} type parameter `"))?;
+    let name = name.split('`').next()?;
+    let around = own_fns(g)
+        .filter(|f| f.body != 0 && (f.sig..f.body + (g.tok(f.body) >> 6)).contains(&at))
+        .max_by_key(|f| f.body)?;
+    let lists = [around.gt, around.igt].map(|list| list & !GC);
+    let declared = lists.into_iter().filter(|list| *list != 0).find_map(|list| {
+        let params = spans::list(g, list + 1, g.skip_angles(list) - 1);
+        params
+            .into_iter()
+            .find(|q| g.tok(*q) & 63 == k::IDENT && g.name(g.tok(*q) >> 6) == name)
+    })?;
+    let of_two = label.matches("type parameter `").count() == 2;
+    let label = format!("{role} {}type parameter", if of_two { "" } else { "this " });
+    Some(Labelled { tok: declared, extent: Extent::Token, label })
+}
+
+/// What is said of a value that has a type parameter as its type and should have another one.
+fn of_two_parameters() -> Vec<Remark> {
+    let texts = [
+        "a type parameter was expected, but a different one was found; you might be missing a type parameter or trait \
+         bound",
+        "for more information, visit https://doc.rust-lang.org/book/ch10-02-traits.html#traits-as-parameters",
+    ];
+    let note = |text: &str| Remark { level: "note", text: text.into(), ..Remark::default() };
+    texts.into_iter().map(note).collect()
+}
+
+/// The call that `value` is an argument of, and where what it calls is defined, if that is known by its name.
+fn argument_of_call(g: &G, value: &Value) -> Option<Reasons> {
+    let open = around_argument(g, value)?;
+    let mut name = open - 1;
+    if matches!(g.tok(name), k::GT | k::SHR) {
+        name = spans::open_angle(g, name) - 2;
+    }
+    if g.tok(name) & 63 != k::IDENT {
+        return None;
+    }
+    let is_method = g.tok(name - 1) == k::DOT;
+    let start = if is_method { name } else { spans::path_start(g, name) };
+    let position = spans::list(g, open + 1, value.to).len() - 1;
+    let callee = Callee::named(g, name, is_method)?;
+    let extent = if is_method { Extent::Token } else { Extent::Path };
+    let mut reasons = marked(
+        start,
+        extent,
+        format!("arguments to this {} are incorrect", callee.kind.trim_start_matches("associated ")),
+    );
+    if callee.name != 0 {
+        let mut places = vec![Labelled { tok: callee.name, extent: Extent::Token, label: String::new() }];
+        if callee.kind != "function" && callee.params.is_some() {
+            // The impl or trait that it belongs to.
+            let head = attr::head_of(g, opener(g, callee.name) - 1);
+            places.push(Labelled { tok: head, extent: Extent::Line, label: String::new() });
+        }
+        if let Some(params) = callee.params {
+            let list = spans::list(g, params + 1, params + (g.tok(params) >> 6));
+            let place = |tok: &u32| Labelled { tok: *tok, extent: Extent::Parameter, label: String::new() };
+            places.extend(list.get(position + is_method as usize).map(place));
+        }
+        let text = format!("{} defined here", callee.kind_defined);
+        reasons.remarks.push(Remark { level: "note", text, places, once: false });
+    }
+    Some(reasons)
+}
+
+/// The bracket that `q` is in.
+pub fn opener(g: &G, mut q: u32) -> u32 {
+    loop {
+        q = match g.tok(q - 1) & 63 {
+            k::RP | k::RB | k::RC => attr::open_of(g, q - 1),
+            k::LP | k::LB | k::LC | k::EOF | k::GAP => return q - 1,
+            _ => q - 1,
+        };
+    }
+}
+
+/// The `(` before the arguments of which `value` is one.
+pub fn around_argument(g: &G, value: &Value) -> Option<u32> {
+    let mut q = value.from - 1;
+    while g.tok(q) & 63 != k::LP {
+        q = match g.tok(q) & 63 {
+            k::RP | k::RB | k::RC => attr::open_of(g, q) - 1,
+            k::LB | k::LC | k::EOF | k::GAP | k::SEMI => return None,
+            _ => q - 1,
+        };
+    }
+    let is_whole =
+        matches!(g.tok(value.from - 1) & 63, k::LP | k::COMMA) && matches!(g.tok(value.to), k::COMMA | k::RP);
+    is_whole.then_some(q)
+}
+
+/// What is called.
+struct Callee {
+    kind: &'static str,
+    /// The same where it is defined.
+    kind_defined: &'static str,
+    /// Its name there, or 0 if the text is not known.
+    name: u32,
+    /// The `(` of its parameters.
+    params: Option<u32>,
+}
+
+impl Callee {
+    /// What the name at `name` stands for in a call. None in doubt: there may be several.
+    fn named(g: &G, name: u32, is_method: bool) -> Option<Callee> {
+        let symbol = g.tok(name) >> 6;
+        let of_library = |kind| Some(Callee { kind, kind_defined: kind, name: 0, params: None });
+        if matches!(g.name(symbol), "Some" | "Ok" | "Err") {
+            return of_library("enum variant");
+        }
+        let mut fns = own_fns(g).filter(|f| f.name == symbol && f.sig != 0);
+        if let Some(f) = fns.next() {
+            if fns.next().is_some() {
+                return if is_method { of_library("method") } else { None };
+            }
+            let kind = if f.has_self {
+                "method"
+            } else if f.self_ty != NONE || f.tr != 0 {
+                "associated function"
+            } else {
+                "function"
+            };
+            return Some(Callee { kind, kind_defined: kind, name: name_of(g, f), params: Some(f.sig) });
+        }
+        if is_method {
+            return of_library("method");
+        }
+        let mut structs = (g.base.adts as usize..g.adts.len())
+            .map(|i| &g.adts[i])
+            .filter(|a| a.name == symbol && a.tok != 0 && !a.is_enum());
+        if let Some(adt) = structs.next().filter(|_| structs.next().is_none()) {
+            return Some(Callee { kind: "struct", kind_defined: "tuple struct", name: adt.tok - 1, params: None });
+        }
+        None
+    }
+}
+
+/// An expression.
+pub struct Value {
+    from: u32,
+    /// The token behind it.
+    to: u32,
+    /// The `{` of the block it is the tail of, before that was made the value itself.
+    block: Option<u32>,
+}
+
+impl Value {
+    /// The value at `from`, or the blocks around it that end with it.
+    pub fn around(g: &G, from: u32) -> Value {
+        let mut value = Value { from, to: g.skip_expr(from), block: None };
+        while g.tok(value.to) & 63 == k::RC {
+            let open = attr::open_of(g, value.to);
+            value.block = Some(open);
+            let word = g.tok(open - 1);
+            let begins = matches!(word & 63, k::EQ | k::LC | k::RC | k::SEMI | k::FATARROW | k::LP | k::COMMA);
+            let is_value = word == kw(s::UNSAFE) || begins;
+            if !is_value {
+                break;
+            }
+            value.from = if word == kw(s::UNSAFE) { open - 1 } else { open };
+            value.to += 1;
+        }
+        value
+    }
+    /// The type that the fn gives according to its head, if this is what it gives: behind `return` or as its tail.
+    fn result_of_fn(&self, g: &G) -> Option<u32> {
+        let returned = g.tok(self.from - 1) == kw(s::RETURN);
+        let is_tail = |f: &Func| self.block == Some(f.body);
+        let is_around = |f: &Func| (f.body..f.body + (g.tok(f.body) >> 6)).contains(&self.from);
+        let f = (g.base.fns as usize..g.fns.len())
+            .map(|i| &g.fns[i])
+            .filter(|f| f.body != 0 && if returned { is_around(f) } else { is_tail(f) })
+            .max_by_key(|f| f.body)?;
+        let arrow = f.sig + (g.tok(f.sig) >> 6) + 1;
+        (g.tok(arrow) == k::ARROW).then_some(arrow + 1)
+    }
+}
+
+/// The type before the `=` at `sign` of a `let`, constant or static, and what that is if it is an item.
+fn type_given(g: &G, sign: u32) -> Option<(u32, Option<&'static str>)> {
+    let mut colon = None;
+    let mut q = sign - 1;
+    loop {
+        match g.tok(q) {
+            k::COLON => colon = Some(q + 1),
+            t if t == kw(s::LET) => return Some((colon?, None)),
+            t if t == kw(s::CONST) => return Some((colon?, Some("constant"))),
+            t if t == kw(s::STATIC) => return Some((colon?, Some("static"))),
+            t if matches!(t & 63, k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
+            t if matches!(t & 63, k::SEMI | k::LC | k::LP | k::LB | k::EOF) => return None,
+            _ => {}
+        }
+        q -= 1;
+    }
+}

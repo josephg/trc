@@ -30,7 +30,7 @@ pub fn with_open_params(text: &str) -> String {
     replace_params(text, |_| "_".into())
 }
 
-fn replace_params(text: &str, name: impl Fn(usize) -> String) -> String {
+pub fn replace_params(text: &str, name: impl Fn(usize) -> String) -> String {
     let mut parts = text.split(PARAM);
     let mut out = parts.next().unwrap().to_string();
     for part in parts {
@@ -118,11 +118,25 @@ impl G {
     /// which is `Self` for all traits of the library that have one, but for the allocator.
     #[cold]
     pub fn written_args<'a>(&self, tr: u32, me: Ty, args: &'a [Ty]) -> &'a [Ty] {
-        let gt = self.traits[tr as usize].gt & !GC;
-        match args {
-            [one] if *one == me && gt != 0 && (gt..self.skip_angles(gt)).any(|q| self.tok(q) == k::EQ) => &[],
-            _ => args,
+        let of = &self.traits[tr as usize];
+        let gt = of.gt & !GC;
+        if args.is_empty() || gt == 0 || !(gt..self.skip_angles(gt)).any(|q| self.tok(q) == k::EQ) {
+            return args;
         }
+        if matches!(args, [one] if *one == me) {
+            return &[];
+        }
+        if of.tok == 0 || (me | args.iter().fold(0, |all, ty| all | ty)) & LOCAL != 0 {
+            return args;
+        }
+        let is_default = |count: usize| {
+            crate::fx::with_kept(self, false, |fx| {
+                let mut all = args[..count].to_vec();
+                guard(|| fx.defaults(of.gt, of.module, Some(me), &mut all)).is_ok() && all == args
+            })
+        };
+        let count = (0..args.len()).find(|count| is_default(*count));
+        &args[..count.unwrap_or(args.len())]
     }
 }
 
@@ -208,7 +222,10 @@ impl G {
     /// The error where type `me` does not implement trait `tr`, see `unmet_text`.
     #[cold]
     pub fn unmet_error(&self, tok: u32, tr: u32, me: &str, args: &[String]) -> CompileError {
-        CompileError::new(tok, self.unmet_text(tr, me, args)).with_code(277)
+        let unmet = Unmet { tr, me: NONE, name: me.into(), args: args.to_vec(), asked: tr };
+        CompileError::new(tok, self.unmet_text(tr, me, args))
+            .with_code(277)
+            .unmet(unmet)
     }
     /// The first line where type `me` does not implement trait `tr` with the other arguments `args`, all as text.
     #[cold]
