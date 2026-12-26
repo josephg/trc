@@ -388,6 +388,7 @@ impl Fx<'_> {
                     let c = self.slo.rec.as_mut().unwrap();
                     let (mut l, mut tys) = (std::mem::take(&mut c.l), std::mem::take(&mut c.tys));
                     self.unknown(t, &mut l, &mut tys);
+                    self.object_of_alias(t, &mut l[at..], &said);
                     // Those of an `impl Trait` are asked for where the fn is called.
                     let hidden = t < LOCAL
                         && mods(t) == 0
@@ -403,6 +404,21 @@ impl Fx<'_> {
         let c = self.slo.rec.as_mut().unwrap();
         c.segs.retain(|x| x.0 <= deep);
         c.segs.push((deep, at, c.l.len()));
+    }
+    /// `dyn Call` of `trait Call = Fn(&u8) -> u8`: the type itself says which lifetimes are any at each call, and the
+    /// text only how long the object lives.
+    fn object_of_alias(&self, t: Ty, l: &mut [u32], said: &[u32]) {
+        if t & LOCAL != 0 || mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Dyn(..)) || l.is_empty() {
+            return;
+        }
+        if let Some(own) = said.first() {
+            l[0] = *own;
+        }
+        let mut bound = vec![];
+        self.g.bound_slots(t, &mut 0, &mut bound);
+        for (i, ..) in bound {
+            l[i as usize] = BOUND;
+        }
     }
     #[cold]
     #[track_caller]
@@ -1292,6 +1308,10 @@ impl Fx<'_> {
             let x = fx.g.aliases[a];
             fx.reset();
             (fx.p, fx.module) = (x.tok, x.module);
+            // `T::Residual` in it is found by the bounds on its parameters.
+            fx.pl = x.gt;
+            let end = if x.gt != 0 { fx.g.skip_angles(x.gt & !GC) } else { 0 };
+            fx.wh = if fx.g.tok(end) == kw(s::WHERE) { end } else { 0 };
             fx.generics(x.gt & !GC, 0, false);
             fx.start_record(&[x.lt], None);
             fx.slo.rec.as_mut().unwrap().opaques.2 = true;
@@ -1385,7 +1405,7 @@ impl Fx<'_> {
         let fun = &self.g.fns[f as usize];
         let r = if fun.derived() && fun.import == 2 {
             self.ctor_sig(f)
-        } else if fun.sig == 0 || fun.derived() || fun.asyn && self.g.flow_of(fun.sig) != CORO {
+        } else if fun.sig == 0 || fun.derived() {
             None
         } else {
             let im = (fun.imp as usize).checked_sub(1);
@@ -2502,8 +2522,12 @@ impl Fx<'_> {
                 fx.enter_trait(tr, x);
                 fx.item_names(x.lt);
                 let mut asks = vec![];
-                // The colon behind the name stands for the start of a list.
-                let own = if g.tok(x.tok) == k::COLON { x.tok } else { 0 };
+                // The colon behind the name stands for the start of a list, or the `=` of `trait Call = Fn(&u8) -> u8`.
+                let own = if matches!(g.tok(x.tok), k::COLON | k::EQ) {
+                    x.tok
+                } else {
+                    0
+                };
                 fx.read_bounds(
                     &[(own, Some(t::PARAM0)), (g.find_where(x.tok), None)],
                     &mut vec![],
@@ -2662,8 +2686,16 @@ impl Fx<'_> {
                 q += 1;
             }
             self.p = q + 1;
+            let mut consts = vec![false];
+            let gt = g.traits[tr as usize].gt;
+            if gt & !GC != 0 {
+                g.generics(gt, |_, q| consts.push(g.tok(q - 1) == kw(s::CONST)));
+            }
             while q < x.for_tok {
-                if self.t() & 63 == k::LIFE {
+                if consts.get(r.args.len()) == Some(&true) {
+                    self.p = self.arg_end(self.p);
+                    r.args.push(Pat::default());
+                } else if self.t() & 63 == k::LIFE {
                     let name = self.t() >> 6;
                     let to = self.bound_by(name);
                     r.lifes.push(self.slo.rec.as_ref().unwrap().region(to, name));

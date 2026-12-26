@@ -2134,14 +2134,14 @@ impl Fx<'_> {
         let g = self.g;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
         if self.tl_on {
-            self.tl.flush(); // An `async` block gives a `Poll` of that.
-
+            self.tl.flush();
+            // An `async` block gives a `Poll` of that. What a `gen` block yields goes where others have their result.
             let to = self.tl.root(
                 trail::El::Temp,
-                if self.is_coro && self.coro.kind == CORO {
-                    self.coro.out
-                } else {
-                    ret
+                match self.coro.kind {
+                    CORO if self.is_coro => self.coro.out,
+                    GENR | AGEN if self.is_coro => self.coro.yt,
+                    _ => ret,
                 },
             );
             self.tl.clos += 1;

@@ -125,8 +125,11 @@ impl Fx<'_> {
         );
         let tr = &g.traits[t.tr as usize];
         // What the defaults of the trait's parameters ask holds too.
-        let given = ask.as_ref().map_or(1, |a| a.types.len() + 1) as u32;
-        for i in given..tr.np {
+        let open = |i: &u32| {
+            let said = ask.as_ref().and_then(|a| a.args.get(*i as usize - 1));
+            said.is_none_or(|p| p.l.contains(&UNKNOWN))
+        };
+        for i in (1..tr.np as u32).filter(open) {
             // `trait Of<'n, _B = &'n Self>`: all in the type lives as long as the lifetime that is given. Others are
             // not known here.
             types.push((NONE, UNKNOWN));
