@@ -8,7 +8,8 @@
         --again       also those that have a result with this compiler
         --fresh       all of them, and rustc's side too, with the newest versions of what they need
         --keep        leaves all folders of what is built
-    tools/apps.py show [-O] [-v]         the table of the last results, the failures by their cause, and where the time went
+        --unchecked   with -C borrowck=no, results in files of their own: what the borrow checker rejects may be wrong code too
+    tools/apps.py show [-O] [--unchecked] [-v]         the table of the last results, the failures by their cause, and where the time went
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
     tools/apps.py why COMPILER NAME [-O]  builds one app with COMPILER in work/why-NAME, which stays, and prints all that it says
     tools/apps.py again COMPILER NAME [CRATE..]  after `why`: only the crates that failed, each by itself
@@ -55,6 +56,7 @@ TABLE = f"{ROOT}/tests/apps-results.tsv"
 HEAD = "# Programs and libraries that tools/apps.py builds: see there.\n"
 BUSY = os.path.expanduser("~/src/derust/busy")
 SEPARATOR = " $ "
+UNCHECKED = "-C borrowck=no"
 FREE = 70 << 30  # so many bytes stay free on the disk
 BUILD_SECONDS = 1800
 ONE_SECONDS = 2 * 3600
@@ -375,6 +377,7 @@ def compare(app, args, directory):
     if not cratetests.unpack(f"{app.name}-{app.version}", f"{directory}/source"):
         return {"verdict": "out", "why": "not fetched"}
     theirs, ours = Built(app, directory, "rustc", args), Built(app, directory, args.compiler, args)
+    ours.flags = UNCHECKED if args.unchecked else ""
     kept = read_kept(app, args)
     if kept:
         with open(f"{directory}/source/Cargo.lock", "w") as f:
@@ -411,7 +414,7 @@ def compare_both(app, args, theirs, ours):
               "failures": [[target, test, said[-2500:] or "(it says nothing)"] for target, test, said in both.failures]}
     result["runs"] = compare_runs(app, theirs, ours) if builds_itself(app, missing) else []
     if missing:
-        ours.flags = "-C borrowck=no"
+        ours.flags = UNCHECKED
         ours.build()
         result["missing without borrowck"] = sorted(theirs.built - ours.built)
         result["errors without borrowck"] = own_errors(theirs, ours)
@@ -449,7 +452,7 @@ def one(args):
     os.makedirs(directory)
     result = {"app": args.line, "compiler": args.key, "at": time.strftime("%Y-%m-%d %H:%M"), **compare(app, args, directory)}
     result.setdefault("time", {})["waiting for busy"] = waited
-    write_json(result_file(app, args.O), result)
+    write_json(result_file(app, args), result)
     if args.keep:
         return
     if result["verdict"] != "fails":
@@ -461,8 +464,14 @@ def one(args):
             shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
 
 
+def make_images(compiler):
+    """Makes all images of the library now: in the sandbox nothing can be written there."""
+    subprocess.run([compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
+
+
 def why(args):
     """Prints the messages of a build with our compiler, and for a compiler that died the command that did it."""
+    make_images(os.path.abspath(args.compiler))
     app = next(app for app in read_list() if app.name == args.name)
     directory = f"{APPS}/work/why-{app.name}"
     shutil.rmtree(directory, ignore_errors=True)
@@ -501,13 +510,14 @@ def again(args):
 # ---- all of them ----
 
 
-def result_file(app, optimised):
-    return f"{APPS}/results/{app.name}-{app.version}{'-O' if optimised else ''}.json"
+def result_file(app, args):
+    unchecked = "-unchecked" if args.unchecked else ""
+    return f"{APPS}/results/{app.name}-{app.version}{'-O' if args.O else ''}{unchecked}.json"
 
 
-def read_result(app, optimised):
+def read_result(app, args):
     try:
-        with open(result_file(app, optimised)) as f:
+        with open(result_file(app, args)) as f:
             return json.load(f)
     except FileNotFoundError:
         return None
@@ -515,7 +525,7 @@ def read_result(app, optimised):
 
 def is_done(app, args):
     """Is there a result for this very line? What rustc does not build stays out with every compiler."""
-    known = None if args.fresh else read_result(app, args.O)
+    known = None if args.fresh else read_result(app, args)
     return bool(known) and known["app"] == line_of(app) and (known["verdict"] == "out" or known["compiler"] == args.key)
 
 
@@ -526,7 +536,7 @@ def start(app, args):
     version, said = fetch(app.name, f"={app.version}")
     if not version:
         return said.strip()[-300:]
-    command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *(["-O"] if args.O else []), *(["--keep"] if args.keep else []), *(["--fresh"] if args.fresh else [])]
+    command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *(["-O"] if args.O else []), *(["--keep"] if args.keep else []), *(["--fresh"] if args.fresh else []), *(["--unchecked"] if args.unchecked else [])]
     if os.path.exists(BUSY):
         command = [BUSY, "timeout", str(ONE_SECONDS), *command]
     done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "LATER": "1", ASKED: str(time.time())})
@@ -544,14 +554,13 @@ def run(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit(f"apps.py: another run is at work in {APPS}")
-    # All images now: in the sandbox nothing can be written there.
-    subprocess.run([args.compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
+    make_images(args.compiler)
     apps = [app for app in read_list() if not args.names or app.name in args.names]
     wanted = [app for app in apps if args.again or not is_done(app, args)]
     print(f"{len(wanted)} of {len(apps)} to do", flush=True)
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         for app, problem in zip(wanted, pool.map(lambda app: start(app, args), wanted)):
-            known = read_result(app, args.O)
+            known = read_result(app, args)
             print(problem and f"{app.name}: {problem}" or summary(app, known), flush=True)
     show(args)
 
@@ -618,7 +627,7 @@ def write_table(args):
     """The results for the repository: the causes, most programs first, and the programs."""
     owners, programs, places, counts = read_owners(), [], collections.defaultdict(set), collections.Counter()
     for app in read_list():
-        result = read_result(app, args.O)
+        result = read_result(app, args)
         if not result:
             continue
         itself = result["verdict"] != "out" and builds_itself(app, result["missing"])
@@ -671,7 +680,7 @@ def print_slow(title, rows):
 def show(args):
     counts, groups, failing, results = collections.Counter(), collections.defaultdict(list), [], []
     for app in read_list():
-        result = read_result(app, args.O)
+        result = read_result(app, args)
         if not result:
             counts["to do"] += 1
             continue
@@ -720,6 +729,7 @@ def parse():
         each.add_argument("--fresh", action="store_true")
     for each in (running, showing, writing, single):
         each.add_argument("-O", action="store_true")
+        each.add_argument("--unchecked", action="store_true")
     for each in (running, showing):
         each.add_argument("-v", dest="verbose", action="store_true")
     return parser.parse_args()

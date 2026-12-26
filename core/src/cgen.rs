@@ -634,6 +634,14 @@ impl Fx<'_> {
                     g.params_in(self.self_ty, &mut l);
                 }
                 let open = || {
+                    let default_of = (1..p)
+                        .rev()
+                        .take_while(|q| g.tok(*q) & 63 != k::SEMI)
+                        .find(|q| g.tok(*q) == kw(s::CONST));
+                    let of_generic = |q: u32| matches!(g.tok(q - 1), k::LT | k::COMMA);
+                    if g.tok(p - 1) == k::EQ && default_of.is_some_and(of_generic) {
+                        fail(q, "generic parameters cannot use `Self` in their defaults")
+                    }
                     if !l.is_empty() {
                         fail(q, "generic `Self` types are currently not permitted in anonymous constants")
                     }

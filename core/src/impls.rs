@@ -162,7 +162,7 @@ pub fn trait_impl(g: &'static G, fx: &mut Fx, im: &Impl) {
     // In a crate with specialization `inherit` asks what is missing.
     let special = g.feat(mac::SPECIAL);
     if !im.neg && !special {
-        nothing_missing(g, im, tr, &t, &items);
+        g.alone(|| nothing_missing(g, im, tr, &t, &items));
     }
     if !im.neg && !im.part && tr < g.base.traits && *g.staged > g.old.modules {
         if let Some(l) = collect::one_of(g, tr) {
@@ -312,56 +312,61 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
     let &Header { im, tr, ty, np, b0, nb } = own;
     let mut items = vec![0; (t.nf + t.nc + t.nt) as usize];
     for &(name, x, _) in g.items(im) {
-        let e = g.names.get(TROWN | tr, name);
-        let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
-        let at = || item_at(g, x);
-        if of_trait == 0 || dk(of_trait) != dk(x) {
-            let kind = match dk(x) {
-                d::FN => "method",
-                d::CONST => "const",
-                _ => "type",
+        g.alone(|| {
+            let e = g.names.get(TROWN | tr, name);
+            let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
+            let at = || item_at(g, x);
+            if of_trait == 0 || dk(of_trait) != dk(x) {
+                let kind = match dk(x) {
+                    d::FN => "method",
+                    d::CONST => "const",
+                    _ => "type",
+                };
+                fail(at(), format!("{kind} `{}` is not a member of trait `{}`", g.name(name), g.name(t.name)));
+            }
+            let new = match dk(of_trait) {
+                d::CONST => true,
+                d::FN => g.fns[di(of_trait)].inl & collect::NEWFN != 0,
+                _ => false,
             };
-            fail(at(), format!("{kind} `{}` is not a member of trait `{}`", g.name(name), g.name(t.name)));
-        }
-        let new = match dk(of_trait) {
-            d::CONST => true,
-            d::FN => g.fns[di(of_trait)].inl & collect::NEWFN != 0,
-            _ => false,
-        };
-        if new && collect::older(g, of_trait) {
-            collect::stable(g, of_trait, at());
-        }
-        match dk(x) {
-            d::FN => {
-                let declared = &g.fns[di(of_trait)];
-                if g.feat(mac::FINALF) && collect::is_final(g, declared.sig) {
-                    let name = g.name(name);
-                    fail(
-                        at(),
-                        format!("cannot override `{name}` because it already has a `final` definition in the trait"),
-                    );
+            if new && collect::older(g, of_trait) {
+                collect::stable(g, of_trait, at());
+            }
+            match dk(x) {
+                d::FN => {
+                    let declared = &g.fns[di(of_trait)];
+                    if g.feat(mac::FINALF) && collect::is_final(g, declared.sig) {
+                        let name = g.name(name);
+                        fail(
+                            at(),
+                            format!(
+                                "cannot override `{name}` because it already has a `final` definition in the trait"
+                            ),
+                        );
+                    }
+                    let track = declared.track;
+                    let f = g.fns.at(di(x));
+                    f.track |= track;
+                    (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, nb as u16, IMPLF | im.id);
                 }
-                let track = declared.track;
-                let f = g.fns.at(di(x));
-                f.track |= track;
-                (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, nb as u16, IMPLF | im.id);
+                d::CONST => {
+                    let c = g.consts.at(di(x));
+                    (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, nb, IMPLF | im.id, np);
+                }
+                _ => {}
             }
-            d::CONST => {
-                let c = g.consts.at(di(x));
-                (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, nb, IMPLF | im.id, np);
+            let slot = &mut items[g.iitem(of_trait, tr) as usize];
+            if *slot != 0 {
+                let second = if dk(x) == d::ATYPE {
+                    twice_at(g, im.ty_tok, name)
+                } else {
+                    at()
+                };
+                let twice = format!("duplicate definitions with name `{}`", g.name(name));
+                fail(second, if of_trait != 0 { twice + ":" } else { twice });
             }
-            _ => {}
-        }
-        let slot = &mut items[g.iitem(of_trait, tr) as usize];
-        if *slot != 0 {
-            let second = if dk(x) == d::ATYPE {
-                twice_at(g, im.ty_tok, name)
-            } else {
-                at()
-            };
-            fail(second, format!("duplicate definitions with name `{}`", g.name(name)));
-        }
-        *slot = x;
+            *slot = x;
+        });
     }
     items
 }
@@ -590,7 +595,7 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let x = g.adts.at(a as usize);
     whole(g, ty, np, im.ty_tok, "Drop");
     if x.derive >> COPY & 1 != 0 {
-        fail(attr::name_at(g, x), "the trait `Copy` cannot be implemented for a type with a destructor");
+        fail(attr::name_at(g, x), "the trait `Copy` cannot be implemented for this type; the type has a destructor");
     }
     x.drop = id + 1;
     *g.dr.get_mut() = true;
@@ -610,7 +615,11 @@ fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
     }
     let name = g.name(g.traits[tr as usize].name);
     let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.tys[(ty & BASE) as usize], mods(ty)) else {
-        fail(im.ty_tok, format!("the trait `{name}` may only be implemented for structs and enums"))
+        let msg = format!("the trait `{name}` cannot be implemented for this type");
+        CompileError::new(im.ty_tok, msg)
+            .with_code(206)
+            .label("type is not a structure or enumeration")
+            .raise()
     };
     let a = g.adts.at(a as usize);
     if a.derive >> tr & 1 != 0 && !g.odd_arg(ty) {
@@ -658,12 +667,8 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
             } else if disp && (x & LOCAL != 0 || g.layout(x).size != 0 || g.layout(x).lg != 0) {
                 fail(
                     im.tok,
-                    format!(
-                        "the trait `DispatchFromDyn` does not allow a field like `{}`, of type `{}`, besides the \
-                        one being coerced: only one without size, alignment or type parameters",
-                        g.name(f.name),
-                        g.tyname(x)
-                    ),
+                    "the trait `DispatchFromDyn` may only be implemented for structs containing the field being \
+                    coerced, ZST fields with 1 byte alignment that don't mention type/const generics, and nothing else",
                 );
             }
         }
@@ -671,8 +676,12 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
             fail(
                 im.tok,
                 format!(
-                    "implementing `{name}` requires {} field to be coerced",
-                    if new.is_empty() { "a" } else { "only one" }
+                    "implementing `{name}` {} to be coerced",
+                    if new.is_empty() {
+                        "requires a field"
+                    } else {
+                        "does not allow multiple fields"
+                    }
                 ),
             )
         };
@@ -925,7 +934,15 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
                 ))
             && !object
     {
-        fail(im.ty_tok, "impl target must be a struct or enum");
+        let named = matches!(g.tys[(ty & glob::BASE) as usize], Tk::Param(_) | Tk::Proj(..));
+        let what = if mods(ty) == 0 && named {
+            "no nominal type found for inherent implementation"
+        } else if g.writes("rustc_attrs") {
+            "cannot define inherent `impl` for primitive types outside of `core`"
+        } else {
+            "cannot define inherent `impl` for primitive types"
+        };
+        fail(im.ty_tok, what);
     }
     if !own && g.adt(ty).is_some_and(|a| a.ty < g.base.tys) {
         fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
@@ -937,8 +954,9 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
     if fx.rlx != 0 {
         fx.sized_args(ty, &l, im.ty_tok, false);
     }
-    if nb != 0 && !g.items(im).iter().any(|x| dk(x.1) == d::FN) {
-        g.no_fns.lock().unwrap().push((b0, nb as u32, im.ty_tok));
+    let has_args = matches!(g.tys[(ty & BASE) as usize], Tk::App(..));
+    if (nb != 0 || has_args) && !g.items(im).iter().any(|x| dk(x.1) == d::FN) {
+        g.no_fns.lock().unwrap().push((b0, nb as u32, ty, im.ty_tok));
     }
     let owner = g.owner(ty);
     if np == 0 && g.hasj(ty) {

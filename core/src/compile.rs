@@ -10,6 +10,7 @@ use crate::{
     image::{self, Crate},
     inside,
     instances::instances,
+    lenient::{self, Lenient},
     lex,
     link::{self, FnPlace},
     lint,
@@ -71,7 +72,7 @@ impl Plan {
         // With several threads, numbers and places come by chance. Programs do not show it, but images do; and those
         // that anybody may make again must fit what stands on them. For the images of the library the tables are to be
         // small and in order, too, as every program reads them.
-        let in_order = job.trusted() || making || o.repro && o.lib;
+        let in_order = job.lenient || job.trusted() || making || o.repro && o.lib;
         Plan { making, in_order, threads, free }
     }
 }
@@ -123,6 +124,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     clock.mark("read");
 
     let g = globals(&job, &plan, src, len, at, threads);
+    let stopped = |e: CompileError| stopped(g, e);
     told(g, guard(|| symbols(g, &job)))?;
     clock.mark("setup");
     subt("setup");
@@ -141,7 +143,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     if r.is_err() && named(g) {
         return Err(Stop::More);
     }
-    told(g, r)?;
+    r.map_err(stopped)?;
     let size = Size {
         tokens: g.files.cuts.iter().map(|c| c.n as usize).sum(),
         bytes: g.files.cuts.iter().map(|c| c.e - c.s).sum(),
@@ -153,12 +155,16 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     if r.as_ref().is_err_and(|e| superfluous(g, o, std::slice::from_ref(e))) {
         return Err(Stop::More);
     }
-    told(g, r)?;
+    r.map_err(stopped)?;
     lint::start(g, o.lib);
     *g.strict.get_mut() = mention::strict(g);
     clock.mark("sigs");
     if plan.in_order {
         threads = plan.threads;
+    }
+
+    if job.lenient {
+        return bodies_leniently::<C>(g, o, &size, threads);
     }
 
     let mut lib: &mut [u8] = &mut [];
@@ -268,6 +274,30 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         statistics(g, &clock, &size, &cgs, places.len(), n, threads);
     }
     Ok(())
+}
+
+/// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
+#[cold]
+fn stopped(g: &G, e: CompileError) -> Stop {
+    if lenient::worthwhile(g, &e) {
+        return Stop::Lenient;
+    }
+    if !g.lenient.on {
+        report(g, &e);
+        return Stop::Failed;
+    }
+    g.keep(e);
+    let _ = Errors::default().tell(g);
+    Stop::Failed
+}
+
+/// The end of a lenient go: the errors in bodies are told with those in declarations, and nothing is written.
+#[cold]
+fn bodies_leniently<C: Gen + 'static>(g: &'static G, o: &opts::Opts, size: &Size, threads: usize) -> Result<(), Stop> {
+    let errs = Errors::default();
+    Bodies::<C>::compile(g, o, size, threads, false, &errs);
+    let _ = errs.tell(g);
+    Err(Stop::Failed)
 }
 
 /// How much the crate has to read, with all its files.
@@ -541,6 +571,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         has_externs: Phase::new(false),
         e15: Phase::new((false, false)),
         given: job.given.clone(),
+        lenient: Lenient::new(job.lenient),
     };
     Box::leak(Box::new(g))
 }
@@ -573,8 +604,12 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
         Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
     }
     let foreign = pm::enter(g, &job.procs);
+    *g.mac.procs.get_mut() = !job.procs.is_empty() || job.externs.iter().any(|(_, id)| pm::reached_from(g, *id));
     if *g.mac.procs {
         g.note_foreign();
+    }
+    if job.lenient {
+        g.make_wrong_type();
     }
     *g.base.get_mut() = first_own(g, job, at);
     if g.objs.len() == 0 {
@@ -1052,6 +1087,7 @@ fn remove(path: &str, n: usize) {
 
 /// Writes all files that were asked for. `lib`: the image of a library, `bin`: the program.
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop> {
+    assert!(!g.lenient.on, "a program with errors is written");
     use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r {
         Ok(()) => {

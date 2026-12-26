@@ -34,7 +34,8 @@ struct W<'a> {
     ranks: Vec<u32>,
     all: bool, // in an alias: an `impl` there has all lifetimes in scope
 
-    asyn: bool, // in the parameters of an `async fn`, where a path has to show that it has lifetimes
+    asyn: bool,     // in the parameters of an `async fn`, where a path has to show that it has lifetimes
+    left: Vec<u32>, // where lifetimes are missing in the result that is being read
 }
 
 fn closes(t: u32) -> i32 {
@@ -110,10 +111,14 @@ impl W<'_> {
     }
     fn declare(&mut self, sym: u32, q: u32) {
         if sym == s::STATIC || sym == s::UNDERSCORE {
-            fail(q, format!("invalid lifetime parameter name: `'{}`", self.g.name(sym)));
+            wrong(self.g, q, format!("invalid lifetime parameter name: `'{}`", self.g.name(sym)));
         }
         if self.names.contains(&sym) {
-            fail(q, format!("lifetime name `'{}` shadows a lifetime name that is already in scope", self.g.name(sym)));
+            wrong(
+                self.g,
+                q,
+                format!("lifetime name `'{}` shadows a lifetime name that is already in scope", self.g.name(sym)),
+            );
         }
         self.names.push(sym);
     }
@@ -233,7 +238,7 @@ impl W<'_> {
         if let Some(c) = self.takes(q) {
             if c != n {
                 let of = self.meant(q).map_or("item", |x| crate::wording::kind_of_def(self.g, x));
-                wrong_count(q, of, "", "lifetime", (c, c), n).raise();
+                self.g.fault(wrong_count(q, of, "", "lifetime", (c, c), n));
             }
         }
     }
@@ -242,11 +247,12 @@ impl W<'_> {
             M::Any => {}
             M::Head => {
                 if path != 0 {
-                    fail(q, "implicit elided lifetime not allowed here");
+                    wrong(self.g, q, "implicit elided lifetime not allowed here");
                 }
             }
-            M::Bound | M::Fail => fail(q, MISSING),
-            M::Count if path != 0 && self.asyn => fail(q, "implicit elided lifetime not allowed here"),
+            M::Bound => wrong(self.g, q, MISSING),
+            M::Fail => self.left.extend((0..path.max(1)).map(|_| q)),
+            M::Count if path != 0 && self.asyn => wrong(self.g, q, "implicit elided lifetime not allowed here"),
             M::Count => {
                 for _ in 0..path.max(1) {
                     self.fresh += 1;
@@ -355,6 +361,16 @@ impl W<'_> {
             Some(l.iter().all(|x| *x == l[0]))
         }
     }
+    /// `scan` of the result of a fn. All lifetimes that are missing there are one error.
+    fn result(&mut self, a: u32, b: u32, m: M) {
+        let around = std::mem::take(&mut self.left);
+        self.scan(a, b, m);
+        let left = std::mem::replace(&mut self.left, around);
+        if let Some(first) = left.first() {
+            let many = if left.len() > 1 { "s" } else { "" };
+            wrong(self.g, *first, format!("{MISSING}{many}"));
+        }
+    }
     /// `(..) -> T` of a type, with the cursor at `(`. Returns its end.
     fn nested(&mut self, q: u32, b: u32, m: M) -> u32 {
         let c = std::mem::take(&mut self.cand);
@@ -372,7 +388,7 @@ impl W<'_> {
         if unnamed {
             self.ranks.push(s::UNDERSCORE);
         }
-        self.scan(
+        self.result(
             q + 1,
             e,
             if !ok {
@@ -407,7 +423,13 @@ impl W<'_> {
             .iter()
             .any(|r| has(tok(k::LIFE, *r)) && !(*r == s::UNDERSCORE && has(k::ARROW)));
         if implied || named {
-            fail(q, "`impl Trait` cannot capture higher-ranked lifetime from the type around it");
+            // What is around it: `dyn Fn() -> impl Trait`, or another `impl`.
+            let begins = |q: &u32| self.t(*q) == kw(s::DYN) || self.t(*q) == kw(s::IMPL);
+            let outer = match (1..q).rev().find(begins) {
+                Some(at) if self.t(at) == kw(s::DYN) => "`dyn` type",
+                _ => "outer `impl Trait`",
+            };
+            wrong(self.g, q, &format!("`impl Trait` cannot capture higher-ranked lifetime from {outer}"));
         }
     }
     /// Checks the types and bounds in `a..b`.
@@ -488,7 +510,7 @@ impl W<'_> {
                                         && self.t(i + 1) == k::LT
                                         && self.t(i + 2) != k::GT =>
                                 {
-                                    fail(i, "nested quantification of lifetimes")
+                                    wrong(g, i, "nested quantification of lifetimes")
                                 }
                                 _ => {}
                             }
@@ -655,7 +677,7 @@ impl W<'_> {
             dk(x) == d::TYPE && lifes != 0 && l.len() > 1
         };
         if unclear {
-            fail(q, "cannot deduce the lifetime bound for this trait object type from context");
+            wrong(self.g, q, "cannot deduce the lifetime bound for this trait object type from context");
         }
     }
     /// May the header of trait `tr`, or of one above it, have a lifetime as a bound?
@@ -850,7 +872,7 @@ impl W<'_> {
             0 => end,
             w => w,
         };
-        self.scan(pe + 1, w.min(end), if ok { M::Any } else { M::Fail });
+        self.result(pe + 1, w.min(end), if ok { M::Any } else { M::Fail });
         self.scan(w + 1, end, M::Bound);
         self.names.truncate(n);
     }
@@ -1032,7 +1054,8 @@ impl W<'_> {
                 let q = di(*x) as u32;
                 for q in q..self.semi(q) {
                     if let Some(p) = l.iter().find(|p| self.t(**p) == self.t(q)) {
-                        fail(
+                        wrong(
+                            g,
                             *p,
                             format!(
                                 "the lifetime parameter `'{}` is not constrained by the impl trait, self type, or \
@@ -1103,7 +1126,11 @@ impl W<'_> {
                     .collect();
                 let bare: Vec<u32> = all.iter().map(|t| if t & 63 == k::LIFE { k::LIFE } else { *t }).collect();
                 if let Some(x) = seen.iter().find(|x| x.2 == bare && x.1 != all) {
-                    fail(x.0, "type annotations needed: another bound differs from this one only in its lifetimes");
+                    wrong(
+                        self.g,
+                        x.0,
+                        "type annotations needed: another bound differs from this one only in its lifetimes",
+                    );
                 }
                 seen.push((a, all, bare));
             }
@@ -1188,8 +1215,13 @@ impl W<'_> {
     }
 }
 #[cold]
-fn undeclared(g: &G, q: u32) -> ! {
-    fail(q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q) >> 6)))
+fn undeclared(g: &G, q: u32) {
+    wrong(g, q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q) >> 6)))
+}
+/// An error at `q` that says nothing about the lifetimes behind it.
+#[cold]
+fn wrong(g: &G, q: u32, msg: impl Into<String>) {
+    g.fault(CompileError::new(q, msg.into()))
 }
 
 /// The names of what has lifetimes.
@@ -1242,6 +1274,7 @@ pub fn of_type(g: &G, x: Def, i: u32) {
         ranks: vec![],
         all: false,
         asyn: false,
+        left: vec![],
     };
     let count = |q: u32| {
         let mut n = 0;
@@ -1273,6 +1306,7 @@ pub fn given(g: &G, f: &Func, i: u32, method: bool) {
         ranks: vec![],
         all: false,
         asyn: false,
+        left: vec![],
     };
     let life = |q: u32| w.t(q) & 63 == k::LIFE;
     let pe = f.sig + (w.t(f.sig) >> 6);
@@ -1333,9 +1367,11 @@ fn different_early(g: &G, tf: &Func, f: &Func) {
         ranks: vec![],
         all: false,
         asyn: false,
+        left: vec![],
     };
     if w.early(tf).0 != w.early(f).0 {
-        fail(
+        wrong(
+            g,
             f.sig - 1,
             format!("lifetime parameters or bounds on method `{}` do not match the trait declaration", g.name(f.name)),
         );
@@ -1365,6 +1401,7 @@ pub fn check(g: &G) {
         ranks: vec![],
         all: false,
         asyn: false,
+        left: vec![],
     };
     for x in g.traits.slice(nt, g.traits.len() - nt) {
         w.names.clear();
@@ -1515,6 +1552,7 @@ pub fn bodies(g: &G) {
         ranks: vec![],
         all: false,
         asyn: false,
+        left: vec![],
     };
     let mut fns: Vec<(u32, usize)> = (g.base.fns as usize..g.fns.len())
         .filter(|i| g.fns[*i].body != 0 && !g.fns[*i].derived())
@@ -1732,6 +1770,7 @@ pub fn hidden(g: &G) -> Vec<u32> {
         ranks: vec![],
         all: false,
         asyn: false,
+        left: vec![],
     };
     let mut l = vec![];
     for i in g.base.fns as usize..g.fns.len() {
@@ -1758,6 +1797,7 @@ pub fn mismatched(g: &G) -> Vec<(u32, String)> {
         ranks: vec![],
         all: false,
         asyn: false,
+        left: vec![],
     };
     let mut l = vec![];
     for i in g.base.fns as usize..g.fns.len() {
