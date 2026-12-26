@@ -66,7 +66,7 @@ fn fits8(v: i32) -> bool {
 }
 
 /// Prefix of an instruction for one float of kind `k`.
-fn fp(k: u8) -> u32 {
+pub fn fp(k: u8) -> u32 {
     if k & 3 == 3 {
         F2
     } else {

@@ -655,8 +655,12 @@ impl Cg<X64> {
         // Register, class, place.
         let go = |s: &mut Self, store: bool, w: u32| {
             let (r, at) = (w & 255, o + (w >> 16) as i32);
-            match w >> 8 & 255 {
-                0 => s.mem(store, 3, r, Self::SP, at),
+            // See `narrow` in asmx.rs.
+            let narrow = w >> 12 & 15;
+            match w >> 8 & 15 {
+                0 => s.mem(store, narrow.checked_sub(1).unwrap_or(3) as u8, r, Self::SP, at),
+                // movss, movsd
+                _ if narrow > 2 => s.rm(crate::x64::fp(narrow as u8 - 1), 0x100f, r, Self::SP, at),
                 1 => s.rm(0, if store { 0x110f } else { 0x100f }, r, Self::SP, at),
                 _ => s.vmem(store, 32, r, SP, at),
             }

@@ -256,20 +256,23 @@ impl<'g> Fx<'g> {
             return false;
         }
         let (_, wanted) = g.pair(b.args);
-        let mut callee = NONE;
+        // Which fn it is has to be found here: what stands for the parameters is gone after the trial.
+        let mut callee = None;
         self.tried(|s| {
             let Some(gv) = s.told_by_head(im, args) else {
                 return false;
             };
             let a = s.inst(b.args, gv);
-            callee = s.pair(a).0;
-            callee = s.sh(callee);
+            let of_bound = s.pair(a).0;
+            let of_bound = s.sh(of_bound);
+            if mods(of_bound) == 0 {
+                if let Lt::FnDef(f, _) = s.lk_any(of_bound) {
+                    callee = Some(f);
+                }
+            }
             true
         });
-        if callee == NONE || mods(callee) != 0 {
-            return false;
-        }
-        let Lt::FnDef(f, _) = self.lk_any(callee) else {
+        let Some(f) = callee else {
             return false;
         };
         let f = &g.fns[f as usize];

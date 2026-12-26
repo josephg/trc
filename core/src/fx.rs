@@ -12,6 +12,7 @@ use crate::{
 };
 #[path = "asmx.rs"]
 mod asmx;
+pub use asmx::Entries;
 #[path = "assign.rs"]
 mod assign;
 #[path = "clo.rs"]
@@ -3359,11 +3360,24 @@ impl<'g> Fx<'g> {
         let n = t::params();
         self.ltl.extend((0..n).map(|i| t::PARAM0 + i));
         let r = self.inst(t, gv as u32);
+        let r = if r & LOCAL != 0 { self.told_by_waiting(r) } else { r };
         // Bounds that name one another ask for this millions of times.
         if self.lt.len() == lv && self.ltl.len() == gv + n as usize {
             self.ltl.truncate(gv);
         }
         r
+    }
+    /// `t`, which came from a type without variables. One that is in it now is a parameter of an impl that only its
+    /// bounds tell, as `T` in `impl<T, L: Deref<Target = N>, N: Number<Real = T>> Mul for Row<L> { type Output = T; }`.
+    /// Some of these wait until another one is known, so they are asked again.
+    #[cold]
+    fn told_by_waiting(&mut self, t: Ty) -> Ty {
+        let known = self.norm(t, false);
+        if known & LOCAL == 0 || self.spec || self.pending.is_empty() {
+            return known;
+        }
+        self.poll(true);
+        self.norm(t, false)
     }
     /// A trait applied to its own parameters.
     pub fn identity(&mut self, tr: u32) -> Ty {
@@ -7081,12 +7095,17 @@ impl<'g> Fx<'g> {
                     })
             })
     }
-    /// `t` with these types for the parameters, of which nothing stays open.
+    /// `t` with these types for the parameters. `NONE` if something in it stays open.
     pub(super) fn with_args(&mut self, t: Ty, args: &[Ty]) -> Ty {
         let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
+        let waiting = self.pending.len();
         self.ltl.extend(args);
         let t = self.inst(t, gv as u32);
+        let t = self.told_by_waiting(t);
         let t = self.norm(t, true);
+        // Its variables are gone after this, and so are the bounds that wait for them.
+        let t = if t & LOCAL != 0 { NONE } else { t };
+        self.pending.truncate(waiting);
         self.ltl.truncate(gv);
         self.cut_lt(lv);
         self.cut_env(known.0);
