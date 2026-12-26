@@ -34,6 +34,8 @@ struct Left<'g> {
     open: Vec<u32>,
     /// From where to where a `match` reaches of which an arm has another type than the others: it has none then.
     untyped: Vec<(u32, u32)>,
+    /// Has it been said that a type is not known? What holds such a type is quiet then.
+    unknown_told: bool,
 }
 
 /// All errors of fn `f`, in which `first` was found, in the order of the text.
@@ -44,7 +46,15 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     if body == 0 || body >= crate::X0 || g.tok(body) & 63 != k::LC {
         return vec![first];
     }
-    let mut left = Left { g, out: false, parts: vec![], tokens: vec![], open: vec![], untyped: vec![] };
+    let mut left = Left {
+        g,
+        out: false,
+        parts: vec![],
+        tokens: vec![],
+        open: vec![],
+        untyped: vec![],
+        unknown_told: false,
+    };
     let syntax = first.msg.starts_with("expected ") && first.code().is_none();
     let rounds = if syntax {
         0
@@ -86,7 +96,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
             break;
         }
         let part = left.next(body, e.tok);
-        let (at, mismatch) = (e.tok, e.has_code("E0308"));
+        let (at, mismatch, unknown) = (e.tok, e.has_code("E0308"), e.has_code("E0282"));
         // A bound may be asked for by the name of a struct and again by its fields.
         let same = |x: &CompileError| {
             x.msg == e.msg && x.has_code("E0277") && part.is_some_and(|part| (part.from..part.to).contains(&x.tok))
@@ -94,6 +104,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         if !left.follows(&e, part) && !found.iter().any(same) {
             found.push(e);
         }
+        left.unknown_told |= unknown;
         let Some(part) = part else { break };
         if mismatch && at == part.from {
             left.no_type(match_of_arm(g, part.from));
@@ -433,7 +444,8 @@ impl Left<'_> {
         let unknown = |text: &str| text.contains("found `_`") || text.contains("expected `_`") || text.contains("& _`");
         // What is no closure, and is not known whole: its text may be the one that was left out.
         let is_signature = e.msg.contains("` signature, found `") && crate::wording::names_unknown(&e.msg);
-        if unknown(&e.msg) || unknown(label) || is_signature {
+        let told = self.unknown_told && crate::wording::names_unknown(label);
+        if unknown(&e.msg) || unknown(label) || is_signature || told {
             return true;
         }
         if syntax || names_never(&e.msg) || names_never(label) || e.msg.contains("`~`") {
