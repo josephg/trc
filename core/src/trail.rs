@@ -966,6 +966,25 @@ impl Fx<'_> {
             x = self.sh(x);
         }
         self.tl_relent(m, k > MUTREF);
+        if m && self.changes_kind(x, to) {
+            if let Some(e) = self.tl.l.iter_mut().rev().take(2).find(|e| e.k == Mut) {
+                e.x = 0;
+            }
+        }
+    }
+    /// Does a pointer to an `x` become one to a `to` by a call of `deref_mut` or by losing a size? That changes what it
+    /// points to at once: `take(v, v.len())` is an error where a `&mut Vec` becomes a `&mut [T]`.
+    fn changes_kind(&mut self, x: Ty, to: Ty) -> bool {
+        if x == to || mods(to) != 0 || self.is_var(x) || self.is_var(to) {
+            return false;
+        }
+        let own = self.adt_of(x);
+        // What is in a box is behind it without a call.
+        if own == Some(self.lang(La::BOX)) && self.adt_of(to) != own {
+            let inner = self.app_args(x);
+            return self.changes_kind(self.sh(self.ltl[inner as usize]), to);
+        }
+        self.unsized_(to) && !self.unsized_(x) || (own.is_some() || self.is_param(x)) && self.adt_of(to) != own
     }
     /// Does the `let` that is being read keep the operand of the `&` at `amp`? That is its initialiser, or a part of
     /// one: a field, an element, the end of a block.
@@ -1621,7 +1640,7 @@ impl Fx<'_> {
             return true;
         }
         let round = !self.loopstack.is_empty();
-        let tl = &mut *self.tl;
+        let tl = &*self.tl;
         let given = |n: u32| n != NONE && tl.given[from..].contains(&n);
         // Back to the first of them. `since`: what is done after event `i`, and to which variables; `change`: where the
         // only pointer for a change is made.
@@ -1674,8 +1693,13 @@ impl Fx<'_> {
                     }
                 }
                 Use if e.ty >= t::NPRIM => {
-                    let pointer = mods(e.ty) != 0 || e.ty & LOCAL != 0 || e.ty == NONE;
-                    if !pointer {
+                    // The type may be known better by now, or still be that of any number: `let i = 0`.
+                    let ty = self.sh(e.ty);
+                    let number = ty < t::NPRIM || matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar);
+                    let pointer = mods(ty) != 0 || ty & LOCAL != 0 || ty == NONE;
+                    if number {
+                        (tl.nodes[e.node as usize].root, Way::Read)
+                    } else if !pointer {
                         (tl.nodes[e.node as usize].root, Way::Move)
                     } else {
                         // One that is copied: it may be to anything.
@@ -1692,6 +1716,7 @@ impl Fx<'_> {
             };
             n += 1;
         }
+        let tl = &mut *self.tl;
         // They stand for numbers of events.
         if tl.within.last().is_some_and(|x| x.2 > i as u32) {
             return false;
