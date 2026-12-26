@@ -32,6 +32,12 @@ pub fn proposals(g: &G, wrong: &Wrong) -> Vec<Remark> {
             .collect(),
         (_, Some(wanted)) => {
             let found = wrong.label.split('`').nth(3).unwrap_or("");
+            if (wanted, found) == ("bool", "()") {
+                return compared(g, wrong.tok).into_iter().collect();
+            }
+            if crate::around::of_place(g, wrong.tok).is_some() {
+                return vec![];
+            }
             crate::numbers::converted(g, wrong.tok, wanted, found).into_iter().collect()
         }
         _ => by_text(g, wrong),
@@ -85,6 +91,23 @@ fn guess(text: String, edit: Edit) -> Remark {
     Remark { applicability: Applicability::MaybeIncorrect, ..help(text, edit) }
 }
 
+/// `==` for the `=` of the assignment at `tok`, which stands where a `bool` has to.
+fn compared(g: &G, tok: u32) -> Option<Remark> {
+    let mut sign = tok;
+    while g.tok(sign) != k::EQ {
+        if matches!(g.tok(sign) & 63, k::SEMI | k::COMMA | k::LC | k::RC | k::RP | k::EOF) {
+            return None;
+        }
+        // Into the brackets of `(a = b)`.
+        sign = if sign == tok && g.tok(tok) & 63 == k::LP && g.tok(g.behind_tree(tok)) & 63 != k::EQ {
+            sign + 1
+        } else {
+            g.behind_tree(sign)
+        };
+    }
+    Some(help("you might have meant to compare for equality".into(), Edit::behind(sign, "=")))
+}
+
 /// `r#match`, if what follows can follow a name.
 fn raw(g: &G, tok: u32) -> Option<Remark> {
     let word = g.tok(tok) >> 6;
@@ -103,8 +126,14 @@ fn mutable(g: &G, tok: u32, name: &str) -> Option<Remark> {
     Some(help(text, Edit::before(declared(g, tok, name)?, "mut ")))
 }
 
-/// Where the variable is declared that `name` stands for at `at`.
+/// Where the variable is declared that `name` stands for at `at`, if it can get a `mut` there.
 fn declared(g: &G, at: u32, name: &str) -> Option<u32> {
+    let is_changed = |q: u32| matches!(g.tok(q - 1), t if t == kw(s::MUT) || t == kw(s::REF) || t == k::AND);
+    variable(g, at, name).filter(|q| !is_changed(*q))
+}
+
+/// Where the variable is declared that `name` stands for at `at`.
+pub fn variable(g: &G, at: u32, name: &str) -> Option<u32> {
     let mut q = at;
     loop {
         q -= 1;
@@ -145,8 +174,7 @@ fn in_pattern(g: &G, from: u32, name: &str) -> Option<u32> {
             k::COMMA if depth == 0 => in_type = false,
             k::IDENT | k::KW if !in_type && g.tok_text(word) == name => {
                 let is_field = g.tok(q + 1) == k::COLON && depth > 0;
-                let is_changed = matches!(g.tok(q - 1), t if t == kw(s::MUT) || t == kw(s::REF) || t == k::AND);
-                return (!is_field && !is_changed).then_some(q);
+                return (!is_field).then_some(q);
             }
             _ if word == kw(s::IN) && depth == 0 => return None,
             _ => {}

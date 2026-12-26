@@ -1970,6 +1970,12 @@ impl Fx<'_> {
         self.tl.put(Scrut, 0, tk, node, ty);
         self.tl_back(Sc { node, tk, param });
     }
+    /// The type of what the pattern at the cursor, or the one around it, is for.
+    #[cold]
+    pub fn taken_apart(&self) -> Option<Ty> {
+        let ty = self.tl.nodes.get(self.tl.sc.node as usize)?.ty;
+        (self.tl_on && ty != NONE && !self.is_var(ty)).then_some(ty)
+    }
     /// If that is a value to be dropped, or in one as `*c.borrow()` is, then with the statement.
     pub(super) fn tl_scrut_ends(&mut self, ty: Ty) {
         let n = self.tl.nodes[self.tl.sc.node as usize].root;

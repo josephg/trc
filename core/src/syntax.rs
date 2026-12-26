@@ -322,6 +322,33 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             e
         }
     }
+    /// `[a::b]`, `[a = c]` or `[a(..)]` at `q`: what follows the path.
+    pub fn attribute(&self, q: u32) {
+        let (mut p, end) = (q + 1, self.close(q));
+        let is_word = |p: u32| matches!(self.t(p) & 63, k::IDENT | k::KW);
+        if !is_word(p) || self.is(p, s::UNSAFE) {
+            return;
+        }
+        while self.t(p + 1) == k::PATH && is_word(p + 2) {
+            p += 2;
+        }
+        p += 1;
+        match self.t(p) & 63 {
+            _ if p == end => {}
+            k::LP | k::LB | k::LC => {
+                let behind = self.group(p);
+                if behind != end {
+                    self.wrong(behind, "`]`");
+                }
+            }
+            _ if self.t(p) == k::EQ => {
+                if p + 1 == end {
+                    self.wrong(end, "expression");
+                }
+            }
+            _ => self.wrong(p, "one of `(`, `::`, `=`, `[`, `]`, or `{`"),
+        }
+    }
     fn field_pat(&mut self, q: u32) -> u32 {
         let mut q = self.attrs(q);
         if self.t(q) == k::DOT2 {

@@ -16,7 +16,6 @@ regions: transitively-redundant-lifetimes
 [fix feature-gate] use of an unstable feature that is not reported
 
 [fix other-accept] accepted, each for a reason of its own
-never_type/fallback_change: lint-never-type-fallback-flowing-into-unsafe
 
 [fix wrong-result] runs, with another result
 

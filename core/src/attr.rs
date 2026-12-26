@@ -3140,6 +3140,17 @@ pub fn start_of(g: &G, end: u32) -> u32 {
         q -= 1;
     }
 }
+/// Where the assignment starts whose `=` or `+=` is at `sign`; `None` if that gives a declaration its value.
+#[cold]
+pub fn assignment(g: &G, sign: u32) -> Option<u32> {
+    if !matches!(g.tok(sign), k::EQ..=k::OREQ) {
+        return None;
+    }
+    let start = start_of(g, sign);
+    let is_declared = |q: u32| [s::LET, s::CONST, s::STATIC].iter().any(|word| g.tok(q) == kw(*word));
+    let declares = g.tok(start - 1) == k::COLON || (start - 1..sign).any(is_declared);
+    (!declares && start < sign).then_some(start)
+}
 /// Where the `<` is for the `>` at `close`, if that ends arguments and is no comparison. `next`: what comes behind it.
 fn start_of_arguments(g: &G, close: u32, next: u32) -> Option<u32> {
     let mut depth = 0;
