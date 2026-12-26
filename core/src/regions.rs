@@ -2582,6 +2582,9 @@ impl Maker<'_, '_> {
         let me = std::cell::RefCell::new(self);
         g.with_items(t, &|it, a| {
             let mut me = me.borrow_mut();
+            if g.is_hidden(it) {
+                return None;
+            }
             let of = g.trargs(g.atys[it as usize].tr, &a)[0];
             if of < LOCAL && me.has_impls(of) {
                 me.item_by_impl(it, a)
