@@ -15,7 +15,10 @@ For the machine with target/apps (tools/apps.py). What counts is the processor t
 other jobs do little harm. All programs share a target folder for each compiler, so nothing is compiled twice. derust works
 with one thread and is stopped after 60 s; what needs the crate is then not compiled. rustc's times stay in a file with its
 version in the name, so that later runs need only derust.
-Everything is below $APPS/slow: `source` the programs, `built` what cargo makes, `*.jsonl` the calls.
+Everything is below $APPS/slow: `source` the programs, `built` what cargo makes, `*.jsonl` the calls. That may be deleted at
+any time. What `watch` needs stays outside of it, in target/watch. It was made with
+    run COMPILER cranelift-jit koto egui miniserve;  choose COMPILER koto egui cranelift-jit v_htmlescape   (175 calls)
+    run COMPILER oxc_parser -O;                      choose COMPILER oxc_parser -O                           (98 calls)
 """
 import argparse
 import collections
@@ -31,6 +34,7 @@ import apps  # first: it says where cargo and the images of the library are
 import cratetests
 
 SLOW = f"{apps.APPS}/slow"
+WATCH = f"{os.path.dirname(apps.APPS)}/watch"  # not below the folders of work, which are emptied when the disk is full
 BIGTREE = "bigtree"
 JOBS = "4"
 PROGRAM_SECONDS = 3 * 3600
@@ -259,7 +263,7 @@ def repeat(call, compiler, folder, flags=()):
         arguments[out] = folder
     environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, **call["environment"]}
     environment.update(DERUST_CACHE=cratetests.CACHE, DERUST_STRICT="1")
-    readable = [cratetests.CARGO_HOME, cratetests.CACHE, os.path.dirname(compiler), f"{SLOW}/source", f"{SLOW}/built"]
+    readable = [cratetests.CARGO_HOME, cratetests.CACHE, os.path.dirname(compiler), f"{SLOW}/source", f"{SLOW}/built", WATCH]
     counter = ["perf", "stat", "-x", ",", "-e", "task-clock,instructions:u", "-o", f"{folder}/counted"]
     command = cratetests.sandboxed([*counter, compiler, "-j", "1", *flags, *arguments], folder, readable)
     done = subprocess.run(command, cwd=call["directory"], env=environment, capture_output=True, text=True, errors="replace", timeout=300)
@@ -309,18 +313,22 @@ def with_all_needed(calls, packages):
 
 
 def kept_folder(args):
-    return f"{SLOW}/kept{'-O' if args.O else ''}"
+    return f"{WATCH}/kept{'-O' if args.O else ''}"
 
 
 def choose(args):
-    """The calls in the order in which they ended, so what one needs stands before it; and what build scripts made."""
+    """The calls in the order in which they ended, so what one needs stands before it; what build scripts made; and the
+    sources of the programs. Those of all other crates are in cargo's registry."""
     calls = with_all_needed([c for c in read_calls(calls_file(args)) if c["code"] == 0], args.names)
     built = built_folder(args)
     kept = kept_folder(args)
     os.makedirs(kept, exist_ok=True)
     with open(f"{kept}/calls.jsonl", "w") as f:
         for call in calls:
-            f.write(json.dumps(call).replace(built, FOLDER) + "\n")
+            program = os.path.relpath(call["directory"], f"{SLOW}/source").split("/")[0]
+            if program != "..":
+                shutil.copytree(f"{SLOW}/source/{program}", f"{kept}/source/{program}", dirs_exist_ok=True, symlinks=True)
+            f.write(json.dumps(call).replace(built, FOLDER).replace(f"{SLOW}/source", f"{kept}/source") + "\n")
             made = call["environment"].get("OUT_DIR", "")
             if os.path.isdir(made):
                 shutil.copytree(made, made.replace(built, f"{kept}/made"), dirs_exist_ok=True, symlinks=True)
@@ -328,8 +336,11 @@ def choose(args):
 
 
 def watch(args):
-    built = f"{SLOW}/watched"
+    built = f"{WATCH}/built"
     kept = kept_folder(args)
+    if not os.path.exists(f"{kept}/calls.jsonl"):
+        print(f"FAILED: nothing was compared, as {kept} has no calls: make them with `run` and `choose`, see --help")
+        sys.exit(1)
     shutil.rmtree(built, ignore_errors=True)
     shutil.copytree(f"{kept}/made", built, symlinks=True)
     subprocess.run([args.compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
