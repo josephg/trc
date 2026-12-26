@@ -114,6 +114,18 @@ def endless_recursion(folder, compiler):
     return compare("a fn that calls itself with other types without end, and one that does not", slow, other, 5)
 
 
+def circle_of_calls(folder, compiler):
+    """With -O each fn of a circle of calls went around the whole circle again: a parser of 75000 fns took 3 s."""
+    optimised = [*compiler, "-O"]
+    count = 3000
+    ends = 'fn main() { let n = std::env::args().count() as u32; assert!(f0(n) < 10000); }'
+    text = "fn f{0}(d: u32) -> u32 {{ if d == 0 {{ {0} }} else {{ f{1}(d - 1) ^ f{2}(d - 1) }} }}\n"
+    circle = "".join(text.format(i, (i * 7 + 1) % count, (i * 5 + 3) % count) for i in range(count))
+    line = "".join(text.format(i, i + 1, i + 2) for i in range(count)) + f"fn f{count}(d: u32) -> u32 {{ d }} fn f{count + 1}(d: u32) -> u32 {{ d }}\n"
+    slow = seconds(folder, optimised, "circle", circle + ends)
+    return compare("3000 fns that call each other in a circle, and in a line", slow, seconds(folder, optimised, "line", line + ends), 3)
+
+
 def calls_of_c(folder, compiler):
     """For each use of a fn in an `extern` block the block was read from there to its start, for the name behind `extern`: 10 % of a test that stands on libc."""
     names = [f"some_function_{i}" for i in range(20000)]
@@ -176,7 +188,7 @@ def read_once(folder, compiler):
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, calls_of_c, borrows_in_a_let, macros_in_a_let, clone_of_pairs, read_once]
+        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, circle_of_calls, calls_of_c, borrows_in_a_let, macros_in_a_let, clone_of_pairs, read_once]
         results = [test(folder, compiler) for test in tests]
     sys.exit(not all(results))
 

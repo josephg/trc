@@ -893,25 +893,36 @@ pub static SILENT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new()
 #[cold]
 fn unused_crates(g: &G) {
     let own = g.crates.last().unwrap();
-    // All names that stand somewhere, so that a program on a hundred crates is not read a hundred times.
-    let mut there: Vec<u32> = regions(g, true)
+    let silent = |n: &str| {
+        n.starts_with('<')
+            || matches!(n, "core" | "alloc" | "std" | "test" | "proc_macro")
+            || SILENT.get().is_some_and(|l| l.iter().any(|x| x == n))
+    };
+    let asked: Vec<(&str, Option<u32>)> = own
+        .externs
         .iter()
-        .flat_map(|r| r.0..r.1)
-        .map(|q| g.tok(q))
-        .filter(|t| t & 63 == k::IDENT)
-        .map(|t| t >> 6)
+        .map(|(n, _)| &n[..])
+        .filter(|n| !silent(n))
+        .map(|n| (n, g.syms.find(n)))
         .collect();
-    there.sort_unstable();
-    there.dedup();
-    for (n, _) in &own.externs {
-        if n.starts_with('<')
-            || matches!(&n[..], "core" | "alloc" | "std" | "test" | "proc_macro")
-            || SILENT.get().is_some_and(|l| l.contains(n))
-        {
-            continue;
+    // The program is read once for all of them, as there may be hundreds, and mostly not to its end.
+    let mut missing: std::collections::HashSet<u32> = asked.iter().filter_map(|x| x.1).collect();
+    // Which names may be one of them, by their last bits: quicker than the set.
+    let mut may = [false; 4096];
+    for s in &missing {
+        may[*s as usize & 4095] = true;
+    }
+    for q in regions(g, true).iter().flat_map(|r| r.0..r.1) {
+        if missing.is_empty() {
+            break;
         }
-        let named = g.syms.find(n).is_some_and(|s| there.binary_search(&s).is_ok());
-        if !named {
+        let t = g.tok(q);
+        if t & 63 == k::IDENT && may[(t >> 6) as usize & 4095] {
+            missing.remove(&(t >> 6));
+        }
+    }
+    for (n, s) in asked {
+        if s.is_none_or(|s| missing.contains(&s)) {
             g.lint.note(
                 own.tok,
                 l::unused_crate_dependencies,
