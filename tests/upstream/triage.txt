@@ -296,6 +296,7 @@ coroutine: stalled-coroutine-obligations
 diagnostic_namespace/do_not_recommend: proc-macro-span#current
 editions: edition-imports-2015
 env-macro: error-recovery-issue-55897
+field_representing_types: projections#next projections#old
 generic-associated-types: unknown-lifetime-ice-119827
 higher-ranked/trait-bounds/normalize-under-binder: norm-before-method-resolution-opaque-type#old
 hygiene: no_implicit_prelude
@@ -333,10 +334,12 @@ simd: simd-lane-limit-err simd-lane-limit-err-npow2
 specialization/min_specialization: issue-79224
 structs: multi-line-fru-suggestion
 suggestions/lifetimes: missing-lifetimes-in-signature
-traits: mutual-recursion-issue-75860 subtype-recursion-limit trivial-unsized-projection-in-coherence
+traits: mutual-recursion-issue-75860 projection-cache-rematch-impl-141124#next subtype-recursion-limit trivial-unsized-projection-in-coherence
 traits/bound: on-structs-and-enums-xc1
 traits/error-reporting: cow-slice-missing-clone-issue-141241#current
-traits/next-solver/cycles: wf-cyclic-projection-bound-hang-151723#current
+traits/next-solver: assoc-item-own-bound-diagnostics
+traits/next-solver/cycles: normalizes-to-is-not-productive wf-cyclic-projection-bound-hang-151723#current
+traits/next-solver/opaques: wrong-typing-mode-ice-1
 traits/next-solver/overflow: recursive-self-normalization-2#current
 traits/solver-cycles: cycle-via-builtin-auto-trait-impl
 transmute: diverging-fn-transmute#current
@@ -396,18 +399,18 @@ specialization: source-impl-requires-constraining-predicates-ambig#next spec-inf
 specialization/min_specialization: next-solver-region-resolution unexpected-infer-var-ice-102252#next
 stability-attribute: missing-const-stability
 trait-bounds: prefer-builtin-impl-over-where-clause-in-const-pat#next
-traits: lifetime-incomplete-prefer-sized-builtin-over-wc#next projection-cache-rematch-impl-141124#next
+traits: lifetime-incomplete-prefer-sized-builtin-over-wc#next
 traits/const-traits: call-const-in-conditionally-const const-closure-with-indestructible-indestructible#next cross-crate#stock item-bound-entailment-fails minicore-const-fn-early-bound minicore-deref-fail minicore-drop-fail minicore-drop-without-feature-gate#no minicore-drop-without-feature-gate#yes minicore-fn-fail minicore-works predicate-entailment-fails staged-api
 traits/error-reporting: cow-slice-missing-clone-issue-141241#next
-traits/next-solver: adt-const-param-projection#next assoc-item-own-bound#next assoc-item-own-bound-diagnostics assoc-type-static-lifetime-object-bound closure-capture-uninferred-upvars-with-capture corecursive-trait-solver-issue-162343 coroutine#fail coroutine_query_cycle find-param-recursion-issue-152716#next gat-wf global-param-env-after-norm lazy-nested-obligations-2#next no-dedup-universes supertrait-alias-1 supertrait-static-lifetime-object-bound
+traits/next-solver: adt-const-param-projection#next assoc-item-own-bound#next assoc-type-static-lifetime-object-bound closure-capture-uninferred-upvars-with-capture corecursive-trait-solver-issue-162343 coroutine#fail coroutine_query_cycle find-param-recursion-issue-152716#next gat-wf global-param-env-after-norm lazy-nested-obligations-2#next no-dedup-universes supertrait-alias-1 supertrait-static-lifetime-object-bound
 traits/next-solver/assembly: ambiguity-due-to-uniquification-3#next ambiguity-due-to-uniquification-4#next
 traits/next-solver/coherence: trait_ref_is_knowable-norm-overflow
-traits/next-solver/cycles: fixpoint-rerun-all-cycle-heads normalizes-to-is-not-productive provisional-result-done wf-cyclic-projection-bound-hang-151723#next
+traits/next-solver/cycles: fixpoint-rerun-all-cycle-heads provisional-result-done wf-cyclic-projection-bound-hang-151723#next
 traits/next-solver/cycles/coinduction: incompleteness-unstable-result#with
 traits/next-solver/diagnostics: ambiguous-fail overflowing-opaque-incorrectly-unconstrained
 traits/next-solver/normalization-shadowing: is-global-norm-concrete-alias-to-generic#next
 traits/next-solver/normalize: higher-ranked-param-env-normalization-155977 normalize-param-env-1 normalize-param-env-3 two-projection-param-candidates-are-ambiguous typing_env_transition_for_const_pat#next
-traits/next-solver/opaques: different-bound-vars#next dont-ice-replacing-non-rigid-opaque implied-bounds-cyclic-reasoning#next implied-bounds-leak-hidden-ty#next implied-bounds-leak-hidden-ty-3#next implied-bounds-leak-hidden-ty-rpitit#next implied-bounds-opaque-hidden-in-closure-sig#next non-defining-use-hir-typeck recursive-hidden-type-canonicalization report-all-unexpected-hidden-errors wrong-typing-mode-ice-1
+traits/next-solver/opaques: different-bound-vars#next dont-ice-replacing-non-rigid-opaque implied-bounds-cyclic-reasoning#next implied-bounds-leak-hidden-ty#next implied-bounds-leak-hidden-ty-3#next implied-bounds-leak-hidden-ty-rpitit#next implied-bounds-opaque-hidden-in-closure-sig#next non-defining-use-hir-typeck recursive-hidden-type-canonicalization report-all-unexpected-hidden-errors
 traits/next-solver/overflow: dont-drop-obligations-on-overflow-2 global-cache recursive-self-normalization-2#next
 traits/normalize: pointee-normalize-equate#next
 traits/object: no-incomplete-inference#next
@@ -507,7 +510,7 @@ diagnostic_namespace/on_const: misplaced_attr
 diagnostic_namespace/opaque: duplicate
 feature-gates: feature-gate-f32_from_f16 issue-43106-gating-of-builtin-attrs stable-features
 ffi-attrs: ffi_const
-field_representing_types: incoherent-impl#old offset#old projections#next projections#old traits#old
+field_representing_types: incoherent-impl#old offset#old traits#old
 fn: fn-ptr-trait-run
 functions-closures: trivial-clone-closure
 lifetimes: issue-76168-hr-outlives-3
