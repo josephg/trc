@@ -39,8 +39,10 @@ const LARGE: usize = 4000;
 const DEEP: u32 = 12;
 /// The `drop` of a type that is longer is called, except in loops.
 const GLUE: u32 = 12;
-/// In `seen` and `done`: it calls itself.
+/// In `seen` and `done`: it calls itself, but the others in the circle may not all be known yet.
 const RING: usize = 3;
+/// The same once the whole circle is known: all the others in it are at least at `RING`.
+const CIRCLE: usize = 4;
 const FRAME: u32 = 256;
 /// Values of more bytes are not copied where one place will do, see `Inl::one_place`.
 const SMALL: u32 = 64;
@@ -851,13 +853,13 @@ impl Inl {
             if r != RING || self.ring.is_empty() {
                 self.seen[self.sort][c] = (f, t, r);
             }
-            return if r <= RING {
+            return if r <= CIRCLE {
                 None
             } else {
                 Some(unsafe { &*(r as *const Kept) })
             };
         }
-        if e.2 <= RING {
+        if e.2 <= CIRCLE {
             return None;
         }
         let k = unsafe { &*(e.2 as *const Kept) };
@@ -871,7 +873,7 @@ impl Inl {
         }
         Some(k)
     }
-    /// 0: not known yet; 2: never; `RING`: it calls itself.
+    /// 0: not known yet; 2: never; `RING`, `CIRCLE`: it calls itself.
     ///  The result may not depend on who asks first. So nobody takes in a fn of a circle, and what is in one is found
     /// by Tarjan's algorithm: `path` has the fns being made here, each with the first of them that it reaches. Another
     /// thread may be at the same fn. It would have to wait for one that this thread is at, so waits only if there is
@@ -944,6 +946,8 @@ impl Inl {
         }
         let _f = Fail(slot);
         let mut r = 2;
+        // The others of a circle that ends here.
+        let mut others = vec![];
         let raw = (!made).then_some(k);
         // One for arguments without a size is read in another way.
         let mut ok = true;
@@ -1010,7 +1014,7 @@ impl Inl {
                 if hit {
                     r = RING;
                 }
-                self.ring.retain(|x| x.2 < me);
+                others.extend(self.ring.extract_if(.., |x| x.2 >= me));
                 if ok && r != RING && !self.endless {
                     r = self.s.out.store(g) as usize;
                 }
@@ -1021,10 +1025,20 @@ impl Inl {
             self.own.push(own);
         }
         // The first result counts.
-        match slot.compare_exchange(1, r, AcqRel, Acquire) {
+        let r = match slot.compare_exchange(1, r, AcqRel, Acquire) {
             Ok(_) => r,
             Err(p) => p,
+        };
+        if r != RING || others.is_empty() {
+            return r;
         }
+        // Without this each of them would go around the circle again when it is asked for. Another thread that is at
+        // one of them and does not go on here has a result already: its slot is at `RING`.
+        for (f, t, _) in others {
+            let _ = g.done[self.sort].slot(f, t).compare_exchange(RING, CIRCLE, AcqRel, Relaxed);
+        }
+        let _ = slot.compare_exchange(RING, CIRCLE, AcqRel, Relaxed);
+        CIRCLE
     }
     /// See `pre::BIG`.
     pub fn is_big(k: &Kept) -> bool {
