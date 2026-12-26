@@ -1,0 +1,104 @@
+warning: hiding a lifetime that's elided elsewhere is confusing
+ --> places.rs:6:14
+  |
+6 |     pub fn a(&self) -> It { It(&self.0) }
+  |              ^ the same lifetime is hidden here
+  |
+  = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+  = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+
+warning: hiding a lifetime that's named elsewhere is confusing
+ --> places.rs:8:31
+  |
+8 |     pub fn c<'a>(&'a self) -> It { It(&self.0) }
+  |                               ^^ the same lifetime is hidden here
+  |
+  = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+
+warning: eliding a lifetime that's named elsewhere is confusing
+ --> places.rs:9:31
+  |
+9 |     pub fn d<'a>(&'a self) -> &u8 { &self.0 }
+  |                               ^^^ the same lifetime is elided here
+  |
+  = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+  --> places.rs:10:20
+   |
+10 |     pub fn e(self: &Self, x: u8) -> Option<It> { let _ = x; Some(It(&self.0)) }
+   |                    ^ the same lifetime is hidden here
+   |
+   = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+  --> places.rs:11:14
+   |
+11 |     pub fn f(&mut self) -> (It, It) { (It(&self.0), It(&self.0)) }
+   |              ^ the same lifetime is hidden here
+   |
+   = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+  --> places.rs:13:13
+   |
+13 | pub fn g(x: It) -> &u8 { x.0 }
+   |             ^^ the same lifetime is hidden here
+   |
+   = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+  --> places.rs:14:13
+   |
+14 | pub fn h(x: It) -> It<'_> { x }
+   |             ^^ the same lifetime is hidden here
+   |
+   = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+
+warning: eliding a lifetime that's named elsewhere is confusing
+  --> places.rs:15:29
+   |
+15 | pub fn i(x: &'static u8) -> &u8 { x }
+   |                             ^^^ the same lifetime is elided here
+   |
+   = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+  --> places.rs:18:13
+   |
+18 | pub fn l(x: &u8) -> impl Iterator<Item = It> { std::iter::once(It(x)) }
+   |             ^ the same lifetime is hidden here
+   |
+   = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+
+warning: unnecessary transmute
+  --> places.rs:19:57
+   |
+19 | pub fn main() { let x = [1u8, 2]; let y: u16 = unsafe { std::mem::transmute(x) }; let _ = (y, main as usize, (main) as i64);
+   |                                                         ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unnecessary_transmutes)]` on by default
+
+warning: direct cast of function item into an integer
+  --> places.rs:19:100
+   |
+19 | pub fn main() { let x = [1u8, 2]; let y: u16 = unsafe { std::mem::transmute(x) }; let _ = (y, main as usize, (main) as i64);
+   |                                                                                                    ^^
+   |
+   = note: `#[warn(function_casts_as_integer)]` on by default
+
+warning: direct cast of function item into an integer
+  --> places.rs:19:117
+   |
+19 | pub fn main() { let x = [1u8, 2]; let y: u16 = unsafe { std::mem::transmute(x) }; let _ = (y, main as usize, (main) as i64);
+   |                                                                                                                     ^^
+
+warning: unnecessary transmute
+  --> places.rs:20:22
+   |
+20 |     let z = unsafe { std::mem::transmute::<u32, f32>(1) }; let _ = z; }
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: 13 warnings emitted
+
+exit 0

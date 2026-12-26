@@ -61,7 +61,8 @@ impl Fx<'_> {
         } else {
             q
         };
-        g.lint.note(crate::spans::path_start(g, name), l::unnecessary_transmutes, "unnecessary transmute".into());
+        g.lint
+            .note(crate::spans::path_start(g, name), l::unnecessary_transmutes, "unnecessary transmute".into());
     }
     /// The method whose name is at `q` was called for a value of type `ty`, and gave a `ret`; the cursor is behind the
     /// call.

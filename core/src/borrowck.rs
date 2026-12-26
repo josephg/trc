@@ -90,7 +90,8 @@ impl Maker<'_, '_> {
     /// The error of the body called `name`, if there is one.
     fn verdict(&mut self, name: u32) -> Option<Error> {
         let straight = self.straight();
-        if !straight || self.g.bck >= SHOW {
+        let vain = self.g.lint.may_want(crate::lint::l::unused_mut) && self.has_mut();
+        if !straight || vain || self.g.bck >= SHOW {
             self.read();
         }
         if self.g.bck >= SHOW {
@@ -98,6 +99,13 @@ impl Maker<'_, '_> {
         }
         if let Some(e) = self.not_understood() {
             return Some(e);
+        }
+        if vain {
+            for i in 0..self.w.done.len() {
+                let gr = std::mem::take(&mut self.w.done[i]);
+                self.note_muts(&gr);
+                self.w.done[i] = gr;
+            }
         }
         let error = self.check(straight);
         if straight && error.is_some() && self.w.done.is_empty() {
@@ -392,6 +400,63 @@ impl Maker<'_, '_> {
                 continue;
             }
             out.push(Error { tk: x.tk, msg, of: if x.what == Do::Mut && why == root { root } else { NONE } });
+        }
+    }
+    /// Is any variable bound with `mut`?
+    fn has_mut(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|x| matches!(x.el, El::Var(tk) if self.g.tok(tk - 1) == kw(s::MUT)))
+    }
+    /// For the lint `unused_mut`: which variables of these statements have to be `mut`.
+    #[cold]
+    fn note_muts(&mut self, gr: &Graph) {
+        let mut l = vec![];
+        for (i, x) in gr.sts.iter().enumerate() {
+            if !x.clo && matches!(x.what, Do::Set | Do::Mut) {
+                if let Some(root) = self.changed_root(x.node) {
+                    l.push((i, root));
+                }
+            }
+        }
+        let mut f = std::mem::take(&mut self.w.flow);
+        let set = self.set_before(&mut f, gr, &l);
+        self.w.flow = f;
+        let mut facts = self.g.lint.facts.lock().unwrap();
+        let given: HashSet<u32> = gr
+            .sts
+            .iter()
+            .filter(|x| matches!(x.what, Do::Let | Do::Set))
+            .map(|x| x.node)
+            .collect();
+        for (i, x) in self.nodes.iter().enumerate() {
+            // Nothing is told of a variable that never gets a value, or not where anything comes.
+            if let El::Var(tk) = x.el {
+                if self.g.tok(tk.max(2) - 2) != kw(s::LET) || given.contains(&(i as u32)) {
+                    facts.checked(tk, false);
+                }
+            }
+        }
+        for (i, root) in l {
+            // Its first value makes no variable `mut`.
+            let first = gr.sts[i].what == Do::Set && gr.sts[i].node == root && set.get(&(i as u32)) == Some(&false);
+            if let El::Var(tk) = self.nodes[root as usize].el {
+                facts.checked(tk, !first);
+            }
+        }
+    }
+    /// The variable that has to be `mut` for a change of the place `n`, which is it or in it and behind no pointer.
+    fn changed_root(&self, mut n: u32) -> Option<u32> {
+        loop {
+            let x = &self.nodes[n as usize];
+            if x.par == NONE {
+                return matches!(x.el, El::Var(_)).then_some(n);
+            }
+            let up = self.nodes[x.par as usize].ty;
+            if x.el == El::Deref && up != NONE && mods(up) != 0 {
+                return None;
+            }
+            n = x.par;
         }
     }
     /// What forbids to change the place `n`: the place itself or one around it.

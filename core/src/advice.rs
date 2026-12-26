@@ -156,7 +156,8 @@ pub fn old_note(g: &G, x: crate::glob::Def, q: u32) -> Option<String> {
 }
 
 impl Fx<'_> {
-    /// Constant or static `x` was named before the cursor, maybe by what a macro was given: olds.rs only reads the text.
+    /// Constant or static `x` was named before the cursor, maybe by what a macro was given: olds.rs only reads the
+    /// text.
     #[cold]
     #[inline(never)]
     pub(super) fn advise_constant(&self, x: crate::glob::Def) {
@@ -381,12 +382,7 @@ impl Fx<'_> {
             while self.g.tok(q) != kw(s::AS) {
                 q -= 1;
             }
-            denied::found(
-                self.g,
-                q,
-                l::function_casts_as_integer,
-                "direct cast of function item into an integer",
-            );
+            denied::found(self.g, q, l::function_casts_as_integer, "direct cast of function item into an integer");
         }
     }
     /// The `as` at `at` casts from one type to the other. `from` is only known later.
