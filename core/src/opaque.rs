@@ -780,7 +780,7 @@ impl Fx<'_> {
         // is not known yet.
         let me = if x == a { b } else { a };
         if self.bare && me & LOCAL != 0 {
-            self.lt[(me & (LOCAL - 1)) as usize] = Lt::Link(self.hid[i].1);
+            self.link(me, self.hid[i].1);
             return Some(self.unify(a, b));
         }
         // Its values have another form than those of the type it is. If that is not known yet it can be returned as it
