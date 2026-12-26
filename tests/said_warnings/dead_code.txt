@@ -1,0 +1,47 @@
+warning: associated items `in_const` and `only_dead` are never used
+ --> dead_code.rs:3:182
+  |
+3 | ...} fn turbo<T>(&self) {} fn chained(self) -> Self { self } fn in_const() -> u8 { 1 } const fn cf() -> usize { 2 } fn in_macro(&self...
+  |                                                                 ^^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `unused_m` is never used
+ --> dead_code.rs:6:139
+  |
+6 | ...per() } fn dflt_helper(&self) -> String { String::new() } fn unused_m(&self) {} }
+  |                                                                 ^^^^^^^^
+
+warning: function `b` is never used
+  --> dead_code.rs:14:30
+   |
+14 | mod m { pub fn a() {} pub fn b() {} pub mod n { pub fn a() {} pub fn c() {} } } use m::n::c as see;
+   |                              ^
+
+warning: function `dead1` is never used
+  --> dead_code.rs:15:4
+   |
+15 | fn dead1() { dead2(); A::new().only_dead(); } fn dead2() { dead1() }
+   |    ^^^^^
+
+warning: function `dead2` is never used
+  --> dead_code.rs:15:50
+   |
+15 | fn dead1() { dead2(); A::new().only_dead(); } fn dead2() { dead1() }
+   |                                                  ^^^^^
+
+warning: method `set` is never used
+  --> dead_code.rs:16:67
+   |
+16 | struct G<T>(T); impl<T> G<T> { fn get(&self) -> &T { &self.0 } fn set(&mut self, t: T) { self.0 = t } } impl G<u8> { fn special(&sel...
+   |                                                                   ^^^
+
+warning: method `special` is never used
+  --> dead_code.rs:16:121
+   |
+16 | struct G<T>(T); impl<T> G<T> { fn get(&self) -> &T { &self.0 } fn set(&mut self, t: T) { self.0 = t } } impl G<u8> { fn special(&sel...
+   |                                                                                                                         ^^^^^^^
+
+warning: 7 warnings emitted
+
+exit 0
