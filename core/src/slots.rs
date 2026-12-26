@@ -539,6 +539,46 @@ impl<'g> Fx<'g> {
     pub(super) fn mark_with(&self, m: Ty, old: Ty, new: Ty, d: u32) -> Ty {
         self.g.mark_moved(m, old, new, d, &|t| self.opened(t), &|t| self.elems(t))
     }
+    /// The fn pointer or object `t` was made of one with the mark `m` and the content `of`, where types came in for
+    /// parameters. Some of them may not be known yet: then its mark is made again when they are.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn marks_later(&mut self, t: Ty, m: Ty, of: Ty) -> Ty {
+        if t & LOCAL != 0 {
+            self.moving.push((t, m, of));
+        }
+        t
+    }
+    /// The mark of `t`, which had `m` when it was made and has the content `e` now. `d`: the shape of an object.
+    #[inline]
+    pub(super) fn mark_now(&self, t: Ty, e: Ty, m: Ty, d: u32) -> Ty {
+        if m == 0 {
+            0
+        } else {
+            self.mark_again(t, e, m, d)
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn mark_again(&self, t: Ty, e: Ty, m: Ty, d: u32) -> Ty {
+        let made = self.moving.binary_search_by_key(&t, |x| x.0);
+        made.map_or(m, |i| self.mark_with(self.moving[i].1, self.moving[i].2, e, d))
+    }
+    /// May the marks of two fn pointers become the same? Each with its content. What is not known yet counts for no
+    /// slot, so what stands behind that has a later place in the other one: `fn((_, &u8))` and `fn((&'a u8, &u8))`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn marks_agree(&self, (a, x, m): (Ty, Ty, Ty), (b, y, n): (Ty, Ty, Ty)) -> bool {
+        let (m, n) = (self.mark_now(a, x, m, NONE), self.mark_now(b, y, n, NONE));
+        if m == n {
+            return true;
+        }
+        let moved = |l: &[(u32, u32, u32)], r: &[(u32, u32, u32)]| {
+            l.len() == r.len() && l.iter().zip(r).all(|(a, b)| (a.0, a.2) == (b.0, b.2) && a.1 <= b.1)
+        };
+        let (l, r) = (self.g.mark_of(m), self.g.mark_of(n));
+        x & LOCAL != 0 && moved(&l, &r) || y & LOCAL != 0 && moved(&r, &l)
+    }
     /// A fn pointer or, at the cursor, a `dyn` begins.
     #[cold]
     #[inline(never)]
@@ -760,7 +800,8 @@ impl<'g> Fx<'g> {
         let n = self.life_slots(t);
         let own = if n != 0 && !plain { self.gat(t) } else { None };
         if let Some(it) = own {
-            if self.slo.binders.last().unwrap().off < at.0 + n {
+            // Behind its own there may be what it captures, which the text does not say.
+            if self.slo.binders.last().unwrap().off < at.0 + n.min(self.g.own_life_count(it)) {
                 self.slots_left_out(self.g.own_life_list(it));
             }
         }

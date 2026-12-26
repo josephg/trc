@@ -455,6 +455,7 @@ pub struct Fx<'g> {
     nominal_ty: bool,
     exact: bool,
     slo: Box<slots::Slots>,
+    moving: Vec<(Ty, Ty, Ty)>, // see `marks_later`: the type, then the mark and the content of what it was made of
     pub tl: Box<trail::Trail>,
     /// For what the borrow checker reads elsewhere: see `Fx::read`.
     readers: Vec<Box<Fx<'g>>>,
@@ -940,6 +941,7 @@ impl<'g> Fx<'g> {
             nominal_ty: false,
             exact: false,
             slo: Default::default(),
+            moving: vec![],
             tl: Default::default(),
             readers: vec![],
             bound_at: 0,
@@ -1894,14 +1896,14 @@ impl<'g> Fx<'g> {
                 if e & LOCAL != 0 {
                     return t;
                 }
-                self.intern(Tk::FnPtr(e, m))
+                self.intern(Tk::FnPtr(e, self.mark_now(t, e, m, NONE)))
             }
             Lt::Dyn(d, e, m) => {
                 let e = self.norm(e, dflt);
                 if e & LOCAL != 0 {
                     return t;
                 }
-                self.intern(Tk::Dyn(d, e, m))
+                self.intern(Tk::Dyn(d, e, self.mark_now(t, e, m, d)))
             }
             Lt::Opq(i, e) => {
                 let e = self.norm(e, dflt);
@@ -2001,7 +2003,9 @@ impl<'g> Fx<'g> {
         match (self.lk(a), self.lk(b)) {
             (Lt::Array(x, n), Lt::Array(y, m)) => self.same_len(n, m) && self.unify(x, y),
             (Lt::Slice(x), Lt::Slice(y)) => self.unify(x, y),
-            (Lt::FnPtr(x, m), Lt::FnPtr(y, n)) => (m == n || !self.exact) && self.unify(x, y),
+            (Lt::FnPtr(x, m), Lt::FnPtr(y, n)) => {
+                (m == n || !self.exact || self.marks_agree((a, x, m), (b, y, n))) && self.unify(x, y)
+            }
             (Lt::FnDef(f, x), Lt::FnDef(g, y))
             | (Lt::Opq(f, x), Lt::Opq(g, y))
             | (Lt::Dyn(f, x, _), Lt::Dyn(g, y, _)) => f == g && self.unify(x, y),
@@ -4266,6 +4270,9 @@ impl<'g> Fx<'g> {
     #[inline]
     fn cut_lt(&mut self, n: usize) {
         self.lt.truncate(n);
+        while self.moving.last().is_some_and(|x| (x.0 & (LOCAL - 1)) as usize >= n) {
+            self.moving.pop();
+        }
         if !self.numeq.is_empty() {
             self.numeq.retain(|x| (x.0 & (LOCAL - 1)).max(x.1 & (LOCAL - 1)) < n as u32);
         }
@@ -6962,8 +6969,12 @@ impl<'g> Fx<'g> {
             }
             Tk::FnPtr(o, m) => {
                 let e = self.inst(o, gv);
-                let m = if m == 0 { 0 } else { self.mark_with(m, o, e, NONE) };
-                self.mkfnptr(e, m)
+                if m == 0 {
+                    return self.mkfnptr(e, 0);
+                }
+                let now = self.mark_with(m, o, e, NONE);
+                let t = self.mkfnptr(e, now);
+                self.marks_later(t, m, o)
             }
             Tk::FnDef(f, e) => {
                 let e = self.inst(e, gv);
@@ -6971,8 +6982,12 @@ impl<'g> Fx<'g> {
             }
             Tk::Dyn(d, o, m) => {
                 let e = self.inst(o, gv);
-                let m = if m == 0 { 0 } else { self.mark_with(m, o, e, d) };
-                self.mkdyn(d, e, m)
+                if m == 0 {
+                    return self.mkdyn(d, e, 0);
+                }
+                let now = self.mark_with(m, o, e, d);
+                let t = self.mkdyn(d, e, now);
+                self.marks_later(t, m, o)
             }
             Tk::Tuple(a, n) => {
                 if list(self, a, n) {
@@ -7151,7 +7166,13 @@ impl<'g> Fx<'g> {
                 return if r == 0 { 0 } else { r.min(self.same(x, y)) };
             }
             (Lt::Slice(x), Lt::Slice(y)) => return self.same(x, y),
-            (Lt::FnPtr(x, m), Lt::FnPtr(y, n)) => return if m == n { self.same(x, y) } else { 0 },
+            (Lt::FnPtr(x, m), Lt::FnPtr(y, n)) => {
+                return if m == n || self.marks_agree((a, x, m), (b, y, n)) {
+                    self.same(x, y)
+                } else {
+                    0
+                };
+            }
             (Lt::FnDef(f, x), Lt::FnDef(h, y))
             | (Lt::Opq(f, x), Lt::Opq(h, y))
             | (Lt::Dyn(f, x, _), Lt::Dyn(h, y, _)) => return if f == h { self.same(x, y) } else { 0 },
