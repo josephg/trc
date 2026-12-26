@@ -3492,7 +3492,7 @@ impl<'g> X<'g> {
             } else if a != p {
                 g.colons(from, a, g.tok(a) >> 6, 0)
             } else {
-                g.first(from, g.tok(a) >> 6, 0)
+                self.first(from, g.tok(a) >> 6)
             };
             a += 2;
             while a < q {
@@ -3783,10 +3783,7 @@ impl<'g> X<'g> {
                 }
                 k::IDENT | k::KW if g.tok(q + 1) == k::PATH => {
                     x = if !any {
-                        match self.noted_mod(m, t >> 6) {
-                            0 => g.first(m, t >> 6, 0),
-                            x => x,
-                        }
+                        self.first(m, t >> 6)
                     } else if x == 0 {
                         0
                     } else if t == kw(s::SUPER) {
@@ -3809,10 +3806,14 @@ impl<'g> X<'g> {
                         if r != 0 && g.sees(v, m) {
                             self.uses.push((m, name, r));
                         }
-                    } else if !any && name != t >> 6 && !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 {
-                        let r = g.global_mac(m, t >> 6);
-                        if r != 0 {
-                            self.uses.push((m, name, r));
+                    } else if !any && name != t >> 6 {
+                        // `use dep as other;`, then `other::mac!()`.
+                        self.note_mod(m, name, self.first(m, t >> 6));
+                        if !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 {
+                            let r = g.global_mac(m, t >> 6);
+                            if r != 0 {
+                                self.uses.push((m, name, r));
+                            }
                         }
                     }
                     return end;
@@ -3825,6 +3826,20 @@ impl<'g> X<'g> {
     fn note_mod(&mut self, m: u32, name: u32, x: Def) {
         if dk(x) == d::MOD {
             self.uses.push((m, IS_MOD | name, x));
+        }
+    }
+    /// What `sym` is at the start of a path in module or block `m`. What a `use` in a block names is not among the
+    /// names of that block yet while its items are being found.
+    fn first(&self, m: u32, sym: u32) -> Def {
+        let noted = if self.uses.is_empty() {
+            0
+        } else {
+            self.noted_mod(m, sym)
+        };
+        if noted != 0 {
+            noted
+        } else {
+            self.g.first(m, sym, 0)
         }
     }
     fn noted_mod(&self, mut m: u32, name: u32) -> Def {
@@ -5241,7 +5256,7 @@ impl X<'_> {
             let mut x = if a != p {
                 g.colons(m, a, g.tok(a) >> 6, 0)
             } else {
-                g.first(m, g.tok(a) >> 6, 0)
+                self.first(m, g.tok(a) >> 6)
             };
             a += 2;
             while a < q {
