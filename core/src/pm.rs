@@ -344,6 +344,17 @@ pub fn note_edition(g: &G, m: &Macro, s: u32, e: u32, call: u32) {
 pub fn any_edition() -> bool {
     ANY_EDITION.load(Relaxed)
 }
+/// The room `s..e` is used again: other tokens will be there, which are of no such macro.
+pub fn forget_editions(s: u32, e: u32) {
+    if !ANY_EDITION.load(Relaxed) {
+        return;
+    }
+    let mut l = EDITIONS.write().unwrap_or_else(|e| e.into_inner());
+    let old: Vec<u32> = l.range(s..e).map(|x| *x.0).collect();
+    for x in old {
+        l.remove(&x);
+    }
+}
 /// The edition of the token at `q` if such a macro has written it.
 pub fn edition(g: &G, mut q: u32) -> Option<&'static str> {
     if q < X0 || !ANY_EDITION.load(Relaxed) {
