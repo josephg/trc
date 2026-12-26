@@ -34,7 +34,7 @@ impl Fx<'_> {
     /// The lifetimes of constant `c`: `Self` is the parameter if it is of an impl.
     fn known_const(&mut self, c: u32) -> Option<Rc<Sig>> {
         if let Some(x) = self.tl.known.consts.get(&c) { return x.clone(); }
-        let r = self.read(|fx| fx.read_const(c)).flatten().map(Rc::new);
+        let r = self.read_in(self.g.consts[c as usize].module, |fx| fx.read_const(c)).flatten().map(Rc::new);
         self.tl.known.consts.insert(c, r.clone());
         r
     }
@@ -70,9 +70,15 @@ impl Fx<'_> {
     }
 }
 impl G {
-    /// Which impl of this crate is constant `c` in?
+    /// Which impl is constant `c` in, as `G::impl_at` counts?
     fn impl_of_const(&self, c: u32) -> Option<usize> {
-        self.impls.slice(0, self.impls.len()).iter().position(|x| self.items(x).iter().any(|i| i.1 == mkdef(d::CONST, c))).map(|i| i + self.base.impls as usize)
+        if c >= self.base.consts { return self.impls.slice(0, self.impls.len()).iter().position(|x| self.items(x).iter().any(|i| i.1 == mkdef(d::CONST, c))).map(|i| i + self.base.impls as usize); }
+        // Those of other crates have no list of what is in them, but their text.
+        let tok = self.consts[c as usize].tok;
+        let (i, x) = self.lib_impls.slice(0, self.lib_impls.len()).iter().enumerate().filter(|x| x.1.ty_tok < tok).max_by_key(|x| x.1.ty_tok)?;
+        let mut q = x.for_tok.max(x.ty_tok);
+        while q < tok && self.tok(q) & 63 != k::LC { q += 1; }
+        (q < tok && tok < q + (self.tok(q) >> 6)).then_some(i)
     }
 }
 impl Maker<'_, '_> {

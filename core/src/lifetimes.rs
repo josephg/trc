@@ -676,7 +676,7 @@ impl Fx<'_> {
         self.wh = fun.sig;
     }
     /// `read` for an item of the module `m`, perhaps of another crate.
-    fn read_in<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> { let g = self.g; crate::image::in_text_of(g, m, || self.read(f)) }
+    pub(super) fn read_in<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> { let g = self.g; crate::image::in_text_of(g, m, || self.read(f)) }
     /// Reads something elsewhere, with what is known here. `None` if there is an error in it.
     pub(super) fn read<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let mut fx = self.readers.pop().unwrap_or_else(|| Box::new(Fx::new(self.g)));
@@ -720,11 +720,12 @@ impl Fx<'_> {
             p
         })
     }
-    /// The impl number `im` of `G::timpls`, as `G::impl_at` counts: by a fn in it, or else only one of this crate.
+    /// The impl number `im` of `G::timpls`, as `G::impl_at` counts: by a fn in it, if there is one.
     pub(super) fn impl_of_trait(&self, im: u32) -> Option<usize> {
         let g = self.g;
         let x = &g.timpls[im as usize];
         if let Some(f) = g.iitems.slice(x.items as usize, g.traits[x.tr as usize].nf as usize).iter().find(|f| **f != 0) { return (g.fns[di(*f)].imp as usize).checked_sub(1); }
+        if im < g.base.timpls { return g.lib_impls.slice(0, g.lib_impls.len()).iter().position(|x| x.for_tok != 0 && x.id == im); }
         g.impls.slice(0, g.impls.len()).iter().position(|x| x.for_tok != 0 && x.id == im).map(|i| i + g.base.impls as usize)
     }
     /// Behind the name of the type `name` in impl `im`.
