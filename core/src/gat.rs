@@ -72,7 +72,7 @@ impl Fx<'_> {
     fn own_sized(&mut self, x: &AType, l: &[Ty], tk: u32, at: u32) {
         let bad = |t: &Ty| {
             let t = self.sh(*t);
-            t & LOCAL == 0 && self.g.no_size(t) || self.inbody && self.may_open(t) && !self.g.asks_size(t, &self.env)
+            t & LOCAL == 0 && self.g.no_size(t) || self.inbody && self.may_open(t) && !self.env_asks_size(t)
         };
         if let Some(i) = l.iter().position(bad) {
             if self.own_open(x) >> i & 1 == 0 && !self.binds_life(at) {
@@ -136,7 +136,7 @@ impl Fx<'_> {
         if x.sized {
             let t = self.inst(t::PARAM0, gv);
             let t = self.sh(t);
-            if self.lacking(t) || self.may_open(t) && !g.asks_size(t, &self.env) {
+            if self.lacking(t) || self.may_open(t) && !self.env_asks_size(t) {
                 self.no_size(t, tk);
             }
         }

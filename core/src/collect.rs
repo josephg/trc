@@ -104,6 +104,22 @@ impl Piece {
         Piece { names: Vec::with_capacity(n), fns: Vec::with_capacity(n), ..Default::default() }
     }
 }
+/// The name of what waits at `p`, attributes first, if it is an item that a path can name.
+fn waiting_name(g: &G, p: u32) -> Option<u32> {
+    let mut q = p;
+    while g.tok(q) == k::HASH {
+        q += 2 + (g.tok(q + 1) >> 6);
+    }
+    if g.tok(q) == kw(s::PUB) {
+        q += 1;
+        if g.tok(q) & 63 == k::LP {
+            q += (g.tok(q) >> 6) + 1;
+        }
+    }
+    let names = [s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::FN, s::CONST, s::STATIC, s::MOD];
+    let named = names.iter().any(|n| g.tok(q) == kw(*n)) && g.tok(q + 1) & 63 == k::IDENT;
+    named.then(|| g.tok(q + 1) >> 6)
+}
 /// A macro call between items, or an impl or trait with one inside, at token `p` in module `m`; where macros are looked
 /// up from there (see `Scope`), in how many expansions it is, and is there a `macro_rules` in its arguments?
 #[derive(Clone, Copy)]
@@ -1271,12 +1287,6 @@ impl<'g> Collect<'g> {
                 return;
             }
         }
-        if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() {
-            if self.must_wait(start) {
-                self.p = self.g.skip_item(start);
-                return self.hole(first, false);
-            }
-        }
         if self.name_waits(flags, first, start) {
             self.p = self.g.skip_item(start);
             return self.hole(first, false);
@@ -1297,6 +1307,13 @@ impl<'g> Collect<'g> {
             if flags & OFF != 0 {
                 self.p = self.cut_out(start, Around::Module);
                 return;
+            }
+        }
+        // After its attributes: what is in a `#[test]` that is not there may name macros that are not there, either.
+        if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() {
+            if self.must_wait(start) {
+                self.p = self.g.skip_item(start);
+                return self.hole(first, false);
             }
         }
         let vis = self.vis();
@@ -2858,16 +2875,19 @@ impl<'g> Collect<'g> {
             let i = self.force.partition_point(|q| *q < start);
             return self.force.get(i).is_some_and(|q| *q < end);
         }
-        self.unknown(q, end)
+        let noted = self.x.as_ref().unwrap().uses.len();
+        let waits = self.unknown(q, end);
+        self.x.as_mut().unwrap().uses.truncate(noted);
+        waits
     }
-    /// Is there a call at `q..end` of a macro that may make items and is not known yet?
+    /// Is there a call at `q..end` of a macro that may make items and is not known yet? The modules that a `use` there
+    /// names stay in `X::uses`.
     #[cold]
     #[inline(never)]
     fn unknown(&mut self, mut q: u32, end: u32) -> bool {
         let g = self.g;
         let (mut local, mut ahead, mut globs, mut libs) = (vec![], vec![], false, vec![]);
         let start = q;
-        let noted = self.x.as_ref().unwrap().uses.len();
         while q < end {
             if g.tok(q) == k::HASH {
                 if let Some(e) = cut_out(g, q, end) {
@@ -2916,7 +2936,6 @@ impl<'g> Collect<'g> {
             }
             q += 1;
         }
-        self.x.as_mut().unwrap().uses.truncate(noted);
         q = start;
         // What is in the arguments of a call may be cut out, by `cfg_select!` say, and what `in_bodies` only guesses to
         // come from a file may be defined by another macro of the body: in the end nothing waits for these.
@@ -4781,6 +4800,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         None
     };
     loop {
+        *g.mac.awaited.get_mut() = late.iter().filter_map(|h| Some((h.m, waiting_name(g, h.p)?))).collect();
         im.resolve(g, late.is_empty(), threads);
         if !g.syms.macs.load(Relaxed) {
             break;
@@ -5069,7 +5089,13 @@ pub fn called(g: &G, q: u32) -> bool {
 /// May the call of the macro named at `q` make items, going by its name or its arguments?
 fn hot(g: &G, q: u32) -> bool {
     let o = call_group(g, q);
-    called(g, q) && (named(g, q) || (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)))
+    called(g, q) && (named(g, q) || given_maker(g, q) || (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)))
+}
+/// Is the name of a macro that makes items an argument of the call at `q`? In `each_code!(kinds)` it is `each_code`
+/// that calls `kinds`.
+fn given_maker(g: &G, q: u32) -> bool {
+    let open = call_group(g, q);
+    (open..open + (g.tok(open) >> 6)).any(|q| g.tok(q) & 63 == k::IDENT && g.mac.makes(g.tok(q) >> 6))
 }
 fn named(g: &G, q: u32) -> bool {
     let t = g.tok(q);
@@ -5396,7 +5422,9 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
                     .iter()
                     .fold(false, |r, t| r | (t & 63 == k::MACID) | (t & 63 == k::GAP))
                 {
-                    l.extend(tokens(g, q, e).filter(|q| named(g, *q) && called(g, *q)));
+                    l.extend(tokens(g, q, e).filter(|q| {
+                        g.tok(*q) & 63 == k::MACID && called(g, *q) && (named(g, *q) || given_maker(g, *q))
+                    }));
                     if let Some(p) = (q..e).find(|p| g.tok(*p) & 63 == k::GAP) {
                         q = p + (g.tok(p) >> 6);
                         continue;

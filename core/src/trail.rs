@@ -211,6 +211,8 @@ pub struct Trail {
     pub forever: Vec<u32>,
     /// Values without a name to which a pointer was made, and which end with their statement.
     pub brief: Vec<u32>,
+    /// Where each further `let` of the conditions that are read began: how much `Fx::undo` and `brief` had.
+    pub chained: Vec<(usize, u32)>,
     /// Places of an own `Index`, and from which event to which its index is read.
     pub within: Vec<(u32, u32, u32)>,
     /// Those that a `let` keeps until its block ends, and its `init`.
@@ -298,6 +300,7 @@ impl Trail {
         self.kept.clear();
         self.forever.clear();
         self.brief.clear();
+        self.chained.clear();
         self.longer.clear();
         self.rest = NONE;
         self.within.clear();
@@ -468,23 +471,23 @@ impl Trail {
     #[inline]
     pub fn passed(&mut self, from: &mut u32, tk: u32) {
         if self.brief.len() as u32 > *from {
-            self.over(*from, tk, true);
+            self.over(*from, self.brief.len() as u32, tk, true);
         }
         *from = self.brief.len() as u32;
     }
-    /// Those from number `from` on end at `tk`, but for what has ended. `all`: on all ways.
-    fn over(&mut self, mut from: u32, tk: u32, all: bool) {
+    /// Those from number `from` to `to` end at `tk`, but for what has ended. `all`: on all ways.
+    fn over(&mut self, mut from: u32, mut to: u32, tk: u32, all: bool) {
         let gone = |me: &Self, n: u32| me.nodes[n as usize].way & ENDED != 0;
-        if (from as usize..self.brief.len()).any(|i| gone(self, self.brief[i])) {
-            let l: Vec<u32> = self.brief[from as usize..]
+        if (from..to).any(|i| gone(self, self.brief[i as usize])) {
+            let l: Vec<u32> = self.brief[from as usize..to as usize]
                 .iter()
                 .copied()
                 .filter(|n| !gone(self, *n))
                 .collect();
             from = self.brief.len() as u32;
             self.brief.extend(l);
+            to = self.brief.len() as u32;
         }
-        let to = self.brief.len() as u32;
         if all {
             for i in from..to {
                 self.nodes[self.brief[i as usize] as usize].way |= ENDED;
@@ -972,7 +975,25 @@ impl Fx<'_> {
         }
         self.tl.flush();
         let at = self.last_token();
-        self.tl.over(from, at, all);
+        self.tl.over(from, self.tl.brief.len() as u32, at, all);
+    }
+    /// The body behind a condition ends, and with it all since that began, the last first: what each `let` bound, then
+    /// the temporaries that this may borrow from. `chained`, `mark` and `from` are what there was of `Trail::chained`,
+    /// `undo` and `Trail::brief` before the condition.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn tl_condition_ends(&mut self, chained: usize, mark: usize, from: u32) {
+        let mut to = self.tl.brief.len() as u32;
+        let further = self.tl.chained.split_off(chained);
+        for (mark, from) in std::iter::once((mark, from)).chain(further).rev() {
+            self.pop_scope(mark);
+            if to > from {
+                self.tl.flush();
+                let at = self.last_token();
+                self.tl.over(from, to, at, false);
+                to = from;
+            }
+        }
     }
     /// The value read last, a pointer to a pointer, becomes one of type `w` to what is behind that.
     fn tl_behind(&mut self, w: Ty) {

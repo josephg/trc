@@ -78,6 +78,8 @@ pub mod lifetimes;
 pub mod loans;
 #[path = "migrate.rs"]
 mod migrate;
+#[path = "nearby.rs"]
+mod nearby;
 #[path = "opaque.rs"]
 pub mod opaque;
 #[path = "ops.rs"]
@@ -641,6 +643,8 @@ pub struct Fx<'g> {
     simds: Vec<(u32, Vec<Ty>, u32)>, // `simd_*`: (name, type arguments, token), checked at the end
     // types given to values of type `!`: what they are if nothing else settles them (rustc before 1.100: `()`)
     divs: Vec<Ty>,
+    /// What is unified now is undone again, see `tried`.
+    trying: bool,
     cinit: V,
     /// Generic parameters in scope: name -> parameter type.
     /// Generic parameters in scope: name, what it stands for, and the type of a constant, else 0.
@@ -861,8 +865,6 @@ const ARMS: u32 = 1 << 31;
 /// Of associated types of more associated types than this no bounds are known. With `trait Native { type Ty: Num; }`
 /// and `trait Num { type Native: Native; }` those of each name two more, without end.
 const DEEP: u32 = 8;
-/// With so many associated types in scope, only those near by have their bounds assumed.
-const CROWD: usize = 40;
 /// See `spell`.
 const PARAMS: u32 = 1 << 31;
 pub fn prec(t: u32) -> u8 {
@@ -1170,6 +1172,7 @@ impl<'g> Fx<'g> {
             trans: vec![],
             simds: vec![],
             divs: vec![],
+            trying: false,
             cinit: Unit,
             psc: vec![],
             half: false,
@@ -2594,6 +2597,16 @@ impl<'g> Fx<'g> {
         let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() };
         self.sh(self.telem(args, s, 0))
     }
+    /// `G::asks_size` of the bounds in scope, which may have types of this body.
+    #[cold]
+    fn env_asks_size(&self, t: Ty) -> bool {
+        let g = self.g;
+        self.env.iter().any(|b| {
+            b.tr & BIND == 0
+                && g.ends_in(self.trself(b.tr, b.args), t)
+                && (b.tr == g.lang[La::TSIZED as usize] || g.self_sized(b.tr))
+        })
+    }
     /// Reads `Trait<..>`, applied to `me`.
     pub fn trait_ref(&mut self, me: Ty) -> Bound {
         self.trait_ref0(me, false)
@@ -3668,6 +3681,17 @@ impl<'g> Fx<'g> {
         if let Some(t) = self.try_proj(it, a, tk) {
             return t;
         }
+        // Asked before and still open: one variable stands for all of them, so that what one gets to know, the others
+        // do.
+        let known = self
+            .pending
+            .iter()
+            .rev()
+            .filter(|o| o.tr == BIND | it)
+            .map(|o| self.pair(o.args));
+        if let Some((_, t)) = known.into_iter().find(|(x, _)| self.same(*x, a) == 2) {
+            return t;
+        }
         let v = self.newvar(false);
         if !self.spec {
             self.used = true;
@@ -3713,6 +3737,12 @@ impl<'g> Fx<'g> {
         if a & LOCAL == 0
             && (self.env.iter().any(|b| b.tr == tr && b.args == a) || self.granted(tr, a) || self.g.projects(a, DEEP))
         {
+            return self.g.intern(Tk::Proj(it, whole));
+        }
+        // What traits say of their associated types is being assumed, one after the other: the bound that gives this
+        // one may still wait for its turn (fearless_simd). The trait itself was checked, and `assume_only` puts in what
+        // is told later.
+        if self.said && a & LOCAL == 0 && !self.conc(a) {
             return self.g.intern(Tk::Proj(it, whole));
         }
         self.unproved(tr, a, tk)
@@ -4255,7 +4285,7 @@ impl<'g> Fx<'g> {
         let t = g.intern(Tk::Proj(it, a));
         // Where each brings ten more, as those of ndarray's `Dimension`: the bounds of a far one when it turns up by
         // itself.
-        if (self.seenp.len() < CROWD || self.nest < 2)
+        if (self.seenp.len() < 40 || self.nest < 2)
             && !self.seenp.contains(&t)
             && !g.projects(t, if self.said { DEEP } else { 64 })
         {
@@ -4396,16 +4426,7 @@ impl<'g> Fx<'g> {
                     (i > 63 || m.rlx >> i & 1 == 0) && self.unsized_(t) || self.endless(t, 0)
                 })
             })
-            && [false, true].iter().all(|auto| {
-                [(a, x), (b, y)].iter().all(|(m, gv)| {
-                    self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| {
-                        self.g.is_auto(b.tr) != *auto || {
-                            let a = self.inst(b.args, *gv);
-                            self.may(b.tr, a, 1)
-                        }
-                    })
-                })
-            })
+            && self.may_all_hold(&[(a, x), (b, y)])
             && {
                 // Auto traits came last: they look into types that the other bounds may rule out.
                 let l = [(a, x), (b, y)]
@@ -4430,6 +4451,37 @@ impl<'g> Fx<'g> {
                     && (!(self.g.hasj(a.args) || self.g.hasj(b.args))
                         || self.still_same(a.args, x, b.args, y) && self.together(l))
             }
+    }
+    /// May each bound of these impls hold, whose parameters are from the given place on in `ltl`? Auto traits come
+    /// last, as they look into types that the other bounds may rule out.
+    fn may_all_hold(&mut self, impls: &[(&TImpl, u32); 2]) -> bool {
+        // One bound may have no end while another one says no at once. So each gets a little first, and only those for
+        // which that was not enough are asked again.
+        const LITTLE: u32 = 200;
+        let g = self.g;
+        for auto in [false, true] {
+            let mut hard = vec![];
+            for (m, gv) in impls {
+                for b in g.bounds.slice(m.b0 as usize, m.nb as usize) {
+                    if g.is_auto(b.tr) != auto {
+                        continue;
+                    }
+                    self.fuel = LITTLE;
+                    let args = self.inst(b.args, *gv);
+                    if !self.may(b.tr, args, 1) {
+                        return false;
+                    }
+                    if self.fuel == 0 {
+                        hard.push((b.tr, args));
+                    }
+                }
+            }
+            self.fuel = FUEL;
+            if !hard.into_iter().all(|(tr, args)| self.may(tr, args, 1)) {
+                return false;
+            }
+        }
+        true
     }
     /// Are `a` and `b` the same now that more is known? They may be if one has no end.
     #[cold]
@@ -4590,20 +4642,23 @@ impl<'g> Fx<'g> {
             }
             let fit = self.fitting(tr, args, tk);
             if let [im] = fit[..] {
-                let old = self.lt.to_vec();
-                let gv = self.ltl.len() as u32;
-                self.told_by(&im, args);
-                self.items_told(&im, args, gv);
-                if old
-                    .iter()
-                    .zip(self.lt.iter())
-                    .any(|(x, y)| !matches!(x, Lt::Link(_)) && matches!(y, Lt::Link(_)))
-                {
+                if self.told_by_only(&im, args) {
                     return true;
                 }
             }
         }
         false
+    }
+    /// `im` is the only impl that `args` may mean: takes its types. Is more known now?
+    #[cold]
+    fn told_by_only(&mut self, im: &TImpl, args: Ty) -> bool {
+        let old = self.lt.to_vec();
+        let gv = self.ltl.len() as u32;
+        self.told_by(im, args);
+        self.items_told(im, args, gv);
+        old.iter()
+            .zip(self.lt.iter())
+            .any(|(x, y)| !matches!(x, Lt::Link(_)) && matches!(y, Lt::Link(_)))
     }
     /// The bounds that wait for an associated type of `args`, for which only `im` is left, with its parameters from
     /// `gv` on: they get what `im` says.
@@ -5186,9 +5241,6 @@ impl<'g> Fx<'g> {
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
     fn select(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
         let r = self.select_any(tr, args, depth);
-        if matches!(r, Pick::No) && self.seenp.len() >= CROWD && self.far_type(tr, args) {
-            return self.select(tr, args, depth);
-        }
         if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 {
             if let Some(l) = self.tail_pair(args) {
                 return self.select(tr, l, depth + 1);
@@ -5215,26 +5267,6 @@ impl<'g> Fx<'g> {
             return Pick::Maybe;
         }
         r
-    }
-    /// Assumes what its trait says of the type that `args: tr` is about, if that was left out as a far one, see
-    /// `opaque`.
-    #[cold]
-    fn far_type(&mut self, tr: u32, args: Ty) -> bool {
-        let me = self.trself(tr, args);
-        let me = self.sh(me);
-        if me & LOCAL != 0 || mods(me) != 0 || self.seenp.contains(&me) {
-            return false;
-        }
-        let Tk::Proj(it, a) = self.g.tys[me as usize] else {
-            return false;
-        };
-        if self.g.opaque(it) {
-            return false;
-        }
-        let (nest, n) = (std::mem::replace(&mut self.nest, 0), self.seenp.len());
-        self.opaque(it, a);
-        self.nest = nest;
-        self.seenp.len() > n
     }
     /// `S<.. T ..>: Unsize<S<.. U ..>>`, where the last field ends in that parameter, follows from `T: Unsize<U>`.
     #[cold]
@@ -6052,7 +6084,7 @@ impl<'g> Fx<'g> {
                 }
                 if !x.rlx {
                     let v = self.nz(g.intern(Tk::Proj(it, b.args)));
-                    if self.unsized_(v) || self.may_open(v) && !g.asks_size(v, &self.env) {
+                    if self.unsized_(v) || self.may_open(v) && !self.env_asks_size(v) {
                         self.no_size(v, tk);
                     }
                 }
@@ -6168,7 +6200,7 @@ impl<'g> Fx<'g> {
     fn learn(&mut self, t: Ty) -> bool {
         t & LOCAL != 0 && !self.pending.is_empty() && self.is_var(t) && {
             self.poll(true);
-            !self.is_var(t)
+            !self.is_var(t) || self.learn_nearby(t)
         }
     }
     /// End of the body: decides all remaining bounds.
@@ -6235,7 +6267,10 @@ impl<'g> Fx<'g> {
         }
         // An impl may ask for the like of what it is for, with ever new types.
         let mut left = self.pending.len() + self.g.limit() as usize;
-        while !self.pending.is_empty() && left > 0 && (self.settle_impls() || self.settle_last()) {
+        while !self.pending.is_empty()
+            && left > 0
+            && (self.settle_impls() || self.settle_nearby() || self.settle_last())
+        {
             left -= 1;
             self.poll(true);
         }
@@ -6542,7 +6577,12 @@ impl<'g> Fx<'g> {
                 g.trargs(im.tr, &im.args).to_vec()
             };
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
-                self.prove_item(b.tr, g.subst(b.args, &l), im, it);
+                let args = g.subst(b.args, &l);
+                self.prove_item(b.tr, args, im, it);
+                // Those of the supertraits too, as above.
+                if b.tr & BIND == 0 && g.traits[b.tr as usize].ns != 0 {
+                    self.supers(b.tr, args, im.tok, 0);
+                }
             }
             if x.np != 0 {
                 self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1);
@@ -6780,10 +6820,7 @@ impl<'g> Fx<'g> {
         if let Tk::Param(i) = self.g.tys[p as usize] {
             let s = (gv + i) as usize;
             if (self.lacking(t)
-                || self.inbody
-                    && t.wrapping_sub(t::PARAM0) < t::NPARAM
-                    && self.may_open(t)
-                    && !self.g.asks_size(t, &self.env))
+                || self.inbody && t.wrapping_sub(t::PARAM0) < t::NPARAM && self.may_open(t) && !self.env_asks_size(t))
                 && self.mrlx.is_none_or(|r| i > 63 || r >> i & 1 == 0)
             {
                 return 0;
@@ -7555,7 +7592,7 @@ impl<'g> Fx<'g> {
         {
             return;
         }
-        if self.g.asks_size(t, &self.env) {
+        if self.env_asks_size(t) {
             return;
         }
         self.no_size(t, self.p.saturating_sub(1));
@@ -7912,10 +7949,7 @@ impl<'g> Fx<'g> {
             if self.own_rlx.0 != self.cur {
                 self.own_rlx = (self.cur, self.relaxed_of(self.cur as usize));
             }
-            if self.own_rlx.1 >> (x - t::PARAM0) & 1 != 0
-                && !self.relaxed(a, i as u32)
-                && !self.g.asks_size(x, &self.env)
-            {
+            if self.own_rlx.1 >> (x - t::PARAM0) & 1 != 0 && !self.relaxed(a, i as u32) && !self.env_asks_size(x) {
                 self.no_size(x, tk);
             }
         }
@@ -9100,7 +9134,8 @@ impl<'g> Fx<'g> {
         if self.tl.pend.is_some()
             || mods(self.sh(want)) != 0 && self.tl.nodes.get(self.tl.val as usize).is_some_and(|n| n.ty == e.ty())
         {
-            self.tl_coerce(want);
+            // Of `let x;` the first assignment has told the type: the next ones lend a `&mut` on.
+            self.tl_coerce(self.sh(want));
         }
         let none = self.tl.pend.is_none();
         let co = std::mem::replace(&mut self.tl.co, true);
@@ -10236,7 +10271,7 @@ impl<'g> Fx<'g> {
     /// Does a value of type `t` end in a parameter or associated type that may have no size here?
     fn lacks_size(&mut self, t: Ty) -> bool {
         let e = self.end_ty(t);
-        !self.g.asks_size(e, &self.env)
+        !self.env_asks_size(e)
     }
     #[cold]
     pub(super) fn bad_cast(&mut self, f: Ty, t: Ty) -> E {
@@ -11289,9 +11324,11 @@ impl<'g> Fx<'g> {
                 r
             }
             // Half of all operands are variables and small numbers: no expected type or destination matters to the
-            // first, and nothing to follow it needs a look ahead.
+            // first, and nothing to follow it needs a look ahead. The one keyword that is a variable is `self`:
+            // `return` is none, also where there is an `r#return`.
             k::IDENT | k::KW
                 if self.scope[(t >> 6) as usize] != 0
+                    && (t & 63 == k::IDENT || t == kw(s::SELF))
                     && !matches!(self.peek(1), n if n == k::PATH || n & 63 == k::LC && !self.nostruct)
                     && self.p < self.fast =>
             {
@@ -14037,11 +14074,10 @@ impl<'g> Fx<'g> {
                 if self.dynamic(i) {
                     self.know_dyn(i);
                 }
-                if kd >= CPTR {
-                    self.learn(i);
-                    if self.is_var(i) {
-                        fail(nt, "type annotations needed");
-                    }
+                // Before any trait is tried: `x.as_ref().len()` is that of slices, not of `ExactSizeIterator`.
+                self.learn(i);
+                if kd >= CPTR && self.is_var(i) {
+                    fail(nt, "type annotations needed");
                 }
             }
             for adj in [0, REF, MUTREF] {
@@ -18113,6 +18149,9 @@ impl<'g> Fx<'g> {
                 if !guard && self.g.edition_of(self.p - 1) < "2024" {
                     fail(self.p - 1, "let chains are only allowed in Rust 2024 or later");
                 }
+                if self.tl_on && !guard {
+                    self.tl.chained.push((self.undo.len(), self.tl.brief.len() as u32));
+                }
                 let f = self.let_cond();
                 l.push((f, self.d.scr));
             } else {
@@ -18243,7 +18282,7 @@ impl<'g> Fx<'g> {
             let at = self.p;
             self.p += 1;
             let mark = self.undo.len();
-            let (live, b) = (!self.dead, self.tl.brief.len() as u32);
+            let (live, b, chained) = (!self.dead, self.tl.brief.len() as u32, self.tl.chained.len());
             let due = self.due();
             let f = self.cond();
             let y24 = self.y24(self.p);
@@ -18273,10 +18312,14 @@ impl<'g> Fx<'g> {
             self.join(&mut m, e);
             self.leave(scr);
             self.exit_to(base);
-            if self.tl_on {
-                self.tl_past(b1, !y24);
+            if self.tl_on && y24 {
+                self.tl_condition_ends(chained, mark, b1);
+            } else {
+                if self.tl_on {
+                    self.tl_past(b1, true);
+                }
+                self.pop_scope(mark);
             }
-            self.pop_scope(mark);
             if self.tl_on {
                 ifs += 1;
                 self.tl.put(trail::K::Arm, 0, self.p, 0, 0);
@@ -19340,7 +19383,7 @@ impl<'g> Fx<'g> {
             self.alias(cont, head);
             let m = self.due();
             self.cx.last_mut().unwrap().cond = true;
-            let b = self.tl.brief.len() as u32;
+            let (b, chained) = (self.tl.brief.len() as u32, self.tl.chained.len());
             let f = self.cond();
             if self.tl_on {
                 self.tl.forks(trail::K::While, self.p);
@@ -19356,9 +19399,10 @@ impl<'g> Fx<'g> {
             self.leave(scr);
             self.exit_to(m);
             if self.tl_on {
-                self.tl_past(b, false);
+                self.tl_condition_ends(chained, mark, b);
+            } else {
+                self.pop_scope(mark);
             }
-            self.pop_scope(mark);
             if !self.dead {
                 self.jmp(head);
             }
@@ -22631,27 +22675,41 @@ impl<'g> Fx<'g> {
     }
     /// Rejects a body that has a value whose type is a parameter that may have no size.
     #[inline(never)]
-    fn check_values(&self, tk: u32) {
+    fn check_values(&mut self, tk: u32) {
         let mut own = None;
-        for l in &self.b.locals {
-            let mut t = l.ty;
+        for i in 0..self.b.locals.len() {
+            let mut t = self.b.locals[i].ty;
             if t < t::PARAM0 || t == NONE || mods(t) != 0 {
                 continue;
             }
             if t & LOCAL != 0 {
                 t = self.norm(t, true);
             }
-            let mut e = t;
-            while mods(e) == 0 && e & LOCAL == 0 && e >= t::NPRIM && self.g.tail(e) == OPEN_TAIL {
-                e = self.g.tail_type(e);
-            }
+            let e = self.open_end(t);
             let i = e.wrapping_sub(t::PARAM0);
             if (i < 64 && *own.get_or_insert_with(|| self.relaxed_of(self.cur as usize)) >> i & 1 != 0
                 || mods(e) == 0 && self.g.open_proj(e))
-                && !self.g.asks_size(e, &self.env)
+                && !self.env_asks_size(e)
             {
                 self.no_size(t, tk);
             }
+        }
+    }
+    /// The parameter or associated type that `t` ends in, if it depends on that whether it has a size; else some other
+    /// type. An impl may say what the associated type is: `<Owned<N> as Storage>::Buffer`.
+    fn open_end(&mut self, mut t: Ty) -> Ty {
+        loop {
+            while mods(t) == 0 && t & LOCAL == 0 && t >= t::NPRIM && self.g.tail(t) == OPEN_TAIL {
+                t = self.g.tail_type(t);
+            }
+            if !self.g.open_proj(t) {
+                return t;
+            }
+            let told = self.nz(t);
+            if told == t {
+                return t;
+            }
+            t = told;
         }
     }
     /// Constant initialiser: returns the value if it folded, else leaves the value for `store_init`.

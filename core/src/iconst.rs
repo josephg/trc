@@ -1117,9 +1117,10 @@ impl Fx<'_> {
                         self.pt = g.fns[di(vd)].ret;
                         return Some(q + 2);
                     }
-                    d::VARIANT => g.variants[di(vd)].adt,
-                    // A unit struct may have a `Fn` trait.
+                    // A unit struct may have a `Fn` trait, or a `Deref` to a fn, and so may the enum of a unit variant.
                     d::CTOR if u & 63 == k::LP && g.adts[di(vd)].kind == 2 => return self.no_path(),
+                    d::VARIANT if u & 63 == k::LP && g.variants[di(vd)].kind == 2 => return self.no_path(),
+                    d::VARIANT => g.variants[di(vd)].adt,
                     d::CTOR => di(vd) as u32,
                     // What an opaque type stands for is not known to constants.
                     d::FN if u & 63 != k::LP => {

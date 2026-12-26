@@ -283,7 +283,7 @@ pub fn on_top(g: &G, p: u32) -> bool {
 }
 /// Attributes that are macros of the library, so an import may hide them, `use tokio::test;`: their bits in
 /// `Shared::shadow`, behind those of derives.
-pub const TESTS: [(&str, u32); 2] = [("test", 1 << 30), ("bench", 1 << 31)];
+pub const TESTS: [(&str, u32); 3] = [("test", 1 << 30), ("bench", 1 << 31), ("test_case", 1 << 29)];
 /// Is the attribute at `p` one of those, and a foreign macro has its name?
 #[cold]
 pub fn hidden(g: &G, p: u32) -> bool {
@@ -1657,17 +1657,32 @@ fn called(g: &G, p: u32, end: u32) -> Option<u32> {
     while g.tok(q) & 63 == k::NTO {
         q += 1;
     }
+    q = name_of_macro(g, q);
     (g.tok(p + 1) == k::EQ
         && q + 1 < end
         && g.tok(q) & 63 == k::MACID
         && (g.name(g.tok(q) >> 6) != "concat" || joined(g, q + 1).is_none()))
     .then_some(q)
 }
+/// Where the name `concat` is in `::core::concat!(..)` at `q`; else `q`.
+fn name_of_macro(g: &G, q: u32) -> u32 {
+    let of_lib = q + (g.tok(q) == k::PATH) as u32;
+    if g.tok(of_lib) & 63 == k::IDENT
+        && matches!(g.name(g.tok(of_lib) >> 6), "core" | "std")
+        && g.tok(of_lib + 1) == k::PATH
+        && g.tok(of_lib + 2) & 63 == k::MACID
+    {
+        of_lib + 2
+    } else {
+        q
+    }
+}
 fn value(g: &G, p: u32, end: u32) -> u32 {
     let mut q = p + 2;
     while g.tok(q) & 63 == k::NTO {
         q += 1;
     }
+    q = name_of_macro(g, q);
     if g.tok(p + 1) == k::EQ
         && q + 1 < end
         && g.tok(q) & 63 == k::MACID
