@@ -508,7 +508,7 @@ const ARMS: u32 = 1 << 31;
 /// those of each name two more, without end.
 const DEEP: u32 = 8;
 /// With so many associated types in scope, only those near by have their bounds assumed.
-const FAR: usize = 40;
+const CROWD: usize = 40;
 /// See `spell`.
 const PARAMS: u32 = 1 << 31;
 pub fn prec(t: u32) -> u8 { PREC[t as usize] }
@@ -1726,7 +1726,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let t = g.intern(Tk::Proj(it, a));
         // Where each brings ten more, as those of ndarray's `Dimension`: the bounds of a far one when it turns up by itself.
-        if (self.seenp.len() < FAR || self.nest < 2) && !self.seenp.contains(&t) && !g.projects(t, DEEP) {
+        if (self.seenp.len() < CROWD || self.nest < 2) && !self.seenp.contains(&t) && !g.projects(t, DEEP) {
             self.seenp.push(t);
             self.nest += 1;
             let x = &g.atys[it as usize];
@@ -2143,7 +2143,7 @@ impl<'g> Fx<'g> {
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
     fn select(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
         let r = self.select_any(tr, args, depth);
-        if matches!(r, Pick::No) && self.seenp.len() >= FAR && self.far_type(tr, args) { return self.select(tr, args, depth); }
+        if matches!(r, Pick::No) && self.seenp.len() >= CROWD && self.far_type(tr, args) { return self.select(tr, args, depth); }
         if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 { if let Some(l) = self.tail_pair(args) { return self.select(tr, l, depth + 1); } }
         // `derive(PartialEq)` implements it.
         if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::STRUCTEQ as u8 + 1 && self.adt_of(args).is_some_and(|a| self.g.adts[a as usize].der & 1 != 0) { return Pick::Builtin; }
