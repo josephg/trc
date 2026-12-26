@@ -9,8 +9,10 @@ enum Outside {
 }
 
 /// The code of the error that there is no `what`.
-fn code_of(what: &str) -> u16 {
+/// `is_type`: there is a type of that name.
+fn code_of(what: &str, is_type: bool) -> u16 {
     match what {
+        _ if is_type && what.starts_with("function") => 423,
         "struct, variant or union type" => 422,
         "tuple struct or tuple variant" | "unit struct, unit variant or constant" => 531,
         _ => 425,
@@ -129,7 +131,8 @@ impl Fx<'_> {
             Some((Outside::Variable, true)) => ("can't capture dynamic environment in a fn item", 434),
             None => {
                 let msg = format!("cannot find {what} `{name}` in this scope");
-                CompileError::new(q, msg).with_code(code_of(what)).raise()
+                let is_type = self.scoped(self.module, self.g.tok(q) >> 6, 0) != 0;
+                CompileError::new(q, msg).with_code(code_of(what, is_type)).raise()
             }
         };
         CompileError::new(q, text).with_code(code).raise()
@@ -153,11 +156,15 @@ impl Fx<'_> {
                     _ => format!("module `{path}`"),
                 };
                 CompileError::new(q, format!("cannot find {what} `{name}` in {place}"))
-                    .with_code(code_of(what))
+                    .with_code(code_of(what, g.lookup(m as u32, g.tok(q) >> 6, 0) != 0))
                     .raise()
             }
             d::TRAIT => {
                 let of = g.name(g.traits[di(parent)].name);
+                let start = self.path_begin(q);
+                if g.tok(start) != k::LT {
+                    self.trait_as_type(di(parent) as u32, start, what);
+                }
                 let what = if what == "type" {
                     "associated type"
                 } else {
@@ -207,6 +214,22 @@ impl Fx<'_> {
             format!("{name}<{}>", vec!["_"; adt.np as usize].join(", "))
         }
     }
+    /// Fails: the path from `start` goes through a trait as if that were a type.
+    fn trait_as_type(&self, tr: u32, start: u32, what: &str) {
+        let g = self.g;
+        if what == "type" {
+            CompileError::new(start, "ambiguous associated type").with_code(223).raise();
+        }
+        if g.edition(start) >= "2021" {
+            CompileError::new(start, "expected a type, found a trait")
+                .with_code(782)
+                .raise();
+        }
+        if g.no_dyn(tr).is_some() {
+            let msg = format!("the trait `{}` is not dyn compatible", g.name(g.traits[tr as usize].name));
+            CompileError::new(start, msg).with_code(38).raise();
+        }
+    }
     fn path_begin(&self, q: u32) -> u32 {
         crate::spans::path_start(self.g, q)
     }
@@ -236,7 +259,8 @@ impl Fx<'_> {
                     sibling = true;
                 }
                 k::RP | k::RB | k::NTC => p = crate::attr::open_of(g, p),
-                k::KW if word == kw(s::LET) => {
+                // Not the `let` whose value this is.
+                k::KW if word == kw(s::LET) && sibling => {
                     let end = (p..q).find(|q| matches!(g.tok(*q), k::EQ | k::COLON | k::SEMI)).unwrap_or(p);
                     if (p..end).any(|q| g.tok(q) == name) {
                         return Some((Outside::Variable, crossed));
@@ -296,7 +320,7 @@ impl Fx<'_> {
     pub(super) fn no_label(&self, q: u32) -> ! {
         let g = self.g;
         let name = g.name(g.tok(q) >> 6);
-        let mut p = q;
+        let mut p = if q < crate::X0 { q } else { 0 }; // A macro does not see the labels around it.
         while !matches!(g.tok(p) & 63, k::EOF | k::GAP) && g.tok(p) != kw(s::FN) && p > 2 {
             p -= 1;
             if g.tok(p) == g.tok(q) && g.tok(p + 1) == k::COLON {
@@ -340,9 +364,11 @@ impl Fx<'_> {
             let msg = format!("`{}` is a primitive type and therefore doesn't have fields", self.tn(ty));
             CompileError::new(at, msg).with_code(610).raise();
         }
-        let own = self
-            .adt_of(ty)
-            .is_some_and(|a| dk(self.assoc(g.adts[a as usize].ty, name)) == d::FN);
+        // One that is private here is not there.
+        let own = self.adt_of(ty).is_some_and(|a| {
+            let found = self.assoc(g.adts[a as usize].ty, name);
+            dk(found) == d::FN && g.sees(g.fns[di(found)].vis, self.module)
+        });
         if own {
             let msg = format!("attempted to take value of method `{}` on type `{}`", g.name(name), self.tn(ty));
             CompileError::new(at, msg).with_code(615).raise();
@@ -351,6 +377,11 @@ impl Fx<'_> {
     /// Fails: the struct or variant `ty` is made at `start` without some of its `n` fields from `fields` on.
     #[cold]
     pub(super) fn not_filled(&self, start: u32, ty: Ty, fields: u32, n: u32, given: &dyn Fn(u32) -> bool) -> ! {
+        let hidden = |i: u32| !given(i) && !self.g.sees(self.g.fields[(fields + i) as usize].vis, self.module);
+        if (0..n).any(hidden) {
+            let msg = format!("cannot construct `{}` with struct literal syntax due to private fields", self.tn(ty));
+            fail(start, msg);
+        }
         let missing: Vec<String> = self.names_of(fields, n, given);
         let list = match &missing[..] {
             [one] => format!("field {one}"),

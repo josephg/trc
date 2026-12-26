@@ -3889,9 +3889,9 @@ impl<'g> Fx<'g> {
         }
         r
     }
-    /// Where the operator of trait `tr` is whose right side ends at `tk`; `tk` if it is none.
+    /// The operators that trait `tr` stands for, if it does so for what is at `tk`.
     #[cold]
-    fn sign_at(&self, tr: u32, tk: u32) -> u32 {
+    fn signs_of(&self, tr: u32, tk: u32) -> Option<std::ops::Range<u32>> {
         const SIGNS: [La; 10] =
             [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
         const ASSIGNS: [La; 10] = [
@@ -3908,17 +3908,23 @@ impl<'g> Fx<'g> {
         ];
         let g = self.g;
         let nth = |l: &[La]| l.iter().position(|x| tr != 0 && g.lang[*x as usize] == tr).map(|i| i as u32);
-        let signs = if let Some(i) = nth(&SIGNS) {
-            k::STAR + i..k::STAR + i + 1
+        if let Some(i) = nth(&SIGNS) {
+            Some(k::STAR + i..k::STAR + i + 1)
         } else if let Some(i) = nth(&ASSIGNS) {
-            k::MULEQ + i..k::MULEQ + i + 1
+            Some(k::MULEQ + i..k::MULEQ + i + 1)
         } else if nth(&[La::EQ]).is_some() {
-            k::EQEQ..k::NE + 1
+            Some(k::EQEQ..k::NE + 1)
         } else if nth(&[La::PARTIAL_ORD]).is_some() && crate::spans::in_body(g, tk) {
-            k::LT..k::GE + 1
+            Some(k::LT..k::GE + 1)
         } else {
-            return tk;
-        };
+            None
+        }
+    }
+    /// Where the operator of trait `tr` is whose right side ends at `tk`; `tk` if it is none.
+    #[cold]
+    fn sign_at(&self, tr: u32, tk: u32) -> u32 {
+        let g = self.g;
+        let Some(signs) = self.signs_of(tr, tk) else { return tk };
         let (mut q, mut depth) = (tk, 0);
         while q > 1 {
             let t = g.tok(q);
@@ -3945,7 +3951,10 @@ impl<'g> Fx<'g> {
         self.uncover_fn(a);
         let g = self.g;
         let tk = self.sign_at(tr, tk);
-        let sign = crate::wording::operator(g, g.tok(tk));
+        let sign = crate::wording::operator(g, g.tok(tk)).filter(|_| {
+            let signs = self.signs_of(tr, tk);
+            signs.is_some_and(|signs| signs.contains(&g.tok(tk)))
+        });
         let tk = crate::spans::argument(g, tk, tr);
         if tr == FN || tr == FNMUT {
             self.wrong_kind(tr, self.trself(tr, a), tk);
@@ -3977,9 +3986,11 @@ impl<'g> Fx<'g> {
         } else {
             tk
         };
-        // What is compared with a number must be the same.
+        // What is compared with a number must be the same, and with a `T: PartialEq`.
         let compares = tr == self.lang(La::EQ) || tr == self.lang(La::PARTIAL_ORD);
-        if let (true, Some(_), [other]) = (compares && me & LOCAL == 0 && self.prim(me), &sign, &others[..]) {
+        if let (true, Some(_), [other]) =
+            (compares && me & LOCAL == 0 && (self.prim(me) || self.says(tr, me)), &sign, &others[..])
+        {
             mismatched(tk + 1, format!("expected `{}`, found `{other}`", self.tn(me)));
         }
         if let Some(sign) = sign.filter(|_| !self.implements_any(tr, me)) {
@@ -4051,9 +4062,9 @@ impl<'g> Fx<'g> {
             name if name.starts_with("fn") => "function",
             _ => return,
         };
-        // A closure is told of at what it is given to.
+        // A closure is told of at what it is given to, one in a variable where that is.
         let mut at = tk;
-        if what == "closure" {
+        if what == "closure" && g.tok(tk) & 63 != k::IDENT {
             let mut p = tk - 1;
             while !matches!(g.tok(p) & 63, k::LP | k::SEMI | k::LC | k::EOF | k::GAP) {
                 p = if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
@@ -4074,6 +4085,19 @@ impl<'g> Fx<'g> {
             .with_code(631)
             .raise()
     }
+    /// Has the parameter `ty` a bound with trait `tr`?
+    #[cold]
+    fn says(&self, tr: u32, ty: Ty) -> bool {
+        let g = self.g;
+        if self.cur == NOWN {
+            return false;
+        }
+        let f = &g.fns[self.cur as usize];
+        let bounds = g.bounds.slice(f.b0 as usize, f.nb as usize);
+        bounds
+            .iter()
+            .any(|b| b.tr == tr && b.args & LOCAL == 0 && g.trargs(tr, &b.args)[0] == ty)
+    }
     /// Is there an impl of `tr` for types like `ty`, for any arguments of the trait?
     #[cold]
     fn implements_any(&self, tr: u32, ty: Ty) -> bool {
@@ -4082,7 +4106,9 @@ impl<'g> Fx<'g> {
         let head = |t: Ty| g.adt(t).map_or(t, |a| a.ty);
         let own = self.adt_of(ty).map_or(ty, |a| g.adts[a as usize].ty);
         let number = matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar) && mods(ty) == 0;
+        let list = |t: Ty| mods(t) == 0 && t & LOCAL == 0 && matches!(g.tys[t as usize], Tk::Array(..) | Tk::Slice(_));
         number
+            || self.says(tr, ty)
             || (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
                 im.tr == tr && im.args & LOCAL == 0 && {
                     let of = g.trargs(tr, &im.args)[0];
@@ -4093,7 +4119,8 @@ impl<'g> Fx<'g> {
                         && if matches!(g.tys[(inner & BASE) as usize], Tk::Param(_)) {
                             kind != 0 && self.implements_any(tr, own_inner)
                         } else {
-                            head(inner) == self.adt_of(own_inner).map_or(own_inner, |a| g.adts[a as usize].ty)
+                            list(inner) && (list(own_inner) || matches!(self.lk_any(own_inner), Lt::Array(..)))
+                                || head(inner) == self.adt_of(own_inner).map_or(own_inner, |a| g.adts[a as usize].ty)
                         }
                 }
             })
@@ -10763,9 +10790,14 @@ impl<'g> Fx<'g> {
         // By then a number without a type has the usual one.
         let name = |ty: Ty| self.tn(ty).replace("{integer}", "i32").replace("{float}", "f64");
         let (a, b) = (name(from), name(to));
+        let g = self.g;
+        let drops =
+            |a: &Adt| a.is_enum() && (0..g.timpls.len()).any(|i| (g.timpls[i].tr, g.timpls[i].args) == (DROP, a.ty));
         fail(
             tk,
-            if valid {
+            if is_int(to) && g.adt(from).is_some_and(drops) {
+                format!("cannot cast enum `{a}` into integer `{b}` because it implements `Drop`")
+            } else if valid {
                 format!("casting `{a}` as `{b}` is invalid")
             } else {
                 format!("non-primitive cast: `{a}` as `{b}`")
@@ -18636,7 +18668,12 @@ impl<'g> Fx<'g> {
         let ns = std::mem::replace(&mut self.nostruct, true);
         let start = self.p;
         if self.t() & 63 == k::LC && self.bare_body() {
-            fail(if start > crate::X0 { start } else { start - 1 }, "missing condition for `if` or `while` expression");
+            let word = if self.g.tok(start - 1) == kw(s::WHILE) {
+                "while"
+            } else {
+                "if"
+            };
+            fail(start, format!("missing condition for `{word}` expression"));
         }
         if self.t() == kw(s::IF) {
             self.after_if(start);

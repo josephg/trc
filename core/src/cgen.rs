@@ -703,8 +703,7 @@ impl Fx<'_> {
         if let Some((n, ty, end)) = self.bare(self.p) {
             if self.g.tok(end) & 63 == k::RB {
                 if ty != t::USIZE && ty != ANYT {
-                    let m = format!("expected `usize`, found `{}`", self.tn(ty));
-                    self.mismatched(m);
+                    self.param_of_other_type(self.p, n, t::USIZE);
                 }
                 self.p = end;
                 return self.ln(LEN | n);
@@ -733,6 +732,11 @@ impl Fx<'_> {
         } else {
             self.err("expected constant array length")
         }
+    }
+    /// Fails: the const parameter `param` is given where a constant of type `want` is due.
+    #[cold]
+    fn param_of_other_type(&self, tk: u32, param: Ty, want: Ty) -> ! {
+        fail(tk, format!("the constant `{}` is not of type `{}`", self.tn(param), self.tn(want)))
     }
     /// Checks arguments `l` against the parameters in the list at `gt` of an item of `module`: constants and types each
     /// where they are due.
@@ -786,6 +790,9 @@ impl Fx<'_> {
                 }
                 *x = self.g.val(due, v);
                 continue;
+            }
+            if matches!(self.g.tys[y as usize], Tk::Param(_)) {
+                self.param_of_other_type(tk, y, due);
             }
             mismatched(
                 tk,

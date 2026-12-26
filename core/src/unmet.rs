@@ -1,11 +1,13 @@
 //! Why a trait does not hold for a type: rustc tells of the innermost type that lacks it, `Bar: Copy` where
 //! `Option<Bar>` has to be `Copy`. Looked up once the error is certain.
 use crate::glob::*;
+use crate::lex::{k, kw, s};
 
 impl G {
     /// The bound at the bottom of `args: tr`, which does not hold, and whether it is one of the parts of that type.
     #[cold]
-    pub fn innermost(&self, mut tr: u32, mut args: Ty) -> (u32, Ty, bool) {
+    pub fn innermost(&self, first: u32, all: Ty) -> (u32, Ty, bool) {
+        let (mut tr, mut args) = (first, all);
         let mut inside = false;
         for _ in 0..32 {
             if tr & BIND != 0 || args & LOCAL != 0 || self.hasp(args) || self.hasj(args) {
@@ -26,6 +28,18 @@ impl G {
                 _ => break,
             }
         }
+        // Of the same type rustc says what was asked for in the first place: `String: Pattern`, not `String: FnMut`.
+        let me = |tr: u32, args: Ty| self.trargs(tr, &args)[0];
+        if tr != first && args & LOCAL == 0 && tr & BIND == 0 {
+            let (mut asked, found) = (me(first, all), me(tr, args));
+            let same = asked == found;
+            while is_ptr(asked) && self.deref(asked).0 <= MUTREF {
+                asked = self.deref(asked).1;
+            }
+            if same || asked == found {
+                return (first, all, false);
+            }
+        }
         (tr, args, inside)
     }
     /// The bound that keeps the only impl for `args` from being one. None if there is no such impl, `Some(None)` if
@@ -40,6 +54,9 @@ impl G {
             let mut with = vec![NONE; im.np as usize];
             if !self.matr(im.args, args, &mut with, im.rlx) {
                 continue;
+            }
+            if self.not_recommended(im) {
+                return Some(None);
             }
             // Those for all fn pointers count for nothing else.
             let bounds = self.bounds.slice(im.b0 as usize, im.nb as usize);
@@ -59,6 +76,25 @@ impl G {
         }
         found
     }
+    /// Has `im` the attribute `#[diagnostic::do_not_recommend]`?
+    fn not_recommended(&self, im: &TImpl) -> bool {
+        if im.tok == 0 || im.tok >= crate::X0 || !self.own(im.tok) {
+            return false;
+        }
+        let mut start = im.tok;
+        while start > 1 && self.tok(start) != kw(s::IMPL) {
+            start -= 1;
+        }
+        while start > 1 && self.tok(start - 1) & 63 == k::RB {
+            let open = crate::attr::open_of(self, start - 1);
+            let word = self.tok(start - 2);
+            if word & 63 == k::IDENT && self.name(word >> 6) == "do_not_recommend" {
+                return true;
+            }
+            start = open - 1;
+        }
+        false
+    }
     /// What a value of type `ty` holds, all of which must have trait `tr`.
     fn held(&self, tr: u32, ty: Ty) -> Vec<Ty> {
         if mods(ty) != 0 {
@@ -71,8 +107,13 @@ impl G {
             // What is derived asks it of the arguments.
             Tk::App(a, from, n) if tr <= CLONE => {
                 let derives = self.adts[a as usize].derive >> tr & 1 != 0;
-                if derives {
-                    list(from, n)
+                let args = list(from, n);
+                // Where the fields have the trait anyway, only what is derived is to blame.
+                let adt = &self.adts[a as usize];
+                let fields = self.fields.slice(adt.f0 as usize, adt.nf as usize);
+                let needed = fields.iter().any(|field| !self.holds(tr, self.subst(field.ty, &args), 0));
+                if derives && needed {
+                    args
                 } else {
                     vec![]
                 }

@@ -707,7 +707,12 @@ impl Maker<'_, '_> {
         }
         let of_root = self.nodes[x.node as usize].root;
         let root = self.name_of(of_root);
-        let set = |st: &St| st.what == Do::Set && self.nodes[st.node as usize].root == of_root;
+        // One in the same statement comes later.
+        let before = |st: &St| {
+            let ends = |q: u32| matches!(self.g.tok(q) & 63, k::SEMI | k::LC | k::RC);
+            st.tk < x.tk && (st.tk..x.tk).any(ends)
+        };
+        let set = |st: &St| st.what == Do::Set && self.nodes[st.node as usize].root == of_root && before(st);
         Some(if whole && gr.sts.iter().any(set) {
             format!("used binding `{root}` is possibly-uninitialized")
         } else if whole {

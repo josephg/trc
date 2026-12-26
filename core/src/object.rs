@@ -330,7 +330,7 @@ impl G {
     }
     /// Why there are no objects of trait `tr` itself; its supertraits are asked one by one. As
     /// `dyn_compatibility_violations` of rustc.
-    fn no_dyn(&self, tr: u32) -> Option<String> {
+    pub fn no_dyn(&self, tr: u32) -> Option<String> {
         let x = self.traits[tr as usize];
         let n = |s: u32| self.name(s);
         if self.self_sized(tr) {

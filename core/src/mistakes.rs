@@ -25,6 +25,9 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
         }
         "expression" => match (word, next) {
             (k::HASH, k::BANG) => ("an inner attribute is not permitted in this context", q),
+            (k::PLUS, _) if before == k::PLUS && g.offset(q) != g.offset(q - 1) + 1 => {
+                ("leading `+` is not supported", q)
+            }
             (k::PLUS, _) if before == k::PLUS && ends_operand(g.tok(q - 2)) => {
                 ("Rust has no postfix increment operator", q - 1)
             }
@@ -43,8 +46,15 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
             ("`mut` must be followed by a named binding", q - 1)
         }
         "item" => return no_item(g, q),
+        "one of `,` or `}`" if word == k::DOT && before == k::DOT2 => ("expected field pattern, found `...`", q - 1),
         _ if ends_operand(before) && in_body(g, q) => match word {
             k::ARROW => ("`->` is not valid syntax for field accesses and method calls", q),
+            _ if word == kw(s::MOVE) && is_word(g, q - 1, "async") => {
+                ("`async move` blocks are only allowed in Rust 2018 or later", q - 1)
+            }
+            _ if word == kw(s::USE) && is_word(g, q - 1, "async") => {
+                ("`async use` blocks are only allowed in Rust 2018 or later", q - 1)
+            }
             _ if is_word(g, q, "or") => ("`or` is not a logical operator", q),
             _ if is_word(g, q, "and") => ("`and` is not a logical operator", q),
             _ => return None,

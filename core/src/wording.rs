@@ -173,7 +173,6 @@ const UNMET: &[(&str, &str)] = &[
         "the type `{0}` may contain interior mutability and a reference may not be safely transferable across a \
          catch_unwind boundary",
     ),
-    ("Termination", "`main` has invalid return type `{0}`"),
     ("TransmuteFrom", "`{1}` cannot be safely transmuted into `{0}`"),
 ];
 

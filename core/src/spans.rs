@@ -33,7 +33,7 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if crate::codes::of(msg) == Some("E0271") || crate::codes::of(msg) == Some("E0277") {
         return argument(g, q, NONE);
     }
-    if starts(&["cannot move out of"]) {
+    if starts(&["cannot move out of"]) && !msg.ends_with("because it is borrowed") {
         return matched_value(g, q).unwrap_or(q);
     }
     if starts(&["only traits defined in the current crate"]) {
@@ -45,7 +45,9 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if starts(&["temporary value dropped while borrowed"]) && g.tok(q) == k::AND {
         return if g.tok(q + 1) == kw(s::MUT) { q + 2 } else { q + 1 };
     }
-    if (starts(&["use of unstable library feature"]) || msg.ends_with("defined multiple times")) && in_use(g, q) {
+    // A module that is not stable is told of itself.
+    let unstable = starts(&["use of unstable library feature"]) && g.tok(q + 1) != k::PATH;
+    if (unstable || msg.ends_with("defined multiple times")) && in_use(g, q) {
         return path_start(g, q);
     }
     q
