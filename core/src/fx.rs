@@ -3708,8 +3708,9 @@ impl<'g> Fx<'g> {
         {
             return self.g.intern(Tk::Proj(it, whole));
         }
-        // What traits say of their associated types is being assumed, one after the other: the bound that gives this one may
-        // still wait for its turn (fearless_simd). The trait itself was checked, and `assume_only` puts in what is told later.
+        // What traits say of their associated types is being assumed, one after the other: the bound that gives this
+        // one may still wait for its turn (fearless_simd). The trait itself was checked, and `assume_only` puts in what
+        // is told later.
         if self.said && a & LOCAL == 0 && !self.conc(a) {
             return self.g.intern(Tk::Proj(it, whole));
         }
