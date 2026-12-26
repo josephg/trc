@@ -65,6 +65,34 @@ enum Newness {
 }
 
 impl Change {
+    /// What is said of a proposal that looks much like what is there.
+    pub fn likeness(&self) -> &'static str {
+        const DIGITS: [(char, char); 5] = [('0', 'O'), ('1', 'l'), ('5', 'S'), ('8', 'B'), ('9', 'g')];
+        let (mut is_case, mut is_digit) = (false, false);
+        for patch in &self.given {
+            let old = &self.text[patch.start..patch.end];
+            if old.len() != patch.with.len() || old == patch.with {
+                continue;
+            }
+            let (mut other_case, mut digit, mut other) = (false, false, false);
+            for (a, b) in old.chars().zip(patch.with.chars()).filter(|(a, b)| a != b) {
+                // Of these the small letter looks like the capital one.
+                let like_capital = a.eq_ignore_ascii_case(&b) && "cfikosuvwxyz".contains([a, b]);
+                let like_digit = DIGITS.contains(&(a, b)) || DIGITS.contains(&(b, a));
+                other_case |= like_capital;
+                digit |= like_digit;
+                other |= !like_capital && !like_digit;
+            }
+            is_case |= other_case && !other;
+            is_digit |= digit && !other;
+        }
+        match (is_case, is_digit) {
+            (true, true) => " (notice the capitalization and digit/letter confusion)",
+            (true, false) => " (notice the capitalization)",
+            (false, true) => " (notice the digit/letter confusion)",
+            (false, false) => "",
+        }
+    }
     /// The last line number that is shown.
     pub fn last_line(&self) -> usize {
         let drawing = self.drawing();

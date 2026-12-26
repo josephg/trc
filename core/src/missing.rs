@@ -22,7 +22,7 @@ fn code_of(what: &str, is_type: bool) -> u16 {
 impl Fx<'_> {
     /// Fails: nothing is there for the path that begins at `start`, where a `what` is needed.
     #[cold]
-    pub(super) fn not_found(&self, start: u32, what: &str) -> ! {
+    pub(super) fn not_found(&mut self, start: u32, what: &str) -> ! {
         let g = self.g;
         // An argument could be a type or a constant: then rustc tells of a type.
         let what = if what == "value" && self.is_argument(start) {
@@ -80,7 +80,7 @@ impl Fx<'_> {
     /// Fails: `found`, which the path from `start` leads to, has generic arguments and a name behind them, but is no
     /// type.
     #[cold]
-    pub(super) fn no_type_for_arguments(&self, start: u32, found: Def) -> ! {
+    pub(super) fn no_type_for_arguments(&mut self, start: u32, found: Def) -> ! {
         if found == 0 {
             self.not_found(start, "type");
         }
@@ -101,7 +101,8 @@ impl Fx<'_> {
             CompileError::new(q, text).with_code(433).label(label).raise()
         }
         let text = format!("no variant named `{name}` found for enum `{}`", self.open_name(ty));
-        CompileError::new(q, text).with_code(599).raise()
+        let error = CompileError::new(q, text).with_code(599);
+        self.with_similar_variant(ty, q, true, error).raise()
     }
     /// Is the path from `start` a generic argument alone?
     fn is_argument(&self, start: u32) -> bool {
@@ -179,7 +180,7 @@ impl Fx<'_> {
         CompileError::new(q, text).with_code(code).raise()
     }
     /// `name` at `q` is not in `parent`, which the path before it leads to.
-    fn no_member_of(&self, parent: Def, q: u32, name: &str, what: &str) -> ! {
+    fn no_member_of(&mut self, parent: Def, q: u32, name: &str, what: &str) -> ! {
         let g = self.g;
         let owner = match dk(parent) {
             d::MOD => {
@@ -231,7 +232,7 @@ impl Fx<'_> {
         self.none_in_type(ty, kind, q, name, what)
     }
     /// The type `ty`, a `kind`, has no `name`, which is at `q`.
-    fn none_in_type(&self, ty: Ty, kind: &str, q: u32, name: &str, what: &str) -> ! {
+    fn none_in_type(&mut self, ty: Ty, kind: &str, q: u32, name: &str, what: &str) -> ! {
         let g = self.g;
         let text = match self.adt_of(ty) {
             Some(a) if g.adts[a as usize].is_enum() && g.tok(q + 1) & 63 == k::LC && what.ends_with("type") => {
@@ -246,7 +247,9 @@ impl Fx<'_> {
                 self.open_name(ty)
             ),
         };
-        CompileError::new(q, text).with_code(599).raise()
+        let error = CompileError::new(q, text).with_code(599);
+        let error = self.with_similar_variant(ty, q, what.contains("pattern") || what.contains("tuple variant"), error);
+        self.with_similar_item(ty, q, error).raise()
     }
     /// The name of a type without arguments, as `Vec<_>`.
     fn open_name(&self, ty: Ty) -> String {
@@ -400,24 +403,31 @@ impl Fx<'_> {
         let msg = format!("tuple variant `{path}` written as struct variant");
         CompileError::new(start, msg).with_code(769).raise()
     }
-    /// Fails if type `ty`, which has no field `name`, never has fields, or has a method of that name.
+    /// Fails: `given` has no field `name`, which is at the cursor, nor has the type `ty` that it leads to.
     #[cold]
-    pub(super) fn no_plain_field(&self, ty: Ty, name: u32) {
+    pub(super) fn no_such_part(&mut self, given: E, ty: Ty, name: u32, is_number: bool) -> ! {
         let g = self.g;
+        let shown = self.tn(self.sh(given.ty()));
+        if !is_number {
+            self.no_plain_field(ty);
+            self.no_method_as_field(given, &shown);
+        }
+        let name = if is_number {
+            name.to_string()
+        } else {
+            g.name(name).to_string()
+        };
+        let error = CompileError::new(self.p, format!("no field `{name}` on type `{shown}`"));
+        self.with_similar_field(given, self.p, &name, error).raise()
+    }
+    /// Fails if type `ty`, which has no such field, never has fields.
+    #[cold]
+    pub(super) fn no_plain_field(&self, ty: Ty) {
         let ty = self.sh(ty);
         let at = self.p;
         if (is_int(ty) || self.is_flo(ty) || matches!(ty, t::BOOL | t::CHAR)) || matches!(self.lk_any(ty), Lt::IntVar) {
             let msg = format!("`{}` is a primitive type and therefore doesn't have fields", self.tn(ty));
             CompileError::new(at, msg).with_code(610).raise();
-        }
-        // One that is private here is not there.
-        let own = self.adt_of(ty).is_some_and(|a| {
-            let found = self.assoc(g.adts[a as usize].ty, name);
-            dk(found) == d::FN && g.sees(g.fns[di(found)].vis, self.module)
-        });
-        if own {
-            let msg = format!("attempted to take value of method `{}` on type `{}`", g.name(name), self.tn(ty));
-            CompileError::new(at, msg).with_code(615).raise();
         }
     }
     /// Fails: the struct or variant `ty` is made at `start` without some of its `n` fields from `fields` on.

@@ -43,7 +43,13 @@ pub fn of_error(g: &G, msg: &str, tok: u32, first: &Stretch, beside: &[Labelled]
     let of_loop = (!msg.starts_with("cannot find "))
         .then(|| toks.find_map(|tok| of_loop(g, tok)))
         .flatten();
-    [of_macro(g, calls), of_loop, operator].into_iter().flatten().collect()
+    let unnamed = beside
+        .iter()
+        .filter(|label| label.label.contains(" opaque type"))
+        .filter_map(|label| Stretch::of(g, label.tok, label.extent, ""))
+        .filter_map(|place| desugared(g, place.clone(), place, "`impl Trait`"));
+    let others = [of_macro(g, calls), of_loop, operator].into_iter().flatten();
+    others.chain(unnamed).collect()
 }
 
 fn of_macro(g: &G, calls: &[Labelled]) -> Option<Made> {

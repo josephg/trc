@@ -362,7 +362,7 @@ impl G {
         dk(r) == d::TRAIT && r != mkdef(d::TRAIT, tr) && !self.renamed_glob(m, tr, &mut vec![])
     }
     /// The globs of module `m`, in the order written.
-    fn globs_of(&self, m: u32) -> Vec<Def> {
+    pub fn globs_of(&self, m: u32) -> Vec<Def> {
         let (mut l, mut gl) = (vec![], self.modules[m as usize].globs);
         while gl != 0 {
             let gb = self.globs[gl as usize - 1];

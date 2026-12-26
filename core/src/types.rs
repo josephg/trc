@@ -640,13 +640,19 @@ impl G {
         if t & LOCAL != 0 {
             return "_".into();
         }
+        if !crate::typenames::has_room() {
+            return match self.tys[t as usize] {
+                Tk::Closure(..) => "{closure@...}".into(),
+                _ => "_".into(),
+            };
+        }
         match self.tys[t as usize] {
             Tk::Prim => [
                 "()", "!", "bool", "char", "i128", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64",
                 "usize", "u128", "str", "f32", "f64", "f16", "f128",
             ][t as usize]
                 .into(),
-            Tk::Struct(a) | Tk::Enum(a) => self.name(self.adts[a as usize].name).into(),
+            Tk::Struct(a) | Tk::Enum(a) => self.name_of_adt(a, &[]),
             Tk::Tuple(a, 1) => format!("({},)", self.tyname(self.tylist[a as usize])),
             Tk::Tuple(a, n) => format!(
                 "({})",
@@ -686,7 +692,7 @@ impl G {
             Tk::Slice(e) => format!("[{}]", self.tyname(e)),
             Tk::Ptr(i) => self.tyname(i),
             Tk::Param(i) => format!("{}{i}{}", crate::wording::PARAM, crate::wording::PARAM_END),
-            Tk::Proj(it, _) if self.opaque(it) => "impl Trait".into(),
+            Tk::Proj(it, a) if self.opaque(it) => self.name_of_opaque(it, a),
             Tk::Proj(it, a) => {
                 let x = &self.atys[it as usize];
                 let (a, o) = self.own_split(it, a);
@@ -698,30 +704,23 @@ impl G {
                 format!(
                     "<{} as {}>::{}{own}",
                     self.tyname(self.trargs(x.tr, &a)[0]),
-                    self.name(self.traits[x.tr as usize].name),
+                    self.name_of_trait(x.tr, &a),
                     self.name(x.name)
                 )
             }
             Tk::FnPtr(l, _) => {
                 let (p, r, m) = self.ptr_sig(l);
-                format!(
-                    "{}{}fn({}{}){}",
-                    if m & 2 != 0 { "unsafe " } else { "" },
-                    abi_text(m),
-                    p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "),
-                    if m & 4 == 0 {
-                        ""
-                    } else if p.is_empty() {
-                        "..."
-                    } else {
-                        ", ..."
-                    },
-                    if r == t::UNIT {
-                        String::new()
-                    } else {
-                        format!(" -> {}", self.tyname(r))
-                    }
-                )
+                let more = if m & 4 == 0 {
+                    ""
+                } else if p.is_empty() {
+                    "..."
+                } else {
+                    ", ..."
+                };
+                let params = p.iter().map(|x| self.tyname(*x)).collect();
+                let result = (r != t::UNIT).then(|| self.tyname(r));
+                let (lifetimes, signature) = self.signature(params, more, result, false);
+                format!("{lifetimes}{}{}{signature}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m))
             }
             Tk::FnDef(f, args) => {
                 let args: Vec<String> = self.tuple_of(args).iter().map(|x| self.tyname(*x)).collect();
@@ -733,12 +732,7 @@ impl G {
                 let l = self.tylist.slice(a as usize, n as usize);
                 let written = l.len() - self.by_default(d, l);
                 let l: Vec<String> = l[..written].iter().map(|x| self.tyname(*x)).collect();
-                let name = self.name(self.adts[d as usize].name);
-                if l.is_empty() {
-                    name.into()
-                } else {
-                    format!("{name}<{}>", l.join(", "))
-                }
+                self.name_of_adt(d, &l)
             }
         }
     }

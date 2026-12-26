@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// Attributes of the language that a derive macro could take for its own.
-const BUILTIN: &[&str] = &[
+pub const BUILTIN: &[&str] = &[
     "allow",
     "automatically_derived",
     "cfg",
