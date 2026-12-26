@@ -40,22 +40,34 @@ pub struct Part {
 impl Fx<'_> {
     /// Does it matter when a value of type `t` is dropped?
     fn drop_matters(&self, t: Ty) -> bool {
-        self.any_matters(t, &mut HashSet::new())
+        self.any_matters(t, false, &mut HashSet::new())
     }
     /// The same if none of the types in `seen` has a part that matters: a type may be in itself, as in `struct
-    /// Tree(Vec<Tree>)`, and big ones are in others in many places.
-    fn any_matters(&self, t: Ty, seen: &mut HashSet<Ty>) -> bool {
+    /// Tree(Vec<Tree>)`, and big ones are in others in many places. `spared`: not that of `is_spared` either.
+    fn any_matters(&self, t: Ty, spared: bool, seen: &mut HashSet<Ty>) -> bool {
         let g = self.g;
         if !g.needs_drop(t) || !seen.insert(t) {
             return false;
         }
-        match self.only_frees(t) {
-            Some(args) => args.iter().any(|x| self.any_matters(*x, seen)),
-            None => {
-                let fields = g.drop_fields(t);
-                self.is_dropped_itself(t, fields.is_empty()) || fields.iter().any(|x| self.any_matters(x.2, seen))
-            }
+        if let Some(args) = self.only_frees(t) {
+            return args.iter().any(|x| self.any_matters(*x, spared, seen));
         }
+        let fields = g.drop_fields(t);
+        if self.is_dropped_itself(t, fields.is_empty()) {
+            return !(spared && self.is_spared(t));
+        }
+        fields.iter().any(|x| self.any_matters(x.2, spared, seen))
+    }
+    /// Is it a type of a well-known crate that the lints for edition 2024 leave out by its name? See
+    /// `true_significant_drop_ty` of rustc.
+    fn is_spared(&self, t: Ty) -> bool {
+        let g = self.g;
+        let Some(a) = g.adt(t) else { return false };
+        let path = format!("{}::{}", g.path_of(a.module), g.name(a.name));
+        let of_crate = path.split("::").next();
+        matches!(of_crate, Some("syn" | "proc_macro2"))
+            || matches!(&*path, "core::task::wake::Waker" | "core::task::wake::LocalWaker" | "bytes::Bytes")
+            || path == "tracing::instrument::Instrumented"
     }
     /// The type arguments of `t` if all that its own `drop` does is to drop values of these types and free memory.
     fn only_frees(&self, t: Ty) -> Option<&[Ty]> {
@@ -191,9 +203,10 @@ impl Fx<'_> {
         if !g.lint.wants(crate::lint::l::if_let_rescope) || self.y24(q) {
             return false;
         }
-        let matters = self.d.temporaries(due).any(|t| {
-            let t = self.norm(t, false);
-            self.conc(t) && !g.hasj(t) && self.drop_matters(t)
+        let value = Some(self.d.scrutinee).filter(|t| *t != NONE);
+        let matters = self.d.temporaries(due).chain(value).any(|t| {
+            let t = self.norm(t, true);
+            self.conc(t) && !g.hasj(t) && self.any_matters(t, true, &mut HashSet::new())
         });
         if matters {
             g.lint.note(

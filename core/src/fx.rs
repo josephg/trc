@@ -19188,6 +19188,9 @@ impl<'g> Fx<'g> {
             self.tl.fails(self.p);
         }
         self.d.temps = self.due();
+        if self.lnt.is_some() {
+            self.d.scrutinee = if matches!(e.v(), M(..)) { e.ty() } else { NONE };
+        }
         let e = self.scrut(e);
         self.d.scr = self.due();
         self.d.tail = u32::MAX;

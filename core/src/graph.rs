@@ -1,6 +1,7 @@
 //! From the trail of a body (`trail.rs`) to a graph of blocks, as rustc's MIR is one, whose statements use, move,
 //! borrow or set places. `borrowck.rs` checks it.
 use super::{trail::*, *};
+use crate::util::Buckets;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do {
@@ -1186,6 +1187,7 @@ impl<'a, 'g> Maker<'a, 'g> {
         let whole = self.g.edition_of(tk) < "2021";
         // Place, and how: 0 by reference, 1 by one to change it, 2 by value.
         let mut l: Vec<(u32, u8)> = vec![];
+        let mut at = Buckets::default();
         for x in &gr.sts {
             if matches!(x.what, Do::Note | Do::Dead) || x.what == Do::Look && self.nothing_read(x.node) {
                 continue;
@@ -1205,16 +1207,19 @@ impl<'a, 'g> Maker<'a, 'g> {
             if how == 1 && self.frozen(x.node).is_some_and(|w| w != n && self.is_in(w, n)) {
                 gr.behind.push(x.node);
             }
-            match l.iter_mut().find(|y| y.0 == n) {
-                Some(y) => y.1 = y.1.max(how),
-                None => l.push((n, how)),
+            match at.find((n, 0), |i| l[i].0 == n) {
+                Some(i) => l[i].1 = l[i].1.max(how),
+                None => {
+                    l.push((n, how));
+                    at.push((n, 0));
+                }
             }
         }
         let all = l.clone();
         // A place within another one that is captured goes with that.
         let around = |s: &Self, n: u32| {
             let mut up = s.nodes[n as usize].par;
-            while up != NONE && !all.iter().any(|y| y.0 == up) {
+            while up != NONE && at.find((up, 0), |i| all[i].0 == up).is_none() {
                 up = s.nodes[up as usize].par;
             }
             up
@@ -1222,8 +1227,8 @@ impl<'a, 'g> Maker<'a, 'g> {
         for &(n, how) in &all {
             let up = around(self, n);
             if up != NONE {
-                let y = l.iter_mut().find(|y| y.0 == up).unwrap();
-                y.1 = y.1.max(how);
+                let i = at.find((up, 0), |i| all[i].0 == up).unwrap();
+                l[i].1 = l[i].1.max(how);
             }
         }
         for (n, how) in l {
