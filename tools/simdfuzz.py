@@ -1,26 +1,92 @@
 #!/usr/bin/env python3
 """simdfuzz.py --cc COMPILER [-n N] [-s SEED] [-t wasm32-wasip1] [--avx512] [--tmp DIR]
 N stable fns of core::arch for this machine (or wasm), chosen by SEED, called with operands that depend on it too: what they give in a program of rustc and in one of derust with
-`--std real`. tools/neontest.py writes the program; without a seed it takes all of the fns."""
-import argparse, atexit, os, platform, shutil, subprocess, sys, tempfile
+`--std real`. tools/neontest.py writes the program; without a seed it takes all of the fns. On x86-64 those that read or write memory by a mask or indices follow, all of them each
+time, in a program of tools/gathertest.py."""
+import argparse
+import atexit
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
 import rustversion  # rustc of the version that we follow
-a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=100); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=1); a.add_argument('-t'); a.add_argument('--tmp'); a.add_argument('--avx512', action='store_true', help='those of AVX-512, on a machine that has it')
-a = a.parse_args(); T = os.path.dirname(os.path.abspath(__file__)); tmp = a.tmp or tempfile.mkdtemp(prefix='simdfuzz.'); d = f'{tmp}/s{a.s}'; f = d + '/n00'
-if not a.tmp: atexit.register(shutil.rmtree, tmp)
-# Every other seed takes AVX-512 where there is all that neontest.py wants of it.
-info = open('/proc/cpuinfo').read() if os.path.exists('/proc/cpuinfo') else ''
-a.avx512 |= a.s % 2 == 1 and not a.t and all(f in info for f in ('avx512vbmi', 'avx512_vbmi2', 'avx512_bitalg', 'avx512_vnni', 'gfni', 'vaes', 'vpclmulqdq'))
-wasm = bool(a.t and 'wasm' in a.t); which = ['-w'] if wasm else ['-x'] + ['--avx512'] * a.avx512 if platform.machine() in ('x86_64', 'AMD64') else []
-real = ['--std', 'real']
-subprocess.run([sys.executable, T + '/neontest.py', *which, '--seed', str(a.s), d, str(a.n)], check=True, stdout=subprocess.DEVNULL)
-def run(cmd): return subprocess.run(['bash', '-c', 'ulimit -t 60; exec "$@"', 'x'] + cmd, capture_output=True, text=True, errors='replace', env=dict(os.environ, RUSTC_BOOTSTRAP='1'))
-tg = ['--target', a.t] if a.t else []
-for c, o in ((['rustc', '-A', 'warnings', '-C', 'panic=abort'], '.r'), ([a.cc] + real, '.d')):
-    p = run(c + tg + ['--edition', '2021', f + '.rs', '-o', f + o])
-    if p.returncode: print(f'{c[0]}: ' + '\n'.join([l for l in p.stderr.splitlines() if 'error' in l][:3])); print(f'0 ok, {0 if o == ".r" else a.n} bad'); sys.exit(1)
-x, y = (run((['wasmtime', 'run'] if wasm else []) + [f + o]) for o in ('.r', '.d'))
-l, m = x.stdout.splitlines(), y.stdout.splitlines(); bad = [(p, q) for p, q in zip(l, m) if p != q]; n = len(bad) + abs(len(l) - len(m)) + (x.returncode != y.returncode)
-for p, q in bad[:20]: print(f'rustc {p} | {q}')
-if x.returncode != y.returncode: print(f'exit {x.returncode} | {y.returncode}')
-print(f'{len(l) - len(bad)} ok, {n} bad'); sys.exit(n != 0)
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+# What neontest.py and gathertest.py want of a processor with AVX-512.
+WANTED = ("avx512vbmi", "avx512_vbmi2", "avx512_bitalg", "avx512_vnni", "gfni", "vaes", "vpclmulqdq")
+
+
+def parse():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--cc", required=True)
+    parser.add_argument("-n", type=int, default=100)
+    parser.add_argument("-s", type=int, default=0)
+    parser.add_argument("-j", type=int, default=1)
+    parser.add_argument("-t")
+    parser.add_argument("--tmp")
+    parser.add_argument("--avx512", action="store_true", help="those of AVX-512, on a machine that has it")
+    return parser.parse_args()
+
+
+def run(command):
+    environment = dict(os.environ, RUSTC_BOOTSTRAP="1")
+    return subprocess.run(["bash", "-c", 'ulimit -t 60; exec "$@"', "x", *command], capture_output=True, text=True, errors="replace", env=environment)
+
+
+def compare(args, program, count):
+    """Compiles and runs `program` with both. How many lines are the same, and how many are not; `count`: so many are bad if it cannot be compiled."""
+    target = ["--target", args.t] if args.t else []
+    runner = ["wasmtime", "run"] if args.t and "wasm" in args.t else []
+    said = []
+    for compiler, ending in ((["rustc", "-A", "warnings", "-C", "panic=abort"], ".r"), ([args.cc, "--std", "real"], ".d")):
+        built = run([*compiler, *target, "--edition", "2021", f"{program}.rs", "-o", program + ending])
+        if built.returncode:
+            print(f"{compiler[0]}: " + "\n".join([line for line in built.stderr.splitlines() if "error" in line][:3]))
+            return 0, 0 if ending == ".r" else count
+        said.append(run([*runner, program + ending]))
+    theirs, ours = said
+    a, b = theirs.stdout.splitlines(), ours.stdout.splitlines()
+    different = [(x, y) for x, y in zip(a, b) if x != y]
+    for x, y in different[:20]:
+        print(f"rustc {x} | {y}")
+    if theirs.returncode != ours.returncode:
+        print(f"exit {theirs.returncode} | {ours.returncode}, after {b[-1] if b else 'nothing'}")
+    return len(a) - len(different), len(different) + abs(len(a) - len(b)) + (theirs.returncode != ours.returncode)
+
+
+def generate(tool, *arguments):
+    subprocess.run([sys.executable, f"{TOOLS}/{tool}", *map(str, arguments)], check=True, stdout=subprocess.DEVNULL)
+
+
+def main():
+    args = parse()
+    temporary = args.tmp or tempfile.mkdtemp(prefix="simdfuzz.")
+    if not args.tmp:
+        atexit.register(shutil.rmtree, temporary)
+    directory = f"{temporary}/s{args.s}"
+    features = ""
+    if os.path.exists("/proc/cpuinfo"):
+        with open("/proc/cpuinfo") as f:
+            features = f.read()
+    has_avx512 = not args.t and all(name in features for name in WANTED)
+    # Every other seed takes AVX-512 where there is all of it.
+    avx512 = args.avx512 or args.s % 2 == 1 and has_avx512
+    x86 = not args.t and platform.machine() in ("x86_64", "AMD64")
+    which = ["-w"] if args.t and "wasm" in args.t else ["-x"] + ["--avx512"] * avx512 if x86 else []
+    generate("neontest.py", *which, "--seed", args.s, directory, args.n)
+    results = [compare(args, f"{directory}/n00", args.n)]
+    if x86 and "avx2" in features:
+        for more in [[], ["--avx512"]] if has_avx512 else [[]]:
+            program = f"{directory}/memory{len(more)}"
+            generate("gathertest.py", *more, "--seed", args.s, f"{program}.rs")
+            results.append(compare(args, program, 1))
+    good, bad = map(sum, zip(*results))
+    print(f"{good} ok, {bad} bad")
+    # What rustc does not compile is a fault of the tools.
+    sys.exit(bad != 0 or any(result == (0, 0) for result in results))
+
+
+main()
