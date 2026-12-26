@@ -412,6 +412,14 @@ pub fn globals(text: &str) -> Vec<String> {
         .flat_map(|l| l.split(',').map(|n| n.trim().trim_matches('"').to_string()).collect::<Vec<_>>())
         .collect()
 }
+/// The code of a text.
+pub struct Assembled {
+    pub code: Vec<u8>,
+    /// Where it needs the address of which operand: `true` for a jump.
+    pub refers: Vec<(u32, u32, bool)>,
+    /// The largest alignment that the text asks for: the code has to begin at a multiple of this.
+    pub align: u32,
+}
 /// `text`, whose code begins with that behind the label `name`.
 pub fn entered(t: &Target, text: &str, name: &str) -> String {
     let first = text
@@ -427,14 +435,9 @@ pub fn entered(t: &Target, text: &str, name: &str) -> String {
 pub fn mark(i: usize) -> String {
     format!("\u{1}{i}\u{1}")
 }
-/// The code of `text`, with `value` of the marked operands that are constants, and where it needs the address of which
-/// other one: `true` for a jump.
+/// The code of `text`, with `value` of the marked operands that are constants.
 #[cold]
-pub fn late(
-    t: &Target,
-    text: &str,
-    value: &dyn Fn(usize) -> Option<i64>,
-) -> Result<(Vec<u8>, Vec<(u32, u32, bool)>), String> {
+pub fn late(t: &Target, text: &str, value: &dyn Fn(usize) -> Option<i64>) -> Result<Assembled, String> {
     let mut s = String::new();
     for (i, x) in text.split('\u{1}').enumerate() {
         if i % 2 == 0 {
@@ -445,7 +448,7 @@ pub fn late(
             s += &format!("\u{1}{x}\u{1}");
         }
     }
-    whole(t, &s)
+    assemble(t, &s)
 }
 /// `late` for the call of `asm_` at `x` of `b.extra`, whose operands from the third on are those of the marks.
 #[cold]
@@ -457,7 +460,7 @@ pub fn operands(
     text: &[u8],
     constant: &dyn Fn(Ref) -> Option<i64>,
     depth: u32,
-) -> (Vec<u8>, Vec<Reloc>) {
+) -> (Vec<u8>, Vec<Reloc>, u32) {
     let arg = |i: usize| b.extra[x + 4 + i];
     let addr = |i: usize| -> Option<RelocTarget> {
         let r = arg(i);
@@ -474,7 +477,7 @@ pub fn operands(
             Some(constant(arg(i)).unwrap_or_else(|| fail(tk, "unsupported: this constant in `asm!`")))
         }
     };
-    let (code, rel) = late(g.target, std::str::from_utf8(text).unwrap(), &value).unwrap_or_else(|m| {
+    let made = late(g.target, std::str::from_utf8(text).unwrap(), &value).unwrap_or_else(|m| {
         fail(
             tk,
             if m.starts_with("unsupported") {
@@ -484,7 +487,8 @@ pub fn operands(
             },
         )
     });
-    let rel = rel
+    let relocs = made
+        .refers
         .iter()
         .map(|&(at, i, jump)| {
             let to = match addr(i as usize).unwrap() {
@@ -495,18 +499,15 @@ pub fn operands(
             Reloc { at, target: to.bits() }
         })
         .collect();
-    (code, rel)
+    (made.code, relocs, made.align)
 }
-/// The code of `text`, which needs no address.
-pub fn assemble(t: &Target, text: &str) -> Result<Vec<u8>, String> {
-    whole(t, text).map(|x| x.0)
-}
-fn whole(t: &Target, text: &str) -> Result<(Vec<u8>, Vec<(u32, u32, bool)>), String> {
+pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
     let l = lines(t, text)?;
     let mut long = vec![t.arch != Arch::X64; l.len()];
     let mut at = vec![0usize; l.len() + 1];
     let mut out = vec![];
     let mut rel = vec![];
+    let mut align = 1;
     // The operand that a name stands for.
     let sym = |s: &str| -> Option<u32> { s.strip_prefix('\u{1}')?.strip_suffix('\u{1}')?.parse().ok() };
     // The lines with each label, in order: only numbers may be there more than once.
@@ -547,7 +548,7 @@ fn whole(t: &Target, text: &str) -> Result<(Vec<u8>, Vec<(u32, u32, bool)>), Str
                 continue;
             }
             if x.op.starts_with('.') {
-                directive(t, x, &mut out)?;
+                align = align.max(directive(t, x, &mut out)?);
                 continue;
             }
             let named = std::cell::Cell::new(None);
@@ -628,11 +629,12 @@ fn whole(t: &Target, text: &str) -> Result<(Vec<u8>, Vec<(u32, u32, bool)>), Str
             return Err("labels do not come to rest".into());
         }
     }
-    Ok((out, rel))
+    Ok(Assembled { code: out, refers: rel, align })
 }
 /// For now the distance to a name of which only the linker knows where it is: too far for a short jump.
 const FAR: i64 = 1 << 20;
-fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<(), String> {
+/// Returns what the place of the code has to be a multiple of for it.
+fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<u32, String> {
     let n = |s: &String| num(s).ok_or_else(|| format!("expected a number: `{s}`"));
     let size = match x.op.as_str() {
         ".byte" => 1,
@@ -641,6 +643,26 @@ fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<(), String> {
         ".word" if t.arch == Arch::X64 => 2,
         ".4byte" | ".long" | ".word" | ".int" | ".inst" => 4,
         ".8byte" | ".quad" | ".xword" => 8,
+        ".octa" => {
+            for a in &x.args {
+                let digits = a.to_ascii_lowercase();
+                let number = match digits.strip_prefix("0x") {
+                    Some(digits) => u128::from_str_radix(digits, 16).ok(),
+                    None => n(a).ok().map(|v| v as i128 as u128),
+                };
+                out.extend(number.ok_or_else(|| format!("expected a number: `{a}`"))?.to_le_bytes());
+            }
+            return Ok(1);
+        }
+        ".zero" | ".space" | ".skip" => {
+            let count = n(x.args.first().ok_or("expected a number")?)?;
+            let value = x.args.get(1).map_or(Ok(0), n)?;
+            if !(0..1 << 24).contains(&count) {
+                return Err(format!("`{}` of {count} bytes", x.op));
+            }
+            out.resize(out.len() + count as usize, value as u8);
+            return Ok(1);
+        }
         ".p2align" | ".balign" | ".align" => {
             let a = n(x.args.first().ok_or("expected a number")?)?;
             let a = if x.op == ".balign" || x.op == ".align" && t.arch == Arch::X64 && t.os != "macos" {
@@ -650,8 +672,8 @@ fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<(), String> {
             } else {
                 0
             };
-            if a <= 0 || a & (a - 1) != 0 || a > 16 {
-                return Err(format!("unsupported: `{}` of more than 16 bytes", x.op));
+            if a <= 0 || a & (a - 1) != 0 || a > 64 {
+                return Err(format!("unsupported: `{}` of more than 64 bytes", x.op));
             }
             while out.len() as i64 & (a - 1) != 0 {
                 if t.arch == Arch::Arm64 && out.len() & 3 == 0 {
@@ -660,18 +682,18 @@ fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<(), String> {
                     out.push(if t.arch == Arch::X64 { 0x90 } else { 0 });
                 }
             }
-            return Ok(());
+            return Ok(a as u32);
         }
         // For the unwinder and the debugger.
-        s if s.starts_with(".cfi_") || matches!(s, ".arch" | ".arch_extension" | ".cpu") => return Ok(()),
+        s if s.starts_with(".cfi_") || matches!(s, ".arch" | ".arch_extension" | ".cpu") => return Ok(1),
         // For the linker, see `Collect::global_asm`. All is in the section of the code anyway.
-        ".globl" | ".global" | ".type" | ".size" | ".hidden" | ".text" | ".weak" | ".private_extern" => return Ok(()),
+        ".globl" | ".global" | ".type" | ".size" | ".hidden" | ".text" | ".weak" | ".private_extern" => return Ok(1),
         ".section"
             if x.args
                 .first()
                 .is_some_and(|s| s.starts_with(".text") || s.starts_with("__TEXT")) =>
         {
-            return Ok(())
+            return Ok(1)
         }
         s => return Err(format!("unsupported: directive `{s}`")),
     };
@@ -682,7 +704,7 @@ fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<(), String> {
         }
         out.extend(&v.to_le_bytes()[..size]);
     }
-    Ok(())
+    Ok(1)
 }
 #[cfg(test)]
 mod tests {
@@ -700,7 +722,7 @@ mod tests {
                 Ok(l.to_string())
             };
             match s.and_then(|s| super::assemble(t, &s)) {
-                Ok(b) => println!("= {} | {l}", b.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+                Ok(b) => println!("= {} | {l}", b.code.iter().map(|b| format!("{b:02x}")).collect::<String>()),
                 Err(e) => println!("= error {e} | {l}"),
             }
         }

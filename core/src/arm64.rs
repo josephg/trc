@@ -1621,7 +1621,7 @@ impl Emit for Cg<Arm64> {
     fn simd(&mut self, g: &G, b: &Ir, i: usize) -> bool {
         self.simd1(g, b, i)
     }
-    fn blob(&mut self, g: &G, b: &Ir, x: usize) {
+    fn blob(&mut self, g: &G, b: &Ir, x: usize) -> usize {
         self.blob1(g, b, x)
     }
     fn result(&mut self, b: &Ir, i: usize) {
