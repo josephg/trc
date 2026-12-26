@@ -176,6 +176,8 @@ pub struct Files {
     pub reused: Mutex<Vec<(u32, u32)>>,
     /// Are bodies read by now? What earlier goes found.
     fixed: std::sync::atomic::AtomicBool,
+    /// An image is made, which must have all files that bodies ask for.
+    pub kept: Phase<bool>,
     pub known: Phase<Vec<String>>,
     /// Once this much text is taken, the crate is a large one.
     large: Phase<usize>,
@@ -991,6 +993,7 @@ impl Files {
             reused: Default::default(),
             dirs: Default::default(),
             fixed: false.into(),
+            kept: Phase::new(false),
             known: Phase::new(vec![]),
             large: Phase::new(usize::MAX),
         }
@@ -1407,7 +1410,10 @@ impl G {
             return Err("files are nested too deeply".into());
         }
         // An earlier go would have had it, but for an error that comes now.
-        if into == NONE && self.files.fixed.load(Relaxed) && !self.files.known.iter().any(|x| x == name) {
+        // The names in one with tokens need their numbers before any body is read. Another one may come late, unless
+        // the image is there by now, which must have it.
+        let needed = into == NONE && (toks || *self.files.kept);
+        if needed && self.files.fixed.load(Relaxed) && !self.files.known.iter().any(|x| x == name) {
             WANTED.lock().unwrap().push(name.into());
             if toks {
                 fail(at, "`include!` is read in another go");

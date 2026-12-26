@@ -141,6 +141,15 @@ def borrows_in_a_let(folder, compiler):
     return compare("10 `&` that a macro makes, and 5000 others", seconds(folder, compiler, "made", made), other, 3) and good
 
 
+def macros_in_a_let(folder, compiler):
+    """For each macro in what a macro makes of a statement, all text from the initialiser around it to there was read, that of all crates: tokio took four times as long."""
+    head = "macro_rules! number { () => { 7 } }\nmacro_rules! count { ($n:ident) => { $n += number!(); } }\n"
+    body = "let mut n = 0;" + " count!(n);" * 200 + " assert!(n == 1400);"
+    inside = seconds(folder, compiler, "inside", head + "fn main() { let _a = { " + body + " n }; }")
+    alone = seconds(folder, compiler, "alone", head + "fn main() { " + body + " }")
+    return compare("200 macros of statements in a `let`, and alone", inside, alone, 3)
+
+
 def clone_of_pairs(folder, compiler):
     """If `clone` only copies was asked again for each field of each field: twice the work for each level."""
     levels = 26
@@ -151,10 +160,23 @@ def clone_of_pairs(folder, compiler):
     return compare("clone of 26 levels of pairs, and of a string", seconds(folder, compiler, "pairs", text), seconds(folder, compiler, "string", other), 3)
 
 
+def read_once(folder, compiler):
+    """A program with an `env!` or `include_str!` that a macro makes was compiled twice, with all that it needs of other crates."""
+    source = os.path.join(folder, "once.rs")
+    with open(source, "w") as file:
+        file.write("macro_rules! of { ($m:ident, $x:expr) => { $m!($x) } }\n")
+        file.write('fn main() { print!("{}{}", of!(env, "PATH").len(), of!(include_str, "once.rs").len()); }')
+    command = [*compiler, source, "-o", os.path.join(folder, "once")]
+    said = subprocess.run(command, capture_output=True, text=True, timeout=120, env={**os.environ, "SUBT": "1"}).stderr
+    times = sum(line.strip().startswith("batches ") for line in said.splitlines())
+    print(f"{'ok' if times == 1 else 'FAIL'}: bodies of a program whose macros name a file and a variable are read {times} times")
+    return times == 1
+
+
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, calls_of_c, borrows_in_a_let, clone_of_pairs]
+        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, calls_of_c, borrows_in_a_let, macros_in_a_let, clone_of_pairs, read_once]
         results = [test(folder, compiler) for test in tests]
     sys.exit(not all(results))
 

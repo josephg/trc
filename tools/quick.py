@@ -54,7 +54,7 @@ def send_and_run(commit, only, jobs):
     changed = git("diff", "--name-only", "--diff-filter=AM", base, commit, "--", "tests").splitlines()
     changed = [f for f in changed if CHANGED_TEST.match(f)]
     place = f"{DIRECTORY}/{commit}-{os.getpid()}"  # the same commit may be tested twice at once
-    archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests"], stdout=subprocess.PIPE)
+    archive = subprocess.Popen(["git", "archive", commit, "core", "tools", "tests", "docs/CREEP.md"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", HOST, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, f"{HOST}:{place}/tools/"], check=True)
@@ -166,6 +166,8 @@ def all_steps(setup, changed):
     steps.append(("loans", f"python3 tests/loans.py {compiler}", {}))
     steps.append(("polonius", f"python3 tests/polonius.py {compiler}", {}))
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
+    # What small programs do not show: a change made tokio four times as dear, and nothing before the landing said so.
+    steps.append(("real-cost", f"python3 tools/realcost.py {compiler}", {}))
     steps.append(("many-crates", f"python3 tests/many_crates.py {compiler}", {}))
     steps.append(("makers", f"python3 tests/makers.py {compiler}", {}))
     steps.append(("std-images", f"python3 tests/std_images.py {compiler} killed_alone damaged_below library_stands_on_gone no_room", {}))
