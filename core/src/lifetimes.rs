@@ -2108,39 +2108,26 @@ impl Fx<'_> {
             })
             .collect()
     }
-    /// What the traits of the type parameters say of how long these live: for ever, or not known, so as long as
-    /// anything.
+    /// What the traits of the type parameters, and of types like `[T; N]`, say of how long these live: for ever, or not
+    /// known, so as long as anything.
     fn by_traits(&mut self, fun: &Func, types: &mut Vec<(Ty, u32)>) {
         let g = self.g;
-        let param = |t: Ty| {
-            if t < LOCAL && mods(t) == 0 {
-                if let Tk::Param(i) = g.tys[t as usize] {
-                    Some(i)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        };
-        let mut l: Vec<(u32, u32)> = g
-            .bounds
-            .slice(fun.b0 as usize, fun.nb as usize)
-            .iter()
-            .filter(|b| b.tr & BIND == 0)
-            .filter_map(|b| Some((param(g.trargs(b.tr, &b.args)[0])?, b.tr)))
-            .collect();
-        if let (Some(tr), true) = (fun.of_trait(), fun.self_ty != NONE) {
-            if let Some(i) = param(fun.self_ty) {
-                l.push((i, tr));
+        let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
+        for b in bounds.iter().filter(|b| b.tr & BIND == 0) {
+            self.lives_by(g.trargs(b.tr, &b.args)[0], b.tr, types);
+        }
+        // For another type than a parameter an impl has to prove what its trait asks.
+        if let Some(tr) = fun.of_trait().filter(|_| fun.self_ty < LOCAL && mods(fun.self_ty) == 0) {
+            if matches!(g.tys[fun.self_ty as usize], Tk::Param(_)) {
+                self.lives_by(fun.self_ty, tr, types);
             }
         }
-        for (i, tr) in l {
-            match self.trait_lives(tr, 0) {
-                0 => {}
-                1 => types.push((t::PARAM0 + i, STATIC)),
-                _ => types.push((t::PARAM0 + i, UNKNOWN)),
-            }
+    }
+    fn lives_by(&mut self, t: Ty, tr: u32, types: &mut Vec<(Ty, u32)>) {
+        match self.trait_lives(tr, 0) {
+            0 => {}
+            1 => self.params_live(t, STATIC, types),
+            _ => self.params_live(t, UNKNOWN, types),
         }
     }
     /// `'a: 'b + 'c` and `T: .. + 'a` in the lists of parameters and the `where`s at `heads`, and of the `impl Trait`
@@ -2538,17 +2525,7 @@ impl Fx<'_> {
         // `<T as Tr<'a>>::Of` may be known here, as `&'a T`: what that says holds, though which lifetimes it has is not
         // known.
         if o.open && t & LOCAL == 0 && matches!(self.g.tys[(t & BASE) as usize], Tk::Proj(..)) {
-            // Outside of bodies it would be left as it stands.
-            let (inbody, waiting) = (std::mem::replace(&mut self.inbody, true), self.pending.len());
-            // Mostly its bound is one of another fn, and cannot be proved here: that is no error, which would cost much
-            // to throw and to catch.
-            let missed = std::mem::replace(&mut self.missed, 1);
-            let u = guard(|| self.nz(t))
-                .ok()
-                .filter(|_| self.missed == 1)
-                .map_or(t, |u| self.norm(u, false));
-            (self.inbody, self.missed) = (inbody, missed);
-            self.pending.truncate(waiting);
+            let u = self.known_here(t);
             if u != t && u & LOCAL == 0 && !self.opened(u).open {
                 let (mut l, mut tys) = (vec![], vec![]);
                 self.unknown(u, &mut l, &mut tys);
@@ -2586,6 +2563,8 @@ impl Fx<'_> {
                 out.push((*x, STATIC | PERHAPS));
             }
         }
+        // The text says `T::Elem`, which a bound says is `L` or `Vec<L>`: then it is `L` that lives so long.
+        let mut named: Vec<(Ty, u32)> = vec![];
         let mut all = |l: &[u32], y: u32| {
             for x in l {
                 match slot(*x) {
@@ -2607,6 +2586,9 @@ impl Fx<'_> {
         if mods(t) != 0 {
             if let ([y], true) = (own, !matches!(own, [BOUND])) {
                 all(parts[0], *y);
+                if parts[0].iter().any(|x| matches!(slot(*x), Slot::Proj(_))) {
+                    self.params_live(o.parts[0], *y, types);
+                }
             }
             return;
         }
@@ -2633,8 +2615,14 @@ impl Fx<'_> {
         }
         for (i, y) in &f.types {
             if let Some(y) = to(*y) {
-                match parts.get(i.wrapping_sub(t::PARAM0) as usize) {
-                    Some(x) => all(x, y),
+                let i = i.wrapping_sub(t::PARAM0) as usize;
+                match parts.get(i) {
+                    Some(x) => {
+                        all(x, y);
+                        if x.iter().any(|x| matches!(slot(*x), Slot::Proj(_))) {
+                            named.push((o.parts[i], y));
+                        }
+                    }
                     None => {
                         // An associated type of the arguments: which lifetimes it has is not known.
                         all(&[PROJ | tys.len() as u32], y);
@@ -2645,6 +2633,58 @@ impl Fx<'_> {
                     }
                 }
             }
+        }
+        for (t, y) in named {
+            self.params_live(t, y, types);
+        }
+    }
+    /// What the bounds of this fn say that the associated type `t` is, or `t`.
+    fn known_here(&mut self, t: Ty) -> Ty {
+        // Outside of bodies it would be left as it stands.
+        let (inbody, waiting) = (std::mem::replace(&mut self.inbody, true), self.pending.len());
+        // Mostly its bound is one of another fn, and cannot be proved here: that is no error, which would cost much
+        // to throw and to catch.
+        let missed = std::mem::replace(&mut self.missed, 1);
+        let u = guard(|| self.nz(t))
+            .ok()
+            .filter(|_| self.missed == 1)
+            .map_or(t, |u| self.norm(u, false));
+        (self.inbody, self.missed) = (inbody, missed);
+        self.pending.truncate(waiting);
+        u
+    }
+    /// `t` lives for `y`, and so do the parameters it is made of.
+    fn params_live(&mut self, t: Ty, y: u32, types: &mut Vec<(Ty, u32)>) {
+        if t == NONE || t & LOCAL != 0 {
+            return;
+        }
+        if mods(t) == 0 {
+            match self.g.tys[t as usize] {
+                Tk::Param(_) => return types.push((t, y)),
+                // What an `impl Trait` captures may live shorter than it.
+                Tk::Proj(it, _) if self.g.opaque(it) => return,
+                Tk::Proj(it, a) => {
+                    // The bounds of the fn are not in `env` when only its signature is read.
+                    let bounds = self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize);
+                    let told = bounds
+                        .iter()
+                        .filter(|b| b.tr == BIND | it && b.args & LOCAL == 0)
+                        .map(|b| self.pair(b.args))
+                        .find(|b| b.0 == a);
+                    let u = match told {
+                        Some(b) => b.1,
+                        None => self.known_here(t),
+                    };
+                    if u != t {
+                        self.params_live(u, y, types);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        for t in self.opened(t).parts {
+            self.params_live(t, y, types);
         }
     }
     /// How many lifetimes the type has, also in what is noted in `Record::items`.

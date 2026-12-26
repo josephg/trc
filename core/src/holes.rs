@@ -211,6 +211,10 @@ impl<'g> Collect<'g> {
         {
             return Foreign::Later;
         }
+        // Once its derives have run, an item cannot wait as a whole: they would run again.
+        if am.is_none() && !ds.run.is_empty() && !g.mac.no_items() && self.must_wait(start) {
+            return Foreign::Later;
+        }
         let mut item = vec![];
         for (j, (i, q, m)) in ds.run.iter().enumerate() {
             // The attributes but for the derives up to this one.
