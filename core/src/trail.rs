@@ -1318,7 +1318,7 @@ impl Fx<'_> {
     pub(super) fn tl_twice(&mut self, amp: u32, ty: Ty, ext: Option<bool>) {
         let n = self.tl.here();
         self.tl.point(n, amp, ty);
-        if self.tl.passes(n) {
+        if self.tl.passes(n) && !self.lasting(amp + 1, false) {
             if ext.unwrap_or_else(|| self.tl_extended(amp)) {
                 self.tl.lasts(n)
             } else {

@@ -754,7 +754,7 @@ impl Maker<'_, '_> {
     }
     /// The slots of `t` that nothing needs while a value of it is in use: an `impl Tr + 'a` is known to live for `'a`,
     /// so of the types that it is given only those count that are known to outlive that.
-    pub(super) fn dormant(&mut self, t: Ty) -> Vec<std::ops::Range<usize>> {
+    pub(super) fn dormant(&mut self, sig: Option<&Sig>, t: Ty) -> Vec<std::ops::Range<usize>> {
         let mut l = vec![];
         self.opaques_in(t, &mut 0, &mut l);
         let mut out = vec![];
@@ -763,7 +763,27 @@ impl Maker<'_, '_> {
                 self.dormant_args(it, at, t, &mut out);
             }
         }
+        if let Some(sig) = sig.filter(|c| !c.lasting.is_empty()) {
+            self.lasting_items(sig, t, &mut 0, &mut out);
+        }
         out
+    }
+    /// The items in `t`, which begins at slot `at`, that `for<'a> T::Of<'a>: 'static` is said of: their lifetimes are
+    /// those of no borrow.
+    fn lasting_items(&self, sig: &Sig, t: Ty, at: &mut usize, out: &mut Vec<std::ops::Range<usize>>) {
+        if t == NONE {
+            return;
+        }
+        let for_all =
+            |x: &(Ty, Vec<u32>, u32)| x.0 == t && x.2 == STATIC && x.1.iter().all(|l| *l > BOUND && *l != UNKNOWN);
+        if sig.lasting.iter().any(for_all) {
+            out.push(*at..*at + self.slots(t) as usize);
+        }
+        let o = self.g.opened(t);
+        *at += o.n as usize;
+        for t in o.parts {
+            self.lasting_items(sig, t, at, out);
+        }
     }
     /// The same of the `impl Trait` numbered `it`, which begins at slot `at` of `t`.
     fn dormant_args(&mut self, it: u32, at: usize, t: Ty, out: &mut Vec<std::ops::Range<usize>>) {

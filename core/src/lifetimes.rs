@@ -2207,6 +2207,19 @@ impl Fx<'_> {
                         }
                     }
                 }
+                // `impl Into<Self>` names all that the type of the impl has.
+                t if t == kw(s::SELFTY) && q >= own => {
+                    let im = self.slo.rec.as_ref().unwrap().item;
+                    let me = im.and_then(|im| self.own_header(im));
+                    for x in me.iter().flat_map(|p| &p.l) {
+                        if matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND) {
+                            h.may.push(*x);
+                            if deep > 0 {
+                                h.items.push(*x);
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -2542,7 +2555,12 @@ impl Fx<'_> {
                         let item = |t: Ty| mods(t) == 0 && matches!(g.tys[(t & BASE) as usize], Tk::Proj(..));
                         if let Some(Ok(t)) = who.filter(|w| !lifes.is_empty() && w.is_ok_and(item)) {
                             // Which says nothing of `'b` in `T::Item<'b>: 'a`.
-                            self.slo.rec.as_mut().unwrap().lasting.push((t, lifes.clone(), to));
+                            // Of `<T::Item<'b> as Id>::Same` it is said of what that is. Where there are more lifetimes,
+                            // their order may be another there.
+                            let is = guard(|| self.nz(t)).unwrap_or(t);
+                            let same = lifes.len() == 1 && item(is) && self.life_slots(is) == 1;
+                            let of = if same { is } else { t };
+                            self.slo.rec.as_mut().unwrap().lasting.push((of, lifes.clone(), to));
                         } else if let (Some(Ok(t)), 0) = (who, fors) {
                             out.extend(lifes.iter().filter(|x| **x != STATIC && **x < BOUND).map(|x| (*x, to)));
                             self.held_by(t, &mut |t| types.push((t, to)));

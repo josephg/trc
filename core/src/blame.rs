@@ -807,7 +807,7 @@ impl Maker<'_, '_> {
             log.vars
                 .push(Var { mention: NONE, last_use: 0, declared: if param { 0 } else { at } });
         }
-        let dormant = self.dormant(ty);
+        let dormant = self.dormant(s.sig.as_deref(), ty);
         for (i, r) in x.l.iter().enumerate() {
             let Some(r) = log.regions.get_mut(*r as usize) else {
                 continue;
