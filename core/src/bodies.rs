@@ -204,7 +204,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         for f in b.first_fn..b.end_fn {
             if self.g.fns[f as usize].body != 0 && !self.definers.contains(&f) {
                 if alone {
-                    w.fx = Fx::new(self.g);
+                    w.fx.anew();
                 }
                 self.body(w, f, i as u32);
             }

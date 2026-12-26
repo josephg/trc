@@ -121,7 +121,7 @@ impl<C: Gen> Worker<C> {
         let g = self.g;
         let ins = g.inst_at(i);
         if g.body_order == crate::bodies::Order::Alone {
-            self.fx = None;
+            self.fx.iter_mut().for_each(Fx::anew);
         }
         g.whose(i as u32);
         if g.lines {

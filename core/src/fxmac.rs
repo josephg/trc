@@ -2,7 +2,8 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    /// Begins anew after an error, when the state is not to be trusted. Only the token space goes on.
+    /// Begins anew after an error, when the state is not to be trusted, and with `-Z body-order=alone`. Only the token
+    /// space goes on.
     pub fn anew(&mut self) {
         let mut x = Fx::new(self.g);
         std::mem::swap(&mut x.x, &mut self.x);

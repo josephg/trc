@@ -919,8 +919,11 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = KEPT
         .with(|k| k[body as usize].borrow_mut().pop())
-        .filter(|f| std::ptr::eq(f.g, g) && g.body_order != crate::bodies::Order::Alone)
+        .filter(|f| std::ptr::eq(f.g, g))
         .unwrap_or_else(|| Box::new(Fx::new(g)));
+    if g.body_order == crate::bodies::Order::Alone {
+        fx.anew();
+    }
     let r = f(&mut fx);
     KEPT.with(|k| k[body as usize].borrow_mut().push(fx));
     r
@@ -1705,7 +1708,7 @@ impl<'g> Fx<'g> {
         self.block_start = 0;
         self.last_call = 0;
         self.last_side = 0;
-        self.dead = false;
+        (self.dead, self.ghost) = (false, false);
         self.div = false;
         self.nostruct = false;
         self.inner = false;
@@ -1723,6 +1726,7 @@ impl<'g> Fx<'g> {
         self.kctx = false;
         self.tagc = NOTAG;
         self.bind_base = 0;
+        self.ub = self.g.ub;
         if self.g.watched {
             self.at_rest();
         }
