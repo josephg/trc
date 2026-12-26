@@ -3064,6 +3064,7 @@ impl<'g> X<'g> {
     /// Nothing needs the expansions that were made since `next_place` was `at`. In another piece they stay.
     pub fn forget_since(&mut self, at: (u32, u32)) {
         if self.end == at.0 {
+            crate::pm::forget_editions(at.1, self.pos);
             self.pos = at.1;
         }
     }

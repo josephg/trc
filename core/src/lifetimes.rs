@@ -657,6 +657,13 @@ impl Fx<'_> {
     pub(super) fn opaque_lives(&self, it: u32) -> bool {
         self.opaque_bounds(it) != 0
     }
+    /// Is one of its traits only for types that live for ever, as `Any` is?
+    pub(super) fn opaque_for_ever(&mut self, it: u32) -> bool {
+        let g = self.g;
+        let x = &g.atys[it as usize];
+        let mut bounds = g.bounds.slice(x.b0 as usize, x.nb as usize).iter();
+        bounds.any(|b| b.tr & BIND == 0 && self.trait_lives(b.tr, 0) == 1)
+    }
     /// How many lifetimes it says that of.
     pub(super) fn opaque_bounds(&self, it: u32) -> usize {
         let start = self.g.atys[it as usize].tok;

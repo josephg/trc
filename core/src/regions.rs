@@ -2818,6 +2818,9 @@ impl Maker<'_, '_> {
     /// it lives.
     fn not_told(&mut self, ty: Ty, l: &[u32], lifes: &mut Vec<u32>, types: &mut Vec<Ty>) {
         if let (0, Tk::Proj(it, _)) = (mods(ty), self.g.tys[(ty & BASE) as usize]) {
+            if self.g.is_hidden(it) && self.fx.opaque_for_ever(it) {
+                return;
+            }
             if self.g.is_hidden(it) && self.fx.opaque_lives(it) {
                 return lifes.extend(l.first());
             }
@@ -2871,7 +2874,7 @@ impl Maker<'_, '_> {
             return l.push(c.clone());
         }
         if let (0, Tk::Proj(it, _)) = (mods(t), self.g.tys[(t & BASE) as usize]) {
-            if self.g.is_hidden(it) && self.fx.opaque_lives(it) {
+            if self.g.is_hidden(it) && (self.fx.opaque_lives(it) || self.fx.opaque_for_ever(it)) {
                 return;
             }
         }

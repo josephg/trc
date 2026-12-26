@@ -340,6 +340,26 @@ pub fn note_edition(g: &G, m: &Macro, s: u32, e: u32, call: u32) {
     l.insert(s, (e, y, side(g, call, 0, &[], &[], 0)));
     ANY_EDITION.store(true, Relaxed);
 }
+/// The tokens from `s` to `e` are gone, others come there.
+#[inline]
+pub fn forget_editions(s: u32, e: u32) {
+    if any_edition() {
+        forget_noted(s, e);
+    }
+}
+#[cold]
+#[inline(never)]
+fn forget_noted(s: u32, e: u32) {
+    let mut l = EDITIONS.write().unwrap_or_else(|e| e.into_inner());
+    // One that ends behind `s` keeps what is before it.
+    if let Some((_, x)) = l.range_mut(..s).next_back() {
+        x.0 = x.0.min(s);
+    }
+    let old: Vec<u32> = l.range(s..e).map(|x| *x.0).collect();
+    for x in old {
+        l.remove(&x);
+    }
+}
 #[inline]
 pub fn any_edition() -> bool {
     ANY_EDITION.load(Relaxed)
