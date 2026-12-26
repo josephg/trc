@@ -456,7 +456,10 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
         (fx.wide, fx.thunk) = (false, false);
         match k {
             Ok(k) => k as usize,
-            Err(e) => std::panic::resume_unwind(Box::new(e)),
+            Err(e) => {
+                fx.anew();
+                std::panic::resume_unwind(Box::new(e))
+            }
         }
     }) as *const ir::Kept
 }
@@ -484,6 +487,7 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
                             return k;
                         }
                         Err(e) => {
+                            fx.anew();
                             slot.store(2, Release);
                             std::panic::resume_unwind(Box::new(e));
                         }
@@ -528,7 +532,10 @@ impl G {
             fx.wide = false;
             match k {
                 Ok(k) => k as usize,
-                Err(e) => std::panic::resume_unwind(Box::new(e)),
+                Err(e) => {
+                    fx.anew();
+                    std::panic::resume_unwind(Box::new(e))
+                }
             }
         });
         let c = now().unwrap();
@@ -564,7 +571,10 @@ impl G {
                     })
                 }) {
                     Ok(k) => k as usize,
-                    Err(e) => std::panic::resume_unwind(Box::new(e)),
+                    Err(e) => {
+                        fx.anew();
+                        std::panic::resume_unwind(Box::new(e))
+                    }
                 }
             });
         }
