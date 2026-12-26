@@ -13,6 +13,8 @@ pub struct Derived {
     pub label: Option<String>,
     /// What is said of the same place too.
     pub beside: Vec<String>,
+    /// Other places.
+    pub places: Vec<crate::fail::Labelled>,
     /// What follows below it.
     pub remark: Option<Remark>,
     /// And below that.
@@ -31,6 +33,16 @@ pub fn derived(g: &G, msg: &str, tok: u32) -> Derived {
     if let Some((of, wanted)) = msg.split_once("` doesn't implement `") {
         return unsatisfied(g, &format!("{}: {}", of.trim_start_matches('`'), wanted.trim_end_matches('`')));
     }
+    if msg.starts_with("use of undeclared label `") {
+        return crate::similar_macros::label(g, tok).unwrap_or_default();
+    }
+    if msg.starts_with("cannot find ") && tok < crate::X0 {
+        let mut found = guard(|| crate::similar::proposals(g, msg, tok)).unwrap_or_default();
+        if msg.starts_with("cannot find type `") && g.tok(tok + 1) == k::PATH {
+            found.label = msg.split('`').nth(1).map(|name| format!("use of undeclared type `{name}`"));
+        }
+        return found;
+    }
     let names: Vec<&str> = msg.split('`').skip(1).step_by(2).collect();
     let label = if msg.starts_with("no method named `") && msg.ends_with("` in the current scope") {
         names.get(1).and_then(|of| no_method(g, names[0], of))
@@ -44,8 +56,6 @@ pub fn derived(g: &G, msg: &str, tok: u32) -> Derived {
         Some(format!("multiple `{}` found", g.tok_text(g.tok(tok))))
     } else if msg == "generic parameters may not be used in const operations" {
         Some(format!("cannot perform const operation using `{}`", g.tok_text(g.tok(tok))))
-    } else if msg.starts_with("cannot find type `") && g.tok(tok + 1) == k::PATH {
-        Some(format!("use of undeclared type `{}`", names[0]))
     } else if msg.starts_with("the name `") && msg.ends_with("` is defined multiple times") && in_use(g, tok) {
         Some(format!("`{}` reimported here", names[0]))
     } else {

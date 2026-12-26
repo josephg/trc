@@ -32,6 +32,10 @@ static FIRST: Mutex<Option<Told>> = Mutex::new(None);
 pub struct Lenient {
     /// See importable.rs: each go has numbers of its own for what there is.
     pub importable: std::sync::OnceLock<Vec<Vec<crate::importable::Place>>>,
+    /// The tokens that were in the place of replaced ones.
+    gone: Mutex<std::collections::HashMap<u32, u32>>,
+    /// See similar.rs.
+    pub names_of_modules: std::sync::OnceLock<crate::similar::Names>,
     /// Is this such a go at all?
     pub on: bool,
     /// The type that stands for wrong ones, which only such a go has: to any other it would hide an error.
@@ -108,6 +112,15 @@ impl Rounds {
 /// Errors that say of an impl that it cannot be.
 const OF_HEADS: [&str; 11] =
     ["E0117", "E0119", "E0120", "E0184", "E0199", "E0200", "E0204", "E0206", "E0210", "E0322", "E0751"];
+
+/// Does `e` say that a name is not found, or means something else than what is needed?
+pub fn is_of_name(e: &CompileError) -> bool {
+    let codes = [
+        "E0405", "E0411", "E0412", "E0422", "E0423", "E0424", "E0425", "E0432", "E0433", "E0531", "E0532", "E0573",
+        "E0574", "E0576",
+    ];
+    codes.iter().any(|code| e.has_code(code))
+}
 
 impl Lenient {
     pub fn new(on: bool) -> Lenient {
@@ -594,6 +607,15 @@ impl G {
             self.lose(c.name);
         }
     }
+    /// Alias `i` names no type.
+    #[cold]
+    pub fn lose_alias(&self, i: usize) {
+        let x = self.aliases.at(i);
+        (x.ty, x.state) = (self.wrong_type(), 2);
+        if let Some(keyword) = (0..x.tok).rev().find(|q| self.tok(*q) == kw(s::TYPE)) {
+            self.lose(self.tok(keyword + 1) >> 6);
+        }
+    }
     /// Nor can fn `f`: it has no parameters then, and its body is not looked at.
     #[cold]
     pub fn lose_fn(&self, f: usize) {
@@ -636,12 +658,19 @@ impl G {
         let around = own.iter().any(|f| f.nig != 0 && (q..to).contains(&f.sig));
         around || self.tok(q + 2) == k::LT || (q..to).any(|q| self.tok(q) == kw(s::IMPL))
     }
+    /// The token at `q`, also if it is replaced now.
+    #[cold]
+    pub fn original(&self, q: u32) -> u32 {
+        self.lenient.gone.lock().unwrap().get(&q).copied().unwrap_or(self.tok(q))
+    }
     /// Replaces the tokens `from..to`.
     #[cold]
     pub fn put_away(&self, from: u32, to: u32) {
         assert!(self.lenient.on, "a declaration is changed outside of a lenient go");
+        let mut gone = self.lenient.gone.lock().unwrap();
         for q in from..to {
             // SAFETY: a lenient go reads declarations with one thread, and nobody holds a reference to a token.
+            gone.entry(q).or_insert(self.tok(q));
             unsafe { *(self.toks as *mut u32).add(q as usize) = odd::wrong(to - q) };
         }
     }
@@ -820,11 +849,7 @@ impl G {
         if e.msg.starts_with("cannot find attribute") && self.lenient.derives.load(Relaxed) {
             return true;
         }
-        let of_names = [
-            "E0405", "E0411", "E0412", "E0422", "E0423", "E0424", "E0425", "E0432", "E0433", "E0531", "E0532", "E0573",
-            "E0574", "E0576",
-        ];
-        if self.lenient.names.load(Relaxed) && of_names.iter().any(|code| e.has_code(code)) {
+        if self.lenient.names.load(Relaxed) && is_of_name(e) {
             return true;
         }
         let lost = self.lenient.lost.lock().unwrap();
@@ -846,7 +871,7 @@ impl G {
             return true;
         }
         // What names something lost is told only if that is a wrong name, too.
-        if e.tok != 0 && !of_names.iter().any(|code| e.has_code(code)) && self.names_lost(e.tok, e.tok + 1) {
+        if e.tok != 0 && !is_of_name(e) && self.names_lost(e.tok, e.tok + 1) {
             return true;
         }
         if e.msg.starts_with("at least one trait must be") {

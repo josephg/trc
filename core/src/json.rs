@@ -70,8 +70,8 @@ const NOTICE: &str = " (notice the ";
 /// The help that the label of the error is, if it is one.
 fn help_in_label(error: &Part) -> Option<String> {
     let section = error.sections.first()?;
-    let mark = section.marks.iter().find(|mark| mark.primary)?;
-    let (text, new) = short_help(&mark.label)?;
+    let mut marks = section.marks.iter().filter(|mark| mark.primary);
+    let (mark, (text, new)) = marks.find_map(|mark| Some((mark, short_help(&mark.label)?)))?;
     let applicability = if new.is_empty() || text.starts_with("if this is intentional") {
         "MachineApplicable"
     } else {

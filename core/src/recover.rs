@@ -442,6 +442,11 @@ impl Left<'_> {
         if e.msg.starts_with("right curly brace `}` before `else`") {
             return true;
         }
+        let said = |word: &str| self.open.iter().any(|name| g.name(name >> 6) == word);
+        // What a name means depends on no type; only the variable itself may be gone.
+        if crate::lenient::is_of_name(e) {
+            return words(&e.msg).into_iter().any(said);
+        }
         let label = e.more.as_ref().map_or("", |more| &more.label);
         let syntax = e.msg.starts_with("expected ") && e.code().is_none();
         let unknown = |text: &str| text.contains("found `_`") || text.contains("expected `_`") || text.contains("& _`");
@@ -454,7 +459,6 @@ impl Left<'_> {
         if syntax || names_never(&e.msg) || names_never(label) || e.msg.contains("`~`") {
             return true;
         }
-        let said = |word: &str| self.open.iter().any(|name| g.name(name >> 6) == word);
         if words(&e.msg).into_iter().any(said) {
             return true;
         }

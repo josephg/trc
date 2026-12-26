@@ -21981,8 +21981,13 @@ impl<'g> Fx<'g> {
         if self.t() != k::SEMI {
             fail(self.p, "expected `;`");
         }
-        // Each parameter must occur.
-        for i in 0..al.np {
+        // Each parameter must occur, unless the type is not known.
+        let used = if self.g.lenient.on && ty == self.g.wrong_type() {
+            al.np
+        } else {
+            0
+        };
+        for i in used..al.np {
             let l: Vec<Ty> = (0..al.np).map(|j| t::PARAM0 + if j == i { al.np } else { j }).collect();
             if self.psc[i as usize].2 == 0 && self.g.subst(ty, &l) == ty {
                 let mut at = al.gt & !GC;
@@ -22102,11 +22107,20 @@ impl<'g> Fx<'g> {
             if g.aliases[a].state == 2 {
                 continue;
             }
-            self.reset();
-            (self.missed, self.bad) = (1, 0);
-            (self.p, self.module) = (g.aliases[a].tok, g.aliases[a].module);
             crate::ceval::ran();
-            let Err(e) = guard(|| self.alias_ty(a)) else { continue };
+            let read = |fx: &mut Self| {
+                fx.reset();
+                (fx.missed, fx.bad) = (1, 0);
+                (fx.p, fx.module) = (g.aliases[a].tok, g.aliases[a].module);
+                fx.alias_ty(a)
+            };
+            if g.lenient.on {
+                if self.reading(read).is_none() {
+                    g.lose_alias(a);
+                }
+                continue;
+            }
+            let Err(e) = guard(|| read(self)) else { continue };
             if g.old.making
                 || g.aliases[a].state != 1
                 || !(crate::ceval::ran()
