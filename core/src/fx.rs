@@ -232,13 +232,15 @@ impl std::ops::DerefMut for Lts {
         self.0.get_mut()
     }
 }
-/// A bound not decided yet. `watch`: the inference variable to wait for.
+/// A bound not decided yet. `watch`: the inference variable to wait for. `tried`: `Fx::openness` of its arguments when
+/// it was last tried in vain, or 0.
 #[derive(Clone, Copy)]
 struct Ob {
     tr: u32,
     args: Ty,
     watch: u32,
     tk: u32,
+    tried: u64,
 }
 /// Outcome of `select`: nothing, where-clause `env[i]`, impl with its arguments at `ltl[gv..]`, or not known yet.
 #[derive(Clone, Copy)]
@@ -3833,7 +3835,7 @@ impl<'g> Fx<'g> {
             self.used = true;
             let args = self.tuple(&[a, v]);
             let watch = self.open_var(a);
-            self.pending.push(Ob { tr: BIND | it, args, watch, tk });
+            self.pending.push(Ob { tr: BIND | it, args, watch, tk, tried: 0 });
         }
         v
     }
@@ -6495,7 +6497,7 @@ impl<'g> Fx<'g> {
                         }
                         let watch = self.open_var(a);
                         self.used = true;
-                        self.pending.push(Ob { tr: b.tr, args: a, watch, tk });
+                        self.pending.push(Ob { tr: b.tr, args: a, watch, tk, tried: 0 });
                     } else {
                         self.oblige(b.tr, a, tk);
                     }
@@ -6574,7 +6576,7 @@ impl<'g> Fx<'g> {
         if !self.plainly(tr, args) && !self.prove(tr, args, tk) {
             self.used = true;
             let watch = self.open_var(args);
-            self.pending.push(Ob { tr, args, watch, tk });
+            self.pending.push(Ob { tr, args, watch, tk, tried: 0 });
         }
     }
     /// The first unsolved variable in a type.
@@ -6644,9 +6646,7 @@ impl<'g> Fx<'g> {
         while i < self.pending.len() {
             self.polls = true;
             let o = self.pending[i];
-            if !all && o.watch != NONE && !matches!(self.lt[o.watch as usize], Lt::Link(_))
-                || !self.prove(o.tr, o.args, o.tk)
-            {
+            if !all && o.watch != NONE && !matches!(self.lt[o.watch as usize], Lt::Link(_)) || !self.try_again(i) {
                 i += 1;
                 continue;
             }
@@ -6654,6 +6654,78 @@ impl<'g> Fx<'g> {
             i = 0;
         }
         self.polls = false;
+    }
+    /// `prove` for the waiting bound `i`, unless its types are as open as when that was last in vain. A long fn may
+    /// have a thousand bounds that wait for its end, and each call in it asks for all of them.
+    fn try_again(&mut self, i: usize) -> bool {
+        let o = self.pending[i];
+        let open = self.openness(o.args);
+        if open != 0 && open == o.tried {
+            if self.g.watched {
+                self.check_vain(o);
+            }
+            return false;
+        }
+        if self.prove(o.tr, o.args, o.tk) {
+            return true;
+        }
+        // The attempt may have told something of its own types.
+        self.pending[i].tried = self.openness(o.args);
+        false
+    }
+    /// With DERUST_STRICT: does `o`, which is not tried again, really tell nothing?
+    #[cold]
+    #[inline(never)]
+    fn check_vain(&mut self, o: Ob) {
+        let waiting = self.pending.len();
+        let note = self.note_links();
+        let proved = self.prove(o.tr, o.args, o.tk);
+        let told = self.end_note(&note);
+        assert!(
+            !proved && !told && self.pending.len() == waiting,
+            "a waiting bound was not tried although it tells something"
+        );
+    }
+    /// A number for the variables in `t` that are still open: another one once any of them is known better.
+    /// 0 if there are none, or if `t` has closures or opaque types, of which more may become known elsewhere.
+    fn openness(&self, t: Ty) -> u64 {
+        let open = self.open_after(t, 1);
+        if open == 1 {
+            0
+        } else {
+            open
+        }
+    }
+    /// `h` with the open variables in `t`; 0 stays 0.
+    fn open_after(&self, t: Ty, h: u64) -> u64 {
+        let mut t = self.sh(t);
+        while mods(t) != 0 {
+            t = self.deref_ty(t).1;
+        }
+        if h == 0 || t == NONE {
+            return h;
+        }
+        if t & LOCAL == 0 {
+            return if self.g.hasc(t) || self.g.hasj(t) { 0 } else { h };
+        }
+        let with = |v: u32| crate::util::mix(h ^ 0x9E37_79B9_7F4A_7C15, v as u64 + 1) | 1;
+        match self.lk(t) {
+            Lt::Var => with(t),
+            // A number may be asked for as such before it is known which.
+            Lt::IntVar => with(t ^ 1 << 30),
+            Lt::FloatVar => with(t ^ 1 << 29),
+            Lt::Array(e, n) => {
+                let h = self.open_after(e, h);
+                if h != 0 && n >= LEN {
+                    crate::util::mix(h ^ 0x243f_6a88_85a3_08d3, n as u64) | 1
+                } else {
+                    h
+                }
+            }
+            Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e, _) | Lt::Ptr(e) | Lt::Dyn(_, e, _) => self.open_after(e, h),
+            Lt::Tuple(s, n) | Lt::App(_, s, n) => (s..s + n).fold(h, |h, i| self.open_after(self.ltl[i as usize], h)),
+            Lt::Opq(..) | Lt::Link(_) => 0,
+        }
     }
     /// The head of type `t` is needed but unknown: can bounds tell?
     #[inline]
