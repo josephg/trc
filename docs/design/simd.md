@@ -23,7 +23,7 @@ The first try, core with core_arch in it and our compiler as it was, stopped at 
 ## Types
 `#[repr(simd)] struct V([T; N])`, one field, an array of numbers or pointers; E0075, E0076, E0077 as rustc. Size: that of the array, rounded up to a power of two. Alignment: the size.
 **A vector is an aggregate**: it lives in memory, and travels between our fns by address, as every struct of more than 16 bytes; rustc's own ABI passes vectors by reference too. So nothing in the
-type checker, in moves, in drops, in layouts of others, or in the three backends changes. What it costs: a load and a store around each operation. Registers for them can come with the pass that splits structs (HANDOVER, optimiser, item 3).
+type checker, in moves, in drops, in layouts of others, or in the three backends changes. What it costs: a load and a store around each operation. Registers for them can come with the pass that splits structs.
 For `extern "C"`: arm64 v0 to v7, x86-64 xmm; no crate we have does it. By value an error, "unsupported", until one does.
 
 ## Operations
