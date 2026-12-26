@@ -162,7 +162,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     }
 
     let mut lib: &mut [u8] = &mut [];
-    if o.lib && (job.trusted() || !(o.rlib.is_empty() && o.rmeta.is_empty())) {
+    if makes_image(&job) {
         lib = told(g, guard(|| library::<C>(g, &job, threads)))?;
         clock.mark("image");
         // Upstream has checked its bodies, and what cannot be compiled is told where it is used. `PRE=1` checks them.
@@ -191,6 +191,12 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     } else {
         threads
     };
+    // The bodies say whether all begins again; the instances may be a hundred times as much as they.
+    all_there()?;
+    if lint::late(g) {
+        subt("levels of lints in bodies: again");
+        return Err(Stop::Again);
+    }
     bodies.instances(&first, most, &size);
     if *g.strict && !bodies.only_check && errs.none() {
         errs.list().extend(mention::walk(g, o.lib || o.cdylib));
@@ -276,13 +282,19 @@ impl Size {
     }
 }
 
+fn makes_image(job: &Job) -> bool {
+    job.o.lib && (job.trusted() || !(job.o.rlib.is_empty() && job.o.rmeta.is_empty()))
+}
+
 /// Is all there that was asked for so far? Else this go is in vain, also if it has found errors: they may be for want
 /// of that.
 fn all_there() -> Result<(), Stop> {
     if lacking() {
+        subt("lacks a crate: again");
         return Err(Stop::More);
     }
     if DROPS.load(Relaxed) || !load::WANTED.lock().unwrap().is_empty() {
+        subt("lacks a file or drops: again");
         return Err(Stop::Again);
     }
     Ok(())
@@ -784,6 +796,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>, threads: usize
     // Files that macros name may have added some.
     *g.nsym.get_mut() = g.syms.count();
     *g.files.known.get_mut() = job.assets.clone();
+    *g.files.kept.get_mut() = makes_image(job);
     g.assets();
     if !o.rlib.is_empty() {
         link::check_static_libs(g);
