@@ -93,7 +93,7 @@ impl Maker<'_, '_> {
     /// The error of the body called `name`, if there is one.
     fn verdict(&mut self, name: u32) -> Option<Error> {
         let straight = self.straight();
-        let vain = self.g.lint.may_want(crate::lint::l::unused_mut) && self.has_mut();
+        let vain = self.g.lint.may_want(crate::lint::l::unused_mut) && self.maybe_vain_mut();
         if !straight || vain || self.g.bck >= SHOW {
             self.read();
         }
@@ -405,11 +405,45 @@ impl Maker<'_, '_> {
             out.push(Error { tk: x.tk, msg, of: if x.what == Do::Mut && why == root { root } else { NONE } });
         }
     }
-    /// Is any variable bound with `mut`?
-    fn has_mut(&self) -> bool {
-        self.nodes
-            .iter()
-            .any(|x| matches!(x.el, El::Var(tk) if self.g.tok(tk - 1) == kw(s::MUT)))
+    /// Is any variable bound with `mut` for which the events alone do not tell that it has to be? They do for nearly
+    /// all: the statements are only read for the others.
+    fn maybe_vain_mut(&self) -> bool {
+        const OPEN: u8 = 1;
+        const GIVEN: u8 = 2;
+        let mut how = vec![0; self.nodes.len()];
+        let mut left = 0;
+        for (i, x) in self.nodes.iter().enumerate() {
+            if matches!(x.el, El::Var(tk) if self.g.tok(tk - 1) == kw(s::MUT)) {
+                how[i] = OPEN;
+                left += 1;
+            }
+        }
+        for e in &self.fx.tl.l {
+            if left == 0 {
+                return false;
+            }
+            let changed = match e.k {
+                // Any value but the one it begins with is a change.
+                K::Let | K::Param | K::Bind => {
+                    how[e.node as usize] |= GIVEN;
+                    None
+                }
+                K::Mut | K::Change => self.changed_root(e.node),
+                K::Set => self
+                    .changed_root(e.node)
+                    .filter(|root| *root != e.node || how[*root as usize] & GIVEN != 0),
+                _ => None,
+            };
+            let Some(root) = changed.filter(|n| how[*n as usize] & OPEN != 0) else {
+                continue;
+            };
+            // In a macro it may be one of several expansions of the same text.
+            if matches!(self.nodes[root as usize].el, El::Var(tk) if tk < crate::X0) {
+                how[root as usize] &= !OPEN;
+                left -= 1;
+            }
+        }
+        left != 0
     }
     /// For the lint `unused_mut`: which variables of these statements have to be `mut`.
     #[cold]
