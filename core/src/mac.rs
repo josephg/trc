@@ -6689,7 +6689,7 @@ impl G {
                 _ => "~",
             }
             .into(),
-            x => PTEXT[(x - k::LP) as usize].into(),
+            x => PTEXT.get(x.wrapping_sub(k::LP) as usize).copied().unwrap_or("..").into(),
         }
     }
     /// What `stringify!` makes of the tokens `s..e`.

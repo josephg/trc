@@ -121,55 +121,20 @@ impl G {
                 (x.f, x.args) == (f, args)
             })
     }
-    /// Has the name of `ty` no more than `left` parts? Those are taken from it.
     #[cold]
-    fn is_small(&self, ty: Ty, left: &mut u32) -> bool {
-        if *left == 0 {
-            return false;
-        }
-        *left -= 1;
-        if mods(ty) != 0 {
-            return self.is_small(self.deref(ty).1, left);
-        }
-        match self.tys[ty as usize] {
-            Tk::Tuple(from, n) | Tk::App(_, from, n) => self
-                .tylist
-                .slice(from as usize, n as usize)
-                .iter()
-                .all(|part| self.is_small(*part, left)),
-            Tk::Array(part, _) => self.is_small(part, left),
-            _ => true,
-        }
-    }
-    #[cold]
-    pub fn too_deep_fn(&self, at: u32, f: u32, args: Ty) -> ! {
-        if f & CLOF != 0 {
-            fail(at, "reached the recursion limit while instantiating `{closure}`");
-        }
-        let mut name = self.name(self.fns[f as usize].name).to_string();
-        if let (true, Tk::Tuple(from, n)) = (args < LOCAL && mods(args) == 0, self.tys[args.min(LOCAL - 1) as usize]) {
-            // The types may be so large that their names never end.
-            let mut left = 100;
-            let list: Vec<String> = self
-                .tylist
-                .slice(from as usize, n as usize)
-                .iter()
-                .map(|ty| {
-                    if self.is_small(*ty, &mut left) {
-                        self.tyname(*ty)
-                    } else {
-                        "...".into()
-                    }
-                })
-                .collect();
-            name += &format!("::<{}>", list.join(", "));
-        }
+    pub fn too_deep_fn(&self, at: u32, f: u32) -> ! {
+        // Not with which types: that differs with the number of threads.
+        let name = if f & CLOF != 0 {
+            "{closure}"
+        } else {
+            self.name(self.fns[f as usize].name)
+        };
         fail(at, format!("reached the recursion limit while instantiating `{name}`"))
     }
     pub fn push_inst(&self, f: u32, args: Ty, depth: u32) -> u32 {
         if depth > 128 && depth > self.limits_all() {
             self.halt.store(true, Relaxed);
-            self.too_deep_fn(self.ftok(f), f, args);
+            self.too_deep_fn(self.ftok(f), f);
         }
         let x = self.insts.alloc(1);
         // `depth` is left alone until the end: another worker may be waiting for it.
@@ -237,7 +202,7 @@ impl G {
             let mut memo = HashMap::new();
             if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) {
                 self.halt.store(true, Relaxed);
-                self.too_deep_fn(self.ftok(f), f, l[l.len() - 1]);
+                self.too_deep_fn(self.ftok(f), f);
             }
         }
     }

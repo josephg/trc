@@ -2933,7 +2933,7 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
                     || !matches!(g.tok(start_of(g, q + 1)), t if t & 63 == k::LIFE
                         || [s::IF, s::WHILE, s::FOR].iter().any(|w| t == kw(*w))))
     };
-    if g.tok(p - 1) & 63 == k::RC && (!unit || !empty(p - 2) && !cut_off(g, start_of(g, p))) {
+    if g.tok(p - 1) & 63 == k::RC && (!unit || !empty(p - 2) && !cut_off(g, with_attributes(g, start_of(g, p)))) {
         // The bracket that it belongs to.
         let (mut q, mut depth) = (p, 0);
         loop {
@@ -2979,7 +2979,7 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
     let mut last = p;
     if g.tok(p) & 63 == k::RC {
         while !matches!(g.tok(last - 1) & 63, k::SEMI | k::LC) {
-            let q = start_of(g, last);
+            let q = with_attributes(g, start_of(g, last));
             if q >= last || !cut_off(g, q) {
                 break;
             }
@@ -3019,6 +3019,13 @@ pub fn head_of(g: &G, mut q: u32) -> u32 {
             _ => return q,
         }
     }
+}
+/// Where the attributes begin of what begins at `q`.
+fn with_attributes(g: &G, mut q: u32) -> u32 {
+    while g.tok(q - 1) & 63 == k::RB && g.tok(open_of(g, q - 1) - 1) == k::HASH {
+        q = open_of(g, q - 1) - 1;
+    }
+    q
 }
 /// The bracket that the one at `q` closes.
 pub fn open_of(g: &G, mut q: u32) -> u32 {

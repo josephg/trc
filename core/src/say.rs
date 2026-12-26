@@ -149,6 +149,9 @@ impl Fx<'_> {
         let t = self.t();
         let q = self.p + [s::REF, s::MUT].iter().filter(|_| t & 63 == k::KW).count() as u32 * (t & 63 == k::KW) as u32;
         let q = (self.p..=q).find(|q| g.tok(*q) & 63 != k::KW).unwrap_or(self.p);
+        if g.tok(q) & 63 == k::NTO {
+            fail(q, "expected identifier, found metavariable");
+        }
         let name = g.tok_text(g.tok(q));
         let inside = |from: u32, n: u32| (from..from + n.max(1)).contains(&fields);
         let owner = (0..g.variants.len())
