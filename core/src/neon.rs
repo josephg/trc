@@ -2,20 +2,26 @@
 //! everything else they are calls like others: the operands are values that go into argument registers and addresses of
 //! vectors, and all registers that a call may change are free here. See docs/design/simd.md.
 use crate::{arm64::*, cg::*, glob::*, ir::*};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 
 /// Made by tools/simdtab.py, which says what is in it.
-static TABLE: &str = include_str!("neon.txt");
+static TABLE: LazyLock<Names> = LazyLock::new(|| by_name(include_str!("neon.txt")));
+/// The lines of such a table by the name that each begins with. A program with vectors asks for thousands of calls.
+pub type Names = HashMap<&'static str, Vec<&'static str>>;
+pub fn by_name(table: &'static str) -> Names {
+    let mut names = Names::new();
+    for l in table.lines() {
+        names.entry(l.split(' ').next().unwrap()).or_default().push(l);
+    }
+    names
+}
 type Row = Option<(&'static str, &'static str)>;
 /// What was found for a fn, its first operand and its result.
 pub type Rows = HashMap<(u32, Ty, Ty), Row>;
 
 /// The kinds of operands and the words of `name` for `types`.
 fn row(name: &str, types: &str) -> Row {
-    for l in TABLE
-        .lines()
-        .filter(|l| l.strip_prefix(name).is_some_and(|r| r.starts_with(' ')))
-    {
+    for l in TABLE.get(name)? {
         let mut w = l.split(' ');
         let kinds = w.nth(1)?;
         while let Some(t) = w.next() {
@@ -495,21 +501,31 @@ impl Cg<Arm64> {
             self.result(b, i);
         }
     }
-    pub fn blob1(&mut self, g: &G, b: &Ir, x: usize) {
+    /// Returns where the text begins.
+    pub fn blob1(&mut self, g: &G, b: &Ir, x: usize) -> usize {
         let l = &g.ob(ri(b.extra[x + 3])).bytes;
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
-        let (text, tk) = (&l[4 * (4 + w(0) + w(1) + w(2)) as usize..], w(3));
-        let (late, rel) = if tk != 0 {
+        let (text, tk) = (&l[4 * (5 + w(0) + w(1) + w(2)) as usize..], w(3));
+        let (late, rel, align) = if tk != 0 {
             crate::asm::operands(g, b, x, tk, text, &|r| constant(g, b, r), self.depth + 1)
         } else {
-            Default::default()
+            (vec![], vec![], w(4))
         };
+        let pad = if align > 4 {
+            self.nudge.align(self.code.n as u32, align)
+        } else {
+            0
+        };
+        for _ in 0..pad / 4 {
+            self.code.w(0xd503_201f); // nop
+        }
         let n0 = self.code.n as u32;
         for w in (if tk != 0 { &late } else { text }).as_chunks::<4>().0 {
             self.code.w(u32::from_le_bytes(*w));
         }
         self.relocs
             .extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
+        n0 as usize
     }
     /// `asm_(block, code)`: see asmx.rs.
     fn asm(&mut self, g: &G, b: &Ir, i: usize) -> bool {
@@ -521,13 +537,13 @@ impl Cg<Arm64> {
         let o = g.ob(ri(code));
         let w: Vec<u32> = o.bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
         let (n, o) = self.base(b, block, Self::A);
-        let (ins, r) = w[4..].split_at(w[0] as usize);
+        let (ins, r) = w[5..].split_at(w[0] as usize);
         let (outs, r) = r.split_at(w[1] as usize);
         let (saves, _) = r.split_at(w[2] as usize);
         for r in &b.extra[x + 4..x + 2 + (b.extra[x] & NARGS) as usize] {
             self.drop1(b, *r);
         }
-        if o + (w[4..].len() as i32) * 16 > 32000 {
+        if o + (w[5..].len() as i32) * 16 > 32000 {
             fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a fn with that many variables");
         }
         // Register, class, place.

@@ -240,6 +240,7 @@ pub struct Func {
     pub forever: bool, // `'static` is in the text of its signature, or an alias with lifetimes
     pub still: bool,   // no lifetime goes in or out, whatever is given
     pub gives: bool,   // of core: one who calls it may get a value that needs drop, see `names_that_drop`
+    pub abi: u8,       // if `cabi`: what its `extern` says, by its number in `ABIS`
 
     pub vis: u32, // of an inherent impl: where it is visible; else 0; `LEAK`
 }
@@ -718,8 +719,8 @@ pub struct G {
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
     pub lxi: VArr<u32>,
     pub lxs: VArr<LxKept>,
-    /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue` and
-    /// `cells`. One atomic byte; workers that race write the same.
+    /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
+    /// `cells` and `flat`. One atomic byte; workers that race write the same.
     pub nds: VArr<u8>,
     /// The same for `inner`.
     pub inners: VArr<u32>,

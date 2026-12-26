@@ -279,12 +279,11 @@ impl Walk {
         }
         let code = g.fnobjs.lock().unwrap().0.iter().find(|x| x.0 == o).map(|x| x.1);
         if let Some(c) = code {
-            self.todo.push(if let Some(i) = c.as_instance() {
-                let x = g.insts[i as usize];
-                Item::Fn(x.f, x.args)
-            } else {
-                Item::Fn(c.bits(), t::UNIT)
-            });
+            match c.as_instance().map(|i| g.insts[i as usize]) {
+                Some(x) if x.f < NBF => self.made(x.f, x.args),
+                Some(x) => self.todo.push(Item::Fn(x.f, x.args)),
+                None => self.todo.push(Item::Fn(c.bits(), t::UNIT)),
+            }
             return;
         }
         let l: Vec<u32> = unsafe { &*g.objs[o as usize] }.relocs.iter().map(|r| r.1).collect();
@@ -305,27 +304,45 @@ impl Walk {
             _ => false,
         }
     }
+    /// What a fn does that the compiler makes, given what `Instance::args` of it is: often a type, not a list of them.
+    fn made(&mut self, f: u32, a: Ty) {
+        let g = self.g;
+        match f {
+            FCLONE => self.cloned(a),
+            FDROP | FMOVED => self.todo.push(Item::Drop(a)),
+            FCALL | FCALLM | FSPREAD => {
+                let mut t = g.tuple_of(a)[0];
+                while mods(t) != 0 {
+                    t = g.deref(t).1;
+                }
+                match g.tys[t as usize] {
+                    Tk::Closure(c, a) => self.todo.push(Item::Fn(CLOF | c, a)),
+                    Tk::FnDef(h, a) => self.todo.push(Item::Fn(h, a)),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    /// A clone of a tuple, an array or a closure, which no source has, clones the parts.
+    fn cloned(&mut self, t: Ty) {
+        let g = self.g;
+        if g.flat(t) {
+            return;
+        }
+        let parts = match g.tys[t as usize] {
+            Tk::Array(e, _) => vec![e],
+            _ => g.clone_fields(t).iter().map(|field| field.2).collect(),
+        };
+        for part in parts {
+            self.todo.push(Item::Fn(FCLONE, g.intern_tuple(&[part])));
+        }
+    }
     fn fun(&mut self, f: u32, a: Ty) {
         let g = self.g;
-        if f & CLOF == 0 && f < NBF {
-            if a == t::UNIT {
-                return;
-            }
-            let t = g.tuple_of(a).first().map_or(t::UNIT, |t| *t);
-            match f {
-                FCALL | FCALLM | FSPREAD => {
-                    let mut t = t;
-                    while mods(t) != 0 {
-                        t = g.deref(t).1;
-                    }
-                    match g.tys[t as usize] {
-                        Tk::Closure(c, a) => self.todo.push(Item::Fn(CLOF | c, a)),
-                        Tk::FnDef(h, a) => self.todo.push(Item::Fn(h, a)),
-                        _ => {}
-                    }
-                }
-                FDROP | FMOVED => self.todo.push(Item::Drop(t)),
-                _ => {}
+        if f & CLOF == 0 && f < NBF && f != FCLONE {
+            if a != t::UNIT {
+                self.made(f, a);
             }
             return;
         }
@@ -335,6 +352,9 @@ impl Walk {
             }
             let (m, l) = g.resolved(f, a);
             let l = if l == NONE { t::UNIT } else { l };
+            if m < NBF {
+                return self.made(m, l);
+            }
             if (m, l) != (f, a) {
                 return self.todo.push(Item::Fn(m, l));
             }

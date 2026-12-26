@@ -12639,8 +12639,9 @@ impl<'g> Fx<'g> {
     /// Evaluates one argument for a parameter of type `pt`, queueing its registers.
     /// `h`: where in `hints` those for this call begin.
     fn arg(&mut self, pt: Ty, h: usize) {
+        // Taken whatever the type: what stayed would be read as that of a later call, perhaps in another body.
+        let callee = if self.tl_on { self.tl.callee.take() } else { None };
         if self.is_var(pt) {
-            let callee = if self.tl_on { self.tl.callee.take() } else { None };
             let w = self.hint(pt, h);
             let w = if w == NONE && self.has_clo() { pt } else { w };
             let e = self.expr(w, ND);
@@ -20567,6 +20568,8 @@ impl<'g> Fx<'g> {
         self.newlocal(t::USIZE, 0);
         let d = Dst { p: mk(ADDR, l), off: 0 };
         let init = std::mem::replace(&mut self.tl.init, (self.p, self.undo.len() as u32));
+        let part = std::mem::take(&mut self.tl.part);
+        self.tl.part.start = self.p;
         let from = self.p;
         let e = match if !simple && self.refs(pat, pe) {
             self.held_all(k::SEMI)
@@ -20580,7 +20583,7 @@ impl<'g> Fx<'g> {
         if self.lnt.is_some() && ty == NONE {
             self.unit_let(pat, pe, e.ty());
         }
-        self.tl.init = init;
+        (self.tl.init, self.tl.part) = (init, part);
         if place != NONE {
             self.must(place, e.ty());
         }
@@ -20730,13 +20733,15 @@ impl<'g> Fx<'g> {
     fn reads_as_place(&self, mut q: u32, end: u32) -> bool {
         let (g, star) = (self.g, self.g.tok(q) == k::STAR);
         if g.tok(q) & 63 == k::LP {
-            let z = q + (g.tok(q) >> 6);
-            return (g.tok(z + 1) == end || g.tok(z + 1) == kw(s::ELSE)) && self.reads_as_place(q + 1, k::RP);
+            let behind = g.tok(q + (g.tok(q) >> 6) + 1);
+            if behind == end || behind == kw(s::ELSE) {
+                return self.reads_as_place(q + 1, k::RP);
+            }
         }
         while g.tok(q) == k::STAR {
             q += 1;
         }
-        let mut last = 0;
+        let (mut last, mut is_field) = (0, false);
         while g.tok(q) != end && (g.tok(q) != kw(s::ELSE) || last == 0) {
             if last == 0 && star && g.tok(q) & 63 == k::LC {
                 last = k::LC;
@@ -20747,8 +20752,9 @@ impl<'g> Fx<'g> {
                 q = g.skip_angles(q);
                 continue;
             }
+            is_field = last == k::DOT && matches!(g.tok(q) & 63, k::IDENT | k::INT);
             last = g.tok(q) & 63;
-            if !matches!(last, k::IDENT | k::KW | k::STR | k::BSTR | k::DOT | k::PATH | k::LP | k::LB) {
+            if !matches!(last, k::IDENT | k::KW | k::STR | k::BSTR | k::DOT | k::PATH | k::LP | k::LB) && !is_field {
                 return false;
             }
             q += if matches!(last, k::LP | k::LB) {
@@ -20757,7 +20763,7 @@ impl<'g> Fx<'g> {
                 1
             };
         }
-        star || last == k::LB
+        star || last == k::LB || is_field
     }
     /// Declares what the pattern at the cursor binds, without values, and returns its type.
     #[cold]

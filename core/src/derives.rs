@@ -134,6 +134,7 @@ pub fn derives(g: &'static G) {
                     forever: false,
                     still: false,
                     gives: false,
+                    abi: 0,
                     intr: 0,
                     inl: 0,
                     vis: 0,

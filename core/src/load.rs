@@ -1047,7 +1047,9 @@ impl Files {
         if i != 0 {
             return Some(self.cuts[i - 1]);
         }
-        let o = self.old.iter().rfind(|o| is(o.l.cuts[0][2] as u32))?;
+        // A program on many crates asks this for each body of theirs.
+        let i = self.old.partition_point(|o| is(o.l.cuts[0][2] as u32));
+        let o = &self.old[i.checked_sub(1)?];
         Some(o.cut(o.l.cuts.partition_point(|c| is(c[2] as u32)) - 1))
     }
     /// All files of this crate that were read, in the order of the source.

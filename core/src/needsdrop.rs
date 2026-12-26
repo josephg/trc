@@ -229,7 +229,7 @@ impl G {
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> CLONE & 1 == 0 => {
                 self.adts[a as usize].derive >> (HAND + CLONE) & 1 == 0
             }
-            _ => self.clone_fields(t).is_empty(),
+            _ => self.once(t, 6, || self.clone_fields(t).is_empty()),
         }
     }
     /// The fields whose `clone` does more, as in `drop_fields`.

@@ -159,7 +159,7 @@ unboxed-closures: issue-30906 unboxed-closures-recursive-fn-using-fn-mut
 unsized: return-unsized-from-trait-method
 unsized-locals: unsized-exprs2
 variance: variance-contravariant-self-trait-match variance-covariant-self-trait-match variance-invariant-self-trait-match
-wf: wf-fn-def-check-sig-1 wf-fn-def-check-sig-2 wf-in-where-clause-static#current wf-where-clauses-pre-normalization
+wf: wf-fn-def-check-sig-1 wf-fn-def-check-sig-2 wf-where-clauses-pre-normalization
 where-clauses: where-for-self-2
 
 [later lifetimes] types that differ only in their lifetimes: higher-ranked fns, outlives, captures; branch lifetimes2
@@ -422,7 +422,6 @@ type-alias-impl-trait: defined-in-closure-external-lifetime#next generic-not-str
 type-inference: generalize-subtyped-variables-old#next
 typeck: issue-103899#next issue-116864#next
 unsized: issue-71659#next
-wf: wf-in-where-clause-static#next
 
 [ignore rustc-internals] tests rustc itself: its dumps, its query cycles, attributes of its library, missing MIR
 abi: sysv64-zst

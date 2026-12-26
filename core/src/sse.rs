@@ -4,18 +4,19 @@ use crate::{
     cg::*,
     glob::*,
     ir::*,
-    neon::{bytes, constant, lanes, splat, types},
+    neon::{by_name, bytes, constant, lanes, splat, types},
     x64::X64,
 };
+use std::sync::LazyLock;
 
 /// Made by tools/simdtab_x86.py, which says what is in it.
-static TABLE: &str = include_str!("sse.txt");
+static TABLE: LazyLock<crate::neon::Names> = LazyLock::new(|| by_name(include_str!("sse.txt")));
 /// Has a call of LLVM's `n` code here?
 pub fn knows(n: &str) -> bool {
     let n = n.strip_prefix("llvm.").unwrap_or(n);
     let n = by_lanes(n).unwrap_or(n);
     matches!(n, "asm_" | "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn")
-        || TABLE.lines().any(|l| l.strip_prefix(n).is_some_and(|r| r.starts_with(' ')))
+        || TABLE.contains_key(n)
 }
 /// Of an instruction of AVX-512 that does the same with each 16 bytes: the name of the one for 16.
 fn by_lanes(n: &str) -> Option<&str> {
@@ -33,19 +34,16 @@ fn by_lanes(n: &str) -> Option<&str> {
 }
 /// Kinds of operands and result, level, bytes: all that `name` has for `types`.
 fn rows<'a>(name: &'a str, types: &'a str) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + 'a {
-    TABLE
-        .lines()
-        .filter(move |l| l.strip_prefix(name).is_some_and(|r| r.starts_with(' ')))
-        .flat_map(move |l| {
-            let mut w = l.split(' ');
-            let kinds = w.nth(1).unwrap_or("");
-            std::iter::from_fn(move || loop {
-                let (t, level, code) = (w.next()?, w.next()?, w.next()?);
-                if t == types {
-                    return Some((kinds, level, code));
-                }
-            })
+    TABLE.get(name).into_iter().flatten().flat_map(move |l| {
+        let mut w = l.split(' ');
+        let kinds = w.nth(1).unwrap_or("");
+        std::iter::from_fn(move || loop {
+            let (t, level, code) = (w.next()?, w.next()?, w.next()?);
+            if t == types {
+                return Some((kinds, level, code));
+            }
         })
+    })
 }
 const SP: u32 = 4;
 const CX: u32 = 1;
@@ -616,21 +614,31 @@ impl Cg<X64> {
         true
     }
     /// `asm_(block, code)`: see asmx.rs.
-    pub fn blob1(&mut self, g: &G, b: &Ir, x: usize) {
+    /// Returns where the text begins.
+    pub fn blob1(&mut self, g: &G, b: &Ir, x: usize) -> usize {
         let l = &g.ob(ri(b.extra[x + 3])).bytes;
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
-        let (text, tk) = (&l[4 * (4 + w(0) + w(1) + w(2)) as usize..], w(3));
-        let (late, rel) = if tk != 0 {
+        let (text, tk) = (&l[4 * (5 + w(0) + w(1) + w(2)) as usize..], w(3));
+        let (late, rel, align) = if tk != 0 {
             crate::asm::operands(g, b, x, tk, text, &|r| constant(g, b, r), self.depth + 1)
         } else {
-            Default::default()
+            (vec![], vec![], w(4))
         };
+        let pad = if align > 1 {
+            self.nudge.align(self.code.n as u32, align)
+        } else {
+            0
+        };
+        for _ in 0..pad {
+            self.e(0x90, 1); // nop
+        }
         let n0 = self.code.n as u32;
         for c in if tk != 0 { &late } else { text } {
             self.e(*c as u64, 1);
         }
         self.relocs
             .extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
+        n0 as usize
     }
     fn asm(&mut self, g: &G, b: &Ir, i: usize) -> bool {
         let x = b.insts[i].b as usize;
@@ -651,7 +659,7 @@ impl Cg<X64> {
                 _ => s.vmem(store, 32, r, SP, at),
             }
         };
-        let (ins, outs, saves) = (4..4 + n[0], 4 + n[0]..4 + n[0] + n[1], 4 + n[0] + n[1]..4 + n[0] + n[1] + n[2]);
+        let (ins, outs, saves) = (5..5 + n[0], 5 + n[0]..5 + n[0] + n[1], 5 + n[0] + n[1]..5 + n[0] + n[1] + n[2]);
         for r in &b.extra[x + 4..x + 2 + (b.extra[x] & NARGS) as usize] {
             self.drop1(b, *r);
         }

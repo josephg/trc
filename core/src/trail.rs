@@ -161,6 +161,8 @@ pub const LIVING: u8 = 64;
 pub const OPENS: u8 = 128;
 /// Of such a value while the trail is written: it has ended on all ways.
 const ENDED: u8 = 32;
+/// Of one while the trail is written: it has been in `Trail::longer`. `Maker::types` writes `way` anew.
+const LASTS: u8 = 64;
 
 /// An operand of which nobody has said what is done with it.
 #[derive(Clone, Copy)]
@@ -223,6 +225,8 @@ pub struct Trail {
     pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
     pub init: (u32, u32),
+    /// What `tl_extended` reads.
+    pub part: Part,
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -429,7 +433,10 @@ impl Trail {
     /// The same for one that the `let` being read keeps: it ends with the block of that.
     pub fn lasts(&mut self, n: u32) {
         let root = self.nodes[n as usize].root;
-        if !self.longer.iter().any(|x| x.0 == root) {
+        let way = &mut self.nodes[root as usize].way;
+        // Only one that was there is looked for.
+        if *way & LASTS == 0 || !self.longer.iter().any(|x| x.0 == root) {
+            *way |= LASTS;
             self.longer.push((root, self.init));
         }
     }
@@ -935,32 +942,44 @@ impl Fx<'_> {
     /// Does the `let` that is being read keep the operand of the `&` at `amp`? That is its initialiser, or a part of
     /// one: a field, an element, the end of a block.
     #[cold]
-    pub(super) fn tl_extended(&self, amp: u32) -> bool {
+    pub(super) fn tl_extended(&mut self, amp: u32) -> bool {
         let g = self.g;
-        let mut p = self.tl.init.0;
-        if p == 0 || amp < p {
+        let Part { start, way } = &mut self.tl.part;
+        let start = *start;
+        if start == 0 || amp < start {
             return false;
         }
-        while p < amp {
-            let t = g.tok(p);
+        if way.first().is_none_or(|w| w.at > amp) {
+            way.clear();
+            way.push(Group { open: 0, at: start, end: NONE, statement: false });
+        }
+        for depth in 1.. {
             // Up to the group that `amp` is in.
-            if matches!(t & 63, k::LP | k::LB | k::LC) {
-                let end = p + (t >> 6);
-                if amp > end {
-                    p = end + 1;
-                    continue;
-                }
-                // An argument of a call is not a part, a field of a tuple struct is.
-                let by = g.tok(p - 1);
-                if t & 63 == k::LP
-                    && p > self.tl.init.0
-                    && (by & 63 == k::GT || by & 63 == k::IDENT && !g.name(by >> 6).starts_with(char::is_uppercase))
-                {
-                    return false;
-                }
-                p = part_with(g, p + 1, amp);
-            } else {
-                p += 1;
+            let mut p = way[depth - 1].at;
+            let is_group = |p: u32| matches!(g.tok(p) & 63, k::LP | k::LB | k::LC);
+            while p < amp && !(is_group(p) && amp <= p + (g.tok(p) >> 6)) {
+                p += if is_group(p) { (g.tok(p) >> 6) + 1 } else { 1 };
+            }
+            way[depth - 1].at = p;
+            if p >= amp {
+                break;
+            }
+            // An argument of a call is not a part, a field of a tuple struct is.
+            let by = g.tok(p - 1);
+            if g.tok(p) & 63 == k::LP
+                && p > start
+                && (by & 63 == k::GT || by & 63 == k::IDENT && !g.name(by >> 6).starts_with(char::is_uppercase))
+            {
+                return false;
+            }
+            if way.get(depth).is_none_or(|w| w.open != p || w.at > amp) {
+                way.truncate(depth);
+                way.push(part_with(g, p, p + 1, amp));
+            } else if way[depth].end < amp {
+                way[depth] = part_with(g, p, way[depth].at, amp);
+            }
+            if way[depth].statement {
+                break;
             }
         }
         true
@@ -1902,10 +1921,27 @@ impl Fx<'_> {
         false
     }
 }
-/// In a group from `p` on: where the element, the field, the arm or the end of the block begins that `amp` is in; past
-/// `amp` if it is in a statement.
-fn part_with(g: &G, mut p: u32, amp: u32) -> u32 {
-    let mut from = p;
+/// The text whose parts a `let` keeps, for `Fx::tl_extended`.
+#[derive(Default)]
+pub struct Part {
+    /// Where the initialiser begins, or what a macro made of a call in it. 0 if that is none of its parts.
+    pub start: u32,
+    /// The groups that the `&` asked for last is in, the first is all. The next one mostly is in the same, further on:
+    /// reading them from their start for each took quadratic time.
+    way: Vec<Group>,
+}
+/// A group on the way to an `&`, and the element, the field, the arm or the end of a block in it that has the `&`.
+struct Group {
+    open: u32,
+    /// Where the element begins, or later: no group between there and here has the `&`.
+    at: u32,
+    end: u32,
+    /// It is not an element but a statement.
+    statement: bool,
+}
+/// The part of the group at `open` that `amp` is in. `p`: in it, before `amp` and in no other group.
+fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {
+    let mut at = p;
     while p < amp {
         let t = g.tok(p);
         match t & 63 {
@@ -1916,20 +1952,17 @@ fn part_with(g: &G, mut p: u32, amp: u32) -> u32 {
                 }
                 p = end;
             }
-            k::COMMA | k::SEMI | k::FATARROW => from = p + 1,
-            k::COLON => from = p + 1,
+            k::COMMA | k::SEMI | k::FATARROW | k::COLON => at = p + 1,
             _ => {}
         }
         p += 1;
     }
-    let mut q = p;
-    while !matches!(g.tok(q) & 63, k::RP | k::RB | k::RC | k::COMMA | k::EOF) {
-        match g.tok(q) & 63 {
-            k::SEMI => return amp + 1,
-            k::LP | k::LB | k::LC => q += g.tok(q) >> 6,
-            _ => {}
-        }
-        q += 1;
+    let mut end = p;
+    while !matches!(g.tok(end) & 63, k::RP | k::RB | k::RC | k::COMMA | k::EOF | k::SEMI) {
+        end += match g.tok(end) & 63 {
+            k::LP | k::LB | k::LC => (g.tok(end) >> 6) + 1,
+            _ => 1,
+        };
     }
-    from
+    Group { open, at, end, statement: g.tok(end) & 63 == k::SEMI }
 }

@@ -138,7 +138,7 @@ def fuzz(landed, _):
 
 
 def tidy(landed, _):
-    jobs = [(f"tidy-{host}", "tidy.py", {"DERUST_HOST": host}) for host in ("leaf", "simbox")] + [("macspace", "macspace.py", {})]
+    jobs = [(f"tidy-{batch.HOST}", "tidy.py", {"DERUST_HOST": batch.HOST})] + [("macspace", "macspace.py", {})]
     done = [(name, *logged(landed, name, ["python3", f"tools/{tool}", "--go"], landed.tree, **more)) for name, tool, more in jobs]
     return all(passed for _, passed, _ in done), [f"{name}: {line}" for name, _, lines in done for line in lines[-1:]]
 
