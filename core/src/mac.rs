@@ -3037,7 +3037,8 @@ impl Shared {
         }
         let mut held = self.held.lock().unwrap();
         if old.1 != 0 {
-            let at = held.iter().position(|piece| *piece == old);
+            // Known by its end: an `X` that keeps what it made has moved its `base` on.
+            let at = held.iter().position(|piece| piece.1 == old.1);
             held.swap_remove(at.expect("a piece of the places for tokens was given back twice"));
         }
         if let Some(new) = new {
