@@ -94,12 +94,20 @@ impl Fx<'_> {
         } else {
             NONE
         };
+        let (at, longer, from) = (self.p, self.tl.longer.len(), self.tl.nodes.len());
+        self.tl.flush();
+        let events = self.tl.l.len();
         let e = self.apart(want, true);
-        if let L(..) = e.v() {
-            self.pre(e)
-        } else {
-            e
+        let e = if let L(..) = e.v() { self.pre(e) } else { e };
+        // Both pointers lead to what is there for ever: nothing in the expression is a loan of a place that ends.
+        if self.tl_on {
+            self.tl.flush();
+            self.tl.l.truncate(events);
+            self.tl.lasting(longer, from);
+            let n = self.tl.root(super::trail::El::Temp, e.ty());
+            self.tl.made(n, at);
         }
+        e
     }
     /// Is there a `ref`, and no `ref mut`, in the pattern `a..b`?
     pub(super) fn refs(&self, a: u32, b: u32) -> bool {

@@ -872,6 +872,9 @@ impl<'g> Fx<'g> {
         }
         self.bind(over);
         (m.out, m.ty) = (out, f);
+        if self.tl_on && m.node != NONE {
+            self.tl.nodes[m.node as usize].ty = f;
+        }
         for i in m.taken.drain(..) {
             if let Some(e) = self.tl.l.get_mut(i as usize).filter(|e| e.k == trail::K::Use) {
                 e.k = trail::K::Look;

@@ -65,6 +65,8 @@ pub fn slot(x: u32) -> Slot {
         Slot::Param(x & !PARAM)
     }
 }
+/// In the text of a body: `_`, of which only the type that it became says how many slots it has.
+pub const HOLE: u32 = PARAM | 0xffff;
 
 /// The signature of a fn.
 #[derive(Default, Debug)]
@@ -301,6 +303,11 @@ impl Fx<'_> {
         if let Some(y) = c.l.get_mut(at) {
             *y = x;
         }
+    }
+    /// `_` at the cursor.
+    #[cold]
+    pub(super) fn record_hole(&mut self) {
+        self.slo.rec.as_mut().unwrap().l.push(HOLE);
     }
     pub(super) fn record_here(&mut self) {
         let p = self.p;
@@ -687,6 +694,11 @@ impl Fx<'_> {
                 }
                 Slot::Proj(_) => l.push(PROJ),
             }
+        }
+        // `<A as Tr>::Item` of arguments without lifetimes can have none but `'static` in it.
+        let any = |x: &u32| matches!(slot(*x), Slot::Region(x) if x >= BOUND);
+        if l.contains(&PROJ) && said.is_empty() && !g.hasp(t) && !l.iter().any(any) {
+            return Some(vec![STATIC; self.life_slots(t) as usize]);
         }
         if l.len() != self.entries(t) {
             return None;
@@ -1452,7 +1464,15 @@ impl Fx<'_> {
             .map(|q| (q, None))
             .chain(self.slo.rec.as_ref().unwrap().impls.iter().map(|x| (x.0, Some(x.1))))
             .collect();
+        // One in a bound of a parameter is one more parameter, as those of the arguments are.
+        self.slo.rec.as_mut().unwrap().opaques.2 = false;
+        let before = self.slo.rec.as_ref().unwrap().impls.len();
         self.read_bounds(&heads, &mut r.outlives, &mut r.types, Some(&mut r.asks));
+        let more: Vec<_> = self.slo.rec.as_ref().unwrap().impls[before..]
+            .iter()
+            .map(|x| (x.0, Some(x.1)))
+            .collect();
+        self.read_bounds(&more, &mut r.outlives, &mut r.types, Some(&mut r.asks));
         self.by_traits(fun, &mut r.types);
         // Of what the impl is for holds what its type asks, even if no parameter has it.
         if let Some(p) = im.and_then(|i| self.own_header(i)) {

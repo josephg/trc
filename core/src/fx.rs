@@ -21047,6 +21047,9 @@ impl<'g> Fx<'g> {
                     self.err("the placeholder `_` is not allowed here");
                 }
                 self.p += 1;
+                if self.slo.rec.is_some() {
+                    self.record_hole();
+                }
                 self.newvar(false)
             }
             k::STAR => {

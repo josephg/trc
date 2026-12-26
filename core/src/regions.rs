@@ -426,6 +426,22 @@ impl Maker<'_, '_> {
         }
         (l.len() as u32 == self.slots(ty)).then_some(Full { ty, l })
     }
+    /// The type that `p` says of the value `a`: what is written as `_` is what it is there.
+    fn said_beside(&mut self, p: &Pat, a: &Full) -> Option<Full> {
+        let Some(first) = p.l.iter().position(|x| *x == HOLE) else {
+            return self.said(p, a.ty);
+        };
+        let last = p.l.iter().rposition(|x| *x == HOLE)?;
+        let said =
+            |l: &[u32]| -> Vec<u32> { l.iter().filter(|x| matches!(slot(**x), Slot::Region(_))).copied().collect() };
+        // Of several with something between them it is not known which slots are whose.
+        if !said(&p.l[first..last]).is_empty() {
+            return None;
+        }
+        let (before, behind) = (said(&p.l[..first]), said(&p.l[last..]));
+        let hole = a.l.get(before.len()..a.l.len().checked_sub(behind.len())?)?;
+        Some(Full { ty: a.ty, l: [&before, hole, &behind].concat().into() })
+    }
     fn values(&mut self, s: &mut Lives, sig: &Sig) {
         let l = std::mem::take(&mut self.fx.tl.l);
         // Behind a `return`, up to where ways may meet again, values go nowhere: only what is written counts. The body
@@ -648,11 +664,14 @@ impl Maker<'_, '_> {
     /// The fn gives back `a`, and says of it `b`, of which some parts are an `impl Trait`, as in `(impl Debug + 'a, &'b
     /// u8)`.
     fn beside_hidden(&mut self, s: &mut Lives, h: &Hides, a: &Full, b: Option<Full>, tk: u32) {
-        let mut parts = vec![];
-        let Some(l) = b.and_then(|b| self.seen_beside(a, &b, &mut parts)) else {
+        let (mut parts, mut objects) = (vec![], vec![]);
+        let Some(l) = b.and_then(|b| self.seen_beside(a, &b, &mut parts, &mut objects)) else {
             return s.lose([a.ty, NONE]);
         };
         self.relate(s, a, &Full { ty: a.ty, l: l.into() }, CO, tk, Why::Return);
+        for (from, to) in objects {
+            self.beside_items(s, &from, &to, &mut parts, tk);
+        }
         // Of several it is not known which one a `+ 'a` is said of.
         if parts.len() > 1 && !h.outlives.is_empty() {
             s.lose([a.ty, NONE]);
@@ -665,12 +684,24 @@ impl Maker<'_, '_> {
         }
     }
     /// The lifetimes of `b`, but where that has an `impl Trait` those that `a` has there, which goes to `parts`.
-    fn seen_beside(&self, a: &Full, b: &Full, parts: &mut Vec<Full>) -> Option<Vec<u32>> {
+    /// What becomes an object there goes to `objects`, with that.
+    fn seen_beside(
+        &self,
+        a: &Full,
+        b: &Full,
+        parts: &mut Vec<Full>,
+        objects: &mut Vec<(Full, Full)>,
+    ) -> Option<Vec<u32>> {
         if a.ty == b.ty {
             return Some(b.l.to_vec());
         }
         if self.is_opaque(b.ty) {
             parts.push(a.clone());
+            return Some(a.l.to_vec());
+        }
+        let object = |t: Ty| mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Dyn(..));
+        if object(b.ty) && !object(a.ty) {
+            objects.push((a.clone(), b.clone()));
             return Some(a.l.to_vec());
         }
         let (x, y) = (self.g.opened(a.ty), self.g.opened(b.ty));
@@ -682,9 +713,38 @@ impl Maker<'_, '_> {
         let mut l = own.to_vec();
         for i in 0..x.parts.len() {
             let part = |ty: Ty, l: &[u32]| Full { ty, l: l.into() };
-            l.extend(self.seen_beside(&part(x.parts[i], xs[i]), &part(y.parts[i], ys[i]), parts)?);
+            l.extend(self.seen_beside(&part(x.parts[i], xs[i]), &part(y.parts[i], ys[i]), parts, objects)?);
         }
         Some(l)
+    }
+    /// `a` becomes the object `b`, in whose associated types there is an `impl Trait`, as in `Box<dyn Iterator<Item =
+    /// impl Tr>>`: what this hides goes to `parts`.
+    fn beside_items(&mut self, s: &mut Lives, a: &Full, b: &Full, parts: &mut Vec<Full>, tk: u32) {
+        let Some(life) = b.l.first() else { return };
+        self.all_outlive(s, a.ty, &a.l, *life, tk, Why::Return);
+        let Tk::Dyn(_, types, _) = self.g.tys[b.ty as usize] else {
+            return;
+        };
+        let items = self.object_items(b);
+        // Those of the items are the last ones of its types.
+        let types = self.g.tuple_of(types);
+        let types = &types[types.len() - items.len()..];
+        for ((it, to), said) in items.into_iter().zip(types) {
+            let item = self.g.intern(Tk::Proj(it, a.ty));
+            let ty = guard(|| self.fx.nz(item));
+            let Some(ty) = self.fx.heard(ty) else { continue };
+            let Some(l) = self.project(s, it, &[], &[], std::slice::from_ref(a)) else {
+                s.lose([a.ty, NONE]);
+                continue;
+            };
+            let from = Full { ty, l: l.into() };
+            let to = Full { ty: *said, l: to.into() };
+            let Some(l) = self.seen_beside(&from, &to, parts, &mut vec![]) else {
+                s.lose([a.ty, NONE]);
+                continue;
+            };
+            self.relate(s, &from, &Full { ty, l: l.into() }, INV, tk, Why::Return);
+        }
     }
     /// Are the lifetimes in `t` all those of an `impl Trait`?
     fn only_hidden(&self, t: Ty) -> bool {
@@ -908,7 +968,7 @@ impl Maker<'_, '_> {
         let Some(p) = self.fx.known_at(e.ty, sig, false) else {
             return s.lose([a.ty, NONE]);
         };
-        let Some(b) = self.said(&p, a.ty) else {
+        let Some(b) = self.said_beside(&p, &a) else {
             s.lose([NONE; 2]);
             return;
         };
@@ -2109,10 +2169,12 @@ impl Maker<'_, '_> {
                 by.push(a.l[0]);
                 Full { ty, l: a.l[1..].into() }
             } else {
-                let t = self
-                    .fx
-                    .chosen(self.fx.lang(La::DEREF), a.ty)
-                    .and_then(|_| self.deref_to(a.ty))?;
+                // An object has no impl, `dyn Deref<Target = T>` says it itself.
+                let object = matches!(self.g.tys[a.ty as usize], Tk::Dyn(..));
+                if !object && self.fx.chosen(self.fx.lang(La::DEREF), a.ty).is_none() {
+                    return None;
+                }
+                let t = self.deref_to(a.ty)?;
                 self.first_type(s, La::DEREF, &[a], t)?
             };
             if a.ty == to || self.g.but_marks(a.ty, to) {
@@ -2127,7 +2189,12 @@ impl Maker<'_, '_> {
         let t = {
             let p = self.g.intern(Tk::Proj(it, t));
             let r = guard(|| self.fx.nz(p));
-            self.fx.heard(r)?
+            // Not every object has one.
+            if mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Dyn(..)) {
+                r.ok()?
+            } else {
+                self.fx.heard(r)?
+            }
         };
         (t != NONE && t & LOCAL == 0 && (mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Proj(x, _) if x == it)))
             .then_some(t)
@@ -3451,7 +3518,8 @@ impl Maker<'_, '_> {
                 s.lose([ty, NONE]);
                 continue;
             };
-            let Some(mut a) = self.said(&p, ty) else {
+            let a = self.new_lives(s, ty);
+            let Some(mut a) = self.said_beside(&p, &a) else {
                 s.lose([NONE; 2]);
                 continue;
             };
