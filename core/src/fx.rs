@@ -109,6 +109,8 @@ mod tails;
 pub mod trail;
 #[path = "ubchk.rs"]
 mod ubchk;
+#[path = "unlike.rs"]
+mod unlike;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum V {
@@ -380,6 +382,8 @@ struct Coro {
     kind: u8,
     yt: Ty,
     rt: Ty,
+    /// Where the body makes what a call returns. It has no place in the frame: nothing in it outlives an `.await`.
+    room: Dst,
     /// What it was given when it went on.
     arg: Option<V>,
     /// Where it goes when it is asked again after the end.
@@ -410,6 +414,7 @@ const NO_CORO: Coro = Coro {
     kind: CORO,
     yt: NONE,
     rt: NONE,
+    room: ND,
     arg: None,
     none: 0,
     wide: false,
@@ -659,7 +664,9 @@ pub struct Fx<'g> {
     pool: Vec<Body>,
     // cast to an integer: (type, token, 1: or a float, 2 or 3: that is what it is cast to), checked at the end
     later: Vec<(Ty, u32, u8)>,
-    trans: Vec<(Ty, Ty, u32)>,       // transmute: (from, to, token), checked at the end
+    trans: Vec<(Ty, Ty, u32)>, // transmute: (from, to, token), checked at the end
+    /// Fns named as values with a parameter of a `?Sized` type parameter: see `note_unsized_values`.
+    unsized_values: Vec<(Ty, u32)>,
     simds: Vec<(u32, Vec<Ty>, u32)>, // `simd_*`: (name, type arguments, token), checked at the end
     // types given to values of type `!`: what they are if nothing else settles them (rustc before 1.100: `()`)
     divs: Vec<Ty>,
@@ -1216,6 +1223,7 @@ impl<'g> Fx<'g> {
             pool: vec![],
             later: vec![],
             trans: vec![],
+            unsized_values: vec![],
             simds: vec![],
             divs: vec![],
             trying: false,
@@ -5658,7 +5666,7 @@ impl<'g> Fx<'g> {
                 k.tok,
                 format!("implemented const `{}` has an incompatible type for trait", g.name(k.name)),
             )
-            .label(format!("expected `{}`, found `{}`", g.tyname(want), g.tyname(k.ty)))
+            .label(g.mismatch_label(want, k.ty))
             .raise();
         }
     }
@@ -6999,7 +7007,7 @@ impl<'g> Fx<'g> {
             if a != b && !g.but_marks(a, b) {
                 let first = format!("method `{}` has an incompatible type for trait", g.name(f.name));
                 CompileError::new(crate::spans::sig_type(g, f.sig, i as u32), first)
-                    .label(format!("expected `{}`, found `{}`", g.tyname(a), g.tyname(b)))
+                    .label(g.mismatch_label(a, b))
                     .raise();
             }
         }
@@ -8747,17 +8755,6 @@ impl<'g> Fx<'g> {
             self.lk(t)
         }
     }
-    fn tn(&self, t: Ty) -> String {
-        let n = self.norm(t, false);
-        if n & LOCAL != 0 && n != NONE && mods(n) == 0 {
-            match self.lt[(n & (LOCAL - 1)) as usize] {
-                Lt::IntVar => return "{integer}".into(),
-                Lt::FloatVar => return "{float}".into(),
-                _ => {}
-            }
-        }
-        self.g.tyname(n)
-    }
     /// A body returns a `b`, but a `?` in it has made it return an `a`: rustc tells of the `?`.
     #[cold]
     fn untried(&self, a: Ty, b: Ty) {
@@ -8785,23 +8782,45 @@ impl<'g> Fx<'g> {
                 self.no_object(a, b);
             }
             self.uncover_for(a, b);
-            let m = format!("expected `{}`, found `{}`", self.tn(a), self.tn(b));
+            let types = self.unlike(0, a, b);
             self.miscounted(self.p - 1);
             let unit = self.sh(b) == t::UNIT;
             let mut at = self.place_of_branch(unit).unwrap_or_else(|| {
                 if self.p == self.tail && !unit {
-                    self.p
+                    crate::spans::innermost_tail(self.g, self.p)
                 } else if self.g.tok(self.p - 1) & 63 == k::RC && self.is_closure(b) {
                     crate::attr::start_of(self.g, crate::spans::closure_end(self.g, self.p))
                 } else {
                     crate::attr::expr_start(self.g, self.p, unit)
                 }
             });
+            // A pattern.
+            if self.g.tok(at) == kw(s::LET) && self.p > at + 1 {
+                at += 1;
+            }
             // `return;`
             if unit && self.g.tok(self.p - 1) == kw(s::RETURN) {
                 at = self.p - 1;
             }
-            CompileError::new(at, self.mismatch_at(at)).label(m).raise();
+            CompileError { tok: at, msg: self.mismatch_at(at).into(), ..types }.raise();
+        }
+    }
+    /// The right operand of `sign`, which ends at the cursor, must have the type of the left one.
+    #[inline]
+    fn must_as_left(&mut self, left: Ty, right: Ty, sign: u32) {
+        if !self.unify(left, right) {
+            self.unlike_left(left, right, sign);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn unlike_left(&mut self, left: Ty, right: Ty, sign: u32) {
+        let place = crate::spans::right_operand(self.g, self.p, sign);
+        if let Err(mut e) = guard(|| self.must(left, right)) {
+            if e.msg == "mismatched types" {
+                e.tok = place;
+            }
+            e.raise();
         }
     }
     /// What is said at `at` of a value of another type than wanted.
@@ -10127,7 +10146,7 @@ impl<'g> Fx<'g> {
                 let v = self.poison(l.ty());
                 return E::new(l.ty(), v);
             }
-            self.must(l.ty(), r.ty());
+            self.must_as_left(l.ty(), r.ty(), tk);
             if !((o == op::AND || o == op::OR || o == op::XOR) && self.sh(l.ty()) == t::BOOL)
                 && self.need_num(l.ty(), o <= op::SUB)
             {
@@ -11537,7 +11556,7 @@ impl<'g> Fx<'g> {
                         l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r);
                         continue;
                     }
-                    self.must(l.ty(), r.ty());
+                    self.must_as_left(l.ty(), r.ty(), t);
                     let ty = self.sh(l.ty());
                     if is_odd(ty) {
                         self.hzv(l.v(), t0);
@@ -14725,20 +14744,25 @@ impl<'g> Fx<'g> {
         self.untold(e.ty(), nt);
         self.no_method(e0.ty(), name, nt)
     }
+    /// Is there an impl of `Deref` for `adt`, with whatever arguments?
+    #[cold]
+    fn derefs(&self, adt: &Adt) -> bool {
+        let (g, deref) = (self.g, self.lang(La::DEREF));
+        (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
+            im.tr == deref
+                && im.args & LOCAL == 0
+                && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == adt.tok)
+        })
+    }
     /// If struct or enum `ty` has no `name` with any arguments, rustc writes it with its parameters: `S<T>`.
     #[cold]
     fn unapplied(&self, ty: Ty, name: u32) -> Option<String> {
         let (g, a) = (self.g, self.adt_of(ty)?);
         let a = &g.adts[a as usize];
-        let deref = self.lang(La::DEREF);
         if a.gt == 0 && a.lt == 0 || g.names.get(TYOWN | a.ty, name).val != 0 {
             return None;
         }
-        let derefs = (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
-            im.tr == deref
-                && im.args & LOCAL == 0
-                && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == a.tok)
-        });
+        let derefs = self.derefs(a);
         (!derefs).then(|| format!("{}<{}>", g.name(a.name), crate::wording::param_names(g, a.gt | a.lt).join(", ")))
     }
     /// What `e` derefs to gave `error`: if that is that it has no method `name`, that is told of `e`.
@@ -14753,7 +14777,9 @@ impl<'g> Fx<'g> {
     fn no_method(&self, ty: Ty, name: u32, tk: u32) -> ! {
         let ty = self.sh(ty);
         let of = self.tn(ty);
-        if of == "_" {
+        // What is not known may be what the type derefs to.
+        let is_open = |a| self.derefs(&self.g.adts[a as usize]);
+        if of == "_" || crate::wording::names_unknown(&of) && self.adt_of(ty).is_some_and(is_open) {
             fail(tk, "type annotations needed");
         }
         let kind = crate::wording::kind_of(self.g, if ty & LOCAL == 0 { ty } else { self.norm(ty, false) });
@@ -14761,9 +14787,14 @@ impl<'g> Fx<'g> {
             Some(a) => crate::wording::adt_kind(&self.g.adts[a as usize]),
             None => kind,
         };
-        let of = self.unapplied(ty, name).unwrap_or(of);
-        let msg = format!("no method named `{}` found for {kind} `{of}` in the current scope", self.g.name(name));
-        CompileError::new(tk, msg).with_code(599).raise()
+        let unapplied = self.unapplied(ty, name);
+        let shown = unapplied.as_ref().unwrap_or(&of);
+        let msg = format!("no method named `{}` found for {kind} `{shown}` in the current scope", self.g.name(name));
+        let mut error = CompileError::new(tk, msg).with_code(599);
+        if unapplied.is_some() {
+            error = error.label(format!("method not found in `{of}`"));
+        }
+        error.raise()
     }
     /// The one candidate `x` of type `ty`, if no method of a trait can come before it when it is called for a value of
     /// type `t`: then `probe` need not look. Else 0. Its name is that of a method of a trait too, perhaps of one of
@@ -16652,10 +16683,11 @@ impl<'g> Fx<'g> {
                     }
                     self.p += 1;
                     let (rt, was) = (self.ret, self.div);
-                    let mut d = self.rdst;
-                    if self.dr && self.clash(d, 0) {
-                        d = ND;
-                    }
+                    let d = if self.coro.out == NONE || !self.may_wait(self.p) {
+                        self.return_dst()
+                    } else {
+                        ND
+                    };
                     let ns = std::mem::replace(&mut self.nostruct, false);
                     let e = if self.at_end() || self.t() == k::DOT {
                         Self::unit()
@@ -17434,7 +17466,7 @@ impl<'g> Fx<'g> {
         self.want(k::RP, "`)`");
         if !self.unify(ty, e.ty()) {
             self.uncover_for(ty, e.ty());
-            mismatched(start, format!("expected `{}`, found `{}`", self.tn(ty), self.tn(e.ty())));
+            self.unlike(start, ty, e.ty()).raise();
         }
         e.typed(ty)
     }
@@ -23697,6 +23729,7 @@ impl<'g> Fx<'g> {
                 self.unlike.clear();
                 self.later.clear();
                 self.trans.clear();
+                self.unsized_values.clear();
                 self.simds.clear();
                 return;
             }
@@ -23745,6 +23778,9 @@ impl<'g> Fx<'g> {
         }
         if !self.trans.is_empty() {
             self.check_trans();
+        }
+        if !self.unsized_values.is_empty() {
+            self.check_unsized_values();
         }
         if self.risk.0.get() != NONE {
             fail(self.risk.0.get(), self.risk.1.take());

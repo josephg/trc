@@ -266,7 +266,7 @@ impl G {
             if let Some(why) = self.no_dyn(b.tr) {
                 let name = self.name(self.traits[tr as usize].name);
                 CompileError::new(tok, format!("the trait `{name}` is not dyn compatible"))
-                    .label(why)
+                    .note(why)
                     .raise();
             }
         }
@@ -1722,7 +1722,7 @@ impl Fx<'_> {
             let x = E::new(tf, L(p, o));
             let x = if self.differs(tw, tf) {
                 if one {
-                    self.mismatched(format!("expected `{}`, found `{}`", self.tn(w), self.tn(f)));
+                    self.unlike(self.p, w, f).raise();
                 }
                 one = true;
                 self.coerce(x, tw)

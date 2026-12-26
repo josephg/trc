@@ -603,6 +603,9 @@ impl G {
                 let args = if t & LOCAL != 0 { &[] } else { &self.trargs(tr, &t)[1..] };
                 let args: Vec<String> = self.written_args(tr, l, args).iter().map(|x| self.tyname(*x)).collect();
                 let mut e = self.unmet_error(tok, tr, &self.tyname(l), &args);
+                if let Some(unmet) = e.more.as_mut().and_then(|more| more.unmet.as_mut()) {
+                    (unmet.me, unmet.asked) = (l, first);
+                }
                 if inside && self.is_auto(first) && e.msg.ends_with("is not satisfied") {
                     e.msg += &format!(" in `{}`", self.tyname(self.trargs(first, &whole)[0]));
                 }

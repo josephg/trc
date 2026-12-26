@@ -84,6 +84,9 @@ pub enum Tk {
     Dyn(u32, Ty, Ty),
 }
 
+/// What is written before the type below a pointer of each kind.
+pub const POINTERS: [&str; 5] = ["", "&", "&mut ", "*const ", "*mut "];
+
 #[inline]
 pub fn mods(t: Ty) -> u32 {
     t >> 24
@@ -632,7 +635,7 @@ impl G {
         }
         if is_ptr(t) {
             let (k, i) = self.deref(t);
-            return format!("{}{}", ["", "&", "&mut ", "*const ", "*mut "][k as usize], self.tyname(i));
+            return format!("{}{}", POINTERS[k as usize], self.tyname(i));
         }
         if t & LOCAL != 0 {
             return "_".into();
@@ -644,6 +647,7 @@ impl G {
             ][t as usize]
                 .into(),
             Tk::Struct(a) | Tk::Enum(a) => self.name(self.adts[a as usize].name).into(),
+            Tk::Tuple(a, 1) => format!("({},)", self.tyname(self.tylist[a as usize])),
             Tk::Tuple(a, n) => format!(
                 "({})",
                 self.tylist
@@ -719,7 +723,10 @@ impl G {
                     }
                 )
             }
-            Tk::FnDef(f, _) => format!("fn item {{{}}}", self.name(self.fns[f as usize].name)),
+            Tk::FnDef(f, args) => {
+                let args: Vec<String> = self.tuple_of(args).iter().map(|x| self.tyname(*x)).collect();
+                self.name_of_fn(f, &args)
+            }
             Tk::Closure(c, _) => match self.clos[c as usize].kind {
                 CORO => "{async block}",
                 GENR => "{gen block}",

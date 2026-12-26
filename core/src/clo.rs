@@ -512,7 +512,31 @@ impl Fx<'_> {
         }
         let a = self.tuple(&l);
         self.sized_named(f as u32, a);
+        if fun.np != 0 {
+            self.note_unsized_values(f, &l, tk);
+        }
         E::new(self.mkfndef(f as u32, a), Unit)
+    }
+    /// Fn `f` with type arguments `args` is named as a value: which types that may have no size does it take as values?
+    /// Whether they have one is asked when they are known, unless the crate allows parameters without a size.
+    fn note_unsized_values(&mut self, f: usize, args: &[Ty], tk: u32) {
+        let fun = &self.g.fns[f];
+        for ty in self.g.tylist.slice(fun.params as usize, fun.nparams as usize) {
+            let number = ty.wrapping_sub(t::PARAM0);
+            let Some(arg) = args.get(number as usize) else { continue };
+            if number < 64 && self.relaxed_of(f) >> number & 1 != 0 && !self.has_feat(crate::mac::UNSZ) {
+                self.unsized_values.push((*arg, tk));
+            }
+        }
+    }
+    #[cold]
+    pub(super) fn check_unsized_values(&mut self) {
+        for (ty, tk) in std::mem::take(&mut self.unsized_values) {
+            let ty = self.norm(ty, true);
+            if self.unsized_(ty) || self.may_open(ty) && !self.env_asks_size(ty) {
+                self.no_size(ty, tk);
+            }
+        }
     }
     /// A builtin method as a fn, which has no code: `|a, b| a.name(b)`, or the call of one, `T::name(a, b)`.
     #[cold]
@@ -700,9 +724,6 @@ impl Fx<'_> {
             self.no_size(r, self.p - 1);
         }
         let mut l = self.elems(p);
-        if let Some(value) = l.iter().find(|t| self.unsized_(**t) && !self.has_feat(crate::mac::UNSZ)) {
-            self.no_size(*value, self.p - 1);
-        }
         l.push(r);
         if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
             if told {
@@ -1040,7 +1061,7 @@ impl Fx<'_> {
             self.unify(x, y)
         };
         if !fits {
-            mismatched(tk, format!("expected `{}`, found `{}`", self.tn(x), self.tn(y)));
+            self.unlike(tk, x, y).raise();
         }
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
@@ -1058,7 +1079,7 @@ impl Fx<'_> {
             self.rems.1 = true;
         }
         if !cmp && !self.unify(x, l[2]) {
-            mismatched(tk, format!("expected `{}`, found `{}`", self.tn(l[2]), self.tn(x)));
+            self.unlike(tk, l[2], x).raise();
         }
         true
     }
@@ -2587,8 +2608,14 @@ impl Fx<'_> {
         let rt = self.sh(self.ret);
         match self.cls(rt) {
             Cls::Agg if self.regs(rt) => {
-                let d = self.memlocal(rt);
-                self.put(d, e);
+                let room = self.coro.room;
+                let d = if room.p != NOREF && e.v() == M(room.p, 0) {
+                    room
+                } else {
+                    let d = self.memlocal(rt);
+                    self.put(d, e);
+                    d
+                };
                 self.exit_to(0);
                 self.u(d.p);
                 let p = self.b.sret;

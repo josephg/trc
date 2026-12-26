@@ -1,32 +1,98 @@
-warning: struct `Seen` is reachable but cannot be named [unnameable_types]
+warning: struct `Seen` is reachable but cannot be named
  --> reachable.rs:7:33
+  |
+7 |     #[derive(Debug)] pub struct Seen(pub i32);
+  |                                 ^^^^
+  |
+note: the lint level is defined here
+ --> reachable.rs:2:9
+  |
+2 | #![warn(unnameable_types, refining_impl_trait, unreachable_code, improper_ctypes_definitions, missing_debug_implementations)]
+  |         ^^^^^^^^^^^^^^^^
 
-warning: impl trait in impl method signature does not match trait method signature [refining_impl_trait_reachable]
- --> reachable.rs:24:20
+warning: impl trait in impl method signature does not match trait method signature
+  --> reachable.rs:24:20
+   |
+24 |     fn e(&self) -> u8 { 1 }
+   |                    ^^
+   |
+   = note: add `#[allow(refining_impl_trait)]` if it is intended for this to be part of the public API of this crate
+   = note: we are soliciting feedback, see issue #121718 <https://github.com/rust-lang/rust/issues/121718> for more information
+note: the lint level is defined here
+  --> reachable.rs:2:27
+   |
+ 2 | #![warn(unnameable_types, refining_impl_trait, unreachable_code, improper_ctypes_definitions, missing_debug_implementations)]
+   |                           ^^^^^^^^^^^^^^^^^^^
+   = note: `#[warn(refining_impl_trait_reachable)]` implied by `#[warn(refining_impl_trait)]`
 
-warning: `extern` fn uses type `[u8]`, which is not FFI-safe [improper_ctypes_definitions]
- --> reachable.rs:27:16
+warning: `extern` fn uses type `[u8]`, which is not FFI-safe
+  --> reachable.rs:27:16
+   |
+27 | pub type Bad = Option<extern "C" fn(&[u8])>;
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not FFI-safe
+   |
+note: the lint level is defined here
+  --> reachable.rs:2:66
+   |
+ 2 | #![warn(unnameable_types, refining_impl_trait, unreachable_code, improper_ctypes_definitions, missing_debug_implementations)]
+   |                                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: `extern` fn uses type `Option<&T>`, which is not FFI-safe [improper_ctypes_definitions]
- --> reachable.rs:29:52
+warning: `extern` fn uses type `Option<&T>`, which is not FFI-safe
+  --> reachable.rs:29:52
+   |
+29 | pub extern "C" fn wide<T: Send + ?Sized>(_: u8) -> Option<&'static T> { None }
+   |                                                    ^^^^^^^^^^^^^^^^^^ not FFI-safe
 
-warning: unreachable expression [unreachable_code]
- --> reachable.rs:32:18
+warning: unreachable expression
+  --> reachable.rs:32:18
+   |
+32 | fn r3() -> u32 { return std::process::exit(1); }
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unreachable expression
+   |
+note: the lint level is defined here
+  --> reachable.rs:2:48
+   |
+ 2 | #![warn(unnameable_types, refining_impl_trait, unreachable_code, improper_ctypes_definitions, missing_debug_implementations)]
+   |                                                ^^^^^^^^^^^^^^^^
 
-warning: unreachable expression [unreachable_code]
- --> reachable.rs:35:24
+warning: unreachable expression
+  --> reachable.rs:35:24
+   |
+35 | fn r6(x: u32) -> u32 { return match x { 1 => return 2, _ => panic!() }; }
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unreachable expression
 
-warning: unreachable expression [unreachable_code]
- --> reachable.rs:36:18
+warning: unreachable expression
+  --> reachable.rs:36:18
+   |
+36 | fn r7() -> u32 { return early!(); }
+   |                  ^^^^^^^^^^^^^^^ unreachable expression
 
-warning: type does not implement `Debug`; consider adding `#[derive(Debug)]` or a manual implementation [missing_debug_implementations]
- --> reachable.rs:38:26
+warning: type does not implement `Debug`; consider adding `#[derive(Debug)]` or a manual implementation
+  --> reachable.rs:38:26
+   |
+38 | mod private { pub struct Told; pub struct Untold; }
+   |                          ^^^^
+   |
+note: the lint level is defined here
+  --> reachable.rs:2:95
+   |
+ 2 | #![warn(unnameable_types, refining_impl_trait, unreachable_code, improper_ctypes_definitions, missing_debug_implementations)]
+   |                                                                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: struct `Told` is reachable but cannot be named [unnameable_types]
- --> reachable.rs:38:26
+warning: struct `Told` is reachable but cannot be named
+  --> reachable.rs:38:26
+   |
+38 | mod private { pub struct Told; pub struct Untold; }
+   |                          ^^^^
 
-warning: impl trait in impl method signature does not match trait method signature [refining_impl_trait_reachable]
- --> reachable.rs:40:69
+warning: impl trait in impl method signature does not match trait method signature
+  --> reachable.rs:40:69
+   |
+40 | impl Less for A { fn f(&self) -> impl Eq + Ord { 1 } fn g(&self) -> impl Ord { 1 } }
+   |                                                                     ^^^^
+   |
+   = note: add `#[allow(refining_impl_trait)]` if it is intended for this to be part of the public API of this crate
+   = note: we are soliciting feedback, see issue #121718 <https://github.com/rust-lang/rust/issues/121718> for more information
 
 warning: 10 warnings emitted
 
