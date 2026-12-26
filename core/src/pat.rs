@@ -48,6 +48,9 @@ fn hash(b: &[u8]) -> i64 {
         .fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x100_0000_01b3)) as i64
 }
 
+const UNPREDICTABLE: &str = "function pointers and raw pointers not derived from integers in patterns behave \
+    unpredictably and should not be relied upon";
+
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
         self.bound_at = self.p - 1;
@@ -185,7 +188,7 @@ impl Fx<'_> {
                 n = self.undo.len() - a0 + self.again.len() - r0;
                 self.alt_lo = lo.min(a0);
             } else if self.again.len() - r0 != n || self.undo.len() - a0 > n {
-                self.err("a variable is not bound in all patterns");
+                self.not_in_all();
             }
             if self.pends() > b0 {
                 if top {
@@ -527,7 +530,7 @@ impl Fx<'_> {
         let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
         if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.old.making {
             let m = format!(
-                "pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`",
+                "pattern binding `{}` is named the same as one of the variants of the type `{}`",
                 self.g.name(n),
                 self.tn(t)
             );
@@ -638,8 +641,8 @@ impl Fx<'_> {
                     let ty = self.sh(e.ty());
                     let ty = if self.is_var(ty) { self.ref_shape(ty, m) } else { ty };
                     if mods(ty) == 0 || self.der(ty).0 != m {
-                        let m = format!("mismatched types: expected `{}`, found a reference pattern", self.tn(ty));
-                        self.err(m);
+                        let m = format!("expected `{}`, found a reference pattern", self.tn(ty));
+                        self.mismatched(m);
                     }
                     e = self.deref(e);
                     if self.tl_on {
@@ -682,8 +685,8 @@ impl Fx<'_> {
                     };
                     let Lt::Tuple(s0, n) = self.lk(e.ty()) else {
                         self.uncover_for(e.ty(), e.ty());
-                        let m = format!("mismatched types: expected `{}`, found a tuple", self.tn(e.ty()));
-                        self.err(m)
+                        let m = format!("expected `{}`, found a tuple", self.tn(e.ty()));
+                        self.mismatched(m)
                     };
                     let (p, o) = self.place(e);
                     let (mut i, mut rest) = (0, false);
@@ -717,7 +720,13 @@ impl Fx<'_> {
                     }
                     self.noted(nd);
                     if i != n {
-                        self.err("tuple pattern has the wrong number of elements");
+                        let start = self.p
+                            - (self.g.tok(
+                                end - (0..end)
+                                    .find(|n| self.g.tok(end - n) & 63 == k::LP && self.g.tok(end - n) >> 6 == *n)
+                                    .unwrap(),
+                            ) >> 6);
+                        mismatched(start, "expected a tuple with another number of elements");
                     }
                 }
                 if self.p != end {
@@ -837,7 +846,7 @@ impl Fx<'_> {
                 if nx == k::LP && kind != 1
                     || nx == k::LC && kind == 1 && !matches!(self.t() & 63, k::INT | k::RC) && self.t() != k::DOT2
                 {
-                    self.err("wrong kind of pattern for this constructor");
+                    self.wrong_kind_of_pattern(self.p - 1, x);
                 }
                 let (mut cnt, mut seen, mut rest) = (0, 0u128, false);
                 while self.p < end {
@@ -907,7 +916,7 @@ impl Fx<'_> {
                                 .map_or(n, |x| x as u32)
                         };
                         if i >= n {
-                            self.err("no such field in pattern");
+                            self.no_such_field(fields);
                         }
                         if i < 128 && seen >> i & 1 != 0 {
                             self.err("field bound multiple times in the pattern");
@@ -1038,10 +1047,10 @@ impl Fx<'_> {
         let name = matches!(self.t() & 63, k::IDENT | k::PATH | k::LT)
             || self.t() & 63 == k::KW && !matches!(self.t() >> 6, s::TRUE | s::FALSE);
         if name {
-            self.err("cannot find the constant or variant that this pattern names");
+            self.not_found(self.p, "unit struct, unit variant or constant");
         }
         let ty = self.tn(ty);
-        self.err(format!("mismatched types: expected `{ty}`, found a literal or a range"))
+        self.mismatched(format!("expected `{ty}`, found a literal or a range"))
     }
     /// The value of a scrutinee, in a register that all tests can use.
     fn held(&mut self, e: E) -> Ref {
@@ -1578,7 +1587,7 @@ impl Fx<'_> {
         self.test_bytes(p, b, fl);
         if text {
             if self.kctx && !self.g.feature("const_cmp") {
-                self.gated("a pattern that is a `str`");
+                self.gated("a pattern that is a `str` is not allowed");
             }
             let nd = self.pnote(pn::STR, t::STR, hash(b) as i128, b.len() as i128);
             self.noted(nd);
@@ -1620,14 +1629,7 @@ impl Fx<'_> {
             fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty)));
         }
         if !self.matchable(ty) {
-            fail(
-                tk,
-                format!(
-                    "constant of non-structural type `{}` in a pattern: it must be annotated with \
-                    `#[derive(PartialEq)]`",
-                    self.g.tyname(ty)
-                ),
-            );
+            fail(tk, format!("constant of non-structural type `{}` in a pattern", self.g.tyname(ty)));
         }
         self.cpat(e.typed(self.sh(e.ty())), ty, v, fl, tk);
     }
@@ -1744,14 +1746,12 @@ impl Fx<'_> {
             {
                 return self.cpat_ref(e, ty, c, (0, 0), fl, tk);
             }
-            let Cv::At(o, off) = c else {
-                fail(tk, "function pointers and raw pointers not derived from integers in patterns")
-            };
+            let Cv::At(o, off) = c else { fail(tk, UNPREDICTABLE) };
             let Some(r) = obj(o).relocs.iter().find(|r| r.0 == off) else {
                 fail(tk, "unsupported: this pointer in a pattern")
             };
             if kd > MUTREF {
-                fail(tk, "function pointers and raw pointers not derived from integers in patterns");
+                fail(tk, UNPREDICTABLE);
             }
             let e = if self.incl { self.leaf(e) } else { e };
             let of = obj(r.1).own;
@@ -1827,13 +1827,7 @@ impl Fx<'_> {
                     || a.der & 1 != 0 && a.np != 0 && ty & LOCAL == 0 && self.other_eq(ty, a.tok))
                     && (ai == 0 || ai != g.lang[La::PATTERN as usize])
                 {
-                    fail(
-                        tk,
-                        format!(
-                            "constant of non-structural type `{}` in a pattern: `PartialEq` must be derived",
-                            g.tyname(ty)
-                        ),
-                    );
+                    fail(tk, format!("constant of non-structural type `{}` in a pattern", g.tyname(ty)));
                 }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.is_enum() {
@@ -1867,7 +1861,7 @@ impl Fx<'_> {
                 }
                 self.noted(nd);
             }
-            _ => fail(tk, "function pointers and raw pointers not derived from integers in patterns"),
+            _ => fail(tk, UNPREDICTABLE),
         }
     }
     fn wide_cv(&self, c: Cv) -> Cv {

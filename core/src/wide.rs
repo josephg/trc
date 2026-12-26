@@ -672,7 +672,7 @@ impl Fx<'_> {
             return self.bad_cast(from, to);
         }
         if self.kctx && ptr {
-            self.err("pointers cannot be cast to integers in constants");
+            self.err("pointers cannot be cast to integers during const eval");
         }
         let r = self.s(e);
         if let Some(v) = self.b.cval(r) {

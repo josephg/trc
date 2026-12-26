@@ -801,14 +801,14 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             let old = !l.iter().any(|x| x.1 == if ns == 0 { e.ty } else { e.val });
             if let Some(x) = l.get(1 - old as usize) {
                 let q = g.srcpos(x.2);
-                worst = worst.min((g.order(q), format!("`{}` is defined multiple times", g.name(sym)), x.2));
+                worst = worst.min((g.order(q), format!("the name `{}` is defined multiple times", g.name(sym)), x.2));
             }
         }
     }
     if worst.1.is_empty() {
         let (o, sym) = bad[0];
         let q = all.iter().find(|x| (x.0 .0, x.0 .1) == (o, sym)).map_or(0, |x| x.2);
-        fail(q, format!("`{}` is defined multiple times", g.name(sym)))
+        fail(q, format!("the name `{}` is defined multiple times", g.name(sym)))
     }
     // rustc shows the whole head, with `pub`.
     fail(

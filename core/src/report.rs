@@ -153,8 +153,8 @@ pub fn report(g: &G, e: &CompileError) {
     }
 }
 
-/// Is `s`, an error of syntax, told instead of `e`? Not if that is on the same line: it knows more then. Nor if the
-/// text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
+/// Is `s`, an error of syntax, told instead of `e`? Not if that is about syntax too and on the same line: it knows more
+/// then. Nor if the text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
 fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
     let line = |e: &CompileError| {
         let mut e = e.clone();
@@ -167,7 +167,7 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
     if e.tok == 0 {
         return e.at.is_none();
     }
-    line(e) != line(s)
+    line(e) != line(s) || e.code().is_some()
 }
 
 pub fn tell(g: &G, level: &str, e: &CompileError) {
@@ -188,6 +188,10 @@ pub fn tell(g: &G, level: &str, e: &CompileError) {
     } else {
         &e.msg
     };
+    let label = match &e.more {
+        Some(more) if !more.label.is_empty() => format!("\n  = {}", more.label),
+        _ => String::new(),
+    };
     let code = (level == "error").then(|| e.code()).flatten();
     let call = if tok != 0
         && g.place(tok).0 != 0
@@ -199,5 +203,5 @@ pub fn tell(g: &G, level: &str, e: &CompileError) {
     } else {
         String::new()
     };
-    opts::tell_with(level, code.as_deref(), msg, &format!("\n --> {file}:{line}:{col}{call}"));
+    opts::tell_with(level, code.as_deref(), msg, &format!("\n --> {file}:{line}:{col}{label}{call}"));
 }

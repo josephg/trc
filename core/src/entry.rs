@@ -101,7 +101,7 @@ fn tests(g: &G) {
             let x = g.tylist[f.params as usize];
             let (by, of) = if mods(x) == 0 { (0, x) } else { g.deref(x) };
             if by != MUTREF || g.adt(of).is_none_or(|a| g.name(a.name) != "Bencher") {
-                fail(f.sig, format!("mismatched types: expected `&mut Bencher`, found `{}`", g.tyname(x)));
+                mismatched(f.sig, format!("expected `&mut Bencher`, found `{}`", g.tyname(x)));
             }
         } else if f.nparams != 0 {
             fail(head(), "functions used as tests can not have any arguments");
@@ -114,7 +114,7 @@ fn tests(g: &G) {
             fail(head(), "functions using `#[should_panic]` must return `()`");
         }
         if f.opaques == 0 && f.ret != t::UNIT && f.ret != t::NEVER && !g.holds(termination(g), f.ret, 0) {
-            fail(f.sig, format!("the trait bound `{}: Termination` is not satisfied", g.tyname(f.ret)));
+            fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
         }
     }
 }

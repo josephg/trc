@@ -28,6 +28,8 @@ impl Fx<'_> {
         let plain = matches!(g.tok(self.p) & 63, k::INT..=k::BSTR) && g.tok(self.p + 1) == k::SEMI;
         self.tl_on = !plain && c >= g.base.consts as usize && !g.in_lib(g.consts[c].module);
         self.tl.clear();
+        // Nothing of what was read before, which may have failed.
+        self.wrong_move.take();
     }
     /// Checks the body or the value called `name`, whose trail is written.
     #[cold]
@@ -48,10 +50,38 @@ impl Fx<'_> {
         }
         self.p = at;
         match error {
-            Ok(None) => {}
-            Ok(Some(e)) => fail(e.tk, e.msg),
+            Ok(None) => self.tell_wrong_move(),
+            Ok(Some(e)) => {
+                // What a pattern moves is told where the `match` or `let` begins.
+                let begins = self.wrong_move.take().filter(|x| {
+                    let (a, b) = (self.g.srcpos(x.tok), self.g.srcpos(e.tk));
+                    x.msg.starts_with(&e.msg[..e.msg.len().min(16)]) && self.g.place(a).0 != self.g.place(b).0
+                });
+                fail(begins.map_or_else(|| self.with_stars(e.tk, &e.msg), |x| x.tok), e.msg)
+            }
             // The program may be right, but nothing passes unchecked: that is a bug of ours, to be mended there.
-            Err(e) => fail(e.tok, format!("the borrow checker has no answer: {}", e.msg)),
+            Err(e) => {
+                self.tell_wrong_move();
+                fail(e.tok, format!("the borrow checker has no answer: {}", e.msg))
+            }
+        }
+    }
+    /// The place that `msg` names begins with as many `*`: those are before `tk`.
+    fn with_stars(&self, tk: u32, msg: &str) -> u32 {
+        let stars = msg
+            .split('`')
+            .nth(1)
+            .map_or(0, |name| name.len() - name.trim_start_matches('*').len()) as u32;
+        if stars != 0 && tk > stars && (tk - stars..tk).all(|q| self.g.tok(q) == k::STAR) {
+            tk - stars
+        } else {
+            tk
+        }
+    }
+    /// See `Fx::tell_later`.
+    fn tell_wrong_move(&self) {
+        if let Some(e) = self.wrong_move.take() {
+            e.raise();
         }
     }
 }
@@ -288,7 +318,7 @@ impl Maker<'_, '_> {
                     if matches!(x.what, Do::Note | Do::Dead) || of[x.node as usize] == NONE {
                         return;
                     }
-                    if let Some(msg) = self.wrong(x, &of, w, now) {
+                    if let Some(msg) = self.wrong(gr, x, &of, w, now) {
                         out.push(Error { tk: x.tk, msg, of: NONE });
                     }
                 },
@@ -455,9 +485,18 @@ impl Maker<'_, '_> {
             match x.el {
                 El::Over => {
                     why = Some(if self.nodes[x.par as usize].el == El::Index {
-                        "cannot move out of an index".into()
+                        let whole = self.nodes[self.nodes[x.par as usize].par as usize].ty;
+                        if whole == NONE {
+                            "cannot move out of an index".into()
+                        } else {
+                            format!("cannot move out of index of `{}`", g.tyname(whole))
+                        }
                     } else {
-                        format!("cannot move out of dereference of `{}`", g.tyname(up))
+                        let name = g.tyname(up);
+                        match name.split('<').next() {
+                            Some(count @ ("Rc" | "Arc")) => format!("cannot move out of an `{count}`"),
+                            _ => format!("cannot move out of dereference of `{name}`"),
+                        }
                     })
                 }
                 El::Deref if mods(up) != 0 => {
@@ -468,7 +507,8 @@ impl Maker<'_, '_> {
                     };
                     let named = !matches!(self.nodes[x.root as usize].el, El::Temp | El::Value);
                     why = Some(if named {
-                        format!("cannot move out of `{}` which is behind {kind}", self.name_of(n))
+                        let name = self.in_variant(n).unwrap_or_else(|| format!("`{}`", self.name_of(n)));
+                        format!("cannot move out of {name} which is behind {kind}")
                     } else {
                         format!("cannot move out of {kind}")
                     });
@@ -630,7 +670,7 @@ impl Maker<'_, '_> {
         &gr.sts[b.start as usize..(b.end.max(b.start) as usize).min(gr.sts.len())]
     }
     /// What is wrong with a statement before which the state is `now`.
-    fn wrong(&self, x: &St, of: &[u32], w: usize, now: &[u64]) -> Option<String> {
+    fn wrong(&self, gr: &Graph, x: &St, of: &[u32], w: usize, now: &[u64]) -> Option<String> {
         let has = |i: u32, at: usize| {
             let i = of[i as usize] as usize;
             now[at + i / 64] >> (i % 64) & 1 != 0
@@ -656,6 +696,10 @@ impl Maker<'_, '_> {
             _ => "use",
         };
         if moved {
+            let node = &self.nodes[x.node as usize];
+            if matches!(node.el, El::Rest(_) | El::Tail(_)) {
+                return Some(format!("{how} of partially moved value: `{}`", self.name_of(node.par)));
+            }
             let text = format!("{how} of {}moved value", if whole { "" } else { "partially " });
             return Some(if self.nodes[x.node as usize].el == El::Value {
                 text
@@ -663,8 +707,17 @@ impl Maker<'_, '_> {
                 format!("{text}: `{name}`")
             });
         }
-        let root = self.name_of(self.nodes[x.node as usize].root);
-        Some(if whole {
+        let of_root = self.nodes[x.node as usize].root;
+        let root = self.name_of(of_root);
+        // One in the same statement comes later.
+        let before = |st: &St| {
+            let ends = |q: u32| matches!(self.g.tok(q) & 63, k::SEMI | k::LC | k::RC);
+            st.tk < x.tk && (st.tk..x.tk).any(ends)
+        };
+        let set = |st: &St| st.what == Do::Set && self.nodes[st.node as usize].root == of_root && before(st);
+        Some(if whole && gr.sts.iter().any(set) {
+            format!("used binding `{root}` is possibly-uninitialized")
+        } else if whole {
             format!("used binding `{root}` isn't initialized")
         } else {
             format!("partially assigned binding `{root}` isn't fully initialized")
@@ -705,6 +758,19 @@ impl Maker<'_, '_> {
             }
         }
         None
+    }
+    /// Place `n`, if it is a field of an enum's variant: that variant.
+    fn in_variant(&self, n: u32) -> Option<String> {
+        let g = self.g;
+        let x = &self.nodes[n as usize];
+        let El::Field(field) = x.el else { return None };
+        let up = self.nodes[x.par as usize].ty;
+        let adt = g.adt(up).filter(|a| field & PART == 0 && mods(up) == 0 && a.is_enum())?;
+        let variant = (0..adt.nvariants)
+            .map(|i| &g.variants[(adt.variants + i) as usize])
+            .find(|v| (v.fields..v.fields + v.nfields).contains(&field))?;
+        let whole = self.name_of(x.par);
+        Some(format!("`{}` as enum variant `{}`", whole.trim_start_matches('*'), g.name(variant.name)))
     }
     pub fn name_of(&self, n: u32) -> String {
         let x = &self.nodes[n as usize];

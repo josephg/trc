@@ -1,5 +1,6 @@
 //! Names of lifetimes, and where they may be left out. They mean nothing to the rest of the compiler, so this reads the
 //! text of each header once more.
+use crate::wording::wrong_count;
 use crate::{
     glob::*,
     lex::{k, kw, s, tok},
@@ -231,10 +232,8 @@ impl W<'_> {
         } // `Item<'a> = T`
         if let Some(c) = self.takes(q) {
             if c != n {
-                fail(
-                    q,
-                    format!("`{}` takes {c} lifetime arguments but {n} were supplied", self.g.name(self.t(q) >> 6)),
-                );
+                let of = self.meant(q).map_or("item", |x| crate::wording::kind_of_def(self.g, x));
+                wrong_count(q, of, "", "lifetime", (c, c), n).raise();
             }
         }
     }
@@ -1223,12 +1222,12 @@ fn long(g: &G) -> Vec<u64> {
 /// Does type or alias `x` take the lifetimes in the list at `i` of a body, of which there are some?
 #[cold]
 pub fn of_type(g: &G, x: Def, i: u32) {
-    let (lt, name) = match dk(x) {
+    let lt = match dk(x) {
         d::TYPE => match g.adt(di(x) as u32) {
-            Some(a) => (a.lt, a.name),
+            Some(a) => a.lt,
             _ => return,
         },
-        d::ALIAS => (g.aliases[di(x)].lt, 0),
+        d::ALIAS => g.aliases[di(x)].lt,
         _ => return,
     };
     let w = W {
@@ -1253,13 +1252,7 @@ pub fn of_type(g: &G, x: Def, i: u32) {
     };
     let (c, n) = (count(lt), count(i));
     if c != n {
-        fail(
-            i,
-            format!(
-                "`{}` takes {c} lifetime arguments but {n} were supplied",
-                if name == 0 { "this type alias" } else { g.name(name) }
-            ),
-        );
+        wrong_count(i, crate::wording::kind_of_def(g, x), "", "lifetime", (c, c), n).raise();
     }
 }
 /// Does fn `f` take the lifetimes in the list at `i`, of which there are some? In a path none can be given if some are
@@ -1311,7 +1304,8 @@ pub fn given(g: &G, f: &Func, i: u32, method: bool) {
     if some {
         fail(i + 1, "cannot specify lifetime arguments explicitly if late bound lifetime parameters are present");
     }
-    fail(i, format!("this function takes {early} lifetime arguments but {n} were supplied"));
+    let takes = (early as u32, early as u32);
+    wrong_count(i, crate::wording::kind_of_fn(f), "", "lifetime", takes, n as u32).raise();
 }
 /// Has fn `f` of an impl as many lifetimes that are known early as `tf` of the trait? One is if a bound names it, or a
 /// result without a parameter.

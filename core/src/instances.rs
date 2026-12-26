@@ -414,14 +414,7 @@ pub fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) ->
     if let Some(args) = args {
         for (i, t) in g.tuple_of(args).iter().enumerate() {
             if g.no_size(*t) && (i > 63 || fx.relaxed_of(f as usize) >> i & 1 == 0) {
-                fail(
-                    0,
-                    format!(
-                        "the size for values of type `{}` cannot be known, as a type argument of `{}` needs one",
-                        g.tyname(*t),
-                        g.name(g.fns[f as usize].name)
-                    ),
-                );
+                fail(0, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(*t),));
             }
         }
     }

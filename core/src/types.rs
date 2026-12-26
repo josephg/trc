@@ -681,7 +681,7 @@ impl G {
             }
             Tk::Slice(e) => format!("[{}]", self.tyname(e)),
             Tk::Ptr(i) => self.tyname(i),
-            Tk::Param(i) => format!("T{i}"),
+            Tk::Param(i) => format!("{}{i}{}", crate::wording::PARAM, crate::wording::PARAM_END),
             Tk::Proj(it, _) if self.opaque(it) => "impl Trait".into(),
             Tk::Proj(it, a) => {
                 let x = &self.atys[it as usize];
@@ -730,16 +730,17 @@ impl G {
             }
             .into(),
             Tk::Dyn(..) => self.dyn_name(t),
-            Tk::App(d, a, n) => format!(
-                "{}<{}>",
-                self.name(self.adts[d as usize].name),
-                self.tylist
-                    .slice(a as usize, n as usize)
-                    .iter()
-                    .map(|x| self.tyname(*x))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            Tk::App(d, a, n) => {
+                let l = self.tylist.slice(a as usize, n as usize);
+                let written = l.len() - self.by_default(d, l);
+                let l: Vec<String> = l[..written].iter().map(|x| self.tyname(*x)).collect();
+                let name = self.name(self.adts[d as usize].name);
+                if l.is_empty() {
+                    name.into()
+                } else {
+                    format!("{name}<{}>", l.join(", "))
+                }
+            }
         }
     }
 }

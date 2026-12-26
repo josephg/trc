@@ -44,7 +44,7 @@ impl Fx<'_> {
         }
         let at = self.impls;
         if at == 0 {
-            fail(start, "`impl Trait` is not allowed here");
+            fail(start, format!("`impl Trait` is not allowed in {}", crate::spans::kind_of_place(self.g, start)));
         }
         if at & NEST != 0 {
             fail(start, "nested `impl Trait` is not allowed");
@@ -104,7 +104,7 @@ impl Fx<'_> {
         self.binds = binds;
         // Only behind a pointer; the fn itself knows better what it is.
         if relaxed && self.g.tok(start - 1) == k::ARROW && !g.asks_size(me, &l) {
-            fail(start, "the size for values of type `impl ?Sized` cannot be known");
+            fail(start, "the size for values of type `impl ?Sized` cannot be known at compilation time");
         }
         if l.is_empty() && (ret || n > 63 || self.rlx >> n & 1 == 0) && !self.sized_only(start) {
             fail(start, "at least one trait must be specified");
@@ -218,7 +218,7 @@ impl Fx<'_> {
             fail(start, "at least one trait must be specified");
         }
         if relaxed && self.g.tok(start - 1) == k::ARROW && !g.asks_size(me, &l) {
-            fail(start, "the size for values of type `impl ?Sized` cannot be known");
+            fail(start, "the size for values of type `impl ?Sized` cannot be known at compilation time");
         }
         let x = g.atys.at(it as usize);
         (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
@@ -307,14 +307,10 @@ impl Fx<'_> {
                     continue;
                 }
                 if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))] == 0 {
-                    fail(
-                        f.sig - 1,
-                        format!(
-                            "method `{}` has an incompatible type for its trait: there is no type where the \
-                            result of the trait's fn has `impl Trait`",
-                            g.name(f.name)
-                        ),
-                    );
+                    let first = format!("method `{}` has an incompatible type for trait", g.name(f.name));
+                    CompileError::new(f.sig - 1, first)
+                        .label("there is no type where the result of the trait's fn has `impl Trait`")
+                        .raise();
                 }
                 q += 1;
             }
@@ -823,7 +819,9 @@ impl Fx<'_> {
     fn own_type(&self, it: u32, t: Ty) -> Ty {
         let t = self.sh(t);
         if self.names_opaque(t, it) {
-            fail(self.g.atys[it as usize].tok, "cannot resolve opaque type: it would hold itself");
+            CompileError::new(self.g.atys[it as usize].tok, "cannot resolve opaque type")
+                .label("recursive opaque type")
+                .raise();
         }
         t
     }
@@ -836,8 +834,8 @@ impl Fx<'_> {
                 let ((it, v, a), (it2, w, b)) = (self.hid[i], self.hid[j]);
                 if it == it2 && a != NONE && b != NONE && self.norm(a, true) == self.norm(b, true) && !self.unify(v, w)
                 {
-                    let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(w), self.tn(v));
-                    self.err(m);
+                    let m = format!("expected `{}`, found `{}`", self.tn(w), self.tn(v));
+                    self.mismatched(m);
                 }
             }
         }
@@ -866,6 +864,13 @@ impl Fx<'_> {
         }
     }
     /// Where the item is whose body this is.
+    fn unlike_before(&self) -> ! {
+        let mut at = self.def_tok();
+        if self.cur != u32::MAX && self.g.tok(at) & 63 == k::LP {
+            at = crate::spans::sig_type(self.g, at, u32::MAX);
+        }
+        fail(at, "concrete type differs from previous defining opaque type use")
+    }
     fn def_tok(&self) -> u32 {
         if self.cur == u32::MAX {
             self.p.saturating_sub(1)
@@ -886,7 +891,13 @@ impl Fx<'_> {
         for (i, x) in l.iter().enumerate() {
             let p = x.wrapping_sub(t::PARAM0);
             if p >= to.len() as u32 {
-                fail(tk, format!("expected generic parameter, found `{}`", g.tyname(*x)));
+                let kind = if matches!(g.tys[(x & BASE) as usize], Tk::Val(..)) {
+                    "constant"
+                } else {
+                    "type"
+                };
+                let msg = format!("expected generic {kind} parameter, found `{}`", g.tyname(*x));
+                CompileError::new(tk, msg).with_code(792).raise();
             }
             if to[p as usize] != NONE {
                 fail(tk, "non-defining opaque type use in defining scope");
@@ -934,11 +945,11 @@ impl Fx<'_> {
             let x = self.g.atys.at(it as usize);
             // With other arguments in the same body.
             if x.al != 0 && self.hidt[..i].iter().any(|h| h.0 == it && h.1 != t) {
-                fail(self.def_tok(), "concrete type differs from previous defining opaque type use");
+                self.unlike_before();
             }
             // The same body, read again, has closures with other numbers.
             if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.tr != OPAQUE | self.cur {
-                fail(self.def_tok(), "concrete type differs from previous defining opaque type use");
+                self.unlike_before();
             }
             if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) {
                 x.tr = OPAQUE | self.cur;
