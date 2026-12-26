@@ -279,6 +279,11 @@ pub struct Trail {
     /// Blocks with items of their own that have been read, the inner ones first: from where, to where, and their
     /// module.
     pub mods: Vec<(u32, u32, u32)>,
+    /// The module of the last such block around the cursor, or 0.
+    pub block: u32,
+    /// Types that are written in such blocks: from where, to where, and that module. What a macro makes there lies
+    /// elsewhere.
+    pub written: Vec<(u32, u32, u32)>,
     /// The closures of which only `FnOnce` is asked where they stand.
     pub once: Vec<u32>,
     /// Is the next closure such a one?
@@ -320,6 +325,8 @@ impl Trail {
         self.params.clear();
         self.asked.clear();
         self.mods.clear();
+        self.block = 0;
+        self.written.clear();
         self.once.clear();
         self.only = false;
         self.given.clear();
@@ -509,15 +516,23 @@ impl Trail {
     fn carries(&self, n: u32) -> bool {
         self.nodes[n as usize].ty >= t::NPRIM
     }
+    /// Types are written from `q` to `end`.
+    pub fn writes(&mut self, q: u32, end: u32) {
+        if self.block != 0 {
+            self.written.push((q, end, self.block));
+        }
+    }
     /// The type at `q` was written for the place `n`. 0: none was, or it names no lifetimes.
     pub fn told(&mut self, n: u32, q: u32) {
         if q != 0 {
+            self.writes(q, q + 1);
             self.put(Told, 0, q, n, q);
         }
     }
     /// The same of a value that a pattern takes apart: it may live longer.
     pub fn told_scrut(&mut self, q: u32) {
         if q != 0 {
+            self.writes(q, q + 1);
             self.put(Told, 1, q, self.sc.node, q);
         }
     }
@@ -1298,6 +1313,19 @@ impl Fx<'_> {
         }
         self.tl_relent(m, false);
     }
+    /// The outer `&` of the `&&` at `amp`, of type `ty`: it borrows the pointer that was read last, which has no name.
+    #[cold]
+    pub(super) fn tl_twice(&mut self, amp: u32, ty: Ty, ext: Option<bool>) {
+        let n = self.tl.here();
+        self.tl.point(n, amp, ty);
+        if self.tl.passes(n) && !self.lasting(amp + 1, false) {
+            if ext.unwrap_or_else(|| self.tl_extended(amp)) {
+                self.tl.lasts(n)
+            } else {
+                self.tl.passing(n)
+            }
+        }
+    }
     /// Is the receiver a constant that is there for ever? Its type may need drop where this value does not, as `None`
     /// of an `Option<String>`.
     #[cold]
@@ -1322,17 +1350,22 @@ impl Fx<'_> {
                             && !(c.args.0 == c.args.1 && self.promotable_fn(c.f as usize)))
             });
         self.tl_way(was, to);
+        // `[a, b].iter()` borrows the array, though the method is one of slices.
+        let mut array = false;
         if self.tl.pend.is_some() {
             self.tl_relent(by == MUTREF, false);
         } else {
-            let t = self.sh(to);
-            if self.sh(self.tl.nodes[n as usize].ty) != t {
+            let (is, t) = (self.sh(self.tl.nodes[n as usize].ty), self.sh(to));
+            array = is != t && matches!(self.lk_any(is), Lt::Array(..)) && matches!(self.lk_any(t), Lt::Slice(_));
+            if is != t && !array {
                 return;
             }
-            let ty = self.ptr_to(t, by);
+            let ty = self.ptr_to(is, by);
             self.tl.point(n, self.tl.val_tk, ty);
         }
-        if made || self.tl.holds_local(n) {
+        // Nothing is in a `[]`, which is there for ever.
+        let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, 0));
+        if !empty && (made || array && !self.lasts(by) || self.tl.holds_local(n)) {
             if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) {
                 let of = e.ty;
                 self.tl.passing(of);
@@ -1414,6 +1447,7 @@ impl Fx<'_> {
         if f != NONE as usize
             && said == 0
             && (self.g.fns[f].still || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk))
+            && !self.by_named_bound(f)
         {
             let none = self.tl.given.len() == from;
             self.tl.given.truncate(from);
@@ -1422,6 +1456,9 @@ impl Fx<'_> {
                 self.tl.came = (self.p, tk);
             }
             return self.tl.val = NONE;
+        }
+        if said != 0 && self.tl.block != 0 {
+            self.tl.writes(said, self.g.skip_angles(said));
         }
         let to = self.tl.root(El::Temp, ret);
         let tl = &mut *self.tl;
@@ -1695,6 +1732,7 @@ impl Fx<'_> {
             }
         }
         self.tl.flush();
+        self.tl.writes(list, p);
         self.tl.put(Told, super::constlife::WRITTEN, list, n, list);
     }
     pub(super) fn tl_named(&self, q: u32) -> u32 {
