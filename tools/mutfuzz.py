@@ -54,7 +54,10 @@ def other_name(rng, tokens, word):
 
 def drop_line(rng, text):
     lines = text.split("\n")
-    at = rng.choice([i for i, line in enumerate(lines) if line.strip() and not line.strip().startswith(("//", "#!"))])
+    spots = [i for i, line in enumerate(lines) if line.strip() and not line.strip().startswith(("//", "#!"))]
+    if not spots:
+        return None
+    at = rng.choice(spots)
     return "\n".join(lines[:at] + lines[at + 1:]), f"{at + 1}: without `{lines[at].strip()[:90]}`"
 
 

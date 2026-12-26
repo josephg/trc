@@ -64,7 +64,7 @@ impl Fx<'_> {
         self.telling || self.g.lenient.on
     }
     /// The type of `e` and those that it leads to with `*`.
-    fn steps(&mut self, mut e: E) -> Vec<Ty> {
+    pub(super) fn steps(&mut self, mut e: E) -> Vec<Ty> {
         let mut all = vec![];
         while all.len() < MOST_STEPS {
             let ty = self.sh(e.ty());

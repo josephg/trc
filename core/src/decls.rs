@@ -510,7 +510,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             if !(full || more && a.nb != 0 || l.iter().any(|f| j(&f.ty))) {
                 return;
             }
-            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
+            fx.enter_wf_adt(i as u32);
             attr::each_field(g, a, true, |f| {
                 fx.piece(|fx| {
                     fx.wf_own(f.ty, a.tok - 1);
@@ -564,7 +564,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                 return;
             }
             let t = g.traits[m.tr as usize];
-            fx.enter_wf(m.b0, m.nb, None, m.tok);
+            fx.enter_wf_impl(&m);
             fx.wf_bounds(m.b0, m.nb, m.tok);
             if !full {
                 return;
@@ -594,7 +594,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                     || g.given_at(&m, it),
                     || {
                         if g.atys[it as usize].np != 0 {
-                            fx.enter_wf(m.b0, m.nb, None, m.tok);
+                            fx.enter_wf_impl(&m);
                             fx.gat_impl(i as u32, &m, it);
                         }
                         if *v == 0 {
@@ -613,7 +613,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                         let t = fx.nz(*v - 1);
                         fx.wf(t, m.tok);
                         if own != 0 || x.np != 0 {
-                            fx.enter_wf(m.b0, m.nb, None, m.tok);
+                            fx.enter_wf_impl(&m);
                         }
                     },
                 );

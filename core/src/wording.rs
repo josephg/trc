@@ -467,3 +467,12 @@ fn after_let(g: &G, mut q: u32) -> bool {
         }
     }
 }
+
+/// `<A, B>`, or nothing if there are none.
+pub fn listed(args: &[String]) -> String {
+    if args.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", args.join(", "))
+    }
+}

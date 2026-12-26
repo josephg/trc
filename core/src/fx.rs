@@ -39,9 +39,12 @@ mod resting;
 pub mod say;
 #[path = "soft.rs"]
 pub mod soft;
+#[path = "unsatisfied.rs"]
+mod unsatisfied;
 #[path = "wide.rs"]
 pub mod wide;
 use soft::is_soft;
+use unsatisfied::exists_but;
 use wide::{is_odd, is_wide};
 #[path = "advice.rs"]
 pub mod advice;
@@ -825,6 +828,11 @@ pub struct Fx<'g> {
     foreign: bool,   // are there extern types?
     /// By the number of a fn modulo 256: that fn, and what `relaxed_read` says of it.
     rlx_read: std::cell::Cell<Vec<(usize, u64, u64)>>,
+    /// The fn, or with `unsatisfied::IN_CONST` the constant, of an inherent impl whose bounds are being proved for the
+    /// arguments that are here in `ltl`.
+    asker: Option<(u32, u32)>,
+    /// The parameters with `?Sized` of the impl or type whose head is checked.
+    head_rlx: u64,
     own_rlx: (u32, u64), // the same of the fn whose body this is, once it was asked for, and which fn that was
     pub szd: u64,        // and with `Sized`
     /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references
@@ -1152,6 +1160,8 @@ impl<'g> Fx<'g> {
             sized: false,
             rlx: 0,
             foreign: false,
+            head_rlx: 0,
+            asker: None,
             own_rlx: (NOWN, 0),
             rlx_read: Default::default(),
             szd: 0,
@@ -1698,6 +1708,7 @@ impl<'g> Fx<'g> {
         }
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
         self.cur = u32::MAX;
+        self.head_rlx = 0;
         self.asked.get_mut().clear();
         self.casts.clear();
         self.unlike.clear();
@@ -2318,10 +2329,16 @@ impl<'g> Fx<'g> {
         while mods(t) == 0 && t & LOCAL == 0 && t >= t::NPRIM && self.g.tail(t) == OPEN_TAIL {
             t = self.g.tail_type(t);
         }
-        self.cur != NOWN
-            && t.wrapping_sub(t::PARAM0) < 64
-            && self.relaxed_of(self.cur as usize) >> (t - t::PARAM0) & 1 != 0
-            || self.g.open_proj(t)
+        let is_relaxed = |i: u32| {
+            let relaxed = if self.cur == NOWN {
+                self.head_rlx
+            } else {
+                self.relaxed_of(self.cur as usize)
+            };
+            relaxed >> i & 1 != 0
+        };
+        let param = t.wrapping_sub(t::PARAM0);
+        param < 64 && is_relaxed(param) || self.g.open_proj(t)
     }
     /// What the type `t`, an applied struct with parts not known yet, ends in, or `()`.
     #[cold]
@@ -4050,6 +4067,9 @@ impl<'g> Fx<'g> {
     #[cold]
     fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! {
         self.uncover_fn(a);
+        if let Some(asker) = self.asker {
+            self.unsatisfied_impl(asker, (tr, a), tk);
+        }
         let g = self.g;
         let tk = self.sign_at(tr, tk);
         let sign = crate::wording::operator(g, g.tok(tk)).filter(|_| {
@@ -5609,23 +5629,15 @@ impl<'g> Fx<'g> {
     fn never_sized(&self, t: Ty) -> bool {
         mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Dyn(..) | Tk::Slice(_)) || t == t::STR
     }
-    #[cold]
-    fn unsized_there(&self, f: &Func) -> bool {
-        let sized = self.lang(La::TSIZED);
-        self.g
-            .bounds
-            .slice(f.b0 as usize, f.nb as usize)
-            .iter()
-            .any(|b| b.tr == sized && b.args & LOCAL == 0 && self.never_sized(b.args))
-    }
-    /// The body of fn `f`, that nobody can call, is of no use, but its types have to fit. With what it asks for beyond
-    /// that a wrong error could come, and also a right one that is another than that of rustc.
+    /// The body of fn `f`, that nobody can call, is of no use, but its types have to fit and its names to exist. With
+    /// what it asks for beyond that a wrong error could come: the bound that never holds is taken for granted.
     #[cold]
     fn misfit(&self, f: usize) {
         let mut fx = Fx::new(self.g);
         fx.trial = true;
         if let Err(e) = crate::glob::guard(|| fx.func(f)) {
-            if e.msg.starts_with("mismatched types") {
+            let of_bounds = ["E0271", "E0277", "E0282", "E0283"].iter().any(|code| e.has_code(code));
+            if !of_bounds && e.code().is_some() {
                 std::panic::resume_unwind(Box::new(e));
             }
         }
@@ -6673,14 +6685,19 @@ impl<'g> Fx<'g> {
     }
     /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
     #[inline(never)]
-    fn oblige_call(&mut self, f: usize, gv: u32) {
+    fn oblige_call(&mut self, id: usize, gv: u32) {
         let (g, tk) = (self.g, if self.opat != 0 { self.opat } else { self.p - 1 });
-        let f = &g.fns[f];
+        let f = &g.fns[id];
         if let Some(tr) = f.of_trait() {
             let a = self.trref(tr, gv);
             self.oblige(tr, a, tk);
         }
-        for b in g.bounds.slice(f.b0 as usize, f.nb as usize) {
+        // Those of an inherent impl are of the type that the fn is called on.
+        self.asker = (f.tr == 0 && f.nib != 0).then_some((id as u32, gv));
+        for (k, b) in g.bounds.slice(f.b0 as usize, f.nb as usize).iter().enumerate() {
+            if k == f.nib as usize {
+                self.asker = None;
+            }
             let i = b.args.wrapping_sub(t::PARAM0);
             let a = if i < t::NPARAM {
                 self.ltl[(gv + i) as usize]
@@ -6689,6 +6706,19 @@ impl<'g> Fx<'g> {
             };
             self.oblige(b.tr, a, tk);
         }
+        self.asker = None;
+    }
+    /// The same for inherent constant `c`, whose name is before the cursor.
+    #[inline(never)]
+    fn oblige_const(&mut self, c: usize, gv: u32) {
+        let k = self.g.consts[c];
+        self.asker = Some((c as u32 | unsatisfied::IN_CONST, gv));
+        let at = self.p.saturating_sub(1);
+        for b in self.g.bounds.slice(k.b0 as usize, k.nb as usize) {
+            let args = self.inst(b.args, gv);
+            self.oblige(b.tr, args, at);
+        }
+        self.asker = None;
     }
     /// The waiting bounds are to be tried again, whatever they wait for.
     #[cold]
@@ -7140,6 +7170,7 @@ impl<'g> Fx<'g> {
         self.reset();
         self.p = im.tok;
         self.inbody = true;
+        self.head_rlx = im.rlx_said();
         self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
         for (i, v) in g
             .iitems
@@ -7305,6 +7336,17 @@ impl<'g> Fx<'g> {
         } else {
             self.assume_all(self.g.bounds.slice(b0 as usize, nb as usize));
         }
+    }
+    /// That of trait impl `im`.
+    pub fn enter_wf_impl(&mut self, im: &TImpl) {
+        self.enter_wf(im.b0, im.nb, None, im.tok);
+        self.head_rlx = im.rlx_said();
+    }
+    /// That of struct or enum `i`.
+    pub fn enter_wf_adt(&mut self, i: u32) {
+        let a = &self.g.adts[i as usize];
+        self.enter_wf(a.b0, a.nb, None, a.tok - 1);
+        self.head_rlx = (0..a.np.min(64)).fold(0, |r, k| r | u64::from(self.relaxed(i, k)) << k);
     }
     /// The header of trait impl `x` with its associated types replaced; one that nothing is known of leaves a variable.
     #[cold]
@@ -14724,7 +14766,7 @@ impl<'g> Fx<'g> {
                                     return self.probe(e0, name, nt);
                                 }
                                 if let Some(x) = self.over_deref(e) {
-                                    return self.method(x, name);
+                                    return self.method_behind(x, name, e0, nt);
                                 }
                                 self.private(x, name, nt);
                             }
@@ -14736,7 +14778,7 @@ impl<'g> Fx<'g> {
                                 return self.probe(e0, name, nt);
                             }
                             if let Some(x) = self.over_deref(e) {
-                                return self.method(x, name);
+                                return self.method_behind(x, name, e0, nt);
                             }
                             self.no_method(e, name, nt);
                         }
@@ -14752,18 +14794,21 @@ impl<'g> Fx<'g> {
                                 return self.probe(e0, name, nt);
                             }
                             if let Some(x) = self.over_deref(e) {
-                                return self.method(x, name);
+                                return self.method_behind(x, name, e0, nt);
                             }
                         }
                         // Nor is it there if the impl's bounds do not hold.
                         if f.nib != 0 && !self.reaches(f, ty) {
                             if let Some(x) = self.over_deref(e) {
-                                return self.method(x, name);
+                                return self.method_behind(x, name, e0, nt);
+                            }
+                            if self.bounds_hide(e, name) {
+                                self.no_method(e0, name, nt);
                             }
                         }
                         if f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret) && !self.returns(f, ty) {
                             if let Some(x) = self.over_deref(e) {
-                                return self.method(x, name);
+                                return self.method_behind(x, name, e0, nt);
                             }
                         }
                         if self.ltat != 0 {
@@ -14901,7 +14946,7 @@ impl<'g> Fx<'g> {
         }
         if plain || !self.in_traits(name) {
             if let Some(x) = self.over_deref(e) {
-                return guard(|| self.method(x, name)).unwrap_or_else(|error| self.none_behind(e0, name, nt, error));
+                return self.method_behind(x, name, e0, nt);
             }
         }
         if !plain && self.in_traits(name) {
@@ -14931,6 +14976,11 @@ impl<'g> Fx<'g> {
         let derefs = self.derefs(a);
         (!derefs).then(|| format!("{}<{}>", g.name(a.name), crate::wording::param_names(g, a.gt | a.lt).join(", ")))
     }
+    /// Method `name` of `x`, which `e` derefs to and which has none itself.
+    #[inline(never)]
+    fn method_behind(&mut self, x: E, name: u32, e: E, tk: u32) -> E {
+        guard(|| self.method(x, name)).unwrap_or_else(|error| self.none_behind(e, name, tk, error))
+    }
     /// What `e` derefs to gave `error`: if that is that it has no method `name`, that is told of `e`.
     #[cold]
     fn none_behind(&mut self, e: E, name: u32, tk: u32, error: CompileError) -> ! {
@@ -14953,6 +15003,9 @@ impl<'g> Fx<'g> {
             Some(a) => crate::wording::adt_kind(&self.g.adts[a as usize]),
             None => kind,
         };
+        if self.bounds_hide(e, name) {
+            exists_but(tk, "method", self.g.name(name), kind, &of).raise();
+        }
         let unapplied = self.unapplied(ty, name);
         let shown = unapplied.as_ref().unwrap_or(&of);
         let msg = format!("no method named `{}` found for {kind} `{shown}` in the current scope", self.g.name(name));
@@ -16445,6 +16498,9 @@ impl<'g> Fx<'g> {
         } else if own != NONE {
             let st = self.inst(k.self_ty, gv);
             self.unify(st, own);
+        }
+        if k.tr == 0 && k.nb != 0 {
+            self.oblige_const(c, gv);
         }
         let l: Vec<Ty> = (gv..gv + k.np).map(|i| self.norm(self.ltl[i as usize], false)).collect();
         let a = self.tuple(&l);
@@ -23596,7 +23652,7 @@ impl<'g> Fx<'g> {
         }
         // It is read if it says what an opaque type is.
         if fun.nb != 0 && fun.opaques == 0 && !fun.derived() && !self.trial && self.vain(fun) {
-            if g.own(fun.sig) && self.unsized_there(fun) {
+            if g.own(fun.sig) {
                 self.misfit(f);
             }
             self.b.ret = t::UNIT;
