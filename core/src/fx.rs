@@ -699,6 +699,8 @@ pub struct Fx<'g> {
     opent: std::cell::Cell<u32>, // where a value of open type first appeared, or 0
     /// Bounds in scope, closed over supertraits.
     pub(super) env: Vec<Bound>,
+    /// Set while `poll` asks again. An error leaves it set, up to the next `poll`.
+    polls: bool,
     /// The trait (and its arguments) whose impl the item is in: in scope there even if not imported.
     pub own: u32,
     pub owna: Ty,
@@ -1194,6 +1196,7 @@ impl<'g> Fx<'g> {
             given_item: NONE,
             gret: NOREF,
             opent: Default::default(),
+            polls: false,
             env: vec![],
             pending: vec![],
             fuel: 0,
@@ -3373,7 +3376,9 @@ impl<'g> Fx<'g> {
     #[cold]
     fn told_by_waiting(&mut self, t: Ty) -> Ty {
         let known = self.norm(t, false);
-        if known & LOCAL == 0 || self.spec || self.pending.is_empty() {
+        // Not while `poll` goes through the list. It may also come back here with the same type, if that is an opaque
+        // one with itself in its bounds.
+        if known & LOCAL == 0 || self.spec || self.pending.is_empty() || self.polls {
             return known;
         }
         self.poll(true);
@@ -6288,6 +6293,7 @@ impl<'g> Fx<'g> {
     fn poll(&mut self, all: bool) {
         let mut i = 0;
         while i < self.pending.len() {
+            self.polls = true;
             let o = self.pending[i];
             if !all && o.watch != NONE && !matches!(self.lt[o.watch as usize], Lt::Link(_))
                 || !self.prove(o.tr, o.args, o.tk)
@@ -6298,6 +6304,7 @@ impl<'g> Fx<'g> {
             self.pending.remove(i);
             i = 0;
         }
+        self.polls = false;
     }
     /// The head of type `t` is needed but unknown: can bounds tell?
     #[inline]
@@ -14678,6 +14685,7 @@ impl<'g> Fx<'g> {
             && (self.scoped(self.module, SCOPE | tr, 0) == 0
                 || self.g.modules[self.module as usize].globs != 0 && self.hidden(tr))
             && !self.by_alias(tr)
+            && !self.implemented_around(tr)
         {
             return false;
         }
@@ -14739,6 +14747,29 @@ impl<'g> Fx<'g> {
                 _ => true,
             }
         })
+    }
+    /// Is the item in the body of a fn of an impl of trait `tr`? Then the trait is in scope as in that fn itself,
+    /// unless another impl is in between.
+    #[cold]
+    fn implemented_around(&self, tr: u32) -> bool {
+        let g = self.g;
+        // Whether this item is in an impl or a trait itself.
+        let mut within = self.own != NONE || self.trown != NONE || self.self_ty != NONE;
+        let mut m = self.module;
+        while !within && m != 0 && m != NONE {
+            if !g.modules[m as usize].block {
+                m = g.modules[m as usize].parent;
+                continue;
+            }
+            let Some(f) = g.fn_around_block(m) else { return false };
+            let around = &g.fns[f as usize];
+            if around.tr & IMPLF != 0 {
+                return g.timpls[(around.tr & !IMPLF) as usize].tr == tr;
+            }
+            within = around.tr != 0 || around.self_ty != NONE;
+            m = around.module;
+        }
+        false
     }
     /// Trait `tr` is in scope. Does it only come from globs, to a module that has something else of this name, itself
     /// or by an earlier glob?

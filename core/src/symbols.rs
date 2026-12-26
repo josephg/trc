@@ -5,8 +5,6 @@ use crate::{
     glob::*,
     lex::{k, kw, s},
     link::{Batch, FnPlace, Img},
-    load::X0,
-    mac::CTX,
     par::par,
     util::*,
     HashMap,
@@ -225,17 +223,9 @@ impl<'a> Writer<'a> {
     #[cold]
     fn around(&mut self, m: u32) {
         let g = self.g;
-        let mut at = g.modules[m as usize].tok;
-        if g.modules[m as usize].veiled {
-            at = g.tok(at);
-        }
-        let mut f = g.fn_with(at);
-        while f.is_none() && at >= X0 && at != NONE {
-            let w = g.sidew(at);
-            at = if w & CTX == 0 { w } else { g.tok(w & !CTX) };
-            f = g.fn_with(at);
-        }
-        let Some(f) = f else { return self.module(m) };
+        let Some(f) = g.fn_around_block(m) else {
+            return self.module(m);
+        };
         let x = &g.fns[f as usize];
         if x.tr == 0 && x.self_ty == NONE {
             self.item(x.module, x.name);

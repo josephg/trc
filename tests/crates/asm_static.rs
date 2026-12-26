@@ -1,6 +1,7 @@
 //@ probes.rs:
 // Statics that assembly defines, see run_linux/asm_static.rs, in a crate that others use: in a fn, in one that the
 // program compiles, and by a macro.
+#[cfg(not(target_family = "wasm"))]
 #[macro_export]
 macro_rules! probe {
     ($name:ident, $text:literal) => {{
@@ -13,6 +14,14 @@ macro_rules! probe {
             (&raw const $name).read_volatile()
         }
     }};
+}
+// Wasm has no `asm!`: only the numbers are the same there.
+#[cfg(target_family = "wasm")]
+#[macro_export]
+macro_rules! probe {
+    ($name:ident, $text:literal) => {
+        $text.as_bytes()[$text.len() - 13] as u16 - 48
+    };
 }
 pub fn plain() -> u16 {
     probe!(of_plain, ".pushsection .probes, \"aw\"\nof_plain: .short 5\n.popsection")
