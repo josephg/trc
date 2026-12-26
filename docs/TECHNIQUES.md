@@ -829,7 +829,7 @@ Build the image in memory, delete the old file, create a new one with mode 0755,
 - A failed body leaves the worker's state inconsistent, so replace it with a new one.
 - Positions come from lexing the chunk again (4.2.1).
 
-This is fast because errors end the build. A compiler for interactive use needs recovery inside bodies.
+This is fast because an error ends the reading of a body. The other errors are found afterwards, once one is certain: `recover.rs` reads that body again, each time without the parts that were wrong.
 
 ### 4.11 Profile-guided optimisation
 
@@ -1101,7 +1101,7 @@ Instructions per token are the best guide, because they depend little on the mac
 - Some valid programs with moves and unusual control flow are wrongly rejected (between 0.1% and 3% of random ones, depending on the batch), mostly because the type of an expression that never finishes is not inferred as in `rustc` (`730a98b`).
 - Two inherent impls of one generic type for different arguments cannot share a method name.
 - Alternatives nested inside a pattern do not retry after a failed guard; top-level alternatives do.
-- No recovery inside a function body after an error.
+- After an error in a declaration nothing else is looked at.
 
 **Open questions**
 

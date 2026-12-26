@@ -163,6 +163,17 @@ impl Maker<'_, '_> {
             eprintln!("{i:4} {:?} {} {place} {} at {} `{}`", e.k, e.x, e.ty, g.written(e.tk), self.word(e.tk));
         }
     }
+    /// The error of `l` that is at `first`. The others are kept for the case that all are asked for.
+    #[cold]
+    fn keep_others(&mut self, mut l: Vec<Error>, first: u32) -> Option<Error> {
+        let i = l.iter().position(|e| self.g.written(e.tk) == first)?;
+        let e = l.remove(i);
+        self.fx.others = l
+            .into_iter()
+            .map(|x| CompileError::new(self.fx.with_stars(x.tk, &x.msg), x.msg))
+            .collect();
+        Some(e)
+    }
     /// The first error in the order of the text.
     fn check(&mut self, straight: bool) -> Option<Error> {
         let mut l: Vec<Error> = std::mem::take(&mut self.w.early)
@@ -193,7 +204,8 @@ impl Maker<'_, '_> {
         borrowed.retain(|b| !l.iter().any(|e| self.fx.tl.begun.contains(&(e.tk, b.0))));
         l.extend(borrowed.into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
         l.extend(self.outlives().into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }));
-        l.into_iter().min_by_key(|e| self.g.written(e.tk))
+        let first = l.iter().map(|e| self.g.written(e.tk)).min()?;
+        self.keep_others(l, first)
     }
 
     // ------------------------------------------------------------ uses of what has no value

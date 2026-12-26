@@ -165,6 +165,7 @@ def all_steps(setup, changed):
     steps.append(("one-go", f"python3 tests/one_go.py {compiler}", {}))
     steps.append(("loans", f"python3 tests/loans.py {compiler}", {}))
     steps.append(("polonius", f"python3 tests/polonius.py {compiler}", {}))
+    steps.append(("all-errors", f"python3 tests/all_errors.py {compiler}", {}))
     steps.append(("slow-constants", f"python3 tests/slow_constants.py {compiler}", {}))
     # What small programs do not show: a change made tokio four times as dear, and nothing before the landing said so.
     steps.append(("real-cost", f"python3 tools/realcost.py {compiler}", {}))
