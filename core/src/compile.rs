@@ -1111,6 +1111,9 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
                         }) as u32
                     } else if r.target == cg::RPANIC {
                         NONE
+                    } else if g.target.arch == crate::target::Arch::Wasm32 && r.target >> 29 == crate::wasm::RSIG >> 29
+                    {
+                        cg::INDIRECT
                     } else {
                         panic!("a routine may only call others: {:x} in {}", r.target, g.name(g.fns[f].name))
                     }

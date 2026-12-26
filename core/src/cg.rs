@@ -195,6 +195,9 @@ pub const ROBJ: u32 = 1 << 30;
 pub const RPANIC: u32 = 2 << 30;
 pub const RADDR: u32 = 3 << 30;
 
+/// Among the relocations of a routine: the signature of an indirect call on wasm. There is no form for it in the table,
+/// and no need: only `rt_flush` and those that call it have one, and on wasm the library says what a panic says.
+pub const INDIRECT: u32 = NONE - 1;
 /// Appends the code of routine `n`; its signature.
 pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u32) -> u64 {
     let (b, sig, rel) = crate::routines::CODE[g.target.arch as usize][n as usize];
@@ -206,6 +209,8 @@ pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u3
             at: code.n as u32 + at,
             target: if t == NONE {
                 RPANIC
+            } else if t == INDIRECT {
+                unreachable!("a routine with an indirect call is not for wasm")
             } else {
                 g.instance_code(FRT + t, g.intern_tuple(&[t::UNIT]), depth).bits()
             },
