@@ -141,6 +141,12 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
     } else {
         vec![]
     };
+    // The compiler calls these, by the `main` that it makes.
+    let macros: Vec<u32> = if *g.procmac {
+        g.mac_fns().iter().map(|m| m.f).collect()
+    } else {
+        vec![]
+    };
     // A C library may ask for what has a name for the linker.
     let named: Vec<u32> = g
         .exports
@@ -160,7 +166,7 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
             .filter(|f| g.fns[*f as usize].sig == sig)
             .collect()
     };
-    for f in g.roots().into_iter().chain(main).chain(named).chain(tests) {
+    for f in g.roots().into_iter().chain(main).chain(named).chain(tests).chain(macros) {
         if (lo..end).contains(&f) {
             n.call(f - lo);
         }

@@ -49,7 +49,8 @@ PROGRAMS = {
 }
 # `calls` names a fn of the program that stands nowhere in it.
 MACROS = """extern crate proc_macro; use proc_macro::{TokenStream, TokenTree};
-#[proc_macro_attribute] pub fn main(_: TokenStream, item: TokenStream) -> TokenStream {
+#[proc_macro_attribute] pub fn main(_: TokenStream, item: TokenStream) -> TokenStream { with_body(item) }
+fn with_body(item: TokenStream) -> TokenStream {
     let body = item.into_iter().last().unwrap();
     let mut out: TokenStream = "fn main()".parse().unwrap();
     out.extend([TokenTree::Group(proc_macro::Group::new(proc_macro::Delimiter::Brace, TokenStream::from(body)))]);
@@ -96,7 +97,8 @@ def programs():
     check("main of a crate that is tested", (done.returncode, MARK.encode() in pathlib.Path("p").read_bytes()), (0, False))
     pathlib.Path("macros.rs").write_text(MACROS)
     library = "libmacros.dylib" if sys.platform == "darwin" else "libmacros.so"
-    subprocess.run([COMPILER, "--edition", "2021", "--crate-type", "proc-macro", "macros.rs", "-o", library], check=True)
+    made = subprocess.run([COMPILER, "--edition", "2021", "--crate-type", "proc-macro", "macros.rs", "-o", library, "--time"], capture_output=True, text=True, check=True, env=dict(os.environ, SUBT="1"))
+    check("the macros of a crate of macros, found too late", made.stderr.count("made late"), 0)
     options = ["--extern", f"macros={library}"]
     source = TEST.replace("MARK", MARK).replace("fn main", "#[macros::main] fn main")
     for more, there in [(["--test"], False), ([], True)]:
