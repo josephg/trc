@@ -1605,7 +1605,7 @@ impl<'g> Fx<'g> {
         (self.rawp, self.neg, self.eqp) = (NONE, NONE, NONE);
         (self.kpath, self.counted, self.branch) = ((0, 0), (0, 0), (0, 0));
         (self.none, self.unsure, self.bhd) = (false, false, 0);
-        (self.pfi, self.chosen) = (0, 0);
+        (self.pfi, self.chosen, self.smut) = (0, 0, 0);
         self.last_text.0 = NOREF;
     }
     fn unscope(&mut self) {
@@ -1727,6 +1727,9 @@ impl<'g> Fx<'g> {
         self.tagc = NOTAG;
         self.bind_base = 0;
         self.ub = self.g.ub;
+        // Of an alias or a type that had an error or a closure in it.
+        self.bad = 0;
+        self.pclos.clear();
         if self.g.watched {
             self.at_rest();
         }
