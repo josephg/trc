@@ -66,6 +66,43 @@ pub struct Parts {
     wrong: Vec<u32>,
 }
 
+/// How often one declaration is read at most. Its errors behind that many are not looked for.
+const MOST_ROUNDS: u32 = 1000;
+
+/// How often a declaration has been read. Each round has to mend something, or there would be no end.
+#[derive(Default)]
+struct Rounds {
+    count: u32,
+    /// Errors in expansions: the call in the source, where the macro has the token, and the text. A macro that stands
+    /// for a type is expanded by each round, to other places, so that nothing is mended by what is replaced there.
+    of_macros: Vec<(u32, u32, String)>,
+}
+
+impl Rounds {
+    /// One has ended with an error. May there be another?
+    #[cold]
+    fn goes_on(&mut self) -> bool {
+        self.count += 1;
+        if self.count == MOST_ROUNDS {
+            eprintln!("note: errors behind the {MOST_ROUNDS}th of a declaration are not looked for\n");
+        }
+        self.count < MOST_ROUNDS
+    }
+    /// Has an error like `e` been in an expansion before?
+    #[cold]
+    fn is_repeated(&mut self, g: &G, e: &CompileError) -> bool {
+        if e.tok < crate::X0 || e.tok == NONE {
+            return false;
+        }
+        let this = (g.srcpos(e.tok), g.written(e.tok), e.msg.clone());
+        let known = self.of_macros.contains(&this);
+        if !known {
+            self.of_macros.push(this);
+        }
+        known
+    }
+}
+
 /// Errors that say of an impl that it cannot be.
 const OF_HEADS: [&str; 11] =
     ["E0117", "E0119", "E0120", "E0184", "E0199", "E0200", "E0204", "E0206", "E0210", "E0322", "E0751"];
@@ -152,6 +189,7 @@ impl Fx<'_> {
         r
     }
     fn kept_in_parts<R>(&mut self, replace: bool, f: &mut dyn FnMut(&mut Self) -> R) -> Option<R> {
+        let mut rounds = Rounds::default();
         loop {
             match guard(|| f(self)) {
                 Ok(r) => return Some(r),
@@ -167,8 +205,10 @@ impl Fx<'_> {
                         self.deferred = true;
                         return None;
                     }
-                    if !self.g.mended(e, replace) {
-                        if parts.at == 0 {
+                    let replace = replace && !rounds.is_repeated(self.g, &e);
+                    let goes_on = rounds.goes_on();
+                    if !self.g.mended(e, replace) || !goes_on {
+                        if parts.at == 0 || !goes_on {
                             return None;
                         }
                         parts.wrong.push(parts.at);
@@ -244,11 +284,13 @@ impl G {
         if !self.lenient.on {
             return Some(f());
         }
+        let mut rounds = Rounds::default();
         loop {
             match guard(&mut f) {
                 Ok(r) => return Some(r),
                 Err(e) => {
-                    if !self.mended(e, true) {
+                    let replace = !rounds.is_repeated(self, &e);
+                    if !self.mended(e, replace) || !rounds.goes_on() {
                         return None;
                     }
                 }
