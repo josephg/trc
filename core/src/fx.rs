@@ -10966,6 +10966,11 @@ impl<'g> Fx<'g> {
                         return self.promoted2(want);
                     }
                     let q = self.p;
+                    if self.tl_on {
+                        // The value that was read before is not what is lent.
+                        self.tl.flush();
+                        self.tl.val = NONE;
+                    }
                     let e = self.promoted(iw);
                     let e = if iw != NONE && self.g.tok(q) & 63 == k::LC {
                         self.block_tail(iw, e)
@@ -10987,12 +10992,10 @@ impl<'g> Fx<'g> {
                     let v = self.addr_of(r);
                     let r = E::new(self.ptr_to(r.ty(), REF), v);
                     if self.tl_on {
-                        // The inner pointer is promoted, too.
-                        let n = self.tl.here();
-                        if n != NONE {
-                            self.tl.kept.push(n);
-                        }
-                        self.tl.point(n, amp, r.ty());
+                        // The inner pointer is promoted, too: this one leads to no place that ends.
+                        self.tl.flush();
+                        let n = self.tl.root(trail::El::Temp, r.ty());
+                        self.tl.made(n, amp);
                     }
                     return r;
                 }

@@ -235,11 +235,9 @@ impl G {
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => Open { n: 0, parts: vec![e], open: false },
             Tk::Dyn(d, e, _) => Open { n: 1 + self.object_lifes(d), parts: vec![e], open: false },
             // `impl Trait`: one for all that it captures, and those in its associated types, or one if there are none.
-            Tk::Proj(it, a) if self.is_hidden(it) => Open {
-                n: self.hidden_slots(it),
-                parts: self.hidden_args(it, a),
-                open: false,
-            },
+            Tk::Proj(it, a) if self.is_hidden(it) => {
+                Open { n: self.hidden_slots(it), parts: self.hidden_args(it, a), open: false }
+            }
             // `T::Item<'a>` holds what its own lifetimes say, whatever it is. That of an `impl Trait` may hold what
             // this captures.
             Tk::Proj(it, a) => Open { n: self.own_life_count(it) + self.captured_in(it, a), parts: vec![], open: true },
@@ -258,7 +256,13 @@ impl G {
     }
     /// What stands for the parameters of the fn with the `impl Trait` numbered `it`, whose arguments are `a`.
     pub fn hidden_args(&self, it: u32, a: Ty) -> Vec<Ty> {
-        let list = |t: Ty| if t == t::UNIT { vec![] } else { self.tuple_of(t).to_vec() };
+        let list = |t: Ty| {
+            if t == t::UNIT {
+                vec![]
+            } else {
+                self.tuple_of(t).to_vec()
+            }
+        };
         if self.opaque(it) {
             return list(a);
         }
@@ -277,7 +281,9 @@ impl G {
             return Some(x.tr & !OPAQUE);
         }
         let t = &self.traits[x.tr as usize];
-        (t.f0..t.f0 + t.nf).filter(|i| self.fns[*i as usize].sig < x.tok).max_by_key(|i| self.fns[*i as usize].sig)
+        (t.f0..t.f0 + t.nf)
+            .filter(|i| self.fns[*i as usize].sig < x.tok)
+            .max_by_key(|i| self.fns[*i as usize].sig)
     }
     /// How many slots the arguments `a` of the trait have, for its associated type `it`, if `Self` is an `impl Trait`
     /// or an associated type of one.

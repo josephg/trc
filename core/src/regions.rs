@@ -394,12 +394,28 @@ impl Maker<'_, '_> {
             if ty == NONE {
                 continue;
             }
-            let l = self.said(p, ty);
+            let mut l = self.said(p, ty);
+            if l.is_none() && self.names_hidden(i) {
+                // `type A = impl Tr` in the fn that defines it.
+                l = Some(self.new_lives(s, ty));
+            }
             if l.is_none() {
                 s.lose([NONE; 2]);
             }
             s.of[n as usize] = Some(l);
         }
+    }
+    /// Is there an `impl Trait` in the type of parameter `i` of the fn that is read?
+    fn names_hidden(&self, i: u32) -> bool {
+        if self.fx.cur == NONE {
+            return false;
+        }
+        let fun = &self.g.fns[self.fx.cur as usize];
+        let mut l = vec![];
+        if i < fun.nparams as u32 {
+            self.opaques_in(self.g.tylist[(fun.params + i) as usize], &mut 0, &mut l);
+        }
+        !l.is_empty()
     }
     /// A type of the signature, in its own terms: what stands for a parameter has no slots.
     pub(super) fn said(&mut self, p: &Pat, mut ty: Ty) -> Option<Full> {
@@ -610,9 +626,7 @@ impl Maker<'_, '_> {
         self.relate(s, &a, &b, CO, tk, Why::Return);
     }
     fn is_opaque(&self, t: Ty) -> bool {
-        t < LOCAL
-            && mods(t) == 0
-            && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.is_hidden(it))
+        t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.is_hidden(it))
     }
     /// Where the slots of each `impl Trait` in `t` are, from `at` on, how many it has with those of its arguments, and
     /// its number.
@@ -674,7 +688,8 @@ impl Maker<'_, '_> {
     }
     /// Are the lifetimes in `t` all those of an `impl Trait`?
     fn only_hidden(&self, t: Ty) -> bool {
-        let own = t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.is_hidden(it));
+        let own =
+            t < LOCAL && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.is_hidden(it));
         let o = self.g.opened(t);
         own || o.n == 0 && o.parts.iter().all(|t| self.only_hidden(*t))
     }
@@ -1055,9 +1070,17 @@ impl Maker<'_, '_> {
         let Tk::Proj(it, a) = (if mods(t) == 0 { self.g.tys[t as usize] } else { Tk::Prim }) else {
             return none;
         };
-        if self.deep > 8 || self.g.is_hidden(it) || self.g.atys[it as usize].np != 0 {
+        if self.deep > 8 || self.g.is_hidden(it) {
             return none;
         }
+        // The types in its own list come behind those of the trait.
+        let (a, more) = match self.g.atys[it as usize].np {
+            0 => (a, vec![]),
+            _ => {
+                let l = self.g.tuple_of(a);
+                (l[0], self.g.tuple_of(l[1]).to_vec())
+            }
+        };
         let mut l = vec![];
         let of = self.g.trargs(self.g.atys[it as usize].tr, &a).to_vec();
         // `T::Item` in a signature with `T: Tr<'a, &'b u8>`: the lifetimes in the arguments of the trait are those of
@@ -1117,7 +1140,7 @@ impl Maker<'_, '_> {
             s.lost.remove(at);
             return Some(l);
         }
-        for (i, t) in of.into_iter().enumerate() {
+        for (i, t) in of.into_iter().chain(more).enumerate() {
             let mut p = Pat::default();
             if let Some(x) = of_it.and_then(|x| x.args.get(i)) {
                 p = x.clone();
@@ -1172,6 +1195,8 @@ impl Maker<'_, '_> {
     fn project_any(&mut self, s: &mut Lives, it: u32, lifes: &[u32], of: &[Full]) -> Option<Vec<u32>> {
         let g = self.g;
         let tr = g.atys[it as usize].tr;
+        // What stands for the types in its own list.
+        let (of, more) = of.split_at(of.len().min(g.traits[tr as usize].np as usize));
         // What a bound here says of it.
         if let Some(sig) = s.sig.clone() {
             let name = g.atys[it as usize].name;
@@ -1239,9 +1264,9 @@ impl Maker<'_, '_> {
                 x if x < OPQ => {
                     let it = &g.atys[(x & !BIND) as usize];
                     it.np == 0 && {
-                    let of = &g.tuple_of(b.args)[0];
-                    *of & LOCAL == 0 && g.trargs(it.tr, of)[0] != types[0]
-                }
+                        let of = &g.tuple_of(b.args)[0];
+                        *of & LOCAL == 0 && g.trargs(it.tr, of)[0] != types[0]
+                    }
                 }
                 _ => false,
             };
@@ -1267,7 +1292,8 @@ impl Maker<'_, '_> {
         self.by_bounds(s, im, &params, &own, &mut parts);
         self.deep -= 1;
         let p = &head.items.iter().find(|x| x.0 == g.atys[it as usize].name)?.1;
-        let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
+        let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).chain(more.iter().map(|x| &x.l[..])).collect();
+        let params: Vec<Ty> = params.into_iter().chain(more.iter().map(|x| x.ty)).collect();
         // `T::Inner` of `impl<'b, T: Follow<'b>> Follow<'b> for Skip<T>` has the lifetimes of that bound.
         if p.l.iter().any(|x| matches!(slot(*x), Slot::Proj(_))) {
             self.given = self
@@ -1980,12 +2006,25 @@ impl Maker<'_, '_> {
             let inner = if self.g.deref(b.ty).0 == MUTREF { INV } else { CO };
             return self.pointee(s, &sub(at[0], xs[0]), &sub(bt[0], ys[0]), within(var, inner), tk);
         }
-        let same = matches!((self.kind_of(a.ty), self.kind_of(b.ty)), (Some(x), Some(y)) if x == y);
+        let tuples = matches!(
+            (self.g.tys[(a.ty & BASE) as usize], self.g.tys[(b.ty & BASE) as usize]),
+            (Tk::Tuple(..), Tk::Tuple(..))
+        );
+        let same = tuples || matches!((self.kind_of(a.ty), self.kind_of(b.ty)), (Some(x), Some(y)) if x == y);
         if !same || at.is_empty() || at.len() != bt.len() {
             // The value that defines `type A<'a> = impl Tr`: it may hold nothing that ends before the lifetimes of `A`.
-            if self.is_opaque(b.ty) && !self.is_opaque(a.ty) {
+            if self.is_opaque(b.ty) {
                 for y in b.l.iter() {
                     self.all_outlive(s, a.ty, &a.l, *y, tk, Why::Return);
+                }
+                return;
+            }
+            // And where such a value is used as what it is: that lives as long as `A` says at most.
+            if self.is_opaque(a.ty) {
+                for x in a.l.iter() {
+                    for y in b.l.iter() {
+                        s.edge(*x, *y, tk, Why::Cast);
+                    }
                 }
                 return;
             }
@@ -2163,6 +2202,7 @@ impl Maker<'_, '_> {
                     );
                 }
             }
+            (Tk::Proj(..), _) | (_, Tk::Proj(..)) => self.unsized_to(s, a, b, var, tk),
             _ => s.lose([a.ty, b.ty]),
         }
     }
@@ -2643,8 +2683,16 @@ impl Maker<'_, '_> {
         };
         let l: Vec<Bound> = self.fx.env.iter().filter(|b| plain(b)).copied().collect();
         let l = l.into_iter().filter(|b| self.full(b.args) == who);
-        l.map(|b| Ask { who, tr: b.tr, lifes: vec![], types: vec![], args: vec![], items: vec![], sugar: vec![] })
-            .collect()
+        l.map(|b| Ask {
+            who,
+            tr: b.tr,
+            lifes: vec![],
+            types: vec![],
+            args: vec![],
+            items: vec![],
+            sugar: vec![],
+        })
+        .collect()
     }
     /// What holds as a bound says so has the lifetimes and types of that bound, if there is just one: `of[0]: tr<lifes,
     /// of[1..]>`.
@@ -3169,6 +3217,33 @@ impl Maker<'_, '_> {
             self.closure_as(s, &c, l, ret, tk);
         }
     }
+    /// Is it `impl AsyncFn()` in a result?
+    fn is_async_fn(&self, t: Ty) -> bool {
+        let Tk::Proj(it, _) = self.g.tys[(t & BASE) as usize] else {
+            return false;
+        };
+        let x = &self.g.atys[it as usize];
+        self.g.is_hidden(it)
+            && self
+                .g
+                .bounds
+                .slice(x.b0 as usize, x.nb as usize)
+                .iter()
+                .any(|b| b.tr < OPQ && b.tr & BIND == 0 && self.fx.async_fns(b.tr))
+    }
+    /// The future `to` that a call of the `AsyncFn` `f` gives may hold all that this has, and what it was given.
+    fn future_from(&mut self, s: &mut Lives, f: &Full, given: &[u32], to: u32, tk: u32) {
+        let Some(to) = self.held(s, to) else { return };
+        let mut from = f.l.to_vec();
+        for n in &given[1..] {
+            from.extend(self.held(s, *n).iter().flat_map(|a| a.l.iter().copied()));
+        }
+        for x in from.iter().filter(|x| **x < BOUND) {
+            for y in to.l.iter() {
+                s.edge(*x, *y, tk, Why::Boring);
+            }
+        }
+    }
     /// The bound by which the parameter or object `f` can be called: also one above its trait, as in
     /// `trait Handler: Fn(&str) -> &str`.
     fn call_ask(&mut self, sig: &Sig, f: &Full) -> Option<Ask> {
@@ -3293,8 +3368,8 @@ impl Maker<'_, '_> {
                 .map(|(i, p)| now(self, s, p, types.get(i).copied().unwrap_or(NONE)))
                 .collect();
             // An `AsyncFn` gives a future, of which it says only what that gives.
-            if self.fx.async_fns(ask.tr) && self.lives_in(c.to) {
-                s.lose([f.ty, self.ty(c.to)]);
+            if self.fx.async_fns(ask.tr) {
+                self.future_from(s, &f, &given, c.to, tk);
             }
             let ret = ask
                 .items
@@ -3302,6 +3377,8 @@ impl Maker<'_, '_> {
                 .filter(|_| !self.fx.async_fns(ask.tr))
                 .and_then(|x| now(self, s, &x.1, if c.to == NONE { NONE } else { self.ty(c.to) }));
             (l, ret)
+        } else if self.is_async_fn(f.ty) {
+            return self.future_from(s, &f, &given, c.to, tk);
         } else {
             let Some((l, ret)) = self.fn_type(&f).or_else(|| self.opaque_fn(s, &f)) else {
                 // Nothing in it lives only for a time.

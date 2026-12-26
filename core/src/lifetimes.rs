@@ -635,7 +635,7 @@ impl Fx<'_> {
             if own && !(g.tok(start + 3) == k::LT && g.skip_angles(start + 3) == self.p) {
                 return None;
             }
-            let (r, mut p) = self.read_item(im, g.tok(start + 2) >> 6)?;
+            let (r, mut p) = self.read_item(im, g.tok(start + 2) >> 6, false)?;
             if own {
                 for x in &mut p.l {
                     if matches!(slot(*x), Slot::Region(x) if x > BOUND && x != UNKNOWN) {
@@ -935,24 +935,33 @@ impl Fx<'_> {
         }
         self.slo.rec.as_ref().unwrap().me.clone()
     }
-    /// The associated type `name` in impl `im`. The lifetimes in its own list are `BOUND + 1` and up. `None` if types
-    /// are there, too.
-    fn read_item(&mut self, im: usize, name: u32) -> Option<(Ty, Pat)> {
+    /// The associated type `name` in impl `im`. The lifetimes in its own list are `BOUND + 1` and up. If types are
+    /// there, too, these are parameters behind those of the impl, but `None` unless `types`.
+    fn read_item(&mut self, im: usize, name: u32, types: bool) -> Option<(Ty, Pat)> {
         let g = self.g;
         let list = self.item_type(im, name)?;
         if g.tok(list) == k::EQ {
             return self.read_at(list + 1);
         }
         let q = g.skip_angles(list);
-        if g.tok(list) != k::LT || g.tok(q) != k::EQ || (list..q).any(|q| g.tok(q) & 63 == k::IDENT) {
+        if g.tok(list) != k::LT || g.tok(q) != k::EQ {
             return None;
         }
+        if !types && (list..q).any(|q| g.tok(q) & 63 == k::IDENT) {
+            return None;
+        }
+        let around = self.psc.len();
+        g.generics(list, |name, _| {
+            let t = t::PARAM0 + self.psc.len() as u32;
+            self.psc.push((name, t, 0));
+        });
         let (marking, bound) = (self.marking, std::mem::replace(&mut self.slo.rec.as_mut().unwrap().bound, true));
         self.binder(false);
         self.bind_names(list);
         self.number_in_order();
         let r = self.read_at(q + 1);
         self.slo.binders.pop();
+        self.psc.truncate(around);
         self.slo.rec.as_mut().unwrap().bound = bound;
         self.marking = marking;
         r
@@ -2605,7 +2614,7 @@ impl Fx<'_> {
         self.slot_done();
         let t = &g.traits[tr as usize];
         for a in g.atys.slice(t.t0 as usize, t.nt as usize) {
-            if let Some((_, p)) = self.read_item(i, a.name) {
+            if let Some((_, p)) = self.read_item(i, a.name, true) {
                 r.items.push((a.name, p));
             }
         }
