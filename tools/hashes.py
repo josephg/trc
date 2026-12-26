@@ -25,7 +25,11 @@ with tempfile.TemporaryDirectory() as d:
         except subprocess.TimeoutExpired: r, e = None, 'hangs'
         if e or r.returncode: bad.append(f'{f} for {t} with -j {j}: {e[:300] or r.returncode}'); return ''
         h = hashlib.sha256(open(o, 'rb').read()).hexdigest(); os.unlink(o); return h
-    jobs = [(t, f, j) for t in T for f in files if not ('wasm' in t and ('run_libc' in f or 'run_linux' in f or 'run_freebsd' in f)) for j in js]
+    # The assembly in run_linux is for the machine that these run on.
+    def is_for(f, t):
+        if 'wasm' in t: return not re.search('run_(libc|linux|freebsd)', f)
+        return t.startswith('x86_64') or not ('run_linux' in f and 'asm!(' in open(f, errors='replace').read())
+    jobs = [(t, f, j) for t in T for f in files if is_for(f, t) for j in js]
     with ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as ex: h = dict(zip(jobs, ex.map(one, enumerate(jobs))))
 for t in T:
     fs = [f for f in files if (t, f, js[0]) in h]
