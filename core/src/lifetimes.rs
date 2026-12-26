@@ -16,6 +16,8 @@ pub const PERHAPS: u32 = 1 << 29;
 /// Behind `T::Item<'a>` stand its own lifetimes.
 pub const PARAM: u32 = 1 << 31;
 pub const PROJ: u32 = 3 << 30;
+/// An associated type of the parameters of an alias, while the alias is read.
+const LATER: u32 = PROJ | 0xffff;
 
 /// The lifetimes of a type in terms of the lifetimes and types that an item has as parameters. `of`: what is said of
 /// projections in `tys`, as these have no slots for it.
@@ -314,9 +316,9 @@ impl Fx<'_> {
         c.put(x);
     }
     /// An object begins at `start`. If nothing else says how long it lives: as long as the reference to it, or for
-    /// ever; but behind other arguments of a type it may depend on these.
+    /// ever; but behind a lifetime, as in `Ref<'a, dyn Tr>`, it may be up to that.
     pub(super) fn record_own(&mut self, near: Option<(usize, u32)>, start: u32) {
-        let after = self.g.tok(start.max(1) - 1) == k::COMMA;
+        let after = self.g.tok(start.max(1) - 1) == k::COMMA && self.behind_life(start);
         let c = self.slo.rec.as_mut().unwrap();
         let x = if near.is_some() {
             c.region(near, 0)
@@ -327,6 +329,26 @@ impl Fx<'_> {
         };
         self.slo.binders.last_mut().unwrap().own = c.l.len();
         c.put(x);
+    }
+    /// Is there a lifetime before `start` in the list of arguments that this is in?
+    fn behind_life(&self, start: u32) -> bool {
+        let mut deep = 0;
+        for q in (0..start).rev() {
+            match self.g.tok(q) {
+                k::LT => deep -= 1,
+                k::SHL => deep -= 2,
+                k::GT => deep += 1,
+                k::SHR => deep += 2,
+                t if matches!(t & 63, k::RP | k::RB) => deep += 1,
+                t if matches!(t & 63, k::LP | k::LB) => deep -= 1,
+                t if deep == 0 && t & 63 == k::LIFE => return true,
+                _ => {}
+            }
+            if deep < 0 {
+                break;
+            }
+        }
+        false
     }
     pub(super) fn record_bound(&mut self, r: Option<(usize, u32)>, name: u32) {
         let at = self.slo.binders.last().unwrap().own;
@@ -406,7 +428,15 @@ impl Fx<'_> {
             c.segs.retain(|x| x.0 <= deep);
             let item = c.items.iter().any(|x| x.0 == t);
             let l = if gat {
-                let own: Vec<u32> = said.iter().filter(|x| matches!(slot(**x), Slot::Region(_))).copied().collect();
+                let region = |x: &&u32| matches!(slot(**x), Slot::Region(_));
+                let mut own: Vec<u32> = said.iter().filter(region).copied().collect();
+                // `Self::Of<'_>` in an impl for `&'a T`: behind its own come those of `Self`.
+                let im = c.item.filter(|_| own.len() < n as usize && self.g.tok(start) == kw(s::SELFTY));
+                if let Some(p) = im.and_then(|im| self.own_header(im)) {
+                    own.extend(self.said_here(&p).iter().filter(region));
+                    own.truncate(if own.len() == n as usize { own.len() } else { 0 });
+                }
+                let c = self.slo.rec.as_mut().unwrap();
                 c.tys.push(t);
                 own.len()
                     .checked_sub(n as usize)
@@ -768,15 +798,15 @@ impl Fx<'_> {
                     l.push(PROJ | c.tys.len() as u32);
                     c.tys.push(a.0.tys[i as usize]);
                 }
-                Slot::Proj(_) => l.push(PROJ),
+                Slot::Proj(_) => l.push(LATER),
             }
         }
         // `<A as Tr>::Item` of arguments without lifetimes can have none but `'static` in it.
         let any = |x: &u32| matches!(slot(*x), Slot::Region(x) if x >= BOUND);
-        if l.contains(&PROJ) && said.is_empty() && !g.hasp(t) && !l.iter().any(any) {
+        if l.contains(&LATER) && said.is_empty() && !g.hasp(t) && !l.iter().any(any) {
             return Some(vec![STATIC; self.life_slots(t) as usize]);
         }
-        if l.contains(&PROJ) && !g.hasp(t) {
+        if l.contains(&LATER) && !g.hasp(t) {
             return self.said_by_arguments(&a.0, &life, &parts);
         }
         // `type Id<T> = <T as Tr>::Id` for `&'a P` stays a projection, with the lifetimes of its arguments.
@@ -788,7 +818,7 @@ impl Fx<'_> {
         }
         // An associated type of a parameter, as in `type Rest<U, N> = Array<<U as Sub<N>>::Output>`: for the arguments
         // here it is what `t` has at the same place.
-        if l.contains(&PROJ) {
+        if l.contains(&LATER) {
             let mut own = Pat::default();
             self.unknown(t, &mut own.l, &mut own.tys);
             let c = self.slo.rec.as_mut().unwrap();
@@ -804,7 +834,7 @@ impl Fx<'_> {
                         }
                     })
                     .filter(|t| g.hasp(*t));
-            for (x, y) in l.iter_mut().zip(&own.l).filter(|x| *x.0 == PROJ) {
+            for (x, y) in l.iter_mut().zip(&own.l).filter(|x| *x.0 == LATER) {
                 let Slot::Proj(i) = slot(*y) else { return None };
                 if let Some(of) = there.next().and_then(|t| a.0.of.iter().find(|x| x.ty == t)) {
                     // `Rest<'a, U>` of `type Rest<'b, T> = <&'b T as Tr<'b>>::Item`.
@@ -1345,6 +1375,8 @@ impl Fx<'_> {
     /// `own`: one that is left out gets a number of its own, behind those of the fn.
     pub(super) fn known_at(&mut self, q: u32, sig: &Sig, own: bool) -> Option<Pat> {
         let (p, old, marking, module) = (self.p, std::mem::take(&mut self.slo), self.marking, self.module);
+        // The last type may have ended within a `>>`.
+        let half = std::mem::take(&mut self.half);
         self.module = self.module_at(q);
         let im = if self.cur == NONE {
             0
@@ -1366,7 +1398,7 @@ impl Fx<'_> {
             self.recorded()
         });
         let r = self.heard(r);
-        (self.p, self.slo, self.marking, self.module) = (p, old, marking, module);
+        (self.p, self.slo, self.marking, self.module, self.half) = (p, old, marking, module, half);
         r
     }
     /// Numbers also the names that no type has, as a body may name them: how many lifetimes there are, with `'static`.
@@ -1392,6 +1424,8 @@ impl Fx<'_> {
     /// The trait at `q` in the body of a fn with these lifetimes, and what it is given.
     pub(super) fn known_ask(&mut self, q: u32, sig: &Sig) -> Option<Ask> {
         let (p, old, marking, module) = (self.p, std::mem::take(&mut self.slo), self.marking, self.module);
+        // The last type may have ended within a `>>`.
+        let half = std::mem::take(&mut self.half);
         self.module = self.module_at(q);
         self.start_record(&[], None);
         let b = &mut self.slo.binders[0];
@@ -1400,7 +1434,7 @@ impl Fx<'_> {
         self.p = q;
         let r = guard(|| self.ask(NONE));
         let r = self.heard(r).flatten();
-        (self.p, self.slo, self.marking, self.module) = (p, old, marking, module);
+        (self.p, self.slo, self.marking, self.module, self.half) = (p, old, marking, module, half);
         r
     }
     pub(super) fn end_record(&mut self) -> Vec<(u32, u32)> {
@@ -1446,8 +1480,9 @@ impl Fx<'_> {
         let fun = &self.g.fns[f as usize];
         self.read(|fx| {
             fx.enter_fn(fun);
-            fx.start_record(&[], None);
-            fx.slo.rec.as_mut().unwrap().opaques = (fun.opaques, fun.of_trait(), true);
+            fx.start_record(&[], fun.imp.checked_sub(1).map(|i| i as usize));
+            let c = fx.slo.rec.as_mut().unwrap();
+            (c.opaques, c.me) = ((fun.opaques, fun.of_trait(), true), sig.me.clone());
             let b = &mut fx.slo.binders[0];
             (b.names, b.n) = (sig.names.iter().map(|n| (n.0, n.1 - 1)).collect(), sig.n - 1);
             // `'_` is what it is in the result.
@@ -1825,6 +1860,9 @@ impl Fx<'_> {
             self.implied(*t, &p.l, &p.tys, &mut r.outlives, &mut r.types);
         }
         self.end_record();
+        for t in &types {
+            self.asked_by_item(*t, &r.asks, &mut r.types);
+        }
         for p in &l {
             self.self_outlives(p, &mut r.types);
         }
@@ -1839,6 +1877,50 @@ impl Fx<'_> {
             l.dedup();
         }
         Some(r)
+    }
+    /// What the traits of the associated types in `t` ask of their parameters, as `trait Tr<'a, A> where A: 'a` does:
+    /// where there is an `<M as Tr<'a, A>>::Of` that holds.
+    fn asked_by_item(&mut self, t: Ty, asks: &[Ask], types: &mut Vec<(Ty, u32)>) {
+        let g = self.g;
+        if t & LOCAL != 0 || !g.hasj(t) {
+            return;
+        }
+        let Tk::Proj(it, a) = (if mods(t) == 0 { g.tys[t as usize] } else { Tk::Prim }) else {
+            for t in g.opened(t).parts {
+                self.asked_by_item(t, asks, types);
+            }
+            return;
+        };
+        let tr = g.atys[it as usize].tr;
+        if g.is_hidden(it) || g.traits[tr as usize].lt == 0 {
+            return;
+        }
+        let (a, _) = self.item_args(it, a);
+        let args = g.trargs(tr, &a);
+        let Some(ask) = asks.iter().find(|x| x.tr == tr && x.who == args[0] && x.types == args[1..]) else {
+            return;
+        };
+        for (who, life) in self.lasting_params(tr) {
+            let at = |i: u32| args.get(i as usize).copied();
+            if let (Tk::Param(i), Some(y)) =
+                (g.tys[(who & BASE) as usize], ask.lifes.get((life as usize).wrapping_sub(1)))
+            {
+                types.extend(at(i).filter(|_| mods(who) == 0).map(|t| (t, *y)));
+            }
+        }
+    }
+    /// `A: 'a` in the list or the `where` of the trait `tr<'a, A>`, with the number that `'a` has in its list.
+    fn lasting_params(&mut self, tr: u32) -> Vec<(Ty, u32)> {
+        self.read(|fx| {
+            let x = &fx.g.traits[tr as usize];
+            fx.enter_trait(tr, x);
+            fx.item_names(x.lt);
+            let (mut outlives, mut types) = (vec![], vec![]);
+            let heads = [(x.lt.max(x.gt & !GC), None), (fx.g.find_where(x.tok), None)];
+            fx.read_bounds(&heads, &mut outlives, &mut types, None);
+            types
+        })
+        .unwrap_or_default()
     }
     /// `T: 'a`, if there is a `T::Of<'a>` in `p` and `type Of<'a> where Self: 'a`.
     fn self_outlives(&self, p: &Pat, types: &mut Vec<(Ty, u32)>) {

@@ -482,7 +482,7 @@ def again(args):
     """Compiles the crates that failed in `why` once more, without cargo and what it builds before them. `args.crates`: only these."""
     directory = f"{APPS}/work/why-{args.name}"
     compiler = os.path.abspath(args.compiler)
-    environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": f"{directory}/tmp", "TMPDIR": f"{directory}/tmp", "DERUST": compiler}
+    environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": f"{directory}/tmp", "TMPDIR": f"{directory}/tmp", "DERUST": compiler, "DERUST_CACHE": cratetests.CACHE}
     for name in sorted(os.listdir(f"{directory}/failed")):
         crate = name.rsplit("-", 1)[0]
         if args.crates and crate not in args.crates:
