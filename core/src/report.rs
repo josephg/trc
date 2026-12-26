@@ -1,6 +1,7 @@
 //! Tells errors and warnings, and what is wrong with `main`.
 use crate::change::{Change, Patch};
 use crate::excerpt::{self, Expansion, Mark, Part, Section};
+use crate::expansions::Made;
 use crate::fail::{Edit, Labelled, Remark};
 use crate::helps::Wrong;
 use crate::marks::{self, Extent};
@@ -571,29 +572,30 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     // What proposes no change is a note as the others.
     let (own_notes, proposals): (Vec<_>, Vec<_>) = proposals.into_iter().partition(|remark| remark.ways.is_empty());
     remarks.splice(0..0, own_notes);
-    let first = Marked { place, primary: true, label, unmarked: false, of_call: false, expansion: None };
+    let first = Marked { primary: true, label, ..Marked::at(place) };
     let file = first.place.file;
     let mut marked = vec![first];
     for label in &derived.beside {
         marked.push(Marked { label: label.clone(), ..marked[0].clone() });
     }
     marked.extend(in_text.iter().map(|x| Marked {
-        place: Stretch { file, start: x.start, end: x.end },
         primary: x.primary,
         label: x.label.clone(),
-        unmarked: false,
-        of_call: false,
-        expansion: None,
+        ..Marked::at(Stretch { file, start: x.start, end: x.end })
     }));
     marked.extend(beside.iter().filter_map(|label| Marked::of(g, label, false)));
-    let expansion = expansion(g, &calls);
+    let made = if opts::JSON.get().is_some() {
+        crate::expansions::of_error(g, msg, start, &marked[0].place, &beside, &calls)
+    } else {
+        vec![]
+    };
     marked.extend(
         calls
             .iter()
             .filter_map(|label| Marked::of(g, label, false))
             .map(|x| Marked { of_call: true, ..x }),
     );
-    let error = Part { sections: sections(g, marked, expansion.as_ref()), ..Part::default() };
+    let error = Part { sections: sections(g, marked, &made), ..Part::default() };
     let own = derived.remark.into_iter().chain(derived.notes);
     let remarks = own.chain(remarks).chain(proposals).map(|remark| Part {
         level: remark.level,
@@ -601,7 +603,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         once: remark.once,
         sections: {
             let of_place = |(i, label)| Marked::of(g, label, i == 0 || remark.all_primary);
-            sections(g, remark.places.iter().enumerate().filter_map(of_place).collect(), expansion.as_ref())
+            sections(g, remark.places.iter().enumerate().filter_map(of_place).collect(), &made)
         },
         changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
         applicability: remark.applicability,
@@ -633,11 +635,17 @@ fn change(g: &G, edits: &[Edit]) -> Option<Change> {
     let last = patches[patches.len() - 1].end;
     let end = text[last..].iter().position(|c| *c == b'\n').map_or(file.e, |at| last + at + 1);
     let within = |patch: &Patch| {
-        // Of a number the suffix is replaced.
-        let is_number = text[patch.start].is_ascii_digit() && patch.start != patch.end;
-        let of_file = std::str::from_utf8(text).ok().filter(|_| is_number);
-        let Patch { start: from, end, with } = of_file.map_or(patch.clone(), |text| patch.without_common(text));
-        Patch { start: from - start, end: end - start, with }
+        let (mut from, mut with) = (patch.start, &patch.with[..]);
+        // Of a number with another type only that is replaced.
+        let number = std::str::from_utf8(&text[patch.start..patch.end]).unwrap_or("");
+        let suffix = number
+            .rfind(['i', 'u', 'f'])
+            .filter(|_| number.starts_with(|c: char| c.is_ascii_digit()));
+        let mut ends = number.find('.').into_iter().chain(suffix);
+        if let Some((at, new)) = ends.find_map(|at| Some((at, with.strip_prefix(&number[..at])?))) {
+            (from, with) = (from + at, new);
+        }
+        Patch { start: from - start, end: patch.end - start, with: with.into() }
     };
     let given: Vec<Patch> = patches.iter().map(within).collect();
     // An attribute goes above the line with its item, which is shown too.
@@ -674,59 +682,41 @@ fn line_start(text: &[u8], file: usize, at: usize) -> usize {
 
 /// A stretch with what is said beside it.
 #[derive(Clone)]
-struct Marked {
+pub struct Marked {
     place: Stretch,
     primary: bool,
     label: String,
     unmarked: bool,
     of_call: bool,
-    expansion: Option<Box<Expansion>>,
+    pub expansion: Option<Box<Expansion>>,
 }
 
 impl Marked {
     /// None if the text there is not known.
     fn of(g: &G, label: &Labelled, primary: bool) -> Option<Marked> {
         Some(Marked {
-            place: Stretch::of(g, label.tok, label.extent, "")?,
             primary,
             label: label.label.clone(),
             unmarked: label.extent == Extent::Line,
-            of_call: false,
-            expansion: None,
+            ..Marked::at(Stretch::of(g, label.tok, label.extent, "")?)
         })
     }
-}
-
-/// For JSON: `calls` are the places that invocation.rs found, that of the call and that of the definition.
-fn expansion(g: &G, calls: &[Labelled]) -> Option<(Stretch, Expansion)> {
-    let [call, definition] = calls else { return None };
-    if opts::JSON.get().is_none() {
-        return None;
-    }
-    let one = |tok: u32, extent: Extent| {
-        let label = Labelled { tok, extent, label: String::new() };
-        Some(section(g, vec![Marked::of(g, &label, false)?]))
-    };
-    let whole = Stretch::of(g, definition.tok, Extent::Item, "")?;
-    let name = g.tok_text(g.tok(definition.tok + 2));
-    let call = one(call.tok, Extent::Call)?;
-    let mut definition = one(definition.tok, Extent::Item)?;
-    // Up to the `{`, as `guess_head_span` of rustc.
-    let mark = &mut definition.marks[0];
-    let head = definition.text[mark.start..mark.end].split('{').next().unwrap_or("");
-    mark.end = mark.start + head.trim_end().len();
-    Some((whole, Expansion { call, name: format!("{name}!"), definition }))
-}
-
-/// The lines with these marks, those of each file together. `expansion`: of what is in this definition of a macro.
-fn sections(g: &G, mut marked: Vec<Marked>, expansion: Option<&(Stretch, Expansion)>) -> Vec<Section> {
-    if let Some((definition, expansion)) = expansion {
-        let is_in = |place: &Stretch| {
-            place.file.s == definition.file.s && definition.start <= place.start && place.end <= definition.end
-        };
-        for x in marked.iter_mut().filter(|x| !x.of_call && is_in(&x.place)) {
-            x.expansion = Some(Box::new(expansion.clone()));
+    pub fn at(place: Stretch) -> Marked {
+        Marked {
+            place,
+            primary: false,
+            label: String::new(),
+            unmarked: false,
+            of_call: false,
+            expansion: None,
         }
+    }
+}
+
+/// The lines with these marks, those of each file together. `made`: what macros wrote.
+fn sections(g: &G, mut marked: Vec<Marked>, made: &[Made]) -> Vec<Section> {
+    for x in marked.iter_mut().filter(|x| !x.of_call) {
+        x.expansion = made.iter().find(|made| made.has(&x.place)).map(|made| Box::new(made.by()));
     }
     let mut out = vec![];
     while let Some(next) = marked.first() {
@@ -739,7 +729,7 @@ fn sections(g: &G, mut marked: Vec<Marked>, expansion: Option<&(Stretch, Expansi
 }
 
 /// The lines of a file from the first of these marks to the last.
-fn section(g: &G, marked: Vec<Marked>) -> Section {
+pub fn section(g: &G, marked: Vec<Marked>) -> Section {
     let file = marked[0].place.file;
     let text = &g.src[..file.e];
     let start = marked.iter().map(|x| x.place.start).min().unwrap().clamp(file.s, file.e);

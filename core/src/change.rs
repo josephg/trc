@@ -200,7 +200,7 @@ impl Drawing {
 
 impl Patch {
     /// `b` for `a` instead of `ab` for `aa`, if nothing of what was there goes away.
-    pub fn without_common(&self, text: &str) -> Patch {
+    fn without_common(&self, text: &str) -> Patch {
         let old = &text[self.start..self.end];
         if self.with.is_empty() {
             return self.clone();

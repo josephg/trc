@@ -31,9 +31,10 @@ fn list(of: impl Iterator<Item = String>) -> String {
 /// One error, warning or note by itself. `code`: of an error or the name of a lint. The first of `parts` has the places
 /// of the message, the others are what belongs to it. `rendered`: all of it as text.
 pub fn message(level: &str, code: Option<&str>, message: &str, parts: &[Part], rendered: &str) -> String {
+    let help = parts.first().and_then(help_in_label);
     let code = code.map_or("null".into(), |code| format!("{{\"code\":{},\"explanation\":null}}", string(code)));
     let spans = list(parts.first().into_iter().flat_map(spans));
-    let children = list(parts.iter().skip(1).map(child));
+    let children = list(parts.iter().skip(1).map(child).chain(help));
     format!(
         "{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":{code},\"level\":{},\"spans\":{spans},\
         \"children\":{children},\"rendered\":{}}}\n",
@@ -53,21 +54,59 @@ fn child(part: &Part) -> String {
     )
 }
 
+/// In text a short help stands beside the place, as `help: remove this semicolon` or `help: use the new name: `a``; in
+/// JSON it is one as all others. What is said, and what is to stand there.
+fn short_help(label: &str) -> Option<(&str, &str)> {
+    let help = label.strip_prefix("help: ")?;
+    if let Some((text, new)) = help.strip_suffix('`').and_then(|help| help.split_once(": `")) {
+        return Some((text.split(NOTICE).next().unwrap_or(text), new));
+    }
+    (help.contains("remove") || help.contains("removing")).then_some((help, ""))
+}
+
+/// What is said behind a help whose name differs from the wrong one in the case of letters alone.
+const NOTICE: &str = " (notice the ";
+
+/// The help that the label of the error is, if it is one.
+fn help_in_label(error: &Part) -> Option<String> {
+    let section = error.sections.first()?;
+    let mark = section.marks.iter().find(|mark| mark.primary)?;
+    let (text, new) = short_help(&mark.label)?;
+    let applicability = if new.is_empty() || text.starts_with("if this is intentional") {
+        "MachineApplicable"
+    } else {
+        "MaybeIncorrect"
+    };
+    let span = Span { is_primary: true, change: Some((new, applicability)), ..Span::default() };
+    let span = span.written(&Lines::of(section), mark.start, mark.end);
+    Some(format!(
+        "{{\"message\":{},\"code\":null,\"level\":\"help\",\"spans\":[{span}],\"children\":[],\"rendered\":null}}",
+        string(text)
+    ))
+}
+
+/// What is said of a mark. Of the place itself that may be nothing, of any other it is said with no words then.
+fn label_of(mark: &crate::excerpt::Mark) -> Option<&str> {
+    let is_none = mark.primary && (mark.label.is_empty() || short_help(&mark.label).is_some());
+    (!is_none).then_some(&mark.label[..])
+}
+
 fn spans(part: &Part) -> Vec<String> {
     let of_section = |section: &Section| {
         let marks = section.marks.iter().filter(|mark| !mark.unmarked && !mark.of_call);
+        // First what something is said of.
+        let is_said = |mark: &&crate::excerpt::Mark| !mark.primary || label_of(mark).is_some();
+        let (said, others): (Vec<_>, Vec<_>) = marks.partition(is_said);
         let of_mark = |mark: &crate::excerpt::Mark| {
-            // Of the place itself nothing may be said, of any other it is said with no words.
-            let label = Some(&mark.label[..]).filter(|label| !mark.primary || !label.is_empty());
             Span {
                 is_primary: mark.primary,
-                label,
+                label: label_of(mark),
                 expansion: mark.expansion.as_deref(),
                 ..Span::default()
             }
             .written(&Lines::of(section), mark.start, mark.end)
         };
-        marks.map(of_mark).collect::<Vec<_>>()
+        said.into_iter().chain(others).map(of_mark).collect::<Vec<_>>()
     };
     let of_change = |change: &Change| {
         let of_patch = |patch: &crate::change::Patch| {
@@ -128,8 +167,12 @@ struct Span<'a> {
 impl Span<'_> {
     /// `start..end` are offsets in the text of `lines`.
     fn written(&self, lines: &Lines, start: usize, end: usize) -> String {
-        let ((first, _, from), (last, last_begin, to)) = (lines.place(start), lines.place(end));
-        let begin = lines.place(start).1;
+        // A place of no length behind the last newline belongs to the line before.
+        let is_end = start == end && end == lines.text.len() && lines.text.ends_with('\n');
+        let place = |at: usize| match lines.place(at - is_end as usize) {
+            (line, begin, column) => (line, begin, column + is_end as usize),
+        };
+        let ((first, begin, from), (last, last_begin, to)) = (place(start), place(end));
         let mut shown = vec![];
         let mut at = begin;
         for (i, line) in lines.text[begin..].split('\n').take(last - first + 1).enumerate() {
@@ -138,6 +181,10 @@ impl Span<'_> {
             let text = string(line.trim_end_matches('\r'));
             shown.push(format!("{{\"text\":{text},\"highlight_start\":{from},\"highlight_end\":{to}}}"));
             at += line.len() + 1;
+        }
+        // The first place of all is that of what stands nowhere, and has no text.
+        if lines.start + end == 0 {
+            shown.clear();
         }
         let expansion = self.expansion.map_or("null".into(), expansion);
         format!(
@@ -159,7 +206,8 @@ impl Span<'_> {
 fn expansion(of: &Expansion) -> String {
     let span = |section: &Section| {
         let mark = &section.marks[0];
-        Span::default().written(&Lines::of(section), mark.start, mark.end)
+        let outer = mark.expansion.as_deref();
+        Span { expansion: outer, ..Span::default() }.written(&Lines::of(section), mark.start, mark.end)
     };
     format!(
         "{{\"span\":{},\"macro_decl_name\":{},\"def_site_span\":{}}}",

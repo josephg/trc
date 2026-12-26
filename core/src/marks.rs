@@ -17,8 +17,10 @@ pub enum Extent {
     Path,
     /// What the text names between backquotes, as `a.b`.
     Named,
-    /// `a.b(c)?`, without the operators around it.
+    /// `&a.b(c)?`, without the operators around it.
     Operand,
+    /// `a::b` of `a::b(c)`, or another expression that has nothing behind it.
+    Callee,
     Expr,
     Type,
     Pattern,
@@ -57,11 +59,12 @@ pub enum Extent {
     /// Up to this token, and not the token itself.
     UpTo(u32),
 }
-pub const EXTENTS: [(&str, Extent); 23] = [
+pub const EXTENTS: [(&str, Extent); 24] = [
     ("token", Extent::Token),
     ("path", Extent::Path),
     ("named", Extent::Named),
     ("operand", Extent::Operand),
+    ("callee", Extent::Callee),
     ("expr", Extent::Expr),
     ("type", Extent::Type),
     ("pattern", Extent::Pattern),
@@ -142,6 +145,7 @@ fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         Extent::Named => behind_named(g, q, msg),
         Extent::UpTo(end) => end,
         Extent::Operand => g.skip_operand(q),
+        Extent::Callee => g.skip_callee(q),
         Extent::Expr => g.skip_expr(q),
         Extent::Type => g.skip_ty(q),
         Extent::Pattern => g.skip_alts(q),
