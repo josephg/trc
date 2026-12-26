@@ -1,5 +1,7 @@
 //! The command line: what rustc takes, as far as cargo needs it, and a few options of our own.
 use crate::codes;
+use crate::excerpt::Part;
+use crate::json;
 
 use crate::target::{self, Target};
 use std::path::{Path, PathBuf};
@@ -105,25 +107,12 @@ pub struct Opts {
 }
 /// Report as cargo wants it: `--error-format=json`; and what was written, for `--json=artifacts`.
 pub static JSON: OnceLock<bool> = OnceLock::new();
-fn json(s: &str) -> String {
-    let mut o = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => o += "\\\"",
-            '\\' => o += "\\\\",
-            '\n' => o += "\\n",
-            c if c < ' ' => o += &format!("\\u{:04x}", c as u32),
-            c => o.push(c),
-        }
-    }
-    o + "\""
-}
 pub fn error(msg: &str, at: &str) {
     tell("error", msg, at);
 }
 /// `level`: error or warning.
 pub fn tell(level: &str, msg: &str, at: &str) {
-    tell_with(level, codes::of(msg).filter(|_| level == "error"), msg, at);
+    tell_with(level, codes::of(msg).filter(|_| level == "error"), msg, at, &[]);
 }
 /// Tells what was told, in numbers.
 pub fn end_of_report() {
@@ -141,15 +130,15 @@ fn last_line(level: &str, text: &str) -> String {
     if JSON.get().is_none() {
         return line;
     }
-    json_message(if level.is_empty() { "failure-note" } else { level }, "null", text, &line)
+    json::message(if level.is_empty() { "failure-note" } else { level }, None, text, &[], &line)
 }
-/// `code`: `E0308`, if the error has one.
-pub fn tell_with(level: &str, code: Option<&str>, msg: &str, at: &str) {
+/// `code`: `E0308`, if the error has one. `at`: what stands below the first line, which `parts` has in pieces.
+pub fn tell_with(level: &str, code: Option<&str>, msg: &str, at: &str, parts: &[Part]) {
     codes::count(level, code);
-    eprint!("{}", rendered(level, code, msg, at));
+    eprint!("{}", rendered(level, code, msg, at, parts));
 }
 /// The text for that, in the form that is asked for.
-fn rendered(level: &str, code: Option<&str>, msg: &str, at: &str) -> String {
+fn rendered(level: &str, code: Option<&str>, msg: &str, at: &str, parts: &[Part]) -> String {
     let head = code.map_or(level.to_string(), |c| format!("{level}[{c}]"));
     let (text, lint) = without_lint(msg);
     let told = format!("{}{at}\n\n", crate::excerpt::headed(&format!("{head}: "), text));
@@ -158,10 +147,7 @@ fn rendered(level: &str, code: Option<&str>, msg: &str, at: &str) -> String {
     }
     // Cargo looks for some lints, as for `unused_crate_dependencies`, whose crates it finds in the message, and tells
     // them in its own way.
-    let code = lint
-        .or(code)
-        .map_or("null".into(), |c| format!("{{\"code\":\"{c}\",\"explanation\":null}}"));
-    json_message(level, &code, text, &told)
+    json::message(level, code.or(lint), text, parts, &told)
 }
 /// What a lint says has its name behind it, as `[dead_code]`: the message without that, and the name.
 pub fn without_lint(msg: &str) -> (&str, Option<&str>) {
@@ -173,20 +159,12 @@ pub fn without_lint(msg: &str) -> (&str, Option<&str>) {
 }
 /// All that is written if this is the only error.
 #[cold]
-pub fn only_error(code: Option<&str>, msg: &str, at: &str) -> String {
+pub fn only_error(code: Option<&str>, msg: &str, at: &str, parts: &[Part]) -> String {
     let last: String = codes::summary_of_one(code)
         .iter()
         .map(|(level, text)| last_line(level, text))
         .collect();
-    rendered("error", code, msg, at) + &last
-}
-/// `code`: in JSON already.
-fn json_message(level: &str, code: &str, message: &str, rendered: &str) -> String {
-    let (message, rendered) = (json(message), json(rendered));
-    format!(
-        "{{\"$message_type\":\"diagnostic\",\"message\":{message},\"code\":{code},\"level\":\"{level}\",\
-        \"spans\":[],\"children\":[],\"rendered\":{rendered}}}\n"
-    )
+    rendered("error", code, msg, at, parts) + &last
 }
 /// Are the crates of `--extern` that nothing names told by `unused`, and not as a lint: `--json=unused-externs`?
 pub static EXTERNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -194,13 +172,13 @@ pub static EXTERNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub fn unused(level: &str, names: &[String]) {
     eprintln!(
         "{{\"$message_type\":\"unused_extern\",\"lint_level\":\"{level}\",\"unused_extern_names\":[{}]}}",
-        names.iter().map(|n| json(n)).collect::<Vec<_>>().join(",")
+        names.iter().map(|n| json::string(n)).collect::<Vec<_>>().join(",")
     );
 }
 /// Tells that `file` is written.
 pub fn wrote(file: &str, what: &str) {
     if JSON.get() == Some(&true) {
-        eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file));
+        eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json::string(file));
     }
 }
 /// Where files go that have no name of their own: the directory, the name of the crate for metadata, and what others

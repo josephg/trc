@@ -188,9 +188,19 @@ def bounds_that_follow(n):
     return main_of("", f"trait T0 {{}}\n{traits}\n{fns}")
 
 
+def bounds_that_wait(n):
+    """Which numbers these are is not known before the end of the fn, and each call asks whether that may be told now.
+
+    Still squared, as each call goes through the list of all that wait, but 20 ms for a thousand; 100 when each was tried again."""
+    impls = lines(3, lambda i: "impl Num for %s { fn get(self) -> u64 { self as u64 } }" % ("u8", "i32", "u64")[i])
+    of = "trait Of<T> { fn of(t: T) -> Self; } impl<T: Num> Of<T> for u64 { fn of(t: T) -> u64 { t.get() } } impl<T: Num> Of<T> for String { fn of(t: T) -> String { t.get().to_string() } }"
+    return main_of("let mut s = 0;" + lines(n, lambda i: "let y = made(1); let z: u64 = y; s += z;"),
+                   f"trait Num {{ fn get(self) -> u64; }}\n{impls}\n{of}\nfn made<R: Of<T>, T>(t: T) -> R {{ R::of(t) }}")
+
+
 KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
          set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
-         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000, shared_imports: 1000, bounds_that_follow: 200}
+         loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000, shared_imports: 1000, bounds_that_follow: 200, bounds_that_wait: 250}
 # After each arm other values are left to be dropped; at each `?` a temporary is due below the variables, and their list is gone through again.
 # The next three go through a set of all variables for each block or capture: ten to twenty milliseconds of time for thousands in one fn.
 # For each closure the borrow checker goes through all that the fn knows of the others: to be mended with loans-fast.
@@ -251,6 +261,8 @@ class Meter:
 
 
 def main():
+    # The strict compiler does again what it may leave out, to compare.
+    os.environ.pop("DERUST_STRICT", None)
     words, options = sys.argv[1:], []
     if "--" in words:
         words, options = words[:words.index("--")], words[words.index("--") + 1:]

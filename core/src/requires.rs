@@ -338,7 +338,7 @@ impl Item {
             level: "note",
             text: format!("required by {kind} in `{}`", self.path),
             places,
-            once: false,
+            ..Remark::default()
         }
     }
 }
@@ -376,7 +376,7 @@ fn type_params(g: &G, name: u32) -> Vec<u32> {
 }
 
 /// The bounds with a trait of this name of the item with its name, or `impl`, at `name`.
-fn bounds_of(g: &G, name: u32, symbol: u32) -> Vec<u32> {
+pub fn bounds_of(g: &G, name: u32, symbol: u32) -> Vec<u32> {
     let mut bounds = vec![];
     let mut find = |from: u32, to: u32, signs: &[u32]| {
         for q in from..to {
@@ -425,7 +425,7 @@ fn bounds_of(g: &G, name: u32, symbol: u32) -> Vec<u32> {
 }
 
 /// The name before the `:` that the bound at `q` stands behind.
-fn bounded_name(g: &G, mut q: u32) -> Option<u32> {
+pub fn bounded_name(g: &G, mut q: u32) -> Option<u32> {
     while g.tok(q) != k::COLON {
         q = match g.tok(q - 1) & 63 {
             k::GT | k::SHR => spans::open_angle(g, q - 1),

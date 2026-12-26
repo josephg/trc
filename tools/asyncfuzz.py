@@ -38,6 +38,8 @@ fn two<A: V, B: V>(a: A, b: B) -> u64 { a.say(); b.v() }
 fn refs<A: V, B: V>(a: &A, b: B) -> u64 { a.say() ^ b.v() }
 async fn gener<T: V>(x: T, n: u8) -> T { x.say(); y(n, ()).await; x.say(); x }
 async fn pass<F: Future>(f: F) -> F::Output { ch(b'<'); let r = f.await; ch(b'>'); r }
+async fn arms<A: V, B: V>(r: Result<A, u8>, b: B, n: u8) -> Result<B, u8> { match y(n, r).await { Ok(a) => both(a, b, n).await, Err(e) => Err(e) } }
+async fn both<A: V, B>(a: A, b: B, n: u8) -> Result<B, u8> { a.say(); y(n, ()).await; Ok(b) }
 async fn sum(a: &[i32], n: u8) -> i32 { let mut s = 0i32; for x in a.iter() { s = s.wrapping_add(*x); y(n, ()).await; } s }
 async fn once<A, R>(a: A, f: impl AsyncFnOnce(A) -> R) -> R { ch(b'('); let r = f(a).await; ch(b')'); r }
 async fn twice<A: Clone, R>(a: A, mut f: impl AsyncFnMut(A) -> R) -> R { f(a.clone()).await; ch(b'2'); f(a).await }
@@ -61,7 +63,7 @@ PRIM = ['i32', 'i32', 'i32', 'u8', 'u64', 'bool', 'u128', 'f64', 'f32']
 COPY = PRIM + ['&str', '[i32; 4]', '(u8, u64)', 'S', 'S', 'Option<i32>', 'Result<i32, u8>']
 FIELDS = {'S': [('a', 'i32'), ('b', 'u8'), ('c', 'u64'), ('d', '[i32; 4]'), ('e', '(u8, u64)')], '(u8, u64)': [('0', 'u8'), ('1', 'u64')], '[i32; 4]': None}
 DROPS = CLOS = MACROS = PARTS = CORO = WIDE = False
-# For --wide: values of two registers or words, most of them pointers with something beside them.
+# For --wide: values of two registers or words, most of them pointers with something beside them; and large ones.
 WIDES = {
     "Option<&str>": ['Some("abc")', 'Some("")', "None::<&str>"],
     "&'static [i32]": ["(&[1, 2, 3][..])", "(&[][..])", "(&[4, 5, 6][at(k) & 1..])"],
@@ -70,10 +72,13 @@ WIDES = {
     "Option<&'static dyn V>": ["Some(&(1u8, 9u64) as &'static dyn V)", "None::<&'static dyn V>"],
     "Option<u128>": ["Some(1u128 << 77)", "None::<u128>"],
     "(fn(u64) -> u64, u64)": ["(one_more as fn(u64) -> u64, 3u64)", "(flipped as fn(u64) -> u64, 1u64 << 35)"],
+    "[u64; 20]": ["count::<20>()", "[9u64; 20]"],
+    "[u64; 33]": ["count::<33>()", "[8u64; 33]"],
 }
 WIDE_HEAD = '''impl V for Option<&str> { fn v(&self) -> u64 { self.map_or(3, |x| x.v() + 1) } } impl V for Option<u128> { fn v(&self) -> u64 { self.map_or(5, |x| x.v() + 1) } }
 impl V for &'static [i32] { fn v(&self) -> u64 { self.iter().fold(self.len() as u64, |n, x| n * 31 + x.v()) } } impl V for Option<&'static [i32]> { fn v(&self) -> u64 { self.map_or(7, |x| x.v() + 1) } }
 impl V for &'static dyn V { fn v(&self) -> u64 { (**self).v() } } impl V for Option<&'static dyn V> { fn v(&self) -> u64 { self.map_or(9, |x| x.v() + 1) } }
+fn count<const N: usize>() -> [u64; N] { std::array::from_fn(|i| i as u64) } impl<const N: usize> V for [u64; N] { fn v(&self) -> u64 { self.iter().fold(7, |n, x| (n ^ x).wrapping_mul(0x100000001b3)) } }
 fn one_more(n: u64) -> u64 { n + 1 } fn flipped(n: u64) -> u64 { n ^ 1 } impl V for (fn(u64) -> u64, u64) { fn v(&self) -> u64 { (self.0)(self.1) } }
 '''
 # For --parts: a variable with parts in parts, in a box, and with a `drop`.
@@ -123,7 +128,7 @@ class Gen:
         return s.r.choice(out) if out else None
     def awaited(s, t, d):
         """Something of type t behind an `.await`."""
-        n = s.r.randrange(3); c = s.r.randrange(12)
+        n = s.r.randrange(3); c = s.r.randrange(13)
         if c < 5: return f'y({n}, {s.expr(t, d - 1)}).await'
         if c == 5: return f'I({s.expr(t, d - 1)}).await'
         if c == 6: return f'gener({s.expr(t, d - 1)}, {n}).await'
@@ -132,6 +137,10 @@ class Gen:
             p = s.place('[i32; 4]')
             if p: return f'sum(&{p}, {n}).await'
         if c == 9: return s.r.choice(['pass(%s)', 'dy(%s)', 'Box::pin(%s)', 'pass(Box::pin(%s))']) % f'gener({s.expr(t, d - 1)}, {n})' + '.await'
+        if c == 12:
+            # an arm with an `.await`, and one that makes the result itself
+            u = s.r.choice(s.types())
+            return f'arms(Ok::<{u}, u8>({s.expr(u, d - 1)}), {s.expr(t, d - 1)}, {n}).await.unwrap_or_else(|_| panic!())'
         l = [f for f in s.fns if f[1] == t]
         if l: f = s.r.choice(l); return f'{f[0]}(' + ', '.join(s.expr(a, d - 1) for a in f[2]) + ').await'
         if CLOS and s.p(.6):
@@ -393,7 +402,7 @@ if __name__ == '__main__':
     p.add_argument('--tmp', default='/tmp/asyncfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--drops', action='store_true', help='with values that have a `drop`'); p.add_argument('--closures', action='store_true', help='with `async` closures')
     p.add_argument('--macros', action='store_true', help='with `assert_eq!`, `format!`, `dbg!` and others around `.await`')
     p.add_argument('--parts', action='store_true', help='with closures and blocks that use parts of a variable')
-    p.add_argument('--wide', action='store_true', help='with slices, trait objects, fn pointers and Options of them')
+    p.add_argument('--wide', action='store_true', help='with slices, trait objects, fn pointers and Options of them, and large arrays')
     p.add_argument('--unwind', action='store_true', help='with a panic in every place in turn, which is caught')
     p.add_argument('--coroutines', action='store_true', help='with coroutines in place of futures, for the real std and edition 2024')
     p.add_argument('--edition', default='2021'); p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')

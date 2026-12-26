@@ -604,6 +604,8 @@ pub struct Shared {
     pub xnext: Alone<AtomicUsize>,
     /// Room that `in_body` had for its last expansion, from where to where: it needs none of it any more.
     spare: std::sync::Mutex<(u32, u32)>,
+    /// Only with `DERUST_STRICT`: the pieces that an `X` or `spare` may still write to.
+    held: std::sync::Mutex<Vec<(u32, u32)>>,
     pub xitems: AtomicU32,
     /// End of the text of literals made by macros.
     pub text: Alone<AtomicUsize>,
@@ -691,6 +693,7 @@ impl Shared {
     pub fn new(text: usize, n: usize) -> Self {
         Shared {
             spare: Default::default(),
+            held: Default::default(),
             covers: Phase::new(vec![]),
             renamed: Phase::new(vec![]),
             last: false.into(),
@@ -2086,9 +2089,32 @@ impl G {
     pub fn skip_path(&self, q: u32) -> u32 {
         skim(self).path(q, false)
     }
-    /// The end of the operand at `q`, with what is behind it, as `.a(b)?`.
-    pub fn skip_operand(&self, q: u32) -> u32 {
+    /// The end of `a::b` at `q`, or of another expression without what is behind it.
+    pub fn skip_callee(&self, q: u32) -> u32 {
         skim(self).operand(q, false)
+    }
+    /// The end of the operand at `q`, with what is before it, as `&mut`, and behind it, as `.a(b)?`.
+    #[cold]
+    pub fn skip_operand(&self, mut q: u32) -> u32 {
+        while matches!(self.tok(q), k::MINUS | k::BANG | k::STAR | k::AND | k::ANDAND) {
+            q += 1 + (self.tok(q + 1) == kw(s::MUT)) as u32;
+        }
+        let mut skim = skim(self);
+        q = skim.operand(q, false);
+        loop {
+            match self.tok(q) {
+                k::DOT => {
+                    // The two numbers of `a.0.1` are one or three tokens.
+                    q += 2;
+                    if self.tok(q) == k::PATH {
+                        q = skim.args(q + 1);
+                    }
+                }
+                odd::QUEST => q += 1,
+                t if matches!(t & 63, k::LP | k::LB) => q = self.behind_tree(q),
+                _ => return q,
+            }
+        }
     }
     /// The end of the pattern at `q`, without alternatives.
     pub fn skip_pat(&self, q: u32) -> u32 {
@@ -3013,14 +3039,39 @@ pub struct X<'g> {
 impl Drop for X<'_> {
     /// Gives back what is left of the last piece, if nobody has taken one behind it. A program may stand on hundreds of
     /// crates that make a few tokens each.
+    ///
+    /// Who has a piece: this `X`, or `Shared::spare` between two calls of `in_body`, which has to take `end` out of the
+    /// `X` that it filled. Tokens in front of `pos` stay: the image, messages and other threads name them. Nobody names
+    /// one behind it: it was never written, or `reset` has said that it may be written again.
     fn drop(&mut self) {
         if self.end != 0 {
+            self.g.mac.hands_over((self.base, self.end), None, self.g.watched);
             let _ = self
                 .g
                 .mac
                 .xnext
                 .0
                 .compare_exchange(self.end as usize, self.pos as usize, Relaxed, Relaxed);
+        }
+    }
+}
+impl Shared {
+    /// Only with `DERUST_STRICT`: a piece, from its first place to its end, is no longer written to, or is from now on.
+    /// Two that have the same places overwrite each other's tokens.
+    fn hands_over(&self, old: (u32, u32), new: Option<(u32, u32)>, strict: bool) {
+        if !strict {
+            return;
+        }
+        let mut held = self.held.lock().unwrap();
+        if old.1 != 0 {
+            // Known by its end: an `X` that keeps what it made has moved its `base` on.
+            let at = held.iter().position(|piece| piece.1 == old.1);
+            held.swap_remove(at.expect("a piece of the places for tokens was given back twice"));
+        }
+        if let Some(new) = new {
+            let free = held.iter().all(|piece| piece.1 <= new.0 || new.1 <= piece.0);
+            assert!(free, "two have the same places for tokens: {new:?} and one of {held:?}");
+            held.push(new);
         }
     }
 }
@@ -3203,6 +3254,9 @@ impl<'g> X<'g> {
         if self.unfit.0 == self.start {
             self.unfit.0 = new;
         }
+        self.g
+            .mac
+            .hands_over((self.base, self.end), Some((new, new + size as u32)), self.g.watched);
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
     }
     /// The `side` word for the token at `s` of the arguments.

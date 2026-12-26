@@ -53,7 +53,7 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
             head -= 1;
         }
         let place = Labelled { tok: attr::head_of(g, head), extent: Extent::Definition, label: String::new() };
-        return Some(Remark { level: "help", text, places: vec![place], once: false });
+        return Some(Remark { level: "help", text, places: vec![place], ..Remark::default() });
     }
     if ids.iter().any(|i| *i < g.base.timpls as usize) {
         return None;
@@ -96,7 +96,7 @@ fn of_one(one: &Implementer) -> Remark {
         level: "help",
         text: format!("the trait `{}` is implemented for {pointer}`{}`", one.of, one.me),
         places: vec![Labelled { tok: one.head, extent: Extent::Definition, label: String::new() }],
-        once: false,
+        ..Remark::default()
     }
 }
 
@@ -120,7 +120,12 @@ fn of_several(g: &G, tr: u32, all: &[Implementer]) -> Remark {
     };
     if all.len() <= SHOWN {
         let place = |x: &Implementer| Labelled { tok: x.head, extent: Extent::Definition, label: told(x, "`") };
-        return Remark { level: "help", text, places: all.iter().map(place).collect(), once: false };
+        return Remark {
+            level: "help",
+            text,
+            places: all.iter().map(place).collect(),
+            ..Remark::default()
+        };
     }
     text.push(':');
     let shown = if all.len() <= LISTED { all.len() } else { LISTED - 1 };

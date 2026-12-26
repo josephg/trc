@@ -15,6 +15,9 @@
 //!
 //! Lines are counted from 1. Columns are counted from 0, as wide as the characters are shown.
 
+use crate::change::Change;
+use crate::fail::Applicability;
+
 /// A stretch of the source that a message points at, and what is said there.
 #[derive(Clone, Debug)]
 pub struct Mark {
@@ -25,6 +28,19 @@ pub struct Mark {
     pub label: String,
     /// Is only the line shown, without a mark?
     pub unmarked: bool,
+    /// Does it only say where a macro was called? In JSON `expansion` does that.
+    pub of_call: bool,
+    /// Where the macro was called that wrote this, for JSON.
+    pub expansion: Option<Box<Expansion>>,
+}
+
+/// The call of a macro that has a mark in its definition. Each of these places has one mark.
+#[derive(Clone, Debug)]
+pub struct Expansion {
+    pub call: Section,
+    /// `name!`
+    pub name: String,
+    pub definition: Section,
 }
 
 /// Some lines of a file, and marks in them.
@@ -33,6 +49,8 @@ pub struct Section {
     pub path: String,
     /// The number of the first one.
     pub line: usize,
+    /// Where the text begins in the file.
+    pub start: usize,
     pub text: String,
     /// Their offsets are those in `text`.
     pub marks: Vec<Mark>,
@@ -45,6 +63,9 @@ pub struct Part {
     pub text: String,
     /// The file with the primary mark is the first.
     pub sections: Vec<Section>,
+    /// What is proposed: the ways, of which one is enough.
+    pub changes: Vec<Change>,
+    pub applicability: Applicability,
     /// Is this said only once, however many errors it belongs to?
     pub once: bool,
 }
@@ -54,16 +75,28 @@ const WIDTH: usize = 140;
 /// Of a mark over several lines this many are shown at its beginning.
 const SHOWN_LINES: usize = 4;
 
+/// Of the ways to mend something this many are shown.
+const SHOWN_WAYS: usize = 4;
+
 /// All that is told below the first line of `parts[0]`, with a newline before it.
 pub fn below(parts: &[Part]) -> String {
-    let digits = parts.iter().flat_map(|part| &part.sections).map(digits).max().unwrap_or(0);
+    let of_sections = parts.iter().flat_map(|part| &part.sections).map(digits);
+    let of_changes = parts
+        .iter()
+        .flat_map(|part| &part.changes)
+        .map(|change| change.last_line().to_string().len());
+    let digits = of_sections.chain(of_changes).max().unwrap_or(0);
+    let path = parts
+        .first()
+        .and_then(|part| part.sections.first())
+        .map_or("", |section| &section.path);
     let margin = " ".repeat(digits);
     let mut out = String::new();
     for (i, part) in parts.iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        if i > 0 && part.sections.is_empty() {
+        if i > 0 && part.sections.is_empty() && part.changes.is_empty() {
             out += &headed(&format!("{margin} = {}: ", part.level), &part.text);
             continue;
         }
@@ -74,6 +107,15 @@ pub fn below(parts: &[Part]) -> String {
             out += "\n";
             let is_last = j + 1 == part.sections.len() && (i > 0 || parts.len() == 1);
             out += &section.drawn(digits, j == 0, is_last);
+        }
+        for (j, change) in part.changes.iter().take(SHOWN_WAYS).enumerate() {
+            out += "\n";
+            out += &change.drawn(digits, path, j > 0).join("\n");
+        }
+        if part.changes.len() > SHOWN_WAYS {
+            let more = part.changes.len() - SHOWN_WAYS;
+            let plural = if more == 1 { "" } else { "s" };
+            out += &format!("\n{margin} = and {more} other candidate{plural}");
         }
         // The lines of the error itself are set apart from what follows, those of a note are not.
         if i == 0 && parts.len() > 1 {
@@ -666,7 +708,7 @@ pub fn shown(text: &str) -> String {
     out
 }
 
-fn width(text: &str) -> usize {
+pub fn width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 

@@ -1,6 +1,9 @@
 //! Tells errors and warnings, and what is wrong with `main`.
-use crate::excerpt::{self, Mark, Part, Section};
-use crate::fail::{Labelled, Remark};
+use crate::change::{Change, Patch};
+use crate::excerpt::{self, Expansion, Mark, Part, Section};
+use crate::expansions::Made;
+use crate::fail::{Edit, Labelled, Remark};
+use crate::helps::Wrong;
 use crate::marks::{self, Extent};
 use crate::{attr, drive::Stop, fx::Fx, glob::*, labels, lex, mac, opts};
 use std::sync::atomic::Ordering::*;
@@ -132,6 +135,8 @@ pub struct Told {
     pub place: String,
     /// The error with its lines, and what is said below. Empty if the text is not known.
     pub parts: Vec<Part>,
+    /// The token of the macro call that made the place, or 0.
+    pub call: u32,
     /// What is told behind it.
     pub next: Vec<Told>,
     /// Is its place known? Else it is the start of the crate.
@@ -328,8 +333,8 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     if all.iter().any(|e| ENDS_ALL.iter().any(|code| e.has(code))) {
         all.retain(of_names);
     }
-    all.sort_by(|a, b| (a.order, &a.msg, &a.place).cmp(&(b.order, &b.msg, &b.place)));
-    all.dedup_by(|a, b| a.order == b.order && a.msg == b.msg && a.place == b.place);
+    all.sort_by(|a, b| (a.order, &a.msg, &a.place, a.call).cmp(&(b.order, &b.msg, &b.place, b.call)));
+    all.dedup_by(|a, b| (a.order, a.call) == (b.order, b.call) && a.msg == b.msg && a.place == b.place);
     // Of many errors the first decides whether one of syntax is told instead.
     let first = errs.iter().find(|e| told_as(g, e).order == all[0].order);
     let syntax = |first| mac::syntax::first(g).filter(|s| goes_first(g, first, s));
@@ -492,6 +497,11 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         msg: msg.to_string(),
         place: format!("\n --> {}:{}:{}", path, line, column),
         parts: parts(g, &e, tok, msg),
+        call: if e.at.is_some() && e.spot != tok {
+            crate::invocation::call_around(g, tok)
+        } else {
+            0
+        },
         next: e.more.iter().flat_map(|more| &more.next).map(|next| told_as(g, next)).collect(),
     }
 }
@@ -501,24 +511,41 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
 fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let msg = opts::without_lint(msg).0;
     let (extent, usual) = marks::of(msg).unwrap_or((Extent::Token, String::new()));
-    let mut derived = labels::derived(g, msg, tok);
+    let unmet = e.more.as_ref().and_then(|more| more.unmet.as_ref());
+    let explained = |unmet| {
+        let derives = crate::helps::derived(g, unmet).is_some();
+        crate::unimplemented::explained(g, unmet, tok, derives)
+    };
+    let explained = unmet.and_then(|unmet| guard(|| explained(unmet)).ok());
+    let mut derived = explained.unwrap_or_else(|| labels::derived(g, msg, tok));
     let given = e.more.as_ref().map(|more| more.label.clone()).filter(|label| !label.is_empty());
-    let label = derived.label.take().or(given).unwrap_or(usual);
+    let label = crate::closures::shortened(&derived.label.take().or(given).unwrap_or(usual));
     let in_text = e.more.as_ref().map_or(&[][..], |more| &more.in_text);
     let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
     let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
     let (mut beside, mut remarks) = (beside.to_vec(), remarks.to_vec());
     let start = if e.spot == 0 { tok } else { e.spot };
+    // The same text is said of an operator and of an argument, which is marked as a whole.
+    if unmet.is_some() && matches!(extent, Extent::Token) && !crate::spans::ends_operand(g.tok(start - 1)) {
+        extent = Extent::Thing;
+    }
     if let Some(wanted) = e.more.as_ref().and_then(|more| more.wanted.as_ref()) {
         let reasons = crate::around::reasons(g, start, wanted, &label);
-        beside.extend(reasons.beside);
+        // `$a: T` of a macro is no place: rustc shows what was given for it.
+        let is_parameter = |x: &Labelled| x.tok < crate::X0 && g.src[g.offset(x.tok)] == b'$';
+        beside.extend(reasons.beside.into_iter().filter(|x| !is_parameter(x)));
         remarks.extend(reasons.remarks);
         extent = reasons.extent.unwrap_or(extent);
+    }
+    // Where the macro was called and where it is defined, if the place is in a definition.
+    let mut calls = vec![];
+    if e.at.is_some() && e.spot != 0 && e.spot != e.tok && tok != 0 {
+        let around = guard(|| crate::invocation::beside(g, e.spot, crate::invocation::call_around(g, tok)));
+        calls = around.unwrap_or_default();
     }
     let of_size = msg
         .starts_with("the size for values of type `")
         .then(|| g.lang[La::TSIZED as usize]);
-    let unmet = e.more.as_ref().and_then(|more| more.unmet.as_ref());
     let implementers = unmet.and_then(|unmet| guard(|| crate::implementers::remark(g, unmet)).ok().flatten());
     if let Some(tr) = unmet.map(|unmet| unmet.asked).or(of_size) {
         let reasons = crate::requires::reasons(g, start, tr);
@@ -538,45 +565,158 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let is_new = |note: &Remark| remarks.iter().all(|remark| remark.text != note.text);
     let notes: Vec<Remark> = marks::notes(msg).into_iter().filter(is_new).collect();
     remarks.splice(at..at, notes);
-    let first = Marked { place, primary: true, label, unmarked: false };
-    let of_text = in_text.iter().map(|x| Marked {
-        place: Stretch { file: first.place.file, start: x.start, end: x.end },
+    let proposals = {
+        let wanted = e.more.as_ref().and_then(|more| more.wanted.as_deref());
+        crate::helps::proposals(g, &Wrong { msg, tok: start, label: &label, code: e.code(), wanted, unmet })
+    };
+    // What proposes no change is a note as the others.
+    let (own_notes, proposals): (Vec<_>, Vec<_>) = proposals.into_iter().partition(|remark| remark.ways.is_empty());
+    remarks.splice(0..0, own_notes);
+    let first = Marked { primary: true, label, ..Marked::at(place) };
+    let file = first.place.file;
+    let mut marked = vec![first];
+    for label in &derived.beside {
+        marked.push(Marked { label: label.clone(), ..marked[0].clone() });
+    }
+    marked.extend(in_text.iter().map(|x| Marked {
         primary: x.primary,
         label: x.label.clone(),
-        unmarked: false,
-    });
-    let marked: Vec<Marked> = of_text.collect();
-    let marked = std::iter::once(first).chain(marked).collect();
-    let error = Part { sections: sections(g, marked, &beside, false), ..Part::default() };
-    let own = derived.remark.into_iter();
-    let remarks = own.chain(remarks).map(|remark| Part {
+        ..Marked::at(Stretch { file, start: x.start, end: x.end })
+    }));
+    marked.extend(beside.iter().filter_map(|label| Marked::of(g, label, false)));
+    let made = if opts::JSON.get().is_some() {
+        crate::expansions::of_error(g, msg, start, &marked[0].place, &beside, &calls)
+    } else {
+        vec![]
+    };
+    marked.extend(
+        calls
+            .iter()
+            .filter_map(|label| Marked::of(g, label, false))
+            .map(|x| Marked { of_call: true, ..x }),
+    );
+    let error = Part { sections: sections(g, marked, &made), ..Part::default() };
+    let own = derived.remark.into_iter().chain(derived.notes);
+    let remarks = own.chain(remarks).chain(proposals).map(|remark| Part {
         level: remark.level,
         text: remark.text,
         once: remark.once,
-        sections: sections(g, vec![], &remark.places, true),
+        sections: {
+            let of_place = |(i, label)| Marked::of(g, label, i == 0 || remark.all_primary);
+            sections(g, remark.places.iter().enumerate().filter_map(of_place).collect(), &made)
+        },
+        changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
+        applicability: remark.applicability,
     });
     std::iter::once(error).chain(remarks).collect()
 }
 
+/// The lines that these edits change. None if their text is not known, or they are in several files.
+fn change(g: &G, edits: &[Edit]) -> Option<Change> {
+    let file = g.cut(edits.first()?.from)?.file;
+    let of_text = |edit: &Edit| {
+        let is_known = |tok: u32| g.old_spot(tok).is_none() && g.cut(tok).is_some_and(|cut| cut.file.s == file.s);
+        let end = |tok: u32| g.offset(tok) + g.text_len(tok);
+        if !is_known(edit.from) || edit.is_behind && !is_known(edit.from - 1) {
+            return None;
+        }
+        let start = if edit.is_behind {
+            end(edit.from - 1)
+        } else {
+            g.offset(edit.from)
+        };
+        let end = if edit.to > edit.from { end(edit.to - 1) } else { start };
+        Some(Patch { start, end, with: edit.with.clone() })
+    };
+    let mut patches: Vec<Patch> = edits.iter().map(of_text).collect::<Option<_>>()?;
+    patches.sort_by_key(|patch| patch.start);
+    let text = &g.src[..file.e];
+    let start = line_start(text, file.s, patches[0].start);
+    let last = patches[patches.len() - 1].end;
+    let end = text[last..].iter().position(|c| *c == b'\n').map_or(file.e, |at| last + at + 1);
+    let within = |patch: &Patch| {
+        let (mut from, mut with) = (patch.start, &patch.with[..]);
+        // Of a number with another type only that is replaced.
+        let number = std::str::from_utf8(&text[patch.start..patch.end]).unwrap_or("");
+        let suffix = number
+            .rfind(['i', 'u', 'f'])
+            .filter(|_| number.starts_with(|c: char| c.is_ascii_digit()));
+        let mut ends = number.find('.').into_iter().chain(suffix);
+        if let Some((at, new)) = ends.find_map(|at| Some((at, with.strip_prefix(&number[..at])?))) {
+            (from, with) = (from + at, new);
+        }
+        Patch { start: from - start, end: patch.end - start, with: with.into() }
+    };
+    let given: Vec<Patch> = patches.iter().map(within).collect();
+    // An attribute goes above the line with its item, which is shown too.
+    if let [patch] = &mut patches[..] {
+        let before = &text[start..patch.start];
+        if patch.with.starts_with("#[") && patch.with.ends_with("]\n") && before.iter().all(u8::is_ascii_whitespace) {
+            patch.with.insert_str(0, std::str::from_utf8(before).unwrap());
+            (patch.start, patch.end) = (start, start);
+        }
+    }
+    let is_attribute = patches[0].with.trim_start().starts_with("#[");
+    for patch in &mut patches {
+        (patch.start, patch.end) = (patch.start - start, patch.end - start);
+    }
+    let text: String = String::from_utf8_lossy(&text[start..end]).into();
+    Some(Change {
+        path: file.path.into(),
+        line: g.line(file, start).0,
+        start: start - file.s,
+        given,
+        text,
+        patches,
+        is_attribute,
+    })
+}
+
+/// Where the line begins that has offset `at`.
+fn line_start(text: &[u8], file: usize, at: usize) -> usize {
+    text[file..at]
+        .iter()
+        .rposition(|c| *c == b'\n')
+        .map_or(file, |newline| file + newline + 1)
+}
+
 /// A stretch with what is said beside it.
-struct Marked {
+#[derive(Clone)]
+pub struct Marked {
     place: Stretch,
     primary: bool,
     label: String,
     unmarked: bool,
+    of_call: bool,
+    pub expansion: Option<Box<Expansion>>,
 }
 
-/// The lines with `marked` and `others`, those of each file together. `first`: is the first of the others where it is?
-fn sections(g: &G, mut marked: Vec<Marked>, others: &[Labelled], first: bool) -> Vec<Section> {
-    for (i, other) in others.iter().enumerate() {
-        if let Some(place) = Stretch::of(g, other.tok, other.extent, "") {
-            marked.push(Marked {
-                place,
-                primary: first && i == 0,
-                label: other.label.clone(),
-                unmarked: other.extent == Extent::Line,
-            });
+impl Marked {
+    /// None if the text there is not known.
+    fn of(g: &G, label: &Labelled, primary: bool) -> Option<Marked> {
+        Some(Marked {
+            primary,
+            label: label.label.clone(),
+            unmarked: label.extent == Extent::Line,
+            ..Marked::at(Stretch::of(g, label.tok, label.extent, "")?)
+        })
+    }
+    pub fn at(place: Stretch) -> Marked {
+        Marked {
+            place,
+            primary: false,
+            label: String::new(),
+            unmarked: false,
+            of_call: false,
+            expansion: None,
         }
+    }
+}
+
+/// The lines with these marks, those of each file together. `made`: what macros wrote.
+fn sections(g: &G, mut marked: Vec<Marked>, made: &[Made]) -> Vec<Section> {
+    for x in marked.iter_mut().filter(|x| !x.of_call) {
+        x.expansion = made.iter().find(|made| made.has(&x.place)).map(|made| Box::new(made.by()));
     }
     let mut out = vec![];
     while let Some(next) = marked.first() {
@@ -589,7 +729,7 @@ fn sections(g: &G, mut marked: Vec<Marked>, others: &[Labelled], first: bool) ->
 }
 
 /// The lines of a file from the first of these marks to the last.
-fn section(g: &G, marked: Vec<Marked>) -> Section {
+pub fn section(g: &G, marked: Vec<Marked>) -> Section {
     let file = marked[0].place.file;
     let text = &g.src[..file.e];
     let start = marked.iter().map(|x| x.place.start).min().unwrap().clamp(file.s, file.e);
@@ -609,25 +749,29 @@ fn section(g: &G, marked: Vec<Marked>) -> Section {
         primary: x.primary,
         label: x.label,
         unmarked: x.unmarked,
+        of_call: x.of_call,
+        expansion: x.expansion,
     };
     Section {
         path: file.path.into(),
         line: g.line(file, within).0,
+        start: from - file.s,
         text: String::from_utf8_lossy(&text[from..to]).into(),
         marks: marked.into_iter().map(mark).collect(),
     }
 }
 
 /// A stretch of a file.
-struct Stretch {
-    file: &'static crate::load::File,
-    start: usize,
-    end: usize,
+#[derive(Clone)]
+pub struct Stretch {
+    pub file: &'static crate::load::File,
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Stretch {
     /// None if the text is not known: that of a library in an image.
-    fn of(g: &G, tok: u32, extent: Extent, msg: &str) -> Option<Stretch> {
+    pub fn of(g: &G, tok: u32, extent: Extent, msg: &str) -> Option<Stretch> {
         let cut = g.cut(tok).filter(|_| g.old_spot(tok).is_none())?;
         let (start, end) = marks::stretch(g, tok, extent, msg);
         Some(Stretch { file: cut.file, start, end })
@@ -637,7 +781,8 @@ impl Stretch {
 impl Told {
     fn tell(&self, level: &str) {
         let code = self.code.as_deref().filter(|_| level == "error");
-        opts::tell_with(level, code, &self.msg, &self.news());
+        let parts = self.news();
+        opts::tell_with(level, code, &self.msg, &self.drawn(&parts), &parts);
         self.next.iter().for_each(|next| next.tell(level));
     }
     /// All below the first line.
@@ -645,7 +790,7 @@ impl Told {
         self.drawn(&self.parts)
     }
     /// The same, without what has been said of another error and is said only once.
-    fn news(&self) -> String {
+    fn news(&self) -> Vec<Part> {
         static SAID: Mutex<Vec<String>> = Mutex::new(vec![]);
         let mut said = SAID.lock().unwrap();
         let mut is_new = |part: &Part| {
@@ -660,8 +805,7 @@ impl Told {
             }
             new
         };
-        let parts: Vec<Part> = self.parts.iter().filter(|part| !part.once || is_new(part)).cloned().collect();
-        self.drawn(&parts)
+        self.parts.iter().filter(|part| !part.once || is_new(part)).cloned().collect()
     }
     fn drawn(&self, parts: &[Part]) -> String {
         if parts.is_empty() {

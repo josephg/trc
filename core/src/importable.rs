@@ -1,0 +1,411 @@
+//! What a name that is not found could be if it were imported: `help: consider importing this struct`. Which paths are
+//! shown, in which order, and the words are those of `lookup_import_candidates` and `show_candidates` of rustc (MIT or
+//! Apache-2.0). Only for errors.
+use crate::fail::{Applicability, Edit, Labelled, Remark};
+use crate::glob::*;
+use crate::lex::{k, kw, s};
+use crate::marks::Extent;
+use crate::{attr, stability, wording};
+use std::collections::{HashMap, HashSet};
+
+/// A module or an enum that can be named from outside, with its path.
+pub struct Place {
+    def: Def,
+    path: String,
+    /// The modules in which the names of the path are visible.
+    seen_in: Vec<u32>,
+    is_hidden: bool,
+    is_stable: bool,
+}
+
+struct Candidate {
+    def: Def,
+    path: String,
+    is_accessible: bool,
+    is_hidden: bool,
+    is_stable: bool,
+    is_reexport: bool,
+}
+
+/// The proposals for the name at `tok`, of which the first line says that there is no such thing.
+#[cold]
+pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
+    let Some(what) = msg.strip_prefix("cannot find ").and_then(|rest| rest.split(" `").next()) else {
+        return vec![];
+    };
+    // The token itself may be gone: a type that is not known is replaced once that is told.
+    let name = msg.split('`').nth(1).and_then(|name| g.syms.find(name));
+    let Some(name) = name.filter(|_| tok < crate::X0) else {
+        return vec![];
+    };
+    let module = module_around(g, tok);
+    let ns = !matches!(what, "type" | "trait" | "struct, variant or union type") as usize;
+    let found = candidates(g, name, ns, module, tok, |def| fits(g, what, def));
+    let paths = sorted(&found, true);
+    if paths.is_empty() {
+        return inaccessible(g, &found);
+    }
+    let only = (paths.len() == 1).then(|| found.iter().find(|x| x.path == paths[0]).unwrap());
+    let mut kinds: Vec<&str> = found
+        .iter()
+        .filter(|x| paths.contains(&x.path))
+        .map(|x| kind(g, x.def))
+        .collect();
+    kinds.dedup();
+    let kind = if kinds.len() == 1 { kinds[0] } else { "item" };
+    let text = match only {
+        Some(only) if only.is_reexport => format!("consider importing this {kind} through its public re-export"),
+        Some(_) => format!("consider importing this {kind}"),
+        None => format!("consider importing one of these {kind}{}", if kind.ends_with('s') { "es" } else { "s" }),
+    };
+    let place = place_of_use(g, module, tok);
+    let space = if g.tok(keyword(g, place)) == kw(s::USE) {
+        ""
+    } else {
+        "\n"
+    };
+    let ways = paths
+        .iter()
+        .map(|path| vec![Edit::before(place, format!("use {path};\n{space}"))])
+        .collect();
+    let mut helps = vec![Remark {
+        level: "help",
+        text,
+        ways,
+        applicability: Applicability::MaybeIncorrect,
+        ..Remark::default()
+    }];
+    let mut start = tok;
+    while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2) & 63, k::IDENT | k::KW) {
+        start -= 2;
+    }
+    if start != tok {
+        let text = format!("if you import `{}`, refer to it directly", g.name(name));
+        let edit = Edit { from: start, to: tok, is_behind: false, with: String::new() };
+        helps.push(Remark { level: "help", text, ways: vec![vec![edit]], ..Remark::default() });
+    }
+    helps
+}
+
+/// Could `def` be what is needed, a `what`?
+fn fits(g: &G, what: &str, def: Def) -> bool {
+    let has_list = |def: Def| match dk(def) {
+        d::VARIANT => g.variants[di(def)].kind == 1,
+        d::CTOR => g.adts[di(def)].kind == 1,
+        _ => false,
+    };
+    match what {
+        "trait" => dk(def) == d::TRAIT,
+        "type" => matches!(dk(def), d::TYPE | d::ALIAS | d::TRAIT),
+        "struct, variant or union type" => match dk(def) {
+            d::TYPE => g.adt(di(def) as Ty).is_some_and(|adt| !adt.is_enum()),
+            other => matches!(other, d::VARIANT | d::ALIAS),
+        },
+        "function, tuple struct or tuple variant" => dk(def) == d::FN || has_list(def),
+        "tuple struct or tuple variant" => has_list(def),
+        "unit struct, unit variant or constant" => {
+            dk(def) == d::CONST || matches!(dk(def), d::VARIANT | d::CTOR) && !has_list(def)
+        }
+        "value" | "function" => match dk(def) {
+            d::VARIANT => g.variants[di(def)].kind != 0,
+            other => matches!(other, d::FN | d::CONST | d::CTOR),
+        },
+        _ => false,
+    }
+}
+
+fn kind(g: &G, def: Def) -> &'static str {
+    match wording::kind_of_def(g, def) {
+        "tuple struct constructor" => "tuple struct",
+        kind => kind,
+    }
+}
+
+/// The module that `tok` is in.
+fn module_around(g: &G, tok: u32) -> u32 {
+    let mut open = crate::around::opener(g, tok);
+    let mut found = None;
+    while found.is_none() && !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+        if g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) {
+            found = (0..g.modules.len()).find(|m| g.modules[*m].tok == open - 1).map(|m| m as u32);
+        }
+        open = crate::around::opener(g, open);
+    }
+    let of_file = || {
+        let named = g.cut(tok)?.file.at;
+        let is_it = |m: &usize| named != 0 && !g.modules[*m].block && g.modules[*m].tok == named;
+        (*g.root as usize..g.modules.len()).find(is_it).map(|m| m as u32)
+    };
+    found.or_else(of_file).unwrap_or(*g.root)
+}
+
+/// Before which token a `use` is written: the first one that is there, or the first item.
+fn place_of_use(g: &G, module: u32, tok: u32) -> u32 {
+    let mut open = crate::around::opener(g, tok);
+    while !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+        if g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) && g.modules[module as usize].tok == open - 1 {
+            break;
+        }
+        open = crate::around::opener(g, open);
+    }
+    let mut first = open + 1;
+    while g.tok(first) == k::HASH && g.tok(first + 1) == k::BANG {
+        first = g.behind_tree(first + 2);
+    }
+    let mut item = first;
+    while !matches!(g.tok(item) & 63, k::EOF | k::GAP | k::RC) {
+        if g.tok(keyword(g, item)) == kw(s::USE) {
+            return item;
+        }
+        item = guard(|| g.skip_item(item)).unwrap_or(item).max(item + 1);
+    }
+    first
+}
+
+/// The first token of the item at `item` behind its attributes and its `pub`.
+fn keyword(g: &G, item: u32) -> u32 {
+    let mut head = item;
+    while g.tok(head) == k::HASH {
+        head = g.behind_tree(head + 1);
+    }
+    match g.tok(head) == kw(s::PUB) {
+        true if g.tok(head + 1) & 63 == k::LP => g.behind_tree(head + 1),
+        true => head + 1,
+        false => head,
+    }
+}
+
+/// Notes about what there is but cannot be used.
+fn inaccessible(g: &G, found: &[Candidate]) -> Vec<Remark> {
+    let place = |x: &Candidate, label: String| {
+        let tok = stability::def_at(g, x.def)?;
+        let head = attr::head_of(g, tok);
+        // As `guess_head_span` of rustc does: up to a `{`, or all.
+        let end = guard(|| g.skip_item(head)).ok()?;
+        let extent = if g.tok(end - 1) == k::SEMI {
+            Extent::Item
+        } else {
+            Extent::Head
+        };
+        Some(Labelled { tok: head, extent, label })
+    };
+    let paths = sorted(found, false);
+    let of_path = |path: &String| found.iter().find(|x| x.path == *path).unwrap();
+    let (text, places): (String, Vec<_>) = if let [path] = &paths[..] {
+        let only = of_path(path);
+        let text = format!("{} `{path}` exists but is inaccessible", kind(g, only.def));
+        (text, place(only, "not accessible".into()).into_iter().collect())
+    } else if !paths.is_empty() {
+        let first = kind(g, of_path(&paths[0]).def);
+        let is_same = paths.iter().all(|path| kind(g, of_path(path).def) == first);
+        let kind = if is_same { first } else { "item" };
+        let text = format!("these {kind}{} exist but are inaccessible", if kind.ends_with('s') { "es" } else { "s" });
+        let labelled = |path: &String| place(of_path(path), format!("`{path}`: not accessible"));
+        (text, paths.iter().filter_map(labelled).collect())
+    } else {
+        return vec![];
+    };
+    vec![Remark { level: "note", text, places, all_primary: true, ..Remark::default() }]
+}
+
+/// The paths in the order in which they are shown.
+fn sorted(found: &[Candidate], accessible: bool) -> Vec<String> {
+    let mut paths: Vec<String> = found
+        .iter()
+        .filter(|x| x.is_accessible == accessible && !(accessible && x.is_hidden))
+        .map(|x| x.path.clone())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    let of = |start: &str| -> Vec<String> { paths.iter().filter(|path| path.starts_with(start)).cloned().collect() };
+    let (own, std, core) = (of("crate::"), of("std::"), of("core::"));
+    let is_other = |path: &&String| !["crate::", "std::", "core::"].iter().any(|start| path.starts_with(start));
+    let others: Vec<String> = paths.iter().filter(is_other).cloned().collect();
+    // Those of `core` are the same if there are as many.
+    let core = if core.len() == std.len() { vec![] } else { core };
+    [own, std, core, others].concat()
+}
+
+fn candidates(g: &G, name: u32, ns: usize, from: u32, tok: u32, fits: impl Fn(Def) -> bool) -> Vec<Candidate> {
+    let mut all = vec![];
+    for places in all_places(g) {
+        let mut found: Vec<Candidate> = vec![];
+        for place in places {
+            let is_reachable = place.seen_in.iter().all(|m| g.is_visible(*m, from));
+            let m = di(place.def) as u32;
+            let (def, seen_in) = match dk(place.def) {
+                d::MOD if m == from => continue,
+                d::MOD => g.lookup_vis(m, name, ns, from),
+                _ => (variant_of(g, place.def, name), from),
+            };
+            let is_accessible = is_reachable && g.is_visible(seen_in, from);
+            if def == 0 || dk(def) == d::IMPORT || !fits(def) || !is_accessible && m < *g.root {
+                continue;
+            }
+            let is_own = of_module(g, def).is_none_or(|of| of >= *g.root);
+            found.retain(|x: &Candidate| x.def != def || x.is_accessible || !is_accessible);
+            let is_stable = is_own || place.is_stable && !stability::unstable_item(g, def, tok);
+            if let Some(i) = found.iter().position(|x| x.def == def) {
+                if !is_stable || found[i].is_stable {
+                    continue;
+                }
+                found.remove(i);
+            }
+            found.push(Candidate {
+                def,
+                path: joined(&place.path, g.name(name)),
+                is_accessible,
+                is_hidden: place.is_hidden || !is_own && is_hidden(g, def),
+                is_stable,
+                is_reexport: m >= *g.root && dk(place.def) == d::MOD && of_module(g, def).is_some_and(|of| of != m),
+            });
+        }
+        // The tests of rustc run as with a nightly one, which has all features.
+        let has_all = crate::UNSTABLE.load(std::sync::atomic::Ordering::Relaxed);
+        all.extend(found.into_iter().filter(|x| x.is_stable || has_all));
+    }
+    all
+}
+
+fn joined(path: &str, name: &str) -> String {
+    if path.is_empty() {
+        name.into()
+    } else {
+        format!("{path}::{name}")
+    }
+}
+
+/// The variant `name` of an enum.
+fn variant_of(g: &G, of: Def, name: u32) -> Def {
+    let e = g.names.get(TYOWN | di(of) as u32, name);
+    if dk(e.val) == d::VARIANT {
+        e.val
+    } else {
+        0
+    }
+}
+
+/// The module that something is written in.
+fn of_module(g: &G, def: Def) -> Option<u32> {
+    let i = di(def);
+    Some(match dk(def) {
+        d::MOD => g.modules[i].parent,
+        d::TYPE => g.adt(i as Ty)?.module,
+        d::CTOR => g.adts[i].module,
+        d::ALIAS => g.aliases[i].module,
+        d::TRAIT => g.traits[i].module,
+        d::FN => g.fns[i].module,
+        d::CONST => g.consts[i].module,
+        d::VARIANT => g.adts[g.variants[i].adt as usize].module,
+        _ => return None,
+    })
+}
+
+fn is_hidden(g: &G, def: Def) -> bool {
+    let has = |at: (u32, u32)| (at.0..at.1).any(|q| g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "hidden");
+    let Some(q) = stability::def_at(g, def) else {
+        return false;
+    };
+    let of_file = || stability::inner_attr(g, stability::file_begin(g, q)?, "doc");
+    stability::item_attr(g, q, "doc").or_else(of_file).is_some_and(has)
+}
+
+/// Of this crate and of each that it knows by name all modules and enums that can be reached. They are
+/// found once for all errors.
+fn all_places(g: &G) -> &[Vec<Place>] {
+    g.lenient.importable.get_or_init(|| {
+        let children = children(g);
+        // Until 2018 paths begin there by themselves.
+        let has_crate = g.edition_of(attr_token(g)) >= "2018";
+        let named = |name: &str| {
+            let root = g.syms.find(name).map_or(0, |name| g.names.get(0, name).ty);
+            (dk(root) == d::MOD && root != 0).then(|| (di(root) as u32, name.to_string()))
+        };
+        if !has_crate {
+            // The `extern crate std` that is in each crate then, and what comes from there by a shorter way.
+            return vec![places(g, &children, vec![(*g.root, String::new())], named("std").into_iter().collect())];
+        }
+        let mut roots = vec![(*g.root, "crate".to_string())];
+        let user = g.crates.last();
+        for (name, id) in user.iter().flat_map(|user| &user.externs) {
+            if let Some(of) = g.crates.iter().find(|of| of.id == *id) {
+                roots.push((of.root, name.to_string()));
+            }
+        }
+        roots.extend(["std", "core"].into_iter().filter_map(named));
+        roots.into_iter().map(|root| places(g, &children, vec![root], vec![])).collect()
+    })
+}
+
+/// A name in a module that stands for a module or an enum: what it is, the name, and where it is visible.
+type Child = (Def, u32, u32);
+
+fn children(g: &G) -> HashMap<u32, Vec<Child>> {
+    let mut all: HashMap<u32, Vec<Child>> = HashMap::new();
+    g.names.each(|e| {
+        let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
+        let is_enum = || dk(e.ty) == d::TYPE && g.adt(di(e.ty) as Ty).is_some_and(|adt| adt.is_enum());
+        if owner != 0 && owner < HEAD && e.ty != 0 && (dk(e.ty) == d::MOD || is_enum()) {
+            all.entry(owner).or_default().push((e.ty, name, e.tvis));
+        }
+    });
+    for (owner, of) in &mut all {
+        // First what is written there, then what is imported.
+        of.sort_by_key(|child| (of_module(g, child.0) != Some(*owner), dk(child.0) != d::MOD, di(child.0)));
+    }
+    all
+}
+
+/// The module of a crate that all others are in, and the path to it.
+type Root = (u32, String);
+
+/// What can be reached from `roots`, and last from `imported`, in the order in which rustc comes by.
+fn places(g: &G, children: &HashMap<u32, Vec<Child>>, roots: Vec<Root>, imported: Vec<Root>) -> Vec<Place> {
+    let mut seen: HashSet<Def> = roots.iter().chain(&imported).map(|root| mkdef(d::MOD, root.0)).collect();
+    let place = |(root, path): Root| Place {
+        def: mkdef(d::MOD, root),
+        path,
+        seen_in: vec![],
+        is_hidden: false,
+        is_stable: true,
+    };
+    let mut open: Vec<Place> = roots.into_iter().map(place).collect();
+    let mut imported: Vec<Place> = imported.into_iter().map(place).collect();
+    let mut done = vec![];
+    while let Some(place) = open.pop().or_else(|| imported.pop()) {
+        let of = di(place.def) as u32;
+        // Its `use` may have led to another crate.
+        let is_own = of >= *g.root;
+        let none = vec![];
+        let within = if dk(place.def) == d::MOD {
+            children.get(&of).unwrap_or(&none)
+        } else {
+            &none
+        };
+        for &(def, name, visible) in within {
+            let is_crate = dk(def) == d::MOD && g.crates.iter().any(|x| x.root == di(def) as u32);
+            if !is_own && !g.is_visible(visible, *g.root) || is_crate || !seen.insert(def) {
+                continue;
+            }
+            let is_import = of_module(g, def) != Some(of);
+            let mut seen_in = place.seen_in.clone();
+            seen_in.extend(is_own.then_some(visible));
+            let child = Place {
+                def,
+                path: joined(&place.path, g.name(name)),
+                seen_in,
+                is_hidden: place.is_hidden || !is_own && is_hidden(g, def),
+                is_stable: is_own || place.is_stable && !stability::unstable_item(g, def, attr_token(g)),
+            };
+            // Of another crate it is not known here how a name got into a module.
+            if is_own && is_import { &mut imported } else { &mut open }.push(child);
+        }
+        done.push(place);
+    }
+    done
+}
+
+/// A token of the crate that is compiled.
+fn attr_token(g: &G) -> u32 {
+    g.crates.last().map_or(0, |of| of.tok)
+}

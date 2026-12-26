@@ -2,7 +2,7 @@
 """tests/all_errors.py COMPILER [FILE ..]: of the wrong programs in tests/all_errors every error is told, as by rustc.
 
 Code, first line and place of each are compared, and that is the same text with one thread and with eight. Of those in
-tests/all_errors/whole the whole text is that of rustc.
+tests/all_errors/whole the whole text is that of rustc, and with --error-format=json each field.
 """
 import difflib
 import subprocess
@@ -11,7 +11,10 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# A panic is in a macro of the library, whose text we do not have; two places of the error stand in another order.
+OTHER_JSON = {"constants.rs", "brackets_mixed.rs"}
 sys.path.insert(0, str(HERE.parent / "tools"))
+import json_messages  # noqa: E402
 import messages  # noqa: E402
 import rustversion  # noqa: E402
 
@@ -32,7 +35,7 @@ def failure(compiler, source, directory):
         return f"with -j 1:\n{one}\nwith -j 8:\n{many}"
     of_rustc = said(["rustc", f"+{rustversion.VERSION}"], source, directory)
     if source.parent.name == "whole":
-        return difference(one, of_rustc)
+        return difference(one, of_rustc) or difference_in_json(compiler, source)
     ours = messages.errors_in(one)
     theirs = messages.errors_in(of_rustc)
     lines = [f"only from us: {e}" for e in ours if e not in theirs]
@@ -40,6 +43,14 @@ def failure(compiler, source, directory):
     if not theirs:
         lines.append("rustc tells no error")
     return "\n".join(lines) or None
+
+
+def difference_in_json(compiler, source):
+    if source.name in OTHER_JSON:
+        return None
+    score = json_messages.Score()
+    json_messages.compare_file(compiler, str(source), ["--edition", "2021"], score)
+    return "\n".join(["with --error-format=json:", *score.different]) if score.different else None
 
 
 def difference(ours, theirs):
