@@ -423,8 +423,7 @@ pub fn packed_tail(g: &G, a: &Adt) {
         fail(
             attr::field_at(g, a, a.nf - 1).0,
             format!(
-                "the size for values of type `{}` cannot be known: the last field of a packed struct may only be \
-                unsized if it does not need drop",
+                "the size for values of type `{}` cannot be known at compilation time",
                 g.tyname(t)
             ),
         );

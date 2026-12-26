@@ -328,12 +328,10 @@ impl G {
         fail(0, format!("unsupported: `{}`, a type of 2 GiB or more", self.tyname(t)))
     }
     #[cold]
-    pub fn unlike(&self, a: Ty, b: Ty) -> String {
-        format!(
-            "cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`",
-            self.tyname(a),
-            self.tyname(b)
-        )
+    pub fn unlike(&self, tok: u32, a: Ty, b: Ty) -> ! {
+        CompileError::new(tok, "cannot transmute between types of different sizes, or dependently-sized types")
+            .label(format!("source type: `{}`, target type: `{}`", self.tyname(a), self.tyname(b)))
+            .raise()
     }
     /// What is in a union is never dropped or looked at.
     pub fn is_union(&self, t: Ty) -> bool {
@@ -896,7 +894,7 @@ impl G {
                 let ad = self.adts[a as usize];
                 let _in = Inside::enter(self, ty, &ad);
                 if ad.np != 0 {
-                    fail(ad.tok, format!("missing generic arguments for `{}`", self.name(ad.name)));
+                    fail(ad.tok, format!("missing generics for {} `{}`", crate::wording::adt_kind(&ad), self.name(ad.name)));
                 }
                 let p: Vec<Part> = self
                     .fields

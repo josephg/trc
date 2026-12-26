@@ -2257,8 +2257,7 @@ impl<'g> Collect<'g> {
                         if self.g.tok(l.tok) & 63 == k::KW {
                             fail(
                                 tk,
-                                "imports of a crate root or a parent module need to be explicitly named: `use .. \
-                                as name`",
+                                "imports need to be explicitly named",
                             );
                         }
                         l.sym

@@ -308,7 +308,7 @@ fn self_by_value(g: &G) {
         if g.self_sized(i as u32) || g.in_core(t.module) {
             continue;
         }
-        let no = |tk| fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed");
+        let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
         for b in g.bounds.slice(t.b0 as usize, t.nb as usize) {
             if b.tr & BIND == 0
                 && g.trargs(b.tr, &b.args)[1..].iter().enumerate().any(|(i, t)| {
@@ -1061,7 +1061,9 @@ fn check_flat_bounds(g: &'static G, fx: &mut Fx) {
             continue;
         }
         if b.tr & BIND != 0 {
-            fail(at, "type mismatch resolving an associated type in a bound");
+            let (x, t) = g.pair(b.args);
+            let of = g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x)));
+            fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
         }
         g.unmet(at, b.tr, args).raise();
     }

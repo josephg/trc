@@ -16,7 +16,7 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn gated(&self, what: &str) {
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !self.ctraits() {
-            self.err(format!("{what} is not allowed in constants and `const fn`s"));
+            self.err(format!("{what} is not allowed in {}", self.const_context()));
         }
     }
     pub(super) fn lang(&self, l: La) -> u32 {
@@ -1419,12 +1419,9 @@ impl<'g> Fx<'g> {
             fail(tk, "type annotations needed");
         }
         if tr == 0 || !self.may(tr, ty, 0) {
-            let m = format!(
-                "the `?` operator can only be applied to values that implement `Try`, such as `Option` \
-                and `Result`, not `{}`",
-                self.tn(ty)
-            );
-            fail(tk, m);
+            CompileError::new(tk, "the `?` operator can only be applied to values that implement `Try`")
+                .label(format!("the `?` operator cannot be applied to type `{}`", self.tn(ty)))
+                .raise();
         }
         let (from, res) = self.residuals(tr);
         let base = self.args.len();

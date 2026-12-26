@@ -1213,7 +1213,15 @@ impl Fx<'_> {
             && !self.const_closure(ty)
             && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty))
         {
-            fail(tk, "cannot call closures and fn pointers in constants and `const fn`s");
+            let place = self.const_context();
+            fail(
+                tk,
+                if matches!(self.lk_any(ty), Lt::FnPtr(..)) {
+                    format!("function pointer calls are not allowed in {place}")
+                } else {
+                    format!("cannot call non-const closure in {place}")
+                },
+            );
         }
         let base = self.args.len();
         let (mut vari, mut c) = (false, false);
@@ -4001,7 +4009,7 @@ impl Fx<'_> {
             }
             self.vain_transmute(a, b, tk);
             if !self.same_skel(a, b) {
-                fail(tk, g.unlike(a, b));
+                g.unlike(tk, a, b);
             }
         }
     }

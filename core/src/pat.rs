@@ -527,7 +527,7 @@ impl Fx<'_> {
         let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
         if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.old.making {
             let m = format!(
-                "pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`",
+                "pattern binding `{}` is named the same as one of the variants of the type `{}`",
                 self.g.name(n),
                 self.tn(t)
             );
@@ -1623,8 +1623,7 @@ impl Fx<'_> {
             fail(
                 tk,
                 format!(
-                    "constant of non-structural type `{}` in a pattern: it must be annotated with \
-                    `#[derive(PartialEq)]`",
+                    "constant of non-structural type `{}` in a pattern",
                     self.g.tyname(ty)
                 ),
             );
@@ -1830,7 +1829,7 @@ impl Fx<'_> {
                     fail(
                         tk,
                         format!(
-                            "constant of non-structural type `{}` in a pattern: `PartialEq` must be derived",
+                            "constant of non-structural type `{}` in a pattern",
                             g.tyname(ty)
                         ),
                     );

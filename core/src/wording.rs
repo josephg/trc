@@ -239,12 +239,129 @@ pub fn adt_kind(a: &Adt) -> &'static str {
     }
 }
 
-/// "struct takes 1 generic argument but 2 generic arguments were supplied". `what`: generic or lifetime.
+/// What definition `x` is, as in "struct `S` is private".
 #[cold]
-pub fn wrong_count(of: &str, what: &str, takes: u32, given: u32) -> String {
+pub fn kind_of_def(g: &G, x: Def) -> &'static str {
+    match dk(x) {
+        d::MOD => "module",
+        d::TYPE => g.adt(di(x) as Ty).map_or("builtin type", adt_kind),
+        d::VARIANT => match g.variants[di(x)].kind {
+            0 => "variant",
+            1 => "tuple variant",
+            _ => "unit variant",
+        },
+        d::ALIAS => "type alias",
+        d::FN => kind_of_fn(&g.fns[di(x)]),
+        d::CONST if g.consts[di(x)].kind != 0 => "static",
+        d::CONST if g.consts[di(x)].igt != 0 || g.consts[di(x)].tr != 0 => "associated constant",
+        d::CONST => "constant",
+        d::CTOR if g.adts[di(x)].kind == 1 => "tuple struct constructor",
+        d::CTOR => "unit struct",
+        d::TRAIT => "trait",
+        d::ATYPE => "associated type",
+        d::MACRO => "macro",
+        _ => "item",
+    }
+}
+
+pub fn kind_of_fn(f: &Func) -> &'static str {
+    if f.has_self {
+        "method"
+    } else if f.self_ty != NONE || f.tr != 0 {
+        "associated function"
+    } else {
+        "function"
+    }
+}
+
+/// The error where `sym` of module `m`, which is `x`, is named from where it cannot be seen.
+#[cold]
+pub fn private(g: &G, m: u32, sym: u32, x: Def, tok: u32) -> CompileError {
+    let imported = (0..g.imports.len()).any(|i| g.imports[i].module == m && g.imports[i].name == sym);
+    let import = if imported { " import" } else { "" };
+    CompileError::new(tok, format!("{}{import} `{}` is private", kind_of_def(g, x), g.name(sym))).with_code(603)
+}
+
+/// Where token `at` is, for "cannot call non-const function `f` in constants".
+#[cold]
+pub fn const_context(g: &G, at: u32, in_fn: bool) -> &'static str {
+    let around = (g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|c| {
+        let mut end = c.tok;
+        while !matches!(g.tok(end) & 63, k::SEMI | k::EOF) {
+            end += if matches!(g.tok(end) & 63, k::LP | k::LB | k::LC) { g.tok(end) >> 6 } else { 0 } + 1;
+        }
+        c.tok != 0 && (c.tok..end).contains(&at)
+    });
+    match around.max_by_key(|c| c.tok) {
+        Some(c) if c.kind != 0 => "statics",
+        None if in_fn => "constant functions",
+        _ => "constants",
+    }
+}
+
+/// The error of an item, `kind` and `name`, with `given` arguments: "struct takes 1 generic argument but 2 generic
+/// arguments were supplied". `takes`: how many it needs, and how many it may have. `what`: generic or lifetime.
+#[cold]
+pub fn wrong_count(tok: u32, kind: &str, name: &str, what: &str, takes: (u32, u32), given: u32) -> CompileError {
+    let (least, most) = takes;
+    if given == 0 && what == "generic" && !name.is_empty() {
+        return CompileError::new(tok, format!("missing generics for {kind} `{name}`")).with_code(107);
+    }
+    let (some, takes) = match given {
+        _ if least == most => ("", most),
+        n if n < least => ("at least ", least),
+        _ => ("at most ", most),
+    };
     let many = |n: u32| if n == 1 { "" } else { "s" };
     let were = if given == 1 { "was" } else { "were" };
-    format!("{of} takes {takes} {what} argument{} but {given} {what} argument{} {were} supplied", many(takes), many(given))
+    let msg = format!(
+        "{kind} takes {some}{takes} {what} argument{} but {given} {what} argument{} {were} supplied",
+        many(takes),
+        many(given)
+    );
+    CompileError::new(tok, msg).with_code(107)
+}
+
+/// The names of all parameters in the list at `gt`, also of lifetimes.
+#[cold]
+pub fn param_names(g: &G, gt: u32) -> Vec<String> {
+    let (mut q, end) = (gt & !GC, g.skip_angles(gt & !GC));
+    let mut names = vec![];
+    while q + 1 < end {
+        q += 1;
+        if g.tok(q) == kw(s::CONST) {
+            continue;
+        }
+        if matches!(g.tok(q) & 63, k::LIFE | k::IDENT) {
+            names.push(g.tok_text(g.tok(q)));
+        }
+        // To the next one, over bounds and defaults.
+        let mut depth = 0;
+        while q < end && !(depth == 0 && g.tok(q) == k::COMMA) {
+            match g.tok(q) & 63 {
+                k::LT => depth += 1,
+                k::GT => depth -= 1,
+                k::SHR => depth -= 2,
+                k::LP | k::LB | k::LC => q += g.tok(q) >> 6,
+                _ => {}
+            }
+            q += 1;
+        }
+    }
+    names
+}
+
+/// How many arguments the list of parameters at `gt` needs, and how many it may have.
+#[cold]
+pub fn takes(g: &G, gt: u32) -> (u32, u32) {
+    if gt & !GC == 0 {
+        return (0, 0);
+    }
+    let mut params = vec![];
+    let (_, end) = g.generics(gt, |_, q| params.push(q));
+    let ends = params.iter().skip(1).copied().chain([end]);
+    let needed = params.iter().zip(ends).filter(|(from, to)| !(**from..*to).any(|q| g.tok(q) == k::EQ));
+    (needed.count() as u32, params.len() as u32)
 }
 
 /// Token `q` as in "found `x`".

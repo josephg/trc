@@ -417,9 +417,8 @@ pub fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) ->
                 fail(
                     0,
                     format!(
-                        "the size for values of type `{}` cannot be known, as a type argument of `{}` needs one",
+                        "the size for values of type `{}` cannot be known at compilation time",
                         g.tyname(*t),
-                        g.name(g.fns[f as usize].name)
                     ),
                 );
             }

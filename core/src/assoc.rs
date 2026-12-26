@@ -376,8 +376,9 @@ impl G {
                 _ => t.t0.wrapping_sub(t.nf + t.nc),
             }
     }
-    /// Is every parameter of an impl settled by its header `args`, or by what its bounds say about those that are?
-    pub fn settled(&self, args: Ty, np: u32, l: &[Bound]) -> bool {
+    /// The first parameter of an impl that is settled neither by its header `args`, nor by what its bounds say about
+    /// those that are.
+    pub fn unsettled(&self, args: Ty, np: u32, l: &[Bound]) -> Option<u32> {
         let mut k: Vec<bool> = (0..np).map(|i| self.occurs(args, i)).collect();
         loop {
             let old = k.clone();
@@ -392,7 +393,7 @@ impl G {
                 }
             }
             if k == old {
-                return !k.contains(&false);
+                return k.iter().position(|settled| !settled).map(|i| i as u32);
             }
         }
     }

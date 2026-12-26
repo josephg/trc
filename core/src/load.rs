@@ -605,8 +605,8 @@ fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
         .iter()
         .rposition(|c| !c.is_ascii_whitespace())
         .map_or(e.0, |i| p + i);
-    let msg = format!("this file contains an unclosed delimiter: the `{}` in line {line}", g.src[e.0] as char);
-    CompileError::at((file, last), msg)
+    CompileError::at((file, last), "this file contains an unclosed delimiter")
+        .label(format!("the `{}` in line {line}", g.src[e.0] as char))
 }
 
 /// What came of a file: its chunks, and the number of the first of the files it names.

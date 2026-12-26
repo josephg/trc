@@ -1567,7 +1567,7 @@ fn missing(g: &G, n: &str) -> String {
     if lib {
         format!("use of unstable library feature `{n}`")
     } else {
-        format!("the `{n}` attribute is an experimental feature: it needs `#![feature({feature})]`")
+        format!("the `{n}` attribute is an experimental feature")
     }
 }
 /// Rejects the attributes at `q` that a parameter of a fn cannot have. Unknown ones are errors before that.

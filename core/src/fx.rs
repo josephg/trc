@@ -510,6 +510,8 @@ pub struct Fx<'g> {
     pub kclo: bool,
     /// In a constant or a `const fn`.
     pub kctx: bool,
+    /// One that the borrow checker may tell better, see `Fx::tell_later`.
+    wrong_move: std::cell::RefCell<Option<Box<CompileError>>>,
     /// What a `&mut` in a `const fn` is made to.
     lents: Vec<Ref>,
     /// The locals with names in constants and `const fn`s, and where those are.
@@ -1152,6 +1154,7 @@ impl<'g> Fx<'g> {
             kclo: false,
             inner: false,
             kctx: false,
+            wrong_move: Default::default(),
             nolazy: false,
             deferred: false,
             tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
@@ -1271,10 +1274,7 @@ impl<'g> Fx<'g> {
     /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
     fn one(&self, m: u32, sym: u32, ns: usize, r: Def) {
         if r != 0 && self.g.modules[m as usize].globs != 0 && sym < SCOPE && self.g.clash(m, sym, ns) {
-            fail(
-                self.p.max(1) - 1,
-                format!("`{}` is ambiguous: several glob imports have something of this name", self.g.name(sym)),
-            );
+            fail(self.p.max(1) - 1, format!("`{}` is ambiguous", self.g.name(sym)));
         }
     }
     /// Associated item or variant `sym` of a nominal type.
@@ -1286,7 +1286,7 @@ impl<'g> Fx<'g> {
         let r = match dk(x) {
             d::MOD => match self.inside_of(di(x) as u32, sym, ns) {
                 Ok(r) => r,
-                Err(_) => self.private(sym, self.p - 1),
+                Err(_) => self.private_in(di(x) as u32, sym, ns, self.p - 1),
             },
             d::TYPE => self.assoc(di(x) as u32, sym),
             _ => 0,
@@ -1368,8 +1368,16 @@ impl<'g> Fx<'g> {
         }
     }
     #[cold]
-    fn private(&self, sym: u32, tk: u32) -> ! {
-        fail(tk, format!("`{}` is private", self.g.name(sym)))
+    fn private(&self, x: Def, sym: u32, tk: u32) -> ! {
+        let kind = crate::wording::kind_of_def(self.g, x);
+        let code = if matches!(dk(x), d::CTOR | d::VARIANT) { 603 } else { 624 };
+        CompileError::new(tk, format!("{kind} `{}` is private", self.g.name(sym))).with_code(code).raise()
+    }
+    /// The same for what `sym` is in module `m`.
+    #[cold]
+    fn private_in(&self, m: u32, sym: u32, ns: usize, tk: u32) -> ! {
+        let x = self.g.lookup(m, sym, ns);
+        crate::wording::private(self.g, m, sym, x, tk).raise()
     }
     /// May this module use the associated item `x` of a type?
     fn usable(&self, x: Def) -> bool {
@@ -1391,7 +1399,7 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     fn hidden_ty(&self, a: &Adt, tk: u32) -> ! {
-        fail(tk, format!("type `{}` is private", self.g.name(a.name)))
+        fail(tk, format!("type `{}` is private", self.g.tyname(a.ty)))
     }
     /// The same for argument `t` of the generic call `c`, which only inference may have given.
     #[cold]
@@ -1430,17 +1438,12 @@ impl<'g> Fx<'g> {
     #[cold]
     fn see_field1(&self, f: &Field, tk: u32) {
         if !self.sees_at(self.g.real(f.vis & !LEAK), tk) {
-            fail(
-                tk,
-                format!(
-                    "field `{}` is private",
-                    if f.name < NKW {
-                        f.name.to_string()
-                    } else {
-                        self.g.name(f.name).to_string()
-                    }
-                ),
-            );
+            let g = self.g;
+            let name = if f.name < NKW { f.name.to_string() } else { g.name(f.name).to_string() };
+            let mut adts = (0..g.adts.len()).map(|i| &g.adts[i]);
+            let of = adts.find(|a| g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|x| std::ptr::eq(x, f)));
+            let of = of.map_or("type `_`".into(), |a| format!("{} `{}`", crate::wording::adt_kind(a), g.name(a.name)));
+            fail(tk, format!("field `{name}` of {of} is private"));
         }
         self.see_ty(f.ty, tk);
     }
@@ -1477,7 +1480,7 @@ impl<'g> Fx<'g> {
                     if self.t() & 63 == k::LC {
                         0
                     } else {
-                        self.private(sym, self.p - 1)
+                        self.private_in(di(x) as u32, sym, 1, self.p - 1)
                     }
                 }
             }
@@ -2855,15 +2858,9 @@ impl<'g> Fx<'g> {
             self.defaults(t.gt, t.module, Some(me), &mut l);
         }
         if l.len() as u32 + 1 != np {
-            fail(
-                tk,
-                format!(
-                    "trait `{}` takes {} generic arguments but {} were supplied",
-                    self.g.name(self.g.traits[tr as usize].name),
-                    np - 1,
-                    l.len()
-                ),
-            );
+            let t = &self.g.traits[tr as usize];
+            let takes = crate::wording::takes(self.g, t.gt);
+            crate::wording::wrong_count(tk, "trait", self.g.name(t.name), "generic", takes, l.len() as u32).raise();
         }
         if np == 1 {
             return Bound { tr, args: me };
@@ -4133,8 +4130,7 @@ impl<'g> Fx<'g> {
                     if g.skips(&im, k) {
                         fail(
                             tk,
-                            "the size for values of type `Self` cannot be known: the associated type is `where \
-                            Self: Sized`",
+                            "the size for values of type `Self` cannot be known at compilation time",
                         );
                     }
                     g.no_type(it, &im)
@@ -5396,15 +5392,9 @@ impl<'g> Fx<'g> {
         let tk = &g.consts[di(g.names.get(TROWN | im.tr, k.name).val)];
         let want = self.nz(g.subst(tk.ty, g.trargs(im.tr, &im.args)));
         if want != k.ty && !g.but_marks(want, k.ty) {
-            fail(
-                k.tok,
-                format!(
-                    "const `{}` has an incompatible type for its trait: expected `{}`, found `{}`",
-                    g.name(k.name),
-                    g.tyname(want),
-                    g.tyname(k.ty)
-                ),
-            );
+            CompileError::new(k.tok, format!("implemented const `{}` has an incompatible type for trait", g.name(k.name)))
+                .label(format!("expected `{}`, found `{}`", g.tyname(want), g.tyname(k.ty)))
+                .raise();
         }
     }
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
@@ -6061,6 +6051,16 @@ impl<'g> Fx<'g> {
             open as u8
         }
     }
+    /// `<A as Trait>::Name`
+    #[cold]
+    fn projection(&self, it: u32, args: Ty) -> String {
+        let x = &self.g.atys[it as usize];
+        let (of, name) = (self.g.name(self.g.traits[x.tr as usize].name), self.g.name(x.name));
+        if args & LOCAL == 0 {
+            return self.g.tyname(self.g.intern(Tk::Proj(it, args)));
+        }
+        format!("<{} as {of}>::{name}", self.tn(self.trself(x.tr, args)))
+    }
     /// Proves a bound, unifying it with what proves it; false if inference must get further first.
     fn prove(&mut self, tr: u32, args: Ty, tk: u32) -> bool {
         let g = self.g;
@@ -6081,14 +6081,10 @@ impl<'g> Fx<'g> {
             };
             if !self.unify(r, t) {
                 self.guessed(args, r);
-                fail(
-                    tk,
-                    format!(
-                        "type mismatch resolving an associated type: expected `{}`, found `{}`",
-                        self.tn(t),
-                        self.tn(r)
-                    ),
-                );
+                let (t, r) = (self.tn(t), self.tn(r));
+                CompileError::new(tk, format!("type mismatch resolving `{} == {t}`", self.projection(tr & !BIND, x)))
+                    .label(format!("expected `{t}`, found `{r}`"))
+                    .raise();
             }
             return true;
         }
@@ -6498,8 +6494,12 @@ impl<'g> Fx<'g> {
         let im = g.timpls[(f.tr & !IMPLF) as usize];
         let tf = &g.fns[di(g.names.get(TROWN | im.tr, f.name).val)];
         let bad = |m: &str| fail(f.sig - 1, format!("method `{}` {m}", g.name(f.name)));
+        let incompatible = |label: &str| {
+            let first = format!("method `{}` has an incompatible type for trait", g.name(f.name));
+            CompileError::new(f.sig - 1, first).label(label).raise()
+        };
         if g.feat(crate::mac::UNBOXED) && !f.derived() && g.rust_call(tf.sig) != g.rust_call(f.sig) {
-            bad("has an incompatible type for trait: only one of them is `extern \"rust-call\"`");
+            incompatible("only one of them is `extern \"rust-call\"`");
         }
         if tf.np - tf.nig != f.np - f.nig {
             bad("has the wrong number of type parameters for its trait");
@@ -6521,16 +6521,16 @@ impl<'g> Fx<'g> {
             );
         }
         if f.unsaf != tf.unsaf && !f.feat {
-            bad("has an incompatible type for its trait: one of them is `unsafe`");
+            incompatible("one of them is `unsafe`");
         }
         if tf.has_self != f.has_self {
             bad("and its declaration in the trait differ in `self`");
         }
         if (tf.cabi || f.cabi) && (g.fn_marks(tf) ^ g.fn_marks(f)) & !6 != 0 {
-            bad("has an incompatible type for its trait: they have different ABIs");
+            incompatible("they have different ABIs");
         }
         if g.feat(crate::mac::SPLAT) && !f.derived() && g.splat(tf, false) != g.splat(f, false) {
-            bad("has an incompatible type for trait: only one of them has `rustc_splat`");
+            incompatible("only one of them has `rustc_splat`");
         }
         if tf.nparams != f.nparams {
             fail(
@@ -6587,11 +6587,7 @@ impl<'g> Fx<'g> {
         for (a, b) in sig {
             let (a, b) = (self.nz(a), self.nz(b));
             if a != b && !g.but_marks(a, b) {
-                bad(&format!(
-                    "has an incompatible type for its trait: expected `{}`, found `{}`",
-                    g.tyname(a),
-                    g.tyname(b)
-                ));
+                incompatible(&format!("expected `{}`, found `{}`", g.tyname(a), g.tyname(b)));
             }
         }
         self.cut_env(0);
@@ -6866,9 +6862,9 @@ impl<'g> Fx<'g> {
                     fail(
                         tk,
                         if open {
-                            "type annotations needed".into()
+                            "type annotations needed"
                         } else {
-                            format!("multiple applicable items in scope: `{}`", self.g.name(sym))
+                            "multiple applicable items in scope"
                         },
                     );
                 }
@@ -8114,7 +8110,10 @@ impl<'g> Fx<'g> {
             l
         };
         if np as usize != l.len() {
-            fail(tk, format!("`{}` takes {np} generic arguments but {} were supplied", self.g.tyname(ty), l.len()));
+            let a = &self.g.adts[self.adt_of(ty).unwrap() as usize];
+            let (kind, name) = (crate::wording::adt_kind(a), self.g.name(a.name));
+            let takes = crate::wording::takes(self.g, a.gt);
+            crate::wording::wrong_count(tk, kind, name, "generic", takes, l.len() as u32).raise();
         }
         if np == 0 {
             return ty;
@@ -10185,7 +10184,7 @@ impl<'g> Fx<'g> {
                     && self.cls(l) == Cls::Fat
                     && !matches!(self.lk_any(self.der(from).1), Lt::Array(..))
             {
-                fail(tk, format!("invalid cast from `{}` to `{}`", self.tn(from), self.tn(to)));
+                self.wrong_cast(from, to, tk);
             }
             let ((kf, i), (kt, t)) = (self.der(from), self.der(to));
             let (i, t) = (self.sh(i), self.sh(t));
@@ -10200,7 +10199,7 @@ impl<'g> Fx<'g> {
             if kf <= MUTREF && !matches!(self.lk_any(t), Lt::Slice(_)) {
                 let Lt::Array(x, _) = self.lk(i) else { continue };
                 if !self.unify(i, t) && !self.unify(x, t) {
-                    fail(tk, format!("invalid cast from `{}` to `{}`", self.tn(from), self.tn(to)));
+                    self.wrong_cast(from, to, tk);
                 }
                 continue;
             }
@@ -10209,7 +10208,7 @@ impl<'g> Fx<'g> {
             }
             if let (Lt::Array(x, _), Lt::Slice(y)) = (self.lk(i), self.lk(t)) {
                 if kf == CPTR && kt == MPTR || !self.unify(x, y) {
-                    fail(tk, format!("invalid cast from `{}` to `{}`", self.tn(from), self.tn(to)));
+                    self.wrong_cast(from, to, tk);
                 }
             }
         }
@@ -10493,8 +10492,42 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn bad_cast(&mut self, f: Ty, t: Ty) -> E {
         self.uncover_for(f, t);
-        let m = format!("invalid cast from `{}` to `{}`", self.tn(f), self.tn(t));
-        fail(self.p - 1, m)
+        self.wrong_cast(f, t, self.cast_start())
+    }
+    /// Where the expression begins whose cast ends at the cursor.
+    #[cold]
+    fn cast_start(&self) -> u32 {
+        let g = self.g;
+        let found = (self.p.saturating_sub(256).max(1)..self.p).rev().find(|q| {
+            g.tok(*q) == kw(s::AS) || matches!(g.tok(*q) & 63, k::SEMI | k::LC | k::RC | k::EOF)
+        });
+        match found {
+            Some(q) if g.tok(q) == kw(s::AS) => crate::attr::start_of(g, q),
+            _ => self.p - 1,
+        }
+    }
+    #[cold]
+    fn wrong_cast(&self, from: Ty, to: Ty, tk: u32) -> ! {
+        // What `as` can make something else of, or can make of something.
+        let may = |t: Ty| match self.lk_any(t) {
+            _ if self.der(t).0 != 0 => self.der(t).0 > MUTREF,
+            _ if is_int(t) || is_float(t) || t == t::BOOL || t == t::CHAR => true,
+            Lt::IntVar | Lt::FloatVar | Lt::FnPtr(..) | Lt::FnDef(..) => true,
+            _ => false,
+        };
+        let from = self.sh(from);
+        let to = self.sh(to);
+        let to_number = is_int(to) || is_float(to);
+        let valid = if self.der(from).0 == REF || self.der(from).0 == MUTREF {
+            to_number || self.der(to).0 > MUTREF
+        } else {
+            may(to) && (may(from) || self.is_cenum(from))
+        };
+        let (a, b) = (self.tn(from), self.tn(to));
+        fail(
+            tk,
+            if valid { format!("casting `{a}` as `{b}` is invalid") } else { format!("non-primitive cast: `{a}` as `{b}`") },
+        )
     }
 
     // ------------------------------------------------------------ expressions
@@ -13875,14 +13908,25 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     fn non_const(&self, f: &Func) -> ! {
-        fail(
-            self.p - 1,
-            format!(
-                "cannot call non-const {} `{}` in constants and `const fn`s",
-                if f.tr != 0 { "method" } else { "function" },
-                self.g.name(f.name)
-            ),
-        )
+        let g = self.g;
+        let (kind, of) = match f.of_trait() {
+            _ if f.tr & IMPLF != 0 => ("method", format!("<{} as {}>::", self.tn(f.self_ty), self.trait_of(f))),
+            Some(t) => ("associated function", format!("{}::", g.name(g.traits[t as usize].name))),
+            None if f.self_ty == NONE => ("function", String::new()),
+            None => (if f.has_self { "method" } else { "associated function" }, format!("{}::", self.tn(f.self_ty))),
+        };
+        let place = self.const_context();
+        let start = crate::attr::start_of(g, self.p);
+        fail(start, format!("cannot call non-const {kind} `{of}{}` in {place}", g.name(f.name)))
+    }
+    #[cold]
+    fn trait_of(&self, f: &Func) -> &str {
+        self.g.name(self.g.traits[self.g.timpls[(f.tr & !IMPLF) as usize].tr as usize].name)
+    }
+    /// "constants", "statics" or "constant functions"
+    #[cold]
+    pub(super) fn const_context(&self) -> &'static str {
+        crate::wording::const_context(self.g, self.p - 1, self.cur != NOWN)
     }
     #[cold]
     fn risky(&self, what: &str, tk: u32) {
@@ -13984,7 +14028,7 @@ impl<'g> Fx<'g> {
                                 if let Some(x) = self.over_deref(e) {
                                     return self.method(x, name);
                                 }
-                                self.private(name, nt);
+                                self.private(x, name, nt);
                             }
                             self.see_sig(di(x), nt);
                         }
@@ -14166,7 +14210,37 @@ impl<'g> Fx<'g> {
             return self.probe(e0, name, nt);
         }
         self.untold(e.ty(), nt);
-        fail(nt, format!("no method named `{}` found for type `{}`", self.g.name(name), self.tn(e.ty())))
+        self.no_method(e.ty(), name, nt)
+    }
+    /// If struct or enum `ty` has no `name` with any arguments, rustc writes it with its parameters: `S<T>`.
+    #[cold]
+    fn unapplied(&self, ty: Ty, name: u32) -> Option<String> {
+        let (g, a) = (self.g, self.adt_of(ty)?);
+        let a = &g.adts[a as usize];
+        let deref = self.lang(La::DEREF);
+        if a.gt == 0 && a.lt == 0 || g.names.get(TYOWN | a.ty, name).val != 0 {
+            return None;
+        }
+        let derefs = (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
+            im.tr == deref && im.args & LOCAL == 0 && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == a.tok)
+        });
+        (!derefs).then(|| format!("{}<{}>", g.name(a.name), crate::wording::param_names(g, a.gt | a.lt).join(", ")))
+    }
+    #[cold]
+    fn no_method(&self, ty: Ty, name: u32, tk: u32) -> ! {
+        let ty = self.sh(ty);
+        let of = self.tn(ty);
+        if of == "_" {
+            fail(tk, "type annotations needed");
+        }
+        let kind = crate::wording::kind_of(self.g, if ty & LOCAL == 0 { ty } else { self.norm(ty, false) });
+        let kind = match self.adt_of(ty) {
+            Some(a) => crate::wording::adt_kind(&self.g.adts[a as usize]),
+            None => kind,
+        };
+        let of = self.unapplied(ty, name).unwrap_or(of);
+        let msg = format!("no method named `{}` found for {kind} `{of}` in the current scope", self.g.name(name));
+        CompileError::new(tk, msg).with_code(599).raise()
     }
     /// The one candidate `x` of type `ty`, if no method of a trait can come before it when it is called for a value of
     /// type `t`: then `probe` need not look. Else 0. Its name is that of a method of a trait too, perhaps of one of
@@ -14362,7 +14436,7 @@ impl<'g> Fx<'g> {
                                         hit = Some((di(m), x));
                                         continue;
                                     }
-                                    fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name)));
+                                    fail(nt, "multiple applicable items in scope");
                                 }
                                 continue;
                             }
@@ -14473,15 +14547,7 @@ impl<'g> Fx<'g> {
         }
         self.untold(e0.ty(), nt);
         self.untold(e.ty(), nt);
-        let of = self.tn(e0.ty());
-        fail(
-            nt,
-            if of == "_" {
-                "type annotations needed".into()
-            } else {
-                format!("no method named `{}` found for type `{of}` in the current scope", self.g.name(name))
-            },
-        )
+        self.no_method(e0.ty(), name, nt)
     }
     /// Does `.into_iter()` at `tk` not know that `x` is an iterator by value, as that came later: for arrays in 2021,
     /// for boxed slices in 2024?
@@ -14883,7 +14949,7 @@ impl<'g> Fx<'g> {
     #[inline]
     fn no_targs(&self, tk: u32) {
         if !self.targs.is_empty() {
-            fail(tk, "this item takes 0 generic arguments");
+            crate::wording::wrong_count(tk, "item", "", "generic", (0, 0), self.targs.len() as u32).raise();
         }
     }
     fn bind_targs(&mut self, tk: u32, f: &Func, gv: u32) {
@@ -14902,7 +14968,8 @@ impl<'g> Fx<'g> {
             np
         };
         if l.len() as u32 != np - nig {
-            fail(tk, format!("this function takes {} generic arguments but {} were supplied", np - nig, l.len()));
+            let takes = (np - nig, np - nig);
+            crate::wording::wrong_count(tk, crate::wording::kind_of_fn(f), "", "generic", takes, l.len() as u32).raise();
         }
         self.fit(f.gt, f.module, &mut l, tk);
         for (i, t) in l.into_iter().enumerate() {
@@ -15167,7 +15234,7 @@ impl<'g> Fx<'g> {
     fn self_ctor(&self, a: u32, tk: u32) {
         let a = &self.g.adts[a as usize];
         if self.t() & 63 != k::LC && !self.g.sees(self.g.names.get(a.module, a.name).vvis, self.module) {
-            self.private(a.name, tk);
+            self.private(self.g.names.get(a.module, a.name).val, a.name, tk);
         }
     }
     /// The rest of a path whose first segment `sym` is `cur`; the cursor is at `::`.
@@ -15320,6 +15387,7 @@ impl<'g> Fx<'g> {
                         r = 0;
                     }
                     let hid = r != 0 && !self.usable(r);
+                    let found = r;
                     let mut old = if r != 0 && !hid && self.yields_to(r, t >> 6) {
                         r
                     } else {
@@ -15357,7 +15425,7 @@ impl<'g> Fx<'g> {
                         r = self.trait_item(self.pty, t >> 6, self.p - 1);
                     }
                     if hid && r == 0 {
-                        self.private(t >> 6, self.p - 1);
+                        self.private(found, t >> 6, self.p - 1);
                     }
                     if r == 0 {
                         r = old;
@@ -15482,11 +15550,12 @@ impl<'g> Fx<'g> {
         } else {
             0
         };
+        let found = r;
         if r == 0 || hid || old != 0 {
             r = self.trait_item(ty, sym, tk);
         }
         if hid && r == 0 {
-            self.private(sym, tk);
+            self.private(found, sym, tk);
         }
         if r == 0 {
             r = old;
@@ -16540,20 +16609,25 @@ impl<'g> Fx<'g> {
             _ => fail(
                 tk,
                 format!(
-                    "cannot find value `{}` in this scope",
-                    self.g.name(
-                        {
-                            let t = self.g.tok(self.p - 1);
-                            if matches!(t & 63, k::IDENT | k::KW) {
-                                t
-                            } else {
-                                self.g.tok(tk)
-                            }
-                        } >> 6
-                    )
+                    "cannot find {} `{}` in this scope",
+                    if self.t() & 63 != k::LP {
+                        "value"
+                    } else if self.g.name(self.last_name(tk)).starts_with(char::is_uppercase) {
+                        "function, tuple struct or tuple variant"
+                    } else {
+                        "function"
+                    },
+                    self.g.name(self.last_name(tk))
                 ),
             ),
         }
+    }
+    /// The last name of the path from `tk` to the cursor.
+    #[cold]
+    fn last_name(&self, tk: u32) -> u32 {
+        let last = self.g.tok(self.p - 1);
+        let last = if matches!(last & 63, k::IDENT | k::KW) { last } else { self.g.tok(tk) };
+        last >> 6
     }
     /// Evaluates an expression straight into a field or element.
     fn init(&mut self, ty: Ty, d: Dst) {
@@ -16670,7 +16744,7 @@ impl<'g> Fx<'g> {
             } else {
                 self.g.adts[di(x)].name
             };
-            self.private(n, self.p - 1);
+            self.private(x, n, self.p - 1);
         }
     }
     /// The same for the pattern whose `}` is at `end`.
@@ -21406,7 +21480,10 @@ impl<'g> Fx<'g> {
             self.defaults(x.gt, x.module, None, &mut l);
         }
         if l.len() != np as usize && !(open && l.is_empty()) {
-            fail(tk, format!("this type alias takes {np} generic arguments but {} were supplied", l.len()));
+            let x = self.g.aliases.at(a);
+            let takes = crate::wording::takes(self.g, x.gt);
+            let name = self.g.tok_text(self.g.tok(x.tok));
+            crate::wording::wrong_count(tk, "type alias", &name, "generic", takes, l.len() as u32).raise();
         }
         if self.deferred {
             return t::UNIT;
@@ -21506,7 +21583,7 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     pub fn no_size(&self, t: Ty, tk: u32) -> ! {
-        fail(tk, format!("the size for values of type `{}` cannot be known", self.tn(t)))
+        fail(tk, format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t)))
     }
     /// The same for a part of a type that is read: in an alias it is an error only where that is used.
     #[cold]
@@ -22373,6 +22450,7 @@ impl<'g> Fx<'g> {
         }
     }
     pub(super) fn func_(&mut self, f: usize) {
+        self.wrong_move.take();
         self.strict = false;
         self.safe = false;
         self.unfat();
@@ -22893,7 +22971,7 @@ impl<'g> Fx<'g> {
             })
         });
         if calls || self.b.locals.iter().any(|l| holds(l.ty)) {
-            fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed");
+            fail(tk, "the size for values of type `Self` cannot be known at compilation time");
         }
     }
     /// Rejects a body that has a value whose type is a parameter that may have no size.

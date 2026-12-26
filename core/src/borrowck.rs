@@ -48,10 +48,19 @@ impl Fx<'_> {
         }
         self.p = at;
         match error {
-            Ok(None) => {}
+            Ok(None) => self.tell_wrong_move(),
             Ok(Some(e)) => fail(e.tk, e.msg),
             // The program may be right, but nothing passes unchecked: that is a bug of ours, to be mended there.
-            Err(e) => fail(e.tok, format!("the borrow checker has no answer: {}", e.msg)),
+            Err(e) => {
+                self.tell_wrong_move();
+                fail(e.tok, format!("the borrow checker has no answer: {}", e.msg))
+            }
+        }
+    }
+    /// See `Fx::tell_later`.
+    fn tell_wrong_move(&self) {
+        if let Some(e) = self.wrong_move.take() {
+            e.raise();
         }
     }
 }

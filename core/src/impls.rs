@@ -80,15 +80,16 @@ fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
             // What it is may be the parameter itself.
             Tk::Proj(it, a) if g.opaque(it) && g.hasp(a) => fail(
                 tk,
-                "type parameter of an opaque type must be \
-                covered by another type when it appears before the first local type",
+                format!(
+                    "type parameter `{}` must be covered by another type when it appears before the first local type",
+                    g.tyname(t)
+                ),
             ),
             Tk::Param(i) if !consts(i) => fail(
                 tk,
                 format!(
-                    "type parameter {} must be used as the type parameter for some \
-                    local type: only traits defined in the current crate can be implemented for a type parameter",
-                    i + 1
+                    "type parameter `{0}` must be used as an argument to some local type (e.g., `MyStruct<{0}>`)",
+                    g.tyname(t::PARAM0 + i)
                 ),
             ),
             _ => {}
@@ -132,8 +133,8 @@ pub fn trait_impl(g: &'static G, fx: &mut Fx, im: &Impl) {
     if fx.deferred {
         return;
     }
-    if !g.settled(args, np, &bounds) {
-        fail(im.gt & !GC, "an impl's type parameter must appear in its trait or type");
+    if let Some(i) = g.unsettled(args, np, &bounds) {
+        unconstrained(g, im.gt, i);
     }
     let t = g.traits[tr as usize];
     qualifiers(g, im, tr, &t);
@@ -878,10 +879,7 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
         if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits {
             fail(
                 im.ty_tok,
-                format!(
-                    "cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`",
-                    g.tyname(ty)
-                ),
+                "cannot define inherent `impl` for a type outside of the crate where the type is defined",
             );
         }
     }
@@ -916,16 +914,10 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
         fail(im.ty_tok, "impl target must be a struct or enum");
     }
     if !own && g.adt(ty).is_some_and(|a| a.ty < g.base.tys) {
-        fail(
-            im.ty_tok,
-            format!(
-                "cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`",
-                g.tyname(ty)
-            ),
-        );
+        fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
     }
-    if np != 0 && !g.settled(ty, np, &l) {
-        fail(im.gt & !GC, "an impl's type parameter must appear in its type");
+    if let Some(i) = g.unsettled(ty, np, &l) {
+        unconstrained(g, im.gt, i);
     }
     fx.rlx &= !fx.szd;
     if fx.rlx != 0 {
@@ -964,4 +956,20 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
             clash.push((owner, n, x));
         }
     }
+}
+
+/// Nothing says what parameter `i` of the impl with the list at `gt` is.
+#[cold]
+fn unconstrained(g: &G, gt: u32, i: u32) -> ! {
+    let mut l = vec![];
+    g.generics(gt, |name, q| l.push((name, q)));
+    let (name, q) = l[i as usize];
+    let kind = if g.tok(q - 1) == lex::kw(lex::s::CONST) { "const" } else { "type" };
+    fail(
+        q,
+        format!(
+            "the {kind} parameter `{}` is not constrained by the impl trait, self type, or predicates",
+            g.name(name)
+        ),
+    )
 }

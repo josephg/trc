@@ -595,8 +595,12 @@ impl Imports {
             } else {
                 path(g, im.module, im.up, false)
             };
-            if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) {
-                fail(im.tok, format!("`{}` is private", g.name(im.sym)));
+            if dk(x) == d::MOD {
+                let m = di(x) as u32;
+                let hidden = (0..2).map(|ns| g.lookup_vis(m, im.sym, ns, im.module).0).find(|x| *x != 0);
+                if let Some(hidden) = hidden {
+                    crate::wording::private(g, m, im.sym, hidden, im.tok).raise();
+                }
             }
             // One that a macro has written; those in the source were looked for before.
             if im.flags & XCRATE != 0 {
@@ -659,7 +663,7 @@ impl Imports {
             }
             let x = last.1;
             if dk(x) == d::MOD && g.modules[di(x)].globs != 0 && (0..2).any(|ns| g.clash(di(x) as u32, im.sym, ns)) {
-                fail(im.tok, format!("`{}` is ambiguous: several glob imports have the name", g.name(im.sym)));
+                fail(im.tok, format!("`{}` is ambiguous", g.name(im.sym)));
             }
         }
         // A `use` may bring a module with the name of a tool.
@@ -792,7 +796,7 @@ impl Imports {
         while at > crate::X0 && g.tok(at - 1) == crate::lex::k::PATH {
             at -= 2;
         }
-        fail(at, format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
+        fail(at, format!("the name `{}` is defined multiple times", g.name(g.imports[i as usize].name)))
     }
 }
 /// Import `i` finds nothing. Perhaps only because its path names another one that finds nothing: rustc tells of that

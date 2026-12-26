@@ -3671,12 +3671,12 @@ impl<'g> X<'g> {
             if own != 0 && found == 0 && g.modules[m as usize].globs != 0 {
                 let y = g.lookup_globs::<false, false>(m, MACSYM | sym, 0, m).0;
                 if y != 0 && y != own {
-                    fail(q, format!("`{}` is ambiguous: a macro has made one of this name", g.name(sym)));
+                    fail(q, format!("`{}` is ambiguous", g.name(sym)));
                 }
             }
             let x = if own != 0 { own } else { g.lookup(m, MACSYM | sym, 0) };
             if own == 0 && x != 0 && g.modules[m as usize].globs != 0 && g.clash_of(m, MACSYM | sym, 0) {
-                fail(q, format!("`{}` is ambiguous: several glob imports have something of this name", g.name(sym)));
+                fail(q, format!("`{}` is ambiguous", g.name(sym)));
             }
             if dk(x) == d::MACRO {
                 if found == 0 {
@@ -5786,6 +5786,16 @@ impl G {
             self.root(q, 0)
         }
     }
+    /// Texts have numbers for the parameters of types: gives them their names.
+    #[cold]
+    fn name_params(&self, e: &mut CompileError) {
+        let at = e.tok;
+        let named = |text: &mut String| *text = crate::wording::with_names(self, text, at);
+        named(&mut e.msg);
+        if let Some(more) = &mut e.more {
+            named(&mut more.label);
+        }
+    }
     /// There is no `;` behind `q`: that is missed at the end of the first line behind which an item or nothing more
     /// comes.
     #[cold]
@@ -5821,6 +5831,7 @@ impl G {
     /// if one does.
     #[cold]
     pub fn blame(&self, e: &mut CompileError) {
+        self.name_params(e);
         if e.msg == NO_SEMI {
             *e = CompileError::new(self.no_semi(e.tok), "expected `;`");
         }
