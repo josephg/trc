@@ -830,6 +830,54 @@ impl Fx<'_> {
                 })
                 .is_some()
     }
+    /// `args: tr` does not hold, and is about a closure with a parameter that was taken for an object: `|mut c|
+    /// read(&mut c)`. Starts again if an impl for all that is `FnOnce(A)` tells what it is.
+    #[cold]
+    pub(super) fn closure_of_object(&mut self, tr: u32, args: Ty) {
+        let g = self.g;
+        let me = self.trself(tr, args);
+        let Some((_, params, _)) = self.callable(me) else {
+            return;
+        };
+        let params = self.elems(params);
+        if !params.iter().any(|p| self.for_object(*p).is_some()) {
+            return;
+        }
+        let mut l = g.impls_for(tr, ANY, || self.second(tr, args));
+        while let Some((_, im)) = l.next(g) {
+            let gv = self.ltl.len() as u32;
+            self.ltl.resize(self.ltl.len() + im.np as usize, NONE);
+            if self.mat(im.args, args, gv) == 0 {
+                continue;
+            }
+            for b in g
+                .bounds
+                .slice(im.b0 as usize, im.nb as usize)
+                .iter()
+                .filter(|b| (FNONCE..=FN).contains(&b.tr))
+            {
+                for i in gv..gv + im.np {
+                    if self.ltl[i as usize] == NONE {
+                        let v = self.newvar(false);
+                        self.ltl[i as usize] = v;
+                    }
+                }
+                let x = self.inst(b.args, gv);
+                let (f, wanted) = self.pair(x);
+                if self.sh(f) != me {
+                    continue;
+                }
+                for (p, w) in params.iter().zip(self.elems(wanted)) {
+                    let w = self.norm(w, false);
+                    if w & LOCAL == 0 && !self.dynamic(w) {
+                        if let Some(first) = self.for_object(*p) {
+                            self.again_with(first, w);
+                        }
+                    }
+                }
+            }
+        }
+    }
     /// The first variable of `t` if that was taken for an object.
     #[cold]
     pub(super) fn for_object(&self, mut t: Ty) -> Option<u32> {

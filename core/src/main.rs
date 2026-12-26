@@ -587,7 +587,8 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             if found.is_some() {
                 break;
             }
-            let (input, given) = m.sources();
+            let (input, mut given) = m.sources();
+            given.insert(pm::VARS.into(), c.vars.clone().leak().as_bytes());
             let o = opts::Opts {
                 input,
                 name: c.name.clone(),
@@ -2622,9 +2623,15 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 xtok: g.base.xtok,
                 libs: o.libs.clone(),
                 procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(),
+                vars: if inside() || procs.is_empty() && g.crates.iter().all(|c| c.procs.is_empty()) {
+                    String::new()
+                } else {
+                    pm::vars(&g)
+                },
                 feats: 0,
                 named: "",
                 limit: 0,
+                params: 0,
             });
             if !making {
                 let l = g
@@ -4336,7 +4343,7 @@ fn reveal_impls(g: &'static G) {
             continue;
         }
         let old = glob::show(true);
-        let a = guard(|| g.subst(x.args, &(0..t::NPARAM).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()));
+        let a = guard(|| g.subst(x.args, &(0..t::params()).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()));
         glob::show(old);
         let a = a.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
         // Others are found as they are.
@@ -6087,12 +6094,13 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
         0
     };
     let mut own = g.core.0 == *g.root || g.feat(mac::RUSTC) && allowed(g, im);
-    let ty = if own
-        || g.feat(mac::EXTTY)
-        || g.edition(fx.p) < "2021"
-        || g.tok(fx.p) == lex::kw(lex::s::DYN)
-        || g.tok(fx.p) & 63 == lex::k::LP
-    {
+    let ty = if own || g.feat(mac::EXTTY) || g.edition(fx.p) < "2021" || {
+        let mut q = fx.p;
+        while g.tok(q) & 63 == lex::k::NTO {
+            q += 1;
+        }
+        g.tok(q) == lex::kw(lex::s::DYN) || g.tok(q) & 63 == lex::k::LP
+    } {
         fx.ty_unsized()
     } else {
         fx.ty()

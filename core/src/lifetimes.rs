@@ -1009,7 +1009,10 @@ impl Fx<'_> {
                         h.outlives.push(i + 1);
                     }
                 }
-                t if (t & 63 == k::IDENT || t & 63 == k::KW && g.tok(q + 1) == k::PATH)
+                t if (t & 63 == k::IDENT
+                    || matches!(t & 63, k::KW)
+                        && matches!(t >> 6, s::CRATE | s::SUPER | s::SELF)
+                        && g.tok(q + 1) == k::PATH)
                     && q >= own
                     && self.leaves_out(q) =>
                 {

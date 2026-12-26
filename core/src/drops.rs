@@ -217,6 +217,8 @@ pub struct Drops {
     at: Vec<(Ref, u32)>, // per path: a place it was seen at
     pend: Vec<Pend>,
     moves: u32,
+    /// A type was still open when a value of it moved: maybe it is one that is only copied.
+    open: bool,
     /// Set just before an expression is read: its value, or that of the place it borrows (`under`), goes to the
     /// variable of a `let`.
     pub ext: bool,
@@ -323,6 +325,7 @@ impl Fx<'_> {
         d.low = usize::MAX;
         d.newest = None;
         d.moves = 0;
+        d.open = false;
         (d.ext, d.under, d.extm, d.top) = (false, false, false, false);
         d.tail = u32::MAX;
         d.test = (0, 0, 0);
@@ -559,7 +562,9 @@ impl Fx<'_> {
         if q == NONE {
             return self.unowned(p, off, ty);
         }
-        if self.builtin(COPY, ty) != 2 {
+        let copy = self.builtin(COPY, ty);
+        self.d.open |= copy == 1;
+        if copy != 2 {
             self.movable(q);
             let tk = self.p.saturating_sub(1);
             self.ev(op::MOVEP, q, tk);
@@ -1633,7 +1638,9 @@ impl Fx<'_> {
                 continue;
             }
             self.d.pend[i].done = true;
-            if x.src != NONE && self.builtin(COPY, x.ty) != 2 {
+            let copy = if x.src == NONE { 2 } else { self.builtin(COPY, x.ty) };
+            self.d.open |= copy == 1;
+            if copy != 2 {
                 let tk = self.p.saturating_sub(1);
                 if x.sel.is_empty() {
                     self.ev(op::MOVEP, x.src, tk);
@@ -1889,6 +1896,19 @@ impl Fx<'_> {
         }
         lent
     }
+    /// Takes away the moves whose types turned out to be `Copy`: `if let Ok(n) = r { f(n) }`, where only the call says
+    /// what `n` is.
+    #[cold]
+    #[inline(never)]
+    fn only_copied(&mut self) {
+        for i in 0..self.b.insts.len() {
+            let x = self.b.insts[i];
+            if x.op == op::MOVEP && x.b != NONE && self.builtin(COPY, self.b.paths[x.a as usize].ty) == 2 {
+                let x = &mut self.b.insts[i];
+                (x.op, x.a, x.b) = (op::NOP, 0, 0);
+            }
+        }
+    }
     /// Decides for every `DROP` what is left to drop there: a forward dataflow over the finished IR.
     #[inline(never)]
     pub(super) fn elab(&mut self) {
@@ -1900,6 +1920,9 @@ impl Fx<'_> {
                 n.b = NONE;
             }
             return;
+        }
+        if self.d.open {
+            self.only_copied();
         }
         let np = self.b.paths.len();
         // A value with a `drop` of its own is there as a whole or not at all: its fields may have paths too, but they

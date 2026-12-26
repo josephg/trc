@@ -42,7 +42,8 @@ def build(name, t, d, macro):
         r = run(RUSTC + ['--crate-name', name, '--extern', f'proc_macro={T}/libproc_macro.rlib', f'{name}_p.rs', '-o', f'{name}.mac'], d)
         if r[0]: return r[2]
 def one(name):
-    text = open(f'{D}/{name}').read()
+    text = open(os.path.join(D, name)).read()
+    name = os.path.basename(name)
     # `real`: macros made by macros, which `program` does not see.
     real = text.startswith('// only as a crate of macros')
     ours, parts = text.startswith('// ours only'), [(m[1].strip(), (m[2] or ':')[1:].split(), m[3]) for m in re.finditer(r'(?ms)^//@ ([^\n:]*)(:[^\n]*)?\n(.*?)(?=^//@ |\Z)', text)]

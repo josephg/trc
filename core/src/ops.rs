@@ -457,6 +457,12 @@ impl<'g> Fx<'g> {
         } else {
             r
         };
+        // For most types only one impl orders them, and that tells the type on the right: `slice < &vec`.
+        let r = if o > op::NE && w != NONE && !tag && self.refs_differ(w, r.ty()) && !self.ordered(lt, r.ty()) {
+            self.coerce(r, w)
+        } else {
+            r
+        };
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
         if tag || mods(lt) != 0 && self.der(lt).0 <= MUTREF {
             l = self.reread(place, l, t0);
@@ -482,6 +488,27 @@ impl<'g> Fx<'g> {
         self.hzv(l.v(), t0);
         self.for_op(at, |f| f.cmp_places(o, l, r))
     }
+    /// Is there an impl that orders what these two references lead to?
+    #[cold]
+    fn ordered(&mut self, a: Ty, b: Ty) -> bool {
+        let (a, b) = (self.sh(a), self.sh(b));
+        if mods(a) == 0 || mods(b) == 0 {
+            return false;
+        }
+        let (a, b) = (self.sh(self.der(a).1), self.sh(self.der(b).1));
+        let args = self.tuple(&[a, b]);
+        self.fuel = FUEL;
+        self.may(self.lang(La::PARTIAL_ORD), args, 0)
+    }
+    /// Are both references, to something of different types?
+    fn refs_differ(&self, w: Ty, f: Ty) -> bool {
+        let (w, f) = (self.sh(w), self.sh(f));
+        mods(w) != 0
+            && mods(f) != 0
+            && self.der(w).0 == REF
+            && self.der(f).0 <= MUTREF
+            && self.sh(self.der(w).1) != self.sh(self.der(f).1)
+    }
     /// Compares two places or values, whatever they are.
     pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {
         loop {
@@ -491,6 +518,9 @@ impl<'g> Fx<'g> {
             }
             if self.kctx && !self.of_lib() && self.g.own(self.p) && !self.g.feature("const_cmp") {
                 self.err("`PartialEq` is not yet stable as a const trait");
+            }
+            if self.by_ref_only(a) {
+                return self.cmp_call(o, l, r);
             }
             l = self.deref(l);
             r = self.deref(r);
@@ -542,6 +572,17 @@ impl<'g> Fx<'g> {
                 }
             }
         }
+        self.cmp_call(o, l, r)
+    }
+    /// Is `a` a reference to a type that cannot be compared itself? Then the impl is for the reference: `impl PartialEq
+    /// for &Node`.
+    fn by_ref_only(&mut self, a: Ty) -> bool {
+        let to = self.sh(self.der(a).1);
+        mods(to) == 0 && self.adt_of(to).is_some() && !self.has_lang(La::EQ, to)
+    }
+    /// Calls the method of `PartialEq` or `PartialOrd` for these two.
+    fn cmp_call(&mut self, o: u8, l: E, r: E) -> E {
+        let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         let base = self.args.len();
         self.push_ref(l);
         self.push_ref(r);
@@ -827,6 +868,15 @@ impl<'g> Fx<'g> {
         if !back {
             self.must(w, f);
         }
+        // `if a { &vec } else if b { &[] } else { &vec[1..] }`: the inner `if` alone is a slice.
+        let inner = self.g.tok(self.p) == kw(s::ELSE) || self.g.tok(self.p + 1) == kw(s::ELSE);
+        let (e, f) = match self.slice_of(f).filter(|_| inner && mods(self.sh(self.der(w).1)) == 0) {
+            Some(x) => match self.coerce_refs(e, x, f) {
+                Some(e) => (e, x),
+                None => (e, f),
+            },
+            None => (e, f),
+        };
         let ty = |s: &Self, t: Ty, v: V| if let F(..) = v { t::USIZE } else { s.sh(t) };
         let keep = |s: &mut Self, e: E| -> (u32, V) {
             let t = ty(s, e.ty(), e.v());
@@ -878,6 +928,16 @@ impl<'g> Fx<'g> {
             }
         }
         E::new(f, v)
+    }
+    /// `&[T]` for a `&[T; N]`.
+    fn slice_of(&mut self, f: Ty) -> Option<Ty> {
+        let (kd, i) = self.der(f);
+        let i = self.sh(i);
+        let Lt::Array(x, _) = (if mods(i) == 0 { self.lk(i) } else { return None }) else {
+            return None;
+        };
+        let x = self.mkslice(x);
+        Some(self.ptr_to(x, kd))
     }
     /// `e[..]` for a type without builtin indexing; the cursor is at `[`.
     #[cold]
@@ -1068,6 +1128,10 @@ impl<'g> Fx<'g> {
                 }
             }
         }
+        if let Some(x) = self.castv.iter().find(|x| x.0 == tk) {
+            let to = x.1;
+            self.unify(a.ty(), to);
+        }
         let base = self.args.len();
         self.push_val(a);
         let t = self.sh(a.ty());
@@ -1078,7 +1142,7 @@ impl<'g> Fx<'g> {
         let it = self.call_op(tk, self.lang(La::INTO_ITER), &[t], base);
         let ty = self.sh(it.ty());
         if !self.learn(ty) && self.is_var(ty) {
-            fail(tk, "type annotations needed");
+            return self.for_later(label, pat, t, tk, div);
         }
         let ty = self.sh(ty);
         // The iterator is dropped after the loop, also by what leaves it.
@@ -1126,12 +1190,54 @@ impl<'g> Fx<'g> {
             }
             self.tl_scrut(ity, tk, false);
         }
+        self.for_body(E::new(ity, L(p, off)), pat, mark, (m0, m), (head, brk), div)
+    }
+    /// `for` over a value of the type `t`, of which nothing is known so far. The body is read once more with what the
+    /// rest of it tells, see `late_cast`.
+    #[cold]
+    #[inline(never)]
+    fn for_later(&mut self, label: u32, pat: u32, t: Ty, tk: u32, div: bool) -> E {
+        if t & LOCAL == 0 {
+            fail(tk, "type annotations needed");
+        }
+        self.casts.push((t, tk, NONE));
+        let m0 = self.due();
+        let head = self.enter_loop(label, t::UNIT, ND, false);
+        let mark = self.undo.len();
+        let (cont, brk) = {
+            let c = self.cx.last().unwrap();
+            (c.cont, c.brk)
+        };
+        self.alias(cont, head);
+        let m = self.due();
+        let more = self.newlocal(t::BOOL, 0);
+        self.br(false, mk(LOC, more), brk);
+        let item = self.item_ty(Bound { tr: self.lang(La::INTO_ITER), args: t }, s::ITEM, tk);
+        let x = self.poison(item);
+        if self.tl_on {
+            self.tl.val = NONE;
+            self.tl_scrut(item, tk, false);
+        }
+        self.for_body(E::new(item, x), pat, mark, (m0, m), (head, brk), div)
+    }
+    /// The body of a `for` with `item` for the pattern at `pat`. What is to be dropped begins at `dues`, around the
+    /// loop and in it.
+    fn for_body(
+        &mut self,
+        item: E,
+        pat: u32,
+        mark: usize,
+        dues: (usize, usize),
+        (head, brk): (u32, u32),
+        div: bool,
+    ) -> E {
+        let ity = item.ty();
         let end = std::mem::replace(&mut self.p, pat);
         self.bind_base = mark;
         let b0 = self.pends();
         self.d.top = true;
         let k0 = self.pn.len();
-        self.pattern(E::new(ity, L(p, off)), 0, 0);
+        self.pattern(item, 0, 0);
         self.irrefutable(ity, k0, pat, exh::FOR);
         self.matched(b0);
         self.p = end;
@@ -1141,7 +1247,7 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl_past(b, false);
         }
-        self.leave(m);
+        self.leave(dues.1);
         self.pop_scope(mark);
         if !self.dead {
             self.jmp(head);
@@ -1149,7 +1255,7 @@ impl<'g> Fx<'g> {
         self.exit_loop();
         (self.dead, self.ghost) = (true, false);
         self.bind(brk);
-        self.leave(m0);
+        self.leave(dues.0);
         self.div = div;
         Self::unit()
     }

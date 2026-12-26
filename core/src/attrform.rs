@@ -676,6 +676,17 @@ pub fn around(g: &G, p: u32) -> u32 {
     }
     0
 }
+/// The end of the file with the token `p`.
+fn file_end(g: &G, mut p: u32) -> u32 {
+    while g.tok(p) & 63 != k::EOF {
+        p += if matches!(g.tok(p) & 63, k::LC | k::LP | k::LB | k::GAP) {
+            g.tok(p) >> 6
+        } else {
+            1
+        };
+    }
+    p
+}
 /// Is it in a trait or an impl that is `const`?
 fn of_const(g: &G, p: u32) -> bool {
     let mut q = around(g, p);
@@ -1162,7 +1173,7 @@ pub fn forbids(g: &G) {
         } else if inner {
             let a = around(g, p);
             if a == 0 {
-                u32::MAX
+                file_end(g, p)
             } else {
                 a + (g.tok(a) >> 6)
             }

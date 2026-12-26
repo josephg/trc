@@ -72,7 +72,10 @@ impl<'g> Fx<'g> {
             if l == GLOBAL {
                 return 0;
             }
-            at = at.min(self.x.locals[l as usize].undo as usize);
+            // A constant in what the macro made is compiled for itself: it sees no variables of the fn around it.
+            if let Some(m) = self.x.locals.get(l as usize) {
+                at = at.min(m.undo as usize);
+            }
             w = g.sidew(w & !CTX);
             if w & CTX == 0 {
                 w = 0;
@@ -104,7 +107,9 @@ impl<'g> Fx<'g> {
             if l == GLOBAL {
                 return None;
             }
-            n = n.min(self.x.locals[l as usize].loops as usize);
+            if let Some(m) = self.x.locals.get(l as usize) {
+                n = n.min(m.loops as usize);
+            }
             w = g.sidew(w & !CTX);
             if w & CTX == 0 {
                 w = 0;
@@ -295,7 +300,9 @@ impl<'g> Fx<'g> {
         if self.elem1 == q {
             self.elem1 = s;
         }
-        if self.g.tok(s) & 63 == k::NTO || self.g.tok(s) == k::HASH || self.listed != 0 {
+        // An attribute may come of this, or of another call in it.
+        if matches!(self.g.tok(s) & 63, k::NTO | k::MACID | k::HASH) || self.g.tok(s + 1) == k::PATH || self.listed != 0
+        {
             let on = {
                 self.p = q;
                 self.listed == self.unwrapped() || self.is_element(q, after)
@@ -551,6 +558,29 @@ impl<'g> Fx<'g> {
         self.undo.push((slot as u32, self.scope[slot]));
         self.scope[slot] = l;
         self.p = after;
+    }
+    /// The same for those that foreign derives or attributes have made of the item at `start`, whose attributes begin
+    /// at `first`: `proc-macro-hack` calls one behind it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn derived_macs(&mut self, first: u32, start: u32) {
+        let g = self.g;
+        let (before, mut h) = (g.scope_at(first - 1), g.scope_at(start));
+        let mut l = vec![];
+        while h != 0 && h != before {
+            let x = g.mac.scopes[h as usize - 1];
+            if x.0 != NONE {
+                let m = g.mac_of(x.1 as usize);
+                if !m.native.foreign() && m.open >= crate::X0 {
+                    l.push(m.open - 3);
+                }
+            }
+            h = x.2;
+        }
+        for p in l.into_iter().rev() {
+            self.p = p;
+            self.local_mac();
+        }
     }
     /// Is the path at the cursor one to a macro?
     pub(super) fn at_mac_path(&self) -> bool {

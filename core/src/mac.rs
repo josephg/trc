@@ -105,6 +105,8 @@ enum Out {
 }
 struct MVar {
     sym: u32,
+    /// The expansion that wrote the name, see `G::ctx`.
+    ctx: u32,
     kind: u32,
     depth: u32,
     base: u32, // of its levels in `X::lv`
@@ -214,6 +216,8 @@ const INARG: u32 = 1;
 const SAFE: u32 = 2;
 const STMT: u32 = 4;
 const WRAP: u32 = 8;
+/// In a name in `X::uses`: it is that of a module.
+pub const IS_MOD: u32 = 1 << 31;
 /// Before a comparison; where rustc never takes one; before a `;`.
 const CMP: u32 = 16;
 const UNFIT: u32 = 32;
@@ -658,11 +662,24 @@ pub struct Shared {
     pub procs: Phase<bool>,
     pub attrs: Phase<Vec<String>>,
     pub helpers: Phase<Vec<String>>,
+    /// What attribute macros made, from .. to, of items with derives before them, and these: see `helped`.
+    pub helped: std::sync::Mutex<Vec<(u32, u32, Vec<&'static Macro>)>>,
     pub shadow: Phase<u32>,
     /// Per symbol: 1 if some macro is imported or exported under this name.
     pub paths: VArr<u8>,
 }
 impl Shared {
+    /// The derives before the attribute macro that has made the code at `q`: their helper attributes mean the same
+    /// there.
+    #[cold]
+    pub fn helped(&self, q: u32) -> Vec<&'static Macro> {
+        self.helped
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|x| (x.0..x.1).contains(&q))
+            .map_or(vec![], |x| x.2.clone())
+    }
     /// Text from `text` on, for at most `n` macros and symbols.
     pub fn new(text: usize, n: usize) -> Self {
         Shared {
@@ -698,6 +715,7 @@ impl Shared {
             procs: Phase::new(false),
             attrs: Default::default(),
             helpers: Default::default(),
+            helped: Default::default(),
             shadow: Phase::new(0),
             paths: VArr::new(n),
         }
@@ -1723,6 +1741,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             return Some(self.group(q));
         }
         let mut q = self.attrs(q);
+        if self.t(q) & 63 == k::NTO && self.nt(q) == fr::ITEM {
+            return Some(self.group(q));
+        }
         q = self.vis(q);
         let t = self.t(q);
         let u = self.t(q + 1);
@@ -2001,6 +2022,15 @@ impl G {
         };
         PRE[(s::FR_BLOCK + k) as usize]
     }
+    /// Is the expression `q..e`, a fragment, one that needs no `;` as a statement: a block, an `if` and so on?
+    #[cold]
+    pub fn is_block(&self, mut q: u32, mut e: u32) -> bool {
+        while self.tok(q) & 63 == k::NTO && q + (self.tok(q) >> 6) + 1 == e {
+            (q, e) = (q + 1, e - 1);
+        }
+        let mut x = skim(self);
+        x.at_block(q) && x.block_like(q) == e
+    }
     /// The end of the statement at `q`, without its `;`.
     pub fn stmt_end(&self, q: u32) -> u32 {
         skim(self).stmt(q)
@@ -2186,7 +2216,7 @@ impl Def_<'_> {
                 if (f >> 6).wrapping_sub(s::FR_BLOCK) > fr::VIS || f & 63 != k::IDENT {
                     fail(q + 3, format!("invalid fragment specifier `{}`", g.name(f >> 6)));
                 }
-                if self.arm.vars.iter().any(|v| v.sym == n >> 6) {
+                if self.arm.vars.iter().any(|v| v.sym == n >> 6 && v.ctx == g.ctx(q + 1)) {
                     fail(q + 1, "duplicate matcher binding");
                 }
                 let mut kind = (f >> 6) - s::FR_BLOCK;
@@ -2205,9 +2235,13 @@ impl Def_<'_> {
                     kind = fr::EXPR21;
                 }
                 let v = self.arm.vars.len() as u32;
-                self.arm
-                    .vars
-                    .push(MVar { sym: n >> 6, kind, depth: reps.len() as u32, base: self.arm.nlv as u32 });
+                self.arm.vars.push(MVar {
+                    sym: n >> 6,
+                    ctx: g.ctx(q + 1),
+                    kind,
+                    depth: reps.len() as u32,
+                    base: self.arm.nlv as u32,
+                });
                 self.arm.nlv += reps.len() + 1;
                 for r in &*reps {
                     self.arm.reps[*r as usize].vars.push(v);
@@ -2355,12 +2389,19 @@ impl Def_<'_> {
         self.arm.vars[v as usize].sym
     }
 
-    fn var(&self, t: u32) -> Option<u32> {
-        let t = norm(t);
+    /// The variable whose name is at `q`. Names from two expansions are two variables, as with `let`.
+    fn var(&self, q: u32) -> Option<u32> {
+        let t = norm(self.g.tok(q));
         if !matches!(t & 63, k::IDENT | k::KW) {
             return None;
         }
-        self.arm.vars.iter().position(|v| v.sym == t >> 6).map(|x| x as u32)
+        let vars = &self.arm.vars;
+        let first = vars.iter().position(|v| v.sym == t >> 6)?;
+        if vars[first + 1..].iter().all(|v| v.sym != t >> 6) {
+            return Some(first as u32);
+        }
+        let ctx = self.g.ctx(q);
+        vars.iter().position(|v| v.sym == t >> 6 && v.ctx == ctx).map(|x| x as u32)
     }
     /// Is there anything but tokens to copy in `q..end`?
     fn plain(&self, q: u32, end: u32) -> bool {
@@ -2398,7 +2439,7 @@ impl Def_<'_> {
                         used.extend(l);
                         q = after;
                         run = q;
-                    } else if let (true, Some(v)) = (q + 1 < end, self.var(n)) {
+                    } else if let (true, Some(v)) = (q + 1 < end, self.var(q + 1)) {
                         flush!();
                         let mode = if inarg {
                             INARG
@@ -2505,7 +2546,7 @@ impl Def_<'_> {
                 fail(*q, "meta-variables within meta-variable expressions must be referenced using a dollar sign");
             }
             *q += 2;
-            self.var(g.tok(*q - 1))
+            self.var(*q - 1)
                 .unwrap_or_else(|| fail(*q - 1, "this is not a variable of the macro"))
         };
         let o = match what {
@@ -2950,8 +2991,8 @@ pub struct X<'g> {
     pub expr: bool,
     /// The textual scope of the fn (`NONE`: not looked up yet), and is it in the source?
     home: Cell<(u32, bool)>,
-    /// What the `use`s in bodies name, while the items there are collected: (block, name, macro), or (block, `NONE`,
-    /// module) for a glob.
+    /// What the `use`s in bodies name, while the items there are collected: (block, name, macro), (block, `NONE`,
+    /// module) for a glob, or (block, `IS_MOD | name`, module).
     pub uses: Vec<(u32, u32, Def)>,
     /// What names mean: (textual scope, name, module).
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
@@ -3259,7 +3300,8 @@ impl<'g> X<'g> {
     /// that is being read is known, see `note_use`.
     pub fn hides(&self, (m, q, _): (*const Macro, u32, u32), p: u32) -> bool {
         let g = self.g;
-        if q != p || unsafe { (*m).open } != 0 && g.mine(unsafe { (*m).open }) {
+        let open = unsafe { (*m).open };
+        if q != p || open != 0 && !in_prelude(open) && g.mine(open) {
             return false;
         }
         let sym = g.tok(q) >> 6;
@@ -3720,9 +3762,20 @@ impl<'g> X<'g> {
                     return q + 1;
                 }
                 k::LC => {
-                    let end = q + (t >> 6);
+                    let (open, end) = (q, q + (t >> 6));
                     q += 1;
                     while q < end {
+                        if g.tok(q) == kw(s::SELF) && any {
+                            self.note_mod(
+                                m,
+                                if g.tok(q + 1) == kw(s::AS) {
+                                    g.tok(q + 2)
+                                } else {
+                                    g.tok(open - 2)
+                                } >> 6,
+                                x,
+                            );
+                        }
                         let n = if any && x == 0 { end } else { self.note_use(m, q, x) };
                         q = if n > q { n + 1 } else { end };
                     }
@@ -3730,7 +3783,10 @@ impl<'g> X<'g> {
                 }
                 k::IDENT | k::KW if g.tok(q + 1) == k::PATH => {
                     x = if !any {
-                        g.first(m, t >> 6, 0)
+                        match self.noted_mod(m, t >> 6) {
+                            0 => g.first(m, t >> 6, 0),
+                            x => x,
+                        }
                     } else if x == 0 {
                         0
                     } else if t == kw(s::SUPER) {
@@ -3748,6 +3804,7 @@ impl<'g> X<'g> {
                         (t >> 6, q + 1)
                     };
                     if dk(x) == d::MOD {
+                        self.note_mod(m, name, g.member(x, t >> 6, 0, m));
                         let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m);
                         if r != 0 && g.sees(v, m) {
                             self.uses.push((m, name, r));
@@ -3762,6 +3819,23 @@ impl<'g> X<'g> {
                 }
                 _ => return q + if g.tok(q + 1) == kw(s::AS) { 3 } else { 1 },
             }
+        }
+    }
+    /// A `use` in block `m` names module `x`, by which the path of another one there may begin.
+    fn note_mod(&mut self, m: u32, name: u32, x: Def) {
+        if dk(x) == d::MOD {
+            self.uses.push((m, IS_MOD | name, x));
+        }
+    }
+    fn noted_mod(&self, mut m: u32, name: u32) -> Def {
+        loop {
+            if let Some(x) = self.uses.iter().find(|x| x.0 == m && x.1 == IS_MOD | name) {
+                return x.2;
+            }
+            if !self.g.modules[m as usize].block {
+                return 0;
+            }
+            m = self.g.modules[m as usize].parent;
         }
     }
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) {
@@ -4313,13 +4387,20 @@ impl<'g> X<'g> {
                         self.unfit = (self.pos, self.spot(m, arm, i), x.kind);
                     }
                     self.fragment(a, b, x.kind, mode);
-                    // A `let` that is a statement ends with it, also without a `;`.
-                    if x.kind == fr::STMT
-                        && mode & INARG == 0
-                        && self.is_let(a)
-                        && !matches!(arm.out.get(i + 1), Some(Out::Run(q, _)) if self.g.tok(*q) == k::SEMI)
-                    {
-                        self.own1(k::SEMI);
+                    // What is a statement ends with it, also without a `;`. An expression that is the last one may be
+                    // the value of the block.
+                    if x.kind == fr::STMT && mode & INARG == 0 {
+                        let next = arm.out.get(i + 1);
+                        let more = matches!(next, Some(o) if !matches!(o, Out::Close(_)))
+                            && !(a..b)
+                                .rev()
+                                .find(|q| self.g.tok(*q) & 63 != k::NTC)
+                                .is_some_and(|q| matches!(self.g.tok(q) & 63, k::RC | k::SEMI));
+                        if (more || self.is_let(a))
+                            && !matches!(next, Some(Out::Run(q, _)) if self.g.tok(*q) == k::SEMI)
+                        {
+                            self.own1(k::SEMI);
+                        }
                     }
                 }
                 Out::Rep { end, sep, vars } => {
@@ -4628,10 +4709,32 @@ impl<'g> X<'g> {
         if mode & NAMED != 0 && e == s + 1 && g.tok(s) & 63 == k::IDENT {
             return self.wrapped(s, e, kind);
         }
+        if kind == fr::PATH
+            && s + 1 < e
+            && (s..e - 1).any(|q| g.tok(q) & 63 == k::IDENT && matches!(g.tok(q + 1), k::LT | k::SHL))
+        {
+            return self.turbo(s, e);
+        }
         if raw || !self.needs(s, e, kind, mode) {
             self.copy(s, e)
         } else {
             self.wrapped(s, e, kind)
+        }
+    }
+    /// A `path` where it is used: `P<u8>::new` may be a value, so it is written as `P::<u8>::new`, which is the same
+    /// everywhere.
+    #[cold]
+    fn turbo(&mut self, mut s: u32, e: u32) {
+        let g = self.g;
+        while s < e {
+            let next =
+                (s..e).find(|q| g.tok(*q) & 63 == k::IDENT && *q + 1 < e && matches!(g.tok(*q + 1), k::LT | k::SHL));
+            let Some(q) = next else { return self.copy(s, e) };
+            let end = g.skip_angles(q + 1).min(e);
+            self.copy(s, q + 1);
+            self.own1(k::PATH);
+            self.copy(q + 1, end);
+            s = end;
         }
     }
     /// Is the statement at `q` a `let`?
@@ -6353,7 +6456,7 @@ impl G {
     }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
     /// The textual scope of macros at `r`, once all items are collected.
-    fn scope_at(&self, r: u32) -> u32 {
+    pub fn scope_at(&self, r: u32) -> u32 {
         let last = |l: &[(u32, u32)]| {
             let i = l.partition_point(|x| x.0 <= r);
             if i == 0 {

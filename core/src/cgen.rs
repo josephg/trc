@@ -372,7 +372,7 @@ impl Fx<'_> {
         }
         if self.nolazy {
             self.deferred = true;
-            self.p += self.eat(k::MINUS) as u32;
+            self.eat(k::MINUS);
             self.p += if matches!(self.t() & 63, k::LC | k::NTO) {
                 self.t() >> 6
             } else {

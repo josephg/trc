@@ -857,7 +857,7 @@ impl Fx<'_> {
                 self.s(r)
             },
         );
-        if !cmp && self.on() {
+        if self.on() {
             self.binops.push((self.p - 1, self.binat));
         }
         self.oblige(OPQ + o as u32, args, self.p - 1);
@@ -873,12 +873,24 @@ impl Fx<'_> {
     #[cold]
     fn late_op(&mut self, o: u8, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
         let traits = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
-        let (Some(t), Some(&(_, at))) = (traits.get(o as usize), self.binops.iter().rev().find(|b| b.0 == tk)) else {
+        let Some(&(_, at)) = self.binops.iter().rev().find(|b| b.0 == tk) else {
             return false;
         };
         if matches!(self.lk_any(x), Lt::IntVar | Lt::FloatVar) || self.prim(x) {
             return false;
         }
+        if (op::EQ..=op::GE).contains(&o) {
+            let own = if mods(x) != 0 {
+                self.der(x).0 <= MUTREF
+            } else {
+                x != t::NEVER && !matches!(self.lk_any(x), Lt::FnPtr(..))
+            };
+            if own {
+                self.casts.push((x, at, NONE));
+            }
+            return own;
+        }
+        let Some(t) = traits.get(o as usize) else { return false };
         let tr = self.lang(*t);
         if tr == 0 {
             return false;
@@ -1325,6 +1337,7 @@ impl Fx<'_> {
                     let l = self.plist(&l);
                     let a = self.tuple(&[u, l]);
                     let old = std::mem::replace(&mut self.spec, true);
+                    self.fuel = FUEL;
                     let is = self.may(tr, a, 0);
                     self.spec = old;
                     if !is {
