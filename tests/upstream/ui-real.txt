@@ -1,5 +1,5 @@
 # ui: status of each test for tools/upstream.py, written by --update with helpers rules10, tests-1.101.0, target x86_64-unknown-linux-gnu. Tests that are not here are not relevant (skip).
-# {'gap': 412, 'known-size': 3, 'late-borrowck': 226, 'late-check': 7, 'late-gate': 14, 'late-lint': 71, 'pass': 17469, 'reject': 57, 'skip': 4182, 'weak': 141, 'wrong-accept': 265, 'wrong-crash': 40, 'wrong-run': 9}
+# {'gap': 413, 'known-size': 3, 'late-borrowck': 226, 'late-check': 7, 'late-gate': 14, 'late-lint': 71, 'pass': 17470, 'reject': 57, 'skip': 4184, 'weak': 141, 'wrong-accept': 265, 'wrong-crash': 36, 'wrong-run': 9}
 = gap
 abi: invalid-self-parameter-type-56806#next sysv64-zst unsized-args-in-c-abi-issues-94223-115845
 abi/numbers-arithmetic: x86-64-sysv64-arg-ext#other
@@ -13,6 +13,7 @@ async-await/multiple-lifetimes: ret-impl-trait-one
 attributes: doc-crate-level reexport-test-harness-entry-point unstable_removed
 bootstrap: rustc_bootstrap#cheat_multi_crate rustc_bootstrap#cheat_single_crate rustc_bootstrap#invalid_junk rustc_bootstrap#invalid_zero
 borrowck: issue-25793
+borrowck/alias-liveness: rpit-shorten-through-impl-161038#nll
 box: into-boxed-slice-fail
 c-variadic: pass-by-value-abi#x86_64
 closures: cannot-call-unsized-via-ptr-2 capture-unsized-by-move capture-unsized-by-ref generic-typed-nested-closures-59494 hrtb-closure-in-recursive-enum-type-error
@@ -523,7 +524,7 @@ higher-ranked: anonymous-higher-ranked-lifetime binop-lhs-hrtb-subtyping builtin
 higher-ranked/leak-check: candidate-from-env-universe-err-1#next candidate-from-env-universe-err-1#old candidate-from-env-universe-err-2#current candidate-from-env-universe-err-2#next constraint-from-nested-projection#old ignores-explicit-outlives-constraints leak-check-in-selection-1#next leak-check-in-selection-1#old leak-check-in-selection-2#next leak-check-in-selection-2#old leak-check-in-selection-3#next leak-check-in-selection-3#old leak-check-in-selection-4-hr-nested#next leak-check-in-selection-4-hr-nested#old leak-check-in-selection-5-ambig#next leak-check-in-selection-5-ambig#old leak-check-in-selection-6-ambig-unify#next leak-check-in-selection-6-ambig-unify#old leak-check-in-selection-7-coherence trait-object-assoc-type-bound-unsatisfied
 higher-ranked/subtype: hr-subtype#bound_a_b_vs_bound_a hr-subtype#bound_a_vs_bound_a hr-subtype#bound_a_vs_bound_b hr-subtype#bound_co_a_b_vs_bound_co_a hr-subtype#bound_co_a_co_b_ret_contra_a hr-subtype#bound_co_a_vs_bound_co_b hr-subtype#bound_contra_a_contra_b_ret_co_a hr-subtype#bound_inv_a_vs_bound_inv_b hr-subtype#free_x_vs_free_x placeholder-pattern placeholder-pattern-fail return-static
 higher-ranked/trait-bounds: assoc-type-projection-method complex fn-ptr#current fn-ptr#next future#current future#next hang-on-deeply-nested-dyn higher-trait-bounds-ice-60218 hrtb-binder-levels-in-object-types hrtb-cache-issue-54302 hrtb-closure-lifetime-infer hrtb-debruijn-in-receiver hrtb-debruijn-object-types-in-closures hrtb-exists-forall-trait-contravariant hrtb-exists-forall-trait-covariant hrtb-exists-forall-trait-invariant hrtb-fn-like-trait hrtb-fn-like-trait-object hrtb-higher-ranker-supertraits hrtb-higher-ranker-supertraits-transitive hrtb-identity-fn-borrows hrtb-just-for-static hrtb-malformed-lifetime-generics hrtb-opt-in-copy hrtb-parse hrtb-precedence-of-plus hrtb-precedence-of-plus-where-clause hrtb-resolve-lifetime hrtb-trait-object-paren-notation hrtb-trait-object-passed-to-closure hrtb-type-outlives hrtb-unboxed-closure-trait hrtb-unused-lifetime hrtb-wrong-kind infer-assoc-type-projection-type issue-100689#next issue-100689#old issue-102899#next issue-102899#old issue-36139-normalize-closure-sig issue-39292 issue-42114 issue-43623 issue-46989 issue-57639 issue-58451 issue-60283 issue-62203-hrtb-ice issue-88446#current issue-88446#next issue-88586-hr-self-outlives-in-trait-def issue-90177 issue-95034 issue-95230 rigid-equate-projections-in-higher-ranked-fn-signature#current
-higher-ranked/trait-bounds/normalize-under-binder: assoc-type-projection-in-dyn-and-fn issue-44005 issue-56556 issue-62529-1 issue-62529-2 issue-62529-3 issue-62529-4 issue-62529-5 issue-62529-6 issue-70120 issue-71955#next issue-74261 issue-76956 issue-80956 issue-81809 issue-85455 issue-89118 issue-89436#current issue-89436#next issue-90612 issue-90638#current issue-90638#next issue-90875 issue-90950 norm-before-method-resolution norm-before-method-resolution-opaque-type#next
+higher-ranked/trait-bounds/normalize-under-binder: assoc-type-projection-in-dyn-and-fn issue-44005 issue-56556 issue-62529-1 issue-62529-2 issue-62529-3 issue-62529-4 issue-62529-5 issue-62529-6 issue-70120 issue-71955#next issue-74261 issue-76956 issue-80706 issue-80956 issue-81809 issue-85455 issue-89118 issue-89436#current issue-89436#next issue-90612 issue-90638#current issue-90638#next issue-90875 issue-90950 norm-before-method-resolution norm-before-method-resolution-opaque-type#next
 hygiene: assoc_ty_bindings cross-crate-codegen-attrs cross-crate-redefine duplicate_lifetimes eager-from-opaque eager-from-opaque-2 expansion-info-reset fields-move fields-numeric-borrowck for-loop format-args generate-mod globs hir-res-hygiene hygiene hygiene-dodging-1 hygienic-label-1 hygienic-label-2 hygienic-label-3 hygienic-label-4 hygienic-labels hygienic-labels-in-let impl_items impl_items-2 issue-15221 issue-29746 issue-32922 issue-40847 issue-44128 issue-47311 issue-47312 issue-61574-const-parameters issue-77523-def-site-async-await lambda-var-hygiene legacy_interaction lexical local_inner_macros macro-metavars-legacy macro-metavars-transparent missing-self-diag nested-dollar-crate nested_macro_privacy no_implicit_prelude-2018 no_implicit_prelude-2021 panic-location pattern-macro prelude-import-hygiene#rust2015 prelude-import-hygiene#rust2018 privacy privacy-early rustc-macro-transparency specialization stdlib-prelude-from-opaque-late thread-local-not-in-prelude wrap_unhygienic_example xcrate
 illegal-sized-bound: mutability-mismatch mutability-mismatch-arg regular
 impl-header-lifetime-elision: assoc-type bare_type constant-used-as-arraylen explicit-and-elided-same-header inherent-impl path-elided path-underscore ref-underscore trait-elided trait-underscore
@@ -1111,13 +1112,10 @@ where-clauses: higher-ranked-fn-type#quiet
 = wrong-crash
 associated-types: associated-types-outlives
 associated-types/cache: project-fn-ret-contravariant#krisskross project-fn-ret-contravariant#ok project-fn-ret-contravariant#oneuse project-fn-ret-contravariant#transmute project-fn-ret-invariant#krisskross project-fn-ret-invariant#ok project-fn-ret-invariant#oneuse project-fn-ret-invariant#transmute
-async-await/async-drop: live-dead-storage3
-borrowck/alias-liveness: rpit-shorten-through-impl-161038#nll rpit-shorten-through-impl-161038#polonius
 const-generics: const-argument-non-static-lifetime#full
 const-generics/generic_const_exprs: convert-refree-region-vid-ice-114464
 const-generics/generic_const_parameter_types: lifetime_dependent_const_param
 generic-associated-types: issue-88287 issue-90014-tait2
-higher-ranked/trait-bounds/normalize-under-binder: issue-80706
 impl-trait: associated-impl-trait-type-into-emplacable
 impl-trait/non-defining-uses: use-item-bound-over-blanket-impl#current use-item-bound-over-blanket-impl#next
 impl-trait/normalize-hir-typeck: switch-int-terminator-126680#next switch-int-terminator-126680#old
