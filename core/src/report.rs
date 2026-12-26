@@ -92,9 +92,9 @@ const NAMES: [&str; 40] = [
     "E0576", "E0603", "E0658", "E0767",
 ];
 /// What it finds in declarations nevertheless.
-const DECLARED: [&str; 14] = [
+const DECLARED: [&str; 15] = [
     "E0046", "E0050", "E0053", "E0107", "E0117", "E0119", "E0124", "E0185", "E0186", "E0191", "E0195", "E0204",
-    "E0207", "E0220",
+    "E0207", "E0220", "E0392",
 ];
 
 /// Leaves out of `all` those for which `doubtful` holds, unless there are no others.

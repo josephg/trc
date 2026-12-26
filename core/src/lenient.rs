@@ -32,7 +32,7 @@ static FIRST: Mutex<Option<Told>> = Mutex::new(None);
 pub struct Lenient {
     /// Is this such a go at all?
     pub on: bool,
-    /// The type that stands for wrong ones.
+    /// The type that stands for wrong ones, which only such a go has: to any other it would hide an error.
     wrong: Phase<Ty>,
     errors: Mutex<Vec<CompileError>>,
     /// The tokens at which these are, before `blame`: of one place the first error is told.
@@ -47,6 +47,8 @@ pub struct Lenient {
     incoherent: Mutex<HashSet<u32>>,
     /// What has been said of errors that only follow from others.
     left_out: Mutex<HashSet<String>>,
+    /// Of each impl that is lost its trait and the names in its type: who has the trait is not known.
+    unsure: Mutex<Vec<(u32, Vec<u32>)>>,
     /// The impls among them.
     impls: Mutex<HashSet<usize>>,
     /// Declarations from which a bound is gone, from where to where: what a parameter there can do is not known.
@@ -188,6 +190,7 @@ impl G {
         *self.lenient.wrong.get_mut() = ty;
     }
     pub fn wrong_type(&self) -> Ty {
+        assert!(self.lenient.on, "a wrong type outside of a lenient go");
         *self.lenient.wrong
     }
 
@@ -423,9 +426,15 @@ impl G {
         self.lenient.impls.lock().unwrap().insert(i);
         let im = &self.impls[i];
         if im.for_tok != 0 {
-            (im.ty_tok..im.for_tok)
-                .filter(|q| self.tok(*q) & 63 == k::IDENT)
-                .for_each(|q| self.lose(self.tok(q) >> 6));
+            let mut end = im.for_tok;
+            while !matches!(self.tok(end) & 63, k::LC | k::SEMI | k::EOF) && self.tok(end) != kw(s::WHERE) {
+                end += 1;
+            }
+            let names = |from: u32, to: u32| (from..to).map(|q| self.tok(q)).filter(|word| word & 63 == k::IDENT);
+            // The trait is the last name in front of its arguments.
+            let head = (im.ty_tok..im.for_tok).find(|q| self.tok(*q) == k::LT).unwrap_or(im.for_tok);
+            let of = names(im.ty_tok, head).last().unwrap_or(0);
+            self.lenient.unsure.lock().unwrap().push((of, names(im.for_tok, end).collect()));
         }
         for &(name, def, _) in self.items(im) {
             self.lose(name);
@@ -491,12 +500,31 @@ impl G {
             return false;
         };
         self.put_away(from, to);
-        self.lenient.vague.lock().unwrap().push(self.declaration(from));
+        let (from, to) = self.declaration(from);
+        if self.has_params(from, to) {
+            self.lenient.vague.lock().unwrap().push((from, to));
+        }
         true
+    }
+    /// Are there parameters in the declaration `from..to`, of which a bound may be missing now? Those of a trait or an
+    /// impl may be around it.
+    fn has_params(&self, mut from: u32, to: u32) -> bool {
+        // Behind the `{` of a struct or enum: its head is in front of it.
+        if self.tok(from) & 63 == k::LC {
+            from = self.declaration(from).0;
+        }
+        let plain = [s::STRUCT, s::ENUM, s::FN].map(kw);
+        let Some(q) = (from..to).find(|q| plain.contains(&self.tok(*q))) else {
+            return true;
+        };
+        let own = self.fns.slice(self.base.fns as usize, self.fns.len() - self.base.fns as usize);
+        let around = own.iter().any(|f| f.nig != 0 && (q..to).contains(&f.sig));
+        around || self.tok(q + 2) == k::LT || (q..to).any(|q| self.tok(q) == kw(s::IMPL))
     }
     /// Replaces the tokens `from..to`.
     #[cold]
     pub fn put_away(&self, from: u32, to: u32) {
+        assert!(self.lenient.on, "a declaration is changed outside of a lenient go");
         for q in from..to {
             // SAFETY: a lenient go reads declarations with one thread, and nobody holds a reference to a token.
             unsafe { *(self.toks as *mut u32).add(q as usize) = odd::wrong(to - q) };
@@ -655,6 +683,18 @@ impl G {
             return true;
         }
         drop(lost);
+        let named = words(&e.msg);
+        let says = |name: &u32| named.contains(&self.name(name >> 6));
+        if self
+            .lenient
+            .unsure
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(of, types)| says(of) && types.iter().all(says))
+        {
+            return true;
+        }
         // What names something lost is told only if that is a wrong name, too.
         if e.tok != 0 && !of_names.iter().any(|code| e.has_code(code)) && self.names_lost(e.tok, e.tok + 1) {
             return true;

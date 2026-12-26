@@ -1086,6 +1086,7 @@ fn remove(path: &str, n: usize) {
 
 /// Writes all files that were asked for. `lib`: the image of a library, `bin`: the program.
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop> {
+    assert!(!g.lenient.on, "a program with errors is written");
     use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r {
         Ok(()) => {
