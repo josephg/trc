@@ -1626,6 +1626,7 @@ impl<'g> Fx<'g> {
         (self.pfi, self.chosen, self.smut) = (0, 0, 0);
         self.last_text.0 = NOREF;
         self.wrong_move.take();
+        self.others.clear();
     }
     fn unscope(&mut self) {
         (self.own, self.trown, self.kb, self.pl, self.wh, self.supq, self.gat) = (NONE, NONE, (0, 0), 0, 0, 0, 0);

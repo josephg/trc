@@ -65,6 +65,7 @@ impl Fx<'_> {
                 numeq raws good lent negs ptr_casts narrow dyns lits late pn chk unal pclos iconsts early roots cpin
                 marks later trans simds divs psc apb targs binops casts env cparq goals proofs hid hidt unlike defs
                 aldyn held seenp unasked saids binds tried pending tq wrong_move
+                others
             }
             other {
                 // Tables, room that is used again, and what is the same for the whole crate.
