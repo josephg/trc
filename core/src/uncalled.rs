@@ -7,10 +7,11 @@
 //! `--time` shows how often.
 use crate::{
     glob::*,
+    inline::Mix,
     lex::{k, kw, s},
     lint::{angles, close, regions},
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, hash::BuildHasherDefault};
 
 struct Names<'g> {
     g: &'g G,
@@ -21,14 +22,32 @@ struct Names<'g> {
     idle: Vec<bool>,
     todo: Vec<u32>,
     /// `Func::sig` of all fns: where the `(` is.
-    known: HashSet<u32>,
+    known: HashSet<u32, BuildHasherDefault<Mix>>,
 }
 
 impl Names<'_> {
-    /// Notes the names from `p` to `end`, without those between `{` and `}` of `skip`, which is sorted.
-    fn read(&mut self, mut p: u32, end: u32, skip: &[(u32, u32)]) {
+    /// Notes the names in a body. All bodies are read here, so what most tokens are goes first.
+    fn read_body(&mut self, mut p: u32, end: u32) {
         let g = self.g;
-        let outside = !skip.is_empty();
+        while p < end {
+            let t = g.tok(p);
+            match t & 63 {
+                // Most names are of no fn.
+                k::IDENT if self.of.get((t >> 6) as usize).is_some_and(|i| *i != 0) => {
+                    if g.tok(p - 1) != kw(s::FN) {
+                        self.name(t >> 6);
+                    }
+                }
+                k::GAP => p += (t >> 6).max(1) - 1,
+                _ if t == k::HASH && g.tok(p + 1) & 63 == k::LB => p = close(g, p + 1),
+                _ => {}
+            }
+            p += 1;
+        }
+    }
+    /// Notes the names from `p` to `end`, without those between `{` and `}` of `skip`, which is sorted.
+    fn read_outside(&mut self, mut p: u32, end: u32, skip: &[(u32, u32)]) {
+        let g = self.g;
         let mut skip = skip[skip.partition_point(|x| x.0 < p)..].iter().peekable();
         while p < end {
             if let Some(x) = skip.next_if(|x| x.0 <= p) {
@@ -45,8 +64,7 @@ impl Names<'_> {
                 _ if t == k::HASH && g.tok(p + 1) & 63 == k::LB => p = close(g, p + 1),
                 // What is no fn of the crate is the text that an attribute like `#[tokio::main]` was given, or cut out.
                 k::KW
-                    if outside
-                        && t == kw(s::FN)
+                    if t == kw(s::FN)
                         && g.tok(p + 1) & 63 == k::IDENT
                         && !self
                             .known
@@ -116,7 +134,7 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
     let mut bodies: Vec<(u32, u32)> = list.iter().map(|i| body(*i)).collect();
     bodies.sort_unstable();
     for (a, b) in regions(g, true) {
-        n.read(a.max(1), b, &bodies);
+        n.read_outside(a.max(1), b, &bodies);
     }
     let tests = if *g.testing {
         g.test_fns().iter().map(|t| t.f).collect()
@@ -149,7 +167,7 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
     }
     while let Some(i) = n.todo.pop() {
         let (a, b) = body(i as usize);
-        n.read(a, b, &[]);
+        n.read_body(a, b);
     }
     n.idle
 }
