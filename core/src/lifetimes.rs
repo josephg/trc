@@ -246,6 +246,8 @@ pub struct Known {
     pub hidden: HashMap<u32, Rc<Vec<Pat>>>,
     /// Per associated type: see `known_item`.
     pub items: HashMap<u32, Option<Rc<Vec<Ask>>>>,
+    /// Per trait: see `trait_types`.
+    trait_types: HashMap<u32, Rc<Vec<(Ty, u32)>>>,
     /// Per trait: see `known_supers`.
     pub supers: HashMap<u32, Rc<Vec<Ask>>>,
     /// See `Fx::heard`.
@@ -1721,7 +1723,7 @@ impl Fx<'_> {
         r
     }
     /// The type `p` in the text of alias `a`, with the defaults for its parameters from number `given` on.
-    fn with_defaults(&mut self, a: usize, given: u32, p: &Pat) -> Pat {
+    pub(super) fn with_defaults(&mut self, a: usize, given: u32, p: &Pat) -> Pat {
         let mut defaults = vec![];
         while let Some(x) = self.alias_default(a, given + defaults.len() as u32) {
             // It may name those before it.
@@ -2381,7 +2383,7 @@ impl Fx<'_> {
             .collect()
     }
     /// The names in the `<..>` at `list` that no bound there or in the `where` names.
-    fn late_names(&self, list: u32, wh: u32) -> Vec<u32> {
+    pub(super) fn late_names(&self, list: u32, wh: u32) -> Vec<u32> {
         let g = self.g;
         let (mut own, mut asked) = (vec![], vec![]);
         let mut bound = false;
@@ -2550,7 +2552,12 @@ impl Fx<'_> {
                                 }
                             }
                             // `<T as Tr>::Item: 'a` is said of what that is, if it is known.
-                            Some(Ok(t)) => types.push((guard(|| self.nz(t)).unwrap_or(t), to)),
+                            Some(Ok(t)) => {
+                                types.push((guard(|| self.nz(t)).unwrap_or(t), to));
+                                if item(t) {
+                                    self.params_live(t, to, types);
+                                }
+                            }
                             None if own => self.own_outlives(to, out, types),
                             None => types.push((NONE, to)),
                         }
@@ -3518,6 +3525,9 @@ impl Fx<'_> {
         if r.l.len() != a.nf as usize {
             return None;
         }
+        if open {
+            self.asked_by_traits(&mut r);
+        }
         r.items = self.slo.rec.as_ref().unwrap().items.clone();
         (r.n, r.said, r.said_types) = (self.slo.binders[0].n + 1, r.outlives.clone(), r.types.clone());
         let own = r.n > 1
@@ -3542,6 +3552,57 @@ impl Fx<'_> {
         }
         self.end_record();
         Some(r)
+    }
+    /// `F(D::F)` with `D: Ptr<'a, A>` and `trait Ptr<'a, A> where A: 'a` asks for that, too.
+    fn asked_by_traits(&mut self, r: &mut Fields) {
+        let g = self.g;
+        let (mut outlives, mut types) = (vec![], vec![]);
+        for of in r.l.iter().flat_map(|p| &p.of) {
+            let Tk::Proj(it, _) = g.tys[(of.ty & BASE) as usize] else {
+                continue;
+            };
+            let known = |x: u32| matches!(slot(x), Slot::Region(x) if x < BOUND);
+            for &(t, x) in self.trait_types(g.atys[it as usize].tr).iter() {
+                let to = if x == STATIC {
+                    Some(&STATIC)
+                } else {
+                    of.lifes.get(x as usize - 1)
+                };
+                let (Some(&to), Some(p)) = (to.filter(|x| known(**x)), of.args.get(t.wrapping_sub(t::PARAM0) as usize))
+                else {
+                    continue;
+                };
+                for x in &p.l {
+                    match slot(*x) {
+                        Slot::Param(i) => types.push((t::PARAM0 + i, to)),
+                        Slot::Region(x) if x != STATIC && x < BOUND => outlives.push((x, to)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        r.outlives.extend(outlives);
+        r.types.extend(types);
+    }
+    /// How long the types live that a trait with lifetimes is given, as it says itself.
+    fn trait_types(&mut self, tr: u32) -> Rc<Vec<(Ty, u32)>> {
+        if let Some(x) = self.tl.known.trait_types.get(&tr) {
+            return x.clone();
+        }
+        let g = self.g;
+        let r = self.read(|fx| {
+            let x = &g.traits[tr as usize];
+            fx.enter_trait(tr, x);
+            fx.item_names(x.lt);
+            let mut types = vec![];
+            let heads = [(x.lt.max(x.gt & !GC), None), (g.find_where(x.tok), None)];
+            fx.read_bounds(&heads, &mut vec![], &mut types, None);
+            types.retain(|t| t.0 != NONE && t.1 < BOUND);
+            types
+        });
+        let r = Rc::new(r.unwrap_or_default());
+        self.tl.known.trait_types.insert(tr, r.clone());
+        r
     }
     /// `p` with what these bounds say of the associated types in it, of which the text says nothing else.
     fn said_by_bounds(&mut self, mut p: Pat, asks: &[Ask]) -> Pat {

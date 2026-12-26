@@ -449,6 +449,18 @@ impl Maker<'_, '_> {
         self.fx.tl.known.calm.insert(f, r);
         r
     }
+    /// Has it a bound such as `F: Fn(&'x u8)`? What is given for `F` may be a `fn(&'static u8)`.
+    fn calls_with_named(&mut self, f: u32) -> bool {
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        let calls = |tr: u32| (FNONCE..=FN).contains(&tr);
+        let named = |a: &Ask| {
+            let mut l = a.args.iter().flat_map(|p| &p.l);
+            calls(a.tr) && l.any(|x| matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND))
+        };
+        g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().any(|b| calls(b.tr))
+            && self.fx.known_sig(f).is_some_and(|s| s.asks.iter().any(named))
+    }
     /// Does fn `f` ask that something lives for ever?
     pub(super) fn asks_ever(&mut self, f: u32) -> bool {
         if let Some(r) = self.fx.tl.known.ever.get(&f) {
@@ -462,7 +474,8 @@ impl Maker<'_, '_> {
                 && self.fx.known_sig(f).is_none_or(|s| {
                     s.params.iter().any(|p| p.l.contains(&STATIC))
                         || s.outlives.iter().chain(&s.types).any(|x| x.1 == STATIC)
-                });
+                })
+            || self.calls_with_named(f);
         self.fx.tl.known.ever.insert(f, r);
         r
     }

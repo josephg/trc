@@ -752,13 +752,46 @@ impl Maker<'_, '_> {
             self.opaques_in(t, at, out);
         }
     }
-    /// The slots of `t` that nothing needs while a value of it is in use: an `impl Tr<..> + 'a` is known to live for
-    /// `'a`, so of what it captures nothing else counts.
-    pub(super) fn dormant(&self, t: Ty) -> Vec<std::ops::Range<usize>> {
+    /// The slots of `t` that nothing needs while a value of it is in use: an `impl Tr + 'a` is known to live for `'a`,
+    /// so of the types that it is given only those count that are known to outlive that.
+    pub(super) fn dormant(&mut self, t: Ty) -> Vec<std::ops::Range<usize>> {
         let mut l = vec![];
         self.opaques_in(t, &mut 0, &mut l);
-        l.retain(|x| self.fx.opaque_bounds(x.2) == 1);
-        l.into_iter().map(|(at, n, _)| at + 1..at + n).collect()
+        let mut out = vec![];
+        for (at, _, it) in l {
+            if self.fx.opaque_bounds(it) == 1 {
+                self.dormant_args(it, at, t, &mut out);
+            }
+        }
+        out
+    }
+    /// The same of the `impl Trait` numbered `it`, which begins at slot `at` of `t`.
+    fn dormant_args(&mut self, it: u32, at: usize, t: Ty, out: &mut Vec<std::ops::Range<usize>>) {
+        let g = self.g;
+        let Some(sig) = g.fn_that_hides(it).and_then(|f| self.fx.known_sig(f)) else {
+            return;
+        };
+        let Some(&[to]) = sig.hides.as_ref().map(|h| &h.outlives[..]) else {
+            return;
+        };
+        let mut types = vec![];
+        types_of_opaque(g, t, it, &mut types);
+        let [args] = types[..] else { return };
+        let mut from = at + g.hidden_slots(it) as usize;
+        for (i, t) in g.hidden_args(it, args).into_iter().enumerate() {
+            let n = self.slots(t) as usize;
+            let own = t::PARAM0 + i as u32;
+            // As rustc's `live_args_for_alias_params_inner`: also a bound that names both.
+            let lives = sig
+                .types
+                .iter()
+                .any(|(u, x)| (*u == own || *u == NONE) && (*x == to || *x == UNKNOWN))
+                || sig.asks.iter().chain(&sig.whole).any(|a| a.who == own && names_life(a, to));
+            if !lives {
+                out.push(from..from + n);
+            }
+            from += n;
+        }
     }
     /// The fn gives back `a`, and says of it `b`, of which some parts are an `impl Trait`, as in `(impl Debug + 'a, &'b
     /// u8)`.
@@ -3908,6 +3941,9 @@ impl Maker<'_, '_> {
     /// The parameters and the result of a pointer to a fn or an object of `Fn(..)`, where each lifetime that is any at
     /// each call has a number above `BOUND`.
     fn fn_type(&self, f: &Full) -> Option<(Vec<Option<Full>>, Option<Full>)> {
+        if mods(f.ty) != 0 {
+            return None;
+        }
         let l = match self.g.tys[f.ty as usize] {
             Tk::FnPtr(e, _) => {
                 let n = marks(self.g.tuple_of(e)).0;
@@ -4887,6 +4923,19 @@ pub(super) fn has_adt(g: &G, t: Ty, a: u32) -> bool {
     let mut has = false;
     adts_in(g, t, &mut |b| has |= a == b);
     has
+}
+/// Does the bound name this lifetime?
+fn names_life(a: &Ask, x: u32) -> bool {
+    a.lifes.contains(&x)
+        || a.own.contains(&x)
+        || a.args.iter().chain(a.items.iter().map(|i| &i.1)).any(|p| p.l.contains(&x))
+}
+/// The arguments of each `impl Trait` in `t` that is number `it`.
+fn types_of_opaque(g: &G, t: Ty, it: u32, out: &mut Vec<Ty>) {
+    match g.tys[(t & BASE) as usize] {
+        Tk::Proj(x, a) if x == it && t < LOCAL && mods(t) == 0 => out.push(a),
+        _ => g.opened(t).parts.into_iter().for_each(|t| types_of_opaque(g, t, it, out)),
+    }
 }
 /// `params`: what stands for a type counts too, as one slot; so it is in a `Pat`.
 fn variances(g: &G, t: Ty, var: u8, params: bool, of: &mut dyn FnMut(u32) -> Rc<Vars>, out: &mut Vec<u8>) {

@@ -21950,10 +21950,11 @@ impl<'g> Fx<'g> {
                         if let (true, Some(rec)) = (marking, &mut self.slo.rec) {
                             rec.alias_args = l.clone();
                         }
+                        let types = if marking { l.clone() } else { vec![] };
                         let r = self.applied_alias(di(cur), l, start, false);
                         self.nominal_ty = false;
                         if marking {
-                            self.slo.alias = Some(di(cur));
+                            (self.slo.alias, self.slo.alias_types) = (Some(di(cur)), types);
                         }
                         r
                     }

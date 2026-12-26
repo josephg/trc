@@ -10,7 +10,7 @@
 //! order in which they turn up. Marks are made where the text of a type is read. Types that differ only in marks fit
 //! each other in `Fx::unify`: whether that is right is for the borrow checker to say. Where a type is looked up (impls,
 //! `TypeId`, instances) they are different types.
-use super::lifetimes::Record;
+use super::lifetimes::{Record, Slot};
 use super::*;
 use std::cell::Cell;
 
@@ -69,6 +69,8 @@ pub struct Slots {
     pub rec: Option<Box<Record>>,
     /// The alias that the path before the cursor names.
     pub alias: Option<usize>,
+    /// The types that it is given.
+    pub alias_types: Vec<Ty>,
 }
 
 /// Goes over the slots of a type, to say which are bound. `up`: the same for what it is in; `base`: how many slots came
@@ -763,12 +765,18 @@ impl<'g> Fx<'g> {
             }
         }
         let whole = own.is_some() && self.slo.binders.last().unwrap().off == at.0 + n;
+        let alias = self.slo.alias.filter(|_| !plain && !whole);
         if self.slo.rec.is_some() {
             self.record_type(t, n, plain);
         }
+        self.slo.alias = None;
         if !plain && !whole {
+            let marks = alias.and_then(|a| self.marks_by_alias(a, n, &at)).unwrap_or_default();
             for (b, n) in self.slo.binders.iter_mut().zip(at.1) {
                 b.marks.truncate(n);
+            }
+            for (k, m) in marks {
+                self.slo.binders[k].marks.push(m);
             }
         }
         self.slo.binders.last_mut().unwrap().off = at.0;
@@ -780,6 +788,50 @@ impl<'g> Fx<'g> {
             }
         }
         self.slo.binders.last_mut().unwrap().off = at.0 + n;
+    }
+    /// The marks that the type of alias `a` has, which has `n` slots and whose arguments began at `at`: those of the
+    /// arguments are where these stand in it. With the binder of each.
+    fn marks_by_alias(&mut self, a: usize, n: u32, at: &(u32, Vec<usize>)) -> Option<Vec<(usize, (u32, u32, u32))>> {
+        let d = self.slo.binders.len();
+        if n == 0 || self.slo.binders.iter().zip(&at.1).all(|(b, n)| b.marks.len() <= *n) {
+            return None;
+        }
+        let g = self.g;
+        // Where the slots of the lifetimes and the types that it is given begin.
+        let names = super::lifetimes::own_lifes(g, g.aliases[a].lt);
+        let mut from = vec![names.len() as u32];
+        for t in &self.slo.alias_types {
+            from.push(from.last().unwrap() + self.life_slots(*t));
+        }
+        if self.slo.binders[d - 1].off != at.0 + from.last()? {
+            return None;
+        }
+        let known = self.known_alias(a)?;
+        let text = self.with_defaults(a, self.slo.alias_types.len() as u32, &known.0);
+        let mut of = vec![];
+        for x in &text.l {
+            match super::lifetimes::slot(*x) {
+                Slot::Region(x) => {
+                    let name = known.1.iter().find(|y| y.1 != NONE && y.1 + 1 == x);
+                    of.push(name.and_then(|y| names.iter().position(|z| *z == y.0)).map(|i| i as u32));
+                }
+                Slot::Param(i) => of.extend((*from.get(i as usize)?..*from.get(i as usize + 1)?).map(Some)),
+                Slot::Proj(_) => return None,
+            }
+        }
+        if of.len() as u32 != n {
+            return None;
+        }
+        self.slo.binders[d - 1].off = at.0;
+        let mut l = vec![];
+        for (k, (b, old)) in self.slo.binders.iter().zip(&at.1).enumerate() {
+            let (arg, start) = self.slot_in(k, d);
+            for (to, i) in of.iter().enumerate().filter_map(|(to, i)| Some((to as u32, (*i)?))) {
+                let same = b.marks[*old..].iter().filter(|m| (m.0, m.1) == (arg, start + i));
+                l.extend(same.map(|m| (k, (arg, start + to, m.2))));
+            }
+        }
+        Some(l)
     }
     /// The mark of a pointer to fn `f`, where the text does not give a type for it: the lifetimes of its signature that
     /// its own `<..>` has, or that are left out.
@@ -818,8 +870,15 @@ impl<'g> Fx<'g> {
         self.wh = fun.sig;
         self.p += 1;
         self.binder(false);
-        if fun.gt != 0 {
-            self.bind_names(fun.gt & !GC);
+        let list = match fun.gt & !GC {
+            0 => super::lifetimes::own_list(g, fun.sig),
+            q => q,
+        };
+        if list != 0 {
+            self.bind_names(list);
+            // One that a bound names belongs to the fn, not to the pointer.
+            let late = self.late_names(list, g.find_where(end + 1));
+            self.slo.binders.last_mut().unwrap().names.retain(|n| late.contains(&n.0));
         }
         self.slot_args();
         let (mut n, mut own) = (0, None);
