@@ -198,6 +198,10 @@ fn filled(g: &G, t: &Trait, text: &str, me: &str, args: &[String]) -> String {
 #[cold]
 pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
     let of = &g.traits[unmet.tr as usize];
+    if of.is(crate::builtin::La::TRANSMUTE) {
+        // marks.txt says what is in the way of a safe `transmute`.
+        return Derived::default();
+    }
     let name = with_names(g, &unmet.name, tok);
     let args: Vec<String> = unmet.args.iter().map(|arg| with_names(g, arg, tok)).collect();
     let label = match g.words_of(of) {

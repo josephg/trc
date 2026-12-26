@@ -292,7 +292,8 @@ fn is_hidden(g: &G, def: Def) -> bool {
     let Some(q) = stability::def_at(g, def) else {
         return false;
     };
-    stability::item_attr(g, q, "doc").is_some_and(has)
+    let of_file = || stability::inner_attr(g, stability::file_begin(g, q)?, "doc");
+    stability::item_attr(g, q, "doc").or_else(of_file).is_some_and(has)
 }
 
 /// Of this crate and of each that it knows by name all modules and enums that can be reached. They are

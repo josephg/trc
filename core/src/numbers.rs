@@ -48,6 +48,9 @@ pub fn converted(g: &G, from: u32, wanted: &str, found: &str) -> Option<Remark> 
         // `S { a: b }`: another field may be meant.
         return None;
     }
+    if crate::around::begins_pattern(g, from) || is_conversion(g, from) {
+        return None;
+    }
     let left = compared_with(g, from);
     let to = if left.is_some() {
         g.skip_operand(from)
@@ -148,7 +151,14 @@ fn needs_parens(g: &G, from: u32, to: u32) -> bool {
     is_prefixed || !is_word && g.skip_operand(from) < to
 }
 
-/// Is it in a constant or static, or the length of an array?
+/// `u32::from(a)`, of which rustc proposes nothing.
+fn is_conversion(g: &G, from: u32) -> bool {
+    let is_from = g.tok(from + 2) & 63 == k::IDENT && g.name(g.tok(from + 2) >> 6) == "from";
+    let is_call = g.tok(from + 1) == k::PATH && is_from && g.tok(from + 3) & 63 == k::LP;
+    is_call && Number::named(&g.tok_text(g.tok(from))).is_some()
+}
+
+/// Is it in a constant or static, or does it number a variant?
 fn in_constant(g: &G, from: u32) -> bool {
     let mut q = from;
     loop {
@@ -156,6 +166,7 @@ fn in_constant(g: &G, from: u32) -> bool {
         match g.tok(q) {
             t if matches!(t & 63, k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
             t if t == kw(s::CONST) || t == kw(s::STATIC) => return true,
+            t if t & 63 == k::LC && g.tok(q - 2) == kw(s::ENUM) => return true,
             t if matches!(t & 63, k::SEMI | k::EOF | k::GAP) || t == kw(s::LET) => return false,
             _ => {}
         }
