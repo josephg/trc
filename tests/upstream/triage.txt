@@ -278,7 +278,7 @@ wf: wf-trait-associated-type-region
 allocator: two-allocators3
 asm: normalize-offsets-for-crlf
 associated-type-bounds: overlaping-bound-suggestion
-associated-types: associated-type-unconstrained-lifetime associated-types-unsized hr-associated-type-bound-object issue-20005 issue-38821 issue-54108#current
+associated-types: associated-type-unconstrained-lifetime associated-types-unsized hr-associated-type-bound-object hr-associated-type-bound-param-2 issue-20005 issue-38821 issue-54108#current
 async-await: issue-86507
 async-await/async-closures: kind-due-to-rpit
 cfg: cfg_false_no_std-2
@@ -300,7 +300,7 @@ field_representing_types: projections#next projections#old
 generic-associated-types: unknown-lifetime-ice-119827
 higher-ranked/trait-bounds/normalize-under-binder: norm-before-method-resolution-opaque-type#old
 hygiene: no_implicit_prelude
-impl-trait: cross-return-site-inference failed-to-resolve-instance-ice-105488#old failed-to-resolve-instance-ice-123145
+impl-trait: cross-return-site-inference failed-to-resolve-instance-ice-105488#old failed-to-resolve-instance-ice-123145 point-to-type-err-cause-on-impl-trait-return
 impl-trait/auto-trait-leakage: auto-trait-leak
 impl-trait/method: broken-deref-chain#current
 imports: issue-55457 issue-59764
