@@ -1,0 +1,698 @@
+//! The other errors of a body. Reading one stops at its first error, which costs a correct program nothing. Once an
+//! error is certain, the body is read again and again, each time without the parts that were wrong: in their place is
+//! a value that fits everywhere. rustc goes on after an error too, and tells of nothing that follows from an earlier
+//! one: what mentions a variable whose type nobody knows now is left out here as well.
+use crate::attr::open_of;
+use crate::fx::Fx;
+use crate::glob::*;
+use crate::lex::{k, kw, odd, s};
+use crate::mac::opens;
+use crate::spans::head_words;
+
+/// So many tokens of one body are read again at most: half a second. rustc knows no such limit; nobody reads as many
+/// errors as that needs.
+const MOST: usize = 30_000_000;
+
+/// A part of a body that can be left out alone.
+#[derive(Clone, Copy, PartialEq)]
+struct Part {
+    from: u32,
+    to: u32,
+    /// It is a statement with its `;`, not an expression.
+    statement: bool,
+}
+
+/// What stands for the parts that are left out so far.
+struct Left<'g> {
+    g: &'g G,
+    parts: Vec<Part>,
+    /// Are the tokens of the program not in place now?
+    out: bool,
+    /// The tokens there now or before, whichever are not in the program.
+    tokens: Vec<(u32, u32)>,
+    /// Names of variables without a type.
+    open: Vec<u32>,
+    /// From where to where a `match` reaches of which an arm has another type than the others: it has none then.
+    untyped: Vec<(u32, u32)>,
+}
+
+/// All errors of fn `f`, in which `first` was found, in the order of the text.
+#[cold]
+pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
+    let body = g.fns[f as usize].body;
+    let mut found: Vec<CompileError> = vec![];
+    if body == 0 || body >= crate::X0 || g.tok(body) & 63 != k::LC {
+        return vec![first];
+    }
+    let mut left = Left { g, out: false, parts: vec![], tokens: vec![], open: vec![], untyped: vec![] };
+    let syntax = first.msg.starts_with("expected ") && first.code().is_none();
+    let rounds = if syntax {
+        0
+    } else {
+        1 + MOST / (g.tok(body) >> 6) as usize
+    };
+    for round in 0..rounds {
+        let mut fx = Fx::new(g);
+        // The borrow checker has nothing to say beside other errors.
+        let read = guard(|| {
+            if left.parts.is_empty() {
+                fx.func(f as usize)
+            } else {
+                fx.read_body(f as usize)
+            }
+        });
+        left.put_back();
+        let Err(mut e) = read else { break };
+        if e.msg.starts_with("internal compiler error") {
+            break;
+        }
+        if e.tok == 0 {
+            e.tok = fx.lost(f);
+        }
+        g.blame(&mut e);
+        if left.parts.is_empty() {
+            if e.msg != first.msg {
+                break;
+            }
+            e = first.clone();
+        }
+        if stage(&e) == 3 {
+            found.push(e);
+            found.extend(fx.others.drain(..).map(|mut e| {
+                g.blame(&mut e);
+                e
+            }));
+            one_of_each_value(g, &mut found);
+            break;
+        }
+        let part = left.next(body, e.tok);
+        let (at, mismatch) = (e.tok, e.has_code("E0308"));
+        // A bound may be asked for by the name of a struct and again by its fields.
+        let same = |x: &CompileError| {
+            x.msg == e.msg && x.has_code("E0277") && part.is_some_and(|part| (part.from..part.to).contains(&x.tok))
+        };
+        if !left.follows(&e, part) && !found.iter().any(same) {
+            found.push(e);
+        }
+        let Some(part) = part else { break };
+        if mismatch && at == part.from {
+            left.untyped.extend(match_of_arm(g, part.from));
+        }
+        left.leave_out(part);
+        left.swap();
+        if round + 1 == rounds {
+            eprintln!("note: errors behind the {}th of this body are not looked for\n", found.len());
+        }
+    }
+    left.put_back();
+    if found.is_empty() {
+        return vec![first];
+    }
+    one_of_each_call(g, &mut found);
+    // What a later pass finds is not told where an earlier one has failed.
+    let first = found.iter().map(stage).min().unwrap_or(0);
+    found.retain(|e| stage(e) == first);
+    // An open type may follow from any other error, and rustc tells of one in a body.
+    let open = |e: &CompileError| e.msg.starts_with("type annotations needed");
+    if found.iter().all(open) {
+        found.truncate(1);
+    } else {
+        found.retain(|e| !open(e));
+    }
+    found
+}
+
+/// Of a place that several rules forbid, and of a variable without a value, rustc tells once.
+fn one_of_each_value(g: &G, found: &mut Vec<CompileError>) {
+    found.sort_by_key(|e| g.order(e.tok));
+    // What a guard moves is told as such, and no use of it later.
+    let guarded: Vec<String> = found
+        .iter()
+        .filter(|e| e.msg.ends_with("in pattern guard"))
+        .filter_map(|e| words(&e.msg).first().map(|name| name.to_string()))
+        .collect();
+    let mut of_match: Option<(u32, String)> = None;
+    found.retain(|e| {
+        // All moves out of the value of a `match` are one error, at that value.
+        if of_match.as_ref().is_some_and(|(end, msg)| e.tok < *end && e.msg == *msg) {
+            return false;
+        }
+        if e.tok != 0 && g.tok(e.tok - 1) == kw(s::MATCH) {
+            let body = flat(g, e.tok, u32::MAX).find(|q| g.tok(*q) & 63 == k::LC).unwrap_or(e.tok);
+            of_match = Some((body + (g.tok(body) >> 6), e.msg.clone()));
+        }
+        true
+    });
+    let mut before: Vec<Used> = vec![];
+    found.retain(|e| {
+        if stage(e) != 3 {
+            return true;
+        }
+        let this = Used::new(g, e);
+        let new = !guarded.contains(&this.name) && !before.iter().any(|x| x.covers(&this));
+        if this.moves {
+            before.retain(|x| x.name != this.name || x.end <= e.tok);
+        }
+        before.push(this);
+        new
+    });
+}
+
+/// The use of a place that an error of the borrow checker is about.
+struct Used {
+    code: String,
+    tok: u32,
+    /// Where the block around ends.
+    end: u32,
+    name: String,
+    /// It is the message about a part of the value that is gone.
+    part: bool,
+    /// The variable is moved once more here: the next use in the block is that of another move.
+    moves: bool,
+}
+
+impl Used {
+    fn new(g: &G, e: &CompileError) -> Used {
+        let code = e.code().unwrap_or_default();
+        let named = matches!(&code[..], "E0381" | "E0382" | "E0597");
+        let name = e.msg.split('`').nth(1).filter(|_| named).unwrap_or_default();
+        let part = name.contains('.');
+        let variable = name.split(['.', '[']).next().unwrap_or_default().trim_start_matches('*');
+        Used {
+            code,
+            tok: e.tok,
+            end: block_end(g, e.tok),
+            name: variable.to_string(),
+            part,
+            moves: e.msg.starts_with("use of moved value"),
+        }
+    }
+    /// Is this told, and `next`, which stands behind it in the text, not?
+    fn covers(&self, next: &Used) -> bool {
+        if self.tok == next.tok && self.name.is_empty() == next.name.is_empty() {
+            return true;
+        }
+        if self.name.is_empty() || self.name != next.name || self.code != next.code {
+            return false;
+        }
+        match &next.code[..] {
+            // Two variables may have the same name.
+            "E0597" => next.tok < self.end,
+            // In a pattern: the part that it moves, and at the name again the whole.
+            "E0382" if self.part && !next.part => next.tok - self.tok < 6,
+            "E0382" => self.part == next.part && !(self.moves && next.tok < self.end),
+            _ => true,
+        }
+    }
+}
+
+/// Several arguments of one call that have wrong types are one error, which is told of what is called.
+fn one_of_each_call(g: &G, found: &mut Vec<CompileError>) {
+    let call = |e: &CompileError| {
+        let argument = e.msg == "mismatched types" && e.at.is_none() && e.tok < crate::X0;
+        argument.then(|| call_of(g, e.tok)).flatten()
+    };
+    let calls: Vec<u32> = found.iter().filter_map(call).collect();
+    let mut told: Vec<u32> = vec![];
+    let of_calls = std::mem::take(found).into_iter().filter_map(|e| {
+        let Some(open) = call(&e).filter(|open| calls.iter().filter(|x| *x == open).count() > 1) else {
+            return Some(e);
+        };
+        let first = !told.contains(&open);
+        told.push(open);
+        let (at, what) = callee(g, open);
+        first.then(|| {
+            CompileError {
+                placed: true,
+                ..CompileError::new(at, format!("arguments to this {what} are incorrect"))
+            }
+            .with_code(308)
+        })
+    });
+    *found = of_calls.collect();
+}
+
+/// The `(` of the call that has an argument that begins at `q`.
+fn call_of(g: &G, q: u32) -> Option<u32> {
+    if !matches!(g.tok(q - 1), k::COMMA) && g.tok(q - 1) & 63 != k::LP {
+        return None;
+    }
+    let mut p = q - 1;
+    while g.tok(p) & 63 != k::LP {
+        p = match g.tok(p) & 63 {
+            k::RP | k::RB | k::RC | k::NTC => open_of(g, p) - 1,
+            k::LB | k::LC | k::SEMI | k::EOF | k::GAP => return None,
+            _ => p - 1,
+        };
+    }
+    (crate::spans::ends_operand(g.tok(p - 1)) || matches!(g.tok(p - 1), k::GT | k::SHR)).then_some(p)
+}
+
+/// Where what is called by the `(` at `open` is named, and what it is.
+fn callee(g: &G, open: u32) -> (u32, &'static str) {
+    let start = crate::spans::primary_start(g, open);
+    let last = open - 1;
+    let generic = matches!(g.tok(last), k::GT | k::SHR);
+    let name = if generic {
+        crate::spans::open_angle(g, last) - 2
+    } else {
+        last
+    };
+    if g.tok(name - 1) == k::DOT {
+        return (name, "method");
+    }
+    let is_type = |q: u32| g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6).starts_with(char::is_uppercase);
+    let what = if g.tok(name) & 63 == k::IDENT && !is_type(name) {
+        "function"
+    } else if name > start + 1 && is_type(name - 2) || ["Some", "Ok", "Err"].contains(&g.name(g.tok(name) >> 6)) {
+        "enum variant"
+    } else {
+        "struct"
+    };
+    (start, what)
+}
+
+/// Where the block around `q` ends.
+fn block_end(g: &G, q: u32) -> u32 {
+    let mut p = q;
+    while !matches!(g.tok(p) & 63, k::RC | k::EOF | k::GAP) {
+        p += if opens(g.tok(p)) { g.tok(p) >> 6 } else { 0 } + 1;
+    }
+    p
+}
+
+/// Which pass of rustc finds the error: 1 for types, 2 for patterns and what else needs all types, 3 for borrows.
+fn stage(e: &CompileError) -> u8 {
+    const PATTERNS: [&str; 5] = ["E0004", "E0005", "E0133", "E0511", "E0512"];
+    const NOT_STRUCTURAL: &str = "constant of non-structural type";
+    const BORROWS: [&str; 20] = [
+        "E0373", "E0381", "E0382", "E0384", "E0499", "E0501", "E0502", "E0503", "E0505", "E0506", "E0507", "E0508",
+        "E0509", "E0515", "E0521", "E0594", "E0596", "E0597", "E0713", "E0716",
+    ];
+    match e.code() {
+        Some(code) if PATTERNS.contains(&&code[..]) => 2,
+        Some(code) if BORROWS.contains(&&code[..]) => 3,
+        None if e.msg.starts_with(NOT_STRUCTURAL) => 2,
+        None if e.msg.starts_with("lifetime may not live") || e.msg.starts_with("the borrow checker") => 3,
+        _ => 1,
+    }
+}
+
+impl Left<'_> {
+    /// Puts the tokens of the program in place.
+    fn put_back(&mut self) {
+        if std::mem::take(&mut self.out) {
+            self.swap();
+            self.out = false;
+        }
+    }
+    /// Exchanges the tokens of the program and those that stand for what is left out. Only this thread runs by now.
+    fn swap(&mut self) {
+        self.out = true;
+        for (at, token) in &mut self.tokens {
+            let place = unsafe { &mut *(self.g.toks as *mut u32).add(*at as usize) };
+            std::mem::swap(place, token);
+        }
+    }
+    /// The smallest part around the error at `q` that is not left out yet, in the body whose `{` is at `body`.
+    fn next(&self, body: u32, q: u32) -> Option<Part> {
+        let mut parts = vec![];
+        if q > body && q < body + (self.g.tok(body) >> 6) {
+            in_block(self.g, body, q, &mut parts);
+        }
+        let gone = |part: &Part| self.parts.iter().any(|x| x.from <= part.from && part.to <= x.to);
+        parts.into_iter().rev().find(|part| !gone(part))
+    }
+    /// Does error `e` in `part` come from what is left out?
+    fn follows(&self, e: &CompileError, part: Option<Part>) -> bool {
+        let g = self.g;
+        if self.parts.is_empty() {
+            return false;
+        }
+        let label = e.more.as_ref().map_or("", |more| &more.label);
+        let syntax = e.msg.starts_with("expected ") && e.code().is_none();
+        let unknown = |text: &str| text.contains("found `_`") || text.contains("expected `_`") || text.contains("& _`");
+        if unknown(&e.msg) || unknown(label) {
+            return true;
+        }
+        if syntax || names_never(&e.msg) || names_never(label) || e.msg.contains("`~`") {
+            return true;
+        }
+        let said = |word: &str| self.open.iter().any(|name| g.name(name >> 6) == word);
+        if words(&e.msg).into_iter().any(said) {
+            return true;
+        }
+        // An array whose element was wrong: the type of the element was a guess.
+        let holds_left = |open: u32| {
+            let close = open + (g.tok(open) >> 6);
+            self.parts.iter().any(|x| open < x.from && x.to <= close)
+        };
+        if e.has_code("E0308") && g.tok(e.tok) & 63 == k::LB && holds_left(e.tok) {
+            return true;
+        }
+        if e.has_code("E0308") && self.untyped.iter().any(|(from, to)| (*from..*to).contains(&e.tok)) {
+            return true;
+        }
+        let Some(part) = part else { return false };
+        let names = |from: u32, to: u32| (from..to).map(|q| g.tok(q)).filter(|word| word & 63 == k::IDENT);
+        if names(part.from, part.to).any(|name| self.open.contains(&name)) {
+            return true;
+        }
+        // What would tell the type may be gone.
+        (e.has_code("E0275") || e.msg.starts_with("type annotations needed"))
+            && names(part.from, part.to).any(|name| self.parts.iter().any(|x| names(x.from, x.to).any(|y| y == name)))
+    }
+    fn leave_out(&mut self, part: Part) {
+        let g = self.g;
+        let Part { from, to, statement } = part;
+        let mut put = |at: u32, token: u32| {
+            // The tokens of the program are in place now.
+            self.tokens.retain(|x| x.0 != at);
+            self.tokens.push((at, token));
+        };
+        if statement {
+            for at in from + 1..to {
+                put(at, k::SEMI);
+            }
+            put(
+                from,
+                if g.tok(from) == kw(s::LET) {
+                    k::SEMI
+                } else {
+                    odd::ANYTHING
+                },
+            );
+        } else {
+            match to - from {
+                1 => put(from, odd::ANYTHING),
+                2 => {
+                    put(from, k::BANG);
+                    put(from + 1, odd::ANYTHING);
+                }
+                n => {
+                    (from + 1..to - 2).for_each(|at| put(at, k::SEMI));
+                    put(from, k::LC | (n - 1) << 6);
+                    put(to - 2, odd::ANYTHING);
+                    put(to - 1, k::RC | (g.tok(to - 1) & !63));
+                }
+            }
+        }
+        self.parts.push(part);
+        self.open.extend(names_without_type(g, part));
+    }
+}
+
+/// The first token of the `match` and that behind it, if the value of an arm begins at `q`.
+fn match_of_arm(g: &G, q: u32) -> Option<(u32, u32)> {
+    if g.tok(q - 1) != k::FATARROW {
+        return None;
+    }
+    let mut p = q - 1;
+    while g.tok(p) & 63 != k::LC {
+        p = if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC) {
+            open_of(g, p)
+        } else {
+            p
+        } - 1;
+    }
+    let word = head_words(g, p).iter().position(|word| *word == kw(s::MATCH))?;
+    Some((p - 1 - word as u32, p + (g.tok(p) >> 6) + 1))
+}
+
+/// The names that `let` binds, if `part` is that statement or its value and it gives no type.
+fn names_without_type(g: &G, part: Part) -> Vec<u32> {
+    let start = if part.statement {
+        Some(part.from)
+    } else {
+        crate::spans::untyped_let(g, part.from).map(|q| q - 1)
+    };
+    let Some(start) = start.filter(|q| g.tok(*q) == kw(s::LET)) else {
+        return vec![];
+    };
+    (start..)
+        .map(|q| g.tok(q))
+        .take_while(|word| !matches!(word & 63, k::EQ | k::SEMI | k::EOF))
+        .filter(|word| word & 63 == k::IDENT)
+        .collect()
+}
+
+/// Puts the parts around `q` in the block at `open` into `parts`, from the outside in.
+fn in_block(g: &G, open: u32, q: u32, parts: &mut Vec<Part>) {
+    let close = open + (g.tok(open) >> 6);
+    let mut p = open + 1;
+    while p < close {
+        if g.tok(p) == k::SEMI {
+            p += 1;
+            continue;
+        }
+        let Ok(end) = guard(|| g.skip_stmt(p, close)) else {
+            return;
+        };
+        if end <= p {
+            return;
+        }
+        if q >= end {
+            p = end;
+            continue;
+        }
+        let word = g.tok(p);
+        let items =
+            [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::IMPL, s::MOD, s::USE, s::CONST, s::STATIC, s::TYPE, s::PUB];
+        if items.iter().any(|item| word == kw(*item)) || word == k::HASH {
+            return;
+        }
+        let ended = g.tok(end - 1) == k::SEMI;
+        if ended || word == kw(s::LET) {
+            parts.push(Part { from: p, to: end, statement: true });
+        } else {
+            parts.push(Part { from: p, to: end, statement: false });
+        }
+        if word == kw(s::LET) {
+            let Some(from) = let_value(g, p, end) else { return };
+            // The `else` of a `let` stands behind no `}`, that of an `if` does.
+            let of_let = |q: u32| g.tok(q) == kw(s::ELSE) && g.tok(q - 1) & 63 != k::RC;
+            let to = flat(g, from, end).find(|q| g.tok(*q) == k::SEMI || of_let(*q)).unwrap_or(end);
+            if q >= from && q < to {
+                parts.push(Part { from, to, statement: false });
+                in_expression(g, from, to, q, parts);
+            }
+        } else {
+            in_expression(g, p, end - ended as u32, q, parts);
+        }
+        return;
+    }
+}
+
+/// Where the value of the `let` at `p` begins. The type before it may have `=` in it, too, as `dyn Iterator<Item =
+/// u8>`.
+fn let_value(g: &G, p: u32, end: u32) -> Option<u32> {
+    let mut depth = 0;
+    flat(g, p, end)
+        .find(|q| {
+            depth += match g.tok(*q) {
+                k::LT => 1,
+                k::GT => -1,
+                k::SHR => -2,
+                _ => 0,
+            };
+            depth == 0 && g.tok(*q) == k::EQ
+        })
+        .map(|q| q + 1)
+}
+
+/// The tokens `from..to` that are in no bracket between, but the brackets themselves.
+fn flat(g: &G, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
+    let mut p = from;
+    std::iter::from_fn(move || {
+        let at = p;
+        if at >= to {
+            return None;
+        }
+        p += if opens(g.tok(at)) { g.tok(at) >> 6 } else { 0 } + 1;
+        Some(at)
+    })
+}
+
+/// The same for the expression `from..to`.
+fn in_expression(g: &G, from: u32, to: u32, q: u32, parts: &mut Vec<Part>) {
+    if let Some((from, to)) = closure_body(g, from, to).or_else(|| condition(g, from, to, q)) {
+        if (from..to).contains(&q) && g.tok(from) & 63 != k::LC {
+            parts.push(Part { from, to, statement: false });
+            in_expression(g, from, to, q, parts);
+            return;
+        }
+    }
+    if let Some((from, to)) = operand(g, from, to, q) {
+        parts.push(Part { from, to, statement: false });
+    }
+    let Some(open) = flat(g, from, to).find(|p| opens(g.tok(*p)) && *p < q && q < p + (g.tok(*p) >> 6)) else {
+        return;
+    };
+    // A macro takes tokens, not expressions, and `S::<{ N }>` has a type that depends on the value.
+    if matches!(g.tok(open - 1), k::BANG | k::LT) || g.tok(open - 1) & 63 == k::MACID {
+        return;
+    }
+    let close = open + (g.tok(open) >> 6);
+    if g.tok(open) & 63 != k::LC {
+        // `[u8; 5]`, or a bracket in a pattern or a type.
+        let before: Vec<u32> = flat(g, from, open).map(|p| g.tok(p)).collect();
+        let bars = before.iter().filter(|word| **word == k::OR).count();
+        let of_let = before
+            .iter()
+            .rposition(|word| *word == kw(s::LET))
+            .is_some_and(|i| !before[i..].contains(&k::EQ));
+        if bars % 2 == 1 || of_let || flat(g, open + 1, close).any(|p| g.tok(p) == k::SEMI) {
+            return;
+        }
+        // Arguments, or the parts of a tuple or an array.
+        for from in list(g, open + 1, close) {
+            let to = part_end(g, from, close);
+            if (from..to).contains(&q) {
+                parts.push(Part { from, to, statement: false });
+                in_expression(g, from, to, q, parts);
+            }
+        }
+        return;
+    }
+    // The word that the `{` belongs to: the last one behind which no other block has ended.
+    let words = [s::MATCH, s::IF, s::WHILE, s::FOR, s::LOOP, s::ELSE, s::UNSAFE, s::ASYNC, s::CONST];
+    let head: Vec<u32> = flat(g, from, open).collect();
+    let of = head
+        .iter()
+        .rev()
+        .take_while(|p| g.tok(**p) & 63 != k::LC)
+        .find_map(|p| words.into_iter().find(|word| g.tok(*p) == kw(*word)));
+    let named = matches!(g.tok(open - 1) & 63, k::IDENT | k::GT) || g.tok(open - 1) == kw(s::SELFTY);
+    match of {
+        Some(s::MATCH) => {
+            let mut p = open + 1;
+            while p < close {
+                let Ok(end) = guard(|| g.skip_arm(p, close)) else {
+                    return;
+                };
+                if end <= p {
+                    return;
+                }
+                if q < end {
+                    let Some(from) = flat(g, p, end).find(|q| g.tok(*q) == k::FATARROW).map(|q| q + 1) else {
+                        return;
+                    };
+                    let to = end - (g.tok(end - 1) == k::COMMA) as u32;
+                    if q >= from {
+                        parts.push(Part { from, to, statement: false });
+                        in_expression(g, from, to, q, parts);
+                    }
+                    return;
+                }
+                p = end;
+            }
+        }
+        None if named => {
+            // The fields of a struct.
+            for field in list(g, open + 1, close) {
+                let from = field + 2;
+                let to = part_end(g, from, close);
+                if g.tok(field + 1) == k::COLON && (from..to).contains(&q) {
+                    parts.push(Part { from, to, statement: false });
+                    in_expression(g, from, to, q, parts);
+                }
+            }
+        }
+        _ => in_block(g, open, q, parts),
+    }
+}
+
+/// The body of the closure `from..to`, if it is one.
+fn closure_body(g: &G, from: u32, to: u32) -> Option<(u32, u32)> {
+    let start = behind_parameters(g, from, to);
+    (start != from && g.tok(start) != k::ARROW).then_some((start, to))
+}
+
+/// Behind the parameters of a closure that begins at `from`; `from` itself if there is none.
+fn behind_parameters(g: &G, from: u32, to: u32) -> u32 {
+    let before = |q: &u32| [s::MOVE, s::STATIC, s::ASYNC].iter().any(|word| g.tok(*q) == kw(*word));
+    let start = (from..to).find(|q| !before(q)).unwrap_or(to);
+    match g.tok(start) {
+        k::OROR => start + 1,
+        k::OR => flat(g, start + 1, to).find(|q| g.tok(*q) == k::OR).map_or(from, |q| q + 1),
+        _ => from,
+    }
+}
+
+/// The condition of an `if` or `while` between `from` and `to` that has token `q`, but none with a `let`.
+fn condition(g: &G, from: u32, to: u32, q: u32) -> Option<(u32, u32)> {
+    let word = flat(g, from, to)
+        .take_while(|p| *p < q)
+        .filter(|p| [kw(s::IF), kw(s::WHILE)].contains(&g.tok(*p)))
+        .last()?;
+    let end = flat(g, word, to).find(|p| g.tok(*p) & 63 == k::LC)?;
+    (q < end && !flat(g, word, end).any(|p| g.tok(p) == kw(s::LET))).then_some((word + 1, end))
+}
+
+/// The operand with token `q` of the binary operations in `from..to`, if there are any.
+fn operand(g: &G, from: u32, to: u32, q: u32) -> Option<(u32, u32)> {
+    let words = [s::IF, s::WHILE, s::MATCH, s::FOR, s::AS, s::RETURN, s::BREAK, s::LET, s::MOVE];
+    let no_operation = |p: u32| g.tok(p) == k::HASH || words.iter().any(|word| g.tok(p) == kw(*word));
+    if behind_parameters(g, from, to) != from || flat(g, from, to).any(no_operation) {
+        return None;
+    }
+    let sign = |p: &u32| {
+        let word = g.tok(*p);
+        *p > from && word & 63 == word && crate::fx::prec(word) != 0 && crate::spans::ends_operand(g.tok(*p - 1))
+    };
+    let before = of_expression(g, from, to)
+        .take_while(|p| *p < q)
+        .filter(sign)
+        .last()
+        .map(|p| p + 1);
+    let behind = of_expression(g, from, to).filter(|p| *p > q).find(sign);
+    (!sign(&q) && (before.is_some() || behind.is_some())).then_some((before.unwrap_or(from), behind.unwrap_or(to)))
+}
+
+/// Where the parts begin that commas between `from` and `to` separate.
+fn list(g: &G, from: u32, to: u32) -> Vec<u32> {
+    std::iter::successors(Some(from), |p| Some(part_end(g, *p, to) + 1))
+        .take_while(|p| *p < to)
+        .collect()
+}
+
+/// The comma that ends the expression at `from`, or `close`. Those between the parameters of a closure do not count.
+fn part_end(g: &G, from: u32, close: u32) -> u32 {
+    let start = behind_parameters(g, from, close);
+    of_expression(g, start, close).find(|q| g.tok(*q) == k::COMMA).unwrap_or(close)
+}
+
+/// As `flat`, and without what is between the `<` and `>` of generic arguments, as `f::<A, B>` and `<T as Trait>::f`.
+fn of_expression(g: &G, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
+    let mut behind = from;
+    flat(g, from, to).filter(move |q| {
+        if *q < behind {
+            return false;
+        }
+        if g.tok(*q) == k::LT && (*q == from || !crate::spans::ends_operand(g.tok(*q - 1))) {
+            behind = guard(|| g.skip_angles(*q)).unwrap_or(*q);
+        }
+        true
+    })
+}
+
+/// Is one of the types in `text` the one that stands for those left out?
+fn names_never(text: &str) -> bool {
+    text.split('`').skip(1).step_by(2).any(|quoted| {
+        let quoted = quoted.as_bytes();
+        (0..quoted.len()).any(|i| {
+            quoted[i] == b'!'
+                && !quoted.get(i + 1).is_some_and(|c| matches!(c, b'=' | b'(' | b'['))
+                && (i == 0 || !quoted[i - 1].is_ascii_alphanumeric())
+        })
+    })
+}
+
+/// The names in the quoted parts of a message.
+fn words(text: &str) -> Vec<&str> {
+    let quoted = text.split('`').skip(1).step_by(2);
+    quoted
+        .flat_map(|part| part.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .filter(|word| !word.is_empty())
+        .collect()
+}

@@ -29,6 +29,11 @@ cast: casts-differing-anon
 
 [fix names-and-macros] names, imports and macros
 
+[fix new] Not looked at yet.
+associated-type-bounds: overlaping-bound-suggestion
+closures: hrtb-closure-in-recursive-enum-type-error
+higher-ranked/trait-bounds/normalize-under-binder: norm-before-method-resolution-opaque-type#old
+
 [later huge-types] types and arrays of 2 GiB or more: sizes and offsets are 32 bits wide in the IR and in all layouts
 codegen: huge-stacks#optimized huge-stacks#unoptimized
 consts: huge-values issue-66342 issue-66397 large_const_alloc promoted_running_out_of_memory_issue-130687 promoted_size_overflow
@@ -82,7 +87,6 @@ diagnostic_namespace/do_not_recommend: with_lifetime#current
 dropck: dropck-union
 ergonomic-clones/closure: expect-region immutable-outer-variable multiple-use-variants mutation2 print spawn-thread#edition2018
 error-codes: E0478
-errors: remap-path-prefix-sysroot#with-remap
 field_representing_types: invariant#old
 fn: implied-bounds-unnorm-associated-type implied-bounds-unnorm-associated-type-2 implied-bounds-unnorm-associated-type-4 implied-bounds-unnorm-associated-type-5
 generic-associated-types: collectivity-regression gat-bounds-not-checked-with-right-substitutions issue-74684-1 issue-91139 issue-91883#current issue-92033 must-prove-where-clauses-on-norm#current projection-type-lifetime-mismatch unsatisfied-item-lifetime-bound
@@ -100,9 +104,8 @@ iterators: generator_capture_2#current generator_capture_fail
 lifetimes: copy_modulo_regions do-not-suggest-anon-lifetime issue-105507 issue-55796 issue-90600-expected-return-static-indirect iterator-trait-lifetime-error-13058 re-empty-in-error
 lifetimes/lifetime-errors: ex1-return-one-existing-name-early-bound-in-struct ex3-both-anon-regions-2 issue_74400
 lint/unused: mut-used-despite-borrowck-error
-liveness: liveness-move-in-while
 macros: format-args-temporaries-in-write
-match: privately-uninhabited-issue-137999 slice-move-out-error-12567
+match: privately-uninhabited-issue-137999
 mir: field-projection-mutating-context2 issue-67947
 moves: nested-loop-moved-value-wrong-continue
 nll: closure-malformed-projection-input-issue-102800 do-not-ignore-lifetime-bounds-in-copy do-not-ignore-lifetime-bounds-in-copy-proj enum-drop-access issue-21232-partial-init-and-use issue-27282-mutate-before-diverging-arm-1 issue-27282-mutate-before-diverging-arm-2 issue-27282-mutate-before-diverging-arm-3 issue-31567 issue-45696-scribble-on-boxed-borrow issue-46036 issue-50716 issue-52113 issue-54302-cases issue-54382-use-span-of-tail-of-block issue-54779-anon-static-lifetime issue-55401 issue-55511 issue-57265-return-type-wf-check issue-57843 issue-95272 issue-98589-closures-relate-named-regions issue-98693 local-outlives-static-via-hrtb match-cfg-fake-edges2 match-guards-partially-borrow maybe-initialized-drop-implicit-fragment-drop maybe-initialized-drop-with-fragment maybe-initialized-drop-with-uninitialized-fragments mir_check_cast_reify mir_check_cast_unsafe_fn return-ref-mut-issue-46557 snocat-regression type-check-pointer-comparisons type-test-universe
@@ -141,7 +144,7 @@ where-clauses: where-for-self-2
 [later lifetimes] types that differ only in their lifetimes: higher-ranked fns, outlives, captures; branch lifetimes2
 associated-consts: associated-const-impl-wrong-lifetime
 associated-type-bounds: dedup-normalized-2-higher-ranked#current
-associated-types: associated-types-project-from-hrtb-in-trait-method higher-ranked-projection#bad hr-associated-type-bound-2 issue-62200 mismatched-types-in-trait-impl-65230
+associated-types: associated-types-project-from-hrtb-in-trait-method higher-ranked-projection#bad issue-62200 mismatched-types-in-trait-impl-65230
 async-await/multiple-lifetimes: ret-impl-trait-one
 borrowck/alias-liveness: rpit-hide-lifetime-for-swap#edition2015
 closures: closure-to-fn-pointer-lifetime-error
@@ -211,7 +214,7 @@ rfcs/type-alias-impl-trait: higher-ranked-regions-gat
 specialization/min_specialization: impl-on-opaque
 traits/next-solver/normalize: typing_env_transition_for_const_pat#old
 traits/next-solver/opaques: no-define-in-wf-check#current
-type-alias-impl-trait: bounds-are-checked bounds-are-checked3 closure_wf_outlives constrain_in_projection#current constrain_inputs_unsound defined-by-user-annotation defined-in-closure-external-lifetime#current different_args_considered_equal2 different_defining_uses_never_type-3 different_lifetimes_defining_uses drop-analysis-on-unconstrained-tait drop-shim-relates-opaque-issue-114375 generic-not-strictly-equal#basic generic-not-strictly-equal#member_constraints higher_kinded_params3 in-where-clause infinite-cycle-involving-free-alias issue-104817#specialized lifetime_mismatch#current match-upvar-discriminant-of-opaque method_resolution_trait_method_from_opaque#current missing_lifetime_bound multiple-def-uses-in-one-fn-lifetimes#current nested-in-anon-const nested-tait-inference#current param_mismatch4#current recursive-fn-tait recursive-tait-conflicting-defn recursive-tait-conflicting-defn-2 reveal_local#current self-referential self-referential-2#current self-referential-3 self-referential-4 taint-polymorphization-ice#current unconstrained-impl-param wf-check-fn-def
+type-alias-impl-trait: bounds-are-checked bounds-are-checked3 closure_wf_outlives constrain_in_projection#current constrain_inputs_unsound defined-by-user-annotation defined-in-closure-external-lifetime#current different_args_considered_equal2 different_defining_uses_never_type-3 different_lifetimes_defining_uses drop-analysis-on-unconstrained-tait drop-shim-relates-opaque-issue-114375 generic-not-strictly-equal#basic generic-not-strictly-equal#member_constraints higher_kinded_params3 in-where-clause infinite-cycle-involving-free-alias issue-104817#specialized lifetime_mismatch#current match-upvar-discriminant-of-opaque method_resolution_trait_method_from_opaque#current missing_lifetime_bound multiple-def-uses-in-one-fn-lifetimes#current nested-in-anon-const nested-tait-inference#current param_mismatch4#current recursive-tait-conflicting-defn recursive-tait-conflicting-defn-2 reveal_local#current self-referential self-referential-2#current self-referential-3 self-referential-4 taint-polymorphization-ice#current unconstrained-impl-param wf-check-fn-def
 
 [later lint-far] a large lint that is off by default
 drop: lint-tail-expr-drop-order lint-tail-expr-drop-order-borrowck tail_expr_drop_order-on-coroutine-unwind
@@ -277,7 +280,7 @@ wf: wf-trait-associated-type-region
 [later rejected-otherwise] rejected as well, but the error is told of another place or in other words, or rustc tells it only when it makes code; comes with rustc's exact messages (docs/ROADMAP.md)
 allocator: two-allocators3
 asm: normalize-offsets-for-crlf
-associated-types: associated-types-unsized hr-associated-type-bound-object issue-20005 issue-38821 issue-54108#current remove-invalid-type-bound-suggest-issue-127555
+associated-types: associated-types-unsized hr-associated-type-bound-object issue-20005 issue-38821 issue-54108#current
 async-await: issue-86507
 async-await/async-closures: kind-due-to-rpit
 cfg: cfg_false_no_std-2
@@ -294,12 +297,11 @@ coroutine: stalled-coroutine-obligations
 diagnostic_namespace/do_not_recommend: proc-macro-span#current
 editions: edition-imports-2015
 env-macro: error-recovery-issue-55897
-errors: remap-path-prefix-diagnostics#not-diag-in-deps remap-path-prefix-diagnostics#with-diag-in-deps
 generic-associated-types: unknown-lifetime-ice-119827
 impl-trait: cross-return-site-inference failed-to-resolve-instance-ice-105488#old failed-to-resolve-instance-ice-123145
 impl-trait/auto-trait-leakage: auto-trait-leak
 impl-trait/method: broken-deref-chain#current
-imports: issue-55457 issue-59764 point_macro_input
+imports: issue-55457 issue-59764
 include-macros: shebang-in-expr-ctxt
 inference: issue-86094-suggest-add-return-to-coerce-ret-ty question-mark-type-inference-in-chain
 lifetimes: issue-17728
@@ -323,7 +325,6 @@ rust-2018: dyn-trait-compatibility
 rust-2018/uniform-paths: cross-crate reexport-builtin-attr
 simd: simd-lane-limit-err simd-lane-limit-err-npow2
 structs: multi-line-fru-suggestion
-suggestions: issue-97760
 traits: mutual-recursion-issue-75860 subtype-recursion-limit trivial-unsized-projection-in-coherence
 traits/error-reporting: cow-slice-missing-clone-issue-141241#current
 traits/next-solver/cycles: wf-cyclic-projection-bound-hang-151723#current
@@ -339,7 +340,6 @@ unsized-locals: unsized-exprs3
 [later layout-of-messages] how rustc lays out its messages: labels, colours, widths, JSON; comes with rustc's exact messages
 argument-suggestions: wrong-highlight-span-extra-arguments-147070
 associated-types: long-type-E0308#short-color long-type-E0308#shortest-color
-attributes/doc_examples: rustc_on_unimplemented_format
 codemap_tests: huge_multispan_highlight#ascii huge_multispan_highlight#unicode
 diagnostic-width: E0271#ascii E0271#unicode
 error-emitter: E0308-clarification highlighting multiline-multipart-suggestion multiline-removal-suggestion unicode-output
@@ -396,7 +396,7 @@ traits/next-solver/cycles: fixpoint-rerun-all-cycle-heads provisional-result-don
 traits/next-solver/cycles/coinduction: incompleteness-unstable-result#with
 traits/next-solver/diagnostics: ambiguous-fail overflowing-opaque-incorrectly-unconstrained
 traits/next-solver/normalization-shadowing: is-global-norm-concrete-alias-to-generic#next
-traits/next-solver/normalize: higher-ranked-param-env-normalization-155977 normalize-param-env-1 normalize-param-env-3 old-solver-caching-bug-151069#next two-projection-param-candidates-are-ambiguous typing_env_transition_for_const_pat#next
+traits/next-solver/normalize: higher-ranked-param-env-normalization-155977 normalize-param-env-1 normalize-param-env-3 two-projection-param-candidates-are-ambiguous typing_env_transition_for_const_pat#next
 traits/next-solver/opaques: different-bound-vars#next dont-ice-replacing-non-rigid-opaque implied-bounds-cyclic-reasoning#next implied-bounds-leak-hidden-ty#next implied-bounds-leak-hidden-ty-3#next implied-bounds-leak-hidden-ty-rpitit#next implied-bounds-opaque-hidden-in-closure-sig#next non-defining-use-hir-typeck recursive-hidden-type-canonicalization report-all-unexpected-hidden-errors
 traits/next-solver/overflow: dont-drop-obligations-on-overflow-2 global-cache recursive-self-normalization-2#next
 traits/normalize: pointee-normalize-equate#next
