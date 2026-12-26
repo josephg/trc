@@ -80,15 +80,6 @@ with open(os.environ["SLOW_CALLS"], "a") as f:
 sys.exit(code if code >= 0 else 128 - code)
 """
 
-# The sandbox does not pass on the processor time of what runs in it, so this measures inside: the last line has the seconds.
-TIMER = """\
-import os, subprocess, sys
-code = subprocess.run(sys.argv[1:]).returncode
-used = os.times()
-print(f"\\n{used.children_user + used.children_system:.4f}", file=sys.stderr)
-sys.exit(code if code >= 0 else 128 - code)
-"""
-
 Key = collections.namedtuple("Key", "package version crate kind features")
 
 
@@ -254,17 +245,20 @@ def show(args):
 
 
 def repeat(call, compiler, folder, flags=()):
-    """Calls `compiler` once more as `call` says, but for what it writes, which goes to `folder`: (exit code, seconds, what it said)."""
+    """Calls `compiler` once more as `call` says, but for what it writes, which goes to `folder`: (exit code, seconds,
+    millions of instructions, what it said). Beside other work a call may take twice the seconds; the instructions stay the same.
+    perf counts inside the sandbox, which does not pass on how long that took what runs in it."""
     arguments = list(call["arguments"])
     arguments[arguments.index("--out-dir") + 1] = folder
     environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, **call["environment"]}
     environment["DERUST_CACHE"] = cratetests.CACHE
     readable = [cratetests.CARGO_HOME, cratetests.CACHE, os.path.dirname(compiler), f"{SLOW}/source", f"{SLOW}/built"]
-    timer = ["/usr/bin/python3", "-I", "-c", TIMER]
-    command = cratetests.sandboxed([*timer, compiler, "-j", "1", *flags, *arguments], folder, readable)
+    counter = ["perf", "stat", "-x", ",", "-e", "task-clock,instructions:u", "-o", f"{folder}/counted"]
+    command = cratetests.sandboxed([*counter, compiler, "-j", "1", *flags, *arguments], folder, readable)
     done = subprocess.run(command, cwd=call["directory"], env=environment, capture_output=True, text=True, errors="replace", timeout=300)
-    said, _, seconds = done.stderr.rstrip().rpartition("\n")
-    return done.returncode, float(seconds), done.stdout + said
+    with open(f"{folder}/counted") as f:
+        milliseconds, instructions = (float(line.split(",")[0]) for line in f if "," in line)
+    return done.returncode, milliseconds / 1000, instructions / 1e6, done.stdout + done.stderr
 
 
 def again(args):
@@ -274,8 +268,8 @@ def again(args):
     for key, call in calls.items():
         if key.package not in args.names:
             continue
-        code, seconds, said = repeat(call, args.compiler, folder, args.flags.split())
-        print(f"{seconds:8.2f} s, was {call['seconds']:.2f}, exit {code}  {' '.join(key)[:120]}", flush=True)
+        code, seconds, instructions, said = repeat(call, args.compiler, folder, args.flags.split())
+        print(f"{seconds:8.2f} s, was {call['seconds']:.2f}, {instructions:.0f} M instructions, exit {code}  {' '.join(key)[:120]}", flush=True)
         if args.flags or code:
             print(said[-4000:])
 
