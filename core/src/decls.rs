@@ -421,10 +421,12 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         let a = fx.nz(a);
         fx.own_where(it, a, tk);
     }
-    for (b0, nb, tk) in std::mem::take(&mut *g.no_fns.lock().unwrap()) {
+    for (b0, nb, ty, tk) in std::mem::take(&mut *g.no_fns.lock().unwrap()) {
         if more {
             fx.enter_wf(b0, nb, None, tk);
             fx.wf_bounds(b0, nb, tk);
+            let ty = fx.nz(ty);
+            fx.wf(ty, tk);
         }
     }
     for i in g.base.fns as usize..g.fns.len() {
