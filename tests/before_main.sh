@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/before_main.sh COMPILER : what std does before `main`, as rustc's: a stack that overflows says so and aborts, any other bad address is the plain
 # signal, and files 0 to 2 are open, so that no file of the program's own gets what it prints.
-set -u; CC=$1; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; bad=0; ulimit -t 20 -c 0; ulimit -s 8192
+set -u; CC=$1; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; bad=0; ulimit -t 20; ulimit -s 8192
 made() { "$CC" $o --edition 2021 -A warnings "$T/p.rs" -o "$T/p" || { echo "FAIL $1 $o: not compiled"; bad=1; }; }
 # ended CODE NAME LINES : the exit code, and how many of its lines on stderr are those of an overflow
 ended() {

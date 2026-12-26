@@ -22,28 +22,38 @@ macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel
   pub mod s { use super::S_; $(pub const $n: u32 = S_::$n as u32;)* pub const $cnt: u32 = S_::N_ as u32; }
   pub static PRE: &[&str] = &[$($s),*]; } }
 syms! { NPRE:
-  AS "as" ASYNC "async" AWAIT "await" BREAK "break" CONTINUE "continue" CRATE "crate" DYN "dyn" ELSE "else" FALSE "false" FOR "for" IF "if"
-  IN "in" LET "let" LOOP "loop" MATCH "match" MOVE "move" MUT "mut" PUB "pub" REF "ref" RETURN "return" SELFTY "Self" SELF "self"
-  SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" ABSTRACT "abstract" OVERRIDE "override" PRIV "priv" TRY "try"
+  AS "as" ASYNC "async" AWAIT "await" BREAK "break" CONTINUE "continue" CRATE "crate" DYN "dyn"
+  ELSE "else" FALSE "false" FOR "for" IF "if"
+  IN "in" LET "let" LOOP "loop" MATCH "match" MOVE "move" MUT "mut" PUB "pub" REF "ref" RETURN "return"
+  SELFTY "Self" SELF "self"
+  SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" ABSTRACT "abstract"
+  OVERRIDE "override" PRIV "priv" TRY "try"
   TYPEOF "typeof" UNSIZED "unsized" VIRTUAL "virtual" YIELD "yield"
   UNDERSCORE "_" BECOME "become" BOX "box" DO "do" FINAL "final"
   // What items begin with; see `itemlike`. The last one is no keyword.
-  CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type" USE "use" MACRO "macro"
+  CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct"
+  TRAIT "trait" TYPE "type" USE "use" MACRO "macro"
   UNION "union"
-  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64" F16 "f16" F128 "f128"
+  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8"
+  U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64" F16 "f16" F128 "f128"
   MAIN "main" LEN "len" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
-  SIZED "Sized" FCLONE "clone" DERIVE "derive" DERIVE_CONST "derive_const" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
+  SIZED "Sized" FCLONE "clone" DERIVE "derive" DERIVE_CONST "derive_const" CLONE "Clone" COPY "Copy"
+  ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
   COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc" BUILTIN "builtin"
   FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop"
   MACRO_RULES "macro_rules" MACRO_USE "macro_use" MACRO_EXPORT "macro_export"
   // Kinds of macro fragments, in the order of `mac::fr`
-  FR_BLOCK "block" FR_EXPR "expr" FR_EXPR21 "expr_2021" FR_IDENT "ident" FR_ITEM "item" FR_LIFETIME "lifetime" FR_LITERAL "literal" FR_META "meta"
+  FR_BLOCK "block" FR_EXPR "expr" FR_EXPR21 "expr_2021" FR_IDENT "ident" FR_ITEM "item"
+  FR_LIFETIME "lifetime" FR_LITERAL "literal" FR_META "meta"
   FR_PAT "pat" FR_PATP "pat_param" FR_PATH "path" FR_STMT "stmt" FR_TT "tt" FR_TY "ty" FR_VIS "vis"
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
-  STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
-  INCLUDE "include" INCLUDE_STR "include_str" INCLUDE_BYTES "include_bytes" ENV "env" OPTION_ENV "option_env" CONCAT_BYTES "concat_bytes"
-  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" GEN "gen" COROUTINE "coroutine" ITEM "Item" }
+  STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path"
+  CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
+  INCLUDE "include" INCLUDE_STR "include_str" INCLUDE_BYTES "include_bytes" ENV "env"
+  OPTION_ENV "option_env" CONCAT_BYTES "concat_bytes"
+  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc"
+  POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" GEN "gen" COROUTINE "coroutine" ITEM "Item" }
 /// `union`, which only the name after it makes the begin of an item.
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
 /// `gen`, a keyword of 2024 that nothing else needs: see `G::gen_at`.

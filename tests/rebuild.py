@@ -320,7 +320,8 @@ def joined(state):
 
 
 def order(compiler, place):
-    """After an edit in a library of the workspace only that one may be joined again, not the crates of others that it does not need. What is wrong, or None."""
+    """After the second edit in a library of the workspace only that one may be joined again, not the crates of others that it does not need: from the first
+    one on they lie below it. What is wrong, or None."""
     root, rng = place / "ws", random.Random(0)
     far = [f"far{i}" for i in range(8)]
     make_vendor(root, {n: [] for n in far})
@@ -330,16 +331,38 @@ def order(compiler, place):
     write_workspace(root, ["near", "app"])
     builder = Builder(compiler, Tree(root, rng), place, rng)
     first = builder.cargo("build")
-    before = joined(builder.state)
     path = root / "near/src/part.rs"
     path.write_text(body(rng, path.read_text()))
+    builder.cargo("build")
+    before = joined(builder.state)
+    path.write_text(new_function(rng, path.read_text()))
     second = builder.cargo("build")
     if not (first[0] and second[0]):
         return "the workspace for the order does not compile\n" + "\n".join(first[1] | second[1])[:2000]
     again = [p.name for p, t in joined(builder.state).items() if before.get(p) != t]
     if not before or len(again) > 1:
-        return f"after an edit in one library {len(again)} crates are joined again, and {len(before)} were at first"
+        return f"after the second edit in one library {len(again)} crates are joined again, and {len(before)} were before"
     return None
+
+
+def order_behind(compiler, place):
+    """The same where one of others is joined first, which always fits, then the edited one, then more: they come in the order of their names, on `a1`, which has the longest row."""
+    root, rng = place / "ws", random.Random(0)
+    far = ["a0", "a1", "a2"] + [f"z{i}" for i in range(6)]
+    make_vendor(root, {n: [("a0", '"1.0.0"')] if n == "a1" else [] for n in far})
+    library(root / "low", "low", [])
+    library(root / "high", "high", [(n, '"1.0.0"') for n in far] + [("low", '{ path = "../low" }')])
+    write_workspace(root, ["low", "high"])
+    builder = Builder(compiler, Tree(root, rng), place, rng)
+    path = root / "low/src/part.rs"
+    for change in [None, body, new_function]:
+        before = joined(builder.state)
+        if change:
+            path.write_text(change(rng, path.read_text()))
+        if not builder.cargo("build")[0]:
+            return "the second workspace for the order does not compile"
+    again = [p.name for p, t in joined(builder.state).items() if before.get(p) != t]
+    return f"one of others first: {len(again)} crates are joined again after the second edit" if len(again) > 1 else None
 
 
 def run_tree(options, seed, place):
@@ -390,11 +413,12 @@ def main():
     bad = errors = 0
     trees = 1 if options.tree else options.trees
     if not options.tree:
-        place = pathlib.Path(tempfile.mkdtemp(prefix="rebuild-")).resolve()
-        wrong = order(os.path.abspath(options.compiler), place)
-        shutil.rmtree(place)
-        if wrong:
-            sys.exit(f"BAD rebuild: {wrong}")
+        for test in [order, order_behind]:
+            place = pathlib.Path(tempfile.mkdtemp(prefix="rebuild-")).resolve()
+            wrong = test(os.path.abspath(options.compiler), place)
+            shutil.rmtree(place)
+            if wrong:
+                sys.exit(f"BAD rebuild: {wrong}")
     for seed in range(options.seed, options.seed + trees):
         place = pathlib.Path(tempfile.mkdtemp(prefix="rebuild-")).resolve()
         b, e = run_tree(options, seed, place)

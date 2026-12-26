@@ -1,6 +1,19 @@
-# What each landing cost in compile time
+# What each landing costs in compile time
 
-Kept by `tools/creep.sh --note "WHAT LANDED"`: milliseconds on simbox (minimum, PGO build with the recipe of that day), in brackets the difference to fdc9bf8, the last commit before the language features of December 2026, built and timed the same way. The programs use none of what came since, so all of it is creep. Instructions are those at `-j 1`.
+`tools/creep.py --note "WHAT LANDED"` adds a row: milliseconds (`ms`, the least of some runs) and millions of instructions (`M`) of the compiler as it is shipped, with the borrow checker on. The numbers are absolute. Compare a row with others of the same machine; if the recipe of the builds (tools/pgo.sh) or the version of Rust has changed in between, a step can come from that.
+
+`empty` is an empty `main`, `r100` and `r1m` are generated, with 100 and 1000 thousand lines, and `n100` uses the library a lot. `tokio`, `serde_core` and `syn` are one call of the compiler for that crate, with one thread. `ripgrep` and `just` are a whole `cargo build` from nothing, with all crates that they need, cargo itself and build scripts. A step of a few per cent in milliseconds can be the layout of the code alone; go by the instructions.
+
+| Date | Commit | Landed | empty -j1 ms | empty -j8 ms | empty M | r100 -j1 ms | r100 -j8 ms | r100 M | r1m -j1 ms | r1m -j8 ms | r1m M | n100 -j1 ms | n100 -j8 ms | n100 M | tokio M | serde_core M | syn@3.0.10 M | ripgrep ms | ripgrep M | just ms | just M |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-26 | afe62a4d (simbox) | batch 92, the first with this table | 1.72 | 2.21 | 2.60 | 84.60 | 19.87 | 552 | 882 | 172 | 5628 | 350 | 71.58 | 1840 | 1596 | 883 | 705 | 843 | 10927 | 2385 | 36948 |
+| 2026-12-26 | fb143728 (simbox) | batch 94 | 1.78 | 2.43 | 2.62 | 87.77 | 21.90 | 576 | 914 | 196 | 5869 | 355 | 73.81 | 1866 | 1585 | 884 | 705 | 841 | 10944 | 2382 | 37054 |
+
+## History, until batch 91
+
+These rows were kept by tools/creep.sh, which is gone. They compare with a commit from before most features of the language.
+
+Milliseconds on simbox (minimum, PGO build with the recipe of that day), in brackets the difference to fdc9bf8, the last commit before the language features of December 2026, built and timed the same way. The programs use none of what came since, so all of it is creep. Instructions are those at `-j 1`.
 
 **The columns `-j8` up to 98645b55 (25 December) are not to be trusted to better than about 8 %, in either direction.** They were measured without a pause between the runs, so the clock of the processor was at 4.0 or at 4.5 GHz by chance (docs/EXPERIMENTS.md, "The clock"). One row measured again with the pause, 9d36fec2 against fdc9bf8, both with our own library, minimum (median) of 15: r100 -9.7 % (-10.9), k100 -3.9 % (-6.5), m1 +1.5 % (+0.6), r1m +3.9 % (+1.6);
 the row says -4.5, -2.1, +1.9 and +4.1. So what the column says on the whole holds: at `-j8` the features cost these programs little or nothing. Steps of a few per cent from row to row mean nothing. The rows with the real library: 98645b55 is at r100 +14.9 %, k100 +27.4 %, m1 +12.8 %, r1m +15.9 % (its row: +10.5, +18.8, +12.0, +17.9).
@@ -75,3 +88,5 @@ c4f961ff took back about half of what the evening of 23 December cost in instruc
 | 2026-12-26 | 35e5fa40 (simbox) | batch 89 | 1.71 (+200.0%) | 2.26 (+123.8%) | +358.9% | 89.72 (+131.8%) | 21.44 (+59.5%) | +107.0% | 68.39 (+135.3%) | 16.07 (+72.6%) | +104.7% | 935.16 (+126.0%) | 187.94 (+67.8%) | +105.9% | 659.25 (+124.4%) | 125.66 (+67.0%) | +102.1% |
 | 2026-12-26 | 0c2ea823 (simbox) | batch 90 | 1.74 (+210.7%) | 2.14 (+127.7%) | +352.3% | 84.28 (+119.3%) | 19.71 (+43.9%) | +87.8% | 64.32 (+119.6%) | 14.81 (+58.6%) | +87.6% | 880.11 (+114.3%) | 169.03 (+52.6%) | +87.1% | 627.91 (+113.4%) | 113.43 (+52.0%) | +85.8% |
 | 2026-12-26 | a848f556 (simbox) | batch 91 | 1.82 (+256.9%) | 2.24 (+135.8%) | +359.1% | 83.62 (+116.6%) | 19.61 (+46.0%) | +87.9% | 64.52 (+120.9%) | 14.67 (+54.7%) | +87.7% | 876.15 (+113.3%) | 167.74 (+50.7%) | +87.2% | 625.84 (+112.8%) | 113.73 (+52.4%) | +85.8% |
+| 2026-12-26 | e6ee5a12 (simbox) | batch 92 | 1.78 (+212.3%) | 2.12 (+146.5%) | +355.0% | 84.27 (+119.1%) | 19.72 (+45.5%) | +88.5% | 64.18 (+118.7%) | 14.90 (+57.3%) | +88.0% | 878.70 (+114.1%) | 169.48 (+53.0%) | +87.9% | 627.11 (+112.5%) | 113.75 (+52.8%) | +86.2% |
+| 2026-12-26 | d64b0bac (simbox) | batch 93 | 1.75 (+201.7%) | 2.16 (+120.4%) | +357.3% | 84.58 (+119.2%) | 19.79 (+45.5%) | +88.5% | 64.70 (+121.3%) | 14.66 (+57.0%) | +88.0% | 880.73 (+113.3%) | 169.66 (+49.4%) | +87.9% | 627.47 (+113.6%) | 114.31 (+54.7%) | +86.2% |

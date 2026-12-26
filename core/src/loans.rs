@@ -554,7 +554,7 @@ impl Maker<'_, '_> {
                 if e.k == K::ClosureEnd { k.named.append(&mut k.caught); }
                 let mut one = to.map_or(NONE, |n| self.root(n));
                 if let Some(to) = to { k.ways.push((one, self.outer(to))); }
-                let f = if e.k == K::Call { self.fx.tl.calls[e.node as usize].f } else { NONE };
+                let (f, said) = if e.k == K::Call { let c = &self.fx.tl.calls[e.node as usize]; (c.f, c.said != 0) } else { (NONE, false) };
                 let mut forever = None;
                 for i in 0..k.named.len() {
                     let n = k.named[i];
@@ -565,7 +565,7 @@ impl Maker<'_, '_> {
                     if one == NONE { one = r; }
                     if e.k == K::ClosureEnd || !self.apart_in(f, i as u32) { k.ways.push((self.outer(n), one)); }
                     if to.is_some() && self.one_way(n) { k.ways.push((r, one)); } else { k.both(one, r); }
-                    if e.k == K::Call && *forever.get_or_insert_with(|| f == NONE || self.asks_ever(f)) { k.out.extend([r, self.outer(n)]); }
+                    if e.k == K::Call && *forever.get_or_insert_with(|| f == NONE || said || self.asks_ever(f)) { k.out.extend([r, self.outer(n)]); }
                 }
             }
             K::Set => {}

@@ -185,6 +185,14 @@ impl Fx<'_> {
         self.p = p;
         r
     }
+    /// Does the value of the operand that begins at `q`, of type `ty` and without lifetimes, end with its statement when a method borrows it? A constant does not.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn ends_soon(&mut self, q: u32, ty: Ty, m: bool) -> bool {
+        let t = self.sh(ty);
+        if self.cmode || t == t::NEVER || mods(t) != 0 || self.is_var(t) && !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar) || self.life_slots(t) != 0 { return false; }
+        !self.lasting(q, m) && !self.unsure
+    }
     /// Is the operand that begins at `q` a constant that is promoted, and the method that is called at the cursor the first of it?
     #[cold]
     #[inline(never)]

@@ -988,7 +988,7 @@ impl Fx<'_> {
         if !self.dead { self.ret_(e); } else { let e = self.coerce(e, ret); let e = self.pre(e); self.note_moved(match e.v() { M(p, o) => E::new(e.ty(), L(p, o)), _ => e }); }
         self.far_ends();
         self.pop_scope(mark);
-        let ends = if self.tl_on { self.tl.put(trail::K::ClosureEnd, 0, self.p.max(1) - 1, NONE, NONE); self.tl.l.len() - 1 } else { NONE as usize };
+        let ends = if self.tl_on { { let at = self.last_token(); self.tl.put(trail::K::ClosureEnd, 0, at, NONE, NONE); } self.tl.l.len() - 1 } else { NONE as usize };
         (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own) = was;
         let id = g.new_clo(Clo { tok: g.srcpos(tk), konst: g.tok(tk) == kw(s::CONST), st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { self.coro.kind } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, up: NONE, asy: coro && self.coro.asy, nth: 0, lends: 0 });
         for p in &self.pclos[n0..] { let c = g.clos.at(p.id as usize); if c.up == NONE { c.up = id; } }

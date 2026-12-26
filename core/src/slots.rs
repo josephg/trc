@@ -45,7 +45,7 @@ const OUT: u8 = 2;
 pub type Marks = Vec<(u32, u32, u32)>;
 /// The state of the reader; `binders` is empty outside of such types.
 #[derive(Default)]
-pub struct Slots { pub binders: Vec<Binder>, /** `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of its lifetimes. */ near: Option<(u32, usize, u32)>, /** What lifetimes.rs reads. */ pub rec: Option<Box<Record>>, /** The alias that the path before the cursor names. */ pub alias: Option<usize> }
+pub struct Slots { /** Behind the last `+ 'a`. */ bound_at: u32, pub binders: Vec<Binder>, /** `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of its lifetimes. */ near: Option<(u32, usize, u32)>, /** What lifetimes.rs reads. */ pub rec: Option<Box<Record>>, /** The alias that the path before the cursor names. */ pub alias: Option<usize> }
 
 /// Goes over the slots of a type, to say which are bound. `up`: the same for what it is in; `base`: how many slots came before this argument.
 #[derive(Default)]
@@ -229,9 +229,11 @@ impl Fx<'_> {
         if let Some((_, k, i)) = near { self.mark_own(Some((k, i))); self.slo.binders.last_mut().unwrap().near = true; }
     }
     /// The object that is being read lives as long as this lifetime.
-    fn mark_own(&mut self, by: Option<(usize, u32)>) {
-        let d = self.slo.binders.len() - 1;
-        for k in self.slo.binders[d].first..d {
+    fn mark_own(&mut self, by: Option<(usize, u32)>) { self.mark_object(self.slo.binders.len() - 1, by) }
+    /// The same for one that begins at the cursor of binder `d - 1`.
+    fn mark_object(&mut self, d: usize, by: Option<(usize, u32)>) {
+        let first = self.slo.binders[d.min(self.slo.binders.len() - 1)].first;
+        for k in first..d {
             let at = self.slot_in(k, d);
             self.slo.binders[k].marks.retain(|m| (m.0, m.1) != at);
             if let Some((_, i)) = by.filter(|b| b.0 == k) { self.slo.binders[k].marks.push((at.0, at.1, i)); }
@@ -320,6 +322,7 @@ impl Fx<'_> {
         let name = self.g.tok(self.p - 1) >> 6;
         let r = self.bound_by(name);
         if self.slo.rec.is_some() { self.record_bound(r, name); }
+        self.slo.bound_at = self.p;
         self.mark_own(r);
         self.slo.binders.last_mut().unwrap().near = false;
     }
@@ -342,6 +345,9 @@ impl Fx<'_> {
         let n = self.life_slots(t);
         if self.slo.rec.is_some() { self.record_type(t, n, plain); }
         if !plain { for (b, n) in self.slo.binders.iter_mut().zip(at.1) { b.marks.truncate(n); } }
+        self.slo.binders.last_mut().unwrap().off = at.0;
+        // What the trait asks of all its types comes before what is around the object: in `Fn(&dyn Any)` it lives for ever.
+        if let Some(tr) = self.object_of(t) { if self.slo.bound_at != self.p && self.trait_lives(tr, 0) != 0 { self.mark_object(self.slo.binders.len(), None); } }
         self.slo.binders.last_mut().unwrap().off = at.0 + n;
     }
     /// The mark of a pointer to fn `f`, where the text does not give a type for it: the lifetimes of its signature that its own `<..>` has, or that are left out.

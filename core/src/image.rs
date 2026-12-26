@@ -225,9 +225,12 @@ fn no_holes(g: &G) {
     } })* } }
     rows! {
         Module { block veiled bare name tok parent globs open }
-        Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh b0 nb forever drop vis }
+        Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants
+        nvariants gt lt np f0 nf wh b0 nb forever drop vis }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives vis feat }
+        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self
+        sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives
+        vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
         Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }

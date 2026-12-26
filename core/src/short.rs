@@ -151,7 +151,7 @@ impl Maker<'_, '_> {
         match e.k {
             K::Call => {
                 let c = self.fx.tl.calls[e.node as usize];
-                if c.to != NONE && self.holds(c.to) { return false; }
+                if c.said != 0 || c.to != NONE && self.holds(c.to) { return false; }
                 // Without a result there are only the arguments: what gets from one into another.
                 let (mut some, mut open) = (0, false);
                 for i in c.args.0..c.args.1 {

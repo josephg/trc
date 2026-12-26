@@ -124,6 +124,7 @@ pub fn mode(g: &G, q: u32, kind: u32, open: u32) -> u32 {
     let called = kind == fr::TY && matches!(x.kind_behind(), k::LP | k::LC);
     if x.before <= open && !called { return 0; }
     if why(g, q, kind).is_some() && !in_attribute(g, q, open) { return UNFIT; }
+    if kind == fr::TY && x.after(s::AS) && g.tok(x.behind) == k::GT && g.tok(x.behind + 1) == k::PATH { return TRAITPOS; }
     let pattern = x.after(s::LET) || x.kind_behind() == k::FATARROW || x.after(s::FOR) && x.is(x.behind, s::IN);
     if pattern && matches!(kind, fr::EXPR | fr::EXPR21 | fr::PATH) { NAMED } else { 0 }
 }

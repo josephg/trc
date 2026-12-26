@@ -330,11 +330,20 @@ impl Maker<'_, '_> {
         }
         false
     }
+    /// Can values of type `t` hold a borrow of this body that is not among the lifetimes of the type? A closure can, and an `impl Trait`, but no type parameter.
+    fn holds_more(&self, s: &Lives, t: Ty) -> bool {
+        let mut l = vec![];
+        self.closures_in(s, t, &mut l);
+        !l.is_empty() || self.has_opaque(t)
+    }
+    fn has_opaque(&self, t: Ty) -> bool {
+        matches!(self.g.tys[(t & BASE) as usize], Tk::Proj(it, _) if self.g.opaque(it)) || self.g.opened(t).parts.into_iter().any(|t| self.has_opaque(t))
+    }
     /// The value at `n`, behind a pointer, is copied, or that copy is used: only the lifetimes in it matter from then on, not that of the pointer.
     /// They have a variable of their own for it. False if that is not possible.
     fn copied(&mut self, s: &Lives, w: &mut Writer, log: &mut Log, n: u32, at: u32, new: bool) -> bool {
         let t = self.ty(n);
-        if t == NONE || self.nodes[n as usize].way & OPENS != 0 || self.moves(n) { return false; }
+        if t == NONE || self.nodes[n as usize].way & OPENS != 0 && self.holds_more(s, t) || self.moves(n) { return false; }
         let Some(Some(x)) = &s.of[n as usize] else { return true };
         let mine = |r: &&u32| log.regions.get(**r as usize).is_some_and(|r| r.flags & UNIVERSAL as u32 == 0);
         let regions: Vec<u32> = x.l.iter().filter(mine).copied().collect();
@@ -369,6 +378,16 @@ impl Maker<'_, '_> {
         if new && w.drop[root as usize] != NONE { log.mention(w.drop[root as usize], at, true); }
         if let Some(v) = w.clos.get(root as usize).filter(|v| **v != NONE) { log.mention(*v, at, new); }
     }
+    /// Adds the closures that those in `l` give back: until they do, what these borrow is in them.
+    fn closures_given(&self, s: &Lives, l: &mut Vec<std::rc::Rc<Inner>>) {
+        let mut i = 0;
+        while let Some(ret) = l.get(i).map(|c| c.ret) {
+            let (mut more, ty) = (vec![], if ret == NONE { NONE } else { self.ty(ret) });
+            if ty != NONE { self.closures_in(s, ty, &mut more); }
+            l.extend(more);
+            i += 1;
+        }
+    }
     /// The first time that a variable is named. `at`: where it comes into being, or 0.
     fn variable(&mut self, s: &Lives, gr: &Graph, w: &mut Writer, log: &mut Log, root: u32, at: u32) {
         w.var[root as usize] = NONE - 1;
@@ -379,6 +398,7 @@ impl Maker<'_, '_> {
             let uses = dropped && self.fx.drop_reaches_captured(ty);
             let mut l = vec![];
             self.closures_in(s, ty, &mut l);
+            self.closures_given(s, &mut l);
             // A closure is used where one of the variables is that it is in; each of these has one of its own for that here.
             let v = log.vars.len() as u32;
             if !l.is_empty() {
@@ -487,6 +507,7 @@ impl Maker<'_, '_> {
             log.relate(e.long, e.short, at);
             if at == EVERYWHERE { log.always.push((e.long, e.short)); }
         }
+        for (_, r) in s.leaving.iter().filter(|x| x.0 == gr.id) { if let Some(r) = log.regions.get_mut(*r as usize) { r.flags = (UNIVERSAL | FORWARD) as u32; } }
     }
 
     // ------------------------------------------------------------ messages

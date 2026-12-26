@@ -61,7 +61,6 @@ def change(text, rng):
 
 def limit():
     resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 def run(command, seconds=60):

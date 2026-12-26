@@ -50,6 +50,8 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
         }
     }
 }
+/// Evaluates the constants that stand in a body without parameters which gets no code: they are errors all the same, unlike those of the fns that it calls.
+pub fn values(g: &G, b: &Ir) { for i in b.insts { if matches!(i.op, op::ACONST | op::ACADDR) { crate::ceval::inst(g, i.a, res(g, b.ltres, i.b)); } } }
 /// Notes what the branches of a body mention that are never taken.
 #[cold]
 pub fn note(g: &G, b: &Ir) { let mut l = vec![]; items(g, b, true, &mut l); g.said.lock().unwrap().extend(l); }

@@ -1,5 +1,5 @@
 //! What the writers of all file formats share: which code and data get into the program, and in which order.
-use crate::{attr::OWN, cg::*, glob::*, util::*};
+use crate::{attr::OWN, cg::*, glob::*, uncalled::UNMADE, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
@@ -195,7 +195,7 @@ fn visit<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: 
                     if b == LATE { todo.push(RINST | from); continue; }
                     let b = &o.all[b as usize];
                     // Up to the next one.
-                    (b, from, (x + 1..b.f1).find(|&f| { let f = &g.fns[f as usize]; f.body != 0 && f.np == 0 } && fnpos[f as usize].0 != LATE).map_or(u32::MAX, |f| fnpos[f as usize].1))
+                    (b, from, (x + 1..b.f1).find(|&f| { let x = &g.fns[f as usize]; x.body != 0 && x.np == 0 && fnpos[f as usize].0 != LATE }).map_or(u32::MAX, |f| fnpos[f as usize].1))
                 };
                 let l = &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize];
                 let l = &l[l.partition_point(|r| r.at < from)..];
@@ -233,7 +233,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     lates.sort_unstable();
     // Those of other crates only when a static library asks for them.
     let mut far = if *g.has_static { g.far_exports() } else { vec![] };
-    for f in lates { if !far.contains(&f) { w.add(RINST | fnpos[f as usize].1); } }
+    for f in lates { if fnpos[f as usize].1 != UNMADE && !far.contains(&f) { w.add(RINST | fnpos[f as usize].1); } }
     // Code that the values of constants point to.
     for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
     for s in sections(g) { for c in s.members { reach(g, g.consts[c as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } w.found(); }
@@ -314,7 +314,7 @@ impl Walk<'_> {
     /// Most are known by now, or are ordinary fns of the program.
     #[inline]
     fn add(&mut self, t: u32) {
-        if t & RINST != 0 { if self.o.ipos[(t & (RINST - 1)) as usize] != u32::MAX { return; } } else if t & (RINST - 1) >= self.g.base.fns { return self.o.ext.note(self.g, t & (RINST - 1)); }
+        if t & RINST != 0 { if self.o.ipos[(t & (RINST - 1)) as usize] != u32::MAX { return; } } else if t & (RINST - 1) >= self.g.base.fns { { let t = t & (RINST - 1); if (t as usize) < self.fnpos.len() && self.fnpos[t as usize] == (LATE, UNMADE) { self.unmade(t); } return self.o.ext.note(self.g, t); } }
         self.add1(t);
     }
     #[inline(never)]
@@ -334,6 +334,14 @@ impl Walk<'_> {
             let t = if t < g.base.fns && f.body == 0 && f.import & OWN != 0 { f.import & !OWN } else { t };
             if t < g.base.fns && g.fns[t as usize].body != 0 { self.far(t) } else { self.o.ext.note(g, t); }
         }
+    }
+    /// Fn `t` of the program, which `uncalled::find` took for one that nobody calls.
+    #[cold]
+    fn unmade(&mut self, t: u32) {
+        let i = self.g.instance(t, t::UNIT, 0);
+        self.fnpos.set(t as usize, (LATE, i));
+        self.g.lates.lock().unwrap().push(t);
+        self.miss.push(i);
     }
     /// Fn `t` of an image, which code there names as itself: when that was made it was only declared.
     #[cold]
@@ -547,7 +555,9 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let mut oaddr = vec![0u64; g.objs.len()];
     let ob = |i: usize| g.ob(i);
     let cstart = at;
-    for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
+    // Code that only fns nobody calls take the address of is not there.
+    let there = |t: u32| if t & RINST == 0 { fnpos[t as usize] != (LATE, UNMADE) } else { ipos[(t & (RINST - 1)) as usize] != u32::MAX };
+    for x in fnobjs.iter() { if there(x.1) { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
     let same = twins(g, (first..lit).chain(lits.iter().copied()));
     for x in &same { oaddr[x.0] = 1; }
     // Those have their place at the start of the data.

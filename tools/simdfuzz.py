@@ -11,7 +11,7 @@ if not a.tmp: atexit.register(shutil.rmtree, tmp)
 wasm = bool(a.t and 'wasm' in a.t); which = ['-w'] if wasm else ['-x'] if platform.machine() in ('x86_64', 'AMD64') else []
 real = ['--std', 'real']
 subprocess.run([sys.executable, T + '/neontest.py', *which, '--seed', str(a.s), d, str(a.n)], check=True, stdout=subprocess.DEVNULL)
-def run(cmd): return subprocess.run(['bash', '-c', 'ulimit -t 60 -c 0; exec "$@"', 'x'] + cmd, capture_output=True, text=True, errors='replace', env=dict(os.environ, RUSTC_BOOTSTRAP='1'))
+def run(cmd): return subprocess.run(['bash', '-c', 'ulimit -t 60; exec "$@"', 'x'] + cmd, capture_output=True, text=True, errors='replace', env=dict(os.environ, RUSTC_BOOTSTRAP='1'))
 tg = ['--target', a.t] if a.t else []
 for c, o in ((['rustc', '-A', 'warnings', '-C', 'panic=abort'], '.r'), ([a.cc] + real, '.d')):
     p = run(c + tg + ['--edition', '2021', f + '.rs', '-o', f + o])

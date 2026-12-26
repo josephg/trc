@@ -105,7 +105,10 @@ impl Maker<'_, '_> {
                 }
                 K::Call => {
                     quiet = quiet && self.asks_not(e, generic);
-                    if read { k.short.events.push(i); }
+                    // What the text says of its lifetimes is so all the time, as in `Told`.
+                    let said = self.fx.tl.calls[e.node as usize].said != 0;
+                    on |= said;
+                    if read || said { k.short.events.push(i); }
                 }
                 // What a type says is so all the time.
                 K::Told => {

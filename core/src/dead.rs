@@ -520,12 +520,18 @@ impl Scan<'_> {
         let mut p = q;
         while g.tok(p) == kw(s::PUB) || g.tok(p) & 63 == k::LP && g.tok(p - 1) == kw(s::PUB) && matches!(g.tok(p + 1), x if x == kw(s::CRATE) || x == kw(s::SUPER) || x == kw(s::IN) || x == kw(s::SELF)) { p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1; }
         // `()`, `PhantomData` and `PhantomPinned` hold nothing.
-        let nothing = g.tok(p) & 63 == k::LP && g.tok(p + 1) & 63 == k::RP || (p..self.until(p, |t| t == k::COMMA || t == k::LT) + 1).any(|i| g.tok(i) & 63 == k::IDENT && matches!(g.name(g.tok(i) >> 6), "PhantomData" | "PhantomPinned"))
+        let of_tok = self.items[of as usize].tok;
+        let end = self.until(p, |t| t == k::COMMA);
+        let nothing = g.tok(p) & 63 == k::LP && g.tok(p + 1) & 63 == k::RP
+            || (p..self.until(p, |t| t == k::COMMA || t == k::LT) + 1).any(|i| matches!(g.name_at(i), Some("PhantomData" | "PhantomPinned")))
             // A parameter of the struct may stand for such a type.
             // What it is made of may have no size, too.
-            || !matches!(g.tok(p) & 63, k::AND | k::STAR) && !matches!(g.name_at(p), Some("Vec" | "Box")) && (p..self.until(p, |t| t == k::COMMA)).any(|q| self.is_parameter(q, self.items[of as usize].tok, from))
+            || !matches!(g.tok(p) & 63, k::AND | k::STAR) && !matches!(g.name_at(p), Some("Vec" | "Box")) && (p..end).any(|q| self.is_parameter(q, of_tok, from))
             // Of a pointer to one without a size the layout is open, and rustc says nothing.
-            || (self.items[of as usize].tok..from).any(|i| g.tok(i) == k::COLON && g.tok(i + 1) == crate::lex::odd::QUEST && (p..self.until(p, |t| t == k::COMMA)).any(|q| g.tok(q) == g.tok(i - 1)));
+            || (of_tok..from).any(|i| {
+                let relaxed = g.tok(i) == k::COLON && g.tok(i + 1) == crate::lex::odd::QUEST;
+                relaxed && (p..end).any(|q| g.tok(q) == g.tok(i - 1))
+            });
         let i = self.part(p, of, Kind::Place, n);
         self.items[i as usize].public |= p > q && g.tok(p - 1) == kw(s::PUB);
         if nothing { self.places.insert((self.items[of as usize].name, n)); }
