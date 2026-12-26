@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--closures] [--macros] [--parts] [--unwind] [--coroutines] [--edition E] [--target T]
+"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--closures] [--macros] [--parts] [--wide] [--unwind] [--coroutines] [--edition E] [--target T]
 Random async fns and blocks: `.await` within operands, places and aggregates that are half done, in loops, conditions and patterns, borrows
 across it. Each program polls its future 0, 1, 2 .. times and drops it then, until it is ready. With --drops values say when they are dropped, with --closures there are
 `async` closures, called by reference and by value, that borrow, copy or use up what is around them. With --parts there are
 closures, `async` closures and blocks, with and without `move`, in each other, boxed and given away, that use only parts of a variable.
+With --wide there are slices, `&dyn`, fn pointers and Options of them, which take two registers.
 With --coroutines each future is a `#[coroutine]` closure that is given a value with a `drop` whenever it goes on, and yields one.
 All are accepted by rustc, whose output is compared with that of COMPILER."""
 import argparse, os, random, re, sys
@@ -59,7 +60,22 @@ fn main() { let mut k = 0; loop {
 PRIM = ['i32', 'i32', 'i32', 'u8', 'u64', 'bool', 'u128', 'f64', 'f32']
 COPY = PRIM + ['&str', '[i32; 4]', '(u8, u64)', 'S', 'S', 'Option<i32>', 'Result<i32, u8>']
 FIELDS = {'S': [('a', 'i32'), ('b', 'u8'), ('c', 'u64'), ('d', '[i32; 4]'), ('e', '(u8, u64)')], '(u8, u64)': [('0', 'u8'), ('1', 'u64')], '[i32; 4]': None}
-DROPS = CLOS = MACROS = PARTS = CORO = False
+DROPS = CLOS = MACROS = PARTS = CORO = WIDE = False
+# For --wide: values of two registers or words, most of them pointers with something beside them.
+WIDES = {
+    "Option<&str>": ['Some("abc")', 'Some("")', "None::<&str>"],
+    "&'static [i32]": ["(&[1, 2, 3][..])", "(&[][..])", "(&[4, 5, 6][at(k) & 1..])"],
+    "Option<&'static [i32]>": ["Some(&[7, 8][..])", "None::<&'static [i32]>"],
+    "&'static dyn V": ["(&77i32 as &'static dyn V)", "(&5u8 as &'static dyn V)"],
+    "Option<&'static dyn V>": ["Some(&(1u8, 9u64) as &'static dyn V)", "None::<&'static dyn V>"],
+    "Option<u128>": ["Some(1u128 << 77)", "None::<u128>"],
+    "(fn(u64) -> u64, u64)": ["(one_more as fn(u64) -> u64, 3u64)", "(flipped as fn(u64) -> u64, 1u64 << 35)"],
+}
+WIDE_HEAD = '''impl V for Option<&str> { fn v(&self) -> u64 { self.map_or(3, |x| x.v() + 1) } } impl V for Option<u128> { fn v(&self) -> u64 { self.map_or(5, |x| x.v() + 1) } }
+impl V for &'static [i32] { fn v(&self) -> u64 { self.iter().fold(self.len() as u64, |n, x| n * 31 + x.v()) } } impl V for Option<&'static [i32]> { fn v(&self) -> u64 { self.map_or(7, |x| x.v() + 1) } }
+impl V for &'static dyn V { fn v(&self) -> u64 { (**self).v() } } impl V for Option<&'static dyn V> { fn v(&self) -> u64 { self.map_or(9, |x| x.v() + 1) } }
+fn one_more(n: u64) -> u64 { n + 1 } fn flipped(n: u64) -> u64 { n ^ 1 } impl V for (fn(u64) -> u64, u64) { fn v(&self) -> u64 { (self.0)(self.1) } }
+'''
 # For --parts: a variable with parts in parts, in a box, and with a `drop`.
 NEST = """struct N { a: u8, i: (u16, S), b: Box<S>, p: P, q: (u8, P) }
 fn nest(n: i32) -> N { let s = |a: i32| S { a, b: 3, c: 1 << 33 | a as u64, d: [a, 7, 9, 1], e: (4, 1 << 34 | a as u64) }; N { a: 5, i: (6, s(n)), b: Box::new(s(n + 1)), p: P { a: D(n), n: 8, b: D(n + 2) }, q: (9, P { a: D(n + 3), n: 10, b: D(n + 4) }) } }
@@ -74,7 +90,7 @@ class Gen:
     def __init__(s, r): s.r, s.n, s.vars, s.fns, s.loops, s.base, s.ret, s.frozen = r, 0, [], [], [], 0, 'u64', 0
     def new(s): s.n += 1; return f'v{s.n}'
     def p(s, x): return s.r.random() < x
-    def types(s): return COPY + (['D', 'D', 'P', 'P'] if DROPS else [])
+    def types(s): return COPY + list(WIDES) * WIDE + (['D', 'D', 'P', 'P'] if DROPS else [])
     def lit(s, t):
         r = s.r.randrange
         if t == 'i32': return f'{r(200)}i32'
@@ -84,6 +100,7 @@ class Gen:
         if t == 'u128': return f'{r(1 << 100)}u128'
         if t in ('f64', 'f32'): return f'{r(90)}.5{t}'
         if t == '&str': return s.r.choice(['"abc"', '"de"', '""'])
+        if t in WIDES: return s.r.choice(WIDES[t])
         if t == 'D': return f'D({r(200)})'
         l = lambda u: s.lit(u)
         if t == '[i32; 4]': return f'[{l("i32")}, 7, {l("i32")}, k]'
@@ -235,6 +252,7 @@ class Gen:
             return f'({e("i32")} {r.choice(["<", "==", ">="])} {e("i32")})'
         if t == 'u128': return f'({e(t)} ^ {e(t)})' if s.p(.6) else f'({e("u64")} as u128)'
         if t in ('f64', 'f32'): return f'({e(t)} {r.choice("+-*")} {e(t)})' if s.p(.6) else f'({e("i32")} as {t})'
+        if t in WIDES: return f'(if {e("bool")} {{ {s.lit(t)} }} else {{ {s.lit(t)} }})'
         if t == '&str': return f'(if {e("bool")} {{ "one" }} else {{ "three" }})'
         if t == '[i32; 4]': return f'[{e("i32")}, {e("i32")}, {e("i32")}, {e("i32")}]' if s.p(.8) else f'[{e("i32")}; 4]'
         if t == '(u8, u64)': return f'({e("u8")}, {e("u64")})'
@@ -365,6 +383,7 @@ def program(seed):
         t = g.r.choice(g.types()); a = [g.r.choice(g.types()) for _ in range(g.r.randrange(0, 4))]
         out += g.fn(f'f{i}', t, a, 2); g.fns.append((f'f{i}', t, ['i32'] + a))
     if PARTS: out += NEST
+    if WIDE: out += WIDE_HEAD
     if MACROS: out = out.replace('fn main() { ', 'fn main() { dbg!(1); ')
     turn = coroutines if CORO else lambda p: p
     return turn(out.replace('&str, ', "&'static str, ").replace(': &str', ": &'static str").replace('-> &str', "-> &'static str") + g.fn('test', 'u64', [], 3))
@@ -374,12 +393,13 @@ if __name__ == '__main__':
     p.add_argument('--tmp', default='/tmp/asyncfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--drops', action='store_true', help='with values that have a `drop`'); p.add_argument('--closures', action='store_true', help='with `async` closures')
     p.add_argument('--macros', action='store_true', help='with `assert_eq!`, `format!`, `dbg!` and others around `.await`')
     p.add_argument('--parts', action='store_true', help='with closures and blocks that use parts of a variable')
+    p.add_argument('--wide', action='store_true', help='with slices, trait objects, fn pointers and Options of them')
     p.add_argument('--unwind', action='store_true', help='with a panic in every place in turn, which is caught')
     p.add_argument('--coroutines', action='store_true', help='with coroutines in place of futures, for the real std and edition 2024')
     p.add_argument('--edition', default='2021'); p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
     a = p.parse_args()
     if a.coroutines: a.edition, a.real = '2024', ['--std', 'real']; os.environ['RUSTC_BOOTSTRAP'] = '1'
-    dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; MACROS = a.macros; PARTS = a.parts; CORO = a.coroutines; dropfuzz.program = program; dropfuzz.UNWIND = a.unwind; dropfuzz.EVENT = unwinding if a.unwind else None; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; MACROS = a.macros; PARTS = a.parts; WIDE = a.wide; CORO = a.coroutines; dropfuzz.program = program; dropfuzz.UNWIND = a.unwind; dropfuzz.EVENT = unwinding if a.unwind else None; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: dropfuzz.one(a, s), range(a.s, a.s + a.n)):

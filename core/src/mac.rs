@@ -660,8 +660,9 @@ pub struct Shared {
     /// Calls whose macro was found behind another one that was still to be expanded: position, name, scope,
     /// `Macro::open` of what was found.
     pub passed: std::sync::Mutex<Vec<(u32, u32, u32, u32)>>,
-    /// Are there macros that are programs of their own? Then: the names of their attributes, and of the helpers of
-    /// their derives; those derives of the library that one of them has the name of, as bits.
+    /// Can this crate be led to macros that are programs of their own, `pm::reached_from`? Then: the names of their
+    /// attributes, and of the helpers of their derives; those derives of the library that one of them has the name of,
+    /// as bits.
     pub procs: Phase<bool>,
     pub attrs: Phase<Vec<String>>,
     pub helpers: Phase<Vec<String>>,
@@ -3009,6 +3010,20 @@ pub struct X<'g> {
     /// What names mean: (textual scope, name, module).
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
+impl Drop for X<'_> {
+    /// Gives back what is left of the last piece, if nobody has taken one behind it. A program may stand on hundreds of
+    /// crates that make a few tokens each.
+    fn drop(&mut self) {
+        if self.end != 0 {
+            let _ = self
+                .g
+                .mac
+                .xnext
+                .0
+                .compare_exchange(self.end as usize, self.pos as usize, Relaxed, Relaxed);
+        }
+    }
+}
 impl<'g> X<'g> {
     pub fn new(g: &'g G) -> Self {
         X {
@@ -3163,7 +3178,9 @@ impl<'g> X<'g> {
     #[inline(never)]
     fn grow(&mut self, n: u32) {
         let old = self.pos - self.start;
-        let size = (4 * (old as usize + n as usize)).max(1 << 16);
+        // Larger ones where much is made: the end of each is lost, up to the size of the next expansion.
+        let made = self.g.mac.xnext.0.load(Relaxed) - (self.g.base.xtok as usize).max(X0 as usize);
+        let size = (4 * (old as usize + n as usize)).max(1 << 16).max(made / 128);
         let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
         if new + size > XMAX || size > 1 << 27 {
             fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space");
@@ -6186,7 +6203,8 @@ impl G {
             let (a, e) = std::mem::take(&mut *self.mac.spare.lock().unwrap());
             (x.base, x.pos, x.start, x.end) = (a, a, a, e);
             let made = x.expand_marked(&m, call, self.args_of(call), &ctxs);
-            let room = (x.base, x.end);
+            // Taken from `x`, which would give the rest of it back.
+            let room = (x.base, std::mem::take(&mut x.end));
             let r = made.and_then(|(first, end)| self.made_from(first + (q - head - 2), first, end, q));
             *self.mac.spare.lock().unwrap() = room;
             r

@@ -430,7 +430,7 @@ impl Fx<'_> {
         }
         let same = g.tok(p) == g.tok(q) && g.tok(q) & 63 == k::IDENT && matches!(g.tok(p + 1) & 63, k::COMMA | k::RC);
         // Without `ref` or `mut` it may be a constant.
-        let mut binds = || {
+        let binds = || {
             let n = g.tok(q) >> 6;
             p > q + 2
                 || g.patsym.raw_get(n) & 1 == 0
