@@ -123,6 +123,8 @@ pub struct Lives {
     given: Vec<(u32, u32)>,
     /// The same of parameters and associated types.
     given_types: Vec<(Ty, u32)>,
+    /// The declared result of the fn as it is known here, once it was asked for: `Result<S::Ok, S::Error>` is it at each `?`.
+    result: Option<Ty>,
     /// Those that stand for several others, of which each has to outlive them: what these have to outlive is not known
     /// by them.
     vague: Vec<u32>,
@@ -662,7 +664,7 @@ impl Maker<'_, '_> {
                 return s.hidden.push((a, tk));
             }
             // `Option<&Self::Out>` is an `Option<&T>` here.
-            let known = self.fx.nz(ret);
+            let known = *s.result.get_or_insert_with(|| self.fx.nz(ret));
             let b = match self.said(&sig.ret, ret) {
                 Some(b) if b.l.len() as u32 == self.slots(known) => Some(Full { ty: known, ..b }),
                 b => {
