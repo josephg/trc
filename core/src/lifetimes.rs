@@ -1044,7 +1044,6 @@ impl Fx<'_> {
         life: &impl Fn(u32) -> u32,
         parts: &[Vec<u32>],
     ) -> Option<Vec<u32>> {
-        let g = self.g;
         let given = std::mem::take(&mut self.slo.rec.as_mut().unwrap().alias_args);
         let mut parts = parts.to_vec();
         if parts.len() > given.len() {
