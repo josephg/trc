@@ -180,6 +180,8 @@ pub struct Record {
     items: Vec<(Ty, Ty)>,
     /// A bound is read: its own lifetimes have numbers.
     bound: bool,
+    /// What was given to the alias that was read last.
+    pub alias_args: Vec<Ty>,
     /// The `impl Trait` of the parameters: where they are, and which parameters they are.
     impls: Vec<(u32, Ty)>,
     /// Of the fn: the last opaque type of its result, and the trait it is of; the result is read.
@@ -700,6 +702,9 @@ impl Fx<'_> {
         if l.contains(&PROJ) && said.is_empty() && !g.hasp(t) && !l.iter().any(any) {
             return Some(vec![STATIC; self.life_slots(t) as usize]);
         }
+        if l.contains(&PROJ) && !g.hasp(t) {
+            return self.said_by_arguments(&a.0, &life, &parts);
+        }
         if l.len() != self.entries(t) {
             return None;
         }
@@ -746,6 +751,55 @@ impl Fx<'_> {
                 *x = PROJ | c.tys.len() as u32;
                 c.tys.push(own.tys[i as usize]);
             }
+        }
+        Some(l)
+    }
+    /// The type of an alias that is `p`, with associated types of its parameters in it that are known for the
+    /// arguments, as in `Al<&'a u8>` with `type Al<T> = Option<<T as Tr>::Item>`. `life`: what its lifetimes are,
+    /// `parts`: those in the arguments.
+    fn said_by_arguments(&mut self, p: &Pat, life: &impl Fn(u32) -> u32, parts: &[Vec<u32>]) -> Option<Vec<u32>> {
+        let g = self.g;
+        let given = std::mem::take(&mut self.slo.rec.as_mut().unwrap().alias_args);
+        // Those that are left out are not among them.
+        if parts.len() > given.len() {
+            return None;
+        }
+        let put_in = |l: &[u32]| {
+            let mut r = vec![];
+            for x in l {
+                match slot(*x) {
+                    Slot::Region(x) => r.push(life(x)),
+                    Slot::Param(i) => r.extend(parts.get(i as usize)?),
+                    Slot::Proj(_) => return None,
+                }
+            }
+            Some(r)
+        };
+        let mut l = vec![];
+        for x in &p.l {
+            let Slot::Proj(i) = slot(*x) else {
+                l.extend(put_in(&[*x])?);
+                continue;
+            };
+            let t = p.tys[i as usize];
+            let (0, Tk::Proj(it, args)) = (mods(t), g.tys[(t & BASE) as usize]) else {
+                return None;
+            };
+            let types = g.trargs(g.atys[it as usize].tr, &args).to_vec();
+            // What the alias says of its lifetimes, if there are any but those of the parameters.
+            let of = p.of.iter().find(|x| x.ty == t);
+            let mut pats = vec![];
+            for (i, t) in types.iter().enumerate() {
+                let mut own = Pat::default();
+                match of {
+                    Some(of) => own = of.args.get(i)?.clone(),
+                    None => self.unknown(*t, &mut own.l, &mut own.tys),
+                }
+                pats.push(put_in(&own.l)?);
+            }
+            let lifes: Vec<u32> = of.map_or(vec![], |of| of.lifes.iter().map(|x| life(*x)).collect());
+            let types: Vec<Ty> = types.iter().map(|t| g.subst(*t, &given)).collect();
+            l.extend(self.by_impl(it, &types, &lifes, pats, 0)?);
         }
         Some(l)
     }

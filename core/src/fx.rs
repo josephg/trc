@@ -21605,6 +21605,9 @@ impl<'g> Fx<'g> {
                         }
                     }
                     d::ALIAS => {
+                        if let (true, Some(rec)) = (marking, &mut self.slo.rec) {
+                            rec.alias_args = l.clone();
+                        }
                         let r = self.applied_alias(di(cur), l, start, false);
                         self.nominal_ty = false;
                         if marking {
