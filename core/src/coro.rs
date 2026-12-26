@@ -708,8 +708,8 @@ impl Fx<'_> {
         let term = std::mem::take(&mut self.d.term);
         let e = self.coerce(e, yt);
         let e = self.rv(e);
-        if self.tl_on && self.coro.kind < COR {
-            self.tl.give(NONE);
+        if self.tl_on {
+            self.tl.give_out(trail::YIELDS);
         }
         let (resume, again) = (self.label(), self.label());
         let div = self.div;

@@ -2269,16 +2269,18 @@ impl Fx<'_> {
         if self.tl_on {
             self.tl.flush();
             // An `async` block gives a `Poll` of that. What a `gen` block yields goes where others have their result.
-            let to = self.tl.root(
-                trail::El::Temp,
-                match self.coro.kind {
-                    CORO if self.is_coro => self.coro.out,
-                    GENR | AGEN if self.is_coro => self.coro.yt,
-                    _ => ret,
-                },
-            );
+            let gives = match self.coro.kind {
+                CORO if self.is_coro => self.coro.out,
+                GENR | AGEN if self.is_coro => self.coro.yt,
+                COR | SCOR if self.is_coro => self.plist(&[self.coro.yt, self.coro.out]),
+                _ => ret,
+            };
+            let to = self.tl.root(trail::El::Temp, gives);
             self.tl.clos += 1;
             self.tl.own = self.tl.clos; // That of a block before it.
+            if self.is_coro && self.coro.kind >= COR {
+                self.tl.flows.push(self.tl.own);
+            }
 
             self.tl.rest = NONE;
             if std::mem::take(&mut self.tl.only) {

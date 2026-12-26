@@ -74,7 +74,7 @@ def show_end(command, passed):
 def go(args):
     target = batch.chosen_batch(args)
     commit_pending_rows(target)
-    if not target.passed() or not args.skip_check:
+    if not args.anyway and not (target.passed() and args.skip_check):
         if not check_everywhere(target):
             raise Failed(f"batch {target.number} does not land")
     before = git("rev-parse", "main", cwd=batch.ROOT)
@@ -174,6 +174,7 @@ def main():
     merging.set_defaults(function=merge)
     going = commands.add_parser("go")
     going.add_argument("--accept-worse", type=int, default=0, metavar="N", help="so many tests of rustc may get worse")
+    going.add_argument("--anyway", metavar="REASON", help="land although the check failed or did not see the newest commits; what is broken gets mended next")
     going.add_argument("--skip-check", action="store_true", help="if exactly this commit has passed already")
     going.set_defaults(function=go)
     following = commands.add_parser("after")

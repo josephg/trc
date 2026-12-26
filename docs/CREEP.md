@@ -25,6 +25,8 @@
 | 2026-12-27 | 849ea576 (leaf) | batch 109 | 1.71 | 2.15 | 2.27 | 67.79 | 18.44 | 533 | 712 | 153 | 5426 | 273 | 57.72 | 1810 | 1554 | 861 | 662 | 790 | 9765 | 2400 | 33886 |
 | 2026-12-27 | e207c740 (leaf) | batch 110 | 1.68 | 2.06 | 2.27 | 67.86 | 18.35 | 532 | 710 | 153 | 5423 | 272 | 58.14 | 1811 | 1557 | 863 | 664 | 762 | 9765 | 2363 | 34026 |
 | 2026-12-27 | 6f99fde2 (leaf) | batch 111 | 1.69 | 2.18 | 2.27 | 68.09 | 18.20 | 533 | 713 | 153 | 5432 | 273 | 58.17 | 1807 | 1595 | 851 | 657 | 722 | 9498 | 2284 | 33220 |
+| 2026-12-27 | babc0741 (leaf) | batch 112 | 1.90 | 2.19 | 2.29 | 70.07 | 20.61 | 533 | 768 | 178 | 5427 | 285 | 65.63 | 1807 | 1595 | 853 | 658 | 766 | 9499 | 2417 | 33174 |
+| 2026-12-27 | 44a0a938 (leaf) | batch 113 | 1.91 | 2.03 | 2.25 | 70.67 | 19.27 | 538 | 772 | 170 | 5476 | 296 | 62.02 | 1834 | 1607 | 905 | 672 | 779 | 9653 | 2444 | 33591 |
 
 ## History, until batch 91
 
@@ -53,7 +55,7 @@ Two more things to know when reading this (found in a review on 24 December):
 | 2026-12-24 | d1cc071d | real std as an option, futures unwind, less work per type | 0.78 (+47.2%) | 0.80 (+12.7%) | +90.8% | 54.79 (+40.8%) | 12.98 (-3.6%) | +30.3% | 39.83 (+35.3%) | 9.34 (-0.6%) | +27.2% | 583.28 (+41.9%) | 122.48 (+12.2%) | +29.4% | 394.60 (+33.4%) | 80.31 (+8.0%) | +27.1% |
 | 2026-12-24 | 200084bf | globs and awaits, unwinding by default, inlining with -O | 0.77 (+26.2%) | 0.80 (+19.4%) | +92.3% | 54.38 (+40.1%) | 13.12 (-2.4%) | +30.7% | 39.29 (+34.3%) | 9.42 (+0.9%) | +27.3% | 579.62 (+40.6%) | 123.38 (+11.4%) | +29.7% | 392.94 (+34.0%) | 79.48 (+6.4%) | +27.7% |
 
-c4f961ff took back about half of what the evening of 23 December cost in instructions: private names of the test harness in core, `T` and `text`, made every program with such a name track moves (`names_that_drop`). Look at `DERUST_DROPS=1` when all programs get slower at once. Seven upstream tests were rejected only thanks to that mistake, see HANDOVER.
+c4f961ff took back about half of what the evening of 23 December cost in instructions: private names of the test harness in core, `T` and `text`, made every program with such a name track moves (`names_that_drop`). Look at `DERUST_DROPS=1` when all programs get slower at once. Seven upstream tests were rejected only thanks to that mistake.
 | 2026-12-24 | 2267a7be | crash fix, images for -O, constants once per size and alignment, -O as in rustc | 0.77 (+48.1%) | 0.83 (+22.1%) | +114.0% | 53.22 (+38.2%) | 12.71 (-6.3%) | +31.1% | 38.67 (+32.6%) | 9.28 (-2.7%) | +28.0% | 572.84 (+40.5%) | 121.04 (+7.7%) | +30.1% | 387.59 (+32.4%) | 78.36 (+5.4%) | +28.2% |
 | 2026-12-24 | aba1162f | race of fns, long fns with unwinding, constants without the lock, const fn overflow | 0.76 (+38.2%) | 0.81 (+9.5%) | +114.0% | 54.06 (+39.9%) | 13.03 (-2.8%) | +30.7% | 39.59 (+34.5%) | 9.37 (+0.0%) | +28.0% | 579.34 (+40.8%) | 119.61 (+3.8%) | +29.6% | 390.83 (+32.2%) | 79.32 (+7.0%) | +28.2% |
 | 2026-12-24 | 47e91245 | SIMD, core::arch, asm, real std on wasm | 0.74 (+25.4%) | 0.84 (+20.0%) | +113.5% | 54.07 (+39.8%) | 12.86 (-6.9%) | +31.5% | 39.22 (+34.4%) | 9.38 (-0.4%) | +28.1% | 581.36 (+40.8%) | 119.92 (+9.7%) | +30.3% | 393.70 (+33.6%) | 79.18 (+6.8%) | +28.2% |

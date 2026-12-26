@@ -87,6 +87,8 @@ use K::*;
 pub const OF_PARAM: u8 = 64;
 /// `x` of the `Closure` that is the body of an `async` closure.
 pub const OF_ASYNC: u8 = 2;
+/// `Ev::x` of the `Give` of a `yield`.
+pub const YIELDS: u8 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Ev {
@@ -286,6 +288,8 @@ pub struct Trail {
     pub written: Vec<(u32, u32, u32)>,
     /// The closures of which only `FnOnce` is asked where they stand.
     pub once: Vec<u32>,
+    /// The closures that are coroutines. Such a one gives to a pair: what it yields, and what it returns.
+    pub flows: Vec<u32>,
     /// Is the next closure such a one?
     pub only: bool,
     /// Does nothing say what the parameters of the next closure are?
@@ -328,6 +332,7 @@ impl Trail {
         self.block = 0;
         self.written.clear();
         self.once.clear();
+        self.flows.clear();
         self.only = false;
         self.given.clear();
         self.indices.clear();
@@ -393,10 +398,17 @@ impl Trail {
     }
     /// The value read last goes to the place `to`.
     pub fn give(&mut self, to: u32) {
+        self.give_as(0, to);
+    }
+    /// The same to who calls the body: `x` is `YIELDS` if it goes on after that.
+    pub fn give_out(&mut self, x: u8) {
+        self.give_as(x, NONE);
+    }
+    fn give_as(&mut self, x: u8, to: u32) {
         self.flush();
         let (from, tk) = (std::mem::replace(&mut self.val, NONE), self.val_tk);
         if from != NONE && from != to && self.carries(from) {
-            self.put(Give, 0, tk, to, from);
+            self.put(Give, x, tk, to, from);
         }
     }
     /// The value of a branch goes to `to`, that of all branches. It is made there, and so before the values without a
