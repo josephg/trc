@@ -3300,6 +3300,9 @@ impl<'g> Fx<'g> {
     }
     /// Those about associated types come after the ones that say what these are.
     pub fn assume_all(&mut self, l: &[Bound]) {
+        self.gather(None, l);
+    }
+    fn assume_anew(&mut self, l: &[Bound]) {
         let g = self.g;
         let plain = || l.iter().filter(|b| !g.hasj(b.args));
         if plain().any(|b| b.tr & BIND != 0 || l.len() > 1 && g.names_types(b.tr, 0)) {
@@ -5211,10 +5214,55 @@ impl<'g> Fx<'g> {
     fn assume_fn(&mut self, f: &Func) {
         let g = self.g;
         self.scope_item(f.tr);
-        if let Some(tr) = f.of_trait() {
+        self.gather(f.of_trait(), g.bounds.slice(f.b0 as usize, f.nb as usize));
+    }
+    /// Takes into scope the bound of trait `tr` in itself, and `l`. In a crate where all fns have `T: ComplexField` a
+    /// thousand bounds follow from that one, so what came of a long list is kept for the next place that says the same
+    /// with the same bounds in scope before.
+    fn gather(&mut self, tr: Option<u32>, l: &[Bound]) {
+        use std::sync::atomic::Ordering;
+        const LONG: usize = 64;
+        let g = self.g;
+        let steady = self.inbody && !self.spec && !self.said;
+        let key = |env: &[Bound], saids: &[u32]| {
+            let own = [tr.unwrap_or(NONE), l.len() as u32];
+            let bounds = l.iter().chain(env).flat_map(|b| [b.tr, b.args]);
+            own.into_iter().chain(bounds).chain(saids.iter().copied()).collect::<Vec<u32>>()
+        };
+        // Most lists are short, and a key takes time: without a long one so far only what begins a scope is kept, and
+        // that has its key made when it turns out to be long.
+        let mut before = None;
+        if steady && g.gathers.load(Ordering::Relaxed) {
+            let key = key(&self.env, &self.saids);
+            let known = g.gathered.read().unwrap().get(&key).cloned();
+            if let Some(known) = known {
+                self.env.clone_from(&known.0);
+                self.saids.clone_from(&known.1);
+                self.used = true;
+                return;
+            }
+            before = Some(key);
+        } else if steady && self.env.is_empty() {
+            before = Some(vec![]);
+        }
+        let open = (self.lt.len(), self.pending.len());
+        if let Some(tr) = tr {
             self.assume_self(tr);
         }
-        self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
+        self.assume_anew(l);
+        let Some(mut before) = before.filter(|_| self.env.len() > LONG) else {
+            return;
+        };
+        // Nothing may be left to find out, as that belongs to this fn.
+        if open != (self.lt.len(), self.pending.len()) || self.env.iter().any(|b| b.args & LOCAL != 0) {
+            return;
+        }
+        let all = std::sync::Arc::new((self.env.clone(), self.saids.clone()));
+        if before.is_empty() {
+            before = key(&[], &[]);
+        }
+        g.gathered.write().unwrap().insert(before, all);
+        g.gathers.store(true, Ordering::Relaxed);
     }
     /// Has fn `f` a bound that never holds, as `where &'a mut (): Clone`? Then nobody can call it, and its body is not
     /// read.
