@@ -162,7 +162,7 @@ impl Maker<'_, '_> {
         for x in own.iter_mut().filter(|x| **x == UNKNOWN) {
             *x = s.fresh();
         }
-        self.by_bounds(s, im, &params, &own, &mut parts);
+        self.by_bounds(s, im, &params, &mut own, &mut parts);
         let at = |x: u32| {
             if x == STATIC || x >= BOUND {
                 x
