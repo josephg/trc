@@ -71,6 +71,26 @@ impl Fx<'_> {
             },
         )
     }
+    /// Nothing around the `break` or `continue` that `word` is can be left with it.
+    #[cold]
+    pub(super) fn outside_loop(&self, word: u32) -> String {
+        if self.incl {
+            return format!("`{}` inside of a closure", self.g.name(word >> 6));
+        }
+        if word == kw(s::BREAK) {
+            "`break` outside of a loop or labeled block".into()
+        } else {
+            "`continue` outside of a loop".into()
+        }
+    }
+    /// The pattern that ends at the cursor has a variable that is not in all of its alternatives.
+    #[cold]
+    pub(super) fn not_in_all(&self) -> ! {
+        match crate::mistakes::unbound(self.g, self.p) {
+            Some((text, at)) => fail(at, text),
+            None => self.err("a variable is not bound in all patterns"),
+        }
+    }
     /// No type begins at the cursor.
     #[cold]
     pub(super) fn no_type(&self) -> ! {
@@ -123,7 +143,20 @@ impl Fx<'_> {
             k::INTBIG | k::FLOAT => "..".into(),
             _ => self.err("expected field name"),
         };
-        self.err(format!("`{}` has no field named `{name}`", self.tn(ty)))
+        let ty = self.sh(ty);
+        let (kind, mut owner) = (crate::wording::kind_of(self.g, ty), self.tn(ty));
+        if kind != "enum" {
+            self.err(format!("{kind} `{owner}` has no field named `{name}`"));
+        }
+        let mut open = self.p;
+        while self.g.tok(open) & 63 != k::LC {
+            open -= 1;
+        }
+        if self.g.tok(open - 1) & 63 == k::IDENT {
+            owner += "::";
+            owner += self.g.name(self.g.tok(open - 1) >> 6);
+        }
+        self.err(format!("variant `{owner}` has no field named `{name}`"))
     }
     /// If nothing says what type `ty` is: tells it at the variable in front of the `.` before `q`, where that is
     /// declared, or else at the end of the value there.

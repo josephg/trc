@@ -480,7 +480,12 @@ impl Maker<'_, '_> {
             match x.el {
                 El::Over => {
                     why = Some(if self.nodes[x.par as usize].el == El::Index {
-                        "cannot move out of an index".into()
+                        let whole = self.nodes[self.nodes[x.par as usize].par as usize].ty;
+                        if whole == NONE {
+                            "cannot move out of an index".into()
+                        } else {
+                            format!("cannot move out of index of `{}`", g.tyname(whole))
+                        }
                     } else {
                         format!("cannot move out of dereference of `{}`", g.tyname(up))
                     })
@@ -493,7 +498,8 @@ impl Maker<'_, '_> {
                     };
                     let named = !matches!(self.nodes[x.root as usize].el, El::Temp | El::Value);
                     why = Some(if named {
-                        format!("cannot move out of `{}` which is behind {kind}", self.name_of(n))
+                        let name = self.in_variant(n).unwrap_or_else(|| format!("`{}`", self.name_of(n)));
+                        format!("cannot move out of {name} which is behind {kind}")
                     } else {
                         format!("cannot move out of {kind}")
                     });
@@ -730,6 +736,19 @@ impl Maker<'_, '_> {
             }
         }
         None
+    }
+    /// Place `n`, if it is a field of an enum's variant: that variant.
+    fn in_variant(&self, n: u32) -> Option<String> {
+        let g = self.g;
+        let x = &self.nodes[n as usize];
+        let El::Field(field) = x.el else { return None };
+        let up = self.nodes[x.par as usize].ty;
+        let adt = g.adt(up).filter(|a| field & PART == 0 && mods(up) == 0 && a.is_enum())?;
+        let variant = (0..adt.nvariants)
+            .map(|i| &g.variants[(adt.variants + i) as usize])
+            .find(|v| (v.fields..v.fields + v.nfields).contains(&field))?;
+        let whole = self.name_of(x.par);
+        Some(format!("`{}` as enum variant `{}`", whole.trim_start_matches('*'), g.name(variant.name)))
     }
     pub fn name_of(&self, n: u32) -> String {
         let x = &self.nodes[n as usize];

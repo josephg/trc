@@ -439,9 +439,11 @@ pub fn takes(g: &G, gt: u32) -> (u32, u32) {
 #[cold]
 pub fn token(g: &G, q: u32) -> String {
     let t = g.tok(q);
+    if matches!(t & 63, k::EOF | k::GAP) {
+        return "`<eof>`".into();
+    }
     let text = g.tok_text(t);
     match t & 63 {
-        k::EOF => "`<eof>`".into(),
         k::KW if t == kw(s::UNDERSCORE) => "reserved identifier `_`".into(),
         k::KW if t >> 6 < s::NPRE => format!("keyword `{text}`"),
         k::STR if g.lit(t >> 6)[0] == b'/' => "doc comment".into(),
@@ -455,6 +457,7 @@ pub fn token(g: &G, q: u32) -> String {
 pub fn with_found(g: &G, msg: &str, q: u32) -> String {
     let complete = !msg.starts_with("expected ")
         || msg.contains(", found")
+        || msg.contains(" to ") && msg.contains(", but it ")
         || !["expression", "identifier", "type", "pattern", "item"].contains(&&msg[9..]) && !msg.ends_with('`');
     if complete || matches!(g.tok(q) & 63, k::NTO | k::NTC) {
         return msg.into();

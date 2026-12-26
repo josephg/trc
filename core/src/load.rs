@@ -597,7 +597,8 @@ fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
         .err()
         .unwrap_or(e);
     if e.1 != "unclosed bracket" {
-        return CompileError::at((file, e.0), e.1);
+        let (at, text) = crate::mistakes::in_text(g.src, e.0, e.1);
+        return CompileError::at((file, at), text);
     }
     // It shows at the end of the file, but where it opens says more.
     let line = g.src[file.s..e.0].iter().filter(|c| **c == b'\n').count() + 1;

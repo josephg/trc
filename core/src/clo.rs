@@ -277,9 +277,12 @@ impl Fx<'_> {
             if mode == MOVE_ {
                 format!("cannot move out of `{name}`, a captured variable in an `{trait_}` closure")
             } else {
-                format!(
-                    "cannot change or borrow `{name}` as mutable: it is a captured variable in a `{trait_}` closure"
-                )
+                let what = if crate::spans::assigned(self.g, at) {
+                    format!("cannot assign to `{name}`")
+                } else {
+                    format!("cannot borrow `{name}` as mutable")
+                };
+                format!("{what}, as it is a captured variable in a `{trait_}` closure")
             },
         );
     }

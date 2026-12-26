@@ -30,8 +30,11 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if starts(&["attempt to ", "index out of bounds", "this arithmetic operation", "this operation will panic"]) {
         return operation_start(g, q);
     }
-    if starts(&["type mismatch resolving"]) || crate::codes::of(msg) == Some("E0277") {
+    if crate::codes::of(msg) == Some("E0271") || crate::codes::of(msg) == Some("E0277") {
         return argument(g, q, NONE);
+    }
+    if starts(&["cannot move out of"]) {
+        return matched_value(g, q).unwrap_or(q);
     }
     if starts(&["temporary value dropped while borrowed"]) && g.tok(q) == k::AND {
         return if g.tok(q + 1) == kw(s::MUT) { q + 2 } else { q + 1 };
@@ -86,6 +89,50 @@ pub fn panic_text(g: &G, q: u32) -> Option<String> {
     Some(if what == 1 { format!("{unreachable}: {text}") } else { text })
 }
 
+/// The value that the pattern around the name at `q` is for; of a parameter the pattern itself. None outside of one.
+fn matched_value(g: &G, q: u32) -> Option<u32> {
+    // The end of the pattern: `=`, `=>`, `|` or `:`, or that of the parameter.
+    let (mut p, mut bar) = (q + 1, None);
+    loop {
+        match g.tok(p) & 63 {
+            k::OR if bar.is_none() => bar = Some(p),
+            k::FATARROW | k::EQ => break,
+            k::KW if g.tok(p) == kw(s::IF) || g.tok(p) == kw(s::IN) => break,
+            k::COLON if g.tok(p - 1) & 63 != k::IDENT || p == q + 1 && g.tok(q - 1) == k::AND => break,
+            k::IDENT | k::COMMA | k::AND | k::RP | k::RB | k::RC | k::DOT2 | k::COLON | k::PATH | k::OR => {}
+            k::KW if [s::REF, s::MUT, s::UNDERSCORE].iter().any(|w| g.tok(p) == kw(*w)) => {}
+            word if matches!(word, k::LP | k::LB | k::LC) => p += g.tok(p) >> 6,
+            // `|&x| ..`
+            _ => {
+                p = bar?;
+                break;
+            }
+        }
+        p += 1;
+    }
+    let (end, mut start) = (g.tok(p), q);
+    // Its start.
+    loop {
+        let before = g.tok(start - 1);
+        match before & 63 {
+            k::SEMI | k::EOF | k::GAP => return None,
+            k::RP | k::RB | k::RC | k::NTC => start = open_of(g, start - 1),
+            k::KW if before == kw(s::LET) => return (end == k::EQ).then_some(p + 1),
+            k::KW if before == kw(s::FOR) => return (end == kw(s::IN)).then_some(p + 1),
+            k::OR if end == k::COLON || end == k::OR => return Some(start),
+            k::LP if end == k::COLON && g.tok(start - 2) & 63 == k::IDENT => return Some(start),
+            k::LC if end == k::FATARROW || end == kw(s::IF) => {
+                let words = head_words(g, start - 1);
+                if let Some(back) = words.iter().position(|word| *word == kw(s::MATCH)) {
+                    return Some(start - 1 - back as u32);
+                }
+                start -= 1;
+            }
+            _ => start -= 1,
+        }
+    }
+}
+
 /// The first word of the impl that has token `q` in its head.
 fn impl_start(g: &G, q: u32) -> u32 {
     let mut p = q;
@@ -99,19 +146,15 @@ fn impl_start(g: &G, q: u32) -> u32 {
 }
 
 /// Is `q` in the body of a fn or the value of a constant?
-fn in_body(g: &G, q: u32) -> bool {
+pub fn in_body(g: &G, q: u32) -> bool {
     let mut p = q - 1;
     loop {
         match g.tok(p) & 63 {
             k::RP | k::RB | k::RC | k::NTC => p = open_of(g, p),
             k::EQ => return true,
             k::LC => {
-                let mut head = p - 1;
-                while !matches!(g.tok(head) & 63, k::SEMI | k::LC | k::RC | k::EOF | k::GAP) {
-                    if g.tok(head) == kw(s::FN) {
-                        return true;
-                    }
-                    head -= 1;
+                if head_words(g, p).contains(&kw(s::FN)) {
+                    return true;
                 }
             }
             k::EOF | k::GAP => return false,
@@ -122,6 +165,15 @@ fn in_body(g: &G, q: u32) -> bool {
         }
         p -= 1;
     }
+}
+
+/// The tokens of what the `{` at `open` belongs to, the last first.
+pub fn head_words(g: &G, open: u32) -> Vec<u32> {
+    (1..open)
+        .rev()
+        .map(|q| g.tok(q))
+        .take_while(|word| !matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF | k::GAP))
+        .collect()
 }
 
 /// `Trait` of `dyn for<'a> Trait` at `q`.
@@ -158,7 +210,7 @@ pub fn in_use(g: &G, mut q: u32) -> bool {
 }
 
 /// Can an operand end with this token?
-fn ends_operand(t: u32) -> bool {
+pub fn ends_operand(t: u32) -> bool {
     let word = t & 63 == k::KW && [s::SELF, s::SELFTY, s::AWAIT, s::TRUE, s::FALSE].iter().any(|w| t == kw(*w));
     word || matches!(t & 63, k::IDENT | k::INT..=k::BSTR | k::RP | k::RB | k::RC | k::NTC) || t == odd::QUEST
 }
@@ -266,9 +318,16 @@ fn operation_start(g: &G, q: u32) -> u32 {
 /// What is wrong with a call whose `)` is at `q` is wrong with one argument, or with what `f::<T>()` says that a
 /// parameter is: that whose type has the bound with trait `tr`, or if that is `NONE` any bound. Else with the fn.
 #[cold]
-pub fn argument(g: &G, q: u32, tr: u32) -> u32 {
+pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
+    if g.tok(q) & 63 == k::LP && ends_operand(g.tok(q - 1)) {
+        q += g.tok(q) >> 6;
+    }
     if g.tok(q) & 63 != k::RP {
         return q;
+    }
+    if tr != NONE && g.tok(q + 1) & 63 == k::LC && g.name(g.traits[tr as usize].name).ends_with("Iterator") {
+        // `for _ in ..`
+        return crate::attr::start_of(g, q + 1);
     }
     let open = open_of(g, q);
     let args = list(g, open + 1, q);
@@ -341,14 +400,23 @@ fn the_fn(g: &G, name: u32) -> Option<&Func> {
     found.next().is_none().then_some(first)
 }
 
-/// The parameter of `f` that has a bound with trait `tr`, if it is only one.
+/// The parameter of `f` that has a bound with trait `tr`, or if that is `NONE` one that says what an associated type is.
+/// Only if there are not several.
 fn bounded(g: &G, f: &Func, tr: u32) -> Option<u32> {
     let mut param = None;
     for b in g.bounds.slice(f.b0 as usize, f.nb as usize) {
-        if tr != NONE && b.tr != tr || tr == NONE && g.traits[b.tr as usize].name == s::SIZED {
+        // `T: Trait<Assoc = ..>` where no trait is given.
+        let (of, args) = if b.tr & BIND == 0 {
+            (b.tr, b.args)
+        } else if tr == NONE && b.tr < crate::fx::OPQ && b.args & LOCAL == 0 {
+            (g.atys[(b.tr & !BIND) as usize].tr, g.tuple_of(b.args)[0])
+        } else {
+            continue;
+        };
+        if tr != NONE && of != tr || tr == NONE && b.tr & BIND == 0 {
             continue;
         }
-        let me = g.trargs(b.tr, &b.args)[0];
+        let me = g.trargs(of, &args)[0];
         if let Tk::Param(i) = g.tys[(me & BASE) as usize] {
             if param.is_some_and(|other| other != i) {
                 return None;
@@ -367,6 +435,19 @@ fn named_type(g: &G, open: u32) -> u32 {
     } else {
         open + (g.tok(open) >> 6)
     }
+}
+
+/// The generic parameters of the fn whose `(` is at `sig`, or what is in their place.
+#[cold]
+pub fn generics_of(g: &G, sig: u32) -> u32 {
+    let mut p = sig;
+    while p > 2 && g.tok(p - 2) != kw(s::FN) {
+        if matches!(g.tok(p) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::GAP) {
+            return sig;
+        }
+        p -= 1;
+    }
+    p
 }
 
 /// The type of parameter `i` in the list whose `(` is at `sig`, or of the result behind it if there are not as many.
@@ -398,5 +479,19 @@ pub fn sig_type(g: &G, sig: u32, i: u32) -> u32 {
         end + 2
     } else {
         sig - 1
+    }
+}
+
+/// Is the place that begins with the name at `q` assigned to?
+#[cold]
+pub fn assigned(g: &G, q: u32) -> bool {
+    let mut p = q + 1;
+    loop {
+        match g.tok(p) & 63 {
+            k::DOT => p += 2,
+            k::LB => p += (g.tok(p) >> 6) + 1,
+            k::EQ | k::MULEQ..=k::OREQ => return true,
+            _ => return false,
+        }
     }
 }

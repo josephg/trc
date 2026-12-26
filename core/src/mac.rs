@@ -4036,10 +4036,10 @@ impl<'g> X<'g> {
             self.write(m, arm, 0, arm.out.len());
             return self.done(m.ctxs.len());
         }
-        fail(
-            if self.far < s || self.far >= e { call } else { self.far },
-            format!("no rules of `{}` expected these arguments", self.g.name(m.name)),
-        )
+        if self.far >= s && self.far < e {
+            fail(self.far, format!("no rules expected {}", crate::wording::token(self.g, self.far)))
+        }
+        fail(if s < e { e } else { call }, "unexpected end of macro invocation")
     }
     /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from as
     /// `side` word.
@@ -5846,7 +5846,13 @@ impl G {
         if e.at.is_some() || q == NONE {
             return;
         }
-        let found = crate::wording::with_found(self, &e.msg, q);
+        let mut q = q;
+        let known = crate::mistakes::known_mistake(self, &e.msg, q);
+        if let Some((_, at)) = known {
+            q = at;
+            e.tok = self.srcpos(at);
+        }
+        let found = known.map_or_else(|| crate::wording::with_found(self, &e.msg, q), |known| known.0);
         let written = std::mem::replace(&mut e.msg, found);
         // What is missing at the end of a line, or of the file, is behind what is there.
         if q < X0 && q > 1 && q >= self.base.tok + 2 {

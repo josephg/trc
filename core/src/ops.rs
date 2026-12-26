@@ -1450,12 +1450,7 @@ impl<'g> Fx<'g> {
         let args = self.tuple(&[rt, rty]);
         self.fuel = FUEL;
         if !self.may(from, args, 0) {
-            let m = format!(
-                "the `?` operator on a `{}` cannot be used in a function or `try` block that returns `{}`",
-                self.tn(ty),
-                self.tn(rt)
-            );
-            fail(tk, m);
+            self.wrong_try(tk, ty, rt, to.is_some());
         }
         let base = self.args.len();
         let r = if self.dr && self.nd(rty) {
@@ -1491,6 +1486,59 @@ impl<'g> Fx<'g> {
         E::new(gt, L(gp, go))
     }
     /// The type of what a `try` block with a value of type `t` ends in, and the call that wraps that.
+    /// `?` on a value of type `ty` cannot leave what gives a `result`: the fn or, if `block`, a `try` block.
+    #[cold]
+    pub(super) fn wrong_try(&self, tk: u32, ty: Ty, result: Ty, block: bool) -> ! {
+        let kinds = ["Result", "Option", "ControlFlow"];
+        let kind = |ty: Ty| {
+            let adt = self.adt_of(self.sh(ty)).filter(|a| *a < self.g.base.adts)?;
+            kinds.iter().find(|kind| **kind == self.g.name(self.g.adts[adt as usize].name))
+        };
+        let context = if block {
+            "a `try` block"
+        } else {
+            self.where_it_is()
+        };
+        let text = match (kind(result), kind(ty)) {
+            (Some(all @ &"Result"), Some(own @ &"Option")) | (Some(all @ &"Option"), Some(own @ &"Result")) => {
+                format!("the `?` operator can only be used on `{all}`s, not `{own}`s, in {context} that returns `{all}`")
+            }
+            (Some(&"ControlFlow"), Some(&"ControlFlow")) => format!(
+                "the `?` operator in {context} that returns `ControlFlow<B, _>` can only be used on other \
+                `ControlFlow<B, _>`s (with the same Break type)"
+            ),
+            (Some(all), _) => {
+                format!("the `?` operator can only be used on `{all}`s in {context} that returns `{all}`")
+            }
+            _ => format!(
+                "the `?` operator can only be used in {context} that returns `Result` or `Option` (or another type \
+                that implements `FromResidual`)"
+            ),
+        };
+        CompileError::new(tk, text).with_code(277).raise()
+    }
+    /// What body this is, as rustc calls it.
+    #[cold]
+    fn where_it_is(&self) -> &'static str {
+        if self.coro.out != NONE {
+            return if self.cur != u32::MAX && self.g.fns[self.cur as usize].asyn && self.vbase == 0 {
+                "an async function"
+            } else {
+                "an async block"
+            };
+        }
+        if self.incl {
+            return "a closure";
+        }
+        if self.cur == u32::MAX {
+            return "a constant";
+        }
+        if self.self_ty != NONE {
+            "a method"
+        } else {
+            "a function"
+        }
+    }
     #[cold]
     pub(super) fn try_out(&mut self, t: Ty, tk: u32) -> Option<Ty> {
         let tr = self.lang(La::TRY);

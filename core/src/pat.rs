@@ -185,7 +185,7 @@ impl Fx<'_> {
                 n = self.undo.len() - a0 + self.again.len() - r0;
                 self.alt_lo = lo.min(a0);
             } else if self.again.len() - r0 != n || self.undo.len() - a0 > n {
-                self.err("a variable is not bound in all patterns");
+                self.not_in_all();
             }
             if self.pends() > b0 {
                 if top {

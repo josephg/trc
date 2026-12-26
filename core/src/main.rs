@@ -73,6 +73,7 @@ mod lookup;
 mod mac;
 mod macho;
 mod mention;
+mod mistakes;
 mod metavars;
 mod needsdrop;
 mod neon;

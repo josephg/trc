@@ -3073,6 +3073,8 @@ pub fn start_of(g: &G, end: u32) -> u32 {
             if t & 63 == k::RC && q != end && !goes_on {
                 return q;
             }
+            // Behind the attributes of a statement.
+            let behind = q;
             let mut depth = 0;
             loop {
                 q -= 1;
@@ -3087,6 +3089,9 @@ pub fn start_of(g: &G, end: u32) -> u32 {
                 if depth == 0 {
                     break;
                 }
+            }
+            if t & 63 == k::RB && g.tok(q - 1) == k::HASH {
+                return behind;
             }
             continue;
         }
