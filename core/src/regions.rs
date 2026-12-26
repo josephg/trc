@@ -1107,6 +1107,11 @@ impl Maker<'_, '_> {
         }
         let same = matches!((self.kind_of(a.ty), self.kind_of(b.ty)), (Some(x), Some(y)) if x == y);
         if !same || at.is_empty() || at.len() != bt.len() {
+            // The value that defines `type A<'a> = impl Tr`: it may hold nothing that ends before the lifetimes of `A`.
+            if self.is_opaque(b.ty) && !self.is_opaque(a.ty) {
+                for y in b.l.iter() { self.all_outlive(s, a.ty, &a.l, *y, tk, Why::Return); }
+                return;
+            }
             // `Self::Item<'_>` in the signature may still be written so, with the lifetimes of what it is.
             let (x, y) = (self.behind_item(s, a), self.behind_item(s, b));
             if x.is_none() && y.is_none() { return s.lose([a.ty, b.ty]); }
