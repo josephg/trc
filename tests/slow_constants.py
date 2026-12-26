@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tests/slow_constants.py COMPILER [ARGS..]: constants, and items in macros, that once took far too long to compile.
+"""tests/slow_constants.py COMPILER [ARGS..]: constants, items in macros and bounds that once took far too long to compile.
 
 Each is compared with a similar one, by processor time and with the same compiler, so that a busy machine does no harm."""
 import os
@@ -73,10 +73,43 @@ def file_in_an_expansion(folder, compiler):
     return compare("a file that a macro asks for, and one of `mod`", made, plain, 2)
 
 
+# As `Dimension` of ndarray 0.17: the bounds of each associated type name five more, whose bounds name five more each.
+DIMENSIONS = """
+trait DimMax<O> { type Output: Dimension; }
+trait DimAdd<O> { type Output: Dimension; }
+trait IntoDimension { type Dim: Dimension; }
+trait Dimension: Clone + Default + PartialEq + std::fmt::Debug + std::ops::Add<Self, Output = Self> + std::ops::Sub<Self, Output = Self>
+    + DimMax<Self, Output = Self> + DimMax<<Self as Dimension>::Smaller, Output = Self>
+    + DimMax<<Self as Dimension>::Larger, Output = <Self as Dimension>::Larger>
+    + DimAdd<Self> + DimAdd<<Self as Dimension>::Smaller> + DimAdd<<Self as Dimension>::Larger> {
+    type Pattern: IntoDimension<Dim = Self> + Clone + Default;
+    type Smaller: Dimension;
+    type Larger: Dimension;
+    fn n(&self) -> usize;
+}
+"""
+ONE_DIMENSION = """
+trait Dimension: Clone + Default + PartialEq + std::fmt::Debug + std::ops::Add<Self, Output = Self> + std::ops::Sub<Self, Output = Self> {
+    type Pattern; type Smaller; type Larger;
+    fn n(&self) -> usize;
+}
+"""
+
+
+def bounds_that_name_bounds(folder, compiler):
+    """All bounds of what a bound names came into scope, for each fn again: 2100 of them in ndarray, which took minutes."""
+    function = "pub fn f{0}<D: Dimension>(a: &D, b: D) -> usize {{ let c = a.clone() + b; if c == *a {{ c.n() }} else {{ a.n() }} }}"
+    functions = "\n".join(function.format(i) for i in range(400)) + "\nfn main() {}"
+    many = seconds(folder, compiler, "many", DIMENSIONS + functions)
+    few = seconds(folder, compiler, "few", ONE_DIMENSION + functions)
+    return compare("400 fns with a bound that brings others without end, and with a plain one", many, few, 5)
+
+
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        results = [included_files(folder, compiler), loops(folder, compiler), calls_in_an_expansion(folder, compiler), file_in_an_expansion(folder, compiler)]
+        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds]
+        results = [test(folder, compiler) for test in tests]
     sys.exit(not all(results))
 
 
