@@ -700,6 +700,9 @@ impl Fx<'_> {
             self.no_size(r, self.p - 1);
         }
         let mut l = self.elems(p);
+        if let Some(value) = l.iter().find(|t| self.unsized_(**t) && !self.has_feat(crate::mac::UNSZ)) {
+            self.no_size(*value, self.p - 1);
+        }
         l.push(r);
         if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
             if told {
