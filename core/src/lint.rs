@@ -983,7 +983,12 @@ pub fn angles(g: &G, q: u32) -> u32 {
 }
 /// Is there one of the pairs at `q` that an expansion begins with, see `X::begin`? They are no tokens.
 pub fn context(g: &G, q: u32) -> bool {
-    q >= X0 && g.tok(q + 1) & 63 == 63
+    if q < X0 || g.tok(q + 1) & 63 != 63 {
+        return false;
+    }
+    // The first of a pair is where the call is, a number that may end in 63 too: then the pair begins there. Pairs of
+    // one expansion have the same number.
+    g.tok(q + 2) & 63 != 63 || g.tok(q + 2) == g.tok(q)
 }
 /// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out all of it?
 pub fn hollow(g: &G, q: u32) -> bool {
