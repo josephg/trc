@@ -2535,7 +2535,7 @@ impl<'g> Fx<'g> {
     /// all begins again, see `names_that_drop`.
     fn leads(&self, f: usize) {
         if !self.bdr && self.g.fns[f].gives {
-            crate::DROPS.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::drive::DROPS.store(true, std::sync::atomic::Ordering::Relaxed);
             fail(self.p, "drops");
         }
     }
@@ -3344,7 +3344,7 @@ impl<'g> Fx<'g> {
             return Some((di(e) as u32, b.args));
         }
         if g.traits[b.tr as usize].state == 0 {
-            crate::trait_bounds(g, b.tr as usize);
+            crate::decls::trait_bounds(g, b.tr as usize);
         }
         let t = &g.traits[b.tr as usize];
         g.bounds.slice(t.b0 as usize, t.ns as usize).iter().find_map(|s| {
@@ -3382,7 +3382,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if g.traits[b.tr as usize].state == 0 {
-                crate::trait_bounds(g, b.tr as usize);
+                crate::decls::trait_bounds(g, b.tr as usize);
             }
             let t = &g.traits[b.tr as usize];
             let me = |a: &Ty| g.occurs(*a, 0);

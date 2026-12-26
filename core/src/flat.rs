@@ -394,7 +394,7 @@ impl Flat {
         // As `Inl::callee1` does it. The body for arguments without a size is right for others, too.
         let wide = l.iter().any(|t| may(*t)) || k.open.iter().any(|t| may(g.subst(*t, l)));
         if wide {
-            k = inl.with(|g, fx| crate::wide_ir(g, c, false, fx))?;
+            k = inl.with(|g, fx| crate::instances::wide_ir(g, c, false, fx))?;
             if !k.open.is_empty() {
                 return None;
             }

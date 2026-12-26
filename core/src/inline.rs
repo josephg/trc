@@ -712,7 +712,7 @@ impl Inl {
                     return None;
                 }
                 let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
-                crate::dep_body(g, f, fx)
+                crate::instances::dep_body(g, f, fx)
             } else {
                 p
             }
@@ -940,11 +940,12 @@ impl Inl {
         let raw = (!made).then_some(k);
         // One for arguments without a size is read in another way.
         let mut ok = true;
-        if !made && t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::is_open(g, k, t)) {
+        if !made && t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::instances::is_open(g, k, t))
+        {
             match if f & CLOF != 0 {
                 None
             } else {
-                self.with(|_, fx| crate::wide_body(g, f, Some(t), fx))
+                self.with(|_, fx| crate::instances::wide_body(g, f, Some(t), fx))
             } {
                 Some(w)
                     if w.open.iter().all(|x| g.no_size(g.subst(*x, g.tuple_of(t))))
@@ -969,7 +970,9 @@ impl Inl {
                 k
             } else {
                 let wide = raw.is_some_and(|r| !std::ptr::eq(r, k));
-                self.flat(f, k, wide).filter(|k| wide || !crate::is_open(g, k, t)).unwrap_or(k)
+                self.flat(f, k, wide)
+                    .filter(|k| wide || !crate::instances::is_open(g, k, t))
+                    .unwrap_or(k)
             };
             let args = if t == t::UNIT { self.empty } else { t };
             let mut b = k.instance(g, args, &mut own);

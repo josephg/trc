@@ -23,7 +23,9 @@ impl Code {
     /// `sure`: bytes of code to expect at least.
     pub fn new(cap: usize, sure: usize) -> Self {
         Code {
-            p: unsafe { crate::util::reserve_sure(crate::macho::HDR + cap, sure).add(crate::macho::HDR) },
+            p: unsafe {
+                crate::util::reserve_sure(crate::macho::HEADER_ROOM + cap, sure).add(crate::macho::HEADER_ROOM)
+            },
             n: 0,
             cap,
             hi: 0,
@@ -135,7 +137,7 @@ pub trait Gen: Send + Sync + Sized {
         g: &G,
         cgs: &[Self],
         batches: &[Batch],
-        fnpos: &VArr<(u32, u32)>,
+        fnpos: &VArr<crate::link::FnPlace>,
         o: crate::link::Order,
         threads: usize,
     ) -> (*mut u8, usize);
@@ -143,17 +145,51 @@ pub trait Gen: Send + Sync + Sized {
 #[derive(Clone, Copy)]
 pub struct Reloc {
     pub at: u32,
+    /// See `RelocTarget`.
     pub target: u32,
-} // target: kind in the top 2 bits
-pub const RFN: u32 = 0; // bl to function, or to instance with RINST
-pub const ROBJ: u32 = 1 << 30; // adrp+add of object
-pub const RPANIC: u32 = 2 << 30; // bl/b to the panic routine
+}
+impl Reloc {
+    #[inline(always)]
+    pub fn refers_to(&self) -> RelocTarget {
+        RelocTarget::of(self.target)
+    }
+}
+/// `Reloc::target`, taken apart: the kind is in the top 2 bits.
+pub enum RelocTarget {
+    /// Calls a fn, or an instance with `RINST`.
+    Code(u32),
+    /// Takes the address of an object.
+    Object(usize),
+    /// Calls code that the linker makes, one of `ROUTINE_PANIC` and those behind it. wasm has others, see `RSIG`.
+    Routine(u32),
+    /// Takes the address of a fn or an instance.
+    Address(u32),
+}
+impl RelocTarget {
+    #[inline(always)]
+    pub fn of(target: u32) -> RelocTarget {
+        let x = target & 0x3fff_ffff;
+        match target >> 30 {
+            0 => RelocTarget::Code(x),
+            1 => RelocTarget::Object(x as usize),
+            2 => RelocTarget::Routine(x),
+            _ => RelocTarget::Address(x),
+        }
+    }
+}
+/// What a failing check calls, `panic::locate`, `intrinsics_::attempt`.
+pub const ROUTINE_PANIC: u32 = 0;
+pub const ROUTINE_LOCATE: u32 = 1;
+pub const ROUTINE_TRY: u32 = 2;
+pub const RFN: u32 = 0;
+pub const ROBJ: u32 = 1 << 30;
+pub const RPANIC: u32 = 2 << 30;
 /// Not in relocations: through slot `target & SLOT` of the vtable of the first argument.
 pub const RVIRT: u32 = RPANIC | 1 << 29;
 pub const SLOT: u32 = (1 << 28) - 1;
 /// With this in it that argument is a struct with the pointer in it, such as `Pin<&mut Self>`, see `G::slot_of`.
 pub const AGGR: u32 = 1 << 28;
-pub const RADDR: u32 = 3 << 30; // adrp+add of a function or instance
+pub const RADDR: u32 = 3 << 30;
 
 /// Appends the code of routine `n`; its signature.
 pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u32) -> u64 {
@@ -213,7 +249,7 @@ pub trait Emit: Sized {
         g: &G,
         cgs: &[Self],
         batches: &[Batch],
-        fnpos: &VArr<(u32, u32)>,
+        fnpos: &VArr<crate::link::FnPlace>,
         o: crate::link::Order,
         threads: usize,
     ) -> (*mut u8, usize);
@@ -494,7 +530,7 @@ where
         g: &G,
         cgs: &[Self],
         batches: &[Batch],
-        fnpos: &VArr<(u32, u32)>,
+        fnpos: &VArr<crate::link::FnPlace>,
         o: crate::link::Order,
         threads: usize,
     ) -> (*mut u8, usize) {

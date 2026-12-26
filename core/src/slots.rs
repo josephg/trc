@@ -570,7 +570,7 @@ impl Fx<'_> {
             return;
         }
         if self.g.traits[tr as usize].state == 0 {
-            crate::trait_bounds(self.g, tr as usize);
+            crate::decls::trait_bounds(self.g, tr as usize);
         }
         if self.trait_lives(tr, 0) != 0 {
             self.mark_own(None);

@@ -529,7 +529,7 @@ impl Emit for Cg<Arm64> {
         g: &G,
         cgs: &[Self],
         _: &[crate::link::Batch],
-        fnpos: &crate::util::VArr<(u32, u32)>,
+        fnpos: &crate::util::VArr<crate::link::FnPlace>,
         o: crate::link::Order,
         threads: usize,
     ) -> (*mut u8, usize) {

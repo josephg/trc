@@ -1,7 +1,7 @@
 //! Object files of C compilers in static libraries (ELF x86-64, Mach-O arm64): which of them a program needs, and their
 //! sections and relocations in one form for both. Sections that are not written go behind the code, the others in front
 //! of our data. What one of them defines is an import with a place of its own in the program.
-use crate::{glob::*, link::a};
+use crate::{glob::*, link::align_up};
 use std::collections::HashMap;
 
 type Name = &'static str;
@@ -461,8 +461,8 @@ impl Asked {
 impl Objects {
     /// Takes from the static libraries `l` what `names`, the imports, ask for, and what that asks for; more imports go
     /// to the end of `names`. `known`: is it certain that the system has this name? `most`: what the statics of the
-    /// program are aligned to of which each thread has a copy. Those of the libraries come last, and `link::threads`
-    /// goes on behind them.
+    /// program are aligned to of which each thread has a copy. Those of the libraries come last, and
+    /// `link::place_thread_statics` goes on behind them.
     pub fn load(g: &G, l: &[String], names: &mut Vec<&str>, most: usize, known: &dyn Fn(&str) -> bool) -> Objects {
         let mut o = Objects { align: 1, ..Default::default() };
         if l.is_empty() {
@@ -609,7 +609,7 @@ impl Objects {
             if let Some(s) = s.as_mut().filter(|s| s.calls.is_none()) {
                 o.align = o.align.max(s.align);
                 let end = if s.data { &mut o.data } else { &mut o.text };
-                s.at = a(*end, s.align);
+                s.at = align_up(*end, s.align);
                 *end = s.at + s.size;
             }
         }
@@ -631,13 +631,13 @@ impl Objects {
                 .unwrap()
                 .max(if end == 3 { most } else { 8 })
                 .max(8);
-            (o.data, o.align) = (a(o.data, most), o.align.max(most));
+            (o.data, o.align) = (align_up(o.data, most), o.align.max(most));
             if end == 3 {
                 o.tls = most;
             }
             let from = o.data;
             for s in l {
-                s.at = if end == 3 { a(o.data, s.align) } else { o.data };
+                s.at = if end == 3 { align_up(o.data, s.align) } else { o.data };
                 o.data = s.at + s.size;
             }
             o.calls[end as usize] = (from, o.data - from);
@@ -707,7 +707,7 @@ impl Objects {
     /// How far the thread-local variable whose first value is at `at` in the image is from the thread pointer.
     fn tp(&self, at: i64) -> i64 {
         let (from, size) = self.calls[3];
-        at - (self.db + from + a(size, self.tls)) as i64
+        at - (self.db + from + align_up(size, self.tls)) as i64
     }
     /// Copies the sections into the image and applies all relocations but `Abs`, which are for the loader. `sym`:
     /// address of a symbol, `got`: of the pointer to it.

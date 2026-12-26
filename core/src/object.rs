@@ -119,7 +119,7 @@ impl G {
                 continue;
             }
             if self.traits[b.tr as usize].state == 0 {
-                crate::trait_bounds(self, b.tr as usize);
+                crate::decls::trait_bounds(self, b.tr as usize);
             }
             let x = self.traits[b.tr as usize];
             let object = || {
@@ -1165,7 +1165,7 @@ impl Fx<'_> {
             return None;
         }
         if g.traits[b.tr as usize].state == 0 {
-            crate::trait_bounds(g, b.tr as usize);
+            crate::decls::trait_bounds(g, b.tr as usize);
         }
         let x = g.traits[b.tr as usize];
         let l = if x.np == 1 { vec![b.args] } else { self.elems(b.args) };
@@ -1193,7 +1193,7 @@ impl Fx<'_> {
             return;
         }
         if g.traits[b.tr as usize].state == 0 {
-            crate::trait_bounds(g, b.tr as usize);
+            crate::decls::trait_bounds(g, b.tr as usize);
         }
         let x = g.traits[b.tr as usize];
         let l = if x.np == 1 { vec![b.args] } else { self.elems(b.args) };

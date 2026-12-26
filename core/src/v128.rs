@@ -203,7 +203,7 @@ impl Wasm {
         if fits && self.simd1(g, b, i, name, g.llvm_name(fun), &ps, ret).is_some() {
             return true;
         }
-        if *crate::DUMP && name.starts_with("simd_") {
+        if *crate::instances::DUMP && name.starts_with("simd_") {
             eprintln!("in Rust: {} {:?}", name, ps.iter().map(|t| g.tyname(*t)).collect::<Vec<_>>());
         }
         if fun.body == 0 {
