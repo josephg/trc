@@ -625,6 +625,9 @@ pub struct Inl {
     root: u32,
     path: Vec<(u32, Ty, u32, bool)>,
     ring: Vec<(u32, Ty, u32)>,
+    /// A fn calls itself with other types each time. Until `path` is empty nothing more is taken in, and nobody takes
+    /// in what is on it.
+    endless: bool,
     volatile: [u32; 2],
     /// The real library's fns that ask `ub_checks()`, and whether there are any.
     ub: [u32; 2],
@@ -663,6 +666,7 @@ impl Inl {
             asks: ub[0] != NONE,
             path: vec![],
             ring: vec![],
+            endless: false,
             volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)),
             inst: NONE,
             limit: opt.limit as usize,
@@ -908,6 +912,9 @@ impl Inl {
             return 2;
         }
         if self.path.len() > 300 {
+            // Each fn on the path would go a dozen calls further than what it takes in, and `path` has room for more on
+            // the way back: that never ends, and nothing is made whose depth `push_inst` could see.
+            self.endless |= self.path.iter().filter(|x| x.0 == f).count() >= 30;
             return 0;
         }
         loop {
@@ -1004,9 +1011,10 @@ impl Inl {
                     r = RING;
                 }
                 self.ring.retain(|x| x.2 < me);
-                if ok && r != RING {
+                if ok && r != RING && !self.endless {
                     r = self.s.out.store(g) as usize;
                 }
+                self.endless &= !self.path.is_empty();
             }
             let used = std::mem::replace(&mut self.s, old);
             self.pool.push(used);
@@ -1080,6 +1088,7 @@ impl Inl {
         self.alone = (NONE, 0);
         self.path.clear();
         self.ring.clear();
+        self.endless = false;
         self.sort = crate::pre::quiet() as usize | (self.few as usize) << 1;
         if self.seen[self.sort].is_empty() {
             self.seen[self.sort] = vec![(0, 0, 0); 4096];
@@ -2424,7 +2433,7 @@ impl Inl {
         });
         let mut meta = false; // its second argument is a vtable that is known
         let mut skip = None; // of a closure: how the environment is found
-        let to = if b.extra[x] & (CCALL | SIMDC) != 0 || depth >= DEEP || self.s.ins.len() > LARGE {
+        let to = if b.extra[x] & (CCALL | SIMDC) != 0 || depth >= DEEP || self.s.ins.len() > LARGE || self.endless {
             None
         } else {
             match gc {
