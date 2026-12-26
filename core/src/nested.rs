@@ -3,6 +3,21 @@
 use crate::{collect::*, glob::*, lex::*, mac::*, walk::INNER};
 use std::sync::atomic::Ordering::*;
 
+/// A statement that is an item; one that defines a macro; a call that may make items.
+const ITEM: u8 = 0;
+const DEFINES: u8 = 1;
+const CALL: u8 = 2;
+/// What a body says of names, for `Collect::unknown`.
+#[derive(Default)]
+struct BodyNames {
+    /// Those that it defines or imports.
+    local: Vec<u32>,
+    /// Those in a `use` of which nobody knows yet what they are.
+    ahead: Vec<u32>,
+    /// Is there a glob of a module of this crate? And the modules of others that have one.
+    globs: bool,
+    libs: Vec<u32>,
+}
 /// What is still to be read of an expansion: where it ends, and its `uses_behind`, once a call of a macro has asked for
 /// them. It is asked for each call, so it is kept.
 #[derive(Default)]
@@ -118,11 +133,88 @@ impl<'g> Collect<'g> {
     /// Is there a call at `q..end` of a macro that may make items and is not known yet?
     #[cold]
     #[inline(never)]
-    pub fn unknown(&mut self, mut q: u32, end: u32) -> bool {
+    pub fn unknown(&mut self, start: u32, end: u32) -> bool {
         let g = self.g;
-        let (mut local, mut ahead, mut globs, mut libs) = (vec![], vec![], false, vec![]);
-        let start = q;
+        let last = g.mac.last.load(Relaxed);
         let noted = self.x.as_ref().unwrap().uses.len();
+        let mut b = self.body_names(start, end);
+        self.x.as_mut().unwrap().uses.truncate(noted);
+        let mut q = start;
+        // What is in the arguments of a call may be cut out, by `cfg_select!` say, and what `in_bodies` only guesses to
+        // come from a file may be defined by another macro of the body: in the end nothing waits for these.
+        let mut args = 0;
+        // Was there a call of a macro that defines others? They are found when the body is read.
+        let mut makes = false;
+        while q < end {
+            if g.tok(q) == k::HASH {
+                if let Some(e) = cut_out(g, q, end) {
+                    q = e;
+                    continue;
+                }
+            }
+            if q >= args && hollow(g, q) {
+                q += g.tok(q) >> 6;
+                continue;
+            }
+            if g.tok(q) & 63 != k::MACID {
+                q += 1;
+                continue;
+            }
+            let sym = g.tok(q) >> 6;
+            // Is it called by its mere name?
+            let bare = g.tok(q - 1) != k::PATH;
+            let open = call_group(g, q);
+            let group = opens(g.tok(open));
+            if sym == s::MACRO_RULES {
+                b.local.push(g.tok(q + 2) >> 6);
+            } else if hot(g, q) && !(bare && self.settled(sym, &b)) {
+                let x = self.x.as_mut().unwrap();
+                (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
+                let m = x.find(call_start(g, q));
+                let held = x.held(m);
+                makes |= !m.0.is_null() && unsafe { &*m.0 }.rules();
+                if bare && !last && self.brings(sym, end) {
+                    return true;
+                }
+                makes = makes || bare && held && self.maker(start, q);
+                if bare && b.ahead.contains(&sym)
+                    || held
+                        && !((b.globs || makes) && bare)
+                        && !(last && (q < args || g.mac.guess.get(sym as usize) == Some(&true)))
+                {
+                    if !m.0.is_null() || !bare || !self.maker(start, q) {
+                        return true;
+                    }
+                    makes = true;
+                }
+            }
+            // It may define macros by the names that it is given.
+            else if group && bare && b.local.contains(&sym) {
+                for q in open..open + (g.tok(open) >> 6) {
+                    if g.tok(q) & 63 == k::IDENT {
+                        b.local.push(g.tok(q) >> 6);
+                    }
+                }
+            }
+            // There may be more of them in the arguments.
+            q = open;
+            if group {
+                args = args.max(open + (g.tok(open) >> 6));
+                if sym == s::MACRO_RULES {
+                    q += g.tok(open) >> 6;
+                }
+            }
+        }
+        false
+    }
+    /// Does the body itself, or a glob of a library in it, say what macro `sym` is?
+    fn settled(&self, sym: u32, b: &BodyNames) -> bool {
+        b.local.contains(&sym) || b.libs.iter().any(|m| self.g.lookup_vis(*m, MACSYM | sym, 0, self.m).0 != 0)
+    }
+    /// What the imports and `macro`s in the body at `q..end` say of names.
+    fn body_names(&mut self, mut q: u32, end: u32) -> BodyNames {
+        let g = self.g;
+        let mut b = BodyNames::default();
         while q < end {
             if g.tok(q) == k::HASH {
                 if let Some(e) = cut_out(g, q, end) {
@@ -145,103 +237,30 @@ impl<'g> Collect<'g> {
                     x.uses.split_off(n).into_iter().partition(|u| u.1 != NONE && u.1 & IS_MOD != 0);
                 x.uses.extend(mods);
                 // What is in modules of other crates is known.
-                libs.extend(
-                    new.iter()
-                        .filter(|x| x.1 == NONE && x.2 != 0 && di(x.2) < *g.root as usize)
-                        .map(|x| di(x.2) as u32),
-                );
-                let (glob, last) =
-                    (new.iter().any(|x| x.1 == NONE && di(x.2) >= *g.root as usize), g.mac.last.load(Relaxed));
-                globs |= glob || last;
+                let globs = new.iter().filter(|x| x.1 == NONE);
+                let lib = |x: &&(u32, u32, Def)| x.2 != 0 && di(x.2) < *g.root as usize;
+                b.libs.extend(globs.clone().filter(lib).map(|x| di(x.2) as u32));
+                let any = globs.clone().any(|x| di(x.2) >= *g.root as usize) || g.mac.last.load(Relaxed);
+                b.globs |= any;
                 while q < end && g.tok(q) != k::SEMI {
                     if g.tok(q) & 63 == k::IDENT {
                         let s = g.tok(q) >> 6;
-                        if new.iter().any(|x| x.1 == s) || glob || last {
-                            local.push(s);
+                        if any || new.iter().any(|x| x.1 == s) {
+                            b.local.push(s);
                         } else {
-                            ahead.push(s);
+                            b.ahead.push(s);
                         }
                     }
                     q += 1;
                 }
-                local.extend(new.iter().map(|x| x.1));
+                b.local.extend(new.iter().map(|x| x.1));
             }
             if g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT {
-                local.push(g.tok(q + 1) >> 6);
+                b.local.push(g.tok(q + 1) >> 6);
             }
             q += 1;
         }
-        self.x.as_mut().unwrap().uses.truncate(noted);
-        q = start;
-        // What is in the arguments of a call may be cut out, by `cfg_select!` say, and what `in_bodies` only guesses to
-        // come from a file may be defined by another macro of the body: in the end nothing waits for these.
-        let mut args = 0;
-        // Was there a call of a macro that defines others? They are found when the body is read.
-        let mut makes = false;
-        while q < end {
-            if g.tok(q) == k::HASH {
-                if let Some(e) = cut_out(g, q, end) {
-                    q = e;
-                    continue;
-                }
-            }
-            if q >= args && hollow(g, q) {
-                q += g.tok(q) >> 6;
-                continue;
-            }
-            if g.tok(q) & 63 != k::MACID {
-                q += 1;
-                continue;
-            }
-            let sym = g.tok(q) >> 6;
-            let open = call_group(g, q);
-            if sym == s::MACRO_RULES {
-                local.push(g.tok(q + 2) >> 6);
-            } else if matches!(g.tok(open) & 63, k::LP | k::LB | k::LC)
-                && hot(g, q)
-                && !(g.tok(q - 1) != k::PATH
-                    && (local.contains(&sym) || libs.iter().any(|m| g.lookup_vis(*m, MACSYM | sym, 0, self.m).0 != 0)))
-            {
-                let x = self.x.as_mut().unwrap();
-                (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-                let m = x.find(call_start(g, q));
-                makes |= !m.0.is_null() && unsafe { &*m.0 }.rules();
-                if g.tok(q - 1) != k::PATH && !g.mac.last.load(Relaxed) && self.brings(sym, end) {
-                    return true;
-                }
-                makes = makes || g.tok(q - 1) != k::PATH && self.x.as_ref().unwrap().held(m) && self.maker(start, q);
-                let x = self.x.as_ref().unwrap();
-                if g.tok(q - 1) != k::PATH && ahead.contains(&sym)
-                    || x.held(m)
-                        && !((globs || makes) && g.tok(q - 1) != k::PATH)
-                        && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true)))
-                {
-                    if !m.0.is_null() || g.tok(q - 1) == k::PATH || !self.maker(start, q) {
-                        return true;
-                    }
-                    makes = true;
-                }
-            }
-            // It may define macros by the names that it is given.
-            else if opens(g.tok(open)) && g.tok(q - 1) != k::PATH && local.contains(&sym) {
-                for q in open..open + (g.tok(open) >> 6) {
-                    if g.tok(q) & 63 == k::IDENT {
-                        local.push(g.tok(q) >> 6);
-                    }
-                }
-            }
-            // There may be more of them in the arguments.
-            if opens(g.tok(open)) {
-                args = args.max(open + (g.tok(open) >> 6));
-            }
-            q = open
-                + if opens(g.tok(open)) && sym == s::MACRO_RULES {
-                    g.tok(open) >> 6
-                } else {
-                    0
-                };
-        }
-        false
+        b
     }
     /// Is there a call at `q..end` of a macro that defines others, also one of which nobody would think that it makes
     /// items?
@@ -339,68 +358,9 @@ impl<'g> Collect<'g> {
     /// expansion in one, at `b..end`. Are there items in it?
     fn stretch(&mut self, b: u32, end: u32, f: Option<(u32, usize, usize)>, exp: bool) -> bool {
         let g = self.g;
-        // Statements that are items (0), define macros (1), or calls that may make items (2), each with the `{` around
-        // it.
-        let (mut l, mut open, mut q) = (vec![], vec![], b);
-        // Behind the `#![..]` of a block.
-        let mut inner = NONE;
-        while q < end {
-            while open.last().is_some_and(|o| o + (g.tok(*o) >> 6) <= q) {
-                open.pop();
-            }
-            let t = g.tok(q);
-            let block = open.last().copied().unwrap_or(NONE);
-            if if q == b {
-                exp
-            } else {
-                matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) || q == inner
-            } && (exp || block != NONE)
-            {
-                let mut a = q;
-                while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB {
-                    a += (g.tok(a + 1) >> 6) + 2;
-                }
-                if g.item_at(a) && !(q == b && fn_type(g, a)) {
-                    l.push((block, q, 0));
-                    q = g.skip_item(a);
-                    continue;
-                }
-                if g.tok(a) == tok(k::MACID, s::MACRO_RULES) {
-                    l.push((block, q, 1));
-                }
-            }
-            if t == k::HASH {
-                if let Some(e) = cut_out(g, q, end) {
-                    q = e;
-                    continue;
-                }
-            }
-            if t & 63 == k::MACID && g.tok(q + 1) == k::BANG {
-                if t >> 6 != s::MACRO_RULES && hot(g, q) {
-                    if self.x.is_none() {
-                        self.calls.push(q);
-                    } else {
-                        l.push((block, call_start(g, q), 2));
-                    }
-                }
-                q = call_group(g, q);
-                if opens(g.tok(q)) {
-                    q += g.tok(q) >> 6;
-                }
-                q += 1;
-                continue;
-            }
-            if t & 63 == k::LC {
-                open.push(q);
-                while g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && g.tok(q + 3) & 63 == k::LB {
-                    q += (g.tok(q + 3) >> 6) + 3;
-                    inner = q + 1;
-                }
-            }
-            q += 1;
-        }
+        let mut l = self.item_statements(b, end, exp);
         // Macros that an expansion defines are seen by the calls behind it, which may make items.
-        if !l.iter().any(|x| x.2 != 1) {
+        if !l.iter().any(|x| x.2 != DEFINES) {
             if exp {
                 l.retain(|x| x.0 == NONE);
             }
@@ -408,7 +368,8 @@ impl<'g> Collect<'g> {
                 return false;
             }
         }
-        let (n, items) = (self.made.len(), l.iter().any(|x| x.2 == 0) || !l.iter().any(|x| x.2 != 1));
+        let n = self.made.len();
+        let items = l.iter().any(|x| x.2 == ITEM) || !l.iter().any(|x| x.2 != DEFINES);
         // A `mod x;` in a body before may have ended the chunk that the fn is in, and an item that has to wait the
         // piece.
         if let Some((f @ 1.., n, k)) = f {
@@ -459,7 +420,7 @@ impl<'g> Collect<'g> {
                 self.enter_module(false);
                 continue;
             }
-            if l.next().unwrap().2 == 2 {
+            if l.next().unwrap().2 == CALL {
                 self.made(at);
                 continue;
             }
@@ -476,6 +437,70 @@ impl<'g> Collect<'g> {
                 self.m = m;
             }
         }
+    }
+    /// The statements at `b..end` that matter for items, each with the `{` around it and `ITEM`, `DEFINES` or `CALL`.
+    /// `exp`: it is an expansion, which may begin with one. In the walk of a chunk calls are noted in `calls`.
+    fn item_statements(&mut self, b: u32, end: u32, exp: bool) -> Vec<(u32, u32, u8)> {
+        let g = self.g;
+        let (mut l, mut open, mut q) = (vec![], vec![], b);
+        // Behind the `#![..]` of a block.
+        let mut inner = NONE;
+        while q < end {
+            while open.last().is_some_and(|o| o + (g.tok(*o) >> 6) <= q) {
+                open.pop();
+            }
+            let t = g.tok(q);
+            let block = open.last().copied().unwrap_or(NONE);
+            let starts = if q == b {
+                exp
+            } else {
+                matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) || q == inner
+            };
+            if starts && (exp || block != NONE) {
+                let mut a = q;
+                while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB {
+                    a += (g.tok(a + 1) >> 6) + 2;
+                }
+                if g.item_at(a) && !(q == b && fn_type(g, a)) {
+                    l.push((block, q, ITEM));
+                    q = g.skip_item(a);
+                    continue;
+                }
+                if g.tok(a) == tok(k::MACID, s::MACRO_RULES) {
+                    l.push((block, q, DEFINES));
+                }
+            }
+            if t == k::HASH {
+                if let Some(e) = cut_out(g, q, end) {
+                    q = e;
+                    continue;
+                }
+            }
+            if t & 63 == k::MACID && g.tok(q + 1) == k::BANG {
+                if t >> 6 != s::MACRO_RULES && hot(g, q) {
+                    if self.x.is_none() {
+                        self.calls.push(q);
+                    } else {
+                        l.push((block, call_start(g, q), CALL));
+                    }
+                }
+                q = call_group(g, q);
+                if opens(g.tok(q)) {
+                    q += g.tok(q) >> 6;
+                }
+                q += 1;
+                continue;
+            }
+            if t & 63 == k::LC {
+                open.push(q);
+                while g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && g.tok(q + 3) & 63 == k::LB {
+                    q += (g.tok(q + 3) >> 6) + 3;
+                    inner = q + 1;
+                }
+            }
+            q += 1;
+        }
+        l
     }
     /// The module for items of a block that a `macro` has named itself, which wrote the context `w`: only what it wrote
     /// there sees them.
@@ -501,7 +526,7 @@ impl<'g> Collect<'g> {
     fn note_uses(&mut self, b: u32, l: &[(u32, u32, u8)]) {
         // A path may begin with what a `use` further down names.
         let g = self.g;
-        let is_use = |x: &&(u32, u32, u8)| x.0 == b && x.2 == 0 && g.tok(x.1) == kw(s::USE);
+        let is_use = |x: &&(u32, u32, u8)| x.0 == b && x.2 == ITEM && g.tok(x.1) == kw(s::USE);
         if l.iter().filter(is_use).count() > 1 {
             let (x, m) = (self.x.as_mut().unwrap(), self.m);
             let n = x.uses.len();
@@ -511,7 +536,7 @@ impl<'g> Collect<'g> {
             let mods: Vec<_> = x.uses.drain(n..).filter(|u| u.1 != NONE && u.1 & IS_MOD != 0).collect();
             x.uses.extend(mods);
         }
-        for x in l.iter().filter(|x| x.0 == b && x.2 == 0) {
+        for x in l.iter().filter(|x| x.0 == b && x.2 == ITEM) {
             let mut q = x.1;
             while self.g.tok(q) == k::HASH {
                 q += (self.g.tok(q + 1) >> 6) + 2;
@@ -615,6 +640,18 @@ fn tokens(g: &G, mut p: u32, end: u32) -> impl Iterator<Item = u32> + '_ {
         })
     })
 }
+/// `f` for each token within brackets in what `chunks` are of.
+fn in_brackets(g: &G, chunks: &[Chunk], mut f: impl FnMut(u32)) {
+    for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) {
+        while p < a.0 {
+            if opens(g.tok(p)) {
+                tokens(g, p + 1, p + (g.tok(p) >> 6)).for_each(&mut f);
+                p += g.tok(p) >> 6;
+            }
+            p += if g.tok(p) & 63 == k::GAP { g.tok(p) >> 6 } else { 1 };
+        }
+    }
+}
 /// Each `macro_rules` within brackets in what `chunks` are of. The lexer has noted them, as they are rare: to look for
 /// them is a loop over all tokens, on one thread.
 fn rules_at(g: &G, chunks: &[Chunk]) -> Vec<u32> {
@@ -632,247 +669,239 @@ fn rules_at(g: &G, chunks: &[Chunk]) -> Vec<u32> {
     l.sort_unstable();
     l.dedup();
     if cfg!(debug_assertions) {
-        for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) {
-            while p < a.0 {
-                if opens(g.tok(p)) {
-                    for q in tokens(g, p + 1, p + (g.tok(p) >> 6)) {
-                        assert!(
-                            !is(q) || !inside(q) || l.binary_search(&q).is_ok(),
-                            "a `macro_rules` that was not noted"
-                        );
-                    }
-                    p += g.tok(p) >> 6;
-                }
-                p += if g.tok(p) & 63 == k::GAP { g.tok(p) >> 6 } else { 1 };
+        in_brackets(g, chunks, |q| {
+            assert!(!is(q) || !inside(q) || l.binary_search(&q).is_ok(), "a `macro_rules` that was not noted");
+        });
+    }
+    l
+}
+/// Which macros may make items, by name, as far as that is known or feared.
+struct Makers {
+    names: Vec<bool>,
+    /// Is any of them set?
+    any: bool,
+    /// The macros defined in bodies: name, and from where to where their rules are.
+    local: Vec<(u32, u32, u32)>,
+}
+impl Makers {
+    fn add(&mut self, name: u32) {
+        self.names[name as usize] = true;
+        self.any = true;
+    }
+    /// Those of other crates, and the ones of the compiler.
+    fn outside(g: &G) -> Self {
+        let mut r = Makers { names: vec![false; g.syms.count()], any: false, local: vec![] };
+        // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
+        for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) {
+            if m.items && (m.exported || g.core.0 == 0 || m.path) {
+                r.add(m.name);
             }
         }
+        for x in g.mac.renamed.iter() {
+            r.add(x.0);
+        }
+        // The expression in such a file may be a block with items.
+        if g.syms.includes.load(Relaxed) {
+            r.add(s::INCLUDE);
+        }
+        r
+    }
+    /// Finds the macros defined in bodies. They are not known by more than their tokens.
+    fn find_local(&mut self, g: &G, chunks: &[Chunk]) {
+        if g.syms.rules.load(Relaxed) {
+            for q in rules_at(g, chunks) {
+                let o = call_group(g, q);
+                if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) {
+                    self.local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6)));
+                }
+            }
+        }
+        if g.mac.feats.load(Relaxed) & DECL != 0 {
+            in_brackets(g, chunks, |q| {
+                if g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT {
+                    self.local.push((g.tok(q + 1) >> 6, q + 2, g.skip_item(q)));
+                }
+            });
+        }
+    }
+    /// Macros of files or of foreign macros are not known yet. Any that is called and not known may be one of them.
+    fn guess(&mut self, g: &G, chunks: &[Chunk]) {
+        let mut known = vec![false; self.names.len()];
+        let mut guess = vec![false; self.names.len()];
+        let others = (0..g.base.macs as usize).map(|i| g.mac.defs[i].name);
+        let local = self.local.iter().map(|l| l.0);
+        for n in others
+            .chain(local)
+            .chain(macros(chunks).map(|m| m.name))
+            .chain([s::MACRO_RULES])
+        {
+            known[n as usize] = true;
+        }
+        for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() {
+            let t = g.tok(q);
+            if t & 63 == k::MACID && !known[(t >> 6) as usize] {
+                guess[(t >> 6) as usize] |= !self.names[(t >> 6) as usize];
+                self.add(t >> 6);
+            }
+        }
+        *g.mac.guess.get_mut() = guess;
+    }
+    /// Adds the macros of this crate that make items, or call one that does, until there are no more.
+    fn spread(&mut self, g: &G, chunks: &[Chunk]) {
+        let mut renamed = vec![];
+        loop {
+            let mut more = false;
+            for m in macros(chunks) {
+                if !self.names[m.name as usize] && m.makes_items(&self.names) {
+                    self.names[m.name as usize] = true;
+                    more = true;
+                }
+            }
+            for l in &self.local {
+                let makes = |q| g.item_kw(q) || g.tok(q) & 63 == k::MACID && self.names[(g.tok(q) >> 6) as usize];
+                if !self.names[l.0 as usize] && (tokens(g, l.1, l.2).any(makes) || self.any && lends(g, l.1, l.2)) {
+                    self.names[l.0 as usize] = true;
+                    more = true;
+                }
+            }
+            // `use a as b;`
+            if self.any || more {
+                for i in imports(chunks).filter(|i| i.name != i.sym) {
+                    if self.names[i.sym as usize] && !std::mem::replace(&mut self.names[i.name as usize], true) {
+                        more = true;
+                        if i.vis == AT {
+                            renamed.push((i.name, *g.root));
+                        }
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+            self.any = true;
+        }
+        if !renamed.is_empty() {
+            g.mac.renamed.get_mut().append(&mut renamed);
+        }
+    }
+    /// `macro_rules! $name` in the rules of a macro: what its calls name may be a macro that makes items.
+    fn given(&mut self, g: &G, chunks: &[Chunk]) {
+        let namer = |o: u32| {
+            tokens(g, o, o + (g.tok(o) >> 6))
+                .any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR)
+        };
+        let local = self.local.iter().filter(|l| namer(l.1)).map(|l| l.0);
+        let marked = marked(chunks).filter(|m| m.rules() && namer(m.open)).map(|m| m.name);
+        let made: Vec<u32> = local.chain(marked).collect();
+        if made.is_empty() {
+            return;
+        }
+        for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() {
+            let t = g.tok(q);
+            if t & 63 != k::MACID || !made.contains(&(t >> 6)) || !self.names[(t >> 6) as usize] {
+                continue;
+            }
+            let o = call_group(g, q);
+            if !opens(g.tok(o)) {
+                continue;
+            }
+            for q in o..o + (g.tok(o) >> 6) {
+                if g.tok(q) & 63 == k::IDENT {
+                    self.names[(g.tok(q) >> 6) as usize] = true;
+                }
+            }
+        }
+    }
+}
+/// The `macro_rules!` between the items of `chunks`.
+fn marked(chunks: &[Chunk]) -> impl Iterator<Item = &'static Macro> + '_ {
+    let marks = chunks.iter().flat_map(|c| &c.marks);
+    marks.filter_map(|m| if let Mark::Macro(m, _) = m { Some(*m) } else { None })
+}
+/// These and the `macro`s.
+fn macros(chunks: &[Chunk]) -> impl Iterator<Item = &'static Macro> + '_ {
+    marked(chunks).chain(chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| p.macros.iter().map(|m| m.0)))
+}
+fn imports(chunks: &[Chunk]) -> impl Iterator<Item = &Import> {
+    chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports)
+}
+/// The items and calls that are holes, from .. to, in the order of the source.
+fn waiting(g: &G, chunks: &[Chunk]) -> Vec<(u32, u32)> {
+    let mut l: Vec<(u32, u32)> = vec![];
+    for h in chunks.iter().flat_map(|c| &c.pieces).filter_map(|p| p.hole.as_ref()) {
+        let mut q = h.p;
+        while g.tok(q) == k::HASH {
+            q += (g.tok(q + 1) >> 6) + 2;
+        }
+        let end = if at_mac(g, q) {
+            while g.tok(q) & 63 != k::MACID {
+                q += 1;
+            }
+            let o = call_group(g, q);
+            o + (g.tok(o) >> 6)
+        } else {
+            g.skip_item(q)
+        };
+        l.push((h.p, end));
+    }
+    l.sort_unstable();
+    l
+}
+/// The calls in `p..end` of macros that `named` knows.
+fn calls_in(g: &G, p: u32, end: u32) -> Vec<u32> {
+    let (mut l, mut q) = (vec![], p);
+    // Few blocks have a call at all.
+    const N: u32 = 32;
+    while q < end {
+        let e = (q + N).min(end);
+        if g.toks_at(q, e)
+            .iter()
+            .fold(false, |r, t| r | (t & 63 == k::MACID) | (t & 63 == k::GAP))
+        {
+            l.extend(tokens(g, q, e).filter(|q| named(g, *q) && called(g, *q)));
+            if let Some(p) = (q..e).find(|p| g.tok(*p) & 63 == k::GAP) {
+                q = p + (g.tok(p) >> 6);
+                continue;
+            }
+        }
+        q = e;
     }
     l
 }
 /// Calls in bodies of macros that make items: what is around them must wait until macros are known. That is rare, so
 /// the walk of a chunk does not look at calls; here the chunks with some are walked once more.
 pub fn in_bodies(g: &G, chunks: &mut [Chunk]) {
-    let mut names = vec![false; g.syms.count()];
-    let mut any = false;
-    // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
-    for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) {
-        if m.items && (m.exported || g.core.0 == 0 || m.path) {
-            names[m.name as usize] = true;
-            any = true;
-        }
-    }
-    for x in g.mac.renamed.iter() {
-        names[x.0 as usize] = true;
-        any = true;
-    }
-    // The expression in such a file may be a block with items.
-    if g.syms.includes.load(Relaxed) {
-        names[s::INCLUDE as usize] = true;
-        any = true;
-    }
-    // Those in bodies are not known by more than their tokens.
-    let mut local = vec![];
-    let decl_macro = g.mac.feats.load(Relaxed) & DECL != 0;
-    if g.syms.rules.load(Relaxed) {
-        for q in rules_at(g, chunks) {
-            let o = call_group(g, q);
-            if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) {
-                local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6)));
-            }
-        }
-    }
-    if decl_macro {
-        for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) {
-            while p < a.0 {
-                if opens(g.tok(p)) {
-                    for q in tokens(g, p + 1, p + (g.tok(p) >> 6)) {
-                        if g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT {
-                            local.push((g.tok(q + 1) >> 6, q + 2, g.skip_item(q)));
-                        }
-                    }
-                    p += g.tok(p) >> 6;
-                }
-                p += if g.tok(p) & 63 == k::GAP { g.tok(p) >> 6 } else { 1 };
-            }
-        }
-    }
+    let mut makers = Makers::outside(g);
+    makers.find_local(g, chunks);
     // Calls between items, and impls that are holes, wait anyway.
-    let mut holes: Vec<(u32, u32)> = vec![];
-    for h in chunks.iter().flat_map(|c| &c.pieces).filter_map(|p| p.hole.as_ref()) {
-        let mut q = h.p;
-        while g.tok(q) == k::HASH {
-            q += (g.tok(q + 1) >> 6) + 2;
-        }
-        holes.push((
-            h.p,
-            if at_mac(g, q) {
-                while g.tok(q) & 63 != k::MACID {
-                    q += 1;
-                }
-                let o = call_group(g, q);
-                o + (g.tok(o) >> 6)
-            } else {
-                g.skip_item(q)
-            },
-        ));
+    let holes = waiting(g, chunks);
+    // The arguments of one may have `mod a;`.
+    let file = |h: &(u32, u32)| {
+        tokens(g, h.0, h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)
+    };
+    if *g.mac.procs && !holes.is_empty() || holes.iter().any(file) {
+        makers.guess(g, chunks);
     }
-    holes.sort_unstable();
-    // The arguments of one have `mod a;`: the macros in that file are not known yet. Any that is called and not known
-    // may be one of them. So may one that a macro of another kind makes.
-    if *g.mac.procs && !holes.is_empty()
-        || holes.iter().any(|h| {
-            tokens(g, h.0, h.1)
-                .any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)
-        })
-    {
-        let mut known = vec![false; names.len()];
-        let mut guess = vec![false; names.len()];
-        for n in (0..g.base.macs as usize)
-            .map(|i| g.mac.defs[i].name)
-            .chain(local.iter().map(|l| l.0))
-            .chain(chunks.iter().flat_map(|c| {
-                c.marks
-                    .iter()
-                    .filter_map(|m| if let Mark::Macro(m, _) = m { Some(m.name) } else { None })
-                    .chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| m.0.name)))
-            }))
-        {
-            known[n as usize] = true;
-        }
-        known[s::MACRO_RULES as usize] = true;
-        for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() {
-            let t = g.tok(q);
-            if t & 63 == k::MACID && !known[(t >> 6) as usize] {
-                let n = (t >> 6) as usize;
-                guess[n] |= !names[n];
-                names[n] = true;
-                any = true;
-            }
-        }
-        *g.mac.guess.get_mut() = guess;
-    }
-    let mut renamed = vec![];
-    loop {
-        let mut more = false;
-        for m in chunks.iter().flat_map(|c| {
-            c.marks
-                .iter()
-                .filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None })
-                .chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| &m.0)))
-        }) {
-            if !names[m.name as usize] && m.makes_items(&names) {
-                names[m.name as usize] = true;
-                more = true;
-            }
-        }
-        for l in &local {
-            if !names[l.0 as usize]
-                && (tokens(g, l.1, l.2)
-                    .any(|q| g.item_kw(q) || g.tok(q) & 63 == k::MACID && names[(g.tok(q) >> 6) as usize])
-                    || any && lends(g, l.1, l.2))
-            {
-                names[l.0 as usize] = true;
-                more = true;
-            }
-        }
-        if any || more {
-            for i in chunks.iter().flat_map(|c| &c.pieces).flat_map(|p| &p.imports) {
-                if i.name != i.sym && names[i.sym as usize] && !std::mem::replace(&mut names[i.name as usize], true) {
-                    more = true;
-                    if i.vis == AT {
-                        renamed.push((i.name, *g.root));
-                    }
-                }
-            }
-        }
-        if !more {
-            break;
-        }
-        any = true;
-    }
-    if !renamed.is_empty() {
-        g.mac.renamed.get_mut().append(&mut renamed);
-    }
+    makers.spread(g, chunks);
+    let any = makers.any;
     if any {
-        *g.mac.covers.get_mut() = chunks
-            .iter()
-            .flat_map(|c| &c.pieces)
-            .flat_map(|p| &p.imports)
+        *g.mac.covers.get_mut() = imports(chunks)
             .map(|i| i.name)
-            .filter(|n| names.get(*n as usize) == Some(&true))
+            .filter(|n| makers.names.get(*n as usize) == Some(&true))
             .collect();
+        makers.given(g, chunks);
     }
-    // `macro_rules! $name` in the rules of one: what its calls name may be a macro that makes items.
-    let namer = |o: u32| {
-        tokens(g, o, o + (g.tok(o) >> 6))
-            .any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR)
-    };
-    let made: Vec<u32> = if !any {
-        vec![]
-    } else {
-        local
-            .iter()
-            .filter(|l| namer(l.1))
-            .map(|l| l.0)
-            .chain(
-                chunks
-                    .iter()
-                    .flat_map(|c| &c.marks)
-                    .filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None })
-                    .filter(|m| m.rules() && namer(m.open))
-                    .map(|m| m.name),
-            )
-            .collect()
-    };
-    if !made.is_empty() {
-        for c in chunks.iter() {
-            let Some(a) = c.args else { continue };
-            for q in tokens(g, c.from.0, a.0) {
-                let t = g.tok(q);
-                if t & 63 == k::MACID && made.contains(&(t >> 6)) && names[(t >> 6) as usize] {
-                    let o = call_group(g, q);
-                    if opens(g.tok(o)) {
-                        for q in o..o + (g.tok(o) >> 6) {
-                            if g.tok(q) & 63 == k::IDENT {
-                                names[(g.tok(q) >> 6) as usize] = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let calls = chunks.iter().any(|c| !c.calls.is_empty());
-    if !any && !calls {
+    if !any && chunks.iter().all(|c| c.calls.is_empty()) {
         return;
     }
-    *g.mac.items.get_mut() = names;
+    *g.mac.items.get_mut() = makers.names;
     for i in 0..chunks.len() {
-        let Some(a) = &chunks[i].args else { continue };
+        let Some((end, start)) = chunks[i].args else { continue };
         let p = chunks[i].from.0;
-        let mut l: Vec<u32> = chunks
-            .iter()
-            .filter(|c| c.from.0 == p)
-            .flat_map(|c| c.calls.iter().copied())
-            .collect();
+        let same = chunks.iter().filter(|c| c.from.0 == p);
+        let mut l: Vec<u32> = same.flat_map(|c| c.calls.iter().copied()).collect();
         if any {
-            // Few blocks have a call at all.
-            const N: u32 = 32;
-            let mut q = p;
-            while q < a.0 {
-                let e = (q + N).min(a.0);
-                if g.toks_at(q, e)
-                    .iter()
-                    .fold(false, |r, t| r | (t & 63 == k::MACID) | (t & 63 == k::GAP))
-                {
-                    l.extend(tokens(g, q, e).filter(|q| named(g, *q) && called(g, *q)));
-                    if let Some(p) = (q..e).find(|p| g.tok(*p) & 63 == k::GAP) {
-                        q = p + (g.tok(p) >> 6);
-                        continue;
-                    }
-                }
-                q = e;
-            }
+            l.extend(calls_in(g, p, end));
         }
         l.retain(|q| {
             let i = holes.partition_point(|h| h.0 <= *q);
@@ -882,18 +911,12 @@ pub fn in_bodies(g: &G, chunks: &mut [Chunk]) {
             continue;
         }
         l.sort_unstable();
-        let a = chunks[i].args.take().unwrap();
-        let mut new = walk1(g, p, a.0, a.1, l);
+        chunks[i].args = None;
+        let mut new = walk1(g, p, end, start, l);
         for c in chunks.iter_mut().filter(|c| c.from.0 == p) {
-            let n = &mut new[c.from.1 as usize];
+            let n = std::mem::take(&mut new[c.from.1 as usize]);
             // There may be more modules now, so what counts them is new too.
-            (c.mods, c.end, c.paths, c.marks, c.pieces) = (
-                std::mem::take(&mut n.mods),
-                n.end,
-                std::mem::take(&mut n.paths),
-                std::mem::take(&mut n.marks),
-                std::mem::take(&mut n.pieces),
-            );
+            (c.mods, c.end, c.paths, c.marks, c.pieces) = (n.mods, n.end, n.paths, n.marks, n.pieces);
             if c.unnamed {
                 c.unname();
             }
