@@ -384,7 +384,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: u32) {
         let me = g.intern(Tk::Proj(it, args));
         let nobody_knows = new == t::PARAM0 && !g.self_sized(tr);
         if !x.rlx && (nobody_knows || g.lacking(new) || fx.unsized_(new)) {
-            fail(at, format!("the size of `{}` is not known, as an associated type must be", g.tyname(new)));
+            fail(at, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(new)));
         }
         let real = fx.nz(new);
         fx.wf(real, at);

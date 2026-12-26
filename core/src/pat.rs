@@ -48,6 +48,9 @@ fn hash(b: &[u8]) -> i64 {
         .fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x100_0000_01b3)) as i64
 }
 
+const UNPREDICTABLE: &str = "function pointers and raw pointers not derived from integers in patterns behave \
+    unpredictably and should not be relied upon";
+
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
         self.bound_at = self.p - 1;
@@ -838,7 +841,7 @@ impl Fx<'_> {
                 if nx == k::LP && kind != 1
                     || nx == k::LC && kind == 1 && !matches!(self.t() & 63, k::INT | k::RC) && self.t() != k::DOT2
                 {
-                    self.err("wrong kind of pattern for this constructor");
+                    self.wrong_kind_of_pattern(self.p - 1, x);
                 }
                 let (mut cnt, mut seen, mut rest) = (0, 0u128, false);
                 while self.p < end {
@@ -1745,13 +1748,13 @@ impl Fx<'_> {
                 return self.cpat_ref(e, ty, c, (0, 0), fl, tk);
             }
             let Cv::At(o, off) = c else {
-                fail(tk, "function pointers and raw pointers not derived from integers in patterns")
+                fail(tk, UNPREDICTABLE)
             };
             let Some(r) = obj(o).relocs.iter().find(|r| r.0 == off) else {
                 fail(tk, "unsupported: this pointer in a pattern")
             };
             if kd > MUTREF {
-                fail(tk, "function pointers and raw pointers not derived from integers in patterns");
+                fail(tk, UNPREDICTABLE);
             }
             let e = if self.incl { self.leaf(e) } else { e };
             let of = obj(r.1).own;
@@ -1867,7 +1870,7 @@ impl Fx<'_> {
                 }
                 self.noted(nd);
             }
-            _ => fail(tk, "function pointers and raw pointers not derived from integers in patterns"),
+            _ => fail(tk, UNPREDICTABLE),
         }
     }
     fn wide_cv(&self, c: Cv) -> Cv {

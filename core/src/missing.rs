@@ -103,7 +103,7 @@ impl Fx<'_> {
             Some((Outside::Parameter, true)) => ("can't use generic parameters from outer item", 401),
             Some((Outside::Parameter, false)) => ("generic parameters may not be used in const operations", 0),
             Some((Outside::Variable, false)) => ("attempt to use a non-constant value in a constant", 435),
-            Some((Outside::Variable, true)) => ("can't capture dynamic environment (local variable) in a fn item", 434),
+            Some((Outside::Variable, true)) => ("can't capture dynamic environment in a fn item", 434),
             None => fail(q, format!("cannot find {what} `{name}` in this scope")),
         };
         CompileError::new(q, text).with_code(code).raise()
@@ -233,6 +233,43 @@ impl Fx<'_> {
             q -= 1;
         }
         false
+    }
+    /// Fails: the label at `q` belongs to no loop or block around it, or to one outside of the closure it is in.
+    #[cold]
+    pub(super) fn no_label(&self, q: u32) -> ! {
+        let g = self.g;
+        let name = g.name(g.tok(q) >> 6);
+        let mut p = q;
+        while !matches!(g.tok(p) & 63, k::EOF | k::GAP) && g.tok(p) != kw(s::FN) && p > 2 {
+            p -= 1;
+            if g.tok(p) == g.tok(q) && g.tok(p + 1) == k::COLON {
+                CompileError::new(q, format!("use of unreachable label `'{name}`")).with_code(767).raise();
+            }
+            if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
+                p = crate::attr::open_of(g, p);
+            }
+        }
+        fail(q, format!("use of undeclared label `'{name}`"))
+    }
+    /// Fails: the pattern whose bracket is at the cursor is not of the kind that the constructor before it has.
+    #[cold]
+    pub(super) fn wrong_kind_of_pattern(&self, open: u32, x: Def) -> ! {
+        let g = self.g;
+        let start = crate::spans::path_start(g, open - 1);
+        let path = self.path_text(start, open);
+        let kind = match dk(x) {
+            d::TYPE if g.adt(di(x) as Ty).is_some_and(|a| a.kind == 2) => "unit struct",
+            d::TYPE => "struct",
+            d::VARIANT if g.variants[di(x)].kind == 0 => "struct variant",
+            _ => crate::wording::kind_of_def(g, x),
+        };
+        if g.tok(open) & 63 == k::LP {
+            let code = if kind == "struct variant" { 164 } else { 532 };
+            let msg = format!("expected tuple struct or tuple variant, found {kind} `{path}`");
+            CompileError::new(start, msg).with_code(code).raise();
+        }
+        let msg = format!("tuple variant `{path}` written as struct variant");
+        CompileError::new(start, msg).with_code(769).raise()
     }
     /// Fails if type `ty`, which has no field `name`, never has fields, or has a method of that name.
     #[cold]

@@ -1101,7 +1101,7 @@ impl Fx<'_> {
         if let (Lt::FnPtr(_, _), S(r)) = (self.lk_any(e.ty()), e.v()) {
             if is_int(to) {
                 if self.kctx {
-                    self.err("pointers cannot be cast to integers in constants");
+                    self.err("pointers cannot be cast to integers during const eval");
                 }
                 return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE)));
             }

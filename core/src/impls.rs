@@ -717,6 +717,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
             },
             fx::opaque::ALIAS + 1 + id as u32,
         );
+        let at = fx.p;
         let ty = fx.ty_unsized();
         fx.impls = 0;
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
@@ -725,7 +726,8 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
             && !g.atys[it as usize].rlx
             && !fx.granted(g.lang[glob::La::TSIZED as usize], ty)
         {
-            fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty)));
+            let msg = format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty));
+            fail(at, msg);
         }
         let own = if plain {
             None

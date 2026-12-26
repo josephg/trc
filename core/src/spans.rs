@@ -623,3 +623,22 @@ pub fn kind_of_place(g: &G, start: u32) -> &'static str {
         _ => "paths",
     }
 }
+
+/// The word of the item whose braces are around `q`: `impl`, `trait`, `mod`, ..
+#[cold]
+pub fn item_around(g: &G, mut q: u32) -> Option<u32> {
+    while q > 1 {
+        q -= 1;
+        match g.tok(q) & 63 {
+            k::RC | k::RP | k::RB | k::NTC => q = open_of(g, q),
+            k::LC => {
+                let words = head_words(g, q);
+                let items = [s::IMPL, s::TRAIT, s::MOD, s::EXTERN, s::FN];
+                return items.into_iter().find(|item| words.contains(&kw(*item)));
+            }
+            k::EOF | k::GAP => return None,
+            _ => {}
+        }
+    }
+    None
+}

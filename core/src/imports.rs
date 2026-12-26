@@ -740,10 +740,7 @@ impl Imports {
             };
             if new[0].0 == 0 && new[1].0 == 0 {
                 let im = &g.imports[self.first_around(g, i)];
-                fail(
-                    im.tok,
-                    format!("unresolved import `{}`: cannot determine resolution for the import", g.name(im.sym)),
-                );
+                fail(crate::spans::path_start(g, im.tok), "cannot determine resolution for the import");
             }
             let e = g.names.get(im.module, im.name);
             for (ns, has) in [e.ty, e.val].into_iter().enumerate() {
@@ -754,7 +751,7 @@ impl Imports {
                     && has != new[ns].0
                     && !(ns == 1 && im.flags & TYPE_ONLY != 0)
                 {
-                    fail(im.tok, format!("cannot determine resolution for the import `{}`", g.name(im.sym)));
+                    fail(crate::spans::path_start(g, im.tok), "cannot determine resolution for the import");
                 }
             }
         }

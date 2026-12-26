@@ -393,7 +393,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             *r |= PROC;
             return;
         }
-        refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here"));
+        refuse(g, end, first, format!("cannot find module or crate `{n}` in this scope"));
         return;
     }
     if *g.mac.shadow != 0 && hidden(g, p) {

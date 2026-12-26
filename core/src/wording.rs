@@ -474,6 +474,7 @@ pub fn token(g: &G, q: u32) -> String {
 pub fn with_found(g: &G, msg: &str, q: u32) -> String {
     let complete = !msg.starts_with("expected ")
         || msg.contains(", found")
+        || msg.starts_with("expected a closure")
         || msg.contains(" to ") && msg.contains(", but it ")
         || !["expression", "identifier", "type", "pattern", "item"].contains(&&msg[9..]) && !msg.ends_with('`');
     if complete || matches!(g.tok(q) & 63, k::NTO | k::NTC) {

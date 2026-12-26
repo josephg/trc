@@ -891,7 +891,9 @@ impl Fx<'_> {
         for (i, x) in l.iter().enumerate() {
             let p = x.wrapping_sub(t::PARAM0);
             if p >= to.len() as u32 {
-                fail(tk, format!("expected generic parameter, found `{}`", g.tyname(*x)));
+                let kind = if matches!(g.tys[(x & BASE) as usize], Tk::Val(..)) { "constant" } else { "type" };
+                let msg = format!("expected generic {kind} parameter, found `{}`", g.tyname(*x));
+                CompileError::new(tk, msg).with_code(792).raise();
             }
             if to[p as usize] != NONE {
                 fail(tk, "non-defining opaque type use in defining scope");

@@ -284,7 +284,7 @@ fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
     let both = format!("`{}` and `{}`: compile what depends on it again", a.path, b.path);
     let users: Vec<&str> = [a, b].iter().map(|m| &m.krate().name[..]).filter(|n| *n != name).collect();
     let what = match users.first() {
-        Some(n) => format!("found possibly newer version of crate `{name}` which `{n}` depends on, in {both}"),
+        Some(n) => format!("found possibly newer version of crate `{name}` which `{n}` depends on"),
         None => format!("multiple candidates for `rlib` dependency `{name}` found: {both}"),
     };
     let text = std::fs::read_to_string(&o.input).unwrap_or_default();

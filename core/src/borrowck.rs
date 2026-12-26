@@ -487,7 +487,11 @@ impl Maker<'_, '_> {
                             format!("cannot move out of index of `{}`", g.tyname(whole))
                         }
                     } else {
-                        format!("cannot move out of dereference of `{}`", g.tyname(up))
+                        let name = g.tyname(up);
+                        match name.split('<').next() {
+                            Some(count @ ("Rc" | "Arc")) => format!("cannot move out of an `{count}`"),
+                            _ => format!("cannot move out of dereference of `{name}`"),
+                        }
                     })
                 }
                 El::Deref if mods(up) != 0 => {

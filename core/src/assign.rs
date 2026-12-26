@@ -384,7 +384,7 @@ impl Fx<'_> {
                 if named == (kind == 1) && !(named && matches!(self.peek(1) & 63, k::INT | k::RC))
                     || kind == 2 && !named
                 {
-                    self.err("wrong kind of pattern for this constructor");
+                    self.wrong_kind_of_pattern(self.p, x);
                 }
                 self.must(e.ty(), ty);
                 let ty = self.sh(e.ty());

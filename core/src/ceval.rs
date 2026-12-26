@@ -405,7 +405,7 @@ pub fn eval(g: &G, c: usize) {
     let ty = kc.ty;
     if kc.import != 0 {
         if g.tok(fx.p) == k::EQ {
-            fail(kc.tok - 1, "incorrect `static` inside `extern` block: it cannot have a body");
+            fail(kc.tok - 1, "incorrect `static` inside `extern` block");
         }
         if g.no_size(ty) {
             fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time");
@@ -1684,7 +1684,9 @@ pub fn build(g: &G, c: usize) {
 
 fn cycle(g: &G, c: u32) -> ! {
     let k = &g.consts[c as usize];
-    fail(k.tok, format!("cycle while evaluating constant `{}`", g.name(k.name)))
+    let word = if g.tok(k.tok - 1) & 63 == crate::lex::k::KW { k.tok - 1 } else { k.tok };
+    let msg = format!("cycle detected when checking if `{}` is a trivial const", g.name(k.name));
+    CompileError::new(word, msg).with_code(391).raise()
 }
 thread_local! { static ACTIVE: RefCell<Vec<(u32, Ty)>> = const { RefCell::new(Vec::new()) }; }
 /// In place of a const: the value of a const parameter, for which `args` stands.
@@ -2849,7 +2851,7 @@ impl Vm<'_> {
                 op::CAST if i.b == t::BOOL => tmp[pc] = Cv::number(cond!(i.a)),
                 op::CAST => {
                     tmp[pc] = if num!(i.a).is_pointer() {
-                        self.bad("pointers cannot be cast to integers in constants")
+                        self.bad("pointers cannot be cast to integers during const eval")
                     } else {
                         Cv::number(fcast(num!(i.a).v, kd(rt(i.b)), kd(ty)))
                     }

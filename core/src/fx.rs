@@ -2900,7 +2900,7 @@ impl<'g> Fx<'g> {
             self.relaxed_opaque(me);
         }
         if self.g.tok(self.p - 1) != tok(k::IDENT, s::SIZED) {
-            fail(q, "bounds can only be relaxed with `?Sized`");
+            fail(q, "bound modifier `?` can only be applied to `Sized`");
         }
     }
     /// Reads `A + B<C>`.
@@ -6646,7 +6646,13 @@ impl<'g> Fx<'g> {
         }
         crate::life::same_early(g, tf, f);
         if (tf.gt | f.gt) & GC != 0 && self.cpars(tf.gt, tf.module) != self.cpars(f.gt, f.module) {
-            bad("has an incompatible generic parameter for its trait");
+            let msg = format!(
+                "{} `{}` has an incompatible generic parameter for trait `{}`",
+                crate::wording::kind_of_fn(f),
+                g.name(f.name),
+                g.name(g.traits[im.tr as usize].name)
+            );
+            CompileError::new(f.gt & !GC, msg).with_code(53).raise();
         }
         if f.feat && !tf.unsaf {
             fail(
@@ -7983,10 +7989,7 @@ impl<'g> Fx<'g> {
                 || self.relaxed_of(f as usize) >> i & 1 == 0
                 || !self.g.no_size(r) && f >= NBF && !self.g.any_pointee(&self.g.fns[f as usize]))
         {
-            fail(
-                self.p.saturating_sub(1),
-                format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r)),
-            );
+            self.no_size(r, crate::spans::argument(self.g, self.p.saturating_sub(1), self.lang(La::TSIZED)));
         }
     }
     /// The same for all arguments `e` of a fn that is only named.
@@ -10228,7 +10231,7 @@ impl<'g> Fx<'g> {
             return self.cast_fn(e, from, to);
         }
         if self.kctx && !self.of_lib() && !tp && is_int(to) && (fp || matches!(self.lk_any(from), Lt::FnPtr(_, _))) {
-            self.err("pointers cannot be cast to integers in constants");
+            self.err("pointers cannot be cast to integers during const eval");
         }
         if from >= t::NPRIM && !fp && is_int(to) {
             self.open_enum(from);
@@ -14265,7 +14268,7 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) {
                                 return self.method(x, name);
                             }
-                            fail(nt, "associated function called as a method");
+                            self.no_method(e.ty(), name, nt);
                         }
                         if f.inl & crate::collect::NEWFN != 0 {
                             self.using(x, nt);
@@ -15339,7 +15342,7 @@ impl<'g> Fx<'g> {
                     }
                     return P::Var(v - 1);
                 }
-                fail(start, "`self` is not available here");
+                CompileError::new(start, "cannot find value `self` in this scope").with_code(424).raise();
             }
             if sym == s::SELFTY && self.self_ty != NONE {
                 let ty = self.self_ty;
@@ -16235,7 +16238,7 @@ impl<'g> Fx<'g> {
             k::INTBIG => {
                 self.p += 1;
                 let Some((v, suf)) = int_lit(self.g.lit(t >> 6), 0) else {
-                    fail(tk, "invalid integer literal")
+                    fail(tk, "integer literal is too large")
                 };
                 let ty = if suf != 0 {
                     suf - s::I128 + t::I128
@@ -16391,10 +16394,7 @@ impl<'g> Fx<'g> {
                     };
                     let Some(i) = i else {
                         if self.g.tok(self.p - 1) & 63 == k::LIFE {
-                            fail(
-                                self.p - 1,
-                                format!("use of undeclared label `'{}`", self.g.name(self.g.tok(self.p - 1) >> 6)),
-                            );
+                            self.no_label(self.p - 1);
                         }
                         fail(
                             tk,
@@ -22260,7 +22260,7 @@ impl<'g> Fx<'g> {
             self.g.colons(self.module, self.p - 1, n, 0)
         } else if sym == s::SELFTY {
             if self.self_ty == NONE || mods(self.self_ty) != 0 {
-                fail(self.p - 1, "`Self` outside an impl");
+                CompileError::new(self.p - 1, "cannot find type `Self` in this scope").with_code(411).raise();
             }
             mkdef(d::TYPE, self.self_ty)
         } else {
@@ -22484,7 +22484,12 @@ impl<'g> Fx<'g> {
             if self.t() & 63 == k::IDENT && g.name(self.t() >> 6).starts_with("contract_") {
                 self.gate("contracts_internals", "contract internal machinery");
             }
-            self.err("expected function body");
+            if self.t() == k::COLON {
+                self.err("return types are denoted using `->`");
+            }
+            let found = crate::wording::token(g, self.p);
+            let arrow = if g.tok(self.p - 1) & 63 == k::RP { "`->`, `where`, or `{`" } else { "`where` or `{`" };
+            self.err(format!("expected one of {arrow}, found {found}"));
         }
         if fun.body == 0 && fun.import == 0 && self.t() != k::SEMI && self.t() != kw(s::WHERE) {
             self.err("expected one of `;`, `where`, or `{`");
