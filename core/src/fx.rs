@@ -1606,6 +1606,15 @@ impl<'g> Fx<'g> {
         self.pending.clear();
         self.tq.clear();
     }
+    /// What macros make is put in the same places in each body: a place that one remembered means nothing in the next.
+    #[inline]
+    fn forget_places(&mut self) {
+        (self.gone, self.elem1, self.listed) = (0, 0, 0);
+        (self.mutp, self.lent_star, self.half_or, self.uasg) = (0, 0, 0, 0);
+        self.rawp = NONE;
+        self.kpath = (0, 0);
+        self.none = false;
+    }
     fn unscope(&mut self) {
         (self.own, self.trown, self.kb, self.pl, self.wh, self.supq, self.gat) = (NONE, NONE, (0, 0), 0, 0, 0, 0);
     }
@@ -1675,6 +1684,7 @@ impl<'g> Fx<'g> {
         }
         self.uns = false;
         self.pop_scope(0);
+        self.forget_places();
         if self.macs {
             self.reset_mac();
         }
@@ -17982,6 +17992,7 @@ impl<'g> Fx<'g> {
             let (e0, t0, c0) = (self.p, self.pos(), self.iconsts.len());
             self.elem1 = e0;
             let e = self.expr(if n < free { NONE } else { el }, if fwd { d } else { ND });
+            self.elem1 = 0;
             if std::mem::take(&mut self.none) {
                 if !self.eat(k::COMMA) && self.p != end {
                     self.err("expected `,` or `]`");
