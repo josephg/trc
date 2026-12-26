@@ -58,7 +58,10 @@ impl Fx<'_> {
         if let Some(x) = self.tl.known.consts.get(&c) {
             return x.clone();
         }
-        let r = self.read(|fx| fx.read_const(c)).flatten().map(Rc::new);
+        let r = self
+            .read_in(self.g.consts[c as usize].module, |fx| fx.read_const(c))
+            .flatten()
+            .map(Rc::new);
         self.tl.known.consts.insert(c, r.clone());
         r
     }
@@ -100,18 +103,39 @@ impl Fx<'_> {
         self.read_bounds(&[(list, None), (wheres, None)], &mut r.outlives, &mut r.types, None);
         r.n = self.number_names();
         r.names = self.names_read();
+        if im.is_none() {
+            let a = self.own_trait(k.tr - 1, &r);
+            r.asks.push(a);
+        }
         self.end_record();
         Some(r)
     }
 }
 impl G {
-    /// Which impl of this crate is constant `c` in?
+    /// Which impl is constant `c` in, as `G::impl_at` counts?
     fn impl_of_const(&self, c: u32) -> Option<usize> {
-        self.impls
-            .slice(0, self.impls.len())
+        if c >= self.base.consts {
+            return self
+                .impls
+                .slice(0, self.impls.len())
+                .iter()
+                .position(|x| self.items(x).iter().any(|i| i.1 == mkdef(d::CONST, c)))
+                .map(|i| i + self.base.impls as usize);
+        }
+        // Those of other crates have no list of what is in them, but their text.
+        let tok = self.consts[c as usize].tok;
+        let (i, x) = self
+            .lib_impls
+            .slice(0, self.lib_impls.len())
             .iter()
-            .position(|x| self.items(x).iter().any(|i| i.1 == mkdef(d::CONST, c)))
-            .map(|i| i + self.base.impls as usize)
+            .enumerate()
+            .filter(|x| x.1.ty_tok < tok)
+            .max_by_key(|x| x.1.ty_tok)?;
+        let mut q = x.for_tok.max(x.ty_tok);
+        while q < tok && self.tok(q) & 63 != k::LC {
+            q += 1;
+        }
+        (q < tok && tok < q + (self.tok(q) >> 6)).then_some(i)
     }
 }
 impl Maker<'_, '_> {
@@ -121,7 +145,7 @@ impl Maker<'_, '_> {
         let k = self.g.consts[u.c as usize];
         let whole = if k.np == 0 { NONE } else { self.full(u.args) };
         if k.np != 0 && whole == NONE {
-            return s.lost += 1;
+            return s.lose([NONE; 2]);
         }
         let args: Vec<Ty> = if k.np == 0 {
             vec![]
@@ -129,7 +153,7 @@ impl Maker<'_, '_> {
             self.g.tuple_of(whole).to_vec()
         };
         let Some(sig) = self.fx.known_const(u.c) else {
-            return s.lost += 1;
+            return s.lose([NONE; 2]);
         };
         let own: Vec<u32> = (1..sig.n).map(|_| s.fresh()).collect();
         let of: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();
@@ -169,9 +193,10 @@ impl Maker<'_, '_> {
                 self.all_outlive(s, a.ty, &a.l, at(*b), tk, Why::Predicate);
             }
         }
-        let Some(value) = self.asked(s, &sig.ret, k.ty, &own, &parts, &args) else {
-            return;
-        };
+        let around = self.given.replace(sig.clone());
+        let value = self.asked(s, &sig.ret, k.ty, &own, &parts, &args);
+        self.given = around;
+        let Some(value) = value else { return };
         for to in [u.node, u.at] {
             if let Some(b) = self.held(s, to).filter(|b| b.ty == value.ty) {
                 self.relate(s, &value, &b, CO, tk, Why::Told);
@@ -199,16 +224,24 @@ impl Maker<'_, '_> {
             }
         }
         self.by_ask(s, here, tr, &lifes, of, tk);
-        self.impl_asks(s, tr, of, tk);
+        self.impl_asks(s, tr, &lifes, of, tk);
     }
     /// The `Foo<'a>` of `<T as Foo<'a>>::C`.
     fn trait_said(&mut self, here: &Sig, u: &Named) -> Option<Ask> {
         let g = self.g;
-        if g.tok(u.from) != k::LT {
+        // Not the list in `A::<'a>::C`.
+        if g.tok(u.from) != k::LT || g.tok(u.from - 1) == k::PATH {
             return None;
         }
         let q = g.skip_ty(u.from + 1);
-        if g.tok(q) == kw(s::AS) {
+        if g.tok(q) != kw(s::AS) {
+            return None;
+        }
+        // `Foo` alone says nothing.
+        let list = (q + 1..)
+            .find(|q| !matches!(g.tok(*q) & 63, k::IDENT | k::KW | k::PATH))
+            .unwrap();
+        if g.tok(list) == k::LT {
             self.fx.known_ask(q + 1, here)
         } else {
             None

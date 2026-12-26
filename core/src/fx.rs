@@ -471,6 +471,7 @@ pub struct Fx<'g> {
     nominal_ty: bool,
     exact: bool,
     slo: Box<slots::Slots>,
+    moving: Vec<(Ty, Ty, Ty)>, // see `marks_later`: the type, then the mark and the content of what it was made of
     pub tl: Box<trail::Trail>,
     /// For what the borrow checker reads elsewhere: see `Fx::read`.
     readers: Vec<Box<Fx<'g>>>,
@@ -971,6 +972,7 @@ impl<'g> Fx<'g> {
             nominal_ty: false,
             exact: false,
             slo: Default::default(),
+            moving: vec![],
             tl: Default::default(),
             readers: vec![],
             bound_at: 0,
@@ -1749,6 +1751,7 @@ impl<'g> Fx<'g> {
         self.reps.clear();
         self.anys.clear();
         self.numeq.clear();
+        self.moving.clear();
         self.block_start = 0;
         self.last_call = 0;
         self.last_side = 0;
@@ -1957,14 +1960,14 @@ impl<'g> Fx<'g> {
                 if e & LOCAL != 0 {
                     return t;
                 }
-                self.intern(Tk::FnPtr(e, m))
+                self.intern(Tk::FnPtr(e, self.mark_now(t, e, m, NONE)))
             }
             Lt::Dyn(d, e, m) => {
                 let e = self.norm(e, dflt);
                 if e & LOCAL != 0 {
                     return t;
                 }
-                self.intern(Tk::Dyn(d, e, m))
+                self.intern(Tk::Dyn(d, e, self.mark_now(t, e, m, d)))
             }
             Lt::Opq(i, e) => {
                 let e = self.norm(e, dflt);
@@ -2064,7 +2067,9 @@ impl<'g> Fx<'g> {
         match (self.lk(a), self.lk(b)) {
             (Lt::Array(x, n), Lt::Array(y, m)) => self.same_len(n, m) && self.unify(x, y),
             (Lt::Slice(x), Lt::Slice(y)) => self.unify(x, y),
-            (Lt::FnPtr(x, m), Lt::FnPtr(y, n)) => (m == n || !self.exact) && self.unify(x, y),
+            (Lt::FnPtr(x, m), Lt::FnPtr(y, n)) => {
+                (m == n || !self.exact || self.marks_agree((a, x, m), (b, y, n))) && self.unify(x, y)
+            }
             (Lt::FnDef(f, x), Lt::FnDef(g, y))
             | (Lt::Opq(f, x), Lt::Opq(g, y))
             | (Lt::Dyn(f, x, _), Lt::Dyn(g, y, _)) => f == g && self.unify(x, y),
@@ -3570,6 +3575,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn assoc_ty(&mut self, ty: Ty, sym: u32, kwself: bool, tk: u32) -> Ty {
         let ty = self.sh(ty);
+        let marking = std::mem::take(&mut self.slo.own_args);
         let mut l: Vec<(u32, Ty)> = vec![];
         if self.dfl.0 != 0 {
             self.in_default(ty, sym, tk, &mut l);
@@ -3611,10 +3617,14 @@ impl<'g> Fx<'g> {
         }
         l.sort_unstable();
         l.dedup();
+        self.slo.own_args = marking;
         match l[..] {
             [(it, a)] => {
                 let a = self.own_args(it, a, tk);
-                self.proj(it, a, tk)
+                let r = self.proj(it, a, tk);
+                self.slo.projected = Some((it, a));
+                self.nominal_ty = false;
+                r
             }
             [] => fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.tn(ty))),
             _ => fail(tk, format!("ambiguous associated type `{}` in bounds of `{}`", self.g.name(sym), self.tn(ty))),
@@ -4510,6 +4520,9 @@ impl<'g> Fx<'g> {
     #[inline]
     fn cut_lt(&mut self, n: usize) {
         self.lt.truncate(n);
+        while self.moving.last().is_some_and(|x| (x.0 & (LOCAL - 1)) as usize >= n) {
+            self.moving.pop();
+        }
         if !self.numeq.is_empty() {
             self.numeq.retain(|x| (x.0 & (LOCAL - 1)).max(x.1 & (LOCAL - 1)) < n as u32);
         }
@@ -7301,8 +7314,13 @@ impl<'g> Fx<'g> {
             }
             Tk::FnPtr(o, m) => {
                 let e = self.inst(o, gv);
-                let m = if m == 0 { 0 } else { self.mark_with(m, o, e, NONE) };
-                self.mkfnptr(e, m)
+                let now = if m == 0 { 0 } else { self.mark_with(m, o, e, NONE) };
+                let t = self.mkfnptr(e, now);
+                if m == 0 {
+                    t
+                } else {
+                    self.marks_later(t, m, o)
+                }
             }
             Tk::FnDef(f, e) => {
                 let e = self.inst(e, gv);
@@ -7310,8 +7328,13 @@ impl<'g> Fx<'g> {
             }
             Tk::Dyn(d, o, m) => {
                 let e = self.inst(o, gv);
-                let m = if m == 0 { 0 } else { self.mark_with(m, o, e, d) };
-                self.mkdyn(d, e, m)
+                let now = if m == 0 { 0 } else { self.mark_with(m, o, e, d) };
+                let t = self.mkdyn(d, e, now);
+                if m == 0 {
+                    t
+                } else {
+                    self.marks_later(t, m, o)
+                }
             }
             Tk::Tuple(a, n) => {
                 if list(self, a, n) {
@@ -7490,7 +7513,13 @@ impl<'g> Fx<'g> {
                 return if r == 0 { 0 } else { r.min(self.same(x, y)) };
             }
             (Lt::Slice(x), Lt::Slice(y)) => return self.same(x, y),
-            (Lt::FnPtr(x, m), Lt::FnPtr(y, n)) => return if m == n { self.same(x, y) } else { 0 },
+            (Lt::FnPtr(x, m), Lt::FnPtr(y, n)) => {
+                return if m == n || self.marks_agree((a, x, m), (b, y, n)) {
+                    self.same(x, y)
+                } else {
+                    0
+                };
+            }
             (Lt::FnDef(f, x), Lt::FnDef(h, y))
             | (Lt::Opq(f, x), Lt::Opq(h, y))
             | (Lt::Dyn(f, x, _), Lt::Dyn(h, y, _)) => return if f == h { self.same(x, y) } else { 0 },
@@ -8115,7 +8144,9 @@ impl<'g> Fx<'g> {
             } else if self.binds.len() != nb {
                 self.err("generic arguments must come before the first constraint")
             } else if self.at_carg() {
+                let before = self.recorded_so_far();
                 let t = self.carg(of, l.len());
+                self.record_constant(before);
                 l.push(t);
             } else {
                 (self.argat, self.argin) = (self.p, (of, l.len()));
@@ -8618,6 +8649,8 @@ impl<'g> Fx<'g> {
         let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
         (self.module, self.self_ty, self.half, self.halfo) = (module, NONE, false, false);
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
+        // The lifetimes in them are read by `record_defaults`, where `T` stands for itself.
+        let marks = (std::mem::take(&mut self.marking), std::mem::take(&mut self.slo.rec));
         while l.len() < names.len() && vals[l.len()] != 0 {
             self.p = vals[l.len()];
             let (n, c) = names[l.len()];
@@ -8630,6 +8663,7 @@ impl<'g> Fx<'g> {
             self.psc.push((n, t, c as Ty));
             l.push(t);
         }
+        (self.marking, self.slo.rec) = marks;
         self.dfl = dfl;
         (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
         self.psc = psc;
@@ -11839,6 +11873,11 @@ impl<'g> Fx<'g> {
                         return self.promoted2(want);
                     }
                     let q = self.p;
+                    if self.tl_on {
+                        // The value that was read before is not what is lent.
+                        self.tl.flush();
+                        self.tl.val = NONE;
+                    }
                     let e = self.promoted(iw);
                     let e = if iw != NONE && self.g.tok(q) & 63 == k::LC {
                         self.block_tail(iw, e)
@@ -11854,12 +11893,18 @@ impl<'g> Fx<'g> {
                     if self.tl_on {
                         self.tl.point(n, amp, r.ty());
                     }
-                    return if t == k::ANDAND {
-                        let v = self.addr_of(r);
-                        E::new(self.ptr_to(r.ty(), REF), v)
-                    } else {
-                        r
-                    };
+                    if t != k::ANDAND {
+                        return r;
+                    }
+                    let v = self.addr_of(r);
+                    let r = E::new(self.ptr_to(r.ty(), REF), v);
+                    if self.tl_on {
+                        // The inner pointer is promoted, too: this one leads to no place that ends.
+                        self.tl.flush();
+                        let n = self.tl.root(trail::El::Temp, r.ty());
+                        self.tl.made(n, amp);
+                    }
+                    return r;
                 }
                 let ext = DR && (self.d.ext || self.d.under);
                 if DR {
@@ -11978,6 +12023,9 @@ impl<'g> Fx<'g> {
                 if t == k::ANDAND {
                     let v = self.addr_of(r);
                     r = E::new(self.ptr_to(r.ty(), REF), v);
+                    if self.tl_on {
+                        self.tl_twice(amp, r.ty(), if DR { Some(ext) } else { None });
+                    }
                 }
                 r
             }
@@ -16118,7 +16166,11 @@ impl<'g> Fx<'g> {
             );
         }
         let a = self.own_args(di(e) as u32, b.args, tk);
-        self.proj(di(e) as u32, a, tk)
+        let r = self.proj(di(e) as u32, a, tk);
+        self.slo.projected = Some((di(e) as u32, a));
+        // A bound may have been read on the way.
+        self.nominal_ty = false;
+        r
     }
     /// A const named through type `own` (or `NONE`).
     fn const_ref(&mut self, c: usize, own: Ty, tk: u32) -> E {
@@ -16515,6 +16567,11 @@ impl<'g> Fx<'g> {
             }
             k::STR => {
                 self.p += 1;
+                if self.tl_on {
+                    // Else `"abc".len()` in `a + "abc".len()` would be taken for one of `a`.
+                    self.tl.flush();
+                    self.tl.val = NONE;
+                }
                 let (o, n) = self.g.str_obj(t >> 6);
                 E::new(t::STR | REF << 24, F(mk(OBJ, o), self.imm(n as i64)))
             }
@@ -20538,8 +20595,9 @@ impl<'g> Fx<'g> {
                 hid.push((i, sym));
             }
         }
-        let from = self.p;
+        let (from, outer) = (self.p, std::mem::replace(&mut self.tl.block, self.module));
         let r = self.block_(want, dst);
+        self.tl.block = outer;
         if self.tl_on {
             self.tl.mods.push((from, self.p, self.module));
         }
@@ -22155,7 +22213,8 @@ impl<'g> Fx<'g> {
     fn ty_marked(&mut self) -> Ty {
         let (at, t) = (self.slot_here(), self.t());
         let own = !matches!(t & 63, k::LT | k::SHL | k::IDENT | k::PATH)
-            && !(t & 63 == k::KW && matches!(t >> 6, s::SELFTY | s::CRATE | s::SELF | s::SUPER | s::IMPL));
+            && !(t & 63 == k::KW && matches!(t >> 6, s::SELFTY | s::CRATE | s::SELF | s::SUPER | s::IMPL))
+            && !crate::mac::dollar(t);
         self.nominal_ty = false;
         let r = self.ty_unsized1();
         // Texts elsewhere, such as that of a default, are read without it.
@@ -22217,6 +22276,9 @@ impl<'g> Fx<'g> {
                     ));
                 }
                 self.p += 1;
+                if self.slo.rec.is_some() {
+                    self.record_hole();
+                }
                 self.newvar(false)
             }
             k::STAR => {
@@ -22288,7 +22350,9 @@ impl<'g> Fx<'g> {
                 self.open_lt();
                 let at = std::mem::take(&mut self.impls);
                 let q = self.p;
-                self.marking = false;
+                // The reader needs those in `<&'a M as Tr>::Item`, too.
+                let marking = self.marking;
+                self.marking &= self.slo.rec.is_some();
                 let me = self.ty_unsized();
                 let own = self.just_self(q);
                 let r = if self.eat(kw(s::AS)) {
@@ -22301,12 +22365,14 @@ impl<'g> Fx<'g> {
                     self.close_gt();
                     self.want(k::PATH, "`::`");
                     let n = self.ident();
+                    self.slo.own_args = marking;
                     self.item_ty(b, n, self.p - 1)
                 } else {
                     self.impls = at;
                     self.close_gt();
                     self.want(k::PATH, "`::`");
                     let n = self.ident();
+                    self.slo.own_args = marking;
                     self.assoc_ty(me, n, own, self.p - 1)
                 };
                 if self.t() == k::PATH {
@@ -22430,7 +22496,7 @@ impl<'g> Fx<'g> {
                         self.psc.iter().rev().find(|x| x.0 == sym && x.2 == 0).map(|x| x.1)
                     };
                     if let Some(me) = me {
-                        self.marking = false;
+                        self.slo.own_args = std::mem::take(&mut self.marking);
                         self.p += 1;
                         let n = self.ident();
                         let r = self.assoc_ty(me, n, sym == s::SELFTY, self.p - 1);
@@ -22444,12 +22510,17 @@ impl<'g> Fx<'g> {
                     self.p = start;
                     let near = matches!(self.g.tok(start - 1) & 63, k::AND | k::ANDAND | k::LIFE)
                         || self.g.tok(start - 1) == kw(s::MUT);
-                    return self.dyn_ty(near);
+                    let r = self.dyn_ty(near);
+                    self.nominal_ty = true;
+                    return r;
                 }
                 let cur = self.tpath(t);
                 if self.t() == k::BANG && self.g.tok(self.p - 1) & 63 == k::MACID {
                     self.p = start;
-                    return self.mac_ty();
+                    let r = self.mac_ty(); // what it stands for was read as a type of its own
+
+                    self.nominal_ty = true;
+                    return r;
                 }
                 if dk(cur) == d::TRAIT {
                     return self.bare_dyn(start);
@@ -22492,19 +22563,31 @@ impl<'g> Fx<'g> {
                 } else {
                     vec![]
                 };
-                if self.marking && dk(cur) == d::ALIAS {
-                    self.slo.alias = Some(di(cur));
-                }
-                (self.nominal_ty, self.marking) = (dk(cur) == d::TYPE, false);
+                let marking = std::mem::take(&mut self.marking);
+                self.nominal_ty = dk(cur) == d::TYPE;
                 match dk(cur) {
                     d::TYPE => {
                         if di(cur) < t::NPRIM as usize && l.is_empty() {
                             di(cur) as u32
                         } else {
-                            self.apply(start, di(cur) as u32, &l)
+                            let r = self.apply(start, di(cur) as u32, &l);
+                            // The type of a const parameter may have been read on the way.
+                            self.nominal_ty = true;
+                            r
                         }
                     }
-                    d::ALIAS => self.applied_alias(di(cur), l, start, false),
+                    d::ALIAS => {
+                        if let (true, Some(rec)) = (marking, &mut self.slo.rec) {
+                            rec.alias_args = l.clone();
+                        }
+                        let types = if marking { l.clone() } else { vec![] };
+                        let r = self.applied_alias(di(cur), l, start, false);
+                        self.nominal_ty = false;
+                        if marking {
+                            (self.slo.alias, self.slo.alias_types) = (Some(di(cur)), types);
+                        }
+                        r
+                    }
                     d::MOD if self.p == start + 1 && dk(prim(self.g.tok(start) >> 6)) == d::TYPE => {
                         di(prim(self.g.tok(start) >> 6)) as u32
                     }

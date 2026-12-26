@@ -67,7 +67,7 @@ impl Fx<'_> {
         let own = match self.g.tys[t as usize] {
             Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 },
             Tk::FnPtr(_, m) if m != 0 => MARKED,
-            Tk::Proj(it, _) if self.g.opaque(it) => HIDDEN,
+            Tk::Proj(it, _) if self.g.is_hidden(it) => HIDDEN,
             Tk::Param(_) => OPEN,
             Tk::Closure(..) | Tk::Proj(..) => OPEN | HIDDEN,
             Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) if self.adt_forever(a) => FOREVER,
@@ -171,6 +171,27 @@ impl Fx<'_> {
         l[f] = 2 - r as u8;
         r
     }
+    /// Is `f` a fn of a trait like `From<T>`, and says a bound of the fn that is being read which lifetimes there are
+    /// in such a `T`, as `U: From<&'a str>`?
+    pub(super) fn by_named_bound(&mut self, f: usize) -> bool {
+        let g = self.g;
+        if !g.fns[f].of_trait().is_some_and(|t| g.traits[t as usize].np > 1) || self.cur == NONE {
+            return false;
+        }
+        if let Some((_, r)) = self.tl.known.named.filter(|x| x.0 == self.cur) {
+            return r;
+        }
+        let fun = &g.fns[self.cur as usize];
+        let named = |b: &Bound| {
+            b.tr & BIND == 0
+                && !(FNONCE..=FN).contains(&b.tr)
+                && g.traits[b.tr as usize].np > 1
+                && g.life_slots(b.args) != 0
+        };
+        let r = g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().any(named);
+        self.tl.known.named = Some((self.cur, r));
+        r
+    }
     /// Can no borrow be in a value of this type? In one of a type parameter are only those that came with it. `short`:
     /// or is it a pointer to such a value?
     pub(super) fn holds_none(&self, t: Ty, short: bool) -> bool {
@@ -233,7 +254,11 @@ impl Maker<'_, '_> {
         }
         self.lends_one(fun, params)
             || !self.changes_params()
-                && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)))
+                && (self.takes_only(params, fun.ret)
+                    || match self.fx.known_sig(self.fx.cur) {
+                        Some(s) => self.settled(&s),
+                        None => !self.fx.has_text(self.fx.cur),
+                    })
     }
     /// Does the body put something with a lifetime into a parameter, or lend it to be changed? Then it has the
     /// lifetimes that the signature says, no shorter ones.
@@ -305,6 +330,7 @@ impl Maker<'_, '_> {
         let mut to = vec![false; sig.n as usize];
         for x in &sig.ret.l {
             match slot(*x) {
+                Slot::Region(UNKNOWN) => return false,
                 Slot::Region(x) if x < BOUND => to[x as usize] = true,
                 Slot::Proj(_) => return false,
                 _ => {}
@@ -370,9 +396,10 @@ impl Maker<'_, '_> {
                 }
                 // Those of a trait may be known from a bound.
                 if c.f != NONE
-                    && self.g.fns[c.f as usize]
+                    && (self.g.fns[c.f as usize]
                         .of_trait()
                         .is_some_and(|t| self.g.traits[t as usize].lt != 0)
+                        || self.fx.by_named_bound(c.f as usize))
                 {
                     return false;
                 }
@@ -397,17 +424,19 @@ impl Maker<'_, '_> {
         }
         let little = self.fx.says_little(f);
         let r = little && self.g.bck < borrowck::SHOW
-            || self.fx.known_sig(f).is_none_or(|s| {
+            || self.fx.known_sig(f).map_or(!self.fx.has_text(f), |s| {
                 let fun = &self.g.fns[f as usize];
                 let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
                 let own = |b: &Bound| {
                     if b.tr & BIND != 0 {
                         b.tr != BIND | self.g.traits[FNONCE as usize].t0
                     } else {
-                        !(FNONCE..=FN).contains(&b.tr) && self.g.traits[b.tr as usize].np > 1
+                        !(FNONCE..=FN).contains(&b.tr)
+                            && (self.g.traits[b.tr as usize].np > 1 || self.g.traits[b.tr as usize].lt != 0)
                     }
                 };
                 !s.params.iter().any(|p| p.l.contains(&STATIC))
+                    && !s.ret.l.contains(&UNKNOWN)
                     && !s.outlives.iter().any(|x| x.1 == STATIC)
                     && !s.types.iter().any(|x| x.1 == STATIC && x.0 != NONE)
                     && (!s.ret.l.contains(&STATIC) || self.takes_only(&[fun.ret], t::UNIT))
@@ -419,6 +448,18 @@ impl Maker<'_, '_> {
         }
         self.fx.tl.known.calm.insert(f, r);
         r
+    }
+    /// Has it a bound such as `F: Fn(&'x u8)`? What is given for `F` may be a `fn(&'static u8)`.
+    fn calls_with_named(&mut self, f: u32) -> bool {
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        let calls = |tr: u32| (FNONCE..=FN).contains(&tr);
+        let named = |a: &Ask| {
+            let mut l = a.args.iter().flat_map(|p| &p.l);
+            calls(a.tr) && l.any(|x| matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND))
+        };
+        g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().any(|b| calls(b.tr))
+            && self.fx.known_sig(f).is_some_and(|s| s.asks.iter().any(named))
     }
     /// Does fn `f` ask that something lives for ever?
     pub(super) fn asks_ever(&mut self, f: u32) -> bool {
@@ -433,7 +474,8 @@ impl Maker<'_, '_> {
                 && self.fx.known_sig(f).is_none_or(|s| {
                     s.params.iter().any(|p| p.l.contains(&STATIC))
                         || s.outlives.iter().chain(&s.types).any(|x| x.1 == STATIC)
-                });
+                })
+            || self.calls_with_named(f);
         self.fx.tl.known.ever.insert(f, r);
         r
     }
