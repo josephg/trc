@@ -650,6 +650,15 @@ impl Gen for Wasm {
                         self.mem(true, 11, o + 8);
                     }
                 }
+                op::STORE if self.in_local(ins.a) => {
+                    let l = ri(ins.a);
+                    if self.home[l] == i32::MAX {
+                        self.drop1(b, ins.b);
+                    } else {
+                        self.take1(b, ins.b, wt(self.kinds[l]));
+                        self.set(self.home[l] as u32);
+                    }
+                }
                 op::STORE => {
                     let k = self.k(g, b, ins.ty);
                     // The address was often computed first.
@@ -2063,6 +2072,11 @@ impl Wasm {
         self.addi(off);
         0
     }
+    /// Is `r` the address of what is in a local of wasm, or nowhere? Drop flags are, and with `-O` a coroutine loads
+    /// and stores its flags like memory, to keep them in its frame while it waits.
+    fn in_local(&self, r: Ref) -> bool {
+        rk(r) == ADDR && self.home[ri(r)] >= 0
+    }
     /// Operand `k` of instruction `i` goes on the stack now; `take` finds it there, unless something else had to go to
     /// locals.
     fn ahead(&mut self, g: &G, b: &Ir, i: usize, k: usize) {
@@ -2090,7 +2104,7 @@ impl Wasm {
                 off = 0;
             }
         } else if rk(r) == ADDR {
-            if self.home[ri(r)] == i32::MAX {
+            if self.in_local(r) {
                 return;
             }
             self.get(self.fp);
@@ -2582,6 +2596,10 @@ impl Wasm {
             ins.op = wraps(ins.op);
         }
         match ins.op {
+            op::LOAD if self.in_local(x) => match self.home[ri(x)] {
+                i32::MAX => self.i32(0),
+                h => self.get(h as u32),
+            },
             op::LOAD => {
                 let o = self.take(b, &[od(x, I32)]);
                 self.mem(false, k, o + y as i32);
