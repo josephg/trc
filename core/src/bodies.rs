@@ -458,7 +458,10 @@ fn main_missing(g: &G) -> CompileError {
             } else if g.feat(mac::NOMAIN) {
                 no_main(g)
             } else {
-                "`main` function not found in crate"
+                fail(
+                    end_of_root(g),
+                    format!("`main` function not found in crate `{}`", g.name(g.modules[*g.root as usize].name)),
+                )
             },
         )
     });

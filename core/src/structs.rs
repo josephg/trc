@@ -394,7 +394,7 @@ pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
                 g.intern_app(i as u32, &params(a.np))
             }) == 2
         {
-            fail(a.tok, "the trait `Copy` cannot be implemented for this type: a field needs drop");
+            crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
         }
         if a.drop != 0 {
             let im = &g.timpls[a.drop as usize - 1];
@@ -422,11 +422,7 @@ pub fn packed_tail(g: &G, a: &Adt) {
     if drops {
         fail(
             attr::field_at(g, a, a.nf - 1).0,
-            format!(
-                "the size for values of type `{}` cannot be known: the last field of a packed struct may only be \
-                unsized if it does not need drop",
-                g.tyname(t)
-            ),
+            format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(t)),
         );
     }
 }

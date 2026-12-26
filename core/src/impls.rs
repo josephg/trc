@@ -80,21 +80,29 @@ fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
             // What it is may be the parameter itself.
             Tk::Proj(it, a) if g.opaque(it) && g.hasp(a) => fail(
                 tk,
-                "type parameter of an opaque type must be \
-                covered by another type when it appears before the first local type",
+                format!(
+                    "type parameter `{}` must be covered by another type when it appears before the first local type",
+                    g.tyname(t)
+                ),
             ),
             Tk::Param(i) if !consts(i) => fail(
-                tk,
+                param_at(g, im.gt, i),
                 format!(
-                    "type parameter {} must be used as the type parameter for some \
-                    local type: only traits defined in the current crate can be implemented for a type parameter",
-                    i + 1
+                    "type parameter `{0}` must be used as an argument to some local type (e.g., `MyStruct<{0}>`)",
+                    g.tyname(t::PARAM0 + i)
                 ),
             ),
             _ => {}
         }
     }
-    fail(tk, "only traits defined in the current crate can be implemented for types defined outside of the crate");
+    let of = match g.tys[(l[0] & BASE) as usize] {
+        Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) if mods(l[0]) == 0 => "types defined outside of the crate",
+        Tk::Prim if mods(l[0]) == 0 && l[0] != t::UNIT && l[0] != t::NEVER => "primitive types",
+        _ => "arbitrary types",
+    };
+    CompileError::new(tk, format!("only traits defined in the current crate can be implemented for {of}"))
+        .with_code(117)
+        .raise();
 }
 
 /// Reads the header of trait impl `im`, checks what can be told without knowing the other impls, and matches its items
@@ -132,8 +140,8 @@ pub fn trait_impl(g: &'static G, fx: &mut Fx, im: &Impl) {
     if fx.deferred {
         return;
     }
-    if !g.settled(args, np, &bounds) {
-        fail(im.gt & !GC, "an impl's type parameter must appear in its trait or type");
+    if let Some(i) = g.unsettled(args, np, &bounds) {
+        unconstrained(g, im.gt, i);
     }
     let t = g.traits[tr as usize];
     qualifiers(g, im, tr, &t);
@@ -308,7 +316,12 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
         let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
         let at = || item_at(g, x);
         if of_trait == 0 || dk(of_trait) != dk(x) {
-            fail(at(), format!("`{}` is not a member of trait `{}`", g.name(name), g.name(t.name)));
+            let kind = match dk(x) {
+                d::FN => "method",
+                d::CONST => "const",
+                _ => "type",
+            };
+            fail(at(), format!("{kind} `{}` is not a member of trait `{}`", g.name(name), g.name(t.name)));
         }
         let new = match dk(of_trait) {
             d::CONST => true,
@@ -355,7 +368,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
 
 /// Fails if an item of trait `t` has no default and is not in `items` either.
 fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
-    let missing = |name: u32| fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(name)));
+    let mut missing = vec![];
     // Not what is `where Self: Sized`, perhaps: see `Fx::check_impl`.
     let may_lack = |mut q: u32| {
         while !matches!(g.tok(q) & 63, lex::k::SEMI | lex::k::LC | lex::k::EOF) {
@@ -374,13 +387,13 @@ fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
     for i in (0..t.nc).filter(|i| consts[*i as usize] == 0) {
         let c = &g.consts[(t.c0 + i) as usize];
         if !has_init(g, c.tok) || collect::bodiless(g, mkdef(d::CONST, t.c0 + i), im.ty_tok) {
-            missing(c.name);
+            missing.push((c.tok, c.name));
         }
     }
     for i in (0..t.nt).filter(|i| types[*i as usize] == 0) {
         let a = &g.atys[(t.t0 + i) as usize];
         if a.name != lex::s::IMPL && a.hid == 0 && !may_lack(a.tok) {
-            missing(a.name);
+            missing.push((a.tok, a.name));
         }
     }
     for i in (0..t.nf).filter(|i| fns[*i as usize] == 0) {
@@ -391,8 +404,14 @@ fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
             *g.staged > g.old.modules && collect::bodiless(g, mkdef(d::FN, t.f0 + i), im.ty_tok)
         };
         if lacks {
-            missing(f.name);
+            missing.push((f.sig, f.name));
         }
+    }
+    if !missing.is_empty() {
+        // As they follow each other in the trait.
+        missing.sort();
+        let names: Vec<String> = missing.iter().map(|x| format!("`{}`", g.name(x.1))).collect();
+        fail(im.ty_tok, format!("not all trait items implemented, missing: {}", names.join(", ")));
     }
 }
 
@@ -595,10 +614,7 @@ fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
     };
     let a = g.adts.at(a as usize);
     if a.derive >> tr & 1 != 0 && !g.odd_arg(ty) {
-        fail(
-            im.ty_tok,
-            format!("conflicting implementations of trait `{name}` for type `{}`: it is derived too", g.tyname(ty)),
-        );
+        fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`", g.tyname(ty)));
     }
     a.derive |= 1 << (HAND + tr);
     *g.hc.get_mut() = true;
@@ -698,6 +714,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
             },
             fx::opaque::ALIAS + 1 + id as u32,
         );
+        let at = fx.p;
         let ty = fx.ty_unsized();
         fx.impls = 0;
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
@@ -706,7 +723,8 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
             && !g.atys[it as usize].rlx
             && !fx.granted(g.lang[glob::La::TSIZED as usize], ty)
         {
-            fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty)));
+            let msg = format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty));
+            fail(at, msg);
         }
         let own = if plain {
             None
@@ -876,13 +894,7 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
     }
     if let Tk::Dyn(d, _, _) = g.tys[(ty & glob::BASE) as usize] {
         if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits {
-            fail(
-                im.ty_tok,
-                format!(
-                    "cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`",
-                    g.tyname(ty)
-                ),
-            );
+            fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
         }
     }
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) {
@@ -916,16 +928,10 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
         fail(im.ty_tok, "impl target must be a struct or enum");
     }
     if !own && g.adt(ty).is_some_and(|a| a.ty < g.base.tys) {
-        fail(
-            im.ty_tok,
-            format!(
-                "cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`",
-                g.tyname(ty)
-            ),
-        );
+        fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
     }
-    if np != 0 && !g.settled(ty, np, &l) {
-        fail(im.gt & !GC, "an impl's type parameter must appear in its type");
+    if let Some(i) = g.unsettled(ty, np, &l) {
+        unconstrained(g, im.gt, i);
     }
     fx.rlx &= !fx.szd;
     if fx.rlx != 0 {
@@ -964,4 +970,31 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
             clash.push((owner, n, x));
         }
     }
+}
+
+/// The token of parameter `i` in the list at `gt`.
+#[cold]
+fn param_at(g: &G, gt: u32, i: u32) -> u32 {
+    let mut l = vec![];
+    g.generics(gt, |_, q| l.push(q));
+    l[i as usize]
+}
+
+/// Nothing says what parameter `i` of the impl with the list at `gt` is.
+#[cold]
+fn unconstrained(g: &G, gt: u32, i: u32) -> ! {
+    let q = param_at(g, gt, i);
+    let name = g.tok(q) >> 6;
+    let kind = if g.tok(q - 1) == lex::kw(lex::s::CONST) {
+        "const"
+    } else {
+        "type"
+    };
+    fail(
+        q,
+        format!(
+            "the {kind} parameter `{}` is not constrained by the impl trait, self type, or predicates",
+            g.name(name)
+        ),
+    )
 }

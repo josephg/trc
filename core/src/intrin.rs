@@ -735,6 +735,16 @@ impl Fx<'_> {
             _ => SEQ_CST,
         }
     }
+    #[cold]
+    fn not_atomic(&self, ty: Ty) -> ! {
+        let (name, start) = self.called();
+        let msg = format!(
+            "invalid monomorphization of `{}` intrinsic: expected basic integer or pointer type, found `{}`",
+            self.g.name(name),
+            self.tn(ty)
+        );
+        CompileError::new(start, msg).with_code(511).raise()
+    }
     /// wasm has no threads: there core says what they do, as also where a loop is needed.
     fn atomic(&mut self, what: u8, ty: Ty, base: usize, ord: u32) -> Option<E> {
         if !self.of_lib()
@@ -749,21 +759,14 @@ impl Fx<'_> {
                         Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..)
                     ))
         {
-            let m = format!(
-                "invalid monomorphization of an atomic intrinsic: expected basic integer or pointer type, found `{}`",
-                self.tn(ty)
-            );
-            self.err(m);
+            self.not_atomic(ty);
         }
         let arch = self.g.target.arch;
         if !self.g.in_core(self.module)
             && self.conc(ty)
             && !(is_int(ty) || mods(ty) != 0 && matches!(self.g.deref(ty).0, CPTR | MPTR))
         {
-            let n = self.tn(ty);
-            self.err(format!(
-                "invalid monomorphization of an atomic intrinsic: expected basic integer or pointer type, found `{n}`"
-            ));
+            self.not_atomic(ty);
         }
         if arch == Arch::Wasm32
             || arch == Arch::X64 && (intr::AAND..=intr::AUMIN).contains(&what)

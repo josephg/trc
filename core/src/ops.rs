@@ -16,7 +16,8 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn gated(&self, what: &str) {
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !self.ctraits() {
-            self.err(format!("{what} is not allowed in constants and `const fn`s"));
+            let place = self.const_context();
+            CompileError::new(self.p, format!("{what} in {place}")).with_code(15).raise();
         }
     }
     pub(super) fn lang(&self, l: La) -> u32 {
@@ -70,9 +71,9 @@ impl<'g> Fx<'g> {
         let l = self.tuple(&[a, b]);
         self.fuel = FUEL;
         if !self.may(tr, l, 0) {
-            fail(at, format!("there is no such operator for `{}` and `{}`", self.tn(a), self.tn(b)));
+            self.unproved(tr, l, at);
         }
-        self.gated("this operator");
+        self.gated("cannot call non-const operator");
     }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) {
@@ -249,7 +250,7 @@ impl<'g> Fx<'g> {
             self.tl_relent(true, false);
             self.tl.arg();
         }
-        self.gated("this operator");
+        self.gated("cannot call non-const operator");
         let at = self.p - 1;
         let o = [
             La::MUL_A,
@@ -426,7 +427,7 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.take_as(trail::K::Look);
         }
-        self.gated("this comparison");
+        self.gated("cannot call non-const operator");
         let (st, at) = (self.st, self.p - 1);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
@@ -993,7 +994,7 @@ impl<'g> Fx<'g> {
     }
     /// `e[i]` by `Index`.
     pub(super) fn index_by(&mut self, e: E, i: E) -> E {
-        self.gated("this index");
+        self.gated("cannot call non-const operator");
         let t = self.sh(e.ty());
         let base = self.args.len();
         let i = self.operand(self.lang(La::INDEX), t, i);
@@ -1307,7 +1308,7 @@ impl<'g> Fx<'g> {
     }
     fn question0(&mut self, e: E) -> E {
         let tk = self.p - 1;
-        self.gated("`?`");
+        self.gated("`?` is not allowed");
         self.learn(e.ty());
         let ty = self.sh(e.ty());
         let ai = self.adt_of(ty);
@@ -1424,12 +1425,9 @@ impl<'g> Fx<'g> {
             fail(tk, "type annotations needed");
         }
         if tr == 0 || !self.may(tr, ty, 0) {
-            let m = format!(
-                "the `?` operator can only be applied to values that implement `Try`, such as `Option` \
-                and `Result`, not `{}`",
-                self.tn(ty)
-            );
-            fail(tk, m);
+            CompileError::new(tk, "the `?` operator can only be applied to values that implement `Try`")
+                .label(format!("the `?` operator cannot be applied to type `{}`", self.tn(ty)))
+                .raise();
         }
         let (from, res) = self.residuals(tr);
         let base = self.args.len();
@@ -1457,12 +1455,7 @@ impl<'g> Fx<'g> {
         let args = self.tuple(&[rt, rty]);
         self.fuel = FUEL;
         if !self.may(from, args, 0) {
-            let m = format!(
-                "the `?` operator on a `{}` cannot be used in a function or `try` block that returns `{}`",
-                self.tn(ty),
-                self.tn(rt)
-            );
-            fail(tk, m);
+            self.wrong_try(tk, ty, rt, to.is_some());
         }
         let base = self.args.len();
         let r = if self.dr && self.nd(rty) {
@@ -1498,6 +1491,57 @@ impl<'g> Fx<'g> {
         E::new(gt, L(gp, go))
     }
     /// The type of what a `try` block with a value of type `t` ends in, and the call that wraps that.
+    /// `?` on a value of type `ty` cannot leave what gives a `result`: the fn or, if `block`, a `try` block.
+    #[cold]
+    pub(super) fn wrong_try(&self, tk: u32, ty: Ty, result: Ty, block: bool) -> ! {
+        let kinds = ["Result", "Option", "ControlFlow"];
+        let kind = |ty: Ty| {
+            let adt = self.adt_of(self.sh(ty)).filter(|a| *a < self.g.base.adts)?;
+            kinds.iter().find(|kind| **kind == self.g.name(self.g.adts[adt as usize].name))
+        };
+        let context = if block { "a `try` block" } else { self.where_it_is() };
+        let text = match (kind(result), kind(ty)) {
+            (Some(all @ &"Result"), Some(own @ &"Option")) | (Some(all @ &"Option"), Some(own @ &"Result")) => {
+                format!(
+                    "the `?` operator can only be used on `{all}`s, not `{own}`s, in {context} that returns `{all}`"
+                )
+            }
+            (Some(&"ControlFlow"), Some(&"ControlFlow")) => format!(
+                "the `?` operator in {context} that returns `ControlFlow<B, _>` can only be used on other \
+                `ControlFlow<B, _>`s (with the same Break type)"
+            ),
+            (Some(all), _) => {
+                format!("the `?` operator can only be used on `{all}`s in {context} that returns `{all}`")
+            }
+            _ => format!(
+                "the `?` operator can only be used in {context} that returns `Result` or `Option` (or another type \
+                that implements `FromResidual`)"
+            ),
+        };
+        CompileError::new(tk, text).with_code(277).raise()
+    }
+    /// What body this is, as rustc calls it.
+    #[cold]
+    fn where_it_is(&self) -> &'static str {
+        if self.coro.out != NONE {
+            return if self.cur != u32::MAX && self.g.fns[self.cur as usize].asyn && self.vbase == 0 {
+                "an async function"
+            } else {
+                "an async block"
+            };
+        }
+        if self.incl {
+            return "a closure";
+        }
+        if self.cur == u32::MAX {
+            return "a constant";
+        }
+        if self.self_ty != NONE {
+            "a method"
+        } else {
+            "a function"
+        }
+    }
     #[cold]
     pub(super) fn try_out(&mut self, t: Ty, tk: u32) -> Option<Ty> {
         let tr = self.lang(La::TRY);

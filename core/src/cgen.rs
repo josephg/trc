@@ -164,6 +164,12 @@ impl Fx<'_> {
                 let n = self.tn(ty);
                 if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() {
                     format!("`{n}` can't be used as a const parameter type")
+                } else if self.g.tok(at) == kw(s::FN) || n.starts_with("fn(") {
+                    "using function pointers as const generic parameters is forbidden".into()
+                } else if self.g.tok(at) == k::STAR {
+                    "using raw pointers as const generic parameters is forbidden".into()
+                } else if self.g.hasp(ty) {
+                    "the type of const parameters must not depend on other generic parameters".into()
                 } else {
                     format!("`{n}` is forbidden as the type of a const generic parameter")
                 }
@@ -581,7 +587,7 @@ impl Fx<'_> {
             },
         };
         if !fits {
-            fail(self.p, format!("mismatched types: expected `{}`", self.tn(of)));
+            mismatched(self.p, format!("expected `{}`", self.tn(of)));
         }
         if neg && !is_signed(of) {
             fail(q, format!("cannot apply unary operator `-` to type `{}`", self.tn(of)));
@@ -697,8 +703,7 @@ impl Fx<'_> {
         if let Some((n, ty, end)) = self.bare(self.p) {
             if self.g.tok(end) & 63 == k::RB {
                 if ty != t::USIZE && ty != ANYT {
-                    let m = format!("mismatched types: expected `usize`, found `{}`", self.tn(ty));
-                    self.err(m);
+                    self.param_of_other_type(self.p, n, t::USIZE);
                 }
                 self.p = end;
                 return self.ln(LEN | n);
@@ -727,6 +732,11 @@ impl Fx<'_> {
         } else {
             self.err("expected constant array length")
         }
+    }
+    /// Fails: the const parameter `param` is given where a constant of type `want` is due.
+    #[cold]
+    fn param_of_other_type(&self, tk: u32, param: Ty, want: Ty) -> ! {
+        fail(tk, format!("the constant `{}` is not of type `{}`", self.tn(param), self.tn(want)))
     }
     /// Checks arguments `l` against the parameters in the list at `gt` of an item of `module`: constants and types each
     /// where they are due.
@@ -781,10 +791,13 @@ impl Fx<'_> {
                 *x = self.g.val(due, v);
                 continue;
             }
-            fail(
+            if matches!(self.g.tys[y as usize], Tk::Param(_)) {
+                self.param_of_other_type(tk, y, due);
+            }
+            mismatched(
                 tk,
                 format!(
-                    "mismatched types: expected `{}`, found {}",
+                    "expected `{}`, found {}",
                     self.g.tyname(due),
                     if is == t::NEVER {
                         "integer".into()

@@ -1,0 +1,404 @@
+//! What is said of a path that leads nowhere. It is walked once more, to find which of its names is the wrong one and
+//! where rustc looked for it.
+use super::*;
+
+/// What a name that is found nowhere is outside of the item or the constant that it is in.
+enum Outside {
+    Variable,
+    Parameter,
+}
+
+/// The code of the error that there is no `what`.
+/// `is_type`: there is a type of that name.
+fn code_of(what: &str, is_type: bool) -> u16 {
+    match what {
+        _ if is_type && what.starts_with("function") => 423,
+        "struct, variant or union type" => 422,
+        "tuple struct or tuple variant" | "unit struct, unit variant or constant" => 531,
+        _ => 425,
+    }
+}
+
+impl Fx<'_> {
+    /// Fails: nothing is there for the path that begins at `start`, where a `what` is needed.
+    #[cold]
+    pub(super) fn not_found(&self, start: u32, what: &str) -> ! {
+        let g = self.g;
+        // An argument could be a type or a constant: then rustc tells of a type.
+        let what = if what == "value" && self.is_argument(start) {
+            "type"
+        } else {
+            what
+        };
+        let mut q = start + (g.tok(start) == k::PATH) as u32;
+        let word = |q: u32| matches!(g.tok(q) & 63, k::IDENT | k::MACID | k::KW);
+        if !word(q) {
+            fail(start, format!("cannot find {what} `{}` in this scope", g.name(self.last_name(start))));
+        }
+        let mut found = self.first_of_path(q);
+        let mut parent = 0;
+        loop {
+            let last = !(g.tok(q + 1) == k::PATH && word(q + 2));
+            let name = g.name(g.tok(q) >> 6);
+            if last || found == 0 {
+                if parent == 0 {
+                    self.nowhere(q, name, if last { Some(what) } else { None });
+                }
+                if last {
+                    self.no_member_of(parent, q, name, what);
+                }
+                let place = match dk(parent) {
+                    d::MOD if g.modules[di(parent)].parent == 0 && self.starts_with_crate(start) => {
+                        "the crate root".to_string()
+                    }
+                    _ => format!("`{}`", g.name(g.tok(q - 2) >> 6)),
+                };
+                CompileError::new(q, format!("cannot find `{name}` in {place}"))
+                    .with_code(433)
+                    .raise();
+            }
+            parent = found;
+            q += 2;
+            found = self.step_into(parent, g.tok(q) >> 6);
+        }
+    }
+    /// Is the path from `start` a generic argument alone?
+    fn is_argument(&self, start: u32) -> bool {
+        let g = self.g;
+        let mut end = start;
+        while g.tok(end) == k::PATH || g.tok(end + 1) == k::PATH {
+            end += 1;
+        }
+        let behind = g.tok(end + 1);
+        match g.tok(start - 1) {
+            k::LT => matches!(behind, k::GT | k::SHR | k::COMMA),
+            k::COMMA => matches!(behind, k::GT | k::SHR),
+            _ => false,
+        }
+    }
+    fn starts_with_crate(&self, start: u32) -> bool {
+        self.g.tok(start) == kw(s::CRATE)
+    }
+    fn first_of_path(&self, q: u32) -> Def {
+        let g = self.g;
+        let module = |m: u32| mkdef(d::MOD, m);
+        match g.tok(q) >> 6 {
+            s::CRATE => module(*g.root),
+            s::SELF => module(self.outer_module(self.module)),
+            s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
+            s::SELFTY if self.self_ty != NONE => {
+                self.adt_of(self.self_ty).map_or(0, |a| mkdef(d::TYPE, g.adts[a as usize].ty))
+            }
+            sym => match self.scoped(self.module, sym, 0) {
+                0 if prim(sym) != 0 => prim(sym),
+                0 => g.outside(self.module, sym),
+                found => found,
+            },
+        }
+    }
+    /// The module that block `m` is in, or itself.
+    fn outer_module(&self, mut m: u32) -> u32 {
+        while self.g.modules[m as usize].block {
+            m = self.g.modules[m as usize].parent;
+        }
+        m
+    }
+    fn step_into(&self, parent: Def, name: u32) -> Def {
+        let g = self.g;
+        match dk(parent) {
+            d::MOD if name == s::SUPER => mkdef(d::MOD, g.modules[di(parent)].parent),
+            d::MOD => g.lookup(di(parent) as u32, name, 0),
+            _ => 0,
+        }
+    }
+    /// `name` at `q`, the first of a path, is in no scope. `what`: the kind of thing needed, if it is the only one.
+    fn nowhere(&self, q: u32, name: &str, what: Option<&str>) -> ! {
+        let Some(what) = what else {
+            let kind = if name.starts_with(char::is_uppercase) {
+                "type"
+            } else {
+                "module or crate"
+            };
+            CompileError::new(q, format!("cannot find {kind} `{name}` in this scope"))
+                .with_code(433)
+                .raise()
+        };
+        let outside = self.outside(q);
+        let (text, code) = match outside {
+            Some((Outside::Parameter, true)) => ("can't use generic parameters from outer item", 401),
+            Some((Outside::Parameter, false)) => ("generic parameters may not be used in const operations", 0),
+            Some((Outside::Variable, false)) => ("attempt to use a non-constant value in a constant", 435),
+            Some((Outside::Variable, true)) => ("can't capture dynamic environment in a fn item", 434),
+            None => {
+                let msg = format!("cannot find {what} `{name}` in this scope");
+                let is_type = self.scoped(self.module, self.g.tok(q) >> 6, 0) != 0;
+                CompileError::new(q, msg).with_code(code_of(what, is_type)).raise()
+            }
+        };
+        CompileError::new(q, text).with_code(code).raise()
+    }
+    /// `name` at `q` is not in `parent`, which the path before it leads to.
+    fn no_member_of(&self, parent: Def, q: u32, name: &str, what: &str) -> ! {
+        let g = self.g;
+        let owner = match dk(parent) {
+            d::MOD => {
+                let m = di(parent);
+                let hidden = (0..2)
+                    .map(|ns| g.lookup_vis(m as u32, g.tok(q) >> 6, ns, self.module).0)
+                    .find(|x| *x != 0);
+                if let Some(hidden) = hidden {
+                    crate::wording::private(g, m as u32, g.tok(q) >> 6, hidden, q).raise();
+                }
+                let path = self.path_text(self.path_begin(q), q - 1);
+                let place = match g.modules[m].parent {
+                    0 if path == "crate" => "the crate root".to_string(),
+                    0 => format!("crate `{path}`"),
+                    _ => format!("module `{path}`"),
+                };
+                CompileError::new(q, format!("cannot find {what} `{name}` in {place}"))
+                    .with_code(code_of(what, g.lookup(m as u32, g.tok(q) >> 6, 0) != 0))
+                    .raise()
+            }
+            d::TRAIT => {
+                let of = g.name(g.traits[di(parent)].name);
+                let start = self.path_begin(q);
+                if g.tok(start) != k::LT {
+                    self.trait_as_type(di(parent) as u32, start, what);
+                }
+                let what = if what == "type" {
+                    "associated type"
+                } else {
+                    "method or associated constant"
+                };
+                CompileError::new(q, format!("cannot find {what} `{name}` in trait `{of}`"))
+                    .with_code(576)
+                    .raise()
+            }
+            d::TYPE => parent,
+            _ => fail(q, format!("cannot find {what} `{name}` in this scope")),
+        };
+        if what == "type" {
+            CompileError::new(self.path_begin(q), "ambiguous associated type")
+                .with_code(223)
+                .raise();
+        }
+        let ty = di(owner) as Ty;
+        let kind = match crate::wording::kind_of_def(g, owner) {
+            "builtin type" => "type",
+            kind => kind,
+        };
+        let text = match self.adt_of(ty) {
+            Some(a) if g.adts[a as usize].is_enum() && g.tok(q + 1) & 63 == k::LC && what.ends_with("type") => {
+                format!("no variant named `{name}` found for enum `{}`", self.open_name(ty))
+            }
+            Some(a) if g.adts[a as usize].is_enum() => format!(
+                "no variant, associated function, or constant named `{name}` found for enum `{}` in the current scope",
+                self.open_name(ty)
+            ),
+            _ => format!(
+                "no associated function or constant named `{name}` found for {kind} `{}` in the current scope",
+                self.open_name(ty)
+            ),
+        };
+        CompileError::new(q, text).with_code(599).raise()
+    }
+    /// The name of a type without arguments, as `Vec<_>`.
+    fn open_name(&self, ty: Ty) -> String {
+        let g = self.g;
+        let Some(a) = self.adt_of(ty) else { return self.tn(ty) };
+        let adt = &g.adts[a as usize];
+        let name = g.name(adt.name);
+        if adt.np == 0 {
+            name.into()
+        } else {
+            format!("{name}<{}>", vec!["_"; adt.np as usize].join(", "))
+        }
+    }
+    /// Fails: the path from `start` goes through a trait as if that were a type.
+    fn trait_as_type(&self, tr: u32, start: u32, what: &str) {
+        let g = self.g;
+        if what == "type" {
+            CompileError::new(start, "ambiguous associated type").with_code(223).raise();
+        }
+        if g.edition(start) >= "2021" {
+            CompileError::new(start, "expected a type, found a trait")
+                .with_code(782)
+                .raise();
+        }
+        if g.no_dyn(tr).is_some() {
+            let msg = format!("the trait `{}` is not dyn compatible", g.name(g.traits[tr as usize].name));
+            CompileError::new(start, msg).with_code(38).raise();
+        }
+    }
+    fn path_begin(&self, q: u32) -> u32 {
+        crate::spans::path_start(self.g, q)
+    }
+    /// Is the name at `q` one of a body or item around the one that it is in? With true if there is an item between.
+    fn outside(&self, q: u32) -> Option<(Outside, bool)> {
+        let g = self.g;
+        let name = g.tok(q);
+        // `sibling`: `p` is in what stands before the item or statement around, not in its head.
+        let (mut p, mut sibling, mut crossed, mut left_block) = (q, false, false, false);
+        let items = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::IMPL, s::STATIC, s::TYPE, s::MOD];
+        while p > 2 {
+            p -= 1;
+            let word = g.tok(p);
+            match word & 63 {
+                k::EOF | k::GAP => return None,
+                k::SEMI => sibling = true,
+                k::LC => (sibling, left_block) = (false, true),
+                k::RP if !sibling && self.is_params(crate::attr::open_of(g, p)) => {
+                    let open = crate::attr::open_of(g, p);
+                    if (open..p).any(|q| g.tok(q) == name && g.tok(q + 1) == k::COLON) {
+                        return Some((Outside::Variable, crossed));
+                    }
+                    p = open;
+                }
+                k::RC => {
+                    p = crate::attr::open_of(g, p);
+                    sibling = true;
+                }
+                k::RP | k::RB | k::NTC => p = crate::attr::open_of(g, p),
+                // Not the `let` whose value this is.
+                k::KW if word == kw(s::LET) && (sibling || left_block) => {
+                    let end = (p..q).find(|q| matches!(g.tok(*q), k::EQ | k::COLON | k::SEMI)).unwrap_or(p);
+                    if (p..end).any(|q| g.tok(q) == name) {
+                        return Some((Outside::Variable, crossed));
+                    }
+                }
+                k::KW if !sibling => crossed |= items.iter().any(|item| word == kw(*item)),
+                k::IDENT if !sibling && word == name && self.is_parameter(p) => {
+                    return Some((Outside::Parameter, crossed));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    /// Is this the `(` of the parameters of a fn?
+    fn is_params(&self, open: u32) -> bool {
+        let before = crate::spans::generics_of(self.g, open);
+        before > 2 && self.g.tok(before - 2) == kw(s::FN)
+    }
+    /// Is the name at `p` declared there in a list of generic parameters?
+    fn is_parameter(&self, p: u32) -> bool {
+        let g = self.g;
+        if !matches!(g.tok(p - 1), k::LT | k::COMMA) && g.tok(p - 1) != kw(s::CONST) {
+            return false;
+        }
+        let mut q = p - 1;
+        while !matches!(g.tok(q) & 63, k::LC | k::RC | k::SEMI | k::LP | k::EOF | k::GAP) && q > 2 {
+            if g.tok(q) == k::LT {
+                let heads = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE];
+                return g.tok(q - 1) == kw(s::IMPL) || heads.iter().any(|head| g.tok(q - 2) == kw(*head));
+            }
+            q -= 1;
+        }
+        false
+    }
+    /// Fails: nothing tells a type that is open at `q`. rustc names the variable that has it, or the trait whose fn is
+    /// called without one.
+    #[cold]
+    pub(super) fn nothing_tells(&self, q: u32) -> ! {
+        let g = self.g;
+        if g.tok(q) & 63 == k::RP && g.tok(crate::attr::open_of(g, q) - 1) & 63 == k::IDENT {
+            let name = crate::attr::open_of(g, q) - 1;
+            let start = crate::spans::path_start(g, name);
+            let mut owner = if start < name { self.first_of_path(start) } else { 0 };
+            for p in (start + 2..name).step_by(2) {
+                owner = self.step_into(owner, g.tok(p) >> 6);
+            }
+            if dk(owner) == d::TRAIT {
+                let msg = "cannot call associated function on trait without specifying the corresponding `impl` type";
+                CompileError::new(start, msg).with_code(790).raise();
+            }
+        }
+        fail(crate::spans::untyped_let(g, q).unwrap_or(q), "type annotations needed")
+    }
+    /// Fails: the label at `q` belongs to no loop or block around it, or to one outside of the closure it is in.
+    #[cold]
+    pub(super) fn no_label(&self, q: u32) -> ! {
+        let g = self.g;
+        let name = g.name(g.tok(q) >> 6);
+        let mut p = if q < crate::X0 { q } else { 0 }; // A macro does not see the labels around it.
+        while !matches!(g.tok(p) & 63, k::EOF | k::GAP) && g.tok(p) != kw(s::FN) && p > 2 {
+            p -= 1;
+            if g.tok(p) == g.tok(q) && g.tok(p + 1) == k::COLON {
+                CompileError::new(q, format!("use of unreachable label `'{name}`"))
+                    .with_code(767)
+                    .raise();
+            }
+            if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
+                p = crate::attr::open_of(g, p);
+            }
+        }
+        fail(q, format!("use of undeclared label `'{name}`"))
+    }
+    /// Fails: the pattern whose bracket is at the cursor is not of the kind that the constructor before it has.
+    #[cold]
+    pub(super) fn wrong_kind_of_pattern(&self, open: u32, x: Def) -> ! {
+        let g = self.g;
+        let start = crate::spans::path_start(g, open - 1);
+        let path = self.path_text(start, open);
+        let kind = match dk(x) {
+            d::TYPE if g.adt(di(x) as Ty).is_some_and(|a| a.kind == 2) => "unit struct",
+            d::TYPE => "struct",
+            d::VARIANT if g.variants[di(x)].kind == 0 => "struct variant",
+            _ => crate::wording::kind_of_def(g, x),
+        };
+        if g.tok(open) & 63 == k::LP {
+            let code = if kind == "struct variant" { 164 } else { 532 };
+            let msg = format!("expected tuple struct or tuple variant, found {kind} `{path}`");
+            CompileError::new(start, msg).with_code(code).raise();
+        }
+        let msg = format!("tuple variant `{path}` written as struct variant");
+        CompileError::new(start, msg).with_code(769).raise()
+    }
+    /// Fails if type `ty`, which has no field `name`, never has fields, or has a method of that name.
+    #[cold]
+    pub(super) fn no_plain_field(&self, ty: Ty, name: u32) {
+        let g = self.g;
+        let ty = self.sh(ty);
+        let at = self.p;
+        if (is_int(ty) || self.is_flo(ty) || matches!(ty, t::BOOL | t::CHAR)) || matches!(self.lk_any(ty), Lt::IntVar) {
+            let msg = format!("`{}` is a primitive type and therefore doesn't have fields", self.tn(ty));
+            CompileError::new(at, msg).with_code(610).raise();
+        }
+        // One that is private here is not there.
+        let own = self.adt_of(ty).is_some_and(|a| {
+            let found = self.assoc(g.adts[a as usize].ty, name);
+            dk(found) == d::FN && g.sees(g.fns[di(found)].vis, self.module)
+        });
+        if own {
+            let msg = format!("attempted to take value of method `{}` on type `{}`", g.name(name), self.tn(ty));
+            CompileError::new(at, msg).with_code(615).raise();
+        }
+    }
+    /// Fails: the struct or variant `ty` is made at `start` without some of its `n` fields from `fields` on.
+    #[cold]
+    pub(super) fn not_filled(&self, start: u32, ty: Ty, fields: u32, n: u32, given: &dyn Fn(u32) -> bool) -> ! {
+        let hidden = |i: u32| !given(i) && !self.g.sees(self.g.fields[(fields + i) as usize].vis, self.module);
+        if (0..n).any(hidden) {
+            let msg = format!("cannot construct `{}` with struct literal syntax due to private fields", self.tn(ty));
+            fail(start, msg);
+        }
+        let missing: Vec<String> = self.names_of(fields, n, given);
+        let list = match &missing[..] {
+            [one] => format!("field {one}"),
+            [first, second] => format!("fields {first} and {second}"),
+            [first, second, third] => format!("fields {first}, {second} and {third}"),
+            [first, second, third, more @ ..] => {
+                let plural = if more.len() == 1 { "" } else { "s" };
+                format!("fields {first}, {second}, {third} and {} other field{plural}", more.len())
+            }
+            [] => "fields".into(),
+        };
+        let msg = format!("missing {list} in initializer of `{}`", self.tn(ty));
+        CompileError::new(start, msg).with_code(63).raise()
+    }
+    /// The names of those of the `n` fields from `fields` on that are not `given`.
+    pub(super) fn names_of(&self, fields: u32, n: u32, given: &dyn Fn(u32) -> bool) -> Vec<String> {
+        let name = |i: u32| self.g.name(self.g.fields[(fields + i) as usize].name);
+        (0..n).filter(|i| !given(*i)).map(|i| format!("`{}`", name(i))).collect()
+    }
+}

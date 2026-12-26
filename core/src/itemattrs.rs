@@ -583,7 +583,7 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
             continue;
         }
         if *r >> bit & 1 != 0 {
-            fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6)));
+            fail(q, format!("conflicting implementations of trait `{}`", g.name(t >> 6)));
         }
         *r |= 1 << bit;
     }

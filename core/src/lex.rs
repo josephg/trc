@@ -1873,7 +1873,7 @@ fn doc(
         return Ok(0);
     }
     if !ok {
-        return Err(LexErr(st, "a documentation comment is not possible here"));
+        return Err(LexErr(st, "found a documentation comment that doesn't document anything"));
     }
     Ok(NONE)
 }

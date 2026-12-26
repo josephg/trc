@@ -393,7 +393,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             *r |= PROC;
             return;
         }
-        refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here"));
+        refuse(g, end, first, format!("cannot find module or crate `{n}` in this scope"));
         return;
     }
     if *g.mac.shadow != 0 && hidden(g, p) {
@@ -1567,7 +1567,7 @@ fn missing(g: &G, n: &str) -> String {
     if lib {
         format!("use of unstable library feature `{n}`")
     } else {
-        format!("the `{n}` attribute is an experimental feature: it needs `#![feature({feature})]`")
+        format!("the `{n}` attribute is an experimental feature")
     }
 }
 /// Rejects the attributes at `q` that a parameter of a fn cannot have. Unknown ones are errors before that.
@@ -2933,7 +2933,7 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
                     || !matches!(g.tok(start_of(g, q + 1)), t if t & 63 == k::LIFE
                         || [s::IF, s::WHILE, s::FOR].iter().any(|w| t == kw(*w))))
     };
-    if g.tok(p - 1) & 63 == k::RC && (!unit || !empty(p - 2) && !cut_off(g, start_of(g, p))) {
+    if g.tok(p - 1) & 63 == k::RC && (!unit || !empty(p - 2) && !cut_off(g, with_attributes(g, start_of(g, p)))) {
         // The bracket that it belongs to.
         let (mut q, mut depth) = (p, 0);
         loop {
@@ -2979,7 +2979,7 @@ pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
     let mut last = p;
     if g.tok(p) & 63 == k::RC {
         while !matches!(g.tok(last - 1) & 63, k::SEMI | k::LC) {
-            let q = start_of(g, last);
+            let q = with_attributes(g, start_of(g, last));
             if q >= last || !cut_off(g, q) {
                 break;
             }
@@ -3020,8 +3020,15 @@ pub fn head_of(g: &G, mut q: u32) -> u32 {
         }
     }
 }
+/// Where the attributes begin of what begins at `q`.
+fn with_attributes(g: &G, mut q: u32) -> u32 {
+    while g.tok(q - 1) & 63 == k::RB && g.tok(open_of(g, q - 1) - 1) == k::HASH {
+        q = open_of(g, q - 1) - 1;
+    }
+    q
+}
 /// The bracket that the one at `q` closes.
-fn open_of(g: &G, mut q: u32) -> u32 {
+pub fn open_of(g: &G, mut q: u32) -> u32 {
     let mut depth = 0;
     loop {
         let t = g.tok(q);
@@ -3073,6 +3080,8 @@ pub fn start_of(g: &G, end: u32) -> u32 {
             if t & 63 == k::RC && q != end && !goes_on {
                 return q;
             }
+            // Behind the attributes of a statement.
+            let behind = q;
             let mut depth = 0;
             loop {
                 q -= 1;
@@ -3087,6 +3096,9 @@ pub fn start_of(g: &G, end: u32) -> u32 {
                 if depth == 0 {
                     break;
                 }
+            }
+            if t & 63 == k::RB && g.tok(q - 1) == k::HASH {
+                return behind;
             }
             continue;
         }

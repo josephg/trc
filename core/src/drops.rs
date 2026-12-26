@@ -619,18 +619,28 @@ impl Fx<'_> {
         }
         let t = self.tn(ty);
         if elem {
-            fail(self.moves_at(), format!("cannot move out of type `[{t}]`, a non-copy array or slice"));
+            return self.tell_later(self.moves_at(), format!("cannot move out of type `[{t}]`, a non-copy slice"));
         }
         if ptr {
-            fail(self.moves_at(), format!("cannot move out of a value of type `{t}` which is behind a pointer"));
+            return self
+                .tell_later(self.moves_at(), format!("cannot move out of a value of type `{t}` behind a pointer"));
         }
         let o = ri(p) as u32;
         if let Some(c) = (0..self.g.consts.len())
             .map(|i| &self.g.consts[i])
             .find(|c| c.kind != 0 && c.obj == o)
         {
-            self.err(format!("cannot move out of static item `{}`", self.g.name(c.name)));
+            self.tell_later(self.p, format!("cannot move out of static item `{}`", self.g.name(c.name)));
         }
+    }
+    /// Tells of a wrong move once the body is read, if the borrow checker does not: that knows the names of places.
+    #[cold]
+    fn tell_later(&self, tok: u32, msg: String) {
+        let e = CompileError::new(tok, msg);
+        if !self.tl_on {
+            e.raise();
+        }
+        self.wrong_move.borrow_mut().get_or_insert(Box::new(e));
     }
     /// Has it a `drop` of its own that needs all of it? That of a box does not touch what is in it.
     fn solid(&self, t: Ty) -> bool {
@@ -642,10 +652,11 @@ impl Fx<'_> {
         while a != NONE {
             let x = self.b.paths[a as usize];
             if self.solid(self.sh(x.ty)) {
-                fail(
+                self.tell_later(
                     self.moves_at(),
                     format!("cannot move out of type `{}`, which implements the `Drop` trait", self.tn(x.ty)),
                 );
+                return;
             }
             a = x.par;
         }
@@ -2516,14 +2527,10 @@ impl Fx<'_> {
             if q != NONE {
                 let ty = self.b.paths[q as usize].ty;
                 if self.builtin(COPY, ty) == 0 {
-                    fail(i & !(1 << 31), {
-                        let of = self.tn(ty);
-                        if of == "_" {
-                            "type annotations needed".into()
-                        } else {
-                            format!("use of moved value: a `{of}` has been moved out of here")
-                        }
-                    });
+                    if self.is_var(self.sh(ty)) {
+                        fail(i & !(1 << 31), "type annotations needed");
+                    }
+                    self.tell_later(i & !(1 << 31), "use of moved value".into());
                 }
                 continue;
             }

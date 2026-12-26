@@ -132,10 +132,9 @@ static SPARE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 #[cold]
 pub fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     // An open type may also have become one that a literal has by default, which then lacks a trait.
-    if !errs
-        .iter()
-        .any(|e| ["type annotations needed", "the trait bound"].iter().any(|m| e.msg.contains(m)))
-    {
+    let open =
+        |e: &CompileError| e.msg.contains("type annotations needed") || e.code().is_some_and(|code| code == "E0277");
+    if !errs.iter().any(open) {
         return false;
     }
     let krate = g.crates.last().unwrap();
@@ -284,7 +283,7 @@ fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
     let both = format!("`{}` and `{}`: compile what depends on it again", a.path, b.path);
     let users: Vec<&str> = [a, b].iter().map(|m| &m.krate().name[..]).filter(|n| *n != name).collect();
     let what = match users.first() {
-        Some(n) => format!("found possibly newer version of crate `{name}` which `{n}` depends on, in {both}"),
+        Some(n) => format!("found possibly newer version of crate `{name}` which `{n}` depends on"),
         None => format!("multiple candidates for `rlib` dependency `{name}` found: {both}"),
     };
     let text = std::fs::read_to_string(&o.input).unwrap_or_default();

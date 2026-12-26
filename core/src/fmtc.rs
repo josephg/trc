@@ -122,7 +122,14 @@ impl Parse<'_> {
     fn position(&mut self, n: usize) -> usize {
         if n >= self.given {
             self.wrong(if self.given == 0 {
-                format!("invalid reference to positional argument {n} (no arguments were given)")
+                let holes = self.c.iter().filter(|c| **c == '{').count().max(n + 1);
+                match n {
+                    _ if n + 1 < holes && self.next == 0 => {
+                        format!("invalid reference to positional argument {n} (no arguments were given)")
+                    }
+                    _ if holes == 1 => "1 positional argument in format string, but no arguments were given".into(),
+                    _ => format!("{holes} positional arguments in format string, but no arguments were given"),
+                }
             } else {
                 format!(
                     "invalid reference to positional argument {n} (there {} {} argument{})",
@@ -401,7 +408,19 @@ impl Fx<'_> {
         self.p += 1;
         if !self.dead {
             let loud = self.g.loud;
-            self.raw(op::TRAP, 0, 0, if loud { a } else { 0 }, if loud { b } else { 0 });
+            self.raw(
+                op::TRAP,
+                0,
+                0,
+                if loud { a } else { 0 },
+                if loud && self.cmode {
+                    at
+                } else if loud {
+                    b
+                } else {
+                    0
+                },
+            );
             let st = std::mem::replace(&mut self.st, at);
             self.tell(kind);
             self.st = st;
@@ -620,9 +639,12 @@ impl Fx<'_> {
             p.text('\n');
         }
         if let Some(i) = p.used.iter().position(|x| !x) {
+            let unused = p.used.iter().filter(|x| !**x).count();
             fail(
                 tk,
-                if p.names.iter().any(|x| x.1 == i) {
+                if unused > 1 {
+                    "multiple unused formatting arguments"
+                } else if p.names.iter().any(|x| x.1 == i) {
                     "named argument never used"
                 } else {
                     "argument never used"

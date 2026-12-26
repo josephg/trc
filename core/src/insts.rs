@@ -121,10 +121,20 @@ impl G {
                 (x.f, x.args) == (f, args)
             })
     }
+    #[cold]
+    pub fn too_deep_fn(&self, at: u32, f: u32) -> ! {
+        // Not with which types: that differs with the number of threads.
+        let name = if f & CLOF != 0 {
+            "{closure}"
+        } else {
+            self.name(self.fns[f as usize].name)
+        };
+        fail(at, format!("reached the recursion limit while instantiating `{name}`"))
+    }
     pub fn push_inst(&self, f: u32, args: Ty, depth: u32) -> u32 {
         if depth > 128 && depth > self.limits_all() {
             self.halt.store(true, Relaxed);
-            fail(self.ftok(f), "reached the recursion limit while instantiating a generic function");
+            self.too_deep_fn(self.ftok(f), f);
         }
         let x = self.insts.alloc(1);
         // `depth` is left alone until the end: another worker may be waiting for it.
@@ -192,7 +202,7 @@ impl G {
             let mut memo = HashMap::new();
             if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) {
                 self.halt.store(true, Relaxed);
-                fail(self.ftok(f), "reached the recursion limit while instantiating a generic function");
+                self.too_deep_fn(self.ftok(f), f);
             }
         }
     }

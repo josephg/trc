@@ -21,6 +21,16 @@ macro_rules! left_over {
     }};
 }
 
+/// Nothing in it, as a list has.
+trait Empty {
+    fn is_empty(&self) -> bool;
+}
+impl<T> Empty for std::cell::RefCell<Option<T>> {
+    fn is_empty(&self) -> bool {
+        self.borrow().is_none()
+    }
+}
+
 impl Fx<'_> {
     /// Stops the compiler if something is left of the body before.
     #[cold]
@@ -54,7 +64,7 @@ impl Fx<'_> {
                 cheads kept ltl vars undo loopstack cx args hints opens asms again choice ends lents named reps anys
                 numeq raws good lent negs ptr_casts narrow dyns lits late pn chk unal pclos iconsts early roots cpin
                 marks later trans simds divs psc apb targs binops casts env cparq goals proofs hid hidt unlike defs
-                aldyn held seenp unasked saids binds tried pending tq
+                aldyn held seenp unasked saids binds tried pending tq wrong_move
             }
             other {
                 // Tables, room that is used again, and what is the same for the whole crate.

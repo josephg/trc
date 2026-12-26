@@ -732,8 +732,8 @@ impl<'g> Fx<'g> {
                 if self.is_end(up) {
                     return false;
                 }
-                let m = format!("mismatched types: expected `()`, found `{}`", self.tn(ty));
-                self.err(m);
+                let m = format!("expected `()`, found `{}`", self.tn(ty));
+                self.mismatched(m);
             }
         }
         self.discard::<DR>(e);
