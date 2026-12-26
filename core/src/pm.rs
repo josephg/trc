@@ -177,7 +177,6 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
         return vec![];
     }
     g.syms.macs.store(true, Relaxed);
-    *g.mac.procs.get_mut() = true;
     l.iter()
         .map(|c| {
             let m = g.modules.push(Module::default());
@@ -196,6 +195,27 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
             m
         })
         .collect()
+}
+/// Does the crate with this id use foreign macros, or one that it depends on? Who depends on it may be led to those.
+/// The image may hold a hundred others that do, as crates are put together for a program: they do not count, as all is
+/// much slower with such macros.
+#[cold]
+pub fn reached_from(g: &G, id: u64) -> bool {
+    let mut due = vec![id];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = due.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(c) = g.crates.iter().find(|c| c.id == id) else {
+            continue;
+        };
+        if !c.procs.is_empty() {
+            return true;
+        }
+        due.extend(c.externs.iter().map(|x| x.1));
+    }
+    false
 }
 /// The path of the program of a foreign macro, its helper attributes, and its edition if that is known.
 fn parts<'g>(g: &'g G, m: &Macro) -> [&'g str; 3] {

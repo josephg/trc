@@ -660,8 +660,9 @@ pub struct Shared {
     /// Calls whose macro was found behind another one that was still to be expanded: position, name, scope,
     /// `Macro::open` of what was found.
     pub passed: std::sync::Mutex<Vec<(u32, u32, u32, u32)>>,
-    /// Are there macros that are programs of their own? Then: the names of their attributes, and of the helpers of
-    /// their derives; those derives of the library that one of them has the name of, as bits.
+    /// Can this crate be led to macros that are programs of their own, `pm::reached_from`? Then: the names of their
+    /// attributes, and of the helpers of their derives; those derives of the library that one of them has the name of,
+    /// as bits.
     pub procs: Phase<bool>,
     pub attrs: Phase<Vec<String>>,
     pub helpers: Phase<Vec<String>>,
