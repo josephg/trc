@@ -13,6 +13,8 @@ use crate::{
 #[path = "asmx.rs"]
 mod asmx;
 pub use asmx::Entries;
+#[path = "alike.rs"]
+pub mod alike;
 #[path = "assign.rs"]
 mod assign;
 #[path = "clo.rs"]
@@ -842,6 +844,10 @@ pub struct Fx<'g> {
     // it
     loose: (u32, Vec<Vec<u32>>),
     behind: u32, // the field that ends here was looked for behind a reference or `Deref`
+    /// If that was `Deref`: the field, and the value before it. Only errors ask for it.
+    base_of: (u32, E),
+    /// This body is read again because of an error in it, see recover.rs.
+    pub telling: bool,
     // behind a field of a union; calls of `deref` on such ones, or fields of them, that nobody wrote
     ufld: (u32, Vec<u32>),
     /// The next constant is all of the expression, not only its first operand.
@@ -1124,6 +1130,8 @@ impl<'g> Fx<'g> {
             bhd: 0,
             loose: (0, vec![]),
             behind: 0,
+            base_of: (0, E::new(NONE, Unit)),
+            telling: false,
             within: None,
             leaning: std::collections::HashMap::new(),
             seenp: vec![],
@@ -1648,6 +1656,7 @@ impl<'g> Fx<'g> {
         (self.gone, self.elem1, self.listed) = (0, 0, 0);
         (self.mutp, self.lent_star, self.half_or, self.uasg) = (0, 0, 0, 0);
         (self.tail, self.bound_at, self.binat, self.argat, self.behind) = (0, 0, 0, 0, 0);
+        self.base_of.0 = 0;
         (self.rawp, self.neg, self.eqp) = (NONE, NONE, NONE);
         (self.kpath, self.counted, self.branch) = ((0, 0), (0, 0), (0, 0));
         (self.none, self.unsure, self.bhd) = (false, false, 0);
@@ -6355,7 +6364,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let x = &g.atys[it as usize];
         let me = self.sh(self.trself(x.tr, args));
-        let mut name = self.tn(me);
+        let mut name = crate::typenames::for_label(g, || self.tn(me));
         if x.tr < g.base.traits {
             match (g.name(g.traits[x.tr as usize].name), g.name(x.name)) {
                 ("FnOnce", "Output") => {
@@ -8838,6 +8847,8 @@ impl<'g> Fx<'g> {
                     crate::spans::innermost_tail(self.g, self.p)
                 } else if self.g.tok(self.p - 1) & 63 == k::RC && self.is_closure(b) {
                     crate::attr::start_of(self.g, crate::spans::closure_end(self.g, self.p))
+                } else if self.g.tok(self.p - 1) & 63 == k::RC && self.is_block(b) {
+                    crate::attr::start_of(self.g, self.p)
                 } else {
                     crate::attr::expr_start(self.g, self.p, unit)
                 }
@@ -8891,6 +8902,16 @@ impl<'g> Fx<'g> {
         } else {
             "mismatched types"
         }
+    }
+    /// Is it the type of a block like `async {}`?
+    #[cold]
+    fn is_block(&self, t: Ty) -> bool {
+        let t = self.sh(t);
+        let Some(Tk::Closure(c, _)) = (mods(t) == 0 && t & LOCAL == 0).then(|| self.g.tys[t as usize]) else {
+            return false;
+        };
+        let of = &self.g.clos[c as usize];
+        matches!(of.kind, CORO | GENR | AGEN) && !of.asy && of.tok != 0 && self.g.own(of.tok)
     }
     #[cold]
     fn is_closure(&self, t: Ty) -> bool {
@@ -12893,6 +12914,7 @@ impl<'g> Fx<'g> {
         if self.tl_on && self.tl.pend.is_none() && mods(self.sh(e.ty())) != 0 {
             self.tl.temp(self.p, e.ty());
         }
+        let given = e;
         let was = e.ty();
         let e = self.autoderef(e);
         if e.ty() != was {
@@ -12926,6 +12948,9 @@ impl<'g> Fx<'g> {
                         if !self.g.open(f.vis) && f.vis != self.module && !self.g.sees(f.vis & !LEAK, self.module) {
                             if let Some(x) = self.over_deref(e) {
                                 self.behind = self.p;
+                                if self.base_of.0 != self.p {
+                                    self.base_of = (self.p, given);
+                                }
                                 return self.field(x, name, idx);
                             }
                         }
@@ -12975,23 +13000,19 @@ impl<'g> Fx<'g> {
         }
         if let Some(x) = self.over_deref(e) {
             self.behind = self.p;
+            if self.base_of.0 != self.p {
+                self.base_of = (self.p, given);
+            }
             return self.field(x, name, idx);
         }
+        let given = if self.base_of.0 == self.p {
+            self.base_of.1
+        } else {
+            given
+        };
         self.p -= 1;
         self.untold(ty, self.p);
-        if !idx {
-            self.no_plain_field(ty, name);
-        }
-        let m = format!(
-            "no field `{}` on type `{}`",
-            if idx {
-                name.to_string()
-            } else {
-                self.g.name(name).to_string()
-            },
-            self.tn(ty)
-        );
-        self.err(m)
+        self.no_such_part(given, ty, name, idx)
     }
     /// In a constant: a value of type `ty` is made of something else. If there are none, that is an error as it runs.
     #[cold]
@@ -14687,7 +14708,7 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) {
                                 return self.method(x, name);
                             }
-                            self.no_method(e.ty(), name, nt);
+                            self.no_method(e, name, nt);
                         }
                         if f.inl & crate::collect::NEWFN != 0 {
                             self.using(x, nt);
@@ -14857,7 +14878,7 @@ impl<'g> Fx<'g> {
             return self.probe(e0, name, nt);
         }
         self.untold(e.ty(), nt);
-        self.no_method(e0.ty(), name, nt)
+        self.no_method(e0, name, nt)
     }
     /// Is there an impl of `Deref` for `adt`, with whatever arguments?
     #[cold]
@@ -14882,15 +14903,15 @@ impl<'g> Fx<'g> {
     }
     /// What `e` derefs to gave `error`: if that is that it has no method `name`, that is told of `e`.
     #[cold]
-    fn none_behind(&self, e: E, name: u32, tk: u32, error: CompileError) -> ! {
+    fn none_behind(&mut self, e: E, name: u32, tk: u32, error: CompileError) -> ! {
         if error.tok == tk && error.msg.starts_with("no method named") {
-            self.no_method(e.ty(), name, tk);
+            self.no_method(e, name, tk);
         }
         error.raise()
     }
     #[cold]
-    fn no_method(&self, ty: Ty, name: u32, tk: u32) -> ! {
-        let ty = self.sh(ty);
+    fn no_method(&mut self, e: E, name: u32, tk: u32) -> ! {
+        let ty = self.sh(e.ty());
         let of = self.tn(ty);
         // What is not known may be what the type derefs to.
         let is_open = |a| self.derefs(&self.g.adts[a as usize]);
@@ -14909,7 +14930,7 @@ impl<'g> Fx<'g> {
         if unapplied.is_some() {
             error = error.label(format!("method not found in `{of}`"));
         }
-        error.raise()
+        self.with_similar_method(e, tk, error).raise()
     }
     /// The one candidate `x` of type `ty`, if no method of a trait can come before it when it is called for a value of
     /// type `t`: then `probe` need not look. Else 0. Its name is that of a method of a trait too, perhaps of one of
@@ -15216,7 +15237,7 @@ impl<'g> Fx<'g> {
         }
         self.untold(e0.ty(), nt);
         self.untold(e.ty(), nt);
-        self.no_method(e0.ty(), name, nt)
+        self.no_method(e0, name, nt)
     }
     /// Does `.into_iter()` at `tk` not know that `x` is an iterator by value, as that came later: for arrays in 2021,
     /// for boxed slices in 2024?
@@ -17761,18 +17782,7 @@ impl<'g> Fx<'g> {
                 if !found {
                     self.p -= 1;
                     self.untold(ty, self.p);
-                    if !idx {
-                        self.no_plain_field(ty, name);
-                    }
-                    self.err(format!(
-                        "no field `{}` on type `{}`",
-                        if idx {
-                            name.to_string()
-                        } else {
-                            self.g.name(name).to_string()
-                        },
-                        self.tn(ty)
-                    ));
+                    self.no_such_part(E::new(ty, Unit), ty, name, idx);
                 }
             }
             while self.t() & 63 == k::NTC {
@@ -17923,10 +17933,10 @@ impl<'g> Fx<'g> {
                     fs.iter().position(|f| f.name == t >> 6).map_or(n, |x| x as u32)
                 }
             } else {
-                self.no_field(ty)
+                self.no_field(ty, fields, n)
             };
             if i >= n {
-                self.no_field(ty);
+                self.no_field(ty, fields, n);
             }
             if i < 128 {
                 if seen >> i & 1 != 0 {
@@ -21849,7 +21859,7 @@ impl<'g> Fx<'g> {
                 }
             };
             if i >= n {
-                self.no_such_field(fields);
+                self.no_such_field(fields, n);
             }
             if seen.contains(&i) {
                 self.err("field bound multiple times in the pattern");
@@ -22124,8 +22134,13 @@ impl<'g> Fx<'g> {
         if self.t() != k::SEMI {
             fail(self.p, "expected `;`");
         }
-        // Each parameter must occur.
-        for i in 0..al.np {
+        // Each parameter must occur, unless the type is not known.
+        let used = if self.g.lenient.on && ty == self.g.wrong_type() {
+            al.np
+        } else {
+            0
+        };
+        for i in used..al.np {
             let l: Vec<Ty> = (0..al.np).map(|j| t::PARAM0 + if j == i { al.np } else { j }).collect();
             if self.psc[i as usize].2 == 0 && self.g.subst(ty, &l) == ty {
                 let mut at = al.gt & !GC;
@@ -22245,11 +22260,20 @@ impl<'g> Fx<'g> {
             if g.aliases[a].state == 2 {
                 continue;
             }
-            self.reset();
-            (self.missed, self.bad) = (1, 0);
-            (self.p, self.module) = (g.aliases[a].tok, g.aliases[a].module);
             crate::ceval::ran();
-            let Err(e) = guard(|| self.alias_ty(a)) else { continue };
+            let read = |fx: &mut Self| {
+                fx.reset();
+                (fx.missed, fx.bad) = (1, 0);
+                (fx.p, fx.module) = (g.aliases[a].tok, g.aliases[a].module);
+                fx.alias_ty(a)
+            };
+            if g.lenient.on {
+                if self.reading(read).is_none() {
+                    g.lose_alias(a);
+                }
+                continue;
+            }
+            let Err(e) = guard(|| read(self)) else { continue };
             if g.old.making
                 || g.aliases[a].state != 1
                 || !(crate::ceval::ran()
@@ -22838,7 +22862,7 @@ impl<'g> Fx<'g> {
             let (a, b) = self.generics(fun.igt, fun.gt, tr);
             (fun.nig, fun.np) = (a as u16, b as u16);
         }
-        if fun.igt | fun.gt | fun.tr != 0 {
+        if fun.igt | fun.gt | fun.tr != 0 || fun.nb != 0 {
             self.scope_item(fun.tr);
             (self.kb, self.pl, self.wh) = ((fun.b0, fun.nb as u32), fun.gt, fun.sig);
         } else {

@@ -70,8 +70,8 @@ const NOTICE: &str = " (notice the ";
 /// The help that the label of the error is, if it is one.
 fn help_in_label(error: &Part) -> Option<String> {
     let section = error.sections.first()?;
-    let mark = section.marks.iter().find(|mark| mark.primary)?;
-    let (text, new) = short_help(&mark.label)?;
+    let mut marks = section.marks.iter().filter(|mark| mark.primary);
+    let (mark, (text, new)) = marks.find_map(|mark| Some((mark, short_help(&mark.label)?)))?;
     let applicability = if new.is_empty() || text.starts_with("if this is intentional") {
         "MachineApplicable"
     } else {
@@ -93,7 +93,17 @@ fn label_of(mark: &crate::excerpt::Mark) -> Option<&str> {
 
 fn spans(part: &Part) -> Vec<String> {
     let of_section = |section: &Section| {
-        let marks = section.marks.iter().filter(|mark| !mark.unmarked && !mark.of_call);
+        // A place that has a label as well as a short help is there once.
+        let is_double = |mark: &crate::excerpt::Mark| {
+            let of_same = |other: &crate::excerpt::Mark| {
+                (other.start, other.end) == (mark.start, mark.end) && other.primary && label_of(other).is_some()
+            };
+            mark.primary && label_of(mark).is_none() && section.marks.iter().any(of_same)
+        };
+        let marks = section
+            .marks
+            .iter()
+            .filter(|mark| !mark.unmarked && !mark.of_call && !is_double(mark));
         // First what something is said of.
         let is_said = |mark: &&crate::excerpt::Mark| !mark.primary || label_of(mark).is_some();
         let (said, others): (Vec<_>, Vec<_>) = marks.partition(is_said);

@@ -914,7 +914,7 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
     if im.gt != 0 {
         fx.impl_bounds(im.gt, &mut l);
     } else {
-        fx.where_bounds(&mut vec![]);
+        fx.where_bounds(&mut l);
     }
     if fx.deferred {
         return;

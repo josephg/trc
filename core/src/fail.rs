@@ -22,6 +22,7 @@ pub struct More {
     pub code: u16,
     /// What rustc writes beside the place.
     pub label: String,
+    pub is_unlabelled: bool,
     /// Of a value of another type: which one it should be of.
     pub wanted: Option<String>,
     /// Of a type that does not implement a trait.
@@ -36,6 +37,16 @@ pub struct More {
     pub remarks: Vec<Remark>,
     /// Errors that are told behind it.
     pub next: Vec<CompileError>,
+}
+impl CompileError {
+    /// All that it says, in the order of the output.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let more = self.more.iter().flat_map(|more| {
+            let of_type = std::iter::once(&more.label).chain(&more.wanted);
+            of_type.chain(more.remarks.iter().map(|remark| &remark.text))
+        });
+        std::iter::once(&self.msg).chain(more).map(|text| &text[..])
+    }
 }
 /// A stretch of the text of the file that the error is in.
 #[derive(Clone)]
@@ -147,6 +158,14 @@ impl CompileError {
     #[cold]
     pub fn unmet(mut self, unmet: Unmet) -> CompileError {
         self.more.get_or_insert_default().unmet = Some(unmet);
+        self
+    }
+    /// Nothing is said beside the place, not even what marks.txt has for it.
+    #[cold]
+    pub fn unlabelled(mut self) -> CompileError {
+        let more = self.more.get_or_insert_default();
+        more.is_unlabelled = true;
+        more.label.clear();
         self
     }
     /// Another place that is marked, with what is said there.

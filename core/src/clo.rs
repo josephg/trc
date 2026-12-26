@@ -1135,7 +1135,12 @@ impl Fx<'_> {
         }
         // All that would also happen without the cast.
         if mods(from) != 0 && mods(to) != 0 {
-            return self.coerce(e, to);
+            return guard(|| self.coerce(e, to)).unwrap_or_else(|error| {
+                if error.msg != "mismatched types" {
+                    error.raise();
+                }
+                self.bad_cast(from, to)
+            });
         }
         if !self.is_var(from) && self.unify(from, to) {
             return e.typed(to);

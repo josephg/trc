@@ -257,7 +257,7 @@ impl G {
         format!("{p}::{n}")
     }
     /// Path of a module that is no block, with the fns that it is in, unlike `module_path`.
-    fn path_of(&self, m: u32) -> String {
+    pub fn path_of(&self, m: u32) -> String {
         let x = &self.modules[m as usize];
         if x.parent == 0 {
             self.module_path(m)

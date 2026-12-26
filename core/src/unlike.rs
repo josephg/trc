@@ -1,6 +1,7 @@
 //! Names of types in messages, also of those that are not known whole, and what rustc says beside an error of two types
 //! that are not the same. Only for errors.
 use super::*;
+use crate::marks::Extent;
 
 const ARRAY_SIZES: &str = "expected an array with a size of";
 
@@ -53,23 +54,69 @@ impl G {
         } else {
             String::new()
         };
-        let result = if f.ret == t::UNIT {
-            String::new()
-        } else {
-            format!(" -> {}", named(f.ret))
+        let result = (f.ret != t::UNIT).then(|| named(f.ret));
+        let path = self.path_of_fn(f, args, &named);
+        let (lifetimes, signature) = self.signature(params, "", result, f.has_self);
+        format!("{lifetimes}{unsafety}{abi}{signature} {{{path}}}")
+    }
+    /// What the type of the fn `f` itself is.
+    fn kind_of_item(&self, f: u32) -> &'static str {
+        let f = &self.fns[f as usize];
+        match dk(f.igt) {
+            _ if !f.derived() || f.import != 2 => "fn item",
+            d::VARIANT => "enum constructor",
+            _ => "struct constructor",
+        }
+    }
+    /// The opaque types, closures and `async` blocks in type `ty`, each with the token that it begins at.
+    fn unnamed_types(&self, ty: Ty, found: &mut Vec<(u32, &'static str, Extent)>) {
+        if ty == NONE {
+            return;
+        }
+        if is_ptr(ty) {
+            return self.unnamed_types(self.deref(ty).1, found);
+        }
+        if ty & LOCAL != 0 {
+            return;
+        }
+        let mut add = |tok: u32, kind, extent| {
+            if self.own(tok) && !found.iter().any(|x| x.0 == tok) {
+                found.push((tok, kind, extent));
+            }
         };
-        let owner = if f.self_ty == NONE {
-            String::new()
-        } else {
-            named(f.self_ty) + "::"
-        };
-        let own = args.get(f.nig as usize..).unwrap_or(&[]);
-        let own = if own.is_empty() {
-            String::new()
-        } else {
-            format!("::<{}>", own.join(", "))
-        };
-        format!("{unsafety}{abi}fn({}){result} {{{owner}{}{own}}}", params.join(", "), self.name(f.name))
+        match self.tys[ty as usize] {
+            Tk::Proj(item, _) if self.opaque(item) => {
+                let tok = self.atys[item as usize].tok;
+                // An `async fn` has none in its text.
+                if self.tok(tok) == kw(s::IMPL) {
+                    add(tok, "opaque type", Extent::Type);
+                }
+            }
+            Tk::Closure(c, _) => {
+                let of = &self.clos[c as usize];
+                match of.kind {
+                    0 => add(of.tok, "closure", Extent::Closure),
+                    CORO if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
+                    _ => {}
+                }
+            }
+            Tk::App(_, first, count) | Tk::Tuple(first, count) => {
+                for of in self.tylist.slice(first as usize, count as usize) {
+                    self.unnamed_types(*of, found);
+                }
+            }
+            Tk::Array(of, _) | Tk::Slice(of) => self.unnamed_types(of, found),
+            _ => {}
+        }
+    }
+    /// Is it the type of what an `async fn` gives?
+    fn is_future(&self, ty: Ty) -> bool {
+        !is_ptr(ty) && ty & LOCAL == 0 && ty != NONE && {
+            let Tk::Proj(item, _) = self.tys[ty as usize] else {
+                return false;
+            };
+            self.opaque(item) && self.kind_of_type(ty) == "future"
+        }
     }
     /// The shape of a type that is no pointer.
     fn outline(&self, ty: Ty) -> Shape {
@@ -100,7 +147,7 @@ impl G {
             Tk::Param(_) => "type parameter",
             Tk::Proj(item, _) if self.opaque(item) => "opaque type",
             Tk::Proj(..) => "associated type",
-            Tk::FnDef(..) => "fn item",
+            Tk::FnDef(f, _) => self.kind_of_item(f),
             Tk::FnPtr(..) => "fn pointer",
             Tk::Dyn(..) => "trait object",
             Tk::Closure(c, _) => match self.clos[c as usize].kind {
@@ -121,7 +168,7 @@ impl G {
             return quoted();
         }
         match self.tys[ty as usize] {
-            Tk::FnDef(..) => "fn item".into(),
+            Tk::FnDef(f, _) => self.kind_of_item(f).into(),
             Tk::FnPtr(..) => "fn pointer".into(),
             Tk::Closure(c, _) => match self.clos[c as usize].kind {
                 CORO => "`async` block",
@@ -144,7 +191,7 @@ impl G {
                 let end = name.find(['<', '+']).unwrap_or(name.len());
                 format!("`{}`", name[..end].trim_end())
             }
-            _ => quoted(),
+            _ => format!("`{}`", crate::typenames::for_label(self, || self.tyname(ty))),
         }
     }
     /// What is said beside an error of a value that is an `is` and should be a `want`.
@@ -231,6 +278,9 @@ impl Fx<'_> {
             let types = (first..first + count).map(|i| self.tn(self.ltl[i as usize]));
             types.collect::<Vec<_>>().join(", ")
         };
+        if !crate::typenames::has_room() {
+            return "_".into();
+        }
         match self.lt[(ty & (LOCAL - 1)) as usize] {
             Lt::IntVar => "{integer}".into(),
             Lt::FloatVar => "{float}".into(),
@@ -249,7 +299,9 @@ impl Fx<'_> {
             Lt::App(adt, first, count) => {
                 let args: Vec<Ty> = (first..first + count).map(|i| self.norm(self.ltl[i as usize], false)).collect();
                 let by_default = self.g.by_default(adt, &args) as u32;
-                format!("{}<{}>", self.g.name(self.g.adts[adt as usize].name), names(first, count - by_default))
+                let shown = first..first + count - by_default;
+                self.g
+                    .name_of_adt(adt, &shown.map(|i| self.tn(self.ltl[i as usize])).collect::<Vec<_>>())
             }
             Lt::FnDef(f, args) => {
                 let args = match self.outline(args) {
@@ -258,7 +310,14 @@ impl Fx<'_> {
                 };
                 self.g.name_of_fn(f, &args)
             }
-            Lt::Opq(..) => "impl Trait".into(),
+            Lt::Opq(item, args) => {
+                let args = match self.outline(args) {
+                    Shape::Tuple(args) => args.iter().map(|x| self.tn(*x)).collect(),
+                    _ => vec![],
+                };
+                let own = self.g.name_of_opaque(item, t::UNIT);
+                crate::wording::replace_params(&own, |i| args.get(i).cloned().unwrap_or("_".into()))
+            }
             _ => "_".into(),
         }
     }
@@ -272,6 +331,23 @@ impl Fx<'_> {
         let below_same =
             matches!((self.outline(want), self.outline(is)), (Shape::Ref(a, _), Shape::Ref(b, _)) if a == b);
         if self.is_simple(want) && self.is_simple(is) && !below_same {
+            return e;
+        }
+        let mut e = e;
+        // What is a part of the marked expression has no mark of its own.
+        let within = crate::attr::start_of(self.g, self.p)..self.p;
+        for (role, ty) in [("expected", want), ("found", is)] {
+            let mut all = vec![];
+            self.g.unnamed_types(ty, &mut all);
+            for (tok, kind, extent) in &all {
+                let several = all.iter().filter(|x| x.1 == *kind).count() > 1;
+                let (one, s) = if several { ("one of the", "s") } else { ("the", "") };
+                if !within.contains(tok) {
+                    e = e.beside(*tok, *extent, format!("{one} {role} {kind}{s}"));
+                }
+            }
+        }
+        if self.g.is_future(is) {
             return e;
         }
         let (wanted, found) = self.names_of_unlike(want, is);
@@ -339,7 +415,7 @@ impl Fx<'_> {
             Lt::Array(..) => "array",
             Lt::Slice(..) => "slice",
             Lt::App(adt, ..) => crate::wording::adt_kind(&self.g.adts[adt as usize]),
-            Lt::FnDef(..) => "fn item",
+            Lt::FnDef(f, _) => self.g.kind_of_item(f),
             Lt::FnPtr(..) => "fn pointer",
             Lt::Opq(..) => "opaque type",
             Lt::Dyn(..) => "trait object",
@@ -372,8 +448,8 @@ impl Fx<'_> {
                 both("(", close, a.iter().zip(&b).map(|(a, b)| self.names_of_unlike(*a, *b)).collect())
             }
             (Shape::Adt(a, args), Shape::Adt(b, others)) if a == b => {
-                let name = self.g.name(self.g.adts[a as usize].name).to_string();
                 if args.is_empty() {
+                    let name = self.g.name_of_adt(a, &[]);
                     return (name.clone(), name);
                 }
                 let shown = args.len() - self.same_defaults(a, &args, &others);
@@ -384,7 +460,8 @@ impl Fx<'_> {
                         self.names_of_unlike(*a, *b)
                     }
                 };
-                both(&(name + "<"), ">", args.iter().zip(&others).take(shown).map(part).collect())
+                let (want, is): (Vec<_>, Vec<_>) = args.iter().zip(&others).take(shown).map(part).unzip();
+                (self.g.name_of_adt(a, &want), self.g.name_of_adt(a, &is))
             }
             (Shape::Adt(..), Shape::Adt(..)) => {
                 let around = self.around_same(want, is).or_else(|| {
@@ -417,8 +494,7 @@ impl Fx<'_> {
         let named: Vec<String> = (0..args.len())
             .map(|i| if i == at { self.tn(inner) } else { "_".into() })
             .collect();
-        let name = self.g.name(self.g.adts[adt as usize].name);
-        Some((format!("{name}<{}>", named.join(", ")), self.tn(inner)))
+        Some((self.g.name_of_adt(adt, &named), self.tn(inner)))
     }
     /// `G::mismatch_label` for types that may not be known whole.
     #[cold]
@@ -435,12 +511,12 @@ impl Fx<'_> {
             match self.lt[(ty & (LOCAL - 1)) as usize] {
                 Lt::IntVar => return "integer".into(),
                 Lt::FloatVar => return "floating-point number".into(),
-                Lt::FnDef(..) => return "fn item".into(),
+                Lt::FnDef(f, _) => return self.g.kind_of_item(f).into(),
                 Lt::FnPtr(..) => return "fn pointer".into(),
                 Lt::Opq(..) => return "opaque type".into(),
                 _ => {}
             }
         }
-        format!("`{}`", self.tn(ty))
+        format!("`{}`", crate::typenames::for_label(self.g, || self.tn(ty)))
     }
 }

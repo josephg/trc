@@ -132,7 +132,7 @@ impl Fx<'_> {
     }
     /// What the path from `q` to the cursor names is no value of a pattern.
     #[cold]
-    pub(super) fn unknown_pat(&self, q: u32) -> ! {
+    pub(super) fn unknown_pat(&mut self, q: u32) -> ! {
         self.not_found(
             q,
             match self.t() & 63 {
@@ -144,7 +144,7 @@ impl Fx<'_> {
     }
     /// The struct or variant whose fields begin at `fields` has none with the name at the cursor.
     #[cold]
-    pub(super) fn no_such_field(&self, fields: u32) -> ! {
+    pub(super) fn no_such_field(&self, fields: u32, n: u32) -> ! {
         let g = self.g;
         let t = self.t();
         let q = self.p + [s::REF, s::MUT].iter().filter(|_| t & 63 == k::KW).count() as u32 * (t & 63 == k::KW) as u32;
@@ -164,8 +164,11 @@ impl Fx<'_> {
                     .find(|a| inside(a.fields, a.nfields) && a.nfields != 0 && !a.is_enum())?;
                 Some(format!("{} `{}`", crate::wording::adt_kind(adt), g.name(adt.name)))
             });
-        let msg = format!("{} does not have a field named `{name}`", owner.unwrap_or("struct".into()));
-        CompileError::new(q, msg).with_code(26).raise()
+        let owner = owner.unwrap_or("struct".into());
+        let shown = owner.split('`').nth(1).unwrap_or("").to_string();
+        let msg = format!("{owner} does not have a field named `{name}`");
+        let error = CompileError::new(q, msg).with_code(26);
+        self.with_only_field(&shown, q, (fields, n), error).raise()
     }
     /// The path from `q` to the cursor names something else than a pattern needs.
     #[cold]
@@ -180,7 +183,7 @@ impl Fx<'_> {
     }
     /// The token at the cursor names no field of `ty` in `S { name: .. }`.
     #[cold]
-    pub(super) fn no_field(&self, ty: Ty) -> ! {
+    pub(super) fn no_field(&self, ty: Ty, fields: u32, n: u32) -> ! {
         let t = self.t();
         let name = match t & 63 {
             k::IDENT => self.g.name(t >> 6).to_string(),
@@ -191,7 +194,8 @@ impl Fx<'_> {
         let ty = self.sh(ty);
         let (kind, mut owner) = (crate::wording::kind_of(self.g, ty), self.tn(ty));
         if kind != "enum" {
-            self.err(format!("{kind} `{owner}` has no field named `{name}`"));
+            let error = CompileError::new(self.p, format!("{kind} `{owner}` has no field named `{name}`"));
+            self.with_similar_part(&owner, self.p, (fields, n), error).raise();
         }
         let mut open = self.p;
         while self.g.tok(open) & 63 != k::LC {
@@ -201,7 +205,8 @@ impl Fx<'_> {
             owner += "::";
             owner += self.g.name(self.g.tok(open - 1) >> 6);
         }
-        self.err(format!("variant `{owner}` has no field named `{name}`"))
+        let error = CompileError::new(self.p, format!("variant `{owner}` has no field named `{name}`"));
+        self.with_similar_part(&owner, self.p, (fields, n), error).raise()
     }
     /// If nothing says what type `ty` is: tells it at the variable in front of the `.` before `q`, where that is
     /// declared, or else at the end of the value there.
