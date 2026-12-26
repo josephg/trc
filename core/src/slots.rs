@@ -311,7 +311,7 @@ impl G {
             })
             .collect()
     }
-    fn mkmark(&self, l: &mut Vec<(u32, u32, u32)>) -> Ty {
+    pub(super) fn mkmark(&self, l: &mut Vec<(u32, u32, u32)>) -> Ty {
         if l.is_empty() {
             return 0;
         }

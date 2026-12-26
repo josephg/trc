@@ -651,6 +651,8 @@ fn visit<C: Gen>(
             }
             match fnpos[number as usize].get() {
                 Where::Unmade => continue,
+                // Exported by another crate, and no static library asks for it: `order` has left it out.
+                Where::Instance(i) if o.batch_of[i as usize] == u32::MAX => continue,
                 Where::Instance(i) => {
                     todo.push(RelocTarget::Code(CodeRef::of_instance(i)));
                     continue;

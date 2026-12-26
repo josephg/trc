@@ -1,7 +1,11 @@
 //! Closures and calls of values. A closure's body is compiled where it stands, into a `Body` of its own that shares the
 //! inference table with the enclosing fn. What it captures, and how, is read off the finished IR; only then is the
 //! closure value built. See docs/design/closures.md.
-use super::{migrate::Part, *};
+use super::{
+    lifetimes::{slot, Sig, Slot, BOUND, STATIC},
+    migrate::Part,
+    *,
+};
 
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo {
@@ -719,9 +723,57 @@ impl Fx<'_> {
                     0
                 };
             l.resize(n, t::CABI);
+        } else if told {
+            mark = self.closure_mark(self.sh(e.ty()));
         }
         let l = self.tuple(&l);
         E::new(self.mkfnptr(l, mark), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
+    }
+    /// The mark of a pointer to a closure, as `sig_mark` for a fn: the lifetimes that are left out in the types it
+    /// gives its parameters, as in `|x: &u8|`.
+    #[cold]
+    fn closure_mark(&mut self, t: Ty) -> Ty {
+        let g = self.g;
+        let mut p = self.clo_of(t).tok;
+        while g.tok(p) & 63 == k::KW {
+            p += 1;
+        }
+        if g.tok(p) != k::OR {
+            return 0;
+        }
+        p += 1;
+        let (nothing, mut marks, mut n) = (Sig { n: 1, ..Default::default() }, vec![], 0);
+        for param in 0.. {
+            while !matches!(g.tok(p) & 63, k::COLON | k::COMMA | k::OR | k::OROR | k::EOF) {
+                p += if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
+                    (g.tok(p) >> 6) + 1
+                } else {
+                    1
+                };
+            }
+            if g.tok(p) == k::COLON {
+                // One that is named belongs to the fn around it: such a type is not read here, and stays without marks.
+                let l = self.known_at(p + 1, &nothing, true).map_or(vec![], |x| x.l);
+                for (place, x) in l.iter().enumerate() {
+                    match slot(*x) {
+                        // Each that is left out is one of its own.
+                        Slot::Region(x) if x != STATIC && x < BOUND => {
+                            marks.push((param, place as u32, n));
+                            n += 1;
+                        }
+                        Slot::Region(_) => {}
+                        // How many places a `_` has is not known, and so not which ones come behind it.
+                        _ => break,
+                    }
+                }
+                p = g.skip_ty(p + 1);
+            }
+            if g.tok(p) != k::COMMA || g.tok(p + 1) == k::OR {
+                break;
+            }
+            p += 1;
+        }
+        g.mkmark(&mut marks)
     }
     /// Where values of different fn types may meet, as in the arms of an `if`: pointers from the first on.
     #[inline(never)]
