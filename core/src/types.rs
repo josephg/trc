@@ -486,6 +486,8 @@ impl G {
         }
         match self.tys[t as usize] {
             Tk::Param(_) => ANY,
+            // `impl<T: Tr> For<T> for T::Item` may be for any type.
+            Tk::Proj(it, _) if !self.opaque(it) => ANY,
             Tk::App(a, ..) => self.adts[a as usize].ty,
             Tk::Tuple(_, n) => 1 << 24 | n,
             Tk::Array(..) => 1 << 25,

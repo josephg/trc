@@ -876,7 +876,8 @@ pub fn doc(g: &G, p: u32, end: u32) {
         while g.tok(q) & 63 == k::NTO {
             q += 1;
         }
-        if g.tok(q) & 63 == k::MACID {
+        // `#[doc = include_str!("..")] #[cfg(doctest)]`: nobody asks for that file.
+        if g.tok(q) & 63 == k::MACID && crate::attr::stays(g, end, p) {
             g.docmacs.lock().unwrap().push(q);
         }
         text_of_doc(g, p + 2, end);

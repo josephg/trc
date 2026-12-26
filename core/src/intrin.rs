@@ -265,8 +265,7 @@ impl Fx<'_> {
         }
         let ty = self.sh(self.ltl[gv as usize]);
         if matches!(fun.intr, intr::SIZE | intr::ALIGN)
-            && (self.unsized_(ty)
-                || !self.g.in_core(self.module) && self.may_open(ty) && !self.g.asks_size(ty, &self.env))
+            && (self.unsized_(ty) || !self.g.in_core(self.module) && self.may_open(ty) && !self.env_asks_size(ty))
         {
             self.no_size(ty, self.p - 1);
         }

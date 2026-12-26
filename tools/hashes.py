@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hashes.py COMPILER [-j LIST] [-t TARGET] [-O] FILES.. : for each target one hash over what COMPILER makes of all FILES (or directories with a main.rs). The output must be the same for every -j, and
 the hash on every host. tests/run_libc, run_linux and run_freebsd are not for wasm. Fails if a file is missing or rejected, or if the compiler crashes or hangs."""
-import hashlib, os, resource, subprocess, sys, tempfile, shlex
+import hashlib, os, re, resource, subprocess, sys, tempfile, shlex
 from concurrent.futures import ThreadPoolExecutor
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # some of our tests need a feature
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1])) # for the children, which inherit it
@@ -15,7 +15,9 @@ files = [f.rstrip('/') + '/main.rs' if os.path.isdir(f) else f for f in files]
 T, bad, js, files = ts, [], js.split(','), sorted(files)
 with tempfile.TemporaryDirectory() as d:
     def flags(f):
-        l = open(f, errors='replace').readline(); return shlex.split(l[10:]) if l.startswith('// flags: ') else []
+        text = open(f, errors='replace').read(); l = text.partition('\n')[0]
+        edition = re.search(r'(?m)^// edition: (\d+)', text)
+        return (['--edition', edition[1]] if edition else []) + (shlex.split(l[10:]) if l.startswith('// flags: ') else [])
     fl = {f: ['-O'] * opt + ['-C', 'debug-assertions=on'] * (opt and '/bench/' in f) + flags(f) for f in files} # n100 uses fns that are there only with debug assertions
     def one(x):
         n, (t, f, j) = x; o = f'{d}/{n}'

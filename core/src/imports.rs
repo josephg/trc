@@ -90,6 +90,12 @@ fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
     } else if r.0 != 0 && (strict || CAREFUL.load(std::sync::atomic::Ordering::Relaxed)) {
         return (WAIT, 0);
     } else if x.globs != 0 {
+        if !g.mac.awaited.is_empty()
+            && g.mac.awaited.contains(&(m, sym))
+            && !g.mac.last.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return (WAIT, 0);
+        }
         if strict {
             g.lookup_globs::<true, true>(m, sym, ns, from)
         } else {

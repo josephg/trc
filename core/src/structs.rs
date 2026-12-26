@@ -116,44 +116,100 @@ pub fn occur_lifetimes(g: &G) {
         if a.lt == 0 || !g.mine(a.tok) {
             continue;
         }
-        let mut open = a.tok;
-        while !matches!(g.tok(open) & 63, k::LC | k::SEMI) && !(open == a.tok && g.tok(open) & 63 == k::LP) {
-            open += 1;
+        let head = a.lt..g.skip_angles(a.lt);
+        let mut open = head.end;
+        while !matches!(g.tok(open) & 63, k::LC | k::LP | k::SEMI) {
+            open += if g.tok(open) == lex::kw(lex::s::WHERE) {
+                // Before a body in braces or, of a struct with none, before the `;`.
+                bounds_length(g, open)
+            } else {
+                1
+            };
         }
         let end = if g.tok(open) & 63 == k::SEMI {
             open
         } else {
             open + (g.tok(open) >> 6)
         };
-        let mut head = true;
-        for q in a.lt + 1..g.skip_angles(a.lt) {
+        // The `where` of a tuple struct is behind its fields.
+        let behind = if g.tok(open) & 63 == k::LP && g.tok(end + 1) == lex::kw(lex::s::WHERE) {
+            end + 1..end + 1 + bounds_length(g, end + 1)
+        } else {
+            0..0
+        };
+        let mut first = true;
+        for q in head.start + 1..head.end {
             let t = g.tok(q);
-            // `T: Tr<'a>` with a field of type `T::Item`, and `T: Tr<Item = &'a u8>` with one of type `T`.
-            let told = || (open..end).any(|p| g.tok(p) == k::PATH) || (q + 1..open).any(|p| g.tok(p) == k::EQ);
-            let bound = || {
-                (q + 1..open)
-                    .any(|p| g.tok(p) == t && !matches!(g.tok(p - 1), k::COLON | k::PLUS) && g.tok(p + 1) != k::COLON)
-                    && told()
-            };
-            // One that is not declared is told instead, by life.rs.
-            let other = || {
-                (open..end).any(|p| {
-                    g.tok(p) & 63 == k::LIFE
-                        && !matches!(g.tok(p) >> 6, lex::s::STATIC | lex::s::UNDERSCORE)
-                        && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))
-                }) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR))
-            };
-            if t & 63 == k::LIFE
-                && head
-                && !(open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID)
-                && !bound()
-                && !other()
-            {
-                fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6)));
+            if t & 63 == k::LIFE && first {
+                let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID);
+                // One that is not declared is told instead, by life.rs.
+                let other = || {
+                    (open..end).any(|p| {
+                        g.tok(p) & 63 == k::LIFE
+                            && !matches!(g.tok(p) >> 6, lex::s::STATIC | lex::s::UNDERSCORE)
+                            && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))
+                    }) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR))
+                };
+                let projects = (open..end).any(|p| g.tok(p) == k::PATH);
+                if !in_body
+                    && !told_by_bounds(g, t, q + 1..open, projects)
+                    && !told_by_bounds(g, t, behind.clone(), projects)
+                    && !other()
+                {
+                    fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6)));
+                }
             }
-            head = t == k::COMMA || t & 63 == k::RB;
+            first = t == k::COMMA || t & 63 == k::RB;
         }
     }
+}
+/// How many tokens the `where` at `from` has, up to the `{` of a body or the `;`.
+fn bounds_length(g: &G, from: u32) -> u32 {
+    use lex::k;
+    let mut q = from + 1;
+    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
+        if matches!(g.tok(q) & 63, k::LP | k::LB) {
+            q += g.tok(q) >> 6;
+        }
+        q += 1;
+    }
+    q - from
+}
+/// Do the bounds in `at` tell the lifetime `life` of a type, which is not in its fields? What an associated type is to
+/// be does, as in `T: Tr<Item = &'a u8>` and `F: Fn() -> &'a u8`. If a field `projects`, being of type `T::Item`, any
+/// argument of a trait does: `T: Tr<'a>`.
+fn told_by_bounds(g: &G, life: u32, at: std::ops::Range<u32>, projects: bool) -> bool {
+    use lex::k;
+    if projects {
+        return at
+            .into_iter()
+            .any(|p| g.tok(p) == life && !matches!(g.tok(p - 1), k::COLON | k::PLUS) && g.tok(p + 1) != k::COLON);
+    }
+    at.clone()
+        .filter(|p| matches!(g.tok(*p), k::EQ | k::ARROW))
+        .any(|p| (p + 1..type_end(g, p + 1, at.end)).any(|q| g.tok(q) == life))
+}
+/// Where the type at `q` ends, before `end` at the latest: at a `,`, a `+` or a `>` that is not its own.
+fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
+    use lex::k;
+    let mut depth = 0;
+    while q < end {
+        let t = g.tok(q);
+        match t & 63 {
+            k::LT => depth += 1,
+            k::SHL => depth += 2,
+            k::GT => depth -= 1,
+            k::SHR => depth -= 2,
+            k::COMMA | k::PLUS if depth == 0 => return q,
+            k::LP | k::LB | k::LC => q += t >> 6,
+            _ => {}
+        }
+        if depth < 0 {
+            return q;
+        }
+        q += 1;
+    }
+    end
 }
 
 /// Each type parameter of a type must occur in it, and not only as an argument for one that does not.

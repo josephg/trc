@@ -738,6 +738,10 @@ impl Fx<'_> {
     /// of its type were taken for scalars but `b` is wide or no number, or operated on and `b` is `f16`.
     #[cold]
     pub(super) fn relink(&mut self, a: Ty, b: Ty, var: u32) {
+        // An impl for `i128` that is only looked at says nothing of the values.
+        if self.trying {
+            return;
+        }
         let i = a & (LOCAL - 1);
         let b = if b & LOCAL != 0 && !self.is_var(b) {
             self.norm(b, false)
