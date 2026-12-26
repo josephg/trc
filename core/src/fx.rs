@@ -20534,7 +20534,8 @@ impl<'g> Fx<'g> {
         self.newlocal(t::USIZE, 0);
         let d = Dst { p: mk(ADDR, l), off: 0 };
         let init = std::mem::replace(&mut self.tl.init, (self.p, self.undo.len() as u32));
-        let part = std::mem::replace(&mut self.tl.part, self.p);
+        let part = std::mem::take(&mut self.tl.part);
+        self.tl.part.start = self.p;
         let from = self.p;
         let e = match if !simple && self.refs(pat, pe) {
             self.held_all(k::SEMI)

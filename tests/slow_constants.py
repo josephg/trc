@@ -129,21 +129,24 @@ def calls_of_c(folder, compiler):
 def borrows_in_a_let(folder, compiler):
     """For each `&` in the initialiser of a `let` all of that was read from its start; and for one that a macro makes all that lies between the text of files and that of macros, 130 million empty places."""
     head = "fn f(x: &[&u32]) -> usize { x.len() }\n"
-    long = head + "fn main() { let a = [" + "&7, " * 20000 + "]; f(&a); }"
-    short = head + "fn main() {" + " let a = [&7]; f(&a);" * 5000 + " }"
-    made = "fn seven() -> u32 { 7 }\nmacro_rules! lend { ($x:expr) => { &$x } }\n"
+    head += "fn seven() -> u32 { 7 }\n"
+    long = head + "fn main() { let a = [" + "&seven(), " * 20000 + "]; f(&a); }"
+    short = head + "fn main() {" + " let a = [&seven()]; f(&a);" * 5000 + " }"
+    made = head + "macro_rules! lend { ($x:expr) => { &$x } }\n"
     made += "fn main() {" + " let a = lend!(seven()); assert!(*a == 7);" * 10 + " }"
+    block = head + "fn main() { let a = {" + " let b = f(&[&seven()]); assert!(b == 1);" * 5000 + " 7 }; assert!(a == 7); }"
     other = seconds(folder, compiler, "short", short)
     good = compare("a `let` with 20000 `&`, and 5000 with one", seconds(folder, compiler, "long", long), other, 3)
+    good &= compare("a `let` with 5000 in it, and 5000 alone", seconds(folder, compiler, "block", block), other, 3)
     return compare("10 `&` that a macro makes, and 5000 others", seconds(folder, compiler, "made", made), other, 3) and good
 
 
 def clone_of_pairs(folder, compiler):
     """If `clone` only copies was asked again for each field of each field: twice the work for each level."""
     levels = 26
-    text = "#[derive(Clone)] struct S0(());\n"
+    text = "#[derive(Clone)] struct S0(u32);\n"
     text += "".join(f"#[derive(Clone)] struct S{i}(S{i - 1}, S{i - 1});\n" for i in range(1, levels))
-    text += f"fn make<T>() -> Option<T> {{ None }}\nfn main() {{ let a = make::<S{levels - 1}>(); let _b = a.clone(); }}"
+    text += f"type Last = S{levels - 1};\nfn main() {{ let f: fn(&Last) -> Last = Clone::clone; assert!(f as usize != 0); }}"
     other = "fn main() { let a = Some(String::new()); let _b = a.clone(); }"
     return compare("clone of 26 levels of pairs, and of a string", seconds(folder, compiler, "pairs", text), seconds(folder, compiler, "string", other), 3)
 
