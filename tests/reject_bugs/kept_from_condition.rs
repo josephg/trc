@@ -1,4 +1,3 @@
-// edition: 2024
 // What an `if let` and a `while let` find in a temporary of the condition does not outlive that.
 struct Noisy<'a>(&'a u8);
 impl Drop for Noisy<'_> {

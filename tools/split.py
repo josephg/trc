@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """split.py COMPILER [--target T] [-j JOBS] TESTS.. : each program (a file, or a directory with a main.rs) once as a whole, and once as a library with
-`fn main() { lib::main() }` on top. The result must do the same, and must be the same for -j 1 and -j 8. COMPILER only. Programs that need arguments: `// flags: ..`."""
+`fn main() { lib::main() }` on top. The result must do the same, and must be the same for -j 1 and -j 8. COMPILER only. Programs that need arguments: `// flags: ..`, `// edition: ..`."""
 import os, re, shlex, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # some of our tests need a feature
@@ -20,6 +20,8 @@ def one(x):
     else: os.mkdir(d); s = d + '/main.rs'; shutil.copy(f, s)
     t = open(s, encoding='utf8', errors='surrogateescape', newline='').read()
     flags = next((shlex.split(l[9:]) for l in t.splitlines()[:4] if l.startswith('// flags:')), [])
+    edition = re.search(r'(?m)^// edition: (\d+)', t)
+    if edition: flags += ['--edition', edition[1]]
     # These begin elsewhere than in `main`: they cannot be a library.
     if re.search(r'#\[rustc_main\]|\bno_main\b', t): shutil.rmtree(d); return None
     # What a `use` brings has to be seen by the program.
