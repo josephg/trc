@@ -6720,7 +6720,8 @@ impl<'g> Fx<'g> {
     /// `h` with the open variables in `t`; 0 stays 0.
     fn open_after(&self, t: Ty, h: u64) -> u64 {
         let mut t = self.sh(t);
-        while mods(t) != 0 {
+        // `NONE` has all the bits of a pointer, too.
+        while t != NONE && mods(t) != 0 {
             t = self.deref_ty(t).1;
         }
         if h == 0 || t == NONE {
