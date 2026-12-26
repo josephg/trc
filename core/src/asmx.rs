@@ -50,14 +50,14 @@ const UNWIND: u32 = 256;
 fn way(i: usize) -> String {
     format!(".Lway{i}")
 }
-/// 0: a general register, 1: a vector, 2: one of 256 bits.
+/// 0: a general register, 1: a vector, 2: one of 256 bits, 3: one of 512 bits, 4: a mask.
 fn bank(c: Class) -> u32 {
-    if c.general() {
-        0
-    } else if c == Class::Ymm {
-        2
-    } else {
-        1
+    match c {
+        Class::Reg | Class::Byte | Class::Abcd => 0,
+        Class::Ymm => 2,
+        Class::Zmm => 3,
+        Class::Mask => 4,
+        _ => 1,
     }
 }
 
@@ -68,7 +68,7 @@ impl Fx<'_> {
         let g = self.g;
         let tk = self.p;
         let t = g.target;
-        let slot = crate::asm::slot(t);
+        let slot = crate::asm::slot(t, t.arch == Arch::X64 && self.asm_whole(tk));
         // `global_asm!`, in a fn of its own that nobody calls: what no symbol leads to does nothing, and directives
         // that make one are not there.
         let (global, me) = if g.name(self.t() >> 6) == "global_asm" {
@@ -602,7 +602,9 @@ impl Fx<'_> {
                 lists[0].push(one(o) | self.narrow(o.ty) << 12);
             }
             if o.to.is_some() || !blocks.is_empty() && i == ops.len() - 1 {
-                lists[1].push(one(o));
+                // Which instruction moves a mask depends on its size.
+                let size = if o.class == Class::Mask { self.narrow(o.ty) } else { 0 };
+                lists[1].push(one(o) | size << 12);
             }
             if o.out && crate::asm::kept(t, o.class, r) && !(has(NORETURN) && blocks.is_empty()) {
                 lists[2].push(r | bank(o.class) << 8 | (ops.len() + i) as u32 * slot << 16);
@@ -771,6 +773,16 @@ impl Fx<'_> {
             size @ (1 | 2 | 4 | 8) => size.trailing_zeros() + 1,
             _ => 0,
         }
+    }
+    /// Does the `asm!` at `tk` name a register of 512 bits, or their class?
+    fn asm_whole(&self, tk: u32) -> bool {
+        let g = self.g;
+        let class = g.syms.find("zmm_reg").map(|s| tok(k::IDENT, s));
+        let end = tk + 1 + (g.tok(tk + 1) >> 6);
+        (tk + 1..end).any(|p| {
+            let t = g.tok(p);
+            Some(t) == class || t & 63 == k::STR && g.lit(t >> 6).starts_with(b"\"zmm")
+        })
     }
     /// The first of the fns that stand for the same `global_asm!` as this one.
     fn asm_first(&self) -> u32 {
@@ -995,8 +1007,14 @@ impl Fx<'_> {
         let fits = match c {
             Class::Reg | Class::Abcd => v.is_none() && z <= g.pw && !(x86 && z == 1),
             Class::Byte => v.is_none() && z == 1,
-            Class::Vreg | Class::Low | Class::Ymm => {
-                z <= if c == Class::Ymm { 32 } else { 16 }
+            Class::Mask => is_int(x) && z <= 8,
+            Class::Vreg | Class::Low | Class::Ymm | Class::Zmm => {
+                let most = match c {
+                    Class::Zmm => 64,
+                    Class::Ymm => 32,
+                    _ => 16,
+                };
+                z <= most
                     && if v.is_some() {
                         z > if x86 { 15 } else { 7 }
                     } else {
@@ -1016,11 +1034,8 @@ impl Fx<'_> {
         for i in 0..ops.len() {
             for j in 0..i {
                 let (a, b) = (&ops[j], &ops[i]);
-                if a.reg.is_none()
-                    || a.reg != b.reg
-                    || a.class.general() != b.class.general()
-                    || a.class == Class::Clobber
-                {
+                let clobbers = a.class == Class::Clobber || b.class == Class::Clobber;
+                if clobbers || a.reg.is_none() || a.reg != b.reg || !a.class.shares(b.class) {
                     continue;
                 }
                 // One that goes in and one that comes out late may share it.
@@ -1041,7 +1056,7 @@ impl Fx<'_> {
                     !ops.iter().any(|o| {
                         o.reg == Some(*r)
                             && o.class != Class::Clobber
-                            && o.class.general() == c.general()
+                            && o.class.shares(c)
                             && (strict
                                 || !(o.ins && !o.out && ops[i].late && !ops[i].ins
                                     || ops[i].ins && !ops[i].out && o.late && !o.ins))
