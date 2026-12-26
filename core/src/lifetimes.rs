@@ -88,6 +88,8 @@ pub struct Sig {
     pub outlives: Vec<(u32, u32)>,
     pub types: Vec<(Ty, u32)>,
     pub asks: Vec<Ask>,
+    /// Those on types that have lifetimes themselves.
+    pub whole: Vec<Ask>,
     /// Of an `async fn`: what it says it gives. `ret` is the future.
     pub out: Option<Pat>,
     /// Of the `impl Trait` in its result.
@@ -120,6 +122,8 @@ pub struct Ask {
     pub items: Vec<(u32, Pat)>,
     /// Of `Fn(A, B) -> C`: these types. `types` says nothing of them.
     pub sugar: Vec<Ty>,
+    /// The lifetimes in `who`, as in `&'a F: IntoIterator<Item = &'a Field>`.
+    pub own: Vec<u32>,
 }
 /// The fields of a struct, or of all variants of an enum, one after the other.
 #[derive(Clone, Default, Debug)]
@@ -405,19 +409,15 @@ impl Fx<'_> {
         c.segs.retain(|x| x.0 <= deep);
         c.segs.push((deep, at, c.l.len()));
     }
-    /// `dyn Call` of `trait Call = Fn(&u8) -> u8`: the type itself says which lifetimes are any at each call, and the
-    /// text only how long the object lives.
+    /// `dyn Call` of `trait Call = Fn(&u8) -> u8`: the text only says how long the object lives. What the alias leaves
+    /// out is any lifetime at each call.
     fn object_of_alias(&self, t: Ty, l: &mut [u32], said: &[u32]) {
-        if t & LOCAL != 0 || mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Dyn(..)) || l.is_empty() {
-            return;
-        }
-        if let Some(own) = said.first() {
-            l[0] = *own;
-        }
-        let mut bound = vec![];
-        self.g.bound_slots(t, &mut 0, &mut bound);
-        for (i, ..) in bound {
-            l[i as usize] = BOUND;
+        let calls = t & LOCAL == 0
+            && mods(t) == 0
+            && matches!(self.g.tys[t as usize], Tk::Dyn(d, ..) if (FNONCE..=FN).contains(&self.g.shape(d).0));
+        if let (true, [own], [first, rest @ ..]) = (calls, said, l) {
+            *first = *own;
+            rest.fill(BOUND);
         }
     }
     #[cold]
@@ -1547,6 +1547,7 @@ impl Fx<'_> {
             .map(|x| (x.0, Some(x.1)))
             .collect();
         self.read_bounds(&more, &mut r.outlives, &mut r.types, Some(&mut r.asks));
+        (r.asks, r.whole) = std::mem::take(&mut r.asks).into_iter().partition(|a| a.own.is_empty());
         self.by_traits(fun, &mut r.types);
         // Of what the impl is for holds what its type asks, even if no parameter has it.
         if let Some(p) = im.and_then(|i| self.own_header(i)) {
@@ -1803,6 +1804,7 @@ impl Fx<'_> {
             args: (1..x.np as u32).map(own).collect(),
             items: vec![],
             sugar: vec![],
+            own: vec![],
         }
     }
     /// The lifetimes of the references in the type `t` of `self` that lead to something with the type `me` in it.
@@ -1932,6 +1934,8 @@ impl Fx<'_> {
             // `fors`: the `for` before what is bound, as in `where for<'a> F: Fn(&'a T)`.
             let (mut p, mut deep, mut who, mut head, mut item, mut fors) =
                 (q + 1, 0, param.map(Ok), param.is_none(), false, 0);
+            // Those of the type that is bound, if it is more than a name.
+            let mut lifes = vec![];
             while p < end {
                 let t = g.tok(p);
                 // The first bound of an `impl Trait` stands behind the `impl`.
@@ -1942,13 +1946,13 @@ impl Fx<'_> {
                 };
                 if let (0, true, false, true) = (deep, head, list, asks.is_some()) {
                     // `where Vec<T>: From<&'a T>`
-                    if let Some((t, q)) = self.whose(p) {
-                        (who, head, p) = (Some(Ok(t)), false, q + 1);
+                    if let Some((t, q, l)) = self.whose(p, fors) {
+                        (who, head, p, lifes) = (Some(Ok(t)), false, q + 1, l);
                         continue;
                     }
                 }
                 if let (0, Some(Ok(who)), Some(asks), k::COLON | k::PLUS) = (deep, who, &mut asks, before) {
-                    asks.extend(self.read_ask_for(fors, p, who));
+                    asks.extend(self.read_ask_for(fors, p, who).map(|a| Ask { own: lifes.clone(), ..a }));
                 }
                 match t & 63 {
                     k::COMMA | k::RP | k::RB | k::GT | k::SHR | k::GE | k::SHREQ if param.is_some() && deep <= 0 => {
@@ -1976,6 +1980,7 @@ impl Fx<'_> {
                     k::SHR => deep -= 2,
                     k::COMMA if deep == 0 => {
                         (who, head, own, fors) = (None, true, false, 0);
+                        lifes.clear();
                         p += 1;
                         continue;
                     }
@@ -2021,10 +2026,12 @@ impl Fx<'_> {
             }
         }
     }
-    /// The type at `q` in a `where`, if it is more than a name and has no lifetimes, and where the `:` behind it is.
-    fn whose(&mut self, q: u32) -> Option<(Ty, u32)> {
+    /// The type at `q` in a `where`, if it is more than a name, where the `:` behind it is, and its lifetimes.
+    /// `fors`: where a `for<..>` before it is, or 0.
+    fn whose(&mut self, q: u32, fors: u32) -> Option<(Ty, u32, Vec<u32>)> {
         let g = self.g;
-        if !matches!(g.tok(q) & 63, k::IDENT | k::PATH | k::LP | k::LB | k::LT | k::SHL) && g.tok(q) != kw(s::SELFTY)
+        if !matches!(g.tok(q) & 63, k::IDENT | k::PATH | k::LP | k::LB | k::AND | k::ANDAND | k::LT | k::SHL)
+            && g.tok(q) != kw(s::SELFTY)
             || g.tok(q + 1) == k::COLON
         {
             return None;
@@ -2033,6 +2040,15 @@ impl Fx<'_> {
         (self.p, self.half, self.halfo) = (q, false, false);
         // Its list is of no use, but what it says of projections is.
         let of = std::mem::take(&mut self.slo.rec.as_mut().unwrap().of);
+        // The names of a `for<..>` count in the order of their use, so only a single one is the same in the bound.
+        let one = fors == 0 || own_lifes(g, fors + 1).len() == 1;
+        if fors != 0 {
+            self.binder(false);
+            self.slo.rec.as_mut().unwrap().bound = true;
+            self.p = fors;
+            self.for_lifetimes();
+            self.p = q;
+        }
         self.marking = true;
         let t = guard(|| self.ty_unsized());
         let t = self.heard(t);
@@ -2040,13 +2056,20 @@ impl Fx<'_> {
         self.slo.binders.truncate(1);
         let c = self.slo.rec.as_mut().unwrap();
         c.starts.clear();
-        let more = self.recorded().of;
+        c.bound = false;
+        let Pat { l: said, of: more, .. } = self.recorded();
         let c = self.slo.rec.as_mut().unwrap();
         c.of = of;
         c.whose.extend(more);
         (self.p, self.half, self.halfo, self.marking) = (at, half.0, half.1, marking);
-        t.filter(|t| g.tok(end) == k::COLON && *t & LOCAL == 0 && self.life_slots(*t) == 0)
-            .map(|t| (guard(|| self.nz(t)).unwrap_or(t), end))
+        let t = t.filter(|t| g.tok(end) == k::COLON && *t & LOCAL == 0)?;
+        if self.life_slots(t) == 0 {
+            return Some((guard(|| self.nz(t)).unwrap_or(t), end, vec![]));
+        }
+        // Only if all of them are known, and it is not itself an associated type.
+        let own: Vec<u32> = said.iter().copied().filter(|x| matches!(slot(*x), Slot::Region(_))).collect();
+        let whole = one && own.len() as u32 == self.life_slots(t) && !own.contains(&UNKNOWN) && !g.hasj(t);
+        whole.then_some((t, end, own))
     }
     /// `Self: 'to` in an impl.
     fn own_outlives(&mut self, to: u32, out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>) {
@@ -2150,6 +2173,7 @@ impl Fx<'_> {
             args: vec![],
             items: vec![],
             sugar: vec![],
+            own: vec![],
         };
         if self.t() & 63 == k::LP {
             let end = self.p + (self.t() >> 6);
@@ -2412,6 +2436,7 @@ impl Fx<'_> {
                 self.read_in(self.g.impl_at(i).module, |fx| {
                     let mut r = Needs::default();
                     r.head = fx.read_head(i, im as usize, Some(&mut r.asks), &mut r.outlives, &mut r.types)?;
+                    r.asks.retain(|a| a.own.is_empty());
                     Some(r)
                 })
                 .flatten()
@@ -2507,8 +2532,21 @@ impl Fx<'_> {
                 p
             })
             .collect();
-        self.above(&Ask { who: t::PARAM0, tr: own.tr, lifes, types, args, items: vec![], sugar: vec![] }, tr, 0)
-            .map(|a| a.lifes)
+        self.above(
+            &Ask {
+                who: t::PARAM0,
+                tr: own.tr,
+                lifes,
+                types,
+                args,
+                items: vec![],
+                sugar: vec![],
+                own: vec![],
+            },
+            tr,
+            0,
+        )
+        .map(|a| a.lifes)
     }
     /// What a trait asks of `Self`, as `trait Sub<'a>: Up<'a>`: in terms of the lifetimes of the trait.
     fn known_supers(&mut self, tr: u32) -> Rc<Vec<Ask>> {
@@ -2534,7 +2572,7 @@ impl Fx<'_> {
                     &mut vec![],
                     Some(&mut asks),
                 );
-                asks.retain(|a| a.who == t::PARAM0);
+                asks.retain(|a| a.who == t::PARAM0 && a.own.is_empty());
                 asks
             })
             .unwrap_or_default(),
@@ -2630,6 +2668,7 @@ impl Fx<'_> {
             args: sup.args.iter().map(pat).collect::<Option<_>>()?,
             items: sup.items.iter().map(|x| Some((x.0, pat(&x.1)?))).collect::<Option<_>>()?,
             sugar: sup.sugar.iter().map(|t| self.g.subst(*t, &types)).collect(),
+            own: a.own.clone(),
         })
     }
     /// The same for one that has no text, as `derive` makes it: each lifetime of its type is one of its own, and what
