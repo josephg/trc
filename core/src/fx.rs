@@ -6969,12 +6969,13 @@ impl<'g> Fx<'g> {
             }
             Tk::FnPtr(o, m) => {
                 let e = self.inst(o, gv);
-                if m == 0 {
-                    return self.mkfnptr(e, 0);
-                }
-                let now = self.mark_with(m, o, e, NONE);
+                let now = if m == 0 { 0 } else { self.mark_with(m, o, e, NONE) };
                 let t = self.mkfnptr(e, now);
-                self.marks_later(t, m, o)
+                if m == 0 {
+                    t
+                } else {
+                    self.marks_later(t, m, o)
+                }
             }
             Tk::FnDef(f, e) => {
                 let e = self.inst(e, gv);
@@ -6982,12 +6983,13 @@ impl<'g> Fx<'g> {
             }
             Tk::Dyn(d, o, m) => {
                 let e = self.inst(o, gv);
-                if m == 0 {
-                    return self.mkdyn(d, e, 0);
-                }
-                let now = self.mark_with(m, o, e, d);
+                let now = if m == 0 { 0 } else { self.mark_with(m, o, e, d) };
                 let t = self.mkdyn(d, e, now);
-                self.marks_later(t, m, o)
+                if m == 0 {
+                    t
+                } else {
+                    self.marks_later(t, m, o)
+                }
             }
             Tk::Tuple(a, n) => {
                 if list(self, a, n) {
