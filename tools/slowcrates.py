@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Which crates take terribly long to compile? A crate far above the others is a bug: something in derust grows faster than the program.
+
+    tools/slowcrates.py run COMPILER [NAME..]   compiles the programs of tests/apps.txt and tests/bigtree, or these, with all
+                                                that they need; COMPILER may be `rustc`. Goes on where it was stopped.
+    tools/slowcrates.py show COMPILER           the worst by derust's time / rustc's, and by derust's time / size, with the medians
+    tools/slowcrates.py again COMPILER CRATE    calls the compiler once more as `run` did for these crates, and prints the times
+        -O            with --release
+        -n N          so many lines of each order (20)
+
+For the machine with target/apps (tools/apps.py). What counts is the processor time of each single call of the compiler, so
+other jobs do little harm. All programs share a target folder for each compiler, so nothing is compiled twice. derust works
+with one thread and is stopped after 60 s; what needs the crate is then not compiled. rustc's times stay in a file with its
+version in the name, so that later runs need only derust.
+Everything is below $APPS/slow: `source` the programs, `built` what cargo makes, `*.jsonl` the calls.
+"""
+import argparse
+import collections
+import hashlib
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+
+import apps  # first: it says where cargo and the images of the library are
+import cratetests
+
+SLOW = f"{apps.APPS}/slow"
+BIGTREE = "bigtree"
+JOBS = "4"
+PROGRAM_SECONDS = 3 * 3600
+MOST_SECONDS = {"rustc": 1800}  # of processor time for one call; 60 for derust
+LEAST = 0.05  # what takes less than so many seconds is no suspect
+# Stands for the compiler: notes for each call how long it took and how to do it again.
+WRAPPER = """\
+#!/usr/bin/python3 -I
+import json, os, resource, sys
+
+arguments = sys.argv[1:]
+if any(x.startswith("--print") for x in arguments) or "-vV" in arguments or "___" in arguments:
+    os.execvp("rustc", ["rustc", *arguments])
+
+
+def source_bytes():
+    # Cargo asks for a list of the files that were read.
+    out = arguments[arguments.index("--out-dir") + 1]
+    name = arguments[arguments.index("--crate-name") + 1]
+    extra = next((x[15:] for x in arguments if x.startswith("extra-filename=")), "")
+    with open(f"{out}/{name}{extra}.d") as f:
+        files = {line[:-2] for line in f if line.endswith(".rs:\\n")}
+    return sum(os.path.getsize(x.replace("\\\\ ", " ")) for x in files)
+
+
+compiler = os.environ["DERUST"]
+child = os.fork()
+if child == 0:
+    seconds = int(os.environ["SLOW_SECONDS"])
+    resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 5))
+    os.execvp(compiler, [compiler, *os.environ["DERUST_FLAGS"].split(), *arguments])
+_, status, used = os.wait4(child, 0)
+code = os.waitstatus_to_exitcode(status)
+known = os.environ["SLOW_KNOWN"].split(",")
+call = {
+    "package": os.environ["CARGO_PKG_NAME"],
+    "version": os.environ["CARGO_PKG_VERSION"],
+    "code": code,
+    "seconds": round(used.ru_utime + used.ru_stime, 4),
+    "bytes": source_bytes() if code == 0 else 0,
+    "arguments": arguments,
+    "directory": os.getcwd(),
+    "environment": {k: v for k, v in os.environ.items() if k not in known},
+}
+with open(os.environ["SLOW_CALLS"], "a") as f:
+    f.write(json.dumps(call) + "\\n")
+sys.exit(code if code >= 0 else 128 - code)
+"""
+
+Key = collections.namedtuple("Key", "package version crate kind features")
+
+
+# ---- compile ----
+
+
+class Program(apps.Built):
+    """A program of the list, whose crates go into the target folder that all programs share."""
+
+    def __init__(self, app, args):
+        os.makedirs(SLOW, exist_ok=True)
+        super().__init__(app, SLOW, args.compiler, args)
+        self.sources = f"{SLOW}/source/{app.name}"
+        self.target = built_folder(args)
+        with open(f"{SLOW}/wrapper", "w") as f:
+            f.write(WRAPPER)
+        self.flags = "" if args.compiler == "rustc" else "-j 1"
+        known = [*os.environ, "SLOW_KNOWN", "SLOW_CALLS", "SLOW_SECONDS", "DERUST", "DERUST_FLAGS", "RUSTC"]
+        self.environment.update(
+            RUSTC=f"{SLOW}/wrapper",
+            CARGO_TARGET_DIR=self.target,
+            CARGO_PROFILE_RELEASE_DEBUG="0",
+            CARGO_PROFILE_RELEASE_LTO="off",  # else all the work is in the last call
+            CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16",
+            SLOW_KNOWN=",".join(known),
+            SLOW_CALLS=calls_file(args),
+            SLOW_SECONDS=str(MOST_SECONDS.get(args.compiler, 60)),
+        )
+
+    def compile(self):
+        kinds = [*self.library(), "--bins", "--examples", "--tests"]
+        return self.cargo("build", "--keep-going", *kinds, "-j", JOBS, *self.options, *self.asked)
+
+
+def name_of(args):
+    """Of the files and folders for a compiler."""
+    if args.compiler == "rustc":
+        name = "rustc-" + cratetests.rustversion.VERSION
+    else:
+        with open(args.compiler, "rb") as f:
+            name = "derust-" + hashlib.sha256(f.read()).hexdigest()[:12]
+    return name + ("-O" if args.O else "")
+
+
+def calls_file(args):
+    return f"{SLOW}/{name_of(args)}.jsonl"
+
+
+def built_folder(args):
+    return f"{SLOW}/built/{name_of(args)}"
+
+
+def prepare(app, project):
+    """The sources, and the versions of all that the program needs: they stay, so that each run compiles the same."""
+    if os.path.exists(f"{project.sources}/Cargo.lock"):
+        return None
+    shutil.rmtree(project.sources, ignore_errors=True)
+    if app.name == BIGTREE:
+        shutil.copytree(f"{apps.ROOT}/tests/bigtree", project.sources)
+    elif not cratetests.unpack(f"{app.name}-{app.version}", project.sources):
+        return "not fetched: tools/apps.py run does that"
+    return project.resolve()
+
+
+def one(args):
+    app = apps.read_app(args.line)
+    project = Program(app, args)
+    problem = prepare(app, project)
+    if problem:
+        sys.exit(problem)
+    code, _, said = project.compile()
+    if code != 0:
+        print(sum(line.startswith("error") for line in said.splitlines()), "errors")
+
+
+def start(app, args):
+    """One program in a process of its own, behind other work of the machine."""
+    if shutil.disk_usage(SLOW).free < apps.FREE:
+        return "no room on the disk"
+    command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, apps.line_of(app), *(["-O"] if args.O else [])]
+    if os.path.exists(apps.BUSY):
+        command = [apps.BUSY, "timeout", str(PROGRAM_SECONDS), *command]
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={"LATER": "1", **os.environ})
+    return (done.stdout + done.stderr).strip()[-600:]
+
+
+def run(args):
+    os.makedirs(f"{SLOW}/built", exist_ok=True)
+    if args.compiler != "rustc":
+        subprocess.run([args.compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
+    programs = [*apps.read_list(), apps.App(BIGTREE, "-", [], [])]
+    for app in programs:
+        if not args.names or app.name in args.names:
+            print(app.name, start(app, args), flush=True)
+    show(args)
+
+
+# ---- read what was noted ----
+
+
+def value_after(arguments, option):
+    return arguments[arguments.index(option) + 1] if option in arguments else ""
+
+
+def key_of(call):
+    arguments = call["arguments"]
+    kind = "test" if "--test" in arguments else value_after(arguments, "--crate-type")
+    features = sorted(x[9:-1] for x in arguments if x.startswith('feature="'))
+    return Key(call["package"], call["version"], value_after(arguments, "--crate-name"), kind, " ".join(features))
+
+
+def read_calls(path):
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [json.loads(line) for line in f]
+
+
+def fastest(calls):
+    """{key: call}. Cargo compiles some crates more than once with the same features, for other versions of what they need."""
+    best = {}
+    for call in calls:
+        key = key_of(call)
+        if key not in best or call["seconds"] < best[key]["seconds"]:
+            best[key] = call
+    return best
+
+
+def line(key, call, theirs, number):
+    rustc = f"{theirs['seconds']:8.2f}" if theirs else "       -"
+    features = f" [{key.features[:50]}]" if key.features else ""
+    return f"{number:9.2f} {call['seconds']:8.2f} {rustc} {call['bytes'] / 1000:8.0f}  {key.package} {key.version} {key.kind} {key.crate}{features}"
+
+
+def show_order(title, numbers, ours, theirs, count):
+    print(f"\n{title}; median {statistics.median(numbers.values()):.3f} of {len(numbers)}")
+    print(f"{'':>9} {'derust s':>8} {'rustc s':>8} {'kB':>8}")
+    suspects = [key for key in numbers if ours[key]["seconds"] >= LEAST]
+    for key in sorted(suspects, key=lambda key: -numbers[key])[:count]:
+        print(line(key, ours[key], theirs.get(key), numbers[key]))
+
+
+def show(args):
+    calls = read_calls(calls_file(args))
+    ours = fastest(call for call in calls if call["code"] == 0)
+    if not ours:
+        sys.exit("nothing was compiled")
+    rustc = argparse.Namespace(compiler="rustc", O=args.O)
+    theirs = fastest(call for call in read_calls(calls_file(rustc)) if call["code"] == 0)
+    stopped = {key_of(call): call for call in calls if call["code"] < 0}
+    failed = {key_of(call) for call in calls if call["code"] > 0} - set(ours)
+    print(f"{len(ours)} crates compiled, {len(failed)} rejected, {len(stopped)} ended by a signal")
+    for key, call in stopped.items():
+        print(line(key, call, theirs.get(key), call["code"]))
+    ratios = {key: call["seconds"] / theirs[key]["seconds"] for key, call in ours.items() if key in theirs}
+    if ratios and args.compiler != "rustc":
+        show_order("derust's time / rustc's", ratios, ours, theirs, args.n)
+    sizes = {key: call["seconds"] * 1e6 / call["bytes"] for key, call in ours.items() if call["bytes"]}
+    show_order("microseconds for each byte of source", sizes, ours, theirs, args.n)
+
+
+# ---- some crates again ----
+
+
+def again(args):
+    calls = fastest(read_calls(calls_file(args)) if not args.calls else read_calls(args.calls))
+    folder = f"{SLOW}/again"
+    os.makedirs(folder, exist_ok=True)
+    readable = [cratetests.CARGO_HOME, cratetests.CACHE, os.path.dirname(args.compiler), f"{SLOW}/source", f"{SLOW}/built"]
+    for key, call in calls.items():
+        if key.package not in args.names:
+            continue
+        arguments = list(call["arguments"])
+        arguments[arguments.index("--out-dir") + 1] = folder
+        environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, **call["environment"]}
+        environment["DERUST_CACHE"] = cratetests.CACHE
+        command = cratetests.sandboxed([args.compiler, "-j", "1", *args.flags.split(), *arguments], folder, readable)
+        before = os.times()
+        done = subprocess.run(command, cwd=call["directory"], env=environment, capture_output=True, text=True, errors="replace", timeout=300)
+        after = os.times()
+        seconds = after.children_user + after.children_system - before.children_user - before.children_system
+        print(f"{seconds:8.2f} s, was {call['seconds']:.2f}, exit {done.returncode}  {' '.join(key)[:120]}", flush=True)
+        if args.flags or done.returncode:
+            print(done.stdout[-4000:] + done.stderr[-4000:])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for name in ("run", "show", "again", "one"):
+        action = actions.add_parser(name)
+        action.add_argument("compiler")
+        action.add_argument("-O", action="store_true")
+        action.add_argument("-n", type=int, default=20)
+        if name == "one":
+            action.add_argument("line")
+        elif name != "show":
+            action.add_argument("names", nargs="*")
+        if name == "again":
+            action.add_argument("--flags", default="", help="more arguments for derust, as `--flags=--time`")
+            action.add_argument("--calls", help="the file of another run: its crates are compiled again")
+    args = parser.parse_args()
+    if args.compiler != "rustc":
+        args.compiler = os.path.abspath(args.compiler)
+    {"run": run, "one": one, "show": show, "again": again}[args.action](args)
+
+
+if __name__ == "__main__":
+    main()
