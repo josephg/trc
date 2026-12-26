@@ -529,7 +529,7 @@ impl G {
         for i in from..n {
             if on(i) {
                 let b = &self.pbatch[i];
-                for r in &relocs[b.r0 as usize..b.r1 as usize] {
+                for r in &relocs[b.first_reloc as usize..b.end_reloc as usize] {
                     if r.target >> 30 == 0 && r.target & RINST != 0 {
                         let t = r.target & (RINST - 1);
                         if (t as usize) < from {
@@ -551,7 +551,7 @@ impl G {
             }
         }
         for i in from..n {
-            if asks[i] && !have.contains(&i) && self.pbatch[i].f1 == 0 {
+            if asks[i] && !have.contains(&i) && self.pbatch[i].end_fn == 0 {
                 self.other_of(i, TWIN);
             }
         }
@@ -1095,9 +1095,9 @@ pub fn make<C: crate::cg::Gen + 'static>(
     };
     for i in i0..n {
         let x = g.insts.at(i);
-        x.depth = ALL | (g.pbatch[i].f1 != 0) as u32 * FAILED | galloc(x.f) as u32 * GALLOC;
+        x.depth = ALL | (g.pbatch[i].end_fn != 0) as u32 * FAILED | galloc(x.f) as u32 * GALLOC;
         let b = g.pbatch.at(i);
-        (b.f0, b.f1) = (0, 0);
+        (b.first_fn, b.end_fn) = (0, 0);
     }
     for (i, f) in g.old.notes.lock().unwrap().iter() {
         g.insts.at(*i as usize).depth |= f;

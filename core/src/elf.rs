@@ -8,8 +8,7 @@
 //! - Can be read and run: headers; the code of the program; `Routines`, code that is made here; texts and other
 //!   constants without pointers.
 //! - Can be written: a pointer for each import; `.dynamic`; the variables of `Os::vars`; what `rt_report` remembers;
-//!   data
-//!   of C libraries; what each thread gets a copy of; all other data. Behind that, only in memory, large zeros.
+//!   data of C libraries; what each thread gets a copy of; all other data. Behind that, only in memory, large zeros.
 //! - Can be read: tables for the loader and for the unwinder.
 //! - Not loaded, and only with a table of symbols: that, the names of the sections, what `-g` adds, section headers.
 use crate::{cg::*, glob::*, link::*, objs::*, unwind::*, util::*};
@@ -511,14 +510,6 @@ impl<'a> Versions<'a> {
     }
 }
 
-/// The place of `x` in the list, where it is put if it is new.
-fn number_in<'a>(list: &mut Vec<&'a str>, x: &'a str) -> usize {
-    list.iter().position(|y| *y == x).unwrap_or_else(|| {
-        list.push(x);
-        list.len() - 1
-    })
-}
-
 /// Leaves only those of the libraries of `BSD` that the program imports something from.
 fn libraries_for_freebsd(os: &Os, names: &[&str], libs: &mut Vec<String>) {
     let of = |n: &str| {
@@ -550,7 +541,7 @@ struct Report {
     table: usize,
     state: usize,
     /// For a panic: the fn that takes the message, and the one that goes on with it.
-    said: usize,
+    message: usize,
     start: usize,
     /// For `panic::locate`: the pointers to these imports.
     write: usize,
@@ -575,7 +566,7 @@ fn report_code(at: usize, locates: bool, r: &Report) -> Asm {
     if locates {
         asm.op_to(&[0x4c, 0x8b, 0x05], r.write); // mov r8, [write]
     } else {
-        asm.op_to(&[0x4c, 0x8d, 0x05], r.said); // lea r8, [said]
+        asm.op_to(&[0x4c, 0x8d, 0x05], r.message); // lea r8, [message]
     }
     asm.op_to(&[0x4c, 0x8d, 0x0d], r.state + if locates { 1 } else { 2 }); // lea r9, [state + ..]
     asm.op_to(&[0xe8], r.rt_report);
@@ -630,6 +621,26 @@ fn attempt(at: usize) -> Asm {
     asm.op(&[0xb8, 1, 0, 0, 0]); // mov eax, 1
     asm.op(&[0xeb, 0xe8]); // jmp 1b
     asm
+}
+
+/// Code of an image that was made when a fn was only declared goes through a pointer to it, which there is none of if
+/// the fn is in the program after all: `call [rip + n]` becomes `call` with a prefix that does nothing, and
+/// `mov r, [rip + n]` becomes `lea`. `field`: where n is.
+unsafe fn no_pointer(field: *mut u8) {
+    let op = field.sub(2);
+    if *op == 0xff && *op.add(1) == 0x15 {
+        *op = 0x67;
+        *op.add(1) = 0xe8;
+    } else if *op == 0x8b && *op.add(1) & 0xc7 == 5 {
+        *op = 0x8d;
+    }
+}
+
+/// For an address that is a number `lea r, [rip + n]` becomes `mov r, n`. `field`: where n is.
+unsafe fn load_number(field: *mut u8) {
+    let op = field.sub(3);
+    let register = *op.add(2) >> 3 & 7;
+    (*op, *op.add(1), *op.add(2)) = (0x48 | *op >> 2 & 1, 0xc7, 0xc0 | register);
 }
 
 /// The entry point on FreeBSD. It does what `crt1.o` does there; libraries since 14.0 have `__libc_start1` for this,
@@ -729,30 +740,28 @@ impl Routines {
 /// Makes the program and gives its bytes. First it is found out what the program needs from elsewhere, for the number
 /// of imports decides where everything is. Then the tables are made that say where things are, and at last all is
 /// written into the image, the code by several threads.
-pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
-    let fnobjs = std::mem::take(&mut o.fnobjs);
+    let code_objects = std::mem::take(&mut o.code_objects);
     let is_freebsd = g.target.os == "freebsd";
     let os = if is_freebsd { &FREEBSD } else { &LINUX };
 
     // ---- What the program imports. From here on an import is its number in `names`; the list only grows.
 
     let mut externs = externs(g, &o, false);
-    live(g, cgs, &o, fnpos, &fnobjs, &mut externs);
+    drop_dead_imports(g, cgs, &o, fnpos, &code_objects, &mut externs);
     let (mut names, exit) = imports(g, &externs);
-    let end_program = ending(g, &mut names, exit);
+    let end_program = end_import(g, &mut names, exit);
     let strong = names.len();
-    let cells = cells(g, cgs, &o, &mut names);
-    let mut weak = if cells.is_empty() {
-        vec![]
-    } else {
-        weak(g, &cells, strong)
-    };
+    let statics = extern_statics(g, cgs, &o, &mut names);
+    let mut weak = weak_imports(g, &statics, strong);
 
-    let (mut libs, archives) = natives(g, &soname);
-    let (tries, full, unwinds, has_frames) = (o.tries, o.full, o.unw, o.unw || o.walk);
-    let copied = copies(g, &o);
-    let mut c_objects = Objects::load(g, &archives, &mut names, most(g, &copied), &|n| version(os.libs, n).is_some());
+    let (mut libs, archives) = native_libs(g, &soname);
+    let (tries, core_panics, unwinds) = (o.tries, o.core_panics, o.unwinds);
+    let has_frames = o.unwinds || o.walks;
+    let copied = thread_statics(g, &o);
+    let mut c_objects =
+        Objects::load(g, &archives, &mut names, largest_align(g, &copied), &|n| version(os.libs, n).is_some());
 
     let vars: Vec<usize> = os.vars.iter().map(|n| number_in(&mut names, n)).collect();
     let start_import = number_in(&mut names, os.start);
@@ -788,7 +797,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         + libs.len()
         + 2 * c_objects.calls[..3].iter().filter(|x| x.1 != 0).count();
     let report_size = panics.as_ref().map_or(0, |p| p.size(REPORT_CODE));
-    let routines = Routines::new(imports, report_size, parts.len(), tries || full);
+    let routines = Routines::new(imports, report_size, parts.len(), tries || core_panics);
 
     // What the data begins with, for now counted from there.
     let dynamic_at = imports * 8;
@@ -804,42 +813,49 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut p = place(
         g,
         o,
-        &fnobjs,
+        &code_objects,
         fnpos,
         Shape {
-            hdr: crate::macho::HDR,
+            header: crate::macho::HEADER_ROOM,
             stub: STUB,
             extra: routines.end + room_for_c,
-            dhead: a(pointers_end, c_objects.align) + c_objects.data,
+            data_head: align_up(pointers_end, c_objects.align) + c_objects.data,
             page: PAGE,
-            desc: 0,
-            each: copied,
-            theirs: (c_objects.calls[3].1, c_objects.tls),
+            descriptor: 0,
+            thread_statics: copied,
+            thread_of_c: (c_objects.calls[3].1, c_objects.tls),
         },
     );
     if c_objects.align > PAGE {
         fail(0, "unsupported: section of a C library with an alignment of more than a page");
     }
-    if p.vend > 2 << 30 {
+    if p.memory_end > 2 << 30 {
         fail(0, "program too large");
     }
     let routines = routines.moved(p.extra);
-    c_objects.tb = a(routines.end, c_objects.align);
-    c_objects.db = p.text + a(pointers_end, c_objects.align);
+    c_objects.tb = align_up(routines.end, c_objects.align);
+    c_objects.db = p.data + align_up(pointers_end, c_objects.align);
 
     // The pointers to the imports, which the loader fills in before the program starts.
-    let pointers = p.text;
+    let pointers = p.data;
     let pointer_to = |import: usize| pointers + import * 8;
     let (dynamic_at, vars_at, state_at) = (pointers + dynamic_at, pointers + vars_at, pointers + state_at);
-    for &(object, import) in &cells {
-        p.oaddr[object] = pointer_to(import) as u64;
+    for &(object, import) in &statics {
+        p.object_at[object] = pointer_to(import) as u64;
     }
 
     let (batches, bases) = (&p.batches[..], &p.bases[..]);
-    let code = |t: u32| code_at(g, batches, bases, &p.ipos, fnpos, routines.stubs, STUB, t);
-    // The fns of lib/intrins.rs for panics, in the order of `La`: goes on with a panic, takes one that `main` lets out,
-    // is asked by the unwinder about each frame, takes the message.
-    let unwinding = |i: usize| code(RINST | g.uws[i].load(Relaxed));
+    let addresses = CodeAddresses {
+        g,
+        batches,
+        bases,
+        batch_of: &p.batch_of,
+        fnpos,
+        stubs: routines.stubs,
+        stub: STUB,
+    };
+    let code = |t: u32| addresses.of(t);
+    let unwinding = |i: usize| code(RINST | g.unwind_fns[i].load(Relaxed));
     let main = if unwinds { routines.wrappers } else { code(*g.main) };
     crate::subt("place");
 
@@ -892,7 +908,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // ---- The pointers that the loader fills in.
 
     let mut relocations: Vec<Relocation> = vec![];
-    let ours = |f: u32| owned(g, f, fnpos, &code, &p.oaddr);
+    let ours = |f: u32| own_address(g, f, fnpos, &code, &p.object_at);
     let address_of = |x: &Spot| match x {
         Spot::Sec(s, o) => c_objects.at(*s, *o) as u64,
         Spot::Own(f) => ours(*f) as u64,
@@ -925,15 +941,15 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // written at the end.
     let mut own_pointers: Vec<(usize, u64)> = vec![];
     let mut numbers: Vec<(usize, u64)> = vec![];
-    for &i in p.objs.iter().filter(|i| p.oaddr[**i] != 0) {
-        let from = p.thread.bytes(i, p.oaddr[i]);
+    for &i in p.objects.iter().filter(|i| p.object_at[**i] != 0) {
+        let from = p.thread.bytes(i, p.object_at[i]);
         for &(offset, to, add) in &g.ob(i).relocs {
             let (at, add) = (from + offset as usize, add as i32 as i64);
-            if let Some(cell) = cells.iter().find(|c| c.0 == to as usize) {
-                relocations.push(bind(at as u64, cell.1, add as u64));
+            if let Some(x) = statics.iter().find(|x| x.0 == to as usize) {
+                relocations.push(bind(at as u64, x.1, add as u64));
                 continue;
             }
-            let to = p.oaddr[to as usize];
+            let to = p.object_at[to as usize];
             match number(to) {
                 None => own_pointers.push((at, to.wrapping_add_signed(add))),
                 Some(n) => numbers.push((at, n.wrapping_add_signed(add))),
@@ -946,16 +962,16 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
 
     // ---- Where the tables are, counted from the first, the name of the loader, which has less than 32 bytes.
 
-    let (tables_offset, tables_address) = (p.dend, p.vend);
+    let (tables_offset, tables_address) = (p.file_end, p.memory_end);
     let symbols_at = 32;
     let strings_at = symbols_at + symbols_table.len();
-    let relocations_at = a(strings_at + strings.len(), 8);
+    let relocations_at = align_up(strings_at + strings.len(), 8);
     let needs_at = relocations_at + relocations.len() * 24;
     let versions_at = needs_at + needs.len();
     let versions_size = symbol_versions.len();
 
     // FreeBSD's loader wants a hash table to know the number of symbols, and to find ours: one list, of these alone.
-    let note_at = a(versions_at + versions_size, 4);
+    let note_at = align_up(versions_at + versions_size, 4);
     if is_freebsd {
         symbol_versions.resize(note_at - versions_at, 0);
         // The number of lists and of symbols, the first of the list, then for each symbol the next one.
@@ -992,7 +1008,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut frame_header = 0..0;
     let mut frame_tables = None;
     if has_frames {
-        symbol_versions.resize(a(tables_size, 4) - versions_at, 0);
+        symbol_versions.resize(align_up(tables_size, 4) - versions_at, 0);
         let at = versions_at + symbol_versions.len();
         let t = Eh::new(cgs, batches, bases, &frames, routines.end as u32, !unwinds, threads);
         frame_header = at..at + t.sizes().0;
@@ -1012,7 +1028,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             (routines.wrappers + TRY, "__rust_try"),
             (routines.end, ""),
         ];
-        crate::symbols::symbols(g, batches, bases, &p.ipos, fnpos, &made_here, threads)
+        crate::symbols::symbols(g, batches, bases, &p.batch_of, fnpos, &made_here, threads)
     });
     crate::subt(" symbols");
     let lines = symbols
@@ -1028,11 +1044,11 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let section_count = loaded_sections + 3 + if lines.is_some() { 4 } else { 0 };
     let section_names = [SECTIONS, if lines.is_some() { DEBUG } else { &[] }].concat();
     let loaded_end = tables_offset + tables_size;
-    let fn_symbols_at = a(loaded_end, 8);
+    let fn_symbols_at = align_up(loaded_end, 8);
     let total = symbols.as_ref().map_or(loaded_end, |s| {
         let lines_size = lines.as_ref().map_or(0, |l| l.size());
         let names_at = fn_symbols_at + SYMBOL + s.n * SYMBOL;
-        a(names_at + s.text + section_names.len() + lines_size, 8) + section_count * SECTION_HEADER
+        align_up(names_at + s.text + section_names.len() + lines_size, 8) + section_count * SECTION_HEADER
     });
     let section_headers_at = if symbols.is_some() {
         total - section_count * SECTION_HEADER
@@ -1042,7 +1058,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
 
     // ---- From here on all is written.
 
-    let site = Around::new(cgs, batches, bases, total, threads);
+    let site = Site::new(cgs, batches, bases, total, threads);
     let img = Img(site.img.0);
     crate::subt(" room");
     let put = |at: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(at), b.len()) };
@@ -1058,15 +1074,15 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let count = 7 + is_freebsd as usize + has_frames as usize + has_thread as usize;
     let headers_size = PROGRAM_HEADER * count;
     let interp = os.interp.len();
-    let data_size = p.dat - p.text;
+    let data_size = p.data_end - p.data;
     let stack = crate::linkargs::args().stack.unwrap_or(0) as usize;
     let mut segments = vec![
         ProgramHeader::new(pt::PHDR, R, HEADER, HEADER, headers_size, 8),
         ProgramHeader::new(pt::INTERP, R, tables_offset, tables_address, interp, 1),
-        ProgramHeader::new(pt::LOAD, R | X, 0, 0, p.at, PAGE),
+        ProgramHeader::new(pt::LOAD, R | X, 0, 0, p.constants_end, PAGE),
         ProgramHeader {
-            size: p.vend - p.text,
-            ..ProgramHeader::new(pt::LOAD, R | W, p.text, p.text, data_size, PAGE.max(p.most))
+            size: p.memory_end - p.data,
+            ..ProgramHeader::new(pt::LOAD, R | W, p.data, p.data, data_size, PAGE.max(p.align))
         },
         ProgramHeader::new(pt::LOAD, R, tables_offset, tables_address, tables_size, PAGE),
         ProgramHeader::new(pt::DYNAMIC, R | W, dynamic_at, dynamic_at, dynamic_count * 16, 8),
@@ -1128,14 +1144,14 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     }
     if let Some(q) = &mut panics {
         let table = routines.report + REPORT_CODE;
-        q.t.place(bases, table);
-        put(table, &q.t.b);
+        q.table.place(bases, table);
+        put(table, &q.table.b);
         let report = Report {
             rt_report: code(q.report),
             table,
             state: state_at,
-            said: unwinding(3),
-            start: unwinding(0),
+            message: unwinding(part::MESSAGE),
+            start: unwinding(part::START),
             write: pointer_to(q.write),
             abort: pointer_to(q.abort),
         };
@@ -1143,8 +1159,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         put_code(report_code(routines.report + REPORT_CODE / 2, true, &report));
     } else {
         let mut asm = Asm::new(routines.report);
-        if full {
-            begin_unwinding(&mut asm, unwinding(0));
+        if core_panics {
+            begin_unwinding(&mut asm, unwinding(part::START));
         } else {
             // The stack may be misaligned: the trap can be in a fn that calls nothing.
             asm.op(&[0x48, 0x83, 0xe4, 0xf0]); // and rsp, -16
@@ -1154,7 +1170,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         put_code(asm);
     }
     if unwinds {
-        put_code(around_main(routines.wrappers, code(*g.main), unwinding(1)));
+        put_code(around_main(routines.wrappers, code(*g.main), unwinding(part::MAIN)));
     }
     if tries {
         put_code(attempt(routines.wrappers + TRY));
@@ -1169,13 +1185,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     (c_objects.calls[3].1, c_objects.tls) = (thread.size, thread.align);
     let stub_of = |i: usize| (routines.stubs + i * STUB) as i64;
     c_objects.put(img.0, &ours, &stub_of, &|i| pointer_to(i) as i64);
-    for &i in &p.objs {
+    for &i in &p.objects {
         // Large zeros are behind the end of the file.
-        if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 {
-            put(p.oaddr[i] as usize, &g.ob(i).bytes);
+        if p.object_at[i] != 0 && p.object_at[i] < p.file_end as u64 {
+            put(p.object_at[i] as usize, &g.ob(i).bytes);
         }
     }
-    for &(i, at) in thread.objs.iter().filter(|x| x.1 < thread.at + thread.file) {
+    for &(i, at) in thread.objects.iter().filter(|x| x.1 < thread.at + thread.file) {
         put(at, &g.ob(i).bytes);
     }
     for (at, n) in &numbers {
@@ -1208,7 +1224,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     put(tables_offset + needs_at, &needs);
     put(tables_offset + versions_at, &symbol_versions);
     if let Some((t, at)) = &frame_tables {
-        let personality = if unwinds { unwinding(2) } else { 0 };
+        let personality = if unwinds { unwinding(part::PERSONALITY) } else { 0 };
         t.write(unsafe { img.0.add(tables_offset + at) }, tables_address + at, personality, &code, threads);
     }
     crate::subt(" unwind");
@@ -1262,12 +1278,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         };
 
         let data = sh::ALLOC | sh::WRITE;
-        let data_end = if has_thread { thread.at } else { p.dat };
+        let data_end = if has_thread { thread.at } else { p.data_end };
         // This order is that of `SECTIONS`, and their numbers are `DYNSYM` and `DYNSTR`.
         let mut sections = vec![
             SectionHeader::default(),
-            same(".text", sh::PROGBITS, sh::ALLOC | sh::EXEC, crate::macho::HDR, p.cstart, 16),
-            same(".rodata", sh::PROGBITS, sh::ALLOC, p.cstart, p.at, 1),
+            same(".text", sh::PROGBITS, sh::ALLOC | sh::EXEC, crate::macho::HEADER_ROOM, p.constants, 16),
+            same(".rodata", sh::PROGBITS, sh::ALLOC, p.constants, p.constants_end, 1),
             SectionHeader { entry_size: 8, ..same(".got", sh::PROGBITS, data, pointers, dynamic_at, 8) },
             SectionHeader {
                 link: DYNSTR,
@@ -1275,7 +1291,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                 ..same(".dynamic", sh::DYNAMIC, data, dynamic_at, vars_at, 8)
             },
             same(".data", sh::PROGBITS, data, vars_at, data_end, 1),
-            same(".bss", sh::NOBITS, data, p.dat, p.vend, 1),
+            same(".bss", sh::NOBITS, data, p.data_end, p.memory_end, 1),
             table(".interp", sh::PROGBITS, 0, os.interp.len(), 1),
             // `info`: the first symbol that is not local.
             SectionHeader {
@@ -1326,7 +1342,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                 size: thread.size - thread.file,
                 ..same(".tbss", sh::NOBITS, flags, end, end, thread.align)
             });
-            sections.push(same(".data", sh::PROGBITS, data, end, p.dat, 1));
+            sections.push(same(".data", sh::PROGBITS, data, end, p.data_end, 1));
         }
         debug_assert_eq!(sections.len(), loaded_sections);
         sections.push(SectionHeader {
@@ -1362,65 +1378,51 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
 
     // ---- The code: each batch is copied to its place, then what it refers to is filled in.
 
-    each(threads, bases, |i| {
+    each_batch(threads, bases, |i| {
         let b = &batches[i];
-        let c = &cgs[b.worker as usize];
         let begin = site.copy(cgs, b, i, bases[i]);
-        for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
+        for r in b.relocs(cgs) {
             let offset = (r.at - b.start) as usize;
             // SAFETY: the offset is within the batch, for which there is room in the image, and only this thread
             // writes it.
             let field = unsafe { begin.add(offset) };
-            let (kind, x) = (r.target >> 30, r.target & 0x3fff_ffff);
-            // A fn that is only declared: is it an import, or one of this program after all?
-            let declared = (kind == 0 && x & RINST == 0)
-                .then(|| &g.fns[x as usize])
-                .filter(|f| f.body == 0);
-            let to = match kind {
-                0 => match declared {
-                    // Calls go through the pointer at once, not through the stub.
-                    Some(f) if f.import & crate::attr::OWN == 0 => pointer_to(f.import as usize),
-                    _ => code(x),
-                },
-                1 => p.oaddr[x as usize] as usize,
-                2 => match x {
-                    0 => routines.report,
-                    1 => routines.report + REPORT_CODE / 2,
-                    _ => routines.wrappers + TRY,
-                },
-                _ => code(x),
-            };
-
-            // Code of an image that was made when `x` was only declared goes through a pointer, which there is none of
-            // now: `call [rip + n]` and `mov r, [rip + n]` become `call` with a prefix that does nothing, and `lea`.
-            if x < g.base.fns && declared.is_some_and(|f| f.import & crate::attr::OWN != 0) {
-                unsafe {
-                    let op = field.sub(2);
-                    if *op == 0xff && *op.add(1) == 0x15 {
-                        *op = 0x67;
-                        *op.add(1) = 0xe8;
-                    } else if *op == 0x8b && *op.add(1) & 0xc7 == 5 {
-                        *op = 0x8d;
-                    }
-                }
-            }
-
-            let value = match number(to as u64).filter(|_| kind == 1) {
-                None => to as i32 - (bases[i] + offset + 4) as i32,
-                Some(n) => {
-                    // An address that is a number: `lea r, [rip + n]` becomes `mov r, n`. One in the copies of a thread
-                    // is already asked for as a number.
-                    if n & THREAD == 0 {
-                        unsafe {
-                            let op = field.sub(3);
-                            let register = *op.add(2) >> 3 & 7;
-                            (*op, *op.add(1), *op.add(2)) = (0x48 | *op >> 2 & 1, 0xc7, 0xc0 | register);
+            let to = match r.refers_to() {
+                RelocTarget::Code(x) => {
+                    let f = instance_in(x).is_none().then(|| &g.fns[x as usize]).filter(|f| f.body == 0);
+                    match f {
+                        // Calls of imports go through the pointer at once, not through the stub.
+                        Some(f) if f.import & crate::attr::OWN == 0 => pointer_to(f.import as usize),
+                        // It was only declared when this code of an image was made, and is in the program after all.
+                        Some(_) if x < g.base.fns => {
+                            // SAFETY: such a reference has an instruction in front.
+                            unsafe { no_pointer(field) };
+                            code(x)
                         }
+                        _ => code(x),
                     }
-                    n as i32
                 }
+                RelocTarget::Address(x) => code(x),
+                RelocTarget::Object(x) => match number(p.object_at[x]) {
+                    None => p.object_at[x] as usize,
+                    Some(n) => {
+                        // One in the copies of a thread is already asked for as a number.
+                        if n & THREAD == 0 {
+                            // SAFETY: the address of an object is taken by a `lea`.
+                            unsafe { load_number(field) };
+                        }
+                        // SAFETY: as for `field`.
+                        unsafe { (field as *mut i32).write_unaligned(n as i32) };
+                        continue;
+                    }
+                },
+                RelocTarget::Routine(ROUTINE_PANIC) => routines.report,
+                RelocTarget::Routine(ROUTINE_LOCATE) => routines.report + REPORT_CODE / 2,
+                RelocTarget::Routine(_) => routines.wrappers + TRY,
             };
-            unsafe { (field as *mut i32).write_unaligned(value) };
+            // The distance from the end of the instruction, which is that of the field.
+            let distance = to as i32 - (bases[i] + offset + 4) as i32;
+            // SAFETY: as for `field`.
+            unsafe { (field as *mut i32).write_unaligned(distance) };
         }
     });
     (img.0, total)

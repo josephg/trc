@@ -13,6 +13,17 @@ pub struct Fr {
     pub rows: u32,
     pub rel: u32,
 }
+/// The fns of lib/intrins.rs that the code around a panic calls, in the order of `La`: indices into `G::unwind_fns`.
+pub mod part {
+    /// Goes on with a panic.
+    pub const START: usize = 0;
+    /// Takes one that `main` lets out.
+    pub const MAIN: usize = 1;
+    /// Is asked by the unwinder about each frame.
+    pub const PERSONALITY: usize = 2;
+    /// Takes the message.
+    pub const MESSAGE: usize = 3;
+}
 /// The first byte of the rows of a fn, but for `BSD`.
 pub mod kind {
     /// Drops what the rows say | catches: a varint has the distance of its landing pad from its beginning | rows, then
@@ -203,7 +214,7 @@ impl Unw {
     }
     /// What the rows of a batch refer to.
     pub fn refs(&self, b: &Batch) -> impl Iterator<Item = u32> + '_ {
-        self.rel[self.rel_at(b.u0 as usize)..self.rel_at(b.u1 as usize)]
+        self.rel[self.rel_at(b.first_frame as usize)..self.rel_at(b.end_frame as usize)]
             .iter()
             .map(|r| r.1)
     }
@@ -220,7 +231,7 @@ impl Unw {
     }
     /// Those of a batch.
     pub fn of(&self, b: &Batch) -> &[Fr] {
-        &self.frs[b.u0 as usize..b.u1 as usize]
+        &self.frs[b.first_frame as usize..b.end_frame as usize]
     }
     /// Is there anything to do in a frame of this batch?
     pub fn any(&self, b: &Batch) -> bool {
@@ -536,7 +547,7 @@ impl<'a, C: Gen> Eh<'a, C> {
             let b = &self.batches[j];
             let u = self.cgs[b.worker as usize].unw();
             let add = (self.bases[j] as u32).wrapping_sub(b.start);
-            for k in b.u0 as usize..b.u1 as usize {
+            for k in b.first_frame as usize..b.end_frame as usize {
                 let x = &u.frs[k];
                 if self.bare || x.rows == NONE {
                     if x.word != last {

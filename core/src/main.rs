@@ -88,6 +88,7 @@ mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
+use link::FnPlace;
 use load::X0;
 use par::par;
 use std::collections::{hash_map::Entry, HashMap};
@@ -127,18 +128,19 @@ fn main() {
 }
 /// For each fn `rt_..`: its name, code, signature on wasm, and relocations, whose targets are such fns too, or the
 /// panic routine.
-fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VArr<(u32, u32)>) {
+fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VArr<FnPlace>) {
     let l: Vec<usize> = (g.base.fns as usize..g.fns.len())
         .filter(|f| g.fns[*f].body != 0 && g.name(g.fns[*f].name).starts_with("rt_"))
         .collect();
     println!("{} {}", g.target.arch as u32, l.len());
     for &f in &l {
-        let (i, s) = fnpos[f];
-        let b = batches[i as usize];
+        let Some((batch, s)) = fnpos[f].batch() else { continue };
+        let b = batches[batch as usize];
         let c = &cgs[b.worker as usize];
-        let e = (b.f0..b.f1)
+        let e = (b.first_fn..b.end_fn)
             .filter(|x| g.fns[*x as usize].body != 0)
-            .map(|x| fnpos[x as usize].1)
+            .filter_map(|x| fnpos[x as usize].batch())
+            .map(|x| x.1)
             .filter(|x| *x > s)
             .min()
             .unwrap_or(b.end);
@@ -146,7 +148,7 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
             .iter()
             .map(|x| format!("{x:02x}"))
             .collect();
-        let rel: Vec<String> = c.relocs()[b.r0 as usize..b.r1 as usize]
+        let rel: Vec<String> = c.relocs()[b.first_reloc as usize..b.end_reloc as usize]
             .iter()
             .filter(|r| (s..e).contains(&r.at))
             .map(|r| {
@@ -1111,14 +1113,8 @@ fn instances<C: Gen>(
                             c.apart();
                         }
                         c.begin();
-                        let mut r = link::Batch {
-                            worker: (w + g.old.parts.len()) as u32,
-                            start: c.code().n as u32,
-                            r0: c.relocs().len() as u32,
-                            u0: c.unw().frs.len() as u32,
-                            p0: c.sites().count(),
-                            ..Default::default()
-                        };
+                        let mut r = link::Batch { worker: (w + g.old.parts.len()) as u32, ..Default::default() };
+                        r.begin(&c);
                         let e = guard(|| {
                             if ins.f < NBF {
                                 c.depth(ins.depth);
@@ -1376,7 +1372,7 @@ fn instances<C: Gen>(
                             e => e,
                         };
                         if let Err(mut e) = e {
-                            r.f1 = u32::MAX;
+                            r.end_fn = u32::MAX;
                             fx = None;
                             if e.tok == 0 {
                                 e.tok = g.ftok(ins.f);
@@ -1384,13 +1380,7 @@ fn instances<C: Gen>(
                             g.blame(&mut e);
                             errs.lock().unwrap().push(e);
                         }
-                        (r.end, r.r1, r.u1, r.p1, r.fit) = (
-                            c.code().n as u32,
-                            c.relocs().len() as u32,
-                            c.unw().frs.len() as u32,
-                            c.sites().count(),
-                            c.need(),
-                        );
+                        r.finish(&c);
                         out.set(i, r);
                     }
                 }
@@ -1426,8 +1416,7 @@ fn stub<C: Gen>(g: &'static G, ins: Instance, c: &mut C, r: &mut link::Batch) ->
         return false;
     }
     guard(|| {
-        (r.start, r.r0, r.u0, r.p0) =
-            (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count());
+        r.begin(c);
         let mut own = ir::Own::default();
         let b = unsafe { &*b }.instance(
             g,
@@ -2461,7 +2450,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         unwind: o.unwind || making && target.unwinds(),
         unwinds: o.target.unwinds(),
         aborts: o.aborts,
-        uws: [const { std::sync::atomic::AtomicU32::new(NONE) }; 4],
+        unwind_fns: [const { std::sync::atomic::AtomicU32::new(NONE) }; 4],
         rt: o.routines,
         report: NONE.into(),
         lax: Default::default(),
@@ -2758,10 +2747,10 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             *g.files.known.get_mut() = assets;
             g.assets();
             if !o.rlib.is_empty() {
-                link::statics(g);
+                link::check_static_libs(g);
             }
             if !o.lib {
-                *g.has_static.get_mut() = !link::natives(g, &|_| Some(String::new())).1.is_empty();
+                *g.has_static.get_mut() = !link::native_libs(g, &|_| Some(String::new())).1.is_empty();
             }
             *g.nsym.get_mut() = g.syms.count();
             *g.dfn0.get_mut() = g.fns.len() as u32;
@@ -2839,12 +2828,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                             worker: g.old.parts.len() as u32,
                             start: b.start + at,
                             end: b.end + at,
-                            r0: b.r0 + r,
-                            r1: b.r1 + r,
-                            u0: b.u0 + u,
-                            u1: b.u1 + u,
-                            p0: b.p0 + p,
-                            p1: b.p1 + p,
+                            first_reloc: b.first_reloc + r,
+                            end_reloc: b.end_reloc + r,
+                            first_frame: b.first_frame + u,
+                            end_frame: b.end_frame + u,
+                            first_site: b.first_site + p,
+                            end_site: b.end_site + p,
                             ..*b
                         };
                     }
@@ -2900,13 +2889,13 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 cost += 40 + (g.tok(b) >> 6);
             }
             if cost > 6000 || f + 1 == nf || b != 0 && g.layout.is_some() {
-                batches.push(link::Batch { f0: f0 as u32, f1: f as u32 + 1, ..Default::default() });
+                batches.push(link::Batch { first_fn: f0 as u32, end_fn: f as u32 + 1, ..Default::default() });
                 f0 = f + 1;
                 cost = 0;
             }
         }
     }
-    let fnpos: VArr<(u32, u32)> = VArr::new(nf + 1);
+    let fnpos: VArr<FnPlace> = VArr::new(nf + 1);
     fnpos.set_len(nf);
     let done: VArr<link::Batch> = VArr::new(batches.len() + 1);
     done.set_len(batches.len());
@@ -2930,7 +2919,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 errs.lock().unwrap().push(e);
                 fx = fx.anew();
             } else if g.fns[f as usize].np == 0 {
-                fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0)));
+                fnpos.set(f as usize, FnPlace::instance(g.instance(f, g.intern_tuple(&[]), 0)));
             }
         }
         if errs.lock().unwrap().is_empty() {
@@ -2986,7 +2975,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 if i >= batches.len() {
                     break;
                 }
-                for f in batches[i].f0..batches[i].f1 {
+                for f in batches[i].first_fn..batches[i].end_fn {
                     let x = &g.fns[f as usize];
                     if x.body == 0 || x.np == 0 && !g.is_short(f) || x.opaques != 0 {
                         continue;
@@ -3005,7 +2994,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                             fx = fx.anew();
                         }
                     }
-                    fnpos.set(f as usize, (link::LATE, 0));
+                    // Whoever refers to it names the instance itself, see `G::dep_fn`: nobody asks for this number.
+                    fnpos.set(f as usize, FnPlace::instance(0));
                 }
                 ready.fetch_add(1, Release);
             }
@@ -3023,14 +3013,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             }
             let mut b = batches[i];
             c.begin();
-            (b.worker, b.start, b.r0, b.u0, b.p0) = (
-                (w + g.old.parts.len()) as u32,
-                c.code().n as u32,
-                c.relocs().len() as u32,
-                c.unw().frs.len() as u32,
-                c.sites().count(),
-            );
-            for f in b.f0..b.f1 {
+            b.worker = (w + g.old.parts.len()) as u32;
+            b.begin(&c);
+            for f in b.first_fn..b.end_fn {
                 if g.fns[f as usize].body == 0 || defs.contains(&f) {
                     continue;
                 }
@@ -3055,17 +3040,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                     match own_body(g, f, &mut fx) {
                         Ok(()) => {
                             if g.fns[f as usize].np == 0 {
-                                fnpos.set(
-                                    f as usize,
-                                    (
-                                        link::LATE,
-                                        if idle(f) {
-                                            uncalled::UNMADE
-                                        } else {
-                                            g.instance(f, g.intern_tuple(&[]), 0)
-                                        },
-                                    ),
-                                );
+                                let place = if idle(f) {
+                                    FnPlace::UNMADE
+                                } else {
+                                    FnPlace::instance(g.instance(f, g.intern_tuple(&[]), 0))
+                                };
+                                fnpos.set(f as usize, place);
                             }
                         }
                         Err(mut e) => {
@@ -3079,7 +3059,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 if g.fns[f as usize].np != 0 || idle(f) {
                     // Generic: check once, keep the IR; instances are generated later. So too one that nobody calls.
                     if g.fns[f as usize].np == 0 {
-                        fnpos.set(f as usize, (link::LATE, uncalled::UNMADE));
+                        fnpos.set(f as usize, FnPlace::UNMADE);
                     }
                     match guard(|| {
                         fx.func(f as usize);
@@ -3107,7 +3087,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                         fx.publish();
                         g.gbodies.set(f as usize, fx.b.keep(g));
                         g.lates.lock().unwrap().push(f);
-                        return (link::LATE, g.instance(f, g.intern_tuple(&[]), 0));
+                        return FnPlace::instance(g.instance(f, g.intern_tuple(&[]), 0));
                     }
                     if fx.b.deadb {
                         mention::note(g, &fx.b.ir());
@@ -3148,7 +3128,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                             k.dump(g, "better");
                         }
                     }
-                    (i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0)
+                    FnPlace::in_batch(i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0)
                 });
                 match r {
                     Ok(q) => fnpos.set(f as usize, q),
@@ -3162,8 +3142,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                     }
                 }
             }
-            (b.end, b.r1, b.u1, b.p1, b.fit) =
-                (c.code().n as u32, c.relocs().len() as u32, c.unw().frs.len() as u32, c.sites().count(), c.need());
+            b.finish(&c);
             done.set(i, b);
         }
         while let Some(x) = cut.get(next_cut.fetch_add(1, Relaxed)) {
@@ -3196,7 +3175,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 if f & attr::OWN != 0 {
                     ceval::need(g, (f & !attr::OWN) as usize);
                 } else {
-                    fnpos.set(f as usize, (link::LATE, g.instance(f, t::UNIT, 0)));
+                    fnpos.set(f as usize, FnPlace::instance(g.instance(f, t::UNIT, 0)));
                     g.lates.lock().unwrap().push(f);
                 }
             }
@@ -3384,7 +3363,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let unsure = std::mem::take(&mut *g.unsure.lock().unwrap());
     if !unsure.is_empty() {
         let l: Vec<u32> = unsure.iter().map(|x| x.0).collect();
-        if let Some(i) = link::needed(g, &cgs, &order, &fnpos, &l) {
+        if let Some(i) = link::first_reached(g, &cgs, &order, &fnpos, &l) {
             report(g, &unsure.iter().find(|x| x.0 == i).unwrap().1);
             return 1;
         }
@@ -3399,7 +3378,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     // How much there is to link shows only now: the program itself may be small, and what it uses of other crates
     // large. Waking them takes a tenth of a millisecond or two, for which there must be tables to write (`-g`) or much
     // code.
-    let threads = if more && order.all.len() >= if g.lines { 256 } else { 4096 } {
+    let threads = if more && order.batches.len() >= if g.lines { 256 } else { 4096 } {
         threads.max(8)
     } else {
         threads
@@ -3415,13 +3394,12 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     if o.map {
         let mut at = 0x1_0000_0400u64;
         for b in done.slice(0, batches.len()) {
-            for f in b.f0..b.f1 {
-                if g.fns[f as usize].body != 0 {
-                    let q = fnpos[f as usize];
-                    if q.0 == link::LATE {
-                        continue;
-                    }
-                    println!("{:x} {}", at + (fnpos[f as usize].1 - b.start) as u64, g.name(g.fns[f as usize].name));
+            for f in b.first_fn..b.end_fn {
+                if g.fns[f as usize].body == 0 {
+                    continue;
+                }
+                if let Some((_, place)) = fnpos[f as usize].batch() {
+                    println!("{:x} {}", at + (place - b.start) as u64, g.name(g.fns[f as usize].name));
                 }
             }
             at += (b.end - b.start) as u64;
