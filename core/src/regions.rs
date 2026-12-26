@@ -4583,8 +4583,12 @@ impl Maker<'_, '_> {
             return;
         }
         if matches!(e.k, K::Mut | K::Set | K::Change) {
-            for c in s.open.iter_mut().filter(|c| self.nodes[root].own < c.own) {
+            for c in s.open.iter_mut().rev().filter(|c| self.nodes[root].own < c.own) {
                 c.changed.push(n);
+                // Those around a `move` closure only give it a copy, or the value itself.
+                if c.by_move {
+                    break;
+                }
             }
         }
         for i in 0..s.open.len() {
