@@ -40,6 +40,8 @@ pub struct Opts {
     pub test: bool,
     /// See `Crowds::limits`.
     pub crowds: (u32, u32),
+    /// `-Z body-order`.
+    pub body_order: crate::bodies::Order,
     /// `-Z layout-seed`.
     pub layout: Option<u64>,
     pub name: String,
@@ -859,6 +861,12 @@ pub fn parse(args: &[String]) -> Opts {
             .find_map(|x| x.strip_prefix(n)?.strip_prefix('='))
             .map_or(crate::crowd::CROWD, |v| v.parse().unwrap_or_else(|_| bad(format!("`-Z {n}={v}` needs a number"))))
     };
+    let body_order = match all("-Z").iter().rev().find_map(|x| x.strip_prefix("body-order=")) {
+        None | Some("usual") => crate::bodies::Order::Usual,
+        Some("back") => crate::bodies::Order::Back,
+        Some("alone") => crate::bodies::Order::Alone,
+        Some(v) => bad(format!("`-Z body-order={v}`: usual, back or alone")),
+    };
     let layout = all("-Z").iter().rev().find_map(|x| x.strip_prefix("layout-seed=")).map(|v| {
         v.parse()
             .unwrap_or_else(|_| bad(format!("`-Z layout-seed={v}` needs a number")))
@@ -938,6 +946,7 @@ pub fn parse(args: &[String]) -> Opts {
         asserts,
         test,
         crowds: (limit("crowd-items"), limit("crowd-impls")),
+        body_order,
         layout,
         cfgs: all("--cfg")
             .iter()
