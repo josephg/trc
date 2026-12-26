@@ -105,6 +105,46 @@ impl Piece {
     fn new(n: usize) -> Self {
         Piece { names: Vec::with_capacity(n), fns: Vec::with_capacity(n), ..Default::default() }
     }
+    /// How long its lists are.
+    fn lengths(&self) -> [usize; 15] {
+        [
+            self.names.len(),
+            self.fns.len(),
+            self.consts.len(),
+            self.adts.len(),
+            self.variants.len(),
+            self.aliases.len(),
+            self.traits.len(),
+            self.atys.len(),
+            self.titems.len(),
+            self.impls.len(),
+            self.assoc.len(),
+            self.exports.len(),
+            self.imports.len(),
+            self.steps.len(),
+            self.macros.len(),
+        ]
+    }
+    /// Takes back what came after they were as long as this.
+    fn cut_to(&mut self, lengths: [usize; 15]) {
+        let [names, fns, consts, adts, variants, aliases, traits, atys, titems, impls, assoc, exports, imports, steps, macros] =
+            lengths;
+        self.names.truncate(names);
+        self.fns.truncate(fns);
+        self.consts.truncate(consts);
+        self.adts.truncate(adts);
+        self.variants.truncate(variants);
+        self.aliases.truncate(aliases);
+        self.traits.truncate(traits);
+        self.atys.truncate(atys);
+        self.titems.truncate(titems);
+        self.impls.truncate(impls);
+        self.assoc.truncate(assoc);
+        self.exports.truncate(exports);
+        self.imports.truncate(imports);
+        self.steps.truncate(steps);
+        self.macros.truncate(macros);
+    }
     /// How many entries of `Names` its items will ever have: here, by imports (without the scopes of traits), and by
     /// impls.
     pub fn entries(&self) -> usize {
@@ -310,7 +350,7 @@ pub fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> 
             g.mac.top.store(p, Relaxed);
         }
         let r;
-        (c.p, r) = inner(g, p);
+        (c.p, r) = g.with_attributes(p, || inner(g, p));
         if r & OFF != 0 {
             return vec![Chunk { end: UP, off: true, pieces: vec![Piece::default()], ..Default::default() }];
         }
@@ -624,9 +664,39 @@ impl<'g> Collect<'g> {
         while self.p < end {
             if self.t() == k::RC {
                 self.leave();
+            } else if self.g.lenient.on {
+                self.item_alone();
             } else {
                 self.item();
             }
+        }
+    }
+    /// The same in a lenient go: a wrong attribute is taken away and the item is read again, any other error is that of
+    /// the item, which is left out.
+    #[cold]
+    #[inline(never)]
+    fn item_alone(&mut self) {
+        let (g, at, module, mods, marks) = (self.g, self.p, self.m, self.mods.len(), self.marks.len());
+        let (done, ended, before) = (self.done.len(), self.ended.len(), self.o.lengths());
+        while let Err(e) = guard(|| self.item()) {
+            // What stands before a macro call is no longer at hand then.
+            if (self.done.len(), self.ended.len()) != (done, ended) {
+                e.raise();
+            }
+            (self.p, self.m) = (at, module);
+            self.mods.truncate(mods);
+            self.marks.truncate(marks);
+            self.bodies.clear();
+            self.o.cut_to(before);
+            let attribute = g.attribute_around(at, e.tok);
+            g.keep(e);
+            if let Some((from, to)) = attribute {
+                g.put_away(from, to);
+                continue;
+            }
+            g.lose_item(at);
+            self.p = g.skip_item(at);
+            return;
         }
     }
     fn leave(&mut self) {
@@ -733,6 +803,15 @@ impl<'g> Collect<'g> {
         self.p = self.g.skip_item(start);
         self.hole(first, false);
     }
+    /// Is the `impl` here, with a `(` behind it, one of `impl(crate) trait`, and not that of a tuple?
+    #[cold]
+    fn is_restriction(&self) -> bool {
+        let g = self.g;
+        let behind = g.tok(self.p + 2 + (g.tok(self.p + 1) >> 6));
+        g.tok(self.p + 2) == kw(s::IN)
+            || [s::TRAIT, s::CONST, s::UNSAFE].iter().any(|word| behind == kw(*word))
+            || behind == tok(k::IDENT, s::AUTO)
+    }
     /// Reads what is in front of the name of an item: visibility, qualifiers, keyword. `None`: it was a call of a
     /// macro, which has been read.
     #[inline]
@@ -741,7 +820,7 @@ impl<'g> Collect<'g> {
         let g = self.g;
         let mut t = self.t();
         // `impl(crate) trait`: see `may_impl`.
-        if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP && !(crate::inside() && g.tok(self.p + 2) == k::RP) {
+        if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP && self.is_restriction() {
             g.needs(self.p, IMPLR);
             self.p += 1;
             self.area();
@@ -1011,33 +1090,11 @@ impl<'g> Collect<'g> {
     /// A type `name`, whose fields are at the cursor, as long as no more is known of it.
     fn bare_adt(&self, name: u32, vis: u32) -> Adt {
         Adt {
-            tail: t::UNIT,
-            name,
             module: self.m,
             tok: self.p,
-            ty: 0,
-            fields: 0,
-            nfields: 0,
-            kind: 2,
-            thin: 0,
-            state: 0,
-            lang: 0,
-            der: 0,
-            derive: 0,
-            repr: 0,
             variants: self.o.variants.len() as u32,
-            nvariants: 0,
-            gt: 0,
-            lt: 0,
-            np: 0,
-            f0: 0,
-            nf: 0,
-            wh: 0,
-            b0: 0,
-            nb: 0,
-            forever: false,
-            drop: 0,
             vis,
+            ..Adt::unit(name)
         }
     }
     /// The variants of enum `id`, which is `a`, with the cursor at the `{`.

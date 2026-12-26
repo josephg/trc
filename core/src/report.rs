@@ -51,21 +51,84 @@ impl Errors {
     /// Tells them in the order of the source, each once, and forgets them.
     pub fn tell(&self, g: &G) -> Result<(), Stop> {
         let mut errs = std::mem::take(&mut *self.list());
+        errs.retain(|e| !g.is_consequence(e));
+        if g.lenient.on {
+            errs.extract_if(.., |e| e.has_code("E0046")).for_each(|e| g.keep(e));
+        }
+        let kept = if g.lenient.on { g.take_kept() } else { vec![] };
         for (f, first) in std::mem::take(&mut *self.bodies.lock().unwrap()) {
             errs.retain(|e| (e.tok, &e.msg) != (first.tok, &first.msg));
-            errs.extend(crate::recover::all_errors(g, f, first));
+            let more = crate::recover::all_errors(g, f, first);
+            errs.extend(
+                more.into_iter()
+                    .filter(|e| !g.is_consequence(e) && !g.doubts_loans(f, e, &kept)),
+            );
         }
-        tell_all(g, &errs)
+        one_of_each_declaration(g, &mut errs, &kept);
+        if g.lenient.on {
+            leave_out_doubted(g, &mut errs, &kept);
+        }
+        tell_all(g, &errs, &kept)
     }
 }
 
+/// Leaves out what is said of a type or trait with a wrong declaration or a wrong impl: it may follow from that.
+#[cold]
+fn leave_out_doubted(g: &G, errs: &mut Vec<CompileError>, declared: &[CompileError]) {
+    let about_types = ["E0277", "E0282", "E0283", "E0308", "E0369", "E0599"];
+    let of_types = declared.iter().filter(|e| !e.has_code("E0277"));
+    let doubtful: Vec<u32> = of_types.flat_map(|e| g.heads_of(e.tok)).collect();
+    // A trait that there can be no `dyn` of is so wherever it is named.
+    let no_dyn: Vec<String> = declared.iter().filter(|e| e.has_code("E0038")).map(|e| e.msg.clone()).collect();
+    let no_dyn: Vec<&str> = no_dyn.iter().flat_map(|msg| crate::recover::words(msg)).collect();
+    errs.retain(|e| {
+        let label = e.more.as_ref().map_or("", |more| &more.label);
+        let mut names = crate::recover::words(&e.msg).into_iter().chain(crate::recover::words(label));
+        let mut doubted =
+            || names.any(|name| no_dyn.contains(&name) || doubtful.iter().any(|sym| g.name(*sym) == name));
+        !(about_types.iter().any(|code| e.has_code(code)) && doubted())
+    });
+}
+
+/// What several steps find of one declaration is told once: that a method takes `self` by value, of its head and its
+/// body, and what an impl lacks, which one of the steps knows better.
+#[cold]
+fn one_of_each_declaration(g: &G, errs: &mut Vec<CompileError>, kept: &[CompileError]) {
+    let of_self = |e: &CompileError| e.msg.starts_with("the size for values of type `Self` cannot be known");
+    let lacks = |e: &CompileError| e.has_code("E0046");
+    if !errs.iter().any(|e| of_self(e) || lacks(e)) {
+        return;
+    }
+    let mut known: Vec<(bool, u32)> = kept
+        .iter()
+        .filter(|e| of_self(e) || lacks(e))
+        .map(|e| (lacks(e), g.declaration(e.tok).0))
+        .collect();
+    // Nor are other impls of the trait looked at if one of them cannot be.
+    let incoherent: Vec<u32> = errs.iter().chain(kept).filter_map(|e| g.never_coherent(e)).collect();
+    errs.retain(|e| !lacks(e) || !g.trait_of_impl(e.tok).is_some_and(|tr| incoherent.contains(&tr)));
+    errs.sort_by_key(|e| std::cmp::Reverse(if lacks(e) { e.msg.len() } else { 0 }));
+    errs.retain(|e| {
+        if e.tok == 0 || !(of_self(e) || lacks(e)) {
+            return true;
+        }
+        let what = (lacks(e), g.declaration(e.tok).0);
+        let first = !known.contains(&what);
+        known.push(what);
+        first
+    });
+}
+
 /// An error as it is told, in words.
+#[derive(Clone)]
 pub struct Told {
     pub order: (u32, usize),
     pub code: Option<String>,
     pub msg: String,
     /// The place and all that follows.
     pub rest: String,
+    /// Is its place known? Else it is the start of the crate.
+    pub placed: bool,
 }
 
 impl Told {
@@ -84,25 +147,184 @@ const NAMES: [&str; 40] = [
     "E0576", "E0603", "E0658", "E0767",
 ];
 /// What it finds in declarations nevertheless.
-const DECLARED: [&str; 14] = [
+const DECLARED: [&str; 15] = [
     "E0046", "E0050", "E0053", "E0107", "E0117", "E0119", "E0124", "E0185", "E0186", "E0191", "E0195", "E0204",
-    "E0207", "E0220",
+    "E0207", "E0220", "E0392",
 ];
 
-/// Tells `errs` in the order of the source, each once.
-fn tell_all(g: &G, errs: &[CompileError]) -> Result<(), Stop> {
-    if errs.is_empty() {
+/// Behind a name that is defined twice in a module it looks at names only.
+const ENDS_ALL: [&str; 5] = ["E0252", "E0254", "E0255", "E0260", "E0428"];
+
+/// Leaves out of `all` those for which `doubtful` holds, unless there are no others.
+fn leave_out(all: &mut Vec<Told>, doubtful: impl Fn(&Told) -> bool) {
+    if all.iter().any(|e| !doubtful(e)) {
+        all.retain(|e| !doubtful(e));
+    }
+}
+
+/// Leaves out what rustc never says, if there is an error beside it: what only this compiler cannot do, and what the
+/// linker would find after all else.
+#[cold]
+fn leave_out_ours(all: &mut Vec<Told>) {
+    let ours = [
+        "unsupported",
+        "cannot find the library",
+        "cannot find type `builtin`",
+        "internal compiler error",
+        "invalid constant expression",
+    ];
+    let is_ours = |e: &Told| ours.iter().any(|begins| e.msg.starts_with(begins));
+    if all.iter().all(is_ours) {
+        all.sort_by_key(|e| e.order);
+        all.truncate(1);
+    }
+    leave_out(all, is_ours);
+}
+
+/// Of what a lenient go finds behind other errors these nearly always follow from one of them.
+const FOLLOWS: [&str; 3] = ["E0275", "E0391", "E0582"];
+/// These too, unless the first error is of the same kind.
+const FOLLOWS_OTHERS: [&str; 15] = [
+    "E0015", "E0038", "E0050", "E0076", "E0080", "E0119", "E0199", "E0206", "E0282", "E0283", "E0382", "E0506",
+    "E0583", "E0658", "E0700",
+];
+/// The types of values are certain once the declarations are right, but for names that nobody knows.
+const OF_VALUES: [&str; 6] = ["E0057", "E0061", "E0308", "E0368", "E0369", "E0600"];
+/// And these, without a code or with one that says more.
+const FOLLOWING: [&str; 13] = [
+    "`#[link_ordinal]` is only supported",
+    "multiple impls satisfy",
+    "attribute without generic parameters",
+    "constant of non-structural type",
+    "the constant `",
+    "cycle detected",
+    "file not found for module",
+    "`proc-macro` crate types currently cannot",
+    "constructing invalid value",
+    "item takes ",
+    "missing generics for associated type",
+    "multiple declared defaults",
+    "the size for values of type `ManuallyDrop<",
+];
+/// Is it about a closure or fn that takes or gives other types than a bound asks for?
+fn is_signature(e: &Told) -> bool {
+    e.msg.starts_with("expected `") && e.msg.contains("` signature, found")
+}
+
+/// Of several ways to say that a bound is not met at one place, leaves one: that without open types.
+#[cold]
+fn leave_one_bound(all: &mut Vec<Told>) {
+    // A bound without the types in it, as far as the message is about one.
+    let bare = |e: &Told| {
+        let mut depth = 0;
+        let mut text = e.msg.clone();
+        text.retain(|c| {
+            depth += (c == '<') as i32;
+            let outside = depth == 0;
+            depth -= (c == '>') as i32;
+            outside
+        });
+        text
+    };
+    let general = |e: &Told| e.msg.ends_with("is not general enough");
+    let open = |e: &Told| e.msg.contains('_');
+    let bound = |e: &Told| e.has("E0277") || e.has("E0618");
+    let told = all.clone();
+    let mut at = 0;
+    all.retain(|e| {
+        at += 1;
+        let covered = |(i, x): (usize, &Told)| {
+            let same = bound(x) && (is_signature(e) && is_signature(x) || bare(e) == bare(x));
+            let better = (open(x), i) < (open(e), at - 1);
+            x.order == e.order && x.msg != e.msg && (bound(e) && same && better || general(e) && bound(x))
+        };
+        !told.iter().enumerate().any(covered)
+    });
+}
+
+/// Does `e` follow from another error, as `first`, which ended the first go, is not of that kind?
+#[cold]
+fn follows(e: &Told, first: &Told) -> bool {
+    if e.order == first.order || e.msg == first.msg {
+        return false;
+    }
+    let is = |codes: &[&str]| codes.iter().any(|code| e.has(code));
+    let signature = is_signature(e) || e.msg.ends_with("` is not a future") || e.msg.ends_with("cannot be unpinned");
+    // A parameter by its number: it was read without the item that it is of.
+    let nameless = e.msg.contains("`T0") || e.msg.contains("<T0");
+    nameless
+        || is(&FOLLOWS)
+        || is(&FOLLOWS_OTHERS) && e.code != first.code
+        || is(&OF_VALUES) && e.code != first.code && !NAMES.iter().any(|code| first.has(code))
+        || FOLLOWING.iter().any(|begins| e.msg.starts_with(begins))
+        || signature
+}
+
+/// Leaves out what a lenient go should not have found beside other errors: a text that is not Rust, which rustc would
+/// have told alone, and what has no place.
+#[cold]
+fn leave_out_doubtful(all: &mut Vec<Told>) {
+    let syntax = |e: &Told| {
+        let begins = ["expected ", "unexpected end", "macro expansion ignores", "macro expansions take too much"];
+        e.code.is_none() && begins.iter().any(|b| e.msg.starts_with(b))
+    };
+    let nowhere = |e: &Told| !e.placed;
+    let placed: Vec<String> = all.iter().filter(|e| e.placed).map(|e| e.msg.clone()).collect();
+    all.retain(|e| e.placed || !placed.contains(&e.msg));
+    leave_out(all, |e| syntax(e) || nowhere(e));
+    // What has a code knows better what is wrong at a place.
+    let known: Vec<_> = all.iter().filter(|e| e.code.is_some()).map(|e| e.order).collect();
+    leave_out(all, |e| e.code.is_none() && known.contains(&e.order));
+    // A wrong import may have been that of the attribute.
+    if all.iter().any(|e| e.has("E0432")) {
+        leave_out(all, |e| e.code.is_none() && e.msg.starts_with("cannot find "));
+    }
+    // Without a crate that it needs rustc ends after the macros.
+    if all.iter().any(|e| e.has("E0463")) {
+        all.retain(|e| e.has("E0463") || e.code.is_none() && e.msg.starts_with("cannot find"));
+    }
+}
+
+/// Tells `errs`, and those in declarations, in the order of the source, each once.
+fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(), Stop> {
+    let mut all: Vec<Told> = errs.iter().chain(declared).map(|e| told_as(g, e)).collect();
+    // What ended the first go is told in any case; the place that this go found for it is the better one.
+    if let Some(first) = crate::lenient::take_first() {
+        let known = all.iter().any(|e| e.order == first.order || e.msg == first.msg);
+        if all.is_empty() || !known && !g.was_left_out(&first.msg) {
+            all.push(first.clone());
+        }
+        leave_out(&mut all, |e| follows(e, &first));
+        // Nothing is known of the impls then.
+        let circle = |e: &Told| e.msg.starts_with("cycle detected when computing whether impls specialize");
+        if circle(&first) {
+            leave_out(&mut all, |e| !circle(e));
+        }
+    }
+    if all.is_empty() {
         return Ok(());
     }
-    let mut all: Vec<Told> = errs.iter().map(|e| told_as(g, e)).collect();
+    leave_out_ours(&mut all);
+    leave_one_bound(&mut all);
+    if g.lenient.on {
+        leave_out_doubtful(&mut all);
+    }
     if all.iter().any(|e| ENDS_TYPES.iter().any(|code| e.has(code))) {
+        let bounds: Vec<Told> = declared.iter().filter(|e| e.has_code("E0277")).map(|e| told_as(g, e)).collect();
         all.retain(|e| e.code.is_none() || NAMES.iter().chain(&ENDS_TYPES).chain(&DECLARED).any(|code| e.has(code)));
+        all.extend(bounds);
+    }
+    let codeless = |e: &Told| e.code.is_none() && !e.msg.starts_with("`Self` is not valid in the self type");
+    let of_names = |e: &Told| codeless(e) || NAMES.iter().chain(&ENDS_ALL).any(|code| e.has(code));
+    if all.iter().any(|e| ENDS_ALL.iter().any(|code| e.has(code))) {
+        all.retain(of_names);
     }
     all.sort_by(|a, b| (a.order, &a.msg, &a.rest).cmp(&(b.order, &b.msg, &b.rest)));
     all.dedup_by(|a, b| a.order == b.order && a.msg == b.msg && a.rest == b.rest);
     // Of many errors the first decides whether one of syntax is told instead.
-    let first = errs.iter().find(|e| told_as(g, e).order == all[0].order).unwrap();
-    if let Some(syntax) = mac::syntax::first(g).filter(|s| goes_first(g, first, s)) {
+    let first = errs.iter().find(|e| told_as(g, e).order == all[0].order);
+    let syntax = |first| mac::syntax::first(g).filter(|s| goes_first(g, first, s));
+    if let Some(syntax) = first.filter(|_| !g.lenient.on).and_then(syntax) {
         all = vec![told_as(g, &syntax)];
     }
     for e in &all {
@@ -203,6 +425,12 @@ pub fn report(g: &G, e: &CompileError) {
     }
 }
 
+/// Is there an error of syntax that is told instead of `e`?
+pub fn syntax_instead(g: &G, e: &CompileError) -> bool {
+    // What has a code is not one of syntax alone, and does not end anything.
+    mac::syntax::first(g).is_some_and(|s| s.code().is_none() && s.msg != e.msg && goes_first(g, e, &s))
+}
+
 /// Is `s`, an error of syntax, told instead of `e`? Not if that is about syntax too and on the same line: it knows more
 /// then. Nor if the text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
 fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
@@ -265,6 +493,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
     };
     Told {
         order,
+        placed: e.tok != 0 || e.at.is_some(),
         code: e.code(),
         msg: msg.to_string(),
         rest: format!("\n --> {file}:{line}:{col}{label}{call}"),

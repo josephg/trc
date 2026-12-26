@@ -69,64 +69,68 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
         .nth(g.crowds.limits.1 as usize)
         .is_some();
     for i in first..end {
-        let a = g.timpls[i];
-        if a.part {
-            continue;
-        }
-        if a.neg && !g.is_auto(a.tr) {
-            negative(g, fx, i);
-            continue;
-        }
-        if a.neg {
-            if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[(a.args & BASE) as usize]) {
-                same_bounds(g, fx, &g.adts[d as usize], &a);
+        fx.alone(|fx| {
+            let a = g.timpls[i];
+            if a.part {
+                return;
             }
-        }
-        // The library says of `&T` that it is no `DerefMut`, also for a `T` from here.
-        let me = of_self(&a);
-        if !a.neg && a.tr < g.base.traits && (mods(me) != 0 || g.is_box(me)) {
-            for j in 0..first {
-                let b = g.timpls[j];
-                if b.neg && b.tr == a.tr && !g.is_auto(a.tr) && fx.conflict(&a, &b) {
-                    fail(
-                        a.tok,
-                        format!(
-                            "found both positive and negative implementation of trait `{}` for type `{}`",
-                            g.name(g.traits[a.tr as usize].name),
-                            g.tyname(me)
-                        ),
-                    );
+            if a.neg && !g.is_auto(a.tr) {
+                negative(g, fx, i);
+                return;
+            }
+            if a.neg {
+                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) =
+                    (mods(a.args), g.tys[(a.args & BASE) as usize])
+                {
+                    same_bounds(g, fx, &g.adts[d as usize], &a);
                 }
             }
-        }
-        let mut one = |j: usize| {
-            if !g.timpls[j].part {
-                compare(g, fx, special, &mut pairs, i, j);
-            }
-        };
-        let mut l = g.rivals(i, many);
-        while let Some((c, _)) = l.next(g) {
-            one(c as usize - 1);
-        }
-        // An associated type may be any type.
-        if g.is_proj(head(&a)) && !a.neg {
-            for j in 0..end {
-                let b = g.timpls[j];
-                if j != i && b.tr == a.tr && !b.neg {
-                    one(j);
+            // The library says of `&T` that it is no `DerefMut`, also for a `T` from here.
+            let me = of_self(&a);
+            if !a.neg && a.tr < g.base.traits && (mods(me) != 0 || g.is_box(me)) {
+                for j in 0..first {
+                    let b = g.timpls[j];
+                    if b.neg && b.tr == a.tr && !g.is_auto(a.tr) && fx.conflict(&a, &b) {
+                        fail(
+                            a.tok,
+                            format!(
+                                "found both positive and negative implementation of trait `{}` for type `{}`",
+                                g.name(g.traits[a.tr as usize].name),
+                                g.tyname(me)
+                            ),
+                        );
+                    }
                 }
             }
-        }
-        // Those for all types in this crate test this one; those of other crates do not.
-        if first != 0 && head(&a) != ANY {
-            let mut c = g.names.get(TROWN | a.tr, HEAD | ANY).val;
-            while c != 0 {
-                if c <= g.base.timpls {
-                    one(c as usize - 1);
+            let mut one = |j: usize| {
+                if !g.timpls[j].part {
+                    compare(g, fx, special, &mut pairs, i, j);
                 }
-                c = g.timpls[c as usize - 1].next;
+            };
+            let mut l = g.rivals(i, many);
+            while let Some((c, _)) = l.next(g) {
+                one(c as usize - 1);
             }
-        }
+            // An associated type may be any type.
+            if g.is_proj(head(&a)) && !a.neg {
+                for j in 0..end {
+                    let b = g.timpls[j];
+                    if j != i && b.tr == a.tr && !b.neg {
+                        one(j);
+                    }
+                }
+            }
+            // Those for all types in this crate test this one; those of other crates do not.
+            if first != 0 && head(&a) != ANY {
+                let mut c = g.names.get(TROWN | a.tr, HEAD | ANY).val;
+                while c != 0 {
+                    if c <= g.base.timpls {
+                        one(c as usize - 1);
+                    }
+                    c = g.timpls[c as usize - 1].next;
+                }
+            }
+        });
     }
     if special {
         // `default impl`s are in no list.

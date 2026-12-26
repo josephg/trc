@@ -93,6 +93,50 @@ fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
         o => unreachable!("operands of {}", OPS[o as usize]),
     }
 }
+/// The operand whose address, or one in the same value, `x` gives if it computes one.
+fn moves_address(x: Inst) -> Option<Ref> {
+    match x.op {
+        op::FIELD | op::PADD | op::ELEM | op::CAST | op::BITS => Some(x.a),
+        op::ADD | op::SUB | op::WADD | op::WSUB => Some(x.a),
+        // The address of a constant, or of a copy of it.
+        op::PICK => Some(x.b),
+        _ => None,
+    }
+}
+/// Only with `DERUST_STRICT`: no instruction of the finished body may name two fields of the frame that share their
+/// room, as what only one state needs does with what only another one needs. The copy from one to the other would
+/// write over what it still has to read. `only`: the state of each field, which begin at `n + 1`.
+#[cold]
+fn check_rooms(insts: &[Inst], extra: &mut [u32], env: Ref, clo: Ty, n: u32, only: &[u32]) {
+    let mut into = vec![NONE; insts.len()];
+    for i in 0..insts.len() {
+        let mut x = insts[i];
+        if x.op == op::FIELD && x.a == env && x.ty == clo && x.b > n {
+            into[i] = x.b - n - 1;
+            continue;
+        }
+        if let Some(r) = moves_address(x).filter(|r| rk(*r) == TMP) {
+            into[i] = into[ri(r)];
+        }
+        let mut one = NONE;
+        operands(&mut x, extra, &mut |r| {
+            let f = if rk(*r) == TMP { into[ri(*r)] } else { NONE };
+            if f == NONE || only[f as usize] == NONE {
+                return;
+            }
+            if one != NONE && only[one as usize] != only[f as usize] {
+                fail(
+                    0,
+                    format!(
+                        "internal: fields {one} and {f} of a coroutine share their room, and `{}` names both",
+                        OPS[insts[i].op as usize]
+                    ),
+                );
+            }
+            one = f;
+        });
+    }
+}
 /// The flags that a `DROP` asks.
 fn flags(x: Inst, extra: &[u32]) -> Vec<u32> {
     if x.x & DF_FLAG != 0 {
@@ -1009,6 +1053,19 @@ impl Fx<'_> {
                 t
             });
         }
+        // The local that a temporary points into. It is needed as long as such an address is: the copy in
+        // `{ let v = a.await; .. }` reads through one that was taken before `v` begins.
+        let mut into = vec![NONE; len];
+        for (i, x) in b.insts.iter().enumerate() {
+            if gone[i] {
+                continue;
+            }
+            into[i] = match moves_address(*x) {
+                Some(r) if rk(r) == ADDR => ri(r) as u32,
+                Some(r) if rk(r) == TMP => into[ri(r)],
+                _ => NONE,
+            };
+        }
         // In memory. Where a local is first mentioned, it is made. An address may be in a register, or in a reference.
         let mut first = vec![usize::MAX; nl];
         let mut away = vec![false; nl];
@@ -1030,22 +1087,20 @@ impl Fx<'_> {
                 let f = &mut first[x.a as usize];
                 *f = (*f).min(i);
             }
-            let mut r = if matches!(x.op, op::SET | op::STORE) {
+            let r = if matches!(x.op, op::SET | op::STORE) {
                 x.b
             } else if cross(&b, i).is_some() {
                 i as u32
             } else {
                 continue;
             };
-            while rk(r) == TMP {
-                let x = b.insts[ri(r)];
-                if !matches!(x.op, op::FIELD | op::PADD | op::ELEM) {
-                    break;
-                }
-                r = x.a;
-            }
-            if rk(r) == ADDR {
-                away[ri(r)] = true;
+            let l = match rk(r) {
+                ADDR => ri(r),
+                TMP => into[ri(r)] as usize,
+                _ => continue,
+            };
+            if l < nl {
+                away[l] = true;
             }
         }
         // The two words of one value are one field.
@@ -1061,6 +1116,10 @@ impl Fx<'_> {
                 away[i - 1] |= away[i];
             }
         }
+        let into = |r: Ref| {
+            let l = if rk(r) == TMP { into[ri(r)] as usize } else { nl };
+            (l < nl).then(|| l - second(&b, l) as usize)
+        };
         // Used later, before it is made anew?
         let whole = |b: &Body, r: Ref| matches!(rk(r), ADDR | LOC).then(|| ri(r) - second(b, ri(r)) as usize);
         let mut due = Due::new(nl, words);
@@ -1109,6 +1168,8 @@ impl Fx<'_> {
                         } else {
                             put(&mut live, l);
                         }
+                    } else if let Some(l) = into(*r) {
+                        put(&mut live, l);
                     }
                 });
                 // A pointer that may be fat is written whole each time, as a register is in the first reading.
@@ -1298,6 +1359,9 @@ impl Fx<'_> {
                         } else {
                             put(&mut live, which[l]);
                         }
+                    } else if let Some(k) = into(*r).map(|l| which[l]).filter(|k| *k != usize::MAX) {
+                        put(&mut now, k);
+                        put(&mut live, k);
                     }
                 });
                 if x.op == op::SET
@@ -1634,6 +1698,9 @@ impl Fx<'_> {
             }
         }
         (map[len], begin[len]) = (out.len() as u32, out.len() as u32);
+        if self.g.watched {
+            check_rooms(&out, &mut extra, env, clo, n, &only);
+        }
         if !via.is_empty() {
             b.locals[sl as usize].end = out.len() as u32;
         }

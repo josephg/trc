@@ -214,7 +214,7 @@ impl G {
         }
     }
     /// Several threads may be here: elements of `tys`, `lay` and `gp` are claimed first and published by `tymap`.
-    fn new_ty(&self, k: Tk, gp: u8) -> Ty {
+    pub fn new_ty(&self, k: Tk, gp: u8) -> Ty {
         let t = self.tys.extend(&[k]);
         if t >= LOCAL - 1 {
             fail(0, "too many types");

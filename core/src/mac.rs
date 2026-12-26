@@ -6598,12 +6598,12 @@ impl G {
         if f & GATE == GATE {
             let (n, m) = GATES[(f & !GATE) as usize];
             if !self.feature(n) {
-                fail(q, m);
+                self.fault(CompileError::new(q, m));
             }
             return;
         }
         if self.mac.feats.load(Relaxed) & f == 0 {
-            fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2);
+            self.fault(CompileError::new(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2));
         }
     }
     /// Is token `q` of this crate, not of a library?
