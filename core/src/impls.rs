@@ -937,8 +937,9 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
     if fx.rlx != 0 {
         fx.sized_args(ty, &l, im.ty_tok, false);
     }
-    if nb != 0 && !g.items(im).iter().any(|x| dk(x.1) == d::FN) {
-        g.no_fns.lock().unwrap().push((b0, nb as u32, im.ty_tok));
+    let has_args = matches!(g.tys[(ty & BASE) as usize], Tk::App(..));
+    if (nb != 0 || has_args) && !g.items(im).iter().any(|x| dk(x.1) == d::FN) {
+        g.no_fns.lock().unwrap().push((b0, nb as u32, ty, im.ty_tok));
     }
     let owner = g.owner(ty);
     if np == 0 && g.hasj(ty) {
