@@ -394,7 +394,7 @@ pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
                 g.intern_app(i as u32, &params(a.np))
             }) == 2
         {
-            fail(a.tok, "the trait `Copy` cannot be implemented for this type: a field needs drop");
+            crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
         }
         if a.drop != 0 {
             let im = &g.timpls[a.drop as usize - 1];

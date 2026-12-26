@@ -948,7 +948,7 @@ E0530 match bindings cannot shadow tuple structs
 E0530 match bindings cannot shadow tuple variants
 E0530 match bindings cannot shadow unit variants
 E0531 cannot find unit struct, unit variant or constant `*` in this scope
-E0532 cannot find tuple struct or tuple variant `*` in this scope
+E0531 cannot find tuple struct or tuple variant `*` in this scope
 E0532 cannot find unit struct, unit variant or constant `*` in the crate root
 E0532 cannot match against a tuple struct which contains private fields
 E0532 expected a pattern, found a function call

@@ -36,6 +36,9 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if starts(&["cannot move out of"]) {
         return matched_value(g, q).unwrap_or(q);
     }
+    if starts(&["call to unsafe function"]) && g.tok(q) & 63 == k::RP {
+        return primary_start(g, q + 1);
+    }
     if starts(&["temporary value dropped while borrowed"]) && g.tok(q) == k::AND {
         return if g.tok(q + 1) == kw(s::MUT) { q + 2 } else { q + 1 };
     }
@@ -371,7 +374,7 @@ pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
 }
 
 /// Where the parts between `start` and `end` begin that commas separate.
-fn list(g: &G, start: u32, end: u32) -> Vec<u32> {
+pub fn list(g: &G, start: u32, end: u32) -> Vec<u32> {
     let (mut parts, mut p, mut depth) = (vec![], start, 0);
     while p < end {
         if parts.is_empty() || depth == 0 && g.tok(p - 1) == k::COMMA {
@@ -494,4 +497,33 @@ pub fn assigned(g: &G, q: u32) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Is `at` the value of an arm, but the first, of a `match` whose type nothing asks for?
+#[cold]
+pub fn is_free_arm(g: &G, at: u32) -> bool {
+    let block = g.tok(at - 1) & 63 == k::LC && g.tok(at - 2) & 63 == k::FATARROW;
+    let mut p = if block { at - 2 } else { at - 1 };
+    if g.tok(p) & 63 != k::FATARROW {
+        return false;
+    }
+    let mut others = false;
+    while g.tok(p) & 63 != k::LC {
+        if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
+            p = open_of(g, p);
+        }
+        p -= 1;
+        others |= g.tok(p) & 63 == k::FATARROW;
+        if p < 2 {
+            return false;
+        }
+    }
+    let words = head_words(g, p);
+    let Some(back) = words.iter().position(|word| *word == kw(s::MATCH)) else { return false };
+    let before = words.get(back + 1).copied();
+    let untyped = before == Some(k::EQ) && {
+        let binding = &words[back + 2..];
+        binding.iter().position(|word| *word == kw(s::LET)).is_some_and(|n| !binding[..n].contains(&k::COLON))
+    };
+    others && (before.is_none() || untyped)
 }

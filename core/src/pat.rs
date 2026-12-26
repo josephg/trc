@@ -717,7 +717,8 @@ impl Fx<'_> {
                     }
                     self.noted(nd);
                     if i != n {
-                        self.err("tuple pattern has the wrong number of elements");
+                        let start = self.p - (self.g.tok(end - (0..end).find(|n| self.g.tok(end - n) & 63 == k::LP && self.g.tok(end - n) >> 6 == *n).unwrap()) >> 6);
+                        mismatched(start, "expected a tuple with another number of elements");
                     }
                 }
                 if self.p != end {
@@ -907,7 +908,7 @@ impl Fx<'_> {
                                 .map_or(n, |x| x as u32)
                         };
                         if i >= n {
-                            self.err("no such field in pattern");
+                            self.no_such_field(fields);
                         }
                         if i < 128 && seen >> i & 1 != 0 {
                             self.err("field bound multiple times in the pattern");
@@ -1038,7 +1039,7 @@ impl Fx<'_> {
         let name = matches!(self.t() & 63, k::IDENT | k::PATH | k::LT)
             || self.t() & 63 == k::KW && !matches!(self.t() >> 6, s::TRUE | s::FALSE);
         if name {
-            self.err("cannot find the constant or variant that this pattern names");
+            self.not_found(self.p, "unit struct, unit variant or constant");
         }
         let ty = self.tn(ty);
         self.mismatched(format!("expected `{ty}`, found a literal or a range"))

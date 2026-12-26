@@ -29,6 +29,8 @@ mod fxmac;
 mod names;
 #[path = "object.rs"]
 pub mod object;
+#[path = "missing.rs"]
+pub mod missing;
 #[path = "say.rs"]
 pub mod say;
 #[path = "soft.rs"]
@@ -3934,6 +3936,11 @@ impl<'g> Fx<'g> {
             self.wrong_kind(tr, self.trself(tr, a), tk);
         }
         let me = self.trself(tr, a);
+        let operator = g.tok(tk - 1);
+        if tr == self.lang(La::NOT) && operator == k::BANG || tr == self.lang(La::NEG) && operator == k::MINUS {
+            let msg = format!("cannot apply unary operator `{}` to type `{}`", g.tok_text(operator), self.tn(me));
+            CompileError::new(tk - 1, msg).with_code(600).raise();
+        }
         if a & LOCAL == 0 && sign.is_none() {
             g.unmet(tk, tr, a).raise();
         }
@@ -8446,18 +8453,39 @@ impl<'g> Fx<'g> {
             let m = format!("expected `{}`, found `{}`", self.tn(a), self.tn(b));
             self.miscounted(self.p - 1);
             let unit = self.sh(b) == t::UNIT;
-            mismatched(
-                self.place_of_branch(unit).unwrap_or_else(|| {
-                    if self.p == self.tail && !unit {
-                        self.p
-                    } else if self.g.tok(self.p - 1) & 63 == k::RC && self.is_closure(b) {
-                        crate::attr::start_of(self.g, self.p)
-                    } else {
-                        crate::attr::expr_start(self.g, self.p, unit)
-                    }
-                }),
-                m,
-            );
+            let mut at = self.place_of_branch(unit).unwrap_or_else(|| {
+                if self.p == self.tail && !unit {
+                    self.p
+                } else if self.g.tok(self.p - 1) & 63 == k::RC && self.is_closure(b) {
+                    crate::attr::start_of(self.g, self.p)
+                } else {
+                    crate::attr::expr_start(self.g, self.p, unit)
+                }
+            });
+            // `return;`
+            if unit && self.g.tok(self.p - 1) == kw(s::RETURN) {
+                at = self.p - 1;
+            }
+            CompileError::new(at, self.mismatch_at(at)).label(m).raise();
+        }
+    }
+    /// What is said at `at` of a value of another type than wanted.
+    #[cold]
+    fn mismatch_at(&self, at: u32) -> &'static str {
+        let g = self.g;
+        if self.branch.1 == at && self.branch.0 != 0 && (self.p == self.branch.0 || self.p == self.branch.0 + 1) {
+            return if g.tok(at - 1) & 63 == k::FATARROW {
+                "`match` arms have incompatible types"
+            } else {
+                "`if` and `else` have incompatible types"
+            };
+        }
+        if crate::spans::is_free_arm(g, at) {
+            "`match` arms have incompatible types"
+        } else if g.tok(at) == kw(s::RETURN) && g.tok(at + 1) == k::SEMI {
+            "`return;` in a function whose return type is not `()`"
+        } else {
+            "mismatched types"
         }
     }
     #[cold]
@@ -10607,7 +10635,9 @@ impl<'g> Fx<'g> {
         } else {
             may(to) && (may(from) || self.is_cenum(from))
         };
-        let (a, b) = (self.tn(from), self.tn(to));
+        // By then a number without a type has the usual one.
+        let name = |ty: Ty| self.tn(ty).replace("{integer}", "i32").replace("{float}", "f64");
+        let (a, b) = (name(from), name(to));
         fail(
             tk,
             if valid { format!("casting `{a}` as `{b}` is invalid") } else { format!("non-primitive cast: `{a}` as `{b}`") },
@@ -12992,7 +13022,7 @@ impl<'g> Fx<'g> {
         let what = if self.g.tok(self.before(name)) == k::DOT {
             "method"
         } else {
-            "function"
+            self.kind_called(name, open)
         };
         let count = |n: u32| {
             if n == 1 {
@@ -13001,15 +13031,37 @@ impl<'g> Fx<'g> {
                 format!("{n} arguments")
             }
         };
-        fail(
-            name,
-            format!(
-                "this {what} takes {} but {} {} supplied",
-                count(n),
-                count(given),
-                if given == 1 { "was" } else { "were" }
-            ),
-        )
+        let msg = format!(
+            "this {what} takes {} but {} {} supplied",
+            count(n),
+            count(given),
+            if given == 1 { "was" } else { "were" }
+        );
+        let of_value = self.g.tok(open - 1) & 63 != k::IDENT || self.g.tok(name - 1) != k::DOT && self.is_local(name);
+        CompileError::new(name, msg).with_code(if of_value { 57 } else { 61 }).raise()
+    }
+    /// Is the name at `q` that of a variable?
+    #[cold]
+    fn is_local(&self, q: u32) -> bool {
+        self.g.tok(q + 1) != k::PATH && self.g.tok(q) & 63 == k::IDENT && self.scope.get((self.g.tok(q) >> 6) as usize).is_some_and(|v| *v != 0)
+    }
+    /// What the path from `start` to the `(` at `open` names: "struct", "enum variant" or "function".
+    #[cold]
+    fn kind_called(&self, start: u32, open: u32) -> &'static str {
+        let g = self.g;
+        if g.tok(open - 1) & 63 != k::IDENT {
+            return "function";
+        }
+        let name = g.tok(open - 1) >> 6;
+        if start + 1 != open {
+            let variant = (0..g.variants.len()).any(|i| g.variants[i].name == name && g.variants[i].kind == 1);
+            return if variant && g.name(name).starts_with(char::is_uppercase) { "enum variant" } else { "function" };
+        }
+        match dk(self.scoped(self.module, name, 1)) {
+            d::CTOR => "struct",
+            d::VARIANT => "enum variant",
+            _ => "function",
+        }
     }
     /// Where the path begins that ends at `q`.
     fn callee_from(&self, mut q: u32) -> u32 {
@@ -14046,7 +14098,7 @@ impl<'g> Fx<'g> {
             return;
         }
         if !fun.feat {
-            self.risky("call to unsafe function", self.p - 1);
+            self.risky(&format!("call to unsafe function `{}`", self.g.name(fun.name)), self.p - 1);
         } else if !self.g.has_features(f as u32, self.cur) {
             self.risky(&format!("call to function `{}` with `#[target_feature]`", self.g.name(fun.name)), self.p - 1);
         }
@@ -15372,7 +15424,7 @@ impl<'g> Fx<'g> {
         let mut sup = sym == s::SUPER || sym == s::SELF;
         while self.eat(k::PATH) {
             if cur == 0 && self.t() & 63 != k::MACID {
-                fail(self.p - 2, format!("cannot find `{}` in this scope", self.g.name(self.g.tok(self.p - 2) >> 6)));
+                self.not_found(start, "value");
             }
             if dk(cur) == d::ALIAS {
                 let t = self.applied_alias(di(cur), vec![], start, true);
@@ -16691,19 +16743,17 @@ impl<'g> Fx<'g> {
             _ if self.t() & 63 == k::STR && self.g.tok(self.p - 1) & 63 == k::IDENT => {
                 self.err("expected one of `!`, `.`, `::`, `;` or an operator, found a string")
             }
-            _ => fail(
+            _ => self.not_found(
                 tk,
-                format!(
-                    "cannot find {} `{}` in this scope",
-                    if self.t() & 63 != k::LP {
+                    if self.t() & 63 == k::LC && !self.nostruct {
+                        "struct, variant or union type"
+                    } else if self.t() & 63 != k::LP {
                         "value"
                     } else if self.g.name(self.last_name(tk)).starts_with(char::is_uppercase) {
                         "function, tuple struct or tuple variant"
                     } else {
                         "function"
                     },
-                    self.g.name(self.last_name(tk))
-                ),
             ),
         }
     }
@@ -17316,7 +17366,8 @@ impl<'g> Fx<'g> {
             }
             if i < 128 {
                 if seen >> i & 1 != 0 {
-                    self.err("field specified more than once");
+                    let msg = format!("field `{}` specified more than once", self.g.name(t >> 6));
+                    CompileError::new(self.p, msg).with_code(62).raise();
                 }
                 seen |= 1 << i;
             }
@@ -17377,10 +17428,8 @@ impl<'g> Fx<'g> {
             self.note_filled(ty, n, seen.trailing_zeros());
         }
         if cnt < n && !uni {
-            fail(
-                crate::attr::start_of(self.g, end + 1),
-                format!("missing fields in initializer of `{}`", self.g.tyname(ty)),
-            );
+            let start = crate::attr::start_of(self.g, end + 1);
+            self.not_filled(start, ty, fields, n, &|i| i < 128 && seen >> i & 1 != 0);
         }
         self.p += 1;
         self.nostruct = ns;
@@ -21213,7 +21262,7 @@ impl<'g> Fx<'g> {
                 }
             };
             if i >= n {
-                self.err("no such field in pattern");
+                self.no_such_field(fields);
             }
             if seen.contains(&i) {
                 self.err("field bound multiple times in the pattern");
@@ -22059,11 +22108,7 @@ impl<'g> Fx<'g> {
                     }
                     _ if t == kw(s::IMPL) => self.impl_ty(start),
                     _ => {
-                        let mut q = start + (t == k::PATH) as u32;
-                        while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) & 63 == k::IDENT {
-                            q += 2;
-                        }
-                        fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(q) >> 6)))
+                        self.not_found(start, "type")
                     }
                 }
             }

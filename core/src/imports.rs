@@ -590,24 +590,12 @@ impl Imports {
         if let Some(i) = bad.iter().copied().min() {
             let i = cause(g, i, &bad);
             let im = &g.imports[i as usize];
-            let x = if im.up == 0 {
-                0
-            } else {
-                path(g, im.module, im.up, false)
-            };
-            if dk(x) == d::MOD {
-                let m = di(x) as u32;
-                let hidden = (0..2).map(|ns| g.lookup_vis(m, im.sym, ns, im.module).0).find(|x| *x != 0);
-                if let Some(hidden) = hidden {
-                    crate::wording::private(g, m, im.sym, hidden, im.tok).raise();
-                }
-            }
             // One that a macro has written; those in the source were looked for before.
             if im.flags & XCRATE != 0 {
                 crate::realstd::want(g.name(im.sym));
                 fail(im.tok, format!("can't find crate for `{}`", g.name(im.sym)));
             }
-            fail(im.tok, format!("unresolved import `{}`", g.name(im.sym)));
+            unresolved(g, im);
         }
         if self.loose {
             self.again(g);
@@ -809,6 +797,45 @@ impl Imports {
             .raise()
     }
 }
+/// Fails: `im` finds nothing. Which name of its path is the wrong one?
+#[cold]
+fn unresolved(g: &G, im: &Import) -> ! {
+    let mut steps = vec![(im.up, im.sym, im.tok)];
+    let mut up = im.up;
+    while up != 0 {
+        let step = g.steps[up as usize - 1];
+        steps.push((step.up, step.sym, step.tok));
+        up = step.up;
+    }
+    steps.reverse();
+    let mut path_text = String::new();
+    for (i, &(up, sym, tok)) in steps.iter().enumerate() {
+        let last = i + 1 == steps.len();
+        if up != 0 && !matches!(sym, s::SELF | s::SUPER | s::CRATE) {
+            let parent = path(g, im.module, up, false);
+            if dk(parent) == d::MOD {
+                let m = di(parent) as u32;
+                let hidden = (0..2).map(|ns| g.lookup_vis(m, sym, ns, im.module).0).find(|x| *x != 0);
+                if let Some(hidden) = hidden.filter(|_| last || member(g, parent, sym, 0, false, im.module).0 == 0) {
+                    crate::wording::private(g, m, sym, hidden, tok).raise();
+                }
+            }
+        }
+        if !path_text.is_empty() {
+            path_text += "::";
+        }
+        if sym != s::UNDERSCORE {
+            path_text += g.name(sym);
+        }
+        let wrong = last || path(g, im.module, steps[i + 1].0, false) == 0;
+        if wrong {
+            let at = if last && im.flags & GLOB == 0 { crate::spans::path_start(g, tok) } else { tok };
+            fail(at, format!("unresolved import `{path_text}`"));
+        }
+    }
+    unreachable!()
+}
+
 /// Import `i` finds nothing. Perhaps only because its path names another one that finds nothing: rustc tells of that
 /// alone.
 #[cold]

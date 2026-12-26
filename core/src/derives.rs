@@ -343,13 +343,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
             let t = fx.nz(g.subst(f.ty, l));
             if fx.builtin(COPY, t) != 2 {
-                fail(
-                    im.tok,
-                    format!(
-                        "the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`",
-                        g.tyname(t)
-                    ),
-                );
+                not_copy(g, im.tok, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
             }
         }
     }
@@ -399,20 +393,23 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
                 }
                 let t = fx.nz(f.ty);
                 if fx.builtin(tr, t) != 2 {
-                    fail(
-                        a.tok - 1,
-                        if tr == CLONE {
-                            format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t))
-                        } else {
-                            format!(
-                                "the trait `Copy` cannot be implemented for this type: a field is `{}`, which is \
-                                not `Copy`",
-                                g.tyname(t)
-                            )
-                        },
-                    );
+                    if tr == CLONE {
+                        fail(a.tok - 1, format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)));
+                    }
+                    not_copy(g, a.tok - 1, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
                 }
             });
         }
     }
+}
+
+/// The error where `Copy` cannot be implemented by the impl, or derived for the type, with token `at` in its head.
+#[cold]
+pub fn not_copy(g: &G, at: u32, why: &str) -> CompileError {
+    // The type of an impl, or the name of a type that derives it.
+    let place = (at..at + 64)
+        .take_while(|q| g.tok(*q) & 63 != lex::k::LC)
+        .find(|q| g.tok(*q) == lex::kw(lex::s::FOR))
+        .map_or(at, |q| q + 1);
+    CompileError::new(place, "the trait `Copy` cannot be implemented for this type").with_code(204).label(why)
 }

@@ -1574,7 +1574,7 @@ impl Fx<'_> {
                 self.elem();
             }
             if self.t() == k::RP {
-                self.call_err("this function takes more arguments");
+                self.arity(ps.len() as u32);
             }
             if self.at_clo() && i + 1 < ps.len() && self.sig_open(pt) {
                 // rustc looks at closures after all other arguments, which may settle what it is told of their types.
