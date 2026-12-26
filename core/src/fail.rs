@@ -16,6 +16,8 @@ pub type FilePlace = (&'static crate::load::File, usize);
 pub struct More {
     /// 308 for `E0308`, where the text does not tell it, see `codes.rs`.
     pub code: u16,
+    /// What rustc writes below the place.
+    pub label: String,
 }
 impl CompileError {
     pub fn new(tok: u32, msg: impl Into<String>) -> CompileError {
@@ -27,6 +29,11 @@ impl CompileError {
     #[cold]
     pub fn with_code(mut self, code: u16) -> CompileError {
         self.more.get_or_insert_default().code = code;
+        self
+    }
+    #[cold]
+    pub fn label(mut self, label: impl Into<String>) -> CompileError {
+        self.more.get_or_insert_default().label = label.into();
         self
     }
     #[cold]
@@ -44,6 +51,11 @@ impl CompileError {
 #[cold]
 pub fn fail(tok: u32, msg: impl Into<String>) -> ! {
     CompileError::new(tok, msg).raise()
+}
+/// `label`: which types.
+#[cold]
+pub fn mismatched(tok: u32, label: impl Into<String>) -> ! {
+    CompileError::new(tok, "mismatched types").label(label).raise()
 }
 
 /// `f()`; what it says of token `from`, or the one before it, is said of `to()`.

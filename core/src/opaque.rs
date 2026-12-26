@@ -836,8 +836,8 @@ impl Fx<'_> {
                 let ((it, v, a), (it2, w, b)) = (self.hid[i], self.hid[j]);
                 if it == it2 && a != NONE && b != NONE && self.norm(a, true) == self.norm(b, true) && !self.unify(v, w)
                 {
-                    let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(w), self.tn(v));
-                    self.err(m);
+                    let m = format!("expected `{}`, found `{}`", self.tn(w), self.tn(v));
+                    self.mismatched(m);
                 }
             }
         }

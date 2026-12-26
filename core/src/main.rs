@@ -116,6 +116,7 @@ mod visible;
 mod walk;
 mod wasm;
 mod wasmlink;
+mod wording;
 mod words;
 mod x64;
 

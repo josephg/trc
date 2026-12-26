@@ -1722,7 +1722,7 @@ impl Fx<'_> {
             let x = E::new(tf, L(p, o));
             let x = if self.differs(tw, tf) {
                 if one {
-                    self.err(format!("mismatched types: expected `{}`, found `{}`", self.tn(w), self.tn(f)));
+                    self.mismatched(format!("expected `{}`, found `{}`", self.tn(w), self.tn(f)));
                 }
                 one = true;
                 self.coerce(x, tw)

@@ -188,6 +188,10 @@ pub fn tell(g: &G, level: &str, e: &CompileError) {
     } else {
         &e.msg
     };
+    let label = match &e.more {
+        Some(more) if !more.label.is_empty() => format!("\n  = {}", more.label),
+        _ => String::new(),
+    };
     let code = (level == "error").then(|| e.code()).flatten();
     let call = if tok != 0
         && g.place(tok).0 != 0
@@ -199,5 +203,5 @@ pub fn tell(g: &G, level: &str, e: &CompileError) {
     } else {
         String::new()
     };
-    opts::tell_with(level, code.as_deref(), msg, &format!("\n --> {file}:{line}:{col}{call}"));
+    opts::tell_with(level, code.as_deref(), msg, &format!("\n --> {file}:{line}:{col}{label}{call}"));
 }

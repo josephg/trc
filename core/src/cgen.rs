@@ -581,7 +581,7 @@ impl Fx<'_> {
             },
         };
         if !fits {
-            fail(self.p, format!("mismatched types: expected `{}`", self.tn(of)));
+            mismatched(self.p, format!("expected `{}`", self.tn(of)));
         }
         if neg && !is_signed(of) {
             fail(q, format!("cannot apply unary operator `-` to type `{}`", self.tn(of)));
@@ -697,8 +697,8 @@ impl Fx<'_> {
         if let Some((n, ty, end)) = self.bare(self.p) {
             if self.g.tok(end) & 63 == k::RB {
                 if ty != t::USIZE && ty != ANYT {
-                    let m = format!("mismatched types: expected `usize`, found `{}`", self.tn(ty));
-                    self.err(m);
+                    let m = format!("expected `usize`, found `{}`", self.tn(ty));
+                    self.mismatched(m);
                 }
                 self.p = end;
                 return self.ln(LEN | n);
@@ -781,10 +781,10 @@ impl Fx<'_> {
                 *x = self.g.val(due, v);
                 continue;
             }
-            fail(
+            mismatched(
                 tk,
                 format!(
-                    "mismatched types: expected `{}`, found {}",
+                    "expected `{}`, found {}",
                     self.g.tyname(due),
                     if is == t::NEVER {
                         "integer".into()

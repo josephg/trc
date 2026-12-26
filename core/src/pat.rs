@@ -638,8 +638,8 @@ impl Fx<'_> {
                     let ty = self.sh(e.ty());
                     let ty = if self.is_var(ty) { self.ref_shape(ty, m) } else { ty };
                     if mods(ty) == 0 || self.der(ty).0 != m {
-                        let m = format!("mismatched types: expected `{}`, found a reference pattern", self.tn(ty));
-                        self.err(m);
+                        let m = format!("expected `{}`, found a reference pattern", self.tn(ty));
+                        self.mismatched(m);
                     }
                     e = self.deref(e);
                     if self.tl_on {
@@ -682,8 +682,8 @@ impl Fx<'_> {
                     };
                     let Lt::Tuple(s0, n) = self.lk(e.ty()) else {
                         self.uncover_for(e.ty(), e.ty());
-                        let m = format!("mismatched types: expected `{}`, found a tuple", self.tn(e.ty()));
-                        self.err(m)
+                        let m = format!("expected `{}`, found a tuple", self.tn(e.ty()));
+                        self.mismatched(m)
                     };
                     let (p, o) = self.place(e);
                     let (mut i, mut rest) = (0, false);
@@ -1041,7 +1041,7 @@ impl Fx<'_> {
             self.err("cannot find the constant or variant that this pattern names");
         }
         let ty = self.tn(ty);
-        self.err(format!("mismatched types: expected `{ty}`, found a literal or a range"))
+        self.mismatched(format!("expected `{ty}`, found a literal or a range"))
     }
     /// The value of a scrutinee, in a register that all tests can use.
     fn held(&mut self, e: E) -> Ref {

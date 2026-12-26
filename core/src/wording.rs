@@ -1,0 +1,261 @@
+//! What rustc writes: names of types and parameters, and texts that depend on what is wrong. Only for errors.
+use crate::glob::*;
+use crate::lex::{k, kw, s};
+
+
+/// `tyname` writes a type parameter as its number between these, as it does not know the names. Those come from the
+/// item around the place of the error, in `with_names`.
+pub const PARAM: char = '\u{E000}';
+pub const PARAM_END: char = '\u{E001}';
+
+/// `text` with the names of the parameters of the item around token `at`.
+#[cold]
+pub fn with_names(g: &G, text: &str, at: u32) -> String {
+    if !text.contains(PARAM) {
+        return text.into();
+    }
+    let names = params_around(g, at);
+    replace_params(text, |i| names.get(i).cloned().unwrap_or_else(|| format!("T{i}")))
+}
+
+/// `text` with `_` for each parameter: of impls, which rustc compares with their parameters open.
+#[cold]
+pub fn with_open_params(text: &str) -> String {
+    replace_params(text, |_| "_".into())
+}
+
+fn replace_params(text: &str, name: impl Fn(usize) -> String) -> String {
+    let mut parts = text.split(PARAM);
+    let mut out = parts.next().unwrap().to_string();
+    for part in parts {
+        let (number, rest) = part.split_once(PARAM_END).unwrap();
+        out += &name(number.parse().unwrap());
+        out += rest;
+    }
+    out
+}
+
+/// An item with parameters: from which token to which, whether `Self` is the first of them, and the lists of the others.
+struct Scope {
+    from: u32,
+    to: u32,
+    is_trait: bool,
+    lists: [u32; 2],
+}
+
+/// The names of the type parameters where token `at` is, in the order of their numbers.
+fn params_around(g: &G, at: u32) -> Vec<String> {
+    let mut inner: Option<Scope> = None;
+    let mut look = |scope: Scope| {
+        if (scope.from..=scope.to).contains(&at) && inner.as_ref().is_none_or(|x| x.from <= scope.from) {
+            inner = Some(scope);
+        }
+    };
+    // Up to the end of the braces, or the `;` before any.
+    let end = |mut q: u32| loop {
+        match g.tok(q) & 63 {
+            k::LC => break q + (g.tok(q) >> 6),
+            k::SEMI | k::EOF | k::RC => break q,
+            k::LP | k::LB => q += (g.tok(q) >> 6) + 1,
+            _ => q += 1,
+        }
+    };
+    for i in g.base.fns as usize..g.fns.len() {
+        let f = &g.fns[i];
+        if f.sig == 0 {
+            continue;
+        }
+        let of = f.of_trait();
+        let outer = of.map_or(f.igt, |t| g.traits[t as usize].gt);
+        look(Scope { from: f.sig - 1, to: end(f.sig), is_trait: of.is_some(), lists: [outer, f.gt] });
+    }
+    for i in g.base.adts as usize..g.adts.len() {
+        let a = &g.adts[i];
+        if a.tok != 0 {
+            look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0] });
+        }
+    }
+    for i in g.base.aliases as usize..g.aliases.len() {
+        let a = &g.aliases[i];
+        look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0] });
+    }
+    for i in g.base.traits as usize..g.traits.len() {
+        let t = &g.traits[i];
+        if t.tok != 0 {
+            let from = if t.gt == 0 { t.tok } else { t.gt & !GC };
+            look(Scope { from: from - 1, to: end(t.tok), is_trait: true, lists: [t.gt, 0] });
+        }
+    }
+    for im in (0..g.impls.len()).map(|i| &g.impls[i]) {
+        let from = if im.gt == 0 { im.ty_tok } else { im.gt & !GC };
+        look(Scope { from: from - 1, to: end(im.ty_tok.max(im.for_tok)), is_trait: false, lists: [im.gt, 0] });
+    }
+    let Some(scope) = inner else { return vec![] };
+    let mut names = vec![];
+    if scope.is_trait {
+        names.push("Self".to_string());
+    }
+    for list in scope.lists.into_iter().filter(|q| *q != 0) {
+        let _ = guard(|| g.generics(list, |name, _| names.push(g.name(name).into())));
+    }
+    names
+}
+
+impl G {
+    /// The arguments `args` of trait `tr` behind `Self` that rustc writes: not the last ones if they are the default,
+    /// which is `Self` for all traits of the library that have one, but for the allocator.
+    #[cold]
+    pub fn written_args<'a>(&self, tr: u32, me: Ty, args: &'a [Ty]) -> &'a [Ty] {
+        let gt = self.traits[tr as usize].gt & !GC;
+        match args {
+            [one] if *one == me && gt != 0 && (gt..self.skip_angles(gt)).any(|q| self.tok(q) == k::EQ) => &[],
+            _ => args,
+        }
+    }
+}
+
+/// What rustc says, with `#[rustc_on_unimplemented]` of its library, where the trait does not hold. `{0}` is the type,
+/// `{1}` the first argument of the trait, or `Self`, if that is what it is by default.
+const UNMET: &[(&str, &str)] = &[
+    ("PartialEq", "can't compare `{0}` with `{1}`"),
+    ("PartialOrd", "can't compare `{0}` with `{1}`"),
+    ("Debug", "`{0}` doesn't implement `Debug`"),
+    ("Display", "`{0}` doesn't implement `std::fmt::Display`"),
+    ("Future", "`{0}` is not a future"),
+    ("IntoFuture", "`{0}` is not a future"),
+    ("Step", "`std::ops::Range<{0}>` is not an iterator"),
+    ("Sum", "a value of type `{0}` cannot be made by summing an iterator over elements of type `{1}`"),
+    ("Product", "a value of type `{0}` cannot be made by multiplying all elements of type `{1}` from an iterator"),
+    ("FromIterator", "a value of type `{0}` cannot be built from an iterator over elements of type `{1}`"),
+    ("Iterator", "`{0}` is not an iterator"),
+    ("IntoIterator", "`{0}` is not an iterator"),
+    ("Send", "`{0}` cannot be sent between threads safely"),
+    ("Sync", "`{0}` cannot be shared between threads safely"),
+    ("Sized", "the size for values of type `{0}` cannot be known at compilation time"),
+    ("MetaSized", "the size for values of type `{0}` cannot be known"),
+    ("PointeeSized", "values of type `{0}` may or may not have a size"),
+    ("StructuralPartialEq", "the type `{0}` does not `#[derive(PartialEq)]`"),
+    ("Unpin", "`{0}` cannot be unpinned"),
+    ("Destruct", "can't drop `{0}`"),
+    ("Tuple", "`{0}` is not a tuple"),
+    ("ConstParamTy_", "`{0}` can't be used as a const parameter type"),
+    ("Add", "cannot add `{1}` to `{0}`"),
+    ("Sub", "cannot subtract `{1}` from `{0}`"),
+    ("Mul", "cannot multiply `{0}` by `{1}`"),
+    ("Div", "cannot divide `{0}` by `{1}`"),
+    ("Rem", "cannot calculate the remainder of `{0}` divided by `{1}`"),
+    ("AddAssign", "cannot add-assign `{1}` to `{0}`"),
+    ("SubAssign", "cannot subtract-assign `{1}` from `{0}`"),
+    ("MulAssign", "cannot multiply-assign `{0}` by `{1}`"),
+    ("DivAssign", "cannot divide-assign `{0}` by `{1}`"),
+    ("RemAssign", "cannot calculate and assign the remainder of `{0}` divided by `{1}`"),
+    ("BitAnd", "no implementation for `{0} & {1}`"),
+    ("BitOr", "no implementation for `{0} | {1}`"),
+    ("BitXor", "no implementation for `{0} ^ {1}`"),
+    ("Shl", "no implementation for `{0} << {1}`"),
+    ("Shr", "no implementation for `{0} >> {1}`"),
+    ("BitAndAssign", "no implementation for `{0} &= {1}`"),
+    ("BitOrAssign", "no implementation for `{0} |= {1}`"),
+    ("BitXorAssign", "no implementation for `{0} ^= {1}`"),
+    ("ShlAssign", "no implementation for `{0} <<= {1}`"),
+    ("ShrAssign", "no implementation for `{0} >>= {1}`"),
+    ("Index", "the type `{0}` cannot be indexed by `{1}`"),
+    ("IndexMut", "the type `{0}` cannot be mutably indexed by `{1}`"),
+    ("SliceIndex", "the type `{1}` cannot be indexed by `{0}`"),
+    ("UnwindSafe", "the type `{0}` may not be safely transferred across an unwind boundary"),
+    (
+        "RefUnwindSafe",
+        "the type `{0}` may contain interior mutability and a reference may not be safely transferable across a \
+         catch_unwind boundary",
+    ),
+    ("Termination", "`main` has invalid return type `{0}`"),
+    ("TransmuteFrom", "`{1}` cannot be safely transmuted into `{0}`"),
+];
+
+impl G {
+    /// The error where type `me` does not implement trait `tr`, see `unmet_text`.
+    #[cold]
+    pub fn unmet_error(&self, tok: u32, tr: u32, me: &str, args: &[String]) -> CompileError {
+        CompileError::new(tok, self.unmet_text(tr, me, args)).with_code(277)
+    }
+    /// The first line where type `me` does not implement trait `tr` with the other arguments `args`, all as text.
+    #[cold]
+    pub fn unmet_text(&self, tr: u32, me: &str, args: &[String]) -> String {
+        let t = &self.traits[tr as usize];
+        let name = self.name(t.name);
+        let own = UNMET.iter().find(|x| x.0 == name).filter(|_| self.in_lib(t.module));
+        if let Some((_, text)) = own {
+            return text
+                .replace("{0}", me).replace("{1}", args.first().map_or(me, |x| x));
+        }
+        if matches!(tr, FN | FNMUT | FNONCE) {
+            let given = args.first().map_or("()", |x| x);
+            let given = if given.starts_with('(') { given.into() } else { format!("({given})") };
+            return format!("expected `{name}{given}` signature, found `{me}`");
+        }
+        let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
+        format!("the trait bound `{me}: {name}{args}` is not satisfied")
+    }
+}
+
+/// What a type is, as in "no method named `f` found for struct `S`".
+#[cold]
+pub fn kind_of(g: &G, ty: Ty) -> &'static str {
+    if ty & LOCAL != 0 {
+        return "type";
+    }
+    if is_ptr(ty) {
+        return match g.deref(ty).0 {
+            REF => "reference",
+            MUTREF => "mutable reference",
+            _ => "raw pointer",
+        };
+    }
+    if ty == t::UNIT {
+        return "unit type";
+    }
+    match g.tys[ty as usize] {
+        Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => adt_kind(&g.adts[a as usize]),
+        Tk::Param(_) => "type parameter",
+        Tk::Proj(it, _) if g.opaque(it) => "opaque type",
+        Tk::Proj(..) => "associated type",
+        Tk::Tuple(..) => "tuple",
+        Tk::Array(..) => "array",
+        Tk::Slice(_) => "slice",
+        Tk::FnPtr(..) => "fn pointer",
+        Tk::FnDef(..) => "fn item",
+        Tk::Closure(..) => "closure",
+        Tk::Dyn(..) => "trait object",
+        _ => "type",
+    }
+}
+pub fn adt_kind(a: &Adt) -> &'static str {
+    if a.is_enum() {
+        "enum"
+    } else if a.repr & crate::attr::UNION != 0 {
+        "union"
+    } else {
+        "struct"
+    }
+}
+
+/// "struct takes 1 generic argument but 2 generic arguments were supplied". `what`: generic or lifetime.
+#[cold]
+pub fn wrong_count(of: &str, what: &str, takes: u32, given: u32) -> String {
+    let many = |n: u32| if n == 1 { "" } else { "s" };
+    let were = if given == 1 { "was" } else { "were" };
+    format!("{of} takes {takes} {what} argument{} but {given} {what} argument{} {were} supplied", many(takes), many(given))
+}
+
+/// Token `q` as in "found `x`".
+#[cold]
+pub fn token(g: &G, q: u32) -> String {
+    let t = g.tok(q);
+    let text = g.tok_text(t);
+    match t & 63 {
+        k::EOF => "`<eof>`".into(),
+        k::KW if t == kw(s::UNDERSCORE) => "reserved identifier `_`".into(),
+        k::KW => format!("keyword `{text}`"),
+        _ => format!("`{text}`"),
+    }
+}

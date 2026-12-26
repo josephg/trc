@@ -1063,7 +1063,7 @@ fn check_flat_bounds(g: &'static G, fx: &mut Fx) {
         if b.tr & BIND != 0 {
             fail(at, "type mismatch resolving an associated type in a bound");
         }
-        fail(at, g.unmet(b.tr, args));
+        g.unmet(at, b.tr, args).raise();
     }
 }
 
@@ -1089,7 +1089,7 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
             let c = &g.consts[(c & !attr::OWN) as usize];
             let tr = g.galloc_fn(0).map_or(0, |x| x.0);
             if !g.holds(tr, c.ty, 0) {
-                fail(c.tok + 1, format!("the trait bound `{}` is not satisfied", g.brname(tr, c.ty)));
+                g.unmet(c.tok + 1, tr, c.ty).raise();
             }
         }
     }

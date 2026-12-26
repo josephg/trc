@@ -132,10 +132,10 @@ static SPARE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 #[cold]
 pub fn superfluous(g: &G, o: &opts::Opts, errs: &[CompileError]) -> bool {
     // An open type may also have become one that a literal has by default, which then lacks a trait.
-    if !errs
-        .iter()
-        .any(|e| ["type annotations needed", "the trait bound"].iter().any(|m| e.msg.contains(m)))
-    {
+    let open = |e: &CompileError| {
+        e.msg.contains("type annotations needed") || e.code().is_some_and(|code| code == "E0277")
+    };
+    if !errs.iter().any(open) {
         return false;
     }
     let krate = g.crates.last().unwrap();

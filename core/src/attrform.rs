@@ -151,7 +151,7 @@ pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
         }
         "alloc_error_handler" => {
             if g.feature(n) && !oom_handler(g, end) {
-                fail(end + 2, "mismatched types: a function with `#[alloc_error_handler]` must be a `fn(Layout) -> !`");
+                mismatched(end + 2, "a function with `#[alloc_error_handler]` must be a `fn(Layout) -> !`");
             }
         }
         "cfg_accessible" => {
@@ -425,7 +425,7 @@ fn start(g: &G, p: u32, f: u32) {
         .chain([&x.ret])
         .map(|t| g.tyname(*t))
         .collect();
-    if has != ["fn() -> T0", "isize", "*const *const u8", "u8", "isize"] {
+    if has != ["fn() -> \u{E000}0\u{E001}", "isize", "*const *const u8", "u8", "isize"] {
         fail(x.sig, "lang item `start` function has wrong type");
     }
     fail(p, "unsupported: a `start` lang item of a program");

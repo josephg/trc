@@ -1748,6 +1748,10 @@ impl<'g> Fx<'g> {
         }
         fail(self.p, m)
     }
+    #[cold]
+    fn mismatched(&self, label: impl Into<String>) -> ! {
+        mismatched(self.p, label)
+    }
     /// Where body `f` was being read, else its name.
     #[cold]
     fn no_ident(&self) -> ! {
@@ -3953,18 +3957,10 @@ impl<'g> Fx<'g> {
         if tr == FN || tr == FNMUT {
             self.wrong_kind(tr, self.trself(tr, a), tk);
         }
-        fail(
-            tk,
-            if a & LOCAL == 0 {
-                g.unmet(tr, a)
-            } else {
-                format!(
-                    "the trait bound `{}: {}` is not satisfied",
-                    self.tn(self.trself(tr, a)),
-                    g.name(g.traits[tr as usize].name)
-                )
-            },
-        )
+        if a & LOCAL == 0 {
+            g.unmet(tk, tr, a).raise();
+        }
+        g.unmet_error(tk, tr, &self.tn(self.trself(tr, a)), &[]).raise()
     }
     /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
     #[cold]
@@ -8195,7 +8191,7 @@ impl<'g> Fx<'g> {
         let Err(e) = guard(|| self.defaults1(gt, module, me, l)) else {
             return;
         };
-        if !e.msg.starts_with("the trait bound `!:") {
+        if e.code().is_none_or(|code| code != "E0277") {
             std::panic::resume_unwind(Box::new(e));
         }
         let (mut i, mut name) = (0, s::SELFTY);
@@ -8364,10 +8360,10 @@ impl<'g> Fx<'g> {
                 self.no_object(a, b);
             }
             self.uncover_for(a, b);
-            let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b));
+            let m = format!("expected `{}`, found `{}`", self.tn(a), self.tn(b));
             self.miscounted(self.p - 1);
             let unit = self.sh(b) == t::UNIT;
-            fail(
+            mismatched(
                 self.place_of_branch(unit).unwrap_or_else(|| {
                     if self.p == self.tail && !unit {
                         self.p
@@ -16824,7 +16820,7 @@ impl<'g> Fx<'g> {
         self.want(k::RP, "`)`");
         if !self.unify(ty, e.ty()) {
             self.uncover_for(ty, e.ty());
-            fail(start, format!("mismatched types: expected `{}`, found `{}`", self.tn(ty), self.tn(e.ty())));
+            mismatched(start, format!("expected `{}`, found `{}`", self.tn(ty), self.tn(e.ty())));
         }
         e.typed(ty)
     }
@@ -18503,8 +18499,8 @@ impl<'g> Fx<'g> {
     fn no_else(&mut self, at: u32, ty: Ty) -> ! {
         let ends = matches!(self.t() & 63, k::RC | k::RP | k::RB | k::SEMI | k::COMMA | k::DOT);
         if !ends && self.sh(ty) != t::UNIT {
-            let m = format!("mismatched types: expected `()`, found `{}`", self.tn(ty));
-            fail(crate::attr::expr_start(self.g, self.p, false), m);
+            let m = format!("expected `()`, found `{}`", self.tn(ty));
+            mismatched(crate::attr::expr_start(self.g, self.p, false), m);
         }
         fail(at, "`if` without `else` has type `()`")
     }
@@ -19034,9 +19030,9 @@ impl<'g> Fx<'g> {
         self.nostruct = ns;
         self.p = end + 1;
         if odd != NONE {
-            fail(
+            mismatched(
                 if lone == NONE { on - 1 } else { lone },
-                format!("mismatched types: expected `()`, found `{}`", self.tn(odd)),
+                format!("expected `()`, found `{}`", self.tn(odd)),
             );
         }
         self.covered(e, k0, on, valid);
@@ -20136,8 +20132,8 @@ impl<'g> Fx<'g> {
                     if self.t() != k::SEMI {
                         let ty = self.sh(e.ty());
                         if ty != t::UNIT && ty != t::NEVER {
-                            let m = format!("mismatched types: expected `()`, found `{}`", self.tn(ty));
-                            fail(self.value_at(at).unwrap_or(self.p), m);
+                            let m = format!("expected `()`, found `{}`", self.tn(ty));
+                            mismatched(self.value_at(at).unwrap_or(self.p), m);
                         }
                         continue;
                     }
@@ -20168,8 +20164,8 @@ impl<'g> Fx<'g> {
                     let e = self.primary(NONE, ND);
                     let ty = self.sh(e.ty());
                     if ty != t::UNIT && ty != t::NEVER {
-                        let m = format!("mismatched types: expected `()`, found `{}`", self.tn(ty));
-                        fail(at + 1, m);
+                        let m = format!("expected `()`, found `{}`", self.tn(ty));
+                        mismatched(at + 1, m);
                     }
                     continue;
                 }
@@ -20209,8 +20205,8 @@ impl<'g> Fx<'g> {
             if t & 63 == k::NTO && self.t() != k::SEMI && self.is_whole_block(at) {
                 let ty = self.sh(e.ty());
                 if ty != t::UNIT && ty != t::NEVER {
-                    let m = format!("mismatched types: expected `()`, found `{}`", self.tn(ty));
-                    fail(at, m);
+                    let m = format!("expected `()`, found `{}`", self.tn(ty));
+                    mismatched(at, m);
                 }
             } else {
                 self.want(k::SEMI, "`;` or `}`");

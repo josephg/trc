@@ -250,13 +250,13 @@ impl Fx<'_> {
                     if self.is_var(e.ty()) {
                         self.err("type annotations needed");
                     }
-                    let m = format!("mismatched types: `{}` cannot be taken apart like this", self.tn(e.ty()));
-                    self.err(m);
+                    let m = format!("`{}` cannot be taken apart like this", self.tn(e.ty()));
+                    self.mismatched(m);
                 }
                 let given = l.len() as u32 - rest.is_some() as u32;
                 if given > n || given != n && rest.is_none() {
-                    let m = format!("mismatched types: `{}` has {n} elements, not {given}", self.tn(e.ty()));
-                    self.err(m);
+                    let m = format!("`{}` has {n} elements, not {given}", self.tn(e.ty()));
+                    self.mismatched(m);
                 }
                 if l.is_empty() {
                     self.p = end + 1;

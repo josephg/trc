@@ -355,13 +355,7 @@ impl G {
         if *self.ready == 1 && self.hasj(args) {
             return self.intern(Tk::Proj(it, args));
         }
-        fail(
-            0,
-            format!(
-                "the trait bound `{}` is not satisfied",
-                self.brname(self.atys[it as usize].tr, self.own_split(it, args).0)
-            ),
-        )
+        self.unmet(0, self.atys[it as usize].tr, self.own_split(it, args).0).raise()
     }
     /// The arguments of the trait in those of associated type `it`, and its own if it has any (else `()`), see gat.rs.
     #[inline]

@@ -1034,7 +1034,7 @@ impl Fx<'_> {
             self.unify(x, y)
         };
         if !fits {
-            fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y)));
+            mismatched(tk, format!("expected `{}`, found `{}`", self.tn(x), self.tn(y)));
         }
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
@@ -1052,7 +1052,7 @@ impl Fx<'_> {
             self.rems.1 = true;
         }
         if !cmp && !self.unify(x, l[2]) {
-            fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x)));
+            mismatched(tk, format!("expected `{}`, found `{}`", self.tn(l[2]), self.tn(x)));
         }
         true
     }
