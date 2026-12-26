@@ -1463,7 +1463,7 @@ fn read_fields(g: &G, adt: u32) {
                 fx.no_size(ty, p);
             }
             if kind == 0 && l[first..].iter().any(|f| f.name == name) {
-                fail(p - 1, "field is already declared");
+                fail(p - 2, format!("field `{}` is already declared", g.name(name)));
             }
             let leak = g.hidden(ty, if a.is_enum() { a.vis } else { vis }).is_some();
             l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });

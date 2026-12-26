@@ -38,7 +38,10 @@ pub fn drive(o: &opts::Opts) -> i32 {
     let mut o = std::borrow::Cow::Borrowed(o);
     loop {
         let mut on = stand(&o);
-        while on.is_err() && realstd::mended(o.base.as_deref().into_iter().chain(o.externs.iter().map(|e| &*e.1))) {
+        let told = |e: &String| e.is_empty();
+        while on.as_ref().is_err_and(|e| !told(e))
+            && realstd::mended(o.base.as_deref().into_iter().chain(o.externs.iter().map(|e| &*e.1)))
+        {
             on = stand(&o);
         }
         let r = on.map(|(base, externs, procs)| {
@@ -544,6 +547,9 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             // A large program does this for a hundred crates.
             util::give_back(maps);
+            if r == Err(Stop::Failed) {
+                return Err(String::new());
+            }
             if r.is_ok() {
                 found = settled(&o.rlib, &p, &good);
                 subt("image opened");

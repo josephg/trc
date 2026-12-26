@@ -72,6 +72,7 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
             Tk::Tuple(a, n) => (a..a + n).all(|i| fits(g, fx, g.tylist[i as usize])),
             Tk::Array(e, _) => fits(g, fx, e),
             Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize] => true,
+            Tk::Struct(_) if g.lenient.on && t == g.wrong_type() => true,
             _ => fx.builtin(COPY, t) == 2,
         }
     }
@@ -85,18 +86,15 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
                 fail(a.tok - 1, "unions cannot have zero fields");
             }
             fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-            attr::each_field(g, a, false, |f| {
+            for (n, f) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().enumerate() {
                 let t = fx.nz(f.ty);
                 if !fits(g, fx, t) {
-                    fail(
-                        a.tok - 1,
-                        format!(
-                            "the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`",
-                            g.name(f.name)
-                        ),
-                    );
+                    let wrapped = "or be wrapped in `ManuallyDrop<...>` to be used in a union";
+                    let (name, _) = attr::field_at(g, a, n as u32);
+                    g.fault(CompileError::new(name, format!("field must implement `Copy` {wrapped}")));
+                    break;
                 }
-            });
+            }
             // What `derive(Clone)` makes for a union is a copy.
             if a.derive & 3 == 1 << CLONE {
                 let l = params(a.np);

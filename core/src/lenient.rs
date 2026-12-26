@@ -323,16 +323,28 @@ impl G {
     /// If `e` is one of those that say of an impl that it cannot be, no other impl of its trait is checked.
     #[cold]
     fn lose_coherence(&self, e: &CompileError) {
-        if !OF_HEADS.iter().any(|code| e.has_code(code)) {
-            return;
+        if let Some(tr) = self.never_coherent(e) {
+            self.lenient.incoherent.lock().unwrap().insert(tr);
         }
+    }
+    /// The trait of the impl that `e` is about, if it says that the impl cannot be.
+    #[cold]
+    pub fn never_coherent(&self, e: &CompileError) -> Option<u32> {
+        OF_HEADS
+            .iter()
+            .any(|code| e.has_code(code))
+            .then(|| self.trait_of_impl(e.tok))
+            .flatten()
+    }
+    /// The trait of the impl around `q`.
+    #[cold]
+    pub fn trait_of_impl(&self, q: u32) -> Option<u32> {
         let own = self.timpls.slice(0, self.timpls.len());
-        if let Some(im) = own[self.base.timpls as usize..].iter().find(|im| {
+        let around = |im: &&TImpl| {
             let (from, to) = self.declaration(im.tok);
-            (from..to).contains(&e.tok)
-        }) {
-            self.lenient.incoherent.lock().unwrap().insert(im.tr);
-        }
+            (from..to).contains(&q)
+        };
+        own[self.base.timpls as usize..].iter().find(around).map(|im| im.tr)
     }
     #[inline(always)]
     pub fn incoherent(&self, tr: u32) -> bool {
@@ -355,9 +367,22 @@ impl G {
         self.leave_out(&mut all, |e, all| e.has_code("E0119") && in_same(e, all, &orphan));
         // What an impl lacks is found out twice, the second time without what each type may leave out.
         let lacks = |e: &CompileError| e.has_code("E0046");
-        let again = |e: &CompileError, x: &CompileError| lacks(x) && x.tok == e.tok;
+        self.leave_out(&mut all, |e, all| lacks(e) && self.is_behind(e, all, &lacks));
+        // Nor is it told if the head of the impl is wrong.
+        self.leave_out(&mut all, |e, all| lacks(e) && self.has_wrong_head(e.tok, all));
+        // All `_` in the head of an item are one error.
+        let unnamed = |e: &CompileError| e.has_code("E0121");
+        self.leave_out(&mut all, |e, all| unnamed(e) && self.is_behind(e, all, &unnamed));
+        self.leave_out_bounds(&mut all);
+        // Several things to say of one place are nearly always one mistake.
         self.leave_out(&mut all, |e, all| {
-            lacks(e) && all.iter().find(|x| again(e, x)).is_some_and(|x| !std::ptr::eq(x, e))
+            let before = all.iter().take_while(|x| !std::ptr::eq(*x, e));
+            let other = |x: &CompileError| x.msg != e.msg && !(x.has_code("E0277") && e.has_code("E0277"));
+            before.into_iter().any(|x| e.tok != 0 && x.tok == e.tok && other(x))
+        });
+        // `dyn Trait` without a trait, as that is wrong.
+        self.leave_out(&mut all, |e, all| {
+            e.has_code("E0224") && all.iter().any(|x| (e.tok + 1..e.tok + 3).contains(&x.tok))
         });
         let no_self = |e: &CompileError| e.has_code("E0307");
         self.leave_out(&mut all, |e, all| e.has_code("E0038") && in_same(e, all, &no_self));
@@ -376,6 +401,42 @@ impl G {
         let endless = |e: &CompileError| e.has_code("E0275");
         self.leave_out(&mut all, |e, all| endless(e) && in_same(e, all, &|x| endless(x) && x.tok > e.tok));
         all
+    }
+    /// Is there an error like `e` in the same declaration that was found before it?
+    fn is_behind(&self, e: &CompileError, all: &[CompileError], like: &dyn Fn(&CompileError) -> bool) -> bool {
+        let (from, to) = self.declaration(e.tok);
+        let mut before = all.iter().take_while(|x| !std::ptr::eq(*x, e));
+        before.any(|x| (from..to).contains(&x.tok) && like(x))
+    }
+    /// Is something wrong in the head of the impl around `q`, so that it is not known of what it is?
+    fn has_wrong_head(&self, q: u32, all: &[CompileError]) -> bool {
+        let codes = ["E0117", "E0119", "E0210", "E0391", "E0404", "E0405", "E0412", "E0425", "E0433", "E0726"];
+        let (from, to) = self.declaration(q);
+        let body = (from + 1..to).find(|q| self.tok(*q) & 63 == k::LC).unwrap_or(to);
+        let of_head = |x: &CompileError| (from..body).contains(&x.tok) && codes.iter().any(|code| x.has_code(code));
+        all.iter().any(of_head)
+    }
+    /// Leaves out the bounds that are not met because of something else that is told, or are told already.
+    fn leave_out_bounds(&self, all: &mut Vec<CompileError>) {
+        let bound = |e: &CompileError| e.has_code("E0277");
+        self.leave_out(all, |e, all| bound(e) && self.is_behind(e, all, &|x| x.msg == e.msg));
+        let causes = ["E0072", "E0119", "E0184", "E0204", "E0275", "E0391"];
+        self.leave_out(all, |e, all| {
+            let (from, to) = self.declaration(e.tok);
+            let cause = |x: &CompileError| causes.iter().any(|code| x.has_code(code));
+            bound(e) && all.iter().any(|x| (from..to).contains(&x.tok) && cause(x))
+        });
+        // The default of an associated type does not hold for the trait, and so for no impl.
+        let own = self.timpls.slice(0, self.timpls.len());
+        for im in &own[self.base.timpls as usize..] {
+            if im.tr < self.base.traits {
+                continue;
+            }
+            let of_trait = self.declaration(self.traits[im.tr as usize].tok);
+            let of_impl = self.declaration(im.tok);
+            let within = |x: &CompileError, place: (u32, u32)| (place.0..place.1).contains(&x.tok) && bound(x);
+            self.leave_out(all, |e, all| within(e, of_impl) && all.iter().any(|x| within(x, of_trait)));
+        }
     }
     /// Takes those out of `all` for which `doubtful` holds, which gets all of them, too.
     fn leave_out(&self, all: &mut Vec<CompileError>, doubtful: impl Fn(&CompileError, &[CompileError]) -> bool) {
@@ -640,8 +701,43 @@ impl G {
         };
         (from..to).map(depth).sum::<i32>() == 0
     }
+    /// The names of the types and traits that the declaration around `q` is about, if it is one of a type or a trait or
+    /// an impl.
+    #[cold]
+    pub fn heads_of(&self, q: u32) -> Vec<u32> {
+        if q == 0 || q >= crate::X0 {
+            return vec![];
+        }
+        let declares = [s::STRUCT, s::ENUM, s::TRAIT, s::IMPL].map(kw);
+        let ends = |q: u32| matches!(self.tok(q) & 63, k::LC | k::SEMI | k::EOF | k::GAP);
+        let mut head = self.declaration(q).0 + 1;
+        while !ends(head) && !declares.contains(&self.tok(head)) {
+            // Behind `pub(crate)`, attributes and what else stands in front.
+            head += match self.tok(head) & 63 {
+                k::LP | k::LB => (self.tok(head) >> 6) + 1,
+                _ => 1,
+            };
+        }
+        if ends(head) || self.tok(head - 1) & 63 == k::COLON {
+            return vec![];
+        }
+        if self.tok(head) != kw(s::IMPL) {
+            return vec![self.tok(head + 1) >> 6];
+        }
+        let from = if self.tok(head + 1) == k::LT {
+            self.skip_angles(head + 1)
+        } else {
+            head + 1
+        };
+        let of_impl = (from..).take_while(|q| !ends(*q) && self.tok(*q) != kw(s::WHERE));
+        of_impl
+            .map(|q| self.tok(q))
+            .filter(|word| word & 63 == k::IDENT)
+            .map(|word| word >> 6)
+            .collect()
+    }
     /// The declaration around `q`, with its body.
-    fn declaration(&self, q: u32) -> (u32, u32) {
+    pub fn declaration(&self, q: u32) -> (u32, u32) {
         let ends = |word: u32| matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF | k::GAP);
         let from = (1..q).rev().find(|q| ends(self.tok(*q))).unwrap_or(0);
         let mut to = q;

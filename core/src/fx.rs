@@ -2730,8 +2730,9 @@ impl<'g> Fx<'g> {
         }
         let tr = di(cur) as u32;
         let old = self.binds.len();
-        let fns =
-            tr.wrapping_sub(FNONCE) <= FN - FNONCE || matches!(self.t() & 63, k::LP | k::LT) && self.async_fns(tr);
+        let fns = tr.wrapping_sub(FNONCE) <= FN - FNONCE
+            || matches!(self.t() & 63, k::LP | k::LT) && self.async_fns(tr)
+            || self.t() & 63 == k::LP && self.has_feat(crate::mac::UNBOXED);
         if self.marking && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) {
             self.slots_left_out(self.g.traits[tr as usize].lt);
         }
@@ -2742,6 +2743,7 @@ impl<'g> Fx<'g> {
             self.argof = cur;
             self.targ_list()
         } else if fns && self.t() & 63 == k::LP {
+            self.no_lifetimes_here(tr, start);
             let im = std::mem::replace(&mut self.impls, 0);
             let mk = self.marking;
             if mk {
@@ -2774,6 +2776,14 @@ impl<'g> Fx<'g> {
             fail(start, "unsupported: nested associated type constraints");
         }
         b
+    }
+    /// Trait `tr` is written as `Tr(A) -> B`, where its lifetimes cannot be given.
+    fn no_lifetimes_here(&self, tr: u32, tk: u32) {
+        let t = &self.g.traits[tr as usize];
+        if t.lt != 0 && !self.g.in_core(t.module) {
+            let takes = crate::wording::lifetimes(self.g, t.lt);
+            crate::wording::wrong_count(tk, "trait", "", "lifetime", (takes, takes), 0).raise();
+        }
     }
     /// Is the lifetime at the cursor written `'r#name`? The lexer does not say.
     #[cold]
@@ -22010,7 +22020,14 @@ impl<'g> Fx<'g> {
         said(&l)
     }
     #[cold]
-    pub fn no_size(&self, t: Ty, tk: u32) -> ! {
+    pub fn no_size(&self, mut t: Ty, tk: u32) -> ! {
+        // Of a struct whose last field has no size that is the culprit.
+        while t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::App(..) | Tk::Struct(_)) {
+            match self.g.tail_type(t) {
+                t::UNIT => break,
+                end => t = end,
+            }
+        }
         fail(tk, format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t)))
     }
     /// The same for a part of a type that is read: in an alias it is an error only where that is used.
@@ -22857,7 +22874,7 @@ impl<'g> Fx<'g> {
         }
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
-        let (value, unsz) = (fun.body != 0, self.rlx != 0 && self.has_feat(crate::mac::UNSZ));
+        let (value, unsz) = (fun.body != 0, self.has_feat(crate::mac::UNSZ));
         for t in sig {
             self.sized_args(*t, &l, fun.sig, value && !unsz);
         }
@@ -23303,7 +23320,7 @@ impl<'g> Fx<'g> {
             self.coerce(e, rt);
         }
         self.finish();
-        if byval {
+        if byval && !self.unsz {
             self.check_unsized(fun.body);
         } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) {
             self.check_values(fun.body);
@@ -23430,6 +23447,9 @@ impl<'g> Fx<'g> {
     fn check_values(&mut self, tk: u32) {
         let mut own = None;
         for i in 0..self.b.locals.len() {
+            if self.unsz && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == i) {
+                continue;
+            }
             let mut t = self.b.locals[i].ty;
             if t < t::PARAM0 || t == NONE || mods(t) != 0 {
                 continue;

@@ -353,7 +353,7 @@ fn self_by_value(g: &G) {
                         .slice(f.params as usize, f.nparams as usize)
                         .iter()
                         .chain([&f.ret])
-                        .any(|t| g.holds_self(*t, f.body != 0))
+                        .any(|t| g.holds_self(*t, f.body != 0 && !g.feat(mac::UNSZ)))
                 {
                     no(f.sig);
                 }

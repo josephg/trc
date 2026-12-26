@@ -362,7 +362,8 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
                 } else {
                     at()
                 };
-                fail(second, format!("duplicate definitions with name `{}`", g.name(name)));
+                let twice = format!("duplicate definitions with name `{}`", g.name(name));
+                fail(second, if of_trait != 0 { twice + ":" } else { twice });
             }
             *slot = x;
         });
@@ -666,12 +667,8 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
             } else if disp && (x & LOCAL != 0 || g.layout(x).size != 0 || g.layout(x).lg != 0) {
                 fail(
                     im.tok,
-                    format!(
-                        "the trait `DispatchFromDyn` does not allow a field like `{}`, of type `{}`, besides the \
-                        one being coerced: only one without size, alignment or type parameters",
-                        g.name(f.name),
-                        g.tyname(x)
-                    ),
+                    "the trait `DispatchFromDyn` may only be implemented for structs containing the field being \
+                    coerced, ZST fields with 1 byte alignment that don't mention type/const generics, and nothing else",
                 );
             }
         }
@@ -679,8 +676,12 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
             fail(
                 im.tok,
                 format!(
-                    "implementing `{name}` requires {} field to be coerced",
-                    if new.is_empty() { "a" } else { "only one" }
+                    "implementing `{name}` {} to be coerced",
+                    if new.is_empty() {
+                        "requires a field"
+                    } else {
+                        "does not allow multiple fields"
+                    }
                 ),
             )
         };

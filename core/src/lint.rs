@@ -2761,6 +2761,10 @@ impl Text {
                 "block return value"
             }
             k::LC | k::COMMA | k::RC if n == k::FATARROW && !has(&|t, _| matches!(t & 63, k::DOT2 | k::DOT2EQ)) => {
+                // The macro may ask for them.
+                if q >= X0 {
+                    return;
+                }
                 "pattern"
             }
             k::SEMI if n & 63 == k::RB && self.length(q) => "const expression",
@@ -2797,6 +2801,11 @@ impl Text {
                     }
                 }
                 if g.tok(o - 1) & 63 != k::IDENT || g.tok(o - 2) & 63 == k::KW {
+                    return;
+                }
+                // `Some((A | B)) =>` in a macro.
+                let behind = g.tok(close(g, o) + 1);
+                if q >= X0 && (behind == k::FATARROW || behind == k::EQ) {
                     return;
                 }
                 if g.tok(o - 2) == k::DOT {
