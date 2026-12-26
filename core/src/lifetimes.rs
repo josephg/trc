@@ -459,7 +459,7 @@ impl Fx<'_> {
             q += 1;
         }
         if x.state == 0 {
-            crate::trait_bounds(g, tr as usize);
+            crate::decls::trait_bounds(g, tr as usize);
         }
         let x = &g.traits[tr as usize];
         if r != 1 && depth < 20 {

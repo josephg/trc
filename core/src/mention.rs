@@ -353,7 +353,7 @@ impl Walk {
         let b = if f & CLOF != 0 {
             g.clo_ir(f & !CLOF, &mut self.fx)
         } else {
-            crate::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g)))
+            crate::instances::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g)))
         };
         if b.is_null() {
             return;

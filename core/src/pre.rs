@@ -921,7 +921,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
     };
     errs.extend(
         each(&l, &|f, fx| {
-            crate::dep_body(g, f, fx);
+            crate::instances::dep_body(g, f, fx);
         })
         .into_iter()
         .flatten(),
@@ -929,7 +929,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
     // And for arguments without a size. What cannot be made is left to the program, if it asks.
     each(&l, &|f, fx| {
         if g.fns[f as usize].np != 0 && fx.relaxed_of(f as usize) != 0 {
-            crate::wide_ir(g, f, false, fx);
+            crate::instances::wide_ir(g, f, false, fx);
         }
     });
     crate::subt("generic bodies");

@@ -1,0 +1,135 @@
+//! Tells errors and warnings, and what is wrong with `main`.
+use crate::{attr, glob::*, lex, mac, opts};
+use std::sync::atomic::Ordering::*;
+
+/// There is no `main`: is one declared in an `extern` block?
+#[cold]
+pub fn no_main(g: &G) -> &'static str {
+    if !g.feat(mac::NOSTD) || g.feat(mac::WITHSTD) {
+        return "undefined symbol: `main`";
+    }
+    if !g
+        .exports
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns)
+    {
+        return "`#[panic_handler]` function required, but not found";
+    }
+    if g.unwind {
+        "unwinding panics are not supported without std"
+    } else {
+        "undefined symbol: `main`"
+    }
+}
+
+#[cold]
+pub fn foreign_main(g: &G) {
+    for f in g.base.fns as usize..g.fns.len() {
+        let f = &g.fns[f];
+        if f.name == lex::s::MAIN && f.body == 0 && f.tr == 0 && f.self_ty == NONE && g.own(f.sig) {
+            fail(attr::head_of(g, f.sig - 1), "the `main` function cannot be declared in an `extern` block");
+        }
+    }
+}
+
+/// `e` is told at the last token of the first file, or its last character if it has none.
+#[cold]
+pub fn at_end_of_root(g: &G, e: &mut CompileError) {
+    let Some(first) = g.cut(g.crates.last().map_or(0, |c| c.tok)) else {
+        return;
+    };
+    let last = end_of_root(g);
+    if last > first.base && g.tok(last) & 63 != lex::k::EOF {
+        return;
+    }
+    let file = first.file;
+    if let Some(i) = g.src[file.s..file.e].iter().rposition(|c| !c.is_ascii_whitespace()) {
+        (e.tok, e.at) = (0, Some((file, file.s + i)));
+    }
+}
+
+/// What is imported as `main`, else the last token of the root file.
+#[cold]
+pub fn end_of_root(g: &G) -> u32 {
+    let named = (0..g.imports.len())
+        .map(|i| &g.imports[i])
+        .find(|i| i.module == *g.root && i.name == lex::s::MAIN);
+    if let Some(i) = named {
+        return i.tok;
+    }
+    let Some(first) = g.cut(g.crates.last().map_or(0, |c| c.tok)) else {
+        return 0;
+    };
+    let last = g
+        .files
+        .cuts
+        .iter()
+        .filter(|c| c.n != 0 && std::ptr::eq(c.file, first.file))
+        .last();
+    last.map_or(0, |c| c.base + c.n - 1)
+}
+
+pub fn report(g: &G, e: &CompileError) {
+    // Of many errors the first decides, and only once.
+    static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let syntax = *FIRST.get_or_init(|| match mac::syntax::first(g).filter(|s| goes_first(g, e, s)) {
+        Some(s) => {
+            tell(g, "error", &s);
+            true
+        }
+        None => false,
+    });
+    if !syntax {
+        tell(g, "error", e);
+    }
+}
+
+/// Is `s`, an error of syntax, told instead of `e`? Not if that is on the same line: it knows more then. Nor if the
+/// text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
+fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
+    let line = |e: &CompileError| {
+        let mut e = CompileError { tok: e.tok, msg: e.msg.clone(), at: e.at };
+        g.blame(&mut e);
+        match e.at {
+            Some((f, o)) => (f.rank.load(Relaxed), g.line(f, o).0),
+            None => (g.order(e.tok).0, g.place(e.tok).0),
+        }
+    };
+    if e.tok == 0 {
+        return e.at.is_none();
+    }
+    line(e) != line(s)
+}
+
+pub fn tell(g: &G, level: &str, e: &CompileError) {
+    let mut e = CompileError { tok: e.tok, msg: e.msg.clone(), at: e.at };
+    g.blame(&mut e);
+    // Without a place: that of the crate.
+    let tok = g.srcpos(if e.tok == 0 {
+        g.crates.last().map_or(0, |c| c.tok)
+    } else {
+        e.tok
+    });
+    let (file, (line, col)) = match e.at {
+        Some((f, o)) => (f.path, g.line(f, o)),
+        None => (g.cut(tok).map_or(&g.path[..], |c| c.file.path), g.place(tok)),
+    };
+    let msg = if tok != 0 && e.at.is_none() && g.tok(tok) == lex::odd::SUFFIX {
+        lex::SUFFIX
+    } else {
+        &e.msg
+    };
+    let call = if tok != 0
+        && g.place(tok).0 != 0
+        && e.at
+            .is_some_and(|(f, o)| !std::ptr::eq(f, g.cut(tok).map_or(f, |c| c.file)) || o != g.offset(tok))
+    {
+        let (l, c) = g.place(tok);
+        format!("\n  = in the macro call at {}:{l}:{c}", g.cut(tok).map_or(&g.path[..], |c| c.file.path))
+    } else {
+        String::new()
+    };
+    opts::tell(level, msg, &format!("\n --> {file}:{line}:{col}{call}"));
+}

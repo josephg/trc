@@ -1,6 +1,6 @@
 //! What the writers of all file formats share: which code and data get into the program, in which order, and where.
-//!
-//! The way of a program through this file, called by `main.rs` and by the writers `elf.rs`, `macho.rs`, `wasmlink.rs`:
+//!  The way of a program through this file, called by `compile.rs` and by the writers `elf.rs`, `macho.rs`,
+//! `wasmlink.rs`:
 //! 1. `order` starts at the fns of the program and finds all instances and objects that they need: an `Order`.
 //! 2. `externs`, `drop_dead_imports`, `imports`, `extern_statics`, `native_libs` say what comes from elsewhere.
 //! 3. `place` gives everything an address: a `Place`. From then on `CodeAddresses` finds that of any code.
@@ -756,7 +756,7 @@ impl Ext {
 /// Walks references breadth-first from the ordinary functions: that order is reproducible.
 ///  `missing`: instances that have no code yet and are to be compiled here: those of an image that do not fit this
 /// program, see `pre::ALL`, and fns that `uncalled::find` was wrong about. If there are any the result is of no use,
-/// and `main.rs` calls this again when they are made.
+/// and `compile.rs` calls this again when they are made.
 pub fn order<C: Gen>(
     g: &G,
     cgs: &[C],

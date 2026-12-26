@@ -3599,10 +3599,10 @@ impl G {
         // That of another crate is found when it is needed; `reveal` runs only after all bodies of this one were
         // checked.
         if f < self.base.fns {
-            crate::ask_body(self, f);
+            crate::instances::ask_body(self, f);
         }
         if x.hid == 0 {
-            crate::ask_own(self, it);
+            crate::instances::ask_own(self, it);
         }
         if self.atys[it as usize].hid == 0 {
             fail(x.tok, "cannot resolve opaque type");
@@ -6007,7 +6007,7 @@ impl G {
                 if self.opaque(it)
                     && (it < self.base.atys || {
                         if self.aliased.load(Relaxed) || crate::ceval::busy() {
-                            crate::ask_own(self, it);
+                            crate::instances::ask_own(self, it);
                         }
                         self.atys[it as usize].hid != 0
                     }) =>
