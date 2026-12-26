@@ -67,8 +67,30 @@ pub struct Remark {
     pub all_primary: bool,
     /// Of a help: ways to change the text, of which one is enough.
     pub ways: Vec<Vec<Edit>>,
+    pub applicability: Applicability,
     /// Is this said only once, however many errors it belongs to?
     pub once: bool,
+}
+/// May a tool make the change that a help proposes without asking? The words are those of rustc.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Applicability {
+    /// It is what was meant.
+    MachineApplicable,
+    MaybeIncorrect,
+    /// Something in it is to be filled in.
+    HasPlaceholders,
+    #[default]
+    Unspecified,
+}
+impl Applicability {
+    pub fn name(self) -> &'static str {
+        match self {
+            Applicability::MachineApplicable => "MachineApplicable",
+            Applicability::MaybeIncorrect => "MaybeIncorrect",
+            Applicability::HasPlaceholders => "HasPlaceholders",
+            Applicability::Unspecified => "Unspecified",
+        }
+    }
 }
 /// What begins with token `tok`, and what is said there.
 #[derive(Clone)]

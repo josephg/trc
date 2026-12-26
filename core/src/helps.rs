@@ -3,7 +3,7 @@
 //! and the tokens around its place. Only for errors, and in doubt nothing is proposed.
 use crate::around::own_fns;
 use crate::attr;
-use crate::fail::{Edit, Remark, Unmet};
+use crate::fail::{Applicability, Edit, Remark, Unmet};
 use crate::glob::*;
 use crate::lex::{k, kw, s, UNI};
 use crate::requires::bounded_name;
@@ -72,7 +72,17 @@ fn by_text(g: &G, wrong: &Wrong) -> Vec<Remark> {
 }
 
 fn help(text: String, edit: Edit) -> Remark {
-    Remark { level: "help", text, ways: vec![vec![edit]], ..Remark::default() }
+    Remark {
+        level: "help",
+        text,
+        ways: vec![vec![edit]],
+        applicability: Applicability::MachineApplicable,
+        ..Remark::default()
+    }
+}
+/// The same for what may not be meant.
+fn guess(text: String, edit: Edit) -> Remark {
+    Remark { applicability: Applicability::MaybeIncorrect, ..help(text, edit) }
 }
 
 /// `r#match`, if what follows can follow a name.
@@ -84,7 +94,7 @@ fn raw(g: &G, tok: u32) -> Option<Remark> {
     let follows =
         matches!(g.tok(tok + 1) & 63, k::EQ | k::COLON | k::COMMA | k::SEMI | k::PATH | k::LC | k::LP | k::RC | k::RP);
     let text = format!("escape `{}` to use it as an identifier", g.name(word));
-    follows.then(|| help(text, Edit::before(tok, "r#")))
+    follows.then(|| guess(text, Edit::before(tok, "r#")))
 }
 
 /// `mut` for the variable `name`, which is used at `tok`.
@@ -180,7 +190,7 @@ fn lifetimes(g: &G, tok: u32, name: &str) -> Vec<Remark> {
         };
         let of_impl_type = word == kw(s::TYPE) && crate::around::opener(g, q) > 0;
         if !of_impl_type {
-            found.push(help(format!("consider introducing lifetime `{name}` here"), edit));
+            found.push(guess(format!("consider introducing lifetime `{name}` here"), edit));
         }
         let is_nested = word == kw(s::FN) || word == kw(s::TYPE);
         let open = crate::around::opener(g, q);
@@ -230,7 +240,7 @@ pub fn derived(g: &G, unmet: &Unmet) -> Option<Remark> {
     }
     let head = attr::head_of(g, adt.tok);
     let text = format!("consider annotating `{}` with `#[derive({name})]`", unmet.name);
-    Some(help(text, Edit::before(head, format!("#[derive({name})]\n"))))
+    Some(guess(text, Edit::before(head, format!("#[derive({name})]\n"))))
 }
 
 /// How the traits of the library are written with their path that programs use most.
@@ -288,7 +298,7 @@ fn restricted(g: &G, tok: u32, unmet: &Unmet) -> Option<Remark> {
 /// `T: 'static`
 fn outliving(g: &G, tok: u32, name: &str) -> Option<Remark> {
     let (edit, _) = with_bound(g, tok, name, "'static")?;
-    Some(help("consider adding an explicit lifetime bound".into(), edit))
+    Some(guess("consider adding an explicit lifetime bound".into(), edit))
 }
 
 /// The change that gives the type parameter `name` one more bound, and whether that is its first one.
@@ -299,8 +309,13 @@ fn with_bound(g: &G, tok: u32, name: &str, bound: &str) -> Option<(Edit, bool)> 
         return Some((Edit::behind(last, format!(" + {bound}")), false));
     }
     if let Some(end) = end_of_where(g, item) {
-        let comma = if g.tok(end) == k::COMMA { "" } else { "," };
-        return Some((Edit::behind(end, format!("{comma} {name}: {bound}")), false));
+        let with = format!(", {name}: {bound}");
+        let edit = if g.tok(end) == k::COMMA {
+            Edit { from: end, to: end + 1, is_behind: false, with }
+        } else {
+            Edit::behind(end, with)
+        };
+        return Some((edit, false));
     }
     if g.tok(param + 1) == k::EQ {
         let end = end_of_head(g, item);

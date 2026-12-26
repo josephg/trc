@@ -1,7 +1,7 @@
 //! How a number of one type becomes one of another, which rustc proposes where the types of numbers differ: a literal
 //! gets another suffix, other values `.into()` or `.try_into().unwrap()`. As `suggest_cast` of rustc (MIT or
 //! Apache-2.0). Only for errors.
-use crate::fail::{Edit, Remark};
+use crate::fail::{Applicability, Edit, Remark};
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use crate::{attr, spans};
@@ -54,8 +54,15 @@ pub fn converted(g: &G, from: u32, wanted: &str, found: &str) -> Option<Remark> 
     } else {
         g.skip_expr(from)
     };
-    let help =
-        |text: String, way: Vec<Edit>| Some(Remark { level: "help", text, ways: vec![way], ..Remark::default() });
+    let help = |text: String, way: Vec<Edit>| {
+        Some(Remark {
+            level: "help",
+            text,
+            ways: vec![way],
+            applicability: Applicability::MachineApplicable,
+            ..Remark::default()
+        })
+    };
     if to == from + 1 && matches!(g.tok(from) & 63, k::INT | k::INTBIG | k::FLOAT) {
         let literal = source(g, from, to);
         if let Some(digits) = literal.strip_suffix(found.name) {

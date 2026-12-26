@@ -72,6 +72,7 @@ mod inline;
 mod insts;
 mod ir;
 mod itemattrs;
+mod json;
 mod known;
 mod labels;
 mod layout;

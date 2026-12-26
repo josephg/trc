@@ -1,7 +1,7 @@
 //! What a name that is not found could be if it were imported: `help: consider importing this struct`. Which paths are
 //! shown, in which order, and the words are those of `lookup_import_candidates` and `show_candidates` of rustc (MIT or
 //! Apache-2.0). Only for errors.
-use crate::fail::{Edit, Labelled, Remark};
+use crate::fail::{Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
@@ -68,7 +68,13 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
         .iter()
         .map(|path| vec![Edit::before(place, format!("use {path};\n{space}"))])
         .collect();
-    let mut helps = vec![Remark { level: "help", text, ways, ..Remark::default() }];
+    let mut helps = vec![Remark {
+        level: "help",
+        text,
+        ways,
+        applicability: Applicability::MaybeIncorrect,
+        ..Remark::default()
+    }];
     let mut start = tok;
     while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2) & 63, k::IDENT | k::KW) {
         start -= 2;
@@ -247,7 +253,7 @@ fn candidates(g: &G, name: u32, ns: usize, from: u32, tok: u32, fits: impl Fn(De
             }
             found.push(Candidate {
                 def,
-                path: format!("{}::{}", place.path, g.name(name)),
+                path: joined(&place.path, g.name(name)),
                 is_accessible,
                 is_hidden: place.is_hidden || !is_own && is_hidden(g, def),
                 is_stable,
@@ -259,6 +265,14 @@ fn candidates(g: &G, name: u32, ns: usize, from: u32, tok: u32, fits: impl Fn(De
         all.extend(found.into_iter().filter(|x| x.is_stable || has_all));
     }
     all
+}
+
+fn joined(path: &str, name: &str) -> String {
+    if path.is_empty() {
+        name.into()
+    } else {
+        format!("{path}::{name}")
+    }
 }
 
 /// The variant `name` of an enum.
@@ -300,6 +314,16 @@ fn is_hidden(g: &G, def: Def) -> bool {
 fn all_places(g: &G) -> &[Vec<Place>] {
     g.lenient.importable.get_or_init(|| {
         let children = children(g);
+        // Until 2018 paths begin there by themselves.
+        let has_crate = g.edition_of(attr_token(g)) >= "2018";
+        let named = |name: &str| {
+            let root = g.syms.find(name).map_or(0, |name| g.names.get(0, name).ty);
+            (dk(root) == d::MOD && root != 0).then(|| (di(root) as u32, name.to_string()))
+        };
+        if !has_crate {
+            // The `extern crate std` that is in each crate then, and what comes from there by a shorter way.
+            return vec![places(g, &children, vec![(*g.root, String::new())], named("std").into_iter().collect())];
+        }
         let mut roots = vec![(*g.root, "crate".to_string())];
         let user = g.crates.last();
         for (name, id) in user.iter().flat_map(|user| &user.externs) {
@@ -307,13 +331,8 @@ fn all_places(g: &G) -> &[Vec<Place>] {
                 roots.push((of.root, name.to_string()));
             }
         }
-        for name in ["std", "core"] {
-            let root = g.syms.find(name).map_or(0, |name| g.names.get(0, name).ty);
-            if dk(root) == d::MOD && root != 0 {
-                roots.push((di(root) as u32, name.to_string()));
-            }
-        }
-        roots.into_iter().map(|(root, path)| places(g, &children, root, path)).collect()
+        roots.extend(["std", "core"].into_iter().filter_map(named));
+        roots.into_iter().map(|root| places(g, &children, vec![root], vec![])).collect()
     })
 }
 
@@ -336,17 +355,22 @@ fn children(g: &G) -> HashMap<u32, Vec<Child>> {
     all
 }
 
-/// What can be reached from `root`, in the order in which rustc comes by.
-fn places(g: &G, children: &HashMap<u32, Vec<Child>>, root: u32, path: String) -> Vec<Place> {
-    let first = Place {
+/// The module of a crate that all others are in, and the path to it.
+type Root = (u32, String);
+
+/// What can be reached from `roots`, and last from `imported`, in the order in which rustc comes by.
+fn places(g: &G, children: &HashMap<u32, Vec<Child>>, roots: Vec<Root>, imported: Vec<Root>) -> Vec<Place> {
+    let mut seen: HashSet<Def> = roots.iter().chain(&imported).map(|root| mkdef(d::MOD, root.0)).collect();
+    let place = |(root, path): Root| Place {
         def: mkdef(d::MOD, root),
         path,
         seen_in: vec![],
         is_hidden: false,
         is_stable: true,
     };
-    let (mut open, mut imported, mut done) = (vec![first], vec![], vec![]);
-    let mut seen = HashSet::from([mkdef(d::MOD, root)]);
+    let mut open: Vec<Place> = roots.into_iter().map(place).collect();
+    let mut imported: Vec<Place> = imported.into_iter().map(place).collect();
+    let mut done = vec![];
     while let Some(place) = open.pop().or_else(|| imported.pop()) {
         let of = di(place.def) as u32;
         // Its `use` may have led to another crate.
@@ -367,7 +391,7 @@ fn places(g: &G, children: &HashMap<u32, Vec<Child>>, root: u32, path: String) -
             seen_in.extend(is_own.then_some(visible));
             let child = Place {
                 def,
-                path: format!("{}::{}", place.path, g.name(name)),
+                path: joined(&place.path, g.name(name)),
                 seen_in,
                 is_hidden: place.is_hidden || !is_own && is_hidden(g, def),
                 is_stable: is_own || place.is_stable && !stability::unstable_item(g, def, attr_token(g)),

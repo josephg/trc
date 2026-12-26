@@ -16,6 +16,7 @@
 //! Lines are counted from 1. Columns are counted from 0, as wide as the characters are shown.
 
 use crate::change::Change;
+use crate::fail::Applicability;
 
 /// A stretch of the source that a message points at, and what is said there.
 #[derive(Clone, Debug)]
@@ -27,6 +28,19 @@ pub struct Mark {
     pub label: String,
     /// Is only the line shown, without a mark?
     pub unmarked: bool,
+    /// Does it only say where a macro was called? In JSON `expansion` does that.
+    pub of_call: bool,
+    /// Where the macro was called that wrote this, for JSON.
+    pub expansion: Option<Box<Expansion>>,
+}
+
+/// The call of a macro that has a mark in its definition. Each of these places has one mark.
+#[derive(Clone, Debug)]
+pub struct Expansion {
+    pub call: Section,
+    /// `name!`
+    pub name: String,
+    pub definition: Section,
 }
 
 /// Some lines of a file, and marks in them.
@@ -35,6 +49,8 @@ pub struct Section {
     pub path: String,
     /// The number of the first one.
     pub line: usize,
+    /// Where the text begins in the file.
+    pub start: usize,
     pub text: String,
     /// Their offsets are those in `text`.
     pub marks: Vec<Mark>,
@@ -49,6 +65,7 @@ pub struct Part {
     pub sections: Vec<Section>,
     /// What is proposed: the ways, of which one is enough.
     pub changes: Vec<Change>,
+    pub applicability: Applicability,
     /// Is this said only once, however many errors it belongs to?
     pub once: bool,
 }

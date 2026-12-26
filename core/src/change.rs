@@ -28,6 +28,10 @@ pub struct Change {
     /// The number of the first one, in which the first patch begins. The last one is that where the last patch ends.
     pub line: usize,
     pub text: String,
+    /// Where the text begins in the file.
+    pub start: usize,
+    /// The patches as they were proposed, before they are made fit to be drawn.
+    pub given: Vec<Patch>,
     /// One behind the other.
     pub patches: Vec<Patch>,
     /// Is an attribute added above the first line? Then that is shown too.
@@ -196,7 +200,7 @@ impl Drawing {
 
 impl Patch {
     /// `b` for `a` instead of `ab` for `aa`, if nothing of what was there goes away.
-    fn without_common(&self, text: &str) -> Patch {
+    pub fn without_common(&self, text: &str) -> Patch {
         let old = &text[self.start..self.end];
         if self.with.is_empty() {
             return self.clone();
