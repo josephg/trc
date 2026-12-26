@@ -133,6 +133,14 @@ impl Fx<'_> {
         if g.tok(e) & 63 == k::LB && g.tok(e + (g.tok(e) >> 6) + 1).wrapping_sub(k::EQ) <= k::OREQ - k::EQ {
             return None;
         }
+        // `&*Align([1, 2])`: `deref` borrows the operand, and nobody can write to it as nothing follows.
+        if self.lent_star == self.p && !matches!(g.tok(e) & 63, k::DOT | k::LB | k::LP) {
+            let held = self.held_prim();
+            if held.is_some() {
+                self.lent_star = NONE;
+            }
+            return held;
+        }
         if matches!(g.tok(e) & 63, k::DOT | k::LB)
             && (g.tok(e) & 63 != k::DOT || matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT))
             && self.mutp != self.p
@@ -399,6 +407,11 @@ impl Fx<'_> {
                 _ => return open == 0,
             };
         }
+    }
+    /// Is the operand at `q`, of type `ty`, a constant that is there for ever when it is borrowed?
+    #[cold]
+    pub(super) fn lasting_const(&mut self, q: u32, ty: Ty) -> bool {
+        self.in_const(q) && !self.g.cells(ty) && !self.nd(ty)
     }
     /// Does rustc promote the value of a call of `f`, which has no arguments?
     #[cold]
