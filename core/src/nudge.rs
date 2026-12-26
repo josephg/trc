@@ -58,6 +58,19 @@ impl Nudge {
     pub fn need(&self) -> [u32; 2] {
         [self.fit as u32, (self.fit >> 32) as u32]
     }
+    /// The code at `at` has to be at a multiple of `align`. How many bytes have to be before it for that, if there is
+    /// no place for the whole batch where that is so.
+    pub fn align(&mut self, at: u32, align: u32) -> u32 {
+        let every = |k: u32| {
+            (0..LINE)
+                .filter(|n| (n + at - self.start + k) % align == 0)
+                .fold(0, |l, n| l | 1 << n)
+        };
+        let now = if self.fit == 0 { self.all } else { self.fit };
+        let pad = (0..align).find(|k| now & every(*k) != 0).unwrap_or(0);
+        self.fit = now & every(pad);
+        pad
+    }
     /// Leaves only the innermost loops that are not too long and call nothing, each once.
     fn innermost(&mut self, calls: &[Reloc]) {
         self.backs.sort_unstable_by_key(|b| (b.top, std::cmp::Reverse(b.end)));
