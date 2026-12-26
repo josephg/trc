@@ -4488,11 +4488,17 @@ impl<'g> Fx<'g> {
     /// Begins to note which variables get a type, for `undo_links` or `end_note`.
     fn note_links(&mut self) -> LinkNote {
         self.noting += 1;
-        LinkNote {
-            noted: self.noted.len(),
-            types: self.lt.len(),
-            copy: if self.g.watched { self.lt.to_vec() } else { vec![] },
+        LinkNote { noted: self.noted.len(), types: self.lt.len(), copy: vec![] }
+    }
+    /// The same, to undo them. With DERUST_STRICT it is seen whether that brings all back; where there are many types
+    /// only now and then, as each time costs a copy of them.
+    fn links_to_undo(&mut self) -> LinkNote {
+        let note = self.note_links();
+        let n = note.types;
+        if self.g.watched && (n < 1 << 10 || crate::util::mix(n as u64, self.p as u64) & 255 == 0) {
+            return LinkNote { copy: self.lt.to_vec(), ..note };
         }
+        note
     }
     /// Did a variable get a type that was there before `note`?
     fn end_note(&mut self, note: &LinkNote) -> bool {
@@ -6682,7 +6688,8 @@ impl<'g> Fx<'g> {
         let o = self.pending[i];
         let open = self.openness(o.args);
         if open != 0 && open == o.tried {
-            if self.g.watched {
+            // With DERUST_STRICT, of a sample that is the same in each run: a long fn skips millions.
+            if self.g.watched && crate::util::mix(open, o.tk as u64) & 255 == 0 {
                 self.check_vain(o);
             }
             return false;
@@ -6694,7 +6701,7 @@ impl<'g> Fx<'g> {
         self.pending[i].tried = self.openness(o.args);
         false
     }
-    /// With DERUST_STRICT: does `o`, which is not tried again, really tell nothing?
+    /// Does `o`, which is not tried again, really tell nothing?
     #[cold]
     #[inline(never)]
     fn check_vain(&mut self, o: Ob) {
