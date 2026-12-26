@@ -2856,10 +2856,27 @@ impl Maker<'_, '_> {
         }
         s.types.extend(types.into_iter().map(|t| (t, y, tk)));
         let mut l = vec![];
-        self.closures_in(s, ty, &mut l);
+        self.closures_seen(s, ty, &mut l);
         for c in l {
             s.edge(c.all, y, tk, why);
             s.types.extend(c.types.iter().map(|i| (*i, y, tk)));
+        }
+    }
+    /// `closures_in`, but not those that an `impl Tr + 'a` captures, as in `not_told`.
+    fn closures_seen(&mut self, s: &Lives, t: Ty, l: &mut Vec<Rc<Inner>>) {
+        if s.clos.is_empty() {
+            return;
+        }
+        if let Some(c) = s.clos.get(&t) {
+            return l.push(c.clone());
+        }
+        if let (0, Tk::Proj(it, _)) = (mods(t), self.g.tys[(t & BASE) as usize]) {
+            if self.g.is_hidden(it) && self.fx.opaque_lives(it) {
+                return;
+            }
+        }
+        for t in self.g.opened(t).parts {
+            self.closures_seen(s, t, l);
         }
     }
     pub(super) fn closures_in(&self, s: &Lives, t: Ty, l: &mut Vec<Rc<Inner>>) {

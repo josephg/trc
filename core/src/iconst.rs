@@ -436,6 +436,8 @@ impl Fx<'_> {
             return true;
         }
         let p = self.p;
+        // The operand was read before: what is expanded here once more is for this question alone.
+        let (made, early) = (self.x.next_place(), self.early.len());
         self.unsure = false;
         // `[x; 0]` has nothing in it either, whatever `x` is.
         let signs = matches!(t & 63, k::MINUS | k::BANG | k::AND | k::ANDAND);
@@ -445,6 +447,8 @@ impl Fx<'_> {
                 .is_some()
             || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
         self.p = p;
+        self.early.truncate(early);
+        self.x.forget_since(made);
         r
     }
     /// Does the value of the operand that begins at `q`, of type `ty` and without lifetimes, end with its statement
@@ -470,9 +474,12 @@ impl Fx<'_> {
     pub(super) fn lasting_recv(&mut self, q: u32) -> bool {
         let g = self.g;
         let p = self.p;
+        let (made, early) = (self.x.next_place(), self.early.len());
         self.unsure = false;
         let end = self.ahead(|s| s.prom_primary(q));
         self.p = p;
+        self.early.truncate(early);
+        self.x.forget_since(made);
         let Some(mut e) = end.filter(|_| !self.unsure) else {
             return false;
         };
