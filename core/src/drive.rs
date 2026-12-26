@@ -1,6 +1,6 @@
 //! What is compiled on what: `drive` finds the images of the crates that this one may use, makes one with all of them
 //! if there is none (`stand`), and calls `compile` as often as it takes: a crate may turn out to need more than was
-//! there at first (`AGAIN`, `MORE`).
+//! there at first (`Stop::Again`, `Stop::More`).
 use crate::{
     arm64, cg, compile,
     glob::{self, *},
@@ -25,6 +25,13 @@ pub struct Job<'a> {
     pub drops: bool,
 }
 
+impl Job<'_> {
+    /// Was this crate compiled before, so that nothing need be checked?
+    pub fn trusted(&self) -> bool {
+        self.given.is_some()
+    }
+}
+
 pub fn drive(o: &opts::Opts) -> i32 {
     let mut o = std::borrow::Cow::Borrowed(o);
     loop {
@@ -41,7 +48,7 @@ pub fn drive(o: &opts::Opts) -> i32 {
             o.to_mut().externs.retain(|e| !spare.contains(&e.0));
         }
         let r = r.and_then(|r| {
-            for n in l.into_iter().filter(|_| r == MORE) {
+            for n in l.into_iter().filter(|_| r == Err(Stop::More)) {
                 o.to_mut().externs.push((n.into(), realstd::more(n)?));
                 if let Some(b) = realstd::base_with(n) {
                     o.to_mut().base = Some(b?);
@@ -50,8 +57,8 @@ pub fn drive(o: &opts::Opts) -> i32 {
             Ok(r)
         });
         match r {
-            Ok(MORE) => {}
-            Ok(r) => return r,
+            Ok(Err(Stop::More)) => {}
+            Ok(r) => return r.is_err() as i32,
             Err(e) => {
                 if !e.is_empty() {
                     opts::error(&e, "");
@@ -62,12 +69,12 @@ pub fn drive(o: &opts::Opts) -> i32 {
     }
 }
 
-fn run(mut j: Job) -> i32 {
+fn run(mut j: Job) -> Result<(), Stop> {
     loop {
         let r = once(j.clone());
         let l = std::mem::take(&mut *load::WANTED.lock().unwrap());
         // Each go knows more, so there is an end.
-        if r != AGAIN {
+        if r != Err(Stop::Again) {
             return r;
         }
         j.drops |= DROPS.swap(false, Relaxed);
@@ -164,20 +171,25 @@ pub fn lacking() -> bool {
     !realstd::WANTED.lock().unwrap().is_empty()
 }
 
-/// What `compile` returns if bodies needed files that were not read before, or `DROPS`.
-pub const AGAIN: i32 = -1;
+/// Why `compile` has written nothing.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stop {
+    /// There are errors, and they have been told.
+    Failed,
+    /// Bodies needed files that were not read before, `load::WANTED`, or `DROPS`: the next go begins with them.
+    Again,
+    /// It needs crates of the library that are not there, `realstd::WANTED`, or is to go without some, `SPARE`.
+    More,
+}
 
-/// The same if it needs crates of the library that are not there: `realstd::WANTED`.
-pub const MORE: i32 = -2;
-
-fn once(j: Job) -> i32 {
+fn once(j: Job) -> Result<(), Stop> {
     show(false);
     let r = once1(j);
     pm::end();
     r
 }
 
-fn once1(j: Job) -> i32 {
+fn once1(j: Job) -> Result<(), Stop> {
     match j.o.target.arch {
         target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j),
         target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j),
@@ -474,7 +486,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             // A large program does this for a hundred crates.
             util::give_back(maps);
-            if r == 0 {
+            if r.is_ok() {
                 found = settled(&o.rlib, &p, &good);
                 subt("image opened");
             }

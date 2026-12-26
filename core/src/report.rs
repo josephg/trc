@@ -1,6 +1,73 @@
 //! Tells errors and warnings, and what is wrong with `main`.
-use crate::{attr, glob::*, lex, mac, opts};
+use crate::{attr, drive::Stop, fx::Fx, glob::*, lex, mac, opts};
 use std::sync::atomic::Ordering::*;
+use std::sync::{Mutex, MutexGuard};
+
+/// The errors of a crate that all threads have found so far. Each goes on after an error, with the next fn.
+#[derive(Default)]
+pub struct Errors(Mutex<Vec<CompileError>>);
+
+impl Errors {
+    pub fn none(&self) -> bool {
+        self.list().is_empty()
+    }
+    pub fn list(&self) -> MutexGuard<'_, Vec<CompileError>> {
+        self.0.lock().unwrap()
+    }
+    pub fn add(&self, g: &G, mut e: CompileError) {
+        g.blame(&mut e);
+        self.list().push(e);
+    }
+    /// The same for one that `fx` has found, whose state is not to be trusted then.
+    pub fn add_and_reset(&self, fx: &mut Fx, e: CompileError) {
+        self.add(fx.g, e);
+        fx.anew();
+    }
+    /// Adds the error of `f`, if it has one.
+    pub fn check(&self, g: &G, f: impl FnOnce()) {
+        if let Err(e) = guard(f) {
+            self.add(g, e);
+        }
+    }
+    /// What `read` makes of the body of `f`, if there is no error in it.
+    pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: u32, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
+        match guard(|| read(fx)) {
+            Ok(r) => Some(r),
+            Err(mut e) => {
+                if e.tok == 0 {
+                    e.tok = fx.lost(f);
+                }
+                self.add_and_reset(fx, e);
+                None
+            }
+        }
+    }
+    /// Tells them in the order of the source, each once, and forgets them.
+    pub fn tell(&self, g: &G) -> Result<(), Stop> {
+        let mut errs = std::mem::take(&mut *self.list());
+        errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone()));
+        errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none());
+        for e in errs.iter().take(MOST) {
+            report(g, e);
+        }
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(Stop::Failed)
+        }
+    }
+}
+
+/// So many errors are told at most.
+const MOST: usize = 200;
+
+/// Tells the error of `r`, if it is one: then the compilation ends here.
+pub fn told<T>(g: &G, r: Result<T, CompileError>) -> Result<T, Stop> {
+    r.map_err(|e| {
+        report(g, &e);
+        Stop::Failed
+    })
+}
 
 /// There is no `main`: is one declared in an `extern` block?
 #[cold]

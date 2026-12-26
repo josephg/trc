@@ -8,6 +8,7 @@ use crate::{
     image, inline, ir, lines, link, mention, opt,
     par::par,
     pre,
+    report::Errors,
     util::*,
 };
 use std::sync::atomic::{AtomicUsize, Ordering::*};
@@ -25,7 +26,7 @@ pub fn instances<C: Gen>(
     out: &VArr<link::Batch>,
     next: &AtomicUsize,
     more: bool,
-    errs: &Mutex<Vec<CompileError>>,
+    errs: &Errors,
 ) -> bool {
     let (first, next, busy) = (next, Alone(AtomicUsize::new(next.load(Relaxed))), Alone(AtomicUsize::new(0)));
     let (next, busy) = (&next.0, &busy.0);
@@ -329,8 +330,7 @@ pub fn instances<C: Gen>(
                             if e.tok == 0 {
                                 e.tok = g.ftok(ins.f);
                             }
-                            g.blame(&mut e);
-                            errs.lock().unwrap().push(e);
+                            errs.add(g, e);
                         }
                         r.finish(&c);
                         out.set(i, r);
@@ -342,7 +342,7 @@ pub fn instances<C: Gen>(
             if busy.fetch_sub(1, SeqCst) == 1 && next.load(SeqCst) >= g.insts.len() {
                 break;
             }
-            if !errs.lock().unwrap().is_empty() {
+            if !errs.none() {
                 break;
             }
             std::thread::yield_now();

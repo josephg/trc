@@ -6,6 +6,7 @@ mod asm_att;
 mod asm_x86;
 mod attr;
 mod attrform;
+mod bodies;
 mod cabi;
 mod ceval;
 mod cfg;

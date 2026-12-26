@@ -2,11 +2,11 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    /// A new one that goes on with the token space of this one, whose state is not to be trusted after an error.
-    pub fn anew(self) -> Self {
+    /// Begins anew after an error, when the state is not to be trusted. Only the token space goes on.
+    pub fn anew(&mut self) {
         let mut x = Fx::new(self.g);
-        x.x = self.x;
-        x
+        std::mem::swap(&mut x.x, &mut self.x);
+        *self = x;
     }
     // ------------------------------------------------------------ hygiene A variable bound by a token of a macro's
     // body gets a symbol of its own, one per name and context. All else in here works with symbols, and tokens from the

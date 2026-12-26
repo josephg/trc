@@ -1,29 +1,1066 @@
 //! Compiles one crate, from its text to the files that were asked for.
 use crate::{
-    attr, attrform, ceval,
+    bodies::Bodies,
     cg::{self, Gen},
     collect, crowd,
-    decls::{flat_preludes, lang_items, names_that_drop, reveal_impls, signatures},
-    drive::{lacking, named, superfluous, test_named, Job, AGAIN, DROPS, MORE},
-    dump, fx,
+    decls::{flat_preludes, lang_items, names_that_drop, signatures},
+    drive::{lacking, named, superfluous, test_named, Job, Stop, DROPS},
+    fx,
     glob::{self, *},
     image::{self, Crate},
-    inline, inside,
-    instances::{instances, own_body, seen, DUMP},
-    lex, life,
+    inside,
+    instances::instances,
+    lex,
     link::{self, FnPlace},
     lint,
     load::{self, X0},
-    mac, mention, opt, opts,
-    par::{self, par},
-    pm, pre, prelude_of, realstd,
-    report::{at_end_of_root, end_of_root, foreign_main, no_main, report, tell},
-    routines, subt, target, uncalled,
+    mac, mention, opt, opts, par, pm, pre, prelude_of, realstd,
+    report::{report, tell, told, Errors},
+    routines, subt,
     util::{self, *},
 };
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 use std::time::Instant;
+
+/// What follows from the options about how this crate is compiled.
+struct Plan {
+    /// A part of the library is made, with its code, which is for the usual options.
+    making: bool,
+    /// Symbols, types and tokens get their numbers and places in one order, by one thread.
+    in_order: bool,
+    /// So many threads make the code, and all else if not `in_order`.
+    threads: usize,
+    /// Nobody said how many threads there are to be: where there is much to do, take more.
+    free: bool,
+}
+
+impl Plan {
+    /// `len`: the size of the first file.
+    fn new(job: &Job, len: usize) -> Plan {
+        let (o, free) = (job.o, job.o.threads == 0);
+        // Nobody has a part of the library with others' options. One that is only there to join others has no code:
+        // that would be made anew each time, and of all below it.
+        let making = !job.trusted()
+            && o.lib
+            && if job.base.is_none() {
+                o.name == "core"
+            } else {
+                inside() && realstd::with_code(&o.name)
+            }
+            && !o.rlib.is_empty()
+            && o.loud
+            && o.libopt;
+        // Several threads make the code of core, alloc and std. That of the others is made in one order, so that they
+        // are the same if they are made again.
+        let threads = if making && job.base.is_some() && !matches!(&o.name[..], "alloc" | "std") {
+            1
+        } else if making && free {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+        } else if free {
+            if len < 32 << 10 {
+                1
+            } else {
+                8.min(1 + len / (32 << 10))
+            }
+        } else {
+            o.threads
+        };
+        // With several threads, numbers and places come by chance. Programs do not show it, but images do; and those
+        // that anybody may make again must fit what stands on them. For the images of the library the tables are to be
+        // small and in order, too, as every program reads them.
+        let in_order = job.trusted() || making || o.repro && o.lib;
+        Plan { making, in_order, threads, free }
+    }
+}
+
+/// How long the phases took, for `--time`.
+struct Clock {
+    start: Instant,
+    last: Instant,
+    phases: Vec<(&'static str, f64)>,
+}
+
+impl Clock {
+    fn new() -> Self {
+        let now = Instant::now();
+        Clock { start: now, last: now, phases: vec![] }
+    }
+    /// The phase `name` ends now.
+    fn mark(&mut self, name: &'static str) {
+        let now = Instant::now();
+        self.phases.push((name, (now - self.last).as_secs_f64() * 1e3));
+        self.last = now;
+    }
+    /// Milliseconds since the start.
+    fn total(&self) -> f64 {
+        self.start.elapsed().as_secs_f64() * 1e3
+    }
+    fn text(&self) -> String {
+        let l: Vec<String> = self.phases.iter().map(|(name, ms)| format!("{name} {ms:.2}")).collect();
+        l.join("  ")
+    }
+}
+
+/// Compiles `job` and writes the files that were asked for. The steps: read the text and cut it into tokens; find out
+/// what is declared (`declare`) and of what types (`signatures`); write the image if it is a library; check the bodies
+/// and make code of them (`bodies.rs`); make the instances that they ask for; link.
+///
+/// Errors of a phase are told at its end, and the next one does not begin: it relies on what this one has found right.
+pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
+    let o = job.o;
+    let mut clock = Clock::new();
+    let at = job.base.as_ref().map_or(image::Free::default(), |b| b.free());
+    let (src, len) = read(&job, at)?;
+    if len < util::MUCH {
+        util::huge_pages(false);
+    }
+    let plan = Plan::new(&job, len);
+    let mut threads = if plan.in_order { 1 } else { plan.threads };
+    par::start(plan.threads); // they can start while the tables are set up
+    clock.mark("read");
+
+    let g = globals(&job, &plan, src, len, at, threads);
+    told(g, guard(|| symbols(g, &job)))?;
+    clock.mark("setup");
+    subt("setup");
+
+    // With several threads, one enters the crate while the others lex.
+    let enter = || guard(|| enter(g, &job, &plan, at));
+    let runtime = if job.base.is_none() && inside() { RUNTIME } else { "" };
+    let more = plan.free && !plan.in_order;
+    let chunks = guard(|| load::load(g, enter, at, len, runtime, &mut threads, more)).and_then(|r| r);
+    clock.mark("lex");
+    subt("lex");
+    let r = chunks.and_then(|chunks| guard(|| declare(g, &job, chunks, threads)));
+    if r.is_err() && g.renamed() {
+        return Err(Stop::Again);
+    }
+    if r.is_err() && named(g) {
+        return Err(Stop::More);
+    }
+    told(g, r)?;
+    let size = Size {
+        tokens: g.files.cuts.iter().map(|c| c.n as usize).sum(),
+        bytes: g.files.cuts.iter().map(|c| c.e - c.s).sum(),
+    };
+    clock.mark("collect");
+
+    let r = guard(|| signatures(g, threads, o.lib));
+    all_there()?;
+    if r.as_ref().is_err_and(|e| superfluous(g, o, std::slice::from_ref(e))) {
+        return Err(Stop::More);
+    }
+    told(g, r)?;
+    lint::start(g, o.lib);
+    *g.strict.get_mut() = mention::strict(g);
+    clock.mark("sigs");
+    if plan.in_order {
+        threads = plan.threads;
+    }
+
+    let mut lib: &mut [u8] = &mut [];
+    if o.lib && (job.trusted() || !(o.rlib.is_empty() && o.rmeta.is_empty())) {
+        lib = told(g, guard(|| library::<C>(g, &job, threads)))?;
+        clock.mark("image");
+        // Upstream has checked its bodies, and what cannot be compiled is told where it is used. `PRE=1` checks them.
+        if inside() && std::env::var_os("PRE").is_none() && !o.rlib.is_empty() {
+            return image::write(&o.rlib, lib, false).map_err(|e| {
+                opts::error(&format!("cannot write `{}`: {e}", o.rlib), "");
+                Stop::Failed
+            });
+        }
+        if job.trusted() {
+            let r = image::write(&o.rlib, lib, false);
+            subt("image written");
+            return r.map_err(|_| Stop::Failed);
+        }
+    }
+
+    let errs = Errors::default();
+    let bodies = Bodies::<C>::compile(g, o, &size, threads, plan.free, &errs);
+    bodies.check_rest(o);
+    let first = AtomicUsize::new(g.base.insts as usize);
+    // Little of the program may be its own, and much be found behind it.
+    let most = if job.base.is_none() {
+        1
+    } else if plan.free {
+        8
+    } else {
+        threads
+    };
+    bodies.instances(&first, most, &size);
+    if *g.strict && !bodies.only_check && errs.none() {
+        errs.list().extend(mention::walk(g, o.lib || o.cdylib));
+    }
+    subt("instances");
+    all_there()?;
+    if lint::late(g) {
+        return Err(Stop::Again);
+    }
+    let warnings = lints(g, &errs);
+    if !errs.none() && superfluous(g, o, &errs.list()) {
+        return Err(Stop::More);
+    }
+    let r = errs.tell(g);
+    for e in &warnings {
+        tell(g, "warning", e);
+    }
+    r?;
+    if bodies.only_check {
+        clock.mark("bodies");
+        let r = outputs(g, o, lib, &[]);
+        clock.mark("write");
+        if o.time {
+            eprintln!(
+                "{} | total {:.2} ms | {} tokens, {} types | {threads} threads",
+                clock.text(),
+                clock.total(),
+                size.tokens,
+                g.tys.len()
+            );
+        }
+        return r;
+    }
+
+    let Bodies { done: batches, places, workers, .. } = bodies;
+    let batches = batches.slice(0, batches.len());
+    let mut workers = workers.into_inner().unwrap();
+    workers.sort_by_key(|c| c.0);
+    // Never dropped: what is from an image cannot be.
+    let mut cgs = std::mem::ManuallyDrop::new(workers.into_iter().map(|c| c.1).collect::<Vec<C>>());
+    cgs.splice(0..0, g.old.parts.iter().map(|p| C::old(&p.raw)));
+    clock.mark("bodies");
+    if o.routines {
+        print_routines(g, &cgs, batches, &places);
+        return Ok(());
+    }
+    let order = arrange(g, &mut cgs, batches, &places, &first, &errs)?;
+    reached_errors(g, &cgs, &order, &places)?;
+    if o.map {
+        link::show_all(g, &cgs, &order, &places, batches.len());
+    }
+    // How much there is to link shows only now: the program itself may be small, and what it uses of other crates
+    // large. Waking them takes a tenth of a millisecond or two, for which there must be tables to write (`-g`) or much
+    // code.
+    if plan.free && order.batches.len() >= if g.lines { 256 } else { 4096 } {
+        threads = threads.max(8);
+    }
+    let (p, n) = told(g, guard(|| C::link(g, &cgs, batches, &places, order, threads)))?;
+    clock.mark("link");
+    if o.map {
+        print_places(g, batches, &places);
+    }
+    // SAFETY: the file as `C::link` has written it, in memory that is never given back.
+    let program = unsafe { std::slice::from_raw_parts(p, n) };
+    outputs(g, o, lib, program)?;
+    clock.mark("write");
+    if o.time {
+        statistics(g, &clock, &size, &cgs, places.len(), n, threads);
+    }
+    Ok(())
+}
+
+/// How much the crate has to read, with all its files.
+pub struct Size {
+    pub tokens: usize,
+    pub bytes: usize,
+}
+
+impl Size {
+    /// Room for the code of one worker. It is only reserved, so it may be far too much.
+    pub fn code(&self) -> usize {
+        self.tokens * 64 + (1 << 28)
+    }
+}
+
+/// Is all there that was asked for so far? Else this go is in vain, also if it has found errors: they may be for want
+/// of that.
+fn all_there() -> Result<(), Stop> {
+    if lacking() {
+        return Err(Stop::More);
+    }
+    if DROPS.load(Relaxed) || !load::WANTED.lock().unwrap().is_empty() {
+        return Err(Stop::Again);
+    }
+    Ok(())
+}
+
+/// The text of the first file, in its place among the tables, and its length.
+fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize), Stop> {
+    let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
+    let r = match &job.given {
+        Some(l) => Ok(util::copied(l[input], at.text, room)),
+        None => match realstd::patched(input) {
+            None => util::map_file(input, at.text, room),
+            Some(t) => t.map(|t| util::copied(t, at.text, room)),
+        },
+    };
+    r.map_err(|e| {
+        opts::error(&format!("{input}: {e}"), "");
+        Stop::Failed
+    })
+}
+
+/// The tables of the crate, all of them empty. `threads`: that will read it.
+fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Free, threads: usize) -> &'static G {
+    let (o, target) = (job.o, job.o.target);
+    // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on
+    // one huge page. Behind those of the root file is room for other files, the macros of `core` and expansions.
+    let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
+    let toks = if threads > 1 {
+        reserve(own + room)
+    } else {
+        reserve_more(at.toks * 4, own, len / 2, room)
+    } as *mut u32;
+    let nsym = job.base.as_ref().map_or(0, |b| b.nsym());
+    // a token has at least a byte; macros make more than there is in the source
+    let cap = at.text + len + nsym + (1 << 24);
+    let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
+    static GS: AtomicUsize = AtomicUsize::new(1);
+    let g = G {
+        id: GS.fetch_add(1, Relaxed),
+        allocs: Default::default(),
+        pbatch: VArr::new(1 << 26),
+        firsts: Default::default(),
+        old: Phase::new(pre::Old::default()),
+        libopt: o.libopt,
+        bck: if plan.making { 0 } else { o.bck },
+        nll: o.nll,
+        ub: if plan.making { !o.bare } else { o.asserts && !o.routines },
+        opt: if plan.making {
+            opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt }
+        } else {
+            o.opt
+        },
+        short: if o.opt.has(opt::INLINE) && !o.bin.is_empty() {
+            8 * o.opt.limit
+        } else {
+            0
+        },
+        done: Default::default(),
+        nakeds: Default::default(),
+        gats: Default::default(),
+        target,
+        features: o.features.clone(),
+        pw,
+        pk,
+        src,
+        toks,
+        syms: Phase::new(lex::Syms::new(len, nsym)),
+        path: o.input.clone(),
+        files: load::Files::new(at, len),
+        vispaths: Default::default(),
+        lifes: Default::default(),
+        lifeq: Default::default(),
+        exports: Default::default(),
+        libs: Default::default(),
+        others: Phase::new(true),
+        staged: Phase::new(0),
+        has_static: Phase::new(false),
+        lasts: Default::default(),
+        bigs: Default::default(),
+        galloc: Default::default(),
+        customs: Default::default(),
+        std: Default::default(),
+        unseen: Phase::new(Unseen { name: false, alloc: NONE, std: NONE }),
+        definers: Default::default(),
+        aliased: Default::default(),
+        kdefs: Default::default(),
+        uses: Default::default(),
+        oimpls: Default::default(),
+        dumps: Default::default(),
+        forced: Default::default(),
+        reading: Default::default(),
+        weaks: Default::default(),
+        marks: Default::default(),
+        later: Default::default(),
+        bare: Default::default(),
+        owned: Default::default(),
+        ctors: Default::default(),
+        tys: VArr::new(LOCAL as usize),
+        strict: Phase::new(false),
+        said: Default::default(),
+        unsure: Default::default(),
+        cmarks: Default::default(),
+        stabs: Default::default(),
+        lintat: Default::default(),
+        docmacs: Default::default(),
+        lint: Default::default(),
+        lay: VArr::new(LOCAL as usize),
+        tylist: VArr::new(cap * 2),
+        tymap: Default::default(),
+        gp: VArr::new(LOCAL as usize),
+        appoff: VArr::new(LOCAL as usize),
+        offs: VArr::new(1 << 26),
+        shapes: VArr::new(1 << 24),
+        dynuse: Default::default(),
+        dynb: VArr::new(LOCAL as usize),
+        shapemap: Default::default(),
+        vtabs: Default::default(),
+        lxi: VArr::new(LOCAL as usize),
+        lxs: VArr::new(LOCAL as usize),
+        insts: VArr::new(1 << 26),
+        instmap: Default::default(),
+        gbodies: VArr::new(cap),
+        wclos: Default::default(),
+        wbodies: Default::default(),
+        arena: if threads > 2 {
+            VArr::new(1 << 31)
+        } else {
+            VArr::large(1 << 31)
+        },
+        clos: VArr::new(cap),
+        leaks: Default::default(),
+        wheres: Default::default(),
+        binders: Default::default(),
+        flats: Default::default(),
+        aldyns: Default::default(),
+        procmac: Phase::new(o.procmac),
+        testing: Phase::new(o.test),
+        tests: Default::default(),
+        lates: Mutex::new(vec![]),
+        seen: Default::default(),
+        fnobjs: Default::default(),
+        modules: VArr::new(cap),
+        globs: VArr::new(cap),
+        fields: VArr::new(cap),
+        adts: VArr::new(cap),
+        variants: VArr::new(cap),
+        fns: VArr::new(cap),
+        consts: VArr::new(cap),
+        aliases: VArr::new(cap),
+        imports: VArr::new(cap),
+        steps: VArr::new(cap),
+        impls: VArr::new(cap),
+        lib_impls: VArr::new(cap),
+        assoc: VArr::new(cap),
+        names: Phase::new(Names::new()),
+        patsym: VArr::new(cap),
+        odds: Default::default(),
+        selfj: Default::default(),
+        cands: VArr::new(cap),
+        inners: VArr::new(cap),
+        traits: VArr::new(cap),
+        bounds: VArr::new(cap * 4),
+        timpls: VArr::new(cap),
+        iitems: VArr::new(cap * 4),
+        tsym: VArr::new(cap),
+        titems: VArr::new(cap),
+        crowds: crowd::Crowds::new(o.crowds),
+        layout: o.layout,
+        atys: VArr::new(cap),
+        ready: Phase::new(0),
+        sigs: Phase::new(false),
+        core: Default::default(),
+        prel: Phase::new(0),
+        prelc: Phase::new([0; 4]),
+        prels: Phase::new([0; 4]),
+        intrm: Phase::new(NONE),
+        lang: Phase::new([0; LANGS.len()]),
+        dfn0: Phase::new(u32::MAX),
+        adtb: Phase::new(false),
+        wfs: false.into(),
+        kinsts: VArr::new(1 << 24),
+        kmap: Default::default(),
+        declared: Default::default(),
+        cells: Default::default(),
+        klock: Default::default(),
+        halt: false.into(),
+        cbodies: Default::default(),
+        cnums: Default::default(),
+        kbodies: VArr::new(cap),
+        sels: VArr::new(1 << 26),
+        selmap: Default::default(),
+        dr: Phase::new(false),
+        alloc: Default::default(),
+        mayd: Phase::new(job.drops),
+        noisy: Default::default(),
+        packed: Default::default(),
+        unions: Default::default(),
+        dflts: Default::default(),
+        hc: Phase::new(false),
+        stands: Phase::new(vec![]),
+        nds: VArr::new(LOCAL as usize),
+        dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)],
+        objs: VArr::new(1 << 24),
+        objlock: Default::default(),
+        strs: Default::default(),
+        main: Phase::new(u32::MAX),
+        start: Phase::new(NONE),
+        nstr0: Phase::new(0),
+        nstr1: Phase::new(0),
+        tails: VArr::new(LOCAL as usize),
+        nsym: Phase::new(0),
+        side: Phase::new(std::ptr::null_mut()),
+        sources: Phase::new(std::ptr::null_mut()),
+        told: Default::default(),
+        bodies: Default::default(),
+        ready_lines: Default::default(),
+        mac: Box::new(mac::Shared::new(load::MADE + mac::PRELUDE.len() + 128, cap)),
+        cfg: Default::default(),
+        root: Phase::new(0),
+        base: Default::default(),
+        direct: Phase::new(0),
+        loud: o.loud,
+        codeless: o.bin.is_empty() && o.rlib.is_empty() && o.ll.is_empty(),
+        symbols: o.symbols,
+        lines: o.lines || plan.making && target.unwinds(),
+        unwind: o.unwind || plan.making && target.unwinds(),
+        unwinds: o.target.unwinds(),
+        aborts: o.aborts,
+        unwind_fns: [const { std::sync::atomic::AtomicU32::new(NONE) }; 4],
+        rt: o.routines,
+        report: NONE.into(),
+        lax: Default::default(),
+        paths: Default::default(),
+        recs: Default::default(),
+        crates: Phase::new(vec![]),
+        has_externs: Phase::new(false),
+        e15: Phase::new((false, false)),
+        given: job.given.clone(),
+    };
+    Box::leak(Box::new(g))
+}
+
+/// The symbols that are there before the text is read.
+fn symbols(g: &G, job: &Job) {
+    let o = job.o;
+    g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021");
+    g.syms.get_mut().e15 = o.edition == "2015";
+    g.syms.get_mut().e24 = o.edition == "2024";
+    g.syms.get_mut().blocks = unsafe { g.toks.add(2 * lex::XMAX) } as *mut u32;
+    if g.lines {
+        g.syms.get_mut().places = (g.toks as *mut u32, util::reserve(X0 as usize * 4) as *mut u32);
+    }
+    // Before any name is seen: these have fixed numbers.
+    match &job.base {
+        Some(b) => b
+            .load_syms(g)
+            .unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
+        None => g.syms.known(),
+    }
+}
+
+/// Puts the crate behind those that it may use, `job.base`: its root module, its name and settings, and the names of
+/// the others in it.
+fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
+    let o = job.o;
+    match &job.base {
+        None => builtin(g),
+        Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
+    }
+    let foreign = pm::enter(g, &job.procs);
+    if *g.mac.procs {
+        g.note_foreign();
+    }
+    *g.base.get_mut() = first_own(g, job, at);
+    if g.objs.len() == 0 {
+        g.objs.push(Box::into_raw(Box::new(Obj {
+            unset: vec![],
+            bytes: vec![],
+            relocs: vec![],
+            align: 1,
+            cst: false,
+            own: NONE,
+            var: false,
+            val: false,
+        })));
+    }
+
+    g.old.get_mut().making = plan.making;
+    if plan.making {
+        g.old.get_mut().modules = u32::MAX;
+    }
+    // No code of an image fits if the program is made otherwise.
+    let bare = job.base.as_ref().is_some_and(|b| b.bare());
+    if g.opt.has(opt::WRAP) != bare || g.ub == bare {
+        g.old.mask.fetch_or(pre::CHECKS, Relaxed);
+    }
+    if !o.pre || !o.loud {
+        g.old.mask.fetch_or(pre::ALL, Relaxed);
+    }
+
+    let root = g.modules.push(Module::default());
+    *g.root.get_mut() = root;
+    // Core is the first crate of all.
+    if o.lib && o.name == "core" && job.base.is_none() {
+        *g.core.get_mut() = (root, u32::MAX);
+        g.names.get_mut().reserve(1);
+        g.names.set(0, lex::s::CORE, 0, mkdef(d::MOD, root));
+    }
+    if inside() && job.base.is_some() && matches!(&o.name[..], "alloc" | "std") {
+        g.names.get_mut().reserve(1);
+        g.names.set(0, g.sym_of(&o.name, false), 0, mkdef(d::MOD, root));
+    }
+    // Macros of the crate say `$crate`; that is a name above all crates.
+    let dollar = g.new_text(b"$crate");
+    g.names.get_mut().reserve(64 + job.externs.len()); // also for the macros of `core`
+    g.names.set(0, dollar, 0, mkdef(d::MOD, root));
+    if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) {
+        fail(
+            0,
+            format!(
+                "the current crate is indistinguishable from one of its dependencies: it has the same \
+                        crate-name `{}` and was compiled with the same `-C metadata` arguments, so this will result \
+                        in symbol conflicts between the two",
+                o.name
+            ),
+        );
+    }
+    if !o.lib && g.unwind {
+        if let Some(c) = g
+            .crates
+            .iter()
+            .rev()
+            .take_while(|c| c.name != "std")
+            .find(|c| c.has("panic=\"abort\""))
+        {
+            fail(
+                0,
+                format!(
+                    "the crate `{}` requires panic strategy `abort` which is incompatible with this \
+                            crate's strategy of `unwind`",
+                    c.name
+                ),
+            );
+        }
+    }
+
+    let mut cfgs = o.cfgs.clone();
+    if !job.trusted() {
+        cfgs.splice(
+            0..0,
+            g.target.cfgs(
+                o.asserts && !plan.making,
+                !g.opt.has(opt::WRAP) && !plan.making,
+                g.ub && !plan.making,
+                g.unwind,
+                &o.features,
+            ),
+        );
+    }
+    g.crates.get_mut().push(Crate {
+        id: 0,
+        name: o.name.clone(),
+        metadata: o.metadata.clone(),
+        edition: o.edition.clone(),
+        cfgs: cfgs.iter().flat_map(|c| [c, "\0"]).collect::<String>().leak(),
+        outer: o.outer,
+        remap: o.remap.clone(),
+        externs: job.externs.clone(),
+        root,
+        dollar,
+        tok: g.base.tok,
+        xtok: g.base.xtok,
+        libs: o.libs.clone(),
+        procs: job.procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(),
+        feats: 0,
+        named: "",
+        limit: 0,
+    });
+    if !plan.making {
+        let l = g
+            .crates
+            .iter()
+            .filter(|c| c.root != root && !g.in_lib(c.root) && c.has("ub_checks") != g.ub)
+            .map(|c| c.root)
+            .collect();
+        g.old.get_mut().odd = l;
+    }
+
+    name_externs(g, job, foreign);
+    *g.others.get_mut() =
+        plan.making || !g.only_std() || !g.crates.last().unwrap().externs.is_empty() || !job.procs.is_empty();
+    *g.staged.get_mut() = if g
+        .crates
+        .iter()
+        .any(|c| c.root >= g.old.modules && c.root != root && c.feats & mac::STAGED != 0)
+    {
+        root
+    } else {
+        g.old.modules
+    };
+    *g.e15.get_mut() = (o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015"));
+    if job.base.is_some() && g.core.0 != 0 {
+        prelude_of(g, &o.edition);
+    }
+    if job.base.is_some() {
+        *g.mac.log.get_mut() = vec![(g.base.tok, 0), (g.base.xtok, 0)];
+    }
+}
+
+/// Where what this crate declares begins in each table: behind what is there now.
+fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
+    let n = |l: usize| l as u32;
+    image::Base {
+        fns: n(g.fns.len()),
+        consts: n(g.consts.len()),
+        adts: n(g.adts.len()),
+        aliases: n(g.aliases.len()),
+        traits: n(g.traits.len()),
+        timpls: n(g.timpls.len()),
+        impls: n(g.lib_impls.len()),
+        tys: n(g.tys.len()),
+        atys: n(g.atys.len()),
+        bounds: n(g.bounds.len()),
+        macs: n(g.mac.list.len()),
+        objs: n(g.objs.len()).max(1),
+        insts: n(g.insts.len()),
+        clos: n(g.clos.len()),
+        kinsts: n(g.kinsts.len()),
+        tok: at.toks as u32,
+        xtok: g.mac.xnext.0.load(Relaxed) as u32,
+        dr: job.base.as_ref().is_some_and(|b| b.drops()),
+    }
+}
+
+/// Names the crates of `--extern` in the root module. `foreign`: the modules with the macros of `job.procs`.
+fn name_externs(g: &G, job: &Job, foreign: Vec<u32>) {
+    let root = *g.root;
+    for (n, id) in &g.crates.last().unwrap().externs {
+        let m = g.crates.iter().find(|c| c.id == *id).unwrap().root;
+        g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m));
+    }
+    g.names.get_mut().reserve(foreign.len());
+    for (p, m) in job.procs.iter().zip(foreign) {
+        // It takes the place of the one in `proc_macro`, which has no rules.
+        if p.name == "<quote>" {
+            let q = mac::MACSYM | g.sym_of("quote", false);
+            if let Some(c) = g.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std") {
+                let x = g.names.get(m, q).ty;
+                g.names.set(c.root, q, 0, x);
+            }
+            continue;
+        }
+        g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m));
+    }
+}
+
+/// What the compiler adds to core.
+const RUNTIME: &str = concat!(
+    include_str!("lib/intrins.rs"),
+    include_str!("lib/simd.rs"),
+    "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, \
+                        prelude::v1::*};\n",
+    include_str!("lib/pers.rs"),
+    "}\n"
+);
+
+/// Finds out what the crate declares, from its tokens: modules, items, imports and macros.
+fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>, threads: usize) {
+    let o = job.o;
+    subt("-");
+    if g.syms.macs.load(Relaxed) {
+        *g.side.get_mut() = unsafe { g.toks.add(lex::XMAX) as *mut u32 };
+        if g.lines {
+            *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32;
+        }
+        if !*g.mac.core {
+            let p = X0 as usize - mac::PTOKS;
+            let n = mac::lex_prelude(g.src.as_ptr(), load::MADE, unsafe { g.toks.add(p) as *mut u32 }, &g.syms);
+            mac::prelude(g, p as u32, n as u32);
+        }
+    }
+
+    *g.nsym.get_mut() = g.syms.count();
+    collect::collect(g, chunks, threads);
+    #[cfg(debug_assertions)]
+    g.check_places();
+    if g.core.0 == *g.root {
+        lang_items(g);
+        subt("lang items");
+    } else {
+        own_lang_items(g);
+    }
+    // Files that macros name may have added some.
+    *g.nsym.get_mut() = g.syms.count();
+    *g.files.known.get_mut() = job.assets.clone();
+    g.assets();
+    if !o.rlib.is_empty() {
+        link::check_static_libs(g);
+    }
+    if !o.lib {
+        *g.has_static.get_mut() = !link::native_libs(g, &|_| Some(String::new())).1.is_empty();
+    }
+    *g.nsym.get_mut() = g.syms.count();
+    *g.dfn0.get_mut() = g.fns.len() as u32;
+    *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
+    if !inside() && g.crates.iter().any(|c| c.name == "test" && c.metadata == "std") {
+        test_named(g);
+    }
+    subt("imports");
+}
+
+/// Outside of core, `#[lang = ".."]` needs a feature, with which a crate may be what core is for others.
+fn own_lang_items(g: &G) {
+    let traits = g.base.traits as usize..g.traits.len();
+    let traits = traits.map(|i| (i as u32, g.traits[i].lang, g.traits[i].tok));
+    let adts = g.base.adts as usize..g.adts.len();
+    let adts = adts.map(|i| (i as u32, g.adts[i].lang, g.adts[i].tok));
+    for (i, lang, tok) in traits.chain(adts).filter(|x| x.1 != 0) {
+        if !g.feat(mac::LANGI) {
+            fail(tok, "the attribute `lang` is for the library only");
+        }
+        // `lang` is the number in `LANGS` plus 1.
+        let item = &mut g.lang.get_mut()[lang as usize - 1];
+        if *item != 0 {
+            fail(tok, "found duplicate lang item");
+        }
+        *item = i;
+    }
+}
+
+/// The image of a library, for those that will use it.
+fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'static mut [u8] {
+    let files = g.files.list();
+    // Those of the attributes too: on another image they are given with the text.
+    let libs = link::own_libs(g);
+    let c = g.crates.get_mut().last_mut().unwrap();
+    c.id = crate_id(g, c, &libs, &files);
+    if g.core.0 == *g.root || g.all_of_std() {
+        names_that_drop(g);
+    }
+    if g.all_of_std() {
+        flat_preludes(g);
+    }
+    if g.old.making {
+        let errs = pre::make(g, threads, C::new(1 << 28, 1 << 20), |c, from| code_of_library(g, c, from, threads));
+        if std::env::var_os("PRE").is_some() {
+            eprintln!("{} instances, {} not made:", g.insts.len(), errs.len());
+            for e in &errs {
+                report(g, e);
+            }
+        }
+    }
+    let base = job.base.as_ref();
+    let mut lib = image::save(g, base, threads, job.trusted() || job.o.repro, job.trusted());
+    subt("image");
+    if let (true, Some(b)) = (g.all_of_std(), base) {
+        lib = image::bundle(lib, b, threads);
+    }
+    // What opaque types are is forgotten: these bodies are read again.
+    *g.reading.lock().unwrap() = Default::default();
+    g.lates.lock().unwrap().clear();
+    lib
+}
+
+/// Makes the code of all instances after `from` in `c`, and says which cannot be made.
+fn code_of_library<C: Gen>(g: &'static G, c: C, from: usize, threads: usize) -> (C, Vec<CompileError>) {
+    let (l, errs) = (Mutex::new(vec![(0, c)]), Errors::default());
+    l.lock().unwrap().extend((1..threads).map(|w| (w, C::new(1 << 28, 1 << 18))));
+    instances(g, &l, &g.pbatch, &AtomicUsize::new(from), false, &errs);
+    let mut l = l.into_inner().unwrap();
+    l.sort_unstable_by_key(|x| x.0);
+    let mut l = l.into_iter().map(|x| x.1);
+    let mut c = l.next().unwrap();
+    // All into one: an image has the code of one worker.
+    let by: Vec<[u32; 4]> = std::iter::once([0; 4]).chain(l.map(|x| c.absorb(x))).collect();
+    g.pbatch.set_len(g.insts.len());
+    for i in from..g.insts.len() {
+        let b = g.pbatch.at(i);
+        let [at, r, u, p] = by[b.worker as usize - g.old.parts.len()];
+        *b = link::Batch {
+            worker: g.old.parts.len() as u32,
+            start: b.start + at,
+            end: b.end + at,
+            first_reloc: b.first_reloc + r,
+            end_reloc: b.end_reloc + r,
+            first_frame: b.first_frame + u,
+            end_frame: b.end_frame + u,
+            first_site: b.first_site + p,
+            end_site: b.end_site + p,
+            ..*b
+        };
+    }
+    let errs = std::mem::take(&mut *errs.list());
+    (c, errs)
+}
+
+/// What the lints have found: those that are errors go to `errs`, the others come back.
+fn lints(g: &'static G, errs: &Errors) -> Vec<CompileError> {
+    if !errs.none() {
+        return vec![];
+    }
+    let (hard, warnings): (Vec<_>, Vec<_>) = lint::finish(g).into_iter().partition(|x| x.1);
+    errs.list().extend(hard.into_iter().map(|x| x.0));
+    warnings.into_iter().map(|x| x.0).collect()
+}
+
+/// Puts the code of the program in order. That may show that instances are still to be made.
+fn arrange<C: Gen>(
+    g: &'static G,
+    cgs: &mut Vec<C>,
+    batches: &[link::Batch],
+    places: &VArr<FnPlace>,
+    first: &AtomicUsize,
+    errs: &Errors,
+) -> Result<link::Order, Stop> {
+    loop {
+        let mut missing = vec![];
+        let order = told(g, guard(|| link::order(g, cgs, batches, places, g.pbatch.raw(), &mut missing)))?;
+        subt("order");
+        if missing.is_empty() {
+            return Ok(order);
+        }
+        subt("made late");
+        // Only code and objects of an image have named these instances, whose own code does not do.
+        missing.sort_unstable();
+        for i in missing {
+            if i < g.base.insts {
+                g.again(i, 0);
+            }
+        }
+        // The last worker makes them, behind what it has.
+        let l = Mutex::new(vec![(cgs.len() - 1 - g.old.parts.len(), cgs.pop().unwrap())]);
+        instances(g, &l, &g.pbatch, first, false, errs);
+        errs.tell(g)?;
+        cgs.push(l.into_inner().unwrap().pop().unwrap().1);
+    }
+}
+
+/// Errors in instances that the program only has if it reaches them.
+fn reached_errors<C: Gen>(g: &'static G, cgs: &[C], order: &link::Order, places: &VArr<FnPlace>) -> Result<(), Stop> {
+    let unsure = std::mem::take(&mut *g.unsure.lock().unwrap());
+    if unsure.is_empty() {
+        return Ok(());
+    }
+    let l: Vec<u32> = unsure.iter().map(|x| x.0).collect();
+    if let Some(i) = link::first_reached(g, cgs, order, places, &l) {
+        report(g, &unsure.iter().find(|x| x.0 == i).unwrap().1);
+        return Err(Stop::Failed);
+    }
+    if let Some(e) = mention::main(g) {
+        report(g, &e);
+        return Err(Stop::Failed);
+    }
+    Ok(())
+}
+
+/// Where the fns of the crate are in the program, for profiles.
+fn print_places(g: &G, batches: &[link::Batch], places: &VArr<FnPlace>) {
+    let mut at = 0x1_0000_0400u64;
+    for b in batches {
+        for f in b.first_fn..b.end_fn {
+            if g.fns[f as usize].body == 0 {
+                continue;
+            }
+            if let Some((_, place)) = places[f as usize].batch() {
+                println!("{:x} {}", at + (place - b.start) as u64, g.name(g.fns[f as usize].name));
+            }
+        }
+        at += (b.end - b.start) as u64;
+    }
+}
+
+/// Prints how long all took and how much there was. `fns`: those of all crates, `written`: the bytes of the program.
+fn statistics<C: Gen>(g: &G, clock: &Clock, size: &Size, cgs: &[C], fns: usize, written: usize, threads: usize) {
+    subt(&format!("{} sets of tables,", fx::MADE.load(Relaxed)));
+    let total = clock.total();
+    let lines: usize = g
+        .files
+        .cuts
+        .iter()
+        .map(|c| g.src[c.s..c.e].iter().filter(|c| **c == b'\n').count())
+        .sum();
+    let sum = |of: fn(&cg::Stats) -> usize| cgs.iter().map(|c| of(c.stats())).sum::<usize>();
+    eprintln!(
+        "{} | total {total:.2} ms | {:.2} Mlines/s, {lines} lines, {} tokens, {fns} fns, {} types | ir {} \
+        code {} B out {written} B | {threads} threads | spills {} reg {}/{}",
+        clock.text(),
+        lines as f64 / total / 1e3,
+        size.tokens,
+        g.tys.len(),
+        sum(|s| s.insts),
+        sum(|s| s.bytes),
+        sum(|s| s.spills),
+        sum(|s| s.reglocals),
+        sum(|s| s.locals),
+    );
+}
+
+/// Removes a file. While it is open its memory stays, and to give that back takes
+/// a third of the time that writing takes: a thread does it meanwhile, if the new file has `n` bytes and that is much.
+fn remove(path: &str, n: usize) {
+    let old = if cfg!(target_os = "linux") && n > 1 << 20 {
+        std::fs::File::open(path).ok()
+    } else {
+        None
+    };
+    let _ = std::fs::remove_file(path);
+    if let Some(f) = old {
+        util::aside(move || drop(f));
+    }
+}
+
+/// Writes all files that were asked for. `lib`: the image of a library, `bin`: the program.
+fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let one = |f: &str, what: &str, r: std::io::Result<()>| match r {
+        Ok(()) => {
+            opts::wrote(f, what);
+            Ok(())
+        }
+        Err(e) => {
+            opts::error(&format!("cannot write `{f}`: {e}"), "");
+            Err(Stop::Failed)
+        }
+    };
+    if !o.dep.is_empty() {
+        if let Err(e) = std::fs::write(&o.dep, load::dep_info(g, &o.about)) {
+            opts::error(&format!("error writing dependencies to `{}`: {e}", o.dep), "");
+            return Err(Stop::Failed);
+        }
+        opts::wrote(&o.dep, "dep-info");
+    }
+    if !o.dir.is_empty() && std::fs::create_dir_all(&o.dir).is_err() {
+        opts::error("failed to find or create the directory specified by `--out-dir`", "");
+        return Err(Stop::Failed);
+    }
+    // `autocfg`, with which build scripts try what the compiler can, asks for this, only to see whether it fails.
+    if !o.ll.is_empty() {
+        one(&o.ll, "llvm-ir", std::fs::write(&o.ll, "; derust does not use LLVM and has no such code.\n"))?;
+    }
+    // An image of the library has its time in it all the same: else each program would read all of it.
+    let plain = o.repro && !inside();
+    if !o.rmeta.is_empty() {
+        let r = if o.lib {
+            image::write(&o.rmeta, lib, plain)
+        } else {
+            std::fs::write(&o.rmeta, "")
+        };
+        one(&o.rmeta, "metadata", r)?;
+    }
+    if !o.rlib.is_empty() {
+        let special = image::special(&o.rlib);
+        if !special {
+            let _ = std::fs::remove_file(&o.rlib);
+        }
+        // Both files are the same.
+        let linked = !o.rmeta.is_empty() && !special && std::fs::hard_link(&o.rmeta, &o.rlib).is_ok();
+        let r = if linked {
+            Ok(())
+        } else {
+            image::write(&o.rlib, lib, plain)
+        };
+        one(&o.rlib, "link", r)?;
+    }
+    if !o.bin.is_empty() {
+        let r = if image::special(&o.bin) {
+            std::fs::write(&o.bin, bin)
+        } else {
+            remove(&o.bin, bin.len());
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o755)
+                .open(&o.bin)
+                .and_then(|mut f| util::write_all(&mut f, bin))
+        };
+        one(&o.bin, "link", r)?;
+    }
+    Ok(())
+}
 
 /// For each fn `rt_..`: its name, code, signature on wasm, and relocations, whose targets are such fns too, or the
 /// panic routine.
@@ -397,1376 +1434,4 @@ fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> 
         s(&image::hash(&g.src[f.s..f.e]).to_string());
     }
     image::hash(&b)
-}
-
-pub fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops }: Job) -> i32 {
-    let (target, input, threads, time, trusted) = (o.target, o.input.as_str(), o.threads, o.time, given.is_some());
-    let at = base.as_ref().map_or(image::Free::default(), |b| b.free());
-    let t0 = Instant::now();
-    let mut marks: Vec<(&str, f64)> = vec![];
-    let mut last = t0;
-    macro_rules! mark {
-        ($n:expr) => {{
-            let n = Instant::now();
-            marks.push(($n, (n - last).as_secs_f64() * 1e3));
-            last = n;
-        }};
-    }
-    // Read.
-    let (src, len) = match match &given {
-        None => match realstd::patched(input) {
-            None => util::map_file(input, at.text, load::MADE + mac::TEXT),
-            Some(t) => t.map(|t| util::copied(t, at.text, load::MADE + mac::TEXT)),
-        },
-        Some(l) => Ok(util::copied(l[input], at.text, load::MADE + mac::TEXT)),
-    } {
-        Ok(v) => v,
-        Err(e) => {
-            opts::error(&format!("{input}: {e}"), "");
-            return 1;
-        }
-    };
-    if len < util::MUCH {
-        util::huge_pages(false);
-    }
-    let more = threads == 0;
-    // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it,
-    // but images do; and those that anybody may make again must fit what stands on them. A part of the library: with
-    // its code, which is made for the usual options. Nobody has it with others. One that is only there to join others
-    // has none: that would be made anew each time, and of all below it.
-    let making = !trusted
-        && o.lib
-        && if base.is_none() {
-            o.name == "core"
-        } else {
-            inside() && realstd::with_code(&o.name)
-        }
-        && !o.rlib.is_empty()
-        && o.loud
-        && o.libopt;
-    // For the images of the library the tables are to be small and in order, as every program reads them.
-    let one = trusted || making || o.repro && o.lib;
-    // Several threads make the code of core, alloc and std. That of the others is made in one order, so that they are
-    // the same if they are made again.
-    let wanted = if making && base.is_some() && !matches!(&o.name[..], "alloc" | "std") {
-        1
-    } else if making && more {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
-    } else if more {
-        if len < 32 << 10 {
-            1
-        } else {
-            8.min(1 + len / (32 << 10))
-        }
-    } else {
-        threads
-    };
-    let mut threads = if one { 1 } else { wanted };
-    par::start(wanted); // they can start while the tables are set up
-    mark!("read");
-    // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on
-    // one huge page. Behind those of the root file is room for other files, the macros of `core` and expansions.
-    let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
-    let toks = if threads > 1 {
-        reserve(own + room)
-    } else {
-        reserve_more(at.toks * 4, own, len / 2, room)
-    } as *mut u32;
-    let nsym = base.as_ref().map_or(0, |b| b.nsym());
-    // a token has at least a byte; macros make more than there is in the source
-    let cap = at.text + len + nsym + (1 << 24);
-    let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
-    static GS: AtomicUsize = AtomicUsize::new(1);
-    let g = G {
-        id: GS.fetch_add(1, Relaxed),
-        allocs: Default::default(),
-        pbatch: VArr::new(1 << 26),
-        firsts: Default::default(),
-        old: Phase::new(pre::Old::default()),
-        libopt: o.libopt,
-        bck: if making { 0 } else { o.bck },
-        nll: o.nll,
-        ub: if making { !o.bare } else { o.asserts && !o.routines },
-        opt: if making {
-            opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt }
-        } else {
-            o.opt
-        },
-        short: if o.opt.has(opt::INLINE) && !o.bin.is_empty() {
-            8 * o.opt.limit
-        } else {
-            0
-        },
-        done: Default::default(),
-        nakeds: Default::default(),
-        gats: Default::default(),
-        target,
-        features: o.features.clone(),
-        pw,
-        pk,
-        src,
-        toks,
-        syms: Phase::new(lex::Syms::new(len, nsym)),
-        path: input.to_string(),
-        files: load::Files::new(at, len),
-        vispaths: Default::default(),
-        lifes: Default::default(),
-        lifeq: Default::default(),
-        exports: Default::default(),
-        libs: Default::default(),
-        others: Phase::new(true),
-        staged: Phase::new(0),
-        has_static: Phase::new(false),
-        lasts: Default::default(),
-        bigs: Default::default(),
-        galloc: Default::default(),
-        customs: Default::default(),
-        std: Default::default(),
-        unseen: Phase::new(Unseen { name: false, alloc: NONE, std: NONE }),
-        definers: Default::default(),
-        aliased: Default::default(),
-        kdefs: Default::default(),
-        uses: Default::default(),
-        oimpls: Default::default(),
-        dumps: Default::default(),
-        forced: Default::default(),
-        reading: Default::default(),
-        weaks: Default::default(),
-        marks: Default::default(),
-        later: Default::default(),
-        bare: Default::default(),
-        owned: Default::default(),
-        ctors: Default::default(),
-        tys: VArr::new(LOCAL as usize),
-        strict: Phase::new(false),
-        said: Default::default(),
-        unsure: Default::default(),
-        cmarks: Default::default(),
-        stabs: Default::default(),
-        lintat: Default::default(),
-        docmacs: Default::default(),
-        lint: Default::default(),
-        lay: VArr::new(LOCAL as usize),
-        tylist: VArr::new(cap * 2),
-        tymap: Default::default(),
-        gp: VArr::new(LOCAL as usize),
-        appoff: VArr::new(LOCAL as usize),
-        offs: VArr::new(1 << 26),
-        shapes: VArr::new(1 << 24),
-        dynuse: Default::default(),
-        dynb: VArr::new(LOCAL as usize),
-        shapemap: Default::default(),
-        vtabs: Default::default(),
-        lxi: VArr::new(LOCAL as usize),
-        lxs: VArr::new(LOCAL as usize),
-        insts: VArr::new(1 << 26),
-        instmap: Default::default(),
-        gbodies: VArr::new(cap),
-        wclos: Default::default(),
-        wbodies: Default::default(),
-        arena: if threads > 2 {
-            VArr::new(1 << 31)
-        } else {
-            VArr::large(1 << 31)
-        },
-        clos: VArr::new(cap),
-        leaks: Default::default(),
-        wheres: Default::default(),
-        binders: Default::default(),
-        flats: Default::default(),
-        aldyns: Default::default(),
-        procmac: Phase::new(o.procmac),
-        testing: Phase::new(o.test),
-        tests: Default::default(),
-        lates: Mutex::new(vec![]),
-        seen: Default::default(),
-        fnobjs: Default::default(),
-        modules: VArr::new(cap),
-        globs: VArr::new(cap),
-        fields: VArr::new(cap),
-        adts: VArr::new(cap),
-        variants: VArr::new(cap),
-        fns: VArr::new(cap),
-        consts: VArr::new(cap),
-        aliases: VArr::new(cap),
-        imports: VArr::new(cap),
-        steps: VArr::new(cap),
-        impls: VArr::new(cap),
-        lib_impls: VArr::new(cap),
-        assoc: VArr::new(cap),
-        names: Phase::new(Names::new()),
-        patsym: VArr::new(cap),
-        odds: Default::default(),
-        selfj: Default::default(),
-        cands: VArr::new(cap),
-        inners: VArr::new(cap),
-        traits: VArr::new(cap),
-        bounds: VArr::new(cap * 4),
-        timpls: VArr::new(cap),
-        iitems: VArr::new(cap * 4),
-        tsym: VArr::new(cap),
-        titems: VArr::new(cap),
-        crowds: crowd::Crowds::new(o.crowds),
-        layout: o.layout,
-        atys: VArr::new(cap),
-        ready: Phase::new(0),
-        sigs: Phase::new(false),
-        core: Default::default(),
-        prel: Phase::new(0),
-        prelc: Phase::new([0; 4]),
-        prels: Phase::new([0; 4]),
-        intrm: Phase::new(NONE),
-        lang: Phase::new([0; LANGS.len()]),
-        dfn0: Phase::new(u32::MAX),
-        adtb: Phase::new(false),
-        wfs: false.into(),
-        kinsts: VArr::new(1 << 24),
-        kmap: Default::default(),
-        declared: Default::default(),
-        cells: Default::default(),
-        klock: Default::default(),
-        halt: false.into(),
-        cbodies: Default::default(),
-        cnums: Default::default(),
-        kbodies: VArr::new(cap),
-        sels: VArr::new(1 << 26),
-        selmap: Default::default(),
-        dr: Phase::new(false),
-        alloc: Default::default(),
-        mayd: Phase::new(drops),
-        noisy: Default::default(),
-        packed: Default::default(),
-        unions: Default::default(),
-        dflts: Default::default(),
-        hc: Phase::new(false),
-        stands: Phase::new(vec![]),
-        nds: VArr::new(LOCAL as usize),
-        dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)],
-        objs: VArr::new(1 << 24),
-        objlock: Default::default(),
-        strs: Default::default(),
-        main: Phase::new(u32::MAX),
-        start: Phase::new(NONE),
-        nstr0: Phase::new(0),
-        nstr1: Phase::new(0),
-        tails: VArr::new(LOCAL as usize),
-        nsym: Phase::new(0),
-        side: Phase::new(std::ptr::null_mut()),
-        sources: Phase::new(std::ptr::null_mut()),
-        told: Default::default(),
-        bodies: Default::default(),
-        ready_lines: Default::default(),
-        mac: Box::new(mac::Shared::new(load::MADE + mac::PRELUDE.len() + 128, cap)),
-        cfg: Default::default(),
-        root: Phase::new(0),
-        base: Default::default(),
-        direct: Phase::new(0),
-        loud: o.loud,
-        codeless: o.bin.is_empty() && o.rlib.is_empty() && o.ll.is_empty(),
-        symbols: o.symbols,
-        lines: o.lines || making && target.unwinds(),
-        unwind: o.unwind || making && target.unwinds(),
-        unwinds: o.target.unwinds(),
-        aborts: o.aborts,
-        unwind_fns: [const { std::sync::atomic::AtomicU32::new(NONE) }; 4],
-        rt: o.routines,
-        report: NONE.into(),
-        lax: Default::default(),
-        paths: Default::default(),
-        recs: Default::default(),
-        crates: Phase::new(vec![]),
-        has_externs: Phase::new(false),
-        e15: Phase::new((false, false)),
-        given,
-    };
-    let g: &'static G = Box::leak(Box::new(g));
-    let r = guard(|| {
-        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021");
-        g.syms.get_mut().e15 = o.edition == "2015";
-        g.syms.get_mut().e24 = o.edition == "2024";
-        g.syms.get_mut().blocks = unsafe { toks.add(2 * lex::XMAX) };
-        if g.lines {
-            g.syms.get_mut().places = (toks, util::reserve(X0 as usize * 4) as *mut u32);
-        }
-        // Before any name is seen: these have fixed numbers.
-        match &base {
-            Some(b) => b
-                .load_syms(g)
-                .unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
-            None => g.syms.known(),
-        }
-    });
-    if let Err(e) = r {
-        report(g, &e);
-        return 1;
-    }
-    // With several threads, one does this while the others lex.
-    let rest = || {
-        guard(|| {
-            match &base {
-                None => builtin(g),
-                Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
-            }
-            let foreign = pm::enter(g, &procs);
-            if *g.mac.procs {
-                g.note_foreign();
-            }
-            let n = |l: usize| l as u32;
-            *g.base.get_mut() = image::Base {
-                fns: n(g.fns.len()),
-                consts: n(g.consts.len()),
-                adts: n(g.adts.len()),
-                aliases: n(g.aliases.len()),
-                traits: n(g.traits.len()),
-                timpls: n(g.timpls.len()),
-                impls: n(g.lib_impls.len()),
-                tys: n(g.tys.len()),
-                atys: n(g.atys.len()),
-                bounds: n(g.bounds.len()),
-                macs: n(g.mac.list.len()),
-                objs: n(g.objs.len()).max(1),
-                insts: n(g.insts.len()),
-                clos: n(g.clos.len()),
-                kinsts: n(g.kinsts.len()),
-                tok: at.toks as u32,
-                xtok: g.mac.xnext.0.load(Relaxed) as u32,
-                dr: base.as_ref().is_some_and(|b| b.drops()),
-            };
-            g.old.get_mut().making = making;
-            if making {
-                g.old.get_mut().modules = u32::MAX;
-            }
-            // No code of an image fits if the program is made otherwise.
-            let bare = base.as_ref().is_some_and(|b| b.bare());
-            if g.opt.has(opt::WRAP) != bare || g.ub == bare {
-                g.old.mask.fetch_or(pre::CHECKS, Relaxed);
-            }
-            if !o.pre || !o.loud {
-                g.old.mask.fetch_or(pre::ALL, Relaxed);
-            }
-            if g.objs.len() == 0 {
-                g.objs.push(Box::into_raw(Box::new(Obj {
-                    unset: vec![],
-                    bytes: vec![],
-                    relocs: vec![],
-                    align: 1,
-                    cst: false,
-                    own: NONE,
-                    var: false,
-                    val: false,
-                })));
-            }
-            let root = g.modules.push(Module::default());
-            *g.root.get_mut() = root;
-            // Core is the first crate of all.
-            if o.lib && o.name == "core" && base.is_none() {
-                *g.core.get_mut() = (root, u32::MAX);
-                g.names.get_mut().reserve(1);
-                g.names.set(0, lex::s::CORE, 0, mkdef(d::MOD, root));
-            }
-            if inside() && base.is_some() && matches!(&o.name[..], "alloc" | "std") {
-                g.names.get_mut().reserve(1);
-                g.names.set(0, g.sym_of(&o.name, false), 0, mkdef(d::MOD, root));
-            }
-            // Macros of the crate say `$crate`; that is a name above all crates.
-            let dollar = g.new_text(b"$crate");
-            g.names.get_mut().reserve(64 + externs.len()); // also for the macros of `core`
-            g.names.set(0, dollar, 0, mkdef(d::MOD, root));
-            if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) {
-                fail(
-                    0,
-                    format!(
-                        "the current crate is indistinguishable from one of its dependencies: it has the same \
-                        crate-name `{}` and was compiled with the same `-C metadata` arguments, so this will result \
-                        in symbol conflicts between the two",
-                        o.name
-                    ),
-                );
-            }
-            let mut cfgs = o.cfgs.clone();
-            if !o.lib && g.unwind {
-                if let Some(c) = g
-                    .crates
-                    .iter()
-                    .rev()
-                    .take_while(|c| c.name != "std")
-                    .find(|c| c.has("panic=\"abort\""))
-                {
-                    fail(
-                        0,
-                        format!(
-                            "the crate `{}` requires panic strategy `abort` which is incompatible with this \
-                            crate's strategy of `unwind`",
-                            c.name
-                        ),
-                    );
-                }
-            }
-            if !trusted {
-                cfgs.splice(
-                    0..0,
-                    target.cfgs(
-                        o.asserts && !making,
-                        !g.opt.has(opt::WRAP) && !making,
-                        g.ub && !making,
-                        g.unwind,
-                        &o.features,
-                    ),
-                );
-            }
-            g.crates.get_mut().push(Crate {
-                id: 0,
-                name: o.name.clone(),
-                metadata: o.metadata.clone(),
-                edition: o.edition.clone(),
-                cfgs: cfgs.iter().flat_map(|c| [c, "\0"]).collect::<String>().leak(),
-                outer: o.outer,
-                remap: o.remap.clone(),
-                externs,
-                root,
-                dollar,
-                tok: g.base.tok,
-                xtok: g.base.xtok,
-                libs: o.libs.clone(),
-                procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(),
-                feats: 0,
-                named: "",
-                limit: 0,
-            });
-            if !making {
-                let l = g
-                    .crates
-                    .iter()
-                    .filter(|c| c.root != root && !g.in_lib(c.root) && c.has("ub_checks") != g.ub)
-                    .map(|c| c.root)
-                    .collect();
-                g.old.get_mut().odd = l;
-            }
-            for (n, id) in &g.crates.last().unwrap().externs {
-                let m = g.crates.iter().find(|c| c.id == *id).unwrap().root;
-                g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m));
-            }
-            g.names.get_mut().reserve(foreign.len());
-            for (p, m) in procs.iter().zip(foreign) {
-                // It takes the place of the one in `proc_macro`, which has no rules.
-                if p.name == "<quote>" {
-                    let q = mac::MACSYM | g.sym_of("quote", false);
-                    if let Some(c) = g.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std") {
-                        let x = g.names.get(m, q).ty;
-                        g.names.set(c.root, q, 0, x);
-                    }
-                    continue;
-                }
-                g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m));
-            }
-            *g.others.get_mut() =
-                making || !g.only_std() || !g.crates.last().unwrap().externs.is_empty() || !procs.is_empty();
-            *g.staged.get_mut() = if g
-                .crates
-                .iter()
-                .any(|c| c.root >= g.old.modules && c.root != root && c.feats & mac::STAGED != 0)
-            {
-                root
-            } else {
-                g.old.modules
-            };
-            *g.e15.get_mut() = (o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015"));
-            if base.is_some() && g.core.0 != 0 {
-                prelude_of(g, &o.edition);
-            }
-            if base.is_some() {
-                *g.mac.log.get_mut() = vec![(g.base.tok, 0), (g.base.xtok, 0)];
-            }
-        })
-    };
-    mark!("setup");
-    subt("setup");
-    let r = guard(|| {
-        load::load(
-            g,
-            rest,
-            at,
-            len,
-            if base.is_none() && inside() {
-                concat!(
-                    include_str!("lib/intrins.rs"),
-                    include_str!("lib/simd.rs"),
-                    "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, \
-                        prelude::v1::*};\n",
-                    include_str!("lib/pers.rs"),
-                    "}\n"
-                )
-            } else {
-                ""
-            },
-            &mut threads,
-            more && !one,
-        )
-    });
-    mark!("lex");
-    subt("lex");
-    let r = r.and_then(|r| r).and_then(|chunks| {
-        guard(|| {
-            subt("-");
-            if g.syms.macs.load(Relaxed) {
-                *g.side.get_mut() = unsafe { toks.add(lex::XMAX) };
-                if g.lines {
-                    *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32;
-                }
-                if !*g.mac.core {
-                    let p = X0 as usize - mac::PTOKS;
-                    let n = mac::lex_prelude(src.as_ptr(), load::MADE, unsafe { toks.add(p) }, &g.syms);
-                    mac::prelude(g, p as u32, n as u32);
-                }
-            }
-            *g.nsym.get_mut() = g.syms.count();
-            collect::collect(g, chunks, threads);
-            #[cfg(debug_assertions)]
-            g.check_places();
-            if g.core.0 == *g.root {
-                lang_items(g);
-                subt("lang items");
-            } else if g.feat(mac::LANGI) {
-                let l = g.lang.get_mut();
-                for i in g.base.traits as usize..g.traits.len() {
-                    let t = &g.traits[i];
-                    if t.lang != 0 {
-                        if l[t.lang as usize - 1] != 0 {
-                            fail(t.tok, "found duplicate lang item");
-                        }
-                        l[t.lang as usize - 1] = i as u32;
-                    }
-                }
-                for i in g.base.adts as usize..g.adts.len() {
-                    let t = &g.adts[i];
-                    if t.lang != 0 {
-                        if l[t.lang as usize - 1] != 0 {
-                            fail(t.tok, "found duplicate lang item");
-                        }
-                        l[t.lang as usize - 1] = i as u32;
-                    }
-                }
-            } else if let Some(t) = (g.base.traits as usize..g.traits.len())
-                .map(|i| &g.traits[i])
-                .filter(|t| t.lang != 0)
-                .map(|t| t.tok)
-                .chain(
-                    (g.base.adts as usize..g.adts.len())
-                        .map(|i| &g.adts[i])
-                        .filter(|a| a.lang != 0)
-                        .map(|a| a.tok),
-                )
-                .next()
-            {
-                fail(t, "the attribute `lang` is for the library only");
-            }
-            // Files that macros name may have added some.
-            *g.nsym.get_mut() = g.syms.count();
-            *g.files.known.get_mut() = assets;
-            g.assets();
-            if !o.rlib.is_empty() {
-                link::check_static_libs(g);
-            }
-            if !o.lib {
-                *g.has_static.get_mut() = !link::native_libs(g, &|_| Some(String::new())).1.is_empty();
-            }
-            *g.nsym.get_mut() = g.syms.count();
-            *g.dfn0.get_mut() = g.fns.len() as u32;
-            *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
-            if !inside() && g.crates.iter().any(|c| c.name == "test" && c.metadata == "std") {
-                test_named(g);
-            }
-            subt("imports");
-        })
-    });
-    if r.is_err() && g.renamed() {
-        return AGAIN;
-    }
-    if r.is_err() && named(g) {
-        return MORE;
-    }
-    if let Err(e) = r {
-        report(g, &e);
-        return 1;
-    }
-    let nt: usize = g.files.cuts.iter().map(|c| c.n as usize).sum();
-    let len: usize = g.files.cuts.iter().map(|c| c.e - c.s).sum();
-    mark!("collect");
-    let again = || DROPS.load(Relaxed) || !load::WANTED.lock().unwrap().is_empty();
-    let r = guard(|| signatures(g, threads, o.lib));
-    if lacking() {
-        return MORE;
-    }
-    if again() {
-        return AGAIN;
-    }
-    if let Err(e) = r {
-        if superfluous(g, o, std::slice::from_ref(&e)) {
-            return MORE;
-        }
-        report(g, &e);
-        return 1;
-    }
-    lint::start(g, o.lib);
-    *g.strict.get_mut() = mention::strict(g);
-    mark!("sigs");
-    if one {
-        threads = wanted;
-    }
-    let mut lib: &mut [u8] = &mut [];
-    if o.lib && (trusted || !(o.rlib.is_empty() && o.rmeta.is_empty())) {
-        if let Err(e) = guard(|| {
-            let files = g.files.list();
-            // Those of the attributes too: on another image they are given with the text.
-            let libs = link::own_libs(g);
-            let c = g.crates.get_mut().last_mut().unwrap();
-            c.id = crate_id(g, c, &libs, &files);
-            if g.core.0 == *g.root || g.all_of_std() {
-                names_that_drop(g);
-            }
-            if g.all_of_std() {
-                flat_preludes(g);
-            }
-            if g.old.making {
-                let errs = pre::make(g, threads, C::new(1 << 28, 1 << 20), |c, from| {
-                    let (l, errs) = (Mutex::new(vec![(0, c)]), Mutex::new(vec![]));
-                    l.lock().unwrap().extend((1..threads).map(|w| (w, C::new(1 << 28, 1 << 18))));
-                    instances(g, &l, &g.pbatch, &AtomicUsize::new(from), false, &errs);
-                    let mut l = l.into_inner().unwrap();
-                    l.sort_unstable_by_key(|x| x.0);
-                    let mut l = l.into_iter().map(|x| x.1);
-                    let mut c = l.next().unwrap();
-                    // All into one: an image has the code of one worker.
-                    let by: Vec<[u32; 4]> = std::iter::once([0; 4]).chain(l.map(|x| c.absorb(x))).collect();
-                    g.pbatch.set_len(g.insts.len());
-                    for i in from..g.insts.len() {
-                        let b = g.pbatch.at(i);
-                        let [at, r, u, p] = by[b.worker as usize - g.old.parts.len()];
-                        *b = link::Batch {
-                            worker: g.old.parts.len() as u32,
-                            start: b.start + at,
-                            end: b.end + at,
-                            first_reloc: b.first_reloc + r,
-                            end_reloc: b.end_reloc + r,
-                            first_frame: b.first_frame + u,
-                            end_frame: b.end_frame + u,
-                            first_site: b.first_site + p,
-                            end_site: b.end_site + p,
-                            ..*b
-                        };
-                    }
-                    (c, errs.into_inner().unwrap())
-                });
-                if std::env::var_os("PRE").is_some() {
-                    eprintln!("{} instances, {} not made:", g.insts.len(), errs.len());
-                    for e in &errs {
-                        report(g, e);
-                    }
-                }
-            }
-            lib = image::save(g, base.as_ref(), threads, trusted || o.repro, trusted);
-            subt("image");
-            if let (true, Some(b)) = (g.all_of_std(), &base) {
-                lib = image::bundle(lib, b, threads);
-            }
-            // What opaque types are is forgotten: these bodies are read again.
-            *g.reading.lock().unwrap() = Default::default();
-            g.lates.lock().unwrap().clear();
-        }) {
-            report(g, &e);
-            return 1;
-        }
-        mark!("image");
-        // Upstream has checked its bodies, and what cannot be compiled is told where it is used. `PRE=1` checks them.
-        if inside() && std::env::var_os("PRE").is_none() && !o.rlib.is_empty() {
-            return match image::write(&o.rlib, lib, false) {
-                Ok(()) => 0,
-                Err(e) => {
-                    opts::error(&format!("cannot write `{}`: {e}", o.rlib), "");
-                    1
-                }
-            };
-        }
-        if trusted {
-            let r = image::write(&o.rlib, lib, false).is_err();
-            subt("image written");
-            return r as i32;
-        }
-    }
-    // Without a program to write, bodies are only checked.
-    let check = o.bin.is_empty();
-    // Bodies: parse, check, lower and generate code, one function at a time, batches in parallel.
-    let nf = g.fns.len().min(*g.dfn0 as usize);
-    let mut batches: Vec<link::Batch> = vec![];
-    {
-        let f = g.base.fns as usize;
-        let (mut f0, mut cost) = (f, 0);
-        for f in f..nf {
-            let b = g.fns[f].body;
-            if b != 0 {
-                cost += 40 + (g.tok(b) >> 6);
-            }
-            if cost > 6000 || f + 1 == nf || b != 0 && g.layout.is_some() {
-                batches.push(link::Batch { first_fn: f0 as u32, end_fn: f as u32 + 1, ..Default::default() });
-                f0 = f + 1;
-                cost = 0;
-            }
-        }
-    }
-    let fnpos: VArr<FnPlace> = VArr::new(nf + 1);
-    fnpos.set_len(nf);
-    let done: VArr<link::Batch> = VArr::new(batches.len() + 1);
-    done.set_len(batches.len());
-    let next = AtomicUsize::new(0);
-    let (cut, next_cut) = (g.cut_items(), AtomicUsize::new(0));
-    let formed = fx::formed::Items::new();
-    let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
-    // What `type A = impl Tr` is must be known before a type with it in a field is used.
-    let defs: Vec<u32> = if g.aliased.load(Relaxed) {
-        (g.base.fns..g.fns.len() as u32)
-            .filter(|f| fx::opaque::defines(g, *f))
-            .collect()
-    } else {
-        vec![]
-    };
-    if g.aliased.load(Relaxed) {
-        let mut fx = fx::Fx::new(g);
-        for &f in &defs {
-            if let Err(mut e) = own_body(g, f, &mut fx) {
-                g.blame(&mut e);
-                errs.lock().unwrap().push(e);
-                fx = fx.anew();
-            } else if g.fns[f as usize].np == 0 {
-                fnpos.set(f as usize, FnPlace::instance(g.instance(f, g.intern_tuple(&[]), 0)));
-            }
-        }
-        if errs.lock().unwrap().is_empty() {
-            if let Err(mut e) = guard(|| {
-                g.undefined();
-                fx::opaque::check(g, &mut fx);
-                reveal_impls(g);
-            }) {
-                g.blame(&mut e);
-                errs.lock().unwrap().push(e);
-            }
-        }
-        for t in g.later.lock().unwrap().iter().filter(|t| g.adt(**t).is_some_and(|a| a.np == 0)) {
-            if let Err(mut e) = guard(|| g.layout(*t)) {
-                g.blame(&mut e);
-                errs.lock().unwrap().push(e);
-            }
-        }
-    }
-    if !g.dumps.lock().unwrap().is_empty() && errs.lock().unwrap().is_empty() {
-        errs.lock().unwrap().extend(dump::layouts(g).into_iter().map(|mut e| {
-            g.blame(&mut e);
-            e
-        }));
-    }
-    let cgs: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
-    let (next1, ready) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let seen = seen(g);
-    g.seen.store(seen, Relaxed);
-    let idle = if check || o.routines {
-        vec![]
-    } else {
-        uncalled::find(g, nf as u32)
-    };
-    let idle = |f: u32| idle.get((f - g.base.fns) as usize).is_some_and(|x| *x);
-    subt("fns that nobody calls");
-    // Threads that have nothing to do while a single batch is compiled.
-    let spare = if batches.len() != 1 {
-        0
-    } else if more {
-        8
-    } else {
-        threads
-    };
-    par(threads.min(batches.len()), |w| {
-        let mut fx = fx::Fx::new(g);
-        let mut inl = (g.opt.has(opt::INLINE) && !check).then(|| inline::Inl::new(g));
-        let mut c = C::new(nt * 64 + (1 << 28), len / 5 / threads);
-        // What may be taken in is read before the others.
-        if g.short != 0 {
-            loop {
-                let i = next1.fetch_add(1, Relaxed);
-                if i >= batches.len() {
-                    break;
-                }
-                for f in batches[i].first_fn..batches[i].end_fn {
-                    let x = &g.fns[f as usize];
-                    if x.body == 0 || x.np == 0 && !g.is_short(f) || x.opaques != 0 {
-                        continue;
-                    }
-                    match guard(|| {
-                        fx.func(f as usize);
-                        fx.publish();
-                    }) {
-                        Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)),
-                        Err(mut e) => {
-                            if e.tok == 0 {
-                                e.tok = fx.lost(f);
-                            }
-                            g.blame(&mut e);
-                            errs.lock().unwrap().push(e);
-                            fx = fx.anew();
-                        }
-                    }
-                    // Whoever refers to it names the instance itself, see `G::dep_fn`: nobody asks for this number.
-                    fnpos.set(f as usize, FnPlace::instance(0));
-                }
-                ready.fetch_add(1, Release);
-            }
-            while ready.load(Acquire) < batches.len() {
-                std::thread::yield_now();
-            }
-            if !errs.lock().unwrap().is_empty() {
-                inl = None;
-            }
-        }
-        loop {
-            let i = next.fetch_add(1, Relaxed);
-            if i >= batches.len() {
-                break;
-            }
-            let mut b = batches[i];
-            c.begin();
-            b.worker = (w + g.old.parts.len()) as u32;
-            b.begin(&c);
-            for f in b.first_fn..b.end_fn {
-                if g.fns[f as usize].body == 0 || defs.contains(&f) {
-                    continue;
-                }
-                if check {
-                    if let Err(mut e) = guard(|| {
-                        fx.func(f as usize);
-                        fx.publish();
-                    }) {
-                        if e.tok == 0 {
-                            e.tok = fx.lost(f);
-                        }
-                        g.blame(&mut e);
-                        errs.lock().unwrap().push(e);
-                        fx = fx.anew();
-                    }
-                    continue;
-                }
-                if g.short != 0 && g.fns[f as usize].np != 0 && g.fns[f as usize].opaques == 0 || g.is_short(f) {
-                    continue;
-                }
-                if g.fns[f as usize].opaques != 0 {
-                    match own_body(g, f, &mut fx) {
-                        Ok(()) => {
-                            if g.fns[f as usize].np == 0 {
-                                let place = if idle(f) {
-                                    FnPlace::UNMADE
-                                } else {
-                                    FnPlace::instance(g.instance(f, g.intern_tuple(&[]), 0))
-                                };
-                                fnpos.set(f as usize, place);
-                            }
-                        }
-                        Err(mut e) => {
-                            g.blame(&mut e);
-                            errs.lock().unwrap().push(e);
-                            fx = fx.anew();
-                        }
-                    }
-                    continue;
-                }
-                if g.fns[f as usize].np != 0 || idle(f) {
-                    // Generic: check once, keep the IR; instances are generated later. So too one that nobody calls.
-                    if g.fns[f as usize].np == 0 {
-                        fnpos.set(f as usize, FnPlace::UNMADE);
-                    }
-                    match guard(|| {
-                        fx.func(f as usize);
-                        fx.publish();
-                        if g.fns[f as usize].np == 0 {
-                            mention::values(g, &fx.b.ir());
-                        }
-                    }) {
-                        Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)),
-                        Err(mut e) => {
-                            if e.tok == 0 {
-                                e.tok = fx.lost(f);
-                            }
-                            g.blame(&mut e);
-                            errs.lock().unwrap().push(e);
-                            fx = fx.anew();
-                        }
-                    }
-                    continue;
-                }
-                let r = guard(|| {
-                    fx.func(f as usize);
-                    // With opaque types it is compiled after all bodies are checked, as an instance.
-                    if fx.opqs {
-                        fx.publish();
-                        g.gbodies.set(f as usize, fx.b.keep(g));
-                        g.lates.lock().unwrap().push(f);
-                        return FnPlace::instance(g.instance(f, g.intern_tuple(&[]), 0));
-                    }
-                    if fx.b.deadb {
-                        mention::note(g, &fx.b.ir());
-                    }
-                    fx.p = 0;
-                    if *DUMP {
-                        fx.b.ir().dump(g, g.name(g.fns[f as usize].name));
-                    }
-                    c.depth(0);
-                    if let Some(x) = inl.as_ref().filter(|_| spare > 1 && fx.b.gcalls.len() >= 32) {
-                        let l = glob::showing(seen, || x.wishes(&fx.b.ir()));
-                        if l.len() >= 32 {
-                            let next = AtomicUsize::new(0);
-                            par(spare.min(l.len() / 8), |_| {
-                                let mut x = inline::Inl::new(g);
-                                loop {
-                                    let i = next.fetch_add(1, Relaxed);
-                                    if i >= l.len() {
-                                        break;
-                                    }
-                                    let _ = guard(|| glob::showing(seen, || x.ahead_of(l[i].0, l[i].1)));
-                                }
-                            });
-                        }
-                    }
-                    let better = match guard(|| {
-                        inl.as_mut().and_then(|x| glob::showing(seen, || x.top(f as u32, &fx.b.ir())))
-                    }) {
-                        // What it calls has a constant without a value: that is for the instance to say.
-                        Err(_) if ceval::ran() && *g.main != u32::MAX && !g.old.making => {
-                            inl = None;
-                            None
-                        }
-                        r => r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))),
-                    };
-                    if *DUMP {
-                        if let Some(k) = &better {
-                            k.dump(g, "better");
-                        }
-                    }
-                    FnPlace::in_batch(i as u32, c.func(g, &better.unwrap_or(fx.b.ir()), f == *g.main).0)
-                });
-                match r {
-                    Ok(q) => fnpos.set(f as usize, q),
-                    Err(mut e) => {
-                        if e.tok == 0 {
-                            e.tok = fx.lost(f);
-                        }
-                        g.blame(&mut e);
-                        errs.lock().unwrap().push(e);
-                        fx = fx.anew();
-                    }
-                }
-            }
-            b.finish(&c);
-            done.set(i, b);
-        }
-        while let Some(x) = cut.get(next_cut.fetch_add(1, Relaxed)) {
-            if let Err(mut e) = guard(|| g.check_cut(*x)) {
-                g.blame(&mut e);
-                errs.lock().unwrap().push(e);
-            }
-        }
-        if g.bck != 0 && errs.lock().unwrap().is_empty() {
-            formed.check(g, &mut fx);
-        }
-        cgs.lock().unwrap().push((w, c));
-    });
-    subt("batches");
-    // What a C library may ask for of other crates.
-    if !check && errs.lock().unwrap().is_empty() {
-        if let Err(e) = guard(|| {
-            link::sections(g).iter().for_each(|x| {
-                for c in &x.members {
-                    ceval::need(g, *c as usize);
-                }
-            })
-        }) {
-            errs.lock().unwrap().push(e);
-        }
-    }
-    if *g.has_static && !check && errs.lock().unwrap().is_empty() {
-        if let Err(e) = guard(|| {
-            for f in g.far_exports() {
-                if f & attr::OWN != 0 {
-                    ceval::need(g, (f & !attr::OWN) as usize);
-                } else {
-                    fnpos.set(f as usize, FnPlace::instance(g.instance(f, t::UNIT, 0)));
-                    g.lates.lock().unwrap().push(f);
-                }
-            }
-        }) {
-            errs.lock().unwrap().push(e);
-        }
-    }
-    if let Err(mut e) = guard(|| {
-        attrform::doc_macros(g);
-        attrform::forbids(g)
-    }) {
-        g.blame(&mut e);
-        errs.lock().unwrap().push(e);
-    }
-    if let Err(mut e) = guard(|| life::bodies(g)) {
-        g.blame(&mut e);
-        errs.lock().unwrap().push(e);
-    }
-    if g.bck != 0 && errs.lock().unwrap().is_empty() {
-        errs.lock().unwrap().extend(formed.errors().into_iter().map(|mut e| {
-            g.blame(&mut e);
-            e
-        }));
-    }
-    {
-        let mut errs = errs.lock().unwrap();
-        if errs.is_empty() {
-            errs.append(&mut g.lasts.lock().unwrap());
-        }
-    }
-    // Last, so that a file that has other errors tells them.
-    if *g.main == u32::MAX
-        && !o.lib
-        && !o.cdylib
-        && !(g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32)
-        && errs.lock().unwrap().is_empty()
-    {
-        let _ = guard(|| {
-            foreign_main(g);
-            fail(
-                end_of_root(g),
-                if g.modules[*g.root as usize].globs != 0 && g.clash(*g.root, lex::s::MAIN, 1) {
-                    "`main` is ambiguous"
-                } else if g.feat(mac::NOMAIN) {
-                    no_main(g)
-                } else {
-                    "`main` function not found in crate"
-                },
-            )
-        })
-        .map_err(|mut e| {
-            if e.msg.contains("not found") {
-                at_end_of_root(g, &mut e);
-            }
-            errs.lock().unwrap().push(e);
-        });
-    }
-    if errs.lock().unwrap().is_empty() && g.atys.len() > g.base.atys as usize {
-        if let Err(mut e) = guard(|| g.endless()) {
-            g.blame(&mut e);
-            errs.lock().unwrap().push(e);
-        }
-    }
-    show(true);
-    if errs.lock().unwrap().is_empty() {
-        if let Err(mut e) = guard(|| g.leaked()) {
-            g.blame(&mut e);
-            errs.lock().unwrap().push(e);
-        }
-    }
-    let ibatch = &g.pbatch;
-    let first = AtomicUsize::new(g.base.insts as usize);
-    if errs.lock().unwrap().is_empty() && g.insts.len() > g.base.insts as usize && !check {
-        // Little of the program may be its own, and much be found behind it.
-        let all = if base.is_none() {
-            1
-        } else if more {
-            8
-        } else {
-            threads
-        };
-        let few = cgs.lock().unwrap().len() < all;
-        if instances(g, &cgs, ibatch, &first, few, &errs) {
-            {
-                let mut l = cgs.lock().unwrap();
-                for w in l.len()..all {
-                    l.push((w, C::new(nt * 64 + (1 << 28), 1 << 16)));
-                }
-            }
-            instances(g, &cgs, ibatch, &first, false, &errs);
-        }
-    }
-    if *g.strict && !check && errs.lock().unwrap().is_empty() {
-        errs.lock().unwrap().extend(mention::walk(g, o.lib || o.cdylib));
-    }
-    subt("instances");
-    if lacking() {
-        return MORE;
-    }
-    if again() || lint::late(g) {
-        return AGAIN;
-    }
-    let mut warnings = vec![];
-    if errs.lock().unwrap().is_empty() {
-        for (e, hard) in lint::finish(g) {
-            if hard {
-                errs.lock().unwrap().push(e);
-            } else {
-                warnings.push(e);
-            }
-        }
-    }
-    let failed = |errs: &Mutex<Vec<CompileError>>| {
-        let mut errs = std::mem::take(&mut *errs.lock().unwrap());
-        errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone()));
-        errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none());
-        for e in errs.iter().take(200) {
-            report(g, e);
-        }
-        !errs.is_empty()
-    };
-    if !errs.lock().unwrap().is_empty() && superfluous(g, o, &errs.lock().unwrap()) {
-        return MORE;
-    }
-    let bad = failed(&errs);
-    for e in &warnings {
-        tell(g, "warning", e);
-    }
-    if bad {
-        return 1;
-    }
-    if check {
-        mark!("bodies");
-        let r = outputs(g, o, lib, &[]);
-        mark!("write");
-        if time {
-            let _ = last;
-            eprintln!(
-                "{} | total {:.2} ms | {nt} tokens, {} types | {threads} threads",
-                times(&marks),
-                t0.elapsed().as_secs_f64() * 1e3,
-                g.tys.len()
-            );
-        }
-        return r;
-    }
-    let mut cgs = cgs.into_inner().unwrap();
-    cgs.sort_by_key(|c| c.0);
-    // Never dropped: what is from an image cannot be.
-    let mut cgs = std::mem::ManuallyDrop::new(cgs.into_iter().map(|c| c.1).collect::<Vec<C>>());
-    cgs.splice(0..0, g.old.parts.iter().map(|p| C::old(&p.raw)));
-    mark!("bodies");
-    if o.routines {
-        print_routines(g, &cgs, done.slice(0, batches.len()), &fnpos);
-        return 0;
-    }
-    let order = loop {
-        let mut miss = vec![];
-        let o = match guard(|| link::order(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), &mut miss)) {
-            Ok(x) => x,
-            Err(e) => {
-                report(g, &e);
-                return 1;
-            }
-        };
-        subt("order");
-        if miss.is_empty() {
-            break o;
-        }
-        subt("made late");
-        // Only code and objects of an image have named these instances, whose own code does not do.
-        miss.sort_unstable();
-        for i in miss {
-            if i < g.base.insts {
-                g.again(i, 0);
-            }
-        }
-        let l = Mutex::new(vec![(cgs.len() - 1 - g.old.parts.len(), cgs.pop().unwrap())]);
-        instances(g, &l, ibatch, &first, false, &errs);
-        if failed(&errs) {
-            return 1;
-        }
-        cgs.push(l.into_inner().unwrap().pop().unwrap().1);
-    };
-    let unsure = std::mem::take(&mut *g.unsure.lock().unwrap());
-    if !unsure.is_empty() {
-        let l: Vec<u32> = unsure.iter().map(|x| x.0).collect();
-        if let Some(i) = link::first_reached(g, &cgs, &order, &fnpos, &l) {
-            report(g, &unsure.iter().find(|x| x.0 == i).unwrap().1);
-            return 1;
-        }
-        if let Some(e) = mention::main(g) {
-            report(g, &e);
-            return 1;
-        }
-    }
-    if o.map {
-        link::show_all(g, &cgs, &order, &fnpos, batches.len());
-    }
-    // How much there is to link shows only now: the program itself may be small, and what it uses of other crates
-    // large. Waking them takes a tenth of a millisecond or two, for which there must be tables to write (`-g`) or much
-    // code.
-    let threads = if more && order.batches.len() >= if g.lines { 256 } else { 4096 } {
-        threads.max(8)
-    } else {
-        threads
-    };
-    let (p, n) = match guard(|| C::link(g, &cgs, done.slice(0, batches.len()), &fnpos, order, threads)) {
-        Ok(x) => x,
-        Err(e) => {
-            report(g, &e);
-            return 1;
-        }
-    };
-    mark!("link");
-    if o.map {
-        let mut at = 0x1_0000_0400u64;
-        for b in done.slice(0, batches.len()) {
-            for f in b.first_fn..b.end_fn {
-                if g.fns[f as usize].body == 0 {
-                    continue;
-                }
-                if let Some((_, place)) = fnpos[f as usize].batch() {
-                    println!("{:x} {}", at + (place - b.start) as u64, g.name(g.fns[f as usize].name));
-                }
-            }
-            at += (b.end - b.start) as u64;
-        }
-    }
-    let img = unsafe { std::slice::from_raw_parts(p, n) };
-    if outputs(g, o, lib, img) != 0 {
-        return 1;
-    }
-    mark!("write");
-    if time {
-        subt(&format!("{} sets of tables,", fx::MADE.load(Relaxed)));
-        let _ = last;
-        let total = t0.elapsed().as_secs_f64() * 1e3;
-        let lines: usize = g
-            .files
-            .cuts
-            .iter()
-            .map(|c| g.src[c.s..c.e].iter().filter(|c| **c == b'\n').count())
-            .sum();
-        let st = cgs.iter().fold((0, 0, 0, 0, 0), |a, c| {
-            (
-                a.0 + c.stats().insts,
-                a.1 + c.stats().bytes,
-                a.2 + c.stats().spills,
-                a.3 + c.stats().locals,
-                a.4 + c.stats().reglocals,
-            )
-        });
-        eprintln!(
-            "{} | total {total:.2} ms | {:.2} Mlines/s, {lines} lines, {nt} tokens, {nf} fns, {} types | ir {} \
-            code {} B out {n} B | {threads} threads | spills {} reg {}/{}",
-            times(&marks),
-            lines as f64 / total / 1e3,
-            g.tys.len(),
-            st.0,
-            st.1,
-            st.2,
-            st.4,
-            st.3
-        );
-    }
-    0
-}
-
-fn times(marks: &[(&str, f64)]) -> String {
-    marks
-        .iter()
-        .map(|m| format!("{} {:.2}", m.0, m.1))
-        .collect::<Vec<_>>()
-        .join("  ")
-}
-
-/// Writes all files that were asked for. Removes a file. While it is open its memory stays, and to give that back takes
-/// a third of the time that writing takes: a thread does it meanwhile, if the new file has `n` bytes and that is much.
-fn remove(path: &str, n: usize) {
-    let old = if cfg!(target_os = "linux") && n > 1 << 20 {
-        std::fs::File::open(path).ok()
-    } else {
-        None
-    };
-    let _ = std::fs::remove_file(path);
-    if let Some(f) = old {
-        util::aside(move || drop(f));
-    }
-}
-
-fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
-    use std::os::unix::fs::OpenOptionsExt;
-    let one = |f: &str, what: &str, r: std::io::Result<()>| match r {
-        Ok(()) => {
-            opts::wrote(f, what);
-            true
-        }
-        Err(e) => {
-            opts::error(&format!("cannot write `{f}`: {e}"), "");
-            false
-        }
-    };
-    if !o.dep.is_empty() {
-        if let Err(e) = std::fs::write(&o.dep, load::dep_info(g, &o.about)) {
-            opts::error(&format!("error writing dependencies to `{}`: {e}", o.dep), "");
-            return 1;
-        }
-        opts::wrote(&o.dep, "dep-info");
-    }
-    if !o.dir.is_empty() && std::fs::create_dir_all(&o.dir).is_err() {
-        opts::error("failed to find or create the directory specified by `--out-dir`", "");
-        return 1;
-    }
-    // `autocfg`, with which build scripts try what the compiler can, asks for this, only to see whether it fails.
-    if !o.ll.is_empty()
-        && !one(&o.ll, "llvm-ir", std::fs::write(&o.ll, "; derust does not use LLVM and has no such code.\n"))
-    {
-        return 1;
-    }
-    // An image of the library has its time in it all the same: else each program would read all of it.
-    let plain = o.repro && !inside();
-    if !o.rmeta.is_empty()
-        && !one(
-            &o.rmeta,
-            "metadata",
-            if o.lib {
-                image::write(&o.rmeta, lib, plain)
-            } else {
-                std::fs::write(&o.rmeta, "")
-            },
-        )
-    {
-        return 1;
-    }
-    if !o.rlib.is_empty() {
-        // Both files are the same.
-        if !image::special(&o.rlib) {
-            let _ = std::fs::remove_file(&o.rlib);
-        }
-        if !one(
-            &o.rlib,
-            "link",
-            if o.rmeta.is_empty() || image::special(&o.rlib) || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() {
-                image::write(&o.rlib, lib, plain)
-            } else {
-                Ok(())
-            },
-        ) {
-            return 1;
-        }
-    }
-    if !o.bin.is_empty() {
-        let dev = image::special(&o.bin);
-        if !dev {
-            remove(&o.bin, bin.len());
-        }
-        if !one(
-            &o.bin,
-            "link",
-            if dev {
-                std::fs::write(&o.bin, bin)
-            } else {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o755)
-                    .open(&o.bin)
-                    .and_then(|mut f| util::write_all(&mut f, bin))
-            },
-        ) {
-            return 1;
-        }
-    }
-    0
 }

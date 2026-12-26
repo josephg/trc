@@ -898,16 +898,15 @@ pub fn make<C: crate::cg::Gen + 'static>(
             x.body != 0 && (x.np != 0 || x.opaques != 0)
         })
         .collect();
-    // `fx` is there again after an error.
     let each = |l: &[u32], f: &(dyn Fn(u32, &mut crate::fx::Fx<'static>) + Sync)| {
         crate::par::map(
             threads,
             l.len(),
-            |_| Some(crate::fx::Fx::new(g)),
+            |_| crate::fx::Fx::new(g),
             |fx, i| {
-                let r = guard(|| f(l[i], fx.as_mut().unwrap()));
+                let r = guard(|| f(l[i], fx));
                 if r.is_err() {
-                    *fx = Some(fx.take().unwrap().anew());
+                    fx.anew();
                 }
                 r.err().map(|mut e| {
                     if e.tok == 0 {
