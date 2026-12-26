@@ -1,8 +1,8 @@
 //! `G`, the tables of the whole program, and what is in them. They are written in serial phases or under a lock, and
 //! then read by all threads without one.
 //!
-//! A thing is a number: its index in the table of its kind. All of these are `u32`, so the compiler does not see when
-//! one is read in the wrong table. What there is:
+//! A thing is a number: its index in the table of its kind. Nearly all of these are `u32`, so the compiler does not
+//! see when one is read in the wrong table. What there is:
 //!
 //! | Table in `G`                       | Row        | Its number is in |
 //! |------------------------------------|------------|------------------|
@@ -10,14 +10,14 @@
 //! | `modules`                          | `Module`   | `Def`, `module`, `vis` (0: visible everywhere), `parent` |
 //! | `adts` structs, enums, unions      | `Adt`      | `Def`, `Tk::Struct`, `Enum`, `App`, `Variant::adt` |
 //! | `variants`, `fields`               |            | `Def`; `Adt::variants` and `fields` are where a run begins |
-//! | `fns`                              | `Func`     | `Def`, `Tk::FnDef`, `Instance::f`, code |
+//! | `fns`                              | `Func`     | `Def`, `Tk::FnDef`, `Instance::f`, `CodeRef` |
 //! | `consts` and statics               | `Konst`    | `Def`, `KInst::c`, `Obj::own` |
 //! | `aliases`, `traits`                |            | `Def`; of a trait also `Bound::tr`, `Func::tr` (+ 1) |
 //! | `atys` associated and opaque types | `AType`    | `Def`, `Tk::Proj` |
 //! | `bounds`                           | `Bound`    | `b0` and `nb` of an item: a run |
 //! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp` (+ 1), by `G::impl_at` |
 //! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Sel::im` (+ 1), `Func::tr` with `IMPLF` |
-//! | `insts` fns for certain types      | `Instance` | code with `RINST`, index of `pbatch` |
+//! | `insts` fns for certain types      | `Instance` | `CodeRef`, index of `pbatch` |
 //! | `kinsts` constants likewise        | `KInst`    | `kmap` |
 //! | `clos` closures                    | `Clo`      | `Tk::Closure`, `Instance::f` with `CLOF` |
 //! | `objs` bytes in the program        | `Obj`      | `obj` (0: none), `Obj::relocs`, `Reloc::target` with `ROBJ` |
@@ -30,8 +30,8 @@
 //! - `Ty`: the lower 23 bits are the index, `LOCAL` marks one of the body that is being checked, and above are two
 //!   levels of pointers, see types.rs. `G::tys[t]` is only right without these: `mods(t) == 0`, or `t & BASE`;
 //! - `Def`: the kind in the upper 4 bits (`d`, `dk`), the index below (`di`);
-//! - code, which is what a call or a pointer to a fn refers to: a fn, or `RINST` and an instance (`instance_in`).
-//!   `Reloc::target` is that, or has an object or a routine and says so in its upper 2 bits, see `cg::RelocTarget`;
+//! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
+//!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
 //! - `Instance::f`: a fn, `CLOF` and a closure (`closure_in`), or below `NBF` one that the compiler makes, as `FDROP`;
 //! - `Func::tr`: the trait that declares it + 1 (`Func::of_trait`), or `IMPLF` and an index in `timpls`;
 //! - `Bound::tr`: a trait, or `BIND` and an associated type; `AType::tr`: a trait, or `OPAQUE` and a fn;
@@ -45,7 +45,7 @@
 //! needsdrop.rs, calls.rs (how values are passed), insts.rs (instances and code), assoc.rs (associated types),
 //! traits.rs (which impl it is), lookup.rs (names and what is visible), heads.rs (generics in the text), ids.rs (the
 //! hash tables), builtin.rs (what the compiler knows by number), fail.rs (errors).
-pub use crate::{builtin::*, calls::*, fail::*, ids::*, layouts::*, lookup::*, traits::*, types::*};
+pub use crate::{builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, layouts::*, lookup::*, traits::*, types::*};
 use crate::{layout::*, lex::*, mac::*, util::*};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -278,22 +278,11 @@ pub const OPAQUE: u32 = 1 << 31;
 pub const BIND: u32 = 1 << 30;
 /// In `Instance::f`: a closure.
 pub const CLOF: u32 = 1 << 31;
-/// In code, and so in `Reloc::target`: an instance.
-pub const RINST: u32 = 1 << 29;
 /// The number of the closure that `f` in `Instance::f` is, or `None` for a fn.
 #[inline(always)]
 pub fn closure_in(f: u32) -> Option<u32> {
     if f & CLOF != 0 {
         Some(f & !CLOF)
-    } else {
-        None
-    }
-}
-/// The number of the instance that this code is, or `None` for a fn.
-#[inline(always)]
-pub fn instance_in(code: u32) -> Option<u32> {
-    if code & RINST != 0 {
-        Some(code & (RINST - 1))
     } else {
         None
     }
@@ -767,9 +756,9 @@ pub struct G {
     pub ctors: Mutex<HashMap<Def, u32>>,
     /// Endless recursion was found: no more instances.
     pub halt: std::sync::atomic::AtomicBool,
-    /// Instances (with `RINST`) that need a constant without a value, and fns that lack a feature, and the error: it is
+    /// Instances that need a constant without a value, and fns that lack a feature, and the error: it is
     /// one if the program needs them.
-    pub unsure: Mutex<Vec<(u32, CompileError)>>,
+    pub unsure: Mutex<Vec<(CodeRef, CompileError)>>,
 
     // ---- Constants, and the objects with their bytes.
     pub kinsts: VArr<KInst>,
@@ -786,8 +775,8 @@ pub struct G {
     pub objlock: Mutex<()>,
     pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
     pub vtabs: Mutex<HashMap<(Ty, u32, Ty), u32>>,
-    /// Objects that stand for the code of a fn: (object, `Reloc::target`), and the way back.
-    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32, Bh>)>,
+    /// Objects that stand for the code of a fn, and the way back.
+    pub fnobjs: Mutex<(Vec<(u32, CodeRef)>, HashMap<CodeRef, u32, Bh>)>,
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that
     /// static.
     pub cells: Mutex<Vec<(u32, u32)>>,

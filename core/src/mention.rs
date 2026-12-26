@@ -279,11 +279,11 @@ impl Walk {
         }
         let code = g.fnobjs.lock().unwrap().0.iter().find(|x| x.0 == o).map(|x| x.1);
         if let Some(c) = code {
-            self.todo.push(if c & RINST != 0 {
-                let x = g.insts[(c & !RINST) as usize];
+            self.todo.push(if let Some(i) = c.as_instance() {
+                let x = g.insts[i as usize];
                 Item::Fn(x.f, x.args)
             } else {
-                Item::Fn(c, t::UNIT)
+                Item::Fn(c.bits(), t::UNIT)
             });
             return;
         }

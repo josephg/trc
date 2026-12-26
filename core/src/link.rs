@@ -11,8 +11,7 @@
 //!   `G::base.objs` on those of the source, among them all statics, and from `G::nstr1` on those that were made while
 //!   bodies were compiled. The last ones have their numbers from whichever thread came first, so nothing in the
 //!   program may depend on them;
-//! - "code" as a `u32` is a fn, an index into `G::fns`, or with the bit `RINST` an instance of a generic one, an index
-//!   into `G::insts`;
+//! - a `CodeRef` is code: a fn, an index into `G::fns`, or an instance of a generic one, an index into `G::insts`;
 //! - a batch is a piece of code that stays together, an index into `Order::batches`.
 use crate::{attr::OWN, cg::*, glob::*, unwind::part, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -339,7 +338,7 @@ pub fn check_static_libs(g: &G) {
 // ---- What the program imports ----
 
 /// The address of fn or static `f` of ours, an export that a C library asks for.
-pub fn own_address(g: &G, f: u32, fnpos: &VArr<FnPlace>, code: &dyn Fn(u32) -> usize, object_at: &[u64]) -> i64 {
+pub fn own_address(g: &G, f: u32, fnpos: &VArr<FnPlace>, code: &dyn Fn(CodeRef) -> usize, object_at: &[u64]) -> i64 {
     let at = if f & OWN != 0 {
         let at = object_at[g.consts[(f & !OWN) as usize].obj as usize];
         number(at).unwrap_or(at) as usize
@@ -347,7 +346,7 @@ pub fn own_address(g: &G, f: u32, fnpos: &VArr<FnPlace>, code: &dyn Fn(u32) -> u
         // Of another crate, and never made for this program.
         0
     } else {
-        code(f)
+        code(CodeRef::of_fn(f))
     };
     if at == 0 {
         fail(
@@ -404,12 +403,12 @@ pub struct Panics {
     pub write: usize,
     pub abort: usize,
     /// `Order::report`.
-    pub report: u32,
+    pub report: CodeRef,
 }
 
 impl Panics {
     pub fn new<C: Gen>(g: &G, cgs: &[C], o: &Order, names: &mut Vec<&str>) -> Option<Panics> {
-        if o.report == NONE {
+        if o.report == CodeRef::NONE {
             return None;
         }
         let table = crate::places::Table::new(g, cgs, &o.batches)?;
@@ -492,7 +491,7 @@ pub fn drop_dead_imports<C: Gen>(
     cgs: &[C],
     o: &Order,
     fnpos: &VArr<FnPlace>,
-    code_objects: &[(u32, u32)],
+    code_objects: &[(u32, CodeRef)],
     externs: &mut Vec<u32>,
 ) {
     use std::collections::{HashMap, HashSet};
@@ -518,16 +517,21 @@ pub fn drop_dead_imports<C: Gen>(
     }
 
     let cells: HashMap<u32, u32, Bh> = g.cells.lock().unwrap().iter().copied().collect();
-    // Both kinds are here as relocations name them.
-    let mut left: HashSet<u32, Bh> = externs.iter().copied().chain(cells.keys().map(|c| ROBJ | c)).collect();
-    let mut todo = g.roots();
-    todo.extend(&o.helpers);
-    todo.extend(o.unwind_parts(g));
+    let to_extern = |f: u32| RelocTarget::Code(CodeRef::of_fn(f));
+    let to_cell = |c: u32| RelocTarget::Object(c as usize);
+    let mut left: HashSet<RelocTarget, Bh> = externs
+        .iter()
+        .map(|f| to_extern(*f))
+        .chain(cells.keys().map(|c| to_cell(*c)))
+        .collect();
+    let mut todo: Vec<RelocTarget> = g.roots().into_iter().map(to_extern).collect();
+    todo.extend(o.helpers.iter().map(|f| to_extern(*f)));
+    todo.extend(o.unwind_parts(g).map(RelocTarget::Code));
     visit(g, cgs, o, fnpos, code_objects, todo, &mut |t| {
-        let is_cell = match RelocTarget::of(t) {
+        let is_cell = match t {
             RelocTarget::Object(x) if cells.contains_key(&(x as u32)) => true,
             RelocTarget::Object(_) => return Seen::Follow,
-            _ if t & RINST != 0 => return Seen::Follow,
+            RelocTarget::Code(x) if x.as_instance().is_some() => return Seen::Follow,
             _ => false,
         };
         left.remove(&t);
@@ -542,32 +546,32 @@ pub fn drop_dead_imports<C: Gen>(
 
     // Code that never runs calls whatever comes first.
     externs.retain(|&f| {
-        let dead = left.contains(&f);
+        let dead = left.contains(&to_extern(f));
         if dead {
             g.fns.at(f as usize).import = 0;
         }
         !dead
     });
-    g.cells.lock().unwrap().retain(|c| !left.contains(&(ROBJ | c.0)));
+    g.cells.lock().unwrap().retain(|c| !left.contains(&to_cell(c.0)));
 }
 
 /// The first of the instances and fns in `want` that `main`, a static or an exported fn gets to.
 #[cold]
-pub fn first_reached<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace>, want: &[u32]) -> Option<u32> {
-    let mut todo = g.roots();
+pub fn first_reached<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace>, want: &[CodeRef]) -> Option<CodeRef> {
+    let mut todo: Vec<RelocTarget> = g.roots().into_iter().map(|f| RelocTarget::Code(CodeRef::of_fn(f))).collect();
     todo.extend(
         (g.base.consts as usize..g.consts.len())
             .map(|i| &g.consts[i])
             .filter(|k| k.kind != 0 && k.obj != 0)
-            .map(|k| ROBJ | k.obj),
+            .map(|k| RelocTarget::Object(k.obj as usize)),
     );
     let mut found = None;
-    visit(g, cgs, o, fnpos, &o.code_objects, todo, &mut |t| {
-        if matches!(RelocTarget::of(t), RelocTarget::Code(_)) && want.contains(&t) {
-            found = Some(t);
-            return Seen::Stop;
+    visit(g, cgs, o, fnpos, &o.code_objects, todo, &mut |t| match t {
+        RelocTarget::Code(code) if want.contains(&code) => {
+            found = Some(code);
+            Seen::Stop
         }
-        Seen::Follow
+        _ => Seen::Follow,
     });
     found
 }
@@ -581,26 +585,26 @@ enum Seen {
     NotItsCode,
 }
 
-/// Goes through all that is reached from `todo`, as relocations name it. `see` gets each object, instance and fn, once.
-///  Batches are too coarse for this: a batch has many fns, and only one of them may be reached. So this looks at the
-/// part of its relocations that lies within the fn.
+/// Goes through all that is reached from `todo`. `see` gets each object, instance and fn, once; code as
+/// `RelocTarget::Code`, however it is referred to. Batches are too coarse for this: a batch has many fns, and only one
+/// of them may be reached. So this looks at the part of its relocations that lies within the fn.
 fn visit<C: Gen>(
     g: &G,
     cgs: &[C],
     o: &Order,
     fnpos: &VArr<FnPlace>,
-    code_objects: &[(u32, u32)],
-    mut todo: Vec<u32>,
-    see: &mut dyn FnMut(u32) -> Seen,
+    code_objects: &[(u32, CodeRef)],
+    mut todo: Vec<RelocTarget>,
+    see: &mut dyn FnMut(RelocTarget) -> Seen,
 ) {
-    let code_of: crate::HashMap<u32, u32, Bh> = code_objects.iter().copied().collect();
+    let code_of: crate::HashMap<u32, CodeRef, Bh> = code_objects.iter().copied().collect();
     let mut seen_fns = vec![false; g.fns.len()];
     let mut seen_instances = vec![false; o.batch_of.len()];
     let mut seen_objects = vec![false; g.objs.len()];
     let is_new = |seen: &mut bool| !std::mem::replace(seen, true);
 
     while let Some(t) = todo.pop() {
-        let code = match RelocTarget::of(t) {
+        let code = match t {
             RelocTarget::Routine(_) => continue,
             RelocTarget::Object(x) => {
                 if !is_new(&mut seen_objects[x]) {
@@ -611,49 +615,50 @@ fn visit<C: Gen>(
                     return;
                 }
                 if let Some(c) = code_of.get(&(x as u32)).filter(|_| matches!(next, Seen::Follow)) {
-                    todo.push(*c);
+                    todo.push(RelocTarget::Code(*c));
                 }
-                todo.extend(g.ob(x).relocs.iter().map(|r| ROBJ | r.1));
+                todo.extend(g.ob(x).relocs.iter().map(|r| RelocTarget::Object(r.1 as usize)));
                 continue;
             }
             RelocTarget::Code(x) | RelocTarget::Address(x) => x,
         };
 
         // Its batch, and the part of the worker's code that is its own.
-        let (b, from, to) = if let Some(i) = instance_in(code) {
+        let (b, from, to) = if let Some(i) = code.as_instance() {
             if !is_new(&mut seen_instances[i as usize]) {
                 continue;
             }
-            if matches!(see(code), Seen::Stop) {
+            if matches!(see(RelocTarget::Code(code)), Seen::Stop) {
                 return;
             }
             (&o.batches[o.batch_of[i as usize] as usize], 0, u32::MAX)
         } else {
-            if !is_new(&mut seen_fns[code as usize]) {
+            let number = code.bits();
+            if !is_new(&mut seen_fns[number as usize]) {
                 continue;
             }
-            let f = &g.fns[code as usize];
+            let f = &g.fns[number as usize];
             if f.body == 0 && f.import & OWN != 0 {
                 // Declared here, and in the program under its own name.
-                todo.push(f.import & !OWN);
+                todo.push(RelocTarget::Code(CodeRef::of_fn(f.import & !OWN)));
                 continue;
             }
-            if matches!(see(code), Seen::Stop) {
+            if matches!(see(RelocTarget::Code(code)), Seen::Stop) {
                 return;
             }
             if f.body == 0 {
                 continue;
             }
-            match fnpos[code as usize].get() {
+            match fnpos[number as usize].get() {
                 Where::Unmade => continue,
                 Where::Instance(i) => {
-                    todo.push(RINST | i);
+                    todo.push(RelocTarget::Code(CodeRef::of_instance(i)));
                     continue;
                 }
                 Where::Batch { batch, at } => {
                     let b = &o.batches[batch as usize];
                     // Up to the next one that has its code there.
-                    let end = (code + 1..b.end_fn)
+                    let end = (number + 1..b.end_fn)
                         .filter(|&f| g.fns[f as usize].body != 0 && g.fns[f as usize].np == 0)
                         .find_map(|f| fnpos[f as usize].batch())
                         .map_or(u32::MAX, |x| x.1);
@@ -663,9 +668,10 @@ fn visit<C: Gen>(
         };
         let relocs = b.relocs(cgs);
         let relocs = &relocs[relocs.partition_point(|r| r.at < from)..];
-        todo.extend(relocs.iter().take_while(|r| r.at < to).map(|r| r.target));
+        todo.extend(relocs.iter().take_while(|r| r.at < to).map(|r| r.refers_to()));
         if o.unwinds {
-            todo.extend(cgs[b.worker as usize].unw().refs_in(from.max(b.start), to.min(b.end)));
+            let for_unwinder = cgs[b.worker as usize].unw().refs_in(from.max(b.start), to.min(b.end));
+            todo.extend(for_unwinder.map(RelocTarget::Code));
         }
     }
 }
@@ -676,7 +682,7 @@ fn visit<C: Gen>(
 pub struct Order {
     /// Objects that stand for code, and that code: those of the program, and those of the image that something refers
     /// to.
-    pub code_objects: Vec<(u32, u32)>,
+    pub code_objects: Vec<(u32, CodeRef)>,
     /// Those with the fns of the program, and after them the instances that are reachable, one batch each.
     pub batches: Vec<Batch>,
     /// By instance: its number in `batches`, or `u32::MAX` if it is not reachable.
@@ -689,7 +695,7 @@ pub struct Order {
     /// There too: what the linker calls, or what code calls by its number.
     pub helpers: Vec<u32>,
     /// `routines::REPORT`, if anything panics, else `NONE`.
-    pub report: u32,
+    pub report: CodeRef,
     /// Has the program tables for the unwinder? Only if there is anything to do when something panics.
     pub unwinds: bool,
     /// Only the tables with which the stack can be walked.
@@ -702,7 +708,7 @@ pub struct Order {
 
 impl Order {
     /// The instances of `G::unwind_fns` that such a program needs.
-    fn unwind_parts<'a>(&self, g: &'a G) -> impl Iterator<Item = u32> + 'a {
+    fn unwind_parts<'a>(&self, g: &'a G) -> impl Iterator<Item = CodeRef> + 'a {
         let for_panics: &[usize] = if self.core_panics {
             &[part::START, part::MESSAGE]
         } else {
@@ -718,7 +724,7 @@ impl Order {
             .chain(for_unwinding)
             .map(|&i| g.unwind_fns[i].load(Relaxed))
             .filter(|x| *x != NONE)
-            .map(|x| RINST | x)
+            .map(CodeRef::of_instance)
     }
 }
 
@@ -786,7 +792,7 @@ pub fn order<C: Gen>(
             ext: Ext::new(g),
             fns_of_image: vec![],
             helpers: vec![],
-            report: NONE,
+            report: CodeRef::NONE,
             unwinds: false,
             walks: false,
             tries: false,
@@ -803,7 +809,7 @@ pub fn order<C: Gen>(
     for f in lates {
         if let Where::Instance(i) = fnpos[f as usize].get() {
             if !exports.contains(&f) {
-                w.add(RINST | i);
+                w.add(CodeRef::of_instance(i));
             }
         }
     }
@@ -865,7 +871,7 @@ pub fn order<C: Gen>(
                     w.reach(g.consts[(f & !OWN) as usize].obj as usize);
                     w.follow_objects();
                 } else if let Where::Instance(i) = fnpos[f as usize].get() {
-                    w.add(RINST | i);
+                    w.add(CodeRef::of_instance(i));
                 }
             }
             if next == w.o.batches.len() {
@@ -903,9 +909,9 @@ pub fn order<C: Gen>(
                 }
                 RelocTarget::Routine(_) => {
                     let report = g.report.load(Relaxed);
-                    if w.o.report == NONE && report != NONE {
-                        w.o.report = RINST | report;
-                        w.add(RINST | report);
+                    if w.o.report == CodeRef::NONE && report != NONE {
+                        w.o.report = CodeRef::of_instance(report);
+                        w.add(w.o.report);
                         w.o.core_panics = true;
                     }
                 }
@@ -937,7 +943,7 @@ struct Walk<'g> {
     first_made: usize,
     /// So many of `Order::literals` are done, see `follow_objects`.
     followed: usize,
-    code_of: crate::HashMap<u32, u32, Bh>,
+    code_of: crate::HashMap<u32, CodeRef, Bh>,
     /// By object.
     seen: Vec<bool>,
     o: Order,
@@ -946,25 +952,28 @@ struct Walk<'g> {
 impl Walk<'_> {
     fn add_helpers(&mut self, fns: Vec<u32>) {
         for f in fns {
-            self.add(f);
+            self.add(CodeRef::of_fn(f));
             self.o.helpers.push(f);
         }
     }
 
     /// Something refers to this code. Most are known by now, or are ordinary fns of the program.
     #[inline]
-    fn add(&mut self, code: u32) {
-        if let Some(i) = instance_in(code) {
+    fn add(&mut self, code: CodeRef) {
+        if let Some(i) = code.as_instance() {
             if self.o.batch_of[i as usize] == u32::MAX {
                 self.add_instance(i);
             }
-        } else if code >= self.g.base.fns {
-            if (code as usize) < self.fnpos.len() && self.fnpos[code as usize] == FnPlace::UNMADE {
-                self.made_late(code);
+            return;
+        }
+        let f = code.bits();
+        if f >= self.g.base.fns {
+            if (f as usize) < self.fnpos.len() && self.fnpos[f as usize] == FnPlace::UNMADE {
+                self.made_late(f);
             }
-            self.o.ext.note(self.g, code);
+            self.o.ext.note(self.g, f);
         } else {
-            self.add_fn_of_image(code);
+            self.add_fn_of_image(f);
         }
     }
 
@@ -1023,7 +1032,7 @@ impl Walk<'_> {
     #[cold]
     fn add_of_image(&mut self, f: u32) {
         let g = self.g;
-        let i = g.plain_fn(f) & !RINST;
+        let i = g.plain_fn(f).as_instance().expect("a fn of an image has an instance");
         if i as usize >= self.o.batch_of.len() {
             self.missing.push(i);
             return;
@@ -1033,7 +1042,7 @@ impl Walk<'_> {
             self.o.fns_of_image.push(f);
         }
         self.fnpos.set(f as usize, FnPlace::instance(i));
-        self.add(RINST | i);
+        self.add(CodeRef::of_instance(i));
     }
 
     /// Lists object `o` and all that it points to, but not what is in the program anyway.
@@ -1066,7 +1075,7 @@ impl Walk<'_> {
             }
 
             let code = g.old_code(o);
-            if code != NONE {
+            if code != CodeRef::NONE {
                 self.o.code_objects.push((o as u32, code));
                 self.add(code);
             }
@@ -1195,14 +1204,14 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace>, own:
             g.fn_path(x.f, &g.tuple_of(x.args))
         };
     }
-    let code_of: crate::HashMap<u32, u32> = o.code_objects.iter().copied().collect();
+    let code_of: crate::HashMap<u32, CodeRef> = o.code_objects.iter().copied().collect();
     // Batches of the program are one behind the other, so that is where its fns are.
-    let code = |code: u32| {
+    let code = |code: CodeRef| {
         let instance = |i: u32| format!(" c{}", o.batch_of[i as usize]);
-        if let Some(i) = instance_in(code) {
+        if let Some(i) = code.as_instance() {
             return instance(i);
         }
-        let mut f = code;
+        let mut f = code.bits();
         let x = &g.fns[f as usize];
         if x.body == 0 {
             if x.import & OWN == 0 {
@@ -1218,13 +1227,16 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace>, own:
     };
     let show = |t: RelocTarget| match t {
         RelocTarget::Object(o) => format!(" o{o}"),
-        RelocTarget::Routine(k) => crate::wasmlink::roots(g, Some(k as usize)).into_iter().map(code).collect(),
+        RelocTarget::Routine(k) => crate::wasmlink::roots(g, Some(k as usize))
+            .into_iter()
+            .map(|f| code(CodeRef::of_fn(f)))
+            .collect(),
         RelocTarget::Code(x) | RelocTarget::Address(x) => code(x),
     };
 
     for (i, b) in o.batches.iter().enumerate() {
         let unw = cgs[b.worker as usize].unw();
-        let for_unwinder = unw.refs(b).filter(|_| o.unwinds).map(RelocTarget::of);
+        let for_unwinder = unw.refs(b).filter(|_| o.unwinds).map(RelocTarget::Code);
         let refs: String = b
             .relocs(cgs)
             .iter()
@@ -1242,7 +1254,7 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace>, own:
     }
     for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.literals.iter().copied()) {
         let x = g.ob(i);
-        let its_code = code_of.get(&(i as u32)).map(|t| show(RelocTarget::of(*t)));
+        let its_code = code_of.get(&(i as u32)).map(|t| show(RelocTarget::Code(*t)));
         let refs: String = x.relocs.iter().map(|r| format!(" o{}", r.1)).chain(its_code).collect();
         let name = if x.own != NONE {
             g.name(g.consts[x.own as usize].name).to_string()
@@ -1481,18 +1493,19 @@ pub struct CodeAddresses<'a> {
 impl CodeAddresses<'_> {
     /// Of an imported fn it is that of its stub.
     #[inline]
-    pub fn of(&self, code: u32) -> usize {
-        if let Some(i) = instance_in(code) {
+    pub fn of(&self, code: CodeRef) -> usize {
+        if let Some(i) = code.as_instance() {
             return self.of_instance(i);
         }
-        let f = &self.g.fns[code as usize];
+        let number = code.bits() as usize;
+        let f = &self.g.fns[number];
         if f.import & OWN != 0 {
-            return self.of(f.import & !OWN);
+            return self.of(CodeRef::of_fn(f.import & !OWN));
         }
         if f.body == 0 {
             return self.stubs + f.import as usize * self.stub;
         }
-        match self.fnpos[code as usize].get() {
+        match self.fnpos[number].get() {
             Where::Batch { batch, at } => {
                 self.bases[batch as usize] + (at - self.batches[batch as usize].start) as usize
             }
@@ -1507,10 +1520,10 @@ impl CodeAddresses<'_> {
     }
 
     /// Code that only fns nobody calls take the address of is not there.
-    fn is_there(&self, code: u32) -> bool {
-        match instance_in(code) {
+    fn is_there(&self, code: CodeRef) -> bool {
+        match code.as_instance() {
             Some(i) => self.batch_of[i as usize] != u32::MAX,
-            None => self.fnpos[code as usize] != FnPlace::UNMADE,
+            None => self.fnpos[code.bits() as usize] != FnPlace::UNMADE,
         }
     }
 }
@@ -1645,7 +1658,7 @@ fn place_thread_statics(
 /// Gives everything its place. Objects come in the order of the source, then in that of their first use: those of
 /// bodies were numbered in whatever order the workers met them. That makes the output reproducible and drops those
 /// used only by dead code.
-pub fn place(g: &G, o: Order, code_objects: &[(u32, u32)], fnpos: &VArr<FnPlace>, shape: Shape) -> Place {
+pub fn place(g: &G, o: Order, code_objects: &[(u32, CodeRef)], fnpos: &VArr<FnPlace>, shape: Shape) -> Place {
     // `object_at` of what gets its address only later, so that it is left out until then.
     const LATER: u64 = 1;
 

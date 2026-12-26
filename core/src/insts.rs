@@ -3,6 +3,82 @@ use crate::{attr, glob::*, lex::*, util::*};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
+/// What a call, or a pointer to a fn, refers to. One of these, told apart by the upper bits:
+/// - a fn without type arguments, by its number in `G::fns`;
+/// - an instance, by its number in `G::insts`;
+/// - a routine that the linker makes, such as `ROUTINE_PANIC`;
+/// - a slot in the vtable of the first argument. This is only for calls while code is made, no relocation has it.
+///
+/// So it is not a number of a fn, and neither one of an instance: `as_fn` and `as_instance` ask which it is. In a
+/// relocation it is there with a mark for how it is meant, see `RelocTarget`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[repr(transparent)]
+pub struct CodeRef(u32);
+
+impl CodeRef {
+    /// Of an instance. Below it numbers are fns.
+    const INSTANCE: u32 = 1 << 29;
+    const ROUTINE: u32 = crate::cg::RPANIC;
+    const VIRTUAL: u32 = Self::ROUTINE | 1 << 29;
+    /// Of a slot: the first argument is a struct with the pointer in it, such as `Pin<&mut Self>`, see `G::slot_of`.
+    pub const IN_STRUCT: u32 = 1 << 28;
+    const SLOT: u32 = Self::IN_STRUCT - 1;
+    /// No code is known: a call through a pointer.
+    pub const NONE: CodeRef = CodeRef(NONE);
+
+    #[inline(always)]
+    pub fn of_fn(f: u32) -> CodeRef {
+        debug_assert!(f < Self::INSTANCE);
+        CodeRef(f)
+    }
+    #[inline(always)]
+    pub fn of_instance(i: u32) -> CodeRef {
+        debug_assert!(i < Self::INSTANCE);
+        CodeRef(Self::INSTANCE | i)
+    }
+    pub const fn routine(k: u32) -> CodeRef {
+        CodeRef(Self::ROUTINE | k)
+    }
+    /// Through slot `s`, which may have `IN_STRUCT`.
+    pub fn slot(s: u32) -> CodeRef {
+        CodeRef(Self::VIRTUAL | s)
+    }
+
+    #[inline(always)]
+    pub fn as_fn(self) -> Option<u32> {
+        (self.0 < Self::INSTANCE).then_some(self.0)
+    }
+    #[inline(always)]
+    pub fn as_instance(self) -> Option<u32> {
+        (self.0 & !(Self::INSTANCE - 1) == Self::INSTANCE).then_some(self.0 & (Self::INSTANCE - 1))
+    }
+    /// Goes through a vtable.
+    #[inline(always)]
+    pub fn is_virtual(self) -> bool {
+        self.0 & !(Self::IN_STRUCT | Self::SLOT) == Self::VIRTUAL
+    }
+    /// Through a vtable, and the pointer to that is in a struct.
+    #[inline(always)]
+    pub fn in_struct(self) -> bool {
+        self.is_virtual() && self.0 & Self::IN_STRUCT != 0
+    }
+    /// The number of the slot, if it `is_virtual`.
+    #[inline(always)]
+    pub fn slot_number(self) -> u32 {
+        self.0 & Self::SLOT
+    }
+
+    /// As one number, for tables and relocations.
+    #[inline(always)]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+    #[inline(always)]
+    pub const fn from_bits(bits: u32) -> CodeRef {
+        CodeRef(bits)
+    }
+}
+
 impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
@@ -138,24 +214,24 @@ impl G {
             self.fns[f as usize].sig
         }
     }
-    /// The code of a fn item or closure type without captures: `Reloc::target`.
-    pub fn code_of(&self, t: Ty, depth: u32) -> u32 {
+    /// The code of a fn item or closure type without captures.
+    pub fn code_of(&self, t: Ty, depth: u32) -> CodeRef {
         match self.tys[t as usize] {
             Tk::FnDef(f, _) if self.fns[f as usize].np == 0 => self.plain_fn(f),
             Tk::FnDef(f, a) if self.fns[f as usize].of_trait().is_some() => match self.resolve(f, a, depth) {
                 Ok(f) => self.plain_fn(f),
-                Err(i) => RINST | i,
+                Err(i) => CodeRef::of_instance(i),
             },
-            Tk::FnDef(f, a) => RINST | self.instance(f, a, depth),
-            Tk::Closure(c, a) => RINST | self.instance(CLOF | c, a, depth),
+            Tk::FnDef(f, a) => CodeRef::of_instance(self.instance(f, a, depth)),
+            Tk::Closure(c, a) => CodeRef::of_instance(self.instance(CLOF | c, a, depth)),
             _ => unreachable!(),
         }
     }
     /// The object that stands for the code `target`.
-    pub fn fn_obj(&self, target: u32) -> u32 {
+    pub fn fn_obj(&self, target: CodeRef) -> u32 {
         let target = self.as_named(target);
         if self.base.objs > 1 {
-            if let Some(o) = self.made([crate::pre::CODE, target, 0, 0]) {
+            if let Some(o) = self.made([crate::pre::CODE, target.bits(), 0, 0]) {
                 return o;
             }
         }
@@ -279,22 +355,22 @@ impl G {
             self.intern_tuple(&l[..n])
         }
     }
-    /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are
+    /// The code of fn `f`, which has no parameters. Those of other crates and derived ones are
     /// compiled when something refers to them, like instances.
     #[inline]
-    pub fn plain_fn(&self, f: u32) -> u32 {
+    pub fn plain_fn(&self, f: u32) -> CodeRef {
         if f < *self.direct || f >= *self.dfn0 || self.is_short(f) {
             self.dep_fn(f)
         } else {
-            f
+            CodeRef::of_fn(f)
         }
     }
     /// The same for a call. Code of the image calls what the library only declares and the program has as something of
     /// C: through a slot, which the linker changes. What is compiled anew does so too: so it has the same bytes.
     #[inline]
-    pub fn called(&self, f: u32) -> u32 {
+    pub fn called(&self, f: u32) -> CodeRef {
         if f < self.base.fns && self.fns[f as usize].body == 0 && self.slotted(f) {
-            f
+            CodeRef::of_fn(f)
         } else {
             self.plain_fn(f)
         }
@@ -332,17 +408,17 @@ impl G {
         matches!(intr, intr::LOCATE | intr::TRY)
     }
     #[cold]
-    fn dep_fn(&self, f: u32) -> u32 {
+    fn dep_fn(&self, f: u32) -> CodeRef {
         let x = &self.fns[f as usize];
         // A new one has to go into `of_linker` too.
         if x.intr == intr::LOCATE {
-            return crate::cg::RPANIC | crate::cg::ROUTINE_LOCATE;
+            return CodeRef::routine(crate::cg::ROUTINE_LOCATE);
         }
         if x.intr == intr::TRY && self.unwinds {
             if self.unwind {
                 self.ask_unwind();
             }
-            return crate::cg::RPANIC | crate::cg::ROUTINE_TRY;
+            return CodeRef::routine(crate::cg::ROUTINE_TRY);
         }
         let f = if x.body == 0 && x.import & attr::OWN != 0 {
             if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 {
@@ -353,9 +429,9 @@ impl G {
             f
         };
         if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 {
-            f
+            CodeRef::of_fn(f)
         } else {
-            RINST | self.instance(f, t::UNIT, 0)
+            CodeRef::of_instance(self.instance(f, t::UNIT, 0))
         }
     }
     /// There is something to do on the way of a panic.

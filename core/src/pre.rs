@@ -3,7 +3,11 @@
 //! program that stands on the image; a program begins behind them. Linking takes what `main` gets to. A program has the
 //! same bytes with that code and without (`--no-precompiled`): what the image made has to be found again by whoever
 //! would make it here, which is what the table `keys` is for. Design: docs/design/precompiled.md.
-use crate::{cg::Reloc, glob::*, util::*};
+use crate::{
+    cg::{Reloc, RelocTarget},
+    glob::*,
+    util::*,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicPtr, AtomicU32, Ordering::*},
@@ -68,8 +72,8 @@ struct Head {
     align: u32,
     flags: u32,
     own: u32,
-    // `Reloc::target`, or `NONE`
-    code: u32,
+    // or `CodeRef::NONE`
+    code: CodeRef,
     bytes: (u32, u32),
     relocs: (u32, u32),
     unset: (u32, u32),
@@ -332,8 +336,8 @@ impl G {
         let p = self.old.parts.iter().rfind(|p| p.from[0] as usize <= i).unwrap();
         (p, &p.heads[i - p.from[0] as usize])
     }
-    /// The code that object `o` of the image stands for, or `NONE`.
-    pub fn old_code(&self, o: usize) -> u32 {
+    /// The code that object `o` of the image stands for, or `CodeRef::NONE`.
+    pub fn old_code(&self, o: usize) -> CodeRef {
         self.old_head(o).1.code
     }
     /// Object with a key of its own.
@@ -530,8 +534,8 @@ impl G {
             if on(i) {
                 let b = &self.pbatch[i];
                 for r in &relocs[b.first_reloc as usize..b.end_reloc as usize] {
-                    if r.target >> 30 == 0 && r.target & RINST != 0 {
-                        let t = r.target & (RINST - 1);
+                    if let RelocTarget::Code(code) = r.refers_to() {
+                        let Some(t) = code.as_instance() else { continue };
                         if (t as usize) < from {
                             if asks[t as usize] && !std::mem::replace(&mut asks[i], true) {
                                 todo.push(i as u32);
@@ -616,17 +620,17 @@ impl G {
                         .is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.insts[*o as usize].depth & GALLOC == 0))
     }
     /// The code `target` as the image names it.
-    pub fn as_named(&self, target: u32) -> u32 {
-        if target & RINST == 0 || !self.old.some.load(Acquire) {
+    pub fn as_named(&self, target: CodeRef) -> CodeRef {
+        let Some(i) = target.as_instance().filter(|_| self.old.some.load(Acquire)) else {
             return target;
-        }
+        };
         self.old
             .again
             .lock()
             .unwrap()
             .1
-            .get(&(target & (RINST - 1)))
-            .map_or(target, |i| RINST | i)
+            .get(&i)
+            .map_or(target, |i| CodeRef::of_instance(*i))
     }
     /// What the image found out of an instance: `BIG`, `OWN`. With the checks of `ub_checks()` another one may be
     /// short: it has less taken in. So may one without messages.
@@ -717,8 +721,8 @@ impl G {
                 .map(|(k, o)| ([PATH, (*k >> 32) as u32, *k as u32, 0], *o)),
         );
         l.extend(self.recs.lock().unwrap().iter().map(|(k, o)| ([REC, k.0, k.1, k.2], *o)));
-        let codes: HashMap<u32, u32> = self.fnobjs.lock().unwrap().0.iter().copied().collect();
-        l.extend(codes.iter().map(|(o, t)| ([CODE, *t, 0, 0], *o)));
+        let codes: HashMap<u32, CodeRef> = self.fnobjs.lock().unwrap().0.iter().copied().collect();
+        l.extend(codes.iter().map(|(o, t)| ([CODE, t.bits(), 0, 0], *o)));
         // And what is below.
         l.extend(
             self.old
@@ -746,7 +750,7 @@ impl G {
                 align: o.align,
                 flags: o.cst as u32 | (o.var as u32) << 1 | (o.val as u32) << 2,
                 own: o.own,
-                code: codes.get(&(i as u32)).copied().unwrap_or(NONE),
+                code: codes.get(&(i as u32)).copied().unwrap_or(CodeRef::NONE),
                 bytes: (by.len() as u32, o.bytes.len() as u32),
                 relocs: (re.len() as u32, o.relocs.len() as u32),
                 unset: (un.len() as u32, o.unset.len() as u32),

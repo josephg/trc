@@ -58,11 +58,11 @@ impl Seat {
 #[derive(Clone, PartialEq)]
 pub enum Do {
     /// Calls this for the value.
-    Drop(u32),
+    Drop(CodeRef),
     /// The same for elements this many bytes apart, of which that place in a register says how many there are with the
     /// first one, where it came out | how many are not yet made from there on, of so many.
-    Rest(Seat, u32, u32),
-    Made(Seat, u32, u32, u32),
+    Rest(Seat, u32, CodeRef),
+    Made(Seat, u32, u32, CodeRef),
     /// Copies so many bytes there; none: the state of a coroutine at `at` becomes 2, `PANICKED`.
     Store(Seat, u32),
 }
@@ -94,12 +94,12 @@ fn spot(o: &mut Vec<u8>, p: &Seat) {
         sig(o, *x as i64);
     }
 }
-/// `rel`: at this byte of `rows` belongs the distance to what `Reloc::target` means.
+/// `rel`: at this byte of `rows` belongs the distance to this code.
 #[derive(Default)]
 pub struct Unw {
     pub frs: Vec<Fr>,
     pub rows: Vec<u8>,
-    pub rel: Vec<(u32, u32)>,
+    pub rel: Vec<(u32, CodeRef)>,
 }
 impl Unw {
     /// From an image.
@@ -138,7 +138,7 @@ impl Unw {
         }
         self.rows.push(k);
         // Only steps that somebody needs, each behind the one it goes on with.
-        let (mut b, mut pos, mut rel): (Vec<u8>, _, Vec<(usize, u32)>) = (vec![], vec![NONE; steps.len()], vec![]);
+        let (mut b, mut pos, mut rel): (Vec<u8>, _, Vec<(usize, CodeRef)>) = (vec![], vec![NONE; steps.len()], vec![]);
         for r in rows {
             let mut l = vec![];
             let mut i = r.1;
@@ -213,7 +213,7 @@ impl Unw {
         true
     }
     /// What the rows of a batch refer to.
-    pub fn refs(&self, b: &Batch) -> impl Iterator<Item = u32> + '_ {
+    pub fn refs(&self, b: &Batch) -> impl Iterator<Item = CodeRef> + '_ {
         self.rel[self.rel_at(b.first_frame as usize)..self.rel_at(b.end_frame as usize)]
             .iter()
             .map(|r| r.1)
@@ -222,7 +222,7 @@ impl Unw {
         self.frs.get(f).map_or(self.rel.len(), |f| f.rel as usize)
     }
     /// The same for the code from `from` to `to`.
-    pub fn refs_in(&self, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
+    pub fn refs_in(&self, from: u32, to: u32) -> impl Iterator<Item = CodeRef> + '_ {
         let f = |at: u32| self.rel_at(self.frs.partition_point(|f| f.at < at));
         self.rel[f(from)..f(to).max(f(from))].iter().map(|r| r.1)
     }
@@ -246,7 +246,7 @@ pub struct Tables {
     l: Vec<(u32, u32, u32)>,
     rows: Vec<u8>,
     /// Per entry of `rows` to fill in: its place, the target.
-    rel: Vec<(usize, u32)>,
+    rel: Vec<(usize, CodeRef)>,
     /// Per batch its first entry in `l`, until `place`.
     first: Vec<u32>,
     end: u32,
@@ -332,7 +332,7 @@ impl Tables {
     }
     /// `__unwind_info`, which is to begin at `at`. `pers`: where the address of the personality fn is; `code`: the
     /// address of a target.
-    pub fn compact(&self, at: usize, pers: u32, code: &dyn Fn(u32) -> usize) -> Vec<u8> {
+    pub fn compact(&self, at: usize, pers: u32, code: &dyn Fn(CodeRef) -> usize) -> Vec<u8> {
         let mut encs: Vec<u32> = vec![];
         let enc = |x: &(u32, u32, u32)| if x.2 != 0 { x.1 | LSDA | PERS } else { x.1 };
         // The number of each, one more than that in `tab`, which is found by a hash: there may be as many entries as
@@ -422,7 +422,7 @@ impl Tables {
         self.add_rows(&mut o, at, code);
         o
     }
-    fn add_rows(&self, o: &mut Vec<u8>, at: usize, code: &dyn Fn(u32) -> usize) {
+    fn add_rows(&self, o: &mut Vec<u8>, at: usize, code: &dyn Fn(CodeRef) -> usize) {
         let rows = o.len();
         o.extend(&self.rows);
         for &(p, t) in &self.rel {
@@ -525,7 +525,7 @@ impl<'a, C: Gen> Eh<'a, C> {
     /// refer to and where that counts from.
     #[inline]
     #[allow(clippy::type_complexity)]
-    fn each(&self, i: usize, mut f: impl FnMut(u32, u32, Option<(&[u8], &[(u32, u32)], u32)>)) {
+    fn each(&self, i: usize, mut f: impl FnMut(u32, u32, Option<(&[u8], &[(u32, CodeRef)], u32)>)) {
         let from = i * PART;
         if from >= self.batches.len() && i + 1 == self.batches.len().div_ceil(PART) + 1 {
             for (at, w, r) in self.extra {
@@ -569,8 +569,15 @@ impl<'a, C: Gen> Eh<'a, C> {
             }
         }
     }
-    /// Writes all to `out`, whose address will be `at`. `pers`: that of the personality fn; `code`: of a target.
-    pub fn write(&self, out: *mut u8, at: usize, pers: usize, code: &(dyn Fn(u32) -> usize + Sync), threads: usize) {
+    /// Writes all to `out`, whose address will be `at`. `pers`: that of the personality fn; `code`: where code is.
+    pub fn write(
+        &self,
+        out: *mut u8,
+        at: usize,
+        pers: usize,
+        code: &(dyn Fn(CodeRef) -> usize + Sync),
+        threads: usize,
+    ) {
         struct To(*mut u8);
         unsafe impl Sync for To {}
         impl To {

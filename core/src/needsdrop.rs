@@ -239,8 +239,8 @@ impl G {
         }
         self.parts(t, |t| !self.flat(t))
     }
-    /// The code of the `drop` that type `t` itself implements: `Reloc::target`.
-    pub fn own_drop(&self, a: &Adt, t: Ty, depth: u32) -> u32 {
+    /// The code of the `drop` that type `t` itself implements.
+    pub fn own_drop(&self, a: &Adt, t: Ty, depth: u32) -> CodeRef {
         let f = di(self.iitems[self.timpls[a.drop as usize - 1].items as usize]) as u32;
         if self.fns[f as usize].np == 0 {
             return self.plain_fn(f);
@@ -248,7 +248,7 @@ impl G {
         let Some(s) = self.select(DROP, t, 0) else {
             fail(a.tok, "`Drop` is not implemented for all types of this kind")
         };
-        RINST | self.instance(f, s.iargs, depth)
+        CodeRef::of_instance(self.instance(f, s.iargs, depth))
     }
     /// Where in a box of type `t` the pointer is.
     pub fn box_ptr(&self, t: Ty) -> i32 {
@@ -278,17 +278,18 @@ impl G {
         self.drop_fields(t).first().map(|&(_, i, a)| (self.field_off(t, i) as i32, a))
     }
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
-    pub fn box_drop(&self, t: Ty, depth: u32) -> u32 {
+    pub fn box_drop(&self, t: Ty, depth: u32) -> CodeRef {
         let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
-        RINST | self.instance(di(self.iitems[self.timpls[s.im as usize - 1].items as usize]) as u32, s.iargs, depth)
+        let f = di(self.iitems[self.timpls[s.im as usize - 1].items as usize]) as u32;
+        CodeRef::of_instance(self.instance(f, s.iargs, depth))
     }
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop`
     /// that is concerned if there is only one, else the drop glue of the type.
-    pub fn drop_target(&self, t: Ty, depth: u32) -> (u32, u32) {
+    pub fn drop_target(&self, t: Ty, depth: u32) -> (CodeRef, u32) {
         let known = &self.dtarget[crate::pre::quiet() as usize];
         let w = known.read(t);
         if w != 0 {
-            return ((w >> 32) as u32, w as u32 - 1);
+            return (CodeRef::from_bits((w >> 32) as u32), w as u32 - 1);
         }
         if self.no_size(t) {
             fail(0, format!("unsupported: dropping a value of type `{}` in place", self.tyname(t)));
@@ -299,40 +300,44 @@ impl G {
                 break self.box_drop(u, depth);
             }
             if self.coro(u).is_some() {
-                break RINST | self.instance(FCORO, self.intern_tuple(&[u]), depth);
+                break CodeRef::of_instance(self.instance(FCORO, self.intern_tuple(&[u]), depth));
             }
             if let Tk::Array(e, n) = self.tys[u as usize] {
                 if n == 1 {
                     u = e;
                     continue;
                 }
-                break NONE;
+                break CodeRef::NONE;
             }
             let l = self.drop_fields(u);
             if let Some(a) = self.adt(u).filter(|a| a.drop != 0) {
-                break if l.is_empty() { self.own_drop(a, u, depth) } else { NONE };
+                break if l.is_empty() {
+                    self.own_drop(a, u, depth)
+                } else {
+                    CodeRef::NONE
+                };
             }
             if l.len() != 1 || l[0].0 != NONE || self.layout(l[0].2).lg > self.packed_to(u) {
-                break NONE;
+                break CodeRef::NONE;
             }
             off += self.field_off(u, l[0].1) as u32;
             u = l[0].2;
         };
-        let r = if r == NONE {
-            RINST | self.instance(FDROP, u, depth)
+        let r = if r == CodeRef::NONE {
+            CodeRef::of_instance(self.instance(FDROP, u, depth))
         } else {
             r
         };
-        known.publish(t as usize, (r as u64) << 32 | (off + 1) as u64);
+        known.publish(t as usize, (r.bits() as u64) << 32 | (off + 1) as u64);
         (r, off)
     }
     /// `drop_target` for a value of which it is only known that it is aligned to `1 << al`.
     #[inline]
-    pub fn drop_at(&self, t: Ty, al: u8, depth: u32) -> (u32, u32) {
+    pub fn drop_at(&self, t: Ty, al: u8, depth: u32) -> (CodeRef, u32) {
         if self.layout(t).lg <= al {
             self.drop_target(t, depth)
         } else {
-            (RINST | self.instance(FMOVED, t, depth), 0)
+            (CodeRef::of_instance(self.instance(FMOVED, t, depth)), 0)
         }
     }
 }

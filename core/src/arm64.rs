@@ -937,15 +937,15 @@ impl Emit for Cg<Arm64> {
             self.mov(0, x);
         }
     }
-    fn call_to(&mut self, _: &G, target: u32) {
-        self.relocs.push(Reloc { at: self.code.n as u32, target });
+    fn call_to(&mut self, _: &G, target: CodeRef) {
+        self.relocs.push(Reloc { at: self.code.n as u32, target: target.bits() });
         self.w(0x94000000);
     }
     fn call_reg(&mut self, r: u32) {
         self.w(0xd63f0000 | r << 5);
     }
-    fn tail(&mut self, target: u32) {
-        self.relocs.push(Reloc { at: self.code.n as u32, target });
+    fn tail(&mut self, target: CodeRef) {
+        self.relocs.push(Reloc { at: self.code.n as u32, target: target.bits() });
         self.w(0x14000000);
     }
     fn unless_flag(&mut self, off: i32) -> usize {
