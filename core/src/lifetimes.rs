@@ -1575,6 +1575,21 @@ impl Fx<'_> {
     }
     /// What the bounds of this fn say that the associated type `t` is, or `t`.
     fn known_here(&mut self, t: Ty) -> Ty {
+        let u = self.known_in_scope(t);
+        let bounds = self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize);
+        if u != t && u & LOCAL == 0 || !self.env.is_empty() || bounds.iter().all(|b| b.tr & BIND == 0) {
+            return u;
+        }
+        // The bounds of the fn are not in `env` when only its signature is read. Mostly they are not needed, but in
+        // `impl<T, I: Get<Of = T>> IndexMut<u8> for W<I>` only they tell which `T` its `Index` has.
+        let u = guard(|| {
+            self.assume_all(bounds);
+            self.known_in_scope(t)
+        });
+        self.cut_env(0);
+        u.unwrap_or(t)
+    }
+    fn known_in_scope(&mut self, t: Ty) -> Ty {
         // Outside of bodies it would be left as it stands.
         let (inbody, waiting) = (std::mem::replace(&mut self.inbody, true), self.pending.len());
         // Mostly its bound is one of another fn, and cannot be proved here: that is no error, which would cost much
