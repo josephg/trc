@@ -28,14 +28,63 @@ pub fn evaluator(g: &'static G) -> Box<Fx<'static>> {
         .unwrap_or_else(|| Box::new(Fx::new(g)))
 }
 
+/// What a value of an evaluator points into: nothing, as it is a number; memory of the evaluator, a place in `Mem`s; or
+/// an object, a place in `G::objs`.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Within(u32);
+impl Within {
+    const NOTHING: Within = Within(0);
+    /// From here on they are objects. Below it is own memory, + 1.
+    const OBJECTS: u32 = 1 << 30;
+
+    #[inline(always)]
+    fn own(i: usize) -> Within {
+        Within(i as u32 + 1)
+    }
+    #[inline(always)]
+    fn object(o: u32) -> Within {
+        Within(Self::OBJECTS + o)
+    }
+    #[inline(always)]
+    fn is_nothing(self) -> bool {
+        self.0 == 0
+    }
+    #[inline(always)]
+    fn is_object(self) -> bool {
+        self.0 >= Self::OBJECTS
+    }
+    #[inline(always)]
+    fn as_object(self) -> Option<u32> {
+        self.is_object().then(|| self.0 - Self::OBJECTS)
+    }
+    #[inline(always)]
+    fn as_own(self) -> Option<usize> {
+        (!self.is_nothing() && !self.is_object()).then(|| self.0 as usize - 1)
+    }
+}
+/// A value: a number, or a pointer to byte `v` of what it is `within`.
 #[derive(Clone, Copy, Default)]
 struct Cv {
     v: i64,
-    obj: u32,
-    // a bit for each byte that is not set; of a piece of the pointer `v`, `obj` the number of its first byte, plus 1
+    within: Within,
+    /// A bit for each byte that is not set; of a piece of a pointer the number of its first byte, plus 1.
     un: u8,
-} // obj: 0 none, else local object + 1; objects >= GLOB are global
-const GLOB: u32 = 1 << 30;
+}
+impl Cv {
+    #[inline(always)]
+    fn number(v: i64) -> Cv {
+        Cv { v, within: Within::NOTHING, un: 0 }
+    }
+    /// A pointer to the start of that.
+    #[inline(always)]
+    fn start_of(within: Within) -> Cv {
+        Cv { v: 0, within, un: 0 }
+    }
+    #[inline(always)]
+    fn is_pointer(self) -> bool {
+        !self.within.is_nothing()
+    }
+}
 #[derive(Default)]
 struct Mem {
     bytes: Vec<u8>,
@@ -111,7 +160,7 @@ impl Mem {
             || !self.pieces[l.clone()]
                 .iter()
                 .enumerate()
-                .all(|(i, x)| (x.1.obj, x.1.v, x.1.un as usize) == (v.obj, v.v, i + 1))
+                .all(|(i, x)| (x.1.within, x.1.v, x.1.un as usize) == (v.within, v.v, i + 1))
         {
             return;
         }
@@ -2077,8 +2126,8 @@ impl Vm<'_> {
         let at = (p.v as usize).wrapping_add(off);
         let pw = self.g.pw as usize;
         let (mut un, rel, part);
-        let bytes = if p.obj >= GLOB {
-            let o = object(self.g, p.obj - GLOB, || self.tok(), self.stat);
+        let bytes = if let Some(o) = p.within.as_object() {
+            let o = object(self.g, o, || self.tok(), self.stat);
             un = 0;
             for &(a, e) in &o.unset[o.unset.partition_point(|r| r.1 as usize <= at)..] {
                 if a as usize >= at + n {
@@ -2088,14 +2137,14 @@ impl Vm<'_> {
                     un |= 1 << (i - at);
                 }
             }
-            rel = o.reloc(at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64, un: 0 });
+            rel = o.reloc(at).map(|r| Cv { within: Within::object(r.1), v: r.2 as i64, un: 0 });
             part = {
                 let i = o.relocs.partition_point(|r| r.0 as usize + pw <= at);
                 o.relocs.get(i).is_some_and(|r| (r.0 as usize) < at + n)
             };
             &o.bytes
-        } else if p.obj != 0 {
-            let Some(m) = self.mem.get(p.obj as usize - 1) else {
+        } else if let Some(i) = p.within.as_own() {
+            let Some(m) = self.mem.get(i) else {
                 self.bad("a dangling pointer is used in a constant")
             };
             un = 0;
@@ -2123,7 +2172,7 @@ impl Vm<'_> {
         x[..n].copy_from_slice(&bytes[at..at + n]);
         Cv {
             v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2),
-            obj: 0,
+            within: Within::NOTHING,
             un,
         }
     }
@@ -2131,7 +2180,7 @@ impl Vm<'_> {
     #[inline]
     fn value(&self, p: Cv, off: usize, ty: Ty, k: u8) -> Cv {
         let v = self.get(p, off, 1 << (k & 3), k & 4 != 0);
-        if v.obj != 0 && v.un != 0 && ty < t::NPRIM {
+        if v.is_pointer() && v.un != 0 && ty < t::NPRIM {
             self.unset(v);
         }
         v
@@ -2142,20 +2191,21 @@ impl Vm<'_> {
     fn part(&self, p: Cv, at: usize, n: usize, un: u8) -> Cv {
         let pw = self.g.pw as usize;
         let byte = |at: usize| {
-            if p.obj >= GLOB {
-                let o = self.g.ob((p.obj - GLOB) as usize);
+            if let Some(o) = p.within.as_object() {
+                let o = self.g.ob(o as usize);
                 let r = o
                     .relocs
                     .get(o.relocs.partition_point(|r| r.0 as usize + pw <= at))
                     .filter(|r| r.0 as usize <= at)?;
-                Some(Cv { obj: GLOB + r.1, v: r.2 as i64, un: (at - r.0 as usize) as u8 + 1 })
+                Some(Cv { within: Within::object(r.1), v: r.2 as i64, un: (at - r.0 as usize) as u8 + 1 })
             } else {
-                self.mem[p.obj as usize - 1].piece(at, pw)
+                self.mem[p.within.as_own()?].piece(at, pw)
             }
         };
         let first = byte(at);
-        let same =
-            |f: Cv| (1..n).all(|i| byte(at + i).is_some_and(|x| (x.obj, x.v, x.un) == (f.obj, f.v, f.un + i as u8)));
+        let same = |f: Cv| {
+            (1..n).all(|i| byte(at + i).is_some_and(|x| (x.within, x.v, x.un) == (f.within, f.v, f.un + i as u8)))
+        };
         match first {
             Some(f) if un == 0 && same(f) => f,
             _ => self.bad("unable to read parts of a pointer from memory"),
@@ -2164,15 +2214,15 @@ impl Vm<'_> {
     /// Is there a pointer in the word at `off` of which only some bytes are in it?
     fn broken(&self, p: Cv, off: usize, pw: usize) -> bool {
         let at = p.v as usize + off;
-        if p.obj >= GLOB {
-            let l = &self.g.ob((p.obj - GLOB) as usize).relocs;
+        if let Some(o) = p.within.as_object() {
+            let l = &self.g.ob(o as usize).relocs;
             return !l.is_empty()
                 && l[l.partition_point(|r| r.0 as usize + pw <= at)..]
                     .iter()
                     .take_while(|r| (r.0 as usize) < at + pw)
                     .any(|r| r.0 as usize != at);
         }
-        let Some(m) = (p.obj as usize).checked_sub(1).and_then(|i| self.mem.get(i)) else {
+        let Some(m) = p.within.as_own().and_then(|i| self.mem.get(i)) else {
             return false;
         };
         !m.pieces.is_empty() && !m.pieces_in(at, pw).is_empty()
@@ -2186,7 +2236,7 @@ impl Vm<'_> {
                 if x.un != 0 {
                     self.unset(x);
                 }
-                if x.obj != 0 {
+                if x.is_pointer() {
                     None
                 } else {
                     Some(x.v)
@@ -2199,21 +2249,22 @@ impl Vm<'_> {
         if p.un != 0 {
             self.unset(p);
         }
-        if p.obj == 0 {
-            self.bad("invalid constant expression");
-        }
-        if p.obj >= GLOB {
-            self.bad("modifying a static's initial value from another static's initializer");
-        }
-        if p.obj as usize > self.mem.len() {
+        let Some(i) = p.within.as_own() else {
+            self.bad(if p.is_pointer() {
+                "modifying a static's initial value from another static's initializer"
+            } else {
+                "invalid constant expression"
+            })
+        };
+        if i >= self.mem.len() {
             self.bad("a dangling pointer is used in a constant");
         }
         let at = (p.v as usize).wrapping_add(off);
-        if at.checked_add(n).is_none_or(|e| e > self.mem[p.obj as usize - 1].bytes.len()) {
+        if at.checked_add(n).is_none_or(|e| e > self.mem[i].bytes.len()) {
             self.bad("memory access is out of bounds in a constant");
         }
         let pw = self.g.pw as usize;
-        let m = &mut self.mem[p.obj as usize - 1];
+        let m = &mut self.mem[i];
         if !m.relocs_in(at, n, pw).is_empty() || !m.pieces.is_empty() {
             m.split(at, n, pw);
         }
@@ -2222,7 +2273,7 @@ impl Vm<'_> {
     fn put(&mut self, p: Cv, off: usize, n: usize, v: Cv) {
         let pw = self.g.pw as usize;
         let (m, at) = self.room(p, off, n);
-        if v.obj != 0 && v.un != 0 {
+        if v.is_pointer() && v.un != 0 {
             return m.put_piece(at, n, v, pw);
         }
         m.bytes[at..at + n].copy_from_slice(&v.v.to_le_bytes()[..n]);
@@ -2230,7 +2281,7 @@ impl Vm<'_> {
             m.unset[at + i] = v.un >> i & 1 != 0;
         }
         // `room` has taken away what was there.
-        if v.obj != 0 {
+        if v.is_pointer() {
             let i = m.relocs_in(at, 0, 0).start;
             m.relocs.insert(i, (at as u32, v));
         }
@@ -2242,7 +2293,7 @@ impl Vm<'_> {
     }
     #[cold]
     fn unset(&self, c: Cv) -> ! {
-        self.bad(if c.obj != 0 {
+        self.bad(if c.is_pointer() {
             "unable to turn pointer into integer"
         } else {
             "using uninitialized data, but this operation requires initialized memory"
@@ -2251,23 +2302,21 @@ impl Vm<'_> {
     /// Is there an address at `off`? Of a type with less alignment than that.
     fn relocated(&self, p: Cv, off: usize) -> bool {
         let at = p.v as usize + off;
-        if p.obj >= GLOB {
-            object(self.g, p.obj - GLOB, || self.tok(), self.stat).reloc(at).is_some()
+        if let Some(o) = p.within.as_object() {
+            object(self.g, o, || self.tok(), self.stat).reloc(at).is_some()
         } else {
-            p.obj != 0 && self.mem.get(p.obj as usize - 1).is_some_and(|m| m.reloc(at).is_ok())
+            let own = p.within.as_own().and_then(|i| self.mem.get(i));
+            own.is_some_and(|m| m.reloc(at).is_ok())
         }
     }
-    /// How many bytes object `o` has; `None` if that is not known.
+    /// How many bytes there are, `within` something; `None` if that is not known.
     #[cold]
-    fn extent(&self, o: u32) -> Option<u64> {
-        if o < GLOB {
-            return self
-                .mem
-                .get(o as usize - 1)
-                .filter(|m| m.heap != 3)
-                .map(|m| m.bytes.len() as u64);
-        }
-        let ob = self.g.ob((o - GLOB) as usize);
+    fn extent(&self, within: Within) -> Option<u64> {
+        let Some(o) = within.as_object() else {
+            let m = self.mem.get(within.as_own()?)?;
+            return (m.heap != 3).then_some(m.bytes.len() as u64);
+        };
+        let ob = self.g.ob(o as usize);
         // A static may not have its value yet.
         if ob.own == NONE {
             return Some(ob.bytes.len() as u64);
@@ -2280,8 +2329,8 @@ impl Vm<'_> {
     #[cold]
     fn not_at(&self, p: Cv, n: i64) {
         let at = p.v.wrapping_sub(n);
-        let align = self.aligned(p.obj).max(1) as i64;
-        if at & (align - 1) != 0 || self.extent(p.obj).is_none_or(|z| at >= 0 && at as u64 <= z) {
+        let align = self.aligned(p.within).max(1) as i64;
+        if at & (align - 1) != 0 || self.extent(p.within).is_none_or(|z| at >= 0 && at as u64 <= z) {
             return;
         }
         self.bad("null-ness of this pointer cannot be determined in const context");
@@ -2300,10 +2349,10 @@ impl Vm<'_> {
                 "in-bounds pointer arithmetic failed: attempting to offset pointer by {by} bytes, but got {why}"
             ))
         };
-        if p.obj == 0 {
+        if !p.is_pointer() {
             no(format!("{:#x}, which is a dangling pointer (it has no provenance)", p.v));
         }
-        let Some(z) = self.extent(p.obj) else { return };
+        let Some(z) = self.extent(p.within) else { return };
         let to = p.v.checked_add(by);
         if p.v < 0 || p.v as u64 > z || to.is_none_or(|to| to < 0 || to as u64 > z) {
             no(format!("a pointer to byte {} of an allocation of {z}", p.v));
@@ -2325,12 +2374,12 @@ impl Vm<'_> {
             self.bad("overflowing pointer arithmetic: the total offset in bytes does not fit in an `isize`");
         }
     }
-    /// What object `o` is aligned to.
-    fn aligned(&self, o: u32) -> u32 {
-        if o >= GLOB {
-            self.g.ob((o - GLOB) as usize).align
+    /// What that is aligned to.
+    fn aligned(&self, within: Within) -> u32 {
+        if let Some(o) = within.as_object() {
+            self.g.ob(o as usize).align
         } else {
-            self.mem.get(o as usize - 1).map_or(0, |m| m.align)
+            within.as_own().and_then(|i| self.mem.get(i)).map_or(0, |m| m.align)
         }
     }
     /// Copies a value of type `ty` to `n` places, one after the other.
@@ -2499,7 +2548,7 @@ impl Vm<'_> {
         }
         let mut loc = vec![Cv::default(); b.locals.len()];
         let mut tmp = vec![Cv::default(); b.insts.len()];
-        let mem = |l: usize| Cv { v: 0, obj: (base + l) as u32 + 1, un: 0 };
+        let mem = |l: usize| Cv::start_of(Within::own(base + l));
         let kd = |t: Ty| g.layout(t).kind;
         macro_rules! val {
             ($r:expr) => {{
@@ -2511,12 +2560,12 @@ impl Vm<'_> {
                         if o == 0 {
                             loc[ri(r)]
                         } else {
-                            self.get(Cv { v: 0, obj: base as u32 + o, un: 0 }, at as usize, n as usize, s)
+                            self.get(mem(o as usize - 1), at as usize, n as usize, s)
                         }
                     }
                     ADDR => mem(ri(r)),
-                    OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32, un: 0 },
-                    _ => Cv { v: b.cval(r).unwrap(), obj: 0, un: 0 },
+                    OBJ => Cv::start_of(Within::object(ri(r) as u32)),
+                    _ => Cv::number(b.cval(r).unwrap()),
                 }
             }};
         }
@@ -2546,7 +2595,7 @@ impl Vm<'_> {
                 if o == 0 {
                     loc[l] = v;
                 } else {
-                    self.put(Cv { v: 0, obj: base as u32 + o, un: 0 }, at as usize, n as usize, v);
+                    self.put(mem(o as usize - 1), at as usize, n as usize, v);
                 }
             }};
         }
@@ -2622,7 +2671,7 @@ impl Vm<'_> {
                 op::MUL..=op::GE => {
                     let (x, y) = (val!(i.a), val!(i.b));
                     if x.un | y.un != 0 {
-                        if (y.v, y.obj, y.un) == (0, 0, 0) && matches!(i.op, op::OR | op::WADD) {
+                        if y.v == 0 && !y.is_pointer() && y.un == 0 && matches!(i.op, op::OR | op::WADD) {
                             tmp[pc] = x;
                             pc += 1;
                             continue;
@@ -2630,59 +2679,54 @@ impl Vm<'_> {
                         self.unset(if x.un != 0 { x } else { y });
                     }
                     // `x | 0` and `x + 0` copy a local, see `Fx::safe`.
-                    if x.obj | y.obj != 0 {
+                    if x.is_pointer() || y.is_pointer() {
                         // Only core compares or subtracts pointers here. Those into different objects have some order.
                         let r = match i.op {
-                            op::EQ | op::NE if (x.obj == 0) != (y.obj == 0) => {
-                                let (p, n) = if x.obj != 0 { (x, y.v) } else { (y, x.v) };
+                            op::EQ | op::NE if x.is_pointer() != y.is_pointer() => {
+                                let (p, n) = if x.is_pointer() { (x, y.v) } else { (y, x.v) };
                                 self.not_at(p, n);
                                 Some((i.op == op::NE) as i64)
                             }
-                            op::EQ | op::NE
-                                if x.obj == y.obj
-                                    || x.obj as u64 * y.obj as u64 == 0
-                                        && (if x.obj == 0 { x.v } else { y.v }) == 0 =>
-                            {
-                                Some(((x.obj == y.obj && x.v == y.v) == (i.op == op::EQ)) as i64)
-                            }
+                            op::EQ | op::NE if x.within == y.within => Some(((x.v == y.v) == (i.op == op::EQ)) as i64),
                             // Such as the names of two types in a `TypeId`.
-                            op::EQ | op::NE if x.obj != y.obj && x.obj.min(y.obj) >= GLOB => {
+                            op::EQ | op::NE if x.within.is_object() && y.within.is_object() => {
                                 Some((i.op == op::NE) as i64)
                             }
                             // One half of a comparison of two of them as `u128`.
-                            op::XOR if x.obj == y.obj && x.v == y.v => Some(0),
-                            op::XOR if x.obj != y.obj && x.obj.min(y.obj) >= GLOB => Some(1),
-                            op::LT..=op::GE if x.obj as u64 * y.obj as u64 != 0 => fold(
+                            op::XOR if x.within == y.within && x.v == y.v => Some(0),
+                            op::XOR if x.within.is_object() && y.within.is_object() => Some(1),
+                            op::LT..=op::GE if x.is_pointer() && y.is_pointer() => fold(
                                 i.op,
-                                (x.obj as i64) << 32 | x.v as u32 as i64,
-                                (y.obj as i64) << 32 | y.v as u32 as i64,
+                                (x.within.0 as i64) << 32 | x.v as u32 as i64,
+                                (y.within.0 as i64) << 32 | y.v as u32 as i64,
                                 11,
                             ),
-                            op::SUB | op::WSUB if x.obj == y.obj => Some(x.v - y.v),
+                            op::SUB | op::WSUB if x.within == y.within => Some(x.v - y.v),
                             // To a multiple of an alignment that the object has, or an offset in it.
                             op::AND
-                                if y.obj == 0 && x.un == 0 && {
+                                if !y.is_pointer() && x.un == 0 && {
                                     let m = if kd(ty) & 3 == 2 { y.v as i32 as i64 } else { y.v };
-                                    m < 0 && m & (m - 1) == m << 1 && self.aligned(x.obj) as i64 >= -m
+                                    m < 0 && m & (m - 1) == m << 1 && self.aligned(x.within) as i64 >= -m
                                 } =>
                             {
                                 tmp[pc] = Cv { v: x.v & y.v, ..x };
                                 pc += 1;
                                 continue;
                             }
-                            op::WADD if (x.obj == 0) != (y.obj == 0) && x.un | y.un == 0 => {
-                                tmp[pc] = Cv { v: x.v.wrapping_add(y.v), obj: x.obj | y.obj, un: 0 };
+                            op::WADD if x.is_pointer() != y.is_pointer() && x.un | y.un == 0 => {
+                                let within = if x.is_pointer() { x.within } else { y.within };
+                                tmp[pc] = Cv { v: x.v.wrapping_add(y.v), within, un: 0 };
                                 pc += 1;
                                 continue;
                             }
                             _ => None,
                         };
                         if let Some(v) = r {
-                            tmp[pc] = Cv { v, obj: 0, un: 0 };
+                            tmp[pc] = Cv::number(v);
                             pc += 1;
                             continue;
                         }
-                        if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD {
+                        if y.is_pointer() || y.v != 0 || i.op != op::OR && i.op != op::WADD {
                             self.bad("pointers cannot be compared or computed with in constants");
                         }
                         tmp[pc] = x;
@@ -2694,72 +2738,59 @@ impl Vm<'_> {
                     } else {
                         y
                     };
-                    tmp[pc] = Cv {
-                        v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.unfolded(i.op, x.v, y.v, ty)),
-                        obj: 0,
-                        un: 0,
-                    }
+                    tmp[pc] =
+                        Cv::number(fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.unfolded(i.op, x.v, y.v, ty)))
                 }
-                op::NEG if kd(ty) & FL != 0 => {
-                    tmp[pc] = Cv { v: num!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0, un: 0 }
-                }
+                op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv::number(num!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1)),
                 op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
-                op::UN => tmp[pc] = Cv { v: fold_un(i.b, num!(i.a).v, kd(ty)), obj: 0, un: 0 },
+                op::UN => tmp[pc] = Cv::number(fold_un(i.b, num!(i.a).v, kd(ty))),
                 // Is an address aligned? The access itself will tell.
                 op::ROR
                     if {
                         let v = val!(i.a);
-                        v.obj != 0 && v.un == 0
+                        v.is_pointer() && v.un == 0
                     } =>
                 {
-                    tmp[pc] = Cv { v: 1, obj: 0, un: 0 }
+                    tmp[pc] = Cv::number(1)
                 }
-                op::ROR => tmp[pc] = Cv { v: fold_ror(num!(i.a).v, num!(i.b).v, kd(ty)), obj: 0, un: 0 },
+                op::ROR => tmp[pc] = Cv::number(fold_ror(num!(i.a).v, num!(i.b).v, kd(ty))),
                 op::BITS => {
                     let k = kd(ty);
-                    let Cv { v, un, obj } = val!(i.a);
-                    if un != 0 {
-                        tmp[pc] = if obj != 0 {
-                            Cv { v, un, obj }
+                    let c = val!(i.a);
+                    let v = c.v;
+                    if c.un != 0 {
+                        tmp[pc] = if c.is_pointer() {
+                            c
                         } else {
-                            Cv { v, obj: 0, un: un & (u8::MAX >> (8 - (1 << (k & 3)))) }
+                            Cv { un: c.un & (u8::MAX >> (8 - (1 << (k & 3)))), ..c }
                         };
                         pc += 1;
                         continue;
                     }
-                    tmp[pc] = Cv {
-                        v: if k & FL != 0 {
-                            v & (u64::MAX >> (64 - (8 << (k & 3)))) as i64
-                        } else {
-                            wrap(v, k)
-                        },
-                        obj: 0,
-                        un: 0,
-                    }
+                    tmp[pc] = Cv::number(if k & FL != 0 {
+                        v & (u64::MAX >> (64 - (8 << (k & 3)))) as i64
+                    } else {
+                        wrap(v, k)
+                    })
                 }
                 op::UMULH => {
-                    tmp[pc] = Cv {
-                        v: native(UMULH, &[num!(i.a).v as u64 as u128, num!(i.b).v as u64 as u128]).unwrap() as i64,
-                        obj: 0,
-                        un: 0,
-                    }
+                    tmp[pc] = Cv::number(
+                        native(UMULH, &[num!(i.a).v as u64 as u128, num!(i.b).v as u64 as u128]).unwrap() as i64,
+                    )
                 }
                 op::NEG => {
                     let v = num!(i.a).v;
-                    tmp[pc] = Cv {
-                        v: fold(op::SUB, 0, v, kd(ty)).unwrap_or_else(|| self.unfolded(op::NEG, v, 0, ty)),
-                        obj: 0,
-                        un: 0,
-                    }
+                    tmp[pc] =
+                        Cv::number(fold(op::SUB, 0, v, kd(ty)).unwrap_or_else(|| self.unfolded(op::NEG, v, 0, ty)))
                 }
-                op::WNEG => tmp[pc] = Cv { v: wrap(num!(i.a).v.wrapping_neg(), kd(ty)), obj: 0, un: 0 },
-                op::NOT => tmp[pc] = Cv { v: wrap(!num!(i.a).v, kd(ty)), obj: 0, un: 0 },
-                op::CAST if i.b == t::BOOL => tmp[pc] = Cv { v: cond!(i.a), obj: 0, un: 0 },
+                op::WNEG => tmp[pc] = Cv::number(wrap(num!(i.a).v.wrapping_neg(), kd(ty))),
+                op::NOT => tmp[pc] = Cv::number(wrap(!num!(i.a).v, kd(ty))),
+                op::CAST if i.b == t::BOOL => tmp[pc] = Cv::number(cond!(i.a)),
                 op::CAST => {
-                    tmp[pc] = if num!(i.a).obj != 0 {
+                    tmp[pc] = if num!(i.a).is_pointer() {
                         self.bad("pointers cannot be cast to integers in constants")
                     } else {
-                        Cv { v: fcast(num!(i.a).v, kd(rt(i.b)), kd(ty)), obj: 0, un: 0 }
+                        Cv::number(fcast(num!(i.a).v, kd(rt(i.b)), kd(ty)))
                     }
                 }
                 op::SET => {
@@ -2787,7 +2818,7 @@ impl Vm<'_> {
                 }
                 op::ISVAR => {
                     let v = self.variant(val!(i.a), ty);
-                    tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 };
+                    tmp[pc] = Cv::number((v == i.b) as i64);
                 }
                 op::DISC => {
                     let v = if g.no_enum(ty) {
@@ -2796,33 +2827,29 @@ impl Vm<'_> {
                         let v = self.variant(val!(i.a), ty);
                         g.disc(v as usize)
                     };
-                    tmp[pc] = Cv { v, obj: 0, un: 0 };
+                    tmp[pc] = Cv::number(v);
                 }
                 op::SETVAR => {
                     if let Some((o, k, v, wide)) = g.says(ty, i.b) {
                         let (p, o) = (val!(i.a), i.x as usize + o as usize);
-                        self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 });
+                        self.put(p, o, 1 << (k & 3), Cv::number(v));
                         if let Some(v) = wide {
-                            self.put(p, o + 8, 8, Cv { v, obj: 0, un: 0 });
+                            self.put(p, o + 8, 8, Cv::number(v));
                         }
                     }
                 }
                 op::SIZEOF => {
-                    tmp[pc] = Cv {
-                        v: if i.a == intr::CONSTS as u32 || i.a == intr::OFLOW as u32 {
-                            1
-                        } else if i.a == intr::UB as u32 {
-                            g.ub as i64
-                        } else {
-                            g.about(i.a, ty)
-                        },
-                        obj: 0,
-                        un: 0,
-                    }
+                    tmp[pc] = Cv::number(if i.a == intr::CONSTS as u32 || i.a == intr::OFLOW as u32 {
+                        1
+                    } else if i.a == intr::UB as u32 {
+                        g.ub as i64
+                    } else {
+                        g.about(i.a, ty)
+                    })
                 }
                 op::ACONST => {
                     let v = inst(g, i.a, rt(i.b));
-                    tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 };
+                    tmp[pc] = Cv::number(g.kinsts[v as usize].val);
                 }
                 op::PICK => {
                     let k = b.insts[ri(i.a)];
@@ -2837,10 +2864,13 @@ impl Vm<'_> {
                     if g.kinsts[k as usize].over {
                         self.bad(OVER);
                     }
-                    tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, k), un: 0 };
+                    tmp[pc] = Cv::start_of(Within::object(obj(g, k)));
                 }
-                op::FNADDR if i.a != 0 => tmp[pc] = Cv { v: 0, obj: GLOB + g.data_of(i.a, rt(i.b), 0), un: 0 },
-                op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.for_data(|| g.fn_obj(g.code_of(rt(i.b), 0))), un: 0 },
+                op::FNADDR if i.a != 0 => tmp[pc] = Cv::start_of(Within::object(g.data_of(i.a, rt(i.b), 0))),
+                op::FNADDR => {
+                    let o = g.for_data(|| g.fn_obj(g.code_of(rt(i.b), 0)));
+                    tmp[pc] = Cv::start_of(Within::object(o));
+                }
                 op::ELEM => {
                     let mut p = val!(i.a);
                     let n = num!(i.b).v;
@@ -2858,7 +2888,7 @@ impl Vm<'_> {
                         self.copy(d, src, ty, 1);
                     } else if l.kind != 0 && i.x == 0 {
                         let n = g.flen(b.ltres, x[3], l.size);
-                        if src.v != 0 || src.obj != 0 || src.un != 0 {
+                        if src.v != 0 || src.is_pointer() || src.un != 0 {
                             for _ in 0..n {
                                 self.put(d, 0, l.size as usize, src);
                                 d.v += l.size as i64;
@@ -2891,7 +2921,7 @@ impl Vm<'_> {
                 op::CHKNE
                     if b.cval(i.b) == Some(0) && {
                         let v = val!(i.a);
-                        v.obj != 0 && v.un == 0
+                        v.is_pointer() && v.un == 0
                     } => {}
                 op::CHKNE => {
                     if num!(i.a).v == num!(i.b).v {
@@ -3087,10 +3117,10 @@ impl Vm<'_> {
                     if big {
                         let p = val!(b.extra[x + 1]);
                         for (o, v) in [(0, v), (8, v >> 64)] {
-                            self.put(p, o, 8, Cv { v: v as i64, obj: 0, un: 0 });
+                            self.put(p, o, 8, Cv::number(v as i64));
                         }
                     } else {
-                        tmp[pc] = Cv { v: v as i64, obj: 0, un: 0 };
+                        tmp[pc] = Cv::number(v as i64);
                     }
                 }
                 op::CALL | op::CALLG => {
@@ -3203,7 +3233,7 @@ impl Vm<'_> {
                         at.map_or_else(|| self.tok(), |a| a.tok)
                     };
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::CALLER {
-                        tmp[pc] = Cv { v: 0, obj: GLOB + crate::places::caller(g, who), un: 0 };
+                        tmp[pc] = Cv::start_of(Within::object(crate::places::caller(g, who)));
                         pc += 1;
                         continue;
                     }
@@ -3216,12 +3246,12 @@ impl Vm<'_> {
                     }
                     if f & CLOF == 0 && g.fns[f as usize].cabi && g.fns[f as usize].body == 0 {
                         if let Some(v) = self.soft(f, &l) {
-                            if to.obj != 0 {
+                            if to.is_pointer() {
                                 for (o, v) in [(0, v), (8, v >> 64)] {
-                                    self.put(to, o, 8, Cv { v: v as i64, obj: 0, un: 0 });
+                                    self.put(to, o, 8, Cv::number(v as i64));
                                 }
                             } else {
-                                tmp[pc] = Cv { v: v as i64, obj: 0, un: 0 };
+                                tmp[pc] = Cv::number(v as i64);
                             }
                             pc += 1;
                             continue;
@@ -3234,7 +3264,7 @@ impl Vm<'_> {
                     let code = self.code(f, targs);
                     self.depth += 1;
                     let r = match l[..] {
-                        [p, n] if code.0.len && p.un | n.un == 0 && n.obj == 0 => [n, Cv::default()],
+                        [p, n] if code.0.len && p.un | n.un == 0 && !n.is_pointer() => [n, Cv::default()],
                         _ => self.exec(&code.0, &l, to),
                     };
                     self.depth -= 1;
@@ -3289,7 +3319,7 @@ impl Vm<'_> {
             align: 16,
             ..Mem::default()
         });
-        let to = Cv { v: 0, obj: self.mem.len() as u32, un: 0 };
+        let to = Cv::start_of(Within::own(self.mem.len() - 1));
         for (i, t) in rest.iter().enumerate() {
             let (v, y) = (l[named + i], g.layout(*t));
             if !g.by_addr(tys[n + i]) {
@@ -3345,22 +3375,19 @@ impl Vm<'_> {
                 ..Mem::default()
             });
             self.heaps += 1;
-            return Some(Cv { v: 0, obj: self.mem.len() as u32, un: 0 });
+            return Some(Cv::start_of(Within::own(self.mem.len() - 1)));
         }
         if name.starts_with("type_") {
             let named = |p: Cv| {
-                if p.obj >= GLOB && p.v == 0 {
-                    self.g.type_named(p.obj - GLOB)
-                } else {
-                    None
-                }
+                let o = p.within.as_object().filter(|_| p.v == 0)?;
+                self.g.type_named(o)
             };
             let t = |i: usize| named(l[i]).unwrap_or_else(|| self.bad("this `TypeId` does not name a type"));
-            let at = |o| Cv { v: 0, obj: GLOB + o, un: 0 };
+            let at = |o| Cv::start_of(Within::object(o));
             return Some(match name {
-                "type_about" => Cv { v: self.g.facts_of(l[1].v, t(0)), obj: 0, un: 0 },
+                "type_about" => Cv::number(self.g.facts_of(l[1].v, t(0))),
                 "type_part" => at(self.g.name_obj(self.g.dyn_parts(t(0))[l[1].v as usize].0).0),
-                "type_auto" => Cv { v: self.g.dyn_parts(t(0))[l[1].v as usize].1 as i64, obj: 0, un: 0 },
+                "type_auto" => Cv::number(self.g.dyn_parts(t(0))[l[1].v as usize].1 as i64),
                 "type_vtable" => self.g.vtable_if(t(0), t(1)).map_or(Cv::default(), at),
                 _ => return None,
             });
@@ -3369,12 +3396,11 @@ impl Vm<'_> {
             return None;
         }
         let (p, free) = (l[0], name == "const_deallocate");
-        let i = (p.obj as usize).wrapping_sub(1);
         // A constant may free what is not its own: that does nothing.
-        if free && p.obj >= GLOB {
+        if free && p.within.is_object() {
             return Some(p);
         }
-        let m = if p.obj >= GLOB { None } else { self.mem.get_mut(i) };
+        let m = p.within.as_own().and_then(|i| self.mem.get_mut(i));
         let Some(m) = m.filter(|m| p.v == 0 && m.heap == 1 || m.heap == 2 && free) else {
             self.bad(format!("the pointer passed to `{name}` does not point to a heap allocation"))
         };
@@ -3417,15 +3443,11 @@ impl Vm<'_> {
         let mut relocs: Vec<_> = rel
             .iter()
             .map(|&(o, c)| {
-                (
-                    o,
-                    if c.obj >= GLOB {
-                        c.obj - GLOB
-                    } else {
-                        self.publish(c.obj as usize - 1, false, NONE)
-                    },
-                    c.v as u32,
-                )
+                let to = match c.within.as_object() {
+                    Some(o) => o,
+                    None => self.publish(c.within.as_own().unwrap(), false, NONE),
+                };
+                (o, to, c.v as u32)
             })
             .collect();
         let g = self.g;
