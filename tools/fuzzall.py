@@ -16,6 +16,15 @@ def counts(good, bad):
         d = ast.literal_eval([l for l in o.splitlines() if l.startswith('{')][-1]); g, b = sum(d.get(k, 0) for k in good), sum(d.get(k, 0) for k in bad)
         return sum(d.values()) - d.get('not run', 0), g + b, b, {k: v for k, v in d.items() if k not in good and k not in bad and k != 'not run'}
     return f
+def mutations(output, _):
+    """The last line of mutfuzz.py: `40 rejected by both, 9 accepted by both, 2 MISSED E0308`."""
+    counted = {kind: int(n) for n, kind in re.findall(r'(\d+) ([^,]+)', output.strip().splitlines()[-1])}
+    bad = sum(n for kind, n in counted.items() if kind.startswith(('MISSED', 'ALARM', 'CRASH')))
+    good = bad + sum(n for kind, n in counted.items() if kind.endswith('by both'))
+    return sum(counted.values()), good, bad, {}
+def sources(words):
+    """`words` with the files that a `*` in one stands for."""
+    return [file for word in words for file in (sorted(glob.glob(word)) if '*' in word else [word])]
 def rx(pat, f):
     def g(o, n): m = re.findall(pat, o)[-1]; r = f(n, *map(int, [m] if isinstance(m, str) else m)); return (*r, {}) if len(r) == 3 else r
     return g
@@ -46,6 +55,8 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [('borrowfuzz', 'P/borrowfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 12, counts(['valid', 'wrong'], ['FALSE', 'MISSED']))] \
   + [('capfuzz', 'P/capfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 6, counts(['ok'], ['DIFF', 'COMPILE']))] \
   + [('lendfuzz', 'P/lendfuzz.py CC -j 1 -n N -s S --tmp TMP', 400, counts(['valid', 'wrong', 'MISSED'], ['FALSE']))] \
+  + [('loanfuzz --nll', 'P/loanfuzz.py --cc CC -n N -s S --tmp TMP --nll', 5, counts(['valid', 'both reject'], ['FALSE']))] \
+  + [('mutfuzz', 'P/mutfuzz.py CC P/../tests/run/*.rs -j 1 -n N -s S', 60, mutations)] \
   + [('simdfuzz', 'P/simdfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 100, OKBAD)] \
   + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('abifuzz --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --win', 20, OKBAD), ('abifuzz --vectors', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors', 20, OKBAD), ('abifuzz --vectors --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors --win', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
@@ -60,8 +71,9 @@ printf '#!/bin/sh\\nwasmtime run "$0.wasm"; r=$?; [ $r != 134 ] || r=101; exit $
 """
 OFF = '-C debug-assertions=off -C overflow-checks=off'
 share = lambda m: .1 if m.endswith('(wasm)') else 1
+APART = {'imagefuzz'}  # makes an image of the library for each case, twenty minutes for one find: started by hand
 NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
-NO_O = 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'borrowfuzz', 'cratefuzz', 'cratefuzz (wasm)' # these four choose their options themselves
+NO_O = 'loanfuzz --nll', 'mutfuzz', 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'borrowfuzz', 'cratefuzz', 'cratefuzz (wasm)' # these four choose their options themselves
 def missing(m): return [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
 class Json:
     """A file that several processes change."""
@@ -101,7 +113,7 @@ def main():
     a = p.parse_args(); a.dir = os.path.abspath(a.dir); os.makedirs(a.dir + '/found', exist_ok=True); os.makedirs(a.dir + '/runs', exist_ok=True); a.state = f'{a.dir}/runs/{a.run}.json'
     if platform.machine() == 'arm64': MODES[:] = [m for m in MODES if '--win' not in m[0]]  # no such calls there
     if a.native: MODES[:] = [m for m in MODES if share(m[0]) == 1]
-    lost = {os.path.basename(f)[:-3] for f in glob.glob(T + '/*fuzz.py')} - {m[0].split()[0] for m in MODES}
+    lost = {os.path.basename(f)[:-3] for f in glob.glob(T + '/*fuzz.py')} - {m[0].split()[0] for m in MODES} - APART
     if lost: print('NOT IN MODES of fuzzall.py: ' + ', '.join(sorted(lost)))
     if a.list: print('\n'.join(m[0] for m in MODES)); return bool(lost)
     if a.report: return report(a) or bool(lost)
@@ -118,6 +130,7 @@ def main():
         cc, wasmcc = (f'{tmp}/{opt}cc', f'{tmp}/{opt}wasmcc') if opt else (a.cc, tmp + '/wasmcc'); name, cmd, _, read = m; d = f'{tmp}/{re.sub(r"[^a-z0-9]+", "-", name)}-{s}'; os.makedirs(d); t0 = time.time()
         sub = {'P': T, 'CC': cc, 'WASMCC': wasmcc, 'N': str(n), 'S': str(s), 'TMP': d, 'MINIGEN': a.gen, 'DIFFTEST': a.difftest}
         c = [sub.get(x) or (sub['P'] + x[1:] if x.startswith('P/') else x.replace('TMP', d) if x.startswith('TMP') else x) for x in cmd.split()]
+        c = sources(c)
         if c[0].endswith('.py'): c.insert(0, sys.executable)
         with open(d + '.log', 'w+', errors='replace') as o:
             q = subprocess.Popen(c, stdin=subprocess.DEVNULL, stdout=o, stderr=subprocess.STDOUT, env={**os.environ, 'PATH': f'{tmp}/{"r" if opt == "r" else ""}{"w" if wasmcc in c else ""}:' + os.environ['PATH'], 'TMPDIR': d, 'CC': a.cc, 'PYTHONDONTWRITEBYTECODE': '1'}, start_new_session=True); procs.add(q)
