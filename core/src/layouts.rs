@@ -62,6 +62,14 @@ pub const UNSET: Layout = Layout { size: u32::MAX, lg: 0, kind: 0 };
 pub const TOO_LARGE: u64 = (1 << 31) - (1 << 16);
 thread_local!(pub static GENERIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 thread_local!(static LAYING: std::cell::RefCell<Vec<Ty>> = const { std::cell::RefCell::new(vec![]) });
+/// Runs `f`, which reads the body of a fn. That may need the layout of a type that waits here for what the body tells:
+/// it is no part of itself.
+pub fn apart<T>(f: impl FnOnce() -> T) -> T {
+    let waiting = LAYING.take();
+    let r = f();
+    LAYING.set(waiting);
+    r
+}
 /// The value of `a` has one of itself in it. If the last field of a struct says so by a projection, rustc finds no end
 /// of it before it looks at the layout.
 #[cold]
