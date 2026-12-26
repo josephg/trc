@@ -430,9 +430,10 @@ impl Left<'_> {
         }
         let label = e.more.as_ref().map_or("", |more| &more.label);
         let syntax = e.msg.starts_with("expected ") && e.code().is_none();
-        let tells_types = |text: &str| ["found `", "expected `", " & "].iter().any(|word| text.contains(word));
-        let unknown = |text: &str| tells_types(text) && crate::wording::names_unknown(text);
-        if unknown(&e.msg) || unknown(label) {
+        let unknown = |text: &str| text.contains("found `_`") || text.contains("expected `_`") || text.contains("& _`");
+        // What is no closure, and is not known whole: its text may be the one that was left out.
+        let is_signature = e.msg.contains("` signature, found `") && crate::wording::names_unknown(&e.msg);
+        if unknown(&e.msg) || unknown(label) || is_signature {
             return true;
         }
         if syntax || names_never(&e.msg) || names_never(label) || e.msg.contains("`~`") {
