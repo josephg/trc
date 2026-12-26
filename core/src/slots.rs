@@ -298,7 +298,9 @@ impl G {
         let l = self.trargs(self.atys[it as usize].tr, &a);
         let holds = l[0] & BASE < LOCAL
             && match (self.deref(l[0]), self.tys[(l[0] & BASE) as usize]) {
-                (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => self.is_hidden(it) || self.captured_in(it, a) != 0,
+                (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
+                    self.is_hidden(it) || self.captured_in(it, a) != 0 || self.own_life_count(it) != 0
+                }
                 ((REF | MUTREF, to), Tk::Param(_)) => mods(l[0]) != 0 && mods(to) == 0,
                 _ => false,
             };

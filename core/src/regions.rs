@@ -484,19 +484,32 @@ impl Maker<'_, '_> {
     }
     /// The type that `p` says of the value `a`: what is written as `_` is what it is there.
     fn said_beside(&mut self, p: &Pat, a: &Full) -> Option<Full> {
-        let Some(first) = p.l.iter().position(|x| *x == HOLE) else {
+        if !p.l.contains(&HOLE) {
             return self.said(p, a.ty);
-        };
-        let last = p.l.iter().rposition(|x| *x == HOLE)?;
-        let said =
-            |l: &[u32]| -> Vec<u32> { l.iter().filter(|x| matches!(slot(**x), Slot::Region(_))).copied().collect() };
-        // Of several with something between them it is not known which slots are whose.
-        if !said(&p.l[first..last]).is_empty() {
-            return None;
         }
-        let (before, behind) = (said(&p.l[..first]), said(&p.l[last..]));
-        let hole = a.l.get(before.len()..a.l.len().checked_sub(behind.len())?)?;
-        Some(Full { ty: a.ty, l: [&before, hole, &behind].concat().into() })
+        let (mut said, mut have, mut l) = (&p.l[..], &a.l[..], vec![]);
+        self.fill_holes(a.ty, &mut said, &mut have, &mut l)?;
+        (said.is_empty() && have.is_empty()).then(|| Full { ty: a.ty, l: l.into() })
+    }
+    /// One type of that: what `said` and `have` hold of it goes from there to `l`.
+    fn fill_holes(&self, ty: Ty, said: &mut &[u32], have: &mut &[u32], l: &mut Vec<u32>) -> Option<()> {
+        let n = self.slots(ty) as usize;
+        if said.first() == Some(&HOLE) {
+            *said = &said[1..];
+            l.extend(have.split_off(..n)?);
+            return Some(());
+        }
+        // A parameter without lifetimes.
+        if n == 0 && said.first().is_some_and(|x| matches!(slot(*x), Slot::Param(_))) {
+            *said = &said[1..];
+            return Some(());
+        }
+        let o = self.g.opened(ty);
+        have.split_off(..o.n as usize)?;
+        for x in said.split_off(..o.n as usize)? {
+            matches!(slot(*x), Slot::Region(_)).then(|| l.push(*x))?;
+        }
+        o.parts.iter().try_for_each(|t| self.fill_holes(*t, said, have, l))
     }
     fn values(&mut self, s: &mut Lives, sig: &Sig) {
         let l = std::mem::take(&mut self.fx.tl.l);
@@ -594,9 +607,10 @@ impl Maker<'_, '_> {
                 self.leaves_fn(s, &a);
                 if !self.only_hidden(ret) {
                     let b = self.said(&sig.ret, ret);
-                    return self.beside_hidden(s, h, &a, b, tk);
+                    return self.beside_hidden(s, Some(sig), &a, b, tk);
                 }
                 if self.is_opaque(ret) {
+                    self.keeps_word(s, sig, ret, &a, tk);
                     for y in &h.outlives {
                         self.all_outlive(s, a.ty, &a.l, *y, tk, Why::Return);
                     }
@@ -691,7 +705,7 @@ impl Maker<'_, '_> {
                 return s.hidden.push((a, tk));
             }
             let b = self.said(p, ty);
-            return self.beside_hidden(s, &Hides::default(), &a, b, tk);
+            return self.beside_hidden(s, None, &a, b, tk);
         }
         let Some(b) = self.said(p, ty) else {
             s.lose([NONE; 2]);
@@ -721,7 +735,10 @@ impl Maker<'_, '_> {
     }
     /// The fn gives back `a`, and says of it `b`, of which some parts are an `impl Trait`, as in `(impl Debug + 'a, &'b
     /// u8)`.
-    fn beside_hidden(&mut self, s: &mut Lives, h: &Hides, a: &Full, b: Option<Full>, tk: u32) {
+    ///
+    /// `sig` is `None` for what an `async fn` gives.
+    fn beside_hidden(&mut self, s: &mut Lives, sig: Option<&Sig>, a: &Full, b: Option<Full>, tk: u32) {
+        let outlives = sig.and_then(|g| g.hides.as_ref()).map_or(&[][..], |h| &h.outlives);
         let (mut parts, mut objects) = (vec![], vec![]);
         let Some(l) = b.and_then(|b| self.seen_beside(a, &b, &mut parts, &mut objects)) else {
             return s.lose([a.ty, NONE]);
@@ -731,11 +748,14 @@ impl Maker<'_, '_> {
             self.beside_items(s, &from, &to, &mut parts, tk);
         }
         // Of several it is not known which one a `+ 'a` is said of.
-        if parts.len() > 1 && !h.outlives.is_empty() {
+        if parts.len() > 1 && !outlives.is_empty() {
             s.lose([a.ty, NONE]);
         }
-        for part in parts {
-            for y in &h.outlives {
+        for (part, hidden) in parts {
+            if let Some(sig) = sig {
+                self.keeps_word(s, sig, hidden, &part, tk);
+            }
+            for y in outlives {
                 self.all_outlive(s, part.ty, &part.l, *y, tk, Why::Return);
             }
             s.hidden.push((part, tk));
@@ -747,14 +767,14 @@ impl Maker<'_, '_> {
         &mut self,
         a: &Full,
         b: &Full,
-        parts: &mut Vec<Full>,
+        parts: &mut Vec<(Full, Ty)>,
         objects: &mut Vec<(Full, Full)>,
     ) -> Option<Vec<u32>> {
         if a.ty == b.ty {
             return Some(b.l.to_vec());
         }
         if self.is_opaque(b.ty) {
-            parts.push(a.clone());
+            parts.push((a.clone(), b.ty));
             return Some(a.l.to_vec());
         }
         // `Self::Storage` is written where the value has what the impl says it is.
@@ -779,9 +799,77 @@ impl Maker<'_, '_> {
         }
         Some(l)
     }
+    /// What the fn says of the `impl Trait` in its result, as `impl Tr<'a, X, Item = &'a u8>`, holds for the type `a`
+    /// that this hides.
+    fn keeps_word(&mut self, s: &mut Lives, sig: &Sig, hidden: Ty, a: &Full, tk: u32) {
+        let g = self.g;
+        let Tk::Proj(me, _) = g.tys[(hidden & BASE) as usize] else {
+            return;
+        };
+        let Some(by) = g.fn_that_hides(me) else { return };
+        for ask in self.fx.asks_at(g.atys[me as usize].tok, by, sig) {
+            // Those of a `for<'a>`, and what closures take and give, are asked for elsewhere.
+            let lists = ask.args.iter().chain(ask.items.iter().map(|x| &x.1));
+            let any = |x: &u32| *x >= BOUND && *x != UNKNOWN;
+            if (FNONCE..=FN).contains(&ask.tr) || lists.flat_map(regions_of).chain(ask.lifes.clone()).any(|x| any(&x)) {
+                continue;
+            }
+            let args = ask.types.iter().zip(&ask.args);
+            let args: Option<Vec<Full>> = args.map(|(t, p)| self.said_or_known(s, p, *t)).collect();
+            let Some(args) = args else {
+                s.lose([a.ty, NONE]);
+                continue;
+            };
+            let of: Vec<Full> = std::iter::once(a.clone()).chain(args).collect();
+            if !ask.lifes.is_empty() || of.len() > 1 {
+                self.required(s, ask.tr, &ask.lifes, &of, tk);
+            }
+            let items: Vec<(u32, Ty)> = g.item_types(me).filter(|x| self.slots(x.1) != 0).collect();
+            for (it, ty) in items {
+                let name = g.atys[it as usize].name;
+                let Some((_, p)) = ask.items.iter().find(|x| x.0 == name) else {
+                    continue;
+                };
+                let from = self.item_of(s, it, &ask, &of);
+                let to = self.said_or_known(s, p, ty);
+                let (Some(from), Some(to)) = (from, to) else {
+                    s.lose([a.ty, ty]);
+                    continue;
+                };
+                match self.seen_beside(&from, &to, &mut vec![], &mut vec![]) {
+                    Some(l) => self.relate(s, &from, &Full { ty: from.ty, l: l.into() }, INV, tk, Why::Return),
+                    None => s.lose([from.ty, to.ty]),
+                }
+            }
+        }
+    }
+    fn said_or_known(&mut self, s: &mut Lives, p: &Pat, ty: Ty) -> Option<Full> {
+        self.said(p, ty).or_else(|| self.said_by_items(s, p, ty))
+    }
+    /// The associated type `it` of `of[0]`, for the bound `ask`.
+    fn item_of(&mut self, s: &mut Lives, it: u32, ask: &Ask, of: &[Full]) -> Option<Full> {
+        let g = self.g;
+        let tr = g.atys[it as usize].tr;
+        // That of a trait above is one without arguments here.
+        let (of, lifes) = if tr == ask.tr {
+            (of, &ask.lifes[..])
+        } else {
+            (&of[..1], &[][..])
+        };
+        if g.traits[tr as usize].np as usize != of.len() {
+            return None;
+        }
+        let types: Vec<Ty> = of.iter().map(|x| x.ty).collect();
+        let args = if let [t] = types[..] { t } else { g.intern_tuple(&types) };
+        let item = g.intern(Tk::Proj(it, args));
+        let ty = guard(|| self.fx.nz(item));
+        let ty = self.fx.heard(ty)?;
+        let l = self.project(s, it, lifes, &[], of)?;
+        (l.len() as u32 == self.slots(ty)).then_some(Full { ty, l: l.into() })
+    }
     /// `a` becomes the object `b`, in whose associated types there is an `impl Trait`, as in `Box<dyn Iterator<Item =
     /// impl Tr>>`: what this hides goes to `parts`.
-    fn beside_items(&mut self, s: &mut Lives, a: &Full, b: &Full, parts: &mut Vec<Full>, tk: u32) {
+    fn beside_items(&mut self, s: &mut Lives, a: &Full, b: &Full, parts: &mut Vec<(Full, Ty)>, tk: u32) {
         let Some(life) = b.l.first() else { return };
         self.all_outlive(s, a.ty, &a.l, *life, tk, Why::Return);
         let Tk::Dyn(_, types, _) = self.g.tys[b.ty as usize] else {
@@ -865,9 +953,14 @@ impl Maker<'_, '_> {
         let forever = all == STATIC && bounded;
         for (i, n, it) in l {
             to[i] = all;
+            // `sig` is that of the fn of the trait where `it` is what the one of the impl hides: of the same place.
+            let it_here = match named[..] {
+                [(.., x)] if self.g.hidden_slots(x) == self.g.hidden_slots(it) => x,
+                _ => it,
+            };
             let items = match &sig.out {
                 Some(p) if i == 0 => p.l.clone(),
-                _ => self.fx.known_hidden(it, sig).iter().flat_map(|p| p.l.clone()).collect(),
+                _ => self.fx.known_hidden(it_here, sig).iter().flat_map(|p| p.l.clone()).collect(),
             };
             let items = items
                 .into_iter()
@@ -1229,7 +1322,7 @@ impl Maker<'_, '_> {
         let Tk::Proj(it, a) = (if mods(t) == 0 { self.g.tys[t as usize] } else { Tk::Prim }) else {
             return none;
         };
-        if self.deep > 8 || self.g.is_hidden(it) {
+        if self.deep > ITEMS_DEEP || self.g.is_hidden(it) {
             return none;
         }
         // The types in its own list come behind those of the trait.
@@ -1517,7 +1610,7 @@ impl Maker<'_, '_> {
             return None;
         };
         let x = &g.atys[me as usize];
-        if x.np != 0 || self.deep > 8 {
+        if x.np != 0 || self.deep > ITEMS_DEEP {
             return None;
         }
         let t = g.tuple_of(
@@ -1830,7 +1923,7 @@ impl Maker<'_, '_> {
         let g = self.g;
         // The last one of `own` is not in use: see `Head::n`.
         let lifes_open = own.split_last().is_some_and(|(_, l)| l.contains(&UNKNOWN));
-        if self.deep > 8 || !lifes_open && !parts.iter().any(|p| p.contains(&UNKNOWN)) {
+        if self.deep > ITEMS_DEEP || !lifes_open && !parts.iter().any(|p| p.contains(&UNKNOWN)) {
             return;
         }
         let x = &g.timpls[im as usize];
@@ -2441,12 +2534,8 @@ impl Maker<'_, '_> {
         let t = {
             let p = self.g.intern(Tk::Proj(it, t));
             let r = guard(|| self.fx.nz(p));
-            // Not every object has one.
-            if mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::Dyn(..)) {
-                r.ok()?
-            } else {
-                self.fx.heard(r)?
-            }
+            // Not every object, parameter or associated type has one.
+            r.ok()?
         };
         (t != NONE && t & LOCAL == 0 && (mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Proj(x, _) if x == it)))
             .then_some(t)

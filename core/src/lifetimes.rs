@@ -86,6 +86,9 @@ pub fn slot(x: u32) -> Slot {
 /// In the text of a body: `_`, of which only the type that it became says how many slots it has.
 pub const HOLE: u32 = PARAM | 0xffff;
 
+/// How deep an associated type may lie in others: that of a chain of ten iterators is the item of the first one.
+pub const ITEMS_DEEP: u32 = 64;
+
 /// The signature of a fn.
 #[derive(Default, Debug)]
 pub struct Sig {
@@ -675,6 +678,36 @@ impl Fx<'_> {
             self.unknown(t, l, tys);
         }
     }
+    /// `t` is what an alias that is only an associated type, its entry `x`, stands for, with these lists for the
+    /// parameters of the alias.
+    fn said_of_lone(&mut self, t: Ty, x: Slot, alias: &Pat, parts: &[Vec<u32>]) -> Option<Vec<u32>> {
+        let g = self.g;
+        let Slot::Proj(i) = x else { return None };
+        let Tk::Proj(it, a) = g.tys[(alias.tys[i as usize] & BASE) as usize] else {
+            return None;
+        };
+        if g.atys[it as usize].np != 0 || g.is_hidden(it) {
+            return None;
+        }
+        let mut own = vec![];
+        for t in g.trargs(g.atys[it as usize].tr, &a) {
+            let Tk::Param(i) = (if mods(*t) == 0 {
+                g.tys[(*t & BASE) as usize]
+            } else {
+                Tk::Prim
+            }) else {
+                return None;
+            };
+            own.extend(parts.get(i as usize)?.iter().filter(|x| matches!(slot(**x), Slot::Region(_))));
+        }
+        if own.len() as u32 != self.life_slots(t) {
+            return None;
+        }
+        let c = self.slo.rec.as_mut().unwrap();
+        c.tys.push(t);
+        own.insert(0, PROJ | (c.tys.len() - 1) as u32);
+        Some(own)
+    }
     /// `Self`, `Self::Item` or an alias stood at `start`, up to the cursor: what the header of the impl, the item or
     /// the alias says. `said`: the lifetimes in the text itself, `parts`: those of its type arguments.
     fn said_elsewhere(
@@ -745,6 +778,10 @@ impl Fx<'_> {
         }
         if l.contains(&PROJ) && !g.hasp(t) {
             return self.said_by_arguments(&a.0, &life, &parts);
+        }
+        // `type Id<T> = <T as Tr>::Id` for `&'a P` stays a projection, with the lifetimes of its arguments.
+        if let ([x], true) = (&a.0.l[..], l.len() < self.entries(t)) {
+            return self.said_of_lone(t, slot(*x), &a.0, parts);
         }
         if l.len() != self.entries(t) {
             return None;
@@ -933,13 +970,8 @@ impl Fx<'_> {
             return;
         };
         // Behind those of the trait come the lifetimes of the item itself and then its types.
-        let mut at = lifes.len() + args.iter().map(Vec::len).sum::<usize>() + g.own_life_count(it) as usize;
-        for t in more {
-            let n = self.entries(t);
-            let Some(l) = said.get(at..at + n) else { break };
-            args.push(l.to_vec());
-            at += n;
-        }
+        let at = lifes.len() + args.iter().map(Vec::len).sum::<usize>() + g.own_life_count(it) as usize;
+        args.extend(self.split_own(more, said, at).into_iter().map(|x| x.1));
         if lifes.is_empty() && !args.iter().flatten().any(|x| matches!(slot(*x), Slot::Region(_))) {
             return;
         }
@@ -955,6 +987,18 @@ impl Fx<'_> {
         let l = self.g.tuple_of(a);
         (l[0], self.g.tuple_of(l[1]).to_vec())
     }
+    /// The own types of an associated type, each with its list, which are in `said` from `at` on.
+    fn split_own(&self, types: Vec<Ty>, said: &[u32], mut at: usize) -> Vec<(Ty, Vec<u32>)> {
+        types
+            .into_iter()
+            .map_while(|t| {
+                let n = self.entries(t);
+                let l = said.get(at..at + n)?;
+                at += n;
+                Some((t, l.to_vec()))
+            })
+            .collect()
+    }
     /// The lifetimes of `Tr` and the lists of `Q` and `X`, of those in `<Q as Tr<'a, X>>`: these stand behind `Q`.
     fn split_said(&self, tr: u32, types: &[Ty], said: &[u32]) -> Option<(Vec<u32>, Vec<Vec<u32>>)> {
         let g = self.g;
@@ -963,6 +1007,11 @@ impl Fx<'_> {
             // `<&'a T as Add>::Output`: what is left out is `Self`.
             if i != 0 && at == said.len() && *t == types[0] {
                 args.push(args[0].clone());
+                continue;
+            }
+            // The same with `trait Tr<'n, G = &'n Self>`.
+            if let (true, [x]) = (i != 0 && at == said.len() && self.lent_by_default(tr, *t, types[0]), &lifes[..]) {
+                args.push([&[*x], &args[0][..]].concat());
                 continue;
             }
             let n = self.entries(*t);
@@ -979,23 +1028,34 @@ impl Fx<'_> {
         }
         Some((lifes, args))
     }
+    /// Is `t` the default `&'n Self` of the trait `tr<'n, ..>` for `me`?
+    fn lent_by_default(&self, tr: u32, t: Ty, me: Ty) -> bool {
+        let g = self.g;
+        let (q, l) = (g.traits[tr as usize].lt, g.lifes_of(g.traits[tr as usize].lt));
+        let default = |p: u32| {
+            g.tok(p) == k::EQ && g.tok(p + 1) == k::AND && g.tok(p + 2) == g.tok(q + 1) && g.tok(p + 3) == kw(s::SELFTY)
+        };
+        mods(t) != 0 && g.deref(t) == (REF, me) && l.len() == 1 && (q..g.skip_angles(q)).any(default)
+    }
     /// `Self::Item` or `<Q as Tr<..>>::Item` stood at `start`, the associated type `it` of a trait with the arguments
     /// `a`: what the impl of that says. `said`: the lifetimes in `Q` and `Tr<..>`.
     fn said_by_impl(&mut self, t: Ty, it: u32, a: Ty, start: u32, said: &[u32]) -> Option<Vec<u32>> {
         let g = self.g;
         let x = &g.atys[it as usize];
-        if x.np != 0 || a & LOCAL != 0 || g.is_hidden(it) {
+        if x.np != 0 && g.own_life_count(it) != 0 || a & LOCAL != 0 || g.is_hidden(it) {
             return None;
         }
-        let types = g.trargs(x.tr, &a).to_vec();
+        let (of, more) = self.item_args(it, a);
+        let types = g.trargs(x.tr, &of).to_vec();
         // In a trait no impl says what `Self::Item` is.
         if self.is_param(types[0]) && g.tok(start) == kw(s::SELFTY) {
             return None;
         }
         self.assume_own();
-        let (mut pats, mut lifes) = (vec![], vec![]);
+        let (mut pats, mut lifes, mut at) = (vec![], vec![], 0);
         if matches!(g.tok(start), k::LT | k::SHL) {
             (lifes, pats) = self.split_said(x.tr, &types, said)?;
+            at = lifes.len() + pats.iter().map(Vec::len).sum::<usize>();
         } else {
             for (i, t) in types.iter().enumerate() {
                 let im = self
@@ -1017,12 +1077,16 @@ impl Fx<'_> {
             }
             lifes = self.above_impl(x.tr).unwrap_or_default();
         }
-        let l = self.by_impl(it, &types, &lifes, pats, 0)?;
+        let more = self.split_own(more, said, at);
+        let l = self.by_impl_with(it, &types, &lifes, pats, more, 0)?;
         if l.contains(&UNKNOWN) {
             self.not_read(t);
         }
         // With parameters in it the type itself may still be the projection, with the slots of what it is.
         if t < LOCAL && mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) {
+            if x.np != 0 {
+                return None;
+            }
             let is = self.item_of_impl(it, a)?;
             self.slo.rec.as_mut().unwrap().items.push((t, is));
         }
@@ -1044,7 +1108,7 @@ impl Fx<'_> {
     ) -> Option<Vec<u32>> {
         let g = self.g;
         let x = &g.atys[it as usize];
-        if depth > 8 || x.np as usize != more.len() {
+        if depth > ITEMS_DEEP || x.np as usize != more.len() {
             return None;
         }
         let (im, mut params) = self.chosen(
