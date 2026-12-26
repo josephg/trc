@@ -43,11 +43,10 @@ impl Items {
                 });
                 let l = l.unwrap_or_default();
                 if !l.is_empty() {
-                    self.errs.lock().unwrap().extend(l.into_iter().map(|(tok, msg)| CompileError {
-                        tok,
-                        msg,
-                        at: None,
-                    }));
+                    self.errs
+                        .lock()
+                        .unwrap()
+                        .extend(l.into_iter().map(|(tok, msg)| CompileError::new(tok, msg)));
                 }
             }
         }

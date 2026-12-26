@@ -381,6 +381,9 @@ pub fn imports<'g>(g: &'g G, externs: &[u32]) -> (Vec<&'g str>, usize) {
     let mut names = vec![];
     for &f in externs {
         let name = g.link_name(&g.fns[f as usize]);
+        if name == "main" && *g.main != NONE && !g.feat(crate::mac::NOMAIN) {
+            fail(g.fns[*g.main as usize].sig - 1, "entry symbol `main` declared multiple times");
+        }
         g.fns.at(f as usize).import = number_in(&mut names, name) as u32;
     }
     let exit = number_in(&mut names, "exit");

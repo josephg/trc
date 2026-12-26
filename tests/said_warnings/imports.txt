@@ -1,11 +1,18 @@
 warning: unused import: `not` [unused_imports]
  --> imports.rs:15:52
+
 warning: unused import: `crate::tools::outside` [unused_imports]
  --> imports.rs:16:20
+
 warning: unused import: `crate::tools::Never` [unused_imports]
  --> imports.rs:18:20
+
 warning: unused import: `crate::tools::renamed as other` [unused_imports]
  --> imports.rs:20:31
+
 warning: unused import: `super::lone` [unused_imports]
  --> imports.rs:32:49
+
+warning: 5 warnings emitted
+
 exit 0

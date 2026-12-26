@@ -1,13 +1,21 @@
 warning: use of `async fn` in public traits is discouraged as auto trait bounds cannot be specified [async_fn_in_trait]
  --> shared.rs:2:18
+
 warning: field `lost` is never read [dead_code]
  --> shared.rs:11:50
+
 warning: function `unused` is never used [dead_code]
  --> shared.rs:12:4
+
 warning: value assigned to `x` is never read [unused_assignments]
  --> shared.rs:14:17
+
 warning: use of deprecated function `old` [deprecated]
  --> shared.rs:22:5
+
 warning: function cannot return without recursing [unconditional_recursion]
  --> shared.rs:26:1
+
+warning: 6 warnings emitted
+
 exit 0

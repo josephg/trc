@@ -42,7 +42,7 @@ let_underscore_drop_guard DENY false invalid_reference_casting DENY false invali
 dangerous_implicit_autorefs DENY false static_mut_refs DENY false
 no_mangle_const_items DENY false ill_formed_attribute_input DENY false aligned_fields_in_packed DENY false
 ambiguous_associated_items DENY false bindings_with_variant_name DENY false invalid_atomic_ordering DENY false
-unstable_imports DENY false macro_expanded_macro_exports_accessed_by_absolute_paths DENY false
+unstable_imports DENY false ambiguous_panic_imports WARN false macro_expanded_macro_exports_accessed_by_absolute_paths DENY false
 text_direction_codepoint_in_literal DENY false text_direction_codepoint_in_comment DENY false
 path_statements WARN true unused_comparisons WARN false unnameable_test_items WARN false
 unused_lifetimes ALLOW false single_use_lifetimes ALLOW false keyword_idents_2018 ALLOW false
@@ -85,7 +85,7 @@ const OTHERS: &str = " aarch64_softfloat_neon ambiguous_glob_imports binary_asm_
     patterns_in_fns_without_body proc_macro_derive_resolution_fallback pub_use_of_private_extern_crate \
     semicolon_in_expressions_from_macros uninhabited_static unknown_crate_types unstable_imports \
     useless_deprecated varargs_without_pattern x86_softfloat_sse \
-ambiguous_glob_imported_traits ambiguous_glob_reexports ambiguous_import_visibilities ambiguous_panic_imports \
+ambiguous_glob_imported_traits ambiguous_glob_reexports ambiguous_import_visibilities \
 anonymous_parameters array_into_iter asm_sub_register bad_asm_style bare_trait_objects boxed_slice_into_iter \
 break_with_label_and_loop clashing_extern_declarations confusable_idents const_evaluatable_unchecked \
 const_item_interior_mutations const_item_mutation dangling_pointers_from_locals \
@@ -239,6 +239,7 @@ fn members(n: &str) -> Vec<u8> {
             matches!(
                 x.0,
                 "unstable_imports"
+                    | "ambiguous_panic_imports"
                     | "ambiguous_associated_items"
                     | "aligned_fields_in_packed"
                     | "macro_expanded_macro_exports_accessed_by_absolute_paths"
@@ -1395,24 +1396,23 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     for (tk, l, msg) in found {
         let lvl = level(l, tk);
         if lvl >= WARN {
-            r.push((CompileError { tok: tk, msg: named(l, msg), at: None }, lvl > WARN));
+            r.push((CompileError::new(tk, named(l, msg)), lvl > WARN));
         }
     }
     for (tk, l, msg, at) in std::mem::take(&mut *lint.placed.lock().unwrap()) {
         let lvl = level(l, tk);
         if lvl >= WARN {
-            r.push((CompileError { tok: if at.is_some() { 0 } else { tk }, msg: named(l, msg), at }, lvl > WARN));
+            r.push((
+                CompileError { at, ..CompileError::new(if at.is_some() { 0 } else { tk }, named(l, msg)) },
+                lvl > WARN,
+            ));
         }
     }
     for (tk, l, at) in turned {
         let lvl = level(l, tk);
         if lvl >= WARN {
             r.push((
-                CompileError {
-                    tok: 0,
-                    msg: named(l, "unicode codepoint changing visible direction of text present".into()),
-                    at: Some(at),
-                },
+                CompileError::at(at, named(l, "unicode codepoint changing visible direction of text present".into())),
                 lvl > WARN,
             ));
         }
@@ -2701,11 +2701,16 @@ impl Text {
     /// Is the `(` at `q` needed?
     fn parens(&mut self, q: u32, me: In) {
         let g = self.g;
-        if q >= X0 || me != In::Else && me != In::Fields {
+        // In an expansion those that the call of the macro has, as in `twice!((1 + 2))`.
+        if q >= X0 && g.given(q).is_none() || q < X0 && me != In::Else && me != In::Fields {
             return;
         }
-        let (e, p) = (close(g, q), g.tok(q - 1));
-        let n = g.tok(e + 1);
+        let e = close(g, q);
+        let (mut before, mut after) = (q - 1, e + 1);
+        while g.tok(before) & 63 == k::NTO && g.tok(after) & 63 == k::NTC {
+            (before, after) = (before - 1, after + 1);
+        }
+        let (p, n) = (g.tok(before), g.tok(after));
         let (end, block) = (matches!(n & 63, k::SEMI | k::RC | k::EOF), n & 63 == k::LC);
         // Something in it at its top that the parentheses may be there for.
         let has = |f: &dyn Fn(u32, u32) -> bool| {
@@ -2752,16 +2757,22 @@ impl Text {
             k::MULEQ..=k::OREQ if n & 63 == k::SEMI => "assigned value",
             k::FATARROW if end || n == k::COMMA => "match arm expression",
             // Behind a `}` it may be a call.
-            k::LC | k::SEMI if n & 63 == k::RC && !(p & 63 == k::LC && g.tok(q - 2) == kw(s::USE)) => {
+            k::LC | k::SEMI if n & 63 == k::RC && !(p & 63 == k::LC && g.tok(before - 1) == kw(s::USE)) => {
                 "block return value"
             }
             k::LC | k::COMMA | k::RC if n == k::FATARROW && !has(&|t, _| matches!(t & 63, k::DOT2 | k::DOT2EQ)) => {
                 "pattern"
             }
             k::SEMI if n & 63 == k::RB && self.length(q) => "const expression",
-            k::LB if n & 63 == k::RB && matches!(g.tok(q - 2) & 63, k::IDENT | k::RP | k::RB) => "index expression",
+            k::LB if n & 63 == k::RB && matches!(g.tok(before - 1) & 63, k::IDENT | k::RP | k::RB) => {
+                "index expression"
+            }
             k::LP | k::COMMA if n == k::COMMA || n & 63 == k::RP => {
-                let mut o = q - 1;
+                // What a macro makes of what another passes on is let be.
+                if q >= X0 && g.head_of(q).is_none_or(|h| g.tok(h) >= X0) {
+                    return;
+                }
+                let mut o = before;
                 while g.tok(o) & 63 != k::LP {
                     if matches!(g.tok(o) & 63, k::EOF | k::SEMI | k::LC | k::LB | k::LT) {
                         return;
@@ -2788,7 +2799,11 @@ impl Text {
                 if g.tok(o - 1) & 63 != k::IDENT || g.tok(o - 2) & 63 == k::KW {
                     return;
                 }
-                "function argument"
+                if g.tok(o - 2) == k::DOT {
+                    "method argument"
+                } else {
+                    "function argument"
+                }
             }
             _ => return,
         };

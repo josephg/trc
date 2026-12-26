@@ -15,11 +15,13 @@
 Statuses. `pass`; `weak`: rejected in the right line, but because of something derust cannot do; `gap`: something is missing, and derust says so by rejecting;
 `reject`: rejected although no missing feature is seen in the test: a wrong rejection, or a hole in upstream_features.py;
 wrong-crash, wrong-hang (compiler), wrong-run (output, exit code, signal, hang of the program), wrong-accept (must be rejected);
+Beside this, `messages`: how much of what we say of a wrong program is what rustc says, in stages (tools/messages.py), of the tests that triage.txt does not ignore.
 known-size: the program is stopped by its assert of a size that Rust does not promise, SPEC 11.7 (counts as relevant and not passed);
 late-check: accepted by decision, SPEC 10 (visibility, unsafe, exhaustiveness, names of lifetimes); late-borrowck, late-lint, late-gate: only rustc's borrow checker, lints or feature gates reject it;  `skip`: not for us, with a reason.
 Every program and compiler runs with limits of time and file size, in an own directory. Programs that use the network or start others are only compiled."""
 import argparse, collections, glob, json, multiprocessing, os, re, shutil, signal, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import messages
 import upstream_features as uf
 os.environ.setdefault('DERUST_STRICT', '1') # a crash that is caught is a crash
 os.environ['RUSTC_BOOTSTRAP'] = '1' # as compiletest does
@@ -182,6 +184,7 @@ def variables(t, directive):
     pairs = [x.partition('=') for x in t.d[directive]]
     return {name.strip(): value for name, _, value in pairs if name.strip() not in unset}
 
+ERROR = re.compile(r'^error(?:\[E\d+\])?: ')
 def compile_(t, src, args, sec=10, out=None):
     """('ok' | 'error' | 'crash' | 'hang', message, line or None, column, file)"""
     out = out or os.path.join(A.dir, 'prog')
@@ -192,12 +195,12 @@ def compile_(t, src, args, sec=10, out=None):
         env = dict(os.environ)
         env.update(variables(t, 'rustc-env'))
     r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec, env)
-    e = e.decode('utf-8', 'replace'); l = e.strip().split('\n'); first = next((x for x in l if x.startswith('error: ')), l[0]) # macros may have printed something before
+    e = e.decode('utf-8', 'replace'); t and setattr(t, 'said', e); l = e.strip().split('\n'); first = next((x for x in l if ERROR.match(x)), l[0]) # macros may have printed something before
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''
-    if r == 1 and first.startswith('error: ') and 'internal' not in first[:20]:
+    if r == 1 and ERROR.match(first) and 'internal' not in first[:20]:
         m = re.search(r'^ --> (.*):(\d+):(\d+)$', e, re.M)
-        return 'error', first[7:], int(m.group(2)) if m else None, int(m.group(3)) if m else 0, m.group(1) if m else ''
+        return 'error', ERROR.sub('', first), int(m.group(2)) if m else None, int(m.group(3)) if m else 0, m.group(1) if m else ''
     m = re.search(r'overflowed its stack|panicked at .*\n.*|internal.*', e)
     return 'crash', (f'signal {-r}: ' if r < 0 else f'exit {r}: ') + (m.group().replace('\n', ' ') if m else first)[:200], None, 0, ''
 
@@ -207,6 +210,15 @@ SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|untermin
 SAME = [(re.compile(a), set(b.split())) for a, b in (('break or continue', 'E0267 E0268 E0767'), ('invalid left', 'E0067 E0070 E0368'), ('expected pattern', 'E0532'), ('expected fields in pattern', 'E0533 E0769'),
     ('expected outer doc comment', 'E0753'), ('expected struct', 'E0532 E0533 E0574 E0164 E0071'), ('expected trait, found', 'E0404'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'), ('expected generic', 'E0792'))]
 MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
+def how_named(t, x, crate):
+    """The options of `--extern` for `crate`, which directive `x` asks for, as `noprelude,nounused:`. Compiletest gives a crate of
+    `aux-build` by its folder alone, so that only an `extern crate` finds it."""
+    given = x.split(':')[0].split(',') if ':' in x else []
+    options = [o for o in ('priv', 'noprelude', 'nounused') if o in given]
+    named = {f.split('=')[0].split(':')[-1].replace('-', '_') for f in words(' '.join(t.d['compile-flags'])) if f != '--extern'}
+    if crate in named: options = [o for o in options if o != 'noprelude']
+    elif x in t.d['aux-build']: options.append('noprelude')
+    return ','.join(options) + ':' if options else ''
 def auxiliary(t):
     """Builds the crates that a test needs. (their options, None) or (None, (status, message))"""
     d = os.path.join(A.dir, 'aux'); shutil.rmtree(d, ignore_errors=True); os.mkdir(d)
@@ -236,7 +248,7 @@ def auxiliary(t):
                     for old in [o for o, v in done.items() if v and v[0] == name]: gone.add(done[old][1])
                 done[p] = (name, lib)
             if done[p] is None: return ('gap', 'crates in a circle')
-            out += ['--extern', f'{"nounused:" if "nounused" in x.split(":")[0] else ""}{alias or done[p][0]}={done[p][1]}']
+            out += ['--extern', f'{how_named(t, x, alias or done[p][0])}{alias or done[p][0]}={done[p][1]}']
         return [y for i in range(0, len(out), 2) if out[i + 1].split('=')[1] not in gone for y in out[i:i + 2]]
     try: r = build(t, os.path.join(os.path.dirname(t.path), 'auxiliary'))
     except (OSError, IndexError) as e: return None, ('gap', f'other crates: {e}')
@@ -356,7 +368,7 @@ def one(a):
     path, name = a
     if A.mutate: return mutant(path, name)
     try: revs = load(path, name).revs or [None]
-    except Exception as e: return [(name, 'skip', f'cannot be read: {e}', None, [], None, None)]
+    except Exception as e: return [(name, 'skip', f'cannot be read: {e}', None, [], None, None, None)]
     return [case(path, name, r) for r in revs]
 UN = None
 def mutant(path, name):
@@ -380,7 +392,7 @@ def mutant(path, name):
     p = os.path.join(A.dir, 'mutant.rs'); open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(text)
     kind, msg, line, *_ = compile_(None, p, [])
     if kind in ('crash', 'hang') and A.keep: shutil.copy(p, os.path.join(A.keep, name.replace('/', '_') + '.rs'))
-    return [(name, {'ok': 'pass', 'error': 'pass', 'crash': 'wrong-crash', 'hang': 'wrong-hang'}[kind], msg, line, [], 'any', None)]
+    return [(name, {'ok': 'pass', 'error': 'pass', 'crash': 'wrong-crash', 'hang': 'wrong-hang'}[kind], msg, line, [], 'any', None, None)]
 def case(path, name, rev):
     global UN
     UN = UN or features()
@@ -396,11 +408,11 @@ def case(path, name, rev):
     if 'needs-unwind' in t.d and not unwinds(): t.need.add('unwinding (catch_unwind, drops after a panic)')
     if t.mode == 'any':
         kind, msg, line, *_ = compile_(t, path, args)
-        return t.name, {'ok': 'pass', 'error': 'pass', 'crash': 'wrong-crash', 'hang': 'wrong-hang'}[kind], msg, line, [], t.mode, t.edition
+        return t.name, {'ok': 'pass', 'error': 'pass', 'crash': 'wrong-crash', 'hang': 'wrong-hang'}[kind], msg, line, [], t.mode, t.edition, None
     if t.skip:
         # Any input must end in a program or an error: only that is checked.
         kind, msg, line, *_ = compile_(t, path, args)
-        return (t.name, 'wrong-' + kind, msg, None, [], t.mode, t.edition) if kind in ('crash', 'hang') else (t.name, 'skip', t.skip, None, [], t.mode, t.edition)
+        return (t.name, 'wrong-' + kind, msg, None, [], t.mode, t.edition, None) if kind in ('crash', 'hang') else (t.name, 'skip', t.skip, None, [], t.mode, t.edition, None)
     try: t.need |= uf.needs(t.src)
     except Exception as e: t.need.add(f'cannot be read: {e!r}')
     if not t.path.endswith('mod.rs') and re.search(r'^\s*(pub(\([^)]*\))? )?mod \w+;', t.src, re.M): t.need.add('modules in files')
@@ -408,7 +420,8 @@ def case(path, name, rev):
         kind, msg, line, *_ = compile_(t, path, args); t.where = (line, 0)
         st, msg = ('wrong-' + kind, msg) if kind in ('crash', 'hang') else ('gap', 'no such flag: ' + ' '.join(x for x in t.need if x.startswith('flag ')))
     else: st, msg = judge(t, path, args)
-    return t.name, st, msg, t.where[0], sorted(t.need), t.mode, t.edition
+    both = messages.of_test(t, getattr(t, 'said', '')) if t.mode in ('check-fail', 'build-fail') and st != 'skip' else None
+    return t.name, st, msg, t.where[0], sorted(t.need), t.mode, t.edition, both
 
 def gcc(t):
     """gccrs: DejaGnu comments."""
@@ -632,7 +645,7 @@ def suite(a, s):
         miss, why = pool.apply(probes)
     res = again(a, fs, res)
     # `gap` without a missing feature in sight
-    res = [(n, 'reject' if st == 'gap' and mode not in ('check-fail', 'build-fail') and not any(x in miss or x not in uf.KNOWN for x in need) else st, msg, line, need, mode, ed) for n, st, msg, line, need, mode, ed in res]
+    res = [(n, 'reject' if st == 'gap' and mode not in ('check-fail', 'build-fail') and not any(x in miss or x not in uf.KNOWN for x in need) else st, msg, line, need, mode, ed, both) for n, st, msg, line, need, mode, ed, both in res]
     res = [(r[0], 'known-size', *r[2:]) if r[0] in KNOWN_SIZE and r[1] == 'wrong-run' and '101' in r[2] else r for r in res]
     count = collections.Counter(r[1] for r in res)
     print(f'{label}: {len(fs)} files, {len(res)} tests in {time.time() - t0:.0f} s')
@@ -644,6 +657,8 @@ def suite(a, s):
     print(f'  relevant {len(rel)}, pass {ok} = {100 * ok / max(1, len(rel)):.1f}%')
     try: log(a, label, len(fs), len(res), count, len(rel), ok)
     except Exception as e: print(f'not written to the log: {e}', file=sys.stderr) # the results matter more
+    scores = message_scores(s, res)
+    if scores: print('  ' + messages.report(scores))
     norm = lambda m: re.sub(r'`[^`]*`', '`..`', m)
     if not a.show:
         for st, title in (('skip', 'not relevant'), ('gap', 'messages of missing features'), ('reject', 'rejected, reason unknown')):
@@ -674,6 +689,23 @@ def suite(a, s):
         for title, f in (('worse', lambda x, y: rank.get(y, 0) < rank.get(x, 0) or y.startswith('wrong') and not x.startswith('wrong')), ('better', lambda x, y: rank.get(y, 0) > rank.get(x, 0) or x.startswith('wrong') and not y.startswith('wrong'))):
             l = [(r[0], old.get(r[0], 'gap'), r[1], r[2]) for r in res if f(old.get(r[0], 'gap'), r[1])]
             print(f'\n{title} than the baseline: {len(l)}'); [print(f'  {n}: {x} -> {y}  {m[:120]}') for n, x, y, m in l[:300 if title == 'worse' else 10]]
+
+    if scores: compare_messages(a, os.path.join(a.baseline, label + '-messages.txt'), scores)
+
+def message_scores(suite_name, res):
+    """{test: how close our errors are to rustc's}, without the tests that are not for us."""
+    if suite_name != 'ui': return {}
+    import triage
+    ignored = set().union(*(c.tests for c in triage.read_file(triage.FILE).values() if c.verdict == 'ignore'))
+    return {r[0]: messages.score(*r[7]) for r in res if r[7] and r[0] not in ignored}
+def compare_messages(a, path, scores):
+    if a.update:
+        head = f'# How much of our errors is as in rustc\'s .stderr, tools/messages.py, written by --update {tests_version(a)}.\n# {messages.report(scores)}\n'
+        baseline_write(path, scores.items(), head); print('written', path)
+    elif os.path.exists(path):
+        lost, won = messages.changes(baseline_read(path), scores)
+        print(f'\nmessages less like rustc\'s: {len(lost)}, more: {len(won)}')
+        for test, old, new in lost[:100]: print(f'  {test}: {old} -> {new}')
 
 def rustc(a, top, r):
     name, _, rev = r[0].partition('#'); f = os.path.join(top, name + '.rs'); d = os.path.join(a.tmp, 'rustc'); os.makedirs(d, exist_ok=True)

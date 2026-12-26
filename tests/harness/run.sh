@@ -49,7 +49,7 @@ if [ ! "$run" ]; then for t in '' dumb; do n=$((n + 1)); cmp -s <(TERM=$t $d/r -
 # Rejected by both.
 while read -r a; do n=$((n + 1)); echo "$a" > $d/e.rs
   rustc -A warnings --test $d/e.rs -o $d/e 2> /dev/null && { echo "harness: rustc accepts $a"; bad=1; }
-  e=$($cc ${target:+--target $target} --test $d/e.rs -o $d/e 2>&1); [[ $? = 1 && $e = "error: "* && $e != "error: unsupported"* && $e != "error: internal"* ]] || { echo "harness: $a: $e"; bad=1; }
+  e=$($cc ${target:+--target $target} --test $d/e.rs -o $d/e 2>&1); [[ $? = 1 && $e = error[:[]* && $e != "error: unsupported"* && $e != "error: internal"* ]] || { echo "harness: $a: $e"; bad=1; }
 done <<'L'
 #[test] fn a(x: u8) {}
 #[test] fn a<T>() {}

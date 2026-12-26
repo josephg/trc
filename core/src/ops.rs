@@ -713,7 +713,12 @@ impl<'g> Fx<'g> {
         self.tl.pend = p;
         if p.is_none() {
             (self.tl.val, self.tl.val_tk) = val;
+            let from = self.tl.nodes.len();
             self.tl_held(t);
+            // What was promoted is there for ever.
+            if self.lent_star == NONE {
+                self.tl.lasting(self.tl.longer.len(), from);
+            }
         }
         self.tl.go(if bx { trail::El::Deref } else { trail::El::Over }, r.ty());
         Some(r)

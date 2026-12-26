@@ -836,6 +836,8 @@ pub struct Fx<'g> {
     pt: Ty,
     /// Behind `&mut`: what is here must be a new value.
     mutp: u32,
+    /// Where the operand of the `&*` being read begins, or `NONE` once that has been promoted.
+    lent_star: u32,
     half_or: u32, // a `||` whose first `|` ended the parameters of a closure
     halfo: bool,  // the first `<` of a `<<` token has been consumed
     pending: Vec<Ob>,
@@ -1122,6 +1124,7 @@ impl<'g> Fx<'g> {
             lend_ok: false,
             pt: 0,
             mutp: 0,
+            lent_star: 0,
             block_start: 0,
             last_call: 0,
             last_side: 0,
@@ -11302,11 +11305,14 @@ impl<'g> Fx<'g> {
                 let tk0 = self.p;
                 let raw = self.rawp == tk0; // before the operand has others
                 self.p += 1;
+                let lent = matches!(self.g.tok(tk0 - 1) & 63, k::AND | k::ANDAND);
+                self.lent_star = if lent { self.p } else { 0 };
                 let under = DR && self.d.under;
                 if DR {
                     self.d.ext = false;
                 }
                 let e = self.unary::<DR>(NONE, ND);
+                let promoted = std::mem::take(&mut self.lent_star) == NONE;
                 if self.p == tk0 + 2 || !self.is_place(e) {
                     self.begin(e);
                 }
@@ -11322,7 +11328,11 @@ impl<'g> Fx<'g> {
                     if DR {
                         self.d.extm = under;
                     }
+                    if promoted || lent && self.tl_on && self.lasting_const(tk0 + 1, ty) {
+                        self.lent_star = NONE;
+                    }
                     let e = self.over_deref(e);
+                    self.lent_star = 0;
                     if DR {
                         self.d.extm = false;
                     }
@@ -13646,7 +13656,7 @@ impl<'g> Fx<'g> {
             if call { " in the caller" } else { "" },
             g.tyname(t)
         );
-        let mut e = CompileError { tok, msg, at: None };
+        let mut e = CompileError::new(tok, msg);
         g.blame(&mut e);
         g.unsure.lock().unwrap().push((CodeRef::of_fn(self.cur), e));
     }
@@ -16378,7 +16388,7 @@ impl<'g> Fx<'g> {
         let nx = self.t() & 63;
         if nx == k::LC && !self.nostruct {
             let end = self.p + (self.t() >> 6) + 1;
-            if self.g.tok(end) == k::EQ {
+            if self.g.tok(end) == k::EQ && self.g.tok(tk - 1) != k::STAR {
                 return self.destructure(tk, end);
             }
             self.d.ext = ext;
@@ -16468,7 +16478,8 @@ impl<'g> Fx<'g> {
                 }
                 if kind == 1 && nx == k::LP {
                     let end = self.p + (self.t() >> 6) + 1;
-                    if self.g.tok(end) == k::EQ {
+                    // `*Wrapper(1) = 2` writes to what `deref_mut` gives.
+                    if self.g.tok(end) == k::EQ && self.g.tok(tk - 1) != k::STAR {
                         return self.destructure(tk, end);
                     }
                     if n == 0 && self.t() >> 6 == 1 && self.is_cenum(ty) {

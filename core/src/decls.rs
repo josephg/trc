@@ -365,15 +365,25 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: u32) {
     let t = g.traits[tr as usize];
     for it in t.t0..t.t0 + t.nt {
         let x = g.atys[it as usize];
-        if x.hid == 0 || x.name == lex::s::IMPL || x.np != 0 {
+        if x.hid == 0 || x.name == lex::s::IMPL {
             continue;
         }
-        let (at, new) = (x.tok - 1, x.hid - 1);
+        let new = x.hid - 1;
+        // Behind the `=`.
+        let at = g.skip_eq(x.tok).map_or(x.tok - 1, |q| q + 1);
         fx.enter_wf(0, 0, None, at);
         fx.assume_self(tr);
         fx.assume_all(g.bounds.slice(t.b0 as usize, t.nb as usize));
-        let me = g.intern(Tk::Proj(it, fx.identity(tr)));
-        if !x.rlx && (g.lacking(new) || fx.unsized_(new)) {
+        let args = if x.np == 0 {
+            fx.identity(tr)
+        } else {
+            fx.assume_all(g.bounds.slice(x.w0 as usize, x.nw as usize));
+            let own: Vec<Ty> = (0..x.np as u32).map(|i| t::PARAM0 + t.np as u32 + i).collect();
+            g.intern_tuple(&[fx.identity(tr), g.intern_tuple(&own)])
+        };
+        let me = g.intern(Tk::Proj(it, args));
+        let nobody_knows = new == t::PARAM0 && !g.self_sized(tr);
+        if !x.rlx && (nobody_knows || g.lacking(new) || fx.unsized_(new)) {
             fail(at, format!("the size of `{}` is not known, as an associated type must be", g.tyname(new)));
         }
         let real = fx.nz(new);
@@ -410,6 +420,12 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         fx.enter_wf(0, 0, None, tk);
         let a = fx.nz(a);
         fx.own_where(it, a, tk);
+    }
+    for (b0, nb, tk) in std::mem::take(&mut *g.no_fns.lock().unwrap()) {
+        if more {
+            fx.enter_wf(b0, nb, None, tk);
+            fx.wf_bounds(b0, nb, tk);
+        }
     }
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
@@ -1063,11 +1079,10 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
         attrform::later(g, lib);
     }
     if needs_std {
-        g.lasts.lock().unwrap().push(CompileError {
-            tok: 0,
-            msg: "using `fn main` requires the standard library".into(),
-            at: None,
-        });
+        g.lasts
+            .lock()
+            .unwrap()
+            .push(CompileError::new(0, "using `fn main` requires the standard library"));
     }
     for &(c, n) in g.exports.lock().unwrap().iter() {
         if n == attr::ALLOCATOR && c & !attr::OWN >= g.base.consts {

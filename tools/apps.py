@@ -224,7 +224,7 @@ class Built(cratetests.Project):
         for crash in re.findall(r"error: could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\((signal[^)]*|exit status: 70)\)", said):
             self.errors.setdefault(crash[0], f"error: the compiler dies: {crash[1]}")
         # What stops before there is a message for cargo, as with options that are not supported.
-        for line in re.findall(r"^error: (?!could not compile|build failed).*", said, re.M):
+        for line in re.findall(r"^error(?:\[E\d+\])?: (?!could not compile|build failed|aborting due).*", said, re.M):
             self.errors.setdefault("compiler", line[:300])
         self.without = "\n".join(["for want of another crate", *self.errors.values()][:2])
         return programs, self.errors

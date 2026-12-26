@@ -87,7 +87,8 @@ RUN_SECONDS = 120
 MAC = sys.platform == "darwin"
 CPU_SECONDS = 20 if MAC else 300
 CARGO_JOBS = "1" if MAC else "4"
-MEMORY = 8 << 30
+# Of address space, not of what is used: skim's tests reserve more than 16 GB for their threads.
+MEMORY = (8 if MAC else 32) << 30
 DOC = "documentation"
 WASMTIME = shutil.which("wasmtime")
 MANY = 40  # so many tests at most are run by themselves

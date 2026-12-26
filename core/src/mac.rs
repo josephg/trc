@@ -3691,10 +3691,18 @@ impl<'g> X<'g> {
             m = g.modules[m as usize].parent;
         }
         // The library has some of its macros more than once.
-        if found == 0 || di(found) < g.base.macs as usize && self.of_library(sym, g.mac_of(di(found))) {
+        if found == 0 {
             return;
         }
         let x = self.around(sym);
+        if di(found) < g.base.macs as usize && self.of_library(sym, g.mac_of(di(found))) {
+            // Those of core and std differ, so that it matters which one it is.
+            if dk(x) == d::MACRO && x != found && q < X0 && g.name(sym) == "panic" {
+                let msg = "`panic` is ambiguous";
+                crate::fx::denied::found(g, q, crate::lint::l::ambiguous_panic_imports, msg);
+            }
+            return;
+        }
         if dk(x) == d::MACRO && x != found {
             fail(q, format!("`{}` is ambiguous", g.name(sym)));
         }
@@ -5814,7 +5822,7 @@ impl G {
     #[cold]
     pub fn blame(&self, e: &mut CompileError) {
         if e.msg == NO_SEMI {
-            *e = CompileError { tok: self.no_semi(e.tok), msg: "expected `;`".into(), at: None };
+            *e = CompileError::new(self.no_semi(e.tok), "expected `;`");
         }
         let q = e.tok;
         e.tok = self.srcpos(q);
