@@ -1921,7 +1921,8 @@ impl Fx<'_> {
                                     out.push((a + 1, to));
                                 }
                             }
-                            Some(Ok(i)) => types.push((i, to)),
+                            // `<T as Tr>::Item: 'a` is said of what that is, if it is known.
+                            Some(Ok(t)) => types.push((guard(|| self.nz(t)).unwrap_or(t), to)),
                             None if own => self.own_outlives(to, out, types),
                             None => types.push((NONE, to)),
                         }
@@ -2494,7 +2495,7 @@ impl Fx<'_> {
         None
     }
     /// The bound `sup` of a trait, for a type that has this trait as `a` says.
-    fn ask_of(&self, sup: &Ask, a: &Ask) -> Option<Ask> {
+    pub(super) fn ask_of(&self, sup: &Ask, a: &Ask) -> Option<Ask> {
         // `F: Fn(A)` has a list of its own kind.
         if a.types.len() as u32 + 1 != self.g.traits[a.tr as usize].np {
             return None;

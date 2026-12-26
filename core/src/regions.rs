@@ -419,6 +419,10 @@ impl Maker<'_, '_> {
     }
     /// A type of the signature, in its own terms: what stands for a parameter has no slots.
     pub(super) fn said(&mut self, p: &Pat, mut ty: Ty) -> Option<Full> {
+        // `Self::Iter<'a>` that is `()` here.
+        if self.slots(ty) == 0 {
+            return Some(Full { ty, l: [].into() });
+        }
         let l: Rc<[u32]> = p.l.iter().filter(|x| matches!(slot(**x), Slot::Region(_))).copied().collect();
         // `Self::Slice` was read as what it is in this impl.
         if l.len() as u32 != self.slots(ty) && self.g.hasj(ty) {
@@ -973,6 +977,10 @@ impl Maker<'_, '_> {
             return;
         };
         self.relate(s, &a, &b, if e.x == 0 { INV } else { CO }, e.tk, Why::Told);
+        if p.l.contains(&HOLE) {
+            let whole = Pat { l: b.l.to_vec(), ..Default::default() };
+            return self.ask_form(s, a.ty, &whole, e.tk);
+        }
         self.ask_form(s, a.ty, &p, e.tk);
     }
     fn bound(&mut self, s: &mut Lives, e: &Ev) {
@@ -3314,8 +3322,8 @@ impl Maker<'_, '_> {
     /// The bound by which the parameter or object `f` can be called: also one above its trait, as in
     /// `trait Handler: Fn(&str) -> &str`.
     fn call_ask(&mut self, sig: &Sig, f: &Full) -> Option<Ask> {
-        let calls = |a: &&Ask| a.who == f.ty && ((FNONCE..=FN).contains(&a.tr) || self.fx.async_fns(a.tr));
-        if let Some(a) = sig.asks.iter().find(calls) {
+        let calls = |me: &Self, a: &Ask| a.who == f.ty && ((FNONCE..=FN).contains(&a.tr) || me.fx.async_fns(a.tr));
+        if let Some(a) = sig.asks.iter().find(|a| calls(self, a)) {
             return Some(a.clone());
         }
         if !matches!(self.g.tys[(f.ty & BASE) as usize], Tk::Param(_) | Tk::Proj(..) | Tk::Dyn(..)) {
@@ -3324,7 +3332,38 @@ impl Maker<'_, '_> {
         let mut below: Vec<Ask> = sig.asks.iter().filter(|a| a.who == f.ty).cloned().collect();
         below.extend(self.plain_asks(f.ty));
         below.extend(self.object_ask(f));
+        below.extend(self.declared_asks(sig, f.ty));
+        if let Some(a) = below.iter().find(|a| calls(self, a)) {
+            return Some(a.clone());
+        }
         below.iter().find_map(|a| (FNONCE..=FN).find_map(|tr| self.fx.above(a, tr, 0)))
+    }
+    /// What a trait asks of its associated type `t`, as `type Make: Fn(&u8) -> &'a u8`, in the terms of the bound by
+    /// which the type has the trait.
+    fn declared_asks(&mut self, sig: &Sig, t: Ty) -> Vec<Ask> {
+        let (0, Tk::Proj(it, args)) = (mods(t), self.g.tys[(t & BASE) as usize]) else {
+            return vec![];
+        };
+        let (tr, np) = (self.g.atys[it as usize].tr, self.g.atys[it as usize].np);
+        if np != 0 || self.g.is_hidden(it) {
+            return vec![];
+        }
+        let who = self.g.trargs(tr, &args)[0];
+        let mut of: Vec<Ask> = sig.asks.iter().filter(|a| a.who == who).cloned().collect();
+        of.extend(self.plain_asks(who));
+        let has = of.iter().find_map(|a| {
+            if a.tr == tr {
+                Some(a.clone())
+            } else {
+                self.fx.above(a, tr, 0)
+            }
+        });
+        let (Some(has), Some(said)) = (has, self.fx.known_item(it)) else {
+            return vec![];
+        };
+        said.iter()
+            .filter_map(|a| Some(Ask { who: t, ..self.fx.ask_of(a, &has)? }))
+            .collect()
     }
     /// What the bound `Fn(..)` of the parameter `t` takes.
     fn asks_of(&mut self, t: Ty) -> Vec<Ty> {
@@ -3518,8 +3557,8 @@ impl Maker<'_, '_> {
                 s.lose([ty, NONE]);
                 continue;
             };
-            let a = self.new_lives(s, ty);
-            let Some(mut a) = self.said_beside(&p, &a) else {
+            let there = self.new_lives(s, ty);
+            let Some(mut a) = self.said_beside(&p, &there) else {
                 s.lose([NONE; 2]);
                 continue;
             };
@@ -3527,7 +3566,8 @@ impl Maker<'_, '_> {
             let l: Rc<[u32]> =
                 a.l.iter()
                     .map(|x| {
-                        if *x < sig.n || *x >= BOUND {
+                        // What `_` stands for the body says.
+                        if *x < sig.n || *x >= BOUND || p.l.contains(&HOLE) && there.l.contains(x) {
                             *x
                         } else {
                             *own.entry(*x).or_insert_with(|| s.fresh())
