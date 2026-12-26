@@ -2086,6 +2086,10 @@ impl G {
     pub fn skip_path(&self, q: u32) -> u32 {
         skim(self).path(q, false)
     }
+    /// The end of the operand at `q`, with what is behind it, as `.a(b)?`.
+    pub fn skip_operand(&self, q: u32) -> u32 {
+        skim(self).operand(q, false)
+    }
     /// The end of the pattern at `q`, without alternatives.
     pub fn skip_pat(&self, q: u32) -> u32 {
         skim(self).pat(q, false)
@@ -5871,11 +5875,13 @@ impl G {
         if e.at.is_some() || q == NONE {
             return;
         }
+        e.spot = e.tok;
         let mut q = q;
         let known = crate::mistakes::known_mistake(self, &e.msg, q);
         if let Some((_, at)) = known {
             q = at;
             e.tok = self.srcpos(at);
+            e.spot = e.tok;
         }
         let found = known.map_or_else(|| crate::wording::with_found(self, &e.msg, q), |known| known.0);
         let written = std::mem::replace(&mut e.msg, found);
@@ -5890,6 +5896,7 @@ impl G {
                     && self.place(q - 1).0 != self.place(q).0;
             if ends {
                 e.tok = q - 1;
+                e.spot = q - 1;
                 e.at = self.cut(q - 1).map(|c| (c.file, self.offset(q - 1)));
             }
             return;
@@ -5900,6 +5907,7 @@ impl G {
         let q = self.of_macro(q, &e.msg);
         if let Ok(p) = guard(|| self.text_of(q)) {
             if p != e.tok {
+                e.spot = p;
                 e.at = self.cut(p).map(|c| (c.file, self.offset(p)));
             }
         }
@@ -6744,6 +6752,23 @@ impl G {
     /// Length of a token in the source.
     pub fn raw_len(&self, q: u32) -> usize {
         self.len_at(self.tok(q), &self.src[self.offset(q)..])
+    }
+    /// The same, where another token may have been put in the place of the one that the source has.
+    #[cold]
+    pub fn text_len(&self, q: u32) -> usize {
+        let text = &self.src[self.offset(q)..];
+        let t = self.tok(q) & 63;
+        if matches!(t, k::STR | k::BSTR) {
+            return crate::lex::lit_end(text);
+        }
+        let quoted = matches!(t, k::CHAR | k::BYTE);
+        match text[0] {
+            b'0'..=b'9' => crate::lex::num_end(text),
+            b'r' if text.starts_with(b"r#") => 2 + crate::unicode::more(&text[2..]),
+            b'\'' if !quoted => 1 + crate::unicode::more(&text[1..]),
+            b'_' | b'a'..=b'z' | b'A'..=b'Z' | 128.. if !quoted => crate::unicode::more(text),
+            _ => self.raw_len(q),
+        }
     }
     /// The same for `t`, which is what `l` starts with.
     pub fn len_at(&self, t: u32, l: &[u8]) -> usize {

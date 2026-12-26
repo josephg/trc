@@ -151,7 +151,7 @@ flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longl
 def ask(emit=False):
     try: r = subprocess.run([cc, '--crate-type', 'lib', '--crate-name', crate, '--edition', '2024', *flags, root, '-o', f'{out}/lib{crate}'], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired: return 'hangs', []
-    return r.returncode, re.findall(r'error: (.*)\n --> (.*?):(\d+):(\d+)', r.stderr) or r.stderr[:500]
+    return r.returncode, re.findall(r'error: (.*)\n *--> (.*?):(\d+):(\d+)', r.stderr) or r.stderr[:500]
 impls = {}
 log, tops = [], collections.defaultdict(lambda: [0, 0])
 NAME = re.compile(r'`[^`]*`')

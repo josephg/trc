@@ -199,7 +199,7 @@ def compile_(t, src, args, sec=10, out=None):
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''
     if r == 1 and ERROR.match(first) and 'internal' not in first[:20]:
-        m = re.search(r'^ --> (.*):(\d+):(\d+)$', e, re.M)
+        m = re.search(r'^ *--> (.*):(\d+):(\d+)$', e, re.M)
         return 'error', ERROR.sub('', first), int(m.group(2)) if m else None, int(m.group(3)) if m else 0, m.group(1) if m else ''
     m = re.search(r'overflowed its stack|panicked at .*\n.*|internal.*', e)
     return 'crash', (f'signal {-r}: ' if r < 0 else f'exit {r}: ') + (m.group().replace('\n', ' ') if m else first)[:200], None, 0, ''
@@ -424,6 +424,7 @@ def case(path, name, rev):
         st, msg = ('wrong-' + kind, msg) if kind in ('crash', 'hang') else ('gap', 'no such flag: ' + ' '.join(x for x in t.need if x.startswith('flag ')))
     else: st, msg = judge(t, path, args)
     both = messages.of_test(t, getattr(t, 'said', '')) if t.mode in ('check-fail', 'build-fail') and st != 'skip' else None
+    if both and A.said: messages.keep(t, getattr(t, 'said', ''), os.path.join(A.said, t.name.replace('/', '.')))
     return t.name, st, msg, t.where[0], sorted(t.need), t.mode, t.edition, both
 
 def gcc(t):
@@ -512,7 +513,7 @@ def main():
     p.add_argument('--cc', required=True); p.add_argument('--cc-args', default=''); p.add_argument('--rust', default=None)
     p.add_argument('-j', type=int, default=4 if sys.platform == 'darwin' else 16); p.add_argument('--suite', default='ui'); p.add_argument('--target'); p.add_argument('--tmp', default=os.path.join(ROOT, 'target/upstream/tmp'))
     for x in ('update', 'next', 'rustc', 'bugs'): p.add_argument('--' + x, action='store_true')
-    p.add_argument('--show', action='append', default=[]); p.add_argument('--json'); p.add_argument('--mutate'); p.add_argument('--keep'); p.add_argument('--baseline', default=os.path.join(ROOT, 'tests/upstream')); p.add_argument('--steps', type=int, default=40); p.add_argument('filter', nargs='*')
+    p.add_argument('--show', action='append', default=[]); p.add_argument('--json'); p.add_argument('--said', help='a directory for what our compiler says of each test that is compared with rustc, in the form of the .stderr'); p.add_argument('--mutate'); p.add_argument('--keep'); p.add_argument('--baseline', default=os.path.join(ROOT, 'tests/upstream')); p.add_argument('--steps', type=int, default=40); p.add_argument('filter', nargs='*')
     a = p.parse_args(); a.rust = a.rust or tests_of_rustc(); a.cc, a.tmp, a.rust, a.cc_args = os.path.abspath(a.cc), os.path.abspath(a.tmp), os.path.abspath(a.rust), a.cc_args.split()
     if a.keep: a.keep = os.path.abspath(a.keep); os.makedirs(a.keep, exist_ok=True)
     a.cross = bool(a.target); a.target = a.target or ('aarch64-apple-darwin' if sys.platform == 'darwin' else 'x86_64-unknown-linux-gnu')

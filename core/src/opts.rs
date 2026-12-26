@@ -151,17 +151,25 @@ pub fn tell_with(level: &str, code: Option<&str>, msg: &str, at: &str) {
 /// The text for that, in the form that is asked for.
 fn rendered(level: &str, code: Option<&str>, msg: &str, at: &str) -> String {
     let head = code.map_or(level.to_string(), |c| format!("{level}[{c}]"));
+    let (text, lint) = without_lint(msg);
+    let told = format!("{}{at}\n\n", crate::excerpt::headed(&format!("{head}: "), text));
     if JSON.get().is_none() {
-        return format!("{head}: {msg}{at}\n\n");
+        return told;
     }
-    // A lint has its name behind the message. Cargo looks for some, as for `unused_crate_dependencies`, whose crates it
-    // finds in the message, and tells them in its own way.
-    let name = |n: &str| n.bytes().all(|c| c == b'_' || c.is_ascii_lowercase() || c.is_ascii_digit());
-    let (text, code) = match msg.strip_suffix(']').and_then(|m| m.rsplit_once(" [")).filter(|x| name(x.1)) {
-        Some((m, n)) => (m, format!("{{\"code\":\"{n}\",\"explanation\":null}}")),
-        None => (msg, code.map_or("null".into(), |c| format!("{{\"code\":\"{c}\",\"explanation\":null}}"))),
-    };
-    json_message(level, &code, text, &format!("{head}: {msg}{at}\n\n"))
+    // Cargo looks for some lints, as for `unused_crate_dependencies`, whose crates it finds in the message, and tells
+    // them in its own way.
+    let code = lint
+        .or(code)
+        .map_or("null".into(), |c| format!("{{\"code\":\"{c}\",\"explanation\":null}}"));
+    json_message(level, &code, text, &told)
+}
+/// What a lint says has its name behind it, as `[dead_code]`: the message without that, and the name.
+pub fn without_lint(msg: &str) -> (&str, Option<&str>) {
+    let is_name = |n: &str| n.bytes().all(|c| c == b'_' || c.is_ascii_lowercase() || c.is_ascii_digit());
+    match msg.strip_suffix(']').and_then(|m| m.rsplit_once(" [")).filter(|x| is_name(x.1)) {
+        Some((text, name)) => (text, Some(name)),
+        None => (msg, None),
+    }
 }
 /// All that is written if this is the only error.
 #[cold]

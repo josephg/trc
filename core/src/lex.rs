@@ -1902,7 +1902,7 @@ fn behind_doc(src: &[u8], at: usize) -> usize {
     end + src[end..].iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(0)
 }
 /// The text of the string literal at the start of `t`, or of a documentation comment.
-fn lit_end(t: &[u8]) -> usize {
+pub fn lit_end(t: &[u8]) -> usize {
     if t[0] == b'/' {
         if t[1] == b'/' {
             let e = t.iter().position(|c| matches!(c, b'\n' | 0)).unwrap();

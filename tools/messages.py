@@ -6,16 +6,22 @@
     tools/messages.py RESULTS --ours [N]   our first lines that rustc never says in tests/ui, so without a code: to be converted
 
 A test is compared in stages, each by itself: the number of errors, their places (file, line and column), their first
-lines and their codes. The order of the errors does not count, and warnings are not looked at yet.
+lines and their codes: `heads` is all four. The order of the errors does not count there, nor do warnings. `exact` is the
+whole text, as rustc's own tests compare it: with the changes to paths, numbers of lines and such that they make.
+
+rustc's tests ask it to tell each error as often as it comes upon it. It says so in a note, and nobody else gets these:
+they are left out of the files before anything is compared.
 """
 import argparse
 import collections
 import json
 import os
 import re
+import warnings
 
 STAGES = ("number", "places", "lines", "codes")
-EXACT = "exact"  # all of them
+HEADS = "heads"  # all of them
+EXACT = "exact"  # the whole text
 NONE = "none"
 
 Error = collections.namedtuple("Error", "code line place")
@@ -26,6 +32,8 @@ ARROW = re.compile(r"^ *--> (.*?):(\d+|LL):(\d+|COL)$", re.M)
 # `[unused_parens]`: we name the lint behind the first line, rustc does in a note.
 LINT = re.compile(r" \[[a-z_0-9]+\]$")
 END = re.compile(r"aborting due to |could not compile ")
+AGAIN = "= note: duplicate diagnostic emitted due to `-Z deduplicate-diagnostics=no`"
+DIAGNOSTIC = re.compile(r"\n\n(?=(?:error|warning|note|help)(?:\[|:)|[A-Z])")
 
 
 def errors_in(text):
@@ -64,26 +72,85 @@ def normal(test, text):
             continue
         put = parts[2].replace("$$", "$")
         try:
-            text = re.sub(parts[1], lambda _, put=put: put, text)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # `[[` is no set in Python yet
+                text = re.sub(parts[1], lambda _, put=put: put, text)
         except re.error:
             pass  # what only Rust's regular expressions have
     return text
 
 
+def told_once(text):
+    """What rustc says without its option to tell all duplicates: `text` is that with it."""
+    if AGAIN not in text:
+        return text
+    parts = [part for part in DIAGNOSTIC.split(text) if AGAIN not in part]
+    return "\n\n".join(recounted(part, parts) if END.match(part.partition(": ")[2]) else part for part in parts)
+
+
+def recounted(last, parts):
+    """The line that counts the errors and warnings in `parts`."""
+
+    def many(level, what):
+        count = sum(bool(re.match(rf"{level}(\[|:)", part)) for part in parts) - (level == "error")
+        return f"{count} {what}" + "s" * (count != 1) if count != 1 or level == "warning" else f"1 {what}"
+
+    warnings = f"; {many('warning', 'warning')} emitted" if "emitted" in last else ""
+    return f"error: aborting due to {many('error', 'previous error')}{warnings}"
+
+
+def in_form_of_tests(text):
+    """`text` of our compiler as rustc prints it for its tests: `LL` for the number of each line, and the margin that
+    fits that."""
+    return "\n\n".join(without_numbers(part) for part in DIAGNOSTIC.split(text))
+
+
+def without_numbers(diagnostic):
+    arrow = re.search(r"^( *)--> ", diagnostic, re.M)
+    if not arrow:
+        return diagnostic
+    margin = arrow[1]
+    lines = []
+    for line in diagnostic.split("\n"):
+        if line.startswith(margin) and re.match(r"-->|:::| ", line[len(margin) :]):
+            line = "  " + line[len(margin) :]
+        lines.append(re.sub(r"^ *\d+ +(?=[|~+-])", "LL ", line))
+    return "\n".join(lines)
+
+
+def whole(test, text):
+    """The changes to the whole text that compiletest makes, beside those of `normal`."""
+    text = re.sub(r"(--> |::: )\S*/library/(\S+?):\d+:\d+", r"\1$SRC_DIR/\2:LL:COL", in_form_of_tests(text))
+    text = re.sub(r"\s*//(\[.*\])?~.*", "", text.replace("\t", "\\t"))
+    text = re.sub(r"\b(alloc|ALLOC)\d+\b", "ALLOC$ID", text)
+    return normal(test, text)
+
+
 def of_test(test, said):
-    """(our errors, rustc's); None if rustc tells no error in plain text."""
+    """(our errors, rustc's, is the whole text the same?); None if rustc tells no error in plain text."""
     path = file_of(test)
     if path is None:
         return None
     with open(path, errors="replace") as f:
-        theirs = errors_in(f.read())
+        expected = told_once(f.read())
+    theirs = errors_in(expected)
     if not theirs:
         return None
-    return errors_in(normal(test, said)), theirs
+    return errors_in(normal(test, said)), theirs, whole(test, said).strip() == expected.strip()
 
 
-def score(ours, theirs):
-    """What of the stages is right, as `number+codes`, EXACT or NONE."""
+def keep(test, said, path):
+    """Writes what our compiler said and what rustc does, for `diff`."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(file_of(test), errors="replace") as f:
+        texts = {"ours": whole(test, said), "rustc": told_once(f.read())}
+    for whose, text in texts.items():
+        with open(f"{path}.{whose}", "w") as f:
+            f.write(text.strip() + "\n")
+
+
+def score(ours, theirs, same_text=False):
+    """What of the stages is right, as `number+codes`, HEADS, EXACT or NONE."""
     ours, theirs = ([Error(*error) for error in errors] for errors in (ours, theirs))
     if not ours:
         return NONE
@@ -92,20 +159,23 @@ def score(ours, theirs):
         count = [collections.Counter(getattr(error, field) for error in errors) for errors in (ours, theirs)]
         same[stage] = count[0] == count[1]
     right = [stage for stage in STAGES if same[stage]]
-    return EXACT if len(right) == len(STAGES) else "+".join(right) or NONE
+    if len(right) < len(STAGES):
+        return "+".join(right) or NONE
+    return EXACT if same_text else HEADS
 
 
 def reached(score):
     """The stages in a score."""
-    return set(STAGES) if score == EXACT else set(score.split("+")) & set(STAGES)
+    if score in (HEADS, EXACT):
+        return {*STAGES, HEADS, score}
+    return set(score.split("+")) & set(STAGES)
 
 
 def report(scores):
     """One line for each stage. `scores`: {test: score}."""
     total = max(1, len(scores))
     counts = collections.Counter(stage for score in scores.values() for stage in reached(score))
-    counts[EXACT] = sum(score == EXACT for score in scores.values())
-    shares = (f"{stage} {counts[stage]} ({100 * counts[stage] / total:.1f}%)" for stage in (*STAGES, EXACT))
+    shares = (f"{stage} {counts[stage]} ({100 * counts[stage] / total:.1f}%)" for stage in (*STAGES, HEADS, EXACT))
     return f"messages of {len(scores)} tests: " + ", ".join(shares)
 
 
@@ -194,7 +264,7 @@ def main():
 
     with open(args.results) as f:
         rows = json.load(f)["results"]
-    results = {row[0]: tuple([Error(*error) for error in errors] for errors in row[7]) for row in rows if row[7]}
+    results = {row[0]: tuple([Error(*error) for error in errors] for errors in row[7][:2]) for row in rows if row[7]}
     if args.ours:
         ours_alone(results, args.many)
     elif args.tests is None:
