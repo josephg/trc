@@ -291,6 +291,10 @@ impl G {
     /// has some: that of an `impl Trait` may hold what this captures, and `<&'a F as IntoIterator>::IntoIter` holds
     /// `'a`. An impl for a struct says itself what it is.
     pub fn captured_in(&self, it: u32, a: Ty) -> u32 {
+        // With types of its own `a` has these beside those of the trait.
+        if self.atys[it as usize].np != 0 && !self.is_hidden(it) {
+            return 0;
+        }
         let l = self.trargs(self.atys[it as usize].tr, &a);
         let holds = l[0] & BASE < LOCAL
             && match (self.deref(l[0]), self.tys[(l[0] & BASE) as usize]) {

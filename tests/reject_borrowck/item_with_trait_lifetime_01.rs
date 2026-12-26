@@ -1,4 +1,5 @@
 // E0597
+pub enum Op<T> { No, Yes(T) }
 pub trait Ad<R = Self> { type Output; fn ad(self, r: R) -> Self::Output; }
 impl Ad for u8 { type Output = u8; fn ad(self, r: u8) -> u8 { self + r } }
 impl<'a> Ad<&'a u8> for u8 { type Output = u8; fn ad(self, r: &'a u8) -> u8 { self + *r } }

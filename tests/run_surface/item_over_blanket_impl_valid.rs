@@ -9,5 +9,5 @@ fn a<T: Send + Clone>(s: &mut [T]) -> Vec<T> { let l = s.asm(); l.rm().map(|x| x
 fn b<T: Send>(s: &mut [T]) -> Vec<(usize, u8)> { let l = s.asm(); let v = l.rm().enumerate().map(|(i, _)| (i, 1u8)).collect(); l.swap(0, 1); v }
 fn c<T: Send>(l: &mut [T]) -> std::slice::IterMut<'_, T> { l.rm() }
 fn g() {} pub trait Pz<T: Send>: Ps<T> { fn z<K: Send, F: Fn(&T) -> K>(&mut self, f: F) -> Vec<K> { let l = self.asm(); let v: Vec<_> = l.rm().enumerate().map(|(_, x)| f(&*x)).collect(); l.swap(0, 1); v } }
-fn h() {} pub trait Pz<T: Send>: Ps<T> { fn z<K: Send, F: Fn(&T) -> K>(&mut self, f: F) -> Vec<K> { let l = self.asm(); macro_rules! q { ($t:ty) => {{ let v: Vec<_> = l.rm().enumerate().map(|(i, x)| (f(&*x), i as $t)).collect(); l.swap(0, 1); return v.into_iter().map(|x| x.0).collect(); }} } if l.len() < 9 { q!(u8) } q!(u16) } }
+fn h() {} pub trait Py<T: Send>: Ps<T> { fn z<K: Send, F: Fn(&T) -> K>(&mut self, f: F) -> Vec<K> { let l = self.asm(); macro_rules! q { ($t:ty) => {{ let v: Vec<_> = l.rm().enumerate().map(|(i, x)| (f(&*x), i as $t)).collect(); l.swap(0, 1); return v.into_iter().map(|x| x.0).collect(); }} } if l.len() < 9 { q!(u8) } q!(u16) } }
 fn main() {}

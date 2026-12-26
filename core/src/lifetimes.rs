@@ -490,20 +490,10 @@ impl Fx<'_> {
         };
         for i in n..o.parts.len() {
             let mut l = vec![];
-            for x in self.known_default(a, i as u32).iter().flat_map(|p| &p.l) {
-                match slot(*x) {
-                    Slot::Region(STATIC) => l.push(STATIC),
-                    Slot::Region(x) => l.push(
-                        said[..o.n as usize]
-                            .get((x as usize).wrapping_sub(1))
-                            .copied()
-                            .unwrap_or(UNKNOWN),
-                    ),
-                    Slot::Param(j) if (j as usize) < i => {
-                        l.extend_from_slice(&said[starts[j as usize]..starts[j as usize + 1]])
-                    }
-                    _ => l.push(UNKNOWN),
-                }
+            if let Some(p) = self.known_default(a, i as u32) {
+                let own = said[..o.n as usize].to_vec();
+                let parts: Vec<_> = (0..i).map(|j| Some(said[starts[j]..starts[j + 1]].to_vec())).collect();
+                l = self.put_types(&p, &own, &parts, &o.parts, 0).unwrap_or_default();
             }
             if l.len() != starts[i + 1] - starts[i] {
                 l.clear();
@@ -540,7 +530,6 @@ impl Fx<'_> {
                     p
                 })
             })
-            .filter(|p| p.tys.is_empty())
             .map(Rc::new);
         self.tl.known.defaults.insert((a, i), r.clone());
         r
@@ -872,8 +861,9 @@ impl Fx<'_> {
         let Tk::Proj(it, a) = (if there { self.g.tys[t as usize] } else { Tk::Prim }) else {
             return None;
         };
-        // One without slots may still have something said of it: see `keep_said`.
-        if self.life_slots(t) == 0 {
+        // One without slots may still have something said of it: see `keep_said`. One with types of its own has them
+        // beside those of the trait.
+        if self.g.is_hidden(it) || self.life_slots(t) == 0 || self.g.atys[it as usize].np != 0 {
             return None;
         }
         // For the arguments of an impl it is another type, that has these.
