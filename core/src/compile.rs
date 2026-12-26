@@ -355,6 +355,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         },
         done: Default::default(),
         nakeds: Default::default(),
+        gathered: Default::default(),
+        gathers: Default::default(),
         gats: Default::default(),
         target,
         features: o.features.clone(),
