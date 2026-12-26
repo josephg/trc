@@ -176,269 +176,201 @@ impl<'g> Collect<'g> {
     pub fn foreign(&mut self, first: u32, start: u32, f: &mut dyn FnMut(&mut Self, u32)) -> Foreign {
         let g = self.g;
         let last = g.mac.last.load(Relaxed);
-        // The attributes that hold: from, to, and the `#` of what they are in.
-        fn one(g: &G, a: u32, e: u32, h: u32, l: &mut Vec<(u32, u32, u32)>) {
-            if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) {
-                return each_cfg_attr(g, a, |a, e| one(g, a, e, h, l));
-            }
-            if g.tok(a) == tok(k::IDENT, s::CFG) {
-                return;
-            }
-            // `::core::prelude::v1::derive` is the derive from its name on.
-            let q = attr::lib_path(g, a, e)
-                .filter(|x| g.tok(x.0) == tok(k::IDENT, s::DERIVE) && x.1.starts_with("prelude"))
-                .map_or(a, |x| x.0);
-            l.push((q, e, h));
-        }
-        let mut l = vec![];
-        let mut p = first;
         let end = g.skip_item(start);
         let x = self.x.as_mut().unwrap();
         // Comments that say what something is are attributes for a macro.
         let docs = x.docs(first, end);
-        let doc = |q: u32, l: &mut Vec<(u32, u32, u32)>| {
-            for d in docs.iter().filter(|d| d.0 == q) {
-                l.push((d.1 + 2, d.1 + 5, d.1));
-            }
-        };
-        while p < start {
-            doc(p, &mut l);
-            let e = p + 1 + (g.tok(p + 1) >> 6);
-            one(g, p + 2, e, p, &mut l);
-            p = e + 1;
-        }
-        doc(start, &mut l);
+        let l = held(g, first, start, &docs);
         let docs: Vec<(u32, u32)> = docs.into_iter().filter(|d| d.0 > start).collect();
         (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-        // Where the name at the end of a path is.
-        let name = |a: u32, e: u32| {
-            let mut q = a + (g.tok(a) == k::PATH) as u32;
-            while q + 2 < e && g.tok(q + 1) == k::PATH {
-                q += 2;
+        let mut ds = self.foreign_derives(&l);
+        let am = match self.attr_macro(&l, &mut ds) {
+            Ok(am) => am,
+            Err(CutOut) => {
+                self.p = start;
+                return Foreign::Rest(OFF);
             }
-            q
         };
-        // Derives: number of the attribute, path and name, macro. `bits`: those of the library that others have the
-        // name of.
-        let (mut ds, mut bits, mut lost) = (vec![], 0, None);
-        for (i, &(a, e, _)) in l.iter().enumerate().filter(|x| {
-            g.tok(x.1 .0) == tok(k::IDENT, s::DERIVE)
-                && g.tok(x.1 .0 + 1) & 63 == k::LP
-                && !no_plain_derive(g, x.1 .0, x.1 .1)
-        }) {
-            let mut q = a + 2;
-            while q < e - 1 {
-                let mut n = q;
-                while n < e - 1 && g.tok(n) != k::COMMA {
-                    n += 1;
-                }
-                if n > q && attr::lib_path(g, q, n).is_none() {
-                    let at = name(q, n);
-                    let bit = if at == q { derive_bit(g, g.tok(q) >> 6) } else { None };
-                    if bit.is_none_or(|b| *g.mac.shadow >> b & 1 != 0)
-                        && !(at == q && g.name(g.tok(q) >> 6) == "ConstParamTy")
-                    {
-                        match (x.named(q, at), bit) {
-                            (Some(m), _) if m.native == crate::mac::Native::Derive => ds.push((i, at, m)),
-                            (m, Some(b)) if m.is_some() || !x.may_import(q) => bits |= 1 << b,
-                            _ => {
-                                if let Some(b) = renamed_derive(g, at) {
-                                    bits |= 1 << b;
-                                } else {
-                                    lost.get_or_insert((i, at, "derive macro"));
-                                }
-                            }
-                        }
-                    }
-                }
-                q = n + 1;
-            }
-        }
-        // The first attribute that is a macro.
-        let mut am = None;
-        for (i, &(a, e, _)) in l.iter().enumerate() {
-            let mut r = 0;
-            if no_plain_derive(g, a, e) {
-                match x.named(a, a) {
-                    Some(m) if m.native == crate::mac::Native::Attribute => {
-                        am = Some((i, a, a, e, m));
-                        break;
-                    }
-                    _ if !last => {
-                        lost.get_or_insert((i, a, "attribute"));
-                        break;
-                    }
-                    _ => fail(
-                        (a..e).find(|q| g.tok(*q) == k::BANG).unwrap(),
-                        "expected one of `(`, `,`, `::`, or `=`, found `!`",
-                    ),
-                }
-            }
-            if g.tok(a) & 63 == k::IDENT && matches!(g.tok(a) >> 6, s::DERIVE | s::DOC)
-                || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "link"
-            {
-                continue;
-            }
-            attr(g, a, e, &mut r);
-            // Before the derive that has it, a helper could also be a macro.
-            let helps = |d: &(usize, u32, &'static crate::mac::Macro)| g.is_helper(d.2, g.name(g.tok(a) >> 6));
-            if a + 1 == e
-                && ds.iter().any(helps)
-                && !ds.iter().any(|d| d.0 < i && helps(d))
-                && x.named(a, a).is_some_and(|m| m.native == crate::mac::Native::Attribute)
-            {
-                fail(
-                    a,
-                    format!(
-                        "`{}` is ambiguous: an attribute macro and a derive helper attribute",
-                        g.name(g.tok(a) >> 6)
-                    ),
-                );
-            }
-            if r & PROC == 0 && twin(g, a) {
-                if x.named(a, name(a, e))
-                    .is_some_and(|m| m.native == crate::mac::Native::Attribute)
-                {
-                    fail(a, format!("`{}` is ambiguous: a macro and a builtin attribute", g.name(g.tok(a) >> 6)));
-                }
-                if !last {
-                    lost.get_or_insert((i, a, "attribute"));
-                }
-            }
-            if r & PROC == 0 {
-                continue;
-            }
-            let q = name(a, e);
-            if q == a
-                && (ds.iter().any(|d| g.is_helper(d.2, g.name(g.tok(a) >> 6)))
-                    || g.mac.helped(a).iter().any(|m| g.is_helper(m, g.name(g.tok(a) >> 6))))
-            {
-                continue;
-            }
-            match x.named(a, q) {
-                Some(m) if m.native == crate::mac::Native::Attribute => am = Some((i, a, q, e, m)),
-                m if attr::hidden(g, a) && (m.is_some() || !x.may_import(a)) => {
-                    // That of the library.
-                    let mut r = 0;
-                    attr::plain(g, a, e, g.name(g.tok(a) >> 6), &mut r);
-                    if r & OFF != 0 {
-                        self.p = start;
-                        return Foreign::Rest(OFF);
-                    }
-                    continue;
-                }
-                _ => {
-                    if lost.is_none_or(|x| x.0 > i) {
-                        lost = Some((i, q, "attribute"));
-                    }
-                }
-            }
-            break;
-        }
-        let n = am.as_ref().map_or(l.len(), |x| x.0);
-        if let Some((_, q, what)) = lost.filter(|x| x.0 <= n) {
+        let n = am.as_ref().map_or(l.len(), |x| x.i);
+        if let Some((_, q, what)) = ds.lost.filter(|x| x.0 <= n) {
             if !last {
                 return Foreign::Later;
             }
             fail(q, format!("cannot find {what} `{}` in this scope", g.name(g.tok(q) >> 6)));
         }
-        let write = |o: &mut Vec<u32>, x: &(u32, u32, u32)| {
-            let mut a = x.0;
-            while g.tok(a - 1) == k::PATH {
-                a -= 1 + (g.tok(a - 2) & 63 == k::IDENT) as u32;
-            }
-            o.extend([x.2, x.2 + 1]);
-            o.extend(a..x.1);
-            o.push(x.2 + 1 + (g.tok(x.2 + 1) >> 6));
-        };
+        ds.run.retain(|d| d.0 < n);
+        // Programs that are macros have an order, see order.rs: here only their answers are taken.
+        let x = self.x.as_ref().unwrap();
         if !last
-            && !self.x.as_ref().unwrap().first
+            && !x.first
             && ds
+                .run
                 .iter()
-                .filter(|d| d.0 < n)
                 .map(|d| (d.1, d.2))
-                .chain(am.as_ref().map(|a| (a.2, a.4)))
-                .any(|(q, m)| !crate::pm::answered(m, self.x.as_ref().unwrap().place(q)))
+                .chain(am.as_ref().map(|a| (a.name, a.mac)))
+                .any(|(q, m)| !crate::pm::answered(m, x.place(q)))
         {
             return Foreign::Later;
         }
-        ds.retain(|d| d.0 < n);
         let mut item = vec![];
-        for (j, (i, q, m)) in ds.iter().enumerate() {
+        for (j, (i, q, m)) in ds.run.iter().enumerate() {
             // The attributes but for the derives up to this one.
-            if j == 0 || ds[j - 1].0 != *i {
+            if j == 0 || ds.run[j - 1].0 != *i {
                 item.clear();
-                for x in l
-                    .iter()
-                    .enumerate()
-                    .filter(|x| x.0 > *i || g.tok(x.1 .0) != tok(k::IDENT, s::DERIVE))
-                {
-                    write(&mut item, x.1);
+                for (k, x) in l.iter().enumerate() {
+                    if k > *i || g.tok(x.from) != tok(k::IDENT, s::DERIVE) {
+                        x.write(g, &mut item);
+                    }
                 }
                 strip(g, start, end, &docs, &mut item);
             }
             let r = self.x.as_mut().unwrap().foreign(m, *q, &[], &item, None);
             self.read(r, start, f);
         }
-        let Some((i, a, q, e, m)) = am else {
+        let Some(am) = am else {
             self.p = start;
-            return Foreign::Rest(bits);
+            return Foreign::Rest(ds.bits);
         };
-        let args: Vec<u32> = if q + 1 == e {
+        let q = am.name;
+        let args: Vec<u32> = if q + 1 == am.end {
             vec![]
         } else if opens(g.tok(q + 1)) {
             (q + 2..q + 1 + (g.tok(q + 1) >> 6)).collect()
         } else {
-            fail(a, "key-value macro attributes are not supported")
+            fail(am.path, "key-value macro attributes are not supported")
         };
-        item.clear();
-        // Derives of the library and `#[test]` have run as well if they come before. Here they go in front of what the
-        // macro makes of the item.
-        let mut front = vec![];
-        for (j, x) in l.iter().enumerate().filter(|x| x.0 != i) {
-            let derive = g.tok(x.0) == tok(k::IDENT, s::DERIVE);
-            let early =
-                j < i && (derive || x.0 + 1 == x.1 && g.tok(x.0) & 63 == k::IDENT && g.name(g.tok(x.0) >> 6) == "test");
-            let item = if early { &mut front } else { &mut item };
-            if early && derive && ds.iter().any(|d| d.0 == j) {
-                let own: Vec<u32> = (x.0 + 2..x.1 - 1)
-                    .filter(|q| {
-                        derive_bit(g, g.tok(*q) >> 6).is_some()
-                            && g.tok(*q) & 63 == k::IDENT
-                            && !ds.iter().any(|d| d.1 == *q)
-                    })
-                    .collect();
-                if own.is_empty() {
-                    continue;
-                }
-                item.extend([x.2, x.2 + 1, x.0, x.0 + 1]);
-                for q in own {
-                    item.push(q);
-                    if g.tok(q + 1) == k::COMMA {
-                        item.push(q + 1);
-                    }
-                }
-                item.extend([x.1 - 1, x.2 + 1 + (g.tok(x.2 + 1) >> 6)]);
-                continue;
-            }
-            write(item, x);
-        }
+        let (front, mut item) = around_macro(g, &l, &ds, am.i);
         for q in start..end {
             for d in docs.iter().filter(|d| d.0 == q) {
                 item.extend(d.1..d.1 + 6);
             }
             item.push(q);
         }
-        let r = self.x.as_mut().unwrap().foreign(m, q, &args, &item, Some((start, &front)));
+        let r = self.x.as_mut().unwrap().foreign(am.mac, q, &args, &item, Some((start, &front)));
         // The derives that have run left the attributes that are theirs: `derive_where` has one macro of its name, too.
         let mut before = g.mac.helped(start);
-        before.extend(ds.iter().map(|d| d.2));
+        before.extend(ds.run.iter().map(|d| d.2));
         if !before.is_empty() {
             g.mac.helped.lock().unwrap().push((r.0, r.1, before));
         }
         self.read(r, end, f);
         self.p = end;
         Foreign::Done
+    }
+    /// Which of the derives among the attributes `l` are macros?
+    fn foreign_derives(&mut self, l: &[Held]) -> Derives {
+        let g = self.g;
+        let x = self.x.as_mut().unwrap();
+        let mut ds = Derives { run: vec![], bits: 0, lost: None };
+        for (i, h) in l.iter().enumerate() {
+            let (a, e) = (h.from, h.to);
+            if g.tok(a) != tok(k::IDENT, s::DERIVE) || g.tok(a + 1) & 63 != k::LP || no_plain_derive(g, a, e) {
+                continue;
+            }
+            let mut next = a + 2;
+            while next < e - 1 {
+                let q = next;
+                let mut n = q;
+                while n < e - 1 && g.tok(n) != k::COMMA {
+                    n += 1;
+                }
+                next = n + 1;
+                if n == q || attr::lib_path(g, q, n).is_some() {
+                    continue;
+                }
+                let at = path_end(g, q, n);
+                let bit = if at == q { derive_bit(g, g.tok(q) >> 6) } else { None };
+                // That of the library, as nobody hides it.
+                if bit.is_some_and(|b| *g.mac.shadow >> b & 1 == 0)
+                    || at == q && g.name(g.tok(q) >> 6) == "ConstParamTy"
+                {
+                    continue;
+                }
+                match (x.named(q, at), bit) {
+                    (Some(m), _) if m.native == Native::Derive => ds.run.push((i, at, m)),
+                    (m, Some(b)) if m.is_some() || !x.may_import(q) => ds.bits |= 1 << b,
+                    _ => {
+                        if let Some(b) = renamed_derive(g, at) {
+                            ds.bits |= 1 << b;
+                        } else {
+                            ds.lost.get_or_insert((i, at, "derive macro"));
+                        }
+                    }
+                }
+            }
+        }
+        ds
+    }
+    /// The first of the attributes `l` that is a macro. One that is not known is noted in `ds.lost`.
+    fn attr_macro(&mut self, l: &[Held], ds: &mut Derives) -> Result<Option<AttrMacro>, CutOut> {
+        let g = self.g;
+        let last = g.mac.last.load(Relaxed);
+        let x = self.x.as_mut().unwrap();
+        let is_attr = |m: &'static Macro| m.native == Native::Attribute;
+        for (i, h) in l.iter().enumerate() {
+            let (a, e) = (h.from, h.to);
+            if no_plain_derive(g, a, e) {
+                if let Some(mac) = x.named(a, a).filter(|m| is_attr(m)) {
+                    return Ok(Some(AttrMacro { i, path: a, name: a, end: e, mac }));
+                }
+                if last {
+                    let q = (a..e).find(|q| g.tok(*q) == k::BANG).unwrap();
+                    fail(q, "expected one of `(`, `,`, `::`, or `=`, found `!`");
+                }
+                ds.lost.get_or_insert((i, a, "attribute"));
+                return Ok(None);
+            }
+            let ident = g.tok(a) & 63 == k::IDENT;
+            // Of a path that begins with `::` nothing here asks for it.
+            let name = if ident { g.name(g.tok(a) >> 6) } else { "" };
+            if ident && matches!(name, "derive" | "doc" | "link") {
+                continue;
+            }
+            let mut r = 0;
+            attr(g, a, e, &mut r);
+            // Before the derive that has it, a helper could also be a macro.
+            let helps = |d: &(usize, u32, &'static Macro)| g.is_helper(d.2, name);
+            if a + 1 == e
+                && ds.run.iter().any(helps)
+                && !ds.run.iter().any(|d| d.0 < i && helps(d))
+                && x.named(a, a).is_some_and(is_attr)
+            {
+                fail(a, format!("`{name}` is ambiguous: an attribute macro and a derive helper attribute"));
+            }
+            if r & PROC == 0 {
+                if twin(g, a) {
+                    if x.named(a, path_end(g, a, e)).is_some_and(is_attr) {
+                        fail(a, format!("`{name}` is ambiguous: a macro and a builtin attribute"));
+                    }
+                    if !last {
+                        ds.lost.get_or_insert((i, a, "attribute"));
+                    }
+                }
+                continue;
+            }
+            let q = path_end(g, a, e);
+            if q == a && (ds.run.iter().any(helps) || g.mac.helped(a).iter().any(|m| g.is_helper(m, name))) {
+                continue;
+            }
+            let m = x.named(a, q);
+            if let Some(mac) = m.filter(|m| is_attr(m)) {
+                return Ok(Some(AttrMacro { i, path: a, name: q, end: e, mac }));
+            }
+            // That of the library.
+            if attr::hidden(g, a) && (m.is_some() || !x.may_import(a)) {
+                let mut r = 0;
+                attr::plain(g, a, e, name, &mut r);
+                if r & OFF != 0 {
+                    return Err(CutOut);
+                }
+                continue;
+            }
+            if ds.lost.is_none_or(|x| x.0 > i) {
+                ds.lost = Some((i, q, "attribute"));
+            }
+            return Ok(None);
+        }
+        Ok(None)
     }
     /// Reads the expansion `r` with `f`; what comes then is at `after`.
     fn read(&mut self, r: (u32, u32), after: u32, f: &mut dyn FnMut(&mut Self, u32)) {
@@ -528,6 +460,124 @@ pub enum Foreign {
     Done,
     Later,
     Rest(u32),
+}
+/// An attribute that holds: its tokens without the brackets, and the `#` of the one that it is written in, which is
+/// another one for those in a `cfg_attr`.
+struct Held {
+    from: u32,
+    to: u32,
+    hash: u32,
+}
+impl Held {
+    /// Writes it as an attribute of its own.
+    fn write(&self, g: &G, o: &mut Vec<u32>) {
+        let mut a = self.from;
+        while g.tok(a - 1) == k::PATH {
+            a -= 1 + (g.tok(a - 2) & 63 == k::IDENT) as u32;
+        }
+        o.extend([self.hash, self.hash + 1]);
+        o.extend(a..self.to);
+        o.push(self.closing(g));
+    }
+    /// The `]`.
+    fn closing(&self, g: &G) -> u32 {
+        self.hash + 1 + (g.tok(self.hash + 1) >> 6)
+    }
+}
+/// What is foreign among the derives of an item.
+struct Derives {
+    /// The macros to be called: in which attribute, where the name is.
+    run: Vec<(usize, u32, &'static Macro)>,
+    /// Those of the library that others have the name of.
+    bits: u32,
+    /// The first name that is not known (yet): in which attribute, where, and what it should be.
+    lost: Option<(usize, u32, &'static str)>,
+}
+/// An attribute that is a macro: which one, its path, the last name in that, its end.
+struct AttrMacro {
+    i: usize,
+    path: u32,
+    name: u32,
+    end: u32,
+    mac: &'static Macro,
+}
+/// An attribute such as `#[test]` takes the item away.
+struct CutOut;
+/// The attributes at `first..start` that hold, and `docs` in between, see `X::docs`.
+fn held(g: &G, first: u32, start: u32, docs: &[(u32, u32)]) -> Vec<Held> {
+    fn one(g: &G, a: u32, e: u32, hash: u32, l: &mut Vec<Held>) {
+        if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) {
+            return each_cfg_attr(g, a, |a, e| one(g, a, e, hash, l));
+        }
+        if g.tok(a) == tok(k::IDENT, s::CFG) {
+            return;
+        }
+        // `::core::prelude::v1::derive` is the derive from its name on.
+        let from = attr::lib_path(g, a, e)
+            .filter(|x| g.tok(x.0) == tok(k::IDENT, s::DERIVE) && x.1.starts_with("prelude"))
+            .map_or(a, |x| x.0);
+        l.push(Held { from, to: e, hash });
+    }
+    let doc = |q: u32, l: &mut Vec<Held>| {
+        for d in docs.iter().filter(|d| d.0 == q) {
+            l.push(Held { from: d.1 + 2, to: d.1 + 5, hash: d.1 });
+        }
+    };
+    let (mut l, mut p) = (vec![], first);
+    while p < start {
+        doc(p, &mut l);
+        let e = p + 1 + (g.tok(p + 1) >> 6);
+        one(g, p + 2, e, p, &mut l);
+        p = e + 1;
+    }
+    doc(start, &mut l);
+    l
+}
+/// Where the name at the end of the path at `a` is, which ends before `e`.
+fn path_end(g: &G, a: u32, e: u32) -> u32 {
+    let mut q = a + (g.tok(a) == k::PATH) as u32;
+    while q + 2 < e && g.tok(q + 1) == k::PATH {
+        q += 2;
+    }
+    q
+}
+/// What is left of the attributes `l` when number `i` is called, a macro. Derives of the library and `#[test]` have run
+/// as well if they come before. Here they go in front of what the macro makes of the item (first result), the others
+/// into what it is given (second).
+fn around_macro(g: &G, l: &[Held], ds: &Derives, i: usize) -> (Vec<u32>, Vec<u32>) {
+    let (mut front, mut item) = (vec![], vec![]);
+    for (j, x) in l.iter().enumerate().filter(|x| x.0 != i) {
+        let derive = g.tok(x.from) == tok(k::IDENT, s::DERIVE);
+        let test = x.from + 1 == x.to && g.tok(x.from) & 63 == k::IDENT && g.name(g.tok(x.from) >> 6) == "test";
+        if j > i || !derive && !test {
+            x.write(g, &mut item);
+            continue;
+        }
+        if !derive || !ds.run.iter().any(|d| d.0 == j) {
+            x.write(g, &mut front);
+            continue;
+        }
+        // Without those that are macros.
+        let own: Vec<u32> = (x.from + 2..x.to - 1)
+            .filter(|q| {
+                derive_bit(g, g.tok(*q) >> 6).is_some()
+                    && g.tok(*q) & 63 == k::IDENT
+                    && !ds.run.iter().any(|d| d.1 == *q)
+            })
+            .collect();
+        if own.is_empty() {
+            continue;
+        }
+        front.extend([x.hash, x.hash + 1, x.from, x.from + 1]);
+        for q in own {
+            front.push(q);
+            if g.tok(q + 1) == k::COMMA {
+                front.push(q + 1);
+            }
+        }
+        front.extend([x.to - 1, x.closing(g)]);
+    }
+    (front, item)
 }
 /// The tokens at `q..end` of a struct, enum or union without what a `cfg` cuts out, as derives see them. `docs`: see
 /// `X::docs`.
