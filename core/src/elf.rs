@@ -1393,19 +1393,24 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
             let to = match r.refers_to() {
                 RelocTarget::Code(x) => {
                     let f = x.as_fn().filter(|f| g.fns[*f as usize].body == 0);
-                    match f {
-                        // Calls of imports go through the pointer at once, not through the stub.
-                        Some(f) if g.fns[f as usize].import & crate::attr::OWN == 0 => {
-                            pointer_to(g.fns[f as usize].import as usize)
+                    // Not 0 only for a place within the code of a `global_asm!`, see `asm::far_entry`.
+                    // SAFETY: as for `field`.
+                    let within = unsafe { (field as *const u32).read_unaligned() } as usize;
+                    within
+                        + match f {
+                            // Calls of imports go through the pointer at once, not through the stub.
+                            Some(f) if g.fns[f as usize].import & crate::attr::OWN == 0 => {
+                                pointer_to(g.fns[f as usize].import as usize)
+                            }
+                            // It was only declared when this code of an image was made, and is in the program after
+                            // all.
+                            Some(f) if f < g.base.fns => {
+                                // SAFETY: such a reference has an instruction in front.
+                                unsafe { no_pointer(field) };
+                                code(x)
+                            }
+                            _ => code(x),
                         }
-                        // It was only declared when this code of an image was made, and is in the program after all.
-                        Some(f) if f < g.base.fns => {
-                            // SAFETY: such a reference has an instruction in front.
-                            unsafe { no_pointer(field) };
-                            code(x)
-                        }
-                        _ => code(x),
-                    }
                 }
                 RelocTarget::Address(x) => code(x),
                 RelocTarget::Object(x) => match number(p.object_at[x]) {

@@ -1,21 +1,25 @@
 //! A small assembler for x86-64, Intel syntax: what `asm!` in crates uses, see docs/design/simd.md. One line in, its
 //! bytes out. The encodings are those of clang.
 use crate::asm::*;
+use crate::asm_avx::{with_vex, Place};
 
 /// A place in memory: log2 of its size if it says so, base, index, scale, distance, and a label for one relative to the
 /// code.
+/// Where a label is, from the start of the instruction on.
+pub type To<'a> = dyn Fn(&str) -> Result<i64, String> + 'a;
+
 #[derive(Clone, Debug, PartialEq, Default)]
-struct M {
-    z: Option<u32>,
-    base: Option<u32>,
-    index: Option<u32>,
+pub struct M {
+    pub z: Option<u32>,
+    pub base: Option<u32>,
+    pub index: Option<u32>,
     scale: u32,
     off: i64,
     to: Option<String>,
     abs: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
-enum O {
+pub enum O {
     /// Number, log2 of the bytes, `ah` and others.
     R(u32, u32, bool),
     /// Number, log2 of the bytes.
@@ -45,9 +49,9 @@ fn reg(s: &str) -> Option<O> {
     if let Some(i) = ["ah", "ch", "dh", "bh"].iter().position(|n| *n == s) {
         return Some(R(i as u32 + 4, 0, true));
     }
-    for (p, z) in [("xmm", 4), ("ymm", 5)] {
+    for (p, z) in [("xmm", 4), ("ymm", 5), ("zmm", 6)] {
         if let Some(n) = s.strip_prefix(p) {
-            return n.parse().ok().filter(|n| *n < 16).map(|n| X(n, z));
+            return n.parse().ok().filter(|n| *n < 32).map(|n| X(n, z));
         }
     }
     let t = s.strip_prefix('r')?;
@@ -62,7 +66,7 @@ fn reg(s: &str) -> Option<O> {
     };
     n.parse().ok().filter(|n| (8..16).contains(n)).map(|n| R(n, z, false))
 }
-fn operand(s: &str) -> Result<O, String> {
+pub fn operand(s: &str) -> Result<O, String> {
     let bad = || format!("invalid operand `{s}`");
     let l = s.to_ascii_lowercase();
     if let Some(r) = reg(&l) {
@@ -77,7 +81,7 @@ fn operand(s: &str) -> Result<O, String> {
         let w = w.strip_suffix("ptr").unwrap_or(w).trim();
         if !w.is_empty() {
             m.z = Some(
-                ["byte", "word", "dword", "qword", "xmmword", "ymmword"]
+                ["byte", "word", "dword", "qword", "xmmword", "ymmword", "zmmword"]
                     .iter()
                     .position(|x| *x == w)
                     .or((w == "oword").then_some(4))
@@ -160,7 +164,7 @@ struct E {
 }
 /// The bytes of `e` with the number `r` in the register field and `m` in the other; `tail` bytes follow. `low`: a
 /// register of 8 bits needs REX.
-fn put(e: E, r: u32, m: &O, low: bool, tail: u32, to: &dyn Fn(&str) -> Result<i64, String>) -> Result<Vec<u8>, String> {
+fn put(e: E, r: u32, m: &O, low: bool, tail: u32, to: &To) -> Result<Vec<u8>, String> {
     let mut o = vec![];
     if e.pre != 0 {
         o.push(e.pre as u8);
@@ -181,11 +185,11 @@ fn put(e: E, r: u32, m: &O, low: bool, tail: u32, to: &dyn Fn(&str) -> Result<i6
         o.push((e.op >> 8) as u8);
     }
     o.push(e.op as u8);
-    rest(&mut o, r, m, tail, to)?;
+    rest(&mut o, r, m, tail, 0, to)?;
     Ok(o)
 }
-/// ModRM and what belongs to it.
-fn rest(o: &mut Vec<u8>, r: u32, m: &O, tail: u32, to: &dyn Fn(&str) -> Result<i64, String>) -> Result<(), String> {
+/// ModRM and what belongs to it. A distance of one byte counts in units of 2 to the `unit` bytes.
+pub fn rest(o: &mut Vec<u8>, r: u32, m: &O, tail: u32, unit: u32, to: &To) -> Result<(), String> {
     let r = (r & 7) << 3;
     match m {
         R(n, ..) | X(n, _) => o.push((0xc0 | r | n & 7) as u8),
@@ -204,7 +208,7 @@ fn rest(o: &mut Vec<u8>, r: u32, m: &O, tail: u32, to: &dyn Fn(&str) -> Result<i
             };
             let k = if d == 0 && b & 7 != 5 {
                 0
-            } else if d as i8 as i32 == d {
+            } else if (d >> unit) as i8 as i32 == d >> unit && d >> unit << unit == d {
                 1
             } else {
                 2
@@ -217,7 +221,7 @@ fn rest(o: &mut Vec<u8>, r: u32, m: &O, tail: u32, to: &dyn Fn(&str) -> Result<i
             }
             match k {
                 0 => {}
-                1 => o.push(d as u8),
+                1 => o.push((d >> unit) as u8),
                 _ => o.extend(d.to_le_bytes()),
             }
         }
@@ -350,7 +354,7 @@ const PLAIN: &[(&str, &[u8])] = &[
 ];
 /// With a vector and a vector or memory: prefix, opcode, size of the memory. Those with a `v` before them have the same
 /// numbers.
-const VECS: &[(&str, u32, u32, u32)] = &[
+pub const VECS: &[(&str, u32, u32, u32)] = &[
     ("movaps", 0, 0x28, 4),
     ("movups", 0, 0x10, 4),
     ("movapd", 0x66, 0x28, 4),
@@ -425,7 +429,12 @@ const SHIFTS: [(&str, u32, u32); 10] = [
     ("pslldq", 0x73, 7),
 ];
 
-pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, String>) -> Result<Vec<u8>, String> {
+/// `code` with the constant `v` of 2 to the `z` bytes behind it, at most four.
+pub fn immediate(mut code: Vec<u8>, v: i64, z: u32) -> Vec<u8> {
+    code.extend(&v.to_le_bytes()[..1 << z.min(2)]);
+    code
+}
+pub fn one(n: &str, l: &[String], short: bool, to: &To) -> Result<Vec<u8>, String> {
     // What stands before an instruction may stand before its name.
     if let Some(p) = [("lock", 0xf0), ("rep", 0xf3), ("repe", 0xf3), ("repz", 0xf3), ("repne", 0xf2), ("repnz", 0xf2)]
         .iter()
@@ -454,7 +463,13 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
         }
     }
     let bad = || format!("invalid operands for instruction `{n}`, or it is not known here");
+    if let Some(code) = crate::asm_avx::one(n, l, to)? {
+        return Ok(code);
+    }
     let o: Vec<O> = l.iter().map(|x| operand(x)).collect::<Result<_, _>>()?;
+    if o.iter().any(|x| matches!(x, X(16.., _) | X(_, 6))) {
+        return Err(bad());
+    }
     // Jumps to labels.
     if let Some(W(s)) = o.first().filter(|_| o.len() == 1 && !n.starts_with('f')) {
         let c = cond(n, "j");
@@ -511,10 +526,7 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
     let wide = |op: u32, z: u32, r: u32, m: &O, tail: u32| {
         put(E { pre: if z == 1 { 0x66 } else { 0 }, w: z == 3, op }, r, m, false, tail, to)
     };
-    let imm = |mut o: Vec<u8>, v: i64, z: u32| {
-        o.extend(&v.to_le_bytes()[..1 << z.min(2)]);
-        o
-    };
+    let imm = immediate;
     // Does it fit into the bytes that there are, with a sign for 64 bits?
     let fits = |v: i64, z: u32| match z {
         0 => (-128..256).contains(&v),
@@ -652,118 +664,60 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
             _ => Err(bad()),
         };
     }
-    // Vectors, also with a `v`: then there may be one register more.
-    if let Some(v) = n
-        .strip_prefix('v')
-        .filter(|n| n.starts_with("mov") || VECS.iter().any(|x| x.0 == *n))
-        .or(Some(n))
-    {
-        let vex = v.len() != n.len();
-        // Past the caches: only to memory, or only from it.
-        if let Some((pre, op)) = match v {
-            "movntps" => Some((0, 0x2b)),
-            "movntpd" => Some((0x66, 0x2b)),
-            "movntdq" => Some((0x66, 0xe7)),
-            "movntdqa" => Some((0x66, 0x382a)),
-            _ => None,
-        } {
-            let (([X(r, y), m @ A(a)], true) | ([m @ A(a), X(r, y)], false)) = (&o[..], op == 0x382a) else {
-                return Err(bad());
-            };
-            if a.z.is_some_and(|z| z != *y) || !vex && *y != 4 {
-                return Err(bad());
-            }
-            if !vex {
-                return put(
-                    E { pre, w: false, op: if op > 0xff { 0x0f0000 | op } else { 0x0f00 | op } },
-                    *r,
-                    m,
-                    false,
-                    0,
-                    to,
-                );
-            }
-            return vexed(pre, op, false, *r, 0, m, *y, 0, to);
-        }
-        if let Some(&(_, pre, op, z)) = VECS.iter().find(|x| x.0 == v) {
-            let ok = |m: &O, y: u32| {
-                matches!(m, X(_, w) if *w == y)
-                    || matches!(m, A(m) if m.z.is_none_or(|k| k == if z == 4 { y } else { z }))
-            };
-            let store = v.starts_with("mov");
-            let (r, y, s, m, back) = match &o[..] {
-                [X(r, y), m] if ok(m, *y) && (vex || *y == 4) => (*r, *y, 0, m, false),
-                [m @ A(_), X(r, y)] if store && ok(m, *y) && (vex || *y == 4) => (*r, *y, 0, m, true),
-                [X(r, y), X(s, w), m] if vex && y == w && !store && ok(m, *y) => (*r, *y, *s, m, false),
-                _ => return Err(bad()),
-            };
-            let op = if back {
-                if op & 0xff == 0x6f {
-                    op + 0x10
-                } else {
-                    op + 1
-                }
-            } else {
-                op
-            };
-            if !vex {
-                return put(
-                    E { pre, w: false, op: if op > 0xff { 0x0f0000 | op } else { 0x0f00 | op } },
-                    r,
-                    m,
-                    false,
-                    0,
-                    to,
-                );
-            }
-            return vexed(pre, op, false, r, s, m, y, 0, to);
-        }
-    }
-    // `vfmadd213sd` and the like.
-    if let Some((k, x, t)) = ["vfmadd", "vfmsub", "vfnmadd", "vfnmsub"].iter().zip(0..).find_map(|(p, k)| {
-        let r = n.strip_prefix(p)?;
-        let (x, t) = r.split_at_checked(r.len().checked_sub(2)?)?;
-        Some((k, x, t))
-    }) {
-        // AMD's with a register of its own for the result.
-        if let ([X(r, y), X(v, z), a, b], "", Some(t)) =
-            (&o[..], x, ["ps", "pd", "ss", "sd"].iter().position(|y| *y == t))
-        {
-            let op = 0x3a68 + [0, 4, 16, 20][k as usize] + t as u32;
-            let fits = |m: &O| {
-                matches!(m, X(_, w) if w == y)
-                    || matches!(m, A(m) if m.z.is_none_or(|k| k == if t > 1 { t as u32 } else { *y }))
-            };
-            let (w, m, i) = match (a, b) {
-                (X(i, _), m) => (true, m, i),
-                (m, X(i, _)) => (false, m, i),
-                _ => return Err(bad()),
-            };
-            if y != z || t > 1 && *y != 4 || !fits(a) || !fits(b) {
-                return Err(bad());
-            }
-            return vexed(0x66, op, w, *r, *v, m, *y, 1, to).map(|mut l| {
-                l.push((i << 4) as u8);
-                l
-            });
-        }
-        let (Some(x), Some(t)) =
-            (["132", "213", "231"].iter().position(|y| *y == x), ["ps", "ss", "pd", "sd"].iter().position(|y| *y == t))
-        else {
+    // Past the caches: only to memory, or only from it.
+    let (name, vex) = n.strip_prefix('v').map_or((n, false), |name| (name, true));
+    if let Some((pre, op)) = match name {
+        "movntps" => Some((0, 0x2b)),
+        "movntpd" => Some((0x66, 0x2b)),
+        "movntdq" => Some((0x66, 0xe7)),
+        "movntdqa" => Some((0x66, 0x382a)),
+        _ => None,
+    } {
+        let (([X(r, y), m @ A(a)], true) | ([m @ A(a), X(r, y)], false)) = (&o[..], op == 0x382a) else {
             return Err(bad());
         };
-        let one = t & 1 != 0;
-        return match &o[..] {
-            [X(r, y), X(v, z), m]
-                if y == z
-                    && (!one || *y == 4)
-                    && (matches!(m, X(_, w) if w == y)
-                        || matches!(m, A(m) if m.z.is_none_or(|k| k == if one { 2 + t as u32 / 2 } else { *y }))) =>
-            {
-                vexed(0x66, 0x3898 + 16 * x as u32 + 2 * k + one as u32, t > 1, *r, *v, m, *y, 0, to)
-            }
-            _ => Err(bad()),
+        if a.z.is_some_and(|z| z != *y) || !vex && *y != 4 {
+            return Err(bad());
+        }
+        if vex {
+            return vexed(pre, op, false, *r, 0, m, *y, 0, to);
+        }
+        return put(E { pre, w: false, op: escaped(op) }, *r, m, false, 0, to);
+    }
+    // The vectors of SSE. With a `v` they are in `asm_avx`.
+    if let Some(&(_, pre, op, z)) = VECS.iter().find(|x| x.0 == n) {
+        let ok = |m: &O| matches!(m, X(_, 4)) || matches!(m, A(m) if m.z.is_none_or(|k| k == z));
+        let (r, m, op) = match &o[..] {
+            [X(r, 4), m] if ok(m) => (*r, m, op),
+            [m @ A(_), X(r, 4)] if n.starts_with("mov") && ok(m) => (*r, m, if op == 0x6f { 0x7f } else { op + 1 }),
+            _ => return Err(bad()),
         };
+        return put(E { pre, w: false, op: escaped(op) }, r, m, false, 0, to);
+    }
+    // `vfmaddsd` of AMD, with a register of its own for the result. The others are in `asm_avx`.
+    if let Some((k, t)) = ["vfmadd", "vfmsub", "vfnmadd", "vfnmsub"]
+        .iter()
+        .zip([0, 4, 16, 20])
+        .find_map(|(p, k)| {
+            let kind = n.strip_prefix(p)?;
+            Some((k, ["ps", "pd", "ss", "sd"].iter().position(|x| *x == kind)? as u32))
+        })
+    {
+        let [X(r, y), X(v, z), a, b] = &o[..] else {
+            return Err(bad());
+        };
+        let fits = |m: &O| {
+            matches!(m, X(_, w) if w == y) || matches!(m, A(m) if m.z.is_none_or(|k| k == if t > 1 { t } else { *y }))
+        };
+        let (w, m, i) = match (a, b) {
+            (X(i, _), m) => (true, m, i),
+            (m, X(i, _)) => (false, m, i),
+            _ => return Err(bad()),
+        };
+        if y != z || t > 1 && *y != 4 || !fits(a) || !fits(b) {
+            return Err(bad());
+        }
+        return Ok(imm(vexed(0x66, 0x3a68 + k + t, w, *r, *v, m, *y, 1, to)?, (i << 4) as i64, 0));
     }
     let vec = |pre: u32, w: bool, op: u32, r: u32, m: &O, tail: u32| put(E { pre, w, op }, r, m, false, tail, to);
     if let [A(a), b] | [b, A(a)] = &o[..] {
@@ -1150,6 +1104,13 @@ pub fn one(n: &str, l: &[String], short: bool, to: &dyn Fn(&str) -> Result<i64, 
             b,
             0,
         ),
+        ("vpinsrd" | "vpinsrq", [X(r, 4), X(v, 4), b @ (R(..) | A(_)), I(i @ 0..256)]) => {
+            let z = if n == "vpinsrd" { 2 } else { 3 };
+            if size.is_some_and(|s| s != z) {
+                return Err(bad());
+            }
+            Ok(imm(vexed(0x66, 0x3a22, z == 3, *r, *v, b, 4, 1, to)?, *i, 0))
+        }
         ("pshufd", [X(r, 4), b @ (X(_, 4) | A(_)), I(v @ 0..256)]) => {
             Ok(imm(vec(0x66, false, 0x0f70, *r, b, 1)?, *v, 0))
         }
@@ -1166,45 +1127,15 @@ fn control(s: &str) -> Option<(u32, u32)> {
         _ => None,
     }
 }
-/// With VEX: `r`, `v`, `m` the operands, `y` 5 for 256 bits; `op` with 0x38 or 0x3a before it, or 0x0f if nothing.
-fn vexed(
-    pre: u32,
-    op: u32,
-    w: bool,
-    r: u32,
-    v: u32,
-    m: &O,
-    y: u32,
-    tail: u32,
-    to: &dyn Fn(&str) -> Result<i64, String>,
-) -> Result<Vec<u8>, String> {
-    let (x, b) = match m {
-        R(n, ..) | X(n, _) => (0, *n),
-        A(m) => (m.index.unwrap_or(0), m.base.unwrap_or(0)),
-        _ => return Err("invalid operand".into()),
-    };
-    let p = match pre {
-        0 => 0,
-        0x66 => 1,
-        0xf3 => 2,
-        _ => 3,
-    };
-    let map = match op >> 8 {
-        0x38 => 2,
-        0x3a => 3,
-        _ => 1,
-    };
-    let last = (!v & 15) << 3 | (y == 5) as u32 * 4 | p;
-    let mut o = if x < 8 && b < 8 && map == 1 && !w {
-        vec![0xc5, ((r < 8) as u32 * 128 | last) as u8]
+/// `op` with the 0x0f that stands before all opcodes of vectors.
+fn escaped(op: u32) -> u32 {
+    if op > 0xff {
+        0x0f0000 | op
     } else {
-        vec![
-            0xc4,
-            ((r < 8) as u32 * 128 | (x < 8) as u32 * 64 | (b < 8) as u32 * 32 | map) as u8,
-            ((w as u32) << 7 | last) as u8,
-        ]
-    };
-    o.push(op as u8);
-    rest(&mut o, r, m, tail, to)?;
-    Ok(o)
+        0x0f00 | op
+    }
+}
+/// With VEX: `r`, `v`, `m` the operands, `y` 5 for 256 bits; `op` with 0x38 or 0x3a before it, or 0x0f if nothing.
+fn vexed(pre: u32, op: u32, w: bool, r: u32, v: u32, m: &O, y: u32, tail: u32, to: &To) -> Result<Vec<u8>, String> {
+    with_vex(pre, op, w, &Place { r, v, other: m, length: y, tail }, to)
 }

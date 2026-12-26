@@ -72,6 +72,8 @@ pub struct Opts {
     /// Files to write; none if empty.
     pub bin: String,
     pub rlib: String,
+    /// What else the crate is to be made into, but is not, see `NOT_MADE`.
+    pub absent: Vec<String>,
     pub rmeta: String,
     pub dep: String,
     /// `--emit llvm-ir`: see `outputs`.
@@ -195,6 +197,9 @@ impl Files {
         }
     }
 }
+/// What is in a file for a crate type that is not supported. If there were none, cargo would make the crate again each
+/// time, and a linker that gets it says that it is no library.
+pub const NOT_MADE: &str = "derust makes only the library for Rust of this crate.\n";
 /// The source is not written over, and a directory is not in the way.
 fn harmless(o: &Opts) {
     use std::os::unix::fs::MetadataExt;
@@ -758,15 +763,23 @@ pub fn parse(args: &[String]) -> Opts {
     // On wasm, a `cdylib` is a program without `main`.
     let cdylib = !test && target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
     let procmac = types.contains(&"proc-macro") && !alone;
-    // cargo asks for both at once, and goes on without a file that is not there: what depends on such a crate only
-    // needs the library.
-    if types.contains(&"cdylib")
-        && target.arch != target::Arch::Wasm32
-        && types.iter().any(|t| matches!(*t, "lib" | "rlib"))
-    {
-        types.retain(|t| *t != "cdylib");
-        if last("--cap-lints") != Some("allow") {
-            tell("warning", "crate type `cdylib` is not supported: only the library for Rust is made", "");
+    // cargo asks for all at once: what depends on such a crate only needs the library.
+    let mut absent = vec![];
+    if types.iter().any(|t| matches!(*t, "lib" | "rlib")) {
+        let others = ["cdylib", "staticlib"];
+        for kind in &others[(target.arch == target::Arch::Wasm32) as usize..] {
+            if !types.contains(kind) {
+                continue;
+            }
+            types.retain(|t| t != kind);
+            absent.push(*kind);
+            if last("--cap-lints") != Some("allow") {
+                tell(
+                    "warning",
+                    &format!("crate type `{kind}` is not supported: only the library for Rust is made"),
+                    "",
+                );
+            }
         }
     }
     let mut lib = None;
@@ -912,6 +925,7 @@ pub fn parse(args: &[String]) -> Opts {
         libs: vec![],
         bin: String::new(),
         rlib: String::new(),
+        absent: vec![],
         rmeta: String::new(),
         dep: last("--dep-info").unwrap_or("").into(),
         dir: String::new(),
@@ -998,7 +1012,10 @@ pub fn parse(args: &[String]) -> Opts {
     for (e, f) in emit {
         let given = f.or(single).map(|f| f.to_string());
         match e {
-            "link" if lib => o.rlib = given.unwrap_or_else(|| files.of("rlib", target, &o.name)),
+            "link" if lib => {
+                o.rlib = given.unwrap_or_else(|| files.of("rlib", target, &o.name));
+                o.absent = absent.iter().map(|kind| files.of(kind, target, &o.name)).collect();
+            }
             "link" => {
                 o.bin = given.unwrap_or_else(|| {
                     files.of(

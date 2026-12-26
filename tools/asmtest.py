@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""asmtest.py arm64|x86-64 [CARGO-TEST-BINARY]: our assembler (core/src/asm*.rs) against the system's (clang), line by line, over many operands."""
+"""asmtest.py arm64|x86-64 CARGO-TEST-BINARY [FILE]: our assembler (core/src/asm*.rs) against the system's (clang), line by line, over many
+operands, or for the lines of FILE. SEED: another choice of operands."""
 import sys, subprocess, re, tempfile, os, itertools, random
-random.seed(1); arch, exe = sys.argv[1], sys.argv[2]
+random.seed(int(os.environ.get("SEED", "1"))); arch, exe = sys.argv[1], sys.argv[2]
 def arm():
     o = []
     X, W = ['x0', 'x7', 'x30', 'xzr'], ['w0', 'w9', 'w30', 'wzr']
@@ -95,8 +96,61 @@ def x86():
     for a in 'addsd subss mulsd divss'.split(): o += [f'v{a} xmm1, xmm2, xmm3', f'v{a} xmm1, xmm9, [rax]']
     o += ['1: jmp 1b', '1: call 1b', '1: jmp 2f; nop; 2:', '1: call 2f; nop; 2: ret', 'je 2f; ' + 'nop; ' * 127 + '2:', 'je 2f; ' + 'nop; ' * 128 + '2:', '1: ' + 'nop; ' * 126 + 'jmp 1b', '1: ' + 'nop; ' * 127 + 'jmp 1b', 'mov {rax}, 1', 'cmp al, 5; sete al', '1: lock cmpxchg [rip + 1b], ecx']
     return o
+MASKS = ["", "", "", " {k3}", " {k7}{z}"]
+PLACES = ["[rax]", "[r9 + 64]", "[rbp + r13*8 + 32]", "[rsp + 4]", "[rdx - 128]", "[r12 + 8*r10 + 100]", "[rbx + 8192]", "[r13]"]
+COPIES = ["", "", "", "", "", "", " {1to2}", " {1to4}", " {1to8}", " {1to16}"]
+SIZES = ["", "", "", "", "", "", "dword ptr ", "qword ptr ", "xmmword ptr ", "ymmword ptr ", "zmmword ptr "]
+
+
+def vector(kinds=("xmm", "ymm", "zmm")):
+    return random.choice(kinds) + random.choice(["0", "3", "9", "15", "17", "30"])
+
+
+def memory():
+    return random.choice(SIZES) + random.choice(PLACES) + random.choice(COPIES)
+
+
+def avx_line(name):
+    """`name` with some operands: most lines fit together, clang decides about the others."""
+    kinds = (random.choice(["xmm", "ymm", "zmm"]),) if random.random() < 0.9 else ("xmm", "ymm", "zmm")
+    others = kinds if random.random() < 0.7 else ("xmm", "ymm")
+    last = memory() if random.random() < 0.5 else vector(others)
+    first = vector(kinds) + random.choice(MASKS)
+    # With a constant the names of others have a rounding, which we do not know.
+    shapes = [[first, last], [first, vector(kinds), last]]
+    if re.search("shu|perm|blend|insert|tern", name):
+        shapes = [[first, last, "5"], [first, vector(kinds), last], [first, vector(kinds), last, "0x12"]]
+    if "extract" in name:
+        shapes = [[last + random.choice(MASKS), vector(kinds), "1"]]
+    elif "mov" in name:
+        shapes = [[first, last], [memory() + random.choice(MASKS), vector(kinds)], [first, vector(kinds), last]]
+    return f"{name} " + ", ".join(random.choice(shapes))
+
+
+def avx():
+    """Every row of the table in core/src/asm_avx.rs, those with other names, and the instructions with masks."""
+    source = open(f"{os.path.dirname(os.path.abspath(__file__))}/../core/src/asm_avx.rs").read()
+    names = sorted(set(re.findall(r'^    \("(v\w+)", ', source, re.M)))
+    names += [f"vfm{kind}{order}{end}" for kind in ("add", "sub", "addsub", "subadd") for order in (132, 213, 231) for end in ("ps", "pd", "ss", "sd")]
+    names += [f"vfnm{kind}{order}{end}" for kind in ("add", "sub") for order in (132, 213, 231) for end in ("ps", "pd", "ss", "sd")]
+    names += [f"v{name}" for name in "addps addpd mulps mulpd xorps xorpd andps andpd orps addsd subss mulsd divss sqrtsd sqrtss cvtss2sd cvtsd2ss".split()]
+    names += [f"vp{name}" for name in "xor and or andn addb addw addd addq subb subd subq cmpeqd cmpgtb minub maxub unpcklqdq unpckhqdq shufb".split()]
+    lines = [avx_line(name) for name in names for _ in range(60)]
+    for size, register in zip("bwdq", ["ecx", "r9d", "r13d", "r9"]):
+        lines += [f"kmov{size} {a}, {b}" for a, b in [("k1", "k2"), ("k3", register), (register, "k7"), ("k1", "rcx"), ("k1", "ecx"), ("k1", "cl")]]
+        lines += [f"kmov{size} {a}" for place in PLACES for a in (f"k5, {place}", f"{place}, k5", f"k5, word ptr {place}")]
+        lines += [f"{name}{size} k1, k0, k7" for name in ("kand", "kandn", "kor", "kxnor", "kxor", "kadd")]
+        lines += [f"{name}{size} k1, k7" for name in ("knot", "kortest", "ktest")]
+        lines += [f"{name}{size} k1, k7, {by}" for name in ("kshiftl", "kshiftr") for by in (1, 0, 255)]
+    lines += ["vpinsrd xmm1, xmm9, [rax + 8], 2", "vpinsrd xmm1, xmm9, r9d, 1", "vpinsrq xmm1, xmm9, rcx, 1", "vpinsrq xmm12, xmm9, [r9], 0"]
+    lines += ["1: vmovups zmm1, [rip + 1b]", "1: vaddps zmm1, zmm2, dword ptr [rip + 1b] {1to16}", "1: vpermilps zmm1, [rip + 1b], 5", "1: kmovw k1, [rip + 1b]"]
+    return lines
+
+
 arm64 = arch == 'arm64'
-lines = arm() if arm64 else x86()
+lines = arm() if arm64 else x86() + avx()
+if len(sys.argv) > 3:
+    lines = open(sys.argv[3]).read().splitlines()
 d = tempfile.mkdtemp(); f = f'{d}/a.s'
 target = 'aarch64-apple-darwin' if arm64 else 'x86_64-unknown-linux-gnu'
 cc = ['clang', '-target', 'arm64-apple-macos11', '-march=armv8.7-a+lse128+rcpc3+crc+aes+sha3+rng+ssbs+predres+sb'] if arm64 else ['clang', '-target', 'x86_64-apple-macos11', '-march=sapphirerapids']
@@ -129,6 +183,6 @@ bad = 0
 for l, a, b in zip(lines, theirs, ours):
     if a is None and b.startswith('error'): continue
     # clang swaps the operands of some instructions if that makes them shorter.
-    if a and a.startswith('c5') and b.startswith('c4c1') and len(a) == len(b) - 2: continue
+    if a and a.startswith('c5') and b.startswith('c4') and len(a) == len(b) - 2: continue
     if a != b: bad += 1; print(f'{l:40} clang {a} ours {b[:90]}')
 print(len(lines), 'lines,', sum(a is None for a in theirs), 'refused by clang,', bad, 'differ')

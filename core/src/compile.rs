@@ -198,6 +198,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         return Err(Stop::Again);
     }
     bodies.instances(&first, most, &size);
+    connect_asm_statics(g);
     if *g.strict && !bodies.only_check && errs.none() {
         errs.list().extend(mention::walk(g, o.lib || o.cdylib));
     }
@@ -384,6 +385,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         uses: Default::default(),
         oimpls: Default::default(),
         dumps: Default::default(),
+        asm_statics: Default::default(),
+        entries: Default::default(),
         forced: Default::default(),
         reading: Default::default(),
         weaks: Default::default(),
@@ -940,6 +943,31 @@ fn arrange<C: Gen>(
     }
 }
 
+/// What is declared in an `extern` block and assembly defines, see `asm::sections`: the slot for the address of the
+/// static becomes a pointer to it, and nobody asks the loader.
+fn connect_asm_statics(g: &G) {
+    let statics = g.asm_statics.lock().unwrap();
+    if statics.is_empty() {
+        return;
+    }
+    g.cells.lock().unwrap().retain(|&(cell, c)| {
+        let name = g.link_name_of(&g.consts[c as usize]);
+        let Some(&object) = statics.get(name) else { return true };
+        let pointer = Obj {
+            unset: vec![],
+            bytes: vec![0; g.pw as usize],
+            relocs: vec![(0, object, 0)],
+            align: g.pw,
+            cst: false,
+            own: c,
+            var: true,
+            val: false,
+        };
+        g.objs.set(cell as usize, Box::into_raw(Box::new(pointer)));
+        false
+    });
+}
+
 /// Errors in instances that the program only has if it reaches them.
 fn reached_errors<C: Gen>(g: &'static G, cgs: &[C], order: &link::Order, places: &VArr<FnPlace>) -> Result<(), Stop> {
     let unsure = std::mem::take(&mut *g.unsure.lock().unwrap());
@@ -1065,6 +1093,12 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop
             image::write(&o.rlib, lib, plain)
         };
         one(&o.rlib, "link", r)?;
+        for file in &o.absent {
+            std::fs::write(file, opts::NOT_MADE).map_err(|e| {
+                opts::error(&format!("cannot write `{file}`: {e}"), "");
+                Stop::Failed
+            })?;
+        }
     }
     if !o.bin.is_empty() {
         let r = if image::special(&o.bin) {

@@ -28,6 +28,13 @@ struct Op {
     /// What is known only when the code is made: a constant of a generic fn or the address of a `sym`, and its number.
     later: Option<(Ref, usize)>,
 }
+/// A `global_asm!` with several names: the first of the fns that stand for it, which has the code, and where in that
+/// the labels are.
+#[derive(Clone)]
+pub struct Entries {
+    first: u32,
+    at: std::sync::Arc<std::collections::HashMap<String, u32>>,
+}
 /// What `options` may say.
 const OPTIONS: [&str; 9] =
     ["pure", "nomem", "readonly", "preserves_flags", "noreturn", "nostack", "att_syntax", "raw", "may_unwind"];
@@ -81,6 +88,9 @@ impl Fx<'_> {
         }
         if !matches!(t.arch, Arch::Arm64 | Arch::X64) {
             self.err("unsupported: `asm!` for this target");
+        }
+        if let Some(e) = self.asm_entry(tk) {
+            return e;
         }
         self.p += 1;
         let end = self.p + (self.t() >> 6);
@@ -528,6 +538,11 @@ impl Fx<'_> {
         } else {
             text
         };
+        let text = if text.contains(".pushsection") {
+            self.asm_sections(tk, &text)
+        } else {
+            text
+        };
         let text = if blocks.is_empty() {
             text
         } else {
@@ -584,13 +599,20 @@ impl Fx<'_> {
                 continue;
             };
             if o.ins {
-                lists[0].push(one(o));
+                lists[0].push(one(o) | self.narrow(o.ty) << 12);
             }
             if o.to.is_some() || !blocks.is_empty() && i == ops.len() - 1 {
                 lists[1].push(one(o));
             }
             if o.out && crate::asm::kept(t, o.class, r) && !(has(NORETURN) && blocks.is_empty()) {
                 lists[2].push(r | bank(o.class) << 8 | (ops.len() + i) as u32 * slot << 16);
+            }
+        }
+        if global && ops.is_empty() && made.entries.len() > 1 && t.arch == Arch::X64 {
+            let entries = Entries { first: self.asm_first(), at: made.entries.into() };
+            g.entries.lock().unwrap().insert(tk, entries);
+            if let Some(e) = self.asm_entry(tk) {
+                return e;
             }
         }
         self.asm_call(tk, &lists, &later, made.align, &made.code, block);
@@ -676,6 +698,36 @@ impl Fx<'_> {
             Self::unit()
         }
     }
+    /// Makes objects of the sections in the text that are loaded, and returns the rest.
+    #[cold]
+    fn asm_sections(&self, tk: u32, text: &str) -> String {
+        let g = self.g;
+        let message = |m: String| {
+            if m.starts_with("unsupported") {
+                m
+            } else {
+                format!("in `asm!`: {m}")
+            }
+        };
+        let (rest, loaded) = crate::asm::sections(text).unwrap_or_else(|m| fail(tk, message(m)));
+        for section in loaded {
+            let (name, bytes, align) = crate::asm::data(g.target, &section).unwrap_or_else(|m| fail(tk, message(m)));
+            let mut statics = g.asm_statics.lock().unwrap();
+            statics.entry(name).or_insert_with(|| {
+                g.new_obj(Obj {
+                    unset: vec![],
+                    bytes,
+                    relocs: vec![],
+                    align: align.max(g.pw),
+                    cst: false,
+                    own: NONE,
+                    var: true,
+                    val: false,
+                })
+            });
+        }
+        rest
+    }
     /// The call that stands for the assembly: `code` is the text if there are operands that come `later`.
     fn asm_call(&mut self, tk: u32, lists: &[Vec<u32>; 3], later: &[Ref], align: u32, code: &[u8], block: Dst) {
         let g = self.g;
@@ -706,6 +758,47 @@ impl Fx<'_> {
         self.args.extend([(block.p, t0), (mk(OBJ, obj), t0)]);
         self.args.extend(later.iter().map(|r| (*r, t0)));
         self.emit_call(f, t::UNIT, base, ND, SIMDC);
+    }
+    /// Which part of the slot of an operand of type `t` is loaded into its register: 0 all of it, else 1 plus the
+    /// logarithm of its size. A processor that loads more than was just stored waits until the store has been done,
+    /// which for an `asm!` of two instructions in a loop took most of the time. All of it too if `t` is not known yet.
+    fn narrow(&self, t: Ty) -> u32 {
+        let t = self.norm(t, false);
+        if t & LOCAL != 0 {
+            return 0;
+        }
+        match self.g.layout(t).size {
+            size @ (1 | 2 | 4 | 8) => size.trailing_zeros() + 1,
+            _ => 0,
+        }
+    }
+    /// The first of the fns that stand for the same `global_asm!` as this one.
+    fn asm_first(&self) -> u32 {
+        let fns = &self.g.fns;
+        let body = fns[self.cur as usize].body;
+        (0..self.cur).find(|f| fns[*f as usize].body == body).unwrap_or(self.cur)
+    }
+    /// The body of a fn that stands for a name in the `global_asm!` at `tk`, if that is known already and another fn
+    /// has its code: a jump into that. A text can have hundreds of names and megabytes.
+    #[cold]
+    fn asm_entry(&mut self, tk: u32) -> Option<E> {
+        let g = self.g;
+        let entries = g.entries.lock().unwrap().get(&tk).cloned()?;
+        if entries.first == self.cur {
+            return None;
+        }
+        let at = *entries.at.get(g.export_name(self.cur))?;
+        self.p = tk + 1;
+        self.p += (self.t() >> 6) + 1;
+        self.b.lib |= crate::pre::NAKED;
+        let ty = self.mkfndef(entries.first, g.intern_tuple(&[]));
+        let first = self.reify(E::new(ty, Unit));
+        let first = self.s(first);
+        let block = self.memlocal(g.intern(Tk::Array(t::U128, 1)));
+        self.asm_call(tk, &Default::default(), &[first], 1, crate::asm::far_entry(at).as_bytes(), block);
+        self.raw(op::TRAP, 0, 0, 0, 0);
+        (self.dead, self.div) = (true, true);
+        Some(Self::never())
     }
     /// What the text jumps to for its blocks: there register `r` gets the number of the block.
     fn asm_ways(&self, mut text: String, r: u32, n: usize) -> String {
@@ -773,7 +866,10 @@ impl Fx<'_> {
         if !g.exports.lock().unwrap().iter().any(|x| x.0 == self.cur) {
             return text;
         }
-        crate::asm::entered(g.target, &text, &format!("{mac}{}", g.export_name(self.cur)))
+        // Of several names it is that of the first fn, which has the code for all: see `asm_entry`.
+        let shared = ops.is_empty() && g.target.arch == Arch::X64;
+        let named = if shared { self.asm_first() } else { self.cur };
+        crate::asm::entered(g.target, &text, &format!("{mac}{}", g.export_name(named)))
     }
     /// The token behind the attributes at the cursor, which can only be `cfg`.
     #[cold]

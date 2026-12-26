@@ -837,6 +837,10 @@ pub fn order<C: Gen>(
         }
         w.follow_objects();
     }
+    // What assembly defines: only the slots point to it, see `connect_asm_statics`.
+    for object in g.asm_statics.lock().unwrap().values() {
+        w.reach(*object as usize);
+    }
     let wasm = g.target.arch == crate::target::Arch::Wasm32;
     if wasm {
         w.add_helpers(crate::wasmlink::roots(g, None));
