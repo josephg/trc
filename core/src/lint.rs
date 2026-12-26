@@ -302,7 +302,7 @@ pub struct Lints {
     labels: Mutex<Vec<(u32, u8, String)>>,
     /// The same in the middle of a token, and where that is.
     pub(crate) placed: Mutex<Vec<(u32, u8, String, Option<(&'static crate::load::File, usize)>)>>,
-    facts: Mutex<Facts>,
+    pub facts: Mutex<Facts>,
 }
 /// Those of words.rs.
 const WORDS: &[u8] = &[
@@ -389,6 +389,8 @@ pub struct Facts {
     names: Vec<u32>,
     /// By the place of the name of a variable: is it read, may it be changed?
     vars: HashMap<u32, u8>,
+    /// What the borrow checker knows, by the same place: does it have to be `mut`?
+    muts: HashMap<u32, bool>,
     /// The outermost `unsafe` block around, or 0. By place: whether it is needed.
     pub block: u32,
     /// In the body of an `unsafe fn`, what needs a block is told, see `Fx::risky`.
@@ -465,20 +467,24 @@ impl Facts {
         }
         let next = g.tok(z);
         let to = next & 63 == k::EQ && matches!(prev(q) & 63, k::SEMI | k::LC | k::RC | k::FATARROW);
-        // Which method takes `&mut self` is not looked at.
-        // Nor whether what is called is `FnMut`.
-        let changed = matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP)
-            || prev(q) == kw(s::MUT)
-            || matches!(prev(q) & 63, k::LP)
-            || written_to(g, q)
-            || lent(g, q)
-            || owner && g.tok(q - 1) == k::STAR && starred(g, q)
-            || g.tok(q) == kw(s::SELF);
+        // Without the borrow checker, which knows better: a guess that has too many.
+        let changed = g.bck == 0
+            && (matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP)
+                || prev(q) == kw(s::MUT)
+                || matches!(prev(q) & 63, k::LP)
+                || written_to(g, q)
+                || lent(g, q)
+                || owner && g.tok(q - 1) == k::STAR && starred(g, q)
+                || g.tok(q) == kw(s::SELF));
         // `*x = 1` changes what `x` refers to.
         let changed = changed
             && !(!owner && prev(q) == k::STAR && matches!(next & 63, k::EQ..=k::OREQ))
             && !(to && first_value(g, *n, q));
         *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ } | if changed { CHANGED } else { 0 };
+    }
+    /// The borrow checker has seen the variable whose name is at `q`; `changed`: it has to be `mut`.
+    pub fn checked(&mut self, q: u32, changed: bool) {
+        *self.muts.entry(q).or_insert(false) |= changed;
     }
     /// An `unsafe` block at `q` begins. Returns what is around it.
     fn enter(&mut self, q: u32) -> u32 {
@@ -1837,16 +1843,8 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
             .iter()
             .any(|b| q < *b && (q..*b).all(|q| !matches!(g.tok(q) & 63, k::SEMI | k::LC | k::RC)))
     };
-    for (q, x) in f.vars {
+    for (&q, &x) in &f.vars {
         let t = g.tok(q);
-        if t == kw(s::SELF)
-            && x & CHANGED == 0
-            && g.tok(q - 1) == kw(s::MUT)
-            && g.tok(q - 2) & 63 != k::AND
-            && g.tok(q - 2) & 63 != k::LIFE
-        {
-            found.push((q - 1, l::unused_mut, "variable does not need to be mutable".into()));
-        }
         if t & 63 != k::IDENT {
             continue;
         }
@@ -1862,13 +1860,16 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
         if q < X0 && !short && !snake(n) {
             found.push((q, l::non_snake_case, format!("variable `{n}` should have a snake case name")));
         }
-        if x & CHANGED == 0
-            && g.tok(q - 1) == kw(s::MUT)
+    }
+    let guessed = f.vars.iter().filter(|_| g.bck == 0).map(|(q, x)| (*q, x & CHANGED != 0));
+    for (q, changed) in guessed.chain(f.muts) {
+        let named = g.tok(q) == kw(s::SELF) || g.name_at(q).is_some_and(|n| !n.starts_with('_'));
+        // `ref mut x`, `&mut x` and `&'a mut self` are something else.
+        let by_mut = g.tok(q - 1) == kw(s::MUT)
             && g.tok(q - 2) != kw(s::REF)
-            && !matches!(g.tok(q - 2) & 63, k::AND | k::ANDAND)
-            && !n.starts_with('_')
-        {
-            found.push((q - 1, l::unused_mut, "variable does not need to be mutable".into()));
+            && !matches!(g.tok(q - 2) & 63, k::AND | k::ANDAND | k::LIFE);
+        if !changed && named && by_mut {
+            found.push((q, l::unused_mut, "variable does not need to be mutable".into()));
         }
     }
     for (q, used) in f.blocks.into_inner() {

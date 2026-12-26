@@ -118,11 +118,15 @@ pub struct Items<'a>(Scan<'a>);
 pub fn items<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool) -> Items<'a> {
     Items(scan(g, fields, called, paths))
 }
-/// The names of what the call of `f` uses, by where they are declared: that of the fn, and the trait it is of.
-fn declared(g: &G, f: u32) -> Vec<u32> {
+/// The names of what the call of `f` uses, by where they are declared: that of the fn, and the trait it is of. `None`
+/// if the items are read elsewhere, as those of an included file: then what counts is the name.
+fn declared(g: &G, f: u32) -> Option<Vec<u32>> {
     // A variable.
     if f == NONE {
-        return vec![];
+        return Some(vec![]);
+    }
+    if crate::stability::def_at(g, mkdef(d::FN, f)).is_some_and(|q| q >= crate::X0) {
+        return None;
     }
     let fun = &g.fns[f as usize];
     let at = |x: Def| crate::stability::def_at(g, x).filter(|q| g.mine(*q)).map(|q| q + 1);
@@ -130,13 +134,11 @@ fn declared(g: &G, f: u32) -> Vec<u32> {
         let im = &g.timpls[(fun.tr & !IMPLF) as usize];
         let of_trait = (g.traits[im.tr as usize].f0..g.fns.len() as u32)
             .find(|i| g.fns[*i as usize].of_trait() == Some(im.tr) && g.fns[*i as usize].name == fun.name);
-        return [at(mkdef(d::TRAIT, im.tr)), of_trait.and_then(|f| at(mkdef(d::FN, f)))]
-            .into_iter()
-            .flatten()
-            .collect();
+        let used = [at(mkdef(d::TRAIT, im.tr)), of_trait.and_then(|f| at(mkdef(d::FN, f)))];
+        return Some(used.into_iter().flatten().collect());
     }
     let of = fun.of_trait().and_then(|t| at(mkdef(d::TRAIT, t)));
-    [at(mkdef(d::FN, f)), of].into_iter().flatten().collect()
+    Some([at(mkdef(d::FN, f)), of].into_iter().flatten().collect())
 }
 /// All items of the program.
 fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool) -> Scan<'a> {
@@ -148,12 +150,18 @@ fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool)
         }
     }
     let mut known: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut of_fn: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut of_fn: HashMap<u32, Option<Vec<u32>>> = HashMap::new();
+    let mut open = vec![];
     for (q, f) in called {
         if let Some(q) = g.given(*q) {
-            let names = of_fn.entry(*f).or_insert_with(|| declared(g, *f));
-            known.entry(q).or_default().extend(&*names);
+            match of_fn.entry(*f).or_insert_with(|| declared(g, *f)) {
+                Some(names) => known.entry(q).or_default().extend(&*names),
+                None => open.push(q),
+            }
         }
+    }
+    for q in open {
+        known.remove(&q);
     }
     let mut s = Scan {
         g,
