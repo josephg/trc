@@ -29,6 +29,7 @@ mod excerpt;
 mod helps;
 mod implementers;
 mod impls;
+mod importable;
 mod instances;
 mod invocation;
 mod numbers;

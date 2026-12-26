@@ -330,6 +330,7 @@ token|cannot find external crate `*` in the crate root|not found in the crate ro
 token|cannot find function `*` in crate `*`|not found in `{1}`
 token|cannot find function `*` in module `*`|not found in `{1}`
 token|cannot find function `*` in this scope|not found in this scope
+token|cannot find function, tuple struct or tuple variant `*` in this scope|not found in this scope
 token|cannot find function, tuple struct or tuple variant `*` in crate `*`|not found in `{1}`
 token|cannot find macro `*` in enum `*`|a macro can't exist within an enum
 token|cannot find macro `*` in the current scope when looking from module `*`|not found from module `{1}`

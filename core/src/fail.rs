@@ -62,8 +62,9 @@ pub struct Remark {
     /// `note`, `help` or `warning`
     pub level: &'static str,
     pub text: String,
-    /// The first is where it is.
+    /// The first is where it is, or each of them if `all_primary`.
     pub places: Vec<Labelled>,
+    pub all_primary: bool,
     /// Of a help: ways to change the text, of which one is enough.
     pub ways: Vec<Vec<Edit>>,
     /// Is this said only once, however many errors it belongs to?

@@ -12,7 +12,7 @@ enum Outside {
 /// `is_type`: there is a type of that name.
 fn code_of(what: &str, is_type: bool) -> u16 {
     match what {
-        _ if is_type && what.starts_with("function") => 423,
+        _ if is_type && (what.starts_with("function") || what == "value") => 423,
         "struct, variant or union type" => 422,
         "tuple struct or tuple variant" | "unit struct, unit variant or constant" => 531,
         _ => 425,
@@ -49,6 +49,10 @@ impl Fx<'_> {
             let last = !(g.tok(q + 1) == k::PATH && word(q + 2));
             let name = g.name(g.tok(q) >> 6);
             if last || found == 0 {
+                // `name::<T>::other`
+                let has_more =
+                    || g.tok(q + 1) == k::PATH && g.tok(q + 2) == k::LT && g.tok(g.skip_angles(q + 2)) == k::PATH;
+                let last = last && !has_more();
                 if parent == 0 {
                     self.nowhere(q, name, if last { Some(what) } else { None });
                 }
@@ -69,6 +73,15 @@ impl Fx<'_> {
             q += 2;
             found = self.step_into(parent, g.tok(q) >> 6);
         }
+    }
+    /// Fails: `found`, which the path from `start` leads to, has generic arguments and a name behind them, but is no
+    /// type.
+    #[cold]
+    pub(super) fn no_type_for_arguments(&self, start: u32, found: Def) -> ! {
+        if found == 0 {
+            self.not_found(start, "type");
+        }
+        fail(start, "generic arguments on something that is not a type")
     }
     /// Is the path from `start` a generic argument alone?
     fn is_argument(&self, start: u32) -> bool {

@@ -50,6 +50,9 @@ fn by_text(g: &G, wrong: &Wrong) -> Vec<Remark> {
     if let Some((_, variable)) = not_mutable {
         return one(mutable(g, tok, variable));
     }
+    if msg.starts_with("cannot find ") {
+        return crate::importable::proposals(g, msg, tok);
+    }
     if msg.starts_with("expected identifier, found ") && msg.contains("keyword `") {
         one(raw(g, tok))
     } else if msg.ends_with(" as mutable, as it is not declared as mutable")

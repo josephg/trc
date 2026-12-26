@@ -576,13 +576,13 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         label: x.label.clone(),
         unmarked: false,
     }));
-    let error = Part { sections: sections(g, marked, &beside, false), ..Part::default() };
+    let error = Part { sections: sections(g, marked, &beside, |_| false), ..Part::default() };
     let own = derived.remark.into_iter().chain(derived.notes);
     let remarks = own.chain(remarks).chain(proposals).map(|remark| Part {
         level: remark.level,
         text: remark.text,
         once: remark.once,
-        sections: sections(g, vec![], &remark.places, true),
+        sections: sections(g, vec![], &remark.places, |i| i == 0 || remark.all_primary),
         changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
     });
     std::iter::once(error).chain(remarks).collect()
@@ -650,12 +650,12 @@ struct Marked {
 }
 
 /// The lines with `marked` and `others`, those of each file together. `first`: is the first of the others where it is?
-fn sections(g: &G, mut marked: Vec<Marked>, others: &[Labelled], first: bool) -> Vec<Section> {
+fn sections(g: &G, mut marked: Vec<Marked>, others: &[Labelled], is_primary: impl Fn(usize) -> bool) -> Vec<Section> {
     for (i, other) in others.iter().enumerate() {
         if let Some(place) = Stretch::of(g, other.tok, other.extent, "") {
             marked.push(Marked {
                 place,
-                primary: first && i == 0,
+                primary: is_primary(i),
                 label: other.label.clone(),
                 unmarked: other.extent == Extent::Line,
             });

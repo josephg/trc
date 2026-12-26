@@ -547,11 +547,10 @@ fn names_without_type(g: &G, part: Part) -> Vec<u32> {
     let Some(start) = start.filter(|q| g.tok(*q) == kw(s::LET)) else {
         return vec![];
     };
-    (start..)
-        .map(|q| g.tok(q))
-        .take_while(|word| !matches!(word & 63, k::EQ | k::SEMI | k::EOF))
-        .filter(|word| word & 63 == k::IDENT)
-        .collect()
+    let end = |q: u32| matches!(g.tok(q) & 63, k::COLON | k::EQ | k::SEMI | k::EOF);
+    // Not the `:` in `S { a: b }`, nor what the type names.
+    let end = flat(g, start, part.to).find(|q| end(*q)).unwrap_or(part.to);
+    (start..end).map(|q| g.tok(q)).filter(|word| word & 63 == k::IDENT).collect()
 }
 
 /// Puts the parts around `q` in the block at `open` into `parts`, from the outside in.
