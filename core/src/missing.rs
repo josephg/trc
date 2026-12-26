@@ -238,7 +238,7 @@ impl Fx<'_> {
         let g = self.g;
         let name = g.tok(q);
         // `sibling`: `p` is in what stands before the item or statement around, not in its head.
-        let (mut p, mut sibling, mut crossed) = (q, false, false);
+        let (mut p, mut sibling, mut crossed, mut left_block) = (q, false, false, false);
         let items = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::IMPL, s::STATIC, s::TYPE, s::MOD];
         while p > 2 {
             p -= 1;
@@ -246,7 +246,7 @@ impl Fx<'_> {
             match word & 63 {
                 k::EOF | k::GAP => return None,
                 k::SEMI => sibling = true,
-                k::LC => sibling = false,
+                k::LC => (sibling, left_block) = (false, true),
                 k::RP if !sibling && self.is_params(crate::attr::open_of(g, p)) => {
                     let open = crate::attr::open_of(g, p);
                     if (open..p).any(|q| g.tok(q) == name && g.tok(q + 1) == k::COLON) {
@@ -260,7 +260,7 @@ impl Fx<'_> {
                 }
                 k::RP | k::RB | k::NTC => p = crate::attr::open_of(g, p),
                 // Not the `let` whose value this is.
-                k::KW if word == kw(s::LET) && sibling => {
+                k::KW if word == kw(s::LET) && (sibling || left_block) => {
                     let end = (p..q).find(|q| matches!(g.tok(*q), k::EQ | k::COLON | k::SEMI)).unwrap_or(p);
                     if (p..end).any(|q| g.tok(q) == name) {
                         return Some((Outside::Variable, crossed));

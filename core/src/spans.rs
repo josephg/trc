@@ -46,7 +46,8 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
         return if g.tok(q + 1) == kw(s::MUT) { q + 2 } else { q + 1 };
     }
     // A module that is not stable is told of itself.
-    let unstable = starts(&["use of unstable library feature"]) && g.tok(q + 1) != k::PATH;
+    let last = g.tok(q + 1) != k::PATH || g.tok(q + 2) & 63 == k::LC;
+    let unstable = starts(&["use of unstable library feature"]) && last;
     if (unstable || msg.ends_with("defined multiple times")) && in_use(g, q) {
         return path_start(g, q);
     }
