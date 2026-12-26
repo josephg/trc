@@ -577,6 +577,8 @@ impl G {
     /// The error where `t: tr` does not hold.
     #[cold]
     pub fn unmet(&self, tok: u32, tr: u32, t: Ty) -> CompileError {
+        let (whole, first) = (t, tr);
+        let (tr, t, inside) = self.innermost(tr, t);
         let mut l = if t & LOCAL != 0 {
             t::UNIT
         } else {
@@ -600,7 +602,11 @@ impl G {
             _ => {
                 let args = if t & LOCAL != 0 { &[] } else { &self.trargs(tr, &t)[1..] };
                 let args: Vec<String> = self.written_args(tr, l, args).iter().map(|x| self.tyname(*x)).collect();
-                self.unmet_error(tok, tr, &self.tyname(l), &args)
+                let mut e = self.unmet_error(tok, tr, &self.tyname(l), &args);
+                if inside && self.is_auto(first) && e.msg.ends_with("is not satisfied") {
+                    e.msg += &format!(" in `{}`", self.tyname(self.trargs(first, &whole)[0]));
+                }
+                e
             }
         }
     }

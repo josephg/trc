@@ -2505,7 +2505,7 @@ impl<'g> Fx<'g> {
         for (v, tk, _) in std::mem::take(&mut self.casts) {
             let to = self.norm(v, false);
             if to & LOCAL != 0 {
-                fail(tk & !(ARMS | RIGHT), "type annotations needed");
+                self.nothing_tells(tk & !(ARMS | RIGHT));
             }
             self.castv.push((tk, to));
             again = true;
@@ -3938,6 +3938,10 @@ impl<'g> Fx<'g> {
             self.wrong_kind(tr, self.trself(tr, a), tk);
         }
         let me = self.trself(tr, a);
+        if tr == self.lang(La::EQ) && sign.is_none() && self.cur != NOWN && g.fns[self.cur as usize].derived() {
+            let msg = format!("binary operation `==` cannot be applied to type `{}`", self.tn(me));
+            CompileError::new(tk, msg).with_code(369).raise();
+        }
         self.stricter(tr, me, tk);
         self.not_changeable(tr, me, tk);
         self.wrong_arguments(tr, a, tk);
@@ -23453,14 +23457,8 @@ impl<'g> Fx<'g> {
                 .iter()
                 .any(|i| bad(i.ty) || matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) && bad(i.b))
         {
-            fail(
-                if self.opent.get() != 0 {
-                    self.opent.get() - 1
-                } else {
-                    self.p.saturating_sub(1)
-                },
-                "type annotations needed",
-            );
+            let known = self.opent.get() != 0;
+            self.nothing_tells(if known { self.opent.get() } else { self.p }.saturating_sub(1));
         }
     }
     #[inline(always)]
@@ -23468,7 +23466,7 @@ impl<'g> Fx<'g> {
         for i in 0..self.b.gargs.len() {
             let r = self.norm(self.b.gargs[i], true);
             if r & LOCAL != 0 {
-                fail(self.p.saturating_sub(1), "type annotations needed");
+                self.nothing_tells(self.p.saturating_sub(1));
             }
             self.b.gargs[i] = r;
         }

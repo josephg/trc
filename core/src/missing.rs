@@ -234,6 +234,25 @@ impl Fx<'_> {
         }
         false
     }
+    /// Fails: nothing tells a type that is open at `q`. rustc names the variable that has it, or the trait whose fn is
+    /// called without one.
+    #[cold]
+    pub(super) fn nothing_tells(&self, q: u32) -> ! {
+        let g = self.g;
+        if g.tok(q) & 63 == k::RP && g.tok(crate::attr::open_of(g, q) - 1) & 63 == k::IDENT {
+            let name = crate::attr::open_of(g, q) - 1;
+            let start = crate::spans::path_start(g, name);
+            let mut owner = if start < name { self.first_of_path(start) } else { 0 };
+            for p in (start + 2..name).step_by(2) {
+                owner = self.step_into(owner, g.tok(p) >> 6);
+            }
+            if dk(owner) == d::TRAIT {
+                let msg = "cannot call associated function on trait without specifying the corresponding `impl` type";
+                CompileError::new(start, msg).with_code(790).raise();
+            }
+        }
+        fail(crate::spans::untyped_let(g, q).unwrap_or(q), "type annotations needed")
+    }
     /// Fails: the label at `q` belongs to no loop or block around it, or to one outside of the closure it is in.
     #[cold]
     pub(super) fn no_label(&self, q: u32) -> ! {

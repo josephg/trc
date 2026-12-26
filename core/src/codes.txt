@@ -763,7 +763,6 @@ E0423 cannot find function, tuple struct or tuple variant `*` in module `*`
 E0423 cannot find function, tuple struct or tuple variant `*` in this scope
 E0423 cannot find value `*` in `*`
 E0423 cannot find value `*` in crate `*`
-E0423 cannot find value `*` in module `*`
 E0423 cannot initialize a tuple struct which contains private fields
 E0423 expected function or static, found constant `*`
 E0423 expected function, found associated constant `*`

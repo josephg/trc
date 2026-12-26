@@ -107,6 +107,7 @@ mod target;
 mod transmute;
 #[rustfmt::skip] // generated
 mod unicode;
+mod unmet;
 mod forms;
 mod uncalled;
 mod unwind;

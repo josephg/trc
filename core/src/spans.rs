@@ -642,3 +642,21 @@ pub fn item_around(g: &G, mut q: u32) -> Option<u32> {
     }
     None
 }
+
+/// The pattern of the `let` without a type whose value has token `q`.
+#[cold]
+pub fn untyped_let(g: &G, q: u32) -> Option<u32> {
+    let mut p = if g.tok(q) & 63 == k::SEMI { q - 1 } else { q };
+    let mut assigned = false;
+    loop {
+        match g.tok(p) & 63 {
+            k::SEMI | k::LC | k::EOF | k::GAP => return None,
+            k::RP | k::RB | k::RC | k::NTC => p = open_of(g, p),
+            k::EQ => assigned = true,
+            k::COLON if assigned => return None,
+            k::KW if g.tok(p) == kw(s::LET) => return assigned.then_some(p + 1),
+            _ => {}
+        }
+        p = p.checked_sub(1)?;
+    }
+}
