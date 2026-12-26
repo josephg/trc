@@ -14,8 +14,8 @@ LOOP = """const fn f(t: &[u8]) -> usize {{ let (mut n, mut i) = (0, 0); while i 
 static X: usize = f(b"abc"); fn main() {{ println!("{{}}", X); }}"""
 
 
-def seconds(folder, compiler, name, text):
-    """The least processor time of three compilations of `text`, that of all threads."""
+def seconds(folder, compiler, name, text, error=None):
+    """The least processor time of three compilations of `text`, that of all threads. `error`: what the compiler must say."""
     source = os.path.join(folder, name + ".rs")
     with open(source, "w") as file:
         file.write(text)
@@ -24,7 +24,7 @@ def seconds(folder, compiler, name, text):
         before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
         command = [*compiler, source, "-o", os.path.join(folder, "program")]
         result = subprocess.run(command, capture_output=True, text=True, timeout=120)
-        if result.returncode != 0:
+        if (error not in result.stderr) if error else result.returncode != 0:
             sys.exit("FAIL: " + result.stderr[-1000:])
         times.append(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before)
     return min(times[1:])
@@ -105,10 +105,19 @@ def bounds_that_name_bounds(folder, compiler):
     return compare("400 fns with a bound that brings others without end, and with a plain one", many, few, 5)
 
 
+def endless_recursion(folder, compiler):
+    """With -O each fn took in twelve more, of which each did the same: 5 s and four million types until the error came."""
+    optimised = [*compiler, "-O"]
+    endless = "fn f<T>() { f::<Option<T>>(); } fn main() { f::<i32>(); }"
+    slow = seconds(folder, optimised, "endless", endless, "reached the recursion limit while instantiating")
+    other = seconds(folder, optimised, "once", "fn f<T>() {} fn main() { f::<i32>(); }")
+    return compare("a fn that calls itself with other types without end, and one that does not", slow, other, 5)
+
+
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds]
+        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion]
         results = [test(folder, compiler) for test in tests]
     sys.exit(not all(results))
 
