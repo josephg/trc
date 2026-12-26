@@ -436,8 +436,8 @@ impl Trail {
             self.brief.push(self.nodes[n as usize].root);
         }
     }
-    /// Was `n`, a value without a name that was read just now, made of parts one of which is a variable or a pointer to
-    /// one? Then it is no constant.
+    /// Was `n`, a value without a name that was read just now, made of parts one of which is a variable, a pointer to
+    /// one or what a call gave? Then it is no constant.
     fn holds_local(&self, n: u32) -> bool {
         let named = |n: u32| matches!(self.nodes[self.nodes[n as usize].root as usize].el, El::Var(_));
         let begin = self
@@ -447,7 +447,9 @@ impl Trail {
             .unwrap_or(0);
         self.l[begin..].iter().any(|e| {
             let part = e.k == Give && e.node != NONE && e.node != n && self.nodes[e.node as usize].root == n;
-            part && (named(e.ty) || self.l[begin..].iter().any(|b| b.k == Lend && b.node == e.ty && named(b.ty)))
+            part && (named(e.ty)
+                || self.l[begin..].iter().any(|b| b.k == Lend && b.node == e.ty && named(b.ty))
+                || self.calls.iter().rev().any(|c| c.to == self.nodes[e.ty as usize].root))
         })
     }
     /// The same for one that the `let` being read keeps: it ends with the block of that.
@@ -1352,7 +1354,14 @@ impl Fx<'_> {
             let recv = self.tl.recv;
             let (brief, came) = (recv != NONE && self.ends_soon(recv, was.ty(), by == MUTREF), self.tl_came());
             if brief || came || self.nd(was.ty()) && !self.lasts(by) {
-                let (n, tk) = (self.tl.root(El::Temp, was.ty()), if came { self.tl.came.1 } else { self.p });
+                let tk = if came {
+                    self.tl.came.1
+                } else if recv != NONE {
+                    recv
+                } else {
+                    self.p
+                };
+                let n = self.tl.root(El::Temp, was.ty());
                 self.tl.made(n, tk);
                 if brief {
                     self.tl.passing(n);
@@ -1412,7 +1421,8 @@ impl Fx<'_> {
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
-        let made = self.nd(was) && !self.lasts(by)
+        let made = by == MUTREF
+            || self.nd(was) && !self.lasts(by)
             || self.tl_came()
             || self.tl.calls.last().is_some_and(|c| {
                 c.to == n
