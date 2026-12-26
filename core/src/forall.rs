@@ -115,6 +115,74 @@ impl<'g> Fx<'g> {
         let x = self.inst(v - 1, gv);
         (self.unify(head, a) && self.is_var(x)).then_some((im, gv, x))
     }
+    /// Two traits have a method that is called on an `x`. Is there an impl of this one, `tr`, once all that it and the
+    /// impls below it ask for is taken together? The work is only worth it where there would be an error.
+    #[cold]
+    pub(super) fn has_impl(&mut self, tr: u32, x: Ty) -> bool {
+        let n = self.g.traits[tr as usize].np;
+        self.tried(|s| {
+            let gv = s.fresh_on(x, n);
+            let args = s.trref(tr, gv);
+            s.fitting_deep(tr, args, 0).is_none_or(|l| !l.is_empty())
+        })
+    }
+    /// `fitting`, asked anew for each bound of an impl, as deep as `DEEP`; none if not only impls count.
+    fn fitting_deep(&mut self, tr: u32, args: Ty, depth: u32) -> Option<Vec<TImpl>> {
+        let g = self.g;
+        let me = self.trself(tr, args);
+        if depth > DEEP
+            || tr <= FN
+            || g.is_auto(tr)
+            || g.traits[tr as usize].lang != 0
+            || self.is_var(me)
+            || self.dynamic(me)
+            || matches!(self.lk_any(me), Lt::Opq(..))
+            || self.env.iter().any(|b| b.tr == tr)
+        {
+            return None;
+        }
+        let h = self.head(me);
+        let mut fit = vec![];
+        for h in std::iter::once(h).chain((h != ANY).then_some(ANY)) {
+            let mut l = g.impls_for(tr, h, || self.second(tr, args));
+            while let Some((_, im)) = l.next(g) {
+                if self.tried(|s| s.told_by(&im, args)) && self.tried(|s| s.told_deep(&im, args, depth)) {
+                    fit.push(im);
+                }
+            }
+        }
+        Some(fit)
+    }
+    /// `told_by`, where a bound that only one impl is left for has the types of that before others are asked.
+    fn told_deep(&mut self, im: &TImpl, args: Ty, depth: u32) -> bool {
+        let Some(gv) = self.told_by_head(im, args) else {
+            return false;
+        };
+        if !self.items_say(im, gv) {
+            return false;
+        }
+        let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
+        for b in bounds.iter().filter(|b| b.tr & BIND == 0) {
+            let a = self.inst(b.args, gv);
+            if self.norm(a, false) & LOCAL == 0 {
+                continue;
+            }
+            let Some(fit) = self.fitting_deep(b.tr, a, depth + 1) else {
+                continue;
+            };
+            match fit[..] {
+                [] => return false,
+                [below] => {
+                    let gv = self.told_by_head(&below, a);
+                    if !gv.is_some_and(|gv| self.items_say(&below, gv)) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.items_say(im, gv) && self.may_hold(im, gv)
+    }
     /// The answer of `f`, whose work on types is undone.
     fn tried(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
         let (lt, narrow) = (self.lt.to_vec(), std::mem::take(&mut self.narrow));
@@ -158,6 +226,12 @@ impl<'g> Fx<'g> {
             let Some(q) = g.binders.lock().unwrap().iter().find(|x| x.0 == *b).map(|x| x.1) else {
                 continue;
             };
+            if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE {
+                if self.one_lifetime(im, args, b, q) {
+                    return true;
+                }
+                continue;
+            }
             let Some((at, names)) = g.for_names(q, b.tr) else {
                 continue;
             };
@@ -166,6 +240,43 @@ impl<'g> Fx<'g> {
             }
         }
         false
+    }
+    /// `b`, written behind `q`, is the bound `F: Fn(&A)` of `im`, which is for `args`. Is `F` a fn whose parameter
+    /// there is of a type `T` of its own, as `Some` is? That is one type, so it has one lifetime, and not any.
+    fn one_lifetime(&mut self, im: &TImpl, args: Ty, b: &Bound, q: u32) -> bool {
+        let g = self.g;
+        let named = |q: &u32| g.tok(*q) & 63 == k::LP && g.tok(*q - 1) & 63 == k::IDENT;
+        let Some(open) = (q..q + 200).take_while(|q| g.tok(*q) != k::COMMA).find(named) else {
+            return false;
+        };
+        // `Fn(&'a A)` is about `'a`.
+        if (open..open + (g.tok(open) >> 6)).any(|q| g.tok(q) & 63 == k::LIFE) {
+            return false;
+        }
+        let (_, wanted) = g.pair(b.args);
+        let mut callee = NONE;
+        self.tried(|s| {
+            let Some(gv) = s.told_by_head(im, args) else {
+                return false;
+            };
+            let a = s.inst(b.args, gv);
+            callee = s.pair(a).0;
+            callee = s.sh(callee);
+            true
+        });
+        if callee == NONE || mods(callee) != 0 {
+            return false;
+        }
+        let Lt::FnDef(f, _) = self.lk_any(callee) else {
+            return false;
+        };
+        let f = &g.fns[f as usize];
+        let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+        let by_ref = |t: Ty| mods(t) != 0 && g.deref(t).0 <= MUTREF;
+        params
+            .iter()
+            .zip(g.tuple_of(wanted))
+            .any(|(is, want)| by_ref(*want) && mods(*is) == 0 && matches!(g.tys[*is as usize], Tk::Param(_)))
     }
     /// `b` is a bound of `im`, which is for `args`. Its trait is named at `at`, with some of the lifetimes `names`,
     /// which may be any. Does no impl prove that?

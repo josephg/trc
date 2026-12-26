@@ -4624,7 +4624,7 @@ impl<'g> Fx<'g> {
     /// the types of that. Was there one?
     #[cold]
     #[inline(never)]
-    fn settle_impls(&mut self) -> bool {
+    pub(super) fn settle_impls(&mut self) -> bool {
         for i in 0..self.pending.len() {
             let Ob { tr, args, tk, .. } = self.pending[i];
             if tr & BIND != 0 || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != 0) {
@@ -4686,20 +4686,28 @@ impl<'g> Fx<'g> {
     /// parameters of an `Fn` have said what they can?
     #[cold]
     fn told_by(&mut self, im: &TImpl, args: Ty) -> bool {
-        let g = self.g;
+        let old = std::mem::replace(&mut self.spec, true);
+        let ok = self
+            .told_by_head(im, args)
+            .is_some_and(|gv| self.items_say(im, gv) && self.may_hold(im, gv));
+        self.spec = old;
+        ok
+    }
+    /// The parameters of `im`, from where on in `ltl`, if it is for `args`.
+    pub(super) fn told_by_head(&mut self, im: &TImpl, args: Ty) -> Option<u32> {
         let gv = self.ltl.len() as u32;
         for _ in 0..im.np {
             let v = self.newvar(false);
             self.ltl.push(v);
         }
         let head = self.inst(im.args, gv);
-        if !self.unify(head, args) {
-            return false;
-        }
-        let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
-        let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
-        let ok = bounds.iter().filter(|b| b.tr & BIND != 0 && b.tr < OPQ).all(|b| {
+        self.unify(head, args).then_some(gv)
+    }
+    /// Takes what the bounds of `im` on associated types say. Do they fit?
+    pub(super) fn items_say(&mut self, im: &TImpl, gv: u32) -> bool {
+        let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
+        bounds.iter().filter(|b| b.tr & BIND != 0 && b.tr < OPQ).all(|b| {
             let a = self.inst(b.args, gv);
             let (a, t) = self.pair(a);
             let a = self.norm(a, false);
@@ -4714,12 +4722,14 @@ impl<'g> Fx<'g> {
                 Some(r) => self.unify(r, t),
                 None => true,
             }
-        }) && bounds.iter().all(|b| {
+        })
+    }
+    pub(super) fn may_hold(&mut self, im: &TImpl, gv: u32) -> bool {
+        let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
+        bounds.iter().all(|b| {
             let a = self.inst(b.args, gv);
             self.may(b.tr, a, 0)
-        });
-        self.spec = old;
-        ok
+        })
     }
     /// Is each type that impl `a` is for also one of impl `b`?
     #[cold]
@@ -6195,7 +6205,7 @@ impl<'g> Fx<'g> {
     fn learn(&mut self, t: Ty) -> bool {
         t & LOCAL != 0 && !self.pending.is_empty() && self.is_var(t) && {
             self.poll(true);
-            !self.is_var(t) || self.learn_nearby(t)
+            !self.is_var(t) || self.learn_more(t)
         }
     }
     /// End of the body: decides all remaining bounds.
@@ -14117,14 +14127,18 @@ impl<'g> Fx<'g> {
                             if self.passed_over(di(m), name, x) {
                                 continue;
                             }
-                            if let Some((old, _)) = hit {
+                            if let Some((old, old_x)) = hit {
                                 let o = self.g.fns[old].of_trait().unwrap_or(0);
                                 if o == tr && !env {
                                     continue;
                                 }
                                 if self.shadows(tr, o) {
                                     hit = Some((di(m), x));
-                                } else if !self.shadows(o, tr) {
+                                } else if !self.shadows(o, tr) && self.has_impl(tr, x) {
+                                    if !self.has_impl(o, old_x) {
+                                        hit = Some((di(m), x));
+                                        continue;
+                                    }
                                     fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name)));
                                 }
                                 continue;

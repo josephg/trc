@@ -6,12 +6,12 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    /// `learn`, after the bounds alone did not tell `t`.
+    /// `learn`, after no bound by itself told `t`: maybe one does once all that an impl asks for is taken together.
     #[cold]
     #[inline(never)]
-    pub(super) fn learn_nearby(&mut self, t: Ty) -> bool {
+    pub(super) fn learn_more(&mut self, t: Ty) -> bool {
         while self.is_var(t) {
-            if !self.settle_nearby() {
+            if !self.settle_impls() && !self.settle_nearby() {
                 return false;
             }
             self.poll(true);
