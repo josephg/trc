@@ -2743,12 +2743,14 @@ impl Maker<'_, '_> {
         if self.kind_of(t).is_some() && self.fx.chosen(tr, t).is_none() {
             return None;
         }
-        let t = {
-            let p = self.g.intern(Tk::Proj(it, t));
-            let r = guard(|| self.fx.nz(p));
-            // Not every object, parameter or associated type has one.
-            r.ok()?
-        };
+        // Not every object, parameter or associated type has one: that is an answer, no error to be put into words.
+        let missed = std::mem::replace(&mut self.fx.missed, 1);
+        let p = self.g.intern(Tk::Proj(it, t));
+        let to = guard(|| self.fx.nz(p));
+        if std::mem::replace(&mut self.fx.missed, missed) != 1 {
+            return None;
+        }
+        let t = to.ok()?;
         (t != NONE && t & LOCAL == 0 && (mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Proj(x, _) if x == it)))
             .then_some(t)
     }

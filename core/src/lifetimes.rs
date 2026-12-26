@@ -440,13 +440,18 @@ impl Fx<'_> {
                     .or_else(|| via.and_then(|(it, a)| self.said_by_none(t, it, a)))
                     .or_else(|| self.said_by_itself(t, start, &said))
             };
+            let own = if gat {
+                self.behind_its_own(t, start, &said)
+            } else {
+                vec![]
+            };
             let c = self.slo.rec.as_mut().unwrap();
             c.l.truncate(at);
             c.segs.retain(|x| x.0 <= deep);
             let item = c.items.iter().any(|x| x.0 == t);
             let l = if gat {
                 let region = |x: &&u32| matches!(slot(**x), Slot::Region(_));
-                let mut own: Vec<u32> = said.iter().filter(region).copied().collect();
+                let mut own = own;
                 // `Self::Of<'_>` in an impl for `&'a T`: behind its own come those of `Self`.
                 let im = c.item.filter(|_| own.len() < n as usize && self.g.tok(start) == kw(s::SELFTY));
                 if let Some(p) = im.and_then(|im| self.own_header(im)) {
@@ -489,6 +494,33 @@ impl Fx<'_> {
         let c = self.slo.rec.as_mut().unwrap();
         c.segs.retain(|x| x.0 <= deep);
         c.segs.push((deep, at, c.l.len()));
+    }
+    /// The lifetimes of `<&'a T as Tr<'b>>::Of<'w>`, which stays what it is, in the order of its slots: its own, here
+    /// `'w`, and then those in `Self` and the types of the trait. Those of the trait itself have none.
+    fn behind_its_own(&self, t: Ty, start: u32, said: &[u32]) -> Vec<u32> {
+        let g = self.g;
+        let regions = |l: &[u32]| {
+            l.iter()
+                .filter(|x| matches!(slot(**x), Slot::Region(_)))
+                .copied()
+                .collect::<Vec<u32>>()
+        };
+        let there = matches!(g.tok(start), k::LT | k::SHL) && t < LOCAL && mods(t) == 0;
+        let Tk::Proj(it, a) = (if there { g.tys[t as usize] } else { Tk::Prim }) else {
+            return regions(said);
+        };
+        let tr = g.atys[it as usize].tr;
+        let of = said
+            .len()
+            .checked_sub(g.own_life_count(it) as usize)
+            .filter(|_| g.atys[it as usize].np == 0);
+        let Some((around, own)) = of.map(|n| said.split_at(n)) else {
+            return regions(said);
+        };
+        match self.split_said(tr, g.trargs(tr, &a), around) {
+            Some((_, args)) => [own, &regions(&args.concat())].concat(),
+            None => regions(said),
+        }
     }
     /// `dyn Call` of `trait Call = Fn(&u8) -> u8`: the text only says how long the object lives. What the alias leaves
     /// out is any lifetime at each call.
