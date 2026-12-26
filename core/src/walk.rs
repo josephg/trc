@@ -104,6 +104,17 @@ impl Piece {
     fn new(n: usize) -> Self {
         Piece { names: Vec::with_capacity(n), fns: Vec::with_capacity(n), ..Default::default() }
     }
+    /// How many entries of `Names` its items will ever have: here, by imports (without the scopes of traits), and by
+    /// impls.
+    pub fn entries(&self) -> usize {
+        self.names.len()
+            + self.traits.len()
+            + self.variants.len()
+            + self.titems.len()
+            + self.imports.len()
+            + self.xcrates
+            + (self.inh + self.ntimpls) as usize
+    }
 }
 /// A macro call between items, or an impl or trait with one inside, at token `p` in module `m`; where macros are looked
 /// up from there (see `Scope`), in how many expansions it is, and is there a `macro_rules` in its arguments?
