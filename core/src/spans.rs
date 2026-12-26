@@ -545,6 +545,21 @@ pub fn generics_of(g: &G, sig: u32) -> u32 {
     p
 }
 
+/// The type for which the impl is whose trait is named at `tok`.
+#[cold]
+pub fn self_type(g: &G, tok: u32) -> u32 {
+    let mut q = tok;
+    loop {
+        match g.tok(q) {
+            t if t == kw(s::FOR) && g.tok(q + 1) != k::LT => return q + 1,
+            t if matches!(t & 63, k::LC | k::SEMI | k::EOF) => return tok,
+            t if matches!(t & 63, k::LP | k::LB | k::NTO) => q += t >> 6,
+            _ => {}
+        }
+        q += 1;
+    }
+}
+
 /// The type of parameter `i` in the list whose `(` is at `sig`, or of the result behind it if there are not as many.
 #[cold]
 pub fn sig_type(g: &G, sig: u32, i: u32) -> u32 {

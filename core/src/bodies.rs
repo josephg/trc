@@ -62,7 +62,7 @@ struct Worker<C> {
 impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Reads and compiles all bodies. `free`: there may be more threads than `threads`.
     pub fn compile(g: &'static G, o: &opts::Opts, size: &Size, threads: usize, free: bool, errs: &'a Errors) -> Self {
-        let only_check = o.bin.is_empty();
+        let only_check = o.bin.is_empty() || g.lenient.on;
         let fns = g.fns.len().min(*g.dfn0 as usize);
         let batches = cut(g, fns);
         let places: VArr<FnPlace> = VArr::new(fns + 1);

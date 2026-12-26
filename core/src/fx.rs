@@ -516,6 +516,8 @@ pub struct Fx<'g> {
     wrong_move: std::cell::RefCell<Option<Box<CompileError>>>,
     /// What else the borrow checker has found in the body, beside the error that is raised.
     pub others: Vec<CompileError>,
+    /// In a lenient go: which parts of the declaration are checked, see `Fx::piece`.
+    pub parts: Option<Box<crate::lenient::Parts>>,
     /// What a `&mut` in a `const fn` is made to.
     lents: Vec<Ref>,
     /// The locals with names in constants and `const fn`s, and where those are.
@@ -1163,6 +1165,7 @@ impl<'g> Fx<'g> {
             kctx: false,
             wrong_move: Default::default(),
             others: vec![],
+            parts: None,
             nolazy: false,
             deferred: false,
             tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
@@ -2619,7 +2622,7 @@ impl<'g> Fx<'g> {
     /// Fn `f` of core is used. If it gives values that need drop, and nothing in this crate looked like that before,
     /// all begins again, see `names_that_drop`.
     fn leads(&self, f: usize) {
-        if !self.bdr && self.g.fns[f].gives {
+        if !self.bdr && self.g.fns[f].gives && !self.g.lenient.on {
             crate::drive::DROPS.store(true, std::sync::atomic::Ordering::Relaxed);
             fail(self.p, "drops");
         }
@@ -5298,7 +5301,7 @@ impl<'g> Fx<'g> {
         let Err(mut e) = crate::glob::guard(|| {
             for i in b0..b0 + nb {
                 at = i;
-                self.wf_bound(i, tk);
+                self.piece(|fx| fx.wf_bound(i, tk));
             }
         }) else {
             return;
@@ -6938,7 +6941,9 @@ impl<'g> Fx<'g> {
         {
             if *v != 0 && g.atys[t.t0 as usize + i].np == 0 {
                 self.given_item = t.t0 + i as u32;
-                self.nz(*v - 1);
+                self.piece(|fx| {
+                    fx.nz(*v - 1);
+                });
             }
         }
         self.given_item = NONE;
@@ -6961,19 +6966,29 @@ impl<'g> Fx<'g> {
             } else {
                 NONE
             };
-            match if b.tr & BIND == 0 && mods(g.bself(b)) == 0 {
+            let of = if b.tr & BIND == 0 && mods(g.bself(b)) == 0 {
                 g.tys[g.bself(b) as usize]
             } else {
                 Tk::Prim
-            } {
-                Tk::Proj(it, _) if g.atys[it as usize].tr == im.tr => {
-                    self.prove_item(b.tr, a, im, it);
+            };
+            let place = || {
+                if g.bself(b) == t::PARAM0 {
+                    crate::spans::self_type(g, im.tok)
+                } else {
+                    im.tok
                 }
-                _ => {
-                    self.prove(b.tr, a, im.tok);
+            };
+            self.piece_at(im.tok, place, |fx| {
+                match of {
+                    Tk::Proj(it, _) if g.atys[it as usize].tr == im.tr => {
+                        fx.prove_item(b.tr, a, im, it);
+                    }
+                    _ => {
+                        fx.prove(b.tr, a, im.tok);
+                    }
                 }
-            }
-            self.demand_supers(b.tr, a, im.tok);
+                fx.demand_supers(b.tr, a, im.tok);
+            });
         }
         self.given_item = NONE;
         if im.konst && g.feat(crate::mac::CONSTT) {
@@ -7002,8 +7017,10 @@ impl<'g> Fx<'g> {
             };
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
                 let args = g.subst(b.args, &l);
-                self.prove_item(b.tr, args, im, it);
-                self.demand_supers(b.tr, args, im.tok);
+                self.piece(|fx| {
+                    fx.prove_item(b.tr, args, im, it);
+                    fx.demand_supers(b.tr, args, im.tok);
+                });
             }
             if x.np != 0 {
                 self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1);

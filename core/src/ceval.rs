@@ -278,15 +278,20 @@ pub fn all(g: &G) {
         if g.consts[c].state == 1 {
             continue;
         }
-        if g.consts[c].np != 0 {
-            build(g, c);
-        } else if g.consts[c].self_ty == NONE {
-            eval(g, c);
-        } else {
-            quiet(g, c);
+        let read = g.reading(|| {
+            if g.consts[c].np != 0 {
+                build(g, c);
+            } else if g.consts[c].self_ty == NONE {
+                eval(g, c);
+            } else {
+                quiet(g, c);
+            }
+        });
+        if read.is_none() {
+            g.lose_const(c);
         }
     }
-    settle(g);
+    g.alone(|| settle(g));
 }
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
 fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {

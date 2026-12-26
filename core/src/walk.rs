@@ -105,6 +105,46 @@ impl Piece {
     fn new(n: usize) -> Self {
         Piece { names: Vec::with_capacity(n), fns: Vec::with_capacity(n), ..Default::default() }
     }
+    /// How long its lists are.
+    fn lengths(&self) -> [usize; 15] {
+        [
+            self.names.len(),
+            self.fns.len(),
+            self.consts.len(),
+            self.adts.len(),
+            self.variants.len(),
+            self.aliases.len(),
+            self.traits.len(),
+            self.atys.len(),
+            self.titems.len(),
+            self.impls.len(),
+            self.assoc.len(),
+            self.exports.len(),
+            self.imports.len(),
+            self.steps.len(),
+            self.macros.len(),
+        ]
+    }
+    /// Takes back what came after they were as long as this.
+    fn cut_to(&mut self, lengths: [usize; 15]) {
+        let [names, fns, consts, adts, variants, aliases, traits, atys, titems, impls, assoc, exports, imports, steps, macros] =
+            lengths;
+        self.names.truncate(names);
+        self.fns.truncate(fns);
+        self.consts.truncate(consts);
+        self.adts.truncate(adts);
+        self.variants.truncate(variants);
+        self.aliases.truncate(aliases);
+        self.traits.truncate(traits);
+        self.atys.truncate(atys);
+        self.titems.truncate(titems);
+        self.impls.truncate(impls);
+        self.assoc.truncate(assoc);
+        self.exports.truncate(exports);
+        self.imports.truncate(imports);
+        self.steps.truncate(steps);
+        self.macros.truncate(macros);
+    }
     /// How many entries of `Names` its items will ever have: here, by imports (without the scopes of traits), and by
     /// impls.
     pub fn entries(&self) -> usize {
@@ -310,7 +350,7 @@ pub fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> 
             g.mac.top.store(p, Relaxed);
         }
         let r;
-        (c.p, r) = inner(g, p);
+        (c.p, r) = g.with_attributes(p, || inner(g, p));
         if r & OFF != 0 {
             return vec![Chunk { end: UP, off: true, pieces: vec![Piece::default()], ..Default::default() }];
         }
@@ -624,9 +664,39 @@ impl<'g> Collect<'g> {
         while self.p < end {
             if self.t() == k::RC {
                 self.leave();
+            } else if self.g.lenient.on {
+                self.item_alone();
             } else {
                 self.item();
             }
+        }
+    }
+    /// The same in a lenient go: a wrong attribute is taken away and the item is read again, any other error is that of
+    /// the item, which is left out.
+    #[cold]
+    #[inline(never)]
+    fn item_alone(&mut self) {
+        let (g, at, module, mods, marks) = (self.g, self.p, self.m, self.mods.len(), self.marks.len());
+        let (done, ended, before) = (self.done.len(), self.ended.len(), self.o.lengths());
+        while let Err(e) = guard(|| self.item()) {
+            // What stands before a macro call is no longer at hand then.
+            if (self.done.len(), self.ended.len()) != (done, ended) {
+                e.raise();
+            }
+            (self.p, self.m) = (at, module);
+            self.mods.truncate(mods);
+            self.marks.truncate(marks);
+            self.bodies.clear();
+            self.o.cut_to(before);
+            let attribute = g.attribute_around(at, e.tok);
+            g.keep(e);
+            if let Some((from, to)) = attribute {
+                g.put_away(from, to);
+                continue;
+            }
+            g.lose_item(at);
+            self.p = g.skip_item(at);
+            return;
         }
     }
     fn leave(&mut self) {

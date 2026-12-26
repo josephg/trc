@@ -588,24 +588,21 @@ impl Imports {
             .chain(self.globs.iter().copied())
             .collect();
         if let Some(i) = bad.iter().copied().min() {
-            let i = cause(g, i, &bad);
-            let im = &g.imports[i as usize];
-            // One that a macro has written; those in the source were looked for before.
-            if im.flags & XCRATE != 0 {
-                crate::realstd::want(g.name(im.sym));
-                fail(im.tok, format!("can't find crate for `{}`", g.name(im.sym)));
+            if g.lenient.on {
+                g.all_unresolved(&bad);
+            } else {
+                unresolved(g, &g.imports[cause(g, i, &bad) as usize]);
             }
-            unresolved(g, im);
         }
         if self.loose {
-            self.again(g);
+            g.alone(|| self.again(g));
         }
         if g.e15.0 && *g.root != 0 && !crate::inside() {
-            twice15(g);
+            g.alone(|| twice15(g));
         }
         if g.e15.0 {
             for i in 0..g.imports.len() {
-                bare15(g, &g.imports[i]);
+                g.alone(|| bare15(g, &g.imports[i]));
             }
         }
         if g.globs.len() != 0 || g.mac.xnext.0.load(std::sync::atomic::Ordering::Relaxed) as u32 != g.base.xtok {
@@ -631,7 +628,7 @@ impl Imports {
                 if (0..if alone { 2 } else { 1 }).any(|ns| {
                     doubtful(g, g.near(tok, im.module, sym), sym, ns, tok, im.flags & GLOB == 0 && im.name == sym)
                 }) {
-                    fail(tok, format!("`{}` is ambiguous", g.name(sym)));
+                    g.fault(CompileError::new(tok, format!("`{}` is ambiguous", g.name(sym))));
                 }
             }
         }
@@ -651,7 +648,7 @@ impl Imports {
             }
             let x = last.1;
             if dk(x) == d::MOD && g.modules[di(x)].globs != 0 && (0..2).any(|ns| g.clash(di(x) as u32, im.sym, ns)) {
-                fail(im.tok, format!("`{}` is ambiguous", g.name(im.sym)));
+                g.fault(CompileError::new(im.tok, format!("`{}` is ambiguous", g.name(im.sym))));
             }
         }
         // A `use` may bring a module with the name of a tool.
@@ -669,7 +666,7 @@ impl Imports {
         }
         // A macro of the name may be as public as that.
         let left = self.more.iter().filter(|o| !o.ok).map(|o| o.i);
-        if let Some(i) = left
+        let mut wide: Vec<u32> = left
             .chain(self.wide.iter().chain(&self.none).copied())
             .filter(|i| {
                 let im = &g.imports[*i as usize];
@@ -679,17 +676,17 @@ impl Imports {
                 } else {
                     e.ty == 0 || !g.is_visible(e.tvis, im.vis)
                 }) && !attribute(g, im)
+                    && !bad.contains(i)
             })
-            .min()
-        {
+            .collect();
+        wide.sort_unstable();
+        for i in wide {
             let im = &g.imports[i as usize];
-            fail(
-                im.tok,
-                format!(
-                    "`{}` is not visible in all places where this import is, and cannot be re-exported",
-                    g.name(im.sym)
-                ),
+            let msg = format!(
+                "`{}` is not visible in all places where this import is, and cannot be re-exported",
+                g.name(im.sym)
             );
+            g.fault(CompileError::new(im.tok, msg));
         }
     }
     /// The first of the imports that import `i` needs and that need it: `use ops::{self as std}; use
@@ -797,6 +794,11 @@ impl Imports {
 /// Fails: `im` finds nothing. Which name of its path is the wrong one?
 #[cold]
 fn unresolved(g: &G, im: &Import) -> ! {
+    // One that a macro has written; those in the source were looked for before.
+    if im.flags & XCRATE != 0 {
+        crate::realstd::want(g.name(im.sym));
+        fail(im.tok, format!("can't find crate for `{}`", g.name(im.sym)));
+    }
     let mut steps = vec![(im.up, im.sym, im.tok)];
     let mut up = im.up;
     while up != 0 {
@@ -835,6 +837,56 @@ fn unresolved(g: &G, im: &Import) -> ! {
         }
     }
     unreachable!()
+}
+
+impl G {
+    /// The imports `bad` find nothing. Those that name another one of them are not told.
+    #[cold]
+    fn all_unresolved(&self, bad: &[u32]) {
+        for &i in bad {
+            if cause(self, i, bad) == i {
+                self.alone(|| unresolved(self, &self.imports[i as usize]));
+            }
+        }
+        for &i in bad {
+            let im = &self.imports[i as usize];
+            if im.flags & GLOB == 0 {
+                self.lose(im.name);
+            } else {
+                self.lose_names();
+            }
+        }
+    }
+}
+
+/// Of the names in one `use` that are not there rustc tells in one error, at the first.
+#[cold]
+pub fn told_together(g: &G, errs: &mut Vec<CompileError>) {
+    let path = |e: &CompileError| e.msg.strip_prefix("unresolved import `").map(|p| p[..p.len() - 1].to_string());
+    let statement = |e: &CompileError| (1..e.tok).rev().find(|q| g.tok(*q) == kw(s::USE)).unwrap_or(0);
+    // By `use`: the first error of it, and the paths.
+    let mut together: Vec<(u32, usize, Vec<String>)> = vec![];
+    let mut all = std::mem::take(errs);
+    all.sort_by_key(|e| e.tok);
+    for e in all {
+        let Some(path) = path(&e) else {
+            errs.push(e);
+            continue;
+        };
+        let of = statement(&e);
+        match together.last_mut().filter(|x| x.0 == of) {
+            Some(x) => x.2.push(path),
+            None => {
+                together.push((of, errs.len(), vec![path]));
+                errs.push(e);
+            }
+        }
+    }
+    for (_, first, paths) in together.into_iter().filter(|x| x.2.len() > 1) {
+        let paths: Vec<String> = paths.iter().map(|p| format!("`{p}`")).collect();
+        errs[first].msg = format!("unresolved imports {}", paths.join(", "));
+        errs[first].placed = true;
+    }
 }
 
 /// Import `i` finds nothing. Perhaps only because its path names another one that finds nothing: rustc tells of that

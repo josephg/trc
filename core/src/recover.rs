@@ -119,6 +119,11 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     } else {
         found.retain(|e| !open(e));
     }
+    // One with an error in it is no coroutine yet.
+    let of_coroutine = |e: &CompileError| e.has_code("E0277") && e.msg.contains("`{coroutine}: ");
+    if !found.iter().all(of_coroutine) {
+        found.retain(|e| !of_coroutine(e));
+    }
     found
 }
 
@@ -326,7 +331,7 @@ impl Left<'_> {
     /// Does error `e` in `part` come from what is left out?
     fn follows(&self, e: &CompileError, part: Option<Part>) -> bool {
         let g = self.g;
-        if g.follows(e) || part.is_some_and(|part| g.names_lost(part.from, part.to)) {
+        if g.is_consequence(e) || part.is_some_and(|part| g.names_lost(part.from, part.to)) {
             return true;
         }
         if self.parts.is_empty() {

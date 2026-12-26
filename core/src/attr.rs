@@ -297,6 +297,9 @@ pub fn hidden(g: &G, p: u32) -> bool {
 #[inline(never)]
 pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let t = g.tok(p);
+    if odd::wrongs(t) != 0 {
+        return;
+    }
     // A `$x:meta`, `unsafe(..)`.
     if t & 63 == k::NTO {
         if !matches!(g.tok(p + (t >> 6)) >> 6, fr::META | fr::PATH) {
@@ -488,7 +491,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
                 fail(p, "`#[default]` attribute does not accept a value");
             }
             if *r & DEFAULT != 0 {
-                fail(default_at(g, p), "multiple declared defaults: multiple `#[default]` attributes");
+                fail(default_at(g, p), "multiple declared defaults");
             }
             *r |= DEFAULT;
         }

@@ -4,24 +4,25 @@
 //! on what came before. Only then the crate is read once more, *leniently*: each declaration by itself, whose error is
 //! kept while the others go on. The type or bound that was wrong is replaced in the tokens by one that nothing is known
 //! of (`odd::wrong`), and the declaration is read again.
-//!
-//! The type of such a part is a struct with a name that no program can write. It is the same as no other type and has
+//!  The type of such a part is a struct with a name that no program can write. It is the same as no other type and has
 //! no trait, so rules fail for it; but an error that names it is never told, and neither is one that follows from a
-//! declaration that is lost altogether (`G::follows`). In doubt nothing is said: a false error is worse than one that
-//! is found only when the others are mended.
+//! declaration that is lost altogether (`G::is_consequence`). In doubt nothing is said: a false error is worse than one
+//! that is found only when the others are mended.
 //!
 //! This go never writes anything. If it does not find the error of the first go, that is told all the same.
 use crate::fx::Fx;
 use crate::glob::*;
 use crate::lex::{k, kw, odd, s, tok};
 use crate::recover::words;
-use crate::report::{goes_first_of_all, told_as, Told};
+use crate::report::{syntax_instead, told_as, Told};
 use crate::spans::path_start;
+use crate::util::Phase;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
-/// The name of the type that stands for a wrong one, as rustc writes it.
-const WRONG: &str = "{type error}";
+/// The name of the type that stands for a wrong one. No error that names it is told.
+const WRONG: &str = "__type_error__";
 
 /// The error that ended the first go.
 static FIRST: Mutex<Option<Told>> = Mutex::new(None);
@@ -34,13 +35,38 @@ pub struct Lenient {
     /// The type that stands for wrong ones.
     wrong: Phase<Ty>,
     errors: Mutex<Vec<CompileError>>,
+    /// The tokens at which these are, before `blame`: of one place the first error is told.
+    places: Mutex<HashSet<u32>>,
     /// Names, as tokens, of declarations that are not there because they are wrong.
     lost: Mutex<HashSet<u32>>,
+    /// Any other name may be such a one too.
+    names: AtomicBool,
+    /// A `derive` is wrong: it may be the one that knows an attribute.
+    derives: AtomicBool,
+    /// Traits of which an impl cannot be.
+    incoherent: Mutex<HashSet<u32>>,
+    /// What has been said of errors that only follow from others.
+    left_out: Mutex<HashSet<String>>,
     /// The impls among them.
     impls: Mutex<HashSet<usize>>,
     /// Declarations from which a bound is gone, from where to where: what a parameter there can do is not known.
     vague: Mutex<Vec<(u32, u32)>>,
 }
+
+/// A declaration of which one part is wrong is checked again without that part, from the start, so that the others find
+/// the state they expect.
+#[derive(Default)]
+pub struct Parts {
+    /// How many have begun, and the one that is being checked, or 0.
+    begun: u32,
+    at: u32,
+    /// Those that are left out.
+    wrong: Vec<u32>,
+}
+
+/// Errors that say of an impl that it cannot be.
+const OF_HEADS: [&str; 11] =
+    ["E0117", "E0119", "E0120", "E0184", "E0199", "E0200", "E0204", "E0206", "E0210", "E0322", "E0751"];
 
 impl Lenient {
     pub fn new(on: bool) -> Lenient {
@@ -52,7 +78,7 @@ impl Lenient {
 /// of the text is not what was meant.
 #[cold]
 pub fn worthwhile(g: &G, e: &CompileError) -> bool {
-    if g.lenient.on || g.given.is_some() || goes_first_of_all(g, e) {
+    if g.lenient.on || g.given.is_some() || syntax_instead(g, e) {
         return false;
     }
     let syntax = e.code().is_none() && (e.msg.starts_with("expected ") || e.msg.starts_with("unexpected "));
@@ -71,7 +97,7 @@ pub fn take_first() -> Option<Told> {
 
 impl Fx<'_> {
     /// `f`, for one of many declarations. In a lenient go its error is kept, and the caller goes on without a result.
-    #[inline]
+    #[inline(always)]
     pub fn alone<R>(&mut self, mut f: impl FnMut(&mut Self) -> R) -> Option<R> {
         if self.g.lenient.on {
             return self.kept(false, &mut f);
@@ -79,26 +105,72 @@ impl Fx<'_> {
         Some(f(self))
     }
     /// The same for `f` that reads types and bounds: those that are wrong are replaced, so it is called again.
-    #[inline]
+    #[inline(always)]
     pub fn reading<R>(&mut self, mut f: impl FnMut(&mut Self) -> R) -> Option<R> {
         if self.g.lenient.on {
             return self.kept(true, &mut f);
         }
         Some(f(self))
     }
+    /// `f` checks one part of the declaration for which `alone` was called; no other one depends on it.
+    #[inline(always)]
+    pub fn piece(&mut self, f: impl FnOnce(&mut Self)) {
+        if self.parts.is_none() || self.begins_part() {
+            f(self);
+        }
+        if let Some(parts) = &mut self.parts {
+            parts.at = 0;
+        }
+    }
+    /// The same for a part whose errors are raised at token `from`, or the one before it, though it is at `to()`. Only
+    /// a lenient go asks for the place: the error that ended the first go is found there again.
+    #[inline(always)]
+    pub fn piece_at(&mut self, from: u32, to: impl FnOnce() -> u32, f: impl FnOnce(&mut Self)) {
+        if self.parts.is_some() {
+            return crate::fail::moved(from, to, || self.piece(f));
+        }
+        f(self);
+    }
+    /// Is the next part one to check?
+    #[cold]
+    fn begins_part(&mut self) -> bool {
+        let parts = self.parts.as_mut().unwrap();
+        parts.begun += 1;
+        parts.at = parts.begun;
+        !parts.wrong.contains(&parts.at)
+    }
     #[cold]
     #[inline(never)]
     fn kept<R>(&mut self, replace: bool, f: &mut dyn FnMut(&mut Self) -> R) -> Option<R> {
+        let around = self.parts.replace(Box::default());
+        let r = self.kept_in_parts(replace, f);
+        self.parts = around;
+        r
+    }
+    fn kept_in_parts<R>(&mut self, replace: bool, f: &mut dyn FnMut(&mut Self) -> R) -> Option<R> {
         loop {
             match guard(|| f(self)) {
                 Ok(r) => return Some(r),
                 Err(e) => {
+                    let (nolazy, deferred) = (self.nolazy, self.deferred);
+                    // The bounds of fns that were read before this one.
+                    let (sigb, sigf) = (std::mem::take(&mut self.sigb), std::mem::take(&mut self.sigf));
+                    let mut parts = self.parts.take().unwrap_or_default();
                     self.anew();
-                    let at = e.tok;
-                    self.g.keep(e);
-                    if !replace || !self.g.replace(at) {
+                    (self.nolazy, self.sigb, self.sigf) = (nolazy, sigb, sigf);
+                    // It is read again later, when more is known.
+                    if deferred {
+                        self.deferred = true;
                         return None;
                     }
+                    if !self.g.mended(e, replace) {
+                        if parts.at == 0 {
+                            return None;
+                        }
+                        parts.wrong.push(parts.at);
+                    }
+                    (parts.begun, parts.at) = (0, 0);
+                    self.parts = Some(parts);
                 }
             }
         }
@@ -119,11 +191,74 @@ impl G {
         *self.lenient.wrong
     }
 
+    /// Keeps `e`. If it is of a declaration that is read, can that be read again without the wrong part?
+    #[cold]
+    fn mended(&self, e: CompileError, replace: bool) -> bool {
+        /// Errors of paths and of types and traits by themselves, not of what an item has or lacks.
+        const OF_TYPES: [&str; 26] = [
+            "E0038", "E0106", "E0107", "E0121", "E0191", "E0212", "E0220", "E0221", "E0223", "E0224", "E0225", "E0229",
+            "E0261", "E0277", "E0403", "E0404", "E0405", "E0411", "E0412", "E0423", "E0425", "E0433", "E0573", "E0603",
+            "E0747", "E0782",
+        ];
+        let at = e.tok;
+        let new = !self.lenient.places.lock().unwrap().contains(&at);
+        let replace = replace && new && OF_TYPES.iter().any(|code| e.has_code(code));
+        self.keep(e);
+        self.unfinished();
+        replace && self.replace(at)
+    }
+    /// What was being read when an error came is as before.
+    #[cold]
+    fn unfinished(&self) {
+        for i in self.base.traits as usize..self.traits.len() {
+            let x = self.traits.at(i);
+            x.state = if x.state == 1 { 0 } else { x.state };
+        }
+        for i in self.base.adts as usize..self.adts.len() {
+            let x = self.adts.at(i);
+            x.state = if x.state == 1 { 0 } else { x.state };
+        }
+        for a in self
+            .adts
+            .slice(self.base.adts as usize, self.adts.len() - self.base.adts as usize)
+        {
+            for i in a.variants..a.variants + a.nvariants {
+                let x = self.variants.at(i as usize);
+                (x.disc, x.state) = if x.state == 1 { (0, 2) } else { (x.disc, x.state) };
+            }
+        }
+        for i in self.base.aliases as usize..self.aliases.len() {
+            let x = self.aliases.at(i);
+            x.state = if x.state == 1 { 0 } else { x.state };
+        }
+    }
+
+    /// See `Fx::reading`.
+    #[inline(always)]
+    pub fn reading<R>(&self, mut f: impl FnMut() -> R) -> Option<R> {
+        if !self.lenient.on {
+            return Some(f());
+        }
+        loop {
+            match guard(&mut f) {
+                Ok(r) => return Some(r),
+                Err(e) => {
+                    if !self.mended(e, true) {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
     /// See `Fx::alone`.
-    #[inline]
+    #[inline(always)]
     pub fn alone<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
         if self.lenient.on {
-            return guard(f).map_err(|e| self.keep(e)).ok();
+            let kept = |e| {
+                self.keep(e);
+                self.unfinished();
+            };
+            return guard(f).map_err(kept).ok();
         }
         Some(f())
     }
@@ -137,19 +272,137 @@ impl G {
     }
     #[cold]
     pub fn keep(&self, mut e: CompileError) {
-        if e.msg.starts_with("internal compiler error") || self.follows(&e) {
+        if e.msg.starts_with("internal compiler error") || self.is_consequence(&e) {
             return;
         }
+        let raised_at = e.tok;
         self.blame(&mut e);
+        let mut places = self.lenient.places.lock().unwrap();
+        // What was raised at the same token can be blamed on several places.
+        places.insert(raised_at);
+        if e.tok != 0 && !places.insert(e.tok) && self.tells(&e) {
+            return;
+        }
+        drop(places);
+        self.lose_coherence(&e);
+        self.lose_around(&e);
         self.lenient.errors.lock().unwrap().push(e);
     }
-    /// The errors that this go has kept.
+    /// Is `e` known already? The same is often found by several steps.
+    fn tells(&self, e: &CompileError) -> bool {
+        self.lenient
+            .errors
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|x| x.tok == e.tok && x.msg == e.msg)
+    }
+    /// A wrong auto trait or macro is not there for others.
+    #[cold]
+    fn lose_around(&self, e: &CompileError) {
+        if e.has_code("E0567") || e.has_code("E0568") {
+            let name = (1..e.tok).rev().find(|q| self.tok(*q) == kw(s::TRAIT)).map_or(0, |q| q + 1);
+            self.lose(self.tok(name) >> 6);
+        }
+        if e.code().is_some() {
+            return;
+        }
+        // `macro_rules! name {..}` around it.
+        let is_macro = |q: u32| self.tok(q) == tok(k::MACID, s::MACRO_RULES) && self.tok(q + 1) == k::BANG;
+        if let Some(q) = (1..e.tok).rev().find(|q| is_macro(*q)) {
+            if q + 3 + (self.tok(q + 3) >> 6) >= e.tok {
+                self.lose(self.tok(q + 2) >> 6);
+            }
+        }
+    }
+    /// If `e` is one of those that say of an impl that it cannot be, no other impl of its trait is checked.
+    #[cold]
+    fn lose_coherence(&self, e: &CompileError) {
+        if !OF_HEADS.iter().any(|code| e.has_code(code)) {
+            return;
+        }
+        let own = self.timpls.slice(0, self.timpls.len());
+        if let Some(im) = own[self.base.timpls as usize..].iter().find(|im| {
+            let (from, to) = self.declaration(im.tok);
+            (from..to).contains(&e.tok)
+        }) {
+            self.lenient.incoherent.lock().unwrap().insert(im.tr);
+        }
+    }
+    #[inline(always)]
+    pub fn incoherent(&self, tr: u32) -> bool {
+        self.lenient.on && self.lenient.incoherent.lock().unwrap().contains(&tr)
+    }
+    /// The errors that this go has kept, without those that rustc does not tell beside others of them.
     #[cold]
     pub fn take_kept(&self) -> Vec<CompileError> {
         let mut all = std::mem::take(&mut *self.lenient.errors.lock().unwrap());
-        // Something may have been lost after an error about it was found.
-        all.retain(|e| !self.follows(e));
+        let in_same = |e: &CompileError, all: &[CompileError], other: &dyn Fn(&CompileError) -> bool| {
+            let (from, to) = self.declaration(e.tok);
+            all.iter().any(|x| x.tok != e.tok && (from..to).contains(&x.tok) && other(x))
+        };
+        // Whether a parameter is used is not asked of a type with another error in it, and an enum may have no
+        // discriminants then.
+        let no_value = |e: &CompileError| e.msg.starts_with("cycle detected when evaluating the discriminant");
+        self.leave_out(&mut all, |e, all| (e.has_code("E0392") || no_value(e)) && in_same(e, all, &|x| !no_value(x)));
+        // Is an impl nobody else could have, too, it does not matter with which other one it conflicts.
+        let orphan = |e: &CompileError| e.has_code("E0117") || e.has_code("E0210");
+        self.leave_out(&mut all, |e, all| e.has_code("E0119") && in_same(e, all, &orphan));
+        // What an impl lacks is found out twice, the second time without what each type may leave out.
+        let lacks = |e: &CompileError| e.has_code("E0046");
+        let again = |e: &CompileError, x: &CompileError| lacks(x) && x.tok == e.tok;
+        self.leave_out(&mut all, |e, all| {
+            lacks(e) && all.iter().find(|x| again(e, x)).is_some_and(|x| !std::ptr::eq(x, e))
+        });
+        let no_self = |e: &CompileError| e.has_code("E0307");
+        self.leave_out(&mut all, |e, all| e.has_code("E0038") && in_same(e, all, &no_self));
+        // Of an impl that cannot be nothing else is asked.
+        let incoherent = self.lenient.incoherent.lock().unwrap();
+        let own = self.timpls.slice(0, self.timpls.len());
+        for im in own[self.base.timpls as usize..].iter().filter(|im| incoherent.contains(&im.tr)) {
+            let (from, to) = self.declaration(im.tok);
+            let of_head = |e: &CompileError| OF_HEADS.iter().any(|code| e.has_code(code));
+            self.leave_out(&mut all, |e, _| !of_head(e) && (from..to).contains(&e.tok));
+        }
+        crate::imports::told_together(self, &mut all);
+        // All constants in a circle say so, and each step that comes to a bound without an end.
+        let circle = |e: &CompileError| e.msg.contains("is a trivial const");
+        self.leave_out(&mut all, |e, all| circle(e) && all.iter().find(|x| circle(x)).is_some_and(|x| x.tok != e.tok));
+        let endless = |e: &CompileError| e.has_code("E0275");
+        self.leave_out(&mut all, |e, all| endless(e) && in_same(e, all, &|x| endless(x) && x.tok > e.tok));
         all
+    }
+    /// Takes those out of `all` for which `doubtful` holds, which gets all of them, too.
+    fn leave_out(&self, all: &mut Vec<CompileError>, doubtful: impl Fn(&CompileError, &[CompileError]) -> bool) {
+        let doubts: Vec<bool> = all.iter().map(|e| doubtful(e, all)).collect();
+        let mut doubts = doubts.into_iter();
+        all.retain(|e| {
+            let doubtful = doubts.next().unwrap();
+            if doubtful {
+                self.note_left_out(e);
+            }
+            !doubtful
+        });
+    }
+    /// `e` follows from another error. If it is what ended the first go, it is not told either.
+    fn note_left_out(&self, e: &CompileError) {
+        self.lenient.left_out.lock().unwrap().insert(e.msg.clone());
+    }
+    pub fn was_left_out(&self, msg: &str) -> bool {
+        self.lenient.left_out.lock().unwrap().contains(msg)
+    }
+    /// Is what the borrow checker says of the body of fn `f` in doubt, as its head is wrong?
+    #[cold]
+    pub fn doubts_loans(&self, f: u32, e: &CompileError, kept: &[CompileError]) -> bool {
+        let of_loans = [
+            "E0381", "E0382", "E0499", "E0502", "E0503", "E0505", "E0506", "E0507", "E0515", "E0521", "E0594", "E0596",
+            "E0597", "E0716",
+        ];
+        if !of_loans.iter().any(|code| e.has_code(code)) && !e.msg.starts_with("lifetime may not") {
+            return false;
+        }
+        let (from, to) = self.declaration(self.fns[f as usize].sig);
+        kept.iter().any(|x| (from..to).contains(&x.tok))
     }
 
     /// The declaration with this name is not there because it is wrong.
@@ -158,6 +411,11 @@ impl G {
         if self.lenient.on {
             self.lenient.lost.lock().unwrap().insert(tok(k::IDENT, name));
         }
+    }
+    /// Any name may be missing that is not there: a glob import or a macro is wrong.
+    #[cold]
+    pub fn lose_names(&self) {
+        self.lenient.names.store(true, Relaxed);
     }
     /// Impl `i` could not be read: nothing is known of its items, nor who has the trait.
     #[cold]
@@ -180,23 +438,123 @@ impl G {
     pub fn lost_impl(&self, i: usize) -> bool {
         self.lenient.on && self.lenient.impls.lock().unwrap().contains(&i)
     }
+    /// Trait `i` could not be read: it asks for nothing.
+    #[cold]
+    pub fn lose_trait(&self, i: usize) {
+        let x = self.traits.at(i);
+        (x.state, x.b0, x.ns, x.na, x.nb) = (2, 0, 0, 0, 0);
+        self.lose(x.name);
+    }
+    /// Nothing is known of the associated types of `im`.
+    #[cold]
+    pub fn lose_types(&self, im: &Impl) {
+        let ti = &self.timpls[im.id as usize];
+        for &(name, def, _) in self.items(im) {
+            if dk(def) == d::ATYPE {
+                let item = self.iitem(self.names.get(TROWN | ti.tr, name).ty, ti.tr);
+                self.iitems.set((ti.items + item) as usize, self.wrong_type() + 1);
+            }
+        }
+    }
+    /// The fields of struct or enum `i` could not be read.
+    #[cold]
+    pub fn lose_adt(&self, i: usize) {
+        let a = self.adts.at(i);
+        (a.state, a.nf, a.nvariants) = (2, 0, 0);
+        self.lose(a.name);
+        self.lenient.vague.lock().unwrap().push(self.declaration(a.tok));
+    }
+    /// Const `i` has no value, and perhaps no type.
+    #[cold]
+    pub fn lose_const(&self, i: usize) {
+        let c = self.consts.at(i);
+        if c.ty == NONE {
+            c.ty = self.wrong_type();
+            self.lose(c.name);
+        }
+    }
     /// Nor can fn `f`: it has no parameters then, and its body is not looked at.
     #[cold]
     pub fn lose_fn(&self, f: usize) {
         let x = self.fns.at(f);
-        (x.params, x.nparams, x.ret, x.body, x.np, x.nb) = (0, 0, t::UNIT, 0, 0, 0);
+        (x.params, x.nparams, x.ret, x.body) = (0, 0, t::UNIT, 0);
+        // It still has those of its impl.
+        (x.np, x.nb, x.gt) = (x.nig, x.nib, 0);
+        x.import = 3; // As one of the compiler's own: its text is not looked at again.
         self.lose(x.name);
+        self.lenient.vague.lock().unwrap().push(self.declaration(x.sig));
     }
 
     /// Puts the type or bound around token `at`, which is wrong, out of the way. False if that is none, or it is done.
     fn replace(&self, at: u32) -> bool {
-        let Some((from, to)) = self.type_around(at) else { return false };
+        let Some((from, to)) = self.type_around(at) else {
+            return false;
+        };
+        self.put_away(from, to);
+        self.lenient.vague.lock().unwrap().push(self.declaration(from));
+        true
+    }
+    /// Replaces the tokens `from..to`.
+    #[cold]
+    pub fn put_away(&self, from: u32, to: u32) {
         for q in from..to {
             // SAFETY: a lenient go reads declarations with one thread, and nobody holds a reference to a token.
             unsafe { *(self.toks as *mut u32).add(q as usize) = odd::wrong(to - q) };
         }
-        self.lenient.vague.lock().unwrap().push(self.declaration(from));
-        true
+    }
+    /// What is in the brackets of the attribute behind `first` in which `at` is, from where to where.
+    #[cold]
+    pub fn attribute_around(&self, first: u32, at: u32) -> Option<(u32, u32)> {
+        let is_start = |q: u32| {
+            self.tok(q) & 63 == k::LB
+                && (self.tok(q - 1) == k::HASH || self.tok(q - 1) == k::BANG && self.tok(q - 2) == k::HASH)
+        };
+        // The error may be said of the `#`.
+        let open = (at..at + 3)
+            .find(|q| self.tok(at) == k::HASH && is_start(*q))
+            .or_else(|| (first..=at).rev().find(|q| is_start(*q)))?;
+        let end = open + (self.tok(open) >> 6);
+        if self.tok(open + 1) == tok(k::IDENT, s::DERIVE) {
+            self.lenient.derives.store(true, Relaxed);
+        }
+        let whole = at <= end && end > open + 1 && odd::wrongs(self.tok(open + 1)) == 0;
+        whole.then_some((open + 1, end))
+    }
+    /// `f()`, which reads the attributes at `first`. In a lenient go those that are wrong are put away.
+    #[inline]
+    pub fn with_attributes<R>(&self, first: u32, mut f: impl FnMut() -> R) -> R {
+        if !self.lenient.on {
+            return f();
+        }
+        loop {
+            match guard(&mut f) {
+                Ok(r) => return r,
+                Err(e) => {
+                    let Some((from, to)) = self.attribute_around(first, e.tok) else {
+                        e.raise()
+                    };
+                    self.keep(e);
+                    self.put_away(from, to);
+                }
+            }
+        }
+    }
+    /// The item at `at` could not be read.
+    #[cold]
+    pub fn lose_item(&self, at: u32) {
+        let mut q = at;
+        while self.tok(q) == k::HASH {
+            q += 2 + (self.tok(q + 1) >> 6);
+        }
+        let named = [s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::FN, s::CONST, s::STATIC, s::MOD].map(kw);
+        let end = |word: u32| matches!(word & 63, k::SEMI | k::LC | k::EQ | k::EOF);
+        while !end(self.tok(q)) {
+            if named.contains(&self.tok(q)) && self.tok(q + 1) & 63 == k::IDENT {
+                return self.lose(self.tok(q + 1) >> 6);
+            }
+            q += 1;
+        }
+        self.lose_names();
     }
     /// From where to where the type or bound reaches in which `at` is.
     fn type_around(&self, at: u32) -> Option<(u32, u32)> {
@@ -207,7 +565,8 @@ impl G {
         if word == kw(s::UNDERSCORE) {
             return Some((at, at + 1));
         }
-        if !matches!(word & 63, k::IDENT | k::PATH) && ![s::SELFTY, s::SELF, s::SUPER, s::CRATE].map(kw).contains(&word) {
+        if !matches!(word & 63, k::IDENT | k::PATH) && ![s::SELFTY, s::SELF, s::SUPER, s::CRATE].map(kw).contains(&word)
+        {
             return None;
         }
         let from = path_start(self, at);
@@ -215,6 +574,11 @@ impl G {
         loop {
             to += (self.tok(to) == k::PATH) as u32;
             match self.tok(to) & 63 {
+                // `Fn(A, B)`
+                k::LP if self.tok(to - 1) & 63 == k::IDENT => {
+                    to += (self.tok(to) >> 6) + 1;
+                    return (self.tok(to) != k::ARROW).then_some((from, to));
+                }
                 k::IDENT | k::KW => to += 1,
                 k::LT => {
                     let end = guard(|| self.skip_angles(to)).ok()?;
@@ -227,7 +591,7 @@ impl G {
                 }
                 _ => return None,
             }
-            if self.tok(to) != k::PATH && self.tok(to) != k::LT {
+            if !matches!(self.tok(to) & 63, k::PATH | k::LT | k::LP) {
                 return Some((from, to));
             }
         }
@@ -261,13 +625,28 @@ impl G {
     }
 
     /// Does `e` only follow from another error, or may it?
-    #[cold]
-    pub fn follows(&self, e: &CompileError) -> bool {
-        if !self.lenient.on {
-            return false;
+    #[inline]
+    pub fn is_consequence(&self, e: &CompileError) -> bool {
+        let follows = self.lenient.on && self.may_follow(e);
+        if follows {
+            self.note_left_out(e);
         }
+        follows
+    }
+    #[cold]
+    fn may_follow(&self, e: &CompileError) -> bool {
         let label = e.more.as_ref().map_or("", |more| &more.label);
         if e.msg.contains(WRONG) || label.contains(WRONG) || e.tok != 0 && odd::wrongs(self.tok(e.tok)) != 0 {
+            return true;
+        }
+        if e.msg.starts_with("cannot find attribute") && self.lenient.derives.load(Relaxed) {
+            return true;
+        }
+        let of_names = [
+            "E0405", "E0411", "E0412", "E0422", "E0423", "E0424", "E0425", "E0432", "E0433", "E0531", "E0532", "E0573",
+            "E0574", "E0576",
+        ];
+        if self.lenient.names.load(Relaxed) && of_names.iter().any(|code| e.has_code(code)) {
             return true;
         }
         let lost = self.lenient.lost.lock().unwrap();
@@ -275,14 +654,31 @@ impl G {
         if !lost.is_empty() && words(&e.msg).into_iter().chain(words(label)).any(is_lost) {
             return true;
         }
-        let of_traits = ["E0277", "E0282", "E0283", "E0284", "E0308", "E0369", "E0271", "E0599", "E0220"];
+        drop(lost);
+        // What names something lost is told only if that is a wrong name, too.
+        if e.tok != 0 && !of_names.iter().any(|code| e.has_code(code)) && self.names_lost(e.tok, e.tok + 1) {
+            return true;
+        }
+        if e.msg.starts_with("at least one trait must be") {
+            return true;
+        }
+        let of_traits = [
+            "E0061", "E0117", "E0119", "E0207", "E0210", "E0220", "E0224", "E0271", "E0277", "E0282", "E0283", "E0284",
+            "E0307", "E0308", "E0369", "E0392", "E0599", "E0600", "E0747",
+        ];
         let vague = self.lenient.vague.lock().unwrap();
         vague.iter().any(|x| (x.0..x.1).contains(&e.tok)) && of_traits.iter().any(|code| e.has_code(code))
     }
-    /// Is something lost that is named in `from..to`?
+    /// Is something lost that is named in `from..to`, or before that in the same statement?
     #[cold]
-    pub fn names_lost(&self, from: u32, to: u32) -> bool {
+    pub fn names_lost(&self, mut from: u32, to: u32) -> bool {
         let lost = self.lenient.lost.lock().unwrap();
-        !lost.is_empty() && (from..to).any(|q| lost.contains(&self.tok(q)))
+        if lost.is_empty() {
+            return false;
+        }
+        while !matches!(self.tok(from - 1) & 63, k::SEMI | k::LC | k::RC) {
+            from -= 1;
+        }
+        (from..to).any(|q| lost.contains(&self.tok(q)))
     }
 }

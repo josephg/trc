@@ -51,11 +51,17 @@ impl Errors {
     /// Tells them in the order of the source, each once, and forgets them.
     pub fn tell(&self, g: &G) -> Result<(), Stop> {
         let mut errs = std::mem::take(&mut *self.list());
+        errs.retain(|e| !g.is_consequence(e));
+        let kept = if g.lenient.on { g.take_kept() } else { vec![] };
         for (f, first) in std::mem::take(&mut *self.bodies.lock().unwrap()) {
             errs.retain(|e| (e.tok, &e.msg) != (first.tok, &first.msg));
-            errs.extend(crate::recover::all_errors(g, f, first));
+            let more = crate::recover::all_errors(g, f, first);
+            errs.extend(
+                more.into_iter()
+                    .filter(|e| !g.is_consequence(e) && !g.doubts_loans(f, e, &kept)),
+            );
         }
-        tell_all(g, &errs)
+        tell_all(g, &errs, &kept)
     }
 }
 
@@ -66,6 +72,8 @@ pub struct Told {
     pub msg: String,
     /// The place and all that follows.
     pub rest: String,
+    /// Is its place known? Else it is the start of the crate.
+    pub placed: bool,
 }
 
 impl Told {
@@ -89,20 +97,67 @@ const DECLARED: [&str; 14] = [
     "E0207", "E0220",
 ];
 
-/// Tells `errs` in the order of the source, each once.
-fn tell_all(g: &G, errs: &[CompileError]) -> Result<(), Stop> {
-    if errs.is_empty() {
+/// Leaves out of `all` those for which `doubtful` holds, unless there are no others.
+fn leave_out(all: &mut Vec<Told>, doubtful: impl Fn(&Told) -> bool) {
+    if all.iter().any(|e| !doubtful(e)) {
+        all.retain(|e| !doubtful(e));
+    }
+}
+
+/// Leaves out what rustc never says, if there is an error beside it: what only this compiler cannot do, and what the
+/// linker would find after all else.
+#[cold]
+fn leave_out_ours(all: &mut Vec<Told>) {
+    let ours = ["unsupported", "cannot find the library", "internal compiler error", "invalid constant expression"];
+    leave_out(all, |e| ours.iter().any(|begins| e.msg.starts_with(begins)));
+}
+
+/// Leaves out what a lenient go should not have found beside other errors: a text that is not Rust, which rustc would
+/// have told alone, and an overflow without a place.
+#[cold]
+fn leave_out_doubtful(all: &mut Vec<Told>) {
+    let syntax = |e: &Told| {
+        let begins = ["expected ", "unexpected end", "macro expansion ignores", "macro expansions take too much"];
+        e.code.is_none() && begins.iter().any(|b| e.msg.starts_with(b))
+    };
+    let nowhere = |e: &Told| e.has("E0275") && !e.placed;
+    let placed: Vec<String> = all.iter().filter(|e| e.placed).map(|e| e.msg.clone()).collect();
+    all.retain(|e| e.placed || !placed.contains(&e.msg));
+    leave_out(all, |e| syntax(e) || nowhere(e));
+    // Without a crate that it needs rustc ends after the macros.
+    if all.iter().any(|e| e.has("E0463")) {
+        all.retain(|e| e.has("E0463") || e.code.is_none() && e.msg.starts_with("cannot find"));
+    }
+}
+
+/// Tells `errs`, and those in declarations, in the order of the source, each once.
+fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(), Stop> {
+    let mut all: Vec<Told> = errs.iter().chain(declared).map(|e| told_as(g, e)).collect();
+    // What ended the first go is told in any case; the place that this go found for it is the better one.
+    if let Some(first) = crate::lenient::take_first() {
+        let known = all.iter().any(|e| e.order == first.order || e.msg == first.msg);
+        if all.is_empty() || !known && !g.was_left_out(&first.msg) {
+            all.push(first);
+        }
+    }
+    if all.is_empty() {
         return Ok(());
     }
-    let mut all: Vec<Told> = errs.iter().map(|e| told_as(g, e)).collect();
+    leave_out_ours(&mut all);
+    if g.lenient.on {
+        leave_out_doubtful(&mut all);
+    }
     if all.iter().any(|e| ENDS_TYPES.iter().any(|code| e.has(code))) {
+        let bounds: Vec<Told> = declared.iter().filter(|e| e.has_code("E0277")).map(|e| told_as(g, e)).collect();
         all.retain(|e| e.code.is_none() || NAMES.iter().chain(&ENDS_TYPES).chain(&DECLARED).any(|code| e.has(code)));
+        all.extend(bounds);
     }
     all.sort_by(|a, b| (a.order, &a.msg, &a.rest).cmp(&(b.order, &b.msg, &b.rest)));
     all.dedup_by(|a, b| a.order == b.order && a.msg == b.msg && a.rest == b.rest);
     // Of many errors the first decides whether one of syntax is told instead.
-    let first = errs.iter().find(|e| told_as(g, e).order == all[0].order).unwrap();
-    if let Some(syntax) = mac::syntax::first(g).filter(|s| goes_first(g, first, s)) {
+    let first = errs.iter().find(|e| told_as(g, e).order == all[0].order);
+    let syntax = |first| mac::syntax::first(g).filter(|s| goes_first(g, first, s));
+    if let Some(syntax) = first.filter(|_| !g.lenient.on).and_then(syntax) {
         all = vec![told_as(g, &syntax)];
     }
     for e in &all {
@@ -203,6 +258,12 @@ pub fn report(g: &G, e: &CompileError) {
     }
 }
 
+/// Is there an error of syntax that is told instead of `e`?
+pub fn syntax_instead(g: &G, e: &CompileError) -> bool {
+    // What has a code is not one of syntax alone, and does not end anything.
+    mac::syntax::first(g).is_some_and(|s| s.code().is_none() && s.msg != e.msg && goes_first(g, e, &s))
+}
+
 /// Is `s`, an error of syntax, told instead of `e`? Not if that is about syntax too and on the same line: it knows more
 /// then. Nor if the text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
 fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
@@ -265,6 +326,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
     };
     Told {
         order,
+        placed: e.tok != 0 || e.at.is_some(),
         code: e.code(),
         msg: msg.to_string(),
         rest: format!("\n --> {file}:{line}:{col}{label}{call}"),
