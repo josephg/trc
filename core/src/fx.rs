@@ -1614,6 +1614,7 @@ impl<'g> Fx<'g> {
         self.rawp = NONE;
         self.kpath = (0, 0);
         self.none = false;
+        self.wrong_move.take();
     }
     fn unscope(&mut self) {
         (self.own, self.trown, self.kb, self.pl, self.wh, self.supq, self.gat) = (NONE, NONE, (0, 0), 0, 0, 0, 0);
@@ -22836,7 +22837,6 @@ impl<'g> Fx<'g> {
         }
     }
     pub(super) fn func_(&mut self, f: usize) {
-        self.wrong_move.take();
         self.strict = false;
         self.safe = false;
         self.unfat();

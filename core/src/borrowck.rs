@@ -28,6 +28,8 @@ impl Fx<'_> {
         let plain = matches!(g.tok(self.p) & 63, k::INT..=k::BSTR) && g.tok(self.p + 1) == k::SEMI;
         self.tl_on = !plain && c >= g.base.consts as usize && !g.in_lib(g.consts[c].module);
         self.tl.clear();
+        // Nothing of what was read before, which may have failed.
+        self.wrong_move.take();
     }
     /// Checks the body or the value called `name`, whose trail is written.
     #[cold]
