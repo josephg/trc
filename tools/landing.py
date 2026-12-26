@@ -3,8 +3,9 @@
 
     tools/ready.py list                   what is waiting
     tools/landing.py merge [NAME..]       merges what is waiting (all, or these) into the newest batch
-    tools/landing.py go                   checks the newest batch on Linux and on the Mac, lands it, and does what follows:
-                                          next batch, main folder, FreeBSD, compile time, tidying up
+    tools/landing.py go                   checks the newest batch on Linux, lands it, and does what follows:
+                                          next batch, compile time, fuzzers, tidying up
+    tools/landing.py --mac go             the same with the checks on this Mac, its main folder and FreeBSD
     tools/landing.py --batch N after BEFORE   only what follows, if `go` died between; BEFORE: what main was before it
 
 `go` stops before the landing if anything fails or a test of rustc got worse (`--accept-worse N` after a look at it).
@@ -53,9 +54,11 @@ def logged(target, name, command, cwd, **environment):
     return done.returncode == 0, lines
 
 
-def check_everywhere(target):
-    """tools/check.sh and tests/ui on Linux, tools/maccheck.py here, at the same time. The first that fails ends the other."""
+def check_everywhere(target, on_mac):
+    """tools/check.sh and tests/ui on Linux and, if asked for, tools/maccheck.py here at the same time. The first that fails ends the other."""
     linux = together.Command("Linux", ["python3", "-u", "tools/batch.py", "--batch", str(target.number), "check"], target.file("linux.txt"), target.tree)
+    if not on_mac:
+        return together.run([linux], on_end=show_end) is None
     mac = together.Command("Mac", ["python3", "-u", "tools/maccheck.py"], target.file("mac.txt"), target.tree)
     failed = together.run([linux, mac], on_end=show_end)
     if failed is mac and linux.process.returncode < 0:
@@ -75,26 +78,28 @@ def go(args):
     target = batch.chosen_batch(args)
     commit_pending_rows(target)
     if not args.anyway and not (target.passed() and args.skip_check):
-        if not check_everywhere(target):
+        if not check_everywhere(target, args.mac):
             raise Failed(f"batch {target.number} does not land")
     before = git("rev-parse", "main", cwd=batch.ROOT)
     batch.land(args)
-    after_landing(target, before)
+    after_landing(target, before, args.mac)
 
 
 def after(args):
     if not args.batch:
         raise Failed("which batch? --batch N")
-    after_landing(batch.Batch(args.batch), git("rev-parse", args.before, cwd=batch.ROOT))
+    after_landing(batch.Batch(args.batch), git("rev-parse", args.before, cwd=batch.ROOT), args.mac)
 
 
 # ---- what follows a landing ----
 
-def after_landing(landed, before):
+def after_landing(landed, before, on_mac):
     tools = os.path.join(landed.tree, "tools")
     report = [("next batch", *logged(landed, "new", ["python3", f"{tools}/batch.py", "next"], landed.tree)),
               ("tests that do not pass", *logged(landed, "triage", ["python3", f"{tools}/triage.py", "--line"], landed.tree))]
-    jobs = {"main folder, FreeBSD": main_folder_and_freebsd, "compile time": compile_time, "fuzzers": fuzz, "tidying up": tidy}
+    jobs = {"compile time": compile_time, "fuzzers": fuzz, "tidying up": tidy}
+    if on_mac:
+        jobs["main folder, FreeBSD"] = main_folder_and_freebsd
     with ThreadPoolExecutor() as pool:
         running = {name: pool.submit(job, landed, before) for name, job in jobs.items()}
         report += [(name, *job.result()) for name, job in running.items()]
@@ -168,6 +173,7 @@ def tidy(landed, _):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--batch", type=int, help="number of the batch; default: the newest open one")
+    parser.add_argument("--mac", action="store_true", help="also the checks on this Mac, which take all its cores for some minutes, and FreeBSD, whose compiler is built here")
     commands = parser.add_subparsers(required=True)
     merging = commands.add_parser("merge")
     merging.add_argument("names", nargs="*")

@@ -2858,6 +2858,10 @@ impl Fx<'_> {
     /// What the bound `a`, which was read last, says of its associated types: `S: System<In: Input<Of = &'a u8>>` is
     /// `S: System` and `S::In: Input<Of = &'a u8>`.
     fn bounds_of_items(&mut self, fors: u32, a: &Ask, asks: &mut Vec<Ask>) {
+        // The bounds of an `impl Trait` are read without a type that they are about: its items have none either.
+        if a.who == NONE {
+            return;
+        }
         let g = self.g;
         let x = &g.traits[a.tr as usize];
         let types: Vec<Ty> = std::iter::once(a.who).chain(a.types.iter().copied()).collect();

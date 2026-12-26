@@ -6733,7 +6733,8 @@ impl<'g> Fx<'g> {
     /// `h` with the open variables in `t`; 0 stays 0.
     fn open_after(&self, t: Ty, h: u64) -> u64 {
         let mut t = self.sh(t);
-        while mods(t) != 0 {
+        // `NONE` has all the bits of a pointer, too.
+        while t != NONE && mods(t) != 0 {
             t = self.deref_ty(t).1;
         }
         if h == 0 || t == NONE {
@@ -9944,6 +9945,7 @@ impl<'g> Fx<'g> {
             }
             return E::new(w, self.poison(w));
         }
+        self.gives(e, w);
         if mods(w) != 0 && mods(f) != 0 {
             if let Some(e) = self.coerce_refs(e, w, f) {
                 return e;
@@ -10096,6 +10098,17 @@ impl<'g> Fx<'g> {
             return self.coerce(e, v);
         }
         e
+    }
+    /// In a closure, where the value `e` goes is no type known yet: then a `&mut` is given away, as by `let y = x`, and
+    /// not lent on.
+    #[inline]
+    fn gives(&mut self, e: E, want: Ty) {
+        if self.incl && (want == NONE || self.is_var(want)) {
+            let t = self.sh(e.ty());
+            if mods(t) != 0 && self.der(t).0 == MUTREF {
+                self.note_value(e);
+            }
+        }
     }
     /// Some value of type `t` in unreachable code.
     fn poison(&mut self, t: Ty) -> V {
@@ -18143,6 +18156,7 @@ impl<'g> Fx<'g> {
                         Some(e) => e,
                         None => self.expr(et, ND),
                     };
+                    self.gives(e, et);
                     let e = self.coerce(e, et);
                     let e = self.given(e);
                     let e = self.rv(e);
@@ -18351,6 +18365,7 @@ impl<'g> Fx<'g> {
             self.elem1 = e0;
             let e = self.expr(if n < free { NONE } else { el }, if fwd { d } else { ND });
             self.elem1 = 0;
+            self.gives(e, el);
             if std::mem::take(&mut self.none) {
                 if !self.eat(k::COMMA) && self.p != end {
                     self.err("expected `,` or `]`");
@@ -18792,6 +18807,7 @@ impl<'g> Fx<'g> {
         if m.want == NONE && m.any && mods(m.ty) == 0 && m.ty >= t::NPRIM {
             self.widen(m, &mut e);
         }
+        self.gives(e, m.want);
         let w = if m.want != NONE {
             m.want
         } else if m.any {
@@ -21046,6 +21062,7 @@ impl<'g> Fx<'g> {
             s0 = self.due();
         }
         if tail {
+            self.gives(r, want);
             // The value of a block is not the place its tail names: copy unless the consumer is about to.
             let place = matches!(r.v(), L(..))
                 || matches!(r.v(), M(p, _) if rk(p) == OBJ || DR && self.due() > m && self.through(p));
