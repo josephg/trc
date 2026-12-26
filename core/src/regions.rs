@@ -394,11 +394,11 @@ impl Maker<'_, '_> {
         self.answered(&s);
         s
     }
-    /// Have all questions found an answer? One that has not hides an error, if there is one. With the feature `strict`
-    /// it is an error itself; that is to be the only way, as soon as the last real programs have their answers.
+    /// Have all questions found an answer? One that has not may hide an error of the program, so it is a bug of this
+    /// compiler, and `check_trail` stops with it.
     fn answered(&mut self, s: &Lives) {
         let unread = std::mem::take(&mut self.fx.tl.known.unread);
-        if !cfg!(feature = "strict") || s.lost.is_empty() && unread.is_empty() {
+        if s.lost.is_empty() && unread.is_empty() {
             return;
         }
         let Some(x) = s.lost.first() else {
