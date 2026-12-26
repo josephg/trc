@@ -641,8 +641,11 @@ impl Fx<'_> {
                     let ty = self.sh(e.ty());
                     let ty = if self.is_var(ty) { self.ref_shape(ty, m) } else { ty };
                     if mods(ty) == 0 || self.der(ty).0 != m {
-                        let m = format!("expected `{}`, found a reference pattern", self.tn(ty));
-                        self.mismatched(m);
+                        let (kind, name) = match m {
+                            REF => ("reference", "&_"),
+                            _ => ("mutable reference", "&mut _"),
+                        };
+                        self.unlike_pattern(q - 1 - (m == MUTREF) as u32, ty, kind, name).raise();
                     }
                     e = self.deref(e);
                     if self.tl_on {
@@ -685,8 +688,13 @@ impl Fx<'_> {
                     };
                     let Lt::Tuple(s0, n) = self.lk(e.ty()) else {
                         self.uncover_for(e.ty(), e.ty());
-                        let m = format!("expected `{}`, found a tuple", self.tn(e.ty()));
-                        self.mismatched(m)
+                        let parts = crate::spans::list(self.g, q, end);
+                        let count = parts.iter().filter(|part| self.g.tok(**part) != k::DOT2).count();
+                        let name = match count {
+                            1 => "(_,)".into(),
+                            _ => format!("({})", vec!["_"; count].join(", ")),
+                        };
+                        self.unlike_pattern(q - 1, e.ty(), "tuple", &name).raise()
                     };
                     let (p, o) = self.place(e);
                     let (mut i, mut rest) = (0, false);

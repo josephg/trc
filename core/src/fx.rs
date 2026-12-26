@@ -8654,23 +8654,45 @@ impl<'g> Fx<'g> {
                 self.no_object(a, b);
             }
             self.uncover_for(a, b);
-            let m = self.mismatch_label(a, b);
+            let types = self.unlike(0, a, b);
             self.miscounted(self.p - 1);
             let unit = self.sh(b) == t::UNIT;
             let mut at = self.place_of_branch(unit).unwrap_or_else(|| {
                 if self.p == self.tail && !unit {
-                    self.p
+                    crate::spans::innermost_tail(self.g, self.p)
                 } else if self.g.tok(self.p - 1) & 63 == k::RC && self.is_closure(b) {
                     crate::attr::start_of(self.g, crate::spans::closure_end(self.g, self.p))
                 } else {
                     crate::attr::expr_start(self.g, self.p, unit)
                 }
             });
+            // A pattern.
+            if self.g.tok(at) == kw(s::LET) && self.p > at + 1 {
+                at += 1;
+            }
             // `return;`
             if unit && self.g.tok(self.p - 1) == kw(s::RETURN) {
                 at = self.p - 1;
             }
-            CompileError::new(at, self.mismatch_at(at)).label(m).raise();
+            CompileError { tok: at, msg: self.mismatch_at(at).into(), ..types }.raise();
+        }
+    }
+    /// The right operand of `sign`, which ends at the cursor, must have the type of the left one.
+    #[inline]
+    fn must_as_left(&mut self, left: Ty, right: Ty, sign: u32) {
+        if !self.unify(left, right) {
+            self.unlike_left(left, right, sign);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn unlike_left(&mut self, left: Ty, right: Ty, sign: u32) {
+        let place = crate::spans::right_operand(self.g, self.p, sign);
+        if let Err(mut e) = guard(|| self.must(left, right)) {
+            if e.msg == "mismatched types" {
+                e.tok = place;
+            }
+            e.raise();
         }
     }
     /// What is said at `at` of a value of another type than wanted.
@@ -9996,7 +10018,7 @@ impl<'g> Fx<'g> {
                 let v = self.poison(l.ty());
                 return E::new(l.ty(), v);
             }
-            self.must(l.ty(), r.ty());
+            self.must_as_left(l.ty(), r.ty(), tk);
             if !((o == op::AND || o == op::OR || o == op::XOR) && self.sh(l.ty()) == t::BOOL)
                 && self.need_num(l.ty(), o <= op::SUB)
             {
@@ -11406,7 +11428,7 @@ impl<'g> Fx<'g> {
                         l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r);
                         continue;
                     }
-                    self.must(l.ty(), r.ty());
+                    self.must_as_left(l.ty(), r.ty(), t);
                     let ty = self.sh(l.ty());
                     if is_odd(ty) {
                         self.hzv(l.v(), t0);
@@ -17315,7 +17337,7 @@ impl<'g> Fx<'g> {
         self.want(k::RP, "`)`");
         if !self.unify(ty, e.ty()) {
             self.uncover_for(ty, e.ty());
-            mismatched(start, self.mismatch_label(ty, e.ty()));
+            self.unlike(start, ty, e.ty()).raise();
         }
         e.typed(ty)
     }

@@ -1061,7 +1061,7 @@ impl Fx<'_> {
             self.unify(x, y)
         };
         if !fits {
-            mismatched(tk, self.mismatch_label(x, y));
+            self.unlike(tk, x, y).raise();
         }
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
@@ -1079,7 +1079,7 @@ impl Fx<'_> {
             self.rems.1 = true;
         }
         if !cmp && !self.unify(x, l[2]) {
-            mismatched(tk, self.mismatch_label(l[2], x));
+            self.unlike(tk, l[2], x).raise();
         }
         true
     }

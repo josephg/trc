@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Renews core/src/marks.txt: what rustc marks below an error with this first line, and what it writes beside that.
+"""Renews core/src/marks.txt: what rustc marks below an error with this first line, and what it writes beside that. And
+core/src/notes.txt: the notes without a place that it always says below.
 
     tools/marks.py                 takes the labels anew from what rustc's tests (tools/rusttests.py) say in their
                                    .stderr; what is marked stays as it is in the file, `token` for new lines
@@ -21,6 +22,7 @@ import upstream
 from messages import pattern
 
 FILE = os.path.join(upstream.ROOT, "core/src/marks.txt")
+NOTES = os.path.join(upstream.ROOT, "core/src/notes.txt")
 HEAD = re.compile(r"(?:error|warning)(?:\[E\d+\])?: ([^\n]+)")
 NAME = re.compile(r"`([^`]*)`")
 MARGIN = "   |"
@@ -114,6 +116,58 @@ def usual(labels):
     return label if 2 * count > sum(labels.values()) else ""
 
 
+# A note or help without a place, with its further lines.
+NOTE = re.compile(r"^ += ((?:note|help|warning): [^\n]*(?:\n {6,}[^\n]*)*)", re.M)
+# These depend on how the compiler was called, or on where something is.
+OF_THE_CALL = re.compile(r"on by default|implied by|on the command line|to override|\$DIR|\$SRC|in this macro invocation|"
+                         r"originates in|full type name|consider using `--verbose`")
+
+
+def notes_of_lines(tests):
+    """{pattern: (how many errors, Counter of their notes, where these stand among the others)}"""
+    notes = collections.defaultdict(lambda: [0, collections.Counter(), {}])
+    for path in glob.glob(tests + "/tests/ui/**/*.stderr", recursive=True):
+        with open(path, errors="replace") as f:
+            text = messages.told_once(f.read())
+        for diagnostic in messages.DIAGNOSTIC.split(text):
+            head = HEAD.match(diagnostic)
+            if not head or "|" in head[1]:
+                continue
+            entry = notes[pattern(head[1])]
+            entry[0] += 1
+            for place, note in enumerate(NOTE.findall(diagnostic.rstrip())):
+                note = with_numbers(without_margin(note), head[1])
+                entry[1][note] += 1
+                entry[2].setdefault(note, place)
+    return notes
+
+
+def without_margin(note):
+    """A note over several lines, which stand below each other."""
+    first, *others = note.split("\n")
+    margin = len("   = ") + first.index(" ") + 1
+    return "\\n".join([first] + [line[margin:] for line in others])
+
+
+def always_said(errors, counts, places):
+    """The notes of a first line that nearly all errors with it have, in their order."""
+
+    def is_general(note, count):
+        has_others = "`" in note and "`{" not in note
+        of_program = has_others and (count < FEW or OF_PROGRAMS.search(note) or re.search(r"`[A-Z]\w?`", note))
+        return not OF_THE_CALL.search(note) and not of_program
+
+    said = [note for note, n in counts.items() if n >= 2 and 4 * n >= 3 * errors and is_general(note, n)]
+    return sorted(said, key=places.get)
+
+
+def write_notes(tests):
+    rows = [f"{line}|{note}\n" for line, entry in sorted(notes_of_lines(tests).items()) for note in always_said(*entry)]
+    with open(NOTES, "w") as f:
+        f.writelines(rows)
+    print(f"{len(rows)} lines in {NOTES}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--several", action="store_true")
@@ -127,6 +181,7 @@ def main():
             if len(count) > 1:
                 print(line, dict(count.most_common(5)))
         return
+    write_notes(upstream.tests_of_rustc())
     with open(FILE) as f:
         rows = [line.rstrip("\n").split("|") for line in f]
     extents = {line: extent for extent, line, _ in rows}

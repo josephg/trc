@@ -242,7 +242,7 @@ impl G {
         })
     }
     /// Path of an item of module `m` with a token at `tok`.
-    fn item_path(&self, m: u32, tok: u32, name: u32) -> String {
+    pub fn item_path(&self, m: u32, tok: u32, name: u32) -> String {
         let (r, n) = (self.real(m), self.name(name));
         let mut p = self.path_of(r);
         if m != r {

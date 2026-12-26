@@ -1,6 +1,6 @@
 //! Tells errors and warnings, and what is wrong with `main`.
 use crate::excerpt::{self, Mark, Part, Section};
-use crate::fail::Labelled;
+use crate::fail::{Labelled, Remark};
 use crate::marks::{self, Extent};
 use crate::{attr, drive::Stop, fx::Fx, glob::*, labels, lex, mac, opts};
 use std::sync::atomic::Ordering::*;
@@ -502,19 +502,43 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let mut derived = labels::derived(g, msg, tok);
     let given = e.more.as_ref().map(|more| more.label.clone()).filter(|label| !label.is_empty());
     let label = derived.label.take().or(given).unwrap_or(usual);
-    let extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
+    let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
+    let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
+    let (mut beside, mut remarks) = (beside.to_vec(), remarks.to_vec());
+    let start = if e.spot == 0 { tok } else { e.spot };
+    if let Some(wanted) = e.more.as_ref().and_then(|more| more.wanted.as_ref()) {
+        let reasons = crate::around::reasons(g, start, wanted, &label);
+        beside.extend(reasons.beside);
+        remarks.extend(reasons.remarks);
+        extent = reasons.extent.unwrap_or(extent);
+    }
+    let of_size = msg
+        .starts_with("the size for values of type `")
+        .then(|| g.lang[La::TSIZED as usize]);
+    let unmet = e.more.as_ref().and_then(|more| more.unmet.as_ref());
+    let implementers = unmet.and_then(|unmet| guard(|| crate::implementers::remark(g, unmet)).ok().flatten());
+    if let Some(tr) = unmet.map(|unmet| unmet.asked).or(of_size) {
+        let reasons = crate::requires::reasons(g, start, tr);
+        beside.extend(reasons.beside);
+        let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
+        remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks));
+    }
     let place = match e.at {
         Some((file, start)) if e.spot == 0 => Stretch { file, start, end: start + 1 },
-        _ => match Stretch::of(g, if e.spot == 0 { tok } else { e.spot }, extent, msg) {
+        _ => match Stretch::of(g, start, extent, msg) {
             Some(place) => place,
             None => return vec![],
         },
     };
-    let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
-    let first = Marked { place, primary: true, label };
-    let error = Part { sections: sections(g, vec![first], beside, false), ..Part::default() };
+    // Why a lint is on comes last.
+    let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
+    let is_new = |note: &Remark| remarks.iter().all(|remark| remark.text != note.text);
+    let notes: Vec<Remark> = marks::notes(msg).into_iter().filter(is_new).collect();
+    remarks.splice(at..at, notes);
+    let first = Marked { place, primary: true, label, unmarked: false };
+    let error = Part { sections: sections(g, vec![first], &beside, false), ..Part::default() };
     let own = derived.remark.into_iter();
-    let remarks = own.chain(remarks.iter().cloned()).map(|remark| Part {
+    let remarks = own.chain(remarks).map(|remark| Part {
         level: remark.level,
         text: remark.text,
         once: remark.once,
@@ -528,13 +552,19 @@ struct Marked {
     place: Stretch,
     primary: bool,
     label: String,
+    unmarked: bool,
 }
 
 /// The lines with `marked` and `others`, those of each file together. `first`: is the first of the others where it is?
 fn sections(g: &G, mut marked: Vec<Marked>, others: &[Labelled], first: bool) -> Vec<Section> {
     for (i, other) in others.iter().enumerate() {
         if let Some(place) = Stretch::of(g, other.tok, other.extent, "") {
-            marked.push(Marked { place, primary: first && i == 0, label: other.label.clone() });
+            marked.push(Marked {
+                place,
+                primary: first && i == 0,
+                label: other.label.clone(),
+                unmarked: other.extent == Extent::Line,
+            });
         }
     }
     let mut out = vec![];
@@ -564,6 +594,7 @@ fn section(g: &G, marked: Vec<Marked>) -> Section {
         end: x.place.end.clamp(from, to) - from,
         primary: x.primary,
         label: x.label,
+        unmarked: x.unmarked,
     };
     Section {
         path: file.path.into(),

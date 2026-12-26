@@ -108,7 +108,7 @@ pub fn panic_text(g: &G, q: u32) -> Option<String> {
 }
 
 /// The value that the pattern around the name at `q` is for; of a parameter the pattern itself. None outside of one.
-fn matched_value(g: &G, q: u32) -> Option<u32> {
+pub fn matched_value(g: &G, q: u32) -> Option<u32> {
     // The end of the pattern: `=`, `=>`, `|` or `:`, or that of the parameter.
     let (mut p, mut bar) = (q + 1, None);
     if g.tok(q) == k::STAR {
@@ -315,6 +315,35 @@ pub fn operand_start(g: &G, end: u32) -> u32 {
         }
         q = before;
     }
+}
+
+/// Where the right operand of an operator like `sign` begins that ends before `end`.
+#[cold]
+pub fn right_operand(g: &G, end: u32, sign: u32) -> u32 {
+    let level = crate::fx::prec(sign & 63);
+    let mut start = operand_start(g, end);
+    loop {
+        let before = g.tok(start - 1);
+        let binds_more = before & 63 == before && crate::fx::prec(before) > level;
+        if !binds_more || !ends_operand(g.tok(start - 2)) {
+            return start;
+        }
+        start = operand_start(g, start - 1);
+    }
+}
+
+/// The value that the block at `q` ends with, and so on within that. `q` if there is no block, or it has no value.
+#[cold]
+pub fn innermost_tail(g: &G, q: u32) -> u32 {
+    let open = q + (g.tok(q) == kw(s::UNSAFE)) as u32;
+    if g.tok(open) & 63 != k::LC {
+        return q;
+    }
+    let close = open + (g.tok(open) >> 6);
+    if matches!(g.tok(close - 1) & 63, k::SEMI | k::LC) {
+        return q;
+    }
+    innermost_tail(g, crate::attr::expr_start(g, close, false))
 }
 
 /// The start of the binary operation, or the index, that has token `q` in its right operand or right behind that.

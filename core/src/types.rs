@@ -723,7 +723,10 @@ impl G {
                     }
                 )
             }
-            Tk::FnDef(f, _) => format!("fn item {{{}}}", self.name(self.fns[f as usize].name)),
+            Tk::FnDef(f, args) => {
+                let args: Vec<String> = self.tuple_of(args).iter().map(|x| self.tyname(*x)).collect();
+                self.name_of_fn(f, &args)
+            }
             Tk::Closure(c, _) => match self.clos[c as usize].kind {
                 CORO => "{async block}",
                 GENR => "{gen block}",

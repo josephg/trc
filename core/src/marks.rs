@@ -1,6 +1,6 @@
 //! How far the mark below a line goes, and what stands beside it. rustc mostly says the same beside errors of the same
 //! text, and marks the same: a name, an expression, the head of an item. So the text decides, as with the codes.
-use crate::excerpt::Mark;
+use crate::fail::Remark;
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use crate::spans;
@@ -46,8 +46,14 @@ pub enum Extent {
     Import,
     /// `move |a|`
     Closure,
+    /// `a: T` in the head of a fn.
+    Parameter,
+    /// What a `match`, `if let` or `for` looks at, up to its `{`.
+    Scrutinee,
+    /// Nothing: the line is shown, as what is marked belongs to it.
+    Line,
 }
-pub const EXTENTS: [(&str, Extent); 20] = [
+pub const EXTENTS: [(&str, Extent); 23] = [
     ("token", Extent::Token),
     ("path", Extent::Path),
     ("named", Extent::Named),
@@ -68,6 +74,9 @@ pub const EXTENTS: [(&str, Extent); 20] = [
     ("definition", Extent::Definition),
     ("import", Extent::Import),
     ("closure", Extent::Closure),
+    ("parameter", Extent::Parameter),
+    ("scrutinee", Extent::Scrutinee),
+    ("line", Extent::Line),
 ];
 
 /// Offsets in the whole text: from where to where is marked what begins with the token at `q`?
@@ -148,7 +157,26 @@ fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
             }
             p + 1
         }
-        Extent::Meta => q + 1,
+        Extent::Parameter => {
+            let mut p = q;
+            while !matches!(g.tok(p) & 63, k::COMMA | k::RP) {
+                p = if g.tok(p) == k::LT {
+                    g.skip_angles(p)
+                } else {
+                    g.behind_tree(p)
+                };
+            }
+            p
+        }
+        Extent::Scrutinee => {
+            let mut p = g.behind_tree(q);
+            let ends = |t: u32| matches!(t & 63, k::LC | k::SEMI | k::ANDAND | k::EOF | k::GAP) || t == kw(s::ELSE);
+            while !ends(g.tok(p)) {
+                p = g.behind_tree(p);
+            }
+            p
+        }
+        Extent::Meta | Extent::Line => q + 1,
     }
 }
 
@@ -213,8 +241,17 @@ fn behind_definition(g: &G, q: u32) -> u32 {
     if is(&[s::STRUCT, s::ENUM, s::UNION, s::TRAIT, s::MOD, s::MACRO]) {
         return behind_name(g, p);
     }
-    let end = behind_head(g, p);
-    (p..end).find(|p| g.tok(*p) == k::EQ).unwrap_or(end)
+    if is(&[s::CONST, s::STATIC, s::TYPE]) && g.tok(p + 1) != kw(s::FN) {
+        while !matches!(g.tok(p) & 63, k::EQ | k::LC | k::SEMI | k::EOF | k::GAP) {
+            p = if g.tok(p) == k::LT {
+                g.skip_angles(p)
+            } else {
+                g.behind_tree(p)
+            };
+        }
+        return p;
+    }
+    behind_head(g, p)
 }
 
 fn behind_head(g: &G, mut q: u32) -> u32 {
@@ -238,11 +275,55 @@ fn behind_name(g: &G, mut q: u32) -> u32 {
 /// Behind it stands what the program says.
 const PANICKED: &str = "evaluation panicked: ";
 
+/// A line for each note or help without a place that rustc always says below a first line: that, and `note: text`, in
+/// their order. Made by `tools/marks.py`.
+const NOTES: &str = include_str!("notes.txt");
+/// When Rust 1.101.0 was made: rustc says that where it asks for a newer one.
+const RELEASED: &str = "2026-12-22";
+
+/// What is always said below an error or warning with this first line.
+#[cold]
+pub fn notes(msg: &str) -> Vec<Remark> {
+    let first = line_in_tables(msg);
+    let begin = crate::codes::pattern(first) + "|";
+    let remark = |line: &str| {
+        let (level, text) = line.split_once(": ").unwrap();
+        let level = ["note", "help", "warning"].into_iter().find(|x| *x == level).unwrap();
+        // Only a compiler that has unstable features proposes them.
+        let of_nightly = text.starts_with("add `#![feature(") || text.contains("YYYY-MM-DD");
+        let text = with_names(text, first).replace("\\n", "\n").replace("YYYY-MM-DD", RELEASED);
+        let is_said = !of_nightly || crate::UNSTABLE.load(std::sync::atomic::Ordering::Relaxed);
+        is_said.then(|| Remark { level, text, ..Remark::default() })
+    };
+    NOTES
+        .lines()
+        .filter_map(|line| remark(line.strip_prefix(&begin[..])?))
+        .collect()
+}
+
+/// The first line of a message as the tables have it.
+fn line_in_tables(msg: &str) -> &str {
+    let first = msg.lines().next().unwrap_or("");
+    if first.starts_with(PANICKED) {
+        PANICKED
+    } else {
+        first
+    }
+}
+
+/// `text` with the names that `line` has between backquotes in the places of `{0}`, `{1}`..
+fn with_names(text: &str, line: &str) -> String {
+    let mut text = text.to_string();
+    for (i, name) in line.split('`').skip(1).step_by(2).enumerate() {
+        text = text.replace(&format!("{{{i}}}"), name);
+    }
+    text
+}
+
 /// What is marked, and what stands beside it, for an error or warning with this first line.
 #[cold]
 pub fn of(msg: &str) -> Option<(Extent, String)> {
-    let first = msg.lines().next().unwrap_or("");
-    let first = if first.starts_with(PANICKED) { PANICKED } else { first };
+    let first = line_in_tables(msg);
     let wanted = crate::codes::pattern(first);
     let (extent, label) = TABLE.lines().find_map(|line| {
         let (extent, rest) = line.split_once('|')?;
@@ -250,9 +331,5 @@ pub fn of(msg: &str) -> Option<(Extent, String)> {
         Some((extent, label))
     })?;
     let extent = EXTENTS.iter().find(|x| x.0 == extent).map_or(Extent::Token, |x| x.1);
-    let mut label = label.to_string();
-    for (i, name) in first.split('`').skip(1).step_by(2).enumerate() {
-        label = label.replace(&format!("{{{i}}}"), name);
-    }
-    Some((extent, label))
+    Some((extent, with_names(label, first)))
 }
