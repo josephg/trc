@@ -118,9 +118,6 @@ pub struct Lives {
     /// where.
     pub(super) placed: Vec<general::Placed>,
     pub(super) narrow: Vec<(u32, u32)>,
-    /// Those of them that a type names beside one from outside, which may be known to outlive them: rustc asks that one
-    /// for more then.
-    near: Vec<u32>,
     /// What the types that a closure is asked to take and to give say of its lifetimes that stand for any: which
     /// outlives which.
     given: Vec<(u32, u32)>,
@@ -235,6 +232,34 @@ impl Lives {
             i += 1;
         }
         l
+    }
+    /// A lifetime that a closure (`c`, or any if that is `NONE`) takes any of and that `a`, which reaches `by`, has to
+    /// outlive, though it cannot. In a `|s: &'s Scope<'s, 'e>|` all that outlives `'e` outlives `'s`: there it is asked
+    /// to outlive `'e`, so all that this has to outlive. `may`: does `a` outlive that one of the signature?
+    fn any_not_given(&self, by: &[u32], a: u32, c: u32, n: u32, may: impl Fn(u32) -> bool) -> Option<u32> {
+        let mut l = self
+            .any
+            .iter()
+            .filter(|x| (c == NONE || x.1 == c) && by[x.0 as usize] != NONE)
+            .peekable();
+        l.peek()?;
+        let mut outer: Vec<u32> = self
+            .given
+            .iter()
+            .map(|x| x.0)
+            .filter(|y| self.any_in[*y as usize] == NONE)
+            .collect();
+        outer.sort();
+        outer.dedup();
+        outer.retain(|y| {
+            let asked = self.reached([*y].into_iter());
+            *y == a || by[*y as usize] != NONE || (0..n).all(|z| !asked[z as usize] || may(z))
+        });
+        let known: Vec<u32> = outer.iter().flat_map(|y| self.given_to(*y).split_off(1)).collect();
+        if known.contains(&STATIC) {
+            return None;
+        }
+        l.find(|x| !known.contains(&x.0)).map(|x| x.0)
     }
     /// The edges on the shortest way from `a` to each one that it has to outlive, as the last edge of the way.
     fn reach(&self, a: u32) -> Vec<u32> {
@@ -2818,11 +2843,11 @@ impl Maker<'_, '_> {
     /// it lives.
     fn not_told(&mut self, ty: Ty, l: &[u32], lifes: &mut Vec<u32>, types: &mut Vec<Ty>) {
         if let (0, Tk::Proj(it, _)) = (mods(ty), self.g.tys[(ty & BASE) as usize]) {
-            if self.g.is_hidden(it) && self.fx.opaque_for_ever(it) {
-                return;
-            }
             if self.g.is_hidden(it) && self.fx.opaque_lives(it) {
                 return lifes.extend(l.first());
+            }
+            if self.g.is_hidden(it) && self.fx.opaque_for_ever(it) {
+                return;
             }
         }
         let o = self.g.opened(ty);
@@ -3906,11 +3931,7 @@ impl Maker<'_, '_> {
                     }
                 }
             }
-            let outside = a.l.iter().any(|x| *x < BOUND);
             let a = self.for_any(s, a, c.own, &mut any);
-            if outside {
-                s.near.extend(a.l.iter().filter(|x| any.values().any(|y| y == *x)));
-            }
             self.relate(s, &a, &b, CO, tk, Why::Boring);
             self.given_by(s, &a);
         }
@@ -4455,9 +4476,6 @@ impl Maker<'_, '_> {
             for r in own.values() {
                 s.make_any(*r, e.node);
             }
-            if l.iter().any(|x| *x != STATIC && *x < sig.n) {
-                s.near.extend(own.values());
-            }
             a.l = l;
             self.given_by(s, &a);
             s.of[n as usize] = Some(Some(a));
@@ -4653,10 +4671,10 @@ impl Maker<'_, '_> {
                 break;
             }
             let by = s.reach(a);
-            let Some((b, _)) = s.any.iter().find(|x| by[x.0 as usize] != NONE && !s.near.contains(&x.0)) else {
+            let Some(b) = s.any_not_given(&by, a, NONE, sig.n, |z| z == a || known[a as usize][z as usize]) else {
                 continue;
             };
-            l.push((s.blame(&by, a, *b).tk, "lifetime may not live long enough".into()));
+            l.push((s.blame(&by, a, b).tk, "lifetime may not live long enough".into()));
         }
         // `|a| &x` for a `Fn(&u8) -> &u8`: what is borrowed would have to outlive any lifetime of an argument.
         let mut lent: Vec<(u32, u32, u32, u32)> = if s.any.is_empty() {
@@ -4670,10 +4688,7 @@ impl Maker<'_, '_> {
         lent.sort();
         for (tk, n, r, c) in lent {
             let by = s.reach(r);
-            if s.any
-                .iter()
-                .any(|x| x.1 == c && by[x.0 as usize] != NONE && !s.near.contains(&x.0))
-            {
+            if s.any_not_given(&by, r, c, sig.n, |_| false).is_some() {
                 l.push((tk, format!("`{}` does not live long enough", self.name_of(n))));
             }
         }
