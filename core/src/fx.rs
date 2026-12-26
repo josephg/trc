@@ -14591,6 +14591,7 @@ impl<'g> Fx<'g> {
         }
         if self.lnt.as_ref().is_some_and(|l| l.open) {
             self.g.lint.note(
+                self.g,
                 tk,
                 crate::lint::l::unsafe_op_in_unsafe_fn,
                 format!("{what} is unsafe and requires unsafe block"),

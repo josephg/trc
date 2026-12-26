@@ -245,7 +245,7 @@ impl G {
         // The same attribute is met several times.
         if self.cfg.seen.told.lock().unwrap().insert(q) {
             self.lint
-                .note(q, l::unexpected_cfgs, format!("unexpected `cfg` condition {what}"));
+                .note(self, q, l::unexpected_cfgs, format!("unexpected `cfg` condition {what}"));
         }
     }
 }

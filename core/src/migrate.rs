@@ -154,6 +154,7 @@ impl Fx<'_> {
             _ => "drop order and which traits the closure implements",
         };
         self.g.lint.note(
+            self.g,
             tk,
             crate::lint::l::rust_2021_incompatible_closure_captures,
             format!("changes to closure capture in Rust 2021 will affect {what}"),
@@ -173,6 +174,7 @@ impl Fx<'_> {
         });
         if matters {
             g.lint.note(
+                g,
                 q,
                 crate::lint::l::if_let_rescope,
                 "`if let` assigns a shorter lifetime since Edition 2024".into(),
