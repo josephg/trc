@@ -52,7 +52,7 @@ impl Fx<'_> {
                 astuple: false, gone: 0, elem1: 0, none: false, listed: 0, gat: 0, kpath: (0, 0), inner: false,
                 uns: false, anylf: false, smut: 0, ltat: 0, uasg: 0, fmt: 0, fmtm: 0, rawp: NONE, tagc: NOTAG,
                 bind_base: 0, arm: false, rewide: false, neg: NONE, incl: false, vbase: 0, pfi: 0, cmut: false,
-                cold: NONE, trying: false, argof: 0, impls: 0, argat: 0, eqp: NONE, half: false, pty: NONE,
+                cold: NONE, trying: false, noting: 0, argof: 0, impls: 0, argat: 0, eqp: NONE, half: false, pty: NONE,
                 gret: NOREF, binat: 0, cur: u32::MAX, polls: false, inbody: false, holes: false, trown: NONE,
                 kb: (0, 0), pl: 0, granting: false, supq: 0, scand: 0, dfl: (0, 0), coh: false, bad: 0, projd: 0,
                 projt: 0, derefs: (0, 0), waits: 0, hiding: false, hides: false, alw: 0, opqs: false, bhd: 0,
@@ -64,7 +64,7 @@ impl Fx<'_> {
                 cheads kept ltl vars undo loopstack cx args hints opens asms again choice ends lents named reps anys
                 numeq raws good lent negs ptr_casts narrow dyns lits late pn chk unal pclos iconsts early roots cpin
                 marks later trans simds divs psc apb targs binops casts env cparq goals proofs hid hidt unlike defs
-                aldyn held seenp unasked saids binds tried pending tq wrong_move
+                aldyn held seenp unasked saids binds tried noted pending tq wrong_move
                 others
             }
             other {

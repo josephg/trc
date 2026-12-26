@@ -190,7 +190,7 @@ enum Cls {
     Fat,
     Agg,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 /// `Ptr`: what is below more pointers than fit into a `Ty`.
 enum Lt {
     IntVar,
@@ -207,6 +207,13 @@ enum Lt {
     /// An opaque type: item, arguments.
     Opq(u32, Ty),
     Dyn(u32, Ty, Ty),
+}
+/// Where `Fx::note_links` began.
+struct LinkNote {
+    noted: usize,
+    types: usize,
+    /// All local types, only with DERUST_STRICT.
+    copy: Vec<Lt>,
 }
 /// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell. References into it
 /// are never kept.
@@ -656,6 +663,10 @@ pub struct Fx<'g> {
     divs: Vec<Ty>,
     /// What is unified now is undone again, see `tried`.
     trying: bool,
+    /// Variables that got a type while `noting` was not 0, with what they were.
+    noted: Vec<(u32, Lt)>,
+    /// So many callers want to know which variables get a type, or to undo it.
+    noting: u32,
     cinit: V,
     /// Generic parameters in scope: name -> parameter type.
     /// Generic parameters in scope: name, what it stands for, and the type of a constant, else 0.
@@ -1206,6 +1217,8 @@ impl<'g> Fx<'g> {
             simds: vec![],
             divs: vec![],
             trying: false,
+            noted: vec![],
+            noting: 0,
             cinit: Unit,
             psc: vec![],
             half: false,
@@ -2027,14 +2040,14 @@ impl<'g> Fx<'g> {
             self.relink(a, b, va);
         }
         if va == 2 || (va == 1 && (vb == 1 || is_int(b))) || (va == 3 && (vb == 3 || is_float(b))) {
-            self.lt[(a & (LOCAL - 1)) as usize] = Lt::Link(b);
+            self.link(a, b);
             return true;
         }
         if (is_odd(a) || !self.narrow.is_empty()) && vb != 0 {
             self.relink(b, a, vb);
         }
         if vb == 2 || (vb == 1 && is_int(a)) || (vb == 3 && is_float(a)) {
-            self.lt[(b & (LOCAL - 1)) as usize] = Lt::Link(a);
+            self.link(b, a);
             return true;
         }
         if va | vb != 0 || mods(a) != 0 || mods(b) != 0 {
@@ -4443,6 +4456,48 @@ impl<'g> Fx<'g> {
         o.extend([NONE - 3, d, n]);
         (0..n).all(|i| self.spell(self.telem(t, s, i), o, top))
     }
+    /// Variable `v` is a `to`.
+    #[inline]
+    pub(super) fn link(&mut self, v: Ty, to: Ty) {
+        let i = v & (LOCAL - 1);
+        if self.noting != 0 {
+            self.noted.push((i, self.lt[i as usize]));
+        }
+        self.lt[i as usize] = Lt::Link(to);
+    }
+    /// Begins to note which variables get a type, for `undo_links` or `end_note`.
+    fn note_links(&mut self) -> LinkNote {
+        self.noting += 1;
+        LinkNote {
+            noted: self.noted.len(),
+            types: self.lt.len(),
+            copy: if self.g.watched { self.lt.to_vec() } else { vec![] },
+        }
+    }
+    /// Did a variable get a type that was there before `note`?
+    fn end_note(&mut self, note: &LinkNote) -> bool {
+        let any = self.noted[note.noted..].iter().any(|x| (x.0 as usize) < note.types);
+        self.noting -= 1;
+        // Who began to note before this one may still want to undo it.
+        if self.noting == 0 {
+            self.noted.clear();
+        }
+        any
+    }
+    /// The local types are what they were at `note`. Copying them all would cost far more than a trial does: a long fn
+    /// has a hundred thousand of them, and a bound may be tried with hundreds of impls.
+    fn undo_links(&mut self, note: &LinkNote) {
+        self.cut_lt(note.types);
+        while self.noted.len() > note.noted {
+            let (i, old) = self.noted.pop().unwrap();
+            if let Some(x) = self.lt.get_mut(i as usize) {
+                *x = old;
+            }
+        }
+        self.noting -= 1;
+        // Something that writes to `lt` without `link` would show here.
+        assert!(note.copy.is_empty() || *self.lt == note.copy, "a trial left something in the local types");
+    }
     /// Forgets all local types from `n` on, and what is known by them.
     #[inline]
     fn cut_lt(&mut self, n: usize) {
@@ -4969,13 +5024,11 @@ impl<'g> Fx<'g> {
     /// `im` is the only impl that `args` may mean: takes its types. Is more known now?
     #[cold]
     fn told_by_only(&mut self, im: &TImpl, args: Ty) -> bool {
-        let old = self.lt.to_vec();
+        let note = self.note_links();
         let gv = self.ltl.len() as u32;
         self.told_by(im, args);
         self.items_told(im, args, gv);
-        old.iter()
-            .zip(self.lt.iter())
-            .any(|(x, y)| !matches!(x, Lt::Link(_)) && matches!(y, Lt::Link(_)))
+        self.end_note(&note)
     }
     /// The bounds that wait for an associated type of `args`, for which only `im` is left, with its parameters from
     /// `gv` on: they get what `im` says.
