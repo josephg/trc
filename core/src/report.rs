@@ -496,7 +496,11 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         msg: msg.to_string(),
         place: format!("\n --> {}:{}:{}", path, line, column),
         parts: parts(g, &e, tok, msg),
-        call: if e.at.is_some() && e.spot != tok { tok } else { 0 },
+        call: if e.at.is_some() && e.spot != tok {
+            crate::invocation::call_around(g, tok)
+        } else {
+            0
+        },
         next: e.more.iter().flat_map(|more| &more.next).map(|next| told_as(g, next)).collect(),
     }
 }
@@ -535,7 +539,8 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     // Where the macro was called and where it is defined, if the place is in a definition.
     let mut calls = vec![];
     if e.at.is_some() && e.spot != 0 && e.spot != e.tok && tok != 0 {
-        calls = guard(|| crate::invocation::beside(g, e.spot, tok)).unwrap_or_default();
+        let around = guard(|| crate::invocation::beside(g, e.spot, crate::invocation::call_around(g, tok)));
+        calls = around.unwrap_or_default();
     }
     let of_size = msg
         .starts_with("the size for values of type `")

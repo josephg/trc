@@ -32,6 +32,23 @@ pub fn beside(g: &G, at: u32, call: u32) -> Vec<Labelled> {
     ]
 }
 
+/// The call of a macro that `tok` begins, or else the innermost one that has it in its arguments; `tok` if there is
+/// none.
+pub fn call_around(g: &G, tok: u32) -> u32 {
+    let mut open = tok;
+    while name_of_call(g, tok).is_none() {
+        open = opener(g, open);
+        if matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+            return tok;
+        }
+        let is_name = |q: u32| matches!(g.tok(q) & 63, k::IDENT | k::MACID | k::KW);
+        if g.tok(open - 1) == k::BANG && is_name(open - 2) {
+            return open - 2;
+        }
+    }
+    tok
+}
+
 /// The name before the `!` of the call at `call`.
 fn name_of_call(g: &G, call: u32) -> Option<String> {
     let mut q = call;

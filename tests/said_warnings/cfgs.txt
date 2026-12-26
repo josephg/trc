@@ -162,6 +162,8 @@ warning: unexpected `cfg` condition name: `no`
    |
 26 | macro_rules! twice { () => { #[cfg(no)] pub fn n() {} #[cfg(not(no))] pub fn n() {} }; }
    |                                    ^^
+27 | twice! {}
+   | --------- in this macro invocation
    |
    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 
@@ -170,6 +172,8 @@ warning: unexpected `cfg` condition name: `no`
    |
 26 | macro_rules! twice { () => { #[cfg(no)] pub fn n() {} #[cfg(not(no))] pub fn n() {} }; }
    |                                                                 ^^
+27 | twice! {}
+   | --------- in this macro invocation
    |
    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg.html> for more information about checking conditional configuration
 

@@ -54,6 +54,8 @@ pub enum Extent {
     Call,
     /// Nothing: the line is shown, as what is marked belongs to it.
     Line,
+    /// Up to this token, and not the token itself.
+    UpTo(u32),
 }
 pub const EXTENTS: [(&str, Extent); 23] = [
     ("token", Extent::Token),
@@ -138,6 +140,7 @@ fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         Extent::Token | Extent::Behind => q + 1,
         Extent::Path => g.skip_path(q),
         Extent::Named => behind_named(g, q, msg),
+        Extent::UpTo(end) => end,
         Extent::Operand => g.skip_operand(q),
         Extent::Expr => g.skip_expr(q),
         Extent::Type => g.skip_ty(q),

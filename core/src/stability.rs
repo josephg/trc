@@ -77,7 +77,7 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
 fn mark(g: &G, x: Def) -> Option<(u32, u32)> {
     if dk(x) == d::MOD && di(x) as u32 >= g.old.modules {
         if let Some(c) = g.crates.iter().find(|c| c.root == di(x) as u32) {
-            return mark_inside(g, c.tok);
+            return inner_attr(g, c.tok, "unstable");
         }
     }
     let q = def_at(g, x)?;
@@ -90,17 +90,21 @@ fn mark(g: &G, x: Def) -> Option<(u32, u32)> {
             return mark(g, mkdef(d::TRAIT, t));
         }
     }
+    inner_attr(g, file_begin(g, q)?, "unstable")
+}
+/// The first token of the file that has the one at `q`.
+pub fn file_begin(g: &G, q: u32) -> Option<u32> {
     let mut c = g.cut(q)?;
     while c.s > c.file.s {
         c = g.cut(c.base - 1).filter(|b| b.base < c.base && std::ptr::eq(b.file, c.file))?;
     }
-    mark_inside(g, c.base)
+    Some(c.base)
 }
-/// `#![unstable(..)]` of the file that begins at `q`.
-fn mark_inside(g: &G, mut q: u32) -> Option<(u32, u32)> {
+/// `#![name(..)]` of the file that begins at `q`.
+pub fn inner_attr(g: &G, mut q: u32, name: &str) -> Option<(u32, u32)> {
     while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
         let end = q + 2 + (g.tok(q + 2) >> 6);
-        if g.tok(q + 3) & 63 == k::IDENT && g.name(g.tok(q + 3) >> 6) == "unstable" {
+        if g.tok(q + 3) & 63 == k::IDENT && g.name(g.tok(q + 3) >> 6) == name {
             return Some((q + 3, end));
         }
         q = end + 1;
