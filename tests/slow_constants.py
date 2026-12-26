@@ -60,7 +60,7 @@ def calls_in_an_expansion(folder, compiler):
     item = "macro_rules! item { ($i:item) => { $i } }\n"
     made = seconds(folder, compiler, "made", f"{item}macro_rules! items {{ ($($t:tt)*) => {{ $($t)* }} }}\nitems! {{ {items} }}\nfn main() {{}}")
     plain = seconds(folder, compiler, "plain", f"{item}{items}\nfn main() {{}}")
-    return compare("6000 calls of a macro in an expansion, and outside", made, plain, 5)
+    return compare("20000 calls of a macro in an expansion, and outside", made, plain, 5)
 
 
 def file_in_an_expansion(folder, compiler):
@@ -126,10 +126,32 @@ def calls_of_c(folder, compiler):
     return compare("20000 calls of fns of one `extern` block, and of one each", seconds(folder, compiler, "one", one), seconds(folder, compiler, "many", many), 2)
 
 
+def borrows_in_a_let(folder, compiler):
+    """For each `&` in the initialiser of a `let` all of that was read from its start; and for one that a macro makes all that lies between the text of files and that of macros, 130 million empty places."""
+    head = "fn f(x: &[&u32]) -> usize { x.len() }\n"
+    long = head + "fn main() { let a = [" + "&7, " * 20000 + "]; f(&a); }"
+    short = head + "fn main() {" + " let a = [&7]; f(&a);" * 5000 + " }"
+    made = "fn seven() -> u32 { 7 }\nmacro_rules! lend { ($x:expr) => { &$x } }\n"
+    made += "fn main() {" + " let a = lend!(seven()); assert!(*a == 7);" * 10 + " }"
+    other = seconds(folder, compiler, "short", short)
+    good = compare("a `let` with 20000 `&`, and 5000 with one", seconds(folder, compiler, "long", long), other, 3)
+    return compare("10 `&` that a macro makes, and 5000 others", seconds(folder, compiler, "made", made), other, 3) and good
+
+
+def clone_of_pairs(folder, compiler):
+    """If `clone` only copies was asked again for each field of each field: twice the work for each level."""
+    levels = 26
+    text = "#[derive(Clone)] struct S0(());\n"
+    text += "".join(f"#[derive(Clone)] struct S{i}(S{i - 1}, S{i - 1});\n" for i in range(1, levels))
+    text += f"fn make<T>() -> Option<T> {{ None }}\nfn main() {{ let a = make::<S{levels - 1}>(); let _b = a.clone(); }}"
+    other = "fn main() { let a = Some(String::new()); let _b = a.clone(); }"
+    return compare("clone of 26 levels of pairs, and of a string", seconds(folder, compiler, "pairs", text), seconds(folder, compiler, "string", other), 3)
+
+
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, calls_of_c]
+        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, calls_of_c, borrows_in_a_let, clone_of_pairs]
         results = [test(folder, compiler) for test in tests]
     sys.exit(not all(results))
 

@@ -5,6 +5,9 @@
                                                 that they need; COMPILER may be `rustc`. Goes on where it was stopped.
     tools/slowcrates.py show COMPILER           the worst by derust's time / rustc's, and by derust's time / size, with the medians
     tools/slowcrates.py again COMPILER CRATE    calls the compiler once more as `run` did for these crates, and prints the times
+    tools/slowcrates.py choose COMPILER CRATE.. keeps the calls of `run` for these crates and for all that they need, for `watch`
+    tools/slowcrates.py watch COMPILER          repeats the kept calls without cargo and says which take over 1.5 times the
+                                                instructions of the last time. For after each landing: some minutes at most
         -O            with --release
         -n N          so many lines of each order (20)
 
@@ -33,6 +36,9 @@ JOBS = "4"
 PROGRAM_SECONDS = 3 * 3600
 MOST_SECONDS = {"rustc": 1800}  # of processor time for one call; 60 for derust
 LEAST = 0.05  # what takes less than so many seconds is no suspect
+KEPT = f"{SLOW}/kept"  # what `choose` kept
+FOLDER = "@BUILT@"  # stands in a kept call for the target folder
+GREW = 1.5
 SMALL = 10_000  # bytes: the time of a smaller crate says only what it links
 # Stands for the compiler: notes for each call how long it took and how to do it again.
 WRAPPER = """\
@@ -249,7 +255,9 @@ def repeat(call, compiler, folder, flags=()):
     millions of instructions, what it said). Beside other work a call may take twice the seconds; the instructions stay the same.
     perf counts inside the sandbox, which does not pass on how long that took what runs in it."""
     arguments = list(call["arguments"])
-    arguments[arguments.index("--out-dir") + 1] = folder
+    out = arguments.index("--out-dir") + 1
+    if not arguments[out].startswith(folder + "/"):
+        arguments[out] = folder
     environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, **call["environment"]}
     environment.update(DERUST_CACHE=cratetests.CACHE, DERUST_STRICT="1")
     readable = [cratetests.CARGO_HOME, cratetests.CACHE, os.path.dirname(compiler), f"{SLOW}/source", f"{SLOW}/built"]
@@ -274,17 +282,95 @@ def again(args):
             print(said[-4000:])
 
 
+# ---- a fixed choice of calls after each landing ----
+
+
+def file_name(arguments):
+    """Of what the call makes, without `lib` and the ending."""
+    extra = next((x[15:] for x in arguments if x.startswith("extra-filename=")), "")
+    return value_after(arguments, "--crate-name") + extra
+
+
+def needed_names(call):
+    """The `file_name`s of the crates that the call names. What these need was named in their own calls."""
+    paths = [x.split("=", 1)[1] for x in call["arguments"] if "=" in x and x.endswith((".rlib", ".rmeta", ".so"))]
+    return [os.path.basename(x).removeprefix("lib").rsplit(".", 1)[0] for x in paths]
+
+
+def with_all_needed(calls, packages):
+    by_name = {file_name(call["arguments"]): call for call in calls}
+    waiting = [name for name, call in by_name.items() if call["package"] in packages]
+    wanted = set()
+    while waiting:
+        name = waiting.pop()
+        if name not in wanted:
+            wanted.add(name)
+            waiting += needed_names(by_name[name])
+    return [call for name, call in by_name.items() if name in wanted]
+
+
+def choose(args):
+    """The calls in the order in which they ended, so what one needs stands before it; and what build scripts made."""
+    calls = with_all_needed([c for c in read_calls(calls_file(args)) if c["code"] == 0], args.names)
+    built = built_folder(args)
+    os.makedirs(KEPT, exist_ok=True)
+    with open(f"{KEPT}/calls.jsonl", "w") as f:
+        for call in calls:
+            f.write(json.dumps(call).replace(built, FOLDER) + "\n")
+            made = call["environment"].get("OUT_DIR", "")
+            if os.path.isdir(made):
+                shutil.copytree(made, made.replace(built, f"{KEPT}/made"), dirs_exist_ok=True, symlinks=True)
+    print(f"{len(calls)} calls kept, {sum(c['seconds'] for c in calls):.0f} s")
+
+
+def watch(args):
+    built = f"{SLOW}/watched"
+    shutil.rmtree(built, ignore_errors=True)
+    shutil.copytree(f"{KEPT}/made", built, symlinks=True)
+    subprocess.run([args.compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
+    counts = {}
+    failed = []
+    with open(f"{KEPT}/calls.jsonl") as f:
+        calls = [json.loads(line.replace(FOLDER, built)) for line in f]
+    for call in calls:
+        os.makedirs(value_after(call["arguments"], "--out-dir"), exist_ok=True)
+        code, _, counts[file_name(call["arguments"])], said = repeat(call, args.compiler, built)
+        if code != 0:
+            failed.append(f"FAILED: {file_name(call['arguments'])}: exit {code} {said[-300:]}")
+    problems = failed + compared(counts)
+    print("\n".join(problems))
+    print(f"{len(calls)} crates, {sum(counts.values()) / 1000:.1f} G instructions, {len(problems)} to look at")
+    shutil.rmtree(built)
+    sys.exit(bool(problems))
+
+
+def compared(counts):
+    """Says what grew since the last time, and keeps the numbers for the next."""
+    path = f"{KEPT}/counts.json"
+    last = {}
+    if os.path.exists(path):
+        with open(path) as f:
+            last = json.load(f)
+    with open(path, "w") as f:
+        json.dump(counts, f, indent=0)
+    return [
+        f"GREW: {name} took {count:.0f} M instructions, {last[name]:.0f} the last time"
+        for name, count in counts.items()
+        if name in last and count > GREW * last[name]
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("run", "show", "again", "one"):
+    for name in ("run", "show", "again", "one", "choose", "watch"):
         action = actions.add_parser(name)
         action.add_argument("compiler")
         action.add_argument("-O", action="store_true")
         action.add_argument("-n", type=int, default=20)
         if name == "one":
             action.add_argument("line")
-        elif name != "show":
+        elif name not in ("show", "watch"):
             action.add_argument("names", nargs="*")
         if name == "again":
             action.add_argument("--flags", default="", help="more arguments for derust, as `--flags=--time`")
@@ -292,7 +378,7 @@ def main():
     args = parser.parse_args()
     if args.compiler != "rustc":
         args.compiler = os.path.abspath(args.compiler)
-    {"run": run, "one": one, "show": show, "again": again}[args.action](args)
+    {"run": run, "one": one, "show": show, "again": again, "choose": choose, "watch": watch}[args.action](args)
 
 
 if __name__ == "__main__":

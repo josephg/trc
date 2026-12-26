@@ -719,8 +719,8 @@ pub struct G {
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
     pub lxi: VArr<u32>,
     pub lxs: VArr<LxKept>,
-    /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue` and
-    /// `cells`. One atomic byte; workers that race write the same.
+    /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
+    /// `cells` and `flat`. One atomic byte; workers that race write the same.
     pub nds: VArr<u8>,
     /// The same for `inner`.
     pub inners: VArr<u32>,

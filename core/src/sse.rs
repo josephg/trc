@@ -4,18 +4,19 @@ use crate::{
     cg::*,
     glob::*,
     ir::*,
-    neon::{bytes, constant, lanes, splat, types},
+    neon::{by_name, bytes, constant, lanes, splat, types},
     x64::X64,
 };
+use std::sync::LazyLock;
 
 /// Made by tools/simdtab_x86.py, which says what is in it.
-static TABLE: &str = include_str!("sse.txt");
+static TABLE: LazyLock<crate::neon::Names> = LazyLock::new(|| by_name(include_str!("sse.txt")));
 /// Has a call of LLVM's `n` code here?
 pub fn knows(n: &str) -> bool {
     let n = n.strip_prefix("llvm.").unwrap_or(n);
     let n = by_lanes(n).unwrap_or(n);
     matches!(n, "asm_" | "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn")
-        || TABLE.lines().any(|l| l.strip_prefix(n).is_some_and(|r| r.starts_with(' ')))
+        || TABLE.contains_key(n)
 }
 /// Of an instruction of AVX-512 that does the same with each 16 bytes: the name of the one for 16.
 fn by_lanes(n: &str) -> Option<&str> {
@@ -33,19 +34,16 @@ fn by_lanes(n: &str) -> Option<&str> {
 }
 /// Kinds of operands and result, level, bytes: all that `name` has for `types`.
 fn rows<'a>(name: &'a str, types: &'a str) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + 'a {
-    TABLE
-        .lines()
-        .filter(move |l| l.strip_prefix(name).is_some_and(|r| r.starts_with(' ')))
-        .flat_map(move |l| {
-            let mut w = l.split(' ');
-            let kinds = w.nth(1).unwrap_or("");
-            std::iter::from_fn(move || loop {
-                let (t, level, code) = (w.next()?, w.next()?, w.next()?);
-                if t == types {
-                    return Some((kinds, level, code));
-                }
-            })
+    TABLE.get(name).into_iter().flatten().flat_map(move |l| {
+        let mut w = l.split(' ');
+        let kinds = w.nth(1).unwrap_or("");
+        std::iter::from_fn(move || loop {
+            let (t, level, code) = (w.next()?, w.next()?, w.next()?);
+            if t == types {
+                return Some((kinds, level, code));
+            }
         })
+    })
 }
 const SP: u32 = 4;
 const CX: u32 = 1;

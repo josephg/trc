@@ -312,7 +312,13 @@ impl<'g> Fx<'g> {
                 self.listed = s;
             }
         }
+        let part = self.tl.part;
+        if part != 0 && self.tl_on {
+            // Between the call and what it made lies the text of all crates.
+            self.tl.part = if self.tl_extended(q) { s } else { 0 };
+        }
         let r = f(self);
+        self.tl.part = part;
         // `;` behind an expression is an error only in this crate: `semicolon_in_expressions_from_macros`.
         if self.p != e && !(what == "expression" && self.far_semi(q, e)) {
             self.err(format!("the expansion of a macro has more than one {what}"));

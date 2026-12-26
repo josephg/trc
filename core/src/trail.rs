@@ -223,6 +223,12 @@ pub struct Trail {
     pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
     pub init: (u32, u32),
+    /// Where the text begins that `tl_extended` reads: the initialiser, or what a macro made of a call in it. 0 if that
+    /// is none of its parts.
+    pub part: u32,
+    /// From `part` on into the groups that the `&` asked for last is in: where each opens, and where its part begins
+    /// that has the `&`. The next one mostly is in the same, further on.
+    way: Vec<(u32, u32)>,
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -935,12 +941,17 @@ impl Fx<'_> {
     /// Does the `let` that is being read keep the operand of the `&` at `amp`? That is its initialiser, or a part of
     /// one: a field, an element, the end of a block.
     #[cold]
-    pub(super) fn tl_extended(&self, amp: u32) -> bool {
-        let g = self.g;
-        let mut p = self.tl.init.0;
-        if p == 0 || amp < p {
+    pub(super) fn tl_extended(&mut self, amp: u32) -> bool {
+        let (g, part) = (self.g, self.tl.part);
+        if part == 0 || amp < part {
             return false;
         }
+        let way = &mut self.tl.way;
+        if way.first().is_none_or(|w| w.0 != part || w.1 > amp) {
+            way.clear();
+            way.push((part, part));
+        }
+        let (mut p, mut depth) = (way[0].1, 0);
         while p < amp {
             let t = g.tok(p);
             // Up to the group that `amp` is in.
@@ -953,15 +964,32 @@ impl Fx<'_> {
                 // An argument of a call is not a part, a field of a tuple struct is.
                 let by = g.tok(p - 1);
                 if t & 63 == k::LP
-                    && p > self.tl.init.0
+                    && p > part
                     && (by & 63 == k::GT || by & 63 == k::IDENT && !g.name(by >> 6).starts_with(char::is_uppercase))
                 {
                     return false;
                 }
-                p = part_with(g, p + 1, amp);
+                if depth == 0 {
+                    way[0].1 = p;
+                }
+                depth += 1;
+                if way.get(depth).is_none_or(|w| w.0 != p || w.1 > amp) {
+                    way.truncate(depth);
+                    way.push((p, p + 1));
+                }
+                p = part_with(g, way[depth].1, amp);
+                if p > amp {
+                    // In a statement, which has no part to go on from.
+                    way.truncate(depth);
+                    return true;
+                }
+                way[depth].1 = p;
             } else {
                 p += 1;
             }
+        }
+        if depth == 0 {
+            way[0].1 = amp;
         }
         true
     }
