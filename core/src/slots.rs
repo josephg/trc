@@ -816,7 +816,8 @@ impl<'g> Fx<'g> {
                     of.push(name.and_then(|y| names.iter().position(|z| *z == y.0)).map(|i| i as u32));
                 }
                 Slot::Param(i) => of.extend((*from.get(i as usize)?..*from.get(i as usize + 1)?).map(Some)),
-                Slot::Proj(_) => return None,
+                // `T::Of<'a>`: its own lifetimes stand behind it.
+                Slot::Proj(_) => {}
             }
         }
         if of.len() as u32 != n {

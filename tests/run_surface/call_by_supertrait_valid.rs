@@ -12,6 +12,7 @@ fn k(y: Yo<Fr>) -> Yo<Fr> { y.pr(move |k, _| *k) }
 fn l(y: Yo<Fr>) -> Yo<Fr> { y.pr(move |k, _| ru(k)) }
 fn m<T, D: Dt<T>>(v: T, f: D) -> (T, D::Fo) { let o = f(&v); (v, o) }
 fn n<T: for<'a, 'b> Db<'a, 'b>>() { nt::<T>() }
+fn o<T>() where <T as Mi>::A: 'static { is::<T>() }
 fn p<'a>(x: Cell<&'a u8>) -> Cell<&'a (dyn Th + 'static)> { x }
 fn r<'a: 'b, 'b>(x: Cell<&'a u8>) -> Cell<&'b dyn Th> { x }
 fn main() {}

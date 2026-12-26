@@ -149,6 +149,7 @@ impl Fx<'_> {
             let own = if g.tok(q) == k::LT { own_lifes(g, q) } else { vec![] };
             // Its own parameters.
             let around = self.psc.len();
+            let own_params = if g.tok(q) == k::LT { q } else { 0 };
             if g.tok(q) == k::LT {
                 g.generics(q, |name, _| {
                     let t = t::PARAM0 + self.psc.len() as u32;
@@ -165,7 +166,9 @@ impl Fx<'_> {
             self.p = q + 1;
             // What is read between two items leaves it off.
             self.marking = true;
+            let gat = std::mem::replace(&mut self.gat, own_params);
             let ty = self.ty_unsized();
+            self.gat = gat;
             let p = self.recorded();
             if self.t() == kw(s::WHERE) {
                 let w = self.p;

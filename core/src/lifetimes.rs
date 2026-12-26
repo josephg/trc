@@ -1428,7 +1428,10 @@ impl Fx<'_> {
         self.binder(false);
         self.bind_names(list);
         self.number_in_order();
+        // `S::Of` in `type X<S: Tr> = S::Of` is found by the bounds here.
+        let gat = std::mem::replace(&mut self.gat, list);
         let r = self.read_at(q + 1);
+        self.gat = gat;
         self.slo.binders.pop();
         self.psc.truncate(around);
         self.slo.rec.as_mut().unwrap().bound = bound;
