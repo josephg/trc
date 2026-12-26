@@ -13,6 +13,11 @@
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
     tools/apps.py why COMPILER NAME [-O]  builds one app with COMPILER in work/why-NAME, which stays, and prints all that it says
     tools/apps.py again COMPILER NAME [CRATE..]  after `why`: only the crates that failed, each by itself
+    tools/apps.py compare NAME CRATE COMPILER..  the very same call of the compiler for one crate of an app, by rustc and by each
+                                         COMPILER: seconds and instructions; nothing if the calls differ or one of them fails
+        --tests       the crate with its tests
+        --flags=".."  for COMPILER only, as `-C borrowck=no -j1`: it is shown that they arrive
+        --runs N      (2)
     tools/apps.py one ..                 one program: what `run` starts, through `busy` where there is that
 
 For the machine for tests. Each is built with all its programs, examples and tests, once with rustc and once with COMPILER. What
@@ -39,6 +44,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -84,6 +90,15 @@ again="$(dirname "$0")/failed/$2-$$.sh"
     printf '"$@"\\n'
 } > "$again"
 exit $code''')
+
+# For `compare`: writes down each call for one crate instead of making it.
+WRITER = """\
+#!/usr/bin/python3 -I
+import json, os, sys
+with open(f"{os.path.dirname(os.path.abspath(__file__))}/calls/{os.getpid()}.json", "w") as f:
+    json.dump({"arguments": sys.argv[1:], "directory": os.getcwd(), "environment": dict(os.environ)}, f)
+sys.exit(1)
+"""
 
 KEPT = 2  # another number if what is kept, or how rustc is called, changes: then nothing old counts
 ASKED = "APPS_ASKED"  # when `run` asked `busy` for a program
@@ -509,6 +524,165 @@ def again(args):
         print(f"-- {name}: {done.returncode}\n{(done.stdout + done.stderr)[: args.length]}", flush=True)
 
 
+# ---- the same call by several compilers ----
+
+
+class Refused(Exception):
+    """The numbers would not say what they seem to."""
+
+
+def compare(args):
+    """Prints times only if all compilers got the same call and ended well: numbers of different calls look just as good."""
+    app = next(app for app in read_list() if app.name == args.name)
+    sides = {"rustc": "rustc"}
+    for compiler in map(os.path.abspath, args.compilers):
+        with open(compiler, "rb") as f:
+            sides[f"{os.path.basename(os.path.dirname(compiler))}/{hashlib.sha256(f.read()).hexdigest()[:8]}"] = compiler
+    if len(sides) != len(args.compilers) + 1:
+        sys.exit("two of the compilers are the same")
+    try:
+        calls, lock = {}, None
+        for label, compiler in sides.items():
+            calls[label], lock = kept_call(app, label, compiler, args, lock)
+        need_same(calls)
+        for label, compiler in sides.items():
+            if compiler != "rustc":
+                need_flags_arrive(label, compiler, calls[label], shlex.split(args.flags))
+        rows = []
+        for _ in range(args.runs):
+            for label, compiler in sides.items():
+                flags = [] if compiler == "rustc" else shlex.split(args.flags)
+                forget_images(calls[label])
+                rows += [(label, when, *measured(label, compiler, calls[label], flags)) for when in ("first", "again")]
+    except Refused as why_not:
+        sys.exit(f"NOT COMPARED: {why_not}")
+    first = plain_call(calls["rustc"])
+    print(f"the call, the same for all but for the paths of what each has built ({sum(x == '--extern' for x in first)} crates by --extern):")
+    print("   ", shlex.join(without_externs(first)))
+    print(f"for {', '.join(list(sides)[1:])} also: {args.flags or 'nothing'}")
+    print("first: as in a new build; again: what derust has kept of it, the image of all crates that this one needs, is there")
+    print(f"{'':38} {'real s':>8} {'user s':>8} {'sys s':>8} {'M instructions':>15} {'processors':>11}")
+    for label, when, real, user, system, instructions in sorted(rows, key=lambda row: (list(sides).index(row[0]), row[1] == "again")):
+        print(f"{label:32} {when} {real:8.2f} {user:8.2f} {system:8.2f} {instructions:15.0f} {(user + system) / real:11.1f}")
+
+
+def kept_call(app, label, compiler, args, lock):
+    """Builds what the crate needs with `compiler`; returns the call for the crate, which is not made, and the Cargo.lock."""
+    directory = f"{APPS}/work/compare-{app.name}/{label.replace('/', '-')}"
+    shutil.rmtree(directory, ignore_errors=True)
+    os.makedirs(f"{directory}/calls")
+    if compiler != "rustc":
+        make_images(compiler)
+    if not cratetests.unpack(f"{app.name}-{app.version}", f"{directory}/source"):
+        raise Refused(f"the sources of {app.name} {app.version} are not here")
+    project = Built(app, directory, compiler, args)
+    if lock:
+        # The same versions for all, and the same dependencies left out.
+        for name, text in lock.items():
+            with open(f"{project.sources}/{name}", "w") as f:
+                f.write(text)
+    problem = project.resolve()
+    if problem:
+        raise Refused(f"{label}: {problem}")
+    lock = {}
+    for name in ("Cargo.toml", "Cargo.lock"):
+        with open(f"{project.sources}/{name}") as f:
+            lock[name] = f.read()
+    project.flags = "" if compiler == "rustc" else args.flags
+    for name, text in (("write", WRITER), ("wrapper", WRAPPER.replace(f"exec {CALL}", f"""case " $* " in *" --crate-name {args.crate} "*) exec "{directory}/write" "$@";; esac
+exec {CALL}"""))):
+        with open(f"{directory}/{name}", "w") as f:
+            f.write(text)
+        os.chmod(f"{directory}/{name}", 0o755)
+    _, _, said = project.cargo("build", "--keep-going", *project.library(), "--bins", "--examples", "--tests", "-j", JOBS, *project.options, *project.asked)
+    calls = []
+    for name in sorted(os.listdir(f"{directory}/calls")):
+        with open(f"{directory}/calls/{name}") as f:
+            call = json.load(f)
+        call["target"], call["root"] = project.target, directory
+        if ("--test" in call["arguments"]) == args.tests:
+            calls.append(call)
+    if len(calls) != 1:
+        raise Refused(f"{label}: cargo made {len(calls)} calls for {args.crate}{' with its tests' if args.tests else ''}, not one\n{said[-1500:]}")
+    calls[0]["images"] = images_in(project.target)
+    return calls[0], lock
+
+
+def images_in(folder):
+    return {os.path.join(where, name) for where, _, names in os.walk(folder) for name in names if re.fullmatch(r"derust-set-\w+\.img", name)}
+
+
+def forget_images(call):
+    """Those that the call itself has made, and not the builds of the other crates before it."""
+    for path in images_in(call["target"]) - call["images"]:
+        os.remove(path)
+
+
+def plain_call(call):
+    """The arguments without what may differ: the folders of a compiler, and cargo's hashes, in which its version is."""
+    words = [word.replace(call["target"], "TARGET").replace(call["root"], "ROOT") for word in call["arguments"]]
+    return [re.sub(r"\b[0-9a-f]{16}\b", "HASH", word) for word in words]
+
+
+def without_externs(words):
+    return [word for i, word in enumerate(words) if word != "--extern" and (i == 0 or words[i - 1] != "--extern")]
+
+
+def need_same(calls):
+    first, *others = calls
+    known = plain_call(calls[first])
+    for label in others:
+        words = plain_call(calls[label])
+        if words != known:
+            only = [f"only {name}: {shlex.join(sorted(set(a) - set(b)))}" for name, a, b in ((first, known, words), (label, words, known))]
+            raise Refused(f"the calls of {first} and {label} differ, or their order does\n" + "\n".join(only))
+
+
+def need_flags_arrive(label, compiler, call, flags):
+    """Each flag with a wrong value must be an error, else nobody has read it. For the threads see `need_few_processors`."""
+    i = 0
+    while i < len(flags):
+        if re.fullmatch(r"-j\d+", flags[i]):
+            i += 1
+            continue
+        if flags[i] != "-C" or "=" not in "".join(flags[i + 1:i + 2]):
+            raise Refused(f"no way is known to see whether {flags[i]} arrives (threads are asked for as -j1)")
+        wrong = ["-C", flags[i + 1].split("=")[0] + "=nonsense"]
+        done = called(compiler, call, [*flags[:i], *wrong, *flags[i + 2:]])
+        if done.returncode == 0 or "nonsense" not in done.stdout + done.stderr:
+            raise Refused(f"{label}: {shlex.join(wrong)} is no error, so nobody sees whether {shlex.join(flags[i:i + 2])} arrives")
+        i += 2
+
+
+def need_few_processors(label, flags, real, busy):
+    """`-jN` has arrived if no more than N are at work. (derust takes a wrong number for none.)"""
+    for threads in (int(x[2:]) for x in flags if re.fullmatch(r"-j\d+", x)):
+        if busy > 1.1 * threads * real:
+            raise Refused(f"{label}: {busy / real:.1f} processors were at work, so -j{threads} has not arrived")
+
+
+def called(compiler, call, flags, before=()):
+    """Makes the call in the sandbox, for `flags` behind those of cargo."""
+    # Of cargo's own that is gone. Without it a compiler takes as many threads as there are cores.
+    environment = {k: v for k, v in call["environment"].items() if k not in ("MAKEFLAGS", "CARGO_MAKEFLAGS", "MFLAGS")}
+    readable = [cratetests.CARGO_HOME, cratetests.CACHE, *([os.path.dirname(compiler)] if compiler != "rustc" else [])]
+    command = cratetests.sandboxed([*before, compiler, *call["arguments"], *flags], call["root"], readable)
+    return subprocess.run(command, cwd=call["directory"], env=environment, capture_output=True, text=True, errors="replace", timeout=BUILD_SECONDS, stdin=subprocess.DEVNULL)
+
+
+def measured(label, compiler, call, flags):
+    """(seconds, those of the processor for the compiler and for the system, millions of instructions)"""
+    counted = f"{call['root']}/counted"
+    done = called(compiler, call, flags, ["perf", "stat", "-x", ",", "-o", counted, "-e", "duration_time,user_time,system_time,instructions:u"])
+    if done.returncode != 0:
+        errors = [json.loads(x).get("rendered") or "" for x in done.stderr.splitlines() if x.startswith("{") and '"level":"error' in x]
+        raise Refused(f"{label} ends with {done.returncode}\n" + "".join(errors)[:1500] + done.stderr[-300:] * (not errors))
+    with open(counted) as f:
+        real, user, system, instructions = (float(line.split(",")[0]) for line in f if "," in line)
+    need_few_processors(label, flags, real, user + system)
+    return real / 1e9, user / 1e9, system / 1e9, instructions / 1e6
+
+
 # ---- all of them ----
 
 
@@ -726,6 +900,14 @@ def parse():
     repeating.add_argument("name")
     repeating.add_argument("crates", nargs="*")
     repeating.add_argument("--length", type=int, default=3000)
+    comparing = actions.add_parser("compare")
+    comparing.add_argument("name")
+    comparing.add_argument("crate")
+    comparing.add_argument("compilers", nargs="+")
+    comparing.add_argument("--tests", action="store_true")
+    comparing.add_argument("--flags", default="")
+    comparing.add_argument("--runs", type=int, default=2)
+    comparing.add_argument("-O", action="store_true")
     for each in (running, single):
         each.add_argument("--keep", action="store_true")
         each.add_argument("--fresh", action="store_true")
@@ -743,7 +925,7 @@ def main():
         os.makedirs(f"{APPS}/work", exist_ok=True)
         add(args.names)
     else:
-        {"run": run, "one": one, "show": show, "table": write_table, "why": why, "again": again}[args.action](args)
+        {"run": run, "one": one, "show": show, "table": write_table, "why": why, "again": again, "compare": compare}[args.action](args)
 
 
 if __name__ == "__main__":
