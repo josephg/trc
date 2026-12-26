@@ -1,0 +1,385 @@
+//! What rustc proposes to change where an error is: `help: consider changing this to be mutable`, with the new text.
+//! The conditions and the words are those of rustc (MIT or Apache-2.0). It is found from the first line of the error
+//! and the tokens around its place. Only for errors, and in doubt nothing is proposed.
+use crate::around::own_fns;
+use crate::attr;
+use crate::fail::{Edit, Remark, Unmet};
+use crate::glob::*;
+use crate::lex::{k, kw, s, UNI};
+use crate::requires::{bounded_name, bounds_of};
+use crate::spans;
+use crate::wording::{with_names, PARAM};
+
+/// An error, as far as it is known here.
+pub struct Wrong<'a> {
+    /// Its first line, its place, and what stands beside that.
+    pub msg: &'a str,
+    pub tok: u32,
+    pub label: &'a str,
+    pub code: Option<String>,
+    /// Of a value of another type: which it should be of.
+    pub wanted: Option<&'a str>,
+    pub unmet: Option<&'a Unmet>,
+}
+
+/// What helps against it.
+#[cold]
+pub fn proposals(g: &G, wrong: &Wrong) -> Vec<Remark> {
+    let found = guard(|| match (wrong.unmet, wrong.wanted) {
+        (Some(unmet), _) => derived(g, unmet)
+            .or_else(|| restricted(g, wrong.tok, unmet))
+            .into_iter()
+            .collect(),
+        (_, Some(wanted)) => {
+            let found = wrong.label.split('`').nth(3).unwrap_or("");
+            crate::numbers::converted(g, wrong.tok, wanted, found).into_iter().collect()
+        }
+        _ => by_text(g, wrong),
+    });
+    found.unwrap_or_default()
+}
+
+fn by_text(g: &G, wrong: &Wrong) -> Vec<Remark> {
+    let (msg, tok) = (wrong.msg, wrong.tok);
+    let name = msg.split('`').nth(1).unwrap_or("");
+    let one = |help: Option<Remark>| help.into_iter().collect();
+    if msg.starts_with("expected identifier, found ") && msg.contains("keyword `") {
+        one(raw(g, tok))
+    } else if msg.ends_with(" as mutable, as it is not declared as mutable")
+        || msg.ends_with(", as it is not declared as mutable")
+    {
+        one(mutable(g, tok, name))
+    } else if msg.starts_with("use of undeclared lifetime name `") {
+        lifetimes(g, tok, name)
+    } else if msg.starts_with("the parameter type `") && wrong.code.as_deref() == Some("E0310") {
+        one(outliving(g, tok, name))
+    } else if msg.starts_with("cannot assign twice to immutable variable `") || msg.contains("immutable argument `") {
+        let text = "consider making this binding mutable".into();
+        one(declared(g, tok, name).map(|variable| help(text, Edit::before(variable, "mut "))))
+    } else {
+        vec![]
+    }
+}
+
+fn help(text: String, edit: Edit) -> Remark {
+    Remark { level: "help", text, ways: vec![vec![edit]], ..Remark::default() }
+}
+
+/// `r#match`, if what follows can follow a name.
+fn raw(g: &G, tok: u32) -> Option<Remark> {
+    let word = g.tok(tok) >> 6;
+    if [s::SELF, s::SELFTY, s::SUPER, s::CRATE].contains(&word) {
+        return None;
+    }
+    let follows =
+        matches!(g.tok(tok + 1) & 63, k::EQ | k::COLON | k::COMMA | k::SEMI | k::PATH | k::LC | k::LP | k::RC | k::RP);
+    let text = format!("escape `{}` to use it as an identifier", g.name(word));
+    follows.then(|| help(text, Edit::before(tok, "r#")))
+}
+
+/// `mut` for the variable `name`, which is used at `tok`.
+fn mutable(g: &G, tok: u32, name: &str) -> Option<Remark> {
+    let text = "consider changing this to be mutable".into();
+    Some(help(text, Edit::before(declared(g, tok, name)?, "mut ")))
+}
+
+/// Where the variable is declared that `name` stands for at `at`.
+fn declared(g: &G, at: u32, name: &str) -> Option<u32> {
+    let mut q = at;
+    loop {
+        q -= 1;
+        match g.tok(q) {
+            t if t == kw(s::LET) || t == kw(s::FOR) => {
+                if let Some(found) = in_pattern(g, q + 1, name) {
+                    return Some(found);
+                }
+            }
+            t if t & 63 == k::RP && g.tok(q + 1) & 63 != k::RP => {
+                let open = attr::open_of(g, q);
+                if own_fns(g).any(|f| f.sig == open && f.body > q && f.body < at) {
+                    return in_pattern(g, open + 1, name);
+                }
+                q = open;
+            }
+            t if matches!(t & 63, k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
+            // The pattern of an arm, or the parameters of a closure: they are not looked through.
+            t if matches!(t & 63, k::FATARROW | k::OR | k::OROR | k::EOF | k::GAP) => return None,
+            _ => {}
+        }
+    }
+}
+
+/// `name` where it is a variable of the pattern at `from`, or of one in a list of parameters.
+fn in_pattern(g: &G, from: u32, name: &str) -> Option<u32> {
+    let mut depth = 0;
+    let mut q = from;
+    let mut in_type = false;
+    loop {
+        let word = g.tok(q);
+        match word & 63 {
+            k::LP | k::LB | k::LC => depth += 1,
+            k::RP | k::RB | k::RC if depth == 0 => return None,
+            k::RP | k::RB | k::RC => depth -= 1,
+            k::EQ | k::SEMI | k::EOF | k::GAP => return None,
+            k::COLON if depth == 0 => in_type = true,
+            k::COMMA if depth == 0 => in_type = false,
+            k::IDENT | k::KW if !in_type && g.tok_text(word) == name => {
+                let is_field = g.tok(q + 1) == k::COLON && depth > 0;
+                let is_changed = matches!(g.tok(q - 1), t if t == kw(s::MUT) || t == kw(s::REF) || t == k::AND);
+                return (!is_field && !is_changed).then_some(q);
+            }
+            _ if word == kw(s::IN) && depth == 0 => return None,
+            _ => {}
+        }
+        q += 1;
+    }
+}
+
+/// The items around `tok` that could declare the lifetime `name`, from the inside out.
+fn lifetimes(g: &G, tok: u32, name: &str) -> Vec<Remark> {
+    let mut found = vec![];
+    let mut q = tok;
+    loop {
+        q -= 1;
+        let word = g.tok(q);
+        match word & 63 {
+            k::RP | k::RB | k::RC => {
+                q = attr::open_of(g, q);
+                continue;
+            }
+            // A bound or a pointer to a fn could have it for itself.
+            k::EOF | k::GAP => return found,
+            _ => {}
+        }
+        let is_bound = word == kw(s::DYN) || word == kw(s::WHERE) || word == kw(s::IMPL) && !begins_item(g, q);
+        let is_pointer = word == kw(s::FN) && g.tok(q + 1) & 63 != k::IDENT;
+        if is_bound || is_pointer {
+            return vec![];
+        }
+        let head = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::IMPL, s::TYPE];
+        let is_head = head.iter().any(|item| word == kw(*item)) || word == UNI && g.tok(q + 1) & 63 == k::IDENT;
+        if !is_head {
+            continue;
+        }
+        let of_impl = word == kw(s::IMPL);
+        let behind = if of_impl { q } else { q + 1 };
+        let edit = if g.tok(behind + 1) == k::LT {
+            Edit::behind(behind + 1, format!("{name}, "))
+        } else {
+            Edit::behind(behind, format!("<{name}>"))
+        };
+        let of_impl_type = word == kw(s::TYPE) && crate::around::opener(g, q) > 0;
+        if !of_impl_type {
+            found.push(help(format!("consider introducing lifetime `{name}` here"), edit));
+        }
+        let is_nested = word == kw(s::FN) || word == kw(s::TYPE);
+        let open = crate::around::opener(g, q);
+        let is_in_block = g.tok(open) & 63 == k::LC;
+        if !is_nested || !is_in_block {
+            return found;
+        }
+        // Only what an impl or trait holds sees its lifetimes.
+        let words = spans::head_words(g, open);
+        if !words.contains(&kw(s::IMPL)) && !words.contains(&kw(s::TRAIT)) || words.contains(&kw(s::FN)) {
+            return found;
+        }
+        q = open;
+    }
+}
+
+/// Does the `impl` at `q` begin an item?
+fn begins_item(g: &G, q: u32) -> bool {
+    matches!(g.tok(q - 1) & 63, k::RC | k::LC | k::SEMI | k::RB | k::EOF | k::GAP) || g.tok(q - 1) == kw(s::UNSAFE)
+}
+
+/// Traits that can be derived.
+const DERIVABLE: [&str; 9] = ["Copy", "Clone", "PartialEq", "PartialOrd", "Eq", "Ord", "Hash", "Debug", "Default"];
+
+/// `#[derive(..)]` for a type of this program all fields of which have the trait.
+fn derived(g: &G, unmet: &Unmet) -> Option<Remark> {
+    let name = g.name(g.traits[unmet.tr as usize].name);
+    if unmet.me == NONE || !g.in_lib(g.traits[unmet.tr as usize].module) || !DERIVABLE.contains(&name) {
+        return None;
+    }
+    let adt = g.adt(unmet.me).filter(|adt| adt.tok != 0 && mods(unmet.me) == 0)?;
+    let is_own = (g.base.adts as usize..g.adts.len()).any(|i| g.adts[i].tok == adt.tok);
+    if !is_own || g.old_spot(adt.tok).is_some() || !unmet.args.is_empty() || name == "Default" && adt.is_enum() {
+        return None;
+    }
+    let of_fields = g.all_fields(unmet.me);
+    let holds = |ty: Ty| {
+        let args = if g.traits[unmet.tr as usize].np == 1 {
+            ty
+        } else {
+            g.intern_tuple(&[ty, ty])
+        };
+        ty & LOCAL == 0 && !g.hasp(ty) && g.holds(unmet.tr, args, 0)
+    };
+    if !of_fields.iter().all(|field| holds(field.2)) {
+        return None;
+    }
+    let head = attr::head_of(g, adt.tok);
+    let text = format!("consider annotating `{}` with `#[derive({name})]`", unmet.name);
+    Some(help(text, Edit::before(head, format!("#[derive({name})]\n"))))
+}
+
+/// How the traits of the library are written with their path that programs use most.
+const PATHS: [(&str, &str); 9] = [
+    ("marker", "Copy Send Sync Unpin Sized"),
+    ("clone", "Clone"),
+    ("fmt", "Debug Display Write LowerHex UpperHex Binary Octal Pointer LowerExp UpperExp"),
+    ("cmp", "PartialEq Eq PartialOrd Ord"),
+    ("hash", "Hash Hasher"),
+    ("default", "Default"),
+    (
+        "ops",
+        "Add Sub Mul Div Rem Neg Not Deref DerefMut Index IndexMut AddAssign SubAssign MulAssign Fn FnMut FnOnce Drop",
+    ),
+    ("iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum"),
+    ("convert", "From Into TryFrom TryInto AsRef AsMut"),
+];
+
+/// The trait with its path, `std::clone::Clone`, and its arguments.
+fn whole_name(g: &G, unmet: &Unmet) -> Option<String> {
+    let of = &g.traits[unmet.tr as usize];
+    let name = g.name(of.name);
+    let path = if g.in_lib(of.module) {
+        let is_there = |list: &str| list.split(' ').any(|one| one == name);
+        let module = PATHS.iter().find(|x| is_there(x.1))?.0;
+        format!("std::{module}::{name}")
+    } else {
+        g.item_path(of.module, of.tok, of.name).split_once("::")?.1.to_string()
+    };
+    Some(if unmet.args.is_empty() {
+        path
+    } else {
+        format!("{path}<{}>", unmet.args.join(", "))
+    })
+}
+
+/// A bound for the type parameter that does not implement the trait.
+fn restricted(g: &G, tok: u32, unmet: &Unmet) -> Option<Remark> {
+    let name = with_names(g, &unmet.name, tok);
+    if !unmet.name.starts_with(PARAM) || !name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let args = unmet.args.iter().map(|arg| with_names(g, arg, tok)).collect();
+    let bound = whole_name(g, &Unmet { args, ..unmet.clone() })?;
+    let of = g.name(g.traits[unmet.tr as usize].name);
+    if name == "Self" {
+        return None;
+    }
+    let further = format!("consider further restricting type parameter `{name}` with trait `{of}`");
+    let first = format!("consider restricting type parameter `{name}` with trait `{of}`");
+    let (edit, is_first) = with_bound(g, tok, &name, &bound)?;
+    Some(help(if is_first { first } else { further }, edit))
+}
+
+/// `T: 'static`
+fn outliving(g: &G, tok: u32, name: &str) -> Option<Remark> {
+    let (edit, _) = with_bound(g, tok, name, "'static")?;
+    Some(help("consider adding an explicit lifetime bound".into(), edit))
+}
+
+/// The change that gives the type parameter `name` one more bound, and whether that is its first one.
+fn with_bound(g: &G, tok: u32, name: &str, bound: &str) -> Option<(Edit, bool)> {
+    let (item, param) = declaring(g, tok, name)?;
+    let bounds = all_bounds(g, item, param);
+    if let Some(last) = bounds {
+        return Some((Edit::behind(last, format!(" + {bound}")), false));
+    }
+    if let Some(end) = end_of_where(g, item) {
+        let comma = if g.tok(end) == k::COMMA { "" } else { "," };
+        return Some((Edit::behind(end, format!("{comma} {name}: {bound}")), false));
+    }
+    if g.tok(param + 1) == k::EQ {
+        let end = end_of_head(g, item);
+        return Some((Edit::behind(end - 1, format!(" where {name}: {bound}")), false));
+    }
+    let edit = if g.tok(param + 1) == k::COLON {
+        Edit::behind(param + 1, format!(" {bound}"))
+    } else {
+        Edit::behind(param, format!(": {bound}"))
+    };
+    Some((edit, true))
+}
+
+/// The item around `tok` that has this type parameter: the token before the list of its parameters, and the parameter.
+fn declaring(g: &G, tok: u32, name: &str) -> Option<(u32, u32)> {
+    let mut q = tok;
+    loop {
+        q -= 1;
+        let word = g.tok(q);
+        match word & 63 {
+            k::RP | k::RB | k::RC => {
+                q = attr::open_of(g, q);
+                continue;
+            }
+            k::EOF | k::GAP => return None,
+            _ => {}
+        }
+        let is_item = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE]
+            .iter()
+            .any(|item| word == kw(*item))
+            || word == UNI && g.tok(q + 1) & 63 == k::IDENT;
+        let item = if is_item {
+            q + 1
+        } else if word == kw(s::IMPL) && begins_item(g, q) {
+            q
+        } else {
+            continue;
+        };
+        if g.tok(item + 1) != k::LT {
+            continue;
+        }
+        let params = spans::list(g, item + 2, g.skip_angles(item + 1) - 1);
+        let is_it = |q: &&u32| g.tok(**q) & 63 == k::IDENT && g.name(g.tok(**q) >> 6) == name;
+        if let Some(param) = params.iter().find(is_it) {
+            return Some((item, *param));
+        }
+    }
+}
+
+/// The last token of the last bound that the parameter has in the list or behind `where`.
+fn all_bounds(g: &G, item: u32, param: u32) -> Option<u32> {
+    let end = end_of_head(g, item);
+    let is_bound = |q: &u32| {
+        let begins = matches!(g.tok(*q), k::COLON | k::PLUS) && !matches!(g.tok(*q + 1), k::COLON | k::COMMA | k::GT);
+        begins && bounded_name(g, *q + 1) == Some(g.tok(param) >> 6)
+    };
+    // Of the list, and else of the first line behind `where`.
+    let list = g.skip_angles(item + 1);
+    let within = |from: u32, to: u32| (from..to).filter(is_bound).last();
+    let of_list = within(param, list);
+    let sign = of_list.or_else(|| {
+        let place = (list..end).find(|q| g.tok(*q) == kw(s::WHERE))?;
+        within(place, end)
+    })?;
+    let is_open = g.tok(sign + 1) & 63 == k::LP;
+    let behind = if is_open {
+        g.behind_tree(sign + 1)
+    } else {
+        g.skip_ty(sign + 1)
+    };
+    Some(behind - 1)
+}
+
+/// Where the `{` or `;` of the item is.
+fn end_of_head(g: &G, item: u32) -> u32 {
+    let mut q = item + 1;
+    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF | k::GAP) {
+        q = if g.tok(q) == k::LT {
+            g.skip_angles(q)
+        } else {
+            g.behind_tree(q)
+        };
+    }
+    q
+}
+
+/// The last token behind `where`, if there is one with something behind it.
+fn end_of_where(g: &G, item: u32) -> Option<u32> {
+    let end = end_of_head(g, item);
+    let word = (item..end).find(|q| g.tok(*q) == kw(s::WHERE))?;
+    (word + 1 < end).then_some(end - 1)
+}

@@ -52,6 +52,8 @@ pub struct Remark {
     pub text: String,
     /// The first is where it is.
     pub places: Vec<Labelled>,
+    /// Of a help: ways to change the text, of which one is enough.
+    pub ways: Vec<Vec<Edit>>,
     /// Is this said only once, however many errors it belongs to?
     pub once: bool,
 }
@@ -61,6 +63,23 @@ pub struct Labelled {
     pub tok: u32,
     pub extent: crate::marks::Extent,
     pub label: String,
+}
+/// New text in the place of the tokens from `from` on up to `to`, which is not one of them. If there are none it goes
+/// before `from`, or behind the token before that.
+#[derive(Clone)]
+pub struct Edit {
+    pub from: u32,
+    pub to: u32,
+    pub is_behind: bool,
+    pub with: String,
+}
+impl Edit {
+    pub fn before(tok: u32, with: impl Into<String>) -> Edit {
+        Edit { from: tok, to: tok, is_behind: false, with: with.into() }
+    }
+    pub fn behind(tok: u32, with: impl Into<String>) -> Edit {
+        Edit { from: tok + 1, to: tok + 1, is_behind: true, with: with.into() }
+    }
 }
 impl CompileError {
     pub fn new(tok: u32, msg: impl Into<String>) -> CompileError {

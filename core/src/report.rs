@@ -1,6 +1,8 @@
 //! Tells errors and warnings, and what is wrong with `main`.
+use crate::change::{Change, Patch};
 use crate::excerpt::{self, Mark, Part, Section};
-use crate::fail::{Labelled, Remark};
+use crate::fail::{Edit, Labelled, Remark};
+use crate::helps::Wrong;
 use crate::marks::{self, Extent};
 use crate::{attr, drive::Stop, fx::Fx, glob::*, labels, lex, mac, opts};
 use std::sync::atomic::Ordering::*;
@@ -535,19 +537,84 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let is_new = |note: &Remark| remarks.iter().all(|remark| remark.text != note.text);
     let notes: Vec<Remark> = marks::notes(msg).into_iter().filter(is_new).collect();
     remarks.splice(at..at, notes);
+    let proposals = {
+        let wanted = e.more.as_ref().and_then(|more| more.wanted.as_deref());
+        crate::helps::proposals(g, &Wrong { msg, tok: start, label: &label, code: e.code(), wanted, unmet })
+    };
+    // What proposes no change is a note as the others.
+    let (own_notes, proposals): (Vec<_>, Vec<_>) = proposals.into_iter().partition(|remark| remark.ways.is_empty());
+    remarks.splice(0..0, own_notes);
     let first = Marked { place, primary: true, label, unmarked: false };
-    let error = Part { sections: sections(g, vec![first], &beside, false), ..Part::default() };
+    let mut marked = vec![first];
+    for label in &derived.beside {
+        marked.push(Marked { label: label.clone(), ..marked[0].clone() });
+    }
+    let error = Part { sections: sections(g, marked, &beside, false), ..Part::default() };
     let own = derived.remark.into_iter();
-    let remarks = own.chain(remarks).map(|remark| Part {
+    let remarks = own.chain(remarks).chain(proposals).map(|remark| Part {
         level: remark.level,
         text: remark.text,
         once: remark.once,
         sections: sections(g, vec![], &remark.places, true),
+        changes: remark.ways.iter().filter_map(|way| change(g, way)).collect(),
     });
     std::iter::once(error).chain(remarks).collect()
 }
 
+/// The lines that these edits change. None if their text is not known, or they are in several files.
+fn change(g: &G, edits: &[Edit]) -> Option<Change> {
+    let file = g.cut(edits.first()?.from)?.file;
+    let of_text = |edit: &Edit| {
+        let is_known = |tok: u32| g.old_spot(tok).is_none() && g.cut(tok).is_some_and(|cut| cut.file.s == file.s);
+        let end = |tok: u32| g.offset(tok) + g.text_len(tok);
+        if !is_known(edit.from) || edit.from != 0 && !is_known(edit.from - 1) {
+            return None;
+        }
+        let start = if edit.is_behind {
+            end(edit.from - 1)
+        } else {
+            g.offset(edit.from)
+        };
+        let end = if edit.to > edit.from { end(edit.to - 1) } else { start };
+        Some(Patch { start, end, with: edit.with.clone() })
+    };
+    let mut patches: Vec<Patch> = edits.iter().map(of_text).collect::<Option<_>>()?;
+    patches.sort_by_key(|patch| patch.start);
+    let text = &g.src[..file.e];
+    let start = line_start(text, file.s, patches[0].start);
+    let last = patches[patches.len() - 1].end;
+    let end = text[last..].iter().position(|c| *c == b'\n').map_or(file.e, |at| last + at + 1);
+    // An attribute goes above the line with its item, which is shown too.
+    if let [patch] = &mut patches[..] {
+        let before = &text[start..patch.start];
+        if patch.with.starts_with("#[") && patch.with.ends_with("]\n") && before.iter().all(u8::is_ascii_whitespace) {
+            patch.with.insert_str(0, std::str::from_utf8(before).unwrap());
+            (patch.start, patch.end) = (start, start);
+        }
+    }
+    let is_attribute = patches[0].with.trim_start().starts_with("#[");
+    for patch in &mut patches {
+        (patch.start, patch.end) = (patch.start - start, patch.end - start);
+    }
+    Some(Change {
+        path: file.path.into(),
+        line: g.line(file, start).0,
+        text: String::from_utf8_lossy(&text[start..end]).into(),
+        patches,
+        is_attribute,
+    })
+}
+
+/// Where the line begins that has offset `at`.
+fn line_start(text: &[u8], file: usize, at: usize) -> usize {
+    text[file..at]
+        .iter()
+        .rposition(|c| *c == b'\n')
+        .map_or(file, |newline| file + newline + 1)
+}
+
 /// A stretch with what is said beside it.
+#[derive(Clone)]
 struct Marked {
     place: Stretch,
     primary: bool,
@@ -605,6 +672,7 @@ fn section(g: &G, marked: Vec<Marked>) -> Section {
 }
 
 /// A stretch of a file.
+#[derive(Clone)]
 struct Stretch {
     file: &'static crate::load::File,
     start: usize,

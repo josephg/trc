@@ -189,7 +189,9 @@ fn argument_of_call(g: &G, value: &Value) -> Option<Reasons> {
             places.extend(list.get(position + is_method as usize).map(place));
         }
         let text = format!("{} defined here", callee.kind_defined);
-        reasons.remarks.push(Remark { level: "note", text, places, once: false });
+        reasons
+            .remarks
+            .push(Remark { level: "note", text, places, ..Remark::default() });
     }
     Some(reasons)
 }

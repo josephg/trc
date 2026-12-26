@@ -11,6 +11,8 @@ use crate::spans::in_use;
 #[derive(Default)]
 pub struct Derived {
     pub label: Option<String>,
+    /// What is said of the same place too.
+    pub beside: Vec<String>,
     /// What follows below it.
     pub remark: Option<Remark>,
 }
@@ -47,7 +49,11 @@ pub fn derived(g: &G, msg: &str, tok: u32) -> Derived {
     } else {
         renamed(g, msg, &names)
     };
-    Derived { label, remark: None }
+    let mut beside = vec![];
+    if msg.starts_with("the parameter type `") && msg.ends_with("` may not live long enough") {
+        beside.push(format!("...so that the type `{}` will meet its required lifetime bounds", names[0]));
+    }
+    Derived { label, beside, remark: None }
 }
 
 /// What helps where a path begins with a name that is no module or crate.
@@ -125,10 +131,11 @@ fn unsatisfied(g: &G, bound: &str) -> Derived {
             let definition = Labelled { tok: head_of(g, adt.tok), extent: Extent::Definition, label: String::new() };
             Derived {
                 label: Some("unsatisfied trait bound".into()),
-                remark: Some(Remark { level: "help", text: why, places: vec![definition], once: false }),
+                remark: Some(Remark { level: "help", text: why, places: vec![definition], ..Remark::default() }),
+                ..Derived::default()
             }
         }
-        None => Derived { label: Some(why), remark: None },
+        None => Derived { label: Some(why), ..Derived::default() },
     }
 }
 
