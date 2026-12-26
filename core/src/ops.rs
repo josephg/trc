@@ -924,13 +924,14 @@ impl<'g> Fx<'g> {
                 S(mk(LOC, m.slot))
             },
         );
-        let Some(x) = self.coerce_refs(old, f, w) else {
+        // The value read last is that of this arm: what the ones before become stands in the type of the merge.
+        let on = std::mem::take(&mut self.tl_on);
+        let x = self.coerce_refs(old, f, w);
+        self.tl_on = on;
+        let Some(x) = x else {
             self.must(w, f);
             return e;
         };
-        if self.tl_on {
-            self.tl.pend = None;
-        }
         let x = self.rv(x);
         m.slot = keep(self, x).0;
         if !self.dead {
@@ -938,6 +939,9 @@ impl<'g> Fx<'g> {
         }
         self.bind(over);
         (m.out, m.ty) = (out, f);
+        if self.tl_on && m.node != NONE {
+            self.tl.nodes[m.node as usize].ty = f;
+        }
         for i in m.taken.drain(..) {
             if let Some(e) = self.tl.l.get_mut(i as usize).filter(|e| e.k == trail::K::Use) {
                 e.k = trail::K::Look;
@@ -1067,7 +1071,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn range_val(&mut self, lo: Option<E>, want: Ty) -> E {
-        let incl = self.t() == k::DOT2EQ;
+        let (incl, tk) = (self.t() == k::DOT2EQ, self.p);
         self.p += 1;
         let mut ty = match lo {
             Some(l) => self.sh(l.ty()),
@@ -1100,9 +1104,20 @@ impl<'g> Fx<'g> {
         }
         let (rt, a) = self.lang_adt(kind, &[ty]);
         let d = self.memlocal(rt);
+        // Most are of numbers, in which no loan can be.
+        let whole = if self.tl_on && !self.holds_none(ty, false) {
+            self.tl.flush();
+            let first = (self.tl.val, self.tl.val_tk);
+            let whole = self.tl_whole(tk, rt);
+            self.tl.made(first.0, first.1);
+            whole
+        } else {
+            NONE
+        };
         let mut i = 0;
         let mut one = |s: &mut Self, e: E| {
             let e = s.coerce(e, ty);
+            s.tl_part(whole, super::trail::El::Field(a.fields + i));
             if s.tl_on {
                 s.tl.flush();
             }
@@ -1121,6 +1136,12 @@ impl<'g> Fx<'g> {
             let z = self.imm(0);
             let (_, p, o) = self.fplace(rt, d.p, 0, a.fields + 2);
             self.put(Dst { p, off: o }, E::new(t::BOOL, S(z)));
+        }
+        self.tl_done(whole, tk, rt);
+        if whole == NONE && self.tl_on {
+            // Else the end of the range would be taken for the range.
+            self.tl.flush();
+            self.tl.val = NONE;
         }
         E::new(rt, M(d.p, 0))
     }
@@ -1181,6 +1202,7 @@ impl<'g> Fx<'g> {
         let cont = self.cx.last().unwrap().cont;
         self.alias(cont, head);
         let m = self.due();
+        let brief = self.tl.brief.len() as u32;
         let base = self.args.len();
         let v = S(it);
         self.push_arg(E::new(self.ptr_to(ty, MUTREF), v));
@@ -1205,8 +1227,9 @@ impl<'g> Fx<'g> {
                 self.tl.made(n, from_tk);
             }
             self.tl_scrut(ity, tk, false);
+            self.tl_scrut_ends(ity);
         }
-        self.for_body(E::new(ity, L(p, off)), pat, mark, (m0, m), (head, brk), div)
+        self.for_body(E::new(ity, L(p, off)), pat, (mark, brief), (m0, m), (head, brk), div)
     }
     /// `for` over a value of the type `t`, of which nothing is known so far. The body is read once more with what the
     /// rest of it tells, see `late_cast`.
@@ -1226,6 +1249,7 @@ impl<'g> Fx<'g> {
         };
         self.alias(cont, head);
         let m = self.due();
+        let brief = self.tl.brief.len() as u32;
         let more = self.newlocal(t::BOOL, 0);
         self.br(false, mk(LOC, more), brk);
         let item = self.item_ty(Bound { tr: self.lang(La::INTO_ITER), args: t }, s::ITEM, tk);
@@ -1233,16 +1257,18 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.val = NONE;
             self.tl_scrut(item, tk, false);
+            self.tl_scrut_ends(item);
         }
-        self.for_body(E::new(item, x), pat, mark, (m0, m), (head, brk), div)
+        self.for_body(E::new(item, x), pat, (mark, brief), (m0, m), (head, brk), div)
     }
     /// The body of a `for` with `item` for the pattern at `pat`. What is to be dropped begins at `dues`, around the
-    /// loop and in it.
+    /// loop and in it. `mark`: what is bound in it begins there. `brief`: its temporaries; the item is one, if the
+    /// pattern leaves it where it is, as `_` does.
     fn for_body(
         &mut self,
         item: E,
         pat: u32,
-        mark: usize,
+        (mark, brief): (usize, u32),
         dues: (usize, usize),
         (head, brk): (u32, u32),
         div: bool,
@@ -1257,11 +1283,10 @@ impl<'g> Fx<'g> {
         self.irrefutable(ity, k0, pat, exh::FOR);
         self.matched(b0);
         self.p = end;
-        let b = self.tl.brief.len() as u32;
         let e = self.body(t::UNIT, ND);
         self.coerce(e, t::UNIT);
         if self.tl_on {
-            self.tl_past(b, false);
+            self.tl_past(brief, false);
         }
         self.leave(dues.1);
         self.pop_scope(mark);

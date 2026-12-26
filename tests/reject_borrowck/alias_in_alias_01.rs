@@ -1,0 +1,4 @@
+// lifetime
+pub trait Ex { type Sq; } pub trait Ae<S> { type Ex; fn ae(self) -> Self::Ex; } pub struct Oe<A, B>(A, B); pub struct Gr<T>(T); pub type SO<T> = <T as Ex>::Sq; pub type AO<I, T> = <I as Ae<T>>::Ex; pub type Ax<I, T> = AO<I, SO<T>>; pub type Eq<L, R> = Gr<Oe<L, Ax<R, L>>>; pub trait Fd<P> { type Out; fn fi(self, p: P) -> Self::Out; } pub type Fl<S, P> = <S as Fd<P>>::Out; pub type Fb<S, C, V> = Fl<S, Eq<C, V>>; pub trait Me: Ex + Sized { fn eq<T: Ae<Self::Sq>>(self, o: T) -> Eq<Self, T> { Gr(Oe(self, o.ae())) } } impl<T: Ex> Me for T {} pub trait Ch: Copy { type Id; fn id(self) -> Self::Id; } pub type Id<T> = <T as Ch>::Id; pub trait Ht { type Ta; fn t() -> Self::Ta; } pub trait Bt<P> { type Fk; fn fk() -> Self::Fk; } pub trait Bd<P> { type Out; fn bt(p: P) -> Self::Out; }
+fn c<'a, 'b, P, C: Me>(c: C, p: &'b P) -> Eq<C, Id<&'a P>> where for<'x> &'x P: Ch, for<'x> Id<&'x P>: Ae<C::Sq> { c.eq(p.id()) } //~ ERROR
+fn main() {}

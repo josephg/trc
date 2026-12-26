@@ -2201,6 +2201,7 @@ impl Fx<'_> {
                 s.push_var(n, ptys[i], vals[i]);
                 if s.tl_on {
                     s.tl_let(q, ptys[i], trail::K::Param);
+                    s.tl.writes(q + 2, q + 3);
                     s.tl.asked.push((
                         s.tl.own,
                         s.tl.nodes.len() as u32 - 1,
@@ -2227,6 +2228,7 @@ impl Fx<'_> {
                 s.matched(b0);
                 if s.tl_on && free {
                     let at = if s.t() == k::COLON { s.p + 1 } else { trail::ALONE };
+                    s.tl.writes(at, at + 1);
                     if let Some(x) = s.tl.asked.iter_mut().rev().find(|x| x.0 == own && x.1 == node) {
                         x.2 = at;
                     }
@@ -2265,14 +2267,14 @@ impl Fx<'_> {
         let g = self.g;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
         if self.tl_on {
-            self.tl.flush(); // An `async` block gives a `Poll` of that.
-
+            self.tl.flush();
+            // An `async` block gives a `Poll` of that. What a `gen` block yields goes where others have their result.
             let to = self.tl.root(
                 trail::El::Temp,
-                if self.is_coro && self.coro.kind == CORO {
-                    self.coro.out
-                } else {
-                    ret
+                match self.coro.kind {
+                    CORO if self.is_coro => self.coro.out,
+                    GENR | AGEN if self.is_coro => self.coro.yt,
+                    _ => ret,
                 },
             );
             self.tl.clos += 1;

@@ -10,7 +10,7 @@
 //! order in which they turn up. Marks are made where the text of a type is read. Types that differ only in marks fit
 //! each other in `Fx::unify`: whether that is right is for the borrow checker to say. Where a type is looked up (impls,
 //! `TypeId`, instances) they are different types.
-use super::lifetimes::Record;
+use super::lifetimes::{Record, Slot};
 use super::*;
 use std::cell::Cell;
 
@@ -49,12 +49,16 @@ impl Binder {
     }
 }
 pub const ARGS: u8 = 1;
-const OUT: u8 = 2;
+pub const OUT: u8 = 2;
 /// The argument, the slot in it, the lifetime.
 pub type Marks = Vec<(u32, u32, u32)>;
 /// The state of the reader; `binders` is empty outside of such types.
 #[derive(Default)]
 pub struct Slots {
+    /// The associated type that was read last, and the arguments of its trait.
+    pub projected: Option<(u32, Ty)>,
+    /// The list of an associated type that may come next is read with `marking`.
+    pub own_args: bool,
     /// Behind the last `+ 'a`.
     bound_at: u32,
     pub binders: Vec<Binder>,
@@ -65,6 +69,8 @@ pub struct Slots {
     pub rec: Option<Box<Record>>,
     /// The alias that the path before the cursor names.
     pub alias: Option<usize>,
+    /// The types that it is given.
+    pub alias_types: Vec<Ty>,
 }
 
 /// Goes over the slots of a type, to say which are bound. `up`: the same for what it is in; `base`: how many slots came
@@ -276,18 +282,114 @@ impl G {
                 Open { n: 0, parts: Parts::One([e]), open: false }
             }
             Tk::Dyn(d, e, _) => Open { n: 1 + self.object_lifes(d), parts: Parts::One([e]), open: false },
-            // `impl Trait`: one for all that it captures, and one for the lifetimes in its associated types.
-            Tk::Proj(it, a) if self.opaque(it) => Open {
-                n: 2,
-                parts: if a == t::UNIT {
-                    Parts::NONE
-                } else {
-                    Parts::Listed(self.tuple_of(a))
-                },
-                open: false,
+            // `impl Trait`: one for all that it captures, and those in its associated types, or one if there are none.
+            Tk::Proj(it, a) if self.is_hidden(it) => {
+                let parts = match a {
+                    t::UNIT if self.opaque(it) => Parts::NONE,
+                    _ if self.opaque(it) => Parts::Listed(self.tuple_of(a)),
+                    _ => Parts::Made(self.hidden_args(it, a)),
+                };
+                Open { n: self.hidden_slots(it), parts, open: false }
+            }
+            // `T::Item<'a>` holds what its own lifetimes say, whatever it is. That of an `impl Trait` may hold what
+            // this captures.
+            Tk::Proj(it, a) => Open {
+                n: self.own_life_count(it) + self.captured_in(it, a),
+                parts: Parts::NONE,
+                open: true,
             },
-            Tk::Param(_) | Tk::Proj(..) => open(true),
+            Tk::Param(_) => open(true),
             _ => open(false),
+        }
+    }
+    /// Is it an `impl Trait` in a result, also in that of a fn of a trait?
+    pub fn is_hidden(&self, it: u32) -> bool {
+        self.opaque(it) || self.atys[it as usize].name == s::IMPL
+    }
+    /// How many slots the `impl Trait` numbered `it` has without those of its arguments: what it captures, and what is
+    /// in the associated types that it names.
+    pub fn hidden_slots(&self, it: u32) -> u32 {
+        1 + self.item_types(it).map(|x| self.life_slots(x.1)).sum::<u32>().max(1)
+    }
+    /// What stands for the parameters of the fn with the `impl Trait` numbered `it`, whose arguments are `a`.
+    pub fn hidden_args(&self, it: u32, a: Ty) -> Vec<Ty> {
+        let list = |t: Ty| {
+            if t == t::UNIT {
+                vec![]
+            } else {
+                self.tuple_of(t).to_vec()
+            }
+        };
+        if self.opaque(it) {
+            return list(a);
+        }
+        // Those of the trait come first, and then as one tuple those of the fn itself.
+        let x = &self.atys[it as usize];
+        if x.np == 0 {
+            return self.trargs(x.tr, &a).to_vec();
+        }
+        let l = self.tuple_of(a);
+        [self.trargs(x.tr, &l[0]), &list(l[1])].concat()
+    }
+    /// The fn in whose result the `impl Trait` numbered `it` is.
+    pub fn fn_that_hides(&self, it: u32) -> Option<u32> {
+        let x = &self.atys[it as usize];
+        if self.opaque(it) {
+            return Some(x.tr & !OPAQUE);
+        }
+        let t = &self.traits[x.tr as usize];
+        (t.f0..t.f0 + t.nf)
+            .filter(|i| self.fns[*i as usize].sig < x.tok)
+            .max_by_key(|i| self.fns[*i as usize].sig)
+    }
+    /// How many slots the arguments `a` of the trait have, for its associated type `it` that is not known, if `Self`
+    /// has some: that of an `impl Trait` may hold what this captures, and `<&'a F as IntoIterator>::IntoIter` holds
+    /// `'a`. An impl for a struct says itself what it is.
+    pub fn captured_in(&self, it: u32, a: Ty) -> u32 {
+        // With types of its own `a` has these beside those of the trait.
+        if self.atys[it as usize].np != 0 && !self.is_hidden(it) {
+            return 0;
+        }
+        let l = self.trargs(self.atys[it as usize].tr, &a);
+        let holds = l[0] & BASE < LOCAL
+            && match (self.deref(l[0]), self.tys[(l[0] & BASE) as usize]) {
+                (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
+                    self.is_hidden(it) || self.captured_in(it, a) != 0 || self.own_life_count(it) != 0
+                }
+                ((REF | MUTREF, to), Tk::Param(_)) => mods(l[0]) != 0 && mods(to) == 0,
+                _ => false,
+            };
+        if holds {
+            l.iter().map(|t| self.life_slots(*t)).sum()
+        } else {
+            0
+        }
+    }
+    /// What the `impl Trait` numbered `it` says that associated types are, as `impl Iterator<Item = T>`.
+    pub fn item_types(&self, it: u32) -> impl Iterator<Item = (u32, Ty)> + '_ {
+        let x = &self.atys[it as usize];
+        self.bounds
+            .slice(x.b0 as usize, x.nb as usize)
+            .iter()
+            .filter(|b| b.tr & BIND != 0)
+            .map(|b| (b.tr & !BIND, self.tuple_of(b.args)[1]))
+    }
+    /// How many lifetimes the associated type `it` has as parameters.
+    pub fn own_life_count(&self, it: u32) -> u32 {
+        let lt = self.own_life_list(it);
+        if lt == 0 {
+            0
+        } else {
+            self.lifes_of(lt).len() as u32
+        }
+    }
+    /// Where the `<` of its list is, or 0: `AType::gt` tells only of one with types in it.
+    pub fn own_life_list(&self, it: u32) -> u32 {
+        let x = &self.atys[it as usize];
+        if self.is_hidden(it) || x.tok == 0 {
+            0
+        } else {
+            super::lifetimes::own_list(self, x.tok)
         }
     }
     fn adt_lifes(&self, a: u32) -> u32 {
@@ -436,6 +538,46 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn mark_with(&self, m: Ty, old: Ty, new: Ty, d: u32) -> Ty {
         self.g.mark_moved(m, old, new, d, &|t| self.opened(t), &|t| self.elems(t))
+    }
+    /// The fn pointer or object `t` was made of one with the mark `m` and the content `of`, where types came in for
+    /// parameters. Some of them may not be known yet: then its mark is made again when they are.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn marks_later(&mut self, t: Ty, m: Ty, of: Ty) -> Ty {
+        if t & LOCAL != 0 {
+            self.moving.push((t, m, of));
+        }
+        t
+    }
+    /// The mark of `t`, which had `m` when it was made and has the content `e` now. `d`: the shape of an object.
+    #[inline]
+    pub(super) fn mark_now(&self, t: Ty, e: Ty, m: Ty, d: u32) -> Ty {
+        if m == 0 {
+            0
+        } else {
+            self.mark_again(t, e, m, d)
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn mark_again(&self, t: Ty, e: Ty, m: Ty, d: u32) -> Ty {
+        let made = self.moving.binary_search_by_key(&t, |x| x.0);
+        made.map_or(m, |i| self.mark_with(self.moving[i].1, self.moving[i].2, e, d))
+    }
+    /// May the marks of two fn pointers become the same? Each with its content. What is not known yet counts for no
+    /// slot, so what stands behind that has a later place in the other one: `fn((_, &u8))` and `fn((&'a u8, &u8))`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn marks_agree(&self, (a, x, m): (Ty, Ty, Ty), (b, y, n): (Ty, Ty, Ty)) -> bool {
+        let (m, n) = (self.mark_now(a, x, m, NONE), self.mark_now(b, y, n, NONE));
+        if m == n {
+            return true;
+        }
+        let moved = |l: &[(u32, u32, u32)], r: &[(u32, u32, u32)]| {
+            l.len() == r.len() && l.iter().zip(r).all(|(a, b)| (a.0, a.2) == (b.0, b.2) && a.1 <= b.1)
+        };
+        let (l, r) = (self.g.mark_of(m), self.g.mark_of(n));
+        x & LOCAL != 0 && moved(&l, &r) || y & LOCAL != 0 && moved(&r, &l)
     }
     /// A fn pointer or, at the cursor, a `dyn` begins.
     #[cold]
@@ -633,6 +775,16 @@ impl<'g> Fx<'g> {
             }
         }
     }
+    /// The associated type that `t` is, if it has lifetimes of its own and is not known here.
+    pub(super) fn gat(&self, t: Ty) -> Option<u32> {
+        if t >= LOCAL || mods(t) != 0 {
+            return None;
+        }
+        let Tk::Proj(it, _) = self.g.tys[t as usize] else {
+            return None;
+        };
+        (self.g.own_life_count(it) != 0).then_some(it)
+    }
     /// Where the type at the cursor begins, for `slot_type`.
     #[cold]
     pub(super) fn slot_here(&mut self) -> (u32, Vec<usize>) {
@@ -646,12 +798,26 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn slot_type(&mut self, at: (u32, Vec<usize>), t: Ty, plain: bool) {
         let n = self.life_slots(t);
+        let own = if n != 0 && !plain { self.gat(t) } else { None };
+        if let Some(it) = own {
+            // Behind its own there may be what it captures, which the text does not say.
+            if self.slo.binders.last().unwrap().off < at.0 + n.min(self.g.own_life_count(it)) {
+                self.slots_left_out(self.g.own_life_list(it));
+            }
+        }
+        let whole = own.is_some() && self.slo.binders.last().unwrap().off == at.0 + n;
+        let alias = self.slo.alias.filter(|_| !plain && !whole);
         if self.slo.rec.is_some() {
             self.record_type(t, n, plain);
         }
-        if !plain {
+        self.slo.alias = None;
+        if !plain && !whole {
+            let marks = alias.and_then(|a| self.marks_by_alias(a, n, &at)).unwrap_or_default();
             for (b, n) in self.slo.binders.iter_mut().zip(at.1) {
                 b.marks.truncate(n);
+            }
+            for (k, m) in marks {
+                self.slo.binders[k].marks.push(m);
             }
         }
         self.slo.binders.last_mut().unwrap().off = at.0;
@@ -663,6 +829,51 @@ impl<'g> Fx<'g> {
             }
         }
         self.slo.binders.last_mut().unwrap().off = at.0 + n;
+    }
+    /// The marks that the type of alias `a` has, which has `n` slots and whose arguments began at `at`: those of the
+    /// arguments are where these stand in it. With the binder of each.
+    fn marks_by_alias(&mut self, a: usize, n: u32, at: &(u32, Vec<usize>)) -> Option<Vec<(usize, (u32, u32, u32))>> {
+        let d = self.slo.binders.len();
+        if n == 0 || self.slo.binders.iter().zip(&at.1).all(|(b, n)| b.marks.len() <= *n) {
+            return None;
+        }
+        let g = self.g;
+        // Where the slots of the lifetimes and the types that it is given begin.
+        let names = super::lifetimes::own_lifes(g, g.aliases[a].lt);
+        let mut from = vec![names.len() as u32];
+        for t in &self.slo.alias_types {
+            from.push(from.last().unwrap() + self.life_slots(*t));
+        }
+        if self.slo.binders[d - 1].off != at.0 + from.last()? {
+            return None;
+        }
+        let known = self.known_alias(a)?;
+        let text = self.with_defaults(a, self.slo.alias_types.len() as u32, &known.0);
+        let mut of = vec![];
+        for x in &text.l {
+            match super::lifetimes::slot(*x) {
+                Slot::Region(x) => {
+                    let name = known.1.iter().find(|y| y.1 != NONE && y.1 + 1 == x);
+                    of.push(name.and_then(|y| names.iter().position(|z| *z == y.0)).map(|i| i as u32));
+                }
+                Slot::Param(i) => of.extend((*from.get(i as usize)?..*from.get(i as usize + 1)?).map(Some)),
+                // `T::Of<'a>`: its own lifetimes stand behind it.
+                Slot::Proj(_) => {}
+            }
+        }
+        if of.len() as u32 != n {
+            return None;
+        }
+        self.slo.binders[d - 1].off = at.0;
+        let mut l = vec![];
+        for (k, (b, old)) in self.slo.binders.iter().zip(&at.1).enumerate() {
+            let (arg, start) = self.slot_in(k, d);
+            for (to, i) in of.iter().enumerate().filter_map(|(to, i)| Some((to as u32, (*i)?))) {
+                let same = b.marks[*old..].iter().filter(|m| (m.0, m.1) == (arg, start + i));
+                l.extend(same.map(|m| (k, (arg, start + to, m.2))));
+            }
+        }
+        Some(l)
     }
     /// The mark of a pointer to fn `f`, where the text does not give a type for it: the lifetimes of its signature that
     /// its own `<..>` has, or that are left out.
@@ -701,8 +912,15 @@ impl<'g> Fx<'g> {
         self.wh = fun.sig;
         self.p += 1;
         self.binder(false);
-        if fun.gt != 0 {
-            self.bind_names(fun.gt & !GC);
+        let list = match fun.gt & !GC {
+            0 => super::lifetimes::own_list(g, fun.sig),
+            q => q,
+        };
+        if list != 0 {
+            self.bind_names(list);
+            // One that a bound names belongs to the fn, not to the pointer.
+            let late = self.late_names(list, g.find_where(end + 1));
+            self.slo.binders.last_mut().unwrap().names.retain(|n| late.contains(&n.0));
         }
         self.slot_args();
         let (mut n, mut own) = (0, None);

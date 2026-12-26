@@ -54,14 +54,16 @@ def send(host):
 
 def build(compiler, jobs, directory):
     environment = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never", CARGO_INCREMENTAL="0", RUSTC=compiler)
-    command = ["cargo", "build", "--locked", "-j", str(jobs), "--manifest-path", f"{PROJECT}/Cargo.toml", "--target-dir", directory]
+    command = ["cargo", "build", "--keep-going", "--locked", "-j", str(jobs), "--manifest-path", f"{PROJECT}/Cargo.toml", "--target-dir", directory]
     done = subprocess.run(command, env=environment, capture_output=True, text=True, errors="replace", timeout=SECONDS)
     if done.returncode != 0:
         lines = done.stderr.splitlines()
-        first = next((i for i, line in enumerate(lines) if line.startswith("error")), max(0, len(lines) - 12))
+        # Each error with its place, of all crates.
+        errors = [i for i, line in enumerate(lines) if line.startswith("error")]
+        shown = [line for i in errors for line in lines[i:i + 2] if line] or lines[-12:]
         # How the compiler ended stands behind its whole command, where a report cuts the line off.
         ends = [m[1] for m in re.finditer(r"didn't exit successfully: `.*` \((.*)\)", done.stderr)]
-        sys.exit("\n".join([f"FAIL bigtree: it does not build ({'; '.join(ends)})", *lines[first:first + 20]]))
+        sys.exit("\n".join([f"FAIL bigtree: it does not build ({'; '.join(ends)})", *shown[:60]]))
 
 
 def run(directory):

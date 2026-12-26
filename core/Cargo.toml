@@ -3,6 +3,10 @@ name = "derust"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# What the borrow checker finds no answer for is an error: see `answered` in regions.rs.
+strict = []
+
 [workspace]
 
 [profile.release]

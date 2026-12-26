@@ -264,8 +264,8 @@ def add(args):
         commit = git("rev-parse", "--short=8", args.commit + "^{commit}", cwd=tree)
         if not args.draft and not was_handed_over(commit):
             raise Failed(f"{commit} was not handed over (tools/ready.py), so it may be a draft; --draft takes it all the same")
-        return merge_commit(batch, commit, args.text)
-    finish_merge(batch, commit, text)
+        return merge_commit(batch, commit, args.text, args.new_files)
+    finish_merge(batch, commit, text, args.new_files)
 
 
 def was_handed_over(commit):
@@ -273,18 +273,18 @@ def was_handed_over(commit):
     return bool(refs) or commit == git("rev-parse", "--short=8", "main", cwd=ROOT)
 
 
-def merge_commit(batch, commit, text):
+def merge_commit(batch, commit, text, most_new_files=MAX_NEW_FILES):
     batch.need_clean()
     refuse_unwanted_history(commit)
     subprocess.run(["git", "merge", "--no-ff", "--no-commit", commit], cwd=batch.tree, capture_output=True)
-    finish_merge(batch, commit, text)
+    finish_merge(batch, commit, text, most_new_files)
 
 
-def finish_merge(batch, commit, text):
+def finish_merge(batch, commit, text, most_new_files=MAX_NEW_FILES):
     tree = batch.tree
     if not text:
         raise Failed("a text for the merge commit is missing")
-    refuse_strange_files(tree)
+    refuse_strange_files(tree, most_new_files)
     settle_test_counts(tree)
     show_conflicts(tree)
     set_test_counts(tree)
@@ -325,10 +325,11 @@ def refuse_unwanted_history(commit):
             raise Failed(f"{commit} has {bad} in its history, which must not get into main")
 
 
-def refuse_strange_files(tree):
+def refuse_strange_files(tree, most=MAX_NEW_FILES):
+    """Build output that slipped in shows as files in unusual places or as very many; `most`: as many as somebody has looked at."""
     added = git("diff", "--cached", "--name-only", "--diff-filter=A", cwd=tree).splitlines()
     strange = [f for f in added if f.split("/")[0] not in SOURCE_DIRS]
-    if strange or len(added) > MAX_NEW_FILES:
+    if strange or len(added) > most:
         raise Failed(f"{len(added)} new files, in unusual places: {strange[:5]}\n"
                      f"Nothing is committed. To give up: git -C {tree} merge --abort")
 
@@ -580,6 +581,7 @@ def arguments():
     adding = commands.add_parser("add")
     adding.add_argument("--continue", dest="go_on", action="store_true", help="after conflicts were resolved")
     adding.add_argument("--draft", action="store_true", help="a commit that was not handed over")
+    adding.add_argument("--new-files", type=int, default=MAX_NEW_FILES, metavar="N", help="so many new files are right: they were looked at")
     adding.add_argument("commit", help="the commit; with --continue the text")
     adding.add_argument("text", nargs="?", help="of the merge commit")
     adding.set_defaults(function=add)

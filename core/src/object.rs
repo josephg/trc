@@ -996,7 +996,10 @@ impl Fx<'_> {
         let near = start > 0
             && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT)
                 || x == kw(s::CONST));
-        self.dyn_ty(near)
+        let r = self.dyn_ty(near);
+        // What its text says of lifetimes counts, as behind a `dyn`.
+        self.nominal_ty = true;
+        r
     }
     /// `Any::downcast_ref` before 2021, where the trait `tr` at `start` has no item `t`: that is one of `dyn Any`.
     #[cold]

@@ -124,8 +124,11 @@ impl Fx<'_> {
         );
         let tr = &g.traits[t.tr as usize];
         // What the defaults of the trait's parameters ask holds too.
-        let given = ask.as_ref().map_or(1, |a| a.types.len() + 1) as u32;
-        for i in given..tr.np {
+        let open = |i: &u32| {
+            let said = ask.as_ref().and_then(|a| a.args.get(*i as usize - 1));
+            said.is_none_or(|p| p.l.contains(&UNKNOWN))
+        };
+        for i in (1..tr.np as u32).filter(open) {
             // `trait Of<'n, _B = &'n Self>`: all in the type lives as long as the lifetime that is given. Others are
             // not known here.
             types.push((NONE, UNKNOWN));
@@ -144,33 +147,46 @@ impl Fx<'_> {
             };
             let (mut outlives, mut types) = (outlives.clone(), types.clone());
             let own = if g.tok(q) == k::LT { own_lifes(g, q) } else { vec![] };
-            // Its own parameters: only lifetimes are read.
+            // Its own parameters.
+            let around = self.psc.len();
+            let own_params = if g.tok(q) == k::LT { q } else { 0 };
             if g.tok(q) == k::LT {
-                if a.gt != 0 {
-                    continue;
-                }
+                g.generics(q, |name, _| {
+                    let t = t::PARAM0 + self.psc.len() as u32;
+                    self.psc.push((name, t, 0));
+                });
                 self.bind_names(q);
                 self.read_bounds(&[(q, None)], &mut outlives, &mut types, None);
                 q = g.skip_angles(q);
             }
             if g.tok(q) != k::EQ {
+                self.psc.truncate(around);
                 continue;
             }
             self.p = q + 1;
             // What is read between two items leaves it off.
             self.marking = true;
+            let gat = std::mem::replace(&mut self.gat, own_params);
             let ty = self.ty_unsized();
+            self.gat = gat;
             let p = self.recorded();
             if self.t() == kw(s::WHERE) {
                 let w = self.p;
                 self.read_bounds(&[(w, None)], &mut outlives, &mut types, None);
             }
+            self.psc.truncate(around);
             let bounds = self.said_of_item(a, &own, ask.as_ref().map_or(&[], |x| &x.lifes));
             let n = self.slo.binders[0].n + 1;
+            // What the trait asks of the parameters of the item, as `S: Sub` with `trait Sub: 'static`.
+            let mut args = g.trargs(t.tr, &t.args).to_vec();
+            args.extend((0..a.np).map(|i| t::PARAM0 + around as u32 + i));
+            let of_own = g.bounds.slice(a.w0 as usize, a.nw as usize).iter();
+            let mut known = g.bounds.slice(t.b0 as usize, t.nb as usize).to_vec();
+            known.extend(of_own.map(|b| Bound { tr: b.tr, args: g.subst(b.args, &args) }));
             let env = Env {
                 known: outlived(&Sig { n, outlives, ..Default::default() }),
                 types,
-                bounds: g.bounds.slice(t.b0 as usize, t.nb as usize).to_vec(),
+                bounds: known,
             };
             l.extend(
                 self.unformed(&env, ty, &p, false)
