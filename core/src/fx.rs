@@ -1723,6 +1723,7 @@ impl<'g> Fx<'g> {
         self.reps.clear();
         self.anys.clear();
         self.numeq.clear();
+        self.moving.clear();
         self.block_start = 0;
         self.last_call = 0;
         self.last_side = 0;
