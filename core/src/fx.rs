@@ -4706,8 +4706,9 @@ impl<'g> Fx<'g> {
                 continue;
             }
             let me = self.trself(tr, args);
-            // For a type that nobody knows no impl is chosen, as with rustc, even if there is only one.
-            if self.is_var(me) {
+            // For a type that nobody knows no impl is chosen, as with rustc, even if there is only one. Nor for an open
+            // number, whose impls are those of many types: `head` names one of them.
+            if self.is_var(me) || self.open_number(me) {
                 continue;
             }
             let fit = self.fitting(tr, args, tk);
@@ -4718,6 +4719,11 @@ impl<'g> Fx<'g> {
             }
         }
         false
+    }
+    /// Is `t` a number of which only that is known, or whether it is a float?
+    pub(super) fn open_number(&self, t: Ty) -> bool {
+        let t = self.sh(t);
+        t & LOCAL != 0 && mods(t) == 0 && matches!(self.lk(t), Lt::IntVar | Lt::FloatVar)
     }
     /// `im` is the only impl that `args` may mean: takes its types. Is more known now?
     #[cold]

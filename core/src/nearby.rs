@@ -36,7 +36,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             let me = self.trself(tr, args);
-            if self.is_var(me) {
+            if self.is_var(me) || self.open_number(me) {
                 continue;
             }
             let mut fit = self.fitting(tr, args, tk);
