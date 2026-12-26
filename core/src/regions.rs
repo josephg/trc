@@ -634,15 +634,14 @@ impl Maker<'_, '_> {
                     let n = self.g.opened(t).n as usize;
                     let gat: Option<Vec<u32>> = p.l.get(at..at + n)?.iter().map(|x| region(*x)).collect();
                     at += n;
-                    let of: Vec<u32> = p.of.iter().find(|x| x.0 == t).map_or(vec![], |x| x.1.iter().map(|x| region(*x).unwrap_or(UNKNOWN)).collect());
-                    l.extend(self.projected(s, t, &gat?, of, own, parts, args)?);
+                    l.extend(self.projected(s, t, &gat?, p.of.iter().find(|x| x.ty == t), own, parts, args)?);
                 }
             }
         }
         Some(l)
     }
-    /// The slots of the associated type `t` of an item, for these arguments. `gat`: its own lifetimes. `lifes`: those that its trait has there, if that is written.
-    fn projected(&mut self, s: &mut Lives, t: Ty, gat: &[u32], lifes: Vec<u32>, own: &[u32], parts: &[&[u32]], args: &[Ty]) -> Option<Vec<u32>> {
+    /// The slots of the associated type `t` of an item, for these arguments. `gat`: its own lifetimes. `of`: what is written of it.
+    fn projected(&mut self, s: &mut Lives, t: Ty, gat: &[u32], of_it: Option<&Of>, own: &[u32], parts: &[&[u32]], args: &[Ty]) -> Option<Vec<u32>> {
         let whole = self.known_as(t, args)?;
         let n = self.slots(whole);
         if n == 0 { return Some(vec![]); }
@@ -659,16 +658,20 @@ impl Maker<'_, '_> {
         let sig = self.given.clone();
         let ask = sig.as_ref().and_then(|c| c.asks.iter().find(|x| x.who == of[0] && x.tr == self.g.atys[it as usize].tr && x.types.iter().zip(&of[1..]).all(|(x, y)| x == y)));
         let region = |x: &u32| if *x == STATIC { STATIC } else { own.get((*x as usize).wrapping_sub(1)).copied().unwrap_or(UNKNOWN) };
-        let lifes = match ask { Some(a) if lifes.is_empty() => a.lifes.iter().map(region).collect(), _ => lifes };
+        let lifes: Vec<u32> = of_it.map(|x| &x.lifes).filter(|l| !l.is_empty()).or(ask.map(|a| &a.lifes)).map_or(vec![], |l| l.iter().map(region).collect());
         for (i, t) in of.into_iter().enumerate() {
             let mut p = Pat::default();
-            match ask.and_then(|a| a.args.get(i.wrapping_sub(1))) { Some(x) if !x.l.iter().any(|x| *x > BOUND && x & PARAM == 0) => p = x.clone(), _ => self.fx.unknown(t, &mut p.l, &mut p.tys) }
+            if let Some(x) = of_it.and_then(|x| x.args.get(i)) { p = x.clone(); } else { match ask.and_then(|a| a.args.get(i.wrapping_sub(1))) { Some(x) if !x.l.iter().any(|x| *x > BOUND && x & PARAM == 0) => p = x.clone(), _ => self.fx.unknown(t, &mut p.l, &mut p.tys) } }
             let (Some(ty), Some(x)) = (self.known_as(t, args), self.put_in(s, &p, own, parts, args)) else { return none };
             l.push(Full { ty, l: x.into() });
         }
         // It is still not known what it is.
-        let still = mods(whole) == 0 && !gat.is_empty() && matches!(self.g.tys[whole as usize], Tk::Proj(x, _) if x == it);
-        let r = if still { Some(gat.to_vec()) } else { self.project(s, it, &lifes, gat, &l) };
+        let still = mods(whole) == 0 && matches!(self.g.tys[whole as usize], Tk::Proj(x, _) if x == it);
+        let r = if still {
+            // As `G::opened` counts them.
+            let caught = l.iter().flat_map(|x| x.l.iter().copied());
+            Some(gat.iter().copied().chain(caught.filter(|_| n as usize > gat.len())).collect())
+        } else { self.project(s, it, &lifes, gat, &l) };
         match r {
             Some(r) if r.len() == n as usize => {
                 // The text of the item had a lifetime there that is not known here.
@@ -740,7 +743,17 @@ impl Maker<'_, '_> {
         let p = said.unwrap_or_else(|| { let mut p = Pat::default(); self.fx.unknown(t, &mut p.l, &mut p.tys); p });
         if p.l.contains(&UNKNOWN) { s.lose([of.ty, t]); }
         let args = g.trargs(x.tr, &args).to_vec();
-        let (own, parts) = self.given_to(s, x.tr, &args);
+        let lost = s.lost.len();
+        let (mut own, mut parts) = self.given_to(s, x.tr, &args);
+        // Behind the lifetimes of the trait come its own, and then what an `impl Trait` in `Self` has captured.
+        let n = g.own_life_count(me) as usize;
+        own.resize(g.lifes_of(g.traits[x.tr as usize].lt).len(), UNKNOWN);
+        own.extend(of.l.get(..n)?);
+        if of.l.len() > n {
+            s.lost.truncate(lost);
+            let mut at = n;
+            parts = args.iter().map(|t| { let n = self.slots(*t) as usize; at += n; of.l.get(at - n..at).map(<[u32]>::to_vec) }).collect::<Option<_>>()?;
+        }
         let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
         self.deep += 1;
         let r = self.put_in(s, &p, &own, &parts, &args);

@@ -130,11 +130,17 @@ impl G {
             Tk::Dyn(d, e, _) => Open { n: 1 + self.object_lifes(d), parts: vec![e], open: false },
             // `impl Trait`: one for all that it captures, and those in its associated types, or one if there are none.
             Tk::Proj(it, a) if self.opaque(it) => Open { n: 1 + self.item_types(it).map(|x| self.life_slots(x.1)).sum::<u32>().max(1), parts: if a == t::UNIT { vec![] } else { self.tuple_of(a).to_vec() }, open: false },
-            // `T::Item<'a>` holds what its own lifetimes say, whatever it is.
-            Tk::Proj(it, _) => Open { n: self.own_life_count(it), parts: vec![], open: true },
+            // `T::Item<'a>` holds what its own lifetimes say, whatever it is. That of an `impl Trait` may hold what this captures.
+            Tk::Proj(it, a) => Open { n: self.own_life_count(it) + self.captured_in(it, a), parts: vec![], open: true },
             Tk::Param(_) => open(true),
             _ => open(false),
         }
+    }
+    /// How many slots the arguments `a` of the trait have, for its associated type `it`, if `Self` is an `impl Trait` or an associated type of one.
+    pub fn captured_in(&self, it: u32, a: Ty) -> u32 {
+        let l = self.trargs(self.atys[it as usize].tr, &a);
+        let hidden = mods(l[0]) == 0 && l[0] & BASE < LOCAL && match self.tys[l[0] as usize] { Tk::Proj(it, a) => self.opaque(it) || self.captured_in(it, a) != 0, _ => false };
+        if hidden { l.iter().map(|t| self.life_slots(*t)).sum() } else { 0 }
     }
     /// What the `impl Trait` numbered `it` says that associated types are, as `impl Iterator<Item = T>`.
     pub fn item_types(&self, it: u32) -> impl Iterator<Item = (u32, Ty)> + '_ {
