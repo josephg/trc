@@ -659,23 +659,23 @@ impl<'g> Collect<'g> {
                 return;
             }
         }
-        if self.item_waits(flags, first, start) {
-            self.p = self.g.skip_item(start);
-            return self.hole(first, false);
+        if self.name_waits(flags, first, start) || flags & PROC != 0 && self.x.is_none() {
+            return self.wait(first, start);
         }
         if flags & PROC != 0 {
             match self.foreign(first, start, &mut |c, e| c.items(e)) {
                 Foreign::Done => return,
-                Foreign::Later => {
-                    self.p = self.g.skip_item(start);
-                    return self.hole(first, false);
-                }
+                Foreign::Later => return self.wait(first, start),
                 Foreign::Rest(b) => flags |= b,
             }
             if flags & OFF != 0 {
                 self.p = self.cut_out(start, Around::Module);
                 return;
             }
+        }
+        // After its attributes: what is in a `#[test]` that is not there may name macros that are not there, either.
+        if (!self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items()) && self.must_wait(start) {
+            return self.wait(first, start);
         }
         let Some(h) = self.head(first, start, flags) else {
             return;
@@ -720,12 +720,10 @@ impl<'g> Collect<'g> {
             }
         }
     }
-    /// Is the item at `start` left as a hole, for macros called in it or in its attributes, at `first..start`?
-    #[inline]
-    fn item_waits(&mut self, flags: u32, first: u32, start: u32) -> bool {
-        (!self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items()) && self.must_wait(start)
-            || self.name_waits(flags, first, start)
-            || flags & PROC != 0 && self.x.is_none()
+    /// Leaves the item at `start`, whose attributes are at `first`, as a hole.
+    fn wait(&mut self, first: u32, start: u32) {
+        self.p = self.g.skip_item(start);
+        self.hole(first, false);
     }
     /// Reads what is in front of the name of an item: visibility, qualifiers, keyword. `None`: it was a call of a
     /// macro, which has been read.

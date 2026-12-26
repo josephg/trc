@@ -186,6 +186,7 @@ fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>, thr
     let mut walked = 0;
     let mut walk = (*g.mac.procs).then(|| crate::order::Walk::new(g, files));
     loop {
+        *g.mac.awaited.get_mut() = late.iter().filter_map(|h| Some((h.m, waiting_name(g, h.p)?))).collect();
         im.resolve(g, late.is_empty(), threads);
         if !g.syms.macs.load(Relaxed) {
             break;
@@ -218,6 +219,22 @@ fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>, thr
         not_found(g, h);
     }
     im.check(g);
+}
+/// The name of what waits at `p`, attributes first, if it is an item that a path can name.
+fn waiting_name(g: &G, p: u32) -> Option<u32> {
+    let mut q = p;
+    while g.tok(q) == k::HASH {
+        q += 2 + (g.tok(q + 1) >> 6);
+    }
+    if g.tok(q) == kw(s::PUB) {
+        q += 1;
+        if g.tok(q) & 63 == k::LP {
+            q += (g.tok(q) >> 6) + 1;
+        }
+    }
+    let names = [s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::FN, s::CONST, s::STATIC, s::MOD];
+    let named = names.iter().any(|n| g.tok(q) == kw(*n)) && g.tok(q + 1) & 63 == k::IDENT;
+    named.then(|| g.tok(q + 1) >> 6)
 }
 /// Expands the holes `late` as far as their macros are known by now, and enters the macros that this defines.
 fn expand_late(g: &G, late: &[Hole], threads: usize) -> Vec<Piece> {

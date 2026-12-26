@@ -748,7 +748,8 @@ fn coded(
                         let u = at(i + 1).0;
                         (k::COMMA..=k::BANG).contains(&(u & 63)) || u & 63 == k::ODD
                     }
-                    && near;
+                    && near
+                    && !parted(p, at(i + 1).0);
                 for (j, b) in p.bytes().enumerate() {
                     put(if j + 1 < p.len() || next { W_JOINT } else { W_ALONE } | (b as u32) << 3);
                 }
@@ -759,6 +760,19 @@ fn coded(
     c
 }
 use crate::mac::PTEXT;
+/// Would the operator `p` and the token `next` be other tokens if they were written together, as `:` and `::`? Then
+/// whoever wrote them, or a macro that made them, kept them apart.
+fn parted(p: &str, next: u32) -> bool {
+    if next & 63 == k::ODD || p.len() == 3 {
+        return false;
+    }
+    let l: Vec<u8> = p
+        .bytes()
+        .chain(PTEXT[(next & 63) as usize - k::LP as usize].bytes())
+        .take(3)
+        .collect();
+    glue(&l).is_some_and(|(_, n)| n > p.len())
+}
 fn delim(t: u32) -> u32 {
     match t & 63 {
         k::LP | k::RP => 0,

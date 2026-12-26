@@ -128,17 +128,19 @@ impl<'g> Collect<'g> {
             let i = self.force.partition_point(|q| *q < start);
             return self.force.get(i).is_some_and(|q| *q < end);
         }
-        self.unknown(q, end)
+        let noted = self.x.as_ref().unwrap().uses.len();
+        let waits = self.unknown(q, end);
+        self.x.as_mut().unwrap().uses.truncate(noted);
+        waits
     }
-    /// Is there a call at `q..end` of a macro that may make items and is not known yet?
+    /// Is there a call at `q..end` of a macro that may make items and is not known yet? The modules that a `use` there
+    /// names stay in `X::uses`.
     #[cold]
     #[inline(never)]
     pub fn unknown(&mut self, start: u32, end: u32) -> bool {
         let g = self.g;
         let last = g.mac.last.load(Relaxed);
-        let noted = self.x.as_ref().unwrap().uses.len();
         let mut b = self.body_names(start, end);
-        self.x.as_mut().unwrap().uses.truncate(noted);
         let mut q = start;
         // What is in the arguments of a call may be cut out, by `cfg_select!` say, and what `in_bodies` only guesses to
         // come from a file may be defined by another macro of the body: in the end nothing waits for these.
@@ -563,7 +565,13 @@ pub fn called(g: &G, q: u32) -> bool {
 /// May the call of the macro named at `q` make items, going by its name or its arguments?
 fn hot(g: &G, q: u32) -> bool {
     let o = call_group(g, q);
-    called(g, q) && (named(g, q) || (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)))
+    called(g, q) && (named(g, q) || given_maker(g, q) || (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)))
+}
+/// Is the name of a macro that makes items an argument of the call at `q`? In `each_code!(kinds)` it is `each_code`
+/// that calls `kinds`.
+fn given_maker(g: &G, q: u32) -> bool {
+    let open = call_group(g, q);
+    (open..open + (g.tok(open) >> 6)).any(|q| g.tok(q) & 63 == k::IDENT && g.mac.makes(g.tok(q) >> 6))
 }
 fn named(g: &G, q: u32) -> bool {
     let t = g.tok(q);
@@ -847,7 +855,7 @@ fn waiting(g: &G, chunks: &[Chunk]) -> Vec<(u32, u32)> {
     l.sort_unstable();
     l
 }
-/// The calls in `p..end` of macros that `named` knows.
+/// The calls in `p..end` of macros that may make items, by their name or one they are given.
 fn calls_in(g: &G, p: u32, end: u32) -> Vec<u32> {
     let (mut l, mut q) = (vec![], p);
     // Few blocks have a call at all.
@@ -858,7 +866,10 @@ fn calls_in(g: &G, p: u32, end: u32) -> Vec<u32> {
             .iter()
             .fold(false, |r, t| r | (t & 63 == k::MACID) | (t & 63 == k::GAP))
         {
-            l.extend(tokens(g, q, e).filter(|q| named(g, *q) && called(g, *q)));
+            l.extend(
+                tokens(g, q, e)
+                    .filter(|q| g.tok(*q) & 63 == k::MACID && called(g, *q) && (named(g, *q) || given_maker(g, *q))),
+            );
             if let Some(p) = (q..e).find(|p| g.tok(*p) & 63 == k::GAP) {
                 q = p + (g.tok(p) >> 6);
                 continue;
