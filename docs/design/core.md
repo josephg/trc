@@ -22,7 +22,7 @@ work on integers, and programs that use nothing of this should not pay.
 | Where core lives | an image below every crate | [M] 0.05 ms per program; as text it was 1.0-1.1 |
 
 ## 1. Lang items and lowering
-`collect.rs` turns the attribute into an index, `G::lang` holds fn, trait or type per index. Lowering is in `core/src/ops.rs`:
+`itemattrs.rs` turns the attribute into an index, `G::lang` holds fn, trait or type per index. Lowering is in `core/src/ops.rs`:
 
 | Construct | Lowering |
 |---|---|

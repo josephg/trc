@@ -102,7 +102,8 @@ class Function:
                  lambda: f'if n & {1 << r.randrange(4)} != 0 {{ return {self.value(moved=True)}; }}', lambda: f'if n % 3 == {r.randrange(3)} {{ return {a}; }}']
         nested = [lambda: f'if n % {r.randrange(2, 5)} == 0 {{ {self.block(depth)} }} else {{ {self.block(depth)} }}',
                   lambda: f'for i in 0..{r.randrange(1, 4)} {{ n = n.wrapping_add(i); {self.block(depth)} }}',
-                  lambda: f'{a} = loop {{ {self.block(depth)} n = n.wrapping_mul(5) + 1; if n & 3 != 2 {{ break {self.value()}; }} }};',
+                  # What is in the loop may set `n` back each time, so the rounds are counted.
+                  lambda: f'{{ let mut rounds = 0; {a} = loop {{ {self.block(depth)} n = n.wrapping_mul(5).wrapping_add(1); rounds += 1; if n & 3 != 2 || rounds == 5 {{ break {self.value()}; }} }}; }}',
                   lambda: f'{{ let t = Tell(&{a}); if n & {r.choice([1, 2])} == 0 {{ return {self.copy(b)}; }} {b} = {self.t}::make(t.0.sum()); }}',
                   lambda: f'{{ let h = Hold(&mut {a}); *h.0 = {self.held(b)}; if n & 4 == 0 {{ return {self.copy(b)}; }} }}',
                   # The check is the same in each round, but what the first one wrote before it stays written.
@@ -129,12 +130,16 @@ def program(seed, panics=True):
     return text + 'fn main() {\n    panic::set_hook(Box::new(|_| {}));\n' + ''.join(f'    run("f{i}", f{i});\n' for i in range(25)) + '}\n'
 
 
+# As the exit code of a program that was stopped. Signals are -1 and below.
+TOO_LONG = 1000
+
+
 def run(command, seconds=60):
     try:
         r = subprocess.run(command, capture_output=True, timeout=seconds)
         return r.returncode, r.stdout.decode(errors='replace'), r.stderr.decode(errors='replace')
     except subprocess.TimeoutExpired:
-        return -1, '', 'it takes too long'
+        return TOO_LONG, '', 'it takes too long'
 
 
 def one(a, seed):
@@ -148,7 +153,10 @@ def one(a, seed):
         made = run(['rustc', '--edition', '2021', '-C', 'overflow-checks=off', *target, src, '-o', f'{tmp}/r'])
         if made[0]:
             return 'bad', made[2][:600]
-        want = run([*start, f'{tmp}/r'], 20)
+        want = run([*start, f'{tmp}/r'], 10)
+        if want[0] == TOO_LONG:
+            # Programs take milliseconds, so there is nothing to compare.
+            return 'endless', ''
         for flags in (['-O'], ['-C', 'overflow-checks=off']):
             made = run([a.cc, '--edition', '2021', *flags, *target, src, '-o', f'{tmp}/o'])
             if made[0]:
@@ -168,11 +176,11 @@ def main():
     a = p.parse_args()
     if a.show is not None:
         return print(program(a.show))
-    count = dict(ok=0, bad=0, FAIL=0)
+    count = dict(ok=0, bad=0, endless=0, FAIL=0)
     with ThreadPoolExecutor(a.j) as pool:
         for seed, (kind, text) in zip(range(a.s, a.s + a.n), pool.map(lambda s: one(a, s), range(a.s, a.s + a.n))):
             count[kind] += 1
-            if kind != 'ok' and (kind == 'FAIL' or count['bad'] <= 2):
+            if kind == 'FAIL' or kind == 'bad' and count['bad'] <= 2:
                 print(f'{kind} {seed}: {text}', flush=True)
     print(count)
     sys.exit(count['FAIL'] != 0)
