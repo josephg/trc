@@ -175,10 +175,16 @@ impl Fx<'_> {
             self.psc.truncate(around);
             let bounds = self.said_of_item(a, &own, ask.as_ref().map_or(&[], |x| &x.lifes));
             let n = self.slo.binders[0].n + 1;
+            // What the trait asks of the parameters of the item, as `S: Sub` with `trait Sub: 'static`.
+            let mut args = g.trargs(t.tr, &t.args).to_vec();
+            args.extend((0..a.np).map(|i| t::PARAM0 + around as u32 + i));
+            let of_own = g.bounds.slice(a.w0 as usize, a.nw as usize).iter();
+            let mut known = g.bounds.slice(t.b0 as usize, t.nb as usize).to_vec();
+            known.extend(of_own.map(|b| Bound { tr: b.tr, args: g.subst(b.args, &args) }));
             let env = Env {
                 known: outlived(&Sig { n, outlives, ..Default::default() }),
                 types,
-                bounds: g.bounds.slice(t.b0 as usize, t.nb as usize).to_vec(),
+                bounds: known,
             };
             l.extend(
                 self.unformed(&env, ty, &p, false)
