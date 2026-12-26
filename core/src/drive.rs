@@ -209,6 +209,42 @@ pub fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf>
         .filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == unsafe { geteuid() }))
 }
 
+extern "C" {
+    fn flock(f: i32, how: i32) -> i32;
+}
+
+/// The right to make the image `p`. cargo starts the tests of a crate all at once, and each would make the same images:
+/// so one does, and the others wait for it. The system lets the next one in if a compiler dies.
+struct Maker {
+    lock: Option<std::fs::File>,
+    path: std::path::PathBuf,
+}
+
+impl Maker {
+    /// Waits until nobody else makes `p`, who then may have made it. Where a file cannot be locked it goes without.
+    fn of(p: &std::path::Path) -> Maker {
+        use std::os::fd::AsRawFd;
+        let mut path = p.as_os_str().to_owned();
+        path.push(".lock");
+        let lock = std::fs::File::options().create(true).append(true).open(&path).ok();
+        if let Some(f) = &lock {
+            while unsafe { flock(f.as_raw_fd(), 2) } != 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {}
+        }
+        Maker { lock, path: path.into() }
+    }
+}
+
+impl Drop for Maker {
+    /// The image is there before the file goes, so who comes later needs no lock; who waits still has the file open.
+    fn drop(&mut self) {
+        if self.lock.is_some() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Gives the image `new` the name `p`, or takes what another compiler has put there meanwhile: a library may already
 /// stand on that one, and threads make each a little different.
 fn settled(
@@ -217,9 +253,6 @@ fn settled(
     good: impl Fn(&std::path::Path) -> Option<Arc<Image>>,
 ) -> Option<Arc<Image>> {
     use std::os::fd::AsRawFd;
-    extern "C" {
-        fn flock(f: i32, how: i32) -> i32;
-    }
     // One at a time in this directory, for as long as it takes to look; where that does not work it goes without.
     let dir = p.parent().and_then(|d| {
         std::fs::File::open(if d.as_os_str().is_empty() {
@@ -435,6 +468,11 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
         let good = |p: &std::path::Path| fits(p, c, &cur);
         let mut found = None;
         for p in places(&dir, &name) {
+            found = good(&p);
+            if found.is_some() {
+                break;
+            }
+            let _maker = Maker::of(&p);
             found = good(&p);
             if found.is_some() {
                 break;
