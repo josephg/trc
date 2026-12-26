@@ -171,7 +171,7 @@ pub struct Known {
     pub forever: HashMap<u32, bool>,
     sigs: HashMap<u32, Option<Rc<Sig>>>,
     fields: HashMap<u32, Option<Rc<Fields>>>,
-    aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>,
+    aliases: HashMap<usize, Option<Rc<KnownAlias>>>,
     /// What stands for a parameter of an ADT that is left out.
     defaults: HashMap<(u32, u32), Option<Rc<Pat>>>,
     pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>,
@@ -182,6 +182,12 @@ pub struct Known {
     pub ranks: Vec<u8>,
 }
 
+/// What an alias stands for. `names`: its lifetimes, each with its number in `is`. `defaults`: of its type parameters.
+pub(super) struct KnownAlias {
+    is: Pat,
+    names: Vec<(u32, u32)>,
+    defaults: Vec<Option<Pat>>,
+}
 impl Record {
     fn put(&mut self, x: u32) {
         self.l.push(x);
@@ -195,6 +201,23 @@ impl Record {
             None => UNKNOWN,
         }
     }
+}
+/// The list of `p`, a type in terms of parameters, for a type in which `of` says what its lifetimes are, and `parts`
+/// what its type parameters have.
+fn put_in(p: &Pat, of: impl Fn(u32) -> u32, parts: &[Vec<u32>]) -> Option<Vec<u32>> {
+    if !p.tys.is_empty() {
+        return None;
+    }
+    let mut l = vec![];
+    for x in &p.l {
+        match slot(*x) {
+            Slot::Region(STATIC) => l.push(STATIC),
+            Slot::Region(x) => l.push(of(x)),
+            Slot::Param(i) => l.extend(parts.get(i as usize)?),
+            Slot::Proj(_) => return None,
+        }
+    }
+    Some(l)
 }
 fn regions(l: &[u32]) -> u32 {
     l.iter().filter(|x| matches!(slot(**x), Slot::Region(_))).count() as u32
@@ -530,27 +553,22 @@ impl Fx<'_> {
             return Some(l);
         }
         let a = self.known_alias(alias?)?;
-        if !a.0.tys.is_empty() {
-            return None;
-        }
         // Its lifetimes come first, all or none.
         let own = said.len().checked_sub(parts.iter().map(|p| p.len()).sum())?;
-        let mut l = vec![];
-        for x in &a.0.l {
-            match slot(*x) {
-                Slot::Region(STATIC) => l.push(STATIC),
-                Slot::Region(x) => {
-                    let i = a.1.iter().position(|n| n.1 + 1 == x);
-                    l.push(
-                        i.filter(|i| *i < own)
-                            .map_or(if x == BOUND { BOUND } else { UNKNOWN }, |i| said[i]),
-                    );
-                }
-                Slot::Param(i) => l.extend(parts.get(i as usize)?),
-                Slot::Proj(_) => return None,
-            }
+        let of = |x: u32| {
+            let i = a.names.iter().position(|n| n.1 + 1 == x);
+            i.filter(|i| *i < own)
+                .map_or(if x == BOUND { BOUND } else { UNKNOWN }, |i| said[i])
+        };
+        // Parameters that are left out are what their defaults say, which may name those before them.
+        let mut parts = parts.to_vec();
+        for default in a.defaults.get(parts.len()..).unwrap_or(&[]) {
+            let Some(l) = default.as_ref().and_then(|p| put_in(p, of, &parts)) else {
+                break;
+            };
+            parts.push(l);
         }
-        Some(l)
+        put_in(&a.is, of, &parts)
     }
     /// The lifetimes of the type in the header of impl `im`.
     pub(super) fn own_header(&mut self, im: usize) -> Option<Pat> {
@@ -695,7 +713,7 @@ impl Fx<'_> {
         }
         r
     }
-    pub(super) fn known_alias(&mut self, a: usize) -> Option<Rc<(Pat, Vec<(u32, u32)>)>> {
+    fn known_alias(&mut self, a: usize) -> Option<Rc<KnownAlias>> {
         if let Some(x) = self.tl.known.aliases.get(&a) {
             return x.clone();
         }
@@ -706,8 +724,17 @@ impl Fx<'_> {
             fx.generics(x.gt & !GC, 0, false);
             fx.start_record(&[x.lt], None);
             fx.ty_unsized();
-            let p = fx.recorded();
-            Rc::new((p, fx.end_record()))
+            let is = fx.recorded();
+            let mut defaults = vec![];
+            for i in 0..x.np as u32 {
+                let default = fx.default_at(x.gt & !GC, i);
+                defaults.push(default.map(|q| {
+                    fx.p = q;
+                    fx.ty_unsized();
+                    fx.recorded()
+                }));
+            }
+            Rc::new(KnownAlias { is, names: fx.end_record(), defaults })
         });
         self.tl.known.aliases.insert(a, r.clone());
         r
