@@ -132,6 +132,8 @@ pub struct Told {
     pub place: String,
     /// The error with its lines, and what is said below. Empty if the text is not known.
     pub parts: Vec<Part>,
+    /// What is told behind it.
+    pub next: Vec<Told>,
     /// Is its place known? Else it is the start of the crate.
     pub placed: bool,
 }
@@ -335,7 +337,7 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
         all = vec![told_as(g, &syntax)];
     }
     for e in &all {
-        opts::tell_with("error", e.code.as_deref(), &e.msg, &e.news());
+        e.tell("error");
     }
     Err(Stop::Failed)
 }
@@ -457,8 +459,7 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
 
 pub fn tell(g: &G, level: &str, e: &CompileError) {
     let told = told_as(g, e);
-    let code = told.code.as_deref().filter(|_| level == "error");
-    opts::tell_with(level, code, &told.msg, &told.news());
+    told.tell(level);
 }
 
 /// `e` with its place, in the words in which it is told.
@@ -491,6 +492,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         msg: msg.to_string(),
         place: format!("\n --> {}:{}:{}", path, line, column),
         parts: parts(g, &e, tok, msg),
+        next: e.more.iter().flat_map(|more| &more.next).map(|next| told_as(g, next)).collect(),
     }
 }
 
@@ -502,6 +504,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let mut derived = labels::derived(g, msg, tok);
     let given = e.more.as_ref().map(|more| more.label.clone()).filter(|label| !label.is_empty());
     let label = derived.label.take().or(given).unwrap_or(usual);
+    let in_text = e.more.as_ref().map_or(&[][..], |more| &more.in_text);
     let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
     let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
     let (mut beside, mut remarks) = (beside.to_vec(), remarks.to_vec());
@@ -536,7 +539,15 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let notes: Vec<Remark> = marks::notes(msg).into_iter().filter(is_new).collect();
     remarks.splice(at..at, notes);
     let first = Marked { place, primary: true, label, unmarked: false };
-    let error = Part { sections: sections(g, vec![first], &beside, false), ..Part::default() };
+    let of_text = in_text.iter().map(|x| Marked {
+        place: Stretch { file: first.place.file, start: x.start, end: x.end },
+        primary: x.primary,
+        label: x.label.clone(),
+        unmarked: false,
+    });
+    let marked: Vec<Marked> = of_text.collect();
+    let marked = std::iter::once(first).chain(marked).collect();
+    let error = Part { sections: sections(g, marked, &beside, false), ..Part::default() };
     let own = derived.remark.into_iter();
     let remarks = own.chain(remarks).map(|remark| Part {
         level: remark.level,
@@ -624,6 +635,11 @@ impl Stretch {
 }
 
 impl Told {
+    fn tell(&self, level: &str) {
+        let code = self.code.as_deref().filter(|_| level == "error");
+        opts::tell_with(level, code, &self.msg, &self.news());
+        self.next.iter().for_each(|next| next.tell(level));
+    }
     /// All below the first line.
     pub fn below(&self) -> String {
         self.drawn(&self.parts)

@@ -8,6 +8,7 @@ mod asm_x86;
 mod attr;
 mod attrform;
 mod bodies;
+mod brackets;
 mod cabi;
 mod cases;
 mod ceval;
