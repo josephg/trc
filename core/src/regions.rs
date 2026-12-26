@@ -2272,10 +2272,11 @@ impl Maker<'_, '_> {
             return None;
         };
         let fun = &self.g.fns[f as usize];
-        if self.about(fun.ret) & (LIVES | OPEN) == 0 {
+        let sig = self.fx.known_sig(f)?;
+        // What an `impl Trait` in it captures is not in its type.
+        if sig.hides.is_none() && sig.out.is_none() && self.about(fun.ret) & (LIVES | OPEN) == 0 {
             return None;
         }
-        let sig = self.fx.known_sig(f)?;
         let args = if a == t::UNIT {
             vec![]
         } else {
@@ -3325,10 +3326,11 @@ impl Maker<'_, '_> {
                 };
                 // `_` says nothing.
                 if g.tok(q) != kw(s::UNDERSCORE) {
-                    let Some(a) = self.fx.known_at(q, here, false).and_then(|p| self.said(&p, args[i])) else {
+                    let is = Full { ty: args[i], l: (*l).into() };
+                    let Some(a) = self.fx.known_at(q, here, false).and_then(|p| self.said_beside(&p, &is)) else {
                         return s.lose([args[i], NONE]);
                     };
-                    self.relate(s, &a, &Full { ty: args[i], l: (*l).into() }, INV, tk, Why::Told);
+                    self.relate(s, &a, &is, INV, tk, Why::Told);
                 }
                 (q, i) = (g.skip_ty(q), i + 1);
             }

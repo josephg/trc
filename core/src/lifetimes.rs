@@ -497,7 +497,7 @@ impl Fx<'_> {
     }
     /// The lifetimes of `<&'a T as Tr<'b>>::Of<'w>`, which stays what it is, in the order of its slots: its own, here
     /// `'w`, and then those in `Self` and the types of the trait. Those of the trait itself have none.
-    fn behind_its_own(&self, t: Ty, start: u32, said: &[u32]) -> Vec<u32> {
+    fn behind_its_own(&mut self, t: Ty, start: u32, said: &[u32]) -> Vec<u32> {
         let g = self.g;
         let regions = |l: &[u32]| {
             l.iter()
@@ -960,6 +960,13 @@ impl Fx<'_> {
         if l.contains(&LATER) && !g.hasp(t) {
             return self.said_by_arguments(alias?, &a.0, &life, parts);
         }
+        // In a body `t` is what the item is, also with parameters in it.
+        let known = l.contains(&LATER) && !matches!(g.tys[(t & BASE) as usize], Tk::Proj(..));
+        if let Some(l) = known.then(|| self.said_by_arguments(alias?, &a.0, &life, parts)).flatten() {
+            if l.len() == self.entries(t) {
+                return Some(l);
+            }
+        }
         // `type Of<D, T> = <D as Tr>::Of<T>` with a parameter here for `T`: it stays a projection, with the slots of
         // what it is.
         if let (true, Some((it, args))) = (l.contains(&LATER), self.item_with_types(t)) {
@@ -1131,7 +1138,11 @@ impl Fx<'_> {
         if t >= LOCAL || mods(t) != 0 || !matches!(self.g.tys[t as usize], Tk::Proj(..)) || self.life_slots(t) == 0 {
             return None;
         }
-        let is = self.item_of_impl(it, a).filter(|is| self.life_slots(*is) == 0)?;
+        // Or the type it is of is such an item: `<<&'a T as Tr>::Item as Other>::Of`.
+        let is = self.item_of_impl(it, a).unwrap_or_else(|| self.known_here(t));
+        if is == t || self.life_slots(is) != 0 {
+            return None;
+        }
         let mut p = Pat::default();
         self.unknown(is, &mut p.l, &mut p.tys);
         self.slo.rec.as_mut().unwrap().items.push((t, is));
@@ -1230,7 +1241,7 @@ impl Fx<'_> {
             .collect()
     }
     /// The lifetimes of `Tr` and the lists of `Q` and `X`, of those in `<Q as Tr<'a, X>>`: these stand behind `Q`.
-    fn split_said(&self, tr: u32, types: &[Ty], said: &[u32]) -> Option<(Vec<u32>, Vec<Vec<u32>>)> {
+    fn split_said(&mut self, tr: u32, types: &[Ty], said: &[u32]) -> Option<(Vec<u32>, Vec<Vec<u32>>)> {
         let g = self.g;
         let (mut at, mut lifes, mut args) = (0, vec![], Vec::<Vec<u32>>::new());
         for (i, t) in types.iter().enumerate() {
@@ -1239,12 +1250,14 @@ impl Fx<'_> {
                 args.push(args[0].clone());
                 continue;
             }
-            // The same with `trait Tr<'n, G = &'n Self>`.
-            if let (true, [x]) = (i != 0 && at == said.len() && self.lent_by_default(tr, *t, types[0]), &lifes[..]) {
-                args.push([&[*x], &args[0][..]].concat());
+            let n = self.entries(*t);
+            // Another default, as in `trait Tr<'n, T, G = &'n T>`.
+            if i != 0 && n != 0 && at == said.len() {
+                let p = self.default_of_trait(tr, i as u32 - 1)?;
+                let parts: Vec<_> = args.iter().cloned().map(Some).collect();
+                args.push(self.put_types(&p, &lifes, &parts, types, 0).filter(|l| l.len() == n)?);
                 continue;
             }
-            let n = self.entries(*t);
             args.push(said.get(at..at + n)?.to_vec());
             at += n;
             if i == 0 {
@@ -1258,18 +1271,19 @@ impl Fx<'_> {
         }
         Some((lifes, args))
     }
-    /// Is `t` the default `&'n Self` of the trait `tr<'n, ..>` for `me`?
-    fn lent_by_default(&self, tr: u32, t: Ty, me: Ty) -> bool {
-        let g = self.g;
-        let (q, l) = (g.traits[tr as usize].lt, g.lifes_of(g.traits[tr as usize].lt));
-        let lent = |p: u32| g.tok(p) == k::AND && g.tok(p + 1) == g.tok(q + 1) && g.tok(p + 2) == kw(s::SELFTY);
-        // Or `(&'n Self,)`, as nougat writes it.
-        let (t, more) = match g.tys[(t & BASE) as usize] {
-            Tk::Tuple(..) if mods(t) == 0 && g.tuple_of(t).len() == 1 => (g.tuple_of(t)[0], 1),
-            _ => (t, 0),
-        };
-        let default = |p: u32| g.tok(p) == k::EQ && lent(p + 1 + more) && (more == 0 || g.tok(p + 1) & 63 == k::LP);
-        mods(t) != 0 && g.deref(t) == (REF, me) && l.len() == 1 && (q..g.skip_angles(q)).any(default)
+    /// What the list of the trait `tr` says that its parameter `i` is if it is left out.
+    fn default_of_trait(&mut self, tr: u32, i: u32) -> Option<Pat> {
+        let q = self.default_at(self.g.traits[tr as usize].gt, i)?;
+        self.read(|fx| {
+            let x = &fx.g.traits[tr as usize];
+            fx.enter_trait(tr, x);
+            fx.item_names(x.lt);
+            fx.p = q;
+            fx.ty_unsized();
+            let p = fx.recorded();
+            fx.end_record();
+            p
+        })
     }
     /// `Self::Item` or `<Q as Tr<..>>::Item` stood at `start`, the associated type `it` of a trait with the arguments
     /// `a`: what the impl of that says. `said`: the lifetimes in `Q` and `Tr<..>`.
