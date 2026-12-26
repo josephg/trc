@@ -5088,8 +5088,13 @@ pub fn called(g: &G, q: u32) -> bool {
 }
 /// May the call of the macro named at `q` make items, going by its name or its arguments?
 fn hot(g: &G, q: u32) -> bool {
+    // All at once: every call in every body is read here.
+    let tells = |q: u32| {
+        let t = g.tok(q);
+        g.item_kw(q) || matches!(t & 63, k::MACID | k::IDENT) && g.mac.makes(t >> 6)
+    };
     let o = call_group(g, q);
-    called(g, q) && (named(g, q) || given_maker(g, q) || (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)))
+    called(g, q) && (named(g, q) || (o..o + (g.tok(o) >> 6)).any(tells))
 }
 /// Is the name of a macro that makes items an argument of the call at `q`? In `each_code!(kinds)` it is `each_code`
 /// that calls `kinds`.

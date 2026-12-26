@@ -59,9 +59,18 @@ FREE = 70 << 30  # so many bytes stay free on the disk
 BUILD_SECONDS = 1800
 ONE_SECONDS = 2 * 3600
 JOBS = "8"
-WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', '"$DERUST" $DERUST_FLAGS "$@"')
+CALL = '"$DERUST" $DERUST_FLAGS "$@"'
+WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
+# Writes down the processor time of each call, by package and crate. A compiler that a signal ended must look so to cargo.
+TIMED = WRAPPER.replace(f"exec {CALL}", f"""crate="$CARGO_PKG_NAME $CARGO_PKG_VERSION $CARGO_CRATE_NAME"
+case " $* " in *" --test "*) crate="$crate (tests)";; esac
+TIMEFORMAT="%U $crate"
+{{ time {CALL} 2>&3; }} 3>&2 2>> "$DERUST_TIMES"
+code=$?
+[ $code -le 128 ] || kill -$((code - 128)) $$
+exit $code""")
 # For `why`: what failed can be called again, by `again`.
-KEEPER = WRAPPER.replace('exec "$DERUST" $DERUST_FLAGS "$@"', '''"$DERUST" $DERUST_FLAGS "$@" && exit
+KEEPER = WRAPPER.replace(f"exec {CALL}", CALL + ''' && exit
 code=$?
 again="$(dirname "$0")/failed/$2-$$.sh"
 {
@@ -72,7 +81,7 @@ again="$(dirname "$0")/failed/$2-$$.sh"
 } > "$again"
 exit $code''')
 
-KEPT = 1  # another number if what is kept, or how rustc is called, changes: then nothing old counts
+KEPT = 2  # another number if what is kept, or how rustc is called, changes: then nothing old counts
 ASKED = "APPS_ASKED"  # when `run` asked `busy` for a program
 
 App = collections.namedtuple("App", "name version features commands")
@@ -145,12 +154,14 @@ class Built(cratetests.Project):
         args = argparse.Namespace(O=args.O, target=None, lints=None)
         super().__init__(f"{app.name}-{app.version}", directory, compiler, args)
         with open(f"{directory}/wrapper", "w") as f:
-            f.write(WRAPPER)
+            f.write(TIMED)
+        self.environment["RUSTC"] = f"{directory}/wrapper"
         self.asked = [f"--features={x[9:]}" if x.startswith("features=") else "--no-default-features" for x in app.features]
         self.flags = ""
         self.built, self.errors = set(), {}
         self.done = {}  # what `build` gave, by the flags
         self.time = collections.Counter()  # seconds, by what they were for
+        self.crates = {}  # processor time of the compiler for each crate, of the first build
 
     @contextlib.contextmanager
     def timed(self, what):
@@ -164,7 +175,7 @@ class Built(cratetests.Project):
         """Its exit code, output and messages. `fetch` has the network, and all else the sandbox."""
         scratch = f"{self.directory}/tmp"
         os.makedirs(scratch, exist_ok=True)
-        environment = {**self.environment, "DERUST_FLAGS": self.flags, "CARGO_HOME": cratetests.CARGO_HOME, "RUSTUP_HOME": cratetests.RUSTUP_HOME}
+        environment = {**self.environment, "DERUST_FLAGS": self.flags, "DERUST_TIMES": f"{self.target}.times", "CARGO_HOME": cratetests.CARGO_HOME, "RUSTUP_HOME": cratetests.RUSTUP_HOME}
         command = ["cargo", *arguments]
         if arguments[0] == "fetch":
             environment["CARGO_NET_OFFLINE"] = "false"
@@ -194,6 +205,7 @@ class Built(cratetests.Project):
         with self.timed("build without borrowck" if self.flags else "build"):
             _, out, said = self.cargo("build", "--keep-going", *self.library(), "--bins", "--examples", "--tests", "--message-format=json",
                                       "-j", JOBS, *self.options, *self.asked)
+        self.crates = self.crates or self.read_times()
         programs, self.built, self.errors, self.libraries = {}, set(), {}, {}
         for message in map(json.loads, (line for line in out.splitlines() if line.startswith("{"))):
             if "target" not in message:
@@ -220,6 +232,16 @@ class Built(cratetests.Project):
     def one_test(self, program, test):
         with self.timed("tests"):
             return super().one_test(program, test)
+
+    def read_times(self):
+        """{crate: processor time of its compilation}; one that is built twice, for programs and for build scripts, has the sum."""
+        times = collections.Counter()
+        with contextlib.suppress(FileNotFoundError), open(f"{self.target}.times") as f:
+            for line in f:
+                seconds, _, crate = line.strip().partition(" ")
+                if crate and re.fullmatch(r"[\d.]+", seconds):
+                    times[crate] += float(seconds)
+        return dict(times)
 
     def library(self):
         """cargo does not take `--lib` for a crate that is only a program. A manifest of the registry names all targets."""
@@ -311,7 +333,12 @@ def keep(app, args, theirs, wanted):
         commands[command] = first if first == second else None
     write_json(kept_file(app, args), {
         "for": kept_for(app, args), "at": time.strftime("%Y-%m-%d %H:%M"), "manifests": read_manifests(theirs), "built": sorted(theirs.built),
-        "errors": theirs.errors, "wanted": wanted, "commands": commands, "time": theirs.time})
+        "errors": theirs.errors, "wanted": wanted, "commands": commands, "time": theirs.time, "crates": theirs.crates})
+
+
+def is_slow(theirs, ours):
+    """Do we take longer than half of rustc's time? A second or less may be the work of the machine."""
+    return ours > 1 and ours > theirs / 2
 
 
 def compare_with_kept(app, theirs, ours, kept):
@@ -356,9 +383,11 @@ def compare(app, args, directory):
         if not kept:
             raise Doubt
         result = compare_with_kept(app, theirs, ours, kept)
-        before = kept["time"]
+        before, crates = kept["time"], kept["crates"]
     except Doubt:
         result = compare_both(app, args, theirs, ours)
+        crates = theirs.crates
+    result["slow crates"] = {name: [crates[name], seconds] for name, seconds in ours.crates.items() if name in crates and is_slow(crates[name], seconds)}
     # `seconds`: the two builds, for the table. That of rustc may be an old one.
     result["seconds"] = [round(before.get("build", theirs.time["build"])), round(ours.time["build"])]
     result["kept"] = bool(before)
@@ -615,10 +644,22 @@ def print_times(results):
     print(f"\nseconds, all programs together; rustc's side is an old one for {sum(bool(result.get('kept')) for result in results)} of them")
     for what, seconds in sums.most_common():
         print(f"{seconds:8.0f}  {what}")
-    print("\nbuilds of ours that took longest\n  derust   rustc")
-    built = [result for result in results if "seconds" in result]
-    for result in sorted(built, key=lambda result: -result["seconds"][1])[:10]:
-        print(f"{result['seconds'][1]:6} s{result['seconds'][0]:6} s  {result['app'].split(SEPARATOR)[0]}")
+    built = [(result["app"].split(SEPARATOR)[0], *result["seconds"]) for result in results if "seconds" in result]
+    print_slow("builds of ours that took longest", sorted(built, key=lambda build: -build[2])[:10])
+    print_slow("builds that take us longer than half of rustc's time", [build for build in built if is_slow(*build[1:])])
+    crates = {}
+    for result in results:
+        for name, (theirs, ours) in result.get("slow crates", {}).items():
+            crates[name] = max(crates.get(name, (0, 0)), (ours, theirs))
+    print_slow("crates that take us longer than half of rustc's processor time", [(name, theirs, ours) for name, (ours, theirs) in crates.items()])
+
+
+def print_slow(title, rows):
+    """`rows`: (what, seconds of rustc, seconds of derust)."""
+    if rows:
+        print(f"\n{title}\n  derust    rustc")
+    for name, theirs, ours in sorted(rows, key=lambda row: -row[2]):
+        print(f"{ours:6.1f} s {theirs:6.1f} s  {name}")
 
 
 def show(args):
