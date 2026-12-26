@@ -1058,6 +1058,11 @@ impl<'g> Fx<'g> {
             self.put(Dst { p, off: o }, E::new(t::BOOL, S(z)));
         }
         self.tl_done(whole, tk, rt);
+        if whole == NONE && self.tl_on {
+            // Else the end of the range would be taken for the range.
+            self.tl.flush();
+            self.tl.val = NONE;
+        }
         E::new(rt, M(d.p, 0))
     }
 

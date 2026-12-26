@@ -10987,7 +10987,11 @@ impl<'g> Fx<'g> {
                     let v = self.addr_of(r);
                     let r = E::new(self.ptr_to(r.ty(), REF), v);
                     if self.tl_on {
+                        // The inner pointer is promoted, too.
                         let n = self.tl.here();
+                        if n != NONE {
+                            self.tl.kept.push(n);
+                        }
                         self.tl.point(n, amp, r.ty());
                     }
                     return r;

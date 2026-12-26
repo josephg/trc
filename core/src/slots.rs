@@ -235,13 +235,9 @@ impl G {
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => Open { n: 0, parts: vec![e], open: false },
             Tk::Dyn(d, e, _) => Open { n: 1 + self.object_lifes(d), parts: vec![e], open: false },
             // `impl Trait`: one for all that it captures, and those in its associated types, or one if there are none.
-            Tk::Proj(it, a) if self.opaque(it) => Open {
-                n: 1 + self.item_types(it).map(|x| self.life_slots(x.1)).sum::<u32>().max(1),
-                parts: if a == t::UNIT {
-                    vec![]
-                } else {
-                    self.tuple_of(a).to_vec()
-                },
+            Tk::Proj(it, a) if self.is_hidden(it) => Open {
+                n: self.hidden_slots(it),
+                parts: self.hidden_args(it, a),
                 open: false,
             },
             // `T::Item<'a>` holds what its own lifetimes say, whatever it is. That of an `impl Trait` may hold what
@@ -251,6 +247,38 @@ impl G {
             _ => open(false),
         }
     }
+    /// Is it an `impl Trait` in a result, also in that of a fn of a trait?
+    pub fn is_hidden(&self, it: u32) -> bool {
+        self.opaque(it) || self.atys[it as usize].name == s::IMPL
+    }
+    /// How many slots the `impl Trait` numbered `it` has without those of its arguments: what it captures, and what is
+    /// in the associated types that it names.
+    pub fn hidden_slots(&self, it: u32) -> u32 {
+        1 + self.item_types(it).map(|x| self.life_slots(x.1)).sum::<u32>().max(1)
+    }
+    /// What stands for the parameters of the fn with the `impl Trait` numbered `it`, whose arguments are `a`.
+    pub fn hidden_args(&self, it: u32, a: Ty) -> Vec<Ty> {
+        let list = |t: Ty| if t == t::UNIT { vec![] } else { self.tuple_of(t).to_vec() };
+        if self.opaque(it) {
+            return list(a);
+        }
+        // Those of the trait come first, and then as one tuple those of the fn itself.
+        let x = &self.atys[it as usize];
+        if x.np == 0 {
+            return self.trargs(x.tr, &a).to_vec();
+        }
+        let l = self.tuple_of(a);
+        [self.trargs(x.tr, &l[0]), &list(l[1])].concat()
+    }
+    /// The fn in whose result the `impl Trait` numbered `it` is.
+    pub fn fn_that_hides(&self, it: u32) -> Option<u32> {
+        let x = &self.atys[it as usize];
+        if self.opaque(it) {
+            return Some(x.tr & !OPAQUE);
+        }
+        let t = &self.traits[x.tr as usize];
+        (t.f0..t.f0 + t.nf).filter(|i| self.fns[*i as usize].sig < x.tok).max_by_key(|i| self.fns[*i as usize].sig)
+    }
     /// How many slots the arguments `a` of the trait have, for its associated type `it`, if `Self` is an `impl Trait`
     /// or an associated type of one.
     pub fn captured_in(&self, it: u32, a: Ty) -> u32 {
@@ -258,7 +286,7 @@ impl G {
         let hidden = mods(l[0]) == 0
             && l[0] & BASE < LOCAL
             && match self.tys[l[0] as usize] {
-                Tk::Proj(it, a) => self.opaque(it) || self.captured_in(it, a) != 0,
+                Tk::Proj(it, a) => self.is_hidden(it) || self.captured_in(it, a) != 0,
                 _ => false,
             };
         if hidden {
@@ -288,7 +316,7 @@ impl G {
     /// Where the `<` of its list is, or 0: `AType::gt` tells only of one with types in it.
     pub fn own_life_list(&self, it: u32) -> u32 {
         let x = &self.atys[it as usize];
-        if self.opaque(it) || x.name == s::IMPL || x.tok == 0 {
+        if self.is_hidden(it) || x.tok == 0 {
             0
         } else {
             super::lifetimes::own_list(self, x.tok)

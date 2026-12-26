@@ -103,6 +103,8 @@ pub struct Hides {
     pub outlives: Vec<u32>,
     /// Those in its associated types.
     pub items: Vec<u32>,
+    /// Does each one say `use<..>`?
+    pub uses: bool,
 }
 /// The bound `who: tr<lifes, args, name = item>` or `who: tr(args) -> item`, with the name `Output`. A lifetime that is
 /// any at each use is `BOUND + 1` and up.
@@ -114,6 +116,8 @@ pub struct Ask {
     pub types: Vec<Ty>,
     pub args: Vec<Pat>,
     pub items: Vec<(u32, Pat)>,
+    /// Of `Fn(A, B) -> C`: these types. `types` says nothing of them.
+    pub sugar: Vec<Ty>,
 }
 /// The fields of a struct, or of all variants of an enum, one after the other.
 #[derive(Clone, Default, Debug)]
@@ -378,7 +382,7 @@ impl Fx<'_> {
                     // Those of an `impl Trait` are asked for where the fn is called.
                     let hidden = t < LOCAL
                         && mods(t) == 0
-                        && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.opaque(it));
+                        && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.is_hidden(it));
                     if !hidden && l[at..].contains(&UNKNOWN) {
                         self.not_read(t);
                     }
@@ -779,7 +783,7 @@ impl Fx<'_> {
     fn said_by_impl(&mut self, t: Ty, it: u32, a: Ty, start: u32, said: &[u32]) -> Option<Vec<u32>> {
         let g = self.g;
         let x = &g.atys[it as usize];
-        if x.np != 0 || a & LOCAL != 0 || g.opaque(it) {
+        if x.np != 0 || a & LOCAL != 0 || g.is_hidden(it) {
             return None;
         }
         let types = g.trargs(x.tr, &a).to_vec();
@@ -917,7 +921,16 @@ impl Fx<'_> {
     pub(super) fn own_header(&mut self, im: usize) -> Option<Pat> {
         if self.slo.rec.as_ref().unwrap().me.is_none() {
             let x = self.g.impl_at(im);
-            let (_, p) = self.read_at(if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok })?;
+            // The fn may have a parameter with the name of the type: `impl Hash for H<'_> { fn hash<H: Hasher>(..) }`.
+            let mut n = 0;
+            if x.gt & !GC != 0 {
+                self.g.generics(x.gt, |_, _| n += 1);
+            }
+            let own = self.psc.split_off(self.psc.len().min(n));
+            let r = self.read_at(if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok });
+            self.psc.truncate(n);
+            self.psc.extend(own);
+            let (_, p) = r?;
             self.slo.rec.as_mut().unwrap().me = Some(p);
         }
         self.slo.rec.as_ref().unwrap().me.clone()
@@ -1147,7 +1160,7 @@ impl Fx<'_> {
         }
         let g = self.g;
         let x = &g.atys[it as usize];
-        let asks = self.asks_at(x.tok, x.tr & !OPAQUE, sig);
+        let asks = g.fn_that_hides(it).map_or(vec![], |f| self.asks_at(x.tok, f, sig));
         let r: Rc<Vec<Pat>> = Rc::new(
             g.item_types(it)
                 .map(|(item, t)| {
@@ -1452,7 +1465,7 @@ impl Fx<'_> {
         r.names = self.names_read();
         r.hides = self.slo.rec.as_mut().unwrap().hides.take();
         if let Some(h) = &mut r.hides {
-            h.all |= fun.tr != 0;
+            h.all |= fun.tr != 0 && !h.uses;
         }
         if let Some(tr) = fun.of_trait() {
             let a = self.own_trait(tr, &r);
@@ -1475,7 +1488,7 @@ impl Fx<'_> {
         let lends = |t: &Ty| {
             *t < LOCAL
                 && mods(*t) == 0
-                && matches!(g.tys[*t as usize], Tk::Proj(it, _) if !g.opaque(it)
+                && matches!(g.tys[*t as usize], Tk::Proj(it, _) if !g.is_hidden(it)
                     && matches!(g.tok(g.atys[it as usize].tok - 1), k::GT | k::SHR))
         };
         if r.params.iter().any(|p| p.tys.iter().any(lends)) {
@@ -1493,7 +1506,8 @@ impl Fx<'_> {
     fn read_hides(&mut self, start: u32) {
         let g = self.g;
         let uses = (start..self.p).find(|q| g.tok(*q) == kw(s::USE));
-        let mut h = Hides { all: uses.is_none() && g.edition_of(start) >= "2024", ..Default::default() };
+        let all = uses.is_none() && g.edition_of(start) >= "2024";
+        let mut h = Hides { all, uses: uses.is_some(), ..Default::default() };
         let (mut deep, mut own) = (0, start);
         for q in start..self.p {
             match g.tok(q) {
@@ -1553,6 +1567,7 @@ impl Fx<'_> {
         // With several it is not known which hides what.
         if let Some(l) = &c.hides {
             h.all |= l.all;
+            h.uses &= l.uses;
             h.may.extend(&l.may);
             h.items.extend(&l.items);
             h.outlives.clear();
@@ -1681,6 +1696,7 @@ impl Fx<'_> {
             types: vec![],
             args: (1..x.np as u32).map(own).collect(),
             items: vec![],
+            sugar: vec![],
         }
     }
     /// The lifetimes of the references in the type `t` of `self` that lead to something with the type `me` in it.
@@ -1923,7 +1939,7 @@ impl Fx<'_> {
         c.whose.extend(more);
         (self.p, self.half, self.halfo, self.marking) = (at, half.0, half.1, marking);
         t.filter(|t| g.tok(end) == k::COLON && *t & LOCAL == 0 && self.life_slots(*t) == 0)
-            .map(|t| (t, end))
+            .map(|t| (guard(|| self.nz(t)).unwrap_or(t), end))
     }
     /// `Self: 'to` in an impl.
     fn own_outlives(&mut self, to: u32, out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>) {
@@ -2026,13 +2042,15 @@ impl Fx<'_> {
             types: vec![],
             args: vec![],
             items: vec![],
+            sugar: vec![],
         };
         if self.t() & 63 == k::LP {
             let end = self.p + (self.t() >> 6);
             self.p += 1;
             self.slot_args();
             while self.p < end {
-                self.ty_unsized();
+                let t = self.ty_unsized();
+                r.sugar.push(t);
                 r.args.push(self.recorded());
                 if !self.eat(k::COMMA) && self.p != end {
                     return None;
@@ -2041,7 +2059,8 @@ impl Fx<'_> {
             self.p = end + 1;
             self.slot_out();
             if self.eat(k::ARROW) {
-                self.ty();
+                let t = self.ty();
+                r.sugar.push(t);
                 r.items.push((s::OUTPUT, self.recorded()));
             }
             return Some(r);
@@ -2195,7 +2214,7 @@ impl Fx<'_> {
         // would ask is not to be assumed.
         if mods(t) != 0
             && matches!(self.g.tys[(o.parts[0] & BASE) as usize], Tk::Proj(it, _) if mods(o.parts[0]) == 0
-                && self.g.opaque(it))
+                && self.g.is_hidden(it))
         {
             return;
         }
@@ -2381,7 +2400,7 @@ impl Fx<'_> {
                 p
             })
             .collect();
-        self.above(&Ask { who: t::PARAM0, tr: own.tr, lifes, types, args, items: vec![] }, tr, 0)
+        self.above(&Ask { who: t::PARAM0, tr: own.tr, lifes, types, args, items: vec![], sugar: vec![] }, tr, 0)
             .map(|a| a.lifes)
     }
     /// What a trait asks of `Self`, as `trait Sub<'a>: Up<'a>`: in terms of the lifetimes of the trait.
@@ -2452,8 +2471,15 @@ impl Fx<'_> {
             return None;
         }
         let types: Vec<Ty> = std::iter::once(a.who).chain(a.types.iter().copied()).collect();
+        // Those that are any in `sup` come behind those that are any in `a`, as in `T: for<'a> Sub<'a>` with
+        // `trait Sub<'a>: for<'b> Tr<'a, 'b>`.
+        let any = |x: &u32| matches!(slot(*x), Slot::Region(x) if x > BOUND && x != UNKNOWN);
+        let there = a.lifes.iter().chain(a.args.iter().flat_map(|p| &p.l)).filter(|x| any(x)).max();
+        let shift = there.map_or(0, |x| *x - BOUND);
         let life = |x: u32| {
-            if x == STATIC || x >= BOUND {
+            if any(&x) {
+                Some(x + shift)
+            } else if x == STATIC || x >= BOUND {
                 Some(x)
             } else {
                 a.lifes.get(x as usize - 1).copied()
@@ -2492,6 +2518,7 @@ impl Fx<'_> {
             types: sup.types.iter().map(|t| self.g.subst(*t, &types)).collect(),
             args: sup.args.iter().map(pat).collect::<Option<_>>()?,
             items: sup.items.iter().map(|x| Some((x.0, pat(&x.1)?))).collect::<Option<_>>()?,
+            sugar: sup.sugar.iter().map(|t| self.g.subst(*t, &types)).collect(),
         })
     }
     /// The same for one that has no text, as `derive` makes it: each lifetime of its type is one of its own, and what

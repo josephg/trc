@@ -45,7 +45,7 @@ impl Fx<'_> {
         let own = match self.g.tys[t as usize] {
             Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 },
             Tk::FnPtr(_, m) if m != 0 => MARKED,
-            Tk::Proj(it, _) if self.g.opaque(it) => HIDDEN,
+            Tk::Proj(it, _) if self.g.is_hidden(it) => HIDDEN,
             Tk::Param(_) => OPEN,
             Tk::Closure(..) | Tk::Proj(..) => OPEN | HIDDEN,
             Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) if self.adt_forever(a) => FOREVER,
