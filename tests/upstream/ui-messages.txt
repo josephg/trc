@@ -1,5 +1,5 @@
 # How much of our errors is as in rustc's .stderr, tools/messages.py, written by --update tests-1.101.0.
-# messages of 10542 tests: number 7598 (72.1%), places 5643 (53.5%), lines 5397 (51.2%), codes 6455 (61.2%), heads 4308 (40.9%), exact 932 (8.8%)
+# messages of 10542 tests: number 7597 (72.1%), places 5644 (53.5%), lines 5397 (51.2%), codes 6455 (61.2%), heads 4309 (40.9%), exact 932 (8.8%)
 = exact
 abi: abi-typo-unstable#feature_disabled
 allocator: function-allocator
@@ -308,7 +308,7 @@ diagnostic_namespace/on_unmatched_args: on_unmatched_args
 diagnostic_namespace/opaque: highlight_maccall#-Zmacro-backtrace only_point_at_input#-Zmacro-backtrace
 did_you_mean: casting-fn-item-to-fn-pointer collect-without-into-iter-call compatible-variants-in-pat dont-suggest-doc-hidden-fields expect-instead-of-unwrap issue-21659-show-relevant-trait-impls-1 issue-21659-show-relevant-trait-impls-2 issue-34337 issue-35937 issue-37139 issue-38147-1 issue-38147-2 issue-38147-3 issue-38147-4 issue-39544 issue-39802-show-5-trait-impls issue-40823 issue-42764 issue-46718-struct-pattern-dotdotdot issue-53280-expected-float-found-integer-literal issue-56028-there-is-an-enum-variant println-typo recursion_limit_macro
 disallowed-deconstructing: disallowed-deconstructing-destructing-struct-let disallowed-deconstructing-destructing-struct-match
-drop: drop-conflicting-impls lint-if-let-rescope lint-if-let-rescope-gated#edition2021 lint-if-let-rescope-with-macro missing-drop-method nonsense-drop-impl-issue-139278 tail-expr-drop-order-negative#edition2024
+drop: drop-conflicting-impls if-let-rescope-borrowck-suggestions lint-if-let-rescope lint-if-let-rescope-gated#edition2021 lint-if-let-rescope-with-macro missing-drop-method nonsense-drop-impl-issue-139278 tail-expr-drop-order-negative#edition2024
 dropck: drop-with-active-borrows-1 dropck-eyepatch dropck-eyepatch-extern-crate let-else-more-permissive
 dst: dst-bad-coerce1 dst-bad-coercions dst-object-from-unsized-type#current issue-113447 issue-90528-unsizing-suggestion-1 issue-90528-unsizing-suggestion-2 issue-90528-unsizing-suggestion-3 issue-90528-unsizing-suggestion-4
 duplicate: duplicate-type-parameter multiple-types-with-same-name-and-derive
@@ -915,7 +915,7 @@ traits/next-solver/cycles/coinduction: item-bound-via-impl-where-clause#next onl
 traits/next-solver/diagnostics: dont-suppress-independent-projection-error#current dont-suppress-independent-projection-error#next iterator-item-suggest-no-ice rpitit-fulfillment-error
 traits/next-solver/normalization-shadowing: is-global-norm-concrete-alias-to-generic#current
 traits/next-solver/normalize: old-solver-caching-bug-151069#next success-results-in-unconstrained-infer#next
-traits/next-solver/opaques: implied-bounds-leak-hidden-ty#current implied-bounds-leak-hidden-ty-2#next implied-bounds-leak-hidden-ty-3#current implied-bounds-leak-hidden-ty-rpitit#current implied-bounds-opaque-hidden-in-closure-sig#current no-define-in-wf-check#current recursive-opaque-validate-mir-issue-151297 stranded_opaque
+traits/next-solver/opaques: implied-bounds-leak-hidden-ty#current implied-bounds-leak-hidden-ty-2#next implied-bounds-leak-hidden-ty-3#current implied-bounds-leak-hidden-ty-rpitit#current implied-bounds-opaque-hidden-in-closure-sig#current no-define-in-wf-check#current recursive-opaque-validate-mir-issue-151297 stranded_opaque wrong-typing-mode-ice-1
 traits/next-solver/overflow: incorrect-old-solver-caching-ice-148095#next
 traits/normalize: copy-impl-cannot-normalize deep-norm-pending normalize-conflicting-impls normalize-diverging-alias-in-struct#next self-referential-param-env-normalization unconstrained-projection-normalization#current unconstrained-projection-normalization#next unconstrained-projection-normalization-2#current unconstrained-projection-normalization-2#next
 traits/object: elaborated-predicates-unconstrained-late-bound macro-matcher no-incomplete-inference#current suggestion-trait-object-issue-139174 vs-lifetime with-self-in-projection-output-bad
@@ -1117,7 +1117,6 @@ traits/next-solver: ambiguous-impl-in-resolve#next ambiguous-impl-in-resolve#old
 traits/next-solver/assembly: ambiguity-due-to-uniquification-4#current
 traits/next-solver/cycles: leak-check-coinductive-cycle#next
 traits/next-solver/cycles/coinduction: item-bound-via-impl-where-clause#current
-traits/next-solver/opaques: wrong-typing-mode-ice-1
 traits/next-solver/overflow: recursive-self-normalization-2#current
 traits/object: enforce-supertrait-projection issue-44454-2
 traits/solver-cycles: 129541-recursive-enum-and-array-impl#current 129541-recursive-enum-and-array-impl#next assoc-equality-cycle self-item-cycle
@@ -1393,7 +1392,7 @@ diagnostic_namespace/on_const: it_works_foreign it_works_local
 diagnostic_namespace/opaque: highlight_maccall#default
 did_you_mean: brackets-to-braces-single-element issue-31424
 directory_ownership: file-mod-restriction
-drop: explicit-call-to-dtor explicit-call-to-supertrait-dtor explicit-drop-call-error explicit-drop-call-named-ref explicit-drop-macro-suggestions explicit-drop-macro-suggestions-suppressed if-let-rescope-borrowck-suggestions
+drop: explicit-call-to-dtor explicit-call-to-supertrait-dtor explicit-drop-call-error explicit-drop-call-named-ref explicit-drop-macro-suggestions explicit-drop-macro-suggestions-suppressed
 dropck: dropck-eyepatch-implies-unsafe-impl dropck-eyepatch-reorder issue-38868 negative
 dst: dst-bad-assign-2 dst-bad-deep dst-bad-deep-2 dst-rvalue dst-sized-trait-param issue-90528-unsizing-not-suggestion-110063
 duplicate: dupe-symbols-1 dupe-symbols-2 dupe-symbols-3 dupe-symbols-4 dupe-symbols-5 dupe-symbols-6 dupe-symbols-8
