@@ -300,10 +300,13 @@ impl<'g> Walk<'g> {
             }
             for i in 0..self.found.len() {
                 let (name, a, e) = self.found[i];
-                // One that defines macros is to be called as well: they may be given names of foreign ones.
-                if !has(&self.names, name as u32)
-                    && (self.any(a, e) || (a..e).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES)))
-                {
+                // One that defines macros is to be called as well: they may be given names of foreign ones. And one
+                // that includes a file: what that has is only known then.
+                let opens_more = |q: u32| {
+                    matches!(g.tok(q), t if t & 63 == k::MACID
+                    && matches!(t >> 6, s::MACRO_RULES | s::INCLUDE))
+                };
+                if !has(&self.names, name as u32) && (self.any(a, e) || (a..e).any(opens_more)) {
                     set(&mut self.names, name as u32);
                     more = true;
                 }

@@ -6,8 +6,9 @@
         -O            with --release
         -j N          programs at the same time (3)
         --again       also those that have a result with this compiler
+        --fresh       all of them, and rustc's side too, with the newest versions of what they need
         --keep        leaves all folders of what is built
-    tools/apps.py show [-O] [-v]         the table of the last results, and the failures by their cause
+    tools/apps.py show [-O] [-v]         the table of the last results, the failures by their cause, and where the time went
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
     tools/apps.py why COMPILER NAME [-O]  builds one app with COMPILER in work/why-NAME, which stays, and prints all that it says
     tools/apps.py again COMPILER NAME [CRATE..]  after `why`: only the crates that failed, each by itself
@@ -17,17 +18,21 @@ For the machine for tests. Each is built with all its programs, examples and tes
 rustc builds, COMPILER must; a test that passes with rustc must pass; and the commands of the list must print the same. What
 fails is built again with -C borrowck=no, which says whether the borrow checker rejects it.
 
+What rustc gave is kept, with the Cargo.lock that it had, and next time only COMPILER builds. That is enough to say that a
+program is fine. Where something fails, rustc's side is built after all: nothing counts as a failure on the word of an old run.
+
 A line of tests/apps.txt: name, version, maybe `features=a,b` or `no-default`, and after each ` $ ` a command for bash, run
 where the sources are, that finds the programs of the crate.
 
 Only `cargo fetch` uses the network, and it runs nothing of what it fetches. Build scripts, macros, tests and programs run
 without network, see nothing of the home directory and can write only in the folder of their program.
 Everything lies in $APPS (target/apps): `cargo` what is fetched, `std` images
-of the library, `work` folders in use, `results` a file for each program.
+of the library, `work` folders in use, `results` a file for each program, `rustc` what is kept of rustc's side.
 """
 import argparse
 import collections
 import concurrent.futures
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -54,9 +59,18 @@ FREE = 70 << 30  # so many bytes stay free on the disk
 BUILD_SECONDS = 1800
 ONE_SECONDS = 2 * 3600
 JOBS = "8"
-WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', '"$DERUST" $DERUST_FLAGS "$@"')
+CALL = '"$DERUST" $DERUST_FLAGS "$@"'
+WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
+# Writes down the processor time of each call, by package and crate. A compiler that a signal ended must look so to cargo.
+TIMED = WRAPPER.replace(f"exec {CALL}", f"""crate="$CARGO_PKG_NAME $CARGO_PKG_VERSION $CARGO_CRATE_NAME"
+case " $* " in *" --test "*) crate="$crate (tests)";; esac
+TIMEFORMAT="%U $crate"
+{{ time {CALL} 2>&3; }} 3>&2 2>> "$DERUST_TIMES"
+code=$?
+[ $code -le 128 ] || kill -$((code - 128)) $$
+exit $code""")
 # For `why`: what failed can be called again, by `again`.
-KEEPER = WRAPPER.replace('exec "$DERUST" $DERUST_FLAGS "$@"', '''"$DERUST" $DERUST_FLAGS "$@" && exit
+KEEPER = WRAPPER.replace(f"exec {CALL}", CALL + ''' && exit
 code=$?
 again="$(dirname "$0")/failed/$2-$$.sh"
 {
@@ -66,6 +80,9 @@ again="$(dirname "$0")/failed/$2-$$.sh"
     printf '%q ' "$@"
 } > "$again"
 exit $code''')
+
+KEPT = 2  # another number if what is kept, or how rustc is called, changes: then nothing old counts
+ASKED = "APPS_ASKED"  # when `run` asked `busy` for a program
 
 App = collections.namedtuple("App", "name version features commands")
 
@@ -137,16 +154,28 @@ class Built(cratetests.Project):
         args = argparse.Namespace(O=args.O, target=None, lints=None)
         super().__init__(f"{app.name}-{app.version}", directory, compiler, args)
         with open(f"{directory}/wrapper", "w") as f:
-            f.write(WRAPPER)
+            f.write(TIMED)
+        self.environment["RUSTC"] = f"{directory}/wrapper"
         self.asked = [f"--features={x[9:]}" if x.startswith("features=") else "--no-default-features" for x in app.features]
         self.flags = ""
-        self.built, self.errors, self.seconds = set(), {}, 0
+        self.built, self.errors = set(), {}
+        self.done = {}  # what `build` gave, by the flags
+        self.time = collections.Counter()  # seconds, by what they were for
+        self.crates = {}  # processor time of the compiler for each crate, of the first build
+
+    @contextlib.contextmanager
+    def timed(self, what):
+        started = time.time()
+        try:
+            yield
+        finally:
+            self.time[what] += time.time() - started
 
     def cargo(self, *arguments):
         """Its exit code, output and messages. `fetch` has the network, and all else the sandbox."""
         scratch = f"{self.directory}/tmp"
         os.makedirs(scratch, exist_ok=True)
-        environment = {**self.environment, "DERUST_FLAGS": self.flags, "CARGO_HOME": cratetests.CARGO_HOME, "RUSTUP_HOME": cratetests.RUSTUP_HOME}
+        environment = {**self.environment, "DERUST_FLAGS": self.flags, "DERUST_TIMES": f"{self.target}.times", "CARGO_HOME": cratetests.CARGO_HOME, "RUSTUP_HOME": cratetests.RUSTUP_HOME}
         command = ["cargo", *arguments]
         if arguments[0] == "fetch":
             environment["CARGO_NET_OFFLINE"] = "false"
@@ -166,11 +195,17 @@ class Built(cratetests.Project):
         return cargo.returncode, out, said
 
     def build(self):
-        """{target: program} of the tests, and {target: its first error}; `built` has all targets that are there."""
-        started = time.time()
-        _, out, said = self.cargo("build", "--keep-going", *self.library(), "--bins", "--examples", "--tests", "--message-format=json",
-                                  "-j", JOBS, *self.options, *self.asked)
-        self.seconds = round(time.time() - started)
+        """{target: program} of the tests, and {target: its first error}; `built` has all targets that are there. Done once."""
+        if self.flags not in self.done:
+            self.done[self.flags] = self.build_now()
+        programs, errors = self.done[self.flags]
+        return dict(programs), dict(errors)
+
+    def build_now(self):
+        with self.timed("build without borrowck" if self.flags else "build"):
+            _, out, said = self.cargo("build", "--keep-going", *self.library(), "--bins", "--examples", "--tests", "--message-format=json",
+                                      "-j", JOBS, *self.options, *self.asked)
+        self.crates = self.crates or self.read_times()
         programs, self.built, self.errors, self.libraries = {}, set(), {}, {}
         for message in map(json.loads, (line for line in out.splitlines() if line.startswith("{"))):
             if "target" not in message:
@@ -188,7 +223,25 @@ class Built(cratetests.Project):
         for crash in re.findall(r"error: could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\((signal[^)]*)\)", said):
             self.errors.setdefault(crash[0], f"error: the compiler dies: {crash[1]}")
         self.without = "\n".join(["for want of another crate", *self.errors.values()][:2])
-        return programs, dict(self.errors)
+        return programs, self.errors
+
+    def tests(self, program):
+        with self.timed("tests"):
+            return super().tests(program)
+
+    def one_test(self, program, test):
+        with self.timed("tests"):
+            return super().one_test(program, test)
+
+    def read_times(self):
+        """{crate: processor time of its compilation}; one that is built twice, for programs and for build scripts, has the sum."""
+        times = collections.Counter()
+        with contextlib.suppress(FileNotFoundError), open(f"{self.target}.times") as f:
+            for line in f:
+                seconds, _, crate = line.strip().partition(" ")
+                if crate and re.fullmatch(r"[\d.]+", seconds):
+                    times[crate] += float(seconds)
+        return dict(times)
 
     def library(self):
         """cargo does not take `--lib` for a crate that is only a program. A manifest of the registry names all targets."""
@@ -201,8 +254,9 @@ class Built(cratetests.Project):
         folder = f"{self.target}/{'release' if '--release' in self.options else 'debug'}"
         environment = {"PATH": f"{folder}:{folder}/examples:/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch, "LANG": "C.UTF-8", "TERM": "dumb"}
         try:
-            done = subprocess.run(cratetests.sandboxed(["bash", "-c", command], self.directory), capture_output=True, text=True, errors="replace",
-                                  cwd=self.sources, env=environment, timeout=cratetests.RUN_SECONDS, stdin=subprocess.DEVNULL, preexec_fn=cratetests.limits)
+            with self.timed("commands"):
+                done = subprocess.run(cratetests.sandboxed(["bash", "-c", command], self.directory), capture_output=True, text=True, errors="replace",
+                                      cwd=self.sources, env=environment, timeout=cratetests.RUN_SECONDS, stdin=subprocess.DEVNULL, preexec_fn=cratetests.limits)
         except subprocess.TimeoutExpired:
             return "no end", "", ""
         return done.returncode, done.stdout, done.stderr[-1500:]
@@ -224,6 +278,89 @@ def compare_runs(app, theirs, ours):
     return different
 
 
+# ---- what rustc gave ----
+
+
+class Doubt(Exception):
+    """Something of ours is not as rustc's side was when that was kept."""
+
+
+class AgainstKept(cratetests.Comparison):
+    """Our side of an app against what is kept of rustc's."""
+
+    def __init__(self, theirs, ours, kept):
+        self.theirs, self.ours, self.wanted = theirs, ours, kept["wanted"]
+        self.programs, self.errors, self.failures = {}, {}, []
+        self.count = self.good = sum(map(len, self.wanted.values()))
+
+    def look_again(self, target, program, test, how):
+        raise Doubt
+
+
+def kept_file(app, args):
+    return f"{APPS}/rustc/{app.name}-{app.version}{'-O' if args.O else ''}.json"
+
+
+def kept_for(app, args):
+    """What a kept file must be for. `rustc -vV` names the version and the machine."""
+    version = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True).stdout
+    return {"line": line_of(app), "rustc": version, "release": args.O, "format": KEPT}
+
+
+def read_kept(app, args):
+    """What rustc gave for this very line, or None."""
+    if args.fresh or not os.path.exists(kept_file(app, args)):
+        return None
+    with open(kept_file(app, args)) as f:
+        kept = json.load(f)
+    return kept if kept["for"] == kept_for(app, args) else None
+
+
+def read_manifests(project):
+    """The manifest, from which `resolve` may take something, and the versions of all that the app needs."""
+    texts = {}
+    for name in ("Cargo.toml", "Cargo.lock"):
+        with open(f"{project.sources}/{name}") as f:
+            texts[name] = f.read()
+    return texts
+
+
+def keep(app, args, theirs, wanted):
+    """Writes down what rustc gave. Each command runs twice: what is not the same then is kept as null."""
+    commands = {}
+    for command in app.commands:
+        first, second = theirs.runs(command)[:2], theirs.runs(command)[:2]
+        commands[command] = first if first == second else None
+    write_json(kept_file(app, args), {
+        "for": kept_for(app, args), "at": time.strftime("%Y-%m-%d %H:%M"), "manifests": read_manifests(theirs), "built": sorted(theirs.built),
+        "errors": theirs.errors, "wanted": wanted, "commands": commands, "time": theirs.time, "crates": theirs.crates})
+
+
+def is_slow(theirs, ours):
+    """Do we take longer than half of rustc's time? A second or less may be the work of the machine."""
+    return ours > 1 and ours > theirs / 2
+
+
+def compare_with_kept(app, theirs, ours, kept):
+    """The result if all is fine. If anything is not, or the versions are others now, `Doubt`."""
+    if read_manifests(theirs) != kept["manifests"]:
+        raise Doubt
+    ours.build()
+    both = AgainstKept(theirs, ours, kept)
+    if set(kept["built"]) - ours.built:
+        raise Doubt
+    both.run_ours()
+    if both.failures or any(wanted and list(ours.runs(command)[:2]) != wanted for command, wanted in kept["commands"].items()):
+        raise Doubt
+    return {"verdict": "ok", "targets": len(kept["built"]), "missing": [], "errors": {}, "tests": both.count, "good": both.good, "failures": [], "runs": []}
+
+
+def write_json(path, value):
+    with open(f"{path}.new", "w") as f:
+        json.dump(value, f, indent=1)
+    os.replace(f"{path}.new", path)
+
+
 def own_errors(theirs, ours):
     """The errors of our build but for targets that rustc rejects, too."""
     return {target: error for target, error in ours.errors.items() if target not in theirs.errors}
@@ -233,18 +370,41 @@ def compare(app, args, directory):
     """The result for one app, as it goes into its file."""
     if not cratetests.unpack(f"{app.name}-{app.version}", f"{directory}/source"):
         return {"verdict": "out", "why": "not fetched"}
-    theirs = Built(app, directory, "rustc", args)
+    theirs, ours = Built(app, directory, "rustc", args), Built(app, directory, args.compiler, args)
+    kept = read_kept(app, args)
+    if kept:
+        with open(f"{directory}/source/Cargo.lock", "w") as f:
+            f.write(kept["manifests"]["Cargo.lock"])
     problem = theirs.resolve()
     if problem:
         return {"verdict": "out", "why": problem}
-    both = cratetests.Comparison(theirs, Built(app, directory, args.compiler, args))
-    ours = both.ours
+    before = {}
+    try:
+        if not kept:
+            raise Doubt
+        result = compare_with_kept(app, theirs, ours, kept)
+        before, crates = kept["time"], kept["crates"]
+    except Doubt:
+        result = compare_both(app, args, theirs, ours)
+        crates = theirs.crates
+    result["slow crates"] = {name: [crates[name], seconds] for name, seconds in ours.crates.items() if name in crates and is_slow(crates[name], seconds)}
+    # `seconds`: the two builds, for the table. That of rustc may be an old one.
+    result["seconds"] = [round(before.get("build", theirs.time["build"])), round(ours.time["build"])]
+    result["kept"] = bool(before)
+    result["time"] = {f"{name}, {what}": round(seconds, 1) for name, project in (("rustc", theirs), ("derust", ours)) for what, seconds in project.time.items()}
+    return result
+
+
+def compare_both(app, args, theirs, ours):
+    """Builds rustc's side too. What of ours is there already is not built again."""
+    both = cratetests.Comparison(theirs, ours)
     if not theirs.built:
         return {"verdict": "out", "why": first_error(theirs)}
+    keep(app, args, theirs, both.wanted)
     both.run_ours()
     missing = sorted(theirs.built - ours.built)
     result = {"targets": len(theirs.built), "missing": missing, "errors": own_errors(theirs, ours), "tests": both.count, "good": both.good,
-              "failures": [[target, test, said[-2500:]] for target, test, said in both.failures if said], "seconds": [theirs.seconds, ours.seconds]}
+              "failures": [[target, test, said[-2500:]] for target, test, said in both.failures if said]}
     result["runs"] = compare_runs(app, theirs, ours) if builds_itself(app, missing) else []
     if missing:
         ours.flags = "-C borrowck=no"
@@ -279,14 +439,13 @@ def builds_itself(app, missing):
 def one(args):
     """Compares one app and writes its result. The folder of what is built goes; the sources of what fails stay."""
     app = read_app(args.line)
+    waited = round(time.time() - float(os.environ.get(ASKED, time.time())), 1)
     directory = f"{APPS}/work/{app.name}{'-O' if args.O else ''}"
     shutil.rmtree(directory, ignore_errors=True)
     os.makedirs(directory)
     result = {"app": args.line, "compiler": args.key, "at": time.strftime("%Y-%m-%d %H:%M"), **compare(app, args, directory)}
-    path = result_file(app, args.O)
-    with open(f"{path}.new", "w") as f:
-        json.dump(result, f, indent=1)
-    os.replace(f"{path}.new", path)
+    result.setdefault("time", {})["waiting for busy"] = waited
+    write_json(result_file(app, args.O), result)
     if args.keep:
         return
     if result["verdict"] != "fails":
@@ -352,7 +511,7 @@ def read_result(app, optimised):
 
 def is_done(app, args):
     """Is there a result for this very line? What rustc does not build stays out with every compiler."""
-    known = read_result(app, args.O)
+    known = None if args.fresh else read_result(app, args.O)
     return bool(known) and known["app"] == line_of(app) and (known["verdict"] == "out" or known["compiler"] == args.key)
 
 
@@ -363,10 +522,10 @@ def start(app, args):
     version, said = fetch(app.name, f"={app.version}")
     if not version:
         return said.strip()[-300:]
-    command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *(["-O"] if args.O else []), *(["--keep"] if args.keep else [])]
+    command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *(["-O"] if args.O else []), *(["--keep"] if args.keep else []), *(["--fresh"] if args.fresh else [])]
     if os.path.exists(BUSY):
         command = [BUSY, "timeout", str(ONE_SECONDS), *command]
-    done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "LATER": "1"})
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "LATER": "1", ASKED: str(time.time())})
     return "" if done.returncode == 0 else f"apps.py ends with {done.returncode}: {(done.stdout + done.stderr)[-600:]}"
 
 
@@ -374,7 +533,7 @@ def run(args):
     args.compiler = os.path.abspath(args.compiler)
     with open(args.compiler, "rb") as f:
         args.key = hashlib.sha256(f.read()).hexdigest()[:12]
-    for folder in ("work", "results", "cargo"):
+    for folder in ("work", "results", "rustc", "cargo"):
         os.makedirs(f"{APPS}/{folder}", exist_ok=True)
     lock = open(f"{APPS}/lock", "w")
     try:
@@ -475,13 +634,44 @@ def write_table(args):
         file.write("\nprogram\tversion\tverdict\tlibrary and programs\tcrates with errors\n" + "".join(programs))
 
 
+def print_times(results):
+    """The sums of what `one` measured, and what our compiler needs longest for. Only of programs where all is well: what we reject
+    is over early, and would make us look fast."""
+    results = [result for result in results if result["verdict"] == "ok"]
+    sums = collections.Counter()
+    for result in results:
+        sums.update(result.get("time", {}))
+    if not sums:
+        return
+    print(f"\nseconds, the {len(results)} programs that match together; rustc's side is an old one for {sum(bool(result.get('kept')) for result in results)} of them")
+    for what, seconds in sums.most_common():
+        print(f"{seconds:8.0f}  {what}")
+    built = [(result["app"].split(SEPARATOR)[0], *result["seconds"]) for result in results if "seconds" in result]
+    print_slow("builds of ours that took longest", sorted(built, key=lambda build: -build[2])[:10])
+    print_slow("builds that take us longer than half of rustc's time", [build for build in built if is_slow(*build[1:])])
+    crates = {}
+    for result in results:
+        for name, (theirs, ours) in result.get("slow crates", {}).items():
+            crates[name] = max(crates.get(name, (0, 0)), (ours, theirs))
+    print_slow("crates that take us longer than half of rustc's processor time", [(name, theirs, ours) for name, (ours, theirs) in crates.items()])
+
+
+def print_slow(title, rows):
+    """`rows`: (what, seconds of rustc, seconds of derust)."""
+    if rows:
+        print(f"\n{title}\n  derust    rustc")
+    for name, theirs, ours in sorted(rows, key=lambda row: -row[2]):
+        print(f"{ours:6.1f} s {theirs:6.1f} s  {name}")
+
+
 def show(args):
-    counts, groups, failing = collections.Counter(), collections.defaultdict(list), []
+    counts, groups, failing, results = collections.Counter(), collections.defaultdict(list), [], []
     for app in read_list():
         result = read_result(app, args.O)
         if not result:
             counts["to do"] += 1
             continue
+        results.append(result)
         counts[result["verdict"]] += 1
         if args.verbose or result["verdict"] == "fails":
             print(summary(app, result))
@@ -494,6 +684,7 @@ def show(args):
         for place in places[: None if args.verbose else 6]:
             print(f"      {place[:150]}")
     print_blockers(failing, None if args.verbose else 40)
+    print_times(results)
     print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.most_common()))
 
 
@@ -522,6 +713,7 @@ def parse():
     repeating.add_argument("--length", type=int, default=3000)
     for each in (running, single):
         each.add_argument("--keep", action="store_true")
+        each.add_argument("--fresh", action="store_true")
     for each in (running, showing, writing, single):
         each.add_argument("-O", action="store_true")
     for each in (running, showing):

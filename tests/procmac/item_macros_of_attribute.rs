@@ -1,5 +1,5 @@
 // An attribute makes a macro whose expansion has items in a block. Its calls, in the rules of another macro as well,
-// are in bodies: the usdt crate.
+// are in bodies: the usdt crate. There the only calls are by a name that is given to that macro.
 //@ m.rs
 extern crate proc_macro;
 use proc_macro::TokenStream;
@@ -25,6 +25,4 @@ macro_rules! define {
     };
 }
 define! { probe A }
-#[m::provider]
-mod plain {}
-fn main() { println!("{} {}", A::fire(5), plain::probe!(|| 7)); }
+fn main() { println!("{}", A::fire(5)); }

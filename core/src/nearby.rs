@@ -6,12 +6,12 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    /// `learn`, after the bounds alone did not tell `t`.
+    /// `learn`, after no bound by itself told `t`: maybe one does once all that an impl asks for is taken together.
     #[cold]
     #[inline(never)]
-    pub(super) fn learn_nearby(&mut self, t: Ty) -> bool {
+    pub(super) fn learn_more(&mut self, t: Ty) -> bool {
         while self.is_var(t) {
-            if !self.settle_nearby() {
+            if !self.settle_impls() && !self.settle_nearby() {
                 return false;
             }
             self.poll(true);
@@ -36,7 +36,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             let me = self.trself(tr, args);
-            if self.is_var(me) {
+            if self.is_var(me) || self.open_number(me) {
                 continue;
             }
             let mut fit = self.fitting(tr, args, tk);
@@ -55,6 +55,20 @@ impl<'g> Fx<'g> {
             }
         }
         false
+    }
+    /// Does the crate of this body see one of these impls?
+    #[cold]
+    pub(super) fn sees_any(&self, impls: &[TImpl]) -> bool {
+        let g = self.g;
+        let root = g.crate_of(self.module);
+        if root == *g.root {
+            return true;
+        }
+        let seen = g.crates_seen_by(root);
+        impls.iter().any(|im| {
+            let of = g.crate_at(im.tok).root;
+            g.in_lib(of) || seen.contains(&of)
+        })
     }
 }
 impl G {

@@ -6,6 +6,7 @@ use crate::{
     ir::{op, ri, rk, Ir, Ref, OBJ, TMP},
     target::{Arch, Target},
 };
+use std::collections::HashMap;
 
 /// Of a register. `Low`: one of the first 16 vectors, or of the first four registers of x86; `Clobber`: only its name
 /// may be given; `Label`: the name of a block.
@@ -349,6 +350,7 @@ fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
         }
         let s = notes.iter().filter_map(|n| s.find(n)).min().map_or(s, |i| &s[..i]);
         for s in s.split(ends) {
+            let s = unquoted(s);
             let (mut s, mut labels) = (s.trim(), vec![]);
             while let Some((a, b)) = s.split_once(':') {
                 let a = a.trim();
@@ -366,6 +368,16 @@ fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
         }
     }
     Ok(l)
+}
+/// `s` without the quotes around names: `lea r9, [rip + "table"]`. What directives have as text is left as it is.
+fn unquoted(s: &str) -> std::borrow::Cow<'_, str> {
+    let is_name = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.$".contains(&c));
+    let parts: Vec<&str> = s.split('"').collect();
+    let takes_text = matches!(s.split_whitespace().next(), Some(".ascii" | ".asciz" | ".string" | ".section"));
+    if parts.len() == 1 || parts.len() % 2 == 0 || takes_text || !parts.iter().skip(1).step_by(2).all(|s| is_name(s)) {
+        return s.into();
+    }
+    parts.concat().into()
 }
 /// The same text in the syntax of Intel.
 #[cold]
@@ -397,7 +409,7 @@ pub fn globals(text: &str) -> Vec<String> {
             .strip_prefix(char::is_whitespace)
     });
     names
-        .flat_map(|l| l.split(',').map(|n| n.trim().to_string()).collect::<Vec<_>>())
+        .flat_map(|l| l.split(',').map(|n| n.trim().trim_matches('"').to_string()).collect::<Vec<_>>())
         .collect()
 }
 /// `text`, whose code begins with that behind the label `name`.
@@ -497,19 +509,29 @@ fn whole(t: &Target, text: &str) -> Result<(Vec<u8>, Vec<(u32, u32, bool)>), Str
     let mut rel = vec![];
     // The operand that a name stands for.
     let sym = |s: &str| -> Option<u32> { s.strip_prefix('\u{1}')?.strip_suffix('\u{1}')?.parse().ok() };
+    // The lines with each label, in order: only numbers may be there more than once.
+    let mut lines_with: HashMap<&str, Vec<usize>> = HashMap::default();
+    for (i, x) in l.iter().enumerate() {
+        for label in &x.labels {
+            lines_with.entry(label).or_default().push(i);
+        }
+    }
     // Where a label is that a line names, from its own start on.
     let find = |i: usize, s: &str, at: &[usize]| -> Result<i64, String> {
         let digits = s.trim_end_matches(['b', 'f']);
         let j = if s.len() == digits.len() + 1 && !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
-            if s.ends_with('b') {
-                (0..=i).rev().find(|j| l[*j].labels.iter().any(|x| x == digits))
-            } else {
-                (i + 1..l.len()).find(|j| l[*j].labels.iter().any(|x| x == digits))
-            }
+            lines_with.get(digits).and_then(|l| {
+                let behind = l.partition_point(|j| *j <= i);
+                if s.ends_with('b') {
+                    l[..behind].last()
+                } else {
+                    l.get(behind)
+                }
+            })
         } else {
-            l.iter().position(|x| x.labels.iter().any(|x| x == s))
+            lines_with.get(s).and_then(|l| l.first())
         };
-        j.map(|j| at[j] as i64 - at[i] as i64)
+        j.map(|j| at[*j] as i64 - at[i] as i64)
             .ok_or_else(|| format!("unknown label `{s}`"))
     };
     // The first time around the distances are not known; on x86-64 jumps are as short as they can be, so again until
@@ -615,6 +637,8 @@ fn directive(t: &Target, x: &Line, out: &mut Vec<u8>) -> Result<(), String> {
     let size = match x.op.as_str() {
         ".byte" => 1,
         ".2byte" | ".short" | ".hword" | ".value" => 2,
+        // A word of the 8086.
+        ".word" if t.arch == Arch::X64 => 2,
         ".4byte" | ".long" | ".word" | ".int" | ".inst" => 4,
         ".8byte" | ".quad" | ".xword" => 8,
         ".p2align" | ".balign" | ".align" => {

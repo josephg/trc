@@ -564,8 +564,13 @@ pub fn called(g: &G, q: u32) -> bool {
 }
 /// May the call of the macro named at `q` make items, going by its name or its arguments?
 fn hot(g: &G, q: u32) -> bool {
+    // All at once: every call in every body is read here.
+    let tells = |q: u32| {
+        let t = g.tok(q);
+        g.item_kw(q) || matches!(t & 63, k::MACID | k::IDENT) && g.mac.makes(t >> 6)
+    };
     let o = call_group(g, q);
-    called(g, q) && (named(g, q) || given_maker(g, q) || (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)))
+    called(g, q) && (named(g, q) || (o..o + (g.tok(o) >> 6)).any(tells))
 }
 /// Is the name of a macro that makes items an argument of the call at `q`? In `each_code!(kinds)` it is `each_code`
 /// that calls `kinds`.
@@ -745,14 +750,36 @@ impl Makers {
         {
             known[n as usize] = true;
         }
+        let mut may_be = |me: &mut Self, name: u32| {
+            if !known[name as usize] {
+                guess[name as usize] |= !me.names[name as usize];
+                me.add(name);
+            }
+        };
+        let callers = self.callers_of_given(g, chunks);
         for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() {
             let t = g.tok(q);
-            if t & 63 == k::MACID && !known[(t >> 6) as usize] {
-                guess[(t >> 6) as usize] |= !self.names[(t >> 6) as usize];
-                self.add(t >> 6);
+            if t & 63 != k::MACID {
+                continue;
+            }
+            may_be(self, t >> 6);
+            let o = call_group(g, q);
+            if callers.contains(&(t >> 6)) && opens(g.tok(o)) {
+                for q in tokens(g, o + 1, o + (g.tok(o) >> 6)).filter(|q| g.tok(*q) & 63 == k::IDENT) {
+                    may_be(self, g.tok(q) >> 6);
+                }
             }
         }
         *g.mac.guess.get_mut() = guess;
+    }
+    /// The macros of this crate with `$name!(..)` in their rules: any name that a call of one has may be that of a
+    /// macro that makes items.
+    fn callers_of_given(&self, g: &G, chunks: &[Chunk]) -> Vec<u32> {
+        let calls_named = |a: u32, b: u32| {
+            tokens(g, a, b).any(|q| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1) & 63 == k::MACID)
+        };
+        let local = self.local.iter().filter(|l| calls_named(l.1, l.2)).map(|l| l.0);
+        local.chain(macros(chunks).filter(|m| m.calls_named).map(|m| m.name)).collect()
     }
     /// Adds the macros of this crate that make items, or call one that does, until there are no more.
     fn spread(&mut self, g: &G, chunks: &[Chunk]) {
