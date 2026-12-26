@@ -266,6 +266,8 @@ pub struct Drops {
     pub scr: usize,
     /// How high it was after the expression of the last `let` in a condition.
     pub temps: usize,
+    /// The type of what the last `let` in a condition looked at, if that was a value and no place.
+    pub scrutinee: Ty,
     /// Before a pattern is read: nothing after its last alternative can fail.
     pub top: bool,
     pub(super) roots: Vec<(u32, u32)>, // in a closure: variables of enclosing bodies and their paths
