@@ -175,23 +175,61 @@ pub fn dead(
     s.find_open();
     let seeds: Vec<bool> = (0..s.items.len()).map(|i| s.items[i].public && s.seen_outside(i)).collect();
     s.reach(|i| seeds[i]);
-    found.extend(s.report(&seeds).into_iter().map(|(q, m)| (q, m, false)));
+    let first = s.report(&seeds);
+    let known: HashSet<u32> = first.iter().map(|x| x.at).collect();
+    found.extend(together(first).into_iter().map(|(q, m)| (q, m, false)));
     if !library {
-        let known: HashSet<u32> = found.iter().map(|x| x.0).collect();
         // What `dead_code` is allowed for does not make public what it uses.
         for (x, root) in s.items.iter_mut().zip(roots) {
             (x.live, x.idle, x.root) = (false, false, root);
         }
         s.reach(|_| false);
         let public: HashSet<u32> = s.items.iter().filter(|x| x.public).map(|x| x.tok).collect();
-        found.extend(
-            s.report(&vec![false; seeds.len()])
-                .into_iter()
-                .filter(|x| public.contains(&x.0) && !known.contains(&x.0))
-                .map(|(q, m)| (q, m, true)),
-        );
+        let mut more = s.report(&vec![false; seeds.len()]);
+        more.retain(|x| public.contains(&x.at) && !known.contains(&x.at));
+        found.extend(together(more).into_iter().map(|(q, m)| (q, m, true)));
     }
     found
+}
+
+/// Something that is dead: where, and how that is said.
+struct Dead {
+    at: u32,
+    what: &'static str,
+    name: String,
+    how: &'static str,
+    /// The struct, variant, enum or impl that it is a part of.
+    of: Option<u32>,
+}
+/// The messages for `dead`, one for all parts of the same.
+fn together(dead: Vec<Dead>) -> Vec<(u32, String)> {
+    let mut groups: Vec<Vec<Dead>> = vec![];
+    let mut of: HashMap<(u32, &str), usize> = HashMap::new();
+    for x in dead {
+        let group = x.of.map(|of_item| *of.entry((of_item, x.how)).or_insert(groups.len()));
+        match group.filter(|i| *i < groups.len()) {
+            Some(i) => groups[i].push(x),
+            None => groups.push(vec![x]),
+        }
+    }
+    let message = |group: Vec<Dead>| {
+        let Dead { at, what, how, .. } = group[0];
+        let names: Vec<String> = group.iter().map(|x| format!("`{}`", x.name)).collect();
+        let what = if group.iter().all(|x| x.what == what) {
+            what
+        } else {
+            "associated item"
+        };
+        let text = match &names[..] {
+            [name] => format!("{what} {name} is never {how}"),
+            [first, second] => format!("{what}s {first} and {second} are never {how}"),
+            [.., _] if names.len() > 6 => format!("multiple {what}s are never {how}"),
+            [first @ .., last] => format!("{what}s {}, and {last} are never {how}", first.join(", ")),
+            [] => String::new(),
+        };
+        (at, text)
+    };
+    groups.into_iter().map(message).collect()
 }
 
 impl Scan<'_> {
@@ -1198,7 +1236,7 @@ impl Scan<'_> {
             }
         }
     }
-    fn report(&self, seeds: &[bool]) -> Vec<(u32, String)> {
+    fn report(&self, seeds: &[bool]) -> Vec<Dead> {
         let g = self.g;
         let mut out = vec![];
         for (i, x) in self.items.iter().enumerate() {
@@ -1239,7 +1277,7 @@ impl Scan<'_> {
                 Kind::Variant if !self.made.contains(&x.name) => "variant",
                 Kind::Field if !self.is_read(x, up) && !self.whole && !self.all_read(x.up) => "field",
                 Kind::Place if self.unread_place(x) => {
-                    out.push((x.tok, format!("field `{}` is never read", x.name)));
+                    out.push(Dead { at: x.tok, what: "field", name: x.name.to_string(), how: "read", of: Some(x.up) });
                     continue;
                 }
                 _ => continue,
@@ -1262,7 +1300,8 @@ impl Scan<'_> {
                 Kind::Field => "read",
                 _ => "used",
             };
-            out.push((x.tok, format!("{what} `{n}` is never {how}")));
+            let in_group = matches!(x.kind, Kind::Field | Kind::Variant) || up.kind == Kind::Impl;
+            out.push(Dead { at: x.tok, what, name: n.into(), how, of: in_group.then_some(x.up) });
         }
         out
     }

@@ -23,6 +23,8 @@ pub struct Job<'a> {
     pub given: Option<HashMap<String, &'static [u8]>>,
     pub assets: Vec<String>,
     pub drops: bool,
+    /// See lenient.rs.
+    pub lenient: bool,
 }
 
 impl Job<'_> {
@@ -36,11 +38,23 @@ pub fn drive(o: &opts::Opts) -> i32 {
     let mut o = std::borrow::Cow::Borrowed(o);
     loop {
         let mut on = stand(&o);
-        while on.is_err() && realstd::mended(o.base.as_deref().into_iter().chain(o.externs.iter().map(|e| &*e.1))) {
+        let told = |e: &String| e.is_empty();
+        while on.as_ref().is_err_and(|e| !told(e))
+            && realstd::mended(o.base.as_deref().into_iter().chain(o.externs.iter().map(|e| &*e.1)))
+        {
             on = stand(&o);
         }
         let r = on.map(|(base, externs, procs)| {
-            run(Job { o: &o, base, externs, procs, given: None, assets: vec![], drops: false })
+            run(Job {
+                o: &o,
+                base,
+                externs,
+                procs,
+                given: None,
+                assets: vec![],
+                drops: false,
+                lenient: false,
+            })
         });
         let l = std::mem::take(&mut *realstd::WANTED.lock().unwrap());
         let spare = std::mem::take(&mut *SPARE.lock().unwrap());
@@ -74,8 +88,14 @@ fn run(mut j: Job) -> Result<(), Stop> {
         let r = once(j.clone());
         let l = std::mem::take(&mut *load::WANTED.lock().unwrap());
         // Each go knows more, so there is an end.
-        if r != Err(Stop::Again) {
-            return r;
+        match r {
+            Err(Stop::Again) => {}
+            Err(Stop::Lenient) => {
+                j.lenient = true;
+                // A crash there is no fault: what the wrong declarations leave does not hold what others rely on.
+                std::panic::set_hook(Box::new(|_| {}));
+            }
+            _ => return r,
         }
         j.drops |= DROPS.swap(false, Relaxed);
         j.assets.extend(l);
@@ -177,6 +197,8 @@ pub enum Stop {
     Failed,
     /// Bodies needed files that were not read before, `load::WANTED`, or `DROPS`: the next go begins with them.
     Again,
+    /// There is an error in a declaration, and it has not been told: the next go finds all others.
+    Lenient,
     /// It needs crates of the library that are not there, `realstd::WANTED`, or is to go without some, `SPARE`.
     More,
 }
@@ -520,10 +542,14 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
                 given: Some(given),
                 assets: vec![],
                 drops: false,
+                lenient: false,
             });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             // A large program does this for a hundred crates.
             util::give_back(maps);
+            if r == Err(Stop::Failed) {
+                return Err(String::new());
+            }
             if r.is_ok() {
                 found = settled(&o.rlib, &p, &good);
                 subt("image opened");

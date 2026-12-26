@@ -825,11 +825,13 @@ Build the image in memory, delete the old file, create a new one with mode 0755,
 ### 4.10 Errors
 
 - An error is raised by unwinding with a payload `(token index, message)`, without running the panic hook. Each function body is compiled under one catch. Success paths carry no error values and need no checks for them.
-- Errors go into a shared list, get sorted by token index, and the first 20 are printed. The order is the same for every thread count.
+- Errors go into a shared list, get sorted by place, and all are printed, as rustc does. The order is the same for every thread count.
 - A failed body leaves the worker's state inconsistent, so replace it with a new one.
 - Positions come from lexing the chunk again (4.2.1).
 
 This is fast because an error ends the reading of a body. The other errors are found afterwards, once one is certain: `recover.rs` reads that body again, each time without the parts that were wrong.
+
+An error in a declaration ends the first go over the crate, because all that comes later relies on the declarations. Then the crate is read once more, leniently (`lenient.rs`): the error of each declaration is kept and the others go on. A wrong type or bound is replaced in the tokens by one that nothing is known of, and the declaration is read again. A declaration made of several parts is checked again without the part that failed (`Fx::piece`). Errors that only follow from others are left out: those that name the unknown type or a lost declaration, and those that rustc does not tell beside certain others (`G::take_kept`). In doubt nothing is said. This go writes nothing, and the error that ended the first one is told if it finds none.
 
 ### 4.11 Profile-guided optimisation
 
@@ -1101,7 +1103,7 @@ Instructions per token are the best guide, because they depend little on the mac
 - Some valid programs with moves and unusual control flow are wrongly rejected (between 0.1% and 3% of random ones, depending on the batch), mostly because the type of an expression that never finishes is not inferred as in `rustc` (`730a98b`).
 - Two inherent impls of one generic type for different arguments cannot share a method name.
 - Alternatives nested inside a pattern do not retry after a failed guard; top-level alternatives do.
-- After an error in a declaration nothing else is looked at.
+- After a syntax error nothing else is looked at. Of a declaration that cannot be taken apart (`lenient.rs`) only the first error is told.
 
 **Open questions**
 

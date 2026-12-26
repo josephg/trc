@@ -278,15 +278,20 @@ pub fn all(g: &G) {
         if g.consts[c].state == 1 {
             continue;
         }
-        if g.consts[c].np != 0 {
-            build(g, c);
-        } else if g.consts[c].self_ty == NONE {
-            eval(g, c);
-        } else {
-            quiet(g, c);
+        let read = g.reading(|| {
+            if g.consts[c].np != 0 {
+                build(g, c);
+            } else if g.consts[c].self_ty == NONE {
+                eval(g, c);
+            } else {
+                quiet(g, c);
+            }
+        });
+        if read.is_none() {
+            g.lose_const(c);
         }
     }
-    settle(g);
+    g.alone(|| settle(g));
 }
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
 fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
@@ -412,7 +417,7 @@ pub fn eval(g: &G, c: usize) {
         }
         if let Err(e) = crate::glob::guard(|| g.layout(ty)) {
             if crate::glob::too_big(&e.msg) && !e.msg.starts_with("unsupported") {
-                fail(kc.tok - 1, "extern static is too large for the target architecture");
+                fail(crate::attr::head_of(g, kc.tok - 1), "extern static is too large for the target architecture");
             }
         }
         kc.obj = g.new_obj(Obj {
@@ -1313,10 +1318,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     );
     for j in i + 1..=v {
         if d == top {
-            fail(
-                crate::attr::variant_at(g, &a, j as u32 - a.variants),
-                format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name)),
-            );
+            fail(crate::attr::variant_at(g, &a, j as u32 - a.variants), "enum discriminant overflowed");
         }
         d = if wide {
             d.wrapping_add(1)
@@ -1461,7 +1463,7 @@ fn read_fields(g: &G, adt: u32) {
                 fx.no_size(ty, p);
             }
             if kind == 0 && l[first..].iter().any(|f| f.name == name) {
-                fail(p - 1, "field is already declared");
+                fail(p - 2, format!("field `{}` is already declared", g.name(name)));
             }
             let leak = g.hidden(ty, if a.is_enum() { a.vis } else { vis }).is_some();
             l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });

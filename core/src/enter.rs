@@ -751,10 +751,10 @@ impl Base {
         Name { m, ty, val, vis: mods.get(g, x.vis, m), ..*x }
     }
 }
-/// Reports the first of the names in `bad` that is defined twice. Which of its definitions came first is not known:
+/// Reports the names in `bad` that are defined twice. Which definition of a name came first is not known:
 /// that depended on the threads.
 #[cold]
-fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(u32, u32)]) -> ! {
+fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(u32, u32)]) {
     let mut all: Vec<((u32, u32, usize), Def, u32)> = vec![];
     for ((c, p), b) in list.iter().zip(bases) {
         for x in &p.names {
@@ -792,31 +792,27 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             ));
         }
     }
-    let mut worst = ((u32::MAX, "", u32::MAX), String::new(), 0);
+    let mut twice = vec![];
     for &(o, sym) in bad {
         for ns in 0..2 {
             let l: Vec<_> = all.iter().filter(|x| x.0 == (o, sym, ns)).collect();
             let e = g.names.get(o, sym);
             // One from an earlier round stays.
             let old = !l.iter().any(|x| x.1 == if ns == 0 { e.ty } else { e.val });
-            if let Some(x) = l.get(1 - old as usize) {
-                let q = g.srcpos(x.2);
-                worst = worst.min((g.order(q), format!("the name `{}` is defined multiple times", g.name(sym)), x.2));
-            }
+            twice.extend(l.iter().skip(1 - old as usize).map(|x| (g.order(g.srcpos(x.2)), x.2, sym)));
         }
     }
-    if worst.1.is_empty() {
+    if twice.is_empty() {
         let (o, sym) = bad[0];
         let q = all.iter().find(|x| (x.0 .0, x.0 .1) == (o, sym)).map_or(0, |x| x.2);
         fail(q, format!("the name `{}` is defined multiple times", g.name(sym)))
     }
-    // rustc shows the whole head, with `pub`.
-    fail(
-        if g.tok(worst.2 - 1) & 63 == k::KW {
-            crate::attr::head_of(g, worst.2)
-        } else {
-            worst.2
-        },
-        worst.1,
-    )
+    twice.sort_unstable();
+    twice.dedup();
+    for (_, q, sym) in twice {
+        // rustc shows the whole head, with `pub`.
+        let is_word = g.tok(q - 1) & 63 == k::KW;
+        let q = if is_word { crate::attr::head_of(g, q) } else { q };
+        g.fault(CompileError::new(q, format!("the name `{}` is defined multiple times", g.name(sym))));
+    }
 }

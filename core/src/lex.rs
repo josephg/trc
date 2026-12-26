@@ -34,6 +34,18 @@ pub mod odd {
     pub const SUFFIX: u32 = tok(k::ODD, 4);
     /// A value that fits everywhere, in the place of a wrong part, see recover.rs.
     pub const ANYTHING: u32 = tok(k::ODD, 5);
+    /// The first of `n` tokens that stand for a type or bound of which nothing is known, see lenient.rs.
+    pub const fn wrong(n: u32) -> u32 {
+        tok(k::ODD, 5 + n)
+    }
+    /// The number of such tokens from `t` on, or 0 if it is none.
+    pub const fn wrongs(t: u32) -> u32 {
+        if t & 63 == k::ODD && t > ANYTHING {
+            (t >> 6) - 5
+        } else {
+            0
+        }
+    }
 }
 
 macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel_case_types,

@@ -72,40 +72,40 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
             Tk::Tuple(a, n) => (a..a + n).all(|i| fits(g, fx, g.tylist[i as usize])),
             Tk::Array(e, _) => fits(g, fx, e),
             Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize] => true,
+            Tk::Struct(_) if g.lenient.on && t == g.wrong_type() => true,
             _ => fx.builtin(COPY, t) == 2,
         }
     }
     for i in g.base.adts as usize..g.adts.len() {
-        let a = &g.adts[i];
-        if a.repr & attr::UNION == 0 {
-            continue;
-        }
-        if a.nf == 0 {
-            fail(a.tok - 1, "unions cannot have zero fields");
-        }
-        fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-        attr::each_field(g, a, false, |f| {
-            let t = fx.nz(f.ty);
-            if !fits(g, fx, t) {
-                fail(
-                    a.tok - 1,
-                    format!(
-                        "the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`",
-                        g.name(f.name)
-                    ),
+        fx.alone(|fx| {
+            let a = &g.adts[i];
+            if a.repr & attr::UNION == 0 {
+                return;
+            }
+            if a.nf == 0 {
+                fail(a.tok - 1, "unions cannot have zero fields");
+            }
+            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
+            for (n, f) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().enumerate() {
+                let t = fx.nz(f.ty);
+                if !fits(g, fx, t) {
+                    let wrapped = "or be wrapped in `ManuallyDrop<...>` to be used in a union";
+                    let (name, _) = attr::field_at(g, a, n as u32);
+                    g.fault(CompileError::new(name, format!("field must implement `Copy` {wrapped}")));
+                    break;
+                }
+            }
+            // What `derive(Clone)` makes for a union is a copy.
+            if a.derive & 3 == 1 << CLONE {
+                let l = params(a.np);
+                fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE, args: *t }).collect::<Vec<_>>());
+                fx.demand(
+                    COPY,
+                    if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) },
+                    attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
                 );
             }
         });
-        // What `derive(Clone)` makes for a union is a copy.
-        if a.derive & 3 == 1 << CLONE {
-            let l = params(a.np);
-            fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE, args: *t }).collect::<Vec<_>>());
-            fx.demand(
-                COPY,
-                if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) },
-                attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
-            );
-        }
     }
 }
 
@@ -113,54 +113,56 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
 pub fn occur_lifetimes(g: &G) {
     use lex::k;
     for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
-        if a.lt == 0 || !g.mine(a.tok) {
-            continue;
-        }
-        let head = a.lt..g.skip_angles(a.lt);
-        let mut open = head.end;
-        while !matches!(g.tok(open) & 63, k::LC | k::LP | k::SEMI) {
-            open += if g.tok(open) == lex::kw(lex::s::WHERE) {
-                // Before a body in braces or, of a struct with none, before the `;`.
-                bounds_length(g, open)
-            } else {
-                1
-            };
-        }
-        let end = if g.tok(open) & 63 == k::SEMI {
-            open
-        } else {
-            open + (g.tok(open) >> 6)
-        };
-        // The `where` of a tuple struct is behind its fields.
-        let behind = if g.tok(open) & 63 == k::LP && g.tok(end + 1) == lex::kw(lex::s::WHERE) {
-            end + 1..end + 1 + bounds_length(g, end + 1)
-        } else {
-            0..0
-        };
-        let mut first = true;
-        for q in head.start + 1..head.end {
-            let t = g.tok(q);
-            if t & 63 == k::LIFE && first {
-                let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID);
-                // One that is not declared is told instead, by life.rs.
-                let other = || {
-                    (open..end).any(|p| {
-                        g.tok(p) & 63 == k::LIFE
-                            && !matches!(g.tok(p) >> 6, lex::s::STATIC | lex::s::UNDERSCORE)
-                            && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))
-                    }) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR))
-                };
-                let projects = (open..end).any(|p| g.tok(p) == k::PATH);
-                if !in_body
-                    && !told_by_bounds(g, t, q + 1..open, projects)
-                    && !told_by_bounds(g, t, behind.clone(), projects)
-                    && !other()
-                {
-                    fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6)));
-                }
+        g.alone(|| {
+            if a.lt == 0 || !g.mine(a.tok) {
+                return;
             }
-            first = t == k::COMMA || t & 63 == k::RB;
-        }
+            let head = a.lt..g.skip_angles(a.lt);
+            let mut open = head.end;
+            while !matches!(g.tok(open) & 63, k::LC | k::LP | k::SEMI) {
+                open += if g.tok(open) == lex::kw(lex::s::WHERE) {
+                    // Before a body in braces or, of a struct with none, before the `;`.
+                    bounds_length(g, open)
+                } else {
+                    1
+                };
+            }
+            let end = if g.tok(open) & 63 == k::SEMI {
+                open
+            } else {
+                open + (g.tok(open) >> 6)
+            };
+            // The `where` of a tuple struct is behind its fields.
+            let behind = if g.tok(open) & 63 == k::LP && g.tok(end + 1) == lex::kw(lex::s::WHERE) {
+                end + 1..end + 1 + bounds_length(g, end + 1)
+            } else {
+                0..0
+            };
+            let mut first = true;
+            for q in head.start + 1..head.end {
+                let t = g.tok(q);
+                if t & 63 == k::LIFE && first {
+                    let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID);
+                    // One that is not declared is told instead, by life.rs.
+                    let other = || {
+                        (open..end).any(|p| {
+                            g.tok(p) & 63 == k::LIFE
+                                && !matches!(g.tok(p) >> 6, lex::s::STATIC | lex::s::UNDERSCORE)
+                                && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))
+                        }) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR))
+                    };
+                    let projects = (open..end).any(|p| g.tok(p) == k::PATH);
+                    if !in_body
+                        && !told_by_bounds(g, t, q + 1..open, projects)
+                        && !told_by_bounds(g, t, behind.clone(), projects)
+                        && !other()
+                    {
+                        fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6)));
+                    }
+                }
+                first = t == k::COMMA || t & 63 == k::RB;
+            }
+        });
     }
 }
 /// How many tokens the `where` at `from` has, up to the `{` of a body or the `;`.
@@ -307,6 +309,8 @@ pub fn finite(g: &G) {
         g: &'a G,
         held: Vec<u64>,
         state: Vec<u8>,
+        /// Those that are being looked at, each in the one before it.
+        around: Vec<u32>,
     }
     impl S<'_> {
         fn ty(&mut self, t: Ty) -> u64 {
@@ -361,9 +365,11 @@ pub fn finite(g: &G) {
                 return;
             }
             if self.state[i] == 1 {
-                fail(attr::head_of(g, a.tok - 1), format!("recursive type `{}` has infinite size", g.name(a.name)));
+                let from = self.around.iter().position(|x| *x == d).unwrap();
+                crate::layouts::recursive_types(g, self.around[from..].to_vec(), a);
             }
             self.state[i] = 1;
+            self.around.push(d);
             if a.state != 2 {
                 ceval::fields(g, d);
             }
@@ -373,9 +379,10 @@ pub fn finite(g: &G) {
                 .iter()
                 .fold(0, |m, f| m | self.ty(f.ty));
             (self.held[i], self.state[i]) = (m, 2);
+            self.around.pop();
         }
     }
-    let mut s = S { g, held: vec![0; g.adts.len()], state: vec![0; g.adts.len()] };
+    let mut s = S { g, held: vec![0; g.adts.len()], state: vec![0; g.adts.len()], around: vec![] };
     for i in b..g.adts.len() {
         if g.adts[i].np != 0 {
             s.adt(i as u32);
@@ -386,21 +393,23 @@ pub fn finite(g: &G) {
 /// The bounds of an impl of `Drop` must follow from those of the type.
 pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.adts as usize..g.adts.len() {
-        let a = &g.adts[i];
-        if a.derive >> COPY & 1 != 0
-            && g.nd(if a.np == 0 {
-                a.ty
-            } else {
-                g.intern_app(i as u32, &params(a.np))
-            }) == 2
-        {
-            crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
-        }
-        if a.drop != 0 {
-            let im = &g.timpls[a.drop as usize - 1];
-            same_bounds(g, fx, a, im);
-            same_sizes(g, i as u32, im);
-        }
+        fx.alone(|fx| {
+            let a = &g.adts[i];
+            if a.derive >> COPY & 1 != 0
+                && g.nd(if a.np == 0 {
+                    a.ty
+                } else {
+                    g.intern_app(i as u32, &params(a.np))
+                }) == 2
+            {
+                crate::derives::not_copy(g, a.tok, "a field needs drop").raise();
+            }
+            if a.drop != 0 {
+                let im = &g.timpls[a.drop as usize - 1];
+                same_bounds(g, fx, a, im);
+                same_sizes(g, i as u32, im);
+            }
+        });
     }
 }
 

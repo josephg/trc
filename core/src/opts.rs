@@ -128,25 +128,31 @@ pub fn tell(level: &str, msg: &str, at: &str) {
 /// Tells what was told, in numbers.
 pub fn end_of_report() {
     for (level, text) in codes::summary() {
-        let line = if level.is_empty() {
-            format!("{text}\n")
-        } else {
-            format!("{level}: {text}\n\n")
-        };
-        if JSON.get().is_some() {
-            json_message(if level.is_empty() { "failure-note" } else { level }, "null", &text, &line);
-        } else {
-            eprint!("{line}");
-        }
+        eprint!("{}", last_line(level, &text));
     }
+}
+/// One of the last lines, in the form that is asked for.
+fn last_line(level: &str, text: &str) -> String {
+    let line = if level.is_empty() {
+        format!("{text}\n")
+    } else {
+        format!("{level}: {text}\n\n")
+    };
+    if JSON.get().is_none() {
+        return line;
+    }
+    json_message(if level.is_empty() { "failure-note" } else { level }, "null", text, &line)
 }
 /// `code`: `E0308`, if the error has one.
 pub fn tell_with(level: &str, code: Option<&str>, msg: &str, at: &str) {
     codes::count(level, code);
+    eprint!("{}", rendered(level, code, msg, at));
+}
+/// The text for that, in the form that is asked for.
+fn rendered(level: &str, code: Option<&str>, msg: &str, at: &str) -> String {
     let head = code.map_or(level.to_string(), |c| format!("{level}[{c}]"));
     if JSON.get().is_none() {
-        eprintln!("{head}: {msg}{at}\n");
-        return;
+        return format!("{head}: {msg}{at}\n\n");
     }
     // A lint has its name behind the message. Cargo looks for some, as for `unused_crate_dependencies`, whose crates it
     // finds in the message, and tells them in its own way.
@@ -155,15 +161,24 @@ pub fn tell_with(level: &str, code: Option<&str>, msg: &str, at: &str) {
         Some((m, n)) => (m, format!("{{\"code\":\"{n}\",\"explanation\":null}}")),
         None => (msg, code.map_or("null".into(), |c| format!("{{\"code\":\"{c}\",\"explanation\":null}}"))),
     };
-    json_message(level, &code, text, &format!("{head}: {msg}{at}\n\n"));
+    json_message(level, &code, text, &format!("{head}: {msg}{at}\n\n"))
+}
+/// All that is written if this is the only error.
+#[cold]
+pub fn only_error(code: Option<&str>, msg: &str, at: &str) -> String {
+    let last: String = codes::summary_of_one(code)
+        .iter()
+        .map(|(level, text)| last_line(level, text))
+        .collect();
+    rendered("error", code, msg, at) + &last
 }
 /// `code`: in JSON already.
-fn json_message(level: &str, code: &str, message: &str, rendered: &str) {
+fn json_message(level: &str, code: &str, message: &str, rendered: &str) -> String {
     let (message, rendered) = (json(message), json(rendered));
-    eprintln!(
+    format!(
         "{{\"$message_type\":\"diagnostic\",\"message\":{message},\"code\":{code},\"level\":\"{level}\",\
-        \"spans\":[],\"children\":[],\"rendered\":{rendered}}}"
-    );
+        \"spans\":[],\"children\":[],\"rendered\":{rendered}}}\n"
+    )
 }
 /// Are the crates of `--extern` that nothing names told by `unused`, and not as a lint: `--json=unused-externs`?
 pub static EXTERNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

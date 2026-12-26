@@ -65,7 +65,7 @@ thread_local!(static LAYING: std::cell::RefCell<Vec<Ty>> = const { std::cell::Re
 /// The value of `a` has one of itself in it. If the last field of a struct says so by a projection, rustc finds no end
 /// of it before it looks at the layout.
 #[cold]
-fn endless(g: &G, a: &Adt) -> ! {
+fn endless(g: &G, a: &Adt, circle: &[Ty]) -> ! {
     if a.kind == 0 && a.nfields != 0 && g.tok(a.tok - 1) == a.name << 6 | k::IDENT {
         let mut q = a.tok;
         while g.tok(q) & 63 != k::LC {
@@ -77,7 +77,33 @@ fn endless(g: &G, a: &Adt) -> ! {
             fail(0, format!("reached the recursion limit finding the struct tail for `{}`", g.name(a.name)));
         }
     }
-    fail(crate::attr::head_of(g, a.tok - 1), format!("recursive type `{}` has infinite size", g.name(a.name)))
+    let id = |t: &Ty| match g.tys[(*t & BASE) as usize] {
+        Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => Some(i),
+        _ => None,
+    };
+    recursive_types(g, circle.iter().filter_map(id).collect(), a)
+}
+/// The structs and enums `circle` hold each other in this order, `a` among them; those of other crates do not count.
+#[cold]
+pub fn recursive_types(g: &G, mut circle: Vec<u32>, a: &Adt) -> ! {
+    circle.retain(|i| *i >= g.base.adts);
+    circle.dedup();
+    // It begins with the one that is written first.
+    if let Some(first) = (0..circle.len()).min_by_key(|i| g.order(g.adts[circle[*i] as usize].tok)) {
+        circle.rotate_left(first);
+    }
+    let name = |i: &u32| format!("`{}`", g.name(g.adts[*i as usize].name));
+    let names: Vec<String> = circle.iter().map(name).collect();
+    let msg = match names.len() {
+        0 | 1 => format!("recursive type `{}` has infinite size", g.name(a.name)),
+        n if n > 5 => format!("recursive types {} and {} more have infinite size", names[..5].join(", "), n - 5),
+        n => format!("recursive types {} and {} have infinite size", names[..n - 1].join(", "), names[n - 1]),
+    };
+    let first = circle
+        .first()
+        .filter(|_| names.len() > 1)
+        .map_or(a.tok, |i| g.adts[*i as usize].tok);
+    fail(crate::attr::head_of(g, first - 1), msg)
 }
 /// A type whose layout this thread is computing.
 struct Inside;
@@ -85,7 +111,8 @@ impl Inside {
     fn enter(g: &G, t: Ty, a: &Adt) -> Self {
         LAYING.with_borrow_mut(|l| {
             if l.len() > 200 || l.contains(&t) {
-                endless(g, a)
+                let circle = l.iter().position(|x| *x == t).map_or(vec![], |i| l[i..].to_vec());
+                endless(g, a, &circle)
             } else {
                 l.push(t)
             }
@@ -1065,7 +1092,9 @@ impl G {
             fail(ad.tok, "SIMD vector cannot be empty");
         }
         let Some((e, n)) = self.vector(ty) else {
-            fail(ad.tok, format!("SIMD vector's only field must be an array: `{}`", name()))
+            CompileError::new(ad.tok, "SIMD vector's only field must be an array")
+                .label(name())
+                .raise()
         };
         if n == 0 {
             fail(ad.tok, "SIMD vector cannot be empty");
