@@ -648,7 +648,8 @@ pub fn link(
     put(0, &o);
     put(at, &d);
     put(end, &section);
-    for i in 0..g.objs.len() {
+    // Not `g.objs`: the names of instances with constants in them, `f::<{ S { a: 1 } }>`, may have made more.
+    for i in 0..oaddr.len() {
         if (oaddr[i] as usize) < stack || oaddr[i] as usize >= dend {
             continue;
         }
