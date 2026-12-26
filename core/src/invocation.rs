@@ -9,27 +9,27 @@ use crate::marks::Extent;
 /// What is shown beside the token `at` of a macro's definition. `call`: the outermost macro that was called.
 #[cold]
 pub fn beside(g: &G, at: u32, call: u32) -> Vec<Labelled> {
-    let Some(name) = name_of_call(g, call) else {
+    // Without a definition around it, `at` is an argument of the call.
+    let (Some(name), Some(definition)) = (name_of_call(g, call), definition_around(g, at)) else {
         return vec![];
     };
     let mut start = call;
     while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2) & 63, k::IDENT | k::KW) {
         start -= 2;
     }
-    let mut shown = vec![Labelled { tok: start, extent: Extent::Call, label: "in this macro invocation".into() }];
-    if let Some(definition) = definition_around(g, at) {
-        let own_name = g.tok_text(g.tok(definition + 2));
-        let is_same_line = g.place(definition).0 == g.place(at).0;
-        // The line with the name says enough, unless another macro called this one.
-        let (extent, label) = if is_same_line || own_name == name {
-            (Extent::Line, String::new())
-        } else {
-            let outer = format!("which comes from the expansion of the macro `{name}`");
-            (Extent::Item, format!("this error originates in the macro `{own_name}` {outer}"))
-        };
-        shown.push(Labelled { tok: definition, extent, label });
-    }
-    shown
+    let own_name = g.tok_text(g.tok(definition + 2));
+    let is_same_line = g.place(definition).0 == g.place(at).0;
+    // The line with the name says enough, unless another macro called this one.
+    let (extent, label) = if is_same_line || own_name == name {
+        (Extent::Line, String::new())
+    } else {
+        let outer = format!("which comes from the expansion of the macro `{name}`");
+        (Extent::Item, format!("this error originates in the macro `{own_name}` {outer}"))
+    };
+    vec![
+        Labelled { tok: start, extent: Extent::Call, label: "in this macro invocation".into() },
+        Labelled { tok: definition, extent, label },
+    ]
 }
 
 /// The name before the `!` of the call at `call`.
@@ -44,7 +44,7 @@ fn name_of_call(g: &G, call: u32) -> Option<String> {
 /// The `macro_rules` around `at`.
 fn definition_around(g: &G, at: u32) -> Option<u32> {
     let mut open = opener(g, at);
-    while open > 3 {
+    while !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
         if g.tok(open - 2) == k::BANG && g.tok_text(g.tok(open - 3)) == "macro_rules" {
             return Some(open - 3);
         }

@@ -43,6 +43,13 @@ fn by_text(g: &G, wrong: &Wrong) -> Vec<Remark> {
     let (msg, tok) = (wrong.msg, wrong.tok);
     let name = msg.split('`').nth(1).unwrap_or("");
     let one = |help: Option<Remark>| help.into_iter().collect();
+    // `cannot borrow `*a` as mutable, as `a` is not declared as mutable`
+    let not_mutable = msg
+        .strip_suffix("` is not declared as mutable")
+        .and_then(|rest| rest.rsplit_once(", as `"));
+    if let Some((_, variable)) = not_mutable {
+        return one(mutable(g, tok, variable));
+    }
     if msg.starts_with("expected identifier, found ") && msg.contains("keyword `") {
         one(raw(g, tok))
     } else if msg.ends_with(" as mutable, as it is not declared as mutable")

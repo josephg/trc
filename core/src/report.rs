@@ -526,7 +526,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     }
     if let Some(wanted) = e.more.as_ref().and_then(|more| more.wanted.as_ref()) {
         let reasons = crate::around::reasons(g, start, wanted, &label);
-        beside.extend(reasons.beside);
+        // `$a: T` of a macro is no place: rustc shows what was given for it.
+        let is_parameter = |x: &Labelled| x.tok < crate::X0 && g.src[g.offset(x.tok)] == b'$';
+        beside.extend(reasons.beside.into_iter().filter(|x| !is_parameter(x)));
         remarks.extend(reasons.remarks);
         extent = reasons.extent.unwrap_or(extent);
     }
