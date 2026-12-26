@@ -188,9 +188,9 @@ impl G {
     pub fn val(&self, ty: Ty, v: i64) -> Ty {
         self.intern(Tk::Val(ty, v as u32, (v >> 32) as u32))
     }
-    /// A length in the IR, whose types are in `lt`.
+    /// A length in the IR, whose types are in `lt`, of an array with elements of `z` bytes: none if they take no memory
+    /// and are too many to count.
     #[inline]
-    /// How many elements of `z` bytes: none if they take no memory and are too many to count.
     pub fn flen(&self, lt: &[Ty], n: u32, z: u32) -> u32 {
         if n < LEN {
             n

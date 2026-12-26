@@ -44,8 +44,6 @@ pub const ADOPTED: [(La, u32); 6] = [
     (La::TFNMUT, FNMUT),
     (La::TFN, FN),
 ];
-/// The place of `Default` in there.
-pub const DEFAULT: u32 = 5;
 /// Derives other than of `Copy` and `Clone`: bits of `Adt::der`.
 pub const DERIVES: [(&str, La); 7] = [
     ("PartialEq", La::EQ),
@@ -56,6 +54,8 @@ pub const DERIVES: [(&str, La); 7] = [
     ("Default", La::DEFAULT),
     ("Debug", La::DEBUG),
 ];
+/// The place of `Default` in there.
+pub const DEFAULT: u32 = 5;
 /// Traits known to the compiler, and `Clone::clone`. Whether a type has them follows from its structure.
 pub const COPY: u32 = 0;
 pub const CLONE: u32 = 1;
@@ -69,8 +69,7 @@ pub const DROP: u32 = 5;
 pub const NBT: u32 = 6;
 pub const OUTPUT: u32 = 0;
 /// Calls of values, see `Fx::call_val`: the first argument is the address of the callee (`FCALL`), or this and its
-/// metadata (`FCALLM`), or a fn pointer (`FPTR`), and the only type argument its type. Number of fns that are not in
-/// the source.
+/// metadata (`FCALLM`), or a fn pointer (`FPTR`), and the only type argument its type.
 pub const FCALL: u32 = 1;
 pub const FCALLM: u32 = 2;
 pub const FPTR: u32 = 3;
@@ -104,6 +103,7 @@ pub const FBEGIN: u32 = 14;
 pub const FEND: u32 = 15;
 /// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
 pub const FRT: u32 = 16;
+/// Number of fns that are not in the source: smaller numbers in `Instance::f` are these.
 pub const NBF: u32 = FRT + crate::routines::N;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
 /// By number, see `intr`.
@@ -205,31 +205,31 @@ pub mod intr {
     pub const OFLOW: u8 = 55;
     pub const UB: u8 = 56;
     pub const VARIANTS: u8 = 57;
-    pub const HIDE: u8 = 58; // `Location::caller`; `intrinsics_::locate`, which the linker makes
-
+    pub const HIDE: u8 = 58;
+    /// `Location::caller`
     pub const CALLER: u8 = 245;
-    pub const LOCATE: u8 = 246; // `intrinsics::abort`
-
+    /// `intrinsics_::locate`, which the linker makes
+    pub const LOCATE: u8 = 246;
+    /// `intrinsics::abort`
     pub const HALT: u8 = 232;
     pub const PANICF: u8 = 253;
     /// `intrinsics_::attempt`, which the linker makes. The number of `NAME`, which no fn has.
     pub const TRY: u8 = 236;
+    /// Only in `SIZEOF`: see `G::thin_end`.
+    pub const THIN: u8 = 227;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
-    pub const THIN: u8 = 227; // only in `SIZEOF`: see `G::thin_end`
-
     pub const CONSTS: u8 = 239;
-    pub const NUMBER: u8 = 238; // what the lanes of a vector are
-
-    pub const LANES: u8 = 233; // `write_box_via_move`: `import` is the fn with its body
-
-    pub const TWIN: u8 = 237; // `const_eval_select`
-
-    // `aggregate_raw_ptr` and `ptr_metadata`: of what is known to be two words nothing has to go through memory
+    pub const NUMBER: u8 = 238;
+    /// What the lanes of a vector are.
+    pub const LANES: u8 = 233;
+    /// `write_box_via_move`: `import` is the fn with its body.
+    pub const TWIN: u8 = 237;
+    /// `const_eval_select`
     pub const CHOOSE: u8 = 231;
-
+    /// `aggregate_raw_ptr` and `ptr_metadata`: of what is known to be two words nothing has to go through memory.
     pub const PAIR: u8 = 228;
-    pub const META: u8 = 229; // `intrinsics_::nowhere`: nothing gets there
-
+    pub const META: u8 = 229;
+    /// `intrinsics_::nowhere`: nothing gets there.
     pub const NOWHERE: u8 = 230;
     // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference,
     // moves by so many elements, is compared.
@@ -244,18 +244,17 @@ pub mod intr {
     pub const OUPDATE: u8 = 243;
     pub const OFENCE: u8 = 244;
     pub const OTHER: u8 = 254;
+    /// Only in `SIZEOF`, as all that follow: the size of a value is `PER` times the length, plus `FIXED`.
     pub const PER: u8 = 250;
-    pub const FIXED: u8 = 251; // only in `SIZEOF`: the size of a value is `PER` times the length, plus `FIXED`
-
-    // of the tuple of an array and a slice, or structs that end in them: how many elements, else -1
+    pub const FIXED: u8 = 251;
+    /// Of the tuple of an array and a slice, or structs that end in them: how many elements, else -1.
     pub const ULEN: u8 = 247;
-
-    // of the tuple of two objects: where in the vtable of the first that of the second is, or 0
+    /// Of the tuple of two objects: where in the vtable of the first that of the second is, or 0.
     pub const UPCAST: u8 = 249;
-
-    pub const NAME: u8 = 248; // there too: the length of its name
-
-    pub const ISDYN: u8 = 252; // there too: does it end in an object?
-
-    pub const UNIT: u8 = 255; // only in `SIZEOF`: size of an element of a slice or `str`
+    /// The length of the name of the type.
+    pub const NAME: u8 = 248;
+    /// Does the type end in an object?
+    pub const ISDYN: u8 = 252;
+    /// Size of an element of a slice or `str`.
+    pub const UNIT: u8 = 255;
 }

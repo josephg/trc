@@ -645,8 +645,6 @@ impl G {
             m = x.parent;
         }
     }
-    /// Is module `m` one of our core?
-    #[inline]
     /// Does this crate have the feature `n`? Once its attributes are read. The library has all.
     #[cold]
     pub fn feature(&self, n: &str) -> bool {
@@ -681,6 +679,8 @@ impl G {
             .iter()
             .any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n)))
     }
+    /// Is module `m` one of our core?
+    #[inline]
     pub fn in_core(&self, m: u32) -> bool {
         m.wrapping_sub(self.core.0) < self.core.1
     }

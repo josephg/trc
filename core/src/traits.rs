@@ -912,7 +912,6 @@ impl G {
             ),
         }
     }
-    /// What a call of trait fn `f` with concrete arguments (a tuple type) calls: a plain fn, or Err(instance).
     /// Is `t` the type `s`, or that of its last field, or the last field of that and so on?
     #[cold]
     pub fn ends_in(&self, mut s: Ty, t: Ty) -> bool {
@@ -987,6 +986,7 @@ impl G {
             _ => false,
         }
     }
+    /// What a call of trait fn `f` with concrete arguments (a tuple type) calls: a plain fn, or Err(instance).
     pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
         let (m, l) = self.resolved(f, args);
         if l == NONE {

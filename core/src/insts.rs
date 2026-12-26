@@ -267,9 +267,6 @@ impl G {
                 }])
             })
     }
-    /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are
-    /// compiled when something refers to them, like instances.
-    #[inline]
     /// The type arguments in `t`, those of a call of `f`: with `...` the types of what is behind the parameters come
     /// after them.
     #[cold]
@@ -282,6 +279,9 @@ impl G {
             self.intern_tuple(&l[..n])
         }
     }
+    /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are
+    /// compiled when something refers to them, like instances.
+    #[inline]
     pub fn plain_fn(&self, f: u32) -> u32 {
         if f < *self.direct || f >= *self.dfn0 || self.is_short(f) {
             self.dep_fn(f)
