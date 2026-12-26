@@ -861,8 +861,6 @@ const ARMS: u32 = 1 << 31;
 /// Of associated types of more associated types than this no bounds are known. With `trait Native { type Ty: Num; }`
 /// and `trait Num { type Native: Native; }` those of each name two more, without end.
 const DEEP: u32 = 8;
-/// With so many associated types in scope, only those near by have their bounds assumed.
-const CROWD: usize = 40;
 /// See `spell`.
 const PARAMS: u32 = 1 << 31;
 pub fn prec(t: u32) -> u8 {
@@ -3710,6 +3708,11 @@ impl<'g> Fx<'g> {
         {
             return self.g.intern(Tk::Proj(it, whole));
         }
+        // What traits say of their associated types is being assumed, one after the other: the bound that gives this one may
+        // still wait for its turn (fearless_simd). The trait itself was checked, and `assume_only` puts in what is told later.
+        if self.said && a & LOCAL == 0 && !self.conc(a) {
+            return self.g.intern(Tk::Proj(it, whole));
+        }
         self.unproved(tr, a, tk)
     }
     /// `T: Shl<i32, Output = T> + Shl<u32, Output = T>`: the result of an operator with a literal on the right is known
@@ -4250,7 +4253,7 @@ impl<'g> Fx<'g> {
         let t = g.intern(Tk::Proj(it, a));
         // Where each brings ten more, as those of ndarray's `Dimension`: the bounds of a far one when it turns up by
         // itself.
-        if (self.seenp.len() < CROWD || self.nest < 2)
+        if (self.seenp.len() < 40 || self.nest < 2)
             && !self.seenp.contains(&t)
             && !g.projects(t, if self.said { DEEP } else { 64 })
         {
@@ -5181,9 +5184,6 @@ impl<'g> Fx<'g> {
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
     fn select(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
         let r = self.select_any(tr, args, depth);
-        if matches!(r, Pick::No) && self.seenp.len() >= CROWD && self.far_type(tr, args) {
-            return self.select(tr, args, depth);
-        }
         if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 {
             if let Some(l) = self.tail_pair(args) {
                 return self.select(tr, l, depth + 1);
@@ -5210,26 +5210,6 @@ impl<'g> Fx<'g> {
             return Pick::Maybe;
         }
         r
-    }
-    /// Assumes what its trait says of the type that `args: tr` is about, if that was left out as a far one, see
-    /// `opaque`.
-    #[cold]
-    fn far_type(&mut self, tr: u32, args: Ty) -> bool {
-        let me = self.trself(tr, args);
-        let me = self.sh(me);
-        if me & LOCAL != 0 || mods(me) != 0 || self.seenp.contains(&me) {
-            return false;
-        }
-        let Tk::Proj(it, a) = self.g.tys[me as usize] else {
-            return false;
-        };
-        if self.g.opaque(it) {
-            return false;
-        }
-        let (nest, n) = (std::mem::replace(&mut self.nest, 0), self.seenp.len());
-        self.opaque(it, a);
-        self.nest = nest;
-        self.seenp.len() > n
     }
     /// `S<.. T ..>: Unsize<S<.. U ..>>`, where the last field ends in that parameter, follows from `T: Unsize<U>`.
     #[cold]
