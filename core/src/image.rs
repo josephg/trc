@@ -1453,11 +1453,11 @@ pub fn renamed(path: &str) {
 }
 /// Those that others stand on and that `below` did not find.
 pub static LOST: Mutex<Vec<String>> = Mutex::new(vec![]);
-/// The sums of those that `below` did not find, and the file at the bottom that is to blame. Without it each image of
-/// a row looks for the next one in several places, so that a hundred levels down it never ends.
+/// The sums of those that `below` did not find, and what is wrong with the file at the bottom that is to blame. Without
+/// it each image of a row looks for the next one in several places, so that a hundred levels down it never ends.
 static GONE: Mutex<Vec<(u64, String)>> = Mutex::new(vec![]);
 /// The image that the one at `path` stands on: where it was, next to that one, or in one of `DIRS`. Another with the
-/// same path is not it, even if made from the same text. Else the file that is missing, which may be further below.
+/// same path is not it, even if made from the same text. Else what is wrong, with a file that may be further below.
 fn below(path: &str, (at, sum): &(String, u64), target: &'static Target) -> Result<Arc<Image>, String> {
     if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == *sum) {
         return Ok(m.1.clone());
@@ -1471,14 +1471,26 @@ fn below(path: &str, (at, sum): &(String, u64), target: &'static Target) -> Resu
     let dirs: Vec<std::path::PathBuf> = std::iter::once(next_to.to_path_buf())
         .chain(DIRS.lock().unwrap().iter().map(|d| d.into()))
         .collect();
+    let mut unread = None;
     let found = std::iter::once(at.into())
         .chain(dirs.into_iter().map(|d| d.join(name)))
-        .find_map(|p| open(p.to_str()?, target).ok().filter(|m| m.head.sum == *sum));
+        .find_map(|p| match open(p.to_str()?, target) {
+            Ok(m) => Some(m).filter(|m| m.head.sum == *sum),
+            Err(e) => {
+                // It is there, but the system has no more memory or files for us.
+                if e.starts_with("cannot read") && p.exists() {
+                    unread = Some(e);
+                }
+                None
+            }
+        });
     found.ok_or_else(|| {
         LOST.lock().unwrap().push(at.clone());
         let mut gone = GONE.lock().unwrap();
         // What failed since is below this one.
-        let bottom = gone.get(failed).map_or(at.clone(), |x| x.1.clone());
+        let bottom = gone.get(failed).map(|x| x.1.clone()).or(unread);
+        let bottom =
+            bottom.unwrap_or_else(|| format!("it needs `{at}`, which has changed or is missing: compile it again"));
         gone.push((*sum, bottom.clone()));
         bottom
     })
@@ -1543,13 +1555,10 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
         bundled(path, map, &h).ok_or_else(|| bad("the file is damaged"))?;
     }
     let info = Info::unpack(cut(map, h.info)).ok_or_else(|| bad("the file is damaged"))?;
-    let below =
-        match &info.below {
-            None => None,
-            Some(b) => Some(below(path, b, target).map_err(|gone| {
-                bad(&format!("it needs `{gone}`, which has changed or is missing: compile it again"))
-            })?),
-        };
+    let below = match &info.below {
+        None => None,
+        Some(b) => Some(below(path, b, target).map_err(|gone| bad(&gone))?),
+    };
     if h.nth != below.as_ref().map_or(0, |b| b.head.nth + 1) {
         return Err(bad("the file is damaged"));
     }
@@ -1562,7 +1571,12 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
         below,
         texts: (map, h.secs),
     });
-    OPEN.lock().unwrap().push((h.sum, m.clone()));
+    let mut open = OPEN.lock().unwrap();
+    open.push((h.sum, m.clone()));
+    // Each keeps its file open, for `map_over`.
+    if open.len() == 100 {
+        allow_files();
+    }
     Ok(m)
 }
 /// Opens those that lie behind the one with head `h` in the file, from the lowest on. Only `open` for that one asks for

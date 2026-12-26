@@ -223,6 +223,24 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
     }
     Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
 }
+/// Asks for as many open files as the system lets a process have: at first that may be 256 on the Mac, 1024 on Linux.
+#[cold]
+pub fn allow_files() {
+    extern "C" {
+        fn getrlimit(what: i32, l: *mut [u64; 2]) -> i32;
+        fn setrlimit(what: i32, l: *const [u64; 2]) -> i32;
+    }
+    let files = if cfg!(target_os = "linux") { 7 } else { 8 }; // `RLIMIT_NOFILE`
+    let mut l = [0; 2];
+    unsafe {
+        if getrlimit(files, &mut l) == 0 {
+            // The Mac refuses more than its `OPEN_MAX`.
+            let most = if cfg!(target_os = "macos") { 10240 } else { u64::MAX };
+            l[0] = l[0].max(l[1].min(most));
+            setrlimit(files, &l);
+        }
+    }
+}
 /// Mapped memory, the start and length of each piece. What finds no room is not in it.
 struct Pieces<const N: usize> {
     list: [(AtomicUsize, AtomicUsize); N],

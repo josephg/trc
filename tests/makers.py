@@ -103,4 +103,5 @@ def main():
     sys.exit(not (good and gives_back))
 
 
-main()
+if __name__ == "__main__":
+    main()
