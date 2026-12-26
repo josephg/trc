@@ -138,10 +138,13 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     if !found.iter().all(endless) {
         found.retain(|e| !endless(e));
     }
-    // One with an error in it is no coroutine yet.
-    let of_coroutine = |e: &CompileError| e.has_code("E0277") && e.msg.contains("`{coroutine}: ");
-    if !found.iter().all(of_coroutine) {
-        found.retain(|e| !of_coroutine(e));
+    // One with an error in it is no coroutine yet, and what a closure holds is not known either.
+    let of_contents = |e: &CompileError| {
+        let of_closure = e.msg.contains("{closure@") && (e.msg.contains("}: Copy`") || e.msg.contains("}: Clone`"));
+        e.has_code("E0277") && (e.msg.contains("`{coroutine") && e.msg.contains("}: ") || of_closure)
+    };
+    if !found.iter().all(of_contents) {
+        found.retain(|e| !of_contents(e));
     }
     found
 }
@@ -547,11 +550,10 @@ fn names_without_type(g: &G, part: Part) -> Vec<u32> {
     let Some(start) = start.filter(|q| g.tok(*q) == kw(s::LET)) else {
         return vec![];
     };
-    (start..)
-        .map(|q| g.tok(q))
-        .take_while(|word| !matches!(word & 63, k::EQ | k::SEMI | k::EOF))
-        .filter(|word| word & 63 == k::IDENT)
-        .collect()
+    let end = |q: u32| matches!(g.tok(q) & 63, k::COLON | k::EQ | k::SEMI | k::EOF);
+    // Not the `:` in `S { a: b }`, nor what the type names.
+    let end = flat(g, start, part.to).find(|q| end(*q)).unwrap_or(part.to);
+    (start..end).map(|q| g.tok(q)).filter(|word| word & 63 == k::IDENT).collect()
 }
 
 /// Puts the parts around `q` in the block at `open` into `parts`, from the outside in.

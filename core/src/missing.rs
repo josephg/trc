@@ -12,7 +12,7 @@ enum Outside {
 /// `is_type`: there is a type of that name.
 fn code_of(what: &str, is_type: bool) -> u16 {
     match what {
-        _ if is_type && what.starts_with("function") => 423,
+        _ if is_type && (what.starts_with("function") || what == "value") => 423,
         "struct, variant or union type" => 422,
         "tuple struct or tuple variant" | "unit struct, unit variant or constant" => 531,
         _ => 425,
@@ -49,11 +49,18 @@ impl Fx<'_> {
             let last = !(g.tok(q + 1) == k::PATH && word(q + 2));
             let name = g.name(g.tok(q) >> 6);
             if last || found == 0 {
+                // `name::<T>::other`
+                let has_more =
+                    || g.tok(q + 1) == k::PATH && g.tok(q + 2) == k::LT && g.tok(g.skip_angles(q + 2)) == k::PATH;
+                let last = last && !has_more();
                 if parent == 0 {
                     self.nowhere(q, name, if last { Some(what) } else { None });
                 }
                 if last {
                     self.no_member_of(parent, q, name, what);
+                }
+                if dk(parent) == d::TYPE {
+                    self.no_type_in(di(parent) as Ty, q, name);
                 }
                 let place = match dk(parent) {
                     d::MOD if g.modules[di(parent)].parent == 0 && self.starts_with_crate(start) => {
@@ -69,6 +76,32 @@ impl Fx<'_> {
             q += 2;
             found = self.step_into(parent, g.tok(q) >> 6);
         }
+    }
+    /// Fails: `found`, which the path from `start` leads to, has generic arguments and a name behind them, but is no
+    /// type.
+    #[cold]
+    pub(super) fn no_type_for_arguments(&self, start: u32, found: Def) -> ! {
+        if found == 0 {
+            self.not_found(start, "type");
+        }
+        fail(start, "generic arguments on something that is not a type")
+    }
+    /// Fails: `name` at `q` leads nowhere from the type `ty`, and which trait is meant is not said.
+    fn no_type_in(&self, ty: Ty, q: u32, name: &str) -> ! {
+        let g = self.g;
+        let Some(of) = self.adt_of(ty).map(|a| &g.adts[a as usize]).filter(|of| of.is_enum()) else {
+            let error = CompileError::new(self.path_begin(q), "ambiguous associated type");
+            error.with_code(223).marking(crate::marks::Extent::UpTo(q + 1)).raise()
+        };
+        let own_name = g.name(of.name);
+        let mut variants = (of.variants..of.variants + of.nvariants).map(|v| &g.variants[v as usize]);
+        if variants.any(|variant| g.name(variant.name) == name) {
+            let text = format!("cannot find module `{name}` in `{own_name}`");
+            let label = format!("`{name}` is a variant, not a module");
+            CompileError::new(q, text).with_code(433).label(label).raise()
+        }
+        let text = format!("no variant named `{name}` found for enum `{}`", self.open_name(ty));
+        CompileError::new(q, text).with_code(599).raise()
     }
     /// Is the path from `start` a generic argument alone?
     fn is_argument(&self, start: u32) -> bool {

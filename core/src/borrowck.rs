@@ -4,6 +4,10 @@
 use super::{graph::*, trail::*, *};
 use std::collections::{HashMap, HashSet};
 
+/// Nothing passes that the checker cannot decide, and it is no error of the program: the compiler stops as with any
+/// other bug of its own.
+const UNDECIDED: &str = "internal compiler error: the borrow checker is undecided";
+
 /// How `G::bck` says what to do.
 pub const CHECK: u8 = 1;
 /// Also print what is not understood.
@@ -59,10 +63,9 @@ impl Fx<'_> {
                 });
                 fail(begins.map_or_else(|| self.with_stars(e.tk, &e.msg), |x| x.tok), e.msg)
             }
-            // The program may be right, but nothing passes unchecked: that is a bug of ours, to be mended there.
             Err(e) => {
                 self.tell_wrong_move();
-                fail(e.tok, format!("the borrow checker has no answer: {}", e.msg))
+                fail(e.tok, format!("{UNDECIDED}: {}", e.msg))
             }
         }
     }

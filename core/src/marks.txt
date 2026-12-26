@@ -330,6 +330,7 @@ token|cannot find external crate `*` in the crate root|not found in the crate ro
 token|cannot find function `*` in crate `*`|not found in `{1}`
 token|cannot find function `*` in module `*`|not found in `{1}`
 token|cannot find function `*` in this scope|not found in this scope
+token|cannot find function, tuple struct or tuple variant `*` in this scope|not found in this scope
 token|cannot find function, tuple struct or tuple variant `*` in crate `*`|not found in `{1}`
 token|cannot find macro `*` in enum `*`|a macro can't exist within an enum
 token|cannot find macro `*` in the current scope when looking from module `*`|not found from module `{1}`
@@ -392,7 +393,7 @@ thing|cannot return value referencing local variable `*`|returns a value referen
 thing|cannot return value referencing temporary value|returns a value referencing data owned by the current function
 token|cannot subtract `*` from `*`|no implementation for `{1} - {0}`
 thing|cannot take address of a temporary|temporary value
-operand|cannot transmute between types of different sizes, or dependently-sized types|
+callee|cannot transmute between types of different sizes, or dependently-sized types|
 token|cannot use NaN in patterns|evaluates to `NaN`, which is not allowed in patterns
 place|cannot use `*` because it was mutably borrowed|
 token|cannot use `*` with testing attributes|`{0}` is incompatible with testing attributes
@@ -595,7 +596,7 @@ token|expected expression, found keyword `*`|expected expression
 token|expected expression, found reserved keyword `*`|expected expression
 named|expected field pattern, found `*`|
 token|expected function or static, found constant `*`|not a function or static
-operand|expected function, found `*`|call expression requires function
+callee|expected function, found `*`|call expression requires function
 token|expected function, found associated constant `*`|not a function
 token|expected function, found enum variant `*`|call expression requires function
 token|expected function, found function `*`|not a function
@@ -1037,7 +1038,7 @@ thing|partially assigned binding `*` isn't fully initialized|`{0}` partially ass
 token|passing `*` by reference|help: try passing by value: `{0}`
 item|path statement with no effect|
 token|pattern binding `*` is named the same as one of the variants of the type `*`|help: to match on the variant, qualify the path: `{1}::{0}`
-operand|pattern does not mention field `*`|missing field `{0}`
+callee|pattern does not mention field `*`|missing field `{0}`
 token|pattern does not mention field `*` and inaccessible fields|missing field `{0}` and inaccessible fields
 token|pattern does not mention fields `*` and `*`|missing fields `{0}` and `{1}`
 token|pattern does not mention fields `*`, `*` and inaccessible fields|missing fields `{0}`, `{1}` and inaccessible fields
@@ -1045,7 +1046,7 @@ token|pattern does not mention fields `*`, `*`, `*` and inaccessible fields|miss
 name|pattern on wrong side of `*`|
 token|pattern requires 0 element but array has 0|expected 2 elements
 place|pattern requires 0 elements but array has 0|
-operand|pattern requires `*` due to inaccessible fields|
+callee|pattern requires `*` due to inaccessible fields|
 place|pattern requires at least 0 elements but array has 0|
 token|patterns aren't allowed in foreign function declarations|pattern not allowed in foreign function
 token|patterns aren't allowed in functions without bodies|pattern not allowed in function without body
@@ -1178,7 +1179,7 @@ thing|there is no argument named `*`|
 thing|this arithmetic operation will overflow|
 token|this attribute can only be applied to a `*` item|only applicable on `{0}` items
 token|this creates a dangling pointer because temporary `*` is dropped at end of statement|pointer created here
-operand|this enum variant takes 0 argument but 0 arguments were supplied|
+callee|this enum variant takes 0 argument but 0 arguments were supplied|
 token|this format argument is not allowed in `*`|remove this format argument
 token|this function call requires the `*` target feature, which is not enabled in the caller|function called here
 token|this function call uses ABI "vectorcall" which requires the `*` target feature, which is not enabled in the caller|function called here
@@ -1187,13 +1188,13 @@ token|this function definition requires the `*` target feature, which is not ena
 token|this function definition uses ABI "vectorcall" which requires the `*` target feature, which is not enabled|function defined here
 token|this function definition uses SIMD vector type `*` which is not currently supported with the chosen ABI|function defined here
 token|this function definition uses unsized type `*` which is not supported with the chosen ABI|function defined here
-operand|this function takes 0 argument but 0 arguments were supplied|
-operand|this function takes 0 arguments but 0 argument was supplied|
-operand|this function takes 0 arguments but 0 arguments were supplied|
+callee|this function takes 0 argument but 0 arguments were supplied|
+callee|this function takes 0 arguments but 0 argument was supplied|
+callee|this function takes 0 arguments but 0 arguments were supplied|
 place|this is a block expression, not an array|
 definition|this labeled break expression is easy to confuse with an unlabeled break with a labeled value expression|
 place|this message|this label
-operand|this method takes 0 argument but 0 arguments were supplied|
+callee|this method takes 0 argument but 0 arguments were supplied|
 type|this method takes 0 arguments but 0 arguments were supplied|
 thing|this operation will panic at runtime|
 token|this pattern has 0 fields, but the corresponding tuple struct has 0 field|expected 1 field, found 0
@@ -1230,7 +1231,7 @@ definition|transparent unions are unstable|
 token|tuple struct `*` is private|private tuple struct
 token|tuple struct constructor `*` is private|private tuple struct constructor
 token|tuple variant `*` is private|private tuple variant
-operand|tuple variant `*` written as struct variant|
+callee|tuple variant `*` written as struct variant|
 token|two closures require unique access to `*` at the same time|second closure is constructed here
 thing|type `*` cannot be dereferenced|can't be dereferenced
 statement|type `*` is not a member of trait `*`|not a member of trait `{1}`

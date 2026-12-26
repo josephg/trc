@@ -65,7 +65,7 @@ fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
 }
 
 /// Does all of a pattern begin at `from`, behind a `let`, `for` or `|`, or as that of an arm?
-fn begins_pattern(g: &G, from: u32) -> bool {
+pub fn begins_pattern(g: &G, from: u32) -> bool {
     let mut q = from - 1;
     loop {
         match g.tok(q) {
@@ -189,7 +189,9 @@ fn argument_of_call(g: &G, value: &Value) -> Option<Reasons> {
             places.extend(list.get(position + is_method as usize).map(place));
         }
         let text = format!("{} defined here", callee.kind_defined);
-        reasons.remarks.push(Remark { level: "note", text, places, once: false });
+        reasons
+            .remarks
+            .push(Remark { level: "note", text, places, ..Remark::default() });
     }
     Some(reasons)
 }

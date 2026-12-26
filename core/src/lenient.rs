@@ -30,6 +30,8 @@ static FIRST: Mutex<Option<Told>> = Mutex::new(None);
 /// What this go knows beside the tables of the crate.
 #[derive(Default)]
 pub struct Lenient {
+    /// See importable.rs: each go has numbers of its own for what there is.
+    pub importable: std::sync::OnceLock<Vec<Vec<crate::importable::Place>>>,
     /// Is this such a go at all?
     pub on: bool,
     /// The type that stands for wrong ones, which only such a go has: to any other it would hide an error.
@@ -125,7 +127,12 @@ pub fn worthwhile(g: &G, e: &CompileError) -> bool {
         return false;
     }
     let first = told_as(g, e);
-    crate::crash::tell_instead(crate::opts::only_error(first.code.as_deref(), &first.msg, &first.below()));
+    crate::crash::tell_instead(crate::opts::only_error(
+        first.code.as_deref(),
+        &first.msg,
+        &first.below(),
+        &first.parts,
+    ));
     *FIRST.lock().unwrap() = Some(first);
     true
 }

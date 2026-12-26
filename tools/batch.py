@@ -533,11 +533,13 @@ def accepted_as_worse(batch):
 
 def land(args):
     batch = chosen_batch(args)
-    if not batch.passed():
+    if args.anyway:
+        note(f"batch {batch.number}: lands without a passed check: {args.anyway}")
+    elif not batch.passed():
         raise Failed(f"batch {batch.number}: {batch.commit} has not passed the check")
     known = accepted_as_worse(batch)
     lost = [x for x in lost_tests(batch) if x.split(": ")[0] not in known]
-    if len(lost) > args.accept_worse:
+    if len(lost) > args.accept_worse and not args.anyway:
         raise Failed(f"{len(lost)} tests of rustc got worse, {args.accept_worse} were expected; if that is right: --accept-worse {len(lost)}\n  "
                      + "\n  ".join(lost[:20]))
     if git("branch", "--show-current", cwd=ROOT) != "main":
@@ -578,6 +580,7 @@ def arguments():
         command.set_defaults(function=function)
         if name == "land":
             command.add_argument("--accept-worse", type=int, default=0, metavar="N", help="so many tests of rustc may get worse")
+            command.add_argument("--anyway", metavar="REASON", help="land although the check failed or did not see the newest commits; what is broken gets mended next")
     adding = commands.add_parser("add")
     adding.add_argument("--continue", dest="go_on", action="store_true", help="after conflicts were resolved")
     adding.add_argument("--draft", action="store_true", help="a commit that was not handed over")
