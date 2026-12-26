@@ -148,16 +148,19 @@ impl Fx<'_> {
             };
             let (mut outlives, mut types) = (outlives.clone(), types.clone());
             let own = if g.tok(q) == k::LT { own_lifes(g, q) } else { vec![] };
-            // Its own parameters: only lifetimes are read.
+            // Its own parameters.
+            let around = self.psc.len();
             if g.tok(q) == k::LT {
-                if a.gt != 0 {
-                    continue;
-                }
+                g.generics(q, |name, _| {
+                    let t = t::PARAM0 + self.psc.len() as u32;
+                    self.psc.push((name, t, 0));
+                });
                 self.bind_names(q);
                 self.read_bounds(&[(q, None)], &mut outlives, &mut types, None);
                 q = g.skip_angles(q);
             }
             if g.tok(q) != k::EQ {
+                self.psc.truncate(around);
                 continue;
             }
             self.p = q + 1;
@@ -169,6 +172,7 @@ impl Fx<'_> {
                 let w = self.p;
                 self.read_bounds(&[(w, None)], &mut outlives, &mut types, None);
             }
+            self.psc.truncate(around);
             let bounds = self.said_of_item(a, &own, ask.as_ref().map_or(&[], |x| &x.lifes));
             let n = self.slo.binders[0].n + 1;
             let env = Env {

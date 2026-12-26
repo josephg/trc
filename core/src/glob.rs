@@ -928,6 +928,10 @@ pub struct G {
     pub nakeds: Mutex<Vec<u32>>,
     /// `#[rustc_dump_layout(..)]`: the attribute, the item.
     pub dumps: Mutex<Vec<(u32, u32)>>,
+    /// The statics that assembly defines, in sections of its own: their names, and the objects.
+    pub asm_statics: Mutex<std::collections::BTreeMap<String, u32>>,
+    /// Of each `global_asm!` with more than one name, by its token: see `Fx::asm_entry`.
+    pub entries: Mutex<HashMap<u32, crate::fx::Entries>>,
     /// see lint.rs
     pub lint: Phase<crate::lint::Lints>,
     /// See `mention::strict` and `mention::note`.

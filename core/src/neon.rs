@@ -549,10 +549,12 @@ impl Cg<Arm64> {
         // Register, class, place.
         let go = |s: &mut Self, store: bool, w: u32| {
             let (r, at) = (w & 255, o + (w >> 16) as i32);
+            // See `narrow` in asmx.rs.
+            let narrow = (w >> 12 & 15).checked_sub(1);
             if w >> 8 & 15 == 0 {
-                s.mem(store, 3, r, n, at);
+                s.mem(store, narrow.unwrap_or(3) as u8, r, n, at);
             } else {
-                s.vmem(store, 16, r, n, at);
+                s.vmem(store, narrow.map_or(16, |log| 1 << log), r, n, at);
             }
         };
         for w in saves {

@@ -651,6 +651,8 @@ fn visit<C: Gen>(
             }
             match fnpos[number as usize].get() {
                 Where::Unmade => continue,
+                // Exported by another crate, and no static library asks for it: `order` has left it out.
+                Where::Instance(i) if o.batch_of[i as usize] == u32::MAX => continue,
                 Where::Instance(i) => {
                     todo.push(RelocTarget::Code(CodeRef::of_instance(i)));
                     continue;
@@ -836,6 +838,10 @@ pub fn order<C: Gen>(
             }
         }
         w.follow_objects();
+    }
+    // What assembly defines: only the slots point to it, see `connect_asm_statics`.
+    for object in g.asm_statics.lock().unwrap().values() {
+        w.reach(*object as usize);
     }
     let wasm = g.target.arch == crate::target::Arch::Wasm32;
     if wasm {

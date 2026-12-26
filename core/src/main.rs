@@ -3,6 +3,7 @@ mod arrays;
 mod asm;
 mod asm_arm;
 mod asm_att;
+mod asm_avx;
 mod asm_x86;
 mod attr;
 mod attrform;

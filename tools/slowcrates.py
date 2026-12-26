@@ -36,7 +36,6 @@ JOBS = "4"
 PROGRAM_SECONDS = 3 * 3600
 MOST_SECONDS = {"rustc": 1800}  # of processor time for one call; 60 for derust
 LEAST = 0.05  # what takes less than so many seconds is no suspect
-KEPT = f"{SLOW}/kept"  # what `choose` kept
 FOLDER = "@BUILT@"  # stands in a kept call for the target folder
 GREW = 1.5
 SMALL = 10_000  # bytes: the time of a smaller crate says only what it links
@@ -309,44 +308,49 @@ def with_all_needed(calls, packages):
     return [call for name, call in by_name.items() if name in wanted]
 
 
+def kept_folder(args):
+    return f"{SLOW}/kept{'-O' if args.O else ''}"
+
+
 def choose(args):
     """The calls in the order in which they ended, so what one needs stands before it; and what build scripts made."""
     calls = with_all_needed([c for c in read_calls(calls_file(args)) if c["code"] == 0], args.names)
     built = built_folder(args)
-    os.makedirs(KEPT, exist_ok=True)
-    with open(f"{KEPT}/calls.jsonl", "w") as f:
+    kept = kept_folder(args)
+    os.makedirs(kept, exist_ok=True)
+    with open(f"{kept}/calls.jsonl", "w") as f:
         for call in calls:
             f.write(json.dumps(call).replace(built, FOLDER) + "\n")
             made = call["environment"].get("OUT_DIR", "")
             if os.path.isdir(made):
-                shutil.copytree(made, made.replace(built, f"{KEPT}/made"), dirs_exist_ok=True, symlinks=True)
+                shutil.copytree(made, made.replace(built, f"{kept}/made"), dirs_exist_ok=True, symlinks=True)
     print(f"{len(calls)} calls kept, {sum(c['seconds'] for c in calls):.0f} s")
 
 
 def watch(args):
     built = f"{SLOW}/watched"
+    kept = kept_folder(args)
     shutil.rmtree(built, ignore_errors=True)
-    shutil.copytree(f"{KEPT}/made", built, symlinks=True)
+    shutil.copytree(f"{kept}/made", built, symlinks=True)
     subprocess.run([args.compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
     counts = {}
     failed = []
-    with open(f"{KEPT}/calls.jsonl") as f:
+    with open(f"{kept}/calls.jsonl") as f:
         calls = [json.loads(line.replace(FOLDER, built)) for line in f]
     for call in calls:
         os.makedirs(value_after(call["arguments"], "--out-dir"), exist_ok=True)
         code, _, counts[file_name(call["arguments"])], said = repeat(call, args.compiler, built)
         if code != 0:
             failed.append(f"FAILED: {file_name(call['arguments'])}: exit {code} {said[-300:]}")
-    problems = failed + compared(counts)
+    problems = failed + compared(counts, f"{kept}/counts.json")
     print("\n".join(problems))
     print(f"{len(calls)} crates, {sum(counts.values()) / 1000:.1f} G instructions, {len(problems)} to look at")
     shutil.rmtree(built)
     sys.exit(bool(problems))
 
 
-def compared(counts):
+def compared(counts, path):
     """Says what grew since the last time, and keeps the numbers for the next."""
-    path = f"{KEPT}/counts.json"
     last = {}
     if os.path.exists(path):
         with open(path) as f:

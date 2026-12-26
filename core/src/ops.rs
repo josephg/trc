@@ -1196,6 +1196,7 @@ impl<'g> Fx<'g> {
         let cont = self.cx.last().unwrap().cont;
         self.alias(cont, head);
         let m = self.due();
+        let brief = self.tl.brief.len() as u32;
         let base = self.args.len();
         let v = S(it);
         self.push_arg(E::new(self.ptr_to(ty, MUTREF), v));
@@ -1220,8 +1221,9 @@ impl<'g> Fx<'g> {
                 self.tl.made(n, from_tk);
             }
             self.tl_scrut(ity, tk, false);
+            self.tl_scrut_ends(ity);
         }
-        self.for_body(E::new(ity, L(p, off)), pat, mark, (m0, m), (head, brk), div)
+        self.for_body(E::new(ity, L(p, off)), pat, (mark, brief), (m0, m), (head, brk), div)
     }
     /// `for` over a value of the type `t`, of which nothing is known so far. The body is read once more with what the
     /// rest of it tells, see `late_cast`.
@@ -1241,6 +1243,7 @@ impl<'g> Fx<'g> {
         };
         self.alias(cont, head);
         let m = self.due();
+        let brief = self.tl.brief.len() as u32;
         let more = self.newlocal(t::BOOL, 0);
         self.br(false, mk(LOC, more), brk);
         let item = self.item_ty(Bound { tr: self.lang(La::INTO_ITER), args: t }, s::ITEM, tk);
@@ -1248,16 +1251,18 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.val = NONE;
             self.tl_scrut(item, tk, false);
+            self.tl_scrut_ends(item);
         }
-        self.for_body(E::new(item, x), pat, mark, (m0, m), (head, brk), div)
+        self.for_body(E::new(item, x), pat, (mark, brief), (m0, m), (head, brk), div)
     }
     /// The body of a `for` with `item` for the pattern at `pat`. What is to be dropped begins at `dues`, around the
-    /// loop and in it.
+    /// loop and in it. `mark`: what is bound in it begins there. `brief`: its temporaries; the item is one, if the
+    /// pattern leaves it where it is, as `_` does.
     fn for_body(
         &mut self,
         item: E,
         pat: u32,
-        mark: usize,
+        (mark, brief): (usize, u32),
         dues: (usize, usize),
         (head, brk): (u32, u32),
         div: bool,
@@ -1272,11 +1277,10 @@ impl<'g> Fx<'g> {
         self.irrefutable(ity, k0, pat, exh::FOR);
         self.matched(b0);
         self.p = end;
-        let b = self.tl.brief.len() as u32;
         let e = self.body(t::UNIT, ND);
         self.coerce(e, t::UNIT);
         if self.tl_on {
-            self.tl_past(b, false);
+            self.tl_past(brief, false);
         }
         self.leave(dues.1);
         self.pop_scope(mark);

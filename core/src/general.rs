@@ -92,17 +92,8 @@ impl Maker<'_, '_> {
             return;
         }
         let fun = &self.g.fns[f as usize];
-        self.fulfilled(
-            s,
-            here,
-            self.g.bounds.slice(fun.b0 as usize, fun.nb as usize),
-            &sig.asks,
-            own,
-            parts,
-            args,
-            tk,
-            0,
-        );
+        let asks = all_asks(&sig.asks, &sig.whole);
+        self.fulfilled(s, here, self.g.bounds.slice(fun.b0 as usize, fun.nb as usize), &asks, own, parts, args, tk, 0);
     }
     fn general_at(&mut self, s: &mut Lives, here: &Sig, mut a: Asked, tk: u32, depth: u32) {
         let (start, first) = (s.edges.len(), s.placed.len());
@@ -185,10 +176,10 @@ impl Maker<'_, '_> {
         let bounds = g
             .bounds
             .slice(g.timpls[im as usize].b0 as usize, g.timpls[im as usize].nb as usize);
-        self.fulfilled(s, here, bounds, &head.asks, &own, &parts, &params, tk, depth + 1);
+        self.fulfilled(s, here, bounds, &all_asks(&head.asks, &head.whole), &own, &parts, &params, tk, depth + 1);
     }
     /// The same for bounds of a fn or an impl, where `asks` is what the text says of the lifetimes in them. Those that
-    /// say something of another type than a parameter are left out.
+    /// say something of another type than a parameter or its `T::Of<'a>` are left out.
     fn fulfilled(
         &mut self,
         s: &mut Lives,
@@ -208,7 +199,8 @@ impl Maker<'_, '_> {
             let who = me
                 .checked_sub(t::PARAM0)
                 .map(|i| i as usize)
-                .and_then(|i| Some(Full { ty: *args.get(i)?, l: (*parts.get(i)?).into() }));
+                .and_then(|i| Some(Full { ty: *args.get(i)?, l: (*parts.get(i)?).into() }))
+                .or_else(|| self.item_bound(s, b.tr, me, asks, own, parts, args));
             let Some(who) = who else { continue };
             let calls = (FNONCE..=FN).contains(&b.tr);
             if calls && types[0] == t::UNIT {
@@ -250,6 +242,23 @@ impl Maker<'_, '_> {
             }
             self.general_at(s, here, Asked { tr: b.tr, lifes, of }, tk, depth);
         }
+    }
+    /// `T::Of<'a>` in `for<'a> T::Of<'a>: Tr<'a>`, if `me` is that.
+    fn item_bound(
+        &mut self,
+        s: &mut Lives,
+        tr: u32,
+        me: Ty,
+        asks: &[Ask],
+        own: &[u32],
+        parts: &[&[u32]],
+        args: &[Ty],
+    ) -> Option<Full> {
+        let own_lives = mods(me) == 0
+            && matches!(self.g.tys[(me & BASE) as usize], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
+        let ask = asks.iter().find(|a| own_lives && a.who == me && a.tr == tr)?;
+        let p = self.bound_whole(ask)?;
+        self.asked(s, &p, me, own, parts, args)
     }
     /// The closure of type `t` is called with `l`, in which some lifetimes are any at each call. One that nobody told
     /// so when it was read takes only a certain one.

@@ -100,6 +100,10 @@ echo "extern \"C\" { fn $far(n: i32) -> i32; } static T: [i32; 2] = [3, 4]; #[no
 $D bl.rs --crate-type lib -o libbl.rlib
 echo '#[link(name = "bk", kind = "static")] extern "C" { fn plain(n: i32) -> i32; } extern crate bl; fn main() { println!("{}", unsafe { plain(4) }); }' > bm.rs
 $D bm.rs --extern bl=libbl.rlib -L native=$T -o bm; ok "a fn that no C asks for, $far" "$(./bm)" 8; done
+# The same beside an import that does not exist and that nothing reaches.
+echo '#[link(name = "bk", kind = "static")] extern "C" { fn plain(n: i32) -> i32; } extern "C" { fn not_there(n: i32) -> i32; } extern crate bl;
+static UNUSED: fn() -> i32 = calls; fn calls() -> i32 { unsafe { not_there(1) } } fn main() { println!("{}", unsafe { plain(4) }); }' > bm.rs
+$D bm.rs --extern bl=libbl.rlib -L native=$T -o bm; ok "a fn that no C asks for beside a dead import" "$(./bm)" 8
 echo '#[link(name = "bk", kind = "static")] extern "C" { fn plain(n: i32) -> i32; fn asks(n: i32) -> i32; } extern crate bl; fn main() { println!("{}", unsafe { plain(asks(-7)) }); }' > bm.rs
 $D bm.rs --extern bl=libbl.rlib -L native=$T -o bm; ok "a fn that C asks for" "$(./bm)" 24
 # Thread-local variables of a static library, also of another file of it, with and without -fPIC, and one that has to lie on 16 bytes; beside those of the program, one of which has to on 64.

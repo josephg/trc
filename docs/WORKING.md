@@ -47,7 +47,7 @@ Never look again and again whether something is done (user). Start a long job on
 Put what belongs together into one job: each end of a job costs a turn. If something can only be polled, a loop within one background command does it, or a Haiku agent (user).
 
 ## Machines
-- `leaf` for tests and fuzzers, `simbox` for timings (user); there everything goes through `busy` or `quiet` (tools/host.sh).
+- `leaf` for tests, fuzzers and timings. `simbox` belongs to the research on many crates alone until the user says otherwise (user, 2026-12-26): start nothing there; there everything goes through `busy` or `quiet` (tools/host.sh).
 - Only inside `~/src/derust` there, never read the user's home; `cd DIR || exit 1` in every remote script. No sudo, no installs (user).
 - The FreeBSD machine is a live web server: only our test programs, little disk, never its name in the repository (user).
 - On the Mac heavy commands go through the slot, with `ulimit -t 20` for test programs and tools/memguard.py running. A program that hangs is looked at in one copy.

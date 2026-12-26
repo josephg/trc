@@ -186,8 +186,19 @@ pub struct Head {
 pub struct Needs {
     pub head: Head,
     pub asks: Vec<Ask>,
+    /// As in `Sig`.
+    pub whole: Vec<Ask>,
     pub outlives: Vec<(u32, u32)>,
     pub types: Vec<(Ty, u32)>,
+}
+
+/// The bounds on parameters and those on whole types with lifetimes, as `asks` and `whole` of `Sig`.
+pub(super) fn all_asks<'a>(asks: &'a [Ask], whole: &'a [Ask]) -> std::borrow::Cow<'a, [Ask]> {
+    if whole.is_empty() {
+        asks.into()
+    } else {
+        [asks, whole].concat().into()
+    }
 }
 
 /// What the reader has seen. `starts`: of the types around the cursor, where they began in `l` and in the text. `segs`:
@@ -1281,6 +1292,12 @@ impl Fx<'_> {
                     let lent: Vec<u32> = lent.map(life).collect::<Option<_>>()?;
                     at += n;
                     // `T::Item` of a parameter of the item that is read stays what it is.
+                    // Nor is it known what one with types of its own has for those: `type Of<T: Tr> = <T as Tr>::Of`.
+                    let mut named = vec![];
+                    g.params_in(p.tys[i as usize], &mut named);
+                    if named.iter().any(|i| *i as usize >= params.len()) {
+                        return None;
+                    }
                     let now = guard(|| self.nz(g.subst(p.tys[i as usize], params))).ok()?;
                     if self.life_slots(now) == 0 && self.g.opened(now).open {
                         let mut q = Pat::default();
@@ -1729,7 +1746,27 @@ impl Fx<'_> {
                 1
             };
         }
-        None
+        self.item_by_macro(x.id, name)
+    }
+    /// The same for impl number `im` of the traits of the library where a macro in it writes the type, as in those of
+    /// `Pattern`: that stands beside the fns, which are known.
+    #[cold]
+    fn item_by_macro(&self, im: u32, name: u32) -> Option<u32> {
+        let g = self.g;
+        let x = &g.timpls[im as usize];
+        let fns = g.iitems.slice(x.items as usize, g.traits[x.tr as usize].nf as usize);
+        let sig = fns
+            .iter()
+            .filter(|f| **f != 0)
+            .map(|f| g.fns[di(*f)].sig)
+            .find(|q| *q >= crate::X0)?;
+        let here = |q: u32| g.tok(q) == kw(s::TYPE) && g.tok(q + 1) == tok(k::IDENT, name);
+        // All that this macro wrote: what other macros did is parted from it by the contexts of their tokens.
+        let same = |q: &u32| !matches!(g.tok(*q) & 63, 63 | k::EOF);
+        let before = (crate::X0..sig).rev().take_while(same).find(|q| here(*q));
+        before
+            .or_else(|| (sig..NONE).take_while(same).find(|q| here(*q)))
+            .map(|q| q + 2)
     }
     /// Is there a text that says what the lifetimes of fn `f` are? Without one it has no signature, and needs none;
     /// with one but no signature nobody knows.
@@ -2853,6 +2890,21 @@ impl Fx<'_> {
     }
     /// What the bounds of this fn say that the associated type `t` is, or `t`.
     fn known_here(&mut self, t: Ty) -> Ty {
+        let u = self.known_in_scope(t);
+        let bounds = self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize);
+        if u != t && u & LOCAL == 0 || !self.env.is_empty() || bounds.iter().all(|b| b.tr & BIND == 0) {
+            return u;
+        }
+        // The bounds of the fn are not in `env` when only its signature is read. Mostly they are not needed, but in
+        // `impl<T, I: Get<Of = T>> IndexMut<u8> for W<I>` only they tell which `T` its `Index` has.
+        let u = guard(|| {
+            self.assume_all(bounds);
+            self.known_in_scope(t)
+        });
+        self.cut_env(0);
+        u.unwrap_or(t)
+    }
+    fn known_in_scope(&mut self, t: Ty) -> Ty {
         // Outside of bodies it would be left as it stands.
         let (inbody, waiting) = (std::mem::replace(&mut self.inbody, true), self.pending.len());
         // Mostly its bound is one of another fn, and cannot be proved here: that is no error, which would cost much
@@ -2944,7 +2996,7 @@ impl Fx<'_> {
                 self.read_in(self.g.impl_at(i).module, |fx| {
                     let mut r = Needs::default();
                     r.head = fx.read_head(i, im as usize, Some(&mut r.asks), &mut r.outlives, &mut r.types)?;
-                    r.asks.retain(|a| a.own.is_empty());
+                    (r.asks, r.whole) = std::mem::take(&mut r.asks).into_iter().partition(|a| a.own.is_empty());
                     Some(r)
                 })
                 .flatten()
