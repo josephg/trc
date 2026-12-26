@@ -63,6 +63,7 @@ mod itemattrs;
 mod known;
 mod layout;
 mod layouts;
+mod lenient;
 mod lex;
 mod life;
 mod lines;

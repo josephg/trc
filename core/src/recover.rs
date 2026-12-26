@@ -96,7 +96,7 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         }
         let Some(part) = part else { break };
         if mismatch && at == part.from {
-            left.untyped.extend(match_of_arm(g, part.from));
+            left.no_type(match_of_arm(g, part.from));
         }
         left.leave_out(part);
         left.swap();
@@ -109,6 +109,9 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         return vec![first];
     }
     one_of_each_call(g, &mut found);
+    one_of_each_block(g, &mut found);
+    no_field_beside_missing(g, &mut found);
+    no_operand_of_wrong_operator(g, &mut found);
     // What a later pass finds is not told where an earlier one has failed.
     let first = found.iter().map(stage).min().unwrap_or(0);
     found.retain(|e| stage(e) == first);
@@ -118,6 +121,16 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         found.truncate(1);
     } else {
         found.retain(|e| !open(e));
+    }
+    // A search without an end may be one for the type of what is wrong.
+    let endless = |e: &CompileError| e.has_code("E0275");
+    if !found.iter().all(endless) {
+        found.retain(|e| !endless(e));
+    }
+    // One with an error in it is no coroutine yet.
+    let of_coroutine = |e: &CompileError| e.has_code("E0277") && e.msg.contains("`{coroutine}: ");
+    if !found.iter().all(of_coroutine) {
+        found.retain(|e| !of_coroutine(e));
     }
     found
 }
@@ -206,12 +219,20 @@ impl Used {
     }
 }
 
-/// Several arguments of one call that have wrong types are one error, which is told of what is called.
+/// Several arguments of one call that have wrong types are one error, which is told of what is called. If their number
+/// is wrong, that is the error.
 fn one_of_each_call(g: &G, found: &mut Vec<CompileError>) {
     let call = |e: &CompileError| {
         let argument = e.msg == "mismatched types" && e.at.is_none() && e.tok < crate::X0;
         argument.then(|| call_of(g, e.tok)).flatten()
     };
+    let counts: Vec<u32> = found
+        .iter()
+        .filter(|e| e.has_code("E0057") || e.has_code("E0061"))
+        .map(|e| e.tok)
+        .collect();
+    let miscounted = |open: u32| counts.iter().any(|tok| (callee(g, open).0..=open).contains(tok));
+    found.retain(|e| !call(e).is_some_and(miscounted));
     let calls: Vec<u32> = found.iter().filter_map(call).collect();
     let mut told: Vec<u32> = vec![];
     let of_calls = std::mem::take(found).into_iter().filter_map(|e| {
@@ -230,6 +251,66 @@ fn one_of_each_call(g: &G, found: &mut Vec<CompileError>) {
         })
     });
     *found = of_calls.collect();
+}
+
+/// All `break` that would leave a block, if it had a label, are one error.
+fn one_of_each_block(g: &G, found: &mut Vec<CompileError>) {
+    let mut told: Vec<u32> = vec![];
+    found.retain(|e| {
+        let left = e.has_code("E0268").then(|| block_with_a_value(g, e.tok)).flatten();
+        left.is_none_or(|open| {
+            let first = !told.contains(&open);
+            told.push(open);
+            first
+        })
+    });
+}
+
+/// The `{` of the block around `q` that is an expression of its own, if there is one in the same fn or closure.
+fn block_with_a_value(g: &G, q: u32) -> Option<u32> {
+    let mut p = q - 1;
+    loop {
+        p = match g.tok(p) & 63 {
+            k::RP | k::RB | k::RC | k::NTC => open_of(g, p) - 1,
+            k::LC if matches!(g.tok(p - 1), k::EQ | k::SEMI) => return Some(p),
+            k::LC if g.tok(p - 1) & 63 == k::RP || g.tok(p - 1) == k::OR => return None,
+            k::EOF | k::GAP => return None,
+            _ => p - 1,
+        };
+    }
+}
+
+/// A struct that lacks fields and has `..rest` in the value of another one has lost its comma: that is the error.
+fn no_field_beside_missing(g: &G, found: &mut Vec<CompileError>) {
+    let lacking: Vec<u32> = found.iter().filter(|e| e.has_code("E0063")).map(|e| e.tok).collect();
+    let lacks = |field: u32| {
+        let mut open = field - 1;
+        while g.tok(open) & 63 != k::LC {
+            open = match g.tok(open) & 63 {
+                k::RP | k::RB | k::RC | k::NTC => open_of(g, open) - 1,
+                k::SEMI | k::EOF | k::GAP => return None,
+                _ => open - 1,
+            };
+        }
+        let spread = flat(g, field, part_end(g, field, open + (g.tok(open) >> 6))).any(|q| g.tok(q) == k::DOT2);
+        (spread && lacking.contains(&crate::spans::primary_start(g, open))).then_some(())
+    };
+    found.retain(|e| {
+        !e.has_code("E0308") || g.tok(e.tok - 1) != k::COLON && g.tok(e.tok) != k::DOT2 || lacks(e.tok).is_none()
+    });
+}
+
+/// What is compared with a value that nothing can be compared with was read in the hope for its type.
+fn no_operand_of_wrong_operator(g: &G, found: &mut Vec<CompileError>) {
+    let wrong: Vec<u32> = found
+        .iter()
+        .map(|e| e.tok)
+        .filter(|q| matches!(g.tok(*q), k::EQEQ | k::NE))
+        .collect();
+    found.retain(|e| {
+        let before = e.tok - 1 - (g.tok(e.tok - 1) & 63 == k::LB) as u32;
+        !(wrong.contains(&before) && (e.has_code("E0277") || e.has_code("E0308")))
+    });
 }
 
 /// The `(` of the call that has an argument that begins at `q`.
@@ -323,11 +404,29 @@ impl Left<'_> {
         let gone = |part: &Part| self.parts.iter().any(|x| x.from <= part.from && part.to <= x.to);
         parts.into_iter().rev().find(|part| !gone(part))
     }
+    /// The `match` at `around` has no type, nor has what a `let` gives its value.
+    fn no_type(&mut self, around: Option<(u32, u32)>) {
+        let Some((from, to)) = around else { return };
+        self.untyped.push((from, to));
+        self.open
+            .extend(names_without_type(self.g, Part { from, to, statement: false }));
+    }
     /// Does error `e` in `part` come from what is left out?
     fn follows(&self, e: &CompileError, part: Option<Part>) -> bool {
         let g = self.g;
+        if g.is_consequence(e) || part.is_some_and(|part| g.names_lost(part.from, part.to)) {
+            return true;
+        }
         if self.parts.is_empty() {
             return false;
+        }
+        // It is about the tokens that stand there instead.
+        if self.parts.iter().any(|x| (x.from + 1..x.to).contains(&e.tok)) {
+            return true;
+        }
+        // A block stands for the value of a `let` with an `else`.
+        if e.msg.starts_with("right curly brace `}` before `else`") {
+            return true;
         }
         let label = e.more.as_ref().map_or("", |more| &more.label);
         let syntax = e.msg.starts_with("expected ") && e.code().is_none();
@@ -354,6 +453,11 @@ impl Left<'_> {
             return true;
         }
         let Some(part) = part else { return false };
+        // A closure that gives what is left out has no type yet.
+        let gives_left = |(_, end): (u32, u32)| self.parts.iter().any(|x| x.to == end);
+        if e.has_code("E0308") && e.tok == part.from && closure_body(g, part.from, part.to).is_some_and(gives_left) {
+            return true;
+        }
         let names = |from: u32, to: u32| (from..to).map(|q| g.tok(q)).filter(|word| word & 63 == k::IDENT);
         if names(part.from, part.to).any(|name| self.open.contains(&name)) {
             return true;
@@ -689,7 +793,7 @@ fn names_never(text: &str) -> bool {
 }
 
 /// The names in the quoted parts of a message.
-fn words(text: &str) -> Vec<&str> {
+pub fn words(text: &str) -> Vec<&str> {
     let quoted = text.split('`').skip(1).step_by(2);
     quoted
         .flat_map(|part| part.split(|c: char| !c.is_alphanumeric() && c != '_'))

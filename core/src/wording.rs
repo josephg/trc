@@ -457,6 +457,16 @@ pub fn takes(g: &G, gt: u32) -> (u32, u32) {
     (needed.count() as u32, params.len() as u32)
 }
 
+/// How many lifetimes the generics at `lt` declare.
+#[cold]
+pub fn lifetimes(g: &G, lt: u32) -> u32 {
+    let from = lt & !GC;
+    let begins = |q: u32| matches!(g.tok(q - 1), k::LT | k::COMMA);
+    (from + 1..g.skip_angles(from))
+        .filter(|q| g.tok(*q) & 63 == k::LIFE && begins(*q))
+        .count() as u32
+}
+
 /// `text` with `_` for each parameter of a type.
 #[cold]
 pub fn without_params(text: &str) -> String {

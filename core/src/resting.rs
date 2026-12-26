@@ -77,6 +77,8 @@ impl Fx<'_> {
                 rems movev fatv wide cread unsz trial thunk openp relaxes mrlx opent own owna wh spec missed projs
                 projp bare known al chain implied sized rlx rlx_read own_rlx szd lf forever risk loose ufld within
                 coro aout pt given_item unheld last_text whalf asked
+                // Of the declaration that a lenient go checks, which may begin anew for each part.
+                parts
             }
         )
     }

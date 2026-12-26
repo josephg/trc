@@ -71,7 +71,14 @@ pub fn count(level: &str, code: Option<&str>) {
 /// The last lines: how many errors and warnings there were, and how to learn more about the codes. Each with its level.
 #[cold]
 pub fn summary() -> Vec<(&'static str, String)> {
-    let told = TOLD.lock().unwrap();
+    summary_of(&TOLD.lock().unwrap())
+}
+/// The same if one error with this code were all.
+#[cold]
+pub fn summary_of_one(code: Option<&str>) -> Vec<(&'static str, String)> {
+    summary_of(&Told { errors: 1, warnings: 0, codes: code.map(String::from).into_iter().collect() })
+}
+fn summary_of(told: &Told) -> Vec<(&'static str, String)> {
     let many = |n: usize| if n == 1 { "" } else { "s" };
     let warnings = format!("{} warning{} emitted", told.warnings, many(told.warnings));
     if told.errors == 0 {

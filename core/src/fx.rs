@@ -525,6 +525,8 @@ pub struct Fx<'g> {
     wrong_move: std::cell::RefCell<Option<Box<CompileError>>>,
     /// What else the borrow checker has found in the body, beside the error that is raised.
     pub others: Vec<CompileError>,
+    /// In a lenient go: which parts of the declaration are checked, see `Fx::piece`.
+    pub parts: Option<Box<crate::lenient::Parts>>,
     /// What a `&mut` in a `const fn` is made to.
     lents: Vec<Ref>,
     /// The locals with names in constants and `const fn`s, and where those are.
@@ -1179,6 +1181,7 @@ impl<'g> Fx<'g> {
             kctx: false,
             wrong_move: Default::default(),
             others: vec![],
+            parts: None,
             nolazy: false,
             deferred: false,
             tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
@@ -2648,7 +2651,7 @@ impl<'g> Fx<'g> {
     /// Fn `f` of core is used. If it gives values that need drop, and nothing in this crate looked like that before,
     /// all begins again, see `names_that_drop`.
     fn leads(&self, f: usize) {
-        if !self.bdr && self.g.fns[f].gives {
+        if !self.bdr && self.g.fns[f].gives && !self.g.lenient.on {
             crate::drive::DROPS.store(true, std::sync::atomic::Ordering::Relaxed);
             fail(self.p, "drops");
         }
@@ -2740,8 +2743,9 @@ impl<'g> Fx<'g> {
         }
         let tr = di(cur) as u32;
         let old = self.binds.len();
-        let fns =
-            tr.wrapping_sub(FNONCE) <= FN - FNONCE || matches!(self.t() & 63, k::LP | k::LT) && self.async_fns(tr);
+        let fns = tr.wrapping_sub(FNONCE) <= FN - FNONCE
+            || matches!(self.t() & 63, k::LP | k::LT) && self.async_fns(tr)
+            || self.t() & 63 == k::LP && self.has_feat(crate::mac::UNBOXED);
         if self.marking && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) {
             self.slots_left_out(self.g.traits[tr as usize].lt);
         }
@@ -2752,6 +2756,7 @@ impl<'g> Fx<'g> {
             self.argof = cur;
             self.targ_list()
         } else if fns && self.t() & 63 == k::LP {
+            self.no_lifetimes_here(tr, start);
             let im = std::mem::replace(&mut self.impls, 0);
             let mk = self.marking;
             if mk {
@@ -2784,6 +2789,14 @@ impl<'g> Fx<'g> {
             fail(start, "unsupported: nested associated type constraints");
         }
         b
+    }
+    /// Trait `tr` is written as `Tr(A) -> B`, where its lifetimes cannot be given.
+    fn no_lifetimes_here(&self, tr: u32, tk: u32) {
+        let t = &self.g.traits[tr as usize];
+        if t.lt != 0 && !self.g.in_core(t.module) {
+            let takes = crate::wording::lifetimes(self.g, t.lt);
+            crate::wording::wrong_count(tk, "trait", "", "lifetime", (takes, takes), 0).raise();
+        }
     }
     /// Is the lifetime at the cursor written `'r#name`? The lexer does not say.
     #[cold]
@@ -2979,6 +2992,7 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     self.relax(me);
                 }
+                k::ODD => self.p += odd::wrongs(self.t()),
                 k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => {
                     self.sized |= me == t::PARAM0;
                     self.says_sized(me);
@@ -5366,7 +5380,7 @@ impl<'g> Fx<'g> {
         let Err(mut e) = crate::glob::guard(|| {
             for i in b0..b0 + nb {
                 at = i;
-                self.wf_bound(i, tk);
+                self.piece(|fx| fx.wf_bound(i, tk));
             }
         }) else {
             return;
@@ -7006,7 +7020,9 @@ impl<'g> Fx<'g> {
         {
             if *v != 0 && g.atys[t.t0 as usize + i].np == 0 {
                 self.given_item = t.t0 + i as u32;
-                self.nz(*v - 1);
+                self.piece(|fx| {
+                    fx.nz(*v - 1);
+                });
             }
         }
         self.given_item = NONE;
@@ -7029,19 +7045,31 @@ impl<'g> Fx<'g> {
             } else {
                 NONE
             };
-            match if b.tr & BIND == 0 && mods(g.bself(b)) == 0 {
+            let of = if b.tr & BIND == 0 && mods(g.bself(b)) == 0 {
                 g.tys[g.bself(b) as usize]
             } else {
                 Tk::Prim
-            } {
-                Tk::Proj(it, _) if g.atys[it as usize].tr == im.tr => {
-                    self.prove_item(b.tr, a, im, it);
+            };
+            // With a type that the impl gives the error is there: see `check_impl`.
+            let given = self.given_item != NONE;
+            let place = || {
+                if g.bself(b) == t::PARAM0 && !given {
+                    crate::spans::self_type(g, im.tok)
+                } else {
+                    im.tok
                 }
-                _ => {
-                    self.prove(b.tr, a, im.tok);
+            };
+            self.piece_at(im.tok, place, |fx| {
+                match of {
+                    Tk::Proj(it, _) if g.atys[it as usize].tr == im.tr => {
+                        fx.prove_item(b.tr, a, im, it);
+                    }
+                    _ => {
+                        fx.prove(b.tr, a, im.tok);
+                    }
                 }
-            }
-            self.demand_supers(b.tr, a, im.tok);
+                fx.demand_supers(b.tr, a, im.tok);
+            });
         }
         self.given_item = NONE;
         if im.konst && g.feat(crate::mac::CONSTT) {
@@ -7070,8 +7098,10 @@ impl<'g> Fx<'g> {
             };
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
                 let args = g.subst(b.args, &l);
-                self.prove_item(b.tr, args, im, it);
-                self.demand_supers(b.tr, args, im.tok);
+                self.piece(|fx| {
+                    fx.prove_item(b.tr, args, im, it);
+                    fx.demand_supers(b.tr, args, im.tok);
+                });
             }
             if x.np != 0 {
                 self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1);
@@ -21766,7 +21796,10 @@ impl<'g> Fx<'g> {
             return t::UNIT;
         }
         if al.state == 1 {
-            fail(al.tok, "cycle in type alias");
+            let g = self.g;
+            let name = (0..al.tok).rev().find(|q| g.tok(*q) == kw(s::TYPE)).map_or(0, |q| q + 1);
+            let name = g.name(g.tok(name) >> 6);
+            fail(al.tok, format!("cycle detected when expanding type alias `{name}`"));
         }
         al.state = 1;
         // It may be inside of a `>>`.
@@ -22040,7 +22073,14 @@ impl<'g> Fx<'g> {
         said(&l)
     }
     #[cold]
-    pub fn no_size(&self, t: Ty, tk: u32) -> ! {
+    pub fn no_size(&self, mut t: Ty, tk: u32) -> ! {
+        // Of a struct whose last field has no size that is the culprit.
+        while t & LOCAL == 0 && mods(t) == 0 && matches!(self.g.tys[t as usize], Tk::App(..) | Tk::Struct(_)) {
+            match self.g.tail_type(t) {
+                t::UNIT => break,
+                end => t = end,
+            }
+        }
         fail(tk, format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t)))
     }
     /// The same for a part of a type that is read: in an alias it is an error only where that is used.
@@ -22440,6 +22480,10 @@ impl<'g> Fx<'g> {
                     _ => self.not_found(start, "type"),
                 }
             }
+            k::ODD if odd::wrongs(t) != 0 => {
+                self.p += odd::wrongs(t);
+                self.g.wrong_type()
+            }
             _ => self.mac_ty(),
         }
     }
@@ -22471,6 +22515,9 @@ impl<'g> Fx<'g> {
             self.g.colons(self.module, self.p - 1, n, 0)
         } else if sym == s::SELFTY {
             if self.self_ty == NONE || mods(self.self_ty) != 0 {
+                if crate::spans::in_head_of_impl(self.g, self.p - 1) {
+                    fail(self.p - 1, "`Self` is not valid in the self type of an impl block");
+                }
                 CompileError::new(self.p - 1, "cannot find type `Self` in this scope")
                     .with_code(411)
                     .raise();
@@ -22880,7 +22927,7 @@ impl<'g> Fx<'g> {
         }
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
-        let (value, unsz) = (fun.body != 0, self.rlx != 0 && self.has_feat(crate::mac::UNSZ));
+        let (value, unsz) = (fun.body != 0, self.has_feat(crate::mac::UNSZ));
         for t in sig {
             self.sized_args(*t, &l, fun.sig, value && !unsz);
         }
@@ -23326,7 +23373,7 @@ impl<'g> Fx<'g> {
             self.coerce(e, rt);
         }
         self.finish();
-        if byval {
+        if byval && !self.unsz {
             self.check_unsized(fun.body);
         } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) {
             self.check_values(fun.body);
@@ -23453,6 +23500,9 @@ impl<'g> Fx<'g> {
     fn check_values(&mut self, tk: u32) {
         let mut own = None;
         for i in 0..self.b.locals.len() {
+            if self.unsz && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == i) {
+                continue;
+            }
             let mut t = self.b.locals[i].ty;
             if t < t::PARAM0 || t == NONE || mods(t) != 0 {
                 continue;
