@@ -229,22 +229,12 @@ impl Maker<'_, '_> {
     fn answered(&mut self, s: &Lives) {
         let unread = std::mem::take(&mut self.fx.tl.known.unread);
         if s.lost.is_empty() && unread.is_empty() { return; }
-        // For counting them: with `DERUST_LOST=FILE` they are written there, and nothing is rejected.
-        if let Some(path) = std::env::var_os("DERUST_LOST") { return self.count_lost(s, &unread, &path); }
         let Some(x) = s.lost.first() else { fail(s.here, unread[0].1.clone()) };
         fail(x.tk, format!("a lifetime is not known: {}", self.said_lost(x)));
     }
     fn said_lost(&self, x: &Lost) -> String {
         let of: Vec<String> = x.of.iter().filter(|t| **t != NONE).map(|t| format!(" `{}`", self.fx.tn(*t))).collect();
         format!("{}:{}{} at `{}`", x.by.file().rsplit('/').next().unwrap_or_default(), x.by.line(), of.join(" and"), self.word(x.tk))
-    }
-    #[cold]
-    fn count_lost(&self, s: &Lives, unread: &[(&std::panic::Location, String)], path: &std::ffi::OsStr) {
-        use std::io::Write;
-        let name = if self.fx.cur == NONE { "a value" } else { self.g.name(self.g.fns[self.fx.cur as usize].name) };
-        let caught: String = unread.iter().map(|x| format!("{}:{} {} | {name}\n", x.0.file().rsplit('/').next().unwrap_or_default(), x.0.line(), x.1)).collect();
-        let text: String = caught + &s.lost.iter().map(|x| { let tk = self.g.srcpos(x.tk); format!("{} | {name} | {}:{}\n", self.said_lost(x), self.g.cut(tk).map_or("", |c| c.file.path), self.g.place(tk).0) }).collect::<String>();
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path) { let _ = f.write_all(text.as_bytes()); }
     }
     fn params(&mut self, s: &mut Lives, sig: &Sig, params: &[(u32, u32)]) {
         for &(i, n) in params {
