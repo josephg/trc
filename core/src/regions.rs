@@ -2581,7 +2581,14 @@ impl Maker<'_, '_> {
         let g = self.g;
         let me = std::cell::RefCell::new(self);
         g.with_items(t, &|it, a| {
+            // An `impl Trait` belongs to no trait.
+            if g.opaque(it) {
+                return None;
+            }
             let mut me = me.borrow_mut();
+            if g.is_hidden(it) {
+                return None;
+            }
             let of = g.trargs(g.atys[it as usize].tr, &a)[0];
             if of < LOCAL && me.has_impls(of) {
                 me.item_by_impl(it, a)

@@ -185,7 +185,7 @@ impl<'g> Fx<'g> {
     }
     /// The answer of `f`, whose work on types is undone.
     fn tried(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
-        let (note, narrow) = (self.note_links(), std::mem::take(&mut self.narrow));
+        let (note, narrow) = (self.links_to_undo(), std::mem::take(&mut self.narrow));
         let (env, seen) = (self.env.len(), self.seenp.len());
         // Only asked: nothing of it may stay in `pending`, whose types would be gone.
         let spec = (std::mem::replace(&mut self.spec, true), std::mem::replace(&mut self.trying, true));
@@ -286,7 +286,7 @@ impl<'g> Fx<'g> {
     /// which may be any. Does no impl prove that?
     fn all_leak(&mut self, im: &TImpl, args: Ty, b: &Bound, at: u32, names: &[u32], depth: u32) -> bool {
         let g = self.g;
-        let note = self.note_links();
+        let note = self.links_to_undo();
         let spec = (std::mem::replace(&mut self.spec, true), std::mem::replace(&mut self.trying, true));
         let gv = self.fresh(im.np);
         let head = self.inst(im.args, gv);

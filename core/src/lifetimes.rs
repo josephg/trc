@@ -1474,11 +1474,11 @@ impl Fx<'_> {
                         return None;
                     }
                     let now = guard(|| self.nz(g.subst(p.tys[i as usize], params))).ok()?;
-                    if self.life_slots(now) == 0 && self.g.opened(now).open {
+                    let stays = self.life_slots(now) == 0 && self.g.opened(now).open;
+                    if stays {
                         let mut q = Pat::default();
                         self.unknown(now, &mut q.l, &mut q.tys);
                         r.extend(self.said_here(&q));
-                        continue;
                     }
                     let said = p.of.iter().find(|x| x.ty == p.tys[i as usize]);
                     let (a, more) = self.item_args(it, a);
@@ -1495,6 +1495,16 @@ impl Fx<'_> {
                         types.push(self.nz(g.subst(t, params)));
                     }
                     let lifes = said.map_or(Some(vec![]), |x| x.lifes.iter().map(life).collect())?;
+                    if stays {
+                        // `<Ph<&'a T> as Tr>::Item`: a body may know which impl it is.
+                        let same = matches!(g.tys[(now & BASE) as usize], Tk::Proj(x, _) if mods(now) == 0 && x == it);
+                        if same && pats.iter().flatten().any(|x| matches!(slot(*x), Slot::Region(_))) {
+                            let c = self.slo.rec.as_mut().unwrap();
+                            let args = pats.into_iter().map(|l| c.alone(l)).collect();
+                            c.say_of(Of { ty: now, lifes, args });
+                        }
+                        continue;
+                    }
                     let more = types.split_off(n).into_iter().zip(pats.split_off(n)).collect();
                     r.extend(self.by_impl(it, &types, &lifes, pats, &lent, more, depth + 1)?);
                 }
@@ -2858,6 +2868,10 @@ impl Fx<'_> {
     /// What the bound `a`, which was read last, says of its associated types: `S: System<In: Input<Of = &'a u8>>` is
     /// `S: System` and `S::In: Input<Of = &'a u8>`.
     fn bounds_of_items(&mut self, fors: u32, a: &Ask, asks: &mut Vec<Ask>) {
+        // The bounds of an `impl Trait` are read without a type that they are about: its items have none either.
+        if a.who == NONE {
+            return;
+        }
         let g = self.g;
         let x = &g.traits[a.tr as usize];
         let types: Vec<Ty> = std::iter::once(a.who).chain(a.types.iter().copied()).collect();

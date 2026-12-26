@@ -4509,11 +4509,17 @@ impl<'g> Fx<'g> {
     /// Begins to note which variables get a type, for `undo_links` or `end_note`.
     fn note_links(&mut self) -> LinkNote {
         self.noting += 1;
-        LinkNote {
-            noted: self.noted.len(),
-            types: self.lt.len(),
-            copy: if self.g.watched { self.lt.to_vec() } else { vec![] },
+        LinkNote { noted: self.noted.len(), types: self.lt.len(), copy: vec![] }
+    }
+    /// The same, to undo them. With DERUST_STRICT it is seen whether that brings all back; where there are many types
+    /// only now and then, as each time costs a copy of them.
+    fn links_to_undo(&mut self) -> LinkNote {
+        let note = self.note_links();
+        let n = note.types;
+        if self.g.watched && (n < 1 << 10 || crate::util::mix(n as u64, self.p as u64) & 255 == 0) {
+            return LinkNote { copy: self.lt.to_vec(), ..note };
         }
+        note
     }
     /// Did a variable get a type that was there before `note`?
     fn end_note(&mut self, note: &LinkNote) -> bool {
@@ -4723,6 +4729,12 @@ impl<'g> Fx<'g> {
             self.implying = implying;
             self.nest -= 1;
         }
+    }
+    /// The same, asked by itself.
+    #[cold]
+    pub(super) fn may_implement(&mut self, tr: u32, args: Ty) -> bool {
+        self.fuel = FUEL;
+        self.may(tr, args, 0)
     }
     /// Can `args: tr` be ruled out? Used on bounds of impls that are only considered.
     fn may(&mut self, tr: u32, args: Ty, depth: u32) -> bool {
@@ -6703,7 +6715,8 @@ impl<'g> Fx<'g> {
         let o = self.pending[i];
         let open = self.openness(o.args);
         if open != 0 && open == o.tried {
-            if self.g.watched {
+            // With DERUST_STRICT, of a sample that is the same in each run: a long fn skips millions.
+            if self.g.watched && crate::util::mix(open, o.tk as u64) & 255 == 0 {
                 self.check_vain(o);
             }
             return false;
@@ -6715,7 +6728,7 @@ impl<'g> Fx<'g> {
         self.pending[i].tried = self.openness(o.args);
         false
     }
-    /// With DERUST_STRICT: does `o`, which is not tried again, really tell nothing?
+    /// Does `o`, which is not tried again, really tell nothing?
     #[cold]
     #[inline(never)]
     fn check_vain(&mut self, o: Ob) {
@@ -6741,7 +6754,8 @@ impl<'g> Fx<'g> {
     /// `h` with the open variables in `t`; 0 stays 0.
     fn open_after(&self, t: Ty, h: u64) -> u64 {
         let mut t = self.sh(t);
-        while mods(t) != 0 {
+        // `NONE` has all the bits of a pointer, too.
+        while t != NONE && mods(t) != 0 {
             t = self.deref_ty(t).1;
         }
         if h == 0 || t == NONE {
@@ -9653,8 +9667,10 @@ impl<'g> Fx<'g> {
         if fat && mods(self.sh(e.ty())) != 0 {
             return e;
         }
+        // Is the place behind a pointer that is in the one looked at? Then that does not change itself.
+        let mut behind = false;
         loop {
-            if rk(p) == LOC {
+            if rk(p) == LOC && !behind {
                 let Some(x) = self.kept.iter().find(|x| x.0 == ri(p) as u32) else {
                     break;
                 };
@@ -9667,9 +9683,11 @@ impl<'g> Fx<'g> {
             let i = &self.b.insts[ri(p)];
             match i.op {
                 op::ELEM | op::PADD | op::FIELD => p = i.a,
+                _ if self.d.through.contains(&p) => (p, behind) = (i.a, true),
+                op::ACADDR | op::PICK if behind => return e,
                 op::ACADDR | op::PICK => return if fat { self.fat_copy(e, p) } else { self.new_copy(e) },
                 op::CALL | op::CALLG if self.on() => {
-                    p = self.mutably(ri(p));
+                    p = self.mutably(ri(p), behind);
                     if p == NOREF {
                         return e;
                     }
@@ -9677,7 +9695,7 @@ impl<'g> Fx<'g> {
                 _ => return e,
             }
         }
-        if rk(p) == OBJ && self.g.ob(ri(p)).cst {
+        if !behind && rk(p) == OBJ && self.g.ob(ri(p)).cst {
             if fat {
                 self.fat_copy(e, p)
             } else {
@@ -9838,7 +9856,11 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl_deref(e.ty());
         }
-        let e = if let F(..) = e.v() { e } else { self.rv(e) };
+        let e = match e.v() {
+            F(..) => e,
+            L(p, _) => self.pointer_in(e, p),
+            _ => self.rv(e),
+        };
         match e.v() {
             S(p) => E::new(inner, L(p, 0)),
             F(a, b) => E::new(inner, F(a, b)),
@@ -9848,6 +9870,35 @@ impl<'g> Fx<'g> {
             }
             _ => E::new(inner, L(self.imm(8), 0)),
         }
+    }
+    /// Reads the pointer in the place `e` at `p`, to go on to what it leads to.
+    #[inline]
+    pub(super) fn pointer_in(&mut self, e: E, p: Ref) -> E {
+        if rk(p) == TMP && !self.b.gcalls.is_empty() {
+            self.step_through(e, p)
+        } else {
+            self.rv(e)
+        }
+    }
+    /// The same if there were calls. If the place was found by `Deref` or
+    /// `Index`, a change there calls the other fn of these, too.
+    #[cold]
+    #[inline(never)]
+    fn step_through(&mut self, e: E, mut p: Ref) -> E {
+        let r = self.rv(e);
+        while rk(p) == TMP {
+            let i = &self.b.insts[ri(p)];
+            match i.op {
+                op::ELEM | op::PADD | op::FIELD => p = i.a,
+                op::CALL | op::CALLG => break,
+                _ if self.d.through.contains(&p) => break,
+                _ => return r,
+            }
+        }
+        if let (TMP, S(q) | F(q, _)) = (rk(p), r.v()) {
+            self.d.through.push(q);
+        }
+        r
     }
     /// Strips references (not raw pointers) off a place.
     fn autoderef(&mut self, mut e: E) -> E {
@@ -9925,6 +9976,7 @@ impl<'g> Fx<'g> {
             }
             return E::new(w, self.poison(w));
         }
+        self.gives(e, w);
         if mods(w) != 0 && mods(f) != 0 {
             if let Some(e) = self.coerce_refs(e, w, f) {
                 return e;
@@ -10077,6 +10129,17 @@ impl<'g> Fx<'g> {
             return self.coerce(e, v);
         }
         e
+    }
+    /// In a closure, where the value `e` goes is no type known yet: then a `&mut` is given away, as by `let y = x`, and
+    /// not lent on.
+    #[inline]
+    fn gives(&mut self, e: E, want: Ty) {
+        if self.incl && (want == NONE || self.is_var(want)) {
+            let t = self.sh(e.ty());
+            if mods(t) != 0 && self.der(t).0 == MUTREF {
+                self.note_value(e);
+            }
+        }
     }
     /// Some value of type `t` in unreachable code.
     fn poison(&mut self, t: Ty) -> V {
@@ -13977,6 +14040,10 @@ impl<'g> Fx<'g> {
         let rest = if fun.vari { self.c_rest() } else { vec![] };
         if !self.eat(k::RP) {
             self.arity(fun.nparams - skip);
+        }
+        // Where such a fn is declared nobody asks for it.
+        if fun.cabi && fun.body == 0 && self.unsized_(ret) {
+            self.no_size(ret, st);
         }
         self.nostruct = ns;
         self.hints.truncate(h);
@@ -18089,6 +18156,7 @@ impl<'g> Fx<'g> {
                         Some(e) => e,
                         None => self.expr(et, ND),
                     };
+                    self.gives(e, et);
                     let e = self.coerce(e, et);
                     let e = self.given(e);
                     let e = self.rv(e);
@@ -18297,6 +18365,7 @@ impl<'g> Fx<'g> {
             self.elem1 = e0;
             let e = self.expr(if n < free { NONE } else { el }, if fwd { d } else { ND });
             self.elem1 = 0;
+            self.gives(e, el);
             if std::mem::take(&mut self.none) {
                 if !self.eat(k::COMMA) && self.p != end {
                     self.err("expected `,` or `]`");
@@ -18738,6 +18807,7 @@ impl<'g> Fx<'g> {
         if m.want == NONE && m.any && mods(m.ty) == 0 && m.ty >= t::NPRIM {
             self.widen(m, &mut e);
         }
+        self.gives(e, m.want);
         let w = if m.want != NONE {
             m.want
         } else if m.any {
@@ -20992,6 +21062,7 @@ impl<'g> Fx<'g> {
             s0 = self.due();
         }
         if tail {
+            self.gives(r, want);
             // The value of a block is not the place its tail names: copy unless the consumer is about to.
             let place = matches!(r.v(), L(..))
                 || matches!(r.v(), M(p, _) if rk(p) == OBJ || DR && self.due() > m && self.through(p));

@@ -2984,6 +2984,14 @@ const BLOCK: usize = 8;
 type Block = [u32; BLOCK];
 /// Size of `X::known`.
 const KNOWN: usize = 256;
+/// Where an `X` went on in another piece.
+struct Jump {
+    /// The start of the expansion that did not fit.
+    at: u32,
+    /// The pieces before and after it, as `X::base` and `X::end`.
+    from: (u32, u32),
+    to: (u32, u32),
+}
 /// Expands macros into a piece of the token space that belongs to it alone.
 pub struct X<'g> {
     g: &'g G,
@@ -2992,6 +3000,9 @@ pub struct X<'g> {
     end: u32,
     pos: u32,
     start: u32,
+    /// The changes to another piece since `reset`, and how many of them were made since the last `again`.
+    jumps: Vec<Jump>,
+    jumped: usize,
     /// The last expansion that starts with `$p!`, where `$p` is a path, or with a statement, where that is written, and
     /// which of the two: no expression.
     pub unfit: (u32, u32, u32),
@@ -3087,6 +3098,8 @@ impl<'g> X<'g> {
             end: 0,
             pos: 0,
             start: 0,
+            jumps: vec![],
+            jumped: 0,
             unfit: (0, 0, 0),
             call: 0,
             notes: vec![],
@@ -3125,10 +3138,24 @@ impl<'g> X<'g> {
         }
     }
     /// The same body is read again: what is known of it is by the places of tokens, so that its expansions must come to
-    /// where they were.
+    /// where they were, in all pieces. When one is full depends on what other threads make.
     #[inline]
     pub fn again(&mut self) {
         self.go_back();
+        if !self.jumps.is_empty() {
+            self.first_piece();
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn first_piece(&mut self) {
+        for x in &self.jumps {
+            crate::pm::forget_editions(x.from.0, x.at);
+        }
+        let first = self.jumps[0].from;
+        self.g.mac.hands_over((self.base, self.end), Some(first), self.g.watched);
+        (self.base, self.end, self.pos) = (first.0, first.1, first.0);
+        self.jumped = 0;
     }
     /// What comes next is written over the expansions since `base`.
     #[inline]
@@ -3143,6 +3170,11 @@ impl<'g> X<'g> {
     pub fn reset(&mut self) {
         if self.g.lint.keeps() && self.pos != self.base {
             self.keep();
+        }
+        // Straight behind `again` the same body is read once more, and is to come to the same pieces.
+        if self.pos != self.base || self.jumped != 0 {
+            self.jumps.clear();
+            self.jumped = 0;
         }
         self.go_back();
         self.unfit.0 = 0;
@@ -3232,14 +3264,14 @@ impl<'g> X<'g> {
     #[inline(never)]
     fn grow(&mut self, n: u32) {
         let old = self.pos - self.start;
-        // Larger ones where much is made: the end of each is lost, up to the size of the next expansion.
-        let made = self.g.mac.xnext.0.load(Relaxed) - (self.g.base.xtok as usize).max(X0 as usize);
-        let size = (4 * (old as usize + n as usize)).max(1 << 16).max(made / 128);
-        let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
-        if new + size > XMAX || size > 1 << 27 {
-            fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space");
-        }
-        let new = new as u32;
+        let known = self.jumps.get(self.jumped).filter(|x| x.at == self.start).map(|x| x.to);
+        let (new, end) = match known {
+            Some(piece) if piece.1 - piece.0 >= old + n + BLOCK as u32 => piece,
+            _ => {
+                self.jumps.truncate(self.jumped);
+                self.new_piece(old, n)
+            }
+        };
         // `sources` as it is: 0 stands for what `side` says, and that of a context is a place with flags, which
         // `source_of` must not follow.
         for i in 0..old {
@@ -3257,10 +3289,30 @@ impl<'g> X<'g> {
         if self.unfit.0 == self.start {
             self.unfit.0 = new;
         }
-        self.g
-            .mac
-            .hands_over((self.base, self.end), Some((new, new + size as u32)), self.g.watched);
-        (self.base, self.start, self.pos, self.end) = (new, new, new + old, new + size as u32);
+        self.g.mac.hands_over((self.base, self.end), Some((new, end)), self.g.watched);
+        if self.jumped == self.jumps.len() {
+            self.jumps
+                .push(Jump { at: self.start, from: (self.base, self.end), to: (new, end) });
+        }
+        self.jumped += 1;
+        (self.base, self.start, self.pos, self.end) = (new, new, new + old, end);
+    }
+    /// A piece that has room for `n` tokens behind `old` others: where it begins and ends.
+    fn new_piece(&self, old: u32, n: u32) -> (u32, u32) {
+        // Larger ones where much is made: the end of each is lost, up to the size of the next expansion.
+        let made = self.g.mac.xnext.0.load(Relaxed) - (self.g.base.xtok as usize).max(X0 as usize);
+        let least = 4 * (old as usize + n as usize);
+        let size = if self.g.watched {
+            // Small ones, for more ends of pieces to show what goes wrong there.
+            (least + BLOCK).max(1 << 8)
+        } else {
+            least.max(1 << 16).max(made / 128)
+        };
+        let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
+        if new + size > XMAX || size > 1 << 27 {
+            fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space");
+        }
+        (new as u32, (new + size) as u32)
     }
     /// The `side` word for the token at `s` of the arguments.
     #[inline]
