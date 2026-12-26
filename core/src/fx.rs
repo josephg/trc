@@ -1408,7 +1408,7 @@ impl<'g> Fx<'g> {
         }
         l.sort_unstable(); l.dedup();
         self.slo.own_args = marking;
-        match l[..] { [(it, a)] => { let a = self.own_args(it, a, tk); let r = self.proj(it, a, tk); self.slo.projected = Some((it, a)); r } [] => fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.tn(ty))), _ => fail(tk, format!("ambiguous associated type `{}` in bounds of `{}`", self.g.name(sym), self.tn(ty))) }
+        match l[..] { [(it, a)] => { let a = self.own_args(it, a, tk); let r = self.proj(it, a, tk); self.slo.projected = Some((it, a)); self.nominal_ty = false; r } [] => fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.tn(ty))), _ => fail(tk, format!("ambiguous associated type `{}` in bounds of `{}`", self.g.name(sym), self.tn(ty))) }
     }
     /// `T::sym` in the default of a type parameter: `T` stands for `ty` already, but its bounds are those in the list that the default is in, or in the `where` behind that.
     #[cold]
@@ -6131,6 +6131,8 @@ impl<'g> Fx<'g> {
         let a = self.own_args(di(e) as u32, b.args, tk);
         let r = self.proj(di(e) as u32, a, tk);
         self.slo.projected = Some((di(e) as u32, a));
+        // A bound may have been read on the way.
+        self.nominal_ty = false;
         r
     }
     /// A const named through type `own` (or `NONE`).
@@ -8523,7 +8525,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn ty_marked(&mut self) -> Ty {
         let (at, t) = (self.slot_here(), self.t());
-        let own = !matches!(t & 63, k::LT | k::SHL | k::IDENT | k::PATH) && !(t & 63 == k::KW && matches!(t >> 6, s::SELFTY | s::CRATE | s::SELF | s::SUPER | s::IMPL));
+        let own = !matches!(t & 63, k::LT | k::SHL | k::IDENT | k::PATH) && !(t & 63 == k::KW && matches!(t >> 6, s::SELFTY | s::CRATE | s::SELF | s::SUPER | s::IMPL)) && !crate::mac::dollar(t);
         self.nominal_ty = false;
         let r = self.ty_unsized1();
         // Texts elsewhere, such as that of a default, are read without it.

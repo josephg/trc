@@ -62,6 +62,8 @@ pub struct Sig {
     pub out: Option<Pat>,
     /// Of the `impl Trait` in its result.
     pub hides: Option<Hides>,
+    /// What the text says of projections, wherever that is: `where Rest<'a, T>: Tr`.
+    pub of: Vec<Of>,
 }
 /// What the text says of an `impl Trait` in a result: which lifetimes the type that it hides may have, and which that has to outlive.
 #[derive(Default, Debug)]
@@ -83,14 +85,26 @@ pub struct Needs { pub head: Head, pub asks: Vec<Ask>, pub outlives: Vec<(u32, u
 /// What the reader has seen. `starts`: of the types around the cursor, where they began in `l` and in the text. `segs`: types that are done, how deep they were, and
 /// where they are in `l`.
 #[derive(Default)]
-pub struct Record { l: Vec<u32>, tys: Vec<Ty>, /** As in `Pat`. */ of: Vec<Of>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, pub(super) me: Option<Pat>, item: Option<usize>, /** In a body, where more is left to be found out. */ body: bool, /** Where the lifetime of the last object is that has one written. */ own: usize, /** Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they are. */ items: Vec<(Ty, Ty)>, /** A bound is read: its own lifetimes have numbers. */ bound: bool, /** The `impl Trait` of the parameters: where they are, and which parameters they are. */ impls: Vec<(u32, Ty)>, /** Of the fn: the last opaque type of its result, and the trait it is of; the result is read. */ opaques: (u32, Option<u32>, bool), hides: Option<Hides> }
+pub struct Record { l: Vec<u32>, tys: Vec<Ty>, /** As in `Pat`. */ of: Vec<Of>, /** Those of types that a `where` is about. */ whose: Vec<Of>, starts: Vec<(usize, u32)>, segs: Vec<(usize, usize, usize)>, pub(super) me: Option<Pat>, item: Option<usize>, /** In a body, where more is left to be found out. */ body: bool, /** Where the lifetime of the last object is that has one written. */ own: usize, /** Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they are. */ items: Vec<(Ty, Ty)>, /** A bound is read: its own lifetimes have numbers. */ bound: bool, /** The `impl Trait` of the parameters: where they are, and which parameters they are. */ impls: Vec<(u32, Ty)>, /** Of the fn: the last opaque type of its result, and the trait it is of; the result is read. */ opaques: (u32, Option<u32>, bool), hides: Option<Hides> }
 
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 #[derive(Default)]
-pub struct Known { /** Per `impl Trait`: see `known_hidden`. */ pub hidden: HashMap<u32, Rc<Vec<Pat>>>, /** Per associated type: see `known_item`. */ pub items: HashMap<u32, Option<Rc<Vec<Ask>>>>, /** Per trait: see `known_supers`. */ pub supers: HashMap<u32, Rc<Vec<Ask>>>, /** See `Fx::heard`. */ pub unread: Vec<(&'static std::panic::Location<'static>, String)>, /** See `dropck.rs`: per type, and per struct or enum. */ pub drops: HashMap<Ty, Option<Rc<[bool]>>>, /** Per type: does its drop use what closures in it have captured? */ pub inner_drops: HashMap<Ty, bool>, pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, pub consts: HashMap<u32, Option<Rc<Sig>>>, /** Per fn: 1 if `Fx::asks_little`, 2 if not. */ pub little: Vec<u8>, /** Per fn: `Maker::asks_ever`. */ pub ever: HashMap<u32, bool>, /** See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else. */ pub apart: HashMap<u32, u64>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, /** What stands for a parameter of an ADT that is left out. */ defaults: HashMap<(u32, u32), Option<Rc<Pat>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>>, needs: HashMap<u32, Option<Rc<Needs>>>, /** Per fn: `Fx::asks_any`; 0: not looked at, 1: no, 2: yes. */ pub ranks: Vec<u8> }
+pub struct Known { /** See `by_named_bound`: of the fn, and the answer. */ pub named: Option<(u32, bool)>, /** Per `impl Trait`: see `known_hidden`. */ pub hidden: HashMap<u32, Rc<Vec<Pat>>>, /** Per associated type: see `known_item`. */ pub items: HashMap<u32, Option<Rc<Vec<Ask>>>>, /** Per trait: see `known_supers`. */ pub supers: HashMap<u32, Rc<Vec<Ask>>>, /** See `Fx::heard`. */ pub unread: Vec<(&'static std::panic::Location<'static>, String)>, /** See `dropck.rs`: per type, and per struct or enum. */ pub drops: HashMap<Ty, Option<Rc<[bool]>>>, /** Per type: does its drop use what closures in it have captured? */ pub inner_drops: HashMap<Ty, bool>, pub reach: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, /** See `calm.rs`: per type, and per fn. */ pub about: std::cell::RefCell<Vec<u32>>, pub calm: HashMap<u32, bool>, pub consts: HashMap<u32, Option<Rc<Sig>>>, /** Per fn: 1 if `Fx::asks_little`, 2 if not. */ pub little: Vec<u8>, /** Per fn: `Maker::asks_ever`. */ pub ever: HashMap<u32, bool>, /** See `loans.rs`: per fn which of its parameters are pointers with a lifetime that stands nowhere else. */ pub apart: HashMap<u32, u64>, /** Per impl: is there a `'static` in its header? */ pub forever: HashMap<u32, bool>, sigs: HashMap<u32, Option<Rc<Sig>>>, fields: HashMap<u32, Option<Rc<Fields>>>, aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>, /** What stands for a parameter of an ADT that is left out. */ defaults: HashMap<(u32, u32), Option<Rc<Pat>>>, pub vars: HashMap<u32, Rc<(Vec<u8>, Vec<u8>)>>, traits: HashMap<u32, u8>, heads: HashMap<u32, Option<Rc<Head>>>, needs: HashMap<u32, Option<Rc<Needs>>>, /** Per fn: `Fx::asks_any`; 0: not looked at, 1: no, 2: yes. */ pub ranks: Vec<u8> }
 
 impl Record {
     fn put(&mut self, x: u32) { self.l.push(x); }
+    /// The list `l`, which is about the types here, by itself: two that say the same are equal.
+    fn alone(&self, mut l: Vec<u32>) -> Pat {
+        let mut tys = vec![];
+        for x in &mut l {
+            let Slot::Proj(i) = slot(*x) else { continue };
+            let t = self.tys[i as usize];
+            let i = tys.iter().position(|x| *x == t).unwrap_or_else(|| { tys.push(t); tys.len() - 1 });
+            *x = PROJ | i as u32;
+        }
+        let of = self.of.iter().filter(|x| tys.contains(&x.ty)).cloned().collect();
+        Pat { l, tys, of }
+    }
     fn say_of(&mut self, x: Of) {
         match self.of.iter_mut().find(|y| y.ty == x.ty) {
             Some(y) => if *y != x { y.forget(); },
@@ -321,12 +335,22 @@ impl Fx<'_> {
         let a = self.known_alias(alias?)?;
         // Its lifetimes come first, all or none.
         let own = said.len().checked_sub(parts.iter().map(|p| p.len()).sum())?;
-        // The default of a parameter that is left out, as in `type Res<T, E = Error>`, says nothing if it holds nothing: else the count below is wrong.
         let life = |x: u32| {
             if x == STATIC { return STATIC; }
             let i = a.1.iter().position(|n| n.1 + 1 == x);
             i.filter(|i| *i < own).map_or(if x == BOUND { BOUND } else { UNKNOWN }, |i| said[i])
         };
+        // Those that are left out have their defaults, as in `type Res<I, T, E = Error<I>>`. What cannot be read makes the count below wrong.
+        let mut parts = parts.to_vec();
+        while let Some(p) = self.alias_default(alias?, parts.len() as u32) {
+            let mut l = vec![];
+            for x in &p.l { match slot(*x) {
+                Slot::Region(x) => l.push(life(x)),
+                Slot::Param(i) => l.extend(parts.get(i as usize)?),
+                Slot::Proj(_) => return None,
+            } }
+            parts.push(l);
+        }
         let mut l = vec![];
         for x in &a.0.l { match slot(*x) {
             Slot::Region(x) => l.push(life(x)),
@@ -352,15 +376,15 @@ impl Fx<'_> {
                 if let Some(of) = there.next().and_then(|t| a.0.of.iter().find(|x| x.ty == t)) {
                     // `Rest<'a, U>` of `type Rest<'b, T> = <&'b T as Tr<'b>>::Item`.
                     let pat = |p: &Pat| {
-                        let mut r = Pat { tys: c.tys.clone(), of: c.of.clone(), l: vec![] };
+                        let mut l = vec![];
                         for x in &p.l {
                             match slot(*x) {
-                                Slot::Region(x) => r.l.push(life(x)),
-                                Slot::Param(i) => r.l.extend(parts.get(i as usize)?),
+                                Slot::Region(x) => l.push(life(x)),
+                                Slot::Param(i) => l.extend(parts.get(i as usize)?),
                                 Slot::Proj(_) => return None,
                             }
                         }
-                        Some(r)
+                        Some(c.alone(l))
                     };
                     let args: Option<Vec<Pat>> = of.args.iter().map(pat).collect();
                     c.say_of(Of { ty: own.tys[i as usize], lifes: of.lifes.iter().map(|x| life(*x)).collect(), args: args.unwrap_or_default() });
@@ -380,7 +404,7 @@ impl Fx<'_> {
         let Some((lifes, args)) = self.split_said(tr, &types, said) else { return };
         if lifes.is_empty() && !args.iter().flatten().any(|x| matches!(slot(*x), Slot::Region(_))) { return; }
         let c = self.slo.rec.as_mut().unwrap();
-        let args = args.into_iter().map(|l| Pat { l, tys: c.tys.clone(), of: c.of.clone() }).collect();
+        let args = args.into_iter().map(|l| c.alone(l)).collect();
         c.say_of(Of { ty: t, lifes, args });
     }
     /// The lifetimes of `Tr` and the lists of `Q` and `X`, of those in `<Q as Tr<'a, X>>`: these stand behind `Q`.
@@ -680,6 +704,22 @@ impl Fx<'_> {
         self.tl.known.aliases.insert(a, r.clone());
         r
     }
+    /// What stands behind the `=` of parameter `i` of alias `a`, if there is one.
+    fn alias_default(&mut self, a: usize, i: u32) -> Option<Pat> {
+        let x = self.g.aliases[a];
+        let q = if x.gt & !GC == 0 { return None } else { self.default_at(x.gt, i)? };
+        self.read(|fx| {
+            fx.reset();
+            fx.module = x.module;
+            fx.generics(x.gt & !GC, 0, false);
+            fx.start_record(&[x.lt], None);
+            fx.p = q;
+            fx.ty_unsized();
+            let p = fx.recorded();
+            fx.end_record();
+            p
+        })
+    }
     /// The impl number `im` of `G::timpls`, as `G::impl_at` counts: by a fn in it, or else only one of this crate.
     pub(super) fn impl_of_trait(&self, im: u32) -> Option<usize> {
         let g = self.g;
@@ -793,6 +833,7 @@ impl Fx<'_> {
         if let Some(x) = im.map(|i| g.impl_at(i)).filter(|x| x.for_tok != 0) {
             for (t, p) in self.read_ask(x.ty_tok, fun.self_ty).iter().flat_map(|a| a.types.iter().zip(&a.args)) { self.implied(*t, &p.l, &p.tys, &mut r.outlives, &mut r.types); }
         }
+        r.of = std::mem::take(&mut self.slo.rec.as_mut().unwrap().whose);
         r.names = self.names_read();
         r.hides = self.slo.rec.as_mut().unwrap().hides.take();
         if let Some(h) = &mut r.hides { h.all |= fun.tr != 0; }
@@ -985,6 +1026,10 @@ impl Fx<'_> {
                 let t = g.tok(p);
                 // The first bound of an `impl Trait` stands behind the `impl`.
                 let before = if param.is_some() && p == q + 1 { k::PLUS } else { g.tok(p - 1) };
+                if let (0, true, false, true) = (deep, head, list, asks.is_some()) {
+                    // `where Vec<T>: From<&'a T>`
+                    if let Some((t, q)) = self.whose(p) { (who, head, p) = (Some(Ok(t)), false, q + 1); continue; }
+                }
                 if let (0, Some(Ok(who)), Some(asks), k::COLON | k::PLUS) = (deep, who, &mut asks, before) { asks.extend(self.read_ask_for(fors, p, who)); }
                 match t & 63 {
                     k::COMMA | k::RP | k::RB | k::GT | k::SHR | k::GE | k::SHREQ if param.is_some() && deep <= 0 => break,
@@ -1022,6 +1067,28 @@ impl Fx<'_> {
             }
         }
     }
+    /// The type at `q` in a `where`, if it is more than a name and has no lifetimes, and where the `:` behind it is.
+    fn whose(&mut self, q: u32) -> Option<(Ty, u32)> {
+        let g = self.g;
+        if !matches!(g.tok(q) & 63, k::IDENT | k::PATH | k::LP | k::LB | k::LT | k::SHL) && g.tok(q) != kw(s::SELFTY) || g.tok(q + 1) == k::COLON { return None; }
+        let (at, half, marking) = (self.p, (self.half, self.halfo), self.marking);
+        (self.p, self.half, self.halfo) = (q, false, false);
+        // Its list is of no use, but what it says of projections is.
+        let of = std::mem::take(&mut self.slo.rec.as_mut().unwrap().of);
+        self.marking = true;
+        let t = guard(|| self.ty_unsized());
+        let t = self.heard(t);
+        let end = self.p;
+        self.slo.binders.truncate(1);
+        let c = self.slo.rec.as_mut().unwrap();
+        c.starts.clear();
+        let more = self.recorded().of;
+        let c = self.slo.rec.as_mut().unwrap();
+        c.of = of;
+        c.whose.extend(more);
+        (self.p, self.half, self.halfo, self.marking) = (at, half.0, half.1, marking);
+        t.filter(|t| g.tok(end) == k::COLON && *t & LOCAL == 0 && self.life_slots(*t) == 0).map(|t| (t, end))
+    }
     /// `Self: 'to` in an impl.
     fn own_outlives(&mut self, to: u32, out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>) {
         let Some(p) = self.slo.rec.as_ref().unwrap().item.and_then(|i| self.own_header(i)) else { return types.push((NONE, to)) };
@@ -1038,8 +1105,10 @@ impl Fx<'_> {
     /// The bound at `q`, if it is on a trait that is given something.
     pub(super) fn read_ask(&mut self, q: u32, who: Ty) -> Option<Ask> { self.read_ask_for(0, q, who) }
     /// The same behind the `for<..>` at `fors`, if that is not 0.
-    fn read_ask_for(&mut self, fors: u32, q: u32, who: Ty) -> Option<Ask> {
+    fn read_ask_for(&mut self, fors: u32, mut q: u32, who: Ty) -> Option<Ask> {
         let g = self.g;
+        // `F: (Fn(u8) -> u8)`.
+        while g.tok(q) & 63 == k::LP { q += 1; }
         let mut p = if g.tok(q) == kw(s::FOR) { g.skip_angles(q + 1) } else { q };
         while matches!(g.tok(p) & 63, k::IDENT | k::KW | k::PATH) && g.tok(p) != kw(s::WHERE) { p += 1; }
         if p == q || g.tok(p) != k::LT && g.tok(p) & 63 != k::LP { return None; }

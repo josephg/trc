@@ -957,7 +957,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_called(&mut self, f: usize, gv: u32, from: usize, tk: u32, ret: Ty, said: u32) {
         // No lifetime and no loan goes through it.
-        if f != NONE as usize && said == 0 && (self.g.fns[f].still || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk)) {
+        if f != NONE as usize && said == 0 && (self.g.fns[f].still || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk)) && !self.by_named_bound(f) {
             let none = self.tl.given.len() == from;
             self.tl.given.truncate(from);
             self.tl.flush();
