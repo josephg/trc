@@ -330,8 +330,10 @@ pub trait Emit: Sized {
     fn call_to(&mut self, g: &G, target: CodeRef);
     fn call_reg(&mut self, r: u32);
     fn result(&mut self, b: &Ir, i: usize);
-    /// Emits only the code in the call of `asm_` whose operands are at `x` of `b.extra`.
-    fn blob(&mut self, _: &G, _: &Ir, _: usize) {}
+    /// Emits only the code in the call of `asm_` whose operands are at `x` of `b.extra`. Returns where that begins.
+    fn blob(&mut self, _: &G, _: &Ir, _: usize) -> usize {
+        0
+    }
     /// Emits the call at `i`, one with `SIMDC`, as instructions, if there are some for it.
     fn simd(&mut self, _: &G, _: &Ir, _: usize) -> bool {
         false
@@ -608,12 +610,12 @@ where
             self.start = n0 as u32;
             for i in b.insts {
                 if matches!(i.op, op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0 {
-                    self.blob(g, b, i.b as usize);
+                    self.start = self.blob(g, b, i.b as usize) as u32;
                 }
             }
             self.sites.none(self.start);
-            self.unw.note(n0 as u32, NONE);
-            return (n0 as u32, self.code.n as u32);
+            self.unw.note(self.start, NONE);
+            return (self.start, self.code.n as u32);
         }
         let mut cap = 0;
         (self.out, self.out_align) = (0, 16);

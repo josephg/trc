@@ -12615,8 +12615,9 @@ impl<'g> Fx<'g> {
     /// Evaluates one argument for a parameter of type `pt`, queueing its registers.
     /// `h`: where in `hints` those for this call begin.
     fn arg(&mut self, pt: Ty, h: usize) {
+        // Taken whatever the type: what stayed would be read as that of a later call, perhaps in another body.
+        let callee = if self.tl_on { self.tl.callee.take() } else { None };
         if self.is_var(pt) {
-            let callee = if self.tl_on { self.tl.callee.take() } else { None };
             let w = self.hint(pt, h);
             let w = if w == NONE && self.has_clo() { pt } else { w };
             let e = self.expr(w, ND);

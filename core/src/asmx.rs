@@ -5,7 +5,7 @@
 //! block.
 use super::*;
 use crate::{
-    asm::{assemble, Class},
+    asm::{assemble, Assembled, Class},
     target::Arch,
 };
 
@@ -552,7 +552,7 @@ impl Fx<'_> {
             l.iter().map(|l| l.0).collect()
         };
         // With those that come later the text is kept, but what else is wrong in it is said now.
-        let code = if later.is_empty() {
+        let made = if later.is_empty() {
             assemble(t, &text)
         } else {
             let known = |i: usize| {
@@ -564,9 +564,9 @@ impl Fx<'_> {
                     && rk(later[i]) != OBJ)
                     .then_some(1)
             };
-            crate::asm::late(t, &text, &known).map(|_| text.into_bytes())
+            crate::asm::late(t, &text, &known).map(|made| Assembled { code: text.into_bytes(), ..made })
         };
-        let code = code.unwrap_or_else(|m| {
+        let made = made.unwrap_or_else(|m| {
             fail(
                 tk,
                 if m.starts_with("unsupported") {
@@ -593,34 +593,7 @@ impl Fx<'_> {
                 lists[2].push(r | bank(o.class) << 8 | (ops.len() + i) as u32 * slot << 16);
             }
         }
-        let mut bytes: Vec<u8> = lists
-            .iter()
-            .map(|l| l.len() as u32)
-            .chain([if later.is_empty() { 0 } else { tk }])
-            .flat_map(|n| n.to_le_bytes())
-            .collect();
-        for w in lists.iter().flatten() {
-            bytes.extend(w.to_le_bytes());
-        }
-        bytes.extend(code);
-        let obj = g.obj(Obj {
-            unset: vec![],
-            bytes,
-            relocs: vec![],
-            align: 4,
-            cst: false,
-            own: NONE,
-            var: false,
-            val: false,
-        });
-        let Some(f) = self.asm_fn() else {
-            fail(tk, "unsupported: `asm!` with this core")
-        };
-        let base = self.args.len();
-        let t0 = self.pos();
-        self.args.extend([(block.p, t0), (mk(OBJ, obj), t0)]);
-        self.args.extend(later.iter().map(|r| (*r, t0)));
-        self.emit_call(f, t::UNIT, base, ND, SIMDC);
+        self.asm_call(tk, &lists, &later, made.align, &made.code, block);
         if has(NORETURN) && blocks.is_empty() {
             self.raw(op::TRAP, 0, 0, 0, 0);
             (self.dead, self.div) = (true, true);
@@ -702,6 +675,37 @@ impl Fx<'_> {
         } else {
             Self::unit()
         }
+    }
+    /// The call that stands for the assembly: `code` is the text if there are operands that come `later`.
+    fn asm_call(&mut self, tk: u32, lists: &[Vec<u32>; 3], later: &[Ref], align: u32, code: &[u8], block: Dst) {
+        let g = self.g;
+        let counts = lists.iter().map(|l| l.len() as u32);
+        let mut bytes = vec![];
+        for w in counts
+            .chain([if later.is_empty() { 0 } else { tk }, align])
+            .chain(lists.iter().flatten().copied())
+        {
+            bytes.extend(w.to_le_bytes());
+        }
+        bytes.extend(code);
+        let obj = g.obj(Obj {
+            unset: vec![],
+            bytes,
+            relocs: vec![],
+            align: 4,
+            cst: false,
+            own: NONE,
+            var: false,
+            val: false,
+        });
+        let Some(f) = self.asm_fn() else {
+            fail(tk, "unsupported: `asm!` with this core")
+        };
+        let base = self.args.len();
+        let t0 = self.pos();
+        self.args.extend([(block.p, t0), (mk(OBJ, obj), t0)]);
+        self.args.extend(later.iter().map(|r| (*r, t0)));
+        self.emit_call(f, t::UNIT, base, ND, SIMDC);
     }
     /// What the text jumps to for its blocks: there register `r` gets the number of the block.
     fn asm_ways(&self, mut text: String, r: u32, n: usize) -> String {

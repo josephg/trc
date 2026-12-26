@@ -1778,7 +1778,7 @@ impl Emit for Cg<X64> {
     fn simd(&mut self, g: &G, b: &Ir, i: usize) -> bool {
         self.simd1(g, b, i)
     }
-    fn blob(&mut self, g: &G, b: &Ir, x: usize) {
+    fn blob(&mut self, g: &G, b: &Ir, x: usize) -> usize {
         self.blob1(g, b, x)
     }
     fn call_to(&mut self, g: &G, target: CodeRef) {

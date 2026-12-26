@@ -246,7 +246,9 @@ impl<'g> Fx<'g> {
     fn one_lifetime(&mut self, im: &TImpl, args: Ty, b: &Bound, q: u32) -> bool {
         let g = self.g;
         let named = |q: &u32| g.tok(*q) & 63 == k::LP && g.tok(*q - 1) & 63 == k::IDENT;
-        let Some(open) = (q..q + 200).take_while(|q| g.tok(*q) != k::COMMA).find(named) else {
+        // Where the bound ends at the latest.
+        let ends = |q: &u32| matches!(g.tok(*q) & 63, k::COMMA | k::GT | k::LC | k::SEMI | k::EOF);
+        let Some(open) = (q..).take_while(|q| !ends(q)).find(named) else {
             return false;
         };
         // `Fn(&'a A)` is about `'a`.
