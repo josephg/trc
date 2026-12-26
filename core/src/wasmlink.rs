@@ -103,7 +103,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     }
     for (i, &f) in gone.iter().enumerate() { fidx[f] = base + (OWN.len() + sigs.len() + i) as u32; }
     sigs.extend(gone.iter().map(|&f| imported(g, f as u32)));
-    for &f in g.lates.lock().unwrap().iter().chain(&fars) { fidx[f as usize] = first[ipos[fnpos[f as usize].1 as usize] as usize]; }
+    for &f in g.lates.lock().unwrap().iter().chain(&fars).filter(|f| fnpos[**f as usize].1 != crate::uncalled::UNMADE) { fidx[f as usize] = first[ipos[fnpos[f as usize].1 as usize] as usize]; }
     for &f in &ext { let n = g.link_name(&g.fns[f]); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
     if *g.direct == u32::MAX { for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.intr == 0 && x.import & crate::attr::OWN != 0 {
         let y = x.import & !crate::attr::OWN;
@@ -123,7 +123,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     for s in OWNSIG.iter().chain(&sigs) { leb(&mut sec_fn, ty(*s) as usize); }
     let mut oaddr = vec![0u32; g.objs.len()];
     // Threads made these objects, those for vtables in any order.
-    let mut l: Vec<_> = fnobjs.iter().filter(|x| x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX).collect();
+    let mut l: Vec<_> = fnobjs.iter().filter(|x| if x.1 & RINST == 0 { fnpos[x.1 as usize] != (LATE, crate::uncalled::UNMADE) } else { ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX }).collect();
     l.sort_by_key(|x| func(x.1));
     for x in l { oaddr[x.0 as usize] = enter(x.1); }
     let mut ity: Vec<Vec<u32>> = cgs.iter().map(|c| vec![NONE; c.isigs.len()]).collect();

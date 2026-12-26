@@ -167,7 +167,8 @@ impl Inl {
             if matches!(x.import, 5..=9) { return None; }
             // These look at who calls them, or are something else than what is written there.
             if x.intr == intr::CALLER || g.of_linker(x.intr) { return None; }
-            if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 && !self.known(f) || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1 /* `cold_path` has nothing in it */ || self.volatile.contains(&x.name) { return None; }
+            // `cold_path` is never inlined, too, but has nothing in it.
+            if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 && !self.known(f) || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1 || self.volatile.contains(&x.name) { return None; }
             if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit.max(HINTED) as u32 { return None; }
             let p = g.gbodies.raw_get(f);
             if (p as usize) < 3 { if let Some(k) = g.old_ir(crate::pre::FNIR, f) { g.gbodies.set(f as usize, k); return Some(unsafe { &*k }); } if f >= g.base.fns && f < *g.dfn0 { return None; } let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g)); crate::dep_body(g, f, fx) } else { p }
@@ -2883,5 +2884,7 @@ fn holds(o: u8, p: i64, q: i64) -> bool { match o { op::CHKIDX => (p as u64) < q
 /// Does nothing that comes after `o` follow it?
 fn ends(o: u8) -> bool { matches!(o, op::JMP | op::RET | op::RETG | op::TRAP) }
 /// The type of operand `r`, for wasm: `NONE` is an address.
-fn arg_ty(ins: &[Inst], local: impl Fn(usize) -> Ty, r: Ref) -> Ty { match rk(r) { TMP if matches!(ins[ri(r)].op, op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::UN | op::ROR | op::BITS | op::LOAD | op::ACONST | op::CALL | op::CALLG | op::ALOAD..=op::AMIN | op::ACAS | op::UMULH) => ins[ri(r)].ty, LOC => local(ri(r)), _ => NONE } }
+/// Is `ty` of such an instruction the type of what it makes?
+fn typed(op: u8) -> bool { matches!(op, op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::UN | op::ROR | op::BITS | op::LOAD | op::ACONST | op::CALL | op::CALLG | op::ALOAD..=op::AMIN | op::ACAS | op::UMULH) }
+fn arg_ty(ins: &[Inst], local: impl Fn(usize) -> Ty, r: Ref) -> Ty { match rk(r) { TMP if typed(ins[ri(r)].op) => ins[ri(r)].ty, LOC => local(ri(r)), _ => NONE } }
 fn nan(v: i64, k: u8) -> bool { if k == KF32 { f32::from_bits(v as u32).is_nan() } else { f64::from_bits(v as u64).is_nan() } }

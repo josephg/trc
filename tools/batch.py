@@ -34,6 +34,8 @@ import subprocess
 import sys
 import time
 
+import triage
+
 HOST = os.environ.get("DERUST_HOST", "leaf")
 REMOTE_ROOT = "src/derust"
 SOURCE_DIRS = ["core", "tests", "tools", "docs", "bench"]
@@ -376,7 +378,7 @@ def run_ui_tests(batch, *options):
 def ui_result(batch):
     with open(batch.file(UI), errors="replace") as f:
         found = re.search(r"relevant (\d+), pass (\d+) = ([\d.]+%)", f.read())
-    return found and f"{found[2]} of {found[1]} ({found[3]})"
+    return found and triage.share_for_us(int(found[2]), int(found[1]))
 
 
 def worse_than_baseline(batch):

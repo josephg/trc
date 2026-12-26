@@ -122,7 +122,7 @@ def pre(): r = PRE; return [r := r.replace(x, f'z(true, {x[-2]})') for x in OVER
 def text(seeds): return pre() + ''.join(f'mod p{k} {{ use super::*;\npub {Gen(x).text().replace("#[inline(never)] ", "", 1)}}}\n' for k, x in enumerate(seeds)) + \
     'fn main() { let (k, i) = unsafe { (getchar() - 65, getchar() - 48) }; let l: [F; %d] = [%s]; run(l[k as usize], i); }\n' % (len(seeds), ', '.join(f'p{k}::f' for k in range(len(seeds))))
 def go(cmd, inp):
-    try: p = subprocess.run(['bash', '-c', 'ulimit -t 5 -c 0; exec "$@"', 'sh', *cmd], input=inp, capture_output=True, timeout=60)
+    try: p = subprocess.run(['bash', '-c', 'ulimit -t 5; exec "$@"', 'sh', *cmd], input=inp, capture_output=True, timeout=60)
     except subprocess.TimeoutExpired: return 'timeout'
     end = 'ok' if p.returncode == 0 else 'fault' if p.returncode in (-11, -10, 138, 139) or b'out of bounds memory' in p.stderr else 'timeout' if p.returncode in (-9, -24, 137, 152) else 'panic'
     return p.stdout.decode('latin1') + ' ' + end

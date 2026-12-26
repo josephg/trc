@@ -242,6 +242,8 @@ impl G {
     }
     /// Of a bound with `for<..>` that begins at `q`: where trait `tr` is named, if it has arguments, and all lifetimes that are bound.
     fn for_names(&self, mut q: u32, tr: u32) -> Option<(u32, Vec<u32>)> {
+        // Not a trait but an associated type: `-> U` of `for<'a> Fn(&'a T) -> U`.
+        if tr & BIND != 0 { return None; }
         let name = tok(k::IDENT, self.traits[tr as usize].name);
         let mut names = vec![];
         for _ in 0..1000 {

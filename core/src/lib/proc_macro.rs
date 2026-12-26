@@ -425,8 +425,11 @@ macro_rules! numbers { ($($t:ident $a:ident $b:ident)*) => { $(
 )* } }
 impl Literal {
     fn make(t: &str) -> Literal { Literal { t: number(t), s: Span(0) } }
-    numbers! { u8 u8_suffixed u8_unsuffixed u16 u16_suffixed u16_unsuffixed u32 u32_suffixed u32_unsuffixed u64 u64_suffixed u64_unsuffixed u128 u128_suffixed u128_unsuffixed usize usize_suffixed usize_unsuffixed
-        i8 i8_suffixed i8_unsuffixed i16 i16_suffixed i16_unsuffixed i32 i32_suffixed i32_unsuffixed i64 i64_suffixed i64_unsuffixed i128 i128_suffixed i128_unsuffixed isize isize_suffixed isize_unsuffixed }
+    numbers! { u8 u8_suffixed u8_unsuffixed u16 u16_suffixed u16_unsuffixed
+    u32 u32_suffixed u32_unsuffixed u64 u64_suffixed u64_unsuffixed u128 u128_suffixed u128_unsuffixed
+    usize usize_suffixed usize_unsuffixed
+        i8 i8_suffixed i8_unsuffixed i16 i16_suffixed i16_unsuffixed i32 i32_suffixed i32_unsuffixed
+        i64 i64_suffixed i64_unsuffixed i128 i128_suffixed i128_unsuffixed isize isize_suffixed isize_unsuffixed }
     fn float(finite: bool, t: String, suffix: &str) -> Literal { if !finite { panic!("Invalid float literal {t}"); } Self::make(&if suffix.is_empty() && !t.contains('.') { t + ".0" } else { t + suffix }) }
     pub fn f32_unsuffixed(n: f32) -> Literal { Self::float(n.is_finite(), n.to_string(), "") }
     pub fn f32_suffixed(n: f32) -> Literal { Self::float(n.is_finite(), n.to_string(), "f32") }

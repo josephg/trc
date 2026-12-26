@@ -3,8 +3,11 @@ use crate::asm::num;
 
 const SIZES: [(char, &str); 4] = [('b', "byte"), ('w', "word"), ('l', "dword"), ('q', "qword")];
 /// Those that may have the size of their operands as a letter behind them. After `j`, `cmov` and `set` there are conditions, of which some look like that.
-const SIZED: &str = " mov movabs add sub and or xor cmp test adc sbb lea inc dec neg not mul imul div idiv shl shr sar sal rol ror rcl rcr shld shrd push pop call jmp ret xchg xadd cmpxchg bt bts btr btc bsf bsr popcnt lzcnt tzcnt bswap movnti \
- cvtsi2sd cvtsi2ss vcvtsi2sd vcvtsi2ss adcx adox crc32 rdrand rdseed andn shlx shrx sarx rorx bzhi bextr blsr blsi blsmsk pdep pext mulx in out ";
+const SIZED: &str = " mov movabs add sub and or xor cmp test adc sbb lea inc dec neg not mul imul div \
+    idiv shl shr sar sal rol ror rcl rcr shld shrd push pop call jmp ret xchg xadd cmpxchg bt bts btr btc \
+    bsf bsr popcnt lzcnt tzcnt bswap movnti \
+ cvtsi2sd cvtsi2ss vcvtsi2sd vcvtsi2ss adcx adox crc32 rdrand rdseed andn shlx shrx sarx rorx bzhi bextr \
+ blsr blsi blsmsk pdep pext mulx in out ";
 /// Without operands these have other names.
 const NAMES: [(&str, &str); 24] = [("cltq", "cdqe"), ("cqto", "cqo"), ("cltd", "cdq"), ("cwtl", "cwde"), ("cwtd", "cwd"), ("cbtw", "cbw"), ("movsl", "movsd"), ("stosl", "stosd"), ("lodsl", "lodsd"), ("scasl", "scasd"), ("cmpsl", "cmpsd"),
     ("insl", "insd"), ("outsl", "outsd"), ("retq", "ret"), ("leaveq", "leave"), ("lretq", "retfq"), ("pushfq", "pushfq"), ("popfq", "popfq"), ("iretq", "iretq"), ("sysretq", "sysretq"), ("ret", "ret"), ("movsq", "movsq"), ("movsb", "movsb"), ("movsw", "movsw")];

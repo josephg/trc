@@ -90,7 +90,7 @@ class Gen:
         return HEAD + '\n'.join(fns) + '\nfn main() {\n' + ''.join(f'    println!("{{:x}}", f{i}());\n' for i in range(len(fns))) + bad + '}\n'
 D = a.tmp or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
 def run(*c):
-    try: p = subprocess.run(['sh', '-c', 'ulimit -t 20; ulimit -c 0; exec "$@"', 'sh', *c], capture_output=True, text=True, timeout=90); return p.returncode, p.stdout, p.stderr
+    try: p = subprocess.run(['sh', '-c', 'ulimit -t 20; exec "$@"', 'sh', *c], capture_output=True, text=True, timeout=90); return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired: return None, '', ''
 def said(e): m = re.search(r'panicked at [^\n]*?(:\d+:\d+):\n([^\n]*)', e); return m and (m[1], re.sub(r'0x\w+$', 'ADDRESS', m[2]))
 def checked(opt): return 'debug_assertions' in run(*a.cc.split(), *opt, '--print', 'cfg')[1].split()

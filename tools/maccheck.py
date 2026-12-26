@@ -23,6 +23,7 @@ SEED = str(int(time.time()) // 3600)
 def steps(compiler):
     return [
         ("trees of real crates", ["python3", "tools/realcrates.py", compiler, "--trees", "-j", "4"], False),
+        ("tests of real crates", ["python3", "tools/cratetests.py", compiler, "--quick", "-j", "4"], False),
         ("latefuzz -g", ["python3", "tools/latefuzz.py", compiler, "-j", "4", "-n", "100", "-s", SEED, "-g"], True),
         ("simdfuzz", ["python3", "tools/simdfuzz.py", "--cc", compiler, "-n", "1500", "-s", "1"], True),
         ("placefuzz", ["python3", "tools/placefuzz.py", "--cc", compiler, "-j", "4", "-n", "40", "-s", SEED], True),

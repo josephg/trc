@@ -12,6 +12,14 @@ mod cfg;
 mod checkcfg;
 mod cg;
 mod collect;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod crash;
+/// Elsewhere a crash explains nothing.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod crash {
+    pub fn explain(_: &[String]) {}
+    pub fn look_up(_: &str) {}
+}
 mod crowd;
 mod ctypes;
 mod cycles;
@@ -53,6 +61,7 @@ mod pm;
 mod pre;
 mod realstd;
 mod reflect;
+#[rustfmt::skip] // generated
 mod routines;
 mod sha;
 mod simdcheck;
@@ -63,9 +72,11 @@ mod stores;
 mod symbols;
 mod target;
 mod transmute;
+#[rustfmt::skip] // generated
 mod unicode;
 mod unwind;
 mod used;
+mod uncalled;
 mod util;
 mod v128;
 mod verify;
@@ -90,10 +101,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     util::no_page();
     util::strict();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: &'static [String] = std::env::args().skip(1).collect::<Vec<_>>().leak();
+    crash::explain(args);
     #[cfg(target_os = "linux")]
     if args.len() > 16 { util::many_files(); }
-    let o = opts::parse(&args);
+    let o = opts::parse(args);
     // Never unwind, drop or free anything on the way out.
     let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || -> i32 { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } util::end(c) }).unwrap().join().unwrap_or(101);
     std::process::exit(code);
@@ -211,23 +223,20 @@ fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
     let named = |l: &str| l.trim_start().strip_prefix("extern crate ").is_some_and(|r| { let n = r.split(|c: char| !c.is_alphanumeric() && c != '_').next(); if users.is_empty() { n == Some(name) } else { n.is_some_and(|n| users.contains(&n)) } });
     match text.lines().position(named) { Some(i) => format!("{what}\n --> {}:{}:1", o.input, i + 1), None => what }
 }
-/// On which image to put those of `all` that are not in it, in their order, which may change: on the one with the most crates, or on one that has only crates of
-/// others, if less text is left then. So those of the user, and what needs them, come to lie on top, and an edit does not make all others be put together again.
-fn bottom(l: &[Arc<Image>], all: &mut [(&Image, &Image)]) -> Arc<Image> {
-    let most = l.iter().max_by_key(|m| m.count()).unwrap();
+/// The image that has only crates of others and the most of them, and which of `all` are not to go below: those of the user, and what needs them. None if that leaves more text to compile
+/// after an edit than `most`, the image with the most crates.
+fn lower<'a>(l: &'a [Arc<Image>], most: &Image, all: &[(&Image, &Image)]) -> Option<(&'a Arc<Image>, std::collections::HashSet<u64>)> {
     let mut late = std::collections::HashSet::new();
-    for (m, _) in all.iter() { let c = m.krate(); if !c.outer || c.externs.iter().any(|e| late.contains(&e.1)) { late.insert(c.id); } }
+    for (m, _) in all { let c = m.krate(); if !c.outer || c.externs.iter().any(|e| late.contains(&e.1)) { late.insert(c.id); } }
     let is_late = |m: &Image| late.contains(&m.krate().id);
     let text = |f: &dyn Fn(&Image) -> bool| all.iter().filter(|x| f(x.0)).map(|x| x.0.size()).sum::<u64>();
-    let inside: std::collections::HashSet<u64> = most.down().map(|m| m.krate().id).collect();
+    let inside: std::collections::HashSet<u64> = most.row().iter().map(|m| m.krate().id).collect();
+    if text(&is_late) >= text(&|m| !inside.contains(&m.krate().id)) { return None; }
     // What is below the lowest late one in each row.
-    let early = l.iter().filter_map(|m| m.down().fold(None, |x, m| if is_late(m) { None } else { x.or(Some(m)) })).max_by_key(|m| m.count());
-    match early {
-        Some(m) if text(&is_late) < text(&|m| !inside.contains(&m.krate().id)) => { all.sort_by_key(|x| is_late(x.0)); m.clone() }
-        _ => most.clone(),
-    }
+    let early = l.iter().filter_map(|m| m.down().fold(None, |x, m| if is_late(m) { None } else { x.or(Some(m)) })).max_by_key(|m| m.count())?;
+    Some((early, late))
 }
-/// The image that has all crates that this one may use, and their names and ids. If there is none yet, it is made: on the one that `bottom` chooses, the others are
+/// The image that has all crates that this one may use, and their names and ids. If there is none yet, it is made: on the one with the most crates or that of `lower`, the others are
 /// compiled again, up to their signatures, from the text in the other images. It stays next to the libraries for the next time: those of the user, as what lies beside
 /// the library of Rust is there for all projects, and one would replace what the libraries of another stand on.
 /// Crates of macros are in none, they come as they are.
@@ -254,10 +263,27 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
         }
     } }
     if let Some(m) = l.iter().find(|m| m.count() == all.len()) { return Ok((Some(m.clone()), externs, procs)); }
-    let mut cur = bottom(&l, &mut all);
-    let dir = std::iter::once(&cur).chain(l.iter()).filter(|m| m.krate().metadata != "std").max_by_key(|m| m.count()).unwrap_or(&cur);
-    let dir = std::path::Path::new(&dir.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
+    // Where the images on `on` lie, and the lines that name them.
+    let folder = |on: &Arc<Image>| { let m = std::iter::once(on).chain(l.iter()).filter(|m| m.krate().metadata != "std").max_by_key(|m| m.count()).unwrap_or(on); std::path::Path::new(&m.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned()) };
     let line = |c: &Crate| format!("{} {}{}\n", c.name, c.metadata, c.procs.iter().map(|x| format!(" {}", x.1)).collect::<String>());
+    let file = |names: &[String]| format!("derust-set-{:016x}.img", image::hash(names.concat().as_bytes()));
+    let fits = |p: &std::path::Path, c: &Crate, on: &Image| image::open(&p.to_string_lossy(), o.target).ok().filter(|x| x.krate().id == c.id && x.is_on(on));
+    let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();
+    // The first time as little as can be is compiled again. If what was made then no longer fits, something below was edited, and will be again: from then on the crates of the user, and what
+    // needs them, lie on top, so that an edit does not make all others be put together again. Programs are the same either way.
+    if let Some((early, late)) = lower(&l, &cur, &all) {
+        let row = cur.row();
+        let mut names: Vec<String> = row.iter().map(|m| line(m.krate())).collect();
+        let dir = folder(&cur);
+        // The first one stands on what may have been edited, and those of the user may have been themselves.
+        let edited = all.iter().map(|x| x.0.krate()).filter(|c| row.iter().all(|m| m.krate().id != c.id)).enumerate().any(|(i, c)| {
+            names.push(line(c));
+            let old = |p: &std::path::Path| if i == 0 { fits(p, c, &cur).is_none() } else { image::open(&p.to_string_lossy(), o.target).map_or(true, |x| x.krate().id != c.id) };
+            (i == 0 || late.contains(&c.id)) && places(&dir, &file(&names)).into_iter().any(|p| p.exists() && old(&p))
+        });
+        if edited { cur = early.clone(); all.sort_by_key(|x| late.contains(&x.0.krate().id)); }
+    }
+    let dir = folder(&cur);
     let mut names: Vec<String> = cur.row().iter().map(|m| line(m.krate())).collect();
     let mut ids: std::collections::HashSet<u64> = cur.row().iter().map(|m| m.krate().id).collect();
     for (m, _) in &all {
@@ -265,8 +291,8 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
         if !ids.insert(c.id) { continue; }
         names.push(line(c));
         // An older one, of crates with these names, is replaced.
-        let name = format!("derust-set-{:016x}.img", image::hash(names.concat().as_bytes()));
-        let good = |p: &std::path::Path| image::open(&p.to_string_lossy(), o.target).ok().filter(|x| x.krate().id == c.id && x.is_on(&cur));
+        let name = file(&names);
+        let good = |p: &std::path::Path| fits(p, c, &cur);
         let mut found = None;
         for p in places(&dir, &name) {
             found = good(&p);
@@ -462,7 +488,8 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
         let mut fx: Option<fx::Fx> = None;
         let mut inl: Option<inline::Inl> = None;
         let lib = g.libopt && g.opt.has(opt::LIB);
-        show(true);
+        // Only here: this thread may read bodies again, in another go.
+        let old = show(true);
         loop {
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
             if g.halt.load(Relaxed) || left.load(Relaxed) { break; }
@@ -545,6 +572,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
             if !errs.lock().unwrap().is_empty() { break; }
             std::thread::yield_now();
         }
+        show(old);
         pre::loud();
         done.lock().unwrap().push((w, c));
     });
@@ -1249,6 +1277,9 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let cgs: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let (next1, ready) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let seen = seen(g); g.seen.store(seen, Relaxed);
+    let idle = if check || o.routines { vec![] } else { uncalled::find(g, nf as u32) };
+    let idle = |f: u32| idle.get((f - g.base.fns) as usize).is_some_and(|x| *x);
+    subt("fns that nobody calls");
     // Threads that have nothing to do while a single batch is compiled.
     let spare = if batches.len() != 1 { 0 } else if more { 8 } else { threads };
     par(threads.min(batches.len()), |w| {
@@ -1281,12 +1312,13 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
                 if g.short != 0 && g.fns[f as usize].np != 0 && g.fns[f as usize].opaques == 0 || g.is_short(f) { continue; }
                 if g.fns[f as usize].opaques != 0 {
-                    match own_body(g, f, &mut fx) { Ok(()) => if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, g.instance(f, g.intern_tuple(&[]), 0))); }, Err(mut e) => { g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                    match own_body(g, f, &mut fx) { Ok(()) => if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, if idle(f) { uncalled::UNMADE } else { g.instance(f, g.intern_tuple(&[]), 0) })); }, Err(mut e) => { g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     continue;
                 }
-                if g.fns[f as usize].np != 0 {
-                    // Generic: check once, keep the IR; instances are generated later.
-                    match guard(|| { fx.func(f as usize); fx.publish(); }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                if g.fns[f as usize].np != 0 || idle(f) {
+                    // Generic: check once, keep the IR; instances are generated later. So too one that nobody calls.
+                    if g.fns[f as usize].np == 0 { fnpos.set(f as usize, (link::LATE, uncalled::UNMADE)); }
+                    match guard(|| { fx.func(f as usize); fx.publish(); if g.fns[f as usize].np == 0 { mention::values(g, &fx.b.ir()); } }) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = fx.lost(f); } g.blame(&mut e); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     continue;
                 }
                 let r = guard(|| { fx.func(f as usize);
@@ -1370,6 +1402,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         let o = match guard(|| link::order(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), &mut miss)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
         subt("order");
         if miss.is_empty() { break o; }
+        subt("made late");
         // Only code and objects of an image have named these instances, whose own code does not do.
         miss.sort_unstable();
         for i in miss { if i < g.base.insts { g.again(i, 0); } }

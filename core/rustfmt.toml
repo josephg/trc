@@ -1,0 +1,6 @@
+max_width = 120
+# How long these may be in one line. The defaults, of 21 to 72, put each argument of many short calls on a line of its own.
+array_width = 110
+chain_width = 80
+fn_call_width = 110
+struct_lit_width = 80

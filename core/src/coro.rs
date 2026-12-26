@@ -346,6 +346,8 @@ impl Fx<'_> {
     pub(super) fn states(&mut self, lent: &[u32], clo: Ty, caps: &[Ty]) -> (Vec<Ty>, Vec<Ty>, Vec<u32>) {
         let n = caps.len() as u32;
         let mut b = std::mem::take(&mut self.b);
+        // Of `let x;` the type may be known by now.
+        for l in &mut b.locals { if l.ty != NONE && l.ty & LOCAL != 0 { l.ty = self.sh(l.ty); } }
         let head = self.coro.env;
         let len = b.insts.len();
         let nl = b.locals.len();

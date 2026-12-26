@@ -4,7 +4,7 @@
 #   ~/src/derust/busy CMD..    runs CMD together with two others at most: builds, tests, fuzzers. Not for hours at once: a timing has to wait until it is done, so go in portions of some minutes. At most 40 % of the memory.
 # Do not call one from within the other. First come, first served, both kinds in one line (target/queue there).
 # target/tmp and target/upstream/tmp on simbox are links to /tmp/derust, in memory (16 GB for all): the disk is no part of any timing. On leaf they are folders on the disk, which no restart empties. Clean up after yourself; tools/tidy.py shows what is left. On simbox ~/.cache/wasmtime is a link to /tmp/derust-wasmtime: the home is on a USB stick, and wasm tests waited for it until their time was up.
-# One machine for tests and fuzzers, which may be loaded beyond its cores, the other for timings and profiles alone (tools/leaf.sh, tools/creep.sh). DERUST_HOST=NAME: that one for either.
-case $0 in *leaf.sh | *creep.sh) case $0 in *upstream_leaf.sh) host=leaf;; *) host=simbox;; esac;; *) host=leaf;; esac; host=${DERUST_HOST:-$host}
+# One machine for tests and fuzzers, which may be loaded beyond its cores, the other for timings and profiles alone (tools/leaf.sh, tools/creep.py). DERUST_HOST=NAME: that one for either.
+case $0 in *leaf.sh) case $0 in *upstream_leaf.sh) host=leaf;; *) host=simbox;; esac;; *) host=leaf;; esac; host=${DERUST_HOST:-$host}
 put_locks() { ssh "$host" 'mkdir -p ~/src/derust/target/queue /tmp/derust /tmp/derust-wasmtime && cd ~/src/derust && { t=$(mktemp turn.XXXXXX); cat > $t; chmod 755 $t
 for k in quiet busy; do grep -qs DERUST_CACHE $k && grep -qs TURN_WEIGHT $k || { cp -p $t $k.$$ && mv $k.$$ $k; }; done; rm -f $t; }' < "$(git rev-parse --show-toplevel)/tools/turn.sh"; }

@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 3825, 'tests': 1392, 'wasm': 1374, 'cuts': 726}
+COUNTS = {'rejects': 3970, 'tests': 1419, 'wasm': 1401, 'cuts': 727}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -104,7 +104,7 @@ class Tests:
 
     def directories_without_a_step(self):
         """Every directory of tests must be in a list, or be named here because a step of its own has it."""
-        own = {"bigtree", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream", "said_warnings", "polonius", "loans"}
+        own = {"bigtree", "creep", "crates", "crates_err", "procmac", "cargo", "harness", "unwind", "realstd", "upstream", "said_warnings", "polonius", "loans"}
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
         # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.
@@ -264,6 +264,10 @@ class Steps:
         self.add("asserts-rejects", f"tests/asserts.sh {some}", BUILT="1")
         for name, options in [("", ""), ("-O", " -O"), ("-wasm", f" --target {WASM}")]:
             self.add(f"asserts{name}", f"tests/asserts.sh {shlex.join(self.tests.here)}", BUILT="1", FLAGS=options)
+        # A table that is read with a wrong number mostly gives something harmless, and a crash only now and then. Real code finds more of these than our tests.
+        compiler, images = os.path.abspath("core/target/asserts/debug/derust"), f"{self.setup.folder}/std-asserts"
+        self.add("asserts-bigtree", f"python3 tools/bigtree.py {compiler} -j {self.jobs}", limit=False, DERUST_CACHE=images)
+        self.add("asserts-trees", f"python3 tools/realcrates.py {compiler} --trees -j {self.jobs}", limit=False, DERUST_CACHE=images)
 
     def code_of_images(self):
         """The same bytes with the code of the library that is in its image and without."""
@@ -297,7 +301,10 @@ class Steps:
         self.add("trees", f"python3 tools/realcrates.py {self.compiler} --trees -j {self.jobs}", limit=False)
         # Their own tests, of a few crates.
         # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
-        self.add("cratetests", f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}", limit=False)
+        # Foreign code only runs shut in, for which Linux needs bwrap; simbox has none. tools/maccheck.py runs them too.
+        shut_in = sys.platform == "darwin" or shutil.which("bwrap")
+        run = f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}"
+        self.add("cratetests", run if shut_in else "echo SKIPPED: no bwrap here", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}", limit=False)
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")

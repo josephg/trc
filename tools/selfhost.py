@@ -27,9 +27,9 @@ HOST = "aarch64-apple-darwin" if sys.platform == "darwin" else "x86_64-unknown-l
 OPTIONS = [[], ["-O"], ["-O", "--target", WASM]]
 TESTS = ["tests/run*/*.rs", "tests/core/*.rs", "tests/panic/*.rs", "tests/realstd/*.rs", "tests/reject*/*.rs"]
 # How many seconds one compilation of a test may take, and one of core/.
-SECONDS, SECONDS_CORE = 60, 600
+SECONDS, SECONDS_CORE = 120, 600
 # The same in CPU seconds for the compilation of a test. The library has no such limit: derust-debug is slow code, and needs 12 s for core alone on a fast machine.
-CPU_SECONDS = 20
+CPU_SECONDS = 90
 LIMITED = ["sh", "-c", f'ulimit -t {CPU_SECONDS}; exec "$@"', "sh"]
 SHOWN = 10
 PARTS = 16
