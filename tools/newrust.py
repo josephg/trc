@@ -359,7 +359,7 @@ def new_intrinsics():
     """The names in intrinsics.txt that are not in that of HEAD, and that no file of ours has."""
     names = lambda text: {name for line in text.splitlines() for name in line.split()[1:]}
     before = names(output("git", "-C", ROOT, "show", "HEAD:core/src/intrinsics.txt"))
-    ours = [ROOT / "core/src" / file for file in ("lib/intrins.rs", "lib/simd.rs", "glob.rs")]
+    ours = [ROOT / "core/src" / file for file in ("lib/intrins.rs", "lib/simd.rs", "builtin.rs")]
     known = set(re.findall(r"\w+", "".join(file.read_text() for file in ours)))
     return sorted(names((ROOT / "core/src/intrinsics.txt").read_text()) - before - known)
 
