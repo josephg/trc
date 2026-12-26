@@ -102,7 +102,8 @@ class Function:
                  lambda: f'if n & {1 << r.randrange(4)} != 0 {{ return {self.value(moved=True)}; }}', lambda: f'if n % 3 == {r.randrange(3)} {{ return {a}; }}']
         nested = [lambda: f'if n % {r.randrange(2, 5)} == 0 {{ {self.block(depth)} }} else {{ {self.block(depth)} }}',
                   lambda: f'for i in 0..{r.randrange(1, 4)} {{ n = n.wrapping_add(i); {self.block(depth)} }}',
-                  lambda: f'{a} = loop {{ {self.block(depth)} n = n.wrapping_mul(5) + 1; if n & 3 != 2 {{ break {self.value()}; }} }};',
+                  # What is in the loop may set `n` back each time, so the rounds are counted.
+                  lambda: f'{{ let mut rounds = 0; {a} = loop {{ {self.block(depth)} n = n.wrapping_mul(5).wrapping_add(1); rounds += 1; if n & 3 != 2 || rounds == 5 {{ break {self.value()}; }} }}; }}',
                   lambda: f'{{ let t = Tell(&{a}); if n & {r.choice([1, 2])} == 0 {{ return {self.copy(b)}; }} {b} = {self.t}::make(t.0.sum()); }}',
                   lambda: f'{{ let h = Hold(&mut {a}); *h.0 = {self.held(b)}; if n & 4 == 0 {{ return {self.copy(b)}; }} }}',
                   # The check is the same in each round, but what the first one wrote before it stays written.
@@ -154,7 +155,7 @@ def one(a, seed):
             return 'bad', made[2][:600]
         want = run([*start, f'{tmp}/r'], 10)
         if want[0] == TOO_LONG:
-            # Some loops never end, as what is in them sets their counter back. The others take milliseconds.
+            # Programs take milliseconds, so there is nothing to compare.
             return 'endless', ''
         for flags in (['-O'], ['-C', 'overflow-checks=off']):
             made = run([a.cc, '--edition', '2021', *flags, *target, src, '-o', f'{tmp}/o'])
