@@ -1832,7 +1832,15 @@ impl<'g> Fx<'g> {
         t
     }
     /// Fully resolved form: global if everything inside is known, otherwise as resolved as possible.
+    #[inline]
     pub(crate) fn norm(&self, t: Ty, dflt: bool) -> Ty {
+        if t & LOCAL == 0 {
+            t
+        } else {
+            self.norm_local(t, dflt)
+        }
+    }
+    fn norm_local(&self, t: Ty, dflt: bool) -> Ty {
         let t = self.sh(t);
         if t & LOCAL == 0 || t == NONE {
             return t;
@@ -1890,16 +1898,24 @@ impl<'g> Fx<'g> {
                 self.intern(Tk::Proj(i, e))
             }
             Lt::App(d, a, n) => {
-                let l = Few::new(a, n, |i| self.norm(self.ltl[i as usize], dflt));
-                if l.iter().any(|x| x & LOCAL != 0) {
-                    return t;
+                let mut l = Few::new();
+                for i in a..a + n {
+                    let x = self.norm(self.ltl[i as usize], dflt);
+                    if x & LOCAL != 0 {
+                        return t;
+                    }
+                    l.push(x);
                 }
                 self.intern_app(d, &l)
             }
             Lt::Tuple(a, n) => {
-                let l = Few::new(a, n, |i| self.norm(self.ltl[i as usize], dflt));
-                if l.iter().any(|x| x & LOCAL != 0) {
-                    return t;
+                let mut l = Few::new();
+                for i in a..a + n {
+                    let x = self.norm(self.ltl[i as usize], dflt);
+                    if x & LOCAL != 0 {
+                        return t;
+                    }
+                    l.push(x);
                 }
                 self.intern_tuple(&l)
             }
@@ -2601,7 +2617,8 @@ impl<'g> Fx<'g> {
         if n == 1 {
             return self.norm(self.ltl[gv as usize], false);
         }
-        let l = Few::new(gv, n, |i| self.norm(self.ltl[i as usize], false));
+        let mut l = Few::new();
+        l.fill(gv, n, |i| self.norm(self.ltl[i as usize], false));
         self.tuple(&l)
     }
     fn tuple(&mut self, l: &[Ty]) -> Ty {
@@ -3300,6 +3317,9 @@ impl<'g> Fx<'g> {
     }
     /// Those about associated types come after the ones that say what these are.
     pub fn assume_all(&mut self, l: &[Bound]) {
+        self.gather(None, l);
+    }
+    fn assume_anew(&mut self, l: &[Bound]) {
         let g = self.g;
         let plain = || l.iter().filter(|b| !g.hasj(b.args));
         if plain().any(|b| b.tr & BIND != 0 || l.len() > 1 && g.names_types(b.tr, 0)) {
@@ -5216,10 +5236,55 @@ impl<'g> Fx<'g> {
     fn assume_fn(&mut self, f: &Func) {
         let g = self.g;
         self.scope_item(f.tr);
-        if let Some(tr) = f.of_trait() {
+        self.gather(f.of_trait(), g.bounds.slice(f.b0 as usize, f.nb as usize));
+    }
+    /// Takes into scope the bound of trait `tr` in itself, and `l`. In a crate where all fns have `T: ComplexField` a
+    /// thousand bounds follow from that one, so what came of a long list is kept for the next place that says the same
+    /// with the same bounds in scope before.
+    fn gather(&mut self, tr: Option<u32>, l: &[Bound]) {
+        use std::sync::atomic::Ordering;
+        const LONG: usize = 64;
+        let g = self.g;
+        let steady = self.inbody && !self.spec && !self.said;
+        let key = |env: &[Bound], saids: &[u32]| {
+            let own = [tr.unwrap_or(NONE), l.len() as u32];
+            let bounds = l.iter().chain(env).flat_map(|b| [b.tr, b.args]);
+            own.into_iter().chain(bounds).chain(saids.iter().copied()).collect::<Vec<u32>>()
+        };
+        // Most lists are short, and a key takes time: without a long one so far only what begins a scope is kept, and
+        // that has its key made when it turns out to be long.
+        let mut before = None;
+        if steady && g.gathers.load(Ordering::Relaxed) {
+            let key = key(&self.env, &self.saids);
+            let known = g.gathered.read().unwrap().get(&key).cloned();
+            if let Some(known) = known {
+                self.env.clone_from(&known.0);
+                self.saids.clone_from(&known.1);
+                self.used = true;
+                return;
+            }
+            before = Some(key);
+        } else if steady && self.env.is_empty() {
+            before = Some(vec![]);
+        }
+        let open = (self.lt.len(), self.pending.len());
+        if let Some(tr) = tr {
             self.assume_self(tr);
         }
-        self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
+        self.assume_anew(l);
+        let Some(mut before) = before.filter(|_| self.env.len() > LONG) else {
+            return;
+        };
+        // Nothing may be left to find out, as that belongs to this fn.
+        if open != (self.lt.len(), self.pending.len()) || self.env.iter().any(|b| b.args & LOCAL != 0) {
+            return;
+        }
+        let all = std::sync::Arc::new((self.env.clone(), self.saids.clone()));
+        if before.is_empty() {
+            before = key(&[], &[]);
+        }
+        g.gathered.write().unwrap().insert(before, all);
+        g.gathers.store(true, Ordering::Relaxed);
     }
     /// Has fn `f` a bound that never holds, as `where &'a mut (): Clone`? Then nobody can call it, and its body is not
     /// read.
@@ -6841,18 +6906,24 @@ impl<'g> Fx<'g> {
         s
     }
     /// Instantiates a global type with the arguments at `ltl[gv..]`.
+    #[inline]
     fn inst(&mut self, t: Ty, gv: u32) -> Ty {
         if t == NONE || !self.g.hasv(t) {
-            return t;
+            t
+        } else {
+            self.inst_open(t, gv)
         }
-        let list = |s: &mut Self, a: u32, n: u32| -> (Few, bool) {
-            let l = Few::new(a, n, |i| {
+    }
+    fn inst_open(&mut self, t: Ty, gv: u32) -> Ty {
+        let mut l = Few::new();
+        // Puts the arguments there. Are all of them known?
+        let mut list = |s: &mut Self, a: u32, n: u32| {
+            l.fill(a, n, |i| {
                 let e = s.g.tylist[i as usize];
                 let e = s.inst(e, gv);
                 s.norm(e, false)
             });
-            let c = l.iter().all(|x| x & LOCAL == 0);
-            (l, c)
+            l.iter().all(|x| x & LOCAL == 0)
         };
         let r = match self.g.tys[(t & BASE) as usize] {
             Tk::Param(i) => {
@@ -6891,8 +6962,7 @@ impl<'g> Fx<'g> {
                 self.mkdyn(d, e, m)
             }
             Tk::Tuple(a, n) => {
-                let (l, c) = list(self, a, n);
-                if c {
+                if list(self, a, n) {
                     self.intern_tuple(&l)
                 } else {
                     let s = self.ltl.len() as u32;
@@ -6901,8 +6971,7 @@ impl<'g> Fx<'g> {
                 }
             }
             Tk::App(d, a, n) => {
-                let (l, c) = list(self, a, n);
-                if c {
+                if list(self, a, n) {
                     self.intern_app(d, &l)
                 } else {
                     let s = self.ltl.len() as u32;

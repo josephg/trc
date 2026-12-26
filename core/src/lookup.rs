@@ -442,9 +442,10 @@ impl G {
         from: u32,
     ) -> (Def, u32) {
         let mut open = self.modules[m as usize].open != 0;
-        let mut seen = Few::new(m, 1, |m| m);
+        let (mut seen, mut area) = (Few::new(), Few::new());
+        seen.push(m);
         // Per module in `seen`: where names that came through it so far are visible.
-        let mut area = Few::new(0, VIS as u32, |_| 0);
+        area.fill(0, VIS as u32, |_| 0);
         let mut i = 0;
         let (mut found, mut fvis) = (0, 0);
         // Breadth-first over the glob graph; every hop must be visible from the module that globs.

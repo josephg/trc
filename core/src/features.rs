@@ -226,10 +226,10 @@ impl G {
             self.features_of(self.fns[f as usize].sig, &mut l);
         }
         let has = |n: &str| l.iter().any(|x| x == n);
-        ["avx2", "avx", "sse4.2", "sse4.1", "ssse3"]
+        ["avx512bw", "avx512f", "avx2", "avx", "sse4.2", "sse4.1", "ssse3"]
             .iter()
             .position(|n| has(n))
-            .map_or(0, |i| 5 - i as u32)
+            .map_or(0, |i| 7 - i as u32)
             | (has("fma") as u32) << 3
     }
     #[cold]

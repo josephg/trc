@@ -1396,16 +1396,18 @@ pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
     let r = (|| {
         let f = std::fs::File::create(&tmp)?;
         // Whole pages of zeros, of which the tokens of a large crate have many, become holes.
-        let zero = |c: &[u8]| c.len() == ALIGN && c.iter().all(|x| *x == 0);
+        static ZEROS: [u8; ALIGN] = [0; ALIGN];
         let part = |i: usize| -> std::io::Result<Vec<(usize, usize)>> {
             let (mut at, mut holes) = (i * CHUNK, vec![]);
-            for l in b[at..b.len().min(at + CHUNK)]
+            // Each page is compared once, as a whole: byte by byte this took more than a third of the instructions for
+            // a small crate.
+            let pages: Vec<(usize, bool)> = b[at..b.len().min(at + CHUNK)]
                 .chunks(ALIGN)
-                .collect::<Vec<_>>()
-                .chunk_by(|x, y| zero(x) == zero(y))
-            {
-                let n = l.iter().map(|c| c.len()).sum::<usize>();
-                if !zero(l[0]) {
+                .map(|c| (c.len(), *c == ZEROS))
+                .collect();
+            for l in pages.chunk_by(|x, y| x.1 == y.1) {
+                let n = l.iter().map(|page| page.0).sum::<usize>();
+                if !l[0].1 {
                     std::os::unix::fs::FileExt::write_all_at(&f, &b[at..at + n], at as u64)?;
                 } else {
                     holes.push((at, n));

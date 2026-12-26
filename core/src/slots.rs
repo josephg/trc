@@ -117,12 +117,54 @@ impl<'a> Life<'a> {
     }
 }
 /// A type taken apart: how many slots it has before those of its parts; `open`: it is not known how many it has.
-pub struct Open {
+pub struct Open<'g> {
     pub n: u32,
-    pub parts: Vec<Ty>,
+    pub parts: Parts<'g>,
     pub open: bool,
 }
-type Opens<'a> = &'a dyn Fn(Ty) -> Open;
+type Opens<'a, 'g> = &'a dyn Fn(Ty) -> Open<'g>;
+/// The types that one is made of. The borrow checker asks for them all the time, so there is an allocation only where
+/// they stand nowhere yet.
+pub enum Parts<'g> {
+    One([Ty; 1]),
+    Listed(&'g [Ty]),
+    Made(Vec<Ty>),
+}
+impl Parts<'_> {
+    const NONE: Self = Parts::Listed(&[]);
+}
+impl std::ops::Deref for Parts<'_> {
+    type Target = [Ty];
+    #[inline]
+    fn deref(&self) -> &[Ty] {
+        match self {
+            Parts::One(t) => t,
+            Parts::Listed(l) => l,
+            Parts::Made(l) => l,
+        }
+    }
+}
+impl<'g> IntoIterator for Parts<'g> {
+    type Item = Ty;
+    type IntoIter = PartsIter<'g>;
+    #[inline]
+    fn into_iter(self) -> PartsIter<'g> {
+        PartsIter { parts: self, at: 0 }
+    }
+}
+pub struct PartsIter<'g> {
+    parts: Parts<'g>,
+    at: usize,
+}
+impl Iterator for PartsIter<'_> {
+    type Item = Ty;
+    #[inline]
+    fn next(&mut self) -> Option<Ty> {
+        let t = self.parts.get(self.at).copied();
+        self.at += 1;
+        t
+    }
+}
 fn count(t: Ty, of: Opens) -> u32 {
     let o = of(t);
     o.n + o.parts.iter().map(|t| count(*t, of)).sum::<u32>()
@@ -140,7 +182,7 @@ fn moved(old: Ty, new: Ty, of: Opens, at: &mut (u32, u32), out: &mut Vec<(u32, u
         out.push((at.0 + i, at.1 + i));
     }
     (at.0, at.1) = (at.0 + a.n, at.1 + a.n);
-    for (x, y) in a.parts.iter().zip(&b.parts) {
+    for (x, y) in a.parts.iter().zip(b.parts.iter()) {
         moved(*x, *y, of, at, out);
     }
 }
@@ -220,29 +262,40 @@ impl G {
             self.bound_slots_in(t, at, types, out);
         }
     }
-    pub fn opened(&self, t: Ty) -> Open {
-        let open = |open| Open { n: 0, parts: vec![], open };
+    pub fn opened(&self, t: Ty) -> Open<'_> {
+        let open = |open| Open { n: 0, parts: Parts::NONE, open };
         if t == NONE || t & BASE >= LOCAL {
             return open(true);
         }
         if mods(t) != 0 {
             let (k, i) = self.deref(t);
-            return Open { n: (k <= MUTREF) as u32, parts: vec![i], open: false };
+            return Open { n: (k <= MUTREF) as u32, parts: Parts::One([i]), open: false };
         }
-        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).to_vec();
+        let list = |a: u32, n: u32| Parts::Listed(self.tylist.slice(a as usize, n as usize));
         match self.tys[t as usize] {
-            Tk::Struct(a) | Tk::Enum(a) => Open { n: self.adt_lifes(a), parts: vec![], open: false },
+            Tk::Struct(a) | Tk::Enum(a) => Open { n: self.adt_lifes(a), parts: Parts::NONE, open: false },
             Tk::App(a, s, n) => Open { n: self.adt_lifes(a), parts: list(s, n), open: false },
             Tk::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => Open { n: 0, parts: vec![e], open: false },
-            Tk::Dyn(d, e, _) => Open { n: 1 + self.object_lifes(d), parts: vec![e], open: false },
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => {
+                Open { n: 0, parts: Parts::One([e]), open: false }
+            }
+            Tk::Dyn(d, e, _) => Open { n: 1 + self.object_lifes(d), parts: Parts::One([e]), open: false },
             // `impl Trait`: one for all that it captures, and those in its associated types, or one if there are none.
             Tk::Proj(it, a) if self.is_hidden(it) => {
-                Open { n: self.hidden_slots(it), parts: self.hidden_args(it, a), open: false }
+                let parts = match a {
+                    t::UNIT if self.opaque(it) => Parts::NONE,
+                    _ if self.opaque(it) => Parts::Listed(self.tuple_of(a)),
+                    _ => Parts::Made(self.hidden_args(it, a)),
+                };
+                Open { n: self.hidden_slots(it), parts, open: false }
             }
             // `T::Item<'a>` holds what its own lifetimes say, whatever it is. That of an `impl Trait` may hold what
             // this captures.
-            Tk::Proj(it, a) => Open { n: self.own_life_count(it) + self.captured_in(it, a), parts: vec![], open: true },
+            Tk::Proj(it, a) => Open {
+                n: self.own_life_count(it) + self.captured_in(it, a),
+                parts: Parts::NONE,
+                open: true,
+            },
             Tk::Param(_) => open(true),
             _ => open(false),
         }
@@ -451,27 +504,31 @@ impl G {
     }
 }
 
-impl Fx<'_> {
+impl<'g> Fx<'g> {
     /// `G::life_slots`, also of what is not known yet.
     pub(super) fn life_slots(&self, t: Ty) -> u32 {
+        let t = self.sh(t);
+        if t & LOCAL == 0 || t == NONE {
+            return self.tl_slots(t);
+        }
         count(t, &|t| self.opened(t))
     }
-    pub(super) fn opened(&self, t: Ty) -> Open {
+    pub(super) fn opened(&self, t: Ty) -> Open<'g> {
         let t = self.sh(t);
         if t & LOCAL == 0 || t == NONE {
             return self.g.opened(t);
         }
         if mods(t) != 0 {
             let (k, i) = self.der(t);
-            return Open { n: (k <= MUTREF) as u32, parts: vec![i], open: false };
+            return Open { n: (k <= MUTREF) as u32, parts: Parts::One([i]), open: false };
         }
-        let list = |s: u32, n: u32| (0..n).map(|i| self.telem(t, s, i)).collect();
+        let list = |s: u32, n: u32| Parts::Made((0..n).map(|i| self.telem(t, s, i)).collect());
         match self.lk(t) {
-            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) => Open { n: 0, parts: vec![e], open: false },
+            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) => Open { n: 0, parts: Parts::One([e]), open: false },
             Lt::App(a, s, n) => Open { n: self.g.adt_lifes(a), parts: list(s, n), open: false },
             Lt::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
-            Lt::Dyn(d, e, _) => Open { n: 1 + self.g.object_lifes(d), parts: vec![e], open: false },
-            _ => Open { n: 0, parts: vec![], open: true },
+            Lt::Dyn(d, e, _) => Open { n: 1 + self.g.object_lifes(d), parts: Parts::One([e]), open: false },
+            _ => Open { n: 0, parts: Parts::NONE, open: true },
         }
     }
     /// See `G::mark_with`.

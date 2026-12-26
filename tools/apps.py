@@ -408,7 +408,7 @@ def compare_both(app, args, theirs, ours):
     both.run_ours()
     missing = sorted(theirs.built - ours.built)
     result = {"targets": len(theirs.built), "missing": missing, "errors": own_errors(theirs, ours), "tests": both.count, "good": both.good,
-              "failures": [[target, test, said[-2500:]] for target, test, said in both.failures if said]}
+              "failures": [[target, test, said[-2500:] or "(it says nothing)"] for target, test, said in both.failures]}
     result["runs"] = compare_runs(app, theirs, ours) if builds_itself(app, missing) else []
     if missing:
         ours.flags = "-C borrowck=no"

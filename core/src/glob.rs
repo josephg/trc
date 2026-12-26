@@ -613,6 +613,8 @@ impl Obj {
         Some(u64::from_le_bytes(b))
     }
 }
+/// The bounds in scope with all that follows from them, and which of these only a trait says, as in `Fx::saids`.
+pub type Gathered = std::sync::Arc<(Vec<Bound>, Vec<u32>)>;
 
 pub struct G {
     // ---- What is compiled, and for what: options and the target.
@@ -926,6 +928,9 @@ pub struct G {
     pub forced: Mutex<Vec<u32>>,
     /// Where the bodies of naked fns begin.
     pub nakeds: Mutex<Vec<u32>>,
+    /// What long lists of bounds came to, see `Fx::gather`, and is there any?
+    pub gathered: std::sync::RwLock<HashMap<Vec<u32>, Gathered>>,
+    pub gathers: AtomicBool,
     /// `#[rustc_dump_layout(..)]`: the attribute, the item.
     pub dumps: Mutex<Vec<(u32, u32)>>,
     /// The statics that assembly defines, in sections of its own: their names, and the objects.

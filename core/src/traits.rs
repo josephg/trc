@@ -1041,7 +1041,7 @@ impl G {
             if rest.is_empty() {
                 iargs
             } else {
-                self.intern_tuple(&Few::new(0, k, |i| {
+                self.intern_tuple(Few::new().fill(0, k, |i| {
                     if i < n {
                         self.tylist[(a + i) as usize]
                     } else {

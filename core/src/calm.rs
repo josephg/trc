@@ -25,6 +25,15 @@ const COUNT: u32 = 9;
 const OWN: u32 = SHRINKS | VARIES;
 
 impl Fx<'_> {
+    /// `G::life_slots`, which it counts as well.
+    pub(super) fn tl_slots(&self, t: Ty) -> u32 {
+        if t == NONE {
+            0
+        } else {
+            self.tl_about(t) >> COUNT
+        }
+    }
+    #[inline]
     pub(super) fn tl_about(&self, t: Ty) -> u32 {
         if t < t::NPRIM {
             return SEEN;
@@ -34,13 +43,26 @@ impl Fx<'_> {
         }
         if mods(t) != 0 {
             let (k, to) = self.g.deref(t);
-            return (self.tl_about(to) & !OWN) + if k <= MUTREF { 1 << COUNT } else { 0 }
+            return (self.tl_about_known(to) & !OWN) + if k <= MUTREF { 1 << COUNT } else { 0 }
                 | if k <= MUTREF { LIVES } else { 0 };
+        }
+        self.tl_about_known(t)
+    }
+    /// The same, at once if `t` has no pointer in front and was asked for before.
+    fn tl_about_known(&self, t: Ty) -> u32 {
+        if t < t::NPRIM || t & LOCAL != 0 || mods(t) != 0 {
+            return self.tl_about(t);
         }
         let old = self.tl.known.about.borrow().get(t as usize).copied().unwrap_or(0);
         if old != 0 {
-            return old;
+            old
+        } else {
+            self.tl_about_new(t)
         }
+    }
+    #[cold]
+    #[inline(never)]
+    fn tl_about_new(&self, t: Ty) -> u32 {
         let o = self.g.opened(t);
         let own = match self.g.tys[t as usize] {
             Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 },
