@@ -14,13 +14,10 @@ import re
 import sys
 
 import upstream
+from messages import pattern
 
 FILE = os.path.join(upstream.ROOT, "core/src/codes.txt")
 ERROR = re.compile(r"^error(?:\[(E\d+)\])?: ([^\n]+)", re.M)
-
-
-def pattern(line):
-    return re.sub(r"\d+", "0", re.sub(r"`[^`]*`", "`*`", line))
 
 
 def codes_of_lines(tests):

@@ -420,8 +420,8 @@ def case(path, name, rev):
         kind, msg, line, *_ = compile_(t, path, args); t.where = (line, 0)
         st, msg = ('wrong-' + kind, msg) if kind in ('crash', 'hang') else ('gap', 'no such flag: ' + ' '.join(x for x in t.need if x.startswith('flag ')))
     else: st, msg = judge(t, path, args)
-    score = messages.compare(t, getattr(t, 'said', '')) if t.mode in ('check-fail', 'build-fail') and st != 'skip' else None
-    return t.name, st, msg, t.where[0], sorted(t.need), t.mode, t.edition, score
+    both = messages.of_test(t, getattr(t, 'said', '')) if t.mode in ('check-fail', 'build-fail') and st != 'skip' else None
+    return t.name, st, msg, t.where[0], sorted(t.need), t.mode, t.edition, both
 
 def gcc(t):
     """gccrs: DejaGnu comments."""
@@ -645,7 +645,7 @@ def suite(a, s):
         miss, why = pool.apply(probes)
     res = again(a, fs, res)
     # `gap` without a missing feature in sight
-    res = [(n, 'reject' if st == 'gap' and mode not in ('check-fail', 'build-fail') and not any(x in miss or x not in uf.KNOWN for x in need) else st, msg, line, need, mode, ed, score) for n, st, msg, line, need, mode, ed, score in res]
+    res = [(n, 'reject' if st == 'gap' and mode not in ('check-fail', 'build-fail') and not any(x in miss or x not in uf.KNOWN for x in need) else st, msg, line, need, mode, ed, both) for n, st, msg, line, need, mode, ed, both in res]
     res = [(r[0], 'known-size', *r[2:]) if r[0] in KNOWN_SIZE and r[1] == 'wrong-run' and '101' in r[2] else r for r in res]
     count = collections.Counter(r[1] for r in res)
     print(f'{label}: {len(fs)} files, {len(res)} tests in {time.time() - t0:.0f} s')
@@ -697,7 +697,7 @@ def message_scores(suite_name, res):
     if suite_name != 'ui': return {}
     import triage
     ignored = set().union(*(c.tests for c in triage.read_file(triage.FILE).values() if c.verdict == 'ignore'))
-    return {r[0]: r[7] for r in res if r[7] and r[0] not in ignored}
+    return {r[0]: messages.score(*r[7]) for r in res if r[7] and r[0] not in ignored}
 def compare_messages(a, path, scores):
     if a.update:
         head = f'# How much of our errors is as in rustc\'s .stderr, tools/messages.py, written by --update {tests_version(a)}.\n# {messages.report(scores)}\n'
