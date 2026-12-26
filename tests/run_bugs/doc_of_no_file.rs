@@ -1,4 +1,3 @@
-// flags: --edition 2021
 // `cfg` behind it cuts out an attribute that names a missing file (reqwest-middleware). A macro in the value of
 // `link_name` may be named by its path (gemm).
 #[doc = include_str!("../../no/such/file.md")]

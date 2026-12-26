@@ -1,4 +1,3 @@
-// flags: --edition 2021
 // Lifetimes and types that only the bounds tell, also in the `where` behind a tuple struct and in what an `Fn` returns.
 use std::collections::HashMap;
 use std::fmt::Debug;

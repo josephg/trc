@@ -1,4 +1,3 @@
-// flags: --edition 2021
 // A macro is given to another one, which calls it: the statics that it makes have one name, each in its own block.
 #[macro_export]
 macro_rules! each_code {

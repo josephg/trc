@@ -1,4 +1,3 @@
-// flags: --edition 2021
 // The size of a value depends on an associated type with parameters, which an impl tells: heapless.
 use std::marker::PhantomData;
 use std::cell::UnsafeCell;

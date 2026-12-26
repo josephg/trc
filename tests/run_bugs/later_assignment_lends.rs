@@ -1,4 +1,3 @@
-// flags: --edition 2021
 // `let x;` has its type from the first assignment: a later one of a `&mut` lends it on and does not move it (naga).
 struct T(u8);
 impl T { fn grow(&mut self) -> &mut Self { self.0 += 1; self } }

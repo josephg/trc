@@ -1,4 +1,3 @@
-// flags: --edition 2021
 // The path of a macro may begin with a name that a `use` in the block gives a module: const_format.
 mod made {
     macro_rules! text { ($v:expr) => {{ const LEN: usize = $v.len(); const TEXT: &str = { let _ = LEN; $v }; TEXT }}; }

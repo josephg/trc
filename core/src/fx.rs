@@ -643,6 +643,8 @@ pub struct Fx<'g> {
     simds: Vec<(u32, Vec<Ty>, u32)>, // `simd_*`: (name, type arguments, token), checked at the end
     // types given to values of type `!`: what they are if nothing else settles them (rustc before 1.100: `()`)
     divs: Vec<Ty>,
+    /// What is unified now is undone again, see `tried`.
+    trying: bool,
     cinit: V,
     /// Generic parameters in scope: name -> parameter type.
     /// Generic parameters in scope: name, what it stands for, and the type of a constant, else 0.
@@ -1170,6 +1172,7 @@ impl<'g> Fx<'g> {
             trans: vec![],
             simds: vec![],
             divs: vec![],
+            trying: false,
             cinit: Unit,
             psc: vec![],
             half: false,
@@ -3671,6 +3674,17 @@ impl<'g> Fx<'g> {
             return self.proj_conc(it, a, tk);
         }
         if let Some(t) = self.try_proj(it, a, tk) {
+            return t;
+        }
+        // Asked before and still open: one variable stands for all of them, so that what one gets to know, the others
+        // do.
+        let known = self
+            .pending
+            .iter()
+            .rev()
+            .filter(|o| o.tr == BIND | it)
+            .map(|o| self.pair(o.args));
+        if let Some((_, t)) = known.into_iter().find(|(x, _)| self.same(*x, a) == 2) {
             return t;
         }
         let v = self.newvar(false);
@@ -6558,7 +6572,12 @@ impl<'g> Fx<'g> {
                 g.trargs(im.tr, &im.args).to_vec()
             };
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
-                self.prove_item(b.tr, g.subst(b.args, &l), im, it);
+                let args = g.subst(b.args, &l);
+                self.prove_item(b.tr, args, im, it);
+                // Those of the supertraits too, as above.
+                if b.tr & BIND == 0 && g.traits[b.tr as usize].ns != 0 {
+                    self.supers(b.tr, args, im.tok, 0);
+                }
             }
             if x.np != 0 {
                 self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1);
@@ -18105,6 +18124,9 @@ impl<'g> Fx<'g> {
                 if !guard && self.g.edition_of(self.p - 1) < "2024" {
                     fail(self.p - 1, "let chains are only allowed in Rust 2024 or later");
                 }
+                if self.tl_on && !guard {
+                    self.tl.chained.push((self.undo.len(), self.tl.brief.len() as u32));
+                }
                 let f = self.let_cond();
                 l.push((f, self.d.scr));
             } else {
@@ -18235,7 +18257,7 @@ impl<'g> Fx<'g> {
             let at = self.p;
             self.p += 1;
             let mark = self.undo.len();
-            let (live, b) = (!self.dead, self.tl.brief.len() as u32);
+            let (live, b, chained) = (!self.dead, self.tl.brief.len() as u32, self.tl.chained.len());
             let due = self.due();
             let f = self.cond();
             let y24 = self.y24(self.p);
@@ -18265,10 +18287,14 @@ impl<'g> Fx<'g> {
             self.join(&mut m, e);
             self.leave(scr);
             self.exit_to(base);
-            if self.tl_on {
-                self.tl_past(b1, !y24);
+            if self.tl_on && y24 {
+                self.tl_condition_ends(chained, mark, b1);
+            } else {
+                if self.tl_on {
+                    self.tl_past(b1, true);
+                }
+                self.pop_scope(mark);
             }
-            self.pop_scope(mark);
             if self.tl_on {
                 ifs += 1;
                 self.tl.put(trail::K::Arm, 0, self.p, 0, 0);
@@ -19332,7 +19358,7 @@ impl<'g> Fx<'g> {
             self.alias(cont, head);
             let m = self.due();
             self.cx.last_mut().unwrap().cond = true;
-            let b = self.tl.brief.len() as u32;
+            let (b, chained) = (self.tl.brief.len() as u32, self.tl.chained.len());
             let f = self.cond();
             if self.tl_on {
                 self.tl.forks(trail::K::While, self.p);
@@ -19348,9 +19374,10 @@ impl<'g> Fx<'g> {
             self.leave(scr);
             self.exit_to(m);
             if self.tl_on {
-                self.tl_past(b, false);
+                self.tl_condition_ends(chained, mark, b);
+            } else {
+                self.pop_scope(mark);
             }
-            self.pop_scope(mark);
             if !self.dead {
                 self.jmp(head);
             }

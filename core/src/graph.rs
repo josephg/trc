@@ -121,6 +121,12 @@ struct Cond {
     no: Vec<u32>,
     at: u32,
 }
+/// A value without a name that ends before the body does.
+struct Brief {
+    node: u32,
+    /// How many variables there were when it began: those that came later end earlier.
+    after: u32,
+}
 /// What is outside of a closure while that is read.
 struct Out {
     gr: Graph,
@@ -129,7 +135,7 @@ struct Out {
     frames: Vec<Frame>,
     exits: Vec<usize>,
     scope: Vec<u32>,
-    brief: Vec<u32>,
+    brief: Vec<Brief>,
     tk: u32,
 }
 
@@ -184,7 +190,7 @@ pub struct Work {
     /// With `notes`: the variables that there are now.
     scope: Vec<u32>,
     /// The same of `Trail::brief`.
-    brief: Vec<u32>,
+    brief: Vec<Brief>,
     /// There is something in it.
     pub used: bool,
 }
@@ -498,15 +504,20 @@ impl<'a, 'g> Maker<'a, 'g> {
         if !self.notes {
             return;
         }
-        for i in (brief..self.w.brief.len()).rev() {
-            let x = self.w.brief[i];
-            self.push(tk, Do::Dead, x);
-        }
+        // The last one that began ends first, also between variables and values without a name.
+        let mut left = self.w.brief.len();
         for i in (n..self.w.scope.len()).rev() {
+            while left > brief && self.w.brief[left - 1].after as usize > i {
+                left -= 1;
+                self.push(tk, Do::Dead, self.w.brief[left].node);
+            }
             let x = self.w.scope[i];
             if (all || !self.fx.tl.kept.contains(&x)) && !self.fx.tl.forever.contains(&x) {
                 self.push(tk, Do::Dead, x);
             }
+        }
+        for i in (brief..left).rev() {
+            self.push(tk, Do::Dead, self.w.brief[i].node);
         }
         if all && self.w.gr.keeps {
             self.captured_end(tk);
@@ -529,15 +540,15 @@ impl<'a, 'g> Maker<'a, 'g> {
     /// The place `n` is in a value: one that ends with its statement?
     fn begins(&mut self, n: u32) {
         let x = self.root(n);
-        if self.nodes[x as usize].way & PASSING != 0 && !self.w.brief.contains(&x) {
-            self.w.brief.push(x);
+        if self.nodes[x as usize].way & PASSING != 0 && !self.w.brief.iter().any(|b| b.node == x) {
+            self.w.brief.push(Brief { node: x, after: self.w.scope.len() as u32 });
         }
     }
     /// The values number `from` to `to` of `Trail::brief` end, the last one first.
     fn brief_ends(&mut self, tk: u32, from: u32, to: u32) {
         for i in (from..to).rev() {
             let x = self.fx.tl.brief[i as usize];
-            self.w.brief.retain(|y| *y != x);
+            self.w.brief.retain(|b| b.node != x);
             self.push(tk, Do::Dead, x);
         }
     }
