@@ -3,7 +3,11 @@
 
 The programs in target/bench are one file each and use no crates; these have macros in the expansions of macros, features and
 dependencies. tools/creep.py copies tests/bigtree to target/realcost/bigtree and its crates to target/cargo-home. Cargo compiles
-a crate with what it needs, and its call of the compiler is then made again, alone."""
+a crate with what it needs, and its call of the compiler is then made again, alone.
+
+    tools/realcost.py COMPILER      for tools/quick.py: fails if a crate needs far more than in the last rows of docs/CREEP.md.
+                                    COMPILER may be a plain build, those of the account are PGO builds.
+"""
 import os
 import re
 import shlex
@@ -15,11 +19,15 @@ CRATES = ["tokio", "serde_core", "syn@3.0.10"]
 LOCAL = "syn@3.0.10"  # measured once more as cargo compiles a crate of the workspace, which is what one waits for at work
 FORCED = "--force-warn=unused_crate_dependencies"  # cargo asks for that since 1.101
 HERE = os.path.abspath("target/realcost")
+CARGO_HOME = os.path.abspath("target/cargo-home")
+ACCOUNT = "docs/CREEP.md"
+MOST = 1.3  # times the least of them; a plain build needs 1.13 times what a PGO build does. tools/creep.py finds the small steps
+LATE = 5  # rows of the account
 RUNS = 3
 
 
 def environment(compiler):
-    return dict(os.environ, CARGO_HOME=os.path.abspath("target/cargo-home"), CARGO_NET_OFFLINE="true", RUSTUP_AUTO_INSTALL="0",
+    return dict(os.environ, CARGO_HOME=CARGO_HOME, CARGO_NET_OFFLINE="true", RUSTUP_AUTO_INSTALL="0",
                 CARGO_TERM_COLOR="never", CARGO_INCREMENTAL="0", RUSTC=compiler)
 
 
@@ -77,3 +85,31 @@ def compare(base, new):
     rows.append((f"{LOCAL} local", (as_local(old), variables), (as_local(now), others)))
     for crate, old, now in rows:
         yield crate, instructions(*old), instructions(*now)
+
+
+def least_of_late(path):
+    """The least of the last rows of the account, by the name of the column: the very last may be of a landing that made it worse."""
+    with open(path) as f:
+        rows = [[x.strip() for x in line.strip("|\n ").split("|")] for line in f if line.startswith("|")]
+    end = next((i for i, row in enumerate(rows) if i > 0 and row[0] == "Date"), len(rows))
+    late = rows[max(end - LATE, 2):end]
+    return {name: min(float(row[i]) for row in late if row[i] != "-") for i, name in enumerate(rows[0]) if name.endswith(" M")}
+
+
+def main():
+    global CARGO_HOME
+    compiler = os.path.abspath(sys.argv[1])
+    CARGO_HOME = os.environ.get("CARGO_HOME", CARGO_HOME)
+    shutil.copytree("tests/bigtree", f"{HERE}/bigtree", dirs_exist_ok=True)
+    known = least_of_late(ACCOUNT)
+    bad = 0
+    for crate, call in zip(CRATES, calls(compiler, "alone")):
+        before, now = known[f"{crate} M"], instructions(*call)
+        grew = now > MOST * before
+        bad += grew
+        print(f"{'GREW' if grew else 'ok'}: {crate} takes {now:.0f} M instructions, {before:.0f} after one of the last landings")
+    return bad != 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

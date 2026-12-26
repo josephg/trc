@@ -1,3 +1,0 @@
-breakpoint set -G true -C "bt 40" -n known_here
-run -j 1 /Users/seph/3rdparty/rust/tests/ui/impl-trait/issues/issue-70877.rs -o y
-quit

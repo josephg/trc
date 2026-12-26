@@ -686,7 +686,7 @@ fn no_holes(g: &G) {
         Variant { name adt disc fields nfields tok kind state dflt open }
         Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives
-        vis feat }
+        abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
         Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }
@@ -1445,6 +1445,7 @@ static OPEN: Mutex<Vec<(u64, Arc<Image>)>> = Mutex::new(vec![]);
 /// Files are read again, as others may be there now.
 pub fn forget() {
     OPEN.lock().unwrap().clear();
+    GONE.lock().unwrap().clear();
 }
 /// The file at `path` gets another name: what stands on the image is to note that one, so it is opened again there.
 pub fn renamed(path: &str) {
@@ -1452,23 +1453,47 @@ pub fn renamed(path: &str) {
 }
 /// Those that others stand on and that `below` did not find.
 pub static LOST: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// The sums of those that `below` did not find, and what is wrong with the file at the bottom that is to blame. Without
+/// it each image of a row looks for the next one in several places, so that a hundred levels down it never ends.
+static GONE: Mutex<Vec<(u64, String)>> = Mutex::new(vec![]);
 /// The image that the one at `path` stands on: where it was, next to that one, or in one of `DIRS`. Another with the
-/// same path is not it, even if made from the same text.
-fn below(path: &str, (at, sum): &(String, u64), target: &'static Target) -> Option<Arc<Image>> {
+/// same path is not it, even if made from the same text. Else what is wrong, with a file that may be further below.
+fn below(path: &str, (at, sum): &(String, u64), target: &'static Target) -> Result<Arc<Image>, String> {
     if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == *sum) {
-        return Some(m.1.clone());
+        return Ok(m.1.clone());
     }
-    let name = std::path::Path::new(at).file_name()?;
-    let dirs: Vec<std::path::PathBuf> = std::iter::once(std::path::Path::new(path).parent()?.to_path_buf())
+    let failed = GONE.lock().unwrap().len();
+    if let Some(x) = GONE.lock().unwrap().iter().find(|x| x.0 == *sum) {
+        return Err(x.1.clone());
+    }
+    let name = std::path::Path::new(at).file_name().ok_or(at.clone())?;
+    let next_to = std::path::Path::new(path).parent().ok_or(at.clone())?;
+    let dirs: Vec<std::path::PathBuf> = std::iter::once(next_to.to_path_buf())
         .chain(DIRS.lock().unwrap().iter().map(|d| d.into()))
         .collect();
-    let m = std::iter::once(at.into())
+    let mut unread = None;
+    let found = std::iter::once(at.into())
         .chain(dirs.into_iter().map(|d| d.join(name)))
-        .find_map(|p| open(p.to_str()?, target).ok().filter(|m| m.head.sum == *sum));
-    if m.is_none() {
+        .find_map(|p| match open(p.to_str()?, target) {
+            Ok(m) => Some(m).filter(|m| m.head.sum == *sum),
+            Err(e) => {
+                // It is there, but the system has no more memory or files for us.
+                if e.starts_with("cannot read") && p.exists() {
+                    unread = Some(e);
+                }
+                None
+            }
+        });
+    found.ok_or_else(|| {
         LOST.lock().unwrap().push(at.clone());
-    }
-    m
+        let mut gone = GONE.lock().unwrap();
+        // What failed since is below this one.
+        let bottom = gone.get(failed).map(|x| x.1.clone()).or(unread);
+        let bottom =
+            bottom.unwrap_or_else(|| format!("it needs `{at}`, which has changed or is missing: compile it again"));
+        gone.push((*sum, bottom.clone()));
+        bottom
+    })
 }
 /// Opens an image. Damage is found here: what comes later believes all it reads.
 pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
@@ -1530,13 +1555,10 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
         bundled(path, map, &h).ok_or_else(|| bad("the file is damaged"))?;
     }
     let info = Info::unpack(cut(map, h.info)).ok_or_else(|| bad("the file is damaged"))?;
-    let below =
-        match &info.below {
-            None => None,
-            Some(b) => Some(below(path, b, target).ok_or_else(|| {
-                bad(&format!("it needs `{}`, which has changed or is missing: compile it again", b.0))
-            })?),
-        };
+    let below = match &info.below {
+        None => None,
+        Some(b) => Some(below(path, b, target).map_err(|gone| bad(&gone))?),
+    };
     if h.nth != below.as_ref().map_or(0, |b| b.head.nth + 1) {
         return Err(bad("the file is damaged"));
     }
@@ -1549,7 +1571,12 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
         below,
         texts: (map, h.secs),
     });
-    OPEN.lock().unwrap().push((h.sum, m.clone()));
+    let mut open = OPEN.lock().unwrap();
+    open.push((h.sum, m.clone()));
+    // Each keeps its file open, for `map_over`.
+    if open.len() == 100 {
+        allow_files();
+    }
     Ok(m)
 }
 /// Opens those that lie behind the one with head `h` in the file, from the lowest on. Only `open` for that one asks for

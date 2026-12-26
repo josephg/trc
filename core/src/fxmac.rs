@@ -312,7 +312,9 @@ impl<'g> Fx<'g> {
                 self.listed = s;
             }
         }
+        self.tl.texts.push(trail::Text::new(s, q, self.x.depth));
         let r = f(self);
+        self.tl.texts.pop();
         // `;` behind an expression is an error only in this crate: `semicolon_in_expressions_from_macros`.
         if self.p != e && !(what == "expression" && self.far_semi(q, e)) {
             self.err(format!("the expansion of a macro has more than one {what}"));
@@ -627,6 +629,7 @@ impl<'g> Fx<'g> {
                     && !self.defines(a, b)
                     && self.vanishes(after, end, 0));
         self.x.depth += 1;
+        self.tl.texts.push(trail::Text::new(a, self.p, self.x.depth));
         self.up.push(Frame { after, end, want, dst, last, semi });
         self.p = a;
         b
@@ -681,6 +684,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn leave_mac(&mut self, n: u32) -> Frame {
         self.x.depth -= n;
+        self.tl.texts.truncate(self.tl.texts.len() - n as usize);
         let i = self.up.len() - n as usize;
         let f = self.up[i];
         self.up.truncate(i);
@@ -809,6 +813,7 @@ impl<'g> Fx<'g> {
                 let (a, b, after) = self.expand();
                 seen.push((self.p, (a, b, after)));
                 self.x.depth += 1;
+                self.tl.texts.push(trail::Text::new(a, self.p, self.x.depth));
                 self.p = a;
                 l.push((after, b, true));
                 continue;
@@ -827,7 +832,9 @@ impl<'g> Fx<'g> {
         }
         // It is read from the start again: with the same expansions.
         self.early.extend(seen);
-        self.x.depth -= l.iter().filter(|x| x.2).count() as u32;
+        let made = l.iter().filter(|x| x.2).count();
+        self.x.depth -= made as u32;
+        self.tl.texts.truncate(self.tl.texts.len() - made);
         self.p = p;
         vec![]
     }
@@ -838,7 +845,10 @@ impl<'g> Fx<'g> {
                 self.err("the expansion of a macro has more than one expression");
             }
             self.p = after;
-            self.x.depth -= mac as u32;
+            if mac {
+                self.x.depth -= 1;
+                self.tl.texts.pop();
+            }
         }
     }
 }

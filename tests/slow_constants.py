@@ -60,7 +60,7 @@ def calls_in_an_expansion(folder, compiler):
     item = "macro_rules! item { ($i:item) => { $i } }\n"
     made = seconds(folder, compiler, "made", f"{item}macro_rules! items {{ ($($t:tt)*) => {{ $($t)* }} }}\nitems! {{ {items} }}\nfn main() {{}}")
     plain = seconds(folder, compiler, "plain", f"{item}{items}\nfn main() {{}}")
-    return compare("6000 calls of a macro in an expansion, and outside", made, plain, 5)
+    return compare("20000 calls of a macro in an expansion, and outside", made, plain, 5)
 
 
 def file_in_an_expansion(folder, compiler):
@@ -114,10 +114,69 @@ def endless_recursion(folder, compiler):
     return compare("a fn that calls itself with other types without end, and one that does not", slow, other, 5)
 
 
+def calls_of_c(folder, compiler):
+    """For each use of a fn in an `extern` block the block was read from there to its start, for the name behind `extern`: 10 % of a test that stands on libc."""
+    names = [f"some_function_{i}" for i in range(20000)]
+    calls = "fn main() { if std::env::args().count() > 100 { unsafe { " + " ".join(f"{name}();" for name in names) + " } } }"
+    linked = "#[no_mangle] pub extern \"C\" fn {}() {{}}"
+    made = "mod made { " + " ".join(linked.format(name) for name in names) + " }\n"
+    declared = [f"fn {name}();" for name in names]
+    one = made + 'extern "C" { ' + " ".join(declared) + " }\n" + calls
+    many = made + "\n".join(f'extern "C" {{ {text} }}' for text in declared) + "\n" + calls
+    return compare("20000 calls of fns of one `extern` block, and of one each", seconds(folder, compiler, "one", one), seconds(folder, compiler, "many", many), 2)
+
+
+def borrows_in_a_let(folder, compiler):
+    """For each `&` in the initialiser of a `let` all of that was read from its start; and for one that a macro makes all that lies between the text of files and that of macros, 130 million empty places."""
+    head = "fn f(x: &[&u32]) -> usize { x.len() }\n"
+    head += "fn seven() -> u32 { 7 }\n"
+    long = head + "fn main() { let a = [" + "&seven(), " * 20000 + "]; f(&a); }"
+    short = head + "fn main() {" + " let a = [&seven()]; f(&a);" * 5000 + " }"
+    made = head + "macro_rules! lend { ($x:expr) => { &$x } }\n"
+    made += "fn main() {" + " let a = lend!(seven()); assert!(*a == 7);" * 10 + " }"
+    block = head + "fn main() { let a = {" + " let b = f(&[&seven()]); assert!(b == 1);" * 5000 + " 7 }; assert!(a == 7); }"
+    other = seconds(folder, compiler, "short", short)
+    good = compare("a `let` with 20000 `&`, and 5000 with one", seconds(folder, compiler, "long", long), other, 3)
+    good &= compare("a `let` with 5000 in it, and 5000 alone", seconds(folder, compiler, "block", block), other, 3)
+    return compare("10 `&` that a macro makes, and 5000 others", seconds(folder, compiler, "made", made), other, 3) and good
+
+
+def macros_in_a_let(folder, compiler):
+    """For each macro in what a macro makes of a statement, all text from the initialiser around it to there was read, that of all crates: tokio took four times as long."""
+    head = "macro_rules! number { () => { 7 } }\nmacro_rules! count { ($n:ident) => { $n += number!(); } }\n"
+    body = "let mut n = 0;" + " count!(n);" * 200 + " assert!(n == 1400);"
+    inside = seconds(folder, compiler, "inside", head + "fn main() { let _a = { " + body + " n }; }")
+    alone = seconds(folder, compiler, "alone", head + "fn main() { " + body + " }")
+    return compare("200 macros of statements in a `let`, and alone", inside, alone, 3)
+
+
+def clone_of_pairs(folder, compiler):
+    """If `clone` only copies was asked again for each field of each field: twice the work for each level."""
+    levels = 26
+    text = "#[derive(Clone)] struct S0(u32);\n"
+    text += "".join(f"#[derive(Clone)] struct S{i}(S{i - 1}, S{i - 1});\n" for i in range(1, levels))
+    text += f"type Last = S{levels - 1};\nfn main() {{ let f: fn(&Last) -> Last = Clone::clone; assert!(f as usize != 0); }}"
+    other = "fn main() { let a = Some(String::new()); let _b = a.clone(); }"
+    return compare("clone of 26 levels of pairs, and of a string", seconds(folder, compiler, "pairs", text), seconds(folder, compiler, "string", other), 3)
+
+
+def read_once(folder, compiler):
+    """A program with an `env!` or `include_str!` that a macro makes was compiled twice, with all that it needs of other crates."""
+    source = os.path.join(folder, "once.rs")
+    with open(source, "w") as file:
+        file.write("macro_rules! of { ($m:ident, $x:expr) => { $m!($x) } }\n")
+        file.write('fn main() { print!("{}{}", of!(env, "PATH").len(), of!(include_str, "once.rs").len()); }')
+    command = [*compiler, source, "-o", os.path.join(folder, "once")]
+    said = subprocess.run(command, capture_output=True, text=True, timeout=120, env={**os.environ, "SUBT": "1"}).stderr
+    times = sum(line.strip().startswith("batches ") for line in said.splitlines())
+    print(f"{'ok' if times == 1 else 'FAIL'}: bodies of a program whose macros name a file and a variable are read {times} times")
+    return times == 1
+
+
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion]
+        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, calls_of_c, borrows_in_a_let, macros_in_a_let, clone_of_pairs, read_once]
         results = [test(folder, compiler) for test in tests]
     sys.exit(not all(results))
 

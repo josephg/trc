@@ -18,7 +18,7 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     // What is smaller than this is there to be used.
     if !(64 << 20..=ALL / 8).contains(&bytes) {
         let p = reserve_one(bytes);
-        mapped(p as usize, bytes);
+        MAPS.add(p as usize, bytes);
         return p;
     }
     let mut l = ROOM.lock();
@@ -29,7 +29,7 @@ pub fn reserve(bytes: usize) -> *mut u8 {
         *l = (p, p + ALL);
     }
     l.0 += n;
-    mapped(l.0 - n, n);
+    MAPS.add(l.0 - n, n);
     (l.0 - n) as *mut u8
 }
 fn reserve_one(bytes: usize) -> *mut u8 {
@@ -219,24 +219,64 @@ pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'sta
     }
     // Of a file any part may have been read.
     for at in (0..n).step_by(64 << 20) {
-        mapped(p as usize + at | KEPT, (n - at).min(64 << 20));
+        FILES.add(p as usize + at, (n - at).min(64 << 20));
     }
     Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
 }
-/// Where our memory is, for `let_go`: start and length. What finds no room here is left to the system.
-static MAPS: [(AtomicUsize, AtomicUsize); 1024] = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 1024];
-static MAPPED: AtomicUsize = AtomicUsize::new(0);
+/// Asks for as many open files as the system lets a process have: at first that may be 256 on the Mac, 1024 on Linux.
+#[cold]
+pub fn allow_files() {
+    extern "C" {
+        fn getrlimit(what: i32, l: *mut [u64; 2]) -> i32;
+        fn setrlimit(what: i32, l: *const [u64; 2]) -> i32;
+    }
+    let files = if cfg!(target_os = "linux") { 7 } else { 8 }; // `RLIMIT_NOFILE`
+    let mut l = [0; 2];
+    unsafe {
+        if getrlimit(files, &mut l) == 0 {
+            // The Mac refuses more than its `OPEN_MAX`.
+            let most = if cfg!(target_os = "macos") { 10240 } else { u64::MAX };
+            l[0] = l[0].max(l[1].min(most));
+            setrlimit(files, &l);
+        }
+    }
+}
+/// Mapped memory, the start and length of each piece. What finds no room is not in it.
+struct Pieces<const N: usize> {
+    list: [(AtomicUsize, AtomicUsize); N],
+    taken: AtomicUsize,
+}
+impl<const N: usize> Pieces<N> {
+    const fn new() -> Self {
+        let list = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; N];
+        Pieces { list, taken: AtomicUsize::new(0) }
+    }
+    fn add(&self, p: usize, n: usize) {
+        if let Some(m) = self.list.get(self.taken.fetch_add(1, Relaxed)) {
+            m.0.store(p, Relaxed);
+            m.1.store(n, Release);
+        }
+    }
+    fn len(&self) -> usize {
+        self.taken.load(Acquire).min(N)
+    }
+}
+/// What was reserved, for `give_back` and `let_go`. All of it has room: Linux allows a process no more than 65530
+/// mappings. The part that is not used costs nothing.
+static MAPS: Pieces<65536> = Pieces::new();
+/// Files, only for `let_go`: each image that is opened stays for good, and a large program makes hundreds.
+static FILES: Pieces<1024> = Pieces::new();
 /// Memory that does not belong to one compilation, see `give_back`.
 pub fn reserve_kept(bytes: usize) -> *mut u8 {
     let p = reserve_one(bytes);
-    mapped(p as usize | KEPT, bytes);
+    MAPS.add(p as usize | KEPT, bytes);
     p
 }
 /// In the place where memory starts: it stays.
 const KEPT: usize = 1;
-/// How many places of `MAPS` are taken.
+/// How many pieces of `MAPS` there are.
 pub fn maps() -> usize {
-    MAPPED.load(Acquire)
+    MAPS.len()
 }
 /// Gives back the memory of a compilation that is over, and whose tables nobody has a pointer to: all that was reserved
 /// since `maps` returned `from`. No other thread may work now.
@@ -245,7 +285,7 @@ pub fn give_back(from: usize) {
         fn munmap(p: *mut c_void, n: usize) -> i32;
     }
     let mut to = from;
-    for m in &MAPS[from.min(MAPS.len())..maps().min(MAPS.len())] {
+    for m in &MAPS.list[from..maps()] {
         let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
         if p & KEPT == 0 {
             unsafe {
@@ -253,16 +293,10 @@ pub fn give_back(from: usize) {
             }
             continue;
         }
-        (MAPS[to].0.store(p, Relaxed), MAPS[to].1.store(n, Relaxed));
+        (MAPS.list[to].0.store(p, Relaxed), MAPS.list[to].1.store(n, Relaxed));
         to += 1;
     }
-    MAPPED.store(to, Release);
-}
-fn mapped(p: usize, n: usize) {
-    if let Some(m) = MAPS.get(MAPPED.fetch_add(1, Relaxed)) {
-        m.0.store(p, Relaxed);
-        m.1.store(n, Release);
-    }
+    MAPS.taken.store(to, Release);
 }
 /// How many threads that are no workers still need the heap, see `aside`.
 static ASIDE: AtomicUsize = AtomicUsize::new(0);
@@ -347,7 +381,7 @@ extern "C" fn let_go() {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     static DONE: AtomicUsize = AtomicUsize::new(0);
     fn all() -> usize {
-        MAPPED.load(Relaxed).min(MAPS.len()) * (FRONT + 1)
+        (MAPS.len() + FILES.len()) * (FRONT + 1)
     }
     fn part(w: usize) {
         if w == 1 && STUCK.load(Relaxed) {
@@ -372,7 +406,8 @@ extern "C" fn let_go() {
                     break;
                 }
                 // Not all pieces of one after another, as they share what the kernel locks.
-                let (m, k) = (&MAPS[i % (all() / (FRONT + 1))], i / (all() / (FRONT + 1)));
+                let (i, k) = (i % (all() / (FRONT + 1)), i / (all() / (FRONT + 1)));
+                let m = MAPS.list[..MAPS.len()].get(i).unwrap_or_else(|| &FILES.list[i - MAPS.len()]);
                 let (p, n) = (m.0.load(Relaxed) & !KEPT, m.1.load(Relaxed));
                 let (at, end) = ((k * PIECE).min(n), if k == FRONT { n } else { ((k + 1) * PIECE).min(n) });
                 if at < end {

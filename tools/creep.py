@@ -24,7 +24,7 @@ import sys
 import bigtree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOST = os.environ.get("DERUST_HOST", "simbox")
+HOST = os.environ.get("DERUST_HOST", "leaf")
 ACCOUNT = "docs/CREEP.md"
 LOCKS = "tests/creep"  # the crates of the whole programs
 SOURCE_HOST = "leaf"  # tools/apps.py has fetched the crates there

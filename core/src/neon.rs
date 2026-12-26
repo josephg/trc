@@ -2,20 +2,26 @@
 //! everything else they are calls like others: the operands are values that go into argument registers and addresses of
 //! vectors, and all registers that a call may change are free here. See docs/design/simd.md.
 use crate::{arm64::*, cg::*, glob::*, ir::*};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 
 /// Made by tools/simdtab.py, which says what is in it.
-static TABLE: &str = include_str!("neon.txt");
+static TABLE: LazyLock<Names> = LazyLock::new(|| by_name(include_str!("neon.txt")));
+/// The lines of such a table by the name that each begins with. A program with vectors asks for thousands of calls.
+pub type Names = HashMap<&'static str, Vec<&'static str>>;
+pub fn by_name(table: &'static str) -> Names {
+    let mut names = Names::new();
+    for l in table.lines() {
+        names.entry(l.split(' ').next().unwrap()).or_default().push(l);
+    }
+    names
+}
 type Row = Option<(&'static str, &'static str)>;
 /// What was found for a fn, its first operand and its result.
 pub type Rows = HashMap<(u32, Ty, Ty), Row>;
 
 /// The kinds of operands and the words of `name` for `types`.
 fn row(name: &str, types: &str) -> Row {
-    for l in TABLE
-        .lines()
-        .filter(|l| l.strip_prefix(name).is_some_and(|r| r.starts_with(' ')))
-    {
+    for l in TABLE.get(name)? {
         let mut w = l.split(' ');
         let kinds = w.nth(1)?;
         while let Some(t) = w.next() {
