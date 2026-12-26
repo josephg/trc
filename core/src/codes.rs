@@ -26,7 +26,7 @@ pub fn of(text: &str) -> Option<&'static str> {
 }
 
 /// `text` as it is in the table.
-fn pattern(text: &str) -> String {
+pub fn pattern(text: &str) -> String {
     let mut out = String::new();
     let (mut quoted, mut number) = (false, false);
     // A backquote without a partner is as it is.

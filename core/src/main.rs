@@ -8,7 +8,9 @@ mod asm_x86;
 mod attr;
 mod attrform;
 mod bodies;
+mod brackets;
 mod cabi;
+mod cases;
 mod ceval;
 mod cfg;
 mod cg;
@@ -22,11 +24,14 @@ mod decls;
 mod derives;
 mod drive;
 mod entry;
+mod excerpt;
+mod implementers;
 mod impls;
 mod instances;
 mod overlaps;
 mod recover;
 mod report;
+mod requires;
 mod stdnames;
 mod structs;
 /// Elsewhere a crash explains nothing.
@@ -35,6 +40,7 @@ mod crash {
     pub fn explain(_: &[String]) {}
     pub fn look_up(_: &str) {}
 }
+mod around;
 mod assoc;
 mod builtin;
 mod calls;
@@ -61,6 +67,7 @@ mod insts;
 mod ir;
 mod itemattrs;
 mod known;
+mod labels;
 mod layout;
 mod layouts;
 mod lenient;
@@ -74,6 +81,7 @@ mod load;
 mod lookup;
 mod mac;
 mod macho;
+mod marks;
 mod mention;
 mod metavars;
 mod mistakes;
@@ -121,6 +129,7 @@ mod visible;
 mod walk;
 mod wasm;
 mod wasmlink;
+mod why;
 mod wording;
 mod words;
 mod x64;

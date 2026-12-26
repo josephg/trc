@@ -125,7 +125,7 @@ pub fn worthwhile(g: &G, e: &CompileError) -> bool {
         return false;
     }
     let first = told_as(g, e);
-    crate::crash::tell_instead(crate::opts::only_error(first.code.as_deref(), &first.msg, &first.rest));
+    crate::crash::tell_instead(crate::opts::only_error(first.code.as_deref(), &first.msg, &first.below()));
     *FIRST.lock().unwrap() = Some(first);
     true
 }

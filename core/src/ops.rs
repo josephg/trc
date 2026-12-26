@@ -1366,11 +1366,7 @@ impl<'g> Fx<'g> {
             self.sh(whole)
         };
         let bad = self.g.variants[(a.variants + 1 - good) as usize];
-        let dst = if self.dr || self.incl || to.is_some() {
-            ND
-        } else {
-            self.rdst
-        };
+        let dst = if to.is_some() { ND } else { self.return_dst() };
         let (d, v) = self.aggdst(rt, dst);
         let mut pay = None;
         if !opt {
@@ -1490,7 +1486,8 @@ impl<'g> Fx<'g> {
             L(rp, ro)
         };
         self.push_val(E::new(rty, r));
-        let r = self.call_tr(from, 0, &[rt, rty], base, ND, NONE);
+        let dst = if to.is_some() { ND } else { self.return_dst() };
+        let r = self.call_tr(from, 0, &[rt, rty], base, dst, NONE);
         if let Some(i) = to {
             self.break_with(i, r, false);
         } else {

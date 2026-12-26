@@ -371,6 +371,7 @@ impl Fx<'_> {
                 kind,
                 yt,
                 rt,
+                room: ND,
                 arg: None,
                 none: 0,
                 wide: false,
@@ -481,10 +482,61 @@ impl Fx<'_> {
         let t = self.g.adts[self.lang(la) as usize].ty;
         self.apply(self.p, t, &l)
     }
-    /// Variant `k` of `la`, an enum of type `ty`, with `e` in it.
-    fn made(&mut self, la: La, k: u32, ty: Ty, e: Option<E>) -> E {
+    /// Where `return e` or a `?` may make its value: where the body returns it, if nothing there waits to be dropped.
+    /// In temporaries each of them had room of its own, 1.8 MB in a fn with a hundred `?` that returns a large struct.
+    pub(super) fn return_dst(&mut self) -> Dst {
+        let d = if self.coro.out == NONE {
+            self.rdst
+        } else if self.coro.kind == CORO {
+            let whole = self.flow_ret(CORO, NONE, self.coro.out);
+            let room = self.return_room(whole);
+            let ready = self.g.adts[self.lang(La::POLL) as usize].variants;
+            let (_, p, off) = self.fplace(whole, room.p, room.off, self.g.variants[ready as usize].fields);
+            Dst { p, off }
+        } else {
+            ND
+        };
+        if self.dr && self.clash(d, 0) {
+            ND
+        } else {
+            d
+        }
+    }
+    /// The one place in the body of a coroutine for what its calls return, of type `ty`: where the caller wants it, if
+    /// the type is known to go by address.
+    fn return_room(&mut self, ty: Ty) -> Dst {
+        if self.coro.room.p == NOREF {
+            let ty = self.sh(ty);
+            self.coro.room = if ty & LOCAL == 0 && self.cls(ty) == Cls::Agg && !self.regs(ty) {
+                Dst { p: self.b.sret, off: 0 }
+            } else {
+                self.memlocal(ty)
+            };
+        }
+        self.coro.room
+    }
+    /// May the operand of the `return` at `p` stop on the way? What a macro makes is not known here.
+    #[cold]
+    pub(super) fn may_wait(&self, mut p: u32) -> bool {
+        let mut depth = 0;
+        loop {
+            match self.g.tok(p) & 63 {
+                k::LP | k::LB | k::LC => depth += 1,
+                k::RP | k::RB | k::RC if depth == 0 => return false,
+                k::RP | k::RB | k::RC => depth -= 1,
+                k::SEMI | k::COMMA if depth == 0 => return false,
+                k::EOF => return false,
+                k::MACID => return true,
+                k::KW if matches!(self.g.tok(p) >> 6, s::AWAIT | s::YIELD) => return true,
+                _ => {}
+            }
+            p += 1;
+        }
+    }
+    /// Variant `k` of `la`, an enum of type `ty`, with `e` in it, at `dst`.
+    fn made(&mut self, la: La, k: u32, ty: Ty, e: Option<E>, dst: Dst) -> E {
         let v0 = self.g.adts[self.lang(la) as usize].variants + k;
-        let (d, v) = self.aggdst(ty, ND);
+        let (d, v) = self.aggdst(ty, dst);
         if let Some(e) = e {
             let (_, p, o) = self.fplace(ty, d.p, d.off, self.g.variants[v0 as usize].fields);
             self.put(Dst { p, off: o }, e);
@@ -500,18 +552,25 @@ impl Fx<'_> {
         let (kind, yt, out) = (self.coro.kind, self.coro.yt, self.coro.out);
         let pt = self.flow_ret(kind, yt, out);
         let e = e.map(|e| self.coerce(e, if how == GIVE { yt } else { out }));
+        // Not over what the end of the body has yet to drop.
+        let room = self.return_room(pt);
+        let dst = if self.dr && self.clash(room, 0) { ND } else { room };
         let r = match kind {
-            CORO => self.made(La::POLL, (how != DONE) as u32, pt, e),
-            GENR => self.made(La::OPTION, (how == GIVE) as u32, pt, e.filter(|_| how == GIVE)),
-            AGEN if how == WAIT => self.made(La::POLL, 1, pt, None),
+            CORO => self.made(La::POLL, (how != DONE) as u32, pt, e, dst),
+            GENR => self.made(La::OPTION, (how == GIVE) as u32, pt, e.filter(|_| how == GIVE), dst),
+            AGEN if how == WAIT => self.made(La::POLL, 1, pt, None, dst),
             AGEN => {
                 let t = self.flow_ret(GENR, yt, out);
-                let e = self.made(La::OPTION, (how == GIVE) as u32, t, e.filter(|_| how == GIVE));
-                self.made(La::POLL, 0, pt, Some(e))
+                let e = self.made(La::OPTION, (how == GIVE) as u32, t, e.filter(|_| how == GIVE), ND);
+                self.made(La::POLL, 0, pt, Some(e), dst)
             }
-            _ => self.made(La::COSTATE, (how != GIVE) as u32, pt, e),
+            _ => self.made(La::COSTATE, (how != GIVE) as u32, pt, e, dst),
         };
-        let v = r.v();
+        // In a local that is the room it is not where the caller wants it yet.
+        let v = match r.v() {
+            Done if rk(dst.p) == ADDR => M(dst.p, 0),
+            v => v,
+        };
         let ret = std::mem::replace(&mut self.ret, pt);
         self.clo_ret(E::new(pt, v));
         self.ret = ret;
@@ -838,6 +897,9 @@ impl Fx<'_> {
         }
         if b.sret != NOREF {
             own[ri(b.sret)] = true;
+        }
+        if self.coro.room.p != NOREF {
+            own[ri(self.coro.room.p)] = true;
         }
         // Temporaries that cross blocks lie in locals too.
         let cross = |b: &Body, i: usize| {

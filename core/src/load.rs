@@ -596,6 +596,13 @@ fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
     let e = lex::lex(&g.src[..file.e + PAD], p, file.e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), None)
         .err()
         .unwrap_or(e);
+    let is_of_brackets = e.1.ends_with(" bracket") || e.1 == "unexpected closing delimiter";
+    if let Some(error) = Some(())
+        .filter(|_| is_of_brackets)
+        .and_then(|_| crate::brackets::errors(g, file, p))
+    {
+        return error;
+    }
     if e.1 != "unclosed bracket" {
         let (at, text) = crate::mistakes::in_text(g.src, e.0, e.1);
         return CompileError::at((file, at), text);

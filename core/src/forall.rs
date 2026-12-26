@@ -185,16 +185,15 @@ impl<'g> Fx<'g> {
     }
     /// The answer of `f`, whose work on types is undone.
     fn tried(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
-        let (lt, narrow) = (self.lt.to_vec(), std::mem::take(&mut self.narrow));
+        let (note, narrow) = (self.note_links(), std::mem::take(&mut self.narrow));
         let (env, seen) = (self.env.len(), self.seenp.len());
         // Only asked: nothing of it may stay in `pending`, whose types would be gone.
         let spec = (std::mem::replace(&mut self.spec, true), std::mem::replace(&mut self.trying, true));
         let r = f(self);
         (self.spec, self.trying) = spec;
-        self.cut_lt(lt.len());
+        self.undo_links(&note);
         self.cut_env(env);
         self.seenp.truncate(seen);
-        self.lt.copy_from_slice(&lt);
         self.narrow = narrow;
         r
     }
@@ -287,7 +286,7 @@ impl<'g> Fx<'g> {
     /// which may be any. Does no impl prove that?
     fn all_leak(&mut self, im: &TImpl, args: Ty, b: &Bound, at: u32, names: &[u32], depth: u32) -> bool {
         let g = self.g;
-        let old = self.lt.to_vec();
+        let note = self.note_links();
         let spec = (std::mem::replace(&mut self.spec, true), std::mem::replace(&mut self.trying, true));
         let gv = self.fresh(im.np);
         let head = self.inst(im.args, gv);
@@ -313,8 +312,7 @@ impl<'g> Fx<'g> {
             }
             leak &= any;
         }
-        self.cut_lt(old.len());
-        self.lt.copy_from_slice(&old);
+        self.undo_links(&note);
         leak
     }
     /// The trait named at `at` is asked for with some of the lifetimes `names`, which may be any. Does `im` only hold

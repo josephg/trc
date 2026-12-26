@@ -8,6 +8,7 @@ use crate::{
     lex::{k, kw, s, tok},
     load::X0,
     mac::CTX,
+    why::{explained, Cause},
 };
 use std::{
     collections::HashMap,
@@ -22,12 +23,12 @@ pub const WARN: u8 = 2;
 pub const DENY: u8 = 3;
 pub const FORBID: u8 = 4;
 /// `--force-warn`
-const FORCE: u8 = 5;
+pub const FORCE: u8 = 5;
 /// Those that are looked for: name, usual level, whether it is one of the group `unused`.
 macro_rules! lints { ($($n:ident $l:ident $u:literal)*) => {
     #[allow(non_camel_case_types, dead_code)] #[repr(u8)] enum L_ { $($n),* }
     #[allow(non_upper_case_globals)] pub mod l { $(pub const $n: u8 = super::L_::$n as u8;)* }
-    const NAMES: &[(&str, u8, bool)] = &[$((stringify!($n), $l, $u)),*];
+    pub const NAMES: &[(&str, u8, bool)] = &[$((stringify!($n), $l, $u)),*];
 } }
 lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints WARN false
 non_snake_case WARN false non_upper_case_globals WARN false non_camel_case_types WARN false
@@ -209,7 +210,7 @@ fn removed(n: &str) -> String {
     )
 }
 /// The lints of that name or group.
-fn members(n: &str) -> Vec<u8> {
+pub fn members(n: &str) -> Vec<u8> {
     let n = NOW.iter().find(|x| x.0 == n).map_or(n, |x| x.1);
     let of = |f: &dyn Fn(&(&str, u8, bool)) -> bool| {
         NAMES.iter().enumerate().filter(|x| f(x.1)).map(|x| x.0 as u8).collect()
@@ -297,6 +298,8 @@ pub struct Lints {
     all: bool,
     rules: Mutex<Vec<Rule>>,
     pub(crate) found: Mutex<Vec<(u32, u8, String)>>,
+    /// What stands beside the marked place of some of them.
+    labels: Mutex<Vec<(u32, u8, String)>>,
     /// The same in the middle of a token, and where that is.
     pub(crate) placed: Mutex<Vec<(u32, u8, String, Option<(&'static crate::load::File, usize)>)>>,
     facts: Mutex<Facts>,
@@ -766,6 +769,12 @@ impl Lints {
             self.hold.store(true, Relaxed);
         }
         self.found.lock().unwrap().push((q, l, m));
+    }
+    /// The same, with a label for the place.
+    #[cold]
+    pub fn note_labelled(&self, q: u32, l: u8, m: String, label: String) {
+        self.labels.lock().unwrap().push((q, l, label));
+        self.note(q, l, m);
     }
     /// Are the expansions in bodies looked at once all are read?
     #[inline]
@@ -1254,27 +1263,27 @@ impl G {
         }
         false
     }
-    /// The level of lint `l` at `q`; 0 if nothing says it.
-    fn said(&self, rules: &[Rule], l: u8, mut q: u32) -> u8 {
+    /// The level of lint `l` at `q`, 0 if nothing says it, and the name in the attribute that does, or 0.
+    fn said(&self, rules: &[Rule], l: u8, mut q: u32) -> (u8, u32) {
         if self.lint.forced >> l & 1 != 0 {
-            return WARN;
+            return (WARN, 0);
         }
-        let mut hard = 0;
-        let mut r = 0;
+        let mut hard = (0, 0);
+        let mut r = (0, 0);
         loop {
             let mut a = 0;
-            let mut near = 0;
+            let mut near = (0, 0);
             for x in rules {
                 if x.lint == l && x.a <= q && q < x.b {
                     if x.a >= a {
-                        (a, near) = (x.a, x.lvl);
+                        (a, near) = (x.a, (x.lvl, x.at));
                     }
                     if x.lvl == FORBID {
-                        hard = FORBID;
+                        hard = (FORBID, x.at);
                     }
                 }
             }
-            if r == 0 {
+            if r.0 == 0 {
                 r = near;
             }
             // To the call that made it, or the `mod` that names the file.
@@ -1300,15 +1309,15 @@ impl G {
         for x in &self.lint.said {
             if x.0 == l {
                 if x.1 == FORBID {
-                    hard = FORBID;
+                    hard = (FORBID, 0);
                 }
             }
         }
-        if hard != 0 {
+        if hard.0 != 0 {
             return hard;
         }
-        if r == 0 {
-            r = self.lint.said.iter().rev().find(|x| x.0 == l).map_or(0, |x| x.1);
+        if r.0 == 0 {
+            r.0 = self.lint.said.iter().rev().find(|x| x.0 == l).map_or(0, |x| x.1);
         }
         r
     }
@@ -1359,22 +1368,25 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
     // Where a level is said nowhere the usual one holds, and what warns then is only told if all is asked for.
     let level = |l: u8, tk: u32| {
         if lint.forced >> l & 1 != 0 {
-            return WARN;
+            return (WARN, Cause::Forced);
         }
-        let mut lvl = g.said(&rules, l, tk);
+        let (mut lvl, mut at) = g.said(&rules, l, tk);
+        let mut cause = if at == 0 { Cause::Option } else { Cause::Attribute(at) };
         let plain = lvl == 0;
         if plain {
             lvl = NAMES[l as usize].1;
+            cause = Cause::Usual;
         }
         if lvl == WARN && l != l::forbidden_lint_groups {
             let w = g.said(&rules, l::warnings, tk);
-            if w != 0 {
-                lvl = w;
+            if w.0 != 0 {
+                (lvl, at) = w;
+                cause = if at == 0 { Cause::Option } else { Cause::Attribute(at) };
             } else if plain && !lint.all {
-                return ALLOW;
+                return (ALLOW, cause);
             }
         }
-        lvl.min(if lint.cap == 0 { FORBID } else { lint.cap })
+        (lvl.min(if lint.cap == 0 { FORBID } else { lint.cap }), cause)
     };
     if crate::opts::EXTERNS.load(Relaxed) && found.iter().any(|x| x.1 == l::unused_crate_dependencies) {
         let names: Vec<String> = found
@@ -1383,7 +1395,7 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
             .filter_map(|x| x.2.split('`').nth(1))
             .map(|n| n.into())
             .collect();
-        let lvl = level(l::unused_crate_dependencies, g.crates.last().unwrap().tok);
+        let lvl = level(l::unused_crate_dependencies, g.crates.last().unwrap().tok).0;
         let how = if lint.forced >> l::unused_crate_dependencies & 1 != 0 {
             "force-warn"
         } else {
@@ -1398,28 +1410,30 @@ pub fn finish(g: &'static G) -> Vec<(CompileError, bool)> {
         }
         found.retain(|x| x.1 != l::unused_crate_dependencies);
     }
+    let labels = std::mem::take(&mut *lint.labels.lock().unwrap());
     for (tk, l, msg) in found {
-        let lvl = level(l, tk);
+        let (lvl, cause) = level(l, tk);
         if lvl >= WARN {
-            r.push((CompileError::new(tk, named(l, msg)), lvl > WARN));
+            let mut error = CompileError::new(tk, named(l, msg));
+            if let Some(label) = labels.iter().find(|x| (x.0, x.1) == (tk, l)) {
+                error = error.label(label.2.clone());
+            }
+            r.push((explained(g, error, l, lvl, cause), lvl > WARN));
         }
     }
     for (tk, l, msg, at) in std::mem::take(&mut *lint.placed.lock().unwrap()) {
-        let lvl = level(l, tk);
+        let (lvl, cause) = level(l, tk);
         if lvl >= WARN {
-            r.push((
-                CompileError { at, ..CompileError::new(if at.is_some() { 0 } else { tk }, named(l, msg)) },
-                lvl > WARN,
-            ));
+            let e = CompileError { at, ..CompileError::new(if at.is_some() { 0 } else { tk }, named(l, msg)) };
+            r.push((explained(g, e, l, lvl, cause), lvl > WARN));
         }
     }
     for (tk, l, at) in turned {
-        let lvl = level(l, tk);
+        let (lvl, cause) = level(l, tk);
         if lvl >= WARN {
-            r.push((
-                CompileError::at(at, named(l, "unicode codepoint changing visible direction of text present".into())),
-                lvl > WARN,
-            ));
+            let e =
+                CompileError::at(at, named(l, "unicode codepoint changing visible direction of text present".into()));
+            r.push((explained(g, e, l, lvl, cause), lvl > WARN));
         }
     }
     r
@@ -1562,7 +1576,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         );
     }
     if let Some(items) = items.filter(|_| dead) {
-        let allowed = |q: u32| g.said(rules, l::dead_code, q) == ALLOW;
+        let allowed = |q: u32| g.said(rules, l::dead_code, q).0 == ALLOW;
         found.extend(
             crate::dead::dead(g, items, lint.lib, &filled, &allowed)
                 .into_iter()
@@ -1600,6 +1614,16 @@ impl crate::fx::Fx<'_> {
     pub fn doubts_here(&self, z: u32) -> bool {
         !self.dead && (!self.cmode || self.prom) && !self.g.old.making && self.g.mine(z) && !self.in_coroutine()
     }
+    /// rustc writes how far is shifted with its type, as `8_i32`. Here that is known only of a literal, at `q`.
+    fn with_type_of_shift(&self, text: String, q: u32) -> String {
+        let g = self.g;
+        if !text.starts_with("attempt to shift") || g.tok(q) & 63 != k::INT {
+            return text;
+        }
+        let literal = g.tok_text(g.tok(q));
+        let ty = literal.find(['i', 'u']).map_or("i32", |at| &literal[at..]);
+        text.replace("`, which", &format!("_{ty}`, which"))
+    }
     /// The types are known now.
     #[cold]
     #[inline(never)]
@@ -1622,7 +1646,13 @@ impl crate::fx::Fx<'_> {
             } else {
                 (l::arithmetic_overflow, "this arithmetic operation will overflow")
             };
-            self.g.lint.note(q, l, m.into());
+            let label = if o == op::CHKIDX {
+                format!("index out of bounds: the length is {y} but the index is {x}")
+            } else {
+                let text = crate::ir::unfolded(o, x, y, kd, &self.tn(ty));
+                self.with_type_of_shift(text, q)
+            };
+            self.g.lint.note_labelled(q, l, m.into(), label);
         }
     }
 }

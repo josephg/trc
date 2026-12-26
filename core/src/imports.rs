@@ -1,6 +1,7 @@
 //! Resolves `use` declarations, in rounds: first what each import finds, given what is known so far, then the results
 //! are entered, both in parallel. What an import finds in a round does not depend on the others in it, so the order of
 //! work does not matter.
+use crate::marks::Extent;
 use crate::{glob::*, lex::*, mac::MACSYM, par};
 
 /// Not known yet: something that is not resolved could still turn up under the name, or hide what is there.
@@ -821,6 +822,22 @@ fn last_self(g: &G, q: u32) -> Option<u32> {
     }
     found
 }
+/// What is said beside `sym`, which is not in `parent`: the last name of the path, or one of the others.
+#[cold]
+fn missing_name(g: &G, sym: u32, parent: Option<u32>, path_text: &str, last: bool) -> String {
+    let name = g.name(sym);
+    let is_root = |parent: u32| matches!(parent, s::CRATE | s::SELF | s::SUPER);
+    match parent {
+        None if !last => format!("use of unresolved module or unlinked crate `{name}`"),
+        None => format!("no `{name}` in the root"),
+        Some(parent) if is_root(parent) && last => format!("no `{name}` in the root"),
+        Some(parent) if is_root(parent) => format!("could not find `{name}` in the crate root"),
+        Some(_) if last => {
+            format!("no `{name}` in `{}`", path_text.strip_suffix(name).unwrap_or("").trim_end_matches("::"))
+        }
+        Some(parent) => format!("could not find `{name}` in `{}`", g.name(parent)),
+    }
+}
 /// Fails: `im` finds nothing. Which name of its path is the wrong one?
 #[cold]
 fn unresolved(g: &G, im: &Import) -> ! {
@@ -863,7 +880,16 @@ fn unresolved(g: &G, im: &Import) -> ! {
             } else {
                 tok
             };
-            fail(at, format!("unresolved import `{path_text}`"));
+            let parent = i.checked_sub(1).map(|i| steps[i].1);
+            let label = missing_name(g, sym, parent, &path_text, last);
+            let mut error = CompileError::new(at, format!("unresolved import `{path_text}`"));
+            if parent.is_none() && !last {
+                error = error.help(crate::labels::missing_crate(g.name(sym)));
+            }
+            if at == tok {
+                error.label(label).raise();
+            }
+            error.marking(Extent::Import).beside(tok, Extent::Token, label).raise();
         }
     }
     unreachable!()
