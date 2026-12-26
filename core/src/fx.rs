@@ -8631,7 +8631,7 @@ impl<'g> Fx<'g> {
                 }
                 if sym == s::DYN && self.ident_dyn(start) { self.p = start; let near = matches!(self.g.tok(start - 1) & 63, k::AND | k::ANDAND | k::LIFE) || self.g.tok(start - 1) == kw(s::MUT); let r = self.dyn_ty(near); self.nominal_ty = true; return r; }
                 let cur = self.tpath(t);
-                if self.t() == k::BANG && self.g.tok(self.p - 1) & 63 == k::MACID { self.p = start; return self.mac_ty(); }
+                if self.t() == k::BANG && self.g.tok(self.p - 1) & 63 == k::MACID { self.p = start; let r = self.mac_ty(); /* what it stands for was read as a type of its own */ self.nominal_ty = true; return r; }
                 if dk(cur) == d::TRAIT { return self.bare_dyn(start); }
                 if self.marking && dk(cur) == d::TYPE && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) { if let Some(a) = self.adt_of(di(cur) as u32) { let lt = self.g.adts[a as usize].lt; self.slots_left_out(lt); } }
                 if self.marking && dk(cur) == d::ALIAS && self.slo.rec.is_some() && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) { let lt = self.g.aliases[di(cur)].lt; self.slots_left_out(lt); }
