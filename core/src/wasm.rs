@@ -1980,11 +1980,20 @@ impl Wasm {
             self.stats.spills += 1;
         }
     }
+    /// See `Cg::read_again`.
+    fn read_again(&mut self, b: &Ir, r: Ref) {
+        if Self::is_tmp(b, r) && self.uses[ri(r)] != 255 {
+            self.uses[ri(r)] += 1;
+        }
+    }
     fn done(&mut self, t: usize) {
         if self.uses[t] == 255 {
             return;
         }
-        self.uses[t] = self.uses[t].saturating_sub(1);
+        if self.uses[t] == 0 {
+            crate::cg::used_up(t);
+        }
+        self.uses[t] -= 1;
         if self.uses[t] == 0 {
             let x = self.tmp[t];
             if x.k == Tk_::Local && x.own {
@@ -2985,6 +2994,12 @@ impl Wasm {
             for &(r, off, load) in &self.fl {
                 ops.push(Opd { r, ty: I32, load, more: 0, off });
             }
+            // See `Cg::call`.
+            if self.csig.is_none() {
+                for o in ops.iter().filter(|o| o.off != 0) {
+                    self.read_again(b, o.r);
+                }
+            }
             if more != 0 {
                 ops[0].more = more as u8;
             }
@@ -3012,12 +3027,14 @@ impl Wasm {
         let virt = if !target.is_virtual() {
             None
         } else if !target.in_struct() {
-            Some(ops.remove(1))
+            let o = ops.remove(1);
+            if self.csig.is_some() && o.r == ops[0].r {
+                self.read_again(b, o.r);
+            }
+            Some(o)
         } else {
             let o = ops[0];
-            if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 {
-                self.uses[ri(o.r)] += 1;
-            }
+            self.read_again(b, o.r);
             Some(Opd { load: g.pk, off: o.off + g.pw as i32, ..o })
         };
         let mut s = (result(g, rt), vec![]);
@@ -3054,9 +3071,7 @@ impl Wasm {
                     By::Two => {
                         ops[j].load = KPTR;
                         let o = ops[j];
-                        if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 {
-                            self.uses[ri(o.r)] += 1;
-                        }
+                        self.read_again(b, o.r);
                         j += 1;
                         ops.insert(j, Opd { off: o.off + 8, ..o });
                     }
