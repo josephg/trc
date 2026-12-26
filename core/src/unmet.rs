@@ -41,10 +41,14 @@ impl G {
             if !self.matr(im.args, args, &mut with, im.rlx) {
                 continue;
             }
+            // Those for all fn pointers count for nothing else.
+            let bounds = self.bounds.slice(im.b0 as usize, im.nb as usize);
+            if bounds.iter().any(|b| b.tr & BIND == 0 && self.fn_ptr_trait(b.tr)) {
+                continue;
+            }
             if found.is_some() || im.neg || with.contains(&NONE) {
                 return Some(None);
             }
-            let bounds = self.bounds.slice(im.b0 as usize, im.nb as usize);
             let fails = |b: &Bound| b.tr & BIND == 0 && !self.hasj(b.args) && !self.holds(b.tr, b.args, 0);
             found = Some(
                 bounds
