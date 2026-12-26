@@ -737,6 +737,9 @@ pub struct G {
     pub titems: VArr<TItem>,
     pub cands: VArr<Cand>,
     pub crowds: crate::crowd::Crowds,
+    /// See `Fx::at_rest`; `Order`, in bodies.rs.
+    pub watched: bool,
+    pub body_order: crate::bodies::Order,
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2
     /// = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<u8>,
