@@ -1,15 +1,49 @@
 //! Errors: `fail` leaves by unwinding, `guard` catches. And whether this thread may look behind opaque types (`show`).
 use crate::glob::*;
 
-/// `at`: file and offset, if there is no token at the place.
+/// An error, or a warning of a lint: its first line and its place. `at`: file and offset, if there is no token at the
+/// place.
+#[derive(Clone)]
 pub struct CompileError {
     pub tok: u32,
     pub msg: String,
-    pub at: Option<(&'static crate::load::File, usize)>,
+    pub at: Option<FilePlace>,
+    pub more: Option<Box<More>>,
+}
+pub type FilePlace = (&'static crate::load::File, usize);
+/// What few errors have beside that.
+#[derive(Clone, Default)]
+pub struct More {
+    /// 308 for `E0308`, where the text does not tell it, see `codes.rs`.
+    pub code: u16,
+}
+impl CompileError {
+    pub fn new(tok: u32, msg: impl Into<String>) -> CompileError {
+        CompileError { tok, msg: msg.into(), at: None, more: None }
+    }
+    pub fn at(at: FilePlace, msg: impl Into<String>) -> CompileError {
+        CompileError { at: Some(at), ..CompileError::new(0, msg) }
+    }
+    #[cold]
+    pub fn with_code(mut self, code: u16) -> CompileError {
+        self.more.get_or_insert_default().code = code;
+        self
+    }
+    #[cold]
+    pub fn raise(self) -> ! {
+        std::panic::resume_unwind(Box::new(self))
+    }
+    /// `E0308`
+    pub fn code(&self) -> Option<String> {
+        match &self.more {
+            Some(more) if more.code != 0 => Some(format!("E{:04}", more.code)),
+            _ => crate::codes::of(&self.msg).map(String::from),
+        }
+    }
 }
 #[cold]
 pub fn fail(tok: u32, msg: impl Into<String>) -> ! {
-    std::panic::resume_unwind(Box::new(CompileError { tok, msg: msg.into(), at: None }))
+    CompileError::new(tok, msg).raise()
 }
 
 /// `f()`; what it says of token `from`, or the one before it, is said of `to()`.
@@ -37,7 +71,7 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
                 .cloned()
                 .or(e.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            CompileError { tok: 0, msg: format!("internal compiler error: {m}"), at: None }
+            CompileError::new(0, format!("internal compiler error: {m}"))
         }
     })
 }

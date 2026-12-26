@@ -65,6 +65,8 @@ exit $result
 
 # What tests/ui gave, in the folder of the batch, and the baseline in tests/upstream. Only with the real library.
 UI = "ui-real.txt"
+# How close the messages in them are to rustc's.
+MESSAGES = "ui-messages.txt"
 
 # Runs on HOST: makes the images of the real library once, before many tests want them. $1: commit.
 REMOTE_IMAGES = """
@@ -409,8 +411,18 @@ def lost_tests(batch):
     return [f"{test}: {new.get(test, 'gap or skip')}" for test in sorted(old) if old[test] == "pass" and new.get(test) != "pass"]
 
 
+def messages_result(batch):
+    """How close the errors are to rustc's, and which tests lost something of that."""
+    with open(batch.file(UI), errors="replace") as f:
+        text = f.read()
+    score = re.search(r"messages of \d+ tests: .*", text)
+    changes = re.search(r"^messages less like rustc's: .*\n?(?:  .*\n?)*", text, re.M)
+    return "\n".join(found[0].strip() for found in (score, changes) if found)
+
+
 def report_ui(batch):
     print("tests/ui:", ui_result(batch) or "NO RESULT")
+    print(messages_result(batch))
 
 
 def try_batch(args):
@@ -480,10 +492,8 @@ def check_directory(batch):
 
 def keep_new_baselines(batch):
     """`--update` wrote what each test does now into the tree. It is kept for `land`, and the tree gets clean again."""
-    with open(os.path.join(batch.tree, "tests/upstream", UI)) as f:
-        text = f.read()
-    with open(batch.file("baseline-" + UI), "w") as f:
-        f.write(text)
+    for name in (UI, MESSAGES):
+        shutil.copy(os.path.join(batch.tree, "tests/upstream", name), batch.file("baseline-" + name))
     git("checkout", "--", "tests/upstream", cwd=batch.tree)
 
 
@@ -548,7 +558,8 @@ def next_batch(args):
 
 def renew_baselines(landed):
     """Commits to main what the tests of the landed batch gave, and the history of all runs. Branches are compared with that."""
-    shutil.copy(landed.file("baseline-" + UI), os.path.join(ROOT, "tests/upstream", UI))
+    for name in (UI, MESSAGES):
+        shutil.copy(landed.file("baseline-" + name), os.path.join(ROOT, "tests/upstream", name))
     run("python3", "tools/upstream_log.py", "--remote", HOST, cwd=ROOT)
     git("add", "tests/upstream", "docs/upstream-history.tsv", cwd=ROOT)
     git("commit", "-m", with_trailer(f"Baselines of tests/ui after batch {landed.number}"), cwd=ROOT)

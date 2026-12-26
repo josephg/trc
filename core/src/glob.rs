@@ -906,6 +906,9 @@ pub struct G {
     pub flats: Mutex<Vec<(u32, Bound)>>,
     /// Associated types outside of bodies with arguments without parameters: item, arguments, where.
     pub gats: Mutex<Vec<(u32, Ty, u32)>>,
+    /// Bounds (first, how many) of the inherent impls without a fn, and where their type is: those of others are looked
+    /// at with a fn of theirs.
+    pub no_fns: Mutex<Vec<(u32, u32, u32)>>,
     /// The `dyn` types that aliases of this crate name, as (alias, shape): whether their traits allow that is asked
     /// where the alias is used.
     pub aldyns: Mutex<Vec<(u32, u32)>>,

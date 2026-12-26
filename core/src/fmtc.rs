@@ -68,7 +68,7 @@ impl Parse<'_> {
     #[cold]
     fn wrong(&self, msg: String) -> ! {
         let at = self.g.within_string(self.g.srcpos(self.tk), self.i.saturating_sub(1));
-        std::panic::resume_unwind(Box::new(CompileError { tok: self.tk, msg, at }))
+        CompileError { at, ..CompileError::new(self.tk, msg) }.raise()
     }
     fn at(&self, n: usize) -> char {
         self.c.get(self.i + n).copied().unwrap_or('\0')

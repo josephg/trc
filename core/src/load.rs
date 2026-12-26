@@ -597,7 +597,7 @@ fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
         .err()
         .unwrap_or(e);
     if e.1 != "unclosed bracket" {
-        return CompileError { tok: 0, msg: e.1.into(), at: Some((file, e.0)) };
+        return CompileError::at((file, e.0), e.1);
     }
     // It shows at the end of the file, but where it opens says more.
     let line = g.src[file.s..e.0].iter().filter(|c| **c == b'\n').count() + 1;
@@ -605,11 +605,8 @@ fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
         .iter()
         .rposition(|c| !c.is_ascii_whitespace())
         .map_or(e.0, |i| p + i);
-    CompileError {
-        tok: 0,
-        msg: format!("this file contains an unclosed delimiter: the `{}` in line {line}", g.src[e.0] as char),
-        at: Some((file, last)),
-    }
+    let msg = format!("this file contains an unclosed delimiter: the `{}` in line {line}", g.src[e.0] as char);
+    CompileError::at((file, last), msg)
 }
 
 /// What came of a file: its chunks, and the number of the first of the files it names.
@@ -911,7 +908,7 @@ fn lex_all(
                     bad = Some(if one {
                         lex_err(g, file, p, e)
                     } else {
-                        CompileError { tok: 0, msg: String::new(), at: None }
+                        CompileError::new(0, "")
                     });
                     break;
                 }

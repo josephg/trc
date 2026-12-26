@@ -898,8 +898,14 @@ fn lex1<const POS: bool, const AT: bool>(
                                // of them.
     macro_rules! stale {
         () => {
-            if about.0 < n && unsafe { *out.add(about.0) } == k::SEMI {
-                return Err(LexErr(about.1, NOTHING));
+            if about.0 < n {
+                let next = unsafe { *out.add(about.0) };
+                if next == k::SEMI {
+                    return Err(LexErr(about.1, NOTHING));
+                }
+                if next == kw(s::ELSE) {
+                    return Err(LexErr(behind_doc(src, about.1), "expected expression, found keyword `else`"));
+                }
             }
         };
     }
@@ -1875,6 +1881,12 @@ fn doc(
 const DOC_AFTER: u64 = 1 << k::EOF | 1 << k::LC | 1 << k::RC | 1 << k::SEMI | 1 << k::COMMA | 1 << k::RB | 1 << k::LT;
 const NONE: usize = usize::MAX;
 const NOTHING: &str = "found a documentation comment that doesn't document anything";
+/// Where the token behind the documentation comment at `at` begins, if no other comment is between them.
+#[cold]
+fn behind_doc(src: &[u8], at: usize) -> usize {
+    let end = at + lit_end(&src[at..]);
+    end + src[end..].iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(0)
+}
 /// The text of the string literal at the start of `t`, or of a documentation comment.
 fn lit_end(t: &[u8]) -> usize {
     if t[0] == b'/' {

@@ -136,7 +136,7 @@ for n in "${names[@]}"; do
     raw=$out/raw/$i.$k.profraw r=0
     LLVM_PROFILE_FILE=$raw limited "$out/instr/release/$name" "$f" -o "$out/exe/$i" $t ${LIB[@]+"${LIB[@]}"} > /dev/null 2> "$out/run.log" || r=$?
     case $r in 0) ;; 142) die "$n: the instrumented compiler took over 10 s ($t)";;
-      1) if grep -q 'internal compiler error' "$out/run.log" || ! grep -q 'error: ' "$out/run.log"; then head -5 "$out/run.log" >&2; die "$n: the instrumented compiler failed ($t)"; fi
+      1) if grep -q 'internal compiler error' "$out/run.log" || ! grep -qE '^error(\[|:)' "$out/run.log"; then head -5 "$out/run.log" >&2; die "$n: the instrumented compiler failed ($t)"; fi
          echo "pgo.sh: $n is rejected: $(head -1 "$out/run.log")" >&2; echo "$n" >> "$out/rejects.new"; break;;
       *) head -5 "$out/run.log" >&2; die "$n: the instrumented compiler crashed with status $r ($t)";; esac
     [ -s "$raw" ] || die "$n: no profile was written ($t)"

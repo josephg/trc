@@ -157,7 +157,7 @@ pub fn report(g: &G, e: &CompileError) {
 /// text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
 fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
     let line = |e: &CompileError| {
-        let mut e = CompileError { tok: e.tok, msg: e.msg.clone(), at: e.at };
+        let mut e = e.clone();
         g.blame(&mut e);
         match e.at {
             Some((f, o)) => (f.rank.load(Relaxed), g.line(f, o).0),
@@ -171,7 +171,7 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
 }
 
 pub fn tell(g: &G, level: &str, e: &CompileError) {
-    let mut e = CompileError { tok: e.tok, msg: e.msg.clone(), at: e.at };
+    let mut e = e.clone();
     g.blame(&mut e);
     // Without a place: that of the crate.
     let tok = g.srcpos(if e.tok == 0 {
@@ -188,6 +188,7 @@ pub fn tell(g: &G, level: &str, e: &CompileError) {
     } else {
         &e.msg
     };
+    let code = (level == "error").then(|| e.code()).flatten();
     let call = if tok != 0
         && g.place(tok).0 != 0
         && e.at
@@ -198,5 +199,5 @@ pub fn tell(g: &G, level: &str, e: &CompileError) {
     } else {
         String::new()
     };
-    opts::tell(level, msg, &format!("\n --> {file}:{line}:{col}{call}"));
+    opts::tell_with(level, code.as_deref(), msg, &format!("\n --> {file}:{line}:{col}{call}"));
 }

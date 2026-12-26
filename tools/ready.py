@@ -126,6 +126,7 @@ def check(args):
              "worse": f"{worse}\n{args.accept_worse}" if worse else ""}
 
     print(f"{args.name} {commit}: tests/ui {ui or 'NO RESULT'}, quick {facts['quick']}")
+    print(batch.messages_result(branch))
     if quick_passed and ui and (args.accept_worse or not worse):
         hand_over(args.name, commit, args.text, facts)
         print("READY: it is on the list for the next batch")

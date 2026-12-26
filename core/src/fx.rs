@@ -13622,7 +13622,7 @@ impl<'g> Fx<'g> {
             if call { " in the caller" } else { "" },
             g.tyname(t)
         );
-        let mut e = CompileError { tok, msg, at: None };
+        let mut e = CompileError::new(tok, msg);
         g.blame(&mut e);
         g.unsure.lock().unwrap().push((CodeRef::of_fn(self.cur), e));
     }

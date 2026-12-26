@@ -358,6 +358,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         gathered: Default::default(),
         gathers: Default::default(),
         gats: Default::default(),
+        no_fns: Default::default(),
         target,
         features: o.features.clone(),
         pw,
@@ -744,6 +745,9 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
 fn name_externs(g: &G, job: &Job, foreign: Vec<u32>) {
     let root = *g.root;
     for (n, id) in &g.crates.last().unwrap().externs {
+        if job.o.no_prelude.contains(n) {
+            continue;
+        }
         let m = g.crates.iter().find(|c| c.id == *id).unwrap().root;
         g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m));
     }
