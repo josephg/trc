@@ -6191,7 +6191,8 @@ impl G {
             let (a, e) = std::mem::take(&mut *self.mac.spare.lock().unwrap());
             (x.base, x.pos, x.start, x.end) = (a, a, a, e);
             let made = x.expand_marked(&m, call, self.args_of(call), &ctxs);
-            let room = (x.base, x.end);
+            // Taken from `x`, which would give the rest of it back.
+            let room = (x.base, std::mem::take(&mut x.end));
             let r = made.and_then(|(first, end)| self.made_from(first + (q - head - 2), first, end, q));
             *self.mac.spare.lock().unwrap() = room;
             r
