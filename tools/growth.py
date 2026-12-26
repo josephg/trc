@@ -261,6 +261,8 @@ class Meter:
 
 
 def main():
+    # The strict compiler does again what it may leave out, to compare.
+    os.environ.pop("DERUST_STRICT", None)
     words, options = sys.argv[1:], []
     if "--" in words:
         words, options = words[:words.index("--")], words[words.index("--") + 1:]
