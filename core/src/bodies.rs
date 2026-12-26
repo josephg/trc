@@ -224,7 +224,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if generic {
             return self.keep(w, f, |_| ());
         }
-        if idle {
+        if idle || !self.callable(f) {
             place(FnPlace::UNMADE);
             return self.keep(w, f, |fx| mention::values(g, &fx.b.ir()));
         }
@@ -234,6 +234,19 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
     }
 
+    /// Do the bounds of fn `f`, which has no parameters, hold? With `for<'a> u8: Tr` they need not: rustc leaves that
+    /// to the caller, and derives use it. Then nobody can call the fn, and it has no code.
+    fn callable(&self, f: u32) -> bool {
+        let g = self.g;
+        let f = &g.fns[f as usize];
+        g.bounds.slice(f.b0 as usize, f.nb as usize).iter().all(|b| {
+            if b.tr & BIND != 0 || g.hasp(b.args) && !g.hasj(b.args) {
+                return true;
+            }
+            let args = g.subst(b.args, &[]);
+            g.hasv(args) || g.holds(b.tr, args, 0)
+        })
+    }
     /// Reads fn `f`, which has no parameters, and makes its code.
     fn code(&self, fx: &mut Fx<'static>, inl: &mut Option<Inl>, code: &mut C, f: u32, batch: u32) -> FnPlace {
         let g = self.g;

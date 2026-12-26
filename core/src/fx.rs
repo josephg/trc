@@ -868,6 +868,8 @@ const ARGT: u32 = 1 << 31;
 const FUEL: u32 = 20000;
 /// With the place of a `match` or the like in `castv`: the type of its arms.
 const ARMS: u32 = 1 << 31;
+/// With the place of a comparison in `castv`: the type of its right operand.
+pub(crate) const RIGHT: u32 = 1 << 31;
 /// Of associated types of more associated types than this no bounds are known. With `trait Native { type Ty: Num; }`
 /// and `trait Num { type Native: Native; }` those of each name two more, without end.
 const DEEP: u32 = 8;
@@ -1761,7 +1763,8 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ inference
     fn newvar(&mut self, int: bool) -> Ty {
-        if self.lt.len() as u32 == self.wnext {
+        // One of a trial goes again, and has the number of a later one.
+        if self.lt.len() as u32 == self.wnext && !self.trying {
             return self.forced();
         }
         self.lt.push(if int { Lt::IntVar } else { Lt::Var });
@@ -2255,7 +2258,20 @@ impl<'g> Fx<'g> {
                 x => t = x,
             }
         };
-        let open = |t: Ty| own(end(t));
+        // An impl may say what a projection is, for all parameters (zerocopy names the fields of a struct so).
+        let open = |t: Ty| {
+            let mut t = end(t);
+            while own(t) {
+                let Tk::Proj(it, args) = g.tys[t as usize] else {
+                    return true;
+                };
+                match g.type_by_impl(it, args, l, 0) {
+                    Some(told) if told != t && !g.no_size(told) => t = end(told),
+                    _ => return true,
+                }
+            }
+            false
+        };
         // What a projection stands for is looked at where a value of it is used.
         if value && end(t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) {
             self.no_size(t, tk);
@@ -2460,7 +2476,7 @@ impl<'g> Fx<'g> {
         for (v, tk, _) in std::mem::take(&mut self.casts) {
             let to = self.norm(v, false);
             if to & LOCAL != 0 {
-                fail(tk, "type annotations needed");
+                fail(tk & !(ARMS | RIGHT), "type annotations needed");
             }
             self.castv.push((tk, to));
             again = true;
@@ -4686,15 +4702,16 @@ impl<'g> Fx<'g> {
     /// the types of that. Was there one?
     #[cold]
     #[inline(never)]
-    fn settle_impls(&mut self) -> bool {
+    pub(super) fn settle_impls(&mut self) -> bool {
         for i in 0..self.pending.len() {
             let Ob { tr, args, tk, .. } = self.pending[i];
             if tr & BIND != 0 || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != 0) {
                 continue;
             }
             let me = self.trself(tr, args);
-            // For a type that nobody knows no impl is chosen, as with rustc, even if there is only one.
-            if self.is_var(me) {
+            // For a type that nobody knows no impl is chosen, as with rustc, even if there is only one. Nor for an open
+            // number, whose impls are those of many types: `head` names one of them.
+            if self.is_var(me) || self.open_number(me) {
                 continue;
             }
             let fit = self.fitting(tr, args, tk);
@@ -4705,6 +4722,11 @@ impl<'g> Fx<'g> {
             }
         }
         false
+    }
+    /// Is `t` a number of which only that is known, or whether it is a float?
+    pub(super) fn open_number(&self, t: Ty) -> bool {
+        let t = self.sh(t);
+        t & LOCAL != 0 && mods(t) == 0 && matches!(self.lk(t), Lt::IntVar | Lt::FloatVar)
     }
     /// `im` is the only impl that `args` may mean: takes its types. Is more known now?
     #[cold]
@@ -4748,20 +4770,28 @@ impl<'g> Fx<'g> {
     /// parameters of an `Fn` have said what they can?
     #[cold]
     fn told_by(&mut self, im: &TImpl, args: Ty) -> bool {
-        let g = self.g;
+        let old = std::mem::replace(&mut self.spec, true);
+        let ok = self
+            .told_by_head(im, args)
+            .is_some_and(|gv| self.items_say(im, gv) && self.may_hold(im, gv));
+        self.spec = old;
+        ok
+    }
+    /// The parameters of `im`, from where on in `ltl`, if it is for `args`.
+    pub(super) fn told_by_head(&mut self, im: &TImpl, args: Ty) -> Option<u32> {
         let gv = self.ltl.len() as u32;
         for _ in 0..im.np {
             let v = self.newvar(false);
             self.ltl.push(v);
         }
         let head = self.inst(im.args, gv);
-        if !self.unify(head, args) {
-            return false;
-        }
-        let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
-        let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
-        let ok = bounds.iter().filter(|b| b.tr & BIND != 0 && b.tr < OPQ).all(|b| {
+        self.unify(head, args).then_some(gv)
+    }
+    /// Takes what the bounds of `im` on associated types say. Do they fit?
+    pub(super) fn items_say(&mut self, im: &TImpl, gv: u32) -> bool {
+        let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
+        bounds.iter().filter(|b| b.tr & BIND != 0 && b.tr < OPQ).all(|b| {
             let a = self.inst(b.args, gv);
             let (a, t) = self.pair(a);
             let a = self.norm(a, false);
@@ -4776,12 +4806,14 @@ impl<'g> Fx<'g> {
                 Some(r) => self.unify(r, t),
                 None => true,
             }
-        }) && bounds.iter().all(|b| {
+        })
+    }
+    pub(super) fn may_hold(&mut self, im: &TImpl, gv: u32) -> bool {
+        let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
+        bounds.iter().all(|b| {
             let a = self.inst(b.args, gv);
             self.may(b.tr, a, 0)
-        });
-        self.spec = old;
-        ok
+        })
     }
     /// Is each type that impl `a` is for also one of impl `b`?
     #[cold]
@@ -6258,7 +6290,7 @@ impl<'g> Fx<'g> {
     fn learn(&mut self, t: Ty) -> bool {
         t & LOCAL != 0 && !self.pending.is_empty() && self.is_var(t) && {
             self.poll(true);
-            !self.is_var(t) || self.learn_nearby(t)
+            !self.is_var(t) || self.learn_more(t)
         }
     }
     /// End of the body: decides all remaining bounds.
@@ -10866,6 +10898,10 @@ impl<'g> Fx<'g> {
                     if self.tl_on {
                         self.tl.take_as(trail::K::Look);
                     }
+                    if !self.castv.is_empty() {
+                        self.told_op(at | RIGHT, r.ty());
+                    }
+                    let late = r.ty() & LOCAL != 0 && self.compares_late((t - k::EQEQ) as u8 + op::EQ, l.ty(), r.ty());
                     if self.lnt.is_some() {
                         self.limits(t, st, at, l.ty());
                     }
@@ -10890,6 +10926,7 @@ impl<'g> Fx<'g> {
                         let y = self.sh(r.ty());
                         let r = if mods(y) != 0 { self.rv(r) } else { self.at_place(r, y) };
                         self.hzv(l.v(), t0);
+                        self.binat = at;
                         l = self.for_op(at, |f| f.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r));
                         continue;
                     }
@@ -10906,7 +10943,7 @@ impl<'g> Fx<'g> {
                     } else {
                         r
                     };
-                    if l.ty() & LOCAL != 0 && self.is_var(l.ty()) {
+                    if late || l.ty() & LOCAL != 0 && self.is_var(l.ty()) {
                         let r = self.rv(r);
                         self.hzv(l.v(), t0);
                         self.binat = at;
@@ -11786,8 +11823,16 @@ impl<'g> Fx<'g> {
         {
             self.begin(e);
         }
+        // The number was `0.`, with the dot of the next field or method in it.
+        let mut dotted = false;
         loop {
-            match self.t() & 63 {
+            let t = if std::mem::take(&mut dotted) {
+                self.p -= 1;
+                k::DOT
+            } else {
+                self.t() & 63
+            };
+            match t {
                 k::DOT => {
                     if self.p == self.stop {
                         return e;
@@ -11843,7 +11888,7 @@ impl<'g> Fx<'g> {
                         if DR {
                             self.d.extm = ext && self.only_fields(self.p);
                         }
-                        e = self.two_fields(e, t >> 6);
+                        (e, dotted) = self.two_fields(e, t >> 6);
                         if DR {
                             self.d.extm = false;
                         }
@@ -12102,23 +12147,12 @@ impl<'g> Fx<'g> {
             },
         }
     }
-    /// `e.0.1`, where `0.1` is one token.
+    /// `e.0.1`, where `0.1` is one token. In `e.0. x` that is `0.`: is it, so that more must follow?
     #[cold]
-    fn two_fields(&mut self, mut e: E, sym: u32) -> E {
-        let l = self.g.tok_text(tok(k::FLOAT, sym));
-        // `e.0. 1`
-        if l.ends_with('.') {
-            if self.t() & 63 != k::INT {
-                self.err("expected a field after `.`");
-            }
-            self.p += 1;
-        }
-        let l = if l.ends_with('.') {
-            l + &(self.g.tok(self.p - 1) >> 6).to_string()
-        } else {
-            l
-        };
-        for i in l.split('.') {
+    fn two_fields(&mut self, mut e: E, sym: u32) -> (E, bool) {
+        let text = self.g.tok_text(tok(k::FLOAT, sym));
+        let numbers = text.strip_suffix('.').unwrap_or(&text);
+        for i in numbers.split('.') {
             let Ok(n) = i.parse() else {
                 self.p -= 1;
                 self.err("unexpected token after `.`")
@@ -12129,7 +12163,7 @@ impl<'g> Fx<'g> {
             }
             e = self.field(e, n, true);
         }
-        e
+        (e, numbers.len() < text.len())
     }
     fn field(&mut self, e: E, name: u32, idx: bool) -> E {
         if self.tl_on && self.tl.pend.is_none() && mods(self.sh(e.ty())) != 0 {
@@ -14221,14 +14255,18 @@ impl<'g> Fx<'g> {
                             if self.passed_over(di(m), name, x) {
                                 continue;
                             }
-                            if let Some((old, _)) = hit {
+                            if let Some((old, old_x)) = hit {
                                 let o = self.g.fns[old].of_trait().unwrap_or(0);
                                 if o == tr && !env {
                                     continue;
                                 }
                                 if self.shadows(tr, o) {
                                     hit = Some((di(m), x));
-                                } else if !self.shadows(o, tr) {
+                                } else if !self.shadows(o, tr) && self.has_impl(tr, x) {
+                                    if !self.has_impl(o, old_x) {
+                                        hit = Some((di(m), x));
+                                        continue;
+                                    }
                                     fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name)));
                                 }
                                 continue;
@@ -14941,7 +14979,7 @@ impl<'g> Fx<'g> {
         if sym == s::SELFTY
             && self.self_ty != NONE
             && (self.own != NONE && self.peek(2) == k::PATH && !self.at_lt(3)
-                || self.peek(2) & 63 == k::LC && self.lit_of_assoc()
+                || matches!(self.peek(2) & 63, k::LC | k::PATH) && self.lit_of_assoc()
                 || self.hides && self.t() == k::PATH && self.peek(2) & 63 != k::LC
                 || mods(self.self_ty) != 0
                 || !matches!(self.g.tys[self.self_ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)))
@@ -14959,7 +14997,12 @@ impl<'g> Fx<'g> {
     /// Is `Self::X {`, with the cursor behind `Self`, about an associated type?
     #[cold]
     fn lit_of_assoc(&mut self) -> bool {
-        self.own != NONE && !self.nostruct && {
+        let behind = if self.peek(2) == k::PATH {
+            self.at_lt(3) && self.g.tok(self.g.skip_angles(self.p + 3)) & 63 == k::LC
+        } else {
+            true
+        };
+        behind && self.own != NONE && !self.nostruct && {
             let t = self.tdef(self.self_ty);
             self.assoc(t, self.peek(1) >> 6) == 0
         }
@@ -15340,7 +15383,10 @@ impl<'g> Fx<'g> {
             self.unify(ty, self.g.fns[di(r)].self_ty);
         }
         // `T::A { x: 1 }`; `<T>::A {..}` is not stable.
-        if r == 0 && self.t() & 63 == k::LC && self.targs.is_empty() && self.g.tok(tk - 2) != k::GT {
+        if r == 0 && self.t() & 63 == k::LC && self.g.tok(tk - 2) != k::GT {
+            // Its arguments, as in `Self::A::<'a> {`, are read as those of a type.
+            self.targs.clear();
+            self.p = tk + 1;
             let t = self.assoc_ty(ty, sym, kwself, tk);
             if let Some(d) = self.nominal(t) {
                 return P::Def(d, 0);
