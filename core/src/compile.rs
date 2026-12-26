@@ -6,7 +6,7 @@ use crate::{
     decls::signatures,
     drive::{lacking, named, superfluous, test_named, Job, Stop, DROPS},
     fx,
-    glob::{self, *},
+    glob::*,
     image::{self, Crate},
     inside,
     instances::instances,

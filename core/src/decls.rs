@@ -6,9 +6,8 @@ use crate::{
     entry, fx,
     fx::Fx,
     glob::{self, *},
-    impls::*,
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
-    inside, lex, life, mac, overlaps,
+    inside, lex, life, mac,
     overlaps::{cands, overlaps, twins},
     par::{self, par},
     structs::{discs, drop_bounds, finite, laid, occur, occur_lifetimes, packed_tail, unions},
@@ -18,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
 /// Resolves some signatures and publishes their parameter lists. Returns the deferred ones.
-pub fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + Clone, lazy: bool) -> Vec<usize> {
+pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + Clone, lazy: bool) -> Vec<usize> {
     let mut out = Vec::with_capacity(1024);
     let mut late = vec![];
     for f in fs.clone() {
@@ -55,7 +54,7 @@ pub fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize>
 
 /// Resolves function signatures in parallel. Aliases are resolved up front, one after the other; whatever needs a
 /// constant evaluated is put aside and done serially, because evaluation memoises into shared tables.
-fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
+fn fn_signatures(g: &'static G, fx: &mut Fx, threads: usize) {
     let n = g.fns.len().min(*g.dfn0 as usize);
     let first = g.base.fns as usize;
     let threads = threads.min((n - first) / 512 + 1);
@@ -69,7 +68,7 @@ fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
     let late: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
     par(threads, |_| {
-        let mut fx = fx::Fx::new(g);
+        let mut fx = Fx::new(g);
         let mut mine = vec![];
         loop {
             let s = next.fetch_add(256, Relaxed);
@@ -104,7 +103,7 @@ fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
 
 /// Those with constants. Each is finished before the next begins, as such a constant may read signatures too, also one
 /// that has been read.
-fn late_signatures(g: &'static G, fx: &mut fx::Fx, late: Vec<usize>) {
+fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<usize>) {
     for f in late {
         sig_batch(g, fx, f..f + 1, false);
     }
@@ -346,7 +345,7 @@ fn self_by_value(g: &G) {
 
 /// Checks the defaults of associated types: what their traits ask of the types must hold for them, whatever `Self` is.
 #[cold]
-fn default_types(g: &'static G, fx: &mut fx::Fx, tr: u32) {
+fn default_types(g: &'static G, fx: &mut Fx, tr: u32) {
     /// `t` with `new` in the place of `old`, as one of the types in a trait reference.
     fn put(g: &G, t: Ty, old: Ty, new: Ty) -> Ty {
         if t == old {
@@ -388,7 +387,7 @@ fn default_types(g: &'static G, fx: &mut fx::Fx, tr: u32) {
 
 /// Checks that types outside of bodies meet the bounds of the structs and enums they apply (if `full`), that the traits
 /// of which they name associated types are implemented, and that the bounds of items meet those of the traits in them.
-fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
+fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     // Hardly any trait asks for something other than its supertraits.
     let ask = |t: &Trait| t.nb > t.ns;
     // What is asked of an associated type of a trait of its own may lead back to where it is asked.
@@ -563,7 +562,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
 /// one thread, because that memoises into shared tables; `before` gets the numbers of these first.
 fn each<R: Send>(
     g: &'static G,
-    fx: &mut fx::Fx,
+    fx: &mut Fx,
     threads: usize,
     n: usize,
     f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>) + Sync,
@@ -573,7 +572,7 @@ fn each<R: Send>(
     let l = par::map(
         threads.min(n / (4 * N) + 1),
         n.div_ceil(N),
-        |_| fx::Fx::new(g),
+        |_| Fx::new(g),
         |fx, b| {
             let (mut out, mut late) = (vec![], vec![]);
             let (mut i, end) = (b * N, n.min((b + 1) * N));
@@ -591,7 +590,7 @@ fn each<R: Send>(
                 // What went wrong after a wrong guess does not count.
                 if let Err(e) = r {
                     let d = fx.deferred;
-                    *fx = fx::Fx::new(g);
+                    *fx = Fx::new(g);
                     if !d {
                         return Err(e);
                     }
@@ -679,7 +678,7 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
         traits(g);
     }
     let impls = g.impls.slice(0, g.impls.len());
-    let twins = impl_headers(g, &mut fx, impls, threads);
+    let same_names = impl_headers(g, &mut fx, impls, threads);
     let first_derived = g.timpls.len();
     if g.core.0 != 0 {
         subt(" headers");
@@ -747,8 +746,8 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
             overlaps(g, &mut fx);
         }
     }
-    if !twins.is_empty() {
-        overlaps::twins(g, &mut fx, &twins);
+    if !same_names.is_empty() {
+        twins(g, &mut fx, &same_names);
     }
     subt("overlaps");
     check_impls(g, &mut fx, first_derived, traits);

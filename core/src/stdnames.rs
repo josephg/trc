@@ -113,7 +113,152 @@ const BY_PATH: [(La, &str, &str); 12] = [
 /// called, see `Fx::leads`. A type with only a private pointer to one, as `Context` to a `Waker`, is not one: what its
 /// methods return is what counts.
 pub fn names_that_drop(g: &'static G) {
-    fn within(g: &G, own: &[bool], items: &[bool], t: Ty) -> bool {
+    // The real std: all its crates at once.
+    let std = g.all_of_std();
+    let show = std::env::var("DERUST_DROPS").is_ok();
+    let drops = Drops::find(g, std);
+    drops.mark_names(show);
+    // Marks that core got when it was made: std has a finer rule.
+    if std {
+        for s in 0..g.syms.count() {
+            g.unmark(s as u32, glob::DROPS);
+        }
+        g.inner_last();
+    }
+    // The macros that make one, what drops any type, also `dyn`, and the trait whose associated type may be one without
+    // a call of its methods.
+    let always = ["vec", "format", "drop_in_place", "ToOwned"].map(|n| g.syms.find(n));
+    let always: Vec<u32> = always.into_iter().flatten().collect();
+    for n in &always {
+        mark_drops(g, *n, "", show);
+    }
+    if std {
+        drops.by_module(always, show);
+    }
+}
+
+fn mark_drops(g: &G, name: u32, what: &str, show: bool) {
+    if show {
+        eprintln!("{what} {}", g.name(name));
+    }
+    g.mark(name, glob::DROPS);
+}
+
+/// Which types need drop, as far as names lead to them.
+struct Drops {
+    g: &'static G,
+    /// By struct or enum: a value has one of a type parameter in it.
+    carry: Vec<bool>,
+    /// By struct or enum: it needs drop, or gives values that do.
+    own: Vec<bool>,
+    /// By associated type of a trait: in some impl it is such a type.
+    items: Vec<bool>,
+}
+
+impl Drops {
+    fn find(g: &'static G, std: bool) -> Drops {
+        let mut x = Drops {
+            g,
+            carry: vec![false; g.adts.len()],
+            own: vec![false; g.adts.len()],
+            items: vec![false; g.atys.len()],
+        };
+        while x.more_carry() {}
+
+        for a in g.noisy.lock().unwrap().iter() {
+            x.own[*a as usize] = true;
+        }
+        if std {
+            for i in 0..g.adts.len() {
+                x.own[i] = g.adts[i].drop != 0;
+            }
+            for i in 0..g.atys.len() {
+                x.items[i] = g.opaque(i as u32);
+            }
+        }
+        let the_box = g.lang[La::BOX as usize] as usize;
+        if the_box != 0 {
+            x.own[the_box] = true;
+        }
+        while x.more_types() | x.more_items(std) {}
+        x
+    }
+
+    /// Finds more for `carry`, if there are.
+    fn more_carry(&mut self) -> bool {
+        let g = self.g;
+        let mut more = false;
+        for i in 0..g.adts.len() {
+            let a = &g.adts[i];
+            let mut fields = g.fields.slice(a.f0 as usize, a.nf as usize).iter();
+            if !self.carry[i] && a.state == 2 && fields.any(|f| self.carries(f.ty)) {
+                self.carry[i] = true;
+                more = true;
+            }
+        }
+        more
+    }
+
+    /// Finds more structs and enums, by their fields.
+    fn more_types(&mut self) -> bool {
+        let g = self.g;
+        let mut more = false;
+        for i in 0..g.adts.len() {
+            let a = &g.adts[i];
+            if self.own[i] || a.state != 2 || a.name == 0 {
+                continue;
+            }
+            let leads = |f: &Field| {
+                if g.open(f.vis & !glob::LEAK) {
+                    self.within(f.ty)
+                } else {
+                    self.keeps(f.ty)
+                }
+            };
+            if g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(leads) {
+                self.own[i] = true;
+                more = true;
+            }
+        }
+        more
+    }
+
+    /// Finds more associated types, by impls.
+    fn more_items(&mut self, std: bool) -> bool {
+        let g = self.g;
+        let mut more = false;
+        for im in g.timpls.slice(0, g.timpls.len()) {
+            let t = &g.traits[im.tr as usize];
+            if im.neg || t.nt == 0 || g.trargs(im.tr, &im.args).iter().any(|t| self.within(*t)) {
+                continue;
+            }
+            // Each is a type + 1, or 0.
+            let given = g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize);
+            for (k, ty) in given.iter().enumerate() {
+                let i = t.t0 as usize + k;
+                if *ty == 0 || self.items[i] || !self.within(*ty - 1) {
+                    continue;
+                }
+                // One that gives such values, as an iterator of them, is as if it had them: else each `next` would be a
+                // fn that does.
+                let me = g.trargs(im.tr, &im.args)[0];
+                match g.tys[(me & glob::BASE) as usize] {
+                    Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if std && mods(me) == 0 => {
+                        more |= !self.own[a as usize];
+                        self.own[a as usize] = true;
+                    }
+                    _ => {
+                        self.items[i] = true;
+                        more = true;
+                    }
+                }
+            }
+        }
+        more
+    }
+
+    /// Is a type that needs drop anywhere in `t`, also behind a pointer?
+    fn within(&self, t: Ty) -> bool {
         if t == NONE {
             return false;
         }
@@ -121,291 +266,185 @@ pub fn names_that_drop(g: &'static G) {
         if t < t::NPRIM {
             return false;
         }
-        let any = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize).iter().any(|t| within(g, own, items, *t));
-        match g.tys[t as usize] {
-            Tk::Struct(a) | Tk::Enum(a) => own[a as usize],
-            Tk::App(a, s, n) => own[a as usize] || any(s, n),
+        let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.within(*t));
+        match self.g.tys[t as usize] {
+            Tk::Struct(a) | Tk::Enum(a) => self.own[a as usize],
+            Tk::App(a, s, n) => self.own[a as usize] || any(s, n),
             Tk::Tuple(s, n) => any(s, n),
-            Tk::Proj(i, e) => items[i as usize] || within(g, own, items, e),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => {
-                within(g, own, items, e)
-            }
+            Tk::Proj(i, e) => self.items[i as usize] || self.within(e),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.within(e),
             _ => false,
         }
     }
-    // Does a value of type `t` have a value of a parameter in it?
-    fn carries(g: &G, carry: &[bool], t: Ty) -> bool {
+
+    /// Does a value of type `t` have a value of a parameter in it?
+    fn carries(&self, t: Ty) -> bool {
         if t == NONE || mods(t) != 0 || t < t::NPRIM {
             return false;
         }
-        match g.tys[t as usize] {
-            Tk::App(a, s, n) => {
-                carry[a as usize] && g.tylist.slice(s as usize, n as usize).iter().any(|t| carries(g, carry, *t))
-            }
-            Tk::Tuple(s, n) => g.tylist.slice(s as usize, n as usize).iter().any(|t| carries(g, carry, *t)),
-            Tk::Array(e, _) | Tk::Slice(e) => carries(g, carry, e),
+        let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.carries(*t));
+        match self.g.tys[t as usize] {
+            Tk::App(a, s, n) => self.carry[a as usize] && any(s, n),
+            Tk::Tuple(s, n) => any(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) => self.carries(e),
             Tk::Param(_) | Tk::Proj(..) | Tk::Dyn(..) => true,
             _ => false,
         }
     }
-    let mut carry = vec![false; g.adts.len()];
-    loop {
-        let mut more = false;
-        for i in 0..g.adts.len() {
-            let a = &g.adts[i];
-            if !carry[i]
-                && a.state == 2
-                && g.fields
-                    .slice(a.f0 as usize, a.nf as usize)
-                    .iter()
-                    .any(|f| carries(g, &carry, f.ty))
-            {
-                carry[i] = true;
-                more = true;
-            }
-        }
-        if !more {
-            break;
-        }
-    }
-    // Does one of type `t`, that of a private field, have one that needs drop in it, not only behind a pointer?
-    fn keeps(g: &G, own: &[bool], carry: &[bool], items: &[bool], t: Ty) -> bool {
+
+    /// Does one of type `t`, that of a private field, have one that needs drop in it, not only behind a pointer?
+    fn keeps(&self, t: Ty) -> bool {
         if t == NONE || mods(t) != 0 || t < t::NPRIM {
             return false;
         }
-        let any = |s: u32, n: u32| {
-            g.tylist
-                .slice(s as usize, n as usize)
-                .iter()
-                .any(|t| keeps(g, own, carry, items, *t))
-        };
-        match g.tys[t as usize] {
-            Tk::Struct(a) | Tk::Enum(a) => own[a as usize],
-            Tk::App(a, s, n) => own[a as usize] || carry[a as usize] && any(s, n),
+        let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.keeps(*t));
+        match self.g.tys[t as usize] {
+            Tk::Struct(a) | Tk::Enum(a) => self.own[a as usize],
+            Tk::App(a, s, n) => self.own[a as usize] || self.carry[a as usize] && any(s, n),
             Tk::Tuple(s, n) => any(s, n),
-            Tk::Array(e, _) | Tk::Slice(e) => keeps(g, own, carry, items, e),
-            Tk::Proj(..) | Tk::Dyn(..) => within(g, own, items, t),
+            Tk::Array(e, _) | Tk::Slice(e) => self.keeps(e),
+            Tk::Proj(..) | Tk::Dyn(..) => self.within(t),
             _ => false,
         }
     }
-    let (mut own, mut items) = (vec![false; g.adts.len()], vec![false; g.atys.len()]);
-    for a in g.noisy.lock().unwrap().iter() {
-        own[*a as usize] = true;
-    }
-    // The real std: all its crates at once.
-    let std = g.all_of_std();
-    if std {
-        for i in 0..g.adts.len() {
-            own[i] = g.adts[i].drop != 0;
-        }
-        for i in 0..g.atys.len() {
-            items[i] = g.opaque(i as u32);
-        }
-    }
-    if g.lang[La::BOX as usize] != 0 {
-        own[g.lang[La::BOX as usize] as usize] = true;
-    }
-    loop {
-        let mut more = false;
+
+    /// Marks types, constants and fns, and gives methods and fns `gives`.
+    fn mark_names(&self, show: bool) {
+        let g = self.g;
+        let in_block = |m: u32| g.modules[m as usize].block;
         for i in 0..g.adts.len() {
             let a = &g.adts[i];
-            if !own[i]
-                && a.state == 2
-                && a.name != 0
-                && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| {
-                    if g.open(f.vis & !glob::LEAK) {
-                        within(g, &own, &items, f.ty)
-                    } else {
-                        keeps(g, &own, &carry, &items, f.ty)
-                    }
-                })
-            {
-                own[i] = true;
-                more = true;
+            if self.own[i] && g.open(a.vis & !glob::LEAK) && !in_block(a.module) {
+                mark_drops(g, a.name, "type", show);
             }
         }
-        for m in g.timpls.slice(0, g.timpls.len()) {
-            let t = &g.traits[m.tr as usize];
-            if m.neg || t.nt == 0 || g.trargs(m.tr, &m.args).iter().any(|t| within(g, &own, &items, *t)) {
+        // Nobody gets at one that core keeps to itself; and those have plain names, as `T` or `text`.
+        let hidden = |m: u32, n: u32| {
+            let e = g.names.get(m, n);
+            e.val != 0 && !g.open(e.vvis)
+        };
+        for i in 0..g.consts.len() {
+            let c = &g.consts[i];
+            if self.within(c.ty) && !(c.self_ty == NONE && hidden(c.module, c.name)) {
+                mark_drops(g, c.name, "const", show);
+            }
+        }
+        for i in 0..g.fns.len() {
+            let f = &g.fns[i];
+            if self.within(f.self_ty) || in_block(f.module) {
                 continue;
             }
-            for (k, v) in g
-                .iitems
-                .slice((m.items + t.nf + t.nc) as usize, t.nt as usize)
-                .iter()
-                .enumerate()
-            {
-                let i = t.t0 as usize + k;
-                if *v == 0 || items[i] || !within(g, &own, &items, *v - 1) {
-                    continue;
-                }
-                // One that gives such values, as an iterator of them, is as if it had them: else each `next` would be a
-                // fn that does.
-                let me = g.trargs(m.tr, &m.args)[0];
-                match g.tys[(me & glob::BASE) as usize] {
-                    Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if std && mods(me) == 0 => {
-                        more |= !own[a as usize];
-                        own[a as usize] = true;
-                    }
-                    _ => {
-                        items[i] = true;
-                        more = true;
-                    }
-                }
-            }
-        }
-        if !more {
-            break;
-        }
-    }
-    let show = std::env::var("DERUST_DROPS").is_ok();
-    let mark = |n: u32, what: &str, bit: u8| {
-        if show {
-            eprintln!("{what} {}", g.name(n));
-        }
-        g.mark(n, bit);
-    };
-    for i in 0..g.adts.len() {
-        if own[i] && g.open(g.adts[i].vis & !glob::LEAK) && !g.modules[g.adts[i].module as usize].block {
-            mark(g.adts[i].name, "type", glob::DROPS);
-        }
-    }
-    // Nobody gets at one that core keeps to itself; and those have plain names, as `T` or `text`.
-    let hidden = |m: u32, n: u32| {
-        let e = g.names.get(m, n);
-        e.val != 0 && !g.open(e.vvis)
-    };
-    for i in 0..g.consts.len() {
-        let c = &g.consts[i];
-        if within(g, &own, &items, c.ty) && !(c.self_ty == NONE && hidden(c.module, c.name)) {
-            mark(g.consts[i].name, "const", glob::DROPS);
-        }
-    }
-    for i in 0..g.fns.len() {
-        let f = &g.fns[i];
-        if within(g, &own, &items, f.self_ty) || g.modules[f.module as usize].block {
-            continue;
-        }
-        let of = f.tr != 0 || f.self_ty != NONE;
-        // One that takes such a value may be how the type of `x.into()` is known.
-        if within(g, &own, &items, f.ret)
-            || g.tylist
-                .slice(f.params as usize, f.nparams as usize)
-                .iter()
-                .any(|t| keeps(g, &own, &carry, &items, *t))
-        {
-            if show && of {
-                eprintln!("method {}", g.name(f.name));
+            // One that takes such a value may be how the type of `x.into()` is known.
+            let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+            if !self.within(f.ret) && !params.iter().any(|t| self.keeps(*t)) {
+                continue;
             }
             g.fns.at(i).gives = true;
-            if !of && !hidden(f.module, f.name) {
-                mark(f.name, "fn", glob::DROPS);
+            let method = f.tr != 0 || f.self_ty != NONE;
+            if method && show {
+                eprintln!("method {}", g.name(f.name));
+            }
+            if !method && !hidden(f.module, f.name) {
+                mark_drops(g, f.name, "fn", show);
             }
         }
     }
-    // The macros that make one, what drops any type, also `dyn`, and the trait whose associated type may be one without
-    // a call of its methods. Those that core got when it was made.
-    if std {
-        for s in 0..g.syms.count() {
-            g.unmark(s as u32, glob::DROPS);
-        }
-        g.inner_last();
-    }
-    let more = ["vec", "format", "drop_in_place", "ToOwned"].map(|n| g.syms.find(n));
-    for n in more.into_iter().flatten() {
-        mark(n, "", glob::DROPS);
-    }
-    if !std {
-        return;
-    }
-    // In std these are many, as `read`, `Entry` and `Error`. But for most of them one has to name a module that has
-    // them too. So here are the names of these modules.
-    let leads = |x: Def, vis: u32| {
-        x != 0
-            && g.open(vis)
-            && match dk(x) {
-                d::TYPE => within(g, &own, &items, di(x) as u32),
-                d::ALIAS => within(g, &own, &items, g.aliases[di(x)].ty),
-                d::FN => g.fns[di(x)].gives,
-                d::CONST => within(g, &own, &items, g.consts[di(x)].ty),
-                _ => false,
-            }
-    };
-    let (mut l, mut called, mut open) = (vec![], vec![vec![]; g.modules.len()], vec![false; g.modules.len()]);
-    // From the roots, and what the prelude has, one gets everywhere.
-    for c in g.crates.iter() {
-        if matches!(c.name.as_str(), "core" | "alloc" | "std") {
-            open[c.root as usize] = true;
-        }
-    }
-    for m in g.prels.iter().chain(g.prelc.iter()) {
-        if *m != NONE {
-            open[*m as usize] = true;
-        }
-    }
-    let n = g.syms.count() as u32;
-    g.names.each(|e| {
-        let (m, s) = ((e.key >> 32) as u32, e.key as u32 - 1);
-        if s >= n || m as usize >= g.modules.len() {
-            return;
-        }
-        if dk(e.ty) == d::MOD && g.open(e.tvis) && !g.crates.iter().any(|c| c.root as usize == di(e.ty)) {
-            called[di(e.ty)].push(s);
-        }
-        if leads(e.ty, e.tvis) || leads(e.val, e.vvis) {
-            l.push((s, m));
-        }
-    });
-    // Who has all that a module has.
-    let mut ups = vec![vec![]; g.modules.len()];
-    for m in 0..g.modules.len() {
-        let mut x = g.modules[m].globs;
-        while x != 0 {
-            let y = g.globs[x as usize - 1];
-            if dk(y.target) == d::MOD {
-                ups[di(y.target)].push(m);
-            }
-            x = y.next;
-        }
-    }
-    let mut out: Vec<(u32, u32)> = vec![];
-    let mut always: Vec<u32> = more.into_iter().flatten().collect();
-    for (s, m) in l {
-        let mut all = vec![m as usize];
-        let mut i = 0;
-        while i < all.len() {
-            for u in &ups[all[i]] {
-                if !all.contains(u) {
-                    all.push(*u);
+
+    /// In std such names are many, as `read`, `Entry` and `Error`. But for most of them one has to name a module that
+    /// has them too. So this finds the names of these modules, for `Old::leads`: pairs of a name and that of such a
+    /// module. `always`: names that count by themselves.
+    fn by_module(&self, mut always: Vec<u32>, show: bool) {
+        let g = self.g;
+        let leads = |x: Def, vis: u32| {
+            x != 0
+                && g.open(vis)
+                && match dk(x) {
+                    d::TYPE => self.within(di(x) as u32),
+                    d::ALIAS => self.within(g.aliases[di(x)].ty),
+                    d::FN => g.fns[di(x)].gives,
+                    d::CONST => self.within(g.consts[di(x)].ty),
+                    _ => false,
                 }
+        };
+        // By module: one gets at what it has without naming it. That is so for roots and preludes.
+        let mut open = vec![false; g.modules.len()];
+        for c in g.crates.iter() {
+            if matches!(c.name.as_str(), "core" | "alloc" | "std") {
+                open[c.root as usize] = true;
             }
-            i += 1;
         }
-        let anywhere = all.iter().any(|m| open[*m]);
-        if anywhere {
-            always.push(s);
+        for m in g.prels.iter().chain(g.prelc.iter()) {
+            if *m != NONE {
+                open[*m as usize] = true;
+            }
         }
-        // Else it is in no module that others can name.
-        if anywhere || all.iter().any(|m| !called[*m].is_empty()) {
-            g.mark(s, glob::DROPS);
+        // The names that lead to such a type, each with a module that has it; and by module how it is called.
+        let (mut found, mut called) = (vec![], vec![vec![]; g.modules.len()]);
+        let n = g.syms.count() as u32;
+        g.names.each(|e| {
+            let (m, s) = ((e.key >> 32) as u32, e.key as u32 - 1);
+            if s >= n || m as usize >= g.modules.len() {
+                return;
+            }
+            if dk(e.ty) == d::MOD && g.open(e.tvis) && !g.crates.iter().any(|c| c.root as usize == di(e.ty)) {
+                called[di(e.ty)].push(s);
+            }
+            if leads(e.ty, e.tvis) || leads(e.val, e.vvis) {
+                found.push((s, m));
+            }
+        });
+        // By module: those that have all that it has, by `use it::*`.
+        let mut ups = vec![vec![]; g.modules.len()];
+        for m in 0..g.modules.len() {
+            let mut x = g.modules[m].globs;
+            while x != 0 {
+                let y = g.globs[x as usize - 1];
+                if dk(y.target) == d::MOD {
+                    ups[di(y.target)].push(m);
+                }
+                x = y.next;
+            }
         }
-        for m in all {
-            out.extend(called[m].iter().map(|c| (s, *c)));
+
+        let mut out: Vec<(u32, u32)> = vec![];
+        for (s, m) in found {
+            // All modules that have it.
+            let mut all = vec![m as usize];
+            let mut i = 0;
+            while i < all.len() {
+                for u in &ups[all[i]] {
+                    if !all.contains(u) {
+                        all.push(*u);
+                    }
+                }
+                i += 1;
+            }
+            let anywhere = all.iter().any(|m| open[*m]);
+            if anywhere {
+                always.push(s);
+            }
+            // Else it is in no module that others can name.
+            if anywhere || all.iter().any(|m| !called[*m].is_empty()) {
+                g.mark(s, glob::DROPS);
+            }
+            for m in all {
+                out.extend(called[m].iter().map(|c| (s, *c)));
+            }
         }
+        always.sort_unstable();
+        out.sort_unstable();
+        out.dedup();
+        out.retain(|x| always.binary_search(&x.0).is_err());
+        if show {
+            for x in &out {
+                eprintln!("{} in {}", g.name(x.0), g.name(x.1));
+            }
+            for s in &always {
+                eprintln!("always {}", g.name(*s));
+            }
+        }
+        g.old.get_mut().leads = out;
     }
-    always.sort_unstable();
-    out.sort_unstable();
-    out.dedup();
-    out.retain(|x| always.binary_search(&x.0).is_err());
-    if show {
-        for x in &out {
-            eprintln!("{} in {}", g.name(x.0), g.name(x.1));
-        }
-        for s in &always {
-            eprintln!("always {}", g.name(*s));
-        }
-    }
-    g.old.get_mut().leads = out;
 }
 
 /// The preludes of the real std are globs of globs, and each name that a program does not define goes through them:

@@ -744,6 +744,15 @@ pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31;
 pub const RINST: u32 = 1 << 29;
+/// The number of the closure that `f` in `Instance::f` is, or `None` for a fn.
+#[inline(always)]
+pub fn closure_in(f: u32) -> Option<u32> {
+    if f & CLOF != 0 {
+        Some(f & !CLOF)
+    } else {
+        None
+    }
+}
 /// The number of the instance that this code is, or `None` for a fn.
 #[inline(always)]
 pub fn instance_in(code: u32) -> Option<u32> {
@@ -966,7 +975,7 @@ impl Trait {
     pub fn is_mark(&self) -> bool {
         self.spec & 3 == 1
     }
-    /// The same, but impls of it must hold for all lifetimes: `attr::ALWAYS`.
+    /// The same, but it may have items, and `Fx::applies_always` looks at each impl of it: `attr::ALWAYS`.
     #[inline(always)]
     pub fn is_always(&self) -> bool {
         self.spec & 3 == 2

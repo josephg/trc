@@ -98,7 +98,7 @@ pub fn unions(g: &'static G, fx: &mut fx::Fx) {
         });
         // What `derive(Clone)` makes for a union is a copy.
         if a.derive & 3 == 1 << CLONE {
-            let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
+            let l = params(a.np);
             fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE, args: *t }).collect::<Vec<_>>());
             fx.demand(
                 COPY,
@@ -335,7 +335,7 @@ pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
             && g.nd(if a.np == 0 {
                 a.ty
             } else {
-                g.intern_app(i as u32, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>())
+                g.intern_app(i as u32, &params(a.np))
             }) == 2
         {
             fail(a.tok, "the trait `Copy` cannot be implemented for this type: a field needs drop");

@@ -30,7 +30,7 @@ pub fn derives(g: &'static G) {
         if a.der & 127 == 0 {
             continue;
         }
-        let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
+        let l = params(a.np);
         let ty = if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) };
         for (k, &(_, lang)) in DERIVES.iter().enumerate() {
             if a.der >> k & 1 == 0 {
@@ -317,7 +317,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
         if a.derive & 3 != 1 << COPY {
             continue;
         }
-        let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
+        let l = params(a.np);
         fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
         fx.assume_all(&l.iter().map(|t| Bound { tr: COPY, args: *t }).collect::<Vec<_>>());
         fx.demand(CLONE, if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) }, a.tok - 1);
