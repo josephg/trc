@@ -123,7 +123,8 @@ pub struct Lives {
     given: Vec<(u32, u32)>,
     /// The same of parameters and associated types.
     given_types: Vec<(Ty, u32)>,
-    /// The declared result of the fn as it is known here, once it was asked for: `Result<S::Ok, S::Error>` is it at each `?`.
+    /// The declared result of the fn as it is known here, once it was asked for: `Result<S::Ok, S::Error>` is it at
+    /// each `?`.
     result: Option<Ty>,
     /// Those that stand for several others, of which each has to outlive them: what these have to outlive is not known
     /// by them.
@@ -393,8 +394,8 @@ impl Maker<'_, '_> {
         self.answered(&s);
         s
     }
-    /// Have all questions found an answer? One that has not hides an error, if there is one. With the feature `strict` it
-    /// is an error itself; that is to be the only way, as soon as the last real programs have their answers.
+    /// Have all questions found an answer? One that has not hides an error, if there is one. With the feature `strict`
+    /// it is an error itself; that is to be the only way, as soon as the last real programs have their answers.
     fn answered(&mut self, s: &Lives) {
         let unread = std::mem::take(&mut self.fx.tl.known.unread);
         if !cfg!(feature = "strict") || s.lost.is_empty() && unread.is_empty() {
@@ -1836,8 +1837,8 @@ impl Maker<'_, '_> {
         self.deep -= 1;
         r
     }
-    /// What a trait above one that the associated type `me` has says of its item `name`: in terms of the lifetimes around
-    /// `me`, then its own.
+    /// What a trait above one that the associated type `me` has says of its item `name`: in terms of the lifetimes
+    /// around `me`, then its own.
     fn item_of_supers(&mut self, me: u32, name: u32) -> Option<Pat> {
         let g = self.g;
         let asks = self.fx.known_item(me)?;
@@ -2427,9 +2428,11 @@ impl Maker<'_, '_> {
         let by = self.fx.tl.indices.get(&n).copied();
         let known = self.held(s, self.nodes[n as usize].par).and_then(|up| {
             // A range of a slice or an array is a slice of the same.
-            if let (0, Tk::Slice(of)) = (mods(up.ty | ty), self.g.tys[ty as usize]) {
-                if up.ty == ty || matches!(self.g.tys[up.ty as usize], Tk::Array(x, _) if x == of) {
-                    return Some(Full { ty, l: up.l });
+            if mods(up.ty) == 0 && mods(ty) == 0 {
+                if let Tk::Slice(of) = self.g.tys[ty as usize] {
+                    if up.ty == ty || matches!(self.g.tys[up.ty as usize], Tk::Array(x, _) if x == of) {
+                        return Some(Full { ty, l: up.l });
+                    }
                 }
             }
             let Some(by) = by else {
@@ -4178,7 +4181,7 @@ impl Maker<'_, '_> {
         let mut below: Vec<Ask> = sig.asks.iter().filter(|a| a.who == f.ty).cloned().collect();
         below.extend(self.plain_asks(f.ty));
         // An object that can be called itself has what it says in its type: see `fn_type`.
-        below.extend(self.object_ask(f));
+        below.extend(self.object_ask(f).filter(|a| !(FNONCE..=FN).contains(&a.tr)));
         let declared = self.declared_asks(sig, f.ty);
         if let Some(a) = declared.iter().find(|a| calls(self, a)) {
             return Some(a.clone());

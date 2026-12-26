@@ -819,8 +819,8 @@ impl Fx<'_> {
             self.unknown(t, l, tys);
         }
     }
-    /// `Eq<C, &'a u8>` of `type Eq<C, T> = Both<C, <T as Expr>::Of>`: behind each associated type of the alias, `LATER` in
-    /// `l`, come the lifetimes of what it is given.
+    /// `Eq<C, &'a u8>` of `type Eq<C, T> = Both<C, <T as Expr>::Of>`: behind each associated type of the alias, `LATER`
+    /// in `l`, come the lifetimes of what it is given.
     fn put_captured(&self, l: &mut Vec<u32>, alias: &Pat, parts: &[Vec<u32>]) {
         let given = alias.l.iter().filter_map(|x| match slot(*x) {
             Slot::Proj(i) => Some(alias.tys[i as usize]).filter(|t| self.g.hasp(*t)),
@@ -3079,8 +3079,15 @@ impl Fx<'_> {
                         .filter(|b| b.tr == BIND | it && b.args & LOCAL == 0)
                         .map(|b| self.pair(b.args))
                         .find(|b| b.0 == a);
+                    let tr = self.g.atys[it as usize].tr;
+                    // `Self::Of` in the trait itself.
+                    let of_self = self.slo.rec.as_ref().is_some_and(|r| r.opaques.1 == Some(tr))
+                        && self.g.trargs(tr, &a)[0] == self.self_ty;
                     let u = match told {
                         Some(b) => b.1,
+                        // A bound goes before an impl, also `impl<S> Tr for S { type Of = S; }`: `&'a T::Of` says
+                        // nothing of `T`.
+                        None if of_self || bounds.iter().any(|b| b.tr == tr && b.args == a) => t,
                         None => self.known_here(t),
                     };
                     if u != t {
@@ -3567,7 +3574,10 @@ impl Fx<'_> {
             }
         }
         // `Error(L::Error)` with `L: Lex<'s>`: only the bounds say which lifetime the trait has.
-        let of_lent = |t: &Ty| matches!(g.tys[(*t & BASE) as usize], Tk::Proj(it, _) if g.traits[g.atys[it as usize].tr as usize].lt != 0);
+        let of_lent = |t: &Ty| {
+            matches!(g.tys[(*t & BASE) as usize], Tk::Proj(it, _)
+            if g.traits[g.atys[it as usize].tr as usize].lt != 0)
+        };
         let open = r.l.iter().any(|p| p.tys.iter().any(of_lent));
         let mut asks = vec![];
         let heads = [(a.lt.max(a.gt & !GC), None), (a.wh, None)];
