@@ -114,7 +114,10 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
             one_of_each_value(g, &mut found);
             break;
         }
-        let part = left.next(body, e.tok);
+        // Without that `..` the elements would be too few.
+        let second_rest = e.msg.starts_with("`..` can only be used once per");
+        let of_part = if second_rest { group_around(g, e.tok) } else { e.tok };
+        let part = left.next(body, of_part);
         if e.has_code("E0308") {
             let matched = || Some(fx.tn(fx.taken_apart()?));
             if let Some((value, extent, label)) = beside_pattern(g, body, e.tok, matched) {
@@ -402,6 +405,17 @@ pub fn is_method(g: &G, close: u32) -> bool {
 }
 
 /// Where the block around `q` ends.
+/// Where the group opens that `q` is directly in.
+fn group_around(g: &G, mut q: u32) -> u32 {
+    let inner = q;
+    while q > 0 && !matches!(g.tok(q) & 63, k::EOF | k::GAP) {
+        q -= 1;
+        if opens(g.tok(q)) && q + (g.tok(q) >> 6) >= inner {
+            return q;
+        }
+    }
+    inner
+}
 fn block_end(g: &G, q: u32) -> u32 {
     let mut p = q;
     while !matches!(g.tok(p) & 63, k::RC | k::EOF | k::GAP) {

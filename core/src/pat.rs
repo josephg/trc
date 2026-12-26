@@ -1314,7 +1314,7 @@ impl Fx<'_> {
     #[inline(never)]
     fn skip_rest(&mut self, r: u32, i: u32, n: u32, end: u32, rest: &mut bool) -> u32 {
         if std::mem::replace(rest, true) {
-            self.err("`..` can only be used once per tuple pattern");
+            second_rest(self.p, true);
         }
         self.p += r;
         if !self.eat(k::COMMA) || self.p == end {
@@ -1322,6 +1322,9 @@ impl Fx<'_> {
         }
         let l = self.parts(end).into_iter().filter(|x| !(self.g.tok(x.0) == k::HASH)).count() as u32;
         if i + l > n {
+            if let Some(second) = self.parts(end).into_iter().find(|part| self.rest_at(part.0, false) != 0) {
+                second_rest(second.0, true);
+            }
             return NONE;
         }
         n - l

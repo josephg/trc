@@ -665,6 +665,8 @@ pub struct Fx<'g> {
     cpin: Vec<(u32, u32, Ty)>,
     /// May the constant contain a `&mut`?
     pub cmut: bool,
+    /// In constants and `const fn`s: where each temporary is that needs drop, as (local, token).
+    temps: Vec<(u32, u32)>,
     /// In constants: where each statement begins, as (instruction, token).
     pub marks: Vec<(u32, u32)>,
     /// Where the last branch that is not taken began.
@@ -1092,6 +1094,7 @@ impl<'g> Fx<'g> {
             cpin: vec![],
             cmut: false,
             marks: vec![],
+            temps: vec![],
             cold: NONE,
             pn: vec![],
             pfi: 0,
@@ -1703,6 +1706,7 @@ impl<'g> Fx<'g> {
         }
         self.lents.clear();
         self.named.clear();
+        self.temps.clear();
         if self.tl_on {
             self.tl.clear();
         }
@@ -20777,6 +20781,13 @@ impl<'g> Fx<'g> {
             self.b.locals[l].flags |= NAMED;
         }
     }
+    /// The place `p` is a temporary for the value of the expression that ends before the cursor.
+    #[cold]
+    pub(super) fn name_temp(&mut self, p: Ref) {
+        if matches!(rk(p), LOC | ADDR) && self.p < crate::X0 {
+            self.temps.push((ri(p) as u32, crate::attr::start_of(self.g, self.p)));
+        }
+    }
     /// A temporary that nothing extends is borrowed at `at` in a constant, by `&mut` if `m`: it is gone in the end,
     /// unless it is promoted, as all are that can be.
     #[cold]
@@ -23871,6 +23882,8 @@ impl<'g> Fx<'g> {
                     || self.sure_drop(self.norm(i.ty, true)))
                 && !self.const_drop(self.norm(i.ty, true))
             {
+                let of_temp = self.temps.iter().rev().find(|temp| ri(i.a) == temp.0 as usize);
+                let tk = of_temp.map_or(tk, |temp| temp.1);
                 wrong.push((self.named_at(i.a, tk), self.tn(i.ty)));
             }
         }

@@ -62,7 +62,7 @@ impl Fx<'_> {
                 lend_ok: false, mutp: 0, lent_star: 0, half_or: 0, halfo: false, plain: false,
             }
             empty {
-                cheads kept ltl vars undo loopstack cx args hints opens asms again choice ends lents named reps anys
+                cheads kept ltl vars undo loopstack cx args hints opens asms again choice ends lents named temps reps anys
                 numeq raws good lent negs ptr_casts narrow dyns lits late pn chk unal pclos iconsts early roots cpin
                 marks later trans unsized_values simds divs psc apb targs binops casts env cparq goals proofs hid hidt
                 unlike defs aldyn held seenp unasked saids binds tried noted pending tq wrong_move moving

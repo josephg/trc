@@ -1326,6 +1326,9 @@ impl Fx<'_> {
         if cond {
             self.d.moves += 1;
         }
+        if self.kctx {
+            self.name_temp(p);
+        }
         self.d.sch.push(Sch {
             ty: e.ty(),
             p,
