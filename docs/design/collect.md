@@ -1,6 +1,6 @@
 # Collecting items
 
-From tokens to tables: which items there are, what numbers they have, what each name stands for. Code: `collect.rs`, `imports.rs`; impl headers in `impls.rs`.
+From tokens to tables: which items there are, what numbers they have, what each name stands for. Code: `collect.rs` has the steps and says what is in its modules; `imports.rs`; impl headers in `impls.rs`.
 This used to be one walk over the whole crate by one thread. Now all long steps are parallel, and nothing in the result depends on how many threads there are or on
 where the source was cut.
 

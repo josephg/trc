@@ -766,8 +766,14 @@ pub struct Fx<'g> {
     /// Of an operand that `apart` reads: 1 a place behind a pointer in a constant is to be left as its address, 2 it
     /// was one.
     bhd: u8,
+    /// What `leans` has found for a trait and a kind of type.
+    leaning: std::collections::HashMap<(u32, u32), bool>,
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
-    nest: u32,      // how many of them are being told what they are, one within the other
+    /// Those that only a bound names: their own bounds come into `env` when somebody asks for them, see `ask_about`.
+    unasked: Vec<Ty>,
+    /// Is something being added to `env` that follows from another bound?
+    implying: bool,
+    nest: u32, // how many of `seenp` are being told what they are, one within the other
     pub(super) said: bool,
     // the places in `env` of what is not a bound of the fn, but what a trait says of its associated type; is `assume`
     // adding such?
@@ -1077,7 +1083,10 @@ impl<'g> Fx<'g> {
             loose: (0, vec![]),
             behind: 0,
             within: None,
+            leaning: std::collections::HashMap::new(),
             seenp: vec![],
+            unasked: vec![],
+            implying: false,
             nest: 0,
             said: false,
             saids: vec![],
@@ -1565,6 +1574,7 @@ impl<'g> Fx<'g> {
         }
         self.saids.clear();
         self.seenp.clear();
+        self.unasked.clear();
         self.goals.clear();
         self.proofs.clear();
         self.waits = 0;
@@ -3240,13 +3250,16 @@ impl<'g> Fx<'g> {
     fn assume_implied(&mut self, b: Bound) {
         let g = self.g;
         let t = g.traits[b.tr as usize];
+        let old = std::mem::replace(&mut self.implying, true);
         if b.args & LOCAL != 0 {
-            return self.assume_more(b);
+            self.assume_more(b);
+        } else {
+            for s in g.bounds.slice(t.b0 as usize, t.na as usize) {
+                let a = g.subst(s.args, g.trargs(b.tr, &b.args));
+                self.assume(Bound { tr: s.tr, args: a });
+            }
         }
-        for s in g.bounds.slice(t.b0 as usize, t.na as usize) {
-            let a = g.subst(s.args, g.trargs(b.tr, &b.args));
-            self.assume(Bound { tr: s.tr, args: a });
-        }
+        self.implying = old;
     }
     /// `A: B<A>` with `trait B<A: K, C = <A as K>::K>: K`: what makes it a type is what follows from it.
     #[cold]
@@ -3966,6 +3979,7 @@ impl<'g> Fx<'g> {
             if self.loose.1.contains(k) {
                 self.loose.0 += 1;
             }
+            self.turned_up(t);
             return Some(t);
         }
         self.projd += 1;
@@ -4137,6 +4151,9 @@ impl<'g> Fx<'g> {
                 self.projs.insert(k, (t, top));
             }
         }
+        if let Some(t) = r {
+            self.turned_up(t);
+        }
         r
     }
     /// Spells type `t` out. A variable is there until it is solved. `top`: how many local types it needs; `PARAMS`: it
@@ -4279,18 +4296,63 @@ impl<'g> Fx<'g> {
         }
         Some(t::USIZE)
     }
-    /// An associated type that only an instance knows. What its trait says of it is assumed when it first turns up.
+    /// An associated type that only an instance knows. What its trait says of it is assumed when it first turns up, but
+    /// not for one that only another bound names: each of ndarray's `Dimension` brings ten more, and those ten each.
     fn opaque(&mut self, it: u32, a: Ty) -> Ty {
+        let t = self.g.intern(Tk::Proj(it, a));
+        if !self.implying {
+            self.know_proj(t);
+        } else if !self.unasked.contains(&t) {
+            self.unasked.push(t);
+        }
+        t
+    }
+    /// Something is asked about type `t`: if only a bound has named it until now, its own come into `env`.
+    #[inline]
+    pub(super) fn ask_about(&mut self, t: Ty) {
+        if !self.unasked.is_empty() && t & LOCAL == 0 && self.g.hasj(t) {
+            self.know_unasked(t);
+        }
+    }
+    #[cold]
+    fn know_unasked(&mut self, t: Ty) {
+        if !self.unasked.contains(&t) || self.seenp.contains(&t) {
+            return;
+        }
+        // Whether `t` is known does not depend on what its bounds name.
+        let missed = self.missed;
+        self.know_proj(t);
+        self.missed = missed;
+    }
+    /// An associated type is `t`. Where code meets it, not a bound, all may be asked about it and what is in it.
+    #[inline]
+    fn turned_up(&mut self, t: Ty) {
+        if !self.implying && !self.unasked.is_empty() && t & LOCAL == 0 && self.g.hasj(t) {
+            self.know_parts(t);
+        }
+    }
+    #[cold]
+    fn know_parts(&mut self, t: Ty) {
+        for i in 0..self.unasked.len() {
+            let x = self.unasked[i];
+            if self.g.names_proj(t, &|part| part == x) {
+                self.know_unasked(x);
+            }
+        }
+    }
+    /// Assumes what its trait says of the opaque associated type `t`.
+    fn know_proj(&mut self, t: Ty) {
         let g = self.g;
-        let t = g.intern(Tk::Proj(it, a));
-        // Where each brings ten more, as those of ndarray's `Dimension`: the bounds of a far one when it turns up by
-        // itself.
+        let Tk::Proj(it, a) = g.tys[(t & BASE) as usize] else {
+            return;
+        };
         if (self.seenp.len() < 40 || self.nest < 2)
             && !self.seenp.contains(&t)
             && !g.projects(t, if self.said { DEEP } else { 64 })
         {
             self.seenp.push(t);
             self.nest += 1;
+            let implying = std::mem::replace(&mut self.implying, true);
             let x = &g.atys[it as usize];
             let (a, o) = g.own_split(it, a);
             let l = if o == t::UNIT {
@@ -4310,9 +4372,9 @@ impl<'g> Fx<'g> {
                 }
             }
             self.said = old;
+            self.implying = implying;
             self.nest -= 1;
         }
-        t
     }
     /// Can `args: tr` be ruled out? Used on bounds of impls that are only considered.
     fn may(&mut self, tr: u32, args: Ty, depth: u32) -> bool {
@@ -5345,6 +5407,7 @@ impl<'g> Fx<'g> {
         if self.dynamic(me) {
             self.know_dyn(me);
         }
+        self.ask_about(me);
         let (mut n, mut hit) = (0, Pick::No);
         for i in 0..self.env.len() {
             if self.env[i].tr == tr {
@@ -6546,10 +6609,7 @@ impl<'g> Fx<'g> {
                     self.prove(b.tr, a, im.tok);
                 }
             }
-            // Those of the supertraits too: an impl of one may lean on this one.
-            if b.tr & BIND == 0 && g.traits[b.tr as usize].ns != 0 {
-                self.supers(b.tr, a, im.tok, 0);
-            }
+            self.demand_supers(b.tr, a, im.tok);
         }
         self.given_item = NONE;
         if im.konst && g.feat(crate::mac::CONSTT) {
@@ -6579,10 +6639,7 @@ impl<'g> Fx<'g> {
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
                 let args = g.subst(b.args, &l);
                 self.prove_item(b.tr, args, im, it);
-                // Those of the supertraits too, as above.
-                if b.tr & BIND == 0 && g.traits[b.tr as usize].ns != 0 {
-                    self.supers(b.tr, args, im.tok, 0);
-                }
+                self.demand_supers(b.tr, args, im.tok);
             }
             if x.np != 0 {
                 self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1);
@@ -6590,6 +6647,50 @@ impl<'g> Fx<'g> {
             self.cut_env(e);
             self.seenp.truncate(s);
         }
+    }
+    /// `args: tr` was proved: do the supertraits hold too? The impl that gives it was asked for them itself. They need
+    /// a proof only if an impl of one leans on a trait below it: with `trait P: Copy`, `trait C: P` and `impl<T: C> P
+    /// for T` the impls of `P` and `C` take `Copy` from each other, and nobody has it.
+    #[inline]
+    fn demand_supers(&mut self, tr: u32, args: Ty, tk: u32) {
+        // A trait without supertraits passes nothing on.
+        if tr & BIND == 0 && self.g.traits[tr as usize].ns != 0 {
+            let me = self.trself(tr, args);
+            if self.one_leans(tr, me, 0) {
+                self.supers(tr, args, tk, 0);
+            }
+        }
+    }
+    /// `leans` of `tr` or a supertrait.
+    fn one_leans(&mut self, tr: u32, me: Ty, depth: u32) -> bool {
+        let g = self.g;
+        let t = &g.traits[tr as usize];
+        let supers = g.bounds.slice(t.b0 as usize, t.ns as usize);
+        depth < 16
+            && t.ns != 0
+            && (self.leans(tr, me) || supers.iter().any(|b| b.tr & BIND == 0 && self.one_leans(b.tr, me, depth + 1)))
+    }
+    /// Is there an impl of trait `tr` for types like `me` with a bound on the same type by a trait that has `tr` as a
+    /// supertrait? Or one for an associated type, whose trait may say the same: `impl<T: Has> P for T::It`.
+    fn leans(&mut self, tr: u32, me: Ty) -> bool {
+        let g = self.g;
+        let head = self.head(me);
+        if let Some(known) = self.leaning.get(&(tr, head)) {
+            return *known;
+        }
+        let mut leans = false;
+        for h in [ANY, head] {
+            let mut l = g.impls_for(tr, h, || None);
+            while let Some((_, im)) = l.next(g) {
+                let own = g.trargs(im.tr, &im.args)[0];
+                leans |= g.hasj(own);
+                leans |= g.bounds.slice(im.b0 as usize, im.nb as usize).iter().any(|b| {
+                    b.tr & BIND == 0 && g.traits[b.tr as usize].ns != 0 && g.bself(b) == own && g.has_super(b.tr, tr, 0)
+                });
+            }
+        }
+        self.leaning.insert((tr, head), leans);
+        leans
     }
     #[cold]
     fn supers(&mut self, tr: u32, a: Ty, tk: u32, depth: u32) {
