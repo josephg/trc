@@ -171,24 +171,36 @@ impl Fx<'_> {
         l[f] = 2 - r as u8;
         r
     }
-    /// Is `f` a fn of a trait like `From<T>`, and says a bound of the fn that is being read which lifetimes there are
-    /// in such a `T`, as `U: From<&'a str>`?
+    /// Does a bound of the fn that is being read say which lifetimes there are in what the fn `f` of a trait takes? In
+    /// `T` of one like `From<T>`, as `U: From<&'a str>` does, or in an associated type, as `S: System<In = &'a str>`.
     pub(super) fn by_named_bound(&mut self, f: usize) -> bool {
         let g = self.g;
-        if !g.fns[f].of_trait().is_some_and(|t| g.traits[t as usize].np > 1) || self.cur == NONE {
+        let Some(tr) = g.fns[f].of_trait().filter(|_| self.cur != NONE) else {
+            return false;
+        };
+        let params = g.tylist.slice(g.fns[f].params as usize, g.fns[f].nparams as usize);
+        let (typed, items) = (g.traits[tr as usize].np > 1, params.iter().any(|t| self.tl_about(*t) & HIDDEN != 0));
+        if !typed && !items {
             return false;
         }
+        let (in_type, in_item) = self.named_by_bounds();
+        typed && in_type || items && in_item
+    }
+    /// Does a bound of the fn that is being read name a lifetime in what a trait is given, or in an associated type?
+    fn named_by_bounds(&mut self) -> (bool, bool) {
         if let Some((_, r)) = self.tl.known.named.filter(|x| x.0 == self.cur) {
             return r;
         }
+        let g = self.g;
         let fun = &g.fns[self.cur as usize];
-        let named = |b: &Bound| {
-            b.tr & BIND == 0
-                && !(FNONCE..=FN).contains(&b.tr)
-                && g.traits[b.tr as usize].np > 1
-                && g.life_slots(b.args) != 0
-        };
-        let r = g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter().any(named);
+        let mut r = (false, false);
+        for b in g.bounds.slice(fun.b0 as usize, fun.nb as usize) {
+            if b.tr & BIND != 0 {
+                r.1 |= b.tr != BIND | g.traits[FNONCE as usize].t0 && g.life_slots(g.tuple_of(b.args)[1]) != 0;
+            } else if !(FNONCE..=FN).contains(&b.tr) && g.traits[b.tr as usize].np > 1 {
+                r.0 |= g.life_slots(b.args) != 0;
+            }
+        }
         self.tl.known.named = Some((self.cur, r));
         r
     }

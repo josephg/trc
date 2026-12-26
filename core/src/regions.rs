@@ -1542,13 +1542,24 @@ impl Maker<'_, '_> {
         match r {
             Some(r) if r.len() == n as usize => {
                 // The text of the item had a lifetime there that is not known here.
-                if still || !r.contains(&UNKNOWN) {
+                if still || self.all_told(whole, &r) {
                     s.lost.remove(at);
                 }
                 Some(r)
             }
             _ => none,
         }
+    }
+    /// Are all of these lifetimes of type `ty` known? In an `impl Tr` some are left open, and only the first one
+    /// counts: see `captured_by`.
+    fn all_told(&self, ty: Ty, l: &[u32]) -> bool {
+        if !l.contains(&UNKNOWN) {
+            return true;
+        }
+        let mut hidden = vec![];
+        self.opaques_in(ty, &mut 0, &mut hidden);
+        let open = |i: usize| hidden.iter().any(|(at, n, _)| (at + 1..at + n).contains(&i));
+        l.iter().enumerate().all(|(i, x)| *x != UNKNOWN || open(i))
     }
     /// The slots of the associated type `it`, with the lifetimes `gat` of its own, that the impl for these types gives.
     fn project(&mut self, s: &mut Lives, it: u32, lifes: &[u32], gat: &[u32], of: &[Full]) -> Option<Vec<u32>> {
@@ -1701,12 +1712,28 @@ impl Maker<'_, '_> {
             .zip(self.segments(tuple).1)
             .map(|(t, l)| Some(Full { ty: *t, l: l.into() }))
             .collect();
+        let f = self.behind_refs(f.clone());
         if let Some(c) = s.clos.get(&f.ty).cloned() {
             return self.closure_gives(s, &c, &mut |_, _, i| given.get(i)?.clone());
         }
         self.item_gives(s, f.ty, &given)
             .map(|r| r.l.to_vec())
-            .or_else(|| self.pointer_gives(s, f, &given))
+            .or_else(|| self.pointer_gives(s, &f, &given))
+    }
+    /// What runs if `f` is called: `map(&f)` calls the same closure or parameter as `map(f)`, and so does a `Box`.
+    fn behind_refs(&self, mut f: Full) -> Full {
+        loop {
+            let ty = match mods(f.ty) {
+                0 if self.g.is_box(f.ty) => self.g.opened(f.ty).parts[0],
+                0 => return f,
+                _ => match self.g.deref(f.ty) {
+                    (..=MUTREF, ty) => ty,
+                    _ => return f,
+                },
+            };
+            let l = self.segments(&f).1.first().map_or(Rc::default(), |l| Rc::from(*l));
+            f = Full { ty, l };
+        }
     }
     /// The lifetimes that the text of the associated type `of` may name: those of its trait, then its own.
     fn around_item(&mut self, s: &Lives, of: &Full) -> Vec<u32> {
@@ -2173,12 +2200,10 @@ impl Maker<'_, '_> {
             }
             let of = g.trargs(g.atys[it as usize].tr, &of).to_vec();
             let found = if it == g.traits[FNONCE as usize].t0 {
-                // `map(&f)` calls the same closure.
-                let mut c = params.get(of[0].wrapping_sub(t::PARAM0) as usize).copied();
-                while let Some(t) = c.filter(|t| mods(*t) != 0 && g.deref(*t).0 <= MUTREF) {
-                    c = Some(g.deref(t).1);
-                }
-                let c = c.and_then(|t| s.clos.get(&t)).cloned();
+                let i = of[0].wrapping_sub(t::PARAM0) as usize;
+                let Some(ty) = params.get(i) else { continue };
+                let f = self.behind_refs(Full { ty: *ty, l: parts[i][..].into() });
+                let c = s.clos.get(&f.ty).cloned();
                 let l = match of.get(1) {
                     Some(t) if mods(*t) == 0 => match g.tys[*t as usize] {
                         Tk::Tuple(..) => g.tuple_of(*t).to_vec(),
@@ -2198,13 +2223,9 @@ impl Maker<'_, '_> {
                             self.asked(s, &p, *t, own, &now, params)
                         })
                         .collect();
-                    let i = of[0].wrapping_sub(t::PARAM0) as usize;
-                    let f = params.get(i).map(|t| Full { ty: *t, l: parts[i][..].into() });
-                    f.and_then(|f| {
-                        self.item_gives(s, f.ty, &given)
-                            .map(|r| r.l.to_vec())
-                            .or_else(|| self.pointer_gives(s, &f, &given))
-                    })
+                    self.item_gives(s, f.ty, &given)
+                        .map(|r| r.l.to_vec())
+                        .or_else(|| self.pointer_gives(s, &f, &given))
                 }
             } else {
                 let now: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
@@ -2728,9 +2749,10 @@ impl Maker<'_, '_> {
                 by.push(a.l[0]);
                 Full { ty, l: a.l[1..].into() }
             } else {
-                // An object has no impl, `dyn Deref<Target = T>` says it itself.
-                let object = matches!(self.g.tys[a.ty as usize], Tk::Dyn(..));
-                if !object && self.fx.chosen(self.fx.lang(La::DEREF), a.ty).is_none() {
+                // An object has no impl, `dyn Deref<Target = T>` says it itself. An associated type and a parameter
+                // have bounds, perhaps of a trait below `Deref`.
+                let says = matches!(self.g.tys[a.ty as usize], Tk::Dyn(..) | Tk::Proj(..) | Tk::Param(_));
+                if !says && self.fx.chosen(self.fx.lang(La::DEREF), a.ty).is_none() {
                     return None;
                 }
                 let t = self.deref_to(a.ty)?;

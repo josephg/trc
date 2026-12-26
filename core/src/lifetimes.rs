@@ -228,6 +228,8 @@ pub struct Record {
     items: Vec<(Ty, Ty)>,
     /// A bound is read: its own lifetimes have numbers.
     bound: bool,
+    /// The `Item: ..` in the bound that was read last: the name, and where the `:` is.
+    items_bound: Vec<(u32, u32)>,
     /// What was given to the alias that was read last.
     pub alias_args: Vec<Ty>,
     /// The `impl Trait` of the parameters: where they are, and which parameters they are.
@@ -240,8 +242,8 @@ pub struct Record {
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
 #[derive(Default)]
 pub struct Known {
-    /// See `by_named_bound`: of the fn, and the answer.
-    pub named: Option<(u32, bool)>,
+    /// See `named_by_bounds`: of the fn, and the answer.
+    pub named: Option<(u32, (bool, bool))>,
     /// Per `impl Trait`: see `known_hidden`.
     pub hidden: HashMap<u32, Rc<Vec<Pat>>>,
     /// Per associated type: see `known_item`.
@@ -1160,11 +1162,19 @@ impl Fx<'_> {
         let tr = g.atys[it as usize].tr;
         self.assume_own();
         let (of, more) = self.item_args(it, a);
-        let (im, mut params) = self.chosen(tr, of)?;
+        let types: Vec<Ty> = self.g.trargs(tr, &of).iter().map(|t| self.own_item(*t)).collect();
+        let (im, mut params) = self.chosen(tr, self.args_of_trait(&types))?;
         params.extend(more);
         let is = g.iitems[(g.timpls[im as usize].items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
         // One that the impl inherits is written elsewhere.
         (is != 0).then(|| self.nz(g.subst(is - 1, &params)))
+    }
+    /// The types that a trait is given, `Self` first, as `G::trargs` takes them apart.
+    fn args_of_trait(&self, types: &[Ty]) -> Ty {
+        match types {
+            [t] => *t,
+            _ => self.g.intern_tuple(types),
+        }
     }
     /// `<&'a T as Tr>::Item`, which stays what it is, has the lifetimes that are in its text.
     fn said_by_itself(&mut self, t: Ty, start: u32, said: &[u32]) -> Option<Vec<u32>> {
@@ -1328,6 +1338,8 @@ impl Fx<'_> {
         }
         let own = said.get(at..at + g.own_life_count(it) as usize).unwrap_or(&[]);
         let more = self.split_own(more, said, at);
+        // `<Self as Tr<Self::Item>>::Of` in the impl that says what `Item` is.
+        let types: Vec<Ty> = types.iter().map(|t| self.own_item(*t)).collect();
         let l = self.by_impl(it, &types, &lifes, pats, own, more, 0)?;
         if l.contains(&UNKNOWN) {
             self.not_read(t);
@@ -1357,14 +1369,7 @@ impl Fx<'_> {
         if depth > ITEMS_DEEP || x.np as usize != more.len() {
             return None;
         }
-        let (im, mut params) = self.chosen(
-            x.tr,
-            if types.len() == 1 {
-                types[0]
-            } else {
-                g.intern_tuple(types)
-            },
-        )?;
+        let (im, mut params) = self.chosen(x.tr, self.args_of_trait(types))?;
         let head = self.known_head(im)?;
         let mut own = vec![UNKNOWN; head.n as usize];
         let mut parts: Vec<Option<Vec<u32>>> = params.iter().map(|t| (self.entries(*t) == 0).then(Vec::new)).collect();
@@ -2011,6 +2016,7 @@ impl Fx<'_> {
                     if im.is_some() {
                         let me = self.own_header(im?)?;
                         put_behind(&mut p.l, &mut p.tys, &me);
+                        p.of = me.of;
                     } else {
                         self.unknown(fun.self_ty, &mut p.l, &mut p.tys);
                     }
@@ -2595,8 +2601,10 @@ impl Fx<'_> {
                     }
                 }
                 if let (0, Some(Ok(who)), Some(asks), k::COLON | k::PLUS) = (deep, who, &mut asks, before) {
-                    let ask = self.read_ask_for(fors, p, who);
-                    asks.extend(ask.map(|a| Ask { own: lifes.clone(), said: said.clone(), ..a }));
+                    if let Some(a) = self.read_ask_for(fors, p, who) {
+                        self.bounds_of_items(fors, &a, asks);
+                        asks.push(Ask { own: lifes.clone(), said: said.clone(), ..a });
+                    }
                     let item = mods(who) == 0 && matches!(g.tys[(who & BASE) as usize], Tk::Proj(..));
                     if fors == 0 && !lifes.is_empty() && !item && self.lasting_trait(p) {
                         out.extend(lifes.iter().filter(|x| **x != STATIC && **x < BOUND).map(|x| (*x, STATIC)));
@@ -2812,6 +2820,7 @@ impl Fx<'_> {
             self.for_lifetimes();
             self.p = q;
         }
+        self.slo.rec.as_mut().unwrap().items_bound.clear();
         let r = guard(|| self.ask(who));
         let r = self.heard(r).flatten();
         self.slo.binders.truncate(1);
@@ -2822,6 +2831,44 @@ impl Fx<'_> {
         self.recorded();
         (self.p, self.half, self.halfo) = (at, half.0, half.1);
         r
+    }
+    /// What the bound `a`, which was read last, says of its associated types: `S: System<In: Input<Of = &'a u8>>` is
+    /// `S: System` and `S::In: Input<Of = &'a u8>`.
+    fn bounds_of_items(&mut self, fors: u32, a: &Ask, asks: &mut Vec<Ask>) {
+        let g = self.g;
+        let x = &g.traits[a.tr as usize];
+        let types: Vec<Ty> = std::iter::once(a.who).chain(a.types.iter().copied()).collect();
+        for (name, colon) in std::mem::take(&mut self.slo.rec.as_mut().unwrap().items_bound) {
+            let Some(it) = (x.t0..x.t0 + x.nt).find(|i| g.atys[*i as usize].name == name) else {
+                continue;
+            };
+            let of = g.intern(Tk::Proj(it, self.args_of_trait(&types)));
+            // Which lifetimes there are in `<&'a T as Tr>::Item` is not kept.
+            if self.life_slots(of) != 0 {
+                continue;
+            }
+            let end = self.arg_end(colon);
+            let mut q = colon;
+            while q < end {
+                if let Some(a) = self.read_ask_for(fors, q + 1, of) {
+                    self.bounds_of_items(fors, &a, asks);
+                    asks.push(a);
+                }
+                q = self.next_bound(q + 1, end);
+            }
+        }
+    }
+    /// Where the next `+` of the list of bounds from `q` to `end` is, or `end`.
+    fn next_bound(&self, mut q: u32, end: u32) -> u32 {
+        let g = self.g;
+        while q < end && g.tok(q) != k::PLUS {
+            q = match g.tok(q) {
+                k::LT => g.skip_angles(q),
+                t if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) => q + (t >> 6) + 1,
+                _ => q + 1,
+            };
+        }
+        q.min(end)
     }
     /// Where the argument at `q` of a list ends: at the comma or the `>` behind it.
     fn arg_end(&self, mut q: u32) -> u32 {
@@ -2919,7 +2966,11 @@ impl Fx<'_> {
                 }
                 r.items.push((name, p));
             } else if self.t() & 63 == k::IDENT && (self.peek(1) == k::COLON || self.gat_bind().is_some()) {
-                // `Deref<Target: Unpin>` says nothing of its lifetimes.
+                // `Deref<Target: Unpin>` says nothing of its lifetimes; see `bounds_of_items`.
+                if self.peek(1) == k::COLON {
+                    let at = (self.t() >> 6, self.p + 1);
+                    self.slo.rec.as_mut().unwrap().items_bound.push(at);
+                }
                 self.p = self.arg_end(self.p);
             } else if consts.get(r.args.len()) == Some(&true) && !(self.t() & 63 == k::IDENT && self.peek(1) == k::EQ) {
                 self.p = self.arg_end(self.p);
