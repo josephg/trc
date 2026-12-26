@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""tests/all_errors.py COMPILER [FILE ..]: of the wrong programs in tests/all_errors every error is told, as by rustc.
+
+Code, first line and place of each are compared, and that is the same text with one thread and with eight.
+"""
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "tools"))
+import messages  # noqa: E402
+import rustversion  # noqa: E402
+
+
+def said(command, source, directory):
+    """What a compiler says about `source`, which it must reject."""
+    command = [*command, "--edition", "2021", str(source), "-o", f"{directory}/out"]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    if done.returncode != 1:
+        return f"exit {done.returncode} instead of 1"
+    return done.stderr
+
+
+def failure(compiler, source, directory):
+    """What is wrong with the errors for `source`, or None."""
+    one, many = (said([compiler, "-j", threads], source, directory) for threads in ("1", "8"))
+    if one != many:
+        return f"with -j 1:\n{one}\nwith -j 8:\n{many}"
+    ours = messages.errors_in(one)
+    theirs = messages.errors_in(said(["rustc", f"+{rustversion.VERSION}"], source, directory))
+    lines = [f"only from us: {e}" for e in ours if e not in theirs]
+    lines += [f"only from rustc: {e}" for e in theirs if e not in ours]
+    if not theirs:
+        lines.append("rustc tells no error")
+    return "\n".join(lines) or None
+
+
+def main():
+    compiler, *files = sys.argv[1:]
+    sources = [Path(f) for f in files] or sorted((HERE / "all_errors").glob("*.rs"))
+    subprocess.run([compiler, "--make-std"], capture_output=True, timeout=600)
+    failed = 0
+    with tempfile.TemporaryDirectory() as directory:
+        for source in sources:
+            why = failure(compiler, source, directory)
+            print(f"FAIL {source.name}:\n{why}" if why else f"ok {source.name}")
+            failed += bool(why)
+    sys.exit(failed != 0)
+
+
+main()

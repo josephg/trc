@@ -25,6 +25,7 @@ mod entry;
 mod impls;
 mod instances;
 mod overlaps;
+mod recover;
 mod report;
 mod stdnames;
 mod structs;

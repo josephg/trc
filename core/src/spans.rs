@@ -218,6 +218,18 @@ pub fn path_start(g: &G, mut q: u32) -> u32 {
     }
 }
 
+/// The closure that ends before the cursor `p`, behind a `}`, may be the last expression of a block that ends there.
+#[cold]
+pub fn closure_end(g: &G, p: u32) -> u32 {
+    let head = head_words(g, open_of(g, p - 1));
+    let own_body = matches!(head.first(), Some(&k::OR | &k::OROR)) || head.contains(&k::ARROW);
+    if own_body {
+        p
+    } else {
+        p - 1
+    }
+}
+
 /// Is `q` a name in a `use`?
 pub fn in_use(g: &G, mut q: u32) -> bool {
     loop {
@@ -237,7 +249,7 @@ pub fn ends_operand(t: u32) -> bool {
 }
 
 /// The `<` for the `>` at `q`.
-fn open_angle(g: &G, q: u32) -> u32 {
+pub fn open_angle(g: &G, q: u32) -> u32 {
     let (mut p, mut depth) = (q, 0);
     loop {
         match g.tok(p) & 63 {
@@ -278,7 +290,9 @@ pub fn primary_start(g: &G, end: u32) -> u32 {
             q -= 1;
             continue;
         }
-        if !matches!(g.tok(q - 1), k::DOT | k::PATH) || !ends_operand(g.tok(q - 2)) && !matches!(g.tok(q - 2), k::GT) {
+        if !matches!(g.tok(q - 1), k::DOT | k::PATH)
+            || !ends_operand(g.tok(q - 2)) && !matches!(g.tok(q - 2), k::GT | k::SHR)
+        {
             return q;
         }
         q -= 2;
@@ -350,6 +364,17 @@ pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
     }
     if g.tok(q) & 63 == k::LP && ends_operand(g.tok(q - 1)) {
         q += g.tok(q) >> 6;
+    }
+    if g.tok(q + 1) & 63 == k::LC && tr != NONE {
+        // `S {`, `S::<u8> {`
+        let name = if matches!(g.tok(q), k::GT | k::SHR) {
+            open_angle(g, q) - 2
+        } else {
+            q
+        };
+        if g.tok(name) & 63 == k::IDENT {
+            return field_value(g, name, q + 1, tr).unwrap_or(q);
+        }
     }
     if g.tok(q) & 63 != k::RP {
         return q;
@@ -435,11 +460,46 @@ fn the_fn(g: &G, name: u32) -> Option<&Func> {
     found.next().is_none().then_some(first)
 }
 
+/// The value of the field that says what the parameter with a bound of trait `tr` is, in the struct expression that has
+/// its name at `q` and its fields at `open`. Only if there are not several.
+fn field_value(g: &G, q: u32, open: u32, tr: u32) -> Option<u32> {
+    let (name, own) = (g.tok(q) >> 6, g.base.adts as usize..g.adts.len());
+    let fields_of = |a: &Adt| {
+        let variants = g.variants.slice(a.variants as usize, a.nvariants as usize);
+        let variant = variants.iter().find(|v| v.name == name);
+        let fields = if a.is_enum() {
+            variant.map(|v| (v.fields, v.nfields))
+        } else {
+            Some((a.fields, a.nfields))
+        };
+        fields.filter(|_| a.is_enum() || a.name == name)
+    };
+    let mut found = own.filter_map(|i| fields_of(&g.adts[i]).map(|fields| (&g.adts[i], fields)));
+    let (adt, (from, n)) = found.next().filter(|_| found.next().is_none())?;
+    let param = bounded_in(g, g.bounds.slice(adt.b0 as usize, adt.nb as usize), tr)?;
+    let mut with = g
+        .fields
+        .slice(from as usize, n as usize)
+        .iter()
+        .filter(|f| g.mentions(f.ty, &|p| p == param));
+    let field = with.next().filter(|_| with.next().is_none())?.name;
+    let close = open + (g.tok(open) >> 6);
+    let at = list(g, open + 1, close)
+        .into_iter()
+        .find(|at| g.tok(*at) & 63 == k::IDENT && g.tok(*at) >> 6 == field)?;
+    Some(if g.tok(at + 1) == k::COLON { at + 2 } else { at })
+}
+
 /// The parameter of `f` that has a bound with trait `tr`, or if that is `NONE` one that says what an associated type
 /// is. Only if there are not several.
 fn bounded(g: &G, f: &Func, tr: u32) -> Option<u32> {
+    bounded_in(g, g.bounds.slice(f.b0 as usize, f.nb as usize), tr)
+}
+
+/// The same in a list of bounds.
+fn bounded_in(g: &G, bounds: &[Bound], tr: u32) -> Option<u32> {
     let mut param = None;
-    for b in g.bounds.slice(f.b0 as usize, f.nb as usize) {
+    for b in bounds {
         // `T: Trait<Assoc = ..>` where no trait is given.
         let (of, args) = if b.tr & BIND == 0 {
             (b.tr, b.args)

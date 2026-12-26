@@ -5,14 +5,18 @@ use std::sync::{Mutex, MutexGuard};
 
 /// The errors of a crate that all threads have found so far. Each goes on after an error, with the next fn.
 #[derive(Default)]
-pub struct Errors(Mutex<Vec<CompileError>>);
+pub struct Errors {
+    all: Mutex<Vec<CompileError>>,
+    /// The fns in whose bodies an error is, with that: there may be more, see recover.rs.
+    bodies: Mutex<Vec<(u32, CompileError)>>,
+}
 
 impl Errors {
     pub fn none(&self) -> bool {
         self.list().is_empty()
     }
     pub fn list(&self) -> MutexGuard<'_, Vec<CompileError>> {
-        self.0.lock().unwrap()
+        self.all.lock().unwrap()
     }
     pub fn add(&self, g: &G, mut e: CompileError) {
         g.blame(&mut e);
@@ -38,6 +42,8 @@ impl Errors {
                     e.tok = fx.lost(f);
                 }
                 self.add_and_reset(fx, e);
+                let last = self.list().last().cloned();
+                self.bodies.lock().unwrap().extend(last.map(|e| (f, e)));
                 None
             }
         }
@@ -45,21 +51,65 @@ impl Errors {
     /// Tells them in the order of the source, each once, and forgets them.
     pub fn tell(&self, g: &G) -> Result<(), Stop> {
         let mut errs = std::mem::take(&mut *self.list());
-        errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone()));
-        errs.dedup_by(|a, b| a.tok == b.tok && a.msg == b.msg && a.at.is_none() && b.at.is_none());
-        for e in errs.iter().take(MOST) {
-            report(g, e);
+        for (f, first) in std::mem::take(&mut *self.bodies.lock().unwrap()) {
+            errs.retain(|e| (e.tok, &e.msg) != (first.tok, &first.msg));
+            errs.extend(crate::recover::all_errors(g, f, first));
         }
-        if errs.is_empty() {
-            Ok(())
-        } else {
-            Err(Stop::Failed)
-        }
+        tell_all(g, &errs)
     }
 }
 
-/// So many errors are told at most.
-const MOST: usize = 200;
+/// An error as it is told, in words.
+pub struct Told {
+    pub order: (u32, usize),
+    pub code: Option<String>,
+    pub msg: String,
+    /// The place and all that follows.
+    pub rest: String,
+}
+
+impl Told {
+    pub fn has(&self, code: &str) -> bool {
+        self.code.as_deref() == Some(code)
+    }
+}
+
+/// Behind these, a trait that does not exist or a type without an end, rustc looks at no type of a body.
+const ENDS_TYPES: [&str; 3] = ["E0404", "E0405", "E0072"];
+/// What it finds before any types: what names mean, and where they may be.
+const NAMES: [&str; 40] = [
+    "E0106", "E0128", "E0261", "E0262", "E0263", "E0267", "E0268", "E0364", "E0365", "E0401", "E0403", "E0407",
+    "E0408", "E0411", "E0412", "E0415", "E0416", "E0422", "E0423", "E0424", "E0425", "E0426", "E0428", "E0429",
+    "E0430", "E0431", "E0432", "E0433", "E0434", "E0435", "E0437", "E0438", "E0531", "E0532", "E0573", "E0574",
+    "E0576", "E0603", "E0658", "E0767",
+];
+/// What it finds in declarations nevertheless.
+const DECLARED: [&str; 14] = [
+    "E0046", "E0050", "E0053", "E0107", "E0117", "E0119", "E0124", "E0185", "E0186", "E0191", "E0195", "E0204",
+    "E0207", "E0220",
+];
+
+/// Tells `errs` in the order of the source, each once.
+fn tell_all(g: &G, errs: &[CompileError]) -> Result<(), Stop> {
+    if errs.is_empty() {
+        return Ok(());
+    }
+    let mut all: Vec<Told> = errs.iter().map(|e| told_as(g, e)).collect();
+    if all.iter().any(|e| ENDS_TYPES.iter().any(|code| e.has(code))) {
+        all.retain(|e| e.code.is_none() || NAMES.iter().chain(&ENDS_TYPES).chain(&DECLARED).any(|code| e.has(code)));
+    }
+    all.sort_by(|a, b| (a.order, &a.msg, &a.rest).cmp(&(b.order, &b.msg, &b.rest)));
+    all.dedup_by(|a, b| a.order == b.order && a.msg == b.msg && a.rest == b.rest);
+    // Of many errors the first decides whether one of syntax is told instead.
+    let first = errs.iter().find(|e| told_as(g, e).order == all[0].order).unwrap();
+    if let Some(syntax) = mac::syntax::first(g).filter(|s| goes_first(g, first, s)) {
+        all = vec![told_as(g, &syntax)];
+    }
+    for e in &all {
+        opts::tell_with("error", e.code.as_deref(), &e.msg, &e.rest);
+    }
+    Err(Stop::Failed)
+}
 
 /// Tells the error of `r`, if it is one: then the compilation ends here.
 pub fn told<T>(g: &G, r: Result<T, CompileError>) -> Result<T, Stop> {
@@ -171,6 +221,13 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
 }
 
 pub fn tell(g: &G, level: &str, e: &CompileError) {
+    let told = told_as(g, e);
+    let code = told.code.filter(|_| level == "error");
+    opts::tell_with(level, code.as_deref(), &told.msg, &told.rest);
+}
+
+/// `e` with its place, in the words in which it is told.
+pub fn told_as(g: &G, e: &CompileError) -> Told {
     let mut e = e.clone();
     g.blame(&mut e);
     // Without a place: that of the crate.
@@ -192,7 +249,6 @@ pub fn tell(g: &G, level: &str, e: &CompileError) {
         Some(more) if !more.label.is_empty() => format!("\n  = {}", more.label),
         _ => String::new(),
     };
-    let code = (level == "error").then(|| e.code()).flatten();
     let call = if tok != 0
         && g.place(tok).0 != 0
         && e.at
@@ -203,5 +259,14 @@ pub fn tell(g: &G, level: &str, e: &CompileError) {
     } else {
         String::new()
     };
-    opts::tell_with(level, code.as_deref(), msg, &format!("\n --> {file}:{line}:{col}{label}{call}"));
+    let order = match e.at {
+        Some((f, o)) => (f.rank.load(Relaxed), o - f.s),
+        None => (g.order(tok).0, g.cut(tok).map_or(0, |c| g.offset(tok) - c.file.s)),
+    };
+    Told {
+        order,
+        code: e.code(),
+        msg: msg.to_string(),
+        rest: format!("\n --> {file}:{line}:{col}{label}{call}"),
+    }
 }

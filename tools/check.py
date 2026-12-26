@@ -282,6 +282,7 @@ class Steps:
         self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
         self.add("loans", f"python3 tests/loans.py {self.compiler}")
         self.add("polonius", f"python3 tests/polonius.py {self.compiler}")
+        self.add("all-errors", f"python3 tests/all_errors.py {self.compiler}")
         self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
         self.add("many-crates", f"python3 tests/many_crates.py {self.compiler}")
         self.add("makers", f"python3 tests/makers.py {self.compiler}")

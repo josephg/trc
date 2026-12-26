@@ -514,6 +514,8 @@ pub struct Fx<'g> {
     pub kctx: bool,
     /// One that the borrow checker may tell better, see `Fx::tell_later`.
     wrong_move: std::cell::RefCell<Option<Box<CompileError>>>,
+    /// What else the borrow checker has found in the body, beside the error that is raised.
+    pub others: Vec<CompileError>,
     /// What a `&mut` in a `const fn` is made to.
     lents: Vec<Ref>,
     /// The locals with names in constants and `const fn`s, and where those are.
@@ -1160,6 +1162,7 @@ impl<'g> Fx<'g> {
             inner: false,
             kctx: false,
             wrong_move: Default::default(),
+            others: vec![],
             nolazy: false,
             deferred: false,
             tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
@@ -8618,7 +8621,7 @@ impl<'g> Fx<'g> {
                 if self.p == self.tail && !unit {
                     self.p
                 } else if self.g.tok(self.p - 1) & 63 == k::RC && self.is_closure(b) {
-                    crate::attr::start_of(self.g, self.p)
+                    crate::attr::start_of(self.g, crate::spans::closure_end(self.g, self.p))
                 } else {
                     crate::attr::expr_start(self.g, self.p, unit)
                 }
@@ -14542,14 +14545,14 @@ impl<'g> Fx<'g> {
         }
         if plain || !self.in_traits(name) {
             if let Some(x) = self.over_deref(e) {
-                return self.method(x, name);
+                return guard(|| self.method(x, name)).unwrap_or_else(|error| self.none_behind(e0, name, nt, error));
             }
         }
         if !plain && self.in_traits(name) {
             return self.probe(e0, name, nt);
         }
         self.untold(e.ty(), nt);
-        self.no_method(e.ty(), name, nt)
+        self.no_method(e0.ty(), name, nt)
     }
     /// If struct or enum `ty` has no `name` with any arguments, rustc writes it with its parameters: `S<T>`.
     #[cold]
@@ -14566,6 +14569,14 @@ impl<'g> Fx<'g> {
                 && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == a.tok)
         });
         (!derefs).then(|| format!("{}<{}>", g.name(a.name), crate::wording::param_names(g, a.gt | a.lt).join(", ")))
+    }
+    /// What `e` derefs to gave `error`: if that is that it has no method `name`, that is told of `e`.
+    #[cold]
+    fn none_behind(&self, e: E, name: u32, tk: u32, error: CompileError) -> ! {
+        if error.tok == tk && error.msg.starts_with("no method named") {
+            self.no_method(e.ty(), name, tk);
+        }
+        error.raise()
     }
     #[cold]
     fn no_method(&self, ty: Ty, name: u32, tk: u32) -> ! {
@@ -16549,6 +16560,11 @@ impl<'g> Fx<'g> {
                 _ => self.no_expr(),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
+            k::ODD if t == crate::lex::odd::ANYTHING => {
+                self.p += 1;
+                self.div = true;
+                Self::never()
+            }
             k::HASH => {
                 let (q, r) = crate::collect::attrs(self.g, self.p);
                 if self.g.tok(q) & 63 != k::LC
@@ -22808,6 +22824,16 @@ impl<'g> Fx<'g> {
     }
     /// Compiles a body to IR in `self.b`.
     pub fn func(&mut self, f: usize) {
+        self.read_body(f);
+        if self.tl_on {
+            self.check_trail(self.g.fns[f].name);
+        }
+        if self.g.fns[f].np != 0 {
+            crate::glob::GENERIC.set(false);
+        }
+    }
+    /// The same without the borrow checker.
+    pub fn read_body(&mut self, f: usize) {
         let _reading = if f < self.g.base.fns as usize {
             Some(crate::pre::Reading::body(
                 f as u32,
@@ -22820,8 +22846,7 @@ impl<'g> Fx<'g> {
         } else {
             None
         };
-        let generic = self.g.fns[f].np != 0;
-        crate::glob::GENERIC.set(generic);
+        crate::glob::GENERIC.set(self.g.fns[f].np != 0);
         self.retry(|s| {
             if s.g.fns[f].opaques == 0 {
                 s.func_(f)
@@ -22829,12 +22854,6 @@ impl<'g> Fx<'g> {
                 s.uncover(f)
             }
         });
-        if self.tl_on {
-            self.check_trail(self.g.fns[f].name);
-        }
-        if generic {
-            crate::glob::GENERIC.set(false);
-        }
     }
     pub(super) fn func_(&mut self, f: usize) {
         self.strict = false;

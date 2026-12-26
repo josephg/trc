@@ -30,6 +30,14 @@ impl Fx<'_> {
         } else {
             what
         };
+        if g.tok(start) == k::LT && g.tok(g.skip_angles(start)) == k::PATH && what != "type" {
+            // `<T>::name`
+            let q = g.skip_angles(start) + 1;
+            let ty = self.sh(self.pty);
+            if g.tok(q) & 63 == k::IDENT && ty != NONE {
+                self.none_in_type(ty, crate::wording::kind_of(g, ty), q, g.name(g.tok(q) >> 6), what);
+            }
+        }
         let mut q = start + (g.tok(start) == k::PATH) as u32;
         let word = |q: u32| matches!(g.tok(q) & 63, k::IDENT | k::MACID | k::KW);
         if !word(q) {
@@ -187,6 +195,11 @@ impl Fx<'_> {
             "builtin type" => "type",
             kind => kind,
         };
+        self.none_in_type(ty, kind, q, name, what)
+    }
+    /// The type `ty`, a `kind`, has no `name`, which is at `q`.
+    fn none_in_type(&self, ty: Ty, kind: &str, q: u32, name: &str, what: &str) -> ! {
+        let g = self.g;
         let text = match self.adt_of(ty) {
             Some(a) if g.adts[a as usize].is_enum() && g.tok(q + 1) & 63 == k::LC && what.ends_with("type") => {
                 format!("no variant named `{name}` found for enum `{}`", self.open_name(ty))

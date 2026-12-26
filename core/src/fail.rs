@@ -49,6 +49,9 @@ impl CompileError {
             _ => crate::codes::of(&self.msg).map(String::from),
         }
     }
+    pub fn has_code(&self, code: &str) -> bool {
+        self.code().as_deref() == Some(code)
+    }
 }
 #[cold]
 pub fn fail(tok: u32, msg: impl Into<String>) -> ! {
@@ -60,10 +63,10 @@ pub fn mismatched(tok: u32, label: impl Into<String>) -> ! {
     CompileError::new(tok, "mismatched types").label(label).raise()
 }
 
-/// `f()`; what it says of token `from`, or the one before it, is said of `to()`.
+/// `f()`; what it says of token `from`, or the one before it, is said of `to()`. A wrong type has its place already.
 pub fn moved<R>(from: u32, to: impl FnOnce() -> u32, f: impl FnOnce() -> R) -> R {
     guard(f).unwrap_or_else(|mut e| {
-        if e.tok == from || e.tok + 1 == from {
+        if (e.tok == from || e.tok + 1 == from) && e.msg != "mismatched types" {
             e.tok = to();
         }
         std::panic::resume_unwind(Box::new(e))
