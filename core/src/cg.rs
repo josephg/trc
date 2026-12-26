@@ -379,6 +379,12 @@ pub struct Loc {
     pub r: u8,
     pub off: i32,
 }
+/// Whoever reads a temporary more often than its uses were counted would get whatever is in the register by now.
+#[cold]
+#[inline(never)]
+pub fn used_up(t: usize) -> ! {
+    panic!("%{t} is read more often than it has uses")
+}
 pub const DEADL: Loc = Loc { k: Lk::Dead, own: false, r: 0, off: 0 };
 
 #[derive(Default)]
@@ -1020,6 +1026,9 @@ where
         if *u == 255 {
             return;
         }
+        if *u == 0 {
+            used_up(t);
+        }
         *u -= 1;
         if *u == 0 {
             let l = self.loc[t];
@@ -1033,6 +1042,13 @@ where
                 _ => {}
             }
             self.loc[t].k = Lk::Dead;
+        }
+    }
+    /// Operand `r` is read once more than the instructions say: they name an address once, from which several words are
+    /// loaded.
+    pub fn read_again(&mut self, r: Ref) {
+        if rk(r) == TMP && self.uses[ri(r)] != 255 {
+            self.uses[ri(r)] += 1;
         }
     }
     /// Register holding operand `r`; memory operands and constants go to scratch `s`.
@@ -2188,9 +2204,9 @@ where
                     } else {
                         self.fl[0].2 = KPTR;
                         virt = (a, 8, KPTR);
-                        if rk(a) == TMP && self.uses[ri(a)] != 255 {
-                            self.uses[ri(a)] += 1;
-                        }
+                    }
+                    if virt.0 == a {
+                        self.read_again(a);
                     }
                 }
                 self.csig = Some(s);
@@ -2199,6 +2215,13 @@ where
                 let s = self.csig.take().unwrap();
                 cres = self.c_args(g, b, &s, &mut sret);
                 c = true;
+            } else {
+                // The second words of fat pointers.
+                for j in 1..self.fl.len() {
+                    if self.fl[j].1 != 0 {
+                        self.read_again(self.fl[j].0);
+                    }
+                }
             }
             n = self.fl.len();
         }
