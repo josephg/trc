@@ -1903,7 +1903,7 @@ impl<'g> Fx<'g> {
     }
     /// Follows variable links at the head of the type.
     #[inline]
-    fn sh(&self, mut t: Ty) -> Ty {
+    pub(crate) fn sh(&self, mut t: Ty) -> Ty {
         while t & LOCAL != 0 && t != NONE {
             match self.lt[(t & (LOCAL - 1)) as usize] {
                 Lt::Link(u) => t = if mods(t) == 0 { u } else { self.remod(u, mods(t)) },
