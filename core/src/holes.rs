@@ -61,7 +61,7 @@ impl<'g> Collect<'g> {
             if flags & BUILTIN != 0
                 && !crate::inside()
                 && g.core.0 != *g.root
-                && g.names.get(CORE, crate::mac::MACSYM | name).ty == 0
+                && g.names.get(CORE, MACSYM | name).ty == 0
             {
                 let mut q = p;
                 while g.tok(q) & 63 != k::IDENT || g.name(g.tok(q) >> 6) != "rustc_builtin_macro" {
@@ -76,8 +76,7 @@ impl<'g> Collect<'g> {
             } else {
                 define(g, name, open, GLOBAL, depth)
             });
-            (m.exported, m.inner, m.order) =
-                (flags & EXPORTED != 0, flags & crate::mac::LOCAL_INNER != 0, self.order.into());
+            (m.exported, m.inner, m.order) = (flags & EXPORTED != 0, flags & LOCAL_INNER != 0, self.order.into());
             let m: &Macro = Box::leak(m);
             self.p = after;
             if self.x.is_none() {
@@ -682,6 +681,85 @@ pub fn expand(g: &G, holes: &[Hole], threads: usize) -> Vec<Result<Filled, Compi
     )
 }
 
+/// What `in_order` has found: the scopes so far (`Shared::log`), for each hole what it became, or `None` for those that
+/// are to be filled later, `holes`; the names of the macros that it has exported.
+struct Ordered {
+    log: Vec<(u32, u32)>,
+    found: Vec<Option<Filled>>,
+    holes: Vec<Hole>,
+    exports: Vec<u32>,
+}
+/// The part of `scopes` that has an order. `ids`: numbers of the macros in the marks. `serial`: fill all holes.
+fn in_order(g: &G, chunks: &[Chunk], mods: &[Mods], ids: &[u32], serial: bool) -> Ordered {
+    let mut sc = Scope::default();
+    let mut c = Collect::new(g, 0, 0, Some(Box::new(X::new(g))));
+    let mut o = Ordered { log: vec![], found: vec![], holes: vec![], exports: vec![] };
+    let (mut id, mut order) = (ids.iter(), 0);
+    // Names of macros that make macros, as far as that shows in their rules; and of all so far.
+    let mut makes = vec![false; g.syms.count()];
+    let mut known = makes.clone();
+    for (ch, md) in chunks.iter().zip(mods) {
+        let mut hole = ch.pieces.iter().filter_map(|p| p.hole.as_ref());
+        for m in &ch.marks {
+            order += 1;
+            match m {
+                Mark::Open(used) => sc.enter(*used),
+                Mark::Start(p, used) => sc.start(*p, *used),
+                Mark::Close(p) => sc.leave(*p),
+                Mark::Uses(..) => {}
+                Mark::Macro(m, after) => {
+                    let id = *id.next().unwrap();
+                    m.order.store(order, Relaxed);
+                    makes[m.name as usize] = m.makes(&makes);
+                    known[m.name as usize] = true;
+                    if m.exported {
+                        export(g, m.name, id, *after);
+                        o.exports.push(m.name);
+                    }
+                    sc.define(g, m.name, id, *after);
+                }
+                Mark::Hole => {
+                    let h = hole.next().unwrap();
+                    let mut h = Hole { m: md.get(g, h.m, 0), scope: sc.head, order, ..*h };
+                    let mut q = h.p;
+                    let at = at_mac(g, q);
+                    while at && g.tok(q) & 63 != k::MACID {
+                        q += 1;
+                    }
+                    let sym = g.tok(q) >> 6;
+                    if at && (serial || h.rules || makes[sym as usize]) {
+                        let r = c.fill(&h);
+                        for &(name, id, at) in &r.exports {
+                            export(g, name, id, at);
+                            o.exports.push(name);
+                        }
+                        for u in &r.uses {
+                            macro_uses(g, *u);
+                        }
+                        sc.log.extend(&r.log);
+                        sc.head = r.head;
+                        o.found.push(Some(r));
+                        continue;
+                    }
+                    // Perhaps an import names it.
+                    let open = if at {
+                        q != h.p || !known[sym as usize] && g.names.get(CORE, MACSYM | sym).ty == 0
+                    } else {
+                        *g.mac.procs
+                    };
+                    if open {
+                        sc.wait(g, h.p);
+                        (h.scope, h.own) = (sc.head, true);
+                    }
+                    o.holes.push(h);
+                    o.found.push(None);
+                }
+            }
+        }
+    }
+    o.log = sc.log;
+    o
+}
 /// Goes through definitions and calls of macros in the order of the source, which gives the textual scope of each call,
 /// and fills the holes: those that may define macros at once, the others in parallel afterwards. That is a guess. If
 /// one of the others does define a macro, all are done one after the other.
@@ -698,79 +776,11 @@ pub fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec
         }
     }
     for serial in [false, true] {
-        let mut sc = Scope::default();
-        let mut c = Collect::new(g, 0, 0, Some(Box::new(X::new(g))));
-        let (mut holes, mut found, mut exports, mut id, mut order) = (vec![], vec![], vec![], ids.iter(), 0);
-        // Names of macros that make macros, as far as that shows in their rules.
-        let mut makes = vec![false; g.syms.count()];
-        let mut known = makes.clone();
-        for (ch, md) in chunks.iter().zip(mods) {
-            let mut hole = ch.pieces.iter().filter_map(|p| p.hole.as_ref());
-            for m in &ch.marks {
-                order += 1;
-                match m {
-                    Mark::Open(used) => sc.enter(*used),
-                    Mark::Start(p, used) => sc.start(*p, *used),
-                    Mark::Close(p) => sc.leave(*p),
-                    Mark::Uses(..) => {}
-                    Mark::Macro(m, after) => {
-                        let id = *id.next().unwrap();
-                        m.order.store(order, Relaxed);
-                        makes[m.name as usize] = m.makes(&makes);
-                        known[m.name as usize] = true;
-                        if m.exported {
-                            export(g, m.name, id, *after);
-                            exports.push(m.name);
-                        }
-                        sc.define(g, m.name, id, *after);
-                    }
-                    Mark::Hole => {
-                        let h = hole.next().unwrap();
-                        let h = Hole { m: md.get(g, h.m, 0), scope: sc.head, order, ..*h };
-                        let mut q = h.p;
-                        let at = at_mac(g, q);
-                        while at && g.tok(q) & 63 != k::MACID {
-                            q += 1;
-                        }
-                        if at && (serial || h.rules || makes[(g.tok(q) >> 6) as usize]) {
-                            let r = c.fill(&h);
-                            for &(name, id, at) in &r.exports {
-                                export(g, name, id, at);
-                                exports.push(name);
-                            }
-                            for u in &r.uses {
-                                macro_uses(g, *u);
-                            }
-                            sc.log.extend(&r.log);
-                            sc.head = r.head;
-                            found.push(Some(r));
-                        } else {
-                            let mut h = h;
-                            // Perhaps an import names it.
-                            if !at && *g.mac.procs
-                                || at
-                                    && (q != h.p
-                                        || !known[(g.tok(q) >> 6) as usize]
-                                            && g.names.get(crate::mac::CORE, MACSYM | g.tok(q) >> 6).ty == 0)
-                            {
-                                sc.wait(g, h.p);
-                                (h.scope, h.own) = (sc.head, true);
-                            }
-                            holes.push(h);
-                            found.push(None);
-                        }
-                    }
-                }
-            }
-        }
+        let Ordered { mut log, found, holes, exports } = in_order(g, chunks, mods, &ids, serial);
         let rest = expand(g, &holes, threads);
-        if !serial
-            && rest.iter().find_map(|r| match r {
-                Err(_) => Some(false),
-                Ok(r) if r.leaks => Some(true),
-                _ => None,
-            }) == Some(true)
-        {
+        // An error before it counts first.
+        let first = rest.iter().find(|r| r.as_ref().map_or(true, |r| r.leaks));
+        if !serial && matches!(first, Some(Ok(_))) {
             for n in exports {
                 g.names.set(*g.root, MACSYM | n, 0, 0);
             }
@@ -782,14 +792,14 @@ pub fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec
             }
         }
         let mut rest = rest.into_iter();
-        let log = g.mac.log.get_mut();
-        log.append(&mut sc.log);
+        let all = g.mac.log.get_mut();
+        all.append(&mut log);
         return found
             .into_iter()
             .map(|r| {
                 r.unwrap_or_else(|| {
                     let r = rest.next().unwrap().unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
-                    log.extend(&r.log);
+                    all.extend(&r.log);
                     r
                 })
             })

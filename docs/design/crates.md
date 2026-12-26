@@ -23,7 +23,7 @@ Design for step 2 of the order of work, and what became of it. Numbers of the de
 - `open` costs 14 us on macOS and 2 us on Linux. Not worth it: `openat`, relative paths, `mmap` per file, `fstat` for the size, fewer threads for opening [M].
 
 
-**As built** (`load.rs`, `collect.rs`), where it differs:
+**As built** (`load.rs`, `walk.rs`), where it differs:
 - `mod x;` is `mod x {`, the file, `}`. The walk ends its chunk there and goes on in a new one; `in_order` puts the chunks of all files in the order of the source. From then on nothing knows of files: numbers and output are exactly those of the same program in one file.
 - Positions: the text of all files lies in one region below 2^27, tokens have positions of their own, `Cut` maps a token to its text. 128 MB of text is the limit, as before.
 - Large files (over 256 KB) are read one after the other by all threads together, small ones by one thread each. With many small files the table of symbols has to grow, because their number is not known before they are read.
@@ -62,7 +62,7 @@ enough for bodies. Tokens of a macro keep the edition of the macro's crate, whic
 above it needs `-vV`, `--print` (cfg, sysroot, file-names), `--emit=dep-info,metadata,link`, `--out-dir`, `-C metadata`/`extra-filename`, `--error-format=json` and `--cap-lints` [I, from knowledge of cargo, not tried]. Build scripts and proc macros are programs of the *host*:
 proc macros mean loading code that rustc's interface expects, and wait.
 
-**As built** (`opts.rs`, `collect.rs`, `imports.rs`)
+**As built** (`opts.rs`, `collect.rs`, `walk.rs`, `imports.rs`)
 - Each crate has its own names for others: `EXT | name` in its root. `extern crate x as y` defines a name in a module and, in the root, one of these. `$crate` has a symbol of its own per crate, defined in module 0.
 - Impls of a crate may be for traits and types of others; those that others may still add count as possible (`Fx::knowable`), as do those of `Copy` and `Clone` for types of others.
 - `#[macro_export]`, `#[macro_use]` with and without a list, `pub use` of crates, macros and all else, C names (`no_mangle`) defined in one crate and declared in another.

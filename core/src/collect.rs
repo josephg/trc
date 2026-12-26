@@ -6,6 +6,15 @@
 //! 3. `expand`: calls of macros between items, each a small walk of its own. In parallel.
 //! 4. `enter`: copies the lists into the tables of `G`, now that all numbers are known, and enters names. In parallel.
 //! 5. `imports::resolve`. What waited for a macro that is imported goes through 3 and 4 afterwards.
+//!
+//! | Module | What is there |
+//! |---|---|
+//! | walk.rs | the walk (1, 3) and its lists: `Chunk`, made of `Piece`s, with a `Hole` where a call of a macro is |
+//! | itemattrs.rs | attributes in front of items as one word of bits, `cfg` |
+//! | nested.rs | items in bodies, and macros called in bodies that may make some |
+//! | holes.rs | calls of macros between items, macros as attributes and derives, `expand` and `scopes` |
+//! | enter.rs | the lists into the tables (4), names that are defined twice, intrinsics |
+//! | visible.rs, stability.rs | asked later, of the text of an item: who sees it, which feature it needs |
 pub use crate::walk::CRATE;
 use crate::{attr, glob::*, imports, lex::*, mac::*};
 pub use crate::{
@@ -22,7 +31,7 @@ use std::sync::atomic::Ordering::*;
 /// In edition 2015 the root has an `extern crate std;`, or `core`, unless it is another's name there.
 #[cold]
 fn old_root(g: &G, root: u32) {
-    let sym = if g.feat(crate::mac::NOSTD) { s::CORE } else { s::STD };
+    let sym = if g.feat(NOSTD) { s::CORE } else { s::STD };
     let x = g.outside(root, sym);
     if x == 0 || dk(x) != d::MOD || g.names.get(root, sym).ty != 0 {
         return;
@@ -36,17 +45,15 @@ fn old_root(g: &G, root: u32) {
 fn no_std(g: &G) {
     let root = |sym| di(g.names.get(0, sym).ty) as u32;
     let (alloc, std) = (root(s::ALLOC), root(s::STD));
-    if std == 0 || std == g.core.0 || !g.feat(crate::mac::NOSTD) || g.std.load(std::sync::atomic::Ordering::Relaxed) {
+    if std == 0 || std == g.core.0 || !g.feat(NOSTD) || g.std.load(Relaxed) {
         return;
     }
     let n = g.crates.len() - 1;
     let k = g.crates.iter().position(|c| c.root == std).unwrap();
-    let used = g.crates[k + 1..n]
-        .iter()
-        .any(|c| c.feats & (crate::mac::NOSTD | crate::mac::WITHSTD) != crate::mac::NOSTD);
+    let used = g.crates[k + 1..n].iter().any(|c| c.feats & (NOSTD | WITHSTD) != NOSTD);
     *g.unseen.get_mut() = Unseen {
         name: true,
-        alloc: if g.allocs.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n {
+        alloc: if g.allocs.load(Relaxed) || k + 1 < n {
             NONE
         } else {
             alloc
@@ -57,7 +64,8 @@ fn no_std(g: &G) {
 
 /// Enters all items of the crate, given what the walks of its chunks have found.
 pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
-    if g.syms.macs.load(Relaxed) {
+    let macros = g.syms.macs.load(Relaxed);
+    if macros {
         in_bodies(g, &mut chunks);
     }
     if *g.mac.procs {
@@ -67,11 +75,72 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
             }
         }
     }
-    // Modules, in the order of the source.
+    let root = *g.root;
+    let mut mods = number_modules(g, &chunks);
+    if macros {
+        *g.mac.decls.get_mut() = (0..g.base.macs as usize).any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at));
+    }
+    for m in chunks.iter().flat_map(|c| &c.marks) {
+        if let Mark::Uses(sym, first, start) = m {
+            macro_uses(g, (*sym, *first, *start));
+        }
+    }
+    let files = if *g.mac.procs {
+        files_of(g, &chunks, &mods)
+    } else {
+        vec![]
+    };
+    mods.push(Mods::default());
+    let filled = if macros {
+        scopes(g, &chunks, &mods, threads)
+    } else {
+        vec![]
+    };
+    crate::subt(" macros");
+    // The pieces in the order of the source, those of expansions with the last entry of `mods`.
+    let mut filled = filled.into_iter();
+    let mut list = vec![];
+    for (i, c) in chunks.into_iter().enumerate() {
+        for p in c.pieces {
+            let h = p.hole.is_some();
+            list.push((i, p));
+            if h {
+                list.extend(filled.next().unwrap().into_iter().map(|p| (mods.len() - 1, p)));
+            }
+        }
+    }
+    let late = enter(g, &list, &mods, threads);
+    g.mac.entered.store(true, Relaxed);
+    if !crate::inside() && g.crates.last().unwrap().edition == "2015" && !crate::attrform::coreless(g) {
+        old_root(g, root);
+    }
+    if crate::inside() || g.feat(NOSTD) {
+        crate::prelude_of(g, &g.crates.last().unwrap().edition);
+        if !crate::inside() {
+            no_std(g);
+        }
+    }
+    crate::subt(" enter");
+    rounds(g, late, &mods, files, threads);
+    find_main(g);
+    passed(g);
+    if *g.mac.procs {
+        shorten(g);
+    }
+    let log = g.mac.log.get_mut();
+    if !log.is_sorted_by_key(|x| x.0) {
+        log.sort_by_key(|x| x.0);
+    }
+    g.mac.made.get_mut().sort_unstable();
+    g.check_features();
+    g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
+}
+/// Enters the modules of the chunks in the order of the source. What the numbers of modules in each chunk mean.
+fn number_modules(g: &G, chunks: &[Chunk]) -> Vec<Mods> {
     let root = *g.root;
     let mut cur = root;
     let mut mods = vec![];
-    for c in &chunks {
+    for c in chunks {
         if c.bare {
             g.modules.at(cur as usize).bare = true;
         }
@@ -92,116 +161,50 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
             assert!(g.modules[cur as usize].name == k.name, "file for another module");
         }
     }
-    if g.syms.macs.load(Relaxed) {
-        *g.mac.decls.get_mut() = (0..g.base.macs as usize).any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at));
-    }
-    for m in chunks.iter().flat_map(|c| &c.marks) {
-        if let Mark::Uses(sym, first, start) = m {
-            macro_uses(g, (*sym, *first, *start));
-        }
-    }
-    // The files of modules, for `order`.
+    mods
+}
+/// The files of modules, for order.rs: the module, and where its items begin.
+fn files_of(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<(u32, u32)> {
     let mut files = vec![];
-    if *g.mac.procs {
-        for (c, m) in chunks.iter().zip(&mods) {
-            for x in &c.marks {
-                if let Mark::Start(p, _) = x {
-                    files.push((m.up[0], *p));
-                }
-            }
-        }
-        // A crate that a `#![cfg(..)]` cuts out has none.
-        if let Some(i) = mods
-            .iter()
-            .position(|m| m.up[..] == [root])
-            .filter(|i| g.own(chunks[*i].from.0))
-        {
-            files.push((root, chunks[i].from.0));
-        }
-    }
-    let own = chunks.len();
-    mods.push(Mods::default());
-    let mut filled = if g.syms.macs.load(Relaxed) {
-        scopes(g, &chunks, &mods, threads)
-    } else {
-        vec![]
-    }
-    .into_iter();
-    crate::subt(" macros");
-    let mut list = vec![];
-    for (i, c) in chunks.into_iter().enumerate() {
-        for p in c.pieces {
-            let h = p.hole.is_some();
-            list.push((i, p));
-            if h {
-                list.extend(filled.next().unwrap().into_iter().map(|p| (own, p)));
+    for (c, m) in chunks.iter().zip(mods) {
+        for x in &c.marks {
+            if let Mark::Start(p, _) = x {
+                files.push((m.up[0], *p));
             }
         }
     }
-    let mut late = enter(g, &list, &mods, threads);
-    g.mac.entered.store(true, Relaxed);
-    if !crate::inside() && g.crates.last().unwrap().edition == "2015" && !crate::attrform::coreless(g) {
-        old_root(g, root);
+    // A crate that a `#![cfg(..)]` cuts out has none.
+    let first = mods.iter().position(|m| m.up[..] == [*g.root]);
+    if let Some(i) = first.filter(|i| g.own(chunks[*i].from.0)) {
+        files.push((*g.root, chunks[i].from.0));
     }
-    if crate::inside() || g.feat(crate::mac::NOSTD) {
-        crate::prelude_of(g, &g.crates.last().unwrap().edition);
-        if !crate::inside() {
-            no_std(g);
-        }
-    }
-    crate::subt(" enter");
-    // Imports, and what waits for macros by path, which in turn may make items and imports.
+    files
+}
+/// Resolves imports, and what waits for macros by path (`late`), which in turn may make items and imports.
+fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>, threads: usize) {
     let mut im = imports::Imports::default();
     let mut walked = 0;
-    let mut walk = if *g.mac.procs {
-        Some(crate::order::Walk::new(g, files))
-    } else {
-        None
-    };
+    let mut walk = (*g.mac.procs).then(|| crate::order::Walk::new(g, files));
     loop {
         im.resolve(g, late.is_empty(), threads);
         if !g.syms.macs.load(Relaxed) {
             break;
         }
-        let any = macro_imports(g)
-            | walk.as_mut().is_some_and(|w| {
-                let t = std::time::Instant::now();
-                let r = w.step();
-                walked += t.elapsed().as_micros() as u64;
-                r
-            });
-        let old: Vec<u32> = late.iter().map(|h| h.p).collect();
-        let mut list = vec![];
-        let (new, nfiles) = (g.mac.xnext.0.load(Relaxed) as u32, g.files.late.lock().unwrap().len());
-        let filled = expand(g, &late, threads);
-        let mut files: Vec<(u32, u32)> = g.files.late.lock().unwrap()[nfiles..]
-            .iter()
-            .map(|c| (c.base, c.base + c.n))
-            .collect();
-        files.append(&mut g.files.reused.lock().unwrap());
-        for (h, r) in late.iter().zip(filled) {
-            let r = r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
-            // The entries around it are there, and hold behind it.
-            let l = link(g, h, &r);
-            g.mac.log.get_mut().extend(
-                r.log
-                    .iter()
-                    .filter(|x| !l || x.0 >= new || files.iter().any(|c| (c.0..=c.1).contains(&x.0))),
-            );
-            g.mac.made.get_mut().extend(r.made);
-            for (name, id, at) in r.exports {
-                export(g, name, id, at);
-            }
-            for u in r.uses {
-                macro_uses(g, u);
-            }
-            list.extend(r.pieces.into_iter().map(|p| (own, p)));
+        let mut any = macro_imports(g);
+        if let Some(w) = &mut walk {
+            let t = std::time::Instant::now();
+            any |= w.step();
+            walked += t.elapsed().as_micros() as u64;
         }
-        late = enter(g, &list, &mods, threads);
-        if !any && late.iter().map(|h| h.p).eq(old) {
-            if late.is_empty() || g.mac.last.swap(true, Relaxed) {
-                break;
-            }
+        let old: Vec<u32> = late.iter().map(|h| h.p).collect();
+        let list: Vec<_> = expand_late(g, &late, threads)
+            .into_iter()
+            .map(|p| (mods.len() - 1, p))
+            .collect();
+        late = enter(g, &list, mods, threads);
+        // When nothing changes any more there is one more round, with `last`, in which nothing may wait.
+        if !any && late.iter().map(|h| h.p).eq(old) && (late.is_empty() || g.mac.last.swap(true, Relaxed)) {
+            break;
         }
     }
     if walk.is_some() {
@@ -212,23 +215,62 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         ));
     }
     if let Some(h) = late.first() {
-        let mut x = X::new(g);
-        (x.module, x.scope) = (h.m, Some(h.scope));
-        let mut q = h.p;
-        loop {
-            while g.tok(q) & 63 != k::MACID {
-                q += 1;
-            }
-            if at_mac(g, h.p)
-                || g.tok(q) & 63 == k::EOF
-                || g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null()
-            {
-                x.missing(q);
-            }
-            q += 1;
-        }
+        not_found(g, h);
     }
     im.check(g);
+}
+/// Expands the holes `late` as far as their macros are known by now, and enters the macros that this defines.
+fn expand_late(g: &G, late: &[Hole], threads: usize) -> Vec<Piece> {
+    let (new, nfiles) = (g.mac.xnext.0.load(Relaxed) as u32, g.files.late.lock().unwrap().len());
+    let filled = expand(g, late, threads);
+    let mut files: Vec<(u32, u32)> = g.files.late.lock().unwrap()[nfiles..]
+        .iter()
+        .map(|c| (c.base, c.base + c.n))
+        .collect();
+    files.append(&mut g.files.reused.lock().unwrap());
+    let mut pieces = vec![];
+    for (h, r) in late.iter().zip(filled) {
+        let r = r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
+        // The entries around it are there, and hold behind it.
+        let l = link(g, h, &r);
+        g.mac.log.get_mut().extend(
+            r.log
+                .iter()
+                .filter(|x| !l || x.0 >= new || files.iter().any(|c| (c.0..=c.1).contains(&x.0))),
+        );
+        g.mac.made.get_mut().extend(r.made);
+        for (name, id, at) in r.exports {
+            export(g, name, id, at);
+        }
+        for u in r.uses {
+            macro_uses(g, u);
+        }
+        pieces.extend(r.pieces);
+    }
+    pieces
+}
+/// Says which macro hole `h` still waits for, now that all is known.
+#[cold]
+fn not_found(g: &G, h: &Hole) {
+    let mut x = X::new(g);
+    (x.module, x.scope) = (h.m, Some(h.scope));
+    let mut q = h.p;
+    loop {
+        while g.tok(q) & 63 != k::MACID {
+            q += 1;
+        }
+        if at_mac(g, h.p)
+            || g.tok(q) & 63 == k::EOF
+            || g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null()
+        {
+            x.missing(q);
+        }
+        q += 1;
+    }
+}
+/// Finds the program's `main`, and makes room for the fns around it: `G::main`, `G::start`.
+fn find_main(g: &G) {
+    let root = *g.root;
     let mut f = g.names.get(root, s::MAIN).val;
     if f == 0 && g.modules[root as usize].globs != 0 {
         f = g.lookup(root, s::MAIN, 1);
@@ -274,17 +316,6 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
             *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m });
         }
     }
-    passed(g);
-    if *g.mac.procs {
-        shorten(g);
-    }
-    let log = g.mac.log.get_mut();
-    if !log.is_sorted_by_key(|x| x.0) {
-        log.sort_by_key(|x| x.0);
-    }
-    g.mac.made.get_mut().sort_unstable();
-    g.check_features();
-    g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
 }
 /// The macros that the crate with this root offers: `MACSYM` | name, what it is, and how far from the root.
 pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
