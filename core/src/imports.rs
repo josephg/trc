@@ -753,10 +753,10 @@ impl Imports {
             }
         }
     }
-    /// Reports the first name that an import in `bad` defines once more: at the last definition of that name, as the
+    /// Reports the names that the imports in `bad` define once more: each at the last definition of that name, as the
     /// order in a round is not known.
     #[cold]
-    fn twice(&self, g: &G, bad: &[u32]) -> ! {
+    fn twice(&self, g: &G, bad: &[u32]) {
         let key = |i: u32| {
             let im = &g.imports[i as usize];
             (im.module, im.name)
@@ -767,29 +767,59 @@ impl Imports {
                 .find(|j| key(*j) == key(i) && g.imports[*j as usize].flags & GLOB == 0)
                 .unwrap()
         };
-        let i = bad.iter().map(|i| last(*i)).min().unwrap();
-        let e = g.names.get(g.imports[i as usize].module, g.imports[i as usize].name);
-        let import = g.imports[i as usize].tok;
-        let item = [e.ty, e.val]
-            .map(|x| item_tok(g, x, g.imports[i as usize].module))
-            .into_iter()
-            .fold(0, u32::max);
-        let at = import.max(item);
-        // Of a path that a macro made, the last name may be from its arguments.
-        let mut at = at;
-        while at > crate::X0 && g.tok(at - 1) == crate::lex::k::PATH {
-            at -= 2;
+        let mut bad: Vec<u32> = bad.iter().map(|i| last(*i)).collect();
+        bad.sort_unstable();
+        bad.dedup();
+        for i in bad {
+            g.fault(named_twice(g, i));
         }
-        let external = [import, at].iter().any(|q| g.tok(q - 1) == kw(s::CRATE));
-        CompileError::new(at, format!("the name `{}` is defined multiple times", g.name(g.imports[i as usize].name)))
-            .with_code(match (external, item != 0) {
-                (false, false) => 252,
-                (false, true) => 255,
-                (true, false) => 254,
-                (true, true) => 260,
-            })
-            .raise()
     }
+}
+/// The error that import `i` is one of several definitions of its name.
+#[cold]
+fn named_twice(g: &G, i: u32) -> CompileError {
+    let e = g.names.get(g.imports[i as usize].module, g.imports[i as usize].name);
+    let import = g.imports[i as usize].tok;
+    let item = [e.ty, e.val]
+        .map(|x| item_tok(g, x, g.imports[i as usize].module))
+        .into_iter()
+        .fold(0, u32::max);
+    let at = import.max(item);
+    let own = last_self(g, import).filter(|_| at == import && g.imports[i as usize].flags & TYPE_ONLY != 0);
+    // Of a path that a macro made, the last name may be from its arguments.
+    let mut at = at;
+    while at > crate::X0 && g.tok(at - 1) == crate::lex::k::PATH {
+        at -= 2;
+    }
+    let at = own.unwrap_or(if at == item { crate::attr::head_of(g, at) } else { at });
+    let external = [import, at].iter().any(|q| g.tok(q - 1) == kw(s::CRATE));
+    CompileError::new(at, format!("the name `{}` is defined multiple times", g.name(g.imports[i as usize].name)))
+        .with_code(match (external, item != 0) {
+            (false, false) => 252,
+            (false, true) => 255,
+            (true, false) => 254,
+            (true, true) => 260,
+        })
+}
+/// The last `self` in `a::{b, self}`, whose `a` is at `q`: the import has only that place.
+#[cold]
+fn last_self(g: &G, q: u32) -> Option<u32> {
+    use crate::lex::k;
+    if g.tok(q + 1) != k::PATH || g.tok(q + 2) & 63 != k::LC {
+        return None;
+    }
+    let mut depth = 0;
+    let end = q + 2 + (g.tok(q + 2) >> 6);
+    let mut found = None;
+    for q in q + 3..end {
+        match g.tok(q) & 63 {
+            k::LC => depth += 1,
+            k::RC => depth -= 1,
+            _ if depth == 0 && g.tok(q) == kw(s::SELF) && g.tok(q + 1) != k::PATH => found = Some(q),
+            _ => {}
+        }
+    }
+    found
 }
 /// Fails: `im` finds nothing. Which name of its path is the wrong one?
 #[cold]

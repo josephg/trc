@@ -417,7 +417,7 @@ pub fn eval(g: &G, c: usize) {
         }
         if let Err(e) = crate::glob::guard(|| g.layout(ty)) {
             if crate::glob::too_big(&e.msg) && !e.msg.starts_with("unsupported") {
-                fail(kc.tok - 1, "extern static is too large for the target architecture");
+                fail(crate::attr::head_of(g, kc.tok - 1), "extern static is too large for the target architecture");
             }
         }
         kc.obj = g.new_obj(Obj {
@@ -1318,10 +1318,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     );
     for j in i + 1..=v {
         if d == top {
-            fail(
-                crate::attr::variant_at(g, &a, j as u32 - a.variants),
-                format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name)),
-            );
+            fail(crate::attr::variant_at(g, &a, j as u32 - a.variants), "enum discriminant overflowed");
         }
         d = if wide {
             d.wrapping_add(1)

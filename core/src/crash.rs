@@ -100,6 +100,19 @@ static NOTES: AtomicPtr<i8> = AtomicPtr::new(std::ptr::null_mut());
 /// The handler of Rust's library, which knows whether a stack is full.
 static LIBRARY: AtomicUsize = AtomicUsize::new(0);
 
+/// What is written instead if there is a crash, and how much: the crate has an error that is known already.
+static KNOWN: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+static KNOWN_LENGTH: AtomicUsize = AtomicUsize::new(0);
+
+/// From here on a crash ends the compiler as if it had only told `text`. For a lenient go, in which much is not as it
+/// should be. In the file for crashes it is noted all the same.
+#[cold]
+pub fn tell_instead(text: String) {
+    let text = text.leak();
+    KNOWN_LENGTH.store(text.len(), Relaxed);
+    KNOWN.store(text.as_mut_ptr(), Relaxed);
+}
+
 /// From here on a crash is explained. Costs two calls of the system.
 pub fn explain(args: &'static [String]) {
     ARGS.store(args.as_ptr().cast_mut(), Relaxed);
@@ -192,7 +205,14 @@ extern "C" fn handler(signal: i32, info: *const u8, context: *const u8) {
     }
     let start = start_of(ip);
     let place = (start != 0 && start == start_of(handler as *const () as usize)).then(|| ip - start);
-    say(&Out(2), "\nerror: internal compiler error: ", address, place);
+    let known = KNOWN.load(Relaxed);
+    if known.is_null() {
+        say(&Out(2), "\nerror: internal compiler error: ", address, place);
+    } else {
+        unsafe {
+            write(2, known as *const c_void, KNOWN_LENGTH.load(Relaxed));
+        }
+    }
     let notes = NOTES.load(Relaxed);
     if !notes.is_null() {
         const APPEND: i32 = if cfg!(target_os = "linux") {
@@ -205,6 +225,9 @@ extern "C" fn handler(signal: i32, info: *const u8, context: *const u8) {
             say(&Out(f), "CRASH ", address, place);
             name(f, place);
         }
+    }
+    if !known.is_null() {
+        unsafe { _exit(1) }
     }
     name(2, place);
     // The same happens again when this returns, and ends the program as if nobody had listened.

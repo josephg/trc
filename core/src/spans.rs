@@ -12,7 +12,14 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if q < 2 || q >= crate::X0 {
         return q;
     }
-    if starts(&["not all trait items implemented", "conflicting implementations of trait"]) {
+    let of_impls = [
+        "not all trait items implemented",
+        "conflicting implementations of trait",
+        "only traits defined in the current crate",
+        "cannot define inherent `impl`",
+        "no nominal type found for inherent implementation",
+    ];
+    if starts(&of_impls) {
         return impl_start(g, q);
     }
     if starts(&["duplicate definitions with name"]) || msg.contains("is not a member of trait") {
@@ -36,9 +43,6 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if starts(&["cannot move out of"]) && !msg.ends_with("because it is borrowed") {
         return matched_value(g, q).unwrap_or(q);
     }
-    if starts(&["only traits defined in the current crate"]) {
-        return impl_start(g, q);
-    }
     if starts(&["call to unsafe function"]) && g.tok(q) & 63 == k::RP {
         return primary_start(g, q + 1);
     }
@@ -48,7 +52,8 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     // A module that is not stable is told of itself.
     let last = g.tok(q + 1) != k::PATH || g.tok(q + 2) & 63 == k::LC;
     let unstable = starts(&["use of unstable library feature"]) && last;
-    if (unstable || msg.ends_with("defined multiple times")) && in_use(g, q) {
+    let in_path = starts(&["use of unstable library feature"]) && g.tok(q - 1) == k::PATH && !in_use(g, q);
+    if in_path || (unstable || msg.ends_with("defined multiple times")) && in_use(g, q) {
         return path_start(g, q);
     }
     q
@@ -756,4 +761,15 @@ pub fn untyped_let(g: &G, q: u32) -> Option<u32> {
         }
         p = p.checked_sub(1)?;
     }
+}
+/// Is `q` between the `impl` and the `{` of an impl?
+#[cold]
+pub fn in_head_of_impl(g: &G, q: u32) -> bool {
+    let begins = |q: u32| matches!(g.tok(q) & 63, k::LC | k::RC | k::SEMI);
+    let Some(q) = (1..q).rev().find(|q| begins(*q) || g.tok(*q) == kw(s::IMPL)) else {
+        return false;
+    };
+    // `fn f(a: impl T<Self>)` is another one.
+    let of_type = matches!(g.tok(q - 1) & 63, k::COLON | k::LP | k::COMMA | k::LT | k::ARROW | k::EQ | k::AND);
+    g.tok(q) == kw(s::IMPL) && !of_type
 }

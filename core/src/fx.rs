@@ -6987,8 +6987,10 @@ impl<'g> Fx<'g> {
             } else {
                 Tk::Prim
             };
+            // With a type that the impl gives the error is there: see `check_impl`.
+            let given = self.given_item != NONE;
             let place = || {
-                if g.bself(b) == t::PARAM0 {
+                if g.bself(b) == t::PARAM0 && !given {
                     crate::spans::self_type(g, im.tok)
                 } else {
                     im.tok
@@ -21731,7 +21733,10 @@ impl<'g> Fx<'g> {
             return t::UNIT;
         }
         if al.state == 1 {
-            fail(al.tok, "cycle in type alias");
+            let g = self.g;
+            let name = (0..al.tok).rev().find(|q| g.tok(*q) == kw(s::TYPE)).map_or(0, |q| q + 1);
+            let name = g.name(g.tok(name) >> 6);
+            fail(al.tok, format!("cycle detected when expanding type alias `{name}`"));
         }
         al.state = 1;
         // It may be inside of a `>>`.
@@ -22440,6 +22445,9 @@ impl<'g> Fx<'g> {
             self.g.colons(self.module, self.p - 1, n, 0)
         } else if sym == s::SELFTY {
             if self.self_ty == NONE || mods(self.self_ty) != 0 {
+                if crate::spans::in_head_of_impl(self.g, self.p - 1) {
+                    fail(self.p - 1, "`Self` is not valid in the self type of an impl block");
+                }
                 CompileError::new(self.p - 1, "cannot find type `Self` in this scope")
                     .with_code(411)
                     .raise();

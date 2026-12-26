@@ -87,7 +87,9 @@ pub fn worthwhile(g: &G, e: &CompileError) -> bool {
     if syntax || e.msg.starts_with("internal compiler error") {
         return false;
     }
-    *FIRST.lock().unwrap() = Some(told_as(g, e));
+    let first = told_as(g, e);
+    crate::crash::tell_instead(crate::opts::only_error(first.code.as_deref(), &first.msg, &first.rest));
+    *FIRST.lock().unwrap() = Some(first);
     true
 }
 
@@ -513,10 +515,13 @@ impl G {
         if self.tok(from) & 63 == k::LC {
             from = self.declaration(from).0;
         }
-        let plain = [s::STRUCT, s::ENUM, s::FN].map(kw);
-        let Some(q) = (from..to).find(|q| plain.contains(&self.tok(*q))) else {
+        let items = [s::STRUCT, s::ENUM, s::FN, s::IMPL, s::TRAIT, s::TYPE].map(kw);
+        let Some(q) = (from..to).find(|q| items.contains(&self.tok(*q))) else {
             return true;
         };
+        if !items[..3].contains(&self.tok(q)) {
+            return true;
+        }
         let own = self.fns.slice(self.base.fns as usize, self.fns.len() - self.base.fns as usize);
         let around = own.iter().any(|f| f.nig != 0 && (q..to).contains(&f.sig));
         around || self.tok(q + 2) == k::LT || (q..to).any(|q| self.tok(q) == kw(s::IMPL))

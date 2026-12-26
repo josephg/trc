@@ -97,6 +97,9 @@ const DECLARED: [&str; 15] = [
     "E0207", "E0220", "E0392",
 ];
 
+/// Behind a name that is defined twice in a module it looks at names only.
+const ENDS_ALL: [&str; 5] = ["E0252", "E0254", "E0255", "E0260", "E0428"];
+
 /// Leaves out of `all` those for which `doubtful` holds, unless there are no others.
 fn leave_out(all: &mut Vec<Told>, doubtful: impl Fn(&Told) -> bool) {
     if all.iter().any(|e| !doubtful(e)) {
@@ -113,14 +116,14 @@ fn leave_out_ours(all: &mut Vec<Told>) {
 }
 
 /// Leaves out what a lenient go should not have found beside other errors: a text that is not Rust, which rustc would
-/// have told alone, and an overflow without a place.
+/// have told alone, and what has no place.
 #[cold]
 fn leave_out_doubtful(all: &mut Vec<Told>) {
     let syntax = |e: &Told| {
         let begins = ["expected ", "unexpected end", "macro expansion ignores", "macro expansions take too much"];
         e.code.is_none() && begins.iter().any(|b| e.msg.starts_with(b))
     };
-    let nowhere = |e: &Told| e.has("E0275") && !e.placed;
+    let nowhere = |e: &Told| !e.placed;
     let placed: Vec<String> = all.iter().filter(|e| e.placed).map(|e| e.msg.clone()).collect();
     all.retain(|e| e.placed || !placed.contains(&e.msg));
     leave_out(all, |e| syntax(e) || nowhere(e));
@@ -151,6 +154,11 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
         let bounds: Vec<Told> = declared.iter().filter(|e| e.has_code("E0277")).map(|e| told_as(g, e)).collect();
         all.retain(|e| e.code.is_none() || NAMES.iter().chain(&ENDS_TYPES).chain(&DECLARED).any(|code| e.has(code)));
         all.extend(bounds);
+    }
+    let codeless = |e: &Told| e.code.is_none() && !e.msg.starts_with("`Self` is not valid in the self type");
+    let of_names = |e: &Told| codeless(e) || NAMES.iter().chain(&ENDS_ALL).any(|code| e.has(code));
+    if all.iter().any(|e| ENDS_ALL.iter().any(|code| e.has(code))) {
+        all.retain(of_names);
     }
     all.sort_by(|a, b| (a.order, &a.msg, &a.rest).cmp(&(b.order, &b.msg, &b.rest)));
     all.dedup_by(|a, b| a.order == b.order && a.msg == b.msg && a.rest == b.rest);

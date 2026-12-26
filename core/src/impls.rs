@@ -933,7 +933,15 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
                 ))
             && !object
     {
-        fail(im.ty_tok, "impl target must be a struct or enum");
+        let named = matches!(g.tys[(ty & glob::BASE) as usize], Tk::Param(_) | Tk::Proj(..));
+        let what = if mods(ty) == 0 && named {
+            "no nominal type found for inherent implementation"
+        } else if g.writes("rustc_attrs") {
+            "cannot define inherent `impl` for primitive types outside of `core`"
+        } else {
+            "cannot define inherent `impl` for primitive types"
+        };
+        fail(im.ty_tok, what);
     }
     if !own && g.adt(ty).is_some_and(|a| a.ty < g.base.tys) {
         fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");

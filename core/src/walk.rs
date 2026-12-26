@@ -803,6 +803,15 @@ impl<'g> Collect<'g> {
         self.p = self.g.skip_item(start);
         self.hole(first, false);
     }
+    /// Is the `impl` here, with a `(` behind it, one of `impl(crate) trait`, and not that of a tuple?
+    #[cold]
+    fn is_restriction(&self) -> bool {
+        let g = self.g;
+        let behind = g.tok(self.p + 2 + (g.tok(self.p + 1) >> 6));
+        g.tok(self.p + 2) == kw(s::IN)
+            || [s::TRAIT, s::CONST, s::UNSAFE].iter().any(|word| behind == kw(*word))
+            || behind == tok(k::IDENT, s::AUTO)
+    }
     /// Reads what is in front of the name of an item: visibility, qualifiers, keyword. `None`: it was a call of a
     /// macro, which has been read.
     #[inline]
@@ -811,7 +820,7 @@ impl<'g> Collect<'g> {
         let g = self.g;
         let mut t = self.t();
         // `impl(crate) trait`: see `may_impl`.
-        if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP && !(crate::inside() && g.tok(self.p + 2) == k::RP) {
+        if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP && self.is_restriction() {
             g.needs(self.p, IMPLR);
             self.p += 1;
             self.area();
