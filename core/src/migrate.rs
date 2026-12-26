@@ -1,6 +1,8 @@
 //! The lint `rust_2021_incompatible_closure_captures`: before edition 2021 a closure captures all of each variable,
 //! since then only the parts that it uses. That may change when the rest is dropped, and whether the closure is `Send`,
 //! `Clone` and so on. See `compute_2229_migrations` of rustc. Also `if_let_rescope`.
+use std::collections::HashSet;
+
 use super::{
     clo::{MOVE_, WRITE},
     *,
@@ -38,9 +40,41 @@ pub struct Part {
 impl Fx<'_> {
     /// Does it matter when a value of type `t` is dropped?
     fn drop_matters(&self, t: Ty) -> bool {
-        let mut l = vec![];
-        self.drops_in(t, 0, &mut l);
-        !l.is_empty()
+        self.any_matters(t, &mut HashSet::new())
+    }
+    /// The same if none of the types in `seen` has a part that matters: a type may be in itself, as in `struct
+    /// Tree(Vec<Tree>)`, and big ones are in others in many places.
+    fn any_matters(&self, t: Ty, seen: &mut HashSet<Ty>) -> bool {
+        let g = self.g;
+        if !g.needs_drop(t) || !seen.insert(t) {
+            return false;
+        }
+        match self.only_frees(t) {
+            Some(args) => args.iter().any(|x| self.any_matters(*x, seen)),
+            None => {
+                let fields = g.drop_fields(t);
+                self.is_dropped_itself(t, fields.is_empty()) || fields.iter().any(|x| self.any_matters(x.2, seen))
+            }
+        }
+    }
+    /// The type arguments of `t` if all that its own `drop` does is to drop values of these types and free memory.
+    fn only_frees(&self, t: Ty) -> Option<&[Ty]> {
+        let g = self.g;
+        let a = g.adt(t)?;
+        let marked = || {
+            g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH && g.feat(crate::mac::RUSTC)
+        };
+        if !(g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked()) {
+            return None;
+        }
+        match g.tys[t as usize] {
+            Tk::App(_, s, n) => Some(g.tylist.slice(s as usize, n as usize)),
+            _ => Some(&[]),
+        }
+    }
+    /// Has `t`, which needs drop, a `drop` of its own? What is no struct or enum has one if no field of it needs any.
+    fn is_dropped_itself(&self, t: Ty, no_fields: bool) -> bool {
+        self.g.adt(t).map_or(no_fields, |a| a.drop != 0)
     }
     /// The values in one of type `t` at `at`, itself or what can be moved out of it, that have a `drop` for which it
     /// matters when it is called: where they are and their types.
@@ -49,25 +83,14 @@ impl Fx<'_> {
         if !g.needs_drop(t) {
             return;
         }
-        let fields = g.drop_fields(t);
-        let own = if let Some(a) = g.adt(t) {
-            let marked = || {
-                g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH
-                    && g.feat(crate::mac::RUSTC)
-            };
-            if g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked() {
-                if matches!(g.tys[t as usize], Tk::App(_, s, n)
-                    if g.tylist.slice(s as usize, n as usize).iter().any(|x| self.drop_matters(*x)))
-                {
-                    l.push((at, t));
-                }
-                return;
+        if let Some(args) = self.only_frees(t) {
+            if args.iter().any(|x| self.drop_matters(*x)) {
+                l.push((at, t));
             }
-            a.drop != 0
-        } else {
-            fields.is_empty()
-        };
-        if own {
+            return;
+        }
+        let fields = g.drop_fields(t);
+        if self.is_dropped_itself(t, fields.is_empty()) {
             return l.push((at, t));
         }
         for (_, i, f) in fields {
