@@ -301,7 +301,7 @@ impl Fx<'_> {
         } else {
             return;
         };
-        self.sures.push((at, USELESS, ty, (v >> 6) as i64, t as i64));
+        self.sures.push((st, USELESS, ty, (v >> 6) as i64, t as i64));
     }
     #[cold]
     pub(super) fn static_lent(&self, q: u32, m: bool) {

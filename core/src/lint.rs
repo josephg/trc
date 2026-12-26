@@ -45,6 +45,7 @@ no_mangle_const_items DENY false ill_formed_attribute_input DENY false aligned_f
 ambiguous_associated_items DENY false bindings_with_variant_name DENY false invalid_atomic_ordering DENY false
 unstable_imports DENY false ambiguous_panic_imports WARN false macro_expanded_macro_exports_accessed_by_absolute_paths DENY false
 text_direction_codepoint_in_literal DENY false text_direction_codepoint_in_comment DENY false
+unused_labels WARN true unused_braces WARN true ellipsis_inclusive_range_patterns WARN false
 path_statements WARN true unused_comparisons WARN false unnameable_test_items WARN false
 unused_lifetimes ALLOW false single_use_lifetimes ALLOW false keyword_idents_2018 ALLOW false
 keyword_idents_2024 ALLOW false absolute_paths_not_starting_with_crate ALLOW false unused_attributes WARN true
@@ -92,7 +93,7 @@ break_with_label_and_loop clashing_extern_declarations confusable_idents const_e
 const_item_interior_mutations const_item_mutation dangling_pointers_from_locals \
     dangling_pointers_from_temporaries deprecated deprecated_where_clause_location double_negations drop_bounds \
     dropping_copy_types dropping_references duplicate_macro_attributes dyn_drop \
-    ellipsis_inclusive_range_patterns exported_private_dependencies float_literal_f32_fallback \
+    exported_private_dependencies float_literal_f32_fallback \
     for_loops_over_fallibles forbidden_lint_groups forgetting_copy_types forgetting_references \
     function_casts_as_integer function_item_references hidden_glob_reexports incomplete_features \
     inline_no_sanitize integer_to_ptr_transmutes internal_eq_trait_method_impls internal_features \
@@ -108,7 +109,7 @@ const_item_interior_mutations const_item_mutation dangling_pointers_from_locals 
     malformed_diagnostic_attributes malformed_diagnostic_format_literals misplaced_diagnostic_attributes \
     unnecessary_transmutes unreachable_patterns unstable_name_collisions unstable_syntax_pre_expansion \
     unsupported_calling_conventions unused_associated_type_bounds unused_doc_comments unused_features \
-    unused_labels unused_must_use unused_visibilities \
+    unused_must_use unused_visibilities \
 ambiguous_negative_literals closure_returning_async_block deprecated_in_future deprecated_llvm_intrinsic \
 deprecated_safe_2024 deref_into_dyn_supertrait edition_2024_expr_fragment_specifier elided_lifetimes_in_paths \
 explicit_outlives_requirements ffi_unwind_calls if_let_rescope impl_trait_overcaptures \
@@ -122,7 +123,7 @@ rust_2024_guarded_string_incompatible_syntax rust_2024_incompatible_pat rust_202
 shadowing_supertrait_items tail_expr_drop_order trivial_casts trivial_numeric_casts unit_bindings \
 unnameable_types unqualified_local_imports unreachable_pub unsafe_attr_outside_unsafe unsafe_op_in_unsafe_fn \
 unused_crate_dependencies unused_extern_crates unused_macro_rules unused_qualifications unused_results \
-unused_braces unused_allocation non_shorthand_field_patterns no_mangle_generic_items improper_gpu_kernel_arg \
+unused_allocation non_shorthand_field_patterns no_mangle_generic_items improper_gpu_kernel_arg \
 variant_size_differences unstable_features ungated_async_fn_track_caller invalid_nan_comparisons \
 ambiguous_wide_pointer_comparisons unpredictable_function_pointer_comparisons unused_import_braces \
 non_fmt_panics missing_debug_implementations todo_lint rust_2018_idioms rust_2018_compatibility \
@@ -389,6 +390,8 @@ pub struct Facts {
     names: Vec<u32>,
     /// By the place of the name of a variable: is it read, may it be changed?
     vars: HashMap<u32, u8>,
+    /// Where values are assigned to it, by the same place.
+    writes: HashMap<u32, Vec<u32>>,
     /// What the borrow checker knows, by the same place: does it have to be `mut`?
     muts: HashMap<u32, bool>,
     /// The outermost `unsafe` block around, or 0. By place: whether it is needed.
@@ -431,6 +434,17 @@ pub struct Facts {
 }
 const READ: u8 = 1;
 const CHANGED: u8 = 2;
+/// Of what kind is a variable that is named?
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// One of an enclosing body: the closure may be called again.
+    Captured,
+    /// A reference or pointer: what `*` finds is no part of it.
+    Pointer,
+    /// `+=` only reads and writes it, and calls nothing.
+    Number,
+    Other,
+}
 impl Facts {
     pub fn name(&mut self, q: u32, sym: u32) {
         self.last = (q, sym);
@@ -448,8 +462,8 @@ impl Facts {
         }
     }
     /// Variable `i` is named at `q`.
-    /// `owner`: it is no reference or pointer, so what `*` finds is a part of it.
-    pub fn used(&mut self, g: &G, i: usize, q: u32, owner: bool) {
+    pub fn used(&mut self, g: &G, i: usize, q: u32, kind: Kind) {
+        let owner = kind != Kind::Pointer;
         let Some(n) = self.names.get(i).filter(|n| **n != 0) else {
             return;
         };
@@ -466,7 +480,16 @@ impl Facts {
             z += 1;
         }
         let next = g.tok(z);
-        let to = next & 63 == k::EQ && matches!(prev(q) & 63, k::SEMI | k::LC | k::RC | k::FATARROW);
+        let written = match next & 63 {
+            k::EQ => true,
+            k::MULEQ..=k::OREQ => kind == Kind::Number,
+            _ => false,
+        };
+        let begins = matches!(prev(q) & 63, k::SEMI | k::LC | k::RC | k::FATARROW);
+        let to = written && begins && kind != Kind::Captured;
+        if to {
+            self.writes.entry(*n).or_default().push(q);
+        }
         // Without the borrow checker, which knows better: a guess that has too many.
         let changed = g.bck == 0
             && (matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP)
@@ -558,6 +581,9 @@ impl Facts {
         for (q, x) in self.vars.drain() {
             *all.vars.entry(q).or_insert(0) |= x;
         }
+        for (q, mut l) in self.writes.drain() {
+            all.writes.entry(q).or_default().append(&mut l);
+        }
         for (q, x) in self.blocks.get_mut().drain() {
             *all.blocks.get_mut().entry(q).or_insert(false) |= x;
         }
@@ -626,7 +652,9 @@ impl crate::fx::Fx<'_> {
             .needs_use(t, false)
             .map(|n| format!("unused {n} that must be used"))
             .or_else(|| {
-                f.filter(|f| *f >= NBF && crate::collect::fn_attr(g, *f, "must_use").is_some())
+                // With an impl the trait says it.
+                f.map(|f| crate::dead::in_trait(g, f).unwrap_or(f))
+                    .filter(|f| *f >= NBF && crate::collect::fn_attr(g, *f, "must_use").is_some())
                     .map(|f| format!("unused return value of `{}` that must be used", g.name(g.fns[f as usize].name)))
             });
         // An assignment: what is called last gives the value that is assigned.
@@ -1839,7 +1867,23 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
         }
         let n = g.name(t >> 6);
         if x & READ == 0 && !n.starts_with('_') && !of_naked(q) {
-            found.push((q, l::unused_variables, format!("unused variable: `{n}`")));
+            // Where the pattern begins that makes it: `ref mut x`.
+            let mut at = q;
+            while g.tok(at - 1) == kw(s::MUT) || g.tok(at - 1) == kw(s::REF) {
+                at -= 1;
+            }
+            let mut writes = f.writes.get(&q).cloned().unwrap_or_default();
+            // A body may be read several times.
+            writes.sort_unstable();
+            writes.dedup();
+            let message = if writes.is_empty() {
+                format!("unused variable: `{n}`")
+            } else {
+                format!("variable `{n}` is assigned to, but never used")
+            };
+            found.push((at, l::unused_variables, message));
+            let lost = |q: u32| (q, l::unused_assignments, format!("value assigned to `{n}` is never read"));
+            found.extend(writes.into_iter().map(lost));
         }
         // The name of a field is not that of a variable.
         let field = matches!(g.tok(q - 1) & 63, k::LC | k::COMMA)
@@ -2434,9 +2478,13 @@ impl Text {
                     q = close(g, q) + 1;
                     continue;
                 }
+                k::LIFE if n == k::COLON && q < X0 => self.label(q),
+                k::DOT2 if n == k::DOT && q < X0 => self.old_range(q),
                 k::LP | k::LB | k::LC => {
                     if t & 63 == k::LP {
                         self.parens(q, me);
+                    } else if t & 63 == k::LC && q < X0 && me == In::Else {
+                        self.braces(q);
                     }
                     let what = if t & 63 != k::LC {
                         In::Else
@@ -2457,14 +2505,13 @@ impl Text {
                 k::SEMI => {
                     body = false;
                     if q < X0 && (n == k::SEMI || g.tok(q - 1) & 63 == k::LC || q == item + 1) {
-                        self.say(
-                            if n == k::SEMI { q + 1 } else { q },
-                            l::redundant_semicolons,
-                            "unnecessary trailing semicolon".into(),
-                        );
+                        let ends_nothing = g.tok(q - 1) & 63 == k::LC || q == item + 1;
+                        let first = if ends_nothing { q } else { q + 1 };
                         while g.tok(q + 1) == k::SEMI {
                             q += 1;
                         }
+                        let s = if q > first { "s" } else { "" };
+                        self.say(first, l::redundant_semicolons, format!("unnecessary trailing semicolon{s}"));
                     }
                     (mangle, reprc, next) = (false, false, In::Else);
                 }
@@ -2746,6 +2793,178 @@ impl Text {
         }
         g.tok(o) & 63 == k::LB && self.type_begins(o)
     }
+    /// `'a:` at `q`: a label, or a lifetime with a bound.
+    fn label(&mut self, q: u32) {
+        let g = self.g;
+        let begins = |q: u32| {
+            let t = g.tok(q);
+            t & 63 == k::LC || [s::LOOP, s::WHILE, s::FOR].iter().any(|w| t == kw(*w))
+        };
+        if !begins(q + 2) || g.name(g.tok(q) >> 6).trim_start_matches('\'').starts_with('_') {
+            return;
+        }
+        let mut p = q + 2;
+        let block = |p: u32| (p..).find(|p| g.tok(*p) & 63 == k::LC).unwrap();
+        let end = if g.tok(p) & 63 == k::LC {
+            close(g, p)
+        } else {
+            self.end_of_loop(p)
+        };
+        while p < end {
+            if g.tok(p) == g.tok(q) {
+                if g.tok(p + 1) != k::COLON || !begins(p + 2) {
+                    return;
+                }
+                // One of that name in it: what is in there means that.
+                p = close(g, block(p + 2));
+            }
+            p += 1;
+        }
+        self.say(q, l::unused_labels, "unused label".into());
+    }
+    /// Where the body of the loop at `q` ends. What it goes over may have braces too, in brackets or behind `match`:
+    /// then the end is too early, and what is behind it is looked at by nobody.
+    fn end_of_loop(&self, q: u32) -> u32 {
+        let g = self.g;
+        let mut p = q + 1;
+        while g.tok(p) & 63 != k::LC {
+            if matches!(g.tok(p) & 63, k::LP | k::LB) {
+                p = close(g, p);
+            }
+            p += 1;
+        }
+        // `while match x {..} {..}`: the last of the blocks in a row.
+        while g.tok(close(g, p) + 1) & 63 == k::LC {
+            p = close(g, p) + 1;
+        }
+        close(g, p)
+    }
+    /// `...` at `q`: in a pattern, or for more arguments.
+    fn old_range(&mut self, q: u32) {
+        let begins = matches!(self.g.tok(q - 1) & 63, k::COMMA | k::LP | k::COLON);
+        let ends = matches!(self.g.tok(q + 2) & 63, k::COMMA | k::RP);
+        if !begins && !ends {
+            self.say(q, l::ellipsis_inclusive_range_patterns, "`...` range patterns are deprecated".into());
+        }
+    }
+    /// Is the `|` or `||` at `q` the last token of the parameters of a closure?
+    fn ends_parameters(&self, q: u32) -> bool {
+        let g = self.g;
+        let mut o = q;
+        if g.tok(q) == k::OR {
+            o -= 1;
+            while g.tok(o) != k::OR {
+                match g.tok(o) & 63 {
+                    k::RP | k::RB | k::RC => o = open(g, o),
+                    k::LP | k::LB | k::LC | k::SEMI | k::EOF | k::GAP | k::FATARROW => return false,
+                    _ => {}
+                }
+                o -= 1;
+            }
+        }
+        let before = g.tok(o - 1);
+        before == kw(s::MOVE)
+            || before == kw(s::RETURN)
+            || matches!(before & 63, k::LP | k::LB | k::LC | k::COMMA | k::SEMI | k::EQ | k::FATARROW)
+    }
+    /// Is the block at `q` only an expression, where nothing needs a block?
+    fn braces(&mut self, q: u32) {
+        let g = self.g;
+        let e = close(g, q);
+        let (before, after) = (g.tok(q - 1), g.tok(e + 1));
+        let ends = matches!(after & 63, k::COMMA | k::RP);
+        let block = after & 63 == k::LC;
+        let end = matches!(after & 63, k::SEMI | k::RC | k::COMMA);
+        let what = match before & 63 {
+            k::KW if block => match before >> 6 {
+                s::IF => "`if` condition",
+                s::WHILE => "`while` condition",
+                // The end of the block may drop something.
+                s::IN if g.edition_of(q) < "2024" => "`for` iterator expression",
+                _ => return,
+            },
+            k::KW if end && before == kw(s::RETURN) => "`return` value",
+            k::KW if end && before == kw(s::BREAK) => "`break` value",
+            k::EQ if after == k::SEMI && self.assigns(q - 1) => "assigned value",
+            k::SEMI if after & 63 == k::RB && e == q + 2 && g.tok(q + 1) & 63 == k::INT => "const expression",
+            k::LB if after & 63 == k::RB && matches!(g.tok(q - 2) & 63, k::IDENT | k::RP | k::RB) => "index expression",
+            k::LP | k::COMMA if ends && g.edition_of(q) < "2024" => match self.argument(q - 1) {
+                Some((what, _)) => what,
+                None => return,
+            },
+            _ => return,
+        };
+        if e == q + 1 || g.src[g.offset(q)..g.offset(e)].contains(&b'\n') {
+            return;
+        }
+        // Statements, what has a block itself, and what may end where the braces do.
+        let kept = |t: u32| {
+            matches!(t & 63, k::SEMI | k::HASH | k::LIFE)
+                || t & 63 == k::KW
+                    && matches!(
+                        t >> 6,
+                        s::LET
+                            | s::IF
+                            | s::MATCH
+                            | s::LOOP
+                            | s::WHILE
+                            | s::FOR
+                            | s::UNSAFE
+                            | s::CONST
+                            | s::ASYNC
+                            | s::RETURN
+                            | s::BREAK
+                            | s::CONTINUE
+                    )
+        };
+        let inner = g.tok(q + 1);
+        let raw = inner == k::AND && g.name_at(q + 2) == Some("raw");
+        if raw || inner & 63 == k::LC || (q + 1..e).any(|p| kept(g.tok(p)) || block && g.tok(p) & 63 == k::LC) {
+            return;
+        }
+        // A macro may make a statement.
+        if (q + 1..e).any(|p| g.tok(p) & 63 == k::MACID) {
+            return;
+        }
+        self.say(q, l::unused_braces, format!("unnecessary braces around {what}"));
+    }
+    /// Is the `=` at `q` that of an assignment, and not of a `let` or an item?
+    fn assigns(&self, q: u32) -> bool {
+        let g = self.g;
+        let mut p = q - 1;
+        while !matches!(g.tok(p) & 63, k::SEMI | k::LC | k::RC | k::EOF | k::GAP) {
+            if matches!(g.tok(p) & 63, k::RP | k::RB) {
+                p = open(g, p);
+            } else if g.tok(p) & 63 == k::KW && g.tok(p) != kw(s::SELF) || matches!(g.tok(p) & 63, k::OR | k::HASH) {
+                return false;
+            }
+            p -= 1;
+        }
+        true
+    }
+    /// Behind the `(` or `,` at `at` is an argument of a call: of a fn or of a method? And where the list of them ends.
+    fn argument(&self, at: u32) -> Option<(&'static str, u32)> {
+        let g = self.g;
+        let mut o = at;
+        while g.tok(o) & 63 != k::LP {
+            if matches!(g.tok(o) & 63, k::EOF | k::GAP | k::SEMI | k::LC | k::LB | k::LT) {
+                return None;
+            }
+            o -= 1;
+            if matches!(g.tok(o) & 63, k::RP | k::RB | k::RC) {
+                o = open(g, o) - 1;
+            }
+        }
+        if g.tok(o - 1) & 63 != k::IDENT || g.tok(o - 2) & 63 == k::KW {
+            return None;
+        }
+        let what = if g.tok(o - 2) == k::DOT {
+            "method argument"
+        } else {
+            "function argument"
+        };
+        Some((what, close(g, o)))
+    }
     /// Is the `(` at `q` needed?
     fn parens(&mut self, q: u32, me: In) {
         let g = self.g;
@@ -2824,43 +3043,20 @@ impl Text {
                 if q >= X0 && g.head_of(q).is_none_or(|h| g.tok(h) >= X0) {
                     return;
                 }
-                let mut o = before;
-                while g.tok(o) & 63 != k::LP {
-                    if matches!(g.tok(o) & 63, k::EOF | k::SEMI | k::LC | k::LB | k::LT) {
-                        return;
-                    }
-                    o -= 1;
-                    if matches!(g.tok(o) & 63, k::RP | k::RB | k::RC) {
-                        let mut d = 0;
-                        loop {
-                            match g.tok(o) & 63 {
-                                k::RP | k::RB | k::RC => d += 1,
-                                k::LP | k::LB | k::LC => {
-                                    d -= 1;
-                                    if d == 0 {
-                                        break;
-                                    }
-                                }
-                                _ => {}
-                            }
-                            o -= 1;
-                        }
-                        o -= 1;
-                    }
-                }
-                if g.tok(o - 1) & 63 != k::IDENT || g.tok(o - 2) & 63 == k::KW {
+                let Some((what, end)) = self.argument(before) else {
                     return;
-                }
+                };
                 // `Some((A | B)) =>` in a macro.
-                let behind = g.tok(close(g, o) + 1);
+                let behind = g.tok(end + 1);
                 if q >= X0 && (behind == k::FATARROW || behind == k::EQ) {
                     return;
                 }
-                if g.tok(o - 2) == k::DOT {
-                    "method argument"
-                } else {
-                    "function argument"
-                }
+                what
+            }
+            k::OR | k::OROR
+                if (end || matches!(n & 63, k::COMMA | k::RP | k::RB)) && q < X0 && self.ends_parameters(before) =>
+            {
+                "closure body"
             }
             _ => return,
         };

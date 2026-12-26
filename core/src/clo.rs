@@ -2666,9 +2666,19 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn slow_var(&mut self, i: u32) -> E {
         if self.lnt.is_some() {
-            let owner = mods(self.sh(self.vars[i as usize].ty())) == 0;
+            use crate::lint::Kind;
+            let ty = self.sh(self.vars[i as usize].ty());
+            let kind = if i < self.vbase {
+                Kind::Captured
+            } else if mods(ty) != 0 {
+                Kind::Pointer
+            } else if self.is_number(ty) {
+                Kind::Number
+            } else {
+                Kind::Other
+            };
             if let Some(l) = &mut self.lnt {
-                l.used(self.g, i as usize, self.p - 1, owner);
+                l.used(self.g, i as usize, self.p - 1, kind);
             }
         }
         let mut x = self.vars[i as usize];

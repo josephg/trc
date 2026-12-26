@@ -238,7 +238,10 @@ impl Scan<'_> {
             tell(first, "the crate");
         }
         for (i, x) in self.items.iter().enumerate().skip(1) {
-            if !self.exported(reach, i) || matches!(x.kind, Kind::Impl | Kind::Use | Kind::Place) || self.is_hidden(i) {
+            // Told with the trait.
+            let member = x.up != 0 && self.items[x.up as usize].kind == Kind::Trait;
+            let unnamed = matches!(x.kind, Kind::Impl | Kind::Use | Kind::Place);
+            if member || unnamed || !self.exported(reach, i) || self.is_hidden(i) {
                 continue;
             }
             if docs(g, x.tok) == Docs::None && !(matches!(x.kind, Kind::Mod | Kind::Fn) && self.documented_within(x)) {

@@ -118,6 +118,16 @@ pub struct Items<'a>(Scan<'a>);
 pub fn items<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool) -> Items<'a> {
     Items(scan(g, fields, called, paths))
 }
+/// The fn of the trait that `f` is made for, if that is in an impl of one.
+pub fn in_trait(g: &G, f: u32) -> Option<u32> {
+    let fun = &g.fns[f as usize];
+    if fun.tr & IMPLF == 0 || fun.tr == 0 {
+        return None;
+    }
+    let of = g.timpls[(fun.tr & !IMPLF) as usize].tr;
+    let x = &g.traits[of as usize];
+    (x.f0..x.f0 + x.nf).find(|i| g.fns[*i as usize].name == fun.name)
+}
 /// The names of what the call of `f` uses, by where they are declared: that of the fn, and the trait it is of.
 fn declared(g: &G, f: u32) -> Vec<u32> {
     // A variable.
@@ -128,9 +138,7 @@ fn declared(g: &G, f: u32) -> Vec<u32> {
     let at = |x: Def| crate::stability::def_at(g, x).filter(|q| g.mine(*q)).map(|q| q + 1);
     if fun.tr & IMPLF != 0 && fun.tr != 0 {
         let im = &g.timpls[(fun.tr & !IMPLF) as usize];
-        let of_trait = (g.traits[im.tr as usize].f0..g.fns.len() as u32)
-            .find(|i| g.fns[*i as usize].of_trait() == Some(im.tr) && g.fns[*i as usize].name == fun.name);
-        return [at(mkdef(d::TRAIT, im.tr)), of_trait.and_then(|f| at(mkdef(d::FN, f)))]
+        return [at(mkdef(d::TRAIT, im.tr)), in_trait(g, f).and_then(|f| at(mkdef(d::FN, f)))]
             .into_iter()
             .flatten()
             .collect();
