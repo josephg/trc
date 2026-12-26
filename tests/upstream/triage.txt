@@ -8,8 +8,7 @@
 
 [fix lint] a lint that does not report here
 consts: timeout
-imports: ambiguous-panic issue-114682-6
-lint: unused_parens_follow_ident
+imports: issue-114682-6
 lint/dead-code-pub-in-binary: library-normal
 lint/rfc-2383-lint-reason: derive-expect-issue-150553
 regions: transitively-redundant-lifetimes
@@ -17,15 +16,12 @@ regions: transitively-redundant-lifetimes
 [fix feature-gate] use of an unstable feature that is not reported
 
 [fix other-accept] accepted, each for a reason of its own
-duplicate: dupe-symbols-8
-include-macros: invalid-utf8-binary-file
 never_type/fallback_change: lint-never-type-fallback-flowing-into-unsafe
 
 [fix wrong-result] runs, with another result
 
 [fix inference] types that rustc does not infer, or another mismatch than in rustc
 cast: casts-differing-anon
-lint/unused: unused-doc-comments-edge-cases
 
 [fix recursion] recursion without an end: limits and cycles
 
@@ -263,8 +259,6 @@ cfg: cfg-eval-derive-invalid-reparse-no-ice
 coherence: orphan-check-projections-not-covering#classic
 derives: derive-deadlock
 editions: edition-raw-pointer-method-2018 nested-macro-rules-edition#e2021
-extern-flag: multiple-opts noprelude
-imports: extern-prelude-extern-crate-fail
 iterators: rangefrom-overflow-2crates
 lifetimes: issue-91763
 lint: runtime-symbols-no-std
@@ -278,9 +272,7 @@ suggestions: issue-61963
 type-alias: lack-of-wfcheck
 
 [later type-defaults] corners of associated type defaults: generic ones, cycles among them, `Self` without a size, bounds of inherent impls
-associated-types: issue-63593#current issue-63593#next
-generic-associated-types: issue-74824#current issue-74824#next
-wf: wf-inherent-impl-where-clause wf-trait-associated-type-region
+wf: wf-trait-associated-type-region
 
 [later rejected-otherwise] rejected as well, but the error is told of another place or in other words, or rustc tells it only when it makes code; comes with rustc's exact messages (docs/ROADMAP.md)
 allocator: two-allocators3

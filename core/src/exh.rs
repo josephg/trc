@@ -154,18 +154,17 @@ impl Fx<'_> {
                 continue;
             };
             let w = &w[0];
-            fail(
-                c.tk,
-                match c.what {
-                    MATCH if c.nodes.is_empty() => {
-                        format!("non-exhaustive patterns: type `{}` is non-empty", self.g.tyname(ty))
-                    }
-                    MATCH => format!("non-exhaustive patterns: `{w}` not covered"),
-                    LET => format!("refutable pattern in local binding: `{w}` not covered"),
-                    PARAM => format!("refutable pattern in function argument: `{w}` not covered"),
-                    _ => format!("refutable pattern in `for` loop binding: `{w}` not covered"),
-                },
-            );
+            let refutable = |of: &str| (format!("refutable pattern in {of}"), format!("pattern `{w}` not covered"));
+            let (first, label) = match c.what {
+                MATCH if c.nodes.is_empty() => {
+                    (format!("non-exhaustive patterns: type `{}` is non-empty", self.g.tyname(ty)), String::new())
+                }
+                MATCH => (format!("non-exhaustive patterns: `{w}` not covered"), format!("pattern `{w}` not covered")),
+                LET => refutable("local binding"),
+                PARAM => refutable("function argument"),
+                _ => refutable("`for` loop binding"),
+            };
+            CompileError::new(c.tk, first).label(label).raise();
         }
     }
 }
@@ -313,7 +312,11 @@ impl Cx<'_> {
                 }
                 let show = |v: u32| {
                     let x = &g.variants[v as usize];
-                    format!("{}::{}", g.name(a.name), g.name(x.name))
+                    if matches!(g.name(a.name), "Option" | "Result") && g.in_lib(a.module) {
+                        g.name(x.name).into()
+                    } else {
+                        format!("{}::{}", g.name(a.name), g.name(x.name))
+                    }
                 };
                 let hold = |v: u32, l: &[String]| {
                     let x = &g.variants[v as usize];

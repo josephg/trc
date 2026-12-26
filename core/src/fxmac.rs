@@ -2,7 +2,8 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    /// Begins anew after an error, when the state is not to be trusted. Only the token space goes on.
+    /// Begins anew after an error, when the state is not to be trusted, and with `-Z body-order=alone`. Only the token
+    /// space goes on.
     pub fn anew(&mut self) {
         let mut x = Fx::new(self.g);
         std::mem::swap(&mut x.x, &mut self.x);
@@ -729,8 +730,8 @@ impl<'g> Fx<'g> {
                 if self.is_end(up) {
                     return false;
                 }
-                let m = format!("mismatched types: expected `()`, found `{}`", self.tn(ty));
-                self.err(m);
+                let m = format!("expected `()`, found `{}`", self.tn(ty));
+                self.mismatched(m);
             }
         }
         self.discard::<DR>(e);

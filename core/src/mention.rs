@@ -123,7 +123,7 @@ pub fn endless(g: &G, raw: &Kept, b: &Ir, f: u32) {
         }
         n += 1;
         if n > g.limits().max(128) {
-            fail(own_call(g, f), "reached the recursion limit while instantiating a generic function");
+            g.too_deep_fn(own_call(g, f), f);
         }
         next(&raw.instance(g, a, &mut Own::default()), &mut l);
     }

@@ -205,7 +205,7 @@ def compile_(t, src, args, sec=10, out=None):
     return 'crash', (f'signal {-r}: ' if r < 0 else f'exit {r}: ') + (m.group().replace('\n', ' ') if m else first)[:200], None, 0, ''
 
 DANGER = re.compile(r'\bstd\s*::\s*net\b|\bTcp(Listener|Stream)\b|\bUdpSocket\b|\bCommand\s*::\s*new\b|\bfork\s*\(|\bexecv|\bkill\s*\(|std::fs|\bsetrlimit\b|\bremove_dir')
-SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|unterminated|unknown (literal|escape)|bad |invalid (integer|left)|pattern without|break or continue)')
+SYNTAX = re.compile(r'^(expected(?! `Fn\w*\(.*signature, found| .* to .*, but it )|unexpected|unclosed|mismatched closing|unterminated|unknown (literal|escape)|bad |invalid (integer|left)|pattern without|break or continue)')
 # Not about syntax, though they begin like that: our message, rustc's codes for the same.
 SAME = [(re.compile(a), set(b.split())) for a, b in (('break or continue', 'E0267 E0268 E0767'), ('invalid left', 'E0067 E0070 E0368'), ('expected pattern', 'E0532'), ('expected fields in pattern', 'E0533 E0769'),
     ('expected outer doc comment', 'E0753'), ('expected struct', 'E0532 E0533 E0574 E0164 E0071'), ('expected trait, found', 'E0404'), ('expected function', 'E0618'), ('expected an array or slice', 'E0529'), ('expected constant in pattern', 'E0532 E0533'), ('expected tuple', 'E0532'), ('expected generic', 'E0792'))]
@@ -282,9 +282,9 @@ def without_a_line(t):
     """The texts of the errors in the .stderr that point to no place."""
     blocks = re.split(r'\n(?=(?:error|warning|note|help)\b)', stderr_text(t))
     return [m.group(1) for b in blocks if '-->' not in b and (m := re.match(r'error(?:\[E\d+\])?: ([^\n]+)', b)) and not m.group(1).startswith('aborting')]
-def lines_in_stderr(t):
-    """The lines that errors in the .stderr are about, in each of its formats: with an arrow, `short` and `json`."""
-    name, found = re.escape(os.path.basename(t.path)), set()
+def lines_in_stderr(t, file=None):
+    """The lines of the test, or of `file`, that errors in the .stderr are about, in each of its formats: with an arrow, `short` and `json`."""
+    name, found = re.escape(os.path.basename(file or t.path)), set()
     for block in re.split(r'\n(?=(?:error|warning|note|help)\b)', stderr_text(t)):
         m = re.match(r'error\b[^\n]*(?:\n[^\n]*?)??' + name + r':(\d+):', block)
         if m: found.add(int(m.group(1)))
@@ -328,6 +328,7 @@ def judge(t, src, args):
             code = re.compile('|'.join(re.escape(c) for c in {c for _, c, _ in ex or [] if c}) or '$^')
             said = ' '.join(lines[line])
             # rustc's syntax errors have no code: a syntax error of ours where rustc complains about something with a code is a feature we lack
+            if any(msg == m for _, _, m in errors): return 'pass', msg
             if any(a.match(msg) and any(c in b for _, c, _ in ex or []) for a, b in SAME): return 'pass', msg
             if SYNTAX.search(msg) and ex and all(c for _, c, _ in ex) and not re.search('E0782|E0178|E0586|E0765|E0762|E0763|E0766|E0758|E0748|E0768|E0585|E0584|E0777|E0525', ' '.join(c for _, c, _ in ex)): return 'weak', msg
             return 'pass', msg
@@ -339,6 +340,8 @@ def judge(t, src, args):
         if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
         # Tests of the formats of messages have no marked lines. That a macro of the test panicked is no error that rustc tells.
         if not lines and not free and 'it panicked: ' not in msg and line in lines_in_stderr(t): return ('weak' if MISSING.search(msg) else 'pass'), msg
+        # The first line and the place of an error of rustc, whose annotation is at another part of it.
+        if line in lines_in_stderr(t, file) and any(msg == m for _, _, m in errors): return 'pass', msg
         if any(msg.startswith(x) for x in without_a_line(t)): return 'pass', msg
         if free or not lines: return 'pass' if told_somewhere(msg, free, ex or []) else 'weak', msg
         return 'gap', msg

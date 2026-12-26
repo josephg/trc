@@ -3681,12 +3681,12 @@ impl<'g> X<'g> {
             if own != 0 && found == 0 && g.modules[m as usize].globs != 0 {
                 let y = g.lookup_globs::<false, false>(m, MACSYM | sym, 0, m).0;
                 if y != 0 && y != own {
-                    fail(q, format!("`{}` is ambiguous: a macro has made one of this name", g.name(sym)));
+                    fail(q, format!("`{}` is ambiguous", g.name(sym)));
                 }
             }
             let x = if own != 0 { own } else { g.lookup(m, MACSYM | sym, 0) };
             if own == 0 && x != 0 && g.modules[m as usize].globs != 0 && g.clash_of(m, MACSYM | sym, 0) {
-                fail(q, format!("`{}` is ambiguous: several glob imports have something of this name", g.name(sym)));
+                fail(q, format!("`{}` is ambiguous", g.name(sym)));
             }
             if dk(x) == d::MACRO {
                 if found == 0 {
@@ -4046,10 +4046,10 @@ impl<'g> X<'g> {
             self.write(m, arm, 0, arm.out.len());
             return self.done(m.ctxs.len());
         }
-        fail(
-            if self.far < s || self.far >= e { call } else { self.far },
-            format!("no rules of `{}` expected these arguments", self.g.name(m.name)),
-        )
+        if self.far >= s && self.far < e {
+            fail(self.far, format!("no rules expected {}", crate::wording::token(self.g, self.far)))
+        }
+        fail(if s < e { e } else { call }, "unexpected end of macro invocation")
     }
     /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from as
     /// `side` word.
@@ -5796,6 +5796,16 @@ impl G {
             self.root(q, 0)
         }
     }
+    /// Texts have numbers for the parameters of types: gives them their names.
+    #[cold]
+    fn name_params(&self, e: &mut CompileError) {
+        let at = e.tok;
+        let named = |text: &mut String| *text = crate::wording::with_names(self, text, at);
+        named(&mut e.msg);
+        if let Some(more) = &mut e.more {
+            named(&mut more.label);
+        }
+    }
     /// There is no `;` behind `q`: that is missed at the end of the first line behind which an item or nothing more
     /// comes.
     #[cold]
@@ -5831,20 +5841,37 @@ impl G {
     /// if one does.
     #[cold]
     pub fn blame(&self, e: &mut CompileError) {
+        if std::mem::replace(&mut e.placed, true) {
+            return;
+        }
+        self.name_params(e);
         if e.msg == NO_SEMI {
             *e = CompileError::new(self.no_semi(e.tok), "expected `;`");
+        }
+        if e.at.is_none() && e.tok != NONE {
+            e.tok = crate::spans::begin(self, &e.msg, e.tok);
         }
         let q = e.tok;
         e.tok = self.srcpos(q);
         if e.at.is_some() || q == NONE {
             return;
         }
+        let mut q = q;
+        let known = crate::mistakes::known_mistake(self, &e.msg, q);
+        if let Some((_, at)) = known {
+            q = at;
+            e.tok = self.srcpos(at);
+        }
+        let found = known.map_or_else(|| crate::wording::with_found(self, &e.msg, q), |known| known.0);
+        let written = std::mem::replace(&mut e.msg, found);
         // What is missing at the end of a line, or of the file, is behind what is there.
         if q < X0 && q > 1 && q >= self.base.tok + 2 {
             let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
             let ends = self.tok(q) & 63 == k::EOF
                 || !more
-                    && (e.msg == "expected `;`" || e.msg == "expected `,`" || e.msg.starts_with("expected `;` or"))
+                    && (written == "expected `;`"
+                        || written == "expected `,`"
+                        || written.starts_with("expected `;` or"))
                     && self.place(q - 1).0 != self.place(q).0;
             if ends {
                 e.tok = q - 1;
@@ -6672,7 +6699,7 @@ impl G {
                 _ => "~",
             }
             .into(),
-            x => PTEXT[(x - k::LP) as usize].into(),
+            x => PTEXT.get(x.wrapping_sub(k::LP) as usize).copied().unwrap_or("..").into(),
         }
     }
     /// What `stringify!` makes of the tokens `s..e`.

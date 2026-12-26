@@ -308,7 +308,7 @@ fn self_by_value(g: &G) {
         if g.self_sized(i as u32) || g.in_core(t.module) {
             continue;
         }
-        let no = |tk| fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed");
+        let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
         for b in g.bounds.slice(t.b0 as usize, t.nb as usize) {
             if b.tr & BIND == 0
                 && g.trargs(b.tr, &b.args)[1..].iter().enumerate().any(|(i, t)| {
@@ -384,7 +384,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: u32) {
         let me = g.intern(Tk::Proj(it, args));
         let nobody_knows = new == t::PARAM0 && !g.self_sized(tr);
         if !x.rlx && (nobody_knows || g.lacking(new) || fx.unsized_(new)) {
-            fail(at, format!("the size of `{}` is not known, as an associated type must be", g.tyname(new)));
+            fail(at, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(new)));
         }
         let real = fx.nz(new);
         fx.wf(real, at);
@@ -1061,9 +1061,11 @@ fn check_flat_bounds(g: &'static G, fx: &mut Fx) {
             continue;
         }
         if b.tr & BIND != 0 {
-            fail(at, "type mismatch resolving an associated type in a bound");
+            let (x, t) = g.pair(b.args);
+            let of = g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x)));
+            fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
         }
-        fail(at, g.unmet(b.tr, args));
+        g.unmet(at, b.tr, args).raise();
     }
 }
 
@@ -1089,7 +1091,7 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
             let c = &g.consts[(c & !attr::OWN) as usize];
             let tr = g.galloc_fn(0).map_or(0, |x| x.0);
             if !g.holds(tr, c.ty, 0) {
-                fail(c.tok + 1, format!("the trait bound `{}` is not satisfied", g.brname(tr, c.ty)));
+                g.unmet(c.tok + 1, tr, c.ty).raise();
             }
         }
     }

@@ -586,6 +586,7 @@ impl<'a> Writer<'a> {
                 }
             }
             Tk::Param(_) if self.blank => self.put("_"),
+            Tk::Param(i) => self.put(&format!("T{i}")),
             _ => self.put(&g.tyname(t)),
         }
     }

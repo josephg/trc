@@ -277,9 +277,12 @@ impl Fx<'_> {
             if mode == MOVE_ {
                 format!("cannot move out of `{name}`, a captured variable in an `{trait_}` closure")
             } else {
-                format!(
-                    "cannot change or borrow `{name}` as mutable: it is a captured variable in a `{trait_}` closure"
-                )
+                let what = if crate::spans::assigned(self.g, at) {
+                    format!("cannot assign to `{name}`")
+                } else {
+                    format!("cannot borrow `{name}` as mutable")
+                };
+                format!("{what}, as it is a captured variable in a `{trait_}` closure")
             },
         );
     }
@@ -1034,7 +1037,7 @@ impl Fx<'_> {
             self.unify(x, y)
         };
         if !fits {
-            fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y)));
+            mismatched(tk, format!("expected `{}`, found `{}`", self.tn(x), self.tn(y)));
         }
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
@@ -1052,7 +1055,7 @@ impl Fx<'_> {
             self.rems.1 = true;
         }
         if !cmp && !self.unify(x, l[2]) {
-            fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x)));
+            mismatched(tk, format!("expected `{}`, found `{}`", self.tn(l[2]), self.tn(x)));
         }
         true
     }
@@ -1098,7 +1101,7 @@ impl Fx<'_> {
         if let (Lt::FnPtr(_, _), S(r)) = (self.lk_any(e.ty()), e.v()) {
             if is_int(to) {
                 if self.kctx {
-                    self.err("pointers cannot be cast to integers in constants");
+                    self.err("pointers cannot be cast to integers during const eval");
                 }
                 return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE)));
             }
@@ -1213,7 +1216,15 @@ impl Fx<'_> {
             && !self.const_closure(ty)
             && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty))
         {
-            fail(tk, "cannot call closures and fn pointers in constants and `const fn`s");
+            let place = self.const_context();
+            fail(
+                tk,
+                if matches!(self.lk_any(ty), Lt::FnPtr(..)) {
+                    format!("function pointer calls are not allowed in {place}")
+                } else {
+                    format!("cannot call non-const closure in {place}")
+                },
+            );
         }
         let base = self.args.len();
         let (mut vari, mut c) = (false, false);
@@ -1563,7 +1574,7 @@ impl Fx<'_> {
                 self.elem();
             }
             if self.t() == k::RP {
-                self.call_err("this function takes more arguments");
+                self.arity(ps.len() as u32);
             }
             if self.at_clo() && i + 1 < ps.len() && self.sig_open(pt) {
                 // rustc looks at closures after all other arguments, which may settle what it is told of their types.
@@ -4003,7 +4014,7 @@ impl Fx<'_> {
             }
             self.vain_transmute(a, b, tk);
             if !self.same_skel(a, b) {
-                fail(tk, g.unlike(a, b));
+                g.unlike(tk, a, b);
             }
         }
     }

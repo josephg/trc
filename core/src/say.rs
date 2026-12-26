@@ -57,7 +57,7 @@ impl Fx<'_> {
     pub(super) fn unnamed_fields(&self, start: u32, fields: u32, n: u32, named: &dyn Fn(u32) -> bool) -> ! {
         let g = self.g;
         if self.g.tok(self.p) & 63 != k::RC {
-            self.err("pattern does not mention all fields");
+            self.miscounted_pattern(n, self.p);
         }
         let hidden = (0..n)
             .filter(|i| !named(*i))
@@ -65,11 +65,52 @@ impl Fx<'_> {
         fail(
             start,
             if hidden {
-                "pattern requires `..` due to inaccessible fields"
+                "pattern requires `..` due to inaccessible fields".to_string()
             } else {
-                "pattern does not mention all fields"
+                let missing = self.names_of(fields, n, named);
+                let plural = if missing.len() == 1 { "" } else { "s" };
+                format!("pattern does not mention field{plural} {}", missing.join(", "))
             },
         )
+    }
+    /// `S(a, b)`, whose `)` is at `end`, where there are `n` fields.
+    #[cold]
+    fn miscounted_pattern(&self, n: u32, end: u32) -> ! {
+        let g = self.g;
+        let open = crate::attr::open_of(g, end);
+        let given = crate::spans::list(g, open + 1, end);
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let start = crate::spans::path_start(g, open - 1);
+        let kind = if start + 1 == open { "struct" } else { "variant" };
+        let msg = format!(
+            "this pattern has {} field{}, but the corresponding tuple {kind} has {n} field{}",
+            given.len(),
+            plural(given.len()),
+            plural(n as usize)
+        );
+        CompileError::new(given.first().copied().unwrap_or(start), msg)
+            .with_code(23)
+            .raise()
+    }
+    /// Nothing around the `break` or `continue` that `word` is can be left with it.
+    #[cold]
+    pub(super) fn outside_loop(&self, word: u32) -> String {
+        if self.incl {
+            return format!("`{}` inside of a closure", self.g.name(word >> 6));
+        }
+        if word == kw(s::BREAK) {
+            "`break` outside of a loop or labeled block".into()
+        } else {
+            "`continue` outside of a loop".into()
+        }
+    }
+    /// The pattern that ends at the cursor has a variable that is not in all of its alternatives.
+    #[cold]
+    pub(super) fn not_in_all(&self) -> ! {
+        match crate::mistakes::unbound(self.g, self.p) {
+            Some((text, at)) => fail(at, text),
+            None => self.err("a variable is not bound in all patterns"),
+        }
     }
     /// No type begins at the cursor.
     #[cold]
@@ -92,15 +133,39 @@ impl Fx<'_> {
     /// What the path from `q` to the cursor names is no value of a pattern.
     #[cold]
     pub(super) fn unknown_pat(&self, q: u32) -> ! {
-        let name = self.path_text(q, self.p);
-        fail(
+        self.not_found(
             q,
             match self.t() & 63 {
-                k::LP => format!("cannot find tuple struct or tuple variant `{name}`"),
-                k::LC => format!("cannot find struct, variant or union type `{name}`"),
-                _ => format!("cannot find constant, unit struct or unit variant `{name}` for this pattern"),
+                k::LP => "tuple struct or tuple variant",
+                k::LC => "struct, variant or union type",
+                _ => "unit struct, unit variant or constant",
             },
         )
+    }
+    /// The struct or variant whose fields begin at `fields` has none with the name at the cursor.
+    #[cold]
+    pub(super) fn no_such_field(&self, fields: u32) -> ! {
+        let g = self.g;
+        let t = self.t();
+        let q = self.p + [s::REF, s::MUT].iter().filter(|_| t & 63 == k::KW).count() as u32 * (t & 63 == k::KW) as u32;
+        let q = (self.p..=q).find(|q| g.tok(*q) & 63 != k::KW).unwrap_or(self.p);
+        if g.tok(q) & 63 == k::NTO {
+            fail(q, "expected identifier, found metavariable");
+        }
+        let name = g.tok_text(g.tok(q));
+        let inside = |from: u32, n: u32| (from..from + n.max(1)).contains(&fields);
+        let owner = (0..g.variants.len())
+            .map(|i| &g.variants[i])
+            .find(|v| inside(v.fields, v.nfields) && v.nfields != 0)
+            .map(|v| format!("variant `{}::{}`", g.name(g.adts[v.adt as usize].name), g.name(v.name)))
+            .or_else(|| {
+                let adt = (0..g.adts.len())
+                    .map(|i| &g.adts[i])
+                    .find(|a| inside(a.fields, a.nfields) && a.nfields != 0 && !a.is_enum())?;
+                Some(format!("{} `{}`", crate::wording::adt_kind(adt), g.name(adt.name)))
+            });
+        let msg = format!("{} does not have a field named `{name}`", owner.unwrap_or("struct".into()));
+        CompileError::new(q, msg).with_code(26).raise()
     }
     /// The path from `q` to the cursor names something else than a pattern needs.
     #[cold]
@@ -123,7 +188,20 @@ impl Fx<'_> {
             k::INTBIG | k::FLOAT => "..".into(),
             _ => self.err("expected field name"),
         };
-        self.err(format!("`{}` has no field named `{name}`", self.tn(ty)))
+        let ty = self.sh(ty);
+        let (kind, mut owner) = (crate::wording::kind_of(self.g, ty), self.tn(ty));
+        if kind != "enum" {
+            self.err(format!("{kind} `{owner}` has no field named `{name}`"));
+        }
+        let mut open = self.p;
+        while self.g.tok(open) & 63 != k::LC {
+            open -= 1;
+        }
+        if self.g.tok(open - 1) & 63 == k::IDENT {
+            owner += "::";
+            owner += self.g.name(self.g.tok(open - 1) >> 6);
+        }
+        self.err(format!("variant `{owner}` has no field named `{name}`"))
     }
     /// If nothing says what type `ty` is: tells it at the variable in front of the `.` before `q`, where that is
     /// declared, or else at the end of the value there.

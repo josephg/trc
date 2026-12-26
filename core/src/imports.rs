@@ -590,20 +590,12 @@ impl Imports {
         if let Some(i) = bad.iter().copied().min() {
             let i = cause(g, i, &bad);
             let im = &g.imports[i as usize];
-            let x = if im.up == 0 {
-                0
-            } else {
-                path(g, im.module, im.up, false)
-            };
-            if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) {
-                fail(im.tok, format!("`{}` is private", g.name(im.sym)));
-            }
             // One that a macro has written; those in the source were looked for before.
             if im.flags & XCRATE != 0 {
                 crate::realstd::want(g.name(im.sym));
                 fail(im.tok, format!("can't find crate for `{}`", g.name(im.sym)));
             }
-            fail(im.tok, format!("unresolved import `{}`", g.name(im.sym)));
+            unresolved(g, im);
         }
         if self.loose {
             self.again(g);
@@ -659,7 +651,7 @@ impl Imports {
             }
             let x = last.1;
             if dk(x) == d::MOD && g.modules[di(x)].globs != 0 && (0..2).any(|ns| g.clash(di(x) as u32, im.sym, ns)) {
-                fail(im.tok, format!("`{}` is ambiguous: several glob imports have the name", g.name(im.sym)));
+                fail(im.tok, format!("`{}` is ambiguous", g.name(im.sym)));
             }
         }
         // A `use` may bring a module with the name of a tool.
@@ -748,10 +740,7 @@ impl Imports {
             };
             if new[0].0 == 0 && new[1].0 == 0 {
                 let im = &g.imports[self.first_around(g, i)];
-                fail(
-                    im.tok,
-                    format!("unresolved import `{}`: cannot determine resolution for the import", g.name(im.sym)),
-                );
+                fail(crate::spans::path_start(g, im.tok), "cannot determine resolution for the import");
             }
             let e = g.names.get(im.module, im.name);
             for (ns, has) in [e.ty, e.val].into_iter().enumerate() {
@@ -762,7 +751,7 @@ impl Imports {
                     && has != new[ns].0
                     && !(ns == 1 && im.flags & TYPE_ONLY != 0)
                 {
-                    fail(im.tok, format!("cannot determine resolution for the import `{}`", g.name(im.sym)));
+                    fail(crate::spans::path_start(g, im.tok), "cannot determine resolution for the import");
                 }
             }
         }
@@ -783,18 +772,71 @@ impl Imports {
         };
         let i = bad.iter().map(|i| last(*i)).min().unwrap();
         let e = g.names.get(g.imports[i as usize].module, g.imports[i as usize].name);
-        let at = [e.ty, e.val]
+        let import = g.imports[i as usize].tok;
+        let item = [e.ty, e.val]
             .map(|x| item_tok(g, x, g.imports[i as usize].module))
             .into_iter()
-            .fold(g.imports[i as usize].tok, u32::max);
+            .fold(0, u32::max);
+        let at = import.max(item);
         // Of a path that a macro made, the last name may be from its arguments.
         let mut at = at;
         while at > crate::X0 && g.tok(at - 1) == crate::lex::k::PATH {
             at -= 2;
         }
-        fail(at, format!("`{}` is defined multiple times", g.name(g.imports[i as usize].name)))
+        let external = [import, at].iter().any(|q| g.tok(q - 1) == kw(s::CRATE));
+        CompileError::new(at, format!("the name `{}` is defined multiple times", g.name(g.imports[i as usize].name)))
+            .with_code(match (external, item != 0) {
+                (false, false) => 252,
+                (false, true) => 255,
+                (true, false) => 254,
+                (true, true) => 260,
+            })
+            .raise()
     }
 }
+/// Fails: `im` finds nothing. Which name of its path is the wrong one?
+#[cold]
+fn unresolved(g: &G, im: &Import) -> ! {
+    let mut steps = vec![(im.up, im.sym, im.tok)];
+    let mut up = im.up;
+    while up != 0 {
+        let step = g.steps[up as usize - 1];
+        steps.push((step.up, step.sym, step.tok));
+        up = step.up;
+    }
+    steps.reverse();
+    let mut path_text = String::new();
+    for (i, &(up, sym, tok)) in steps.iter().enumerate() {
+        let last = i + 1 == steps.len();
+        if up != 0 && !matches!(sym, s::SELF | s::SUPER | s::CRATE) {
+            let parent = path(g, im.module, up, false);
+            if dk(parent) == d::MOD {
+                let m = di(parent) as u32;
+                let hidden = (0..2).map(|ns| g.lookup_vis(m, sym, ns, im.module).0).find(|x| *x != 0);
+                if let Some(hidden) = hidden.filter(|_| last || member(g, parent, sym, 0, false, im.module).0 == 0) {
+                    crate::wording::private(g, m, sym, hidden, tok).raise();
+                }
+            }
+        }
+        if !path_text.is_empty() {
+            path_text += "::";
+        }
+        if sym != s::UNDERSCORE {
+            path_text += g.name(sym);
+        }
+        let wrong = last || path(g, im.module, steps[i + 1].0, false) == 0;
+        if wrong {
+            let at = if last && im.flags & GLOB == 0 {
+                crate::spans::path_start(g, tok)
+            } else {
+                tok
+            };
+            fail(at, format!("unresolved import `{path_text}`"));
+        }
+    }
+    unreachable!()
+}
+
 /// Import `i` finds nothing. Perhaps only because its path names another one that finds nothing: rustc tells of that
 /// alone.
 #[cold]

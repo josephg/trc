@@ -120,6 +120,9 @@ impl<C: Gen> Worker<C> {
     fn batch(&mut self, i: usize, number: usize, errs: &Errors) -> link::Batch {
         let g = self.g;
         let ins = g.inst_at(i);
+        if g.body_order == crate::bodies::Order::Alone {
+            self.fx.iter_mut().for_each(Fx::anew);
+        }
         g.whose(i as u32);
         if g.lines {
             self.c.apart();
@@ -414,14 +417,7 @@ pub fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) ->
     if let Some(args) = args {
         for (i, t) in g.tuple_of(args).iter().enumerate() {
             if g.no_size(*t) && (i > 63 || fx.relaxed_of(f as usize) >> i & 1 == 0) {
-                fail(
-                    0,
-                    format!(
-                        "the size for values of type `{}` cannot be known, as a type argument of `{}` needs one",
-                        g.tyname(*t),
-                        g.name(g.fns[f as usize].name)
-                    ),
-                );
+                fail(0, format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(*t),));
             }
         }
     }

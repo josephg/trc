@@ -2,6 +2,7 @@
 //! constants the arguments of the `Tk::Proj` are a pair: those of the trait, and a tuple of the type's own
 //! (`G::own_split`). Its parameters come behind those of the trait or impl.
 use super::*;
+use crate::wording::wrong_count;
 
 impl Fx<'_> {
     /// The arguments `<..>` at the cursor of associated type `it`, whose trait has the arguments `a`: those of
@@ -49,7 +50,7 @@ impl Fx<'_> {
             l = (0..x.np).map(|_| self.newvar(false)).collect();
         }
         if l.len() as u32 != x.np {
-            fail(tk, format!("associated type takes {} generic arguments but {} were supplied", x.np, l.len()));
+            wrong_count(tk, "associated type", g.name(x.name), "generic", (x.np, x.np), l.len() as u32).raise();
         }
         if x.np == 0 {
             if self.inbody {
@@ -234,7 +235,8 @@ impl Fx<'_> {
         }
         let mut l = if own == t::UNIT { vec![] } else { self.elems(own) };
         if l.len() as u32 != np {
-            fail(tk, format!("associated type takes {np} generic arguments but {} were supplied", l.len()));
+            let name = self.g.name(self.g.atys[it as usize].name);
+            wrong_count(tk, "associated type", name, "generic", (np, np), l.len() as u32).raise();
         }
         let x = self.g.atys[it as usize];
         self.fit(x.gt, self.g.traits[x.tr as usize].module, &mut l, tk);

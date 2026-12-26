@@ -264,10 +264,10 @@ impl G {
         self.supers(&mut l);
         for b in l.iter().filter(|b| !alias && b.tr & BIND == 0) {
             if let Some(why) = self.no_dyn(b.tr) {
-                fail(
-                    tok,
-                    format!("the trait `{}` is not dyn compatible: {why}", self.name(self.traits[tr as usize].name)),
-                );
+                let name = self.name(self.traits[tr as usize].name);
+                CompileError::new(tok, format!("the trait `{name}` is not dyn compatible"))
+                    .label(why)
+                    .raise();
             }
         }
         // What a supertrait says of a type counts, unless it names `Self`, which the object hides.
@@ -330,7 +330,7 @@ impl G {
     }
     /// Why there are no objects of trait `tr` itself; its supertraits are asked one by one. As
     /// `dyn_compatibility_violations` of rustc.
-    fn no_dyn(&self, tr: u32) -> Option<String> {
+    pub fn no_dyn(&self, tr: u32) -> Option<String> {
         let x = self.traits[tr as usize];
         let n = |s: u32| self.name(s);
         if self.self_sized(tr) {
@@ -1064,7 +1064,7 @@ impl Fx<'_> {
                 if l.len() > 1 && me.is_some() {
                     "only auto traits can be used as additional traits in a trait object"
                 } else {
-                    "the trait `Sized` is not dyn compatible: it requires `Self: Sized`"
+                    "the trait `Sized` is not dyn compatible"
                 },
             );
         }
@@ -1439,7 +1439,7 @@ impl Fx<'_> {
                 fail(
                     self.p - 1,
                     format!(
-                        "the trait bound `{}: {}` is not satisfied, or its size cannot be known",
+                        "the trait bound `{}: {}` is not satisfied",
                         self.tn(x),
                         self.tn(y).trim_start_matches("dyn ")
                     ),
@@ -1725,7 +1725,7 @@ impl Fx<'_> {
             let x = E::new(tf, L(p, o));
             let x = if self.differs(tw, tf) {
                 if one {
-                    self.err(format!("mismatched types: expected `{}`, found `{}`", self.tn(w), self.tn(f)));
+                    self.mismatched(format!("expected `{}`, found `{}`", self.tn(w), self.tn(f)));
                 }
                 one = true;
                 self.coerce(x, tw)

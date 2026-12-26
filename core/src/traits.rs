@@ -576,7 +576,9 @@ impl G {
     }
     /// The error where `t: tr` does not hold.
     #[cold]
-    pub fn unmet(&self, tr: u32, t: Ty) -> String {
+    pub fn unmet(&self, tok: u32, tr: u32, t: Ty) -> CompileError {
+        let (whole, first) = (t, tr);
+        let (tr, t, inside) = self.innermost(tr, t);
         let mut l = if t & LOCAL != 0 {
             t::UNIT
         } else {
@@ -595,9 +597,17 @@ impl G {
             }
         });
         match (self.name(self.traits[tr as usize].name), co) {
-            ("Send", Some(n)) => format!("{n} cannot be sent between threads safely"),
-            ("Sync", Some(n)) => format!("{n} cannot be shared between threads safely"),
-            _ => format!("the trait bound `{}` is not satisfied", self.brname(tr, t)),
+            ("Send", Some(n)) => CompileError::new(tok, format!("{n} cannot be sent between threads safely")),
+            ("Sync", Some(n)) => CompileError::new(tok, format!("{n} cannot be shared between threads safely")),
+            _ => {
+                let args = if t & LOCAL != 0 { &[] } else { &self.trargs(tr, &t)[1..] };
+                let args: Vec<String> = self.written_args(tr, l, args).iter().map(|x| self.tyname(*x)).collect();
+                let mut e = self.unmet_error(tok, tr, &self.tyname(l), &args);
+                if inside && self.is_auto(first) && e.msg.ends_with("is not satisfied") {
+                    e.msg += &format!(" in `{}`", self.tyname(self.trargs(first, &whole)[0]));
+                }
+                e
+            }
         }
     }
     /// The questions in `leaks`, once opaque types are known.
@@ -607,7 +617,7 @@ impl G {
         l.sort_by_key(|x| (x.0, x.1));
         for (tk, tr, t, env) in l {
             if self.auto(tr, t, &env, &|_| None, &mut vec![]) != 2 {
-                fail(tk, self.unmet(tr, t));
+                self.unmet(tk, tr, t).raise();
             }
         }
     }
@@ -881,14 +891,7 @@ impl G {
     fn two_impls(&self, c: u32, d: u32, tr: u32, args: Ty) -> ! {
         let (a, b) = (&self.timpls[c.min(d) as usize - 1], &self.timpls[c.max(d) as usize - 1]);
         if a.args == b.args && a.nb == 0 && b.nb == 0 && c.min(d) > self.base.timpls {
-            fail(
-                b.tok,
-                format!(
-                    "conflicting implementations of trait `{}` for type `{}`",
-                    self.name(self.traits[tr as usize].name),
-                    self.tyname(self.trargs(tr, &b.args)[0])
-                ),
-            );
+            fail(b.tok, crate::overlaps::conflict_text(self, a, b));
         }
         fail(b.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args)))
     }
@@ -1023,7 +1026,7 @@ impl G {
             if self.virt(tr, ta) || t.is(La::TRANSMUTE) {
                 return (f, args);
             }
-            fail(0, self.unmet(tr, ta))
+            self.unmet(0, tr, ta).raise()
         };
         let (m, iargs) = self.slot(&s, f - t.f0);
         if m == 0 {
@@ -1063,7 +1066,7 @@ impl G {
         };
         let ta = if k.np == 1 { self.tylist[a as usize] } else { args };
         let Some(s) = self.select(tr, ta, 0) else {
-            fail(0, self.unmet(tr, ta))
+            self.unmet(0, tr, ta).raise()
         };
         let (m, iargs) = self.slot(&s, self.iitem(mkdef(d::CONST, c), tr));
         if m == 0 {

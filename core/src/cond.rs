@@ -244,7 +244,7 @@ impl Fx<'_> {
     }
     fn cunmet(&self, always: bool, tr: u32, args: Ty, tk: u32) -> ! {
         let tk = if tr == self.g.lang[La::DESTRUCT as usize] {
-            self.blame(self.p - 1)
+            crate::spans::argument(self.g, self.p - 1, tr)
         } else {
             self.sign_at(tr, tk)
         };
@@ -290,7 +290,7 @@ impl Fx<'_> {
             let t = self.inst(b.args, gv);
             if !self.cholds(a | always, b.tr, t, 0) {
                 let t = self.nz(t);
-                self.cunmet(a | always, b.tr, t, self.blame(self.p - 1));
+                self.cunmet(a | always, b.tr, t, crate::spans::argument(self.g, self.p - 1, b.tr));
             }
         }
     }

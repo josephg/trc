@@ -250,13 +250,13 @@ impl Fx<'_> {
                     if self.is_var(e.ty()) {
                         self.err("type annotations needed");
                     }
-                    let m = format!("mismatched types: `{}` cannot be taken apart like this", self.tn(e.ty()));
-                    self.err(m);
+                    let m = format!("`{}` cannot be taken apart like this", self.tn(e.ty()));
+                    self.mismatched(m);
                 }
                 let given = l.len() as u32 - rest.is_some() as u32;
                 if given > n || given != n && rest.is_none() {
-                    let m = format!("mismatched types: `{}` has {n} elements, not {given}", self.tn(e.ty()));
-                    self.err(m);
+                    let m = format!("`{}` has {n} elements, not {given}", self.tn(e.ty()));
+                    self.mismatched(m);
                 }
                 if l.is_empty() {
                     self.p = end + 1;
@@ -384,7 +384,7 @@ impl Fx<'_> {
                 if named == (kind == 1) && !(named && matches!(self.peek(1) & 63, k::INT | k::RC))
                     || kind == 2 && !named
                 {
-                    self.err("wrong kind of pattern for this constructor");
+                    self.wrong_kind_of_pattern(self.p, x);
                 }
                 self.must(e.ty(), ty);
                 let ty = self.sh(e.ty());
