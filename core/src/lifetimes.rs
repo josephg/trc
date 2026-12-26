@@ -2555,12 +2555,7 @@ impl Fx<'_> {
                         let item = |t: Ty| mods(t) == 0 && matches!(g.tys[(t & BASE) as usize], Tk::Proj(..));
                         if let Some(Ok(t)) = who.filter(|w| !lifes.is_empty() && w.is_ok_and(item)) {
                             // Which says nothing of `'b` in `T::Item<'b>: 'a`.
-                            // Of `<T::Item<'b> as Id>::Same` it is said of what that is. Where there are more lifetimes,
-                            // their order may be another there.
-                            let is = guard(|| self.nz(t)).unwrap_or(t);
-                            let same = lifes.len() == 1 && item(is) && self.life_slots(is) == 1;
-                            let of = if same { is } else { t };
-                            self.slo.rec.as_mut().unwrap().lasting.push((of, lifes.clone(), to));
+                            self.slo.rec.as_mut().unwrap().lasting.push((t, lifes.clone(), to));
                         } else if let (Some(Ok(t)), 0) = (who, fors) {
                             out.extend(lifes.iter().filter(|x| **x != STATIC && **x < BOUND).map(|x| (*x, to)));
                             self.held_by(t, &mut |t| types.push((t, to)));
@@ -2664,8 +2659,9 @@ impl Fx<'_> {
         }
         // Only if all of them are known, and it is not itself an associated type.
         let own: Vec<u32> = said.iter().copied().filter(|x| matches!(slot(*x), Slot::Region(_))).collect();
-        // Of these only `T::Item<'a>` as such.
-        let item = mods(t) == 0 && matches!(g.tys[(t & BASE) as usize], Tk::Proj(_, a) if !g.hasj(a));
+        // Of these only `T::Item<'a>` as such, and `<T::Item<'a> as Id>::Same: 'b`, see `Regions::lasting_items`.
+        let lives = own.len() == 1 && g.tok(end + 1) & 63 == k::LIFE;
+        let item = mods(t) == 0 && matches!(g.tys[(t & BASE) as usize], Tk::Proj(_, a) if lives || !g.hasj(a));
         let whole = one && own.len() as u32 == self.life_slots(t) && !own.contains(&UNKNOWN) && (item || !g.hasj(t));
         whole.then_some((t, end, own, None))
     }

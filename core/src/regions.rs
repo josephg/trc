@@ -770,14 +770,16 @@ impl Maker<'_, '_> {
     }
     /// The items in `t`, which begins at slot `at`, that `for<'a> T::Of<'a>: 'static` is said of: their lifetimes are
     /// those of no borrow.
-    fn lasting_items(&self, sig: &Sig, t: Ty, at: &mut usize, out: &mut Vec<std::ops::Range<usize>>) {
+    fn lasting_items(&mut self, sig: &Sig, t: Ty, at: &mut usize, out: &mut Vec<std::ops::Range<usize>>) {
         if t == NONE {
             return;
         }
-        let for_all =
-            |x: &(Ty, Vec<u32>, u32)| x.0 == t && x.2 == STATIC && x.1.iter().all(|l| *l > BOUND && *l != UNKNOWN);
-        if sig.lasting.iter().any(for_all) {
-            out.push(*at..*at + self.slots(t) as usize);
+        let n = self.slots(t) as usize;
+        let for_all = |x: &&(Ty, Vec<u32>, u32)| x.2 == STATIC && x.1.iter().all(|l| *l > BOUND && *l != UNKNOWN);
+        // Of `<T::Of<'a> as Id>::Same` it is said of what that is.
+        let same = |x: &(Ty, Vec<u32>, u32)| x.0 == t || x.1.len() == n && self.g.hasj(x.0) && self.fx.nz(x.0) == t;
+        if sig.lasting.iter().filter(for_all).any(same) {
+            out.push(*at..*at + n);
         }
         let o = self.g.opened(t);
         *at += o.n as usize;
