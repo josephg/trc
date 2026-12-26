@@ -8037,6 +8037,8 @@ impl<'g> Fx<'g> {
         let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
         (self.module, self.self_ty, self.half, self.halfo) = (module, NONE, false, false);
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
+        // The lifetimes in them are read by `record_defaults`, where `T` stands for itself.
+        let marks = (std::mem::take(&mut self.marking), std::mem::take(&mut self.slo.rec));
         while l.len() < names.len() && vals[l.len()] != 0 {
             self.p = vals[l.len()];
             let (n, c) = names[l.len()];
@@ -8049,6 +8051,7 @@ impl<'g> Fx<'g> {
             self.psc.push((n, t, c as Ty));
             l.push(t);
         }
+        (self.marking, self.slo.rec) = marks;
         self.dfl = dfl;
         (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
         self.psc = psc;
@@ -15710,6 +15713,11 @@ impl<'g> Fx<'g> {
             }
             k::STR => {
                 self.p += 1;
+                if self.tl_on {
+                    // Else `"abc".len()` in `a + "abc".len()` would be taken for one of `a`.
+                    self.tl.flush();
+                    self.tl.val = NONE;
+                }
                 let (o, n) = self.g.str_obj(t >> 6);
                 E::new(t::STR | REF << 24, F(mk(OBJ, o), self.imm(n as i64)))
             }

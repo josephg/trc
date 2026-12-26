@@ -287,17 +287,18 @@ impl G {
             .filter(|i| self.fns[*i as usize].sig < x.tok)
             .max_by_key(|i| self.fns[*i as usize].sig)
     }
-    /// How many slots the arguments `a` of the trait have, for its associated type `it`, if `Self` is an `impl Trait`
-    /// or an associated type of one.
+    /// How many slots the arguments `a` of the trait have, for its associated type `it` that is not known, if `Self`
+    /// has some: that of an `impl Trait` may hold what this captures, and `<&'a F as IntoIterator>::IntoIter` holds
+    /// `'a`. An impl for a struct says itself what it is.
     pub fn captured_in(&self, it: u32, a: Ty) -> u32 {
         let l = self.trargs(self.atys[it as usize].tr, &a);
-        let hidden = mods(l[0]) == 0
-            && l[0] & BASE < LOCAL
-            && match self.tys[l[0] as usize] {
-                Tk::Proj(it, a) => self.is_hidden(it) || self.captured_in(it, a) != 0,
+        let holds = l[0] & BASE < LOCAL
+            && match (self.deref(l[0]), self.tys[(l[0] & BASE) as usize]) {
+                (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => self.is_hidden(it) || self.captured_in(it, a) != 0,
+                ((REF | MUTREF, to), Tk::Param(_)) => mods(l[0]) != 0 && mods(to) == 0,
                 _ => false,
             };
-        if hidden {
+        if holds {
             l.iter().map(|t| self.life_slots(*t)).sum()
         } else {
             0

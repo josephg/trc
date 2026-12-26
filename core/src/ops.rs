@@ -908,13 +908,14 @@ impl<'g> Fx<'g> {
                 S(mk(LOC, m.slot))
             },
         );
-        let Some(x) = self.coerce_refs(old, f, w) else {
+        // The value read last is that of this arm: what the ones before become stands in the type of the merge.
+        let on = std::mem::take(&mut self.tl_on);
+        let x = self.coerce_refs(old, f, w);
+        self.tl_on = on;
+        let Some(x) = x else {
             self.must(w, f);
             return e;
         };
-        if self.tl_on {
-            self.tl.pend = None;
-        }
         let x = self.rv(x);
         m.slot = keep(self, x).0;
         if !self.dead {
