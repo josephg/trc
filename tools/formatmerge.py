@@ -18,7 +18,7 @@ import sys
 
 import format
 
-MARK = "core/rustfmt.toml"  # came with the formatting
+LIST = ".git-blame-ignore-revs"  # names the commit of the formatting
 
 
 def git(*words, check=True):
@@ -75,13 +75,14 @@ def main():
     os.chdir(git("rev-parse", "--show-toplevel"))
     if git("status", "--porcelain", "--untracked-files=no") or git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
         sys.exit("formatmerge.py: commit first what is changed here")
-    formatted = git("log", "--diff-filter=A", "--format=%H", args.main, "--", MARK).split()
+    listed = git("show", f"{args.main}:{LIST}", check=False)
+    formatted = [x.split()[0] for x in listed.stdout.splitlines() if x.strip() and not x.startswith("#")]
     if not formatted:
         sys.exit(f"formatmerge.py: {args.main} is not formatted yet")
-    if not contains("HEAD", formatted[-1]):
-        before = git("rev-parse", f"{formatted[-1]}^1")
+    if not contains("HEAD", formatted[0]):
+        before = git("rev-parse", f"{formatted[0]}^1")
         merge(before, "main from before the formatting")
-        merge_formatting(before, formatted[-1])
+        merge_formatting(before, formatted[0])
     merge(git("rev-parse", args.main), args.main)
 
 
