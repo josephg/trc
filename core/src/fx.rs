@@ -4703,6 +4703,12 @@ impl<'g> Fx<'g> {
             self.nest -= 1;
         }
     }
+    /// The same, asked by itself.
+    #[cold]
+    pub(super) fn may_implement(&mut self, tr: u32, args: Ty) -> bool {
+        self.fuel = FUEL;
+        self.may(tr, args, 0)
+    }
     /// Can `args: tr` be ruled out? Used on bounds of impls that are only considered.
     fn may(&mut self, tr: u32, args: Ty, depth: u32) -> bool {
         if tr & BIND == 0 {
@@ -9622,8 +9628,10 @@ impl<'g> Fx<'g> {
         if fat && mods(self.sh(e.ty())) != 0 {
             return e;
         }
+        // Is the place behind a pointer that is in the one looked at? Then that does not change itself.
+        let mut behind = false;
         loop {
-            if rk(p) == LOC {
+            if rk(p) == LOC && !behind {
                 let Some(x) = self.kept.iter().find(|x| x.0 == ri(p) as u32) else {
                     break;
                 };
@@ -9636,9 +9644,11 @@ impl<'g> Fx<'g> {
             let i = &self.b.insts[ri(p)];
             match i.op {
                 op::ELEM | op::PADD | op::FIELD => p = i.a,
+                _ if self.d.through.contains(&p) => (p, behind) = (i.a, true),
+                op::ACADDR | op::PICK if behind => return e,
                 op::ACADDR | op::PICK => return if fat { self.fat_copy(e, p) } else { self.new_copy(e) },
                 op::CALL | op::CALLG if self.on() => {
-                    p = self.mutably(ri(p));
+                    p = self.mutably(ri(p), behind);
                     if p == NOREF {
                         return e;
                     }
@@ -9646,7 +9656,7 @@ impl<'g> Fx<'g> {
                 _ => return e,
             }
         }
-        if rk(p) == OBJ && self.g.ob(ri(p)).cst {
+        if !behind && rk(p) == OBJ && self.g.ob(ri(p)).cst {
             if fat {
                 self.fat_copy(e, p)
             } else {
@@ -9807,7 +9817,11 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl_deref(e.ty());
         }
-        let e = if let F(..) = e.v() { e } else { self.rv(e) };
+        let e = match e.v() {
+            F(..) => e,
+            L(p, _) => self.pointer_in(e, p),
+            _ => self.rv(e),
+        };
         match e.v() {
             S(p) => E::new(inner, L(p, 0)),
             F(a, b) => E::new(inner, F(a, b)),
@@ -9817,6 +9831,35 @@ impl<'g> Fx<'g> {
             }
             _ => E::new(inner, L(self.imm(8), 0)),
         }
+    }
+    /// Reads the pointer in the place `e` at `p`, to go on to what it leads to.
+    #[inline]
+    pub(super) fn pointer_in(&mut self, e: E, p: Ref) -> E {
+        if rk(p) == TMP && !self.b.gcalls.is_empty() {
+            self.step_through(e, p)
+        } else {
+            self.rv(e)
+        }
+    }
+    /// The same if there were calls. If the place was found by `Deref` or
+    /// `Index`, a change there calls the other fn of these, too.
+    #[cold]
+    #[inline(never)]
+    fn step_through(&mut self, e: E, mut p: Ref) -> E {
+        let r = self.rv(e);
+        while rk(p) == TMP {
+            let i = &self.b.insts[ri(p)];
+            match i.op {
+                op::ELEM | op::PADD | op::FIELD => p = i.a,
+                op::CALL | op::CALLG => break,
+                _ if self.d.through.contains(&p) => break,
+                _ => return r,
+            }
+        }
+        if let (TMP, S(q) | F(q, _)) = (rk(p), r.v()) {
+            self.d.through.push(q);
+        }
+        r
     }
     /// Strips references (not raw pointers) off a place.
     fn autoderef(&mut self, mut e: E) -> E {
@@ -14521,6 +14564,7 @@ impl<'g> Fx<'g> {
         }
         if self.lnt.as_ref().is_some_and(|l| l.open) {
             self.g.lint.note(
+                self.g,
                 tk,
                 crate::lint::l::unsafe_op_in_unsafe_fn,
                 format!("{what} is unsafe and requires unsafe block"),
