@@ -2255,7 +2255,20 @@ impl<'g> Fx<'g> {
                 x => t = x,
             }
         };
-        let open = |t: Ty| own(end(t));
+        // An impl may say what a projection is, for all parameters (zerocopy names the fields of a struct so).
+        let open = |t: Ty| {
+            let mut t = end(t);
+            while own(t) {
+                let Tk::Proj(it, args) = g.tys[t as usize] else {
+                    return true;
+                };
+                match g.type_by_impl(it, args, l, 0) {
+                    Some(told) if told != t && !g.no_size(told) => t = end(told),
+                    _ => return true,
+                }
+            }
+            false
+        };
         // What a projection stands for is looked at where a value of it is used.
         if value && end(t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) {
             self.no_size(t, tk);
