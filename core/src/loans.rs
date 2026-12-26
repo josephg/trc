@@ -114,6 +114,8 @@ pub struct Look {
     loops: Vec<(u32, u32)>,
     /// The ends of blocks: event, and which places are in them.
     ends: Vec<(u32, u32, u32, bool)>,
+    /// Values without a name and the events where they end, in order.
+    briefs: Vec<(u32, u32)>,
     /// Per tree the last end of a block where a drop uses lifetimes, and the first of these variables: the last one
     /// goes first.
     dropped: Vec<(u32, u32)>,
@@ -598,7 +600,12 @@ impl Maker<'_, '_> {
                 l.1 = ALWAYS;
             }
         }
-        let Look { borrows, accesses, list, tail, loops, ends, .. } = &mut *k;
+        let Look { borrows, accesses, list, tail, loops, ends, briefs, .. } = &mut *k;
+        briefs.clear();
+        for e in ends.iter().filter(|e| e.3) {
+            briefs.extend(self.fx.tl.brief[e.1 as usize..e.2 as usize].iter().map(|n| (*n, e.0)));
+        }
+        briefs.sort_unstable();
         // From here on `tail` is the end that was found last for the variable: borrows before it have the same one.
         for b in borrows.iter() {
             tail[self.root(b.of) as usize] = 0;
@@ -612,18 +619,15 @@ impl Maker<'_, '_> {
                     return true;
                 }
                 *dead = ALWAYS - 1;
-                if let Some(e) = ends[ends.partition_point(|e| e.0 < b.at)..].iter().find(|e| {
-                    if e.3 {
-                        self.fx.tl.brief[e.1 as usize..e.2 as usize].contains(&of)
-                    } else {
-                        e.1 <= of
-                            && of < e.2
-                            && !self.fx.tl.kept.contains(&of)
-                            && self.nodes[of as usize].el != El::Temp
-                            && self.nodes[of as usize].way & PASSING == 0
+                if let Some(e) = briefs.get(briefs.partition_point(|e| *e < (of, b.at))).filter(|e| e.0 == of) {
+                    *dead = e.1;
+                }
+                let x = &self.nodes[of as usize];
+                if x.el != El::Temp && x.way & PASSING == 0 && !self.fx.tl.kept.contains(&of) {
+                    let mut later = ends[ends.partition_point(|e| e.0 < b.at)..].iter();
+                    if let Some(e) = later.find(|e| !e.3 && e.1 <= of && of < e.2) {
+                        *dead = e.0.min(*dead);
                     }
-                }) {
-                    *dead = e.0;
                 }
                 b.dead = *dead;
                 return true;

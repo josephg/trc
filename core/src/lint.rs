@@ -893,7 +893,16 @@ pub static SILENT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new()
 #[cold]
 fn unused_crates(g: &G) {
     let own = g.crates.last().unwrap();
-    let regions = regions(g, true);
+    // All names that stand somewhere, so that a program on a hundred crates is not read a hundred times.
+    let mut there: Vec<u32> = regions(g, true)
+        .iter()
+        .flat_map(|r| r.0..r.1)
+        .map(|q| g.tok(q))
+        .filter(|t| t & 63 == k::IDENT)
+        .map(|t| t >> 6)
+        .collect();
+    there.sort_unstable();
+    there.dedup();
     for (n, _) in &own.externs {
         if n.starts_with('<')
             || matches!(&n[..], "core" | "alloc" | "std" | "test" | "proc_macro")
@@ -901,10 +910,7 @@ fn unused_crates(g: &G) {
         {
             continue;
         }
-        let named = g
-            .syms
-            .find(n)
-            .is_some_and(|s| regions.iter().any(|r| (r.0..r.1).any(|q| g.tok(q) == tok(k::IDENT, s))));
+        let named = g.syms.find(n).is_some_and(|s| there.binary_search(&s).is_ok());
         if !named {
             g.lint.note(
                 own.tok,

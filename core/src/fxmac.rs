@@ -312,7 +312,16 @@ impl<'g> Fx<'g> {
                 self.listed = s;
             }
         }
+        // Between the call and what it made lies the text of all crates.
+        let start = if self.tl.part.start != 0 && self.tl_on && self.tl_extended(q) {
+            s
+        } else {
+            0
+        };
+        let part = std::mem::take(&mut self.tl.part);
+        self.tl.part.start = start;
         let r = f(self);
+        self.tl.part = part;
         // `;` behind an expression is an error only in this crate: `semicolon_in_expressions_from_macros`.
         if self.p != e && !(what == "expression" && self.far_semi(q, e)) {
             self.err(format!("the expansion of a macro has more than one {what}"));
