@@ -1684,7 +1684,7 @@ fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collec
     while let Some(n) = open.pop() {
         for i in (0..g.traits.len()).filter(|i| g.traits[*i].name == n) {
             if g.traits[i].state == 0 {
-                crate::trait_bounds(g, i);
+                crate::decls::trait_bounds(g, i);
             }
             let t = &g.traits[i];
             for b in g

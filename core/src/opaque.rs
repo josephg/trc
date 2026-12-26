@@ -1477,7 +1477,7 @@ impl G {
             .filter(|it| *it >= self.base.atys)
             .collect();
         for it in defined {
-            crate::ask_own(self, it);
+            crate::instances::ask_own(self, it);
         }
         for it in self.base.atys..self.atys.len() as u32 {
             let x = &self.atys[it as usize];

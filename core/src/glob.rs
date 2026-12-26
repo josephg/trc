@@ -714,6 +714,15 @@ pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31;
 pub const RINST: u32 = 1 << 29;
+/// The number of the instance that this code is, or `None` for a fn.
+#[inline(always)]
+pub fn instance_in(code: u32) -> Option<u32> {
+    if code & RINST != 0 {
+        Some(code & (RINST - 1))
+    } else {
+        None
+    }
+}
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
 /// By number, see `intr`.
 pub const INTRINSICS: &[&str] = &[
@@ -1146,7 +1155,7 @@ pub struct Obj {
     pub cst: bool,                    // value of a `const`
     pub var: bool,                    // in a `static`: must be in memory that can be written to
     pub own: u32,                     // the static whose value this is, or NONE
-    pub val: bool,                    // the value of a constant, or what one points to: see `link::twins`
+    pub val: bool,                    // the value of a constant, or what one points to: see `link::equal_constants`
 }
 impl Obj {
     /// The `n` (up to 8) bytes at `o` as a number, if they are one and stay the same.
@@ -1482,7 +1491,8 @@ pub struct G {
     pub unwinds: bool,
     /// `Opts::aborts`.
     pub aborts: bool,
-    pub uws: [AtomicU32; 4],
+    /// By `unwind::part`: these instances, or `NONE`.
+    pub unwind_fns: [AtomicU32; 4],
     /// The program has a table with the names of its fns, see `symbols.rs`.
     pub symbols: bool,
     /// And one with its lines, see `lines.rs`.
@@ -3602,10 +3612,10 @@ impl G {
         // That of another crate is found when it is needed; `reveal` runs only after all bodies of this one were
         // checked.
         if f < self.base.fns {
-            crate::ask_body(self, f);
+            crate::instances::ask_body(self, f);
         }
         if x.hid == 0 {
-            crate::ask_own(self, it);
+            crate::instances::ask_own(self, it);
         }
         if self.atys[it as usize].hid == 0 {
             fail(x.tok, "cannot resolve opaque type");
@@ -6027,7 +6037,7 @@ impl G {
                 if self.opaque(it)
                     && (it < self.base.atys || {
                         if self.aliased.load(Relaxed) || crate::ceval::busy() {
-                            crate::ask_own(self, it);
+                            crate::instances::ask_own(self, it);
                         }
                         self.atys[it as usize].hid != 0
                     }) =>
@@ -7515,13 +7525,13 @@ impl G {
         let x = &self.fns[f as usize];
         // A new one has to go into `of_linker` too.
         if x.intr == intr::LOCATE {
-            return crate::cg::RPANIC | 1;
+            return crate::cg::RPANIC | crate::cg::ROUTINE_LOCATE;
         }
         if x.intr == intr::TRY && self.unwinds {
             if self.unwind {
                 self.ask_unwind();
             }
-            return crate::cg::RPANIC | 2;
+            return crate::cg::RPANIC | crate::cg::ROUTINE_TRY;
         }
         let f = if x.body == 0 && x.import & attr::OWN != 0 {
             if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 {
@@ -7540,13 +7550,13 @@ impl G {
     /// There is something to do on the way of a panic.
     #[cold]
     pub fn ask_unwind(&self) {
-        if self.uws[2].load(Relaxed) != NONE {
+        if self.unwind_fns[crate::unwind::part::PERSONALITY].load(Relaxed) != NONE {
             return;
         }
-        for i in 0..self.uws.len() {
+        for i in 0..self.unwind_fns.len() {
             let f = self.lang[La::UNWSTART as usize + i];
             if f != 0 {
-                self.uws[i].store(self.instance(f, t::UNIT, 0), Relaxed);
+                self.unwind_fns[i].store(self.instance(f, t::UNIT, 0), Relaxed);
             }
         }
     }

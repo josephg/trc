@@ -1296,7 +1296,7 @@ pub fn early_sig(g: &G, f: usize) {
     BUSY.with(|b| b.borrow_mut().push(f));
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    crate::image::within(g, g.fns[f].module, || crate::sig_batch(g, &mut fx, f..f + 1, false));
+    crate::image::within(g, g.fns[f].module, || crate::decls::sig_batch(g, &mut fx, f..f + 1, false));
     BUSY.with(|b| b.borrow_mut().pop());
     done(fx);
 }
@@ -2430,7 +2430,7 @@ impl Vm<'_> {
                 // same.
                 let mut i = if fx.opqs { fun.opaques } else { 0 };
                 while i != 0 {
-                    crate::ask_own(g, i - 1);
+                    crate::instances::ask_own(g, i - 1);
                     i = g.atys[i as usize - 1].name;
                 }
                 let k = fx.b.keep(g) as usize;
@@ -2444,7 +2444,7 @@ impl Vm<'_> {
         let mut k = body(false);
         if fun.np != 0
             && (g.tuple_of(args).iter().any(|t| g.no_size(*t))
-                || crate::is_open(g, unsafe { &*(k as *const Kept) }, args))
+                || crate::instances::is_open(g, unsafe { &*(k as *const Kept) }, args))
         {
             k = body(true);
         }

@@ -149,7 +149,7 @@ struct Head {
     // `G::report`
     report: u64,
     // `G::uws`
-    uws: [u64; 4],
+    unwind_fns: [u64; 4],
     patches: (u64, u64),
     // number in the row
     nth: u64,
@@ -1111,7 +1111,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         pre: [(0, 0); 27],
         iparts: [0; 16],
         report: g.report.load(Relaxed) as u64,
-        uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64),
+        unwind_fns: std::array::from_fn(|i| g.unwind_fns[i].load(Relaxed) as u64),
         patches: (0, 0),
         nth,
         whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) },
@@ -1829,7 +1829,7 @@ impl Image {
             (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
             g.report.store(m.head.report as u32, Relaxed);
             g.kmap.stand_on(std::iter::once([list::<u64>(p[19]).as_ptr()]));
-            for (x, i) in g.uws.iter().zip(m.head.uws) {
+            for (x, i) in g.unwind_fns.iter().zip(m.head.unwind_fns) {
                 x.store(i as u32, Relaxed);
             }
         }

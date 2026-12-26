@@ -51,7 +51,7 @@ pub struct Opts {
     /// named.
     pub externs: Vec<(String, String)>,
     pub base: Option<String>,
-    /// Other libraries to link (`-l`), as in `link::natives`.
+    /// Other libraries to link (`-l`), as in `link::native_libs`.
     pub libs: Vec<(String, u64)>,
     /// Shall the bytes of a library depend only on what it is made from (`--reproducible`)? Those of a program always
     /// do.

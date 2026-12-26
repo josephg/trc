@@ -3,7 +3,7 @@
 //!  This is known before bodies are read, from the names in them: a fn may be called if its name stands in the body of
 //! one that may be called, or outside of all bodies. Two fns with one name are called together, and those of impls of
 //! traits always. A name that nobody sees here, as what a macro of another crate puts there, does no harm: if
-//! `link::order` then comes to such a fn, its code is made at that point, see `Walk::unmade`. That is only slower,
+//! `link::order` then comes to such a fn, its code is made at that point, see `Walk::made_late`. That is only slower,
 //! `--time` shows how often.
 use crate::{
     glob::*,
@@ -11,9 +11,6 @@ use crate::{
     lint::{angles, close, regions},
 };
 use std::collections::HashSet;
-
-/// In `fnpos`, behind `link::LATE`: there is no code yet.
-pub const UNMADE: u32 = u32::MAX;
 
 struct Names<'g> {
     g: &'g G,
