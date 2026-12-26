@@ -10474,6 +10474,9 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.cut(m.trail as u32);
         }
+        // What this text asks for it will ask for again, of new variables: nothing would tell the old ones any more.
+        let again = m.p..self.p;
+        self.pending.retain(|o| !again.contains(&o.tk));
         self.p = m.p;
     }
     /// Do the tokens from `p0` to the cursor name a variable or a field, and not a fn?
