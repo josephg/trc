@@ -537,17 +537,19 @@ impl G {
     }
     /// Does associated type `it`, of any type, occur in `t`?
     pub fn names_type(&self, t: Ty, it: u32) -> bool {
+        self.names_proj(t, &|x| matches!(self.tys[x as usize], Tk::Proj(i, _) if i == it))
+    }
+    /// Does an associated type for which `f` holds occur in `t`?
+    pub fn names_proj(&self, t: Ty, f: &dyn Fn(Ty) -> bool) -> bool {
         self.hasj(t)
             && match self.tys[(t & BASE) as usize] {
-                Tk::Proj(i, e) => i == it || self.names_type(e, it),
-                Tk::Array(e, n) => self.names_type(e, it) || n >= LEN && self.names_type(n & !LEN, it),
-                Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.names_type(e, it),
-                Tk::FnDef(_, e) | Tk::Closure(_, e) => self.names_type(e, it),
-                Tk::Tuple(a, l) | Tk::App(_, a, l) => self
-                    .tylist
-                    .slice(a as usize, l as usize)
-                    .iter()
-                    .any(|e| self.names_type(*e, it)),
+                Tk::Proj(_, e) => f(t & BASE) || self.names_proj(e, f),
+                Tk::Array(e, n) => self.names_proj(e, f) || n >= LEN && self.names_proj(n & !LEN, f),
+                Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.names_proj(e, f),
+                Tk::FnDef(_, e) | Tk::Closure(_, e) => self.names_proj(e, f),
+                Tk::Tuple(a, l) | Tk::App(_, a, l) => {
+                    self.tylist.slice(a as usize, l as usize).iter().any(|e| self.names_proj(*e, f))
+                }
                 _ => true,
             }
     }
