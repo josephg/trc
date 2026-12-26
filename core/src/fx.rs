@@ -1912,7 +1912,7 @@ impl<'g> Fx<'g> {
     }
     /// Follows variable links at the head of the type.
     #[inline]
-    fn sh(&self, mut t: Ty) -> Ty {
+    pub(crate) fn sh(&self, mut t: Ty) -> Ty {
         while t & LOCAL != 0 && t != NONE {
             match self.lt[(t & (LOCAL - 1)) as usize] {
                 Lt::Link(u) => t = if mods(t) == 0 { u } else { self.remod(u, mods(t)) },
@@ -12247,7 +12247,7 @@ impl<'g> Fx<'g> {
                 }
                 let (ext, under) = (std::mem::take(&mut self.d.ext), std::mem::take(&mut self.d.under));
                 if ext || under {
-                    let more = self.more();
+                    let more = !(ext && self.wrapped_path()) && self.more();
                     let t = self.t() & 63;
                     (self.d.ext, self.d.under) = (
                         ext && !more
@@ -12430,8 +12430,30 @@ impl<'g> Fx<'g> {
         } else {
             return self.reshaped(NONE);
         };
+        self.follows(q)
+    }
+    fn follows(&self, q: u32) -> bool {
         let u = self.g.tok(q);
         u == k::DOT || u == odd::QUEST || matches!(u & 63, k::LB | k::LP)
+    }
+    /// Is all that comes a call of a path in parentheses, `(Some)(&x)`? That extends what it borrows as `Some(&x)`
+    /// does. The path is then next, and `Drops::wraps` behind the parentheses.
+    fn wrapped_path(&mut self) -> bool {
+        let g = self.g;
+        if self.t() & 63 != k::LP {
+            return false;
+        }
+        let end = self.p + (self.t() >> 6);
+        let call = end + 1;
+        if g.tok(call) & 63 != k::LP
+            || self.follows(call + (g.tok(call) >> 6) + 1)
+            || !trail::names_tuple(g, self.p + 1, end)
+        {
+            return false;
+        }
+        self.p += 1;
+        self.d.wraps = call;
+        true
     }
     /// Is all that follows at `q` fields and indices, up to an operator?
     #[cold]
@@ -14603,6 +14625,7 @@ impl<'g> Fx<'g> {
         }
         if self.lnt.as_ref().is_some_and(|l| l.open) {
             self.g.lint.note(
+                self.g,
                 tk,
                 crate::lint::l::unsafe_op_in_unsafe_fn,
                 format!("{what} is unsafe and requires unsafe block"),
@@ -17049,7 +17072,11 @@ impl<'g> Fx<'g> {
         if ext {
             (self.d.ext, self.d.rel) = (false, false);
         }
-        let mut def = match self.path() {
+        let path = self.path();
+        if ext && self.d.wraps != 0 {
+            self.p = std::mem::take(&mut self.d.wraps);
+        }
+        let mut def = match path {
             P::Var(i) => {
                 if self.fast == 0 {
                     return self.slow_var(i);

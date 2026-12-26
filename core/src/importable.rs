@@ -353,7 +353,8 @@ fn all_places(g: &G) -> &[Vec<Place>] {
     })
 }
 
-/// A name in a module that stands for a module or an enum: what it is, the name, and where it is visible.
+/// A name in a module that stands for a module or an enum: what it is, the name, and where it is visible. Not what the
+/// root calls other crates, with the mark `EXT`: these begin paths of their own.
 type Child = (Def, u32, u32);
 
 fn children(g: &G) -> HashMap<u32, Vec<Child>> {

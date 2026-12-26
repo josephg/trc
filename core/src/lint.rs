@@ -733,7 +733,7 @@ impl crate::fx::Fx<'_> {
         {
             return;
         }
-        g.lint.note(pat, l::unit_bindings, "binding has unit type `()`".into());
+        g.lint.note(g, pat, l::unit_bindings, "binding has unit type `()`".into());
     }
     /// The constant whose name is at `q` stands for a pattern, where a name of small letters looks like a variable.
     #[cold]
@@ -742,6 +742,7 @@ impl crate::fx::Fx<'_> {
         let Some(n) = g.name_at(q) else { return };
         if g.tok(q - 1) != k::PATH && g.tok(q + 1) != k::PATH && n.chars().any(char::is_lowercase) {
             g.lint.note(
+                g,
                 q,
                 l::non_upper_case_globals,
                 format!("constant in pattern `{n}` should have an upper case name"),
@@ -764,17 +765,22 @@ impl crate::fx::Fx<'_> {
 }
 impl Lints {
     /// Notes that lint `l` found something at `q`.
-    pub fn note(&self, q: u32, l: u8, m: String) {
+    pub fn note(&self, g: &G, q: u32, l: u8, m: String) {
         if q >= X0 {
+            // In a body of a library that is made for this program: nobody is told of it, and only the expansions in
+            // bodies of the program stay, so that later there would be something else at this place.
+            if !g.mine(g.srcpos(q)) {
+                return;
+            }
             self.hold.store(true, Relaxed);
         }
         self.found.lock().unwrap().push((q, l, m));
     }
     /// The same, with a label for the place.
     #[cold]
-    pub fn note_labelled(&self, q: u32, l: u8, m: String, label: String) {
+    pub fn note_labelled(&self, g: &G, q: u32, l: u8, m: String, label: String) {
         self.labels.lock().unwrap().push((q, l, label));
-        self.note(q, l, m);
+        self.note(g, q, l, m);
     }
     /// Are the expansions in bodies looked at once all are read?
     #[inline]
@@ -934,6 +940,7 @@ fn unused_crates(g: &G) {
     for (n, s) in asked {
         if s.is_none_or(|s| missing.contains(&s)) {
             g.lint.note(
+                g,
                 own.tok,
                 l::unused_crate_dependencies,
                 format!("extern crate `{n}` is unused in crate `{}`", own.name),
@@ -1652,7 +1659,7 @@ impl crate::fx::Fx<'_> {
                 let text = crate::ir::unfolded(o, x, y, kd, &self.tn(ty));
                 self.with_type_of_shift(text, q)
             };
-            self.g.lint.note_labelled(q, l, m.into(), label);
+            self.g.lint.note_labelled(self.g, q, l, m.into(), label);
         }
     }
 }
@@ -1672,7 +1679,9 @@ impl crate::fx::Fx<'_> {
         if self.conc(ty) && !self.g.hasj(ty) && !self.g.no_size(ty) && self.g.layout(ty).size == 0 {
             return;
         }
-        self.g.lint.note(q, l::deref_nullptr, "dereferencing a null pointer".into());
+        self.g
+            .lint
+            .note(self.g, q, l::deref_nullptr, "dereferencing a null pointer".into());
     }
     /// The same in a constant: an address is no number there. Of a constant that stands alone its value says so.
     #[cold]
@@ -1681,6 +1690,7 @@ impl crate::fx::Fx<'_> {
             return;
         }
         self.g.lint.note(
+            self.g,
             q,
             l::ptr_to_integer_transmute_in_consts,
             "pointers cannot be transmuted to integers during const eval".into(),
@@ -1699,7 +1709,7 @@ impl crate::fx::Fx<'_> {
         }
         let m = "transmuting &T to &mut T is undefined behavior, even if the reference is unused, consider instead \
             using an UnsafeCell";
-        self.g.lint.note(q, l::mutable_transmutes, m.into());
+        self.g.lint.note(self.g, q, l::mutable_transmutes, m.into());
     }
 }
 /// The names of the traits in `impl A + ?Sized + 'a` at `q`, but not `Sized`, which is always one.
@@ -1798,6 +1808,7 @@ impl crate::fx::Fx<'_> {
             l::refining_impl_trait_internal
         };
         g.lint.note(
+            g,
             result(f).unwrap_or(f.sig),
             lint,
             "impl trait in impl method signature does not match trait method signature".into(),

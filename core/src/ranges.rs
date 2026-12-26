@@ -155,7 +155,7 @@ impl Fx<'_> {
         } else {
             pat - 1
         };
-        g.lint.note(at, l::irrefutable_let_patterns, what.into());
+        g.lint.note(g, at, l::irrefutable_let_patterns, what.into());
     }
     fn compare_ranges(&self, m: &Arms) {
         let ranged = |x: &Pn| x.k == pn::NUM && (x.x != 0 || x.a != x.b);
@@ -278,9 +278,12 @@ impl Fx<'_> {
         {
             return;
         }
-        self.g
-            .lint
-            .note(x.at, l::overlapping_range_endpoints, "multiple patterns overlap on their endpoints".into());
+        self.g.lint.note(
+            self.g,
+            x.at,
+            l::overlapping_range_endpoints,
+            "multiple patterns overlap on their endpoints".into(),
+        );
     }
     /// Does the range `x` of row `i`, `a..b`, leave out `b`, and only that?
     fn leaves_one(&self, rows: &[Way], i: usize, x: &Part) {
@@ -308,6 +311,6 @@ impl Fx<'_> {
         } else {
             return;
         };
-        self.g.lint.note(x.at, l::non_contiguous_range_endpoints, what);
+        self.g.lint.note(self.g, x.at, l::non_contiguous_range_endpoints, what);
     }
 }

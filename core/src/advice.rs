@@ -216,6 +216,7 @@ impl Fx<'_> {
             start = at + 1;
         }
         g.lint.note(
+            g,
             start,
             l::rust_2024_prelude_collisions,
             format!("trait method `{name}` will become ambiguous in Rust 2024"),
@@ -246,6 +247,7 @@ impl Fx<'_> {
             .of_trait()
             .map_or(String::new(), |t| format!("{}::", g.name(g.traits[t as usize].name)));
         g.lint.note(
+            g,
             end,
             l::deprecated_safe_2024,
             format!(
