@@ -13,6 +13,7 @@ that limits what runs on the Mac at once), "freebsd" (the machine for those test
 """
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -118,8 +119,22 @@ def compile_time(landed, before):
     git("checkout", "--", "docs/CREEP.md", cwd=landed.tree)
     if not passed:
         return passed, lines
+    crates_passed, crates = crates_of_others(landed)
+    lines += crates
     grew = [f"!!! {x}: find out why before the next landing" for x in lines if x.startswith("GREW")]
-    return not grew, [x for x in lines if not x.startswith("GREW")] + grew
+    return crates_passed and not grew, [x for x in lines if not x.startswith("GREW")] + grew
+
+
+def crates_of_others(landed):
+    """Repeats the kept calls for 272 crates with the compiler that tools/creep.py has built: about a minute. Only leaf has them."""
+    command = f"""
+        compiler=$(ls ~/src/derust/target/builds/{landed.commit[:8]}*-pgo-*/derust-pgo | tail -1)
+        cd "${{compiler%-pgo-*}}" || exit 1
+        export APPS=$HOME/src/derust/target/apps DERUST_CACHE=$HOME/src/derust/target/std
+        ~/src/derust/busy timeout 900 bash -c 'python3 tools/slowcrates.py watch '$compiler'; a=$?; python3 tools/slowcrates.py watch '$compiler' -O && exit $a'
+    """
+    passed, lines = logged(landed, "crates", ["ssh", "leaf", f"bash -c {shlex.quote(command)}"], landed.tree)
+    return passed, [x for x in lines if x.startswith(("GREW", "FAILED")) or "crates," in x] or lines
 
 
 def commit_pending_rows(target):
