@@ -3057,17 +3057,6 @@ impl<'g> X<'g> {
     pub fn again(&mut self) {
         self.pos = self.base;
     }
-    /// Where the next expansion will be.
-    pub fn next_place(&self) -> (u32, u32) {
-        (self.end, self.pos)
-    }
-    /// Nothing needs the expansions that were made since `next_place` was `at`. In another piece they stay.
-    pub fn forget_since(&mut self, at: (u32, u32)) {
-        if self.end == at.0 {
-            crate::pm::forget_editions(at.1, self.pos);
-            self.pos = at.1;
-        }
-    }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) {
