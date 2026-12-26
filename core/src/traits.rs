@@ -986,13 +986,13 @@ impl G {
             _ => false,
         }
     }
-    /// What a call of trait fn `f` with concrete arguments (a tuple type) calls: a plain fn, or Err(instance).
-    pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
+    /// What a call of trait fn `f` with concrete arguments (a tuple type) calls.
+    pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> CodeRef {
         let (m, l) = self.resolved(f, args);
         if l == NONE {
-            Ok(m)
+            self.plain_fn(m)
         } else {
-            Err(self.instance(m, l, depth))
+            self.instance_code(m, l, depth)
         }
     }
     /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.

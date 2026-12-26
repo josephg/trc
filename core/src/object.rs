@@ -774,7 +774,7 @@ impl G {
         let once = tr == FNONCE;
         if self.callable(t).is_none() {
             let args = self.intern_tuple(&[t, self.pair(args).1, FKIND[(tr - FNONCE) as usize]]);
-            return CodeRef::of_instance(self.instance(if once { FONCE } else { FSHIM }, args, depth));
+            return self.instance_code(if once { FONCE } else { FSHIM }, args, depth);
         }
         let direct = mods(t) == 0
             && matches!(self.tys[t as usize], Tk::Closure(c, _)
@@ -783,7 +783,7 @@ impl G {
         if direct {
             return self.code_of(t, depth);
         }
-        CodeRef::of_instance(self.instance(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth))
+        self.instance_code(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth)
     }
     /// The last field of struct `t`, and its type.
     pub fn last_field(&self, t: Ty) -> (u32, Ty) {
@@ -915,10 +915,7 @@ impl G {
                     if self.no_slot(f, tr, l) {
                         continue;
                     }
-                    self.fn_obj(match self.resolve(f, l, depth + 1) {
-                        Ok(f) => self.plain_fn(f),
-                        Err(i) => CodeRef::of_instance(i),
-                    })
+                    self.fn_obj(self.resolve(f, l, depth + 1))
                 }
                 Slot::Up(b) => self.vtable_for(t, Some(b), depth + 1),
                 Slot::Call(tr, args) => self.fn_obj(self.shared(t, tr, args, depth + 1)),

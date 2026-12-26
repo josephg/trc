@@ -108,6 +108,11 @@ impl G {
             i
         }
     }
+    /// The same, as what a call of it refers to.
+    #[inline]
+    pub fn instance_code(&self, f: u32, args: Ty, depth: u32) -> CodeRef {
+        CodeRef::of_instance(self.instance(f, args, depth))
+    }
     /// Its number, if there is one.
     pub fn peek(&self, f: u32, args: Ty) -> Option<u32> {
         self.instmap
@@ -218,12 +223,9 @@ impl G {
     pub fn code_of(&self, t: Ty, depth: u32) -> CodeRef {
         match self.tys[t as usize] {
             Tk::FnDef(f, _) if self.fns[f as usize].np == 0 => self.plain_fn(f),
-            Tk::FnDef(f, a) if self.fns[f as usize].of_trait().is_some() => match self.resolve(f, a, depth) {
-                Ok(f) => self.plain_fn(f),
-                Err(i) => CodeRef::of_instance(i),
-            },
-            Tk::FnDef(f, a) => CodeRef::of_instance(self.instance(f, a, depth)),
-            Tk::Closure(c, a) => CodeRef::of_instance(self.instance(CLOF | c, a, depth)),
+            Tk::FnDef(f, a) if self.fns[f as usize].of_trait().is_some() => self.resolve(f, a, depth),
+            Tk::FnDef(f, a) => self.instance_code(f, a, depth),
+            Tk::Closure(c, a) => self.instance_code(CLOF | c, a, depth),
             _ => unreachable!(),
         }
     }
@@ -431,7 +433,7 @@ impl G {
         if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 {
             CodeRef::of_fn(f)
         } else {
-            CodeRef::of_instance(self.instance(f, t::UNIT, 0))
+            self.instance_code(f, t::UNIT, 0)
         }
     }
     /// There is something to do on the way of a panic.

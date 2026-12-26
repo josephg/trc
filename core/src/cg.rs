@@ -207,7 +207,7 @@ pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u3
             target: if t == NONE {
                 RPANIC
             } else {
-                CodeRef::of_instance(g.instance(FRT + t, g.intern_tuple(&[t::UNIT]), depth)).bits()
+                g.instance_code(FRT + t, g.intern_tuple(&[t::UNIT]), depth).bits()
             },
         });
     }
@@ -2423,7 +2423,7 @@ where
             return e.2;
         }
         let r = if f & CLOF != 0 {
-            CodeRef::of_instance(g.instance(f, t, self.depth + 1))
+            g.instance_code(f, t, self.depth + 1)
         } else if g.fns[f as usize].np == 0 {
             g.called(f)
         } else if g.fns[f as usize].vari && g.own_args(f, t) != t {
@@ -2432,13 +2432,10 @@ where
             if g.fn_virt(f, t) {
                 CodeRef::slot(g.slot_of(f, t))
             } else {
-                match g.resolve(f, t, self.depth + 1) {
-                    Ok(f) => g.plain_fn(f),
-                    Err(i) => CodeRef::of_instance(i),
-                }
+                g.resolve(f, t, self.depth + 1)
             }
         } else {
-            CodeRef::of_instance(g.instance(f, t, self.depth + 1))
+            g.instance_code(f, t, self.depth + 1)
         };
         self.icache[c] = (f, t, r);
         r

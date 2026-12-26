@@ -248,7 +248,7 @@ impl G {
         let Some(s) = self.select(DROP, t, 0) else {
             fail(a.tok, "`Drop` is not implemented for all types of this kind")
         };
-        CodeRef::of_instance(self.instance(f, s.iargs, depth))
+        self.instance_code(f, s.iargs, depth)
     }
     /// Where in a box of type `t` the pointer is.
     pub fn box_ptr(&self, t: Ty) -> i32 {
@@ -281,7 +281,7 @@ impl G {
     pub fn box_drop(&self, t: Ty, depth: u32) -> CodeRef {
         let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
         let f = di(self.iitems[self.timpls[s.im as usize - 1].items as usize]) as u32;
-        CodeRef::of_instance(self.instance(f, s.iargs, depth))
+        self.instance_code(f, s.iargs, depth)
     }
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop`
     /// that is concerned if there is only one, else the drop glue of the type.
@@ -300,7 +300,7 @@ impl G {
                 break self.box_drop(u, depth);
             }
             if self.coro(u).is_some() {
-                break CodeRef::of_instance(self.instance(FCORO, self.intern_tuple(&[u]), depth));
+                break self.instance_code(FCORO, self.intern_tuple(&[u]), depth);
             }
             if let Tk::Array(e, n) = self.tys[u as usize] {
                 if n == 1 {
@@ -324,7 +324,7 @@ impl G {
             u = l[0].2;
         };
         let r = if r == CodeRef::NONE {
-            CodeRef::of_instance(self.instance(FDROP, u, depth))
+            self.instance_code(FDROP, u, depth)
         } else {
             r
         };
@@ -337,7 +337,7 @@ impl G {
         if self.layout(t).lg <= al {
             self.drop_target(t, depth)
         } else {
-            (CodeRef::of_instance(self.instance(FMOVED, t, depth)), 0)
+            (self.instance_code(FMOVED, t, depth), 0)
         }
     }
 }
