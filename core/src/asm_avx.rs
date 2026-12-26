@@ -17,6 +17,9 @@ enum Form {
     Extract,
     /// As `Two`, or with this opcode the other way around, to memory.
     Move(u32),
+    /// A register, memory; the other way around.
+    Load,
+    Store,
     /// As `Move`, but between two registers there is a third one, whose upper elements stay.
     MoveOne(u32),
     /// A register, the mask in a register, memory; or with this opcode memory, mask, register.
@@ -68,6 +71,10 @@ const TABLE: &[Row] = &[
     ("vmovapd", 0x66, 0x28, true, Move(0x29), Full, Both),
     ("vmovups", 0, 0x10, false, Move(0x11), Full, Both),
     ("vmovupd", 0x66, 0x10, true, Move(0x11), Full, Both),
+    ("vmovntps", 0, 0x2b, false, Store, Full, Both),
+    ("vmovntpd", 0x66, 0x2b, true, Store, Full, Both),
+    ("vmovntdq", 0x66, 0xe7, false, Store, Full, Both),
+    ("vmovntdqa", 0x66, 0x382a, false, Load, Full, Both),
     ("vmovdqa", 0x66, 0x6f, false, Move(0x7f), Full, Vex),
     ("vmovdqu", 0xf3, 0x6f, false, Move(0x7f), Full, Vex),
     ("vmovdqa32", 0x66, 0x6f, false, Move(0x7f), Full, Evex),
@@ -292,6 +299,8 @@ fn encode(i: &Instruction, operands: &[O], marks: &Marks, to: &To) -> Result<Opt
     // Register, register between, register or memory, constant; is it the opcode that stores?
     let (reg, between, other, constant, stores) = match (i.form, operands) {
         (Two | Move(_), [reg @ X(..), other]) => (reg, None, other, None, None),
+        (Load, [reg, other @ A(_)]) if marks.mask == 0 => (reg, None, other, None, None),
+        (Store, [other @ A(_), reg]) if marks.mask == 0 => (reg, None, other, None, None),
         (Move(op), [other @ A(_), reg]) => (reg, None, other, None, Some(op)),
         (MoveOne(_), [reg, other @ A(_)]) => (reg, None, other, None, None),
         (MoveOne(op), [other @ A(_), reg]) => (reg, None, other, None, Some(op)),
@@ -343,7 +352,7 @@ fn encode(i: &Instruction, operands: &[O], marks: &Marks, to: &To) -> Result<Opt
     let copies_fit = marks.copies == 0
         || i.source == Full
             && matches!(other, A(_))
-            && !matches!(i.form, Move(_))
+            && !matches!(i.form, Move(_) | Load | Store)
             && marks.copies == 1 << (*length - element);
     if !fits || !other_fits || !copies_fit || marks.zero && matches!(operands[0], A(_)) {
         return Ok(None);
