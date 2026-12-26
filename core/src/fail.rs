@@ -62,10 +62,35 @@ pub struct Remark {
     /// `note`, `help` or `warning`
     pub level: &'static str,
     pub text: String,
-    /// The first is where it is.
+    /// The first is where it is, or each of them if `all_primary`.
     pub places: Vec<Labelled>,
+    pub all_primary: bool,
+    /// Of a help: ways to change the text, of which one is enough.
+    pub ways: Vec<Vec<Edit>>,
+    pub applicability: Applicability,
     /// Is this said only once, however many errors it belongs to?
     pub once: bool,
+}
+/// May a tool make the change that a help proposes without asking? The words are those of rustc.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Applicability {
+    /// It is what was meant.
+    MachineApplicable,
+    MaybeIncorrect,
+    /// Something in it is to be filled in.
+    HasPlaceholders,
+    #[default]
+    Unspecified,
+}
+impl Applicability {
+    pub fn name(self) -> &'static str {
+        match self {
+            Applicability::MachineApplicable => "MachineApplicable",
+            Applicability::MaybeIncorrect => "MaybeIncorrect",
+            Applicability::HasPlaceholders => "HasPlaceholders",
+            Applicability::Unspecified => "Unspecified",
+        }
+    }
 }
 /// What begins with token `tok`, and what is said there.
 #[derive(Clone)]
@@ -73,6 +98,23 @@ pub struct Labelled {
     pub tok: u32,
     pub extent: crate::marks::Extent,
     pub label: String,
+}
+/// New text in the place of the tokens from `from` on up to `to`, which is not one of them. If there are none it goes
+/// before `from`, or behind the token before that.
+#[derive(Clone)]
+pub struct Edit {
+    pub from: u32,
+    pub to: u32,
+    pub is_behind: bool,
+    pub with: String,
+}
+impl Edit {
+    pub fn before(tok: u32, with: impl Into<String>) -> Edit {
+        Edit { from: tok, to: tok, is_behind: false, with: with.into() }
+    }
+    pub fn behind(tok: u32, with: impl Into<String>) -> Edit {
+        Edit { from: tok + 1, to: tok + 1, is_behind: true, with: with.into() }
+    }
 }
 impl CompileError {
     pub fn new(tok: u32, msg: impl Into<String>) -> CompileError {

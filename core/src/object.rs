@@ -934,6 +934,16 @@ impl G {
         });
         *self.vtabs.lock().unwrap().entry(key).or_insert(o)
     }
+    /// The names in `Fn(A, B) -> C`: `args` has a tuple with the parameters, and `result` the type behind the arrow.
+    fn parameters_and_result(&self, args: &[Ty], result: &[Ty]) -> Option<(Vec<String>, String)> {
+        let [of] = *args else { return None };
+        if of != t::UNIT && (mods(of) != 0 || !matches!(self.tys[of as usize], Tk::Tuple(..))) {
+            return None;
+        }
+        let of = self.tuple_of(of).iter().map(|t| self.tyname(*t)).collect();
+        let result = result.first().filter(|t| **t != t::UNIT);
+        Some((of, result.map_or(String::new(), |t| format!(" -> {}", self.tyname(*t)))))
+    }
     /// The name of `dyn` type `t`.
     pub fn dyn_name(&self, t: Ty) -> String {
         let Tk::Dyn(d, l, _) = self.tys[t as usize] else {
@@ -952,7 +962,10 @@ impl G {
                     .map(|(i, t)| format!("{} = {}", self.name(self.atys[*i as usize].name), self.tyname(*t))),
             );
             let n = self.name(self.traits[tr as usize].name);
-            p.push(if x.is_empty() {
+            let is_fn = matches!(tr, FN | FNMUT | FNONCE);
+            p.push(if let Some((of, result)) = is_fn.then(|| self.parameters_and_result(a, v)).flatten() {
+                format!("{n}({}){result}", of.join(", "))
+            } else if x.is_empty() {
                 n.into()
             } else {
                 format!("{n}<{}>", x.join(", "))

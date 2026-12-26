@@ -4135,7 +4135,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let me = self.sh(self.trself(tr, a));
         let what = match self.tn(me).as_str() {
-            "{closure}" => "closure",
+            name if name.starts_with("{closure") => "closure",
             name if name.starts_with("fn") => "function",
             _ => return,
         };
@@ -15870,7 +15870,7 @@ impl<'g> Fx<'g> {
                     _ => return self.tyrel(t, false),
                 }
             } else if dk(cur) != d::TYPE {
-                fail(start, "generic arguments on something that is not a type");
+                self.no_type_for_arguments(start, cur);
             } else {
                 self.pty = self.apply(start, di(cur) as u32, &l);
             }
@@ -15964,7 +15964,7 @@ impl<'g> Fx<'g> {
                         continue;
                     }
                     if dk(cur) != d::TYPE {
-                        fail(start, "generic arguments on something that is not a type");
+                        self.no_type_for_arguments(start, cur);
                     }
                     self.pty = self.apply(start, di(cur) as u32, &l);
                     continue;

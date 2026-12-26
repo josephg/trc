@@ -2089,9 +2089,32 @@ impl G {
     pub fn skip_path(&self, q: u32) -> u32 {
         skim(self).path(q, false)
     }
-    /// The end of the operand at `q`, with what is behind it, as `.a(b)?`.
-    pub fn skip_operand(&self, q: u32) -> u32 {
+    /// The end of `a::b` at `q`, or of another expression without what is behind it.
+    pub fn skip_callee(&self, q: u32) -> u32 {
         skim(self).operand(q, false)
+    }
+    /// The end of the operand at `q`, with what is before it, as `&mut`, and behind it, as `.a(b)?`.
+    #[cold]
+    pub fn skip_operand(&self, mut q: u32) -> u32 {
+        while matches!(self.tok(q), k::MINUS | k::BANG | k::STAR | k::AND | k::ANDAND) {
+            q += 1 + (self.tok(q + 1) == kw(s::MUT)) as u32;
+        }
+        let mut skim = skim(self);
+        q = skim.operand(q, false);
+        loop {
+            match self.tok(q) {
+                k::DOT => {
+                    // The two numbers of `a.0.1` are one or three tokens.
+                    q += 2;
+                    if self.tok(q) == k::PATH {
+                        q = skim.args(q + 1);
+                    }
+                }
+                odd::QUEST => q += 1,
+                t if matches!(t & 63, k::LP | k::LB) => q = self.behind_tree(q),
+                _ => return q,
+            }
+        }
     }
     /// The end of the pattern at `q`, without alternatives.
     pub fn skip_pat(&self, q: u32) -> u32 {
