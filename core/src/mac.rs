@@ -3006,6 +3006,20 @@ pub struct X<'g> {
     /// What names mean: (textual scope, name, module).
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
+impl Drop for X<'_> {
+    /// Gives back what is left of the last piece, if nobody has taken one behind it. A program may stand on hundreds of
+    /// crates that make a few tokens each.
+    fn drop(&mut self) {
+        if self.end != 0 {
+            let _ = self
+                .g
+                .mac
+                .xnext
+                .0
+                .compare_exchange(self.end as usize, self.pos as usize, Relaxed, Relaxed);
+        }
+    }
+}
 impl<'g> X<'g> {
     pub fn new(g: &'g G) -> Self {
         X {
@@ -3160,7 +3174,9 @@ impl<'g> X<'g> {
     #[inline(never)]
     fn grow(&mut self, n: u32) {
         let old = self.pos - self.start;
-        let size = (4 * (old as usize + n as usize)).max(1 << 16);
+        // Larger ones where much is made: the end of each is lost, up to the size of the next expansion.
+        let made = self.g.mac.xnext.0.load(Relaxed) - (self.g.base.xtok as usize).max(X0 as usize);
+        let size = (4 * (old as usize + n as usize)).max(1 << 16).max(made / 128);
         let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
         if new + size > XMAX || size > 1 << 27 {
             fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space");
