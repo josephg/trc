@@ -153,6 +153,8 @@ pub struct Ask {
     pub own: Vec<u32>,
     /// What the text says of `who` where that is an associated type, as in `<T as Tr<'a>>::Item: Up<'a>`.
     pub said: Option<Pat>,
+    /// `Item<'a> = T` with an `'a` that is not of the bound: the name of the item and all its own lifetimes.
+    pub of_items: Vec<(u32, Vec<u32>)>,
 }
 /// The fields of a struct, or of all variants of an enum, one after the other.
 #[derive(Clone, Default, Debug)]
@@ -337,10 +339,14 @@ impl Fx<'_> {
     /// An object begins at `start`. If nothing else says how long it lives: as long as the reference to it, or for
     /// ever; but behind a lifetime, as in `Ref<'a, dyn Tr>`, it may be up to that.
     pub(super) fn record_own(&mut self, near: Option<(usize, u32)>, start: u32) {
+        let owner = self.slo.owner.take().filter(|o| o.0 == start && near.is_none());
+        let by_owner = owner.and_then(|(_, of, i, lifes)| self.object_default(of, i, &lifes));
         let after = self.g.tok(start.max(1) - 1) == k::COMMA && self.behind_life(start);
         let c = self.slo.rec.as_mut().unwrap();
         let x = if near.is_some() {
             c.region(near, 0)
+        } else if let Some(x) = by_owner {
+            x
         } else if after || c.body {
             UNKNOWN
         } else {
@@ -348,6 +354,87 @@ impl Fx<'_> {
         };
         self.slo.binders.last_mut().unwrap().own = c.l.len();
         c.put(x);
+    }
+    /// The object that may begin at the cursor is argument `i` of the types of `of`. `types_at`: where these begin in
+    /// `Record::l`, behind the lifetimes.
+    #[cold]
+    pub(super) fn object_in_list(&mut self, of: Def, i: u32, types_at: Option<usize>) {
+        let g = self.g;
+        let lt = match dk(of) {
+            d::TRAIT => g.traits[di(of)].lt,
+            d::TYPE => self.adt_of(di(of) as u32).map_or(0, |a| g.adts[a as usize].lt),
+            _ => return,
+        };
+        let lifes = if lt == 0 { 0 } else { own_lifes(g, lt).len() };
+        let given = types_at.and_then(|to| {
+            let c = self.slo.rec.as_ref()?;
+            Some(c.l.get(to.checked_sub(lifes)?..to)?.to_vec())
+        });
+        if let Some(lifes) = given {
+            self.object_of_owner(of, i, lifes);
+        }
+    }
+    /// The same if `of` is given the lifetimes `lifes`.
+    fn object_of_owner(&mut self, of: Def, i: u32, lifes: Vec<u32>) {
+        let mut q = self.p;
+        while self.g.tok(q) & 63 == k::LP {
+            q += 1;
+        }
+        self.slo.owner = Some((q, of, i, lifes));
+    }
+    /// How long an object lives that is argument `i` of `of` and does not say so itself: as long as this asks of its
+    /// parameter, `struct Ref<'a, T: 'a + ?Sized>`. `lifes`: the lifetimes that `of` is given.
+    fn object_default(&mut self, of: Def, i: u32, lifes: &[u32]) -> Option<u32> {
+        let g = self.g;
+        let (lt, gt, wh) = if dk(of) == d::TRAIT {
+            let x = &g.traits[di(of)];
+            (x.lt, x.gt, g.find_where(x.tok))
+        } else {
+            let x = &g.adts[self.adt_of(di(of) as u32)? as usize];
+            (x.lt, x.gt, x.wh)
+        };
+        let mut names = vec![];
+        if gt & !GC != 0 {
+            g.generics(gt, |name, _| names.push(name));
+        }
+        let name = *names.get(i as usize)?;
+        let mut lives = self.lives_said(lt.max(gt & !GC), name);
+        lives.extend(self.lives_said(wh, name));
+        let c = self.slo.rec.as_ref().unwrap();
+        match lives[..] {
+            [] if c.body => None,
+            [] | [s::STATIC] => Some(STATIC),
+            [life] => {
+                let j = own_lifes(g, lt).iter().position(|n| *n == life)?;
+                lifes.get(j).copied()
+            }
+            _ => None,
+        }
+    }
+    /// The lifetimes `'a` that `name: 'a + ..` says in the list or `where` at `q`.
+    fn lives_said(&self, q: u32, name: u32) -> Vec<u32> {
+        let g = self.g;
+        let (mut q, mut deep, mut mine, mut lives) = (q + 1, 0, false, vec![]);
+        if q == 1 {
+            return lives;
+        }
+        while deep >= 0 && !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
+            match g.tok(q) {
+                k::LT => deep += 1,
+                k::SHL => deep += 2,
+                k::GT => deep -= 1,
+                k::SHR => deep -= 2,
+                k::COMMA if deep == 0 => mine = false,
+                k::COLON if deep == 0 => {
+                    mine = g.tok(q - 1) == tok(k::IDENT, name) && !matches!(g.tok(q - 2) & 63, k::PATH | k::AND)
+                }
+                t if matches!(t & 63, k::LP | k::LB) => q += t >> 6,
+                t if t & 63 == k::LIFE && mine && deep == 0 => lives.push(t >> 6),
+                _ => {}
+            }
+            q += 1;
+        }
+        lives
     }
     /// Is there a lifetime before `start` in the list of arguments that this is in?
     fn behind_life(&self, start: u32) -> bool {
@@ -582,19 +669,22 @@ impl Fx<'_> {
             return;
         };
         for i in n..o.parts.len() {
-            let mut l = vec![];
+            let (mut l, mut known) = (vec![], false);
             if let Some(p) = self.known_default(a, i as u32) {
+                // What an argument has that stands for it was told, or kept back, where that was read.
+                known = !p.l.contains(&UNKNOWN);
                 let own = said[..o.n as usize].to_vec();
                 let parts: Vec<_> = (0..i).map(|j| Some(said[starts[j]..starts[j + 1]].to_vec())).collect();
                 l = self.put_types(&p, &own, &parts, &o.parts, 0).unwrap_or_default();
             }
             if l.len() != starts[i + 1] - starts[i] {
+                known = false;
                 l.clear();
                 let mut tys = std::mem::take(&mut self.slo.rec.as_mut().unwrap().tys);
                 self.unknown(o.parts[i], &mut l, &mut tys);
                 self.slo.rec.as_mut().unwrap().tys = tys;
             }
-            if l.contains(&UNKNOWN) {
+            if !known && l.contains(&UNKNOWN) {
                 self.not_read(t);
             }
             said.extend(l);
@@ -2490,6 +2580,7 @@ impl Fx<'_> {
             sugar: vec![],
             own: vec![],
             said: None,
+            of_items: vec![],
         }
     }
     /// The lifetimes of the references in the type `t` of `self` that lead to something with the type `me` in it.
@@ -2944,6 +3035,7 @@ impl Fx<'_> {
             sugar: vec![],
             own: vec![],
             said: None,
+            of_items: vec![],
         };
         if self.t() & 63 == k::LP {
             let end = self.p + (self.t() >> 6);
@@ -2999,6 +3091,9 @@ impl Fx<'_> {
                     *x = own.iter().position(|y| y == x).map_or(BOUND, |i| BOUND + 1 + i as u32);
                 }
                 r.items.push((name, p));
+                if own.iter().any(|x| *x < BOUND) {
+                    r.of_items.push((name, own));
+                }
             } else if self.t() & 63 == k::IDENT && (self.peek(1) == k::COLON || self.gat_bind().is_some()) {
                 // `Deref<Target: Unpin>` says nothing of its lifetimes; see `bounds_of_items`.
                 if self.peek(1) == k::COLON {
@@ -3014,6 +3109,8 @@ impl Fx<'_> {
                 let name = (self.t() & 63 == k::IDENT && self.peek(1) == k::EQ).then_some(self.t() >> 6);
                 if name.is_some() {
                     self.p += 2;
+                } else {
+                    self.object_of_owner(tr, r.args.len() as u32, r.lifes.clone());
                 }
                 let t = self.ty_unsized();
                 let p = self.recorded();
@@ -3400,6 +3497,7 @@ impl Fx<'_> {
                 sugar: vec![],
                 own: vec![],
                 said: None,
+                of_items: vec![],
             },
             tr,
             0,
@@ -3535,6 +3633,7 @@ impl Fx<'_> {
         };
         Some(Ask {
             said: None,
+            of_items: vec![],
             who: a.who,
             tr: sup.tr,
             lifes: sup.lifes.iter().map(|x| life(*x)).collect::<Option<_>>()?,

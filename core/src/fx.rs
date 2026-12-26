@@ -8181,8 +8181,11 @@ impl<'g> Fx<'g> {
         let of = std::mem::take(&mut self.argof);
         let (at, nb) = (self.p, self.binds.len());
         self.open_lt();
-        let mut l = vec![];
+        let (mut l, mut types_at) = (vec![], None);
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
+            if self.marking && types_at.is_none() && self.t() & 63 != k::LIFE {
+                types_at = self.recorded_so_far().map(|x| x.0);
+            }
             if self.t() & 63 == k::LIFE {
                 if !l.is_empty() {
                     self.err("type provided when a lifetime was expected");
@@ -8222,6 +8225,9 @@ impl<'g> Fx<'g> {
                 l.push(t);
             } else {
                 (self.argat, self.argin) = (self.p, (of, l.len()));
+                if self.marking && (self.t() == kw(s::DYN) || self.t() & 63 == k::LP) {
+                    self.object_in_list(of, l.len() as u32, types_at);
+                }
                 let t = self.ty_unsized();
                 l.push(t);
             }
@@ -9866,7 +9872,7 @@ impl<'g> Fx<'g> {
                 let w = self.sh(want);
                 if mods(w) != 0 {
                     let m = self.der(w).0;
-                    self.tl_relent(m == MUTREF, m > MUTREF);
+                    self.tl_relent(m == MUTREF, if m > MUTREF { w } else { NONE });
                 }
             }
         }
@@ -10372,12 +10378,14 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl_clo_told();
         }
+        let from = self.sh(e.ty());
+        let lent = mods(from) != 0 && self.der(from).0 <= MUTREF;
         let r = if to >= t::NPRIM && e.ty() & LOCAL != 0 {
             self.cast_open(e, to)
         } else {
             self.cast(e, to)
         };
-        self.tl_cast(to, named);
+        self.tl_cast(to, named, lent);
         r
     }
     fn cast(&mut self, e: E, to: Ty) -> E {
@@ -11402,7 +11410,12 @@ impl<'g> Fx<'g> {
                     continue;
                 }
                 l = if ty & LOCAL != 0 {
-                    self.open_cast(l, ty, want, min)
+                    let from = self.sh(l.ty());
+                    let l = self.open_cast(l, ty, want, min);
+                    if self.tl_on && mods(ty) != 0 && mods(from) != 0 && self.der(from).0 > MUTREF {
+                        self.tl_cast(ty, 0, false);
+                    }
+                    l
                 } else if self.tl_on {
                     self.cast_said(l, ty, at + 1)
                 } else if ty >= t::NPRIM && l.ty() & LOCAL != 0 {

@@ -965,7 +965,7 @@ impl Fx<'_> {
             x = self.deref_ty(x).1;
             x = self.sh(x);
         }
-        self.tl_relent(m, k > MUTREF);
+        self.tl_relent(m, if k > MUTREF { w } else { NONE });
     }
     /// Does the `let` that is being read keep the operand of the `&` at `amp`? That is its initialiser, or a part of
     /// one: a field, an element, the end of a block.
@@ -1079,7 +1079,7 @@ impl Fx<'_> {
             return;
         }
         self.tl_way(v, to);
-        self.tl_relent(m, false);
+        self.tl_relent(m, NONE);
     }
     /// The value read last gets a place, one of type `t`: it is that or a pointer to that.
     #[cold]
@@ -1101,7 +1101,8 @@ impl Fx<'_> {
         }
         let from = std::mem::replace(&mut self.tl.val, NONE);
         let (to, w) = (self.sh(self.der(ty).1), self.sh(w));
-        if to & LOCAL != 0 || w & LOCAL != 0 || self.g.life_slots(to) == 0 {
+        // `w` may be a `*const T` of a call that does not know its `T` yet.
+        if to & LOCAL != 0 || self.g.life_slots(to) == 0 {
             return;
         }
         let (n, tk) = (self.tl.root(El::Temp, w), self.tl.val_tk);
@@ -1146,8 +1147,9 @@ impl Fx<'_> {
             self.tl.val = NONE;
         }
     }
-    /// A pointer to the operand is made without a `&` that says so. `raw`: one without a lifetime.
-    pub(super) fn tl_relent(&mut self, m: bool, raw: bool) {
+    /// A pointer to the operand is made without a `&` that says so. `raw`: the type of one without a lifetime, else
+    /// `NONE`.
+    pub(super) fn tl_relent(&mut self, m: bool, raw: Ty) {
         let Some(p) = self.tl.pend else { return };
         self.tl.take_as(if m { Mut } else { Ref });
         // A call of `deref_mut` or `index_mut` comes first: that change begins at once.
@@ -1157,15 +1159,21 @@ impl Fx<'_> {
             }
         }
         // What is dropped with the statement holds its borrows until then.
-        if !raw && self.tl.passes(p.node) && self.nd(self.tl.nodes[self.tl.nodes[p.node as usize].root as usize].ty) {
+        if raw == NONE
+            && self.tl.passes(p.node)
+            && self.nd(self.tl.nodes[self.tl.nodes[p.node as usize].root as usize].ty)
+        {
             self.tl.passing(p.node);
         }
         let t = self.sh(p.ty);
-        if raw {
+        if raw != NONE && (t == NONE || t & LOCAL != 0 || self.g.life_slots(t) == 0) {
             self.tl.val = NONE;
-        } else {
-            let ty = self.ptr_to(t, if m { MUTREF } else { REF });
-            self.tl.point(p.node, p.tk, ty);
+            return;
+        }
+        let ty = self.ptr_to(t, if m { MUTREF } else { REF });
+        self.tl.point(p.node, p.tk, ty);
+        if raw != NONE {
+            self.tl_raw(raw);
         }
     }
     /// The operand is the argument for a parameter of type `pt`, a variable. Would the bounds of the callee, `f` with
@@ -1225,7 +1233,7 @@ impl Fx<'_> {
             self.fuel = FUEL;
             if matches!(self.select(b.tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
                 self.tl_deref(t);
-                return self.tl_relent(true, false);
+                return self.tl_relent(true, NONE);
             }
         }
     }
@@ -1305,7 +1313,8 @@ impl Fx<'_> {
         }
         let Some(p) = self.tl.pend else { return };
         if by != 0 {
-            return self.tl_relent(by == MUTREF, by > MUTREF);
+            let raw = if by > MUTREF { self.ptr_to(e.ty(), by) } else { NONE };
+            return self.tl_relent(by == MUTREF, raw);
         }
         // A pointer as it is: lent on, where it is a `&mut`. The method may have been looked for behind it.
         let w = self.sh(e.ty());
@@ -1323,7 +1332,7 @@ impl Fx<'_> {
         } else if mods(t) != 0 {
             return;
         }
-        self.tl_relent(m, false);
+        self.tl_relent(m, NONE);
     }
     /// The outer `&` of the `&&` at `amp`, of type `ty`: it borrows the pointer that was read last, which has no name.
     #[cold]
@@ -1365,7 +1374,7 @@ impl Fx<'_> {
         // `[a, b].iter()` borrows the array, though the method is one of slices.
         let mut array = false;
         if self.tl.pend.is_some() {
-            self.tl_relent(by == MUTREF, false);
+            self.tl_relent(by == MUTREF, NONE);
         } else {
             let (is, t) = (self.sh(self.tl.nodes[n as usize].ty), self.sh(to));
             array = is != t && matches!(self.lk_any(is), Lt::Array(..)) && matches!(self.lk_any(t), Lt::Slice(_));
@@ -1699,14 +1708,19 @@ impl Fx<'_> {
         }
     }
     /// The value read last becomes one of type `ty`, which is written at `q` if that names lifetimes.
-    pub(super) fn tl_cast(&mut self, ty: Ty, q: u32) {
+    pub(super) fn tl_cast(&mut self, ty: Ty, q: u32, lent: bool) {
         self.tl.flush();
         let (from, tk) = (self.tl.val, self.tl.val_tk);
-        if from == NONE || ty < t::NPRIM {
+        if from == NONE {
+            return;
+        }
+        if ty < t::NPRIM {
+            // The number is a new value, not the one that was cast.
+            self.tl.val = NONE;
             return;
         }
         let n = self.tl.root(El::Temp, ty);
-        self.tl.put(Give, 1, tk, n, from);
+        self.tl.put(Give, 1 + lent as u8, tk, n, from);
         self.tl.told(n, q);
         self.tl.made(n, tk);
     }
