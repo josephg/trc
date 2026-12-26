@@ -3,6 +3,7 @@ use std::marker::PhantomData as Ph; pub trait Fal { type E; } pub trait Ar { typ
 impl<'a, A, S: Fal + ?Sized> Se<S> for Ex<'a, A> where Ph<&'a A>: Se<S> { fn se(&self, s: &mut S) -> Result<Self::Re, S::E> { Ok(Ef { b: <Ph<&'a A> as Se<S>>::se(&self.b, s)? }) } }
 impl<'a, A, D: Fal + ?Sized> De<Ex<'a, A>, D> for <Ex<'a, A> as Ar>::Ad where Ph<&'a A>: Ar, <Ph<&'a A> as Ar>::Ad: De<Ph<&'a A>, D> { fn de(&self, d: &mut D) -> Result<Ex<'a, A>, D::E> { let t = self; Ok(Ex { b: <<Ph<&'a A> as Ar>::Ad as De<Ph<&'a A>, D>>::de(&t.b, d)? }) } }
 impl<'a, A, S: Fal + ?Sized> Sw<Rm<'a, A>, S> for Ex<'a, A> where Id: Sw<Ph<&'a A>, S> { fn sw(f: &Rm<'a, A>, s: &mut S) -> Result<<Self as Aw<Rm<'a, A>>>::Re, S::E> { let t = f; Ok(Er { b: <Id as Sw<Ph<&'a A>, S>>::sw(&t.b, s)? }) } }
+impl<'a, A, D: Fal + ?Sized> Dw<<Ex<'a, A> as Aw<Rm<'a, A>>>::Ad, Rm<'a, A>, D> for Ex<'a, A> where Id: Aw<Ph<&'a A>>, Id: Dw<<Id as Aw<Ph<&'a A>>>::Ad, Ph<&'a A>, D> { fn dw(f: &<Ex<'a, A> as Aw<Rm<'a, A>>>::Ad, d: &mut D) -> Result<Rm<'a, A>, D::E> { let t = f; Ok(<Rm<'a, A> as From<Ex<'a, A>>>::from(Ex { b: <Id as Dw<<Id as Aw<Ph<&'a A>>>::Ad, Ph<&'a A>, D>>::dw(&t.b, d)? })) } }
 fn rt<F, T>(r: &T) where F: Aw<T, Ad: Copy> + for<'a, 'b> Sw<T, Sr<'a, 'b>> + Dw<<F as Aw<T>>::Ad, T, u8> { } struct Sr<'a, 'b>(&'a u8, &'b u8); impl Fal for Sr<'_, '_> { type E = (); } impl Fal for u8 { type E = (); } fn a() { rt::<Id, Ph<&i32>>(&Ph); }
 }
 mod part2 {
