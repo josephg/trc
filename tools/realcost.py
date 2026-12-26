@@ -16,13 +16,14 @@ import subprocess
 import sys
 
 CRATES = ["tokio", "serde_core", "syn@3.0.10"]
-LOCAL = "syn@3.0.10"  # measured once more as cargo compiles a crate of the workspace, which is what one waits for at work
+LOCAL = ["tokio", "syn@3.0.10"]  # measured once more as cargo compiles a crate of the workspace, with its lints: what one waits for at work
 FORCED = "--force-warn=unused_crate_dependencies"  # cargo asks for that since 1.101
 HERE = os.path.abspath("target/realcost")
 CARGO_HOME = os.path.abspath("target/cargo-home")
 ACCOUNT = "docs/CREEP.md"
 MOST = 1.3  # times the least of them; a plain build needs 1.13 times what a PGO build does. tools/creep.py finds the small steps
 LATE = 5  # rows of the account
+ANEW = "MEASURED ANEW"  # so begins the note of a row before which other calls were measured
 RUNS = 3
 
 
@@ -51,8 +52,13 @@ def call_for(crate, lines, variables):
         first = next(i for i, x in enumerate(words) if not re.match(r"\w+=", x))
         own = dict(x.split("=", 1) for x in words[:first])
         if own.get("CARGO_CRATE_NAME") == name and own["CARGO_PKG_VERSION"].startswith(version):
-            return words[first:], dict(variables, **own)
+            return as_dependency(words[first:]), dict(variables, **own)
     sys.exit(f"cargo has not called the compiler for {crate}")
+
+
+def as_dependency(words):
+    """As in a build of every day, where no lint of a dependency is told: for `-vv`, which shows the calls, cargo asks for them."""
+    return ["allow" if i > 0 and words[i - 1] == "--cap-lints" else word for i, word in enumerate(words)]
 
 
 def as_local(words):
@@ -81,8 +87,9 @@ def compare(base, new):
     """(crate, instructions with the compiler `base`, with `new`) for each."""
     olds, news = calls(base, "base"), calls(new, "new")
     rows = list(zip(CRATES, olds, news))
-    (old, variables), (now, others) = (x[CRATES.index(LOCAL)] for x in (olds, news))
-    rows.append((f"{LOCAL} local", (as_local(old), variables), (as_local(now), others)))
+    for crate in LOCAL:
+        (old, variables), (now, others) = (x[CRATES.index(crate)] for x in (olds, news))
+        rows.append((f"{crate} local", (as_local(old), variables), (as_local(now), others)))
     for crate, old, now in rows:
         yield crate, instructions(*old), instructions(*now)
 
@@ -92,8 +99,10 @@ def least_of_late(path):
     with open(path) as f:
         rows = [[x.strip() for x in line.strip("|\n ").split("|")] for line in f if line.startswith("|")]
     end = next((i for i, row in enumerate(rows) if i > 0 and row[0] == "Date"), len(rows))
-    late = rows[max(end - LATE, 2):end]
-    return {name: min(float(row[i]) for row in late if row[i] != "-") for i, name in enumerate(rows[0]) if name.endswith(" M")}
+    anew = max((i for i in range(2, end) if rows[i][2].startswith(ANEW)), default=2)
+    late = rows[max(end - LATE, anew):end]
+    known = {name: [float(row[i]) for row in late if row[i] != "-"] for i, name in enumerate(rows[0]) if name.endswith(" M")}
+    return {name: min(numbers) for name, numbers in known.items() if numbers}
 
 
 def main():

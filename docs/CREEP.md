@@ -25,6 +25,15 @@
 | 2026-12-27 | 849ea576 (leaf) | batch 109 | 1.71 | 2.15 | 2.27 | 67.79 | 18.44 | 533 | 712 | 153 | 5426 | 273 | 57.72 | 1810 | 1554 | 861 | 662 | 790 | 9765 | 2400 | 33886 |
 | 2026-12-27 | e207c740 (leaf) | batch 110 | 1.68 | 2.06 | 2.27 | 67.86 | 18.35 | 532 | 710 | 153 | 5423 | 272 | 58.14 | 1811 | 1557 | 863 | 664 | 762 | 9765 | 2363 | 34026 |
 | 2026-12-27 | 6f99fde2 (leaf) | batch 111 | 1.69 | 2.18 | 2.27 | 68.09 | 18.20 | 533 | 713 | 153 | 5432 | 273 | 58.17 | 1807 | 1595 | 851 | 657 | 722 | 9498 | 2284 | 33220 |
+| 2026-12-27 | 289b6380 (leaf) | MEASURED ANEW: the crates as dependencies, see below | - | - | - | - | - | - | - | - | - | - | - | - | 1127 | 737 | 670 | - | - | - | - |
+
+**From the row "MEASURED ANEW" on, `tokio`, `serde_core` and `syn` are called in another way; the compiler has not become faster there.** They were measured with the call that `cargo build -vv` shows, and with `-vv` cargo passes `--cap-lints warn` for dependencies, so that all lints were looked for. A build of every day passes `--cap-lints allow`, and so do we now. One compiler (289b6380), millions of instructions, without the borrow checker in brackets:
+
+- tokio: 1594 with `warn`, until then (1372, so the checker costs 16 %); 1127 with `allow`, since then (932, 21 %)
+- serde_core: 851 with `warn` (662, 29 %); 737 with `allow` (563, 31 %)
+- syn: 657 with `warn` (483, 36 %); 670 with `allow` (497, 35 %)
+
+`creep.py` also prints `tokio local` and `syn local`: the same crates as cargo compiles those of the workspace, with their lints. That is what one waits for at work.
 
 ## History, until batch 91
 
