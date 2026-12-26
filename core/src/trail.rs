@@ -1035,10 +1035,13 @@ impl Fx<'_> {
             }
             // An argument of a call is not a part, a field of a tuple struct is.
             let by = g.tok(p - 1);
-            if g.tok(p) & 63 == k::LP
-                && p > start
-                && (by & 63 == k::GT || by & 63 == k::IDENT && !g.name(by >> 6).starts_with(char::is_uppercase))
-            {
+            let calls = || match by & 63 {
+                k::GT => true,
+                k::IDENT => !names_tuple(g, p - 1, p),
+                k::RP => !names_tuple(g, crate::lint::open(g, p - 1) + 1, p - 1),
+                _ => false,
+            };
+            if g.tok(p) & 63 == k::LP && p > start && calls() {
                 return false;
             }
             if way.get(depth).is_none_or(|w| w.open != p || w.at > amp) {
@@ -2063,6 +2066,14 @@ struct Group {
     end: u32,
     /// It is not an element but a statement.
     statement: bool,
+}
+/// Is `p..end` a path that by its name leads to a tuple struct or variant, as `Some`?
+pub(super) fn names_tuple(g: &G, p: u32, end: u32) -> bool {
+    let last = g.tok(end - 1);
+    p < end
+        && last & 63 == k::IDENT
+        && g.name(last >> 6).starts_with(char::is_uppercase)
+        && (p..end).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH))
 }
 /// The part of the group at `open` that `amp` is in. `p`: in it, before `amp` and in no other group.
 fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {

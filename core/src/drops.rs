@@ -227,6 +227,7 @@ pub struct Drops {
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
     pub rel: bool,  // a path with an alias was read
+    pub wraps: u32, // the path to read is in parentheses that end before this
     pub unit: u32,  // a `None` in a constant ended here: no cell is in it, whatever its type says
     sup: bool,      // the next `let` is a `super let`
     pub lim: u32,
@@ -330,6 +331,7 @@ impl Fx<'_> {
         d.moves = 0;
         d.open = false;
         (d.ext, d.under, d.extm, d.top) = (false, false, false, false);
+        d.wraps = 0;
         d.tail = u32::MAX;
         d.test = (0, 0, 0);
     }
