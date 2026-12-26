@@ -279,6 +279,11 @@ pub struct Trail {
     /// Blocks with items of their own that have been read, the inner ones first: from where, to where, and their
     /// module.
     pub mods: Vec<(u32, u32, u32)>,
+    /// The module of the last such block around the cursor, or 0.
+    pub block: u32,
+    /// Types that are written in such blocks: from where, to where, and that module. What a macro makes there lies
+    /// elsewhere.
+    pub written: Vec<(u32, u32, u32)>,
     /// The closures of which only `FnOnce` is asked where they stand.
     pub once: Vec<u32>,
     /// Is the next closure such a one?
@@ -319,6 +324,8 @@ impl Trail {
         self.params.clear();
         self.asked.clear();
         self.mods.clear();
+        self.block = 0;
+        self.written.clear();
         self.once.clear();
         self.only = false;
         self.given.clear();
@@ -508,15 +515,23 @@ impl Trail {
     fn carries(&self, n: u32) -> bool {
         self.nodes[n as usize].ty >= t::NPRIM
     }
+    /// Types are written from `q` to `end`.
+    pub fn writes(&mut self, q: u32, end: u32) {
+        if self.block != 0 {
+            self.written.push((q, end, self.block));
+        }
+    }
     /// The type at `q` was written for the place `n`. 0: none was, or it names no lifetimes.
     pub fn told(&mut self, n: u32, q: u32) {
         if q != 0 {
+            self.writes(q, q + 1);
             self.put(Told, 0, q, n, q);
         }
     }
     /// The same of a value that a pattern takes apart: it may live longer.
     pub fn told_scrut(&mut self, q: u32) {
         if q != 0 {
+            self.writes(q, q + 1);
             self.put(Told, 1, q, self.sc.node, q);
         }
     }
@@ -1419,6 +1434,9 @@ impl Fx<'_> {
             }
             return self.tl.val = NONE;
         }
+        if said != 0 && self.tl.block != 0 {
+            self.tl.writes(said, self.g.skip_angles(said));
+        }
         let to = self.tl.root(El::Temp, ret);
         let tl = &mut *self.tl;
         let at = tl.args.len() as u32;
@@ -1691,6 +1709,7 @@ impl Fx<'_> {
             }
         }
         self.tl.flush();
+        self.tl.writes(list, p);
         self.tl.put(Told, super::constlife::WRITTEN, list, n, list);
     }
     pub(super) fn tl_named(&self, q: u32) -> u32 {

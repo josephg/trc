@@ -222,7 +222,9 @@ impl Maker<'_, '_> {
             }
             let (mut lifes, mut of) = (vec![], vec![who]);
             if !types.is_empty() || g.traits[b.tr as usize].lt != 0 {
-                let Some(ask) = asks.iter().find(|a| a.who == me && a.tr == b.tr && a.args.len() == types.len()) else {
+                let Some(ask) = asks.iter().find(|a| {
+                    a.who == me && a.tr == b.tr && a.args.len() == types.len() && (calls || given_these(g, a, &types))
+                }) else {
                     continue;
                 };
                 lifes.extend(ask.lifes.iter().map(|x| {

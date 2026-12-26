@@ -19854,8 +19854,9 @@ impl<'g> Fx<'g> {
                 hid.push((i, sym));
             }
         }
-        let from = self.p;
+        let (from, outer) = (self.p, std::mem::replace(&mut self.tl.block, self.module));
         let r = self.block_(want, dst);
+        self.tl.block = outer;
         if self.tl_on {
             self.tl.mods.push((from, self.p, self.module));
         }
