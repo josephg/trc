@@ -536,13 +536,16 @@ impl Maker<'_, '_> {
                 if !w.holds[root as usize] {
                     continue;
                 }
-                if e.k == K::Give
-                    && n == e.ty
-                    && x.node > 0
-                    && l[x.node as usize - 1].k == K::Set
-                    && l[x.node as usize - 1].node == e.node
-                    && self.part_taken(s, w, log, n, at)
-                {
+                // What was taken before the place was written, or before the arguments after it.
+                let earlier = match e.k {
+                    K::Give => {
+                        let set = x.node.checked_sub(1).map(|i| l[i as usize]);
+                        n == e.ty && set.is_some_and(|b| b.k == K::Set && b.node == e.node)
+                    }
+                    K::Call => n != to,
+                    _ => false,
+                };
+                if earlier && self.part_taken(s, w, log, n, at) {
                     continue;
                 }
                 // It was read before; what borrows from there needs the pointer.
@@ -572,16 +575,19 @@ impl Maker<'_, '_> {
             }
         }
     }
-    /// Is `n` a part of a value without a name? It was taken out before the place that gets it was written: from the
-    /// value on only the lifetimes in that part matter, as in `x.n = f(&mut x).1`. They have a variable of their own
-    /// for it. False if that is not possible.
+    /// Is `n` a part of something, taken out before the place that gets it was written? From then on only the lifetimes
+    /// in that part matter, as in `x.n = f(&mut x).1`. Those of a value without a name have a variable of their own for
+    /// it. False if that is not possible.
     fn part_taken(&self, s: &Lives, w: &Writer, log: &mut Log, n: u32, at: u32) -> bool {
         let x = &self.nodes[n as usize];
         let of = w.var[x.root as usize];
-        if x.par == NONE || of >= NONE - 1 || matches!(self.nodes[x.root as usize].el, El::Var(_)) || self.pointed(n) {
+        if x.par == NONE || of >= NONE - 1 || self.pointed(n) {
             return false;
         }
         let Some(Some(f)) = &s.of[n as usize] else { return false };
+        if matches!(self.nodes[x.root as usize].el, El::Var(_)) {
+            return f.l.is_empty() && x.way & OPENS == 0;
+        }
         if x.way & OPENS != 0 {
             let mut l = vec![];
             self.closures_in(s, self.ty(n), &mut l);
@@ -801,11 +807,12 @@ impl Maker<'_, '_> {
             log.vars
                 .push(Var { mention: NONE, last_use: 0, declared: if param { 0 } else { at } });
         }
+        let dormant = self.dormant(ty);
         for (i, r) in x.l.iter().enumerate() {
             let Some(r) = log.regions.get_mut(*r as usize) else {
                 continue;
             };
-            if r.flags & UNIVERSAL as u32 != 0 {
+            if r.flags & UNIVERSAL as u32 != 0 || !outer && dormant.iter().any(|l| l.contains(&i)) {
                 continue;
             }
             if outer {

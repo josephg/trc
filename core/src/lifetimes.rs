@@ -221,6 +221,8 @@ pub struct Record {
     body: bool,
     /// Where the lifetime of the last object is that has one written.
     own: usize,
+    /// The list and the `where` of the fn whose signature is read.
+    fn_lists: (u32, u32),
     /// Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they
     /// are.
     items: Vec<(Ty, Ty)>,
@@ -395,13 +397,13 @@ impl Fx<'_> {
         // What the trait asks of all its types comes before what is around the object.
         let written = std::mem::replace(&mut c.own, usize::MAX) == at;
         if let (false, Some(tr)) = (written, self.object_of(t)) {
-            match self.trait_lives(tr, 0) {
-                0 => {}
-                n => {
-                    if let Some(y) = self.slo.rec.as_mut().unwrap().l.get_mut(at) {
-                        *y = if n == 1 { STATIC } else { UNKNOWN };
-                    }
-                }
+            let lives = match self.trait_lives(tr, 0) {
+                0 => None,
+                1 => Some(STATIC),
+                _ => self.object_lives_for(tr, at),
+            };
+            if let (Some(x), Some(y)) = (lives, self.slo.rec.as_mut().unwrap().l.get_mut(at)) {
+                *y = x;
             }
         }
         if plain {
@@ -651,9 +653,64 @@ impl Fx<'_> {
     }
     /// Does the `impl Trait` numbered `it` say how long it lives: `impl Tr + 'a`?
     pub(super) fn opaque_lives(&self, it: u32) -> bool {
+        self.opaque_bounds(it) != 0
+    }
+    /// How many lifetimes it says that of.
+    pub(super) fn opaque_bounds(&self, it: u32) -> usize {
         let start = self.g.atys[it as usize].tok;
         (start + 1..impl_end(self.g, start).0)
-            .any(|q| self.g.tok(q) & 63 == k::LIFE && (q == start + 1 || self.g.tok(q - 1) == k::PLUS))
+            .filter(|q| self.g.tok(*q) & 63 == k::LIFE && (*q == start + 1 || self.g.tok(*q - 1) == k::PLUS))
+            .count()
+    }
+    /// How long the object at `at` lives, whose trait says `trait Tr<'a>: 'a`. `None`: that counts for nothing, as `'a`
+    /// is any lifetime at each use of the signature.
+    fn object_lives_for(&mut self, tr: u32, at: usize) -> Option<u32> {
+        let i = self.trait_region(tr, 0);
+        let c = self.slo.rec.as_ref().unwrap();
+        let Some(x) = i.and_then(|i| c.l.get(at + 1 + i as usize).copied()) else {
+            return Some(UNKNOWN);
+        };
+        let (list, wh) = c.fn_lists;
+        let name = self.slo.binders[0]
+            .names
+            .iter()
+            .find(|n| x != STATIC && n.1 == x - 1)
+            .map(|n| n.0);
+        let late = !c.body && name.is_some_and(|n| self.late_names(list, wh).contains(&n));
+        (!late).then_some(if matches!(slot(x), Slot::Region(_)) { x } else { UNKNOWN })
+    }
+    /// Which of its lifetimes the types of the trait outlive, if that is only one: `trait Tr<'a>: 'a`, or one with
+    /// `trait Sub<'a>: Tr<'a>`.
+    fn trait_region(&mut self, tr: u32, depth: u32) -> Option<u32> {
+        let g = self.g;
+        let x = &g.traits[tr as usize];
+        let names = own_lifes(g, x.lt);
+        let mut l = vec![];
+        let mut q = x.tok;
+        while x.lt != 0
+            && !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF | k::LT | k::LP)
+            && g.tok(q) != kw(s::WHERE)
+        {
+            if g.tok(q) & 63 == k::LIFE {
+                l.extend(names.iter().position(|n| *n == g.tok(q) >> 6).map(|i| i as u32));
+            }
+            q += 1;
+        }
+        if depth < 20 {
+            for a in self.known_supers(tr).iter() {
+                if self.trait_lives(a.tr, 0) == 2 {
+                    let i = self.trait_region(a.tr, depth + 1)?;
+                    let x = *a.lifes.get(i as usize)?;
+                    l.push(x.checked_sub(1).filter(|x| (*x as usize) < names.len())?);
+                }
+            }
+        }
+        l.dedup();
+        if let [i] = l[..] {
+            Some(i)
+        } else {
+            None
+        }
     }
     /// Does the trait, or one that comes with it, say how long its types live? 0: no, 1: for ever, 2: as long as
     /// something else.
@@ -1438,7 +1495,7 @@ impl Fx<'_> {
                 self.bind_names(*q & !GC);
             }
         }
-        self.slo.rec = Some(Box::new(Record { item, ..Default::default() }));
+        self.slo.rec = Some(Box::new(Record { item, own: usize::MAX, ..Default::default() }));
     }
     /// The same for an ADT with the lifetimes at `lt`, with numbers in the order of the list, so that they are those of
     /// the arguments.
@@ -1803,7 +1860,9 @@ impl Fx<'_> {
         };
         let mine = if fun.gt != 0 { fun.gt } else { own_list(g, fun.sig) };
         self.start_record(&[own, mine], im);
-        self.slo.rec.as_mut().unwrap().opaques = (fun.opaques, fun.of_trait(), false);
+        let c = self.slo.rec.as_mut().unwrap();
+        c.opaques = (fun.opaques, fun.of_trait(), false);
+        c.fn_lists = (mine & !GC, g.find_where(end + 1));
         self.slot_args();
         let (mut r, mut me) = (Sig::default(), None);
         while self.p < end {
@@ -2313,6 +2372,16 @@ impl Fx<'_> {
     }
     /// See `Sig::late`. `list`: the `<..>` of the fn, `wh`: its `where`, or 0.
     fn late(&self, r: &Sig, list: u32, wh: u32) -> Vec<bool> {
+        let late = self.late_names(list, wh);
+        (0..r.n)
+            .map(|i| match r.names.iter().find(|n| n.1 == i) {
+                Some((n, _)) => late.contains(n) && r.params.iter().any(|p| p.l.contains(&i)),
+                None => i != STATIC,
+            })
+            .collect()
+    }
+    /// The names in the `<..>` at `list` that no bound there or in the `where` names.
+    fn late_names(&self, list: u32, wh: u32) -> Vec<u32> {
         let g = self.g;
         let (mut own, mut asked) = (vec![], vec![]);
         let mut bound = false;
@@ -2350,12 +2419,8 @@ impl Fx<'_> {
                 q += 1;
             }
         }
-        (0..r.n)
-            .map(|i| match r.names.iter().find(|n| n.1 == i) {
-                Some((n, _)) => own.contains(n) && !asked.contains(n) && r.params.iter().any(|p| p.l.contains(&i)),
-                None => i != STATIC,
-            })
-            .collect()
+        own.retain(|n| !asked.contains(n));
+        own
     }
     /// What the traits of the type parameters, and of types like `[T; N]`, say of how long these live: for ever, or not
     /// known, so as long as anything.
@@ -2421,6 +2486,10 @@ impl Fx<'_> {
                 if let (0, Some(Ok(who)), Some(asks), k::COLON | k::PLUS) = (deep, who, &mut asks, before) {
                     let ask = self.read_ask_for(fors, p, who);
                     asks.extend(ask.map(|a| Ask { own: lifes.clone(), said: said.clone(), ..a }));
+                    let item = mods(who) == 0 && matches!(g.tys[(who & BASE) as usize], Tk::Proj(..));
+                    if fors == 0 && !lifes.is_empty() && !item && self.lasting_trait(p) {
+                        out.extend(lifes.iter().filter(|x| **x != STATIC && **x < BOUND).map(|x| (*x, STATIC)));
+                    }
                 }
                 match t & 63 {
                     k::COMMA | k::RP | k::RB | k::GT | k::SHR | k::GE | k::SHREQ if param.is_some() && deep <= 0 => {
@@ -2502,6 +2571,17 @@ impl Fx<'_> {
                 p += 1;
             }
         }
+    }
+    /// Is the bound at `q` a trait whose types live for ever, as `Any` is?
+    fn lasting_trait(&mut self, q: u32) -> bool {
+        if !matches!(self.g.tok(q) & 63, k::IDENT | k::PATH) {
+            return false;
+        }
+        let at = std::mem::replace(&mut self.p, q + 1);
+        let tr = guard(|| self.tpath(self.g.tok(q)));
+        let tr = self.heard(tr);
+        self.p = at;
+        tr.is_some_and(|x| dk(x) == d::TRAIT && self.trait_lives(di(x) as u32, 0) == 1)
     }
     /// The parameters and unknown types within the type `t`.
     fn held_by(&self, t: Ty, f: &mut impl FnMut(Ty)) {

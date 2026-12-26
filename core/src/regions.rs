@@ -752,6 +752,14 @@ impl Maker<'_, '_> {
             self.opaques_in(t, at, out);
         }
     }
+    /// The slots of `t` that nothing needs while a value of it is in use: an `impl Tr<..> + 'a` is known to live for
+    /// `'a`, so of what it captures nothing else counts.
+    pub(super) fn dormant(&self, t: Ty) -> Vec<std::ops::Range<usize>> {
+        let mut l = vec![];
+        self.opaques_in(t, &mut 0, &mut l);
+        l.retain(|x| self.fx.opaque_bounds(x.2) == 1);
+        l.into_iter().map(|(at, n, _)| at + 1..at + n).collect()
+    }
     /// The fn gives back `a`, and says of it `b`, of which some parts are an `impl Trait`, as in `(impl Debug + 'a, &'b
     /// u8)`.
     ///
@@ -3465,7 +3473,7 @@ impl Maker<'_, '_> {
         s: &mut Lives,
         here: &Sig,
         b: &Bound,
-        sig: &Sig,
+        sig: &Rc<Sig>,
         own: &[u32],
         parts: &[&[u32]],
         args: &[Ty],
@@ -3501,6 +3509,8 @@ impl Maker<'_, '_> {
             }) {
                 return;
             }
+            // `S: Into<Doc<Self::Item>>` in a trait: the lifetimes of that are those of the trait here.
+            let around = self.given.replace(sig.clone());
             let l: Option<Vec<Full>> = l
                 .into_iter()
                 .enumerate()
@@ -3509,6 +3519,7 @@ impl Maker<'_, '_> {
                     None => whole(self, s, t),
                 })
                 .collect();
+            self.given = around;
             let Some(l) = l else { return s.lose([b.args, NONE]) };
             // One of a `for<'a>` is left to `general`.
             let life = |x: &u32| {
