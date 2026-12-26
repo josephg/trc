@@ -2218,9 +2218,10 @@ impl G {
         }
         debug_assert!(lit != ALLOCATOR, "the allocator has no name for the linker");
         let b = str_bytes(self.lit(lit), 0);
-        // `\x01` says that nothing may be put in front, as `_` on macOS.
+        // `\x01` says that nothing may be put in front, as we do with `_` on macOS.
+        let as_it_stands: &[u8] = if self.target.os == "macos" { b"\x01_" } else { b"\x01" };
         Box::leak(
-            String::from_utf8_lossy(b.strip_prefix(b"\x01_").unwrap_or(&b))
+            String::from_utf8_lossy(b.strip_prefix(as_it_stands).unwrap_or(&b))
                 .into_owned()
                 .into_boxed_str(),
         )
