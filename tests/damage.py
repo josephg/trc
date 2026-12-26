@@ -14,7 +14,7 @@ HEAD = 376 # but for the time of the file
 bad = []
 def rejected(what, *x, say=''):
     out = f'{T}/out{abs(hash(what))}'; r, e = run(*x, '-o', out)
-    if r != 1 or 'panicked' in e or not e.startswith('error: ') or say not in e: bad.append(f'{what}: {r} {e[:200]}')
+    if r != 1 or 'panicked' in e or not e.startswith('error') or say not in e: bad.append(f'{what}: {r} {e[:200]}')
     elif os.path.exists(out): bad.append(f'{what}: a program')
 with tempfile.TemporaryDirectory() as T:
     w = lambda n, t: open(f'{T}/{n}', 'w' if isinstance(t, str) else 'wb').write(t)

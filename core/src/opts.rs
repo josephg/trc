@@ -1,4 +1,6 @@
 //! The command line: what rustc takes, as far as cargo needs it, and a few options of our own.
+use crate::codes;
+
 use crate::target::{self, Target};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -50,6 +52,8 @@ pub struct Opts {
     /// Names of crates and where their images are; another image to stand on (`--image`): all crates in it can be
     /// named.
     pub externs: Vec<(String, String)>,
+    /// Those that only an `extern crate` finds: `--extern noprelude:name`.
+    pub no_prelude: Vec<String>,
     pub base: Option<String>,
     /// Other libraries to link (`-l`), as in `link::native_libs`.
     pub libs: Vec<(String, u64)>,
@@ -117,8 +121,29 @@ pub fn error(msg: &str, at: &str) {
 }
 /// `level`: error or warning.
 pub fn tell(level: &str, msg: &str, at: &str) {
+    tell_with(level, codes::of(msg).filter(|_| level == "error"), msg, at);
+}
+/// Tells what was told, in numbers.
+pub fn end_of_report() {
+    for (level, text) in codes::summary() {
+        let line = if level.is_empty() {
+            format!("{text}\n")
+        } else {
+            format!("{level}: {text}\n\n")
+        };
+        if JSON.get().is_some() {
+            json_message(if level.is_empty() { "failure-note" } else { level }, "null", &text, &line);
+        } else {
+            eprint!("{line}");
+        }
+    }
+}
+/// `code`: `E0308`, if the error has one.
+pub fn tell_with(level: &str, code: Option<&str>, msg: &str, at: &str) {
+    codes::count(level, code);
+    let head = code.map_or(level.to_string(), |c| format!("{level}[{c}]"));
     if JSON.get().is_none() {
-        eprintln!("{level}: {msg}{at}");
+        eprintln!("{head}: {msg}{at}\n");
         return;
     }
     // A lint has its name behind the message. Cargo looks for some, as for `unused_crate_dependencies`, whose crates it
@@ -126,9 +151,13 @@ pub fn tell(level: &str, msg: &str, at: &str) {
     let name = |n: &str| n.bytes().all(|c| c == b'_' || c.is_ascii_lowercase() || c.is_ascii_digit());
     let (text, code) = match msg.strip_suffix(']').and_then(|m| m.rsplit_once(" [")).filter(|x| name(x.1)) {
         Some((m, n)) => (m, format!("{{\"code\":\"{n}\",\"explanation\":null}}")),
-        None => (msg, "null".into()),
+        None => (msg, code.map_or("null".into(), |c| format!("{{\"code\":\"{c}\",\"explanation\":null}}"))),
     };
-    let (message, rendered) = (json(text), json(&format!("{level}: {msg}{at}\n\n")));
+    json_message(level, &code, text, &format!("{head}: {msg}{at}\n\n"));
+}
+/// `code`: in JSON already.
+fn json_message(level: &str, code: &str, message: &str, rendered: &str) {
+    let (message, rendered) = (json(message), json(rendered));
     eprintln!(
         "{{\"$message_type\":\"diagnostic\",\"message\":{message},\"code\":{code},\"level\":\"{level}\",\
         \"spans\":[],\"children\":[],\"rendered\":{rendered}}}"
@@ -922,6 +951,7 @@ pub fn parse(args: &[String]) -> Opts {
         procmac,
         base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         externs: vec![],
+        no_prelude: vec![],
         libs: vec![],
         bin: String::new(),
         rlib: String::new(),
@@ -941,12 +971,18 @@ pub fn parse(args: &[String]) -> Opts {
         .map(|d| d.split_once('=').map_or(*d, |d| d.1).to_string())
         .collect();
     let mut silent = vec![];
+    let mut in_prelude = vec![];
     for e in all("--extern") {
         // `[priv,noprelude,..:]name[=file]`
         let (n, f) = e.split_once('=').unwrap_or((e, ""));
         let (how, n) = n.rsplit_once(':').unwrap_or(("", n));
         if how.split(',').any(|x| x == "nounused") {
             silent.push(n.to_string());
+        }
+        if how.split(',').any(|x| x == "noprelude") {
+            o.no_prelude.push(n.into());
+        } else {
+            in_prelude.push(n);
         }
         // Of the library, for the loop in `drive`.
         if f.is_empty() && !alone && crate::realstd::NAMED.contains(&n) {
@@ -968,6 +1004,8 @@ pub fn parse(args: &[String]) -> Opts {
         o.externs.push((n.into(), f));
     }
     let _ = crate::lint::SILENT.set(silent);
+    // Of a crate that is given twice, once without `noprelude`, the name is known.
+    o.no_prelude.retain(|n| !in_prelude.contains(&n.as_str()));
     // `[KIND[:MODIFIERS]=]NAME[:RENAME]`
     for l in all("-l") {
         let (k, n) = l.split_once('=').unwrap_or(("dylib", l));

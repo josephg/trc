@@ -1,47 +1,71 @@
 warning: unexpected `cfg` condition value: `sdt` [unexpected_cfgs]
  --> cfgs.rs:7:11
+
 warning: unexpected `cfg` condition value: (none) [unexpected_cfgs]
  --> cfgs.rs:7:28
+
 warning: unexpected `cfg` condition value: `1` [unexpected_cfgs]
  --> cfgs.rs:7:37
+
 warning: unexpected `cfg` condition value: `y` [unexpected_cfgs]
  --> cfgs.rs:7:51
+
 warning: unexpected `cfg` condition name: `unknown` [unexpected_cfgs]
  --> cfgs.rs:7:64
+
 warning: unexpected `cfg` condition value: `linucks` [unexpected_cfgs]
  --> cfgs.rs:7:73
+
 warning: unexpected `cfg` condition value: `x` [unexpected_cfgs]
  --> cfgs.rs:7:96
+
 warning: unexpected `cfg` condition name: `active` [unexpected_cfgs]
  --> cfgs.rs:8:11
+
 warning: unexpected `cfg` condition name: `r#true` [unexpected_cfgs]
  --> cfgs.rs:9:11
+
 warning: unexpected `cfg` condition name: `r#fn` [unexpected_cfgs]
  --> cfgs.rs:9:19
+
 warning: unexpected `cfg` condition name: `r#async` [unexpected_cfgs]
  --> cfgs.rs:9:25
+
 warning: unexpected `cfg` condition name: `other` [unexpected_cfgs]
  --> cfgs.rs:9:34
+
 warning: unexpected `cfg` condition name: `gone` [unexpected_cfgs]
  --> cfgs.rs:10:12
+
 warning: unexpected `cfg` condition name: `also_gone` [unexpected_cfgs]
  --> cfgs.rs:10:53
+
 warning: unexpected `cfg` condition name: `first` [unexpected_cfgs]
  --> cfgs.rs:12:7
+
 warning: unexpected `cfg` condition name: `in_macro` [unexpected_cfgs]
  --> cfgs.rs:16:12
+
 warning: unexpected `cfg` condition name: `in_field` [unexpected_cfgs]
  --> cfgs.rs:17:22
+
 warning: unexpected `cfg` condition name: `in_variant` [unexpected_cfgs]
  --> cfgs.rs:18:20
+
 warning: unexpected `cfg` condition name: `in_body` [unexpected_cfgs]
  --> cfgs.rs:20:11
+
 warning: unexpected `cfg` condition name: `in_arm` [unexpected_cfgs]
  --> cfgs.rs:21:21
+
 warning: unexpected `cfg` condition name: `no` [unexpected_cfgs]
  --> cfgs.rs:26:36
   = in the macro call at cfgs.rs:27:1
+
 warning: unexpected `cfg` condition name: `no` [unexpected_cfgs]
  --> cfgs.rs:26:65
   = in the macro call at cfgs.rs:27:1
+
+warning: 22 warnings emitted
+
 exit 0

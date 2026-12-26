@@ -855,11 +855,8 @@ pub fn files_of_docs(g: &G) {
             && g.tok(q + 4) == k::EQ
             && g.tok(q + 5) == tok(k::MACID, s::INCLUDE_STR)
             && g.tok(q + 6) == k::BANG;
-        if from && is_str(g, q + 8) && q + 10 == end {
-            let name = String::from_utf8_lossy(&text(g, q + 8)).into_owned();
-            if let Err(e) = std::fs::metadata(g.beside(q, &name)) {
-                fail(q + 5, format!("couldn't read `{name}`: {e}"));
-            }
+        if from && opens(g.tok(q + 7)) {
+            text_exists(g, q + 5);
         }
         q = end + 1;
     }
@@ -1036,7 +1033,11 @@ fn plain_text(g: &G, q: u32, out: &mut String) -> Option<u32> {
     }
     let end = q + 2 + (g.tok(q + 2) >> 6);
     let mut p = q + 3;
-    match word(g, q) {
+    match if g.tok(q) & 63 == k::MACID {
+        g.name(g.tok(q) >> 6)
+    } else {
+        word(g, q)
+    } {
         "env" if is_str(g, p) => {
             let name = String::from_utf8_lossy(&text(g, p)).into_owned();
             out.push_str(&std::env::var(&name).ok()?);

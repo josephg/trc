@@ -13,6 +13,7 @@ mod ceval;
 mod cfg;
 mod cg;
 mod checkcfg;
+mod codes;
 mod collect;
 mod compile;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -152,6 +153,7 @@ fn main() {
             for _ in 0..o.reps {
                 c = drive(&o);
             }
+            opts::end_of_report();
             util::end(c)
         })
         .unwrap()

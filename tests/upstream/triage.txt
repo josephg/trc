@@ -8,28 +8,15 @@
 
 [fix lint] a lint that does not report here
 consts: timeout
-consts/const-eval/stable-metric: ctfe-fn-call ctfe-labelled-loop ctfe-recursion
-editions: edition-raw-pointer-method-2015
 imports: ambiguous-panic issue-114682-6
-lifetimes: issue-91763
 lint: unused_parens_follow_ident
 lint/dead-code-pub-in-binary: library-normal
-lint/non-snake-case: lint-non-snake-case-crate#staticlib_
-lint/redundant-semicolon: suggest-remove-semi-in-macro-expansion-issue-142143
 lint/rfc-2383-lint-reason: derive-expect-issue-150553
 regions: transitively-redundant-lifetimes
-suggestions: issue-61963
 
 [fix feature-gate] use of an unstable feature that is not reported
-internal: internal-unstable-noallow
-offset-of: offset-of-unstable
-traits/const-traits: staged-api-user-crate
-unstable-feature-bound: unstable-feature-bound-two-error unstable-feature-cross-crate-require-bound#fail
 
 [fix other-accept] accepted, each for a reason of its own
-attributes: key-value-expansion-scope
-cfg: cfg-eval-derive-invalid-reparse-no-ice
-derives: derive-deadlock
 duplicate: dupe-symbols-8
 include-macros: invalid-utf8-binary-file
 never_type/fallback_change: lint-never-type-fallback-flowing-into-unsafe
@@ -38,14 +25,7 @@ never_type/fallback_change: lint-never-type-fallback-flowing-into-unsafe
 
 [fix inference] types that rustc does not infer, or another mismatch than in rustc
 cast: casts-differing-anon
-coercion/fudge-inference: fn-ret-trait-object-propagated-to-inputs-issue-149379-3#current
-impl-trait/method: method-resolution5-deref-no-constrain#current
-inference: order-dependent-cast-inference
 lint/unused: unused-doc-comments-edge-cases
-never_type/fallback_change: fallback-closure-wrap
-traits/next-solver/normalization-shadowing: is-global-norm-concrete-alias-to-generic#current
-traits/object: no-incomplete-inference#current
-typeck: bad-index-modulo-higher-ranked-regions return-dyn-type-mismatch
 
 [fix recursion] recursion without an end: limits and cycles
 
@@ -247,14 +227,20 @@ rust-2018/edition-lint-inter-outlives: edition-lint-infer-outlives edition-lint-
 
 [later finds-an-end] rustc's search gives up or errs, and ours finds an answer: accepted
 codegen/normalization-overflow: recursion-issue-139659
-coercion/fudge-inference: expectated-input-not-satisfying-fn-bounds-issue-149881#current fn-ret-trait-object-propagated-to-inputs-issue-149379-2#current
+coercion/fudge-inference: expectated-input-not-satisfying-fn-bounds-issue-149881#current fn-ret-trait-object-propagated-to-inputs-issue-149379-2#current fn-ret-trait-object-propagated-to-inputs-issue-149379-3#current
 dropck: dropck-only-error dropck-only-error-ambiguity dropck-only-error-async dropck-only-error-gat
+editions: edition-raw-pointer-method-2015
 impl-trait/in-trait: false-positive-predicate-entailment-error#current
+impl-trait/method: method-resolution5-deref-no-constrain#current
 imports: issue-114682-3
+inference: order-dependent-cast-inference
 layout: layout-type-err-nested-structs-114435
+never_type/fallback_change: fallback-closure-wrap
 recursion: infinite-instantiation-via-nested-closures
 sized-hierarchy: overflow#current
-typeck: issue-103899#current issue-116864#current
+traits/next-solver/normalization-shadowing: is-global-norm-concrete-alias-to-generic#current
+traits/object: no-incomplete-inference#current
+typeck: bad-index-modulo-higher-ranked-regions issue-103899#current issue-116864#current
 where-clauses: higher-ranked-fn-type#quiet
 
 [later const-ub] undefined behaviour in a constant that rustc sees and we do not: writes through a `&`, addresses of temporaries that are gone, a vtable read as something else
@@ -267,20 +253,28 @@ associated-types: issue-71113
 mir: issue-107691
 traits: trivial-const-with-impossible-bounds
 traits/trait-upcasting: mono-impossible
+typeck: return-dyn-type-mismatch
 
 [later corners] rare: flags of --extern, names of other editions, recovery after a syntax error
 async-await/async-closures: type-name
+attributes: key-value-expansion-scope
 backtrace: dylib-dep
+cfg: cfg-eval-derive-invalid-reparse-no-ice
 coherence: orphan-check-projections-not-covering#classic
+derives: derive-deadlock
 editions: edition-raw-pointer-method-2018 nested-macro-rules-edition#e2021
 extern-flag: multiple-opts noprelude
 imports: extern-prelude-extern-crate-fail
 iterators: rangefrom-overflow-2crates
+lifetimes: issue-91763
 lint: runtime-symbols-no-std
+lint/non-snake-case: lint-non-snake-case-crate#staticlib_
+lint/redundant-semicolon: suggest-remove-semi-in-macro-expansion-issue-142143
 macros: syntax-error-recovery
 methods: fulfillment-disqualifies-method#current
 proc-macro: hygiene_example test
 rfcs/rfc-2091-track-caller: track-caller-ffi
+suggestions: issue-61963
 type-alias: lack-of-wfcheck
 
 [later type-defaults] corners of associated type defaults: generic ones, cycles among them, `Self` without a size, bounds of inherent impls
@@ -303,6 +297,7 @@ conditional-compilation: cfg-arg-invalid-7
 const-generics/min_const_generics: macro-fail
 consts: different-fn-ptr-binders-during-ctfe#stable mono-reachable-invalid-const normalize-before-const-arg-has-type-goal
 consts/const-eval: ub-enum-overwrite
+consts/const-eval/stable-metric: ctfe-fn-call ctfe-labelled-loop ctfe-recursion
 coroutine: stalled-coroutine-obligations
 diagnostic_namespace/do_not_recommend: proc-macro-span#current
 editions: edition-imports-2015
@@ -445,6 +440,7 @@ feature-gates: feature-gate-feature-gate unstable-attribute-rejects-already-stab
 impl-trait: capture-lifetime-not-in-hir implicit-capture-late variance#e2024 variance#old
 impl-trait/in-trait: variance
 imports: ambiguous-import-visibility-globglob-cycle ambiguous-import-visibility-globglob-reachable
+internal: internal-unstable-noallow
 internal-lints: rustc_pass_by_value_self
 intrinsics: bad-intrinsic-monomorphization-bounds const-eval-select-stability not-overridden
 lang-items: start_lang_item_with_target_feature
@@ -455,6 +451,7 @@ mir: ssa-analysis-regression-50041
 mir-dataflow: inits-1 liveness-enum liveness-projection liveness-ptr uninits-1 uninits-2
 missing: missing-stability
 object-lifetime: object-lifetime-default
+offset-of: offset-of-unstable
 parallel-rustc: default-trait-shadow-cycle-issue-151358
 privacy: effective_visibilities_full_priv effective_visibilities_glob missing-mir-priv-bounds missing-mir-priv-bounds-2 missing-mir-priv-bounds-3
 query-system: query-cycle-printing-issue-151358 query_depth
@@ -469,7 +466,7 @@ stability-attribute: allow-unstable-reexport ineffective-unstable-reexports inef
 symbol-names: impl2
 tool-attributes: duplicate-canonical-symbols duplicate-diagnostic
 traits: issue-83538-tainted-cache-after-cycle issue-85360-eval-obligation-ice project-modulo-regions#with_clause project-modulo-regions#without_clause
-traits/const-traits: variance
+traits/const-traits: staged-api-user-crate variance
 traits/const-traits/partial: no-const-callers
 traits/next-solver/assembly: ambiguity-due-to-uniquification-3#current
 traits/next-solver/cycles: leak-check-coinductive-cycle#current
@@ -478,7 +475,7 @@ traits/vtable: multiple-auto multiple-markers vtable-diamond vtable-dyn-incompat
 transmutability/references: reject_lifetime_extension#old
 treat-err-as-bug: span_delayed_bug
 type/pattern_types: non_null
-unstable-feature-bound: unstable-feature-bound-no-effect unstable-feature-exact-symbol#fail unstable-impl-assoc-type#fail unstable-impl-cannot-use-feature#fail unstable_feature_bound_free_fn#fail unstable_feature_bound_incompatible_stability unstable_feature_bound_multi_attr unstable_feature_bound_on_trait#fail
+unstable-feature-bound: unstable-feature-bound-no-effect unstable-feature-bound-two-error unstable-feature-cross-crate-require-bound#fail unstable-feature-exact-symbol#fail unstable-impl-assoc-type#fail unstable-impl-cannot-use-feature#fail unstable_feature_bound_free_fn#fail unstable_feature_bound_incompatible_stability unstable_feature_bound_multi_attr unstable_feature_bound_on_trait#fail
 variance: variance-associated-types variance-object-types variance-regions-direct variance-regions-indirect variance-trait-bounds variance-trait-object-bound variance-types variance-types-bounds
 
 [ignore unstable-feature] needs a feature that neither std nor rustc needs of us

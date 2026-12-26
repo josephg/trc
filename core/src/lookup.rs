@@ -757,10 +757,18 @@ impl G {
     }
     /// What `extern crate sym` finds in the crate of module `m`.
     pub fn krate(&self, m: u32, sym: u32) -> Def {
-        match self.names.get(self.crate_of(m), EXT | sym).ty {
-            0 => self.names.get(0, sym).ty,
+        let root = self.crate_of(m);
+        match self.names.get(root, EXT | sym).ty {
+            0 => self.no_prelude(root, sym).unwrap_or_else(|| self.names.get(0, sym).ty),
             r => r,
         }
+    }
+    /// The crate `sym` that was given to the one with this `root` as `--extern noprelude:sym`.
+    #[cold]
+    fn no_prelude(&self, root: u32, sym: u32) -> Option<Def> {
+        let user = self.crates.iter().find(|c| c.root == root)?;
+        let id = user.externs.iter().find(|x| x.0 == self.name(sym))?.1;
+        Some(mkdef(d::MOD, self.crates.iter().find(|c| c.id == id)?.root))
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]

@@ -1,0 +1,1491 @@
+E0004 non-exhaustive patterns: `*` and `*` not covered
+E0004 non-exhaustive patterns: `*` not covered
+E0004 non-exhaustive patterns: `*`, `*` and `*` not covered
+E0004 non-exhaustive patterns: `*`, `*`, `*` and 0 more not covered
+E0004 non-exhaustive patterns: type `*` is non-empty
+E0005 refutable pattern in `*` loop binding
+E0005 refutable pattern in assignment
+E0005 refutable pattern in closure argument
+E0005 refutable pattern in function argument
+E0005 refutable pattern in local binding
+E0015 calling const c-variadic functions is unstable in constants
+E0015 cannot call non-const associated function `*` in constant functions
+E0015 cannot call non-const associated function `*` in constants
+E0015 cannot call non-const associated function `*` in statics
+E0015 cannot call non-const closure in constant functions
+E0015 cannot call non-const closure in constants
+E0015 cannot call non-const formatting macro in constant functions
+E0015 cannot call non-const function `*` in constant functions
+E0015 cannot call non-const function `*` in constants
+E0015 cannot call non-const function `*` in statics
+E0015 cannot call non-const method `*` in constant functions
+E0015 cannot call non-const method `*` in constants
+E0015 cannot call non-const method `*` in statics
+E0015 cannot call non-const operator in constant functions
+E0015 cannot call non-const operator in constants
+E0015 cannot perform non-const deref coercion on `*` in constant functions
+E0015 cannot perform non-const deref coercion on `*` in statics
+E0015 cannot use `*` loop on `*` in constants
+E0015 inline assembly is not allowed in constant functions
+E0015 inline assembly is not allowed in constants
+E0023 this pattern has 0 field, but the corresponding tuple struct has 0 fields
+E0023 this pattern has 0 field, but the corresponding tuple variant has 0 fields
+E0023 this pattern has 0 fields, but the corresponding tuple struct has 0 field
+E0023 this pattern has 0 fields, but the corresponding tuple struct has 0 fields
+E0023 this pattern has 0 fields, but the corresponding tuple variant has 0 field
+E0023 this pattern has 0 fields, but the corresponding tuple variant has 0 fields
+E0025 field `*` bound multiple times in the pattern
+E0026 struct `*` does not have a field named `*`
+E0026 struct `*` does not have fields named `*` and `*`
+E0026 union `*` does not have a field named `*`
+E0026 variant `*` does not have a field named `*`
+E0027 pattern does not mention field `*`
+E0027 pattern does not mention field `*` and inaccessible fields
+E0027 pattern does not mention fields `*` and `*`
+E0027 pattern does not mention fields `*`, `*` and inaccessible fields
+E0027 pattern does not mention fields `*`, `*`, `*` and inaccessible fields
+E0029 only `*` and numeric types are allowed in range patterns
+E0030 lower bound for range pattern must be less than or equal to upper bound
+E0034 multiple applicable items in scope
+E0038 the trait `*` is not dyn compatible
+E0038 the trait alias `*` is not dyn compatible
+E0040 explicit use of destructor method
+E0044 externally implementable items may not have type parameters
+E0044 foreign items may not have const parameters
+E0044 foreign items may not have type or const parameters
+E0044 foreign items may not have type parameters
+E0045 C-variadic functions with the "Rust" calling convention are not supported
+E0045 C-variadic functions with the "cmse-nonsecure-call" calling convention are not supported
+E0045 C-variadic functions with the "stdcall" calling convention are not supported
+E0045 C-variadic functions with the "stdcall-unwind" calling convention are not supported
+E0045 C-variadic functions with the "thiscall" calling convention are not supported
+E0045 C-variadic functions with the "thiscall-unwind" calling convention are not supported
+E0046 not all trait items implemented, missing one of: `*`, `*`
+E0046 not all trait items implemented, missing: `*`
+E0046 not all trait items implemented, missing: `*`, `*`
+E0046 not all trait items implemented, missing: `*`, `*`, `*`
+E0046 not all trait items implemented, missing: `*`, `*`, `*`, `*`
+E0046 not all trait items implemented, missing: `*`, `*`, `*`, `*`, `*`, `*`, `*`
+E0049 associated constant `*` has 0 const parameter but its trait declaration has 0 const parameters
+E0049 associated constant `*` has 0 type parameter but its trait declaration has 0 type parameters
+E0049 associated constant `*` has 0 type parameters but its trait declaration has 0 type parameter
+E0049 associated function `*` has 0 const parameter but its trait declaration has 0 const parameters
+E0049 associated function `*` has 0 const parameters but its trait declaration has 0 const parameter
+E0049 associated function `*` has 0 type parameter but its trait declaration has 0 type parameters
+E0049 associated function `*` has 0 type parameters but its trait declaration has 0 type parameter
+E0049 associated function `*` has 0 type parameters but its trait declaration has 0 type parameters
+E0049 associated type `*` has 0 type parameter but its trait declaration has 0 type parameters
+E0049 associated type `*` has 0 type parameters but its trait declaration has 0 type parameter
+E0049 method `*` has 0 type parameter but its trait declaration has 0 type parameters
+E0050 method `*` has 0 parameter but the declaration in trait `*` has 0
+E0050 method `*` has 0 parameters but the declaration in trait `*` has 0
+E0053 associated constant `*` has an incompatible type for const generic parameter
+E0053 associated function `*` has an incompatible generic parameter for trait `*`
+E0053 associated function `*` has an incompatible type for const generic parameter
+E0053 associated type `*` has an incompatible type for const generic parameter
+E0053 method `*` has an incompatible return type for trait
+E0053 method `*` has an incompatible type for const generic parameter
+E0053 method `*` has an incompatible type for trait
+E0054 cannot cast `*` as `*`
+E0055 reached the recursion limit while auto-dereferencing `*`
+E0057 this splatted function takes 0 arguments, but 0 was provided
+E0057 this splatted function takes 0 arguments, but 0 were provided
+E0059 cannot use call notation; the first type parameter for the function trait is neither a tuple nor unit
+E0059 type parameter to bare `*` trait must be a tuple
+E0060 this function takes at least 0 argument but 0 arguments were supplied
+E0060 this function takes at least 0 arguments but 0 argument was supplied
+E0060 this function takes at least 0 arguments but 0 arguments were supplied
+E0061 enum variant takes 0 argument but 0 arguments were supplied
+E0061 function takes 0 argument but 0 arguments were supplied
+E0061 function takes 0 arguments but 0 arguments were supplied
+E0061 method takes 0 argument but 0 arguments were supplied
+E0061 this enum variant takes 0 argument but 0 arguments were supplied
+E0061 this function takes 0 argument but 0 arguments were supplied
+E0061 this function takes 0 arguments but 0 argument was supplied
+E0061 this function takes 0 arguments but 0 arguments were supplied
+E0061 this method takes 0 argument but 0 arguments were supplied
+E0061 this method takes 0 arguments but 0 argument was supplied
+E0061 this method takes 0 arguments but 0 arguments were supplied
+E0061 this struct takes 0 argument but 0 arguments were supplied
+E0061 this struct takes 0 arguments but 0 argument was supplied
+E0061 this struct takes 0 arguments but 0 arguments were supplied
+E0062 field `*` specified more than once
+E0063 missing field `*` in initializer of `*`
+E0063 missing fields `*` and `*` in initializer of `*`
+E0063 missing fields `*`, `*` and `*` in initializer of `*`
+E0063 missing fields `*`, `*`, `*` and 0 other field in initializer of `*`
+E0063 missing fields `*`, `*`, `*` and 0 other fields in initializer of `*`
+E0069 `*` in a function whose return type is not `*`
+E0070 invalid left-hand side of assignment
+E0071 expected struct, variant or union type, found `*`
+E0071 expected struct, variant or union type, found associated type
+E0071 expected struct, variant or union type, found inferred type
+E0071 expected struct, variant or union type, found type parameter `*`
+E0072 recursive type `*` has infinite size
+E0072 recursive types `*` and `*` have infinite size
+E0075 SIMD vector cannot be empty
+E0075 SIMD vector cannot have more than 0 elements
+E0075 SIMD vector cannot have multiple fields
+E0076 SIMD vector's only field must be an array
+E0077 SIMD vector element type should be a primitive scalar (integer/float/pointer) type
+E0080 `*` called on 0
+E0080 `*` called on two different pointers that are not both derived from the same allocation
+E0080 `*` called on two different pointers where the memory range between them is not in-bounds of an allocation
+E0080 `*` called when first pointer has smaller offset than second: 0 < 0
+E0080 `*` called when first pointer is too far ahead of second
+E0080 `*` called when first pointer is too far before second
+E0080 `*` called with `*`
+E0080 `*` field does not have a known offset
+E0080 accessing memory based on pointer with alignment 0, but alignment 0 is required
+E0080 accessing memory with alignment 0, but alignment 0 is required
+E0080 arithmetic overflow in `*`
+E0080 attempt to calculate the remainder of `*` with a divisor of zero
+E0080 attempt to compute `*`, which would overflow
+E0080 attempt to divide `*` by zero
+E0080 attempt to negate `*`, which would overflow
+E0080 attempt to shift left by `*`, which would overflow
+E0080 attempt to shift right by `*`, which would overflow
+E0080 attempting to call `*` twice on the same allocation ALLOC$ID
+E0080 calculating the remainder with a divisor of zero
+E0080 calling a function with calling convention "C" using calling convention "Rust"
+E0080 calling non-const function `*`
+E0080 cannot access extern static `*`
+E0080 cannot access thread local static `*`
+E0080 constant accesses mutable global memory
+E0080 constructing invalid value of type !: encountered a value of the never type `*`
+E0080 constructing invalid value of type &&!: encountered a reference pointing to uninhabited type `*`
+E0080 constructing invalid value of type &&(!, [i0]): encountered a reference pointing to uninhabited type `*`
+E0080 constructing invalid value of type &&mut u0: at .<deref>, encountered mutable reference or box pointing to read-only memory
+E0080 constructing invalid value of type &(): encountered a dangling reference (use-after-free)
+E0080 constructing invalid value of type &Atomic<i0>: at .<deref>.v, encountered `*` in read-only memory
+E0080 constructing invalid value of type &Bar: encountered a reference pointing to uninhabited type `*`
+E0080 constructing invalid value of type &MySlice<[bool; 0]>: at .<deref>.0, encountered 0x0, but expected a boolean
+E0080 constructing invalid value of type &MySlice<[bool; 0]>: at .<deref>.0[0], encountered 0x0, but expected a boolean
+E0080 constructing invalid value of type &MyStr: at .<deref>.0, encountered a pointer, but expected a string
+E0080 constructing invalid value of type &MyStr: at .<deref>.0, encountered uninitialized memory, but expected a string
+E0080 constructing invalid value of type &MyStr: encountered invalid reference metadata: slice is bigger than largest supported object
+E0080 constructing invalid value of type &S: at .<deref>.y.<enum-variant(B)>.0, encountered `*` in read-only memory
+E0080 constructing invalid value of type &Wrap<Wrap<!>>: encountered a reference pointing to uninhabited type `*`
+E0080 constructing invalid value of type &Wrapper: encountered a dangling reference (use-after-free)
+E0080 constructing invalid value of type &[!; 0]: encountered a reference pointing to uninhabited type `*`
+E0080 constructing invalid value of type &[!]: at .<deref>[0], encountered a value of the never type `*`
+E0080 constructing invalid value of type &[()]: encountered a null reference
+E0080 constructing invalid value of type &[bool; 0]: at .<deref>[0], encountered 0x0, but expected a boolean
+E0080 constructing invalid value of type &[bool]: at .<deref>[0], encountered 0x0, but expected a boolean
+E0080 constructing invalid value of type &[u0]: at .<deref>[0], encountered a pointer, but expected an integer
+E0080 constructing invalid value of type &[u0]: at .<deref>[0], encountered uninitialized memory, but expected an integer
+E0080 constructing invalid value of type &[u0]: encountered a dangling reference (going beyond the bounds of its allocation)
+E0080 constructing invalid value of type &[u0]: encountered a null reference
+E0080 constructing invalid value of type &[u0]: encountered an unaligned reference (required 0 byte alignment but found 0)
+E0080 constructing invalid value of type &[u0]: encountered invalid reference metadata: slice is bigger than largest supported object
+E0080 constructing invalid value of type &bool: at .<deref>, encountered 0x0a, but expected a boolean
+E0080 constructing invalid value of type &dyn FnOnce(): at .<deref>.<dyn-downcast({closure@$DIR/ub-upvars.rs:0:0: 0:0})>.<captured-var(bad_ref)>, encountered a null reference
+E0080 constructing invalid value of type &dyn Sync: at .<deref>.<dyn-downcast(Synced)>.x, encountered `*` in read-only memory
+E0080 constructing invalid value of type &dyn Trait: at .<deref>.<dyn-downcast(bool)>, encountered 0x0, but expected a boolean
+E0080 constructing invalid value of type &dyn Trait: encountered ALLOC$ID<imm>, but expected a vtable pointer
+E0080 constructing invalid value of type &i0: at .<deref>, encountered uninitialized memory, but expected an integer
+E0080 constructing invalid value of type &mut i0: encountered mutable reference or box pointing to read-only memory
+E0080 constructing invalid value of type &mut u0: encountered mutable reference or box pointing to read-only memory
+E0080 constructing invalid value of type &str: at .<deref>, encountered uninitialized memory, but expected a string
+E0080 constructing invalid value of type &str: encountered a dangling reference (going beyond the bounds of its allocation)
+E0080 constructing invalid value of type &u0: encountered a dangling reference (0x0[noalloc] has no provenance)
+E0080 constructing invalid value of type &u0: encountered a dangling reference (use-after-free)
+E0080 constructing invalid value of type &u0: encountered a null reference
+E0080 constructing invalid value of type &u0: encountered an unaligned reference (required 0 byte alignment but found 0)
+E0080 constructing invalid value of type (&str,): at .0, encountered invalid reference metadata: slice is bigger than largest supported object
+E0080 constructing invalid value of type (pattern_type!(u0 is 0..), u0): at .0, encountered 0, but expected something greater or equal to 0
+E0080 constructing invalid value of type (usize, usize): at .0, encountered a pointer, but expected an integer
+E0080 constructing invalid value of type *const dyn Trait: encountered ALLOC$ID<imm>, but expected a vtable pointer
+E0080 constructing invalid value of type *const dyn Trait: encountered null pointer, but expected a vtable pointer
+E0080 constructing invalid value of type ARRAY: at [0], encountered a maybe-null reference
+E0080 constructing invalid value of type Bar: encountered a value of zero-variant enum `*`
+E0080 constructing invalid value of type Box<()>: encountered a maybe-null box
+E0080 constructing invalid value of type Box<[u0]>: encountered a dangling box (going beyond the bounds of its allocation)
+E0080 constructing invalid value of type Box<u0>: encountered a dangling box (0x0[noalloc] has no provenance)
+E0080 constructing invalid value of type Box<u0>: encountered a null box
+E0080 constructing invalid value of type Box<u0>: encountered an unaligned box (required 0 byte alignment but found 0)
+E0080 constructing invalid value of type ChildStdin: at .inner, encountered a value of zero-variant enum `*`
+E0080 constructing invalid value of type Enum0: at .<enum-tag>, encountered 0x0, but expected a valid enum tag
+E0080 constructing invalid value of type Enum: at .<enum-tag>, encountered 0x0, but expected a valid enum tag
+E0080 constructing invalid value of type Fat<'_>: at .0, encountered a dangling reference (going beyond the bounds of its allocation)
+E0080 constructing invalid value of type Foo: at .0.0, encountered 0, but expected something greater or equal to 0
+E0080 constructing invalid value of type Meh: at .x.<deref>, encountered `*` in read-only memory
+E0080 constructing invalid value of type NonNull<()>: at .pointer, encountered a maybe-null pointer, but expected something that is definitely non-zero
+E0080 constructing invalid value of type NonNull<dyn Send>: at .pointer, encountered 0, but expected something greater or equal to 0
+E0080 constructing invalid value of type NonNull<u0>: at .pointer, encountered 0, but expected something greater or equal to 0
+E0080 constructing invalid value of type NonZero<u0>: at .0.0, encountered 0, but expected something greater or equal to 0
+E0080 constructing invalid value of type NonZero<usize>: at .0.0, encountered 0, but expected something greater or equal to 0
+E0080 constructing invalid value of type Option<&mut i0>: at .<enum-variant(Some)>.0, encountered a dangling reference (0x0a[noalloc] has no provenance)
+E0080 constructing invalid value of type Option<&mut i0>: at .<enum-variant(Some)>.0, encountered a dangling reference (use-after-free)
+E0080 constructing invalid value of type Option<(char, char)>: at .<enum-variant(Some)>.0.0, encountered 0xffffffff, but expected a valid unicode scalar value (in `*` but not in `*`)
+E0080 constructing invalid value of type PtrSizedEnum: at .<enum-tag>, encountered a pointer, but expected an integer
+E0080 constructing invalid value of type RestrictedRange0: at .0, encountered 0, but expected something in the range 0..=0
+E0080 constructing invalid value of type RestrictedRange0: at .0, encountered 0, but expected something less or equal to 0, or greater or equal to 0
+E0080 constructing invalid value of type Result<(i0, !), (i0, Never)>: at .<enum-tag>, encountered an uninhabited enum variant
+E0080 constructing invalid value of type Result<(i0, Never), (i0, !)>: at .<enum-tag>, encountered an uninhabited enum variant
+E0080 constructing invalid value of type UninhDiscriminant: at .<enum-tag>, encountered 0x0, but expected a valid enum tag
+E0080 constructing invalid value of type UninhDiscriminant: at .<enum-tag>, encountered an uninhabited enum variant
+E0080 constructing invalid value of type Void: encountered a value of zero-variant enum `*`
+E0080 constructing invalid value of type W<&dyn Trait>: at .0, encountered 0x0[noalloc], but expected a vtable pointer
+E0080 constructing invalid value of type W<&dyn Trait>: at .0, encountered ALLOC$ID<imm>, but expected a vtable pointer
+E0080 constructing invalid value of type Wide<'_>: at .0, encountered a dangling reference (going beyond the bounds of its allocation)
+E0080 constructing invalid value of type WideRangeDiscriminants: at .<enum-tag>, encountered 0x0, but expected a valid enum tag
+E0080 constructing invalid value of type Wrap<Wrap<!>>: at .0.0, encountered a value of the never type `*`
+E0080 constructing invalid value of type [*const u0; 0]: at [0], encountered a partial pointer or a mix of pointers
+E0080 constructing invalid value of type [Bar; 0]: at [0], encountered a value of zero-variant enum `*`
+E0080 constructing invalid value of type [u0; 0]: at [0], encountered uninitialized memory, but expected an integer
+E0080 constructing invalid value of type bool: encountered 0x0, but expected a boolean
+E0080 constructing invalid value of type bool: encountered 0x0a, but expected a boolean
+E0080 constructing invalid value of type empty::Empty: at .0, encountered a value of zero-variant enum `*`
+E0080 constructing invalid value of type fn(): encountered 0xd[noalloc], but expected a function pointer
+E0080 constructing invalid value of type fn(): encountered ALLOC$ID+0xa, but expected a function pointer
+E0080 constructing invalid value of type fn(): encountered ALLOC$ID<imm>, but expected a function pointer
+E0080 constructing invalid value of type fn(): encountered a maybe-null function pointer
+E0080 constructing invalid value of type fn(): encountered null pointer, but expected a function pointer
+E0080 constructing invalid value of type pattern_type!(char is 'A'..='Y'): encountered 0, but expected something in the range 0..=0
+E0080 constructing invalid value of type pattern_type!(char is 'A'..='Y'): encountered 0xffffffff, but expected a valid unicode scalar value (in `*` but not in `*`)
+E0080 constructing invalid value of type pattern_type!(u0 is 0..): encountered 0, but expected something greater or equal to 0
+E0080 constructing invalid value of type usize: encountered a pointer, but expected an integer
+E0080 dividing by zero
+E0080 encountered static that tried to access itself during initialization
+E0080 entering unreachable code
+E0080 evaluation panicked:     
+E0080 evaluation panicked: Some error occurred
+E0080 evaluation panicked: aborted execution: attempted to instantiate uninhabited type `*`
+E0080 evaluation panicked: aborted execution: attempted to leave type `*` uninitialized, which is invalid
+E0080 evaluation panicked: aborted execution: attempted to zero-initialize type `*`, which is invalid
+E0080 evaluation panicked: absolutely not!
+E0080 evaluation panicked: asdf
+E0080 evaluation panicked: assertion failed: 0 + 0 == 0
+E0080 evaluation panicked: assertion failed: 0 < pointee_size && pointee_size <= isize::MAX as usize
+E0080 evaluation panicked: assertion failed: LANE < 0
+E0080 evaluation panicked: assertion failed: false
+E0080 evaluation panicked: assertion failed: std::mem::size_of::<T>() == 0
+E0080 evaluation panicked: blåhaj
+E0080 evaluation panicked: called `*` on a `*` value
+E0080 evaluation panicked: cheese
+E0080 evaluation panicked: diverge!
+E0080 evaluation panicked: exclusive range end at minimum value of type
+E0080 evaluation panicked: explicit panic
+E0080 evaluation panicked: foo
+E0080 evaluation panicked: from_ascii_bytes_radix: radix must lie in the range `*`
+E0080 evaluation panicked: hello
+E0080 evaluation panicked: hey
+E0080 evaluation panicked: internal error: entered unreachable code
+E0080 evaluation panicked: not implemented
+E0080 evaluation panicked: not yet implemented
+E0080 evaluation panicked: null-ness of this pointer cannot be determined in const context
+E0080 evaluation panicked: offload device must be non-negative; omit `*` to use the default device
+E0080 evaluation panicked: panic
+E0080 evaluation panicked: panic in static
+E0080 evaluation panicked: shark
+E0080 evaluation panicked: unsafe precondition(s) violated: slice::get_unchecked requires that the index is within the slice
+E0080 evaluation panicked: unsafe precondition(s) violated: slice::get_unchecked requires that the range is within the slice
+E0080 evaluation panicked: unsafe precondition(s) violated: slice::get_unchecked_mut requires that the index is within the slice
+E0080 exact_div: 0_isize cannot be divided by 0_isize without remainder
+E0080 exposing pointers is not possible at compile-time
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by $BYTES bytes, but got 0x0[noalloc] which is a dangling pointer (it has no provenance)
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by $BYTES bytes, but got 0xf..f[noalloc] which is a dangling pointer (it has no provenance)
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by $BYTES bytes, but got ALLOC$ID which is only $BYTES bytes from the end of the allocation
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by $BYTES bytes, but got ALLOC$ID which is only 0 byte from the end of the allocation
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by -$BYTES bytes, but got 0x0[noalloc] which is a dangling pointer (it has no provenance)
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by -$BYTES bytes, but got 0xf..f[noalloc] which is a dangling pointer (it has no provenance)
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by -$BYTES bytes, but got ALLOC$ID which is at the beginning of the allocation
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by -$BYTES bytes, but got ALLOC$ID-0x0 which points to before the beginning of the allocation
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by 0 byte, but got ALLOC$ID which is at or beyond the end of the allocation of size $BYTES bytes
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by 0 bytes, but got ALLOC$ID which is only 0 byte from the end of the allocation
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by 0 bytes, but got ALLOC$ID which is only 0 bytes from the end of the allocation
+E0080 in-bounds pointer arithmetic failed: attempting to offset pointer by 0 bytes, but got ALLOC$ID+0x0 which is only 0 bytes from the end of the allocation
+E0080 incorrect layout on deallocation: ALLOC$ID has size 0 and alignment 0, but gave size 0 and alignment 0
+E0080 index out of bounds: the length is 0 but the index is 0
+E0080 indexing out of bounds: the len is 0 but the index is 0
+E0080 inline assembly is not supported
+E0080 interpreting an invalid 0-bit value as a bool: 0x0
+E0080 invalid `*` value: not all bytes carry type id metadata
+E0080 invalid `*` value: the hash does not match the type id metadata
+E0080 invalid align passed to `*`: 0 is not a power of 0
+E0080 memory access failed: ALLOC$ID has been freed, so this pointer is dangling
+E0080 memory access failed: attempting to access 0 byte, but got 0x0[noalloc] which is a dangling pointer (it has no provenance)
+E0080 memory access failed: attempting to access 0 byte, but got ALLOC$ID+0x0 which is at or beyond the end of the allocation of size 0 bytes
+E0080 memory access failed: attempting to access 0 byte, but got null pointer
+E0080 memory access failed: attempting to access 0 bytes, but got 0x0[noalloc] which is a dangling pointer (it has no provenance)
+E0080 memory access failed: attempting to access 0 bytes, but got 0x0a[noalloc] which is a dangling pointer (it has no provenance)
+E0080 memory access failed: attempting to access 0 bytes, but got 0x0c[noalloc] which is a dangling pointer (it has no provenance)
+E0080 memory access failed: attempting to access 0 bytes, but got 0xdeadbeef[noalloc] which is a dangling pointer (it has no provenance)
+E0080 memory access failed: attempting to access 0 bytes, but got ALLOC$ID which is only 0 bytes from the end of the allocation
+E0080 memory access failed: attempting to access 0 bytes, but got ALLOC$ID+0x0 which is at or beyond the end of the allocation of size 0 bytes
+E0080 modifying a static's initial value from another static's initializer
+E0080 more C-variadic arguments read than were passed
+E0080 overflow computing total size of `*`
+E0080 overflow in signed division (dividing MIN by -0)
+E0080 overflow in signed remainder (dividing MIN by -0)
+E0080 overflowing pointer arithmetic: the total offset in bytes does not fit in an `*`
+E0080 overflowing shift by -0 in `*`
+E0080 overflowing shift by 0 in `*`
+E0080 pointer not dereferenceable: pointer must point to some allocation, but got 0x0[noalloc] which is a dangling pointer (it has no provenance)
+E0080 pointer not dereferenceable: pointer must point to some allocation, but got 0x0e0[noalloc] which is a dangling pointer (it has no provenance)
+E0080 pointer not dereferenceable: pointer must point to some allocation, but got <u0::MAX>[noalloc] which is a dangling pointer (it has no provenance)
+E0080 pointer not dereferenceable: pointer must point to some allocation, but got null pointer
+E0080 pointer passed to `*` does not point to a heap allocation: ALLOC$ID<imm>
+E0080 reached the configured maximum number of stack frames
+E0080 read discriminant of an uninhabited enum variant
+E0080 reading memory at ALLOC$ID[0x%..0x%], but memory is uninitialized at [0x%..0x%], and this operation requires initialized memory
+E0080 reading memory at ALLOC$ID[0x0..0x0], but memory is uninitialized at [0x0..0x0], and this operation requires initialized memory
+E0080 runtime values cannot be referenced in patterns
+E0080 the program aborted execution
+E0080 the type `*` has an unknown layout
+E0080 transmuting from 0-byte type to 0-byte type: `*` -> `*`
+E0080 tried to allocate more memory than available to compiler
+E0080 unable to read parts of a pointer from memory at ALLOC$ID
+E0080 unable to turn pointer into integer
+E0080 using ALLOC$ID as variable argument list pointer but it does not point to a variable argument list
+E0080 va_arg type mismatch: requested `*` is incompatible with next argument of type `*`
+E0080 va_arg value mismatch: value `*` cannot be represented by type `*`
+E0080 writing through a pointer that was derived from a shared (immutable) reference
+E0080 writing to ALLOC$ID which is read-only
+E0081 discriminant value `*` assigned more than once
+E0084 unsupported representation for zero-variant enum
+E0093 unrecognized intrinsic function: `*`
+E0094 intrinsic has wrong number of const parameters: found 0, expected 0
+E0094 intrinsic has wrong number of lifetime parameters: found 0, expected 0
+E0094 intrinsic has wrong number of type parameters: found 0, expected 0
+E0106 missing lifetime specifier
+E0106 missing lifetime specifiers
+E0107 associated function takes 0 generic argument but 0 generic arguments were supplied
+E0107 associated function takes 0 generic arguments but 0 generic argument was supplied
+E0107 associated function takes 0 generic arguments but 0 generic arguments were supplied
+E0107 associated function takes 0 lifetime argument but 0 lifetime arguments were supplied
+E0107 associated function takes 0 lifetime arguments but 0 lifetime arguments were supplied
+E0107 associated function takes at most 0 generic arguments but 0 generic arguments were supplied
+E0107 associated type takes 0 generic argument but 0 generic arguments were supplied
+E0107 associated type takes 0 generic arguments but 0 generic argument was supplied
+E0107 associated type takes 0 lifetime argument but 0 lifetime arguments were supplied
+E0107 enum takes 0 generic arguments but 0 generic argument was supplied
+E0107 enum takes 0 generic arguments but 0 generic arguments were supplied
+E0107 enum takes 0 lifetime arguments but 0 lifetime argument was supplied
+E0107 enum takes 0 lifetime arguments but 0 lifetime arguments were supplied
+E0107 function takes 0 generic argument but 0 generic arguments were supplied
+E0107 function takes 0 generic arguments but 0 generic argument was supplied
+E0107 function takes 0 generic arguments but 0 generic arguments were supplied
+E0107 function takes 0 lifetime argument but 0 lifetime arguments were supplied
+E0107 function takes 0 lifetime arguments but 0 lifetime argument was supplied
+E0107 function takes 0 lifetime arguments but 0 lifetime arguments were supplied
+E0107 function takes at most 0 generic arguments but 0 generic arguments were supplied
+E0107 method takes 0 generic argument but 0 generic arguments were supplied
+E0107 method takes 0 generic arguments but 0 generic argument was supplied
+E0107 method takes 0 generic arguments but 0 generic arguments were supplied
+E0107 method takes 0 lifetime argument but 0 lifetime arguments were supplied
+E0107 method takes 0 lifetime arguments but 0 lifetime argument was supplied
+E0107 method takes 0 lifetime arguments but 0 lifetime arguments were supplied
+E0107 missing generics for associated type `*`
+E0107 missing generics for enum `*`
+E0107 missing generics for struct `*`
+E0107 missing generics for trait `*`
+E0107 missing generics for type alias `*`
+E0107 struct takes 0 generic argument but 0 generic arguments were supplied
+E0107 struct takes 0 generic arguments but 0 generic argument was supplied
+E0107 struct takes 0 generic arguments but 0 generic arguments were supplied
+E0107 struct takes 0 lifetime argument but 0 lifetime arguments were supplied
+E0107 struct takes 0 lifetime arguments but 0 lifetime argument was supplied
+E0107 struct takes 0 lifetime arguments but 0 lifetime arguments were supplied
+E0107 struct takes at least 0 generic argument but 0 generic arguments were supplied
+E0107 struct takes at least 0 generic arguments but 0 generic argument was supplied
+E0107 struct takes at least 0 generic arguments but 0 generic arguments were supplied
+E0107 struct takes at most 0 generic arguments but 0 generic arguments were supplied
+E0107 trait alias takes 0 generic arguments but 0 generic argument was supplied
+E0107 trait takes 0 generic argument but 0 generic arguments were supplied
+E0107 trait takes 0 generic arguments but 0 generic argument was supplied
+E0107 trait takes 0 generic arguments but 0 generic arguments were supplied
+E0107 trait takes 0 lifetime argument but 0 lifetime arguments were supplied
+E0107 trait takes 0 lifetime arguments but 0 lifetime argument was supplied
+E0107 trait takes 0 lifetime arguments but 0 lifetime arguments were supplied
+E0107 trait takes at most 0 generic argument but 0 generic arguments were supplied
+E0107 trait takes at most 0 generic arguments but 0 generic arguments were supplied
+E0107 type alias takes 0 generic argument but 0 generic arguments were supplied
+E0107 type alias takes 0 generic arguments but 0 generic argument was supplied
+E0107 type alias takes 0 lifetime argument but 0 lifetime arguments were supplied
+E0109 const and type arguments are not allowed on builtin type `*`
+E0109 const arguments are not allowed on builtin type `*`
+E0109 lifetime arguments are not allowed on builtin type `*`
+E0109 type arguments are not allowed on builtin type `*`
+E0109 type arguments are not allowed on local variable
+E0109 type arguments are not allowed on module `*`
+E0109 type arguments are not allowed on self constructor
+E0109 type arguments are not allowed on self type
+E0109 type arguments are not allowed on this type
+E0109 type arguments are not allowed on tuple variant `*`
+E0109 type arguments are not allowed on type parameter `*`
+E0109 type arguments are not allowed on unit variant `*`
+E0109 type arguments are not allowed on variant `*`
+E0116 cannot define inherent `*` for a type outside of the crate where the type is defined
+E0117 only traits defined in the current crate can be implemented for arbitrary types
+E0117 only traits defined in the current crate can be implemented for primitive types
+E0117 only traits defined in the current crate can be implemented for types defined outside of the crate
+E0118 no nominal type found for inherent implementation
+E0119 conflicting implementations of trait `*`
+E0119 conflicting implementations of trait `*` for type `*`
+E0120 the `*` trait may only be implemented for local structs, enums, and unions
+E0121 missing type for item
+E0121 the placeholder `*` is not allowed within types on item signatures for associated constants
+E0121 the placeholder `*` is not allowed within types on item signatures for associated functions
+E0121 the placeholder `*` is not allowed within types on item signatures for associated types
+E0121 the placeholder `*` is not allowed within types on item signatures for closures
+E0121 the placeholder `*` is not allowed within types on item signatures for constants
+E0121 the placeholder `*` is not allowed within types on item signatures for enums
+E0121 the placeholder `*` is not allowed within types on item signatures for functions
+E0121 the placeholder `*` is not allowed within types on item signatures for implementations
+E0121 the placeholder `*` is not allowed within types on item signatures for methods
+E0121 the placeholder `*` is not allowed within types on item signatures for opaque types
+E0121 the placeholder `*` is not allowed within types on item signatures for return types
+E0121 the placeholder `*` is not allowed within types on item signatures for static variables
+E0121 the placeholder `*` is not allowed within types on item signatures for statics
+E0121 the placeholder `*` is not allowed within types on item signatures for structs
+E0121 the placeholder `*` is not allowed within types on item signatures for traits
+E0121 the placeholder `*` is not allowed within types on item signatures for type aliases
+E0121 the placeholder `*` is not allowed within types on item signatures for unions
+E0124 field `*` is already declared
+E0128 generic parameter defaults cannot reference parameters before they are declared
+E0130 patterns aren't allowed in foreign function declarations
+E0131 `*` function is not allowed to have generic parameters
+E0131 `*` function return type is not allowed to have generic parameters
+E0133 access to union field is unsafe and requires unsafe function or block
+E0133 call `*` explicitly is unsafe and requires unsafe block
+E0133 call to function `*` with `*` is unsafe and requires unsafe block
+E0133 call to function `*` with `*` is unsafe and requires unsafe function or block
+E0133 call to unsafe function `*` is unsafe and requires unsafe block
+E0133 call to unsafe function `*` is unsafe and requires unsafe function or block
+E0133 call to unsafe function is unsafe and requires unsafe function or block
+E0133 dereference of raw pointer is unsafe and requires unsafe block
+E0133 dereference of raw pointer is unsafe and requires unsafe function or block
+E0133 initializing type with an unsafe field is unsafe and requires unsafe block
+E0133 use of extern static is unsafe and requires unsafe block
+E0133 use of extern static is unsafe and requires unsafe function or block
+E0133 use of inline assembly is unsafe and requires unsafe function or block
+E0133 use of mutable static is unsafe and requires unsafe block
+E0133 use of mutable static is unsafe and requires unsafe function or block
+E0133 use of unsafe field is unsafe and requires unsafe block
+E0152 found duplicate lang item `*`
+E0158 constant parameters cannot be referenced in patterns
+E0158 constant pattern cannot depend on generic parameters
+E0158 statics cannot be referenced in patterns
+E0161 cannot move a value of type `*`
+E0164 expected tuple struct or tuple variant, found associated constant `*`
+E0164 expected tuple struct or tuple variant, found associated function `*`
+E0164 expected tuple struct or tuple variant, found self constructor `*`
+E0164 expected tuple struct or tuple variant, found struct variant `*`
+E0170 pattern binding `*` is named the same as one of the variants of the type `*`
+E0178 expected a path on the left-hand side of `*`
+E0183 manual implementations of `*` are experimental
+E0184 the trait `*` cannot be implemented for this type; the type has a destructor
+E0185 method `*` has a `*` declaration in the impl, but not in the trait
+E0186 method `*` has a `*` declaration in the trait, but not in the impl
+E0191 the value of the associated constant `*` in `*` must be specified
+E0191 the value of the associated type `*` in `*` must be specified
+E0191 the value of the associated types `*` and `*` in `*` must be specified
+E0191 the value of the associated types `*` in `*`, `*` in `*` must be specified
+E0191 the value of the associated types `*`, `*` and `*` in `*` must be specified
+E0195 lifetime parameters do not match the trait definition
+E0195 lifetime parameters or bounds on associated constant `*` do not match the trait declaration
+E0195 lifetime parameters or bounds on associated function `*` do not match the trait declaration
+E0195 lifetime parameters or bounds on associated type `*` do not match the trait declaration
+E0195 lifetime parameters or bounds on method `*` do not match the trait declaration
+E0197 inherent impls cannot be unsafe
+E0198 negative impls cannot be unsafe
+E0199 implementing the trait `*` is not unsafe
+E0200 the trait `*` requires an `*` declaration
+E0201 duplicate definitions with name `*`:
+E0203 duplicate relaxed `*` bounds
+E0204 the trait `*` cannot be implemented for this type
+E0207 the const parameter `*` is not constrained by the impl trait, self type, or predicates
+E0207 the lifetime parameter `*` is not constrained by the impl trait, self type, or predicates
+E0207 the type parameter `*` is not constrained by the impl trait, self type, or predicates
+E0210 type parameter `*` must be covered by another type when it appears before the first local type (`*`)
+E0210 type parameter `*` must be used as an argument to some local type (e.g., `*`)
+E0212 cannot use the associated function of a trait with uninferred generic parameters
+E0212 cannot use the associated type of a trait with uninferred generic parameters
+E0214 parenthesized type parameters may only be used with a `*` trait
+E0220 associated constant `*` not found for `*`
+E0220 associated function `*` not found for `*`
+E0220 associated type `*` not found for `*`
+E0220 associated type `*` not found for `*` in the current scope
+E0221 ambiguous associated function `*` in bounds of `*`
+E0221 ambiguous associated type `*` in bounds of `*`
+E0222 ambiguous associated constant `*` in bounds of `*`
+E0223 ambiguous associated constant
+E0223 ambiguous associated function
+E0223 ambiguous associated type
+E0224 at least one trait is required for an object type
+E0225 only auto traits can be used as additional traits in a trait object
+E0226 only a single explicit lifetime bound is permitted
+E0227 ambiguous lifetime bound, explicit lifetime bound required
+E0228 cannot deduce the lifetime bound for this trait object type from context
+E0229 associated item constraints are not allowed here
+E0261 use of undeclared lifetime name `*`
+E0262 invalid lifetime parameter name: `*`
+E0264 unknown external lang item: `*`
+E0267 `*` inside `*` block
+E0267 `*` inside `*` closure
+E0267 `*` inside `*` function
+E0267 `*` inside of a closure
+E0268 `*` outside of a loop
+E0268 `*` outside of a loop or labeled block
+E0271 expected `*` to be a future that resolves to `*`, but it resolves to `*`
+E0271 expected `*` to be an iterator that yields `*`, but it yields `*`
+E0271 expected `*` to return `*`, but it returns `*`
+E0271 type mismatch resolving `*`
+E0275 overflow assigning `*` to `*`
+E0275 overflow evaluating the requirement `*`
+E0275 overflow evaluating the requirement `*`<() as Trait>::A`*`()`*`
+E0275 overflow evaluating the requirement `*`A`*`()`*`
+E0275 overflow evaluating whether `*` is well-formed
+E0275 overflow normalizing the type alias `*`
+E0276 impl has stricter requirements than trait
+E0277 Bar
+E0277 Boom
+E0277 Message
+E0277 Self = `*`, 
+E0277 Test ()
+E0277 Test {0}
+E0277 Test {}
+E0277 Very important message!
+E0277 `*` can't be used as a const parameter type
+E0277 `*` cannot be safely transmuted into `*`
+E0277 `*` cannot be sent between threads safely
+E0277 `*` cannot be shared between threads safely
+E0277 `*` cannot be unpinned
+E0277 `*` couldn't convert the error to `*`
+E0277 `*` couldn't convert the error: `*` is not satisfied
+E0277 `*` doesn't implement `*`
+E0277 `*` has invalid return type `*`
+E0277 `*` is not a future
+E0277 `*` is not a tuple
+E0277 `*` is not a valid base type for range patterns
+E0277 `*` is not an iterator
+E0277 a `*` block must return `*` or `*` (or another type that implements `*`)
+E0277 a slice of type `*` cannot be built since `*` has no definite size
+E0277 a slice of type `*` cannot be built since we need to store the elements somewhere
+E0277 a value of type `*` cannot be built from an iterator over elements of type `*`
+E0277 a value of type `*` cannot be made by multiplying all elements of type `*` from an iterator
+E0277 a value of type `*` cannot be made by summing an iterator over elements of type `*`
+E0277 an array of type `*` cannot be built directly from an iterator
+E0277 can't compare `*` with `*`
+E0277 cannot add-assign `*` to `*`
+E0277 cannot divide `*` by `*`
+E0277 cannot subtract `*` from `*`
+E0277 cannot use `*` attribute; the splatted argument type must be a tuple or unit, not a Foo (Foo)
+E0277 cannot use `*` attribute; the splatted argument type must be a tuple or unit, not a NotATuple (NotATuple)
+E0277 cannot use `*` attribute; the splatted argument type must be a tuple or unit, not a Trait(std::convert::AsRef<(u0, f0)>)
+E0277 cannot use `*` attribute; the splatted argument type must be a tuple or unit, not a Trait(std::convert::AsRef<_>)
+E0277 cannot use `*` attribute; the splatted argument type must be a tuple or unit, not a Trait(std::convert::AsRef<std::string::String>)
+E0277 cannot use `*` attribute; the splatted argument type must be a tuple or unit, not a TupleStruct (TupleStruct)
+E0277 cannot use `*` attribute; the splatted argument type must be a tuple or unit, not a u0 (u0)
+E0277 cannot use `*` attribute; the splatted argument type must be a tuple or unit, not a {type error} ({type error})
+E0277 enum self type
+E0277 expected `*` signature, found `*`
+E0277 fallback message
+E0277 i0 filter message
+E0277 internal filter message
+E0277 internal message
+E0277 mutable reference to C++ type requires a pin -- use Pin<&mut Arg>
+E0277 my message {Foo}
+E0277 normal: Trait, path: Trait<'lifetime, CONST_GENERIC, A, B>,  resolved: Trait<'_, 0, u0, _>
+E0277 please do not the AAAAAA
+E0277 stable message
+E0277 struct self type
+E0277 the `*` operator can only be applied to values that implement `*`
+E0277 the `*` operator can only be used in a closure that returns `*` or `*` (or another type that implements `*`)
+E0277 the `*` operator can only be used in a function that returns `*` or `*` (or another type that implements `*`)
+E0277 the `*` operator can only be used in a method that returns `*` or `*` (or another type that implements `*`)
+E0277 the `*` operator can only be used in a trait method that returns `*` or `*` (or another type that implements `*`)
+E0277 the `*` operator can only be used in an async block that returns `*` or `*` (or another type that implements `*`)
+E0277 the `*` operator can only be used in an async closure that returns `*` or `*` (or another type that implements `*`)
+E0277 the `*` operator can only be used in an async function that returns `*` or `*` (or another type that implements `*`)
+E0277 the `*` operator can only be used on `*`s in a function that returns `*`
+E0277 the `*` operator can only be used on `*`s, not `*`s, in a function that returns `*`
+E0277 the `*` operator in a function that returns `*` can only be used on other `*`s (with the same Break type)
+E0277 the size for values of type `*` cannot be known
+E0277 the size for values of type `*` cannot be known at compilation time
+E0277 the trait bound `*` is not satisfied
+E0277 the trait bound `*` is not satisfied in `*`
+E0277 the type `*` cannot be indexed by `*`
+E0277 the type `*` does not `*`
+E0277 the type `*` may contain interior mutability and a reference may not be safely transferable across a catch_unwind boundary
+E0277 the type `*` may not be safely transferred across an unwind boundary
+E0277 this message
+E0277 trait has `*` and `*` as params
+E0277 union self type
+E0277 {DoesNotExist}
+E0277 {from_desugaring}{direct}{cause}{integral}{integer}{struct}{enum}{union}
+E0277 {{Test } thing
+E0282 type annotations needed
+E0282 type annotations needed for `*`
+E0283 type annotations needed: cannot satisfy `*`
+E0307 invalid `*` parameter type: `*`
+E0308 `*` and `*` have incompatible types
+E0308 `*` arms have incompatible types
+E0308 `*` clause of `*` does not diverge
+E0308 `*` operator has incompatible types
+E0308 arguments to this function are incorrect
+E0308 cannot coerce functions which must be inlined to function pointers
+E0308 cannot coerce intrinsics to function pointers
+E0308 const not compatible with trait
+E0308 intrinsic has wrong type
+E0308 lang item `*` function has wrong type
+E0308 method not compatible with trait
+E0308 mismatched `*` parameter type
+E0308 mismatched types
+E0308 try expression alternatives have incompatible types
+E0309 the placeholder type `*` may not live long enough
+E0310 the associated type `*` may not live long enough
+E0310 the parameter type `*` may not live long enough
+E0316 nested quantification of lifetimes
+E0317 `*` may be missing an `*` clause
+E0320 overflow while adding drop-check rules for `*`
+E0321 cross-crate traits with a default impl, like `*`, can only be implemented for a struct/enum type defined in the current crate
+E0321 cross-crate traits with a default impl, like `*`, can only be implemented for a struct/enum type, not `*`
+E0321 traits with a default impl, like `*`, cannot be implemented for generic type `*`
+E0321 traits with a default impl, like `*`, cannot be implemented for trait object `*`
+E0322 explicit impls for the `*` trait are not permitted
+E0323 item `*` is an associated const, which doesn't match its trait `*`
+E0324 item `*` is an associated method, which doesn't match its trait `*`
+E0325 item `*` is an associated type, which doesn't match its trait `*`
+E0326 implemented const `*` has an incompatible type for trait
+E0364 `*` is only public within the crate, and cannot be re-exported outside
+E0364 `*` is private, and cannot be re-exported
+E0365 extern crate `*` is private and cannot be re-exported
+E0366 `*` impls cannot be specialized
+E0367 `*` does not implement `*`
+E0367 `*` impl requires `*` but the enum it is implemented for does not
+E0367 `*` impl requires `*` but the struct it is implemented for does not
+E0367 `*` impl requires `*` but the union it is implemented for does not
+E0367 `*` impl requires `*`_`*`usize`*` but the struct it is implemented for does not
+E0368 binary assignment operation `*` cannot be applied to type `*`
+E0369 binary operation `*` cannot be applied to type `*`
+E0369 cannot add `*` to `*`
+E0369 cannot calculate the remainder of `*` divided by `*`
+E0369 cannot multiply `*` by `*`
+E0369 no implementation for `*`
+E0370 enum discriminant overflowed
+E0371 the object type `*` automatically implements the trait `*`
+E0373 async block may outlive the current function, but it borrows `*`, which is owned by the current function
+E0373 async gen block may outlive the current function, but it borrows `*`, which is owned by the current function
+E0373 closure may outlive the current block, but it borrows `*`, which is owned by the current block
+E0373 closure may outlive the current function, but it borrows `*`, which is owned by the current function
+E0373 coroutine may outlive the current function, but it borrows `*`, which is owned by the current function
+E0373 gen block may outlive the current function, but it borrows `*`, which is owned by the current function
+E0374 implementing `*` requires a field to be coerced
+E0375 implementing `*` does not allow multiple fields to be coerced
+E0377 the trait `*` may only be implemented for a coercion between structures
+E0378 structs implementing `*` may not have `*` or `*`
+E0378 the trait `*` may only be implemented for structs containing the field being coerced, ZST fields with 0 byte alignment that don't mention type/const generics, and nothing else
+E0379 functions in trait impls cannot be declared const
+E0379 functions in traits cannot be declared const
+E0380 auto traits cannot have associated items
+E0381 assigned binding `*` isn't fully initialized
+E0381 partially assigned binding `*` isn't fully initialized
+E0381 used binding `*` is possibly-uninitialized
+E0381 used binding `*` isn't initialized
+E0381 used binding `*` isn't initialized on any path leading to this point
+E0382 Foo
+E0382 Foo for Foo
+E0382 Foo for i0
+E0382 Foo {Baz}
+E0382 assign of moved value: `*`
+E0382 assign to part of moved value: `*`
+E0382 borrow of moved value: `*`
+E0382 borrow of partially moved value
+E0382 borrow of partially moved value: `*`
+E0382 the type `*` does not implement `*`
+E0382 use of moved value
+E0382 use of moved value: `*`
+E0382 use of partially moved value
+E0382 use of partially moved value: `*`
+E0384 cannot assign to immutable argument `*`
+E0384 cannot assign twice to immutable variable `*`
+E0390 cannot define inherent `*` for primitive types
+E0390 cannot define inherent `*` for primitive types outside of `*`
+E0391 cycle detected when building an abstract representation for `*`
+E0391 cycle detected when building specialization graph of trait `*`
+E0391 cycle detected when caching mir of `*` for CTFE
+E0391 cycle detected when checking if `*` is a trivial const
+E0391 cycle detected when checking if trait `*` is dyn-compatible
+E0391 cycle detected when coherence checking all impls of trait `*`
+E0391 cycle detected when computing layout of `*`
+E0391 cycle detected when computing normalized predicates of `*`
+E0391 cycle detected when computing the bounds for type parameter `*`
+E0391 cycle detected when computing the implied clauses of `*`
+E0391 cycle detected when computing the super clauses of `*`
+E0391 cycle detected when computing the super traits of `*` with associated type name `*`
+E0391 cycle detected when computing the type-level value for `*`
+E0391 cycle detected when computing the variances for items in this crate
+E0391 cycle detected when computing trait implemented by `*`
+E0391 cycle detected when computing type of `*`
+E0391 cycle detected when computing type of opaque `*`
+E0391 cycle detected when computing whether `*` has a guaranteed unsized self type
+E0391 cycle detected when computing whether impls specialize one another
+E0391 cycle detected when evaluating initializer of static `*`
+E0391 cycle detected when evaluating type-level constant
+E0391 cycle detected when expanding type alias `*`
+E0391 cycle detected when finding trait impls of `*`
+E0391 cycle detected when getting the resolver for lowering
+E0391 cycle detected when simplifying constant for the type system `*`
+E0392 lifetime parameter `*` is never used
+E0392 type parameter `*` is never used
+E0393 the const parameter `*` must be explicitly specified
+E0393 the type parameter `*` must be explicitly specified
+E0401 can't reference `*` constructor from outer item
+E0401 can't use `*` from outer item
+E0401 can't use generic parameters from outer item
+E0403 the name `*` is already used for a generic parameter in this item's generic parameters
+E0404 expected trait, found associated type `*`
+E0404 expected trait, found builtin type `*`
+E0404 expected trait, found enum `*`
+E0404 expected trait, found struct `*`
+E0404 expected trait, found trait alias `*`
+E0404 expected trait, found type alias `*`
+E0404 expected trait, found type parameter `*`
+E0404 expected trait, found union `*`
+E0404 expected trait, found variant `*`
+E0405 cannot find trait `*` in `*`
+E0405 cannot find trait `*` in enum `*`
+E0405 cannot find trait `*` in the crate root
+E0405 cannot find trait `*` in this scope
+E0405 cannot find trait `*` in trait `*`
+E0407 method `*` is not a member of trait `*`
+E0408 variable `*` is not bound in all patterns
+E0409 variable `*` is bound inconsistently across alternatives separated by `*`
+E0411 expected trait, found self type `*`
+E0415 identifier `*` is bound more than once in this parameter list
+E0416 identifier `*` is bound more than once in the same pattern
+E0422 cannot find struct, variant or union type `*` in crate `*`
+E0422 cannot find struct, variant or union type `*` in this scope
+E0423 cannot find function, tuple struct or tuple variant `*` in module `*`
+E0423 cannot find function, tuple struct or tuple variant `*` in this scope
+E0423 cannot find value `*` in `*`
+E0423 cannot find value `*` in crate `*`
+E0423 cannot find value `*` in module `*`
+E0423 cannot initialize a tuple struct which contains private fields
+E0423 expected function or static, found constant `*`
+E0423 expected function, found associated constant `*`
+E0423 expected function, found unit variant `*`
+E0424 expected unit struct, unit variant or constant, found local variable `*`
+E0425 cannot find const `*` in this scope
+E0425 cannot find crate `*` in the list of imported crates
+E0425 cannot find external crate `*` in the crate root
+E0425 cannot find function `*` in crate `*`
+E0425 cannot find function `*` in module `*`
+E0425 cannot find function `*` in this scope
+E0425 cannot find function, tuple struct or tuple variant `*` in crate `*`
+E0425 cannot find type `*` in crate `*`
+E0425 cannot find type `*` in module `*`
+E0425 cannot find type `*` in the crate root
+E0425 cannot find type `*` in this scope
+E0425 cannot find value `*` in this scope
+E0425 it works `*` `*`
+E0425 message
+E0425 this=b, unresolved=X
+E0426 use of undeclared label `*`
+E0428 the name `*` is defined multiple times
+E0432 crate_level `*`
+E0432 custom message
+E0432 first message
+E0432 foo {A}
+E0432 foo {}
+E0432 oh no, `*` is not in module `*`
+E0432 oh no, that is not in aux module `*`
+E0432 the message
+E0432 the same message
+E0432 this=b, unresolved=x
+E0432 unresolved import `*`
+E0432 unresolved imports `*`, `*`
+E0432 unresolved imports `*`, `*`, `*`
+E0432 you silly, the crate `*` is empty
+E0432 you silly, this module is empty
+E0433 `*` in paths can only be used in start position or last position
+E0433 cannot find `*` in `*`
+E0433 cannot find `*` in the crate root
+E0433 cannot find `*` in the list of imported crates
+E0433 cannot find `*` in this scope
+E0433 cannot find derive macro `*` in trait `*`
+E0433 cannot find macro `*` in enum `*`
+E0433 cannot find module `*` in `*`
+E0433 cannot find module `*` in the crate root
+E0433 cannot find module `*` in this scope
+E0433 cannot find module or crate `*` in the crate root
+E0433 cannot find module or crate `*` in this scope
+E0433 global paths cannot start with `*`
+E0433 the crate root in paths can only be used in start position
+E0433 too many leading `*` keywords within `*`
+E0434 can't capture dynamic environment in a fn item
+E0435 attempt to use a non-constant value in a constant
+E0436 functional record update syntax requires a struct
+E0437 type `*` is not a member of trait `*`
+E0438 const `*` is not a member of trait `*`
+E0446 private associated type `*` in public interface
+E0446 private trait `*` in public interface
+E0446 private type `*` in public interface
+E0449 visibility qualifiers are not permitted here
+E0451 fields `*` and `*` of struct `*` are private
+E0452 malformed lint attribute input
+E0453 allow(deprecated) incompatible with previous forbid
+E0453 allow(non_snake_case) incompatible with previous forbid
+E0453 allow(unsafe_code) incompatible with previous forbid
+E0453 expect(unused_variables) incompatible with previous forbid
+E0453 expect(while_true) incompatible with previous forbid
+E0453 warn(unsafe_code) incompatible with previous forbid
+E0454 link name must not be empty
+E0455 link kind `*` is only supported on Apple targets
+E0455 link kind `*` is only supported on Windows targets
+E0459 `*` attribute requires a `*` argument
+E0460 found possibly newer version of crate `*` which `*` depends on
+E0461 couldn't find crate `*` with expected target triple s0x-unknown-linux-gnu
+E0461 couldn't find crate `*` with expected target triple s0x-unknown-none-softfloat
+E0462 found staticlib `*` instead of rlib or dylib
+E0463 can't find crate for `*`
+E0464 multiple candidates for `*` dependency `*` found
+E0468 an `*` loading macros must be at the crate root
+E0469 imported macro not found
+E0476 lifetime of the source pointer does not outlive lifetime bound of the object type
+E0477 the type `*` does not fulfill the required lifetime
+E0478 lifetime bound not satisfied
+E0491 in type `*`, reference has a longer lifetime than the data it references
+E0492 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+E0493 destructor of `*` cannot be evaluated at compile-time
+E0496 lifetime name `*` shadows a lifetime name that is already in scope
+E0499 cannot borrow `*` (via `*`) as mutable more than once at a time
+E0499 cannot borrow `*` as mutable more than once at a time
+E0500 closure requires unique access to `*` but it is already borrowed
+E0501 cannot borrow `*` as immutable because previous closure requires unique access
+E0501 cannot borrow `*` as mutable because previous closure requires unique access
+E0502 cannot borrow `*` (via `*`) as immutable because it is also borrowed as mutable (via `*`)
+E0502 cannot borrow `*` (via `*`) as mutable because it is also borrowed as immutable (via `*`)
+E0502 cannot borrow `*` as immutable because it is also borrowed as mutable
+E0502 cannot borrow `*` as mutable because it is also borrowed as immutable
+E0503 cannot use `*` because it was mutably borrowed
+E0505 cannot move out of `*` because it is borrowed
+E0506 cannot assign to `*` because it is borrowed
+E0507 cannot move out of `*` as enum variant `*` which is behind a mutable reference
+E0507 cannot move out of `*` as enum variant `*` which is behind a shared reference
+E0507 cannot move out of `*` in pattern guard
+E0507 cannot move out of `*` which is behind a mutable reference
+E0507 cannot move out of `*` which is behind a raw pointer
+E0507 cannot move out of `*` which is behind a shared reference
+E0507 cannot move out of `*`, a captured variable in an `*` closure
+E0507 cannot move out of `*`, as `*` is a captured variable in an `*` closure
+E0507 cannot move out of a mutable reference
+E0507 cannot move out of a raw pointer
+E0507 cannot move out of a shared reference
+E0507 cannot move out of an `*`
+E0507 cannot move out of dereference of `*`
+E0507 cannot move out of index of `*`
+E0507 cannot move out of static item `*`
+E0508 cannot move out of type `*`, a non-copy array
+E0508 cannot move out of type `*`, a non-copy slice
+E0509 cannot move out of type `*`, which implements the `*` trait
+E0510 cannot assign `*` in indexing expression
+E0510 cannot assign `*` in match guard
+E0510 cannot mutably borrow `*` in match guard
+E0511 invalid monomorphization of `*` intrinsic: SIMD index #0 is out of bounds (limit 0)
+E0511 invalid monomorphization of `*` intrinsic: cannot return `*`, expected `*` or `*`
+E0511 invalid monomorphization of `*` intrinsic: expected SIMD argument type, found non-SIMD `*`
+E0511 invalid monomorphization of `*` intrinsic: expected SIMD input type, found non-SIMD `*`
+E0511 invalid monomorphization of `*` intrinsic: expected SIMD return type, found non-SIMD `*`
+E0511 invalid monomorphization of `*` intrinsic: expected basic integer or pointer type, found `*`
+E0511 invalid monomorphization of `*` intrinsic: expected basic integer type, found `*`
+E0511 invalid monomorphization of `*` intrinsic: expected element type `*` of second argument `*` to be a pointer to the element type `*` of the first argument `*`, found `*` != `*`
+E0511 invalid monomorphization of `*` intrinsic: expected element type `*` of vector type `*` to be a signed or unsigned integer type
+E0511 invalid monomorphization of `*` intrinsic: expected inserted type `*` (element of input `*`), found `*`
+E0511 invalid monomorphization of `*` intrinsic: expected mask element type to be an integer, found `*`
+E0511 invalid monomorphization of `*` intrinsic: expected return element type `*` (element of input `*`), found `*` with element type `*`
+E0511 invalid monomorphization of `*` intrinsic: expected return type `*` (element of input `*`), found `*`
+E0511 invalid monomorphization of `*` intrinsic: expected return type of length 0, found `*` with length 0
+E0511 invalid monomorphization of `*` intrinsic: expected return type with length 0 (same as input type `*`), found `*` with length 0
+E0511 invalid monomorphization of `*` intrinsic: expected third argument with length 0 (same as input type `*`), found `*` with length 0
+E0511 invalid monomorphization of `*` intrinsic: invalid bitmask `*`, expected `*` or `*`
+E0511 invalid monomorphization of `*` intrinsic: mismatched lengths: mask length `*` != other vector length `*`
+E0511 invalid monomorphization of `*` intrinsic: simd_shuffle index must be a SIMD vector of `*`, got `*`
+E0511 invalid monomorphization of `*` intrinsic: unsupported operation on `*` with element `*`
+E0511 invalid monomorphization of `*` intrinsic: unsupported simd_reduce_all from `*` with element `*` to `*`
+E0511 invalid monomorphization of `*` intrinsic: unsupported simd_reduce_and from `*` with element `*` to `*`
+E0511 invalid monomorphization of `*` intrinsic: unsupported simd_reduce_any from `*` with element `*` to `*`
+E0511 invalid monomorphization of `*` intrinsic: unsupported simd_reduce_or from `*` with element `*` to `*`
+E0511 invalid monomorphization of `*` intrinsic: unsupported simd_reduce_xor from `*` with element `*` to `*`
+E0512 cannot transmute between types of different sizes, or dependently-sized types
+E0515 cannot return reference to function parameter `*`
+E0515 cannot return reference to local data `*`
+E0515 cannot return reference to local variable `*`
+E0515 cannot return reference to temporary value
+E0515 cannot return value referencing function parameter
+E0515 cannot return value referencing function parameter `*`
+E0515 cannot return value referencing local data `*`
+E0515 cannot return value referencing local variable `*`
+E0515 cannot return value referencing temporary value
+E0515 cannot yield value referencing local variable `*`
+E0516 `*` is a reserved keyword but unimplemented
+E0518 attribute should be applied to function or closure
+E0519 the current crate is indistinguishable from one of its dependencies: it has the same crate-name `*` and was compiled with the same `*` arguments, so this will result in symbol conflicts between the two
+E0520 `*` specializes an item from a parent `*`, but that item is not marked `*`
+E0521 borrowed data escapes outside of closure
+E0521 borrowed data escapes outside of coroutine
+E0521 borrowed data escapes outside of function
+E0521 borrowed data escapes outside of method
+E0522 definition of an unknown lang item: `*`
+E0524 two closures require unique access to `*` at the same time
+E0525 expected a closure that implements the `*` trait, but this closure only implements `*`
+E0527 pattern requires 0 element but array has 0
+E0527 pattern requires 0 elements but array has 0
+E0528 pattern requires at least 0 elements but array has 0
+E0529 expected an array or slice, found `*`
+E0530 function parameters cannot shadow statics
+E0530 let bindings cannot shadow const parameters
+E0530 let bindings cannot shadow statics
+E0530 let bindings cannot shadow tuple structs
+E0530 let bindings cannot shadow tuple variants
+E0530 match bindings cannot shadow const parameters
+E0530 match bindings cannot shadow constants
+E0530 match bindings cannot shadow statics
+E0530 match bindings cannot shadow tuple structs
+E0530 match bindings cannot shadow tuple variants
+E0530 match bindings cannot shadow unit variants
+E0531 cannot find unit struct, unit variant or constant `*` in this scope
+E0532 cannot find tuple struct or tuple variant `*` in this scope
+E0532 cannot find unit struct, unit variant or constant `*` in the crate root
+E0532 cannot match against a tuple struct which contains private fields
+E0532 expected a pattern, found a function call
+E0532 expected tuple struct or tuple variant, found constant `*`
+E0532 expected tuple struct or tuple variant, found unit struct `*`
+E0532 expected tuple struct or tuple variant, found unit variant `*`
+E0532 expected unit struct, unit variant or constant, found function `*`
+E0532 expected unit struct, unit variant or constant, found static `*`
+E0532 expected unit struct, unit variant or constant, found tuple variant `*`
+E0533 expected unit struct, found self constructor `*`
+E0533 expected unit struct, unit variant or constant, found associated function `*`
+E0533 expected unit struct, unit variant or constant, found associated function `str<{
+E0533 expected unit struct, unit variant or constant, found struct variant `*`
+E0533 expected value, found struct variant `*`
+E0539 malformed `*` attribute input
+E0542 missing 'since'
+E0543 missing 'note'
+E0544 multiple stability levels
+E0545 `*` must be a non-zero numeric string or "none"
+E0546 missing 'feature'
+E0547 missing 'issue'
+E0549 deprecated attribute must be paired with either stable or unstable attribute
+E0554 `*` may not be used on the nightly release channel
+E0557 feature `*` has been removed
+E0557 feature has been removed
+E0559 variant `*` has no field named `*`
+E0560 struct `*` has no field named `*`
+E0560 union `*` has no field named `*`
+E0561 patterns aren't allowed in function pointer types
+E0561 patterns aren't allowed in parenthesized argument lists
+E0562 `*` is not allowed in `*` parameters
+E0562 `*` is not allowed in `*` pointer parameters
+E0562 `*` is not allowed in `*` pointer return types
+E0562 `*` is not allowed in `*` return types
+E0562 `*` is not allowed in bounds
+E0562 `*` is not allowed in cast expression types
+E0562 `*` is not allowed in closure return types
+E0562 `*` is not allowed in const types
+E0562 `*` is not allowed in field types
+E0562 `*` is not allowed in generic parameter defaults
+E0562 `*` is not allowed in generics
+E0562 `*` is not allowed in impl headers
+E0562 `*` is not allowed in paths
+E0562 `*` is not allowed in static types
+E0562 `*` is not allowed in the parameters of `*` trait bounds
+E0562 `*` is not allowed in the return type of `*` trait bounds
+E0562 `*` is not allowed in the type of variable bindings
+E0562 `*` is not allowed in traits
+E0565 malformed `*` macro input
+E0566 conflicting representation hints
+E0567 auto traits cannot have generic parameters
+E0568 auto traits cannot have super traits or lifetime bounds
+E0569 requires an `*` declaration due to `*` attribute
+E0570 "Swift" is not a supported ABI for the current target
+E0570 "aapcs" is not a supported ABI for the current target
+E0570 "avr-interrupt" is not a supported ABI for the current target
+E0570 "cmse-nonsecure-call" is not a supported ABI for the current target
+E0570 "cmse-nonsecure-entry" is not a supported ABI for the current target
+E0570 "custom" is not a supported ABI for the current target
+E0570 "gpu-kernel" is not a supported ABI for the current target
+E0570 "msp0-interrupt" is not a supported ABI for the current target
+E0570 "ptx-kernel" is not a supported ABI for the current target
+E0570 "riscv-interrupt-m" is not a supported ABI for the current target
+E0570 "riscv-interrupt-s" is not a supported ABI for the current target
+E0570 "rust-invalid" is not a supported ABI for the current target
+E0570 "stdcall" is not a supported ABI for the current target
+E0570 "stdcall-unwind" is not a supported ABI for the current target
+E0570 "thiscall" is not a supported ABI for the current target
+E0570 "vectorcall" is not a supported ABI for the current target
+E0570 "x0-interrupt" is not a supported ABI for the current target
+E0571 `*` with value from a `*` loop
+E0572 become statement outside of function body
+E0572 return statement outside of function body
+E0573 cannot find type `*` in `*`
+E0573 cannot find type alias or associated type with opaqaue types `*` in this scope
+E0573 expected type, found crate `*`
+E0573 expected type, found module `*`
+E0573 expected type, found tool module `*`
+E0573 expected type, found variant `*`
+E0574 expected struct, variant or union type, found builtin type `*`
+E0574 expected struct, variant or union type, found enum `*`
+E0574 expected struct, variant or union type, found module `*`
+E0574 expected struct, variant or union type, found trait `*`
+E0575 cannot find method or associated constant `*` in trait `*`
+E0575 cannot find tuple struct or tuple variant `*` in trait `*`
+E0575 expected function, found function `*`
+E0576 cannot find associated type `*` in trait `*`
+E0577 expected module, found enum `*`
+E0577 expected module, found trait `*`
+E0579 exclusive upper bound for a range bound cannot be the minimum
+E0579 lower bound for range pattern must be less than upper bound
+E0580 `*` function has wrong type
+E0581 return type references an anonymous lifetime, which is not constrained by the fn input types
+E0581 return type references lifetime `*`, which is not constrained by the fn input types
+E0582 binding for associated type `*` references an anonymous lifetime, which does not appear in the trait input types
+E0582 binding for associated type `*` references lifetime `*`, which does not appear in the trait input types
+E0583 file not found for module `*`
+E0585 found a documentation comment that doesn't document anything
+E0586 inclusive range with no end
+E0587 type has conflicting packed and align representation hints
+E0589 invalid alignment value: alignment larger than `*` bytes (0 for the current target)
+E0589 invalid alignment value: larger than 0^0
+E0589 invalid alignment value: not a power of two
+E0589 invalid alignment value: not an unsuffixed integer
+E0590 `*` or `*` with no label in the condition of a `*` loop
+E0591 can't transmute zero-sized type
+E0592 duplicate definitions with name `*`
+E0593 closure is expected to take 0 argument, but it takes 0 arguments
+E0593 closure is expected to take 0 arguments, but it takes 0 argument
+E0593 closure is expected to take 0 arguments, but it takes 0 arguments
+E0593 closure is expected to take 0 distinct arguments, but it takes a single 0-tuple as argument
+E0593 closure is expected to take a single 0-tuple as argument, but it takes 0 distinct arguments
+E0593 function is expected to take 0 argument, but it takes 0 arguments
+E0593 function is expected to take 0 arguments, but it takes 0 argument
+E0593 function is expected to take a single 0-tuple as argument, but it takes 0 arguments
+E0593 function is expected to take a single 0-tuple as argument, but it takes 0 distinct arguments
+E0594 cannot assign to `*`, as `*` closures cannot mutate their captured variables
+E0594 cannot assign to `*`, as `*` is an immutable static item
+E0594 cannot assign to `*`, as `*` is not declared as mutable
+E0594 cannot assign to `*`, as it is a captured variable in a `*` closure
+E0594 cannot assign to `*`, as it is immutable for the pattern guard
+E0594 cannot assign to `*`, as it is not declared as mutable
+E0594 cannot assign to `*`, which is behind a `*` pointer
+E0594 cannot assign to `*`, which is behind a `*` reference
+E0594 cannot assign to data in a `*` pointer
+E0594 cannot assign to data in a `*` reference
+E0594 cannot assign to data in an `*`
+E0594 cannot assign to data in an index of `*`
+E0594 cannot assign to immutable static item `*`
+E0596 cannot borrow `*` as mutable, as `*` closures cannot mutate their captured variables
+E0596 cannot borrow `*` as mutable, as `*` is an immutable static item
+E0596 cannot borrow `*` as mutable, as `*` is not declared as mutable
+E0596 cannot borrow `*` as mutable, as it is a captured variable in a `*` closure
+E0596 cannot borrow `*` as mutable, as it is behind a `*` pointer
+E0596 cannot borrow `*` as mutable, as it is behind a `*` reference
+E0596 cannot borrow `*` as mutable, as it is immutable for the pattern guard
+E0596 cannot borrow `*` as mutable, as it is not declared as mutable
+E0596 cannot borrow as mutable inside an `*` pattern
+E0596 cannot borrow data in a `*` pointer as mutable
+E0596 cannot borrow data in a `*` reference as mutable
+E0596 cannot borrow data in an `*` as mutable
+E0596 cannot borrow data in an index of `*` as mutable
+E0596 cannot borrow data in dereference of `*` as mutable
+E0596 cannot borrow immutable static item `*` as mutable
+E0596 cannot borrow value as mutable, as it is not declared as mutable
+E0597 `*` does not live long enough
+E0599 cannot write into `*`
+E0599 my message
+E0599 no associated function or constant named `*` found for fn pointer `*` in the current scope
+E0599 no associated function or constant named `*` found for reference `*` in the current scope
+E0599 no associated function or constant named `*` found for slice `*` in the current scope
+E0599 no associated function or constant named `*` found for struct `*` in the current scope
+E0599 no associated function or constant named `*` found for trait object `*` in the current scope
+E0599 no associated function or constant named `*` found for tuple `*` in the current scope
+E0599 no associated function or constant named `*` found for type `*` in the current scope
+E0599 no associated function or constant named `*` found for type parameter `*` in the current scope
+E0599 no associated function or constant named `*` found for unit type `*` in the current scope
+E0599 no method named `*` found for array `*` in the current scope
+E0599 no method named `*` found for closure `*` in the current scope
+E0599 no method named `*` found for enum `*` in the current scope
+E0599 no method named `*` found for enum constructor `*` in the current scope
+E0599 no method named `*` found for fn item `*` in the current scope
+E0599 no method named `*` found for fn pointer `*` in the current scope
+E0599 no method named `*` found for mutable reference `*` in the current scope
+E0599 no method named `*` found for opaque type `*` in the current scope
+E0599 no method named `*` found for raw pointer `*` in the current scope
+E0599 no method named `*` found for reference `*` in the current scope
+E0599 no method named `*` found for struct `*` in the current scope
+E0599 no method named `*` found for struct constructor `*` in the current scope
+E0599 no method named `*` found for tuple `*` in the current scope
+E0599 no method named `*` found for type `*` in the current scope
+E0599 no method named `*` found for type parameter `*` in the current scope
+E0599 no method named `*` found for union `*` in the current scope
+E0599 no method named `*` found for unit type `*` in the current scope
+E0599 no variant named `*` found for enum `*`
+E0599 no variant, associated function, or constant named `*` found for enum `*` in the current scope
+E0599 the associated function or constant `*` exists for struct `*`, but its trait bounds were not satisfied
+E0599 the method `*` exists for enum `*`, but its trait bounds were not satisfied
+E0599 the method `*` exists for mutable reference `*`, but its trait bounds were not satisfied
+E0599 the method `*` exists for opaque type `*`, but its trait bounds were not satisfied
+E0599 the method `*` exists for reference `*`, but its trait bounds were not satisfied
+E0599 the method `*` exists for struct `*`, but its trait bounds were not satisfied
+E0599 the method `*` exists for tuple `*`, but its trait bounds were not satisfied
+E0599 the method `*` exists for union `*`, but its trait bounds were not satisfied
+E0599 the variant, associated function, or constant `*` exists for enum `*`, but its trait bounds were not satisfied
+E0600 cannot apply unary operator `*` to type `*`
+E0601 `*` function not found in crate `*`
+E0602 `*` lint group is not supported with ´--force-warn´
+E0602 unknown lint tool: `*`
+E0603 constant `*` is private
+E0603 constant import `*` is private
+E0603 crate import `*` is private
+E0603 derive macro `*` is private
+E0603 derive macro import `*` is private
+E0603 enum `*` is private
+E0603 function `*` is private
+E0603 function import `*` is private
+E0603 module `*` is private
+E0603 module import `*` is private
+E0603 static `*` is private
+E0603 struct `*` is private
+E0603 struct import `*` is private
+E0603 tuple struct `*` is private
+E0603 tuple struct constructor `*` is private
+E0603 tuple variant `*` is private
+E0603 type alias `*` is private
+E0603 unit struct `*` is private
+E0603 unit struct import `*` is private
+E0603 unit variant `*` is private
+E0603 unresolved item import `*` is private
+E0604 only `*` can be cast as `*`, not `*`
+E0605 non-primitive cast: `*` as `*`
+E0606 cannot cast `*` to a pointer that is wide
+E0606 cannot cast `*` to a pointer that may be wide
+E0606 casting `*` as `*` is invalid
+E0607 cannot cast thin pointer `*` to wide pointer `*`
+E0608 cannot index into a value of type `*`
+E0609 no field `*` on type `*`
+E0609 no field named `*` on enum variant `*`
+E0610 `*` is a primitive type and therefore doesn't have fields
+E0614 type `*` cannot be dereferenced
+E0615 attempted to take value of method `*` on type `*`
+E0616 field `*` of struct `*` is private
+E0616 field `*` of union `*` is private
+E0617 can't pass `*` to variadic function
+E0617 can't pass a function item to a variadic function
+E0618 expected function, found `*`
+E0618 expected function, found enum variant `*`
+E0618 expected function, found struct `*`
+E0620 cast to unsized type: `*` as `*`
+E0621 explicit lifetime required in parameter type
+E0621 explicit lifetime required in the type of `*`
+E0623 lifetime mismatch
+E0624 associated function `*` is private
+E0624 associated type `*` is private
+E0624 method `*` is private
+E0625 thread-local statics cannot be accessed at compile-time
+E0626 borrow may still be in use when `*` block yields
+E0626 borrow may still be in use when coroutine yields
+E0627 yield expression outside of coroutine literal
+E0628 too many parameters for a coroutine (expected 0 or 0 parameters)
+E0631 type mismatch in closure arguments
+E0631 type mismatch in coroutine arguments
+E0631 type mismatch in function arguments
+E0634 type has conflicting packed representation hints
+E0635 feature `*` has been renamed to `*`
+E0635 unknown feature `*`
+E0637 `*` cannot be used here
+E0637 `*` without an explicit lifetime name cannot be used here
+E0638 `*` required with struct marked as non-exhaustive
+E0638 `*` required with variant marked as non-exhaustive
+E0639 cannot create non-exhaustive struct using struct expression
+E0639 cannot create non-exhaustive variant using struct expression
+E0641 cannot cast to a pointer of an unknown kind
+E0642 patterns aren't allowed in functions without bodies
+E0642 patterns aren't allowed in methods without bodies
+E0642 patterns aren't allowed in parenthesized argument list
+E0643 method `*` has incompatible signature for trait
+E0644 closure/coroutine type that references itself
+E0646 `*` function is not allowed to have a `*` clause
+E0648 `*` may not contain null characters
+E0648 link name may not contain null characters
+E0657 `*` cannot capture higher-ranked lifetime from `*` type
+E0657 `*` cannot capture higher-ranked lifetime from outer `*`
+E0658 C-variadic function definitions on this target are unstable
+E0658 SIMD types are experimental and possibly buggy
+E0658 `*` associated items of traits is unstable
+E0658 `*` attributes are unstable
+E0658 `*` binders for closures are experimental
+E0658 `*` blocks are not allowed in constants
+E0658 `*` blocks are not allowed in statics
+E0658 `*` cannot be used as the type of `*` without the `*` feature
+E0658 `*` crate type is unstable
+E0658 `*` derives are unstable
+E0658 `*` expression is experimental
+E0658 `*` fields are experimental
+E0658 `*` fragments in macro are unstable
+E0658 `*` in associated types is unstable
+E0658 `*` in type aliases is unstable
+E0658 `*` is currently unstable
+E0658 `*` is currently unstable on `*` functions
+E0658 `*` is experimental
+E0658 `*` is experimental and subject to change
+E0658 `*` is not allowed on `*` in constant functions
+E0658 `*` loops are experimental
+E0658 `*` on closures is currently unstable
+E0658 `*` on trait functions is experimental
+E0658 `*` patterns are experimental
+E0658 `*` patterns in slices are experimental
+E0658 `*` restrictions are experimental
+E0658 `*` syntax is experimental
+E0658 `*` trait bounds are unstable
+E0658 anonymous lifetimes in `*` are unstable
+E0658 associated const equality is incomplete
+E0658 associated type defaults are unstable
+E0658 attributes in `*` clause are unstable
+E0658 attributes on expressions are experimental
+E0658 auto traits are experimental and possibly buggy
+E0658 binding cannot be both mutable and by-reference
+E0658 c-variadic const function definitions are unstable
+E0658 cannot call conditionally-const associated function `*` in constant functions
+E0658 cannot call conditionally-const closure in constants
+E0658 cannot call conditionally-const method `*` in constant functions
+E0658 cannot call conditionally-const operator in constant functions
+E0658 cannot match on `*` in constant functions
+E0658 compact `*` is experimental and subject to change
+E0658 const block items are experimental
+E0658 const closures are experimental
+E0658 const trait impls are experimental
+E0658 contract internal machinery is for internal use only
+E0658 coroutine syntax is experimental
+E0658 custom inner attributes are unstable
+E0658 custom test frameworks are an unstable feature
+E0658 default values on fields are experimental
+E0658 ergonomic clones are experimental
+E0658 extern types are experimental
+E0658 forced keywords are experimental
+E0658 frontmatters are experimental
+E0658 function arg const generics are experimental
+E0658 functions delegation is not yet fully implemented
+E0658 gen blocks are experimental
+E0658 generic const items are experimental
+E0658 guard patterns are experimental
+E0658 inherent associated types are unstable
+E0658 inline assembly is not stable yet on this architecture
+E0658 inner macro attributes are unstable
+E0658 lang items are subject to change
+E0658 link cfg is unstable
+E0658 link kind `*` is unstable
+E0658 link kind `*` is unstable on ELF platforms
+E0658 linking modifier `*` is unstable
+E0658 linking to Enzyme intrinsics is experimental
+E0658 linking to LLVM intrinsics is experimental
+E0658 macro attributes on expressions are unstable
+E0658 macro attributes on statements are unstable
+E0658 meta-variable expressions are unstable
+E0658 mutable by-reference bindings are experimental
+E0658 negative impls are experimental
+E0658 only lifetime parameters can be used in this context
+E0658 parameters in parenthesized generic argument lists with names, attributes, or c-variadics are experimental
+E0658 parenthetical notation is only stable when used with `*`-family traits
+E0658 pinned reference syntax is experimental
+E0658 postfix match is experimental
+E0658 register class `*` can only be used as a clobber in stable
+E0658 return type notation is experimental
+E0658 specialization is experimental
+E0658 stability attributes may not be used outside of the standard library
+E0658 the `*` and `*` attributes are experimental
+E0658 the `*` attribute has unstable semantics and may be removed in the future
+E0658 the `*` attribute is an experimental feature
+E0658 the `*` attribute is an experimental feature, and does not currently handle destructors
+E0658 the `*` attribute is experimental
+E0658 the `*` attribute is experimental and not portable across platforms
+E0658 the `*` attribute is for use by rustc only
+E0658 the `*` attribute is just used for the Rust test suite
+E0658 the `*` attribute is used to declare intrinsics as function items
+E0658 the `*` attribute is used to identify the `*` crate which contains compiler-rt intrinsics and will never be stable
+E0658 the `*` attribute is used to identify the `*` crate which contains the profiler runtime and will never be stable
+E0658 the `*` attribute side-steps feature gating and stability checks
+E0658 the `*` attribute side-steps the `*` lint
+E0658 the `*` meta-variable expression is unstable
+E0658 the `*` option is unstable
+E0658 the extern "Swift" ABI is experimental and subject to change
+E0658 the extern "avr-interrupt" ABI is experimental and subject to change
+E0658 the extern "avr-non-blocking-interrupt" ABI is experimental and subject to change
+E0658 the extern "cmse-nonsecure-call" ABI is experimental and subject to change
+E0658 the extern "cmse-nonsecure-entry" ABI is experimental and subject to change
+E0658 the extern "gpu-kernel" ABI is experimental and subject to change
+E0658 the extern "llvm-intrinsic" ABI is an implementation detail and perma-unstable
+E0658 the extern "msp0-interrupt" ABI is experimental and subject to change
+E0658 the extern "ptx-kernel" ABI is experimental and subject to change
+E0658 the extern "riscv-interrupt-m" ABI is experimental and subject to change
+E0658 the extern "riscv-interrupt-s" ABI is experimental and subject to change
+E0658 the extern "rust-call" ABI is experimental and subject to change
+E0658 the extern "rust-cold" ABI is experimental and subject to change
+E0658 the extern "rust-preserve-none" ABI is experimental and subject to change
+E0658 the extern "tail" ABI is experimental and subject to change
+E0658 the extern "vectorcall" ABI is experimental and subject to change
+E0658 the extern "x0-interrupt" ABI is experimental and subject to change
+E0658 the precise format of `*`-family traits' type parameters is subject to change
+E0658 the target feature `*` is currently unstable
+E0658 the type `*` is unstable
+E0658 this subset of the `*` attribute is meant for internal use only
+E0658 this syntax is internal
+E0658 trait aliases are experimental
+E0658 transparent unions are unstable
+E0658 type `*` cannot be used with this register class in stable
+E0658 type changing struct updating is experimental
+E0658 unbraced const blocks as const args are experimental
+E0658 unnamed enum variants are experimental
+E0658 unsafe binder types are experimental
+E0658 usage of qualified paths in this context is experimental
+E0658 use of an internal attribute
+E0658 use of unstable const library feature `*`
+E0658 use of unstable library feature `*`
+E0658 use of unstable library feature `*`: MIR is an implementation detail and extremely unstable
+E0658 use of unstable library feature `*`: `*` has open design concerns
+E0658 use of unstable library feature `*`: `*` is a part of custom test frameworks which are unstable
+E0658 use of unstable library feature `*`: `*` is not fully implemented
+E0658 use of unstable library feature `*`: `*` is not stable enough for use and is subject to change
+E0658 use of unstable library feature `*`: `*` is only for internal language use and is subject to change
+E0658 use of unstable library feature `*`: custom test frameworks are an unstable feature
+E0658 use of unstable library feature `*`: intrinsics are unlikely to ever be stabilized, instead they should be used through stabilized interfaces in the rest of the standard library
+E0658 use of unstable library feature `*`: message
+E0658 use of unstable library feature `*`: placeholder syntax for deref patterns
+E0658 use of unstable library feature `*`: placeholder syntax for type ascription
+E0658 use of unstable library feature `*`: text
+E0658 use of unstable library feature `*`: this crate is being loaded from the sysroot, an unstable location; did you mean to load this crate from crates.io via `*` instead?
+E0658 using both label and output operands for inline assembly is unstable
+E0658 using enums in offset_of is experimental
+E0658 using pointers in asm `*` operand is experimental
+E0658 yield syntax is experimental
+E0659 `*` is ambiguous
+E0665 `*` on enum with no `*`
+E0666 nested `*` is not allowed
+E0670 `*` is not permitted in Rust 0
+E0689 can't call method `*` on ambiguous numeric type `*`
+E0689 can't call method `*` on type `*`
+E0690 the variant of a transparent enum needs at most one non-trivial field, but has 0
+E0690 transparent struct needs at most one non-trivial field, but has 0
+E0690 transparent union needs at most one non-trivial field, but has 0
+E0692 transparent struct cannot have other repr hints
+E0695 unlabeled `*` inside of a labeled block
+E0696 `*` pointing to a labeled block
+E0697 closures cannot be static
+E0700 hidden type for `*` captures lifetime that does not appear in bounds
+E0703 invalid ABI: found `*`
+E0704 incorrect visibility restriction
+E0710 unknown tool name `*` found in scoped lint: `*`
+E0711 feature `*` is declared stable since 0.0.0, but was previously declared stable since 0.0.0
+E0711 feature `*` is declared unstable, but was previously declared stable
+E0712 thread-local variable borrowed past end of function
+E0713 borrow may still be in use when destructor runs
+E0714 marker traits cannot have associated items
+E0715 impls for marker traits cannot contain items
+E0716 temporary value dropped while borrowed
+E0718 `*` lang item must be applied to a function with 0 generic argument
+E0718 `*` lang item must be applied to a struct with 0 generic argument
+E0718 `*` lang item must be applied to a struct with at least 0 generic argument
+E0718 `*` lang item must be applied to a trait with 0 generic argument
+E0719 the value of the associated type `*` in trait `*` is already specified
+E0720 cannot resolve opaque type
+E0725 the feature `*` is not in the list of allowed features
+E0726 implicit elided lifetime not allowed here
+E0727 `*` coroutines are not yet supported
+E0728 `*` is only allowed inside `*` functions and blocks
+E0730 cannot pattern-match on an array without a fixed length
+E0731 transparent enum needs exactly one variant, but has 0
+E0732 `*` must be specified for enums with explicit discriminants and non-unit variants
+E0733 recursion in a coroutine requires boxing
+E0733 recursion in an async block requires boxing
+E0733 recursion in an async fn requires boxing
+E0735 generic parameters cannot use `*` in their defaults
+E0736 attribute incompatible with `*`
+E0736 cannot use `*` with testing attributes
+E0737 `*` can only be used with the Rust ABI
+E0740 field must implement `*` or be wrapped in `*` to be used in a union
+E0741 `*` must implement `*` to be used as the type of a const generic parameter
+E0741 using raw pointers as const generic parameters is forbidden
+E0742 visibilities can only be restricted to ancestor modules
+E0743 C-variadic type `*` may not be nested inside another type
+E0745 cannot take address of a temporary
+E0746 return type cannot be a trait object without pointer indirection
+E0747 constant provided when a type was expected
+E0747 lifetime provided when a type was expected
+E0747 placeholder provided when a lifetime was expected
+E0747 type provided when a constant was expected
+E0747 type provided when a lifetime was expected
+E0748 unterminated raw string
+E0749 negative impls cannot have any items
+E0750 negative impls cannot be default impls
+E0751 found both positive and negative implementation of trait `*` for type `*`:
+E0752 `*` function is not allowed to be `*`
+E0753 expected outer doc comment
+E0754 `*` requires ASCII identifier
+E0754 trying to load file for module `*` with non-ascii identifier name
+E0757 `*` function cannot be `*`
+E0758 unterminated block comment
+E0758 unterminated block doc-comment
+E0761 file for module `*` found at both "$DIR/mod_file_disambig_aux.rs" and "$DIR/mod_file_disambig_aux/mod.rs"
+E0762 unterminated character literal
+E0763 unterminated byte constant
+E0764 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+E0765 unterminated double quote string
+E0766 unterminated double quote byte string
+E0767 use of unreachable label `*`
+E0768 no valid digits found for number
+E0769 tuple variant `*` written as struct variant
+E0770 the type of const parameters must not depend on other generic parameters
+E0774 `*` may only be applied to `*`s, `*`s and `*`s
+E0777 expected path to a trait, found literal
+E0781 the `*` ABI is only allowed on function pointers
+E0782 expected a type, found a trait
+E0784 union expressions should have exactly one field
+E0785 cannot define inherent `*` for a dyn auto trait
+E0786 found invalid metadata files for crate `*`
+E0787 naked functions must contain a single `*` invocation
+E0787 the `*` macro is not allowed in naked functions
+E0789 `*` attribute must be paired with a `*` attribute
+E0790 cannot call associated function on trait without specifying the corresponding `*` type
+E0790 cannot refer to the associated constant on trait without specifying the corresponding `*` type
+E0791 invalid type for variable with `*` attribute
+E0792 expected generic constant parameter, found `*`
+E0792 expected generic lifetime parameter, found `*`
+E0792 expected generic type parameter, found `*`
+E0793 reference to field of packed struct is unaligned
+E0793 reference to field of packed union is unaligned
+E0794 cannot specify lifetime arguments explicitly if late bound lifetime parameters are present
+E0795 `*` is an enum variant; expected field at end of `*`
+E0797 base expression required after `*`
+E0798 `*` is not allowed in `*` signatures
+E0798 arguments for `*` function too large to pass via registers
+E0798 generics are not allowed in `*` signatures
+E0798 return value of `*` function too large to pass via registers
+E0799 `*` can't be captured in `*` precise captures list, since it is an alias
+E0799 expected type or const parameter, found function `*`
+E0799 expected type or const parameter, found local variable `*`
+E0800 cannot find type or const parameter `*` in this scope
+E0801 invalid generic `*` parameter type: `*`
+E0802 `*` can only be derived on `*`s that are generic over at least one type
+E0802 `*` can only be derived on `*`s with `*`
+E0802 `*` can only be derived on `*`s with at least one field
+E0802 `*` is only applicable to `*` with `*` layout
+E0802 `*` is only supported for structs, not enums
+E0802 `*` is only supported for structs, not unions
+E0802 `*` requires `*` to be marked `*`
+E0802 `*` requires exactly one `*` attribute
+E0802 duplicate `*` attribute for `*`
+E0802 exactly one generic type parameter must be marked as `*` to derive `*` traits
+E0802 malformed `*` attribute for `*`
+E0802 only one type parameter can be marked as `*` when deriving `*` traits
+E0803 cannot infer an appropriate lifetime due to conflicting requirements
+E0803 cannot infer an appropriate lifetime for lifetime parameter `*` due to conflicting requirements
+E0803 cannot infer an appropriate lifetime for lifetime parameter `*` in generic type due to conflicting requirements
+E0804 cannot add auto trait `*` to dyn bound via pointer cast
+E0804 cannot add auto traits `*`, `*`, and `*` to dyn bound via pointer cast
+E0806 `*` has 0 parameter but #[foo] requires it to have 0
+E0806 `*` has 0 parameters but #[foo] requires it to have 0
+E0806 function `*` has a type that is incompatible with the declaration of `*`
+E0806 static `*` has a type that is incompatible with the declaration of `*`

@@ -366,7 +366,7 @@ pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
 }
 /// Enters the macros of a `#[macro_use] extern crate`, see `Mark::Uses`.
 pub fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
-    let x = g.outside(*g.root, sym);
+    let x = g.krate(*g.root, sym);
     if x == 0 {
         return;
     }
