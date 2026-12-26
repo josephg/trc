@@ -196,7 +196,7 @@ pub const RPANIC: u32 = 2 << 30;
 pub const RADDR: u32 = 3 << 30;
 
 /// Among the relocations of a routine: the signature of an indirect call on wasm. There is no form for it in the table,
-/// and no need: only `rt_flush` and those that call it have one, and on wasm the library says what a panic says.
+/// and no need: only `rt_flush` and `rt_report` have one, and on wasm the library says what a panic says.
 pub const INDIRECT: u32 = NONE - 1;
 /// Appends the code of routine `n`; its signature.
 pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u32) -> u64 {
