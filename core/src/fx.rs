@@ -1832,7 +1832,15 @@ impl<'g> Fx<'g> {
         t
     }
     /// Fully resolved form: global if everything inside is known, otherwise as resolved as possible.
+    #[inline]
     pub(crate) fn norm(&self, t: Ty, dflt: bool) -> Ty {
+        if t & LOCAL == 0 {
+            t
+        } else {
+            self.norm_local(t, dflt)
+        }
+    }
+    fn norm_local(&self, t: Ty, dflt: bool) -> Ty {
         let t = self.sh(t);
         if t & LOCAL == 0 || t == NONE {
             return t;
@@ -1890,16 +1898,24 @@ impl<'g> Fx<'g> {
                 self.intern(Tk::Proj(i, e))
             }
             Lt::App(d, a, n) => {
-                let l = Few::new(a, n, |i| self.norm(self.ltl[i as usize], dflt));
-                if l.iter().any(|x| x & LOCAL != 0) {
-                    return t;
+                let mut l = Few::new();
+                for i in a..a + n {
+                    let x = self.norm(self.ltl[i as usize], dflt);
+                    if x & LOCAL != 0 {
+                        return t;
+                    }
+                    l.push(x);
                 }
                 self.intern_app(d, &l)
             }
             Lt::Tuple(a, n) => {
-                let l = Few::new(a, n, |i| self.norm(self.ltl[i as usize], dflt));
-                if l.iter().any(|x| x & LOCAL != 0) {
-                    return t;
+                let mut l = Few::new();
+                for i in a..a + n {
+                    let x = self.norm(self.ltl[i as usize], dflt);
+                    if x & LOCAL != 0 {
+                        return t;
+                    }
+                    l.push(x);
                 }
                 self.intern_tuple(&l)
             }
@@ -2601,7 +2617,8 @@ impl<'g> Fx<'g> {
         if n == 1 {
             return self.norm(self.ltl[gv as usize], false);
         }
-        let l = Few::new(gv, n, |i| self.norm(self.ltl[i as usize], false));
+        let mut l = Few::new();
+        l.fill(gv, n, |i| self.norm(self.ltl[i as usize], false));
         self.tuple(&l)
     }
     fn tuple(&mut self, l: &[Ty]) -> Ty {
@@ -6836,18 +6853,24 @@ impl<'g> Fx<'g> {
         s
     }
     /// Instantiates a global type with the arguments at `ltl[gv..]`.
+    #[inline]
     fn inst(&mut self, t: Ty, gv: u32) -> Ty {
         if t == NONE || !self.g.hasv(t) {
-            return t;
+            t
+        } else {
+            self.inst_open(t, gv)
         }
-        let list = |s: &mut Self, a: u32, n: u32| -> (Few, bool) {
-            let l = Few::new(a, n, |i| {
+    }
+    fn inst_open(&mut self, t: Ty, gv: u32) -> Ty {
+        let mut l = Few::new();
+        // Puts the arguments there. Are all of them known?
+        let mut list = |s: &mut Self, a: u32, n: u32| {
+            l.fill(a, n, |i| {
                 let e = s.g.tylist[i as usize];
                 let e = s.inst(e, gv);
                 s.norm(e, false)
             });
-            let c = l.iter().all(|x| x & LOCAL == 0);
-            (l, c)
+            l.iter().all(|x| x & LOCAL == 0)
         };
         let r = match self.g.tys[(t & BASE) as usize] {
             Tk::Param(i) => {
@@ -6886,8 +6909,7 @@ impl<'g> Fx<'g> {
                 self.mkdyn(d, e, m)
             }
             Tk::Tuple(a, n) => {
-                let (l, c) = list(self, a, n);
-                if c {
+                if list(self, a, n) {
                     self.intern_tuple(&l)
                 } else {
                     let s = self.ltl.len() as u32;
@@ -6896,8 +6918,7 @@ impl<'g> Fx<'g> {
                 }
             }
             Tk::App(d, a, n) => {
-                let (l, c) = list(self, a, n);
-                if c {
+                if list(self, a, n) {
                     self.intern_app(d, &l)
                 } else {
                     let s = self.ltl.len() as u32;

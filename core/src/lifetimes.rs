@@ -306,7 +306,7 @@ impl Fx<'_> {
         let mut said = self.slo.rec.as_ref().unwrap().l[at..].to_vec();
         // Where each argument begins.
         let mut starts = vec![o.n as usize];
-        for t in &o.parts {
+        for t in o.parts.iter() {
             starts.push(starts.last().unwrap() + self.entries(*t));
         }
         let Some(n) = starts[..o.parts.len()].iter().position(|x| *x == said.len()) else {
@@ -1484,7 +1484,7 @@ impl Fx<'_> {
         }
         let own = &l[..(o.n as usize).min(l.len())];
         let (mut at, mut parts) = (own.len(), vec![]);
-        for t in &o.parts {
+        for t in o.parts.iter() {
             let n = self.entries(*t);
             let part = &l[at.min(l.len())..(at + n).min(l.len())];
             at += n;

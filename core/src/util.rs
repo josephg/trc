@@ -759,30 +759,32 @@ pub fn same(a: &[u32], b: &[u32]) -> bool {
 /// A list of types that is rarely long: up to 8 without an allocation.
 pub struct Few {
     n: usize,
-    a: [u32; 8],
+    /// The first `n` are set, if there are not more than fit.
+    a: [std::mem::MaybeUninit<u32>; 8],
     v: Vec<u32>,
 }
 impl Few {
-    /// `f(i)` for each `i` in `s..s + n`.
+    /// An empty list, to be filled where it is: types are made of others all the time, and to clear and move this for
+    /// each took 2 % of a compilation.
+    #[inline(always)]
+    pub const fn new() -> Self {
+        Few { n: 0, a: [std::mem::MaybeUninit::uninit(); 8], v: vec![] }
+    }
+    /// Adds `f(i)` for each `i` in `s..s + n`.
     #[inline]
-    pub fn new(s: u32, n: u32, mut f: impl FnMut(u32) -> u32) -> Self {
-        let mut l = Few { n: n as usize, a: [0; 8], v: vec![] };
-        if n <= 8 {
-            for i in 0..n {
-                l.a[i as usize] = f(s + i);
-            }
-        } else {
-            l.v.extend((s..s + n).map(f));
+    pub fn fill(&mut self, s: u32, n: u32, mut f: impl FnMut(u32) -> u32) -> &[u32] {
+        for i in s..s + n {
+            self.push(f(i));
         }
-        l
+        self
     }
     #[inline]
     pub fn push(&mut self, x: u32) {
         if self.n < 8 {
-            self.a[self.n] = x;
+            self.a[self.n].write(x);
         } else {
             if self.n == 8 {
-                self.v.extend(self.a);
+                self.v.extend(self.a.map(|x| unsafe { x.assume_init() }));
             }
             self.v.push(x);
         }
@@ -794,7 +796,7 @@ impl Deref for Few {
     #[inline]
     fn deref(&self) -> &[u32] {
         if self.n <= 8 {
-            &self.a[..self.n]
+            unsafe { std::slice::from_raw_parts(self.a.as_ptr() as *const u32, self.n) }
         } else {
             &self.v
         }

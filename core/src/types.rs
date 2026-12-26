@@ -379,8 +379,10 @@ impl G {
                 self.intern(Tk::Dyn(d, e, if m == 0 { 0 } else { self.mark_with(m, o, e, d) }))
             }
             Tk::Closure(c, e) => self.intern(Tk::Closure(c, self.subst(e, args))),
-            Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
-            Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
+            Tk::Tuple(a, n) => self.intern_tuple(Few::new().fill(a, n, |i| self.subst(self.tylist[i as usize], args))),
+            Tk::App(d, a, n) => {
+                self.intern_app(d, Few::new().fill(a, n, |i| self.subst(self.tylist[i as usize], args)))
+            }
             Tk::Proj(it, a) => {
                 let a = self.subst(a, args);
                 if self.opaque(it) {
@@ -417,8 +419,8 @@ impl G {
             Tk::FnPtr(e, m) => self.intern(Tk::FnPtr(on(e), m)),
             Tk::Dyn(d, e, m) => self.intern(Tk::Dyn(d, on(e), m)),
             Tk::Proj(it, a) => self.intern(Tk::Proj(it, on(a))),
-            Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| on(self.tylist[i as usize]))),
-            Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| on(self.tylist[i as usize]))),
+            Tk::Tuple(a, n) => self.intern_tuple(Few::new().fill(a, n, |i| on(self.tylist[i as usize]))),
+            Tk::App(d, a, n) => self.intern_app(d, Few::new().fill(a, n, |i| on(self.tylist[i as usize]))),
             _ => return t,
         };
         self.remod(r, mods(t))

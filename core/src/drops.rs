@@ -369,7 +369,7 @@ impl Fx<'_> {
             Lt::Array(e, n) => n != 0 && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
             Lt::App(d, s, n) => {
-                let t = self.intern_app(d, &Few::new(0, n, |i| t::PARAM0 + i));
+                let t = self.intern_app(d, Few::new().fill(0, n, |i| t::PARAM0 + i));
                 match self.g.nd(t) {
                     0 => false,
                     1 => any(s, n) || self.g.nd_items(t, &mut vec![]),
