@@ -9,9 +9,10 @@ use crate::{
     glob::*,
     inline::Mix,
     lex::{k, kw, s},
-    lint::{angles, close, regions},
+    lint::{angles, close, context, regions},
+    load::X0,
 };
-use std::{collections::HashSet, hash::BuildHasherDefault};
+use std::{collections::HashSet, hash::BuildHasherDefault, sync::atomic::Ordering::Relaxed};
 
 struct Names<'g> {
     g: &'g G,
@@ -83,6 +84,16 @@ impl Names<'_> {
             p += 1;
         }
     }
+    /// Notes the names in what macros have made of calls that are in no body. What a call in a body becomes stays out:
+    /// whether it is there yet, or still, depends on what the threads did before.
+    fn read_made(&mut self, bodies: &[(u32, u32)]) {
+        let made = expansions(self.g);
+        for x in &made {
+            if !is_in_body(&made, x.call, bodies) {
+                self.read_outside(x.start, x.end, bodies);
+            }
+        }
+    }
     fn name(&mut self, n: u32) {
         let mut i = self.of.get_mut(n as usize).map_or(0, std::mem::take);
         while i != 0 {
@@ -95,6 +106,56 @@ impl Names<'_> {
             self.todo.push(i);
         }
     }
+}
+
+/// What macros made of the call at `call`.
+struct Expansion {
+    start: u32,
+    end: u32,
+    call: u32,
+}
+
+/// The expansions from which the items of the program were collected. An `X` writes over what it gave up, so behind an
+/// end there may be the rest of another one, without a beginning: it is passed over.
+fn expansions(g: &G) -> Vec<Expansion> {
+    let (mut l, mut p) = (vec![], g.base.xtok);
+    let end = g.mac.xitems.load(Relaxed);
+    while p < end {
+        if !context(g, p) {
+            p += 1;
+            continue;
+        }
+        let call = g.tok(p);
+        while p < end && context(g, p) {
+            p += 2;
+        }
+        let start = p;
+        while p < end && g.tok(p) & 63 != k::EOF && !context(g, p) {
+            p += 1;
+        }
+        l.push(Expansion { start, end: p, call });
+    }
+    l
+}
+
+/// Is the call at `call` in one of `bodies`, or in what a call in one was made into? `made` and `bodies` are sorted.
+fn is_in_body(made: &[Expansion], mut call: u32, bodies: &[(u32, u32)]) -> bool {
+    // Not more steps than there are expansions, also if one that was given up leads around.
+    for _ in 0..=made.len() {
+        let i = bodies.partition_point(|x| x.0 <= call);
+        if i > 0 && call < bodies[i - 1].1 {
+            return true;
+        }
+        if call < X0 {
+            return false;
+        }
+        let i = made.partition_point(|x| x.start <= call);
+        match made[..i].last() {
+            Some(x) if call < x.end => call = x.call,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// By fn from `G::base.fns` to `end`: is it one that nobody calls?
@@ -133,11 +194,18 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
     n.idle = idle;
     let mut bodies: Vec<(u32, u32)> = list.iter().map(|i| body(*i)).collect();
     bodies.sort_unstable();
-    for (a, b) in regions(g, true) {
+    for (a, b) in regions(g, false) {
         n.read_outside(a.max(1), b, &bodies);
     }
+    n.read_made(&bodies);
     let tests = if *g.testing {
         g.test_fns().iter().map(|t| t.f).collect()
+    } else {
+        vec![]
+    };
+    // The compiler calls these, by the `main` that it makes.
+    let macros: Vec<u32> = if *g.procmac {
+        g.mac_fns().iter().map(|m| m.f).collect()
     } else {
         vec![]
     };
@@ -160,7 +228,7 @@ pub fn find(g: &G, end: u32) -> Vec<bool> {
             .filter(|f| g.fns[*f as usize].sig == sig)
             .collect()
     };
-    for f in g.roots().into_iter().chain(main).chain(named).chain(tests) {
+    for f in g.roots().into_iter().chain(main).chain(named).chain(tests).chain(macros) {
         if (lo..end).contains(&f) {
             n.call(f - lo);
         }
