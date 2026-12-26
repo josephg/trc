@@ -665,6 +665,9 @@ pub struct Shared {
     /// What attribute macros made, from .. to, of items with derives before them, and these: see `helped`.
     pub helped: std::sync::Mutex<Vec<(u32, u32, Vec<&'static Macro>)>>,
     pub shadow: Phase<u32>,
+    /// Items that wait for macros in or before them, by module and name. What a glob brings under such a name is
+    /// not what is meant.
+    pub awaited: Phase<std::collections::HashSet<(u32, u32)>>,
     /// Per symbol: 1 if some macro is imported or exported under this name.
     pub paths: VArr<u8>,
 }
@@ -716,6 +719,7 @@ impl Shared {
             attrs: Default::default(),
             helpers: Default::default(),
             helped: Default::default(),
+            awaited: Default::default(),
             shadow: Phase::new(0),
             paths: VArr::new(n),
         }
@@ -3354,9 +3358,10 @@ impl<'g> X<'g> {
         } else if q == p {
             let mut l = self.live;
             // What another macro made must not hide anything from code outside of it.
-            // One that an expansion in this fn defines may be on both lists.
+            // One that an expansion in this fn defines may be on both lists. The first walk over a crate has read an
+            // included file by itself, so that its macros are other ones than those of the crate.
             let twice = |m: *const Macro, n: *const Macro| {
-                if !m.is_null() && unsafe { (*m).open != (*n).open } {
+                if !self.first && !m.is_null() && unsafe { (*m).open != (*n).open } {
                     fail(q, format!("`{}` is ambiguous", g.name(sym)));
                 }
             };
@@ -3794,7 +3799,7 @@ impl<'g> X<'g> {
                     any = true;
                     q += 2;
                 }
-                k::IDENT => {
+                k::IDENT | k::KW if t & 63 == k::IDENT || !any && g.tok(q + 1) == kw(s::AS) => {
                     let (name, end) = if g.tok(q + 1) == kw(s::AS) {
                         (g.tok(q + 2) >> 6, q + 3)
                     } else {
@@ -5957,6 +5962,42 @@ impl G {
             return "2021";
         }
         y
+    }
+    /// The edition by which the path at `q` is read as a type. rustc takes the one of the first token, which for a
+    /// `$x:path` is the `$x` of the macro: `Option<&$x>` in a macro of 2018 may be given a trait without a `dyn`.
+    #[cold]
+    pub fn edition_of_type(&self, q: u32) -> &str {
+        match self.path_variable(q) {
+            Some(rules) => self.edition_of(rules),
+            None => self.edition_of(q),
+        }
+    }
+    /// The rules of the macro that put its variable of kind `path` at `q`.
+    fn path_variable(&self, q: u32) -> Option<u32> {
+        if q < X0 || self.sidew(q) & CTX != 0 {
+            return None;
+        }
+        let head = self.head_of(q)?;
+        let open = self.sidew(head + 1) & !INNER;
+        if open == 0 || q <= head + 2 {
+            return None;
+        }
+        // The variable is where the rule goes on behind the token in front; a bracket is not found by itself.
+        let mut dollar = self.in_body(q - 1, head)? + 1;
+        while opens(self.tok(dollar)) {
+            dollar += 1;
+        }
+        if self.tok(dollar) != odd::DOLLAR {
+            return None;
+        }
+        let name = self.tok(dollar + 1);
+        let is_path = |p: u32| {
+            self.tok(p) == odd::DOLLAR
+                && self.tok(p + 1) == name
+                && self.tok(p + 2) == k::COLON
+                && self.name(self.tok(p + 3) >> 6) == "path"
+        };
+        (open..dollar).any(is_path).then_some(open)
     }
     /// The token that a macro copied to `q`: in its own text or in its arguments.
     pub fn written(&self, mut q: u32) -> u32 {

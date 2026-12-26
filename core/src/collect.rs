@@ -104,6 +104,22 @@ impl Piece {
         Piece { names: Vec::with_capacity(n), fns: Vec::with_capacity(n), ..Default::default() }
     }
 }
+/// The name of what waits at `p`, attributes first, if it is an item that a path can name.
+fn waiting_name(g: &G, p: u32) -> Option<u32> {
+    let mut q = p;
+    while g.tok(q) == k::HASH {
+        q += 2 + (g.tok(q + 1) >> 6);
+    }
+    if g.tok(q) == kw(s::PUB) {
+        q += 1;
+        if g.tok(q) & 63 == k::LP {
+            q += (g.tok(q) >> 6) + 1;
+        }
+    }
+    let names = [s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::FN, s::CONST, s::STATIC, s::MOD];
+    let named = names.iter().any(|n| g.tok(q) == kw(*n)) && g.tok(q + 1) & 63 == k::IDENT;
+    named.then(|| g.tok(q + 1) >> 6)
+}
 /// A macro call between items, or an impl or trait with one inside, at token `p` in module `m`; where macros are looked
 /// up from there (see `Scope`), in how many expansions it is, and is there a `macro_rules` in its arguments?
 #[derive(Clone, Copy)]
@@ -1271,12 +1287,6 @@ impl<'g> Collect<'g> {
                 return;
             }
         }
-        if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() {
-            if self.must_wait(start) {
-                self.p = self.g.skip_item(start);
-                return self.hole(first, false);
-            }
-        }
         if self.name_waits(flags, first, start) {
             self.p = self.g.skip_item(start);
             return self.hole(first, false);
@@ -1297,6 +1307,13 @@ impl<'g> Collect<'g> {
             if flags & OFF != 0 {
                 self.p = self.cut_out(start, Around::Module);
                 return;
+            }
+        }
+        // After its attributes: what is in a `#[test]` that is not there may name macros that are not there, either.
+        if !self.force.is_empty() || self.x.is_some() && !self.g.mac.no_items() {
+            if self.must_wait(start) {
+                self.p = self.g.skip_item(start);
+                return self.hole(first, false);
             }
         }
         let vis = self.vis();
@@ -4783,6 +4800,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         None
     };
     loop {
+        *g.mac.awaited.get_mut() = late.iter().filter_map(|h| Some((h.m, waiting_name(g, h.p)?))).collect();
         im.resolve(g, late.is_empty(), threads);
         if !g.syms.macs.load(Relaxed) {
             break;

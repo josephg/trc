@@ -977,7 +977,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn bare_dyn(&mut self, start: u32) -> Ty {
         let g = self.g;
-        if g.edition_of(start) >= "2021" {
+        if g.edition_of_type(start) >= "2021" {
             fail(start, "expected a type, found a trait");
         }
         if start < crate::X0 && g.mine(start) {
@@ -1353,7 +1353,7 @@ impl Fx<'_> {
         if self.unsized_(f) {
             return None;
         }
-        if self.may_open(f) && !g.asks_size(f, &self.env) || !self.opaque_sized(f) {
+        if self.may_open(f) && !self.env_asks_size(f) || !self.opaque_sized(f) {
             self.no_size(f, tk);
         }
         for b in self.dyn_parts(o, f) {
@@ -1406,7 +1406,7 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn to_param(&mut self, e: E, w: Ty, o: Ty, f: Ty) -> Option<E> {
-        if self.may_open(f) && !self.g.asks_size(f, &self.env) {
+        if self.may_open(f) && !self.env_asks_size(f) {
             self.err("unsupported: a coercion by a bound from a type that may have no size");
         }
         // Such instances have a second body.
@@ -1481,7 +1481,7 @@ impl Fx<'_> {
         // By a bound that never holds it may count as thin.
         if ok || {
             let b = self.norm(b, false);
-            g.asks_size(b, &self.env)
+            self.env_asks_size(b)
         } {
             e.typed(to)
         } else {

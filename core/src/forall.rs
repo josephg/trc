@@ -119,7 +119,10 @@ impl<'g> Fx<'g> {
     fn tried(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
         let (lt, narrow) = (self.lt.to_vec(), std::mem::take(&mut self.narrow));
         let (env, seen) = (self.env.len(), self.seenp.len());
+        // Only asked: nothing of it may stay in `pending`, whose types would be gone.
+        let spec = std::mem::replace(&mut self.spec, true);
         let r = f(self);
+        self.spec = spec;
         self.cut_lt(lt.len());
         self.cut_env(env);
         self.seenp.truncate(seen);
@@ -169,10 +172,12 @@ impl<'g> Fx<'g> {
     fn all_leak(&mut self, im: &TImpl, args: Ty, b: &Bound, at: u32, names: &[u32], depth: u32) -> bool {
         let g = self.g;
         let old = self.lt.to_vec();
+        let spec = std::mem::replace(&mut self.spec, true);
         let gv = self.fresh(im.np);
         let head = self.inst(im.args, gv);
         let mut leak = self.unify(head, args);
         let a = self.inst(b.args, gv);
+        self.spec = spec;
         if self.env.iter().any(|x| x.tr == b.tr) {
             leak = false;
         }

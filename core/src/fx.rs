@@ -2594,6 +2594,16 @@ impl<'g> Fx<'g> {
         let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() };
         self.sh(self.telem(args, s, 0))
     }
+    /// `G::asks_size` of the bounds in scope, which may have types of this body.
+    #[cold]
+    fn env_asks_size(&self, t: Ty) -> bool {
+        let g = self.g;
+        self.env.iter().any(|b| {
+            b.tr & BIND == 0
+                && g.ends_in(self.trself(b.tr, b.args), t)
+                && (b.tr == g.lang[La::TSIZED as usize] || g.self_sized(b.tr))
+        })
+    }
     /// Reads `Trait<..>`, applied to `me`.
     pub fn trait_ref(&mut self, me: Ty) -> Bound {
         self.trait_ref0(me, false)
@@ -6055,7 +6065,7 @@ impl<'g> Fx<'g> {
                 }
                 if !x.rlx {
                     let v = self.nz(g.intern(Tk::Proj(it, b.args)));
-                    if self.unsized_(v) || self.may_open(v) && !g.asks_size(v, &self.env) {
+                    if self.unsized_(v) || self.may_open(v) && !self.env_asks_size(v) {
                         self.no_size(v, tk);
                     }
                 }
@@ -6786,10 +6796,7 @@ impl<'g> Fx<'g> {
         if let Tk::Param(i) = self.g.tys[p as usize] {
             let s = (gv + i) as usize;
             if (self.lacking(t)
-                || self.inbody
-                    && t.wrapping_sub(t::PARAM0) < t::NPARAM
-                    && self.may_open(t)
-                    && !self.g.asks_size(t, &self.env))
+                || self.inbody && t.wrapping_sub(t::PARAM0) < t::NPARAM && self.may_open(t) && !self.env_asks_size(t))
                 && self.mrlx.is_none_or(|r| i > 63 || r >> i & 1 == 0)
             {
                 return 0;
@@ -7559,7 +7566,7 @@ impl<'g> Fx<'g> {
         {
             return;
         }
-        if self.g.asks_size(t, &self.env) {
+        if self.env_asks_size(t) {
             return;
         }
         self.no_size(t, self.p.saturating_sub(1));
@@ -7916,10 +7923,7 @@ impl<'g> Fx<'g> {
             if self.own_rlx.0 != self.cur {
                 self.own_rlx = (self.cur, self.relaxed_of(self.cur as usize));
             }
-            if self.own_rlx.1 >> (x - t::PARAM0) & 1 != 0
-                && !self.relaxed(a, i as u32)
-                && !self.g.asks_size(x, &self.env)
-            {
+            if self.own_rlx.1 >> (x - t::PARAM0) & 1 != 0 && !self.relaxed(a, i as u32) && !self.env_asks_size(x) {
                 self.no_size(x, tk);
             }
         }
@@ -10241,7 +10245,7 @@ impl<'g> Fx<'g> {
     /// Does a value of type `t` end in a parameter or associated type that may have no size here?
     fn lacks_size(&mut self, t: Ty) -> bool {
         let e = self.end_ty(t);
-        !self.g.asks_size(e, &self.env)
+        !self.env_asks_size(e)
     }
     #[cold]
     pub(super) fn bad_cast(&mut self, f: Ty, t: Ty) -> E {
@@ -11280,9 +11284,11 @@ impl<'g> Fx<'g> {
                 r
             }
             // Half of all operands are variables and small numbers: no expected type or destination matters to the
-            // first, and nothing to follow it needs a look ahead.
+            // first, and nothing to follow it needs a look ahead. The one keyword that is a variable is `self`:
+            // `return` is none, also where there is an `r#return`.
             k::IDENT | k::KW
                 if self.scope[(t >> 6) as usize] != 0
+                    && (t & 63 == k::IDENT || t == kw(s::SELF))
                     && !matches!(self.peek(1), n if n == k::PATH || n & 63 == k::LC && !self.nostruct)
                     && self.p < self.fast =>
             {
@@ -22607,7 +22613,7 @@ impl<'g> Fx<'g> {
             let i = e.wrapping_sub(t::PARAM0);
             if (i < 64 && *own.get_or_insert_with(|| self.relaxed_of(self.cur as usize)) >> i & 1 != 0
                 || mods(e) == 0 && self.g.open_proj(e))
-                && !self.g.asks_size(e, &self.env)
+                && !self.env_asks_size(e)
             {
                 self.no_size(t, tk);
             }
