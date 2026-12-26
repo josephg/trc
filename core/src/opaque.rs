@@ -819,9 +819,7 @@ impl Fx<'_> {
     fn own_type(&self, it: u32, t: Ty) -> Ty {
         let t = self.sh(t);
         if self.names_opaque(t, it) {
-            CompileError::new(self.g.atys[it as usize].tok, "cannot resolve opaque type")
-                .label("recursive opaque type")
-                .raise();
+            fail(self.g.atys[it as usize].tok, "cannot resolve opaque type");
         }
         t
     }
@@ -834,7 +832,7 @@ impl Fx<'_> {
                 let ((it, v, a), (it2, w, b)) = (self.hid[i], self.hid[j]);
                 if it == it2 && a != NONE && b != NONE && self.norm(a, true) == self.norm(b, true) && !self.unify(v, w)
                 {
-                    let m = format!("expected `{}`, found `{}`", self.tn(w), self.tn(v));
+                    let m = self.mismatch_label(w, v);
                     self.mismatched(m);
                 }
             }

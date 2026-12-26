@@ -17,7 +17,7 @@ one() { [ -d "$1" ] && set -- "$1/main.rs"; d=$(mktemp -d); trap 'rm -rf "$d"' E
   # `//~ ERROR` marks the lines where the error may be told, if the test is about that.
   lines=$(grep -n '//~ ERROR' "$1" | cut -d: -f1)
   if [ "$lines" ]; then
-    told=$(sed -n 's/^ --> .*:\([0-9]*\):[0-9]*$/\1/p' <<<"$e" | head -1)
+    told=$(sed -n 's/^ *--> .*:\([0-9]*\):[0-9]*$/\1/p' <<<"$e" | head -1)
     grep -qx "$told" <<<"$lines" || { echo "FAIL $1: the error is told in line $told"; exit; }
   fi
   echo "ok $1: $(head -1 <<<"$e")"; }

@@ -136,6 +136,16 @@ def of_test(test, said):
     return errors_in(normal(test, said)), theirs, whole(test, said).strip() == expected.strip()
 
 
+def keep(test, said, path):
+    """Writes what our compiler said and what rustc does, for `diff`."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(file_of(test), errors="replace") as f:
+        texts = {"ours": whole(test, said), "rustc": told_once(f.read())}
+    for whose, text in texts.items():
+        with open(f"{path}.{whose}", "w") as f:
+            f.write(text.strip() + "\n")
+
+
 def score(ours, theirs, same_text=False):
     """What of the stages is right, as `number+codes`, HEADS, EXACT or NONE."""
     ours, theirs = ([Error(*error) for error in errors] for errors in (ours, theirs))

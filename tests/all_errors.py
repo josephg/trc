@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """tests/all_errors.py COMPILER [FILE ..]: of the wrong programs in tests/all_errors every error is told, as by rustc.
 
-Code, first line and place of each are compared, and that is the same text with one thread and with eight.
+Code, first line and place of each are compared, and that is the same text with one thread and with eight. Of those in
+tests/all_errors/whole the whole text is that of rustc.
 """
+import difflib
 import subprocess
 import sys
 import tempfile
@@ -28,8 +30,11 @@ def failure(compiler, source, directory):
     one, many = (said([compiler, "-j", threads], source, directory) for threads in ("1", "8"))
     if one != many:
         return f"with -j 1:\n{one}\nwith -j 8:\n{many}"
+    of_rustc = said(["rustc", f"+{rustversion.VERSION}"], source, directory)
+    if source.parent.name == "whole":
+        return difference(one, of_rustc)
     ours = messages.errors_in(one)
-    theirs = messages.errors_in(said(["rustc", f"+{rustversion.VERSION}"], source, directory))
+    theirs = messages.errors_in(of_rustc)
     lines = [f"only from us: {e}" for e in ours if e not in theirs]
     lines += [f"only from rustc: {e}" for e in theirs if e not in ours]
     if not theirs:
@@ -37,9 +42,15 @@ def failure(compiler, source, directory):
     return "\n".join(lines) or None
 
 
+def difference(ours, theirs):
+    """The lines that only one of the compilers prints."""
+    lines = difflib.unified_diff(theirs.splitlines(), ours.splitlines(), "rustc", "derust", lineterm="", n=5)
+    return "\n".join(lines) or None
+
+
 def main():
     compiler, *files = sys.argv[1:]
-    sources = [Path(f) for f in files] or sorted((HERE / "all_errors").glob("*.rs"))
+    sources = [Path(f) for f in files] or sorted((HERE / "all_errors").rglob("*.rs"))
     subprocess.run([compiler, "--make-std"], capture_output=True, timeout=600)
     failed = 0
     with tempfile.TemporaryDirectory() as directory:

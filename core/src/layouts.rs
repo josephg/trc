@@ -357,8 +357,57 @@ impl G {
     #[cold]
     pub fn unlike(&self, tok: u32, a: Ty, b: Ty) -> ! {
         CompileError::new(tok, "cannot transmute between types of different sizes, or dependently-sized types")
-            .label(format!("source type: `{}`, target type: `{}`", self.tyname(a), self.tyname(b)))
+            .note(format!("source type: `{}` ({})", self.tyname(a), self.size_told(a)))
+            .note(format!("target type: `{}` ({})", self.tyname(b), self.size_told(b)))
             .raise()
+    }
+    /// What rustc says of the size of `ty` where it matters.
+    fn size_told(&self, ty: Ty) -> String {
+        if is_ptr(ty) {
+            let tail = self.tail_end(self.deref(ty).1);
+            if self.is_open(tail) {
+                return format!("pointer to `{}`", self.tyname(tail));
+            }
+        } else if self.is_open(ty) {
+            return "this type does not have a fixed size".into();
+        } else if self.no_size(ty) {
+            return format!("the size for values of type `{}` cannot be known", self.tyname(ty));
+        }
+        match guard(|| self.layout(ty).size) {
+            Ok(size) if !self.hasj(ty) => format!("{} bits", size as u64 * 8),
+            _ => match self.open_part(ty) {
+                Some(part) => format!("size can vary because of {}", self.tyname(part)),
+                None => "this type does not have a fixed size".into(),
+            },
+        }
+    }
+    fn is_open(&self, ty: Ty) -> bool {
+        !is_ptr(ty) && matches!(self.tys[ty as usize], Tk::Param(_) | Tk::Proj(..))
+    }
+    /// The type that `ty` ends in, through structs.
+    fn tail_end(&self, mut ty: Ty) -> Ty {
+        while !is_ptr(ty) && matches!(self.tys[ty as usize], Tk::App(..) | Tk::Struct(_)) {
+            match self.tail_type(ty) {
+                t::UNIT => break,
+                end => ty = end,
+            }
+        }
+        ty
+    }
+    /// The first parameter or projection that a value of type `ty` has within.
+    fn open_part(&self, ty: Ty) -> Option<Ty> {
+        if self.is_open(ty) {
+            return Some(ty);
+        }
+        if is_ptr(ty) || !self.hasj(ty) {
+            return None;
+        }
+        match self.tys[ty as usize] {
+            Tk::Array(of, _) => self.open_part(of),
+            Tk::Tuple(..) => self.tuple_of(ty).iter().find_map(|x| self.open_part(*x)),
+            Tk::App(..) => self.parts(ty, |_| true).iter().find_map(|x| self.open_part(x.2)),
+            _ => None,
+        }
     }
     /// What is in a union is never dropped or looked at.
     pub fn is_union(&self, t: Ty) -> bool {

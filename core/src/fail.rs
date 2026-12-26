@@ -10,6 +10,8 @@ pub struct CompileError {
     pub at: Option<FilePlace>,
     /// `G::blame` has found the place to be told.
     pub placed: bool,
+    /// The token there, or 0 if there is none.
+    pub spot: u32,
     pub more: Option<Box<More>>,
 }
 pub type FilePlace = (&'static crate::load::File, usize);
@@ -18,12 +20,36 @@ pub type FilePlace = (&'static crate::load::File, usize);
 pub struct More {
     /// 308 for `E0308`, where the text does not tell it, see `codes.rs`.
     pub code: u16,
-    /// What rustc writes below the place.
+    /// What rustc writes beside the place.
+    pub label: String,
+    /// How much is marked.
+    pub extent: Option<crate::marks::Extent>,
+    /// Other places, with what is said there.
+    pub beside: Vec<Labelled>,
+    /// What it says below all.
+    pub remarks: Vec<Remark>,
+}
+/// `note: the lint level is defined here`
+#[derive(Clone, Default)]
+pub struct Remark {
+    /// `note`, `help` or `warning`
+    pub level: &'static str,
+    pub text: String,
+    /// The first is where it is.
+    pub places: Vec<Labelled>,
+    /// Is this said only once, however many errors it belongs to?
+    pub once: bool,
+}
+/// What begins with token `tok`, and what is said there.
+#[derive(Clone)]
+pub struct Labelled {
+    pub tok: u32,
+    pub extent: crate::marks::Extent,
     pub label: String,
 }
 impl CompileError {
     pub fn new(tok: u32, msg: impl Into<String>) -> CompileError {
-        CompileError { tok, msg: msg.into(), at: None, placed: false, more: None }
+        CompileError { tok, msg: msg.into(), at: None, placed: false, spot: 0, more: None }
     }
     pub fn at(at: FilePlace, msg: impl Into<String>) -> CompileError {
         CompileError { at: Some(at), ..CompileError::new(0, msg) }
@@ -36,6 +62,34 @@ impl CompileError {
     #[cold]
     pub fn label(mut self, label: impl Into<String>) -> CompileError {
         self.more.get_or_insert_default().label = label.into();
+        self
+    }
+    /// How much is marked, where the table in core/src/marks.txt does not know it.
+    #[cold]
+    pub fn marking(mut self, extent: crate::marks::Extent) -> CompileError {
+        self.more.get_or_insert_default().extent = Some(extent);
+        self
+    }
+    /// Another place that is marked, with what is said there.
+    #[cold]
+    pub fn beside(mut self, tok: u32, extent: crate::marks::Extent, label: impl Into<String>) -> CompileError {
+        let label = label.into();
+        self.more.get_or_insert_default().beside.push(Labelled { tok, extent, label });
+        self
+    }
+    /// `= note: text`
+    #[cold]
+    pub fn note(self, text: impl Into<String>) -> CompileError {
+        self.remark(Remark { level: "note", text: text.into(), ..Remark::default() })
+    }
+    /// `= help: text`
+    #[cold]
+    pub fn help(self, text: impl Into<String>) -> CompileError {
+        self.remark(Remark { level: "help", text: text.into(), ..Remark::default() })
+    }
+    #[cold]
+    pub fn remark(mut self, remark: Remark) -> CompileError {
+        self.more.get_or_insert_default().remarks.push(remark);
         self
     }
     #[cold]

@@ -1,0 +1,1371 @@
+meta|'"' character isn't allowed in `*`|
+meta|'\'' character isn't allowed in `*`|
+meta|'\n' character isn't allowed in `*`|
+meta|'\t' character isn't allowed in `*`|
+thing|0 positional argument in format string, but no arguments were given|
+place|Bar|Foo
+token|C-variadic functions with the "Rust" calling convention are not supported|C-variadic function must have a compatible calling convention
+token|C-variadic functions with the "cmse-nonsecure-call" calling convention are not supported|C-variadic function must have a compatible calling convention
+token|C-variadic functions with the "stdcall" calling convention are not supported|C-variadic function must have a compatible calling convention
+token|C-variadic functions with the "stdcall-unwind" calling convention are not supported|C-variadic function must have a compatible calling convention
+token|C-variadic functions with the "thiscall" calling convention are not supported|C-variadic function must have a compatible calling convention
+token|C-variadic functions with the "thiscall-unwind" calling convention are not supported|C-variadic function must have a compatible calling convention
+named|C-variadic type `*` may not be nested inside another type|
+thing|Error in a module|
+place|Foo|value used here after move
+token|Foo for Foo|value used here after move
+token|Foo for i0|value used here after move
+token|Foo {Baz}|value used here after move
+place|Message|label
+attribute|Rust has no postfix decrement operator|not a valid postfix operator
+attribute|Rust has no postfix increment operator|not a valid postfix operator
+attribute|Rust has no prefix increment operator|not a valid prefix operator
+place|Test {}|
+thing|`*` and `*` have incompatible types|
+token|`*` arm body without braces|these statements are not surrounded by a body
+thing|`*` arm with no body|
+thing|`*` arms have incompatible types|
+head|`*` assigns a shorter lifetime since Edition 0|
+meta|`*` attribute cannot have empty value|
+token|`*` attribute may not be used in combination with `*`|`{0}` is ignored
+pattern|`*` bindings require top-level or-patterns in parentheses|
+thing|`*` block uses type `*`, which is not FFI-safe|not FFI-safe
+definition|`*` blocks are only allowed in Rust 0 or later|
+thing|`*` can only be used in `*` closures, or `*` blocks|
+token|`*` can only be used once per slice pattern|can only be used once per slice pattern
+token|`*` can only be used once per tuple pattern|can only be used once per tuple pattern
+token|`*` can only be used once per tuple struct or variant pattern|can only be used once per tuple struct or variant pattern
+token|`*` can only be used once per tuple struct pattern|can only be used once per tuple struct pattern
+token|`*` can only be used with the Rust ABI|using `{0}` here
+thing|`*` can't be used as a const parameter type|
+token|`*` cannot be applied to safe trait method|cannot be applied to safe trait method
+type|`*` cannot be safely transmuted into `*`|the size of `{0}` is smaller than the size of `{1}`
+thing|`*` cannot be sent between threads safely|`{0}` cannot be sent between threads safely
+thing|`*` cannot be shared between threads safely|`{0}` cannot be shared between threads safely
+thing|`*` cannot be unpinned|
+thing|`*` cannot be used as the type of `*` without the `*` feature|
+token|`*` cannot be used here|`{0}` is a reserved lifetime name
+token|`*` cannot be used with `*` attributes|`{0}` here
+token|`*` cannot capture higher-ranked lifetime from `*` type|`{0}` implicitly captures all lifetimes in scope
+token|`*` cannot capture higher-ranked lifetime from outer `*`|`{0}` implicitly captures all lifetimes in scope
+meta|`*` cannot start or end with ' '|
+place|`*` clause of `*` does not diverge|
+token|`*` could not be inlined into `*` but is required to be inlined|...`{0}` called here
+token|`*` declarations without an explicit ABI are deprecated|help: explicitly specify the "C" ABI: `{0} "C"`
+token|`*` declarations without an explicit ABI are disallowed|help: specify an ABI: `{0} "<abi>"`
+place|`*` does not expand to any attributes|
+type|`*` does not live long enough|borrowed value does not live long enough
+thing|`*` doesn't implement `*`|
+token|`*` expects dot-separated field and variant names|in this macro invocation
+item|`*` expression is experimental|
+thing|`*` field does not have a known offset|
+type|`*` fn uses type `*`, which is not FFI-safe|not FFI-safe
+token|`*` function has wrong type|incorrect number of function parameters
+place|`*` function is not allowed to be `*`|`{0}` function is not allowed to be `{1}`
+token|`*` function is not allowed to have a `*` clause|`{0}` cannot have a `{1}` clause
+token|`*` function is not allowed to have generic parameters|`{0}` cannot have generic parameters
+token|`*` has 0 parameter but #[foo] requires it to have 0|expected 0 parameters, found 1
+token|`*` has 0 parameters but #[foo] requires it to have 0|expected 1 parameter, found 0
+token|`*` has invalid return type `*`|`main` can only return types that implement `Termination`
+thing|`*` has lower precedence than method calls, which might be unexpected|
+token|`*` in a function whose return type is not `*`|return type is not `{1}`
+token|`*` in paths can only be used in start position or last position|can only be used in path start position or last position
+thing|`*` inside `*` block|cannot `{0}` inside `{1}` block
+token|`*` inside `*` closure|cannot `{0}` inside `{1}` closure
+token|`*` inside `*` function|cannot `{0}` inside `{1}` function
+token|`*` inside of a closure|cannot `{0}` inside of a closure
+token|`*` is a keyword in the 0 edition|help: you can use a raw identifier to stay compatible: `r#{0}`
+token|`*` is ambiguous|ambiguous name
+token|`*` is an enum variant; expected field at end of `*`|enum variant
+statement|`*` is experimental|
+thing|`*` is experimental and subject to change|
+token|`*` is followed by `*`, which is not allowed for `*` fragments|not allowed after `{2}` fragments
+thing|`*` is forbidden as the type of a const generic parameter|
+token|`*` is ignored due to previous definition of `*`|`{0}` is later redundantly declared here
+place|`*` is ignored on externally exported functions|
+token|`*` is interpreted as a start of generic arguments for `*`, not a comparison|not interpreted as comparison
+token|`*` is interpreted as a start of generic arguments for `*`, not a shift|not interpreted as shift
+thing|`*` is not a future|`{0}` is not a future
+thing|`*` is not a tuple|
+token|`*` is not a valid base type for range patterns|only integer types and `char` are supported
+token|`*` is not allowed in a tuple|this is only allowed in slice patterns
+token|`*` is not allowed in a tuple struct|this is only allowed in slice patterns
+thing|`*` is not allowed in const types|
+type|`*` is not allowed in paths|
+thing|`*` is not allowed in static types|
+thing|`*` is not allowed in the type of variable bindings|
+thing|`*` is not an iterator|`{0}` is not an iterator
+token|`*` is not an unsafe attribute|this is not an unsafe attribute
+token|`*` is not followed by an item|the `{0}` qualifier
+token|`*` is not permitted in Rust 0|to use `{0}`, switch to Rust 2018 or later
+place|`*` is not supported in this position|
+token|`*` is only allowed inside `*` functions and blocks|only allowed inside `{1}` functions and blocks
+token|`*` is only supported on argument index 0 or less, this `*` is on index 0|`{0}` is not supported here
+item|`*` loops are not supported|
+token|`*` may be followed by `*`, which is not allowed for `*` fragments|not allowed after `{2}` fragments
+thing|`*` may be missing an `*` clause|
+token|`*` may only be applied to `*`s, `*`s and `*`s|not applicable here
+named|`*` must be the last argument of a C-variadic function|
+token|`*` outside of a loop|cannot `{0}` outside of a loop
+thing|`*` outside of a loop or labeled block|cannot `{0}` outside of a loop or labeled block
+token|`*` parameter is only allowed in associated functions|not semantically valid as function parameter
+pattern|`*` patterns in slices are experimental|
+thing|`*` pointing to a labeled block|labeled blocks cannot be `{0}`'d
+token|`*` range patterns are deprecated|help: use `..=` for an inclusive range
+token|`*` redeclared with a different signature|this signature doesn't match the previous declaration
+token|`*` redeclares `*` with a different signature|this signature doesn't match the previous declaration
+type|`*` restrictions are experimental|
+token|`*` specializes an item from a parent `*`, but that item is not marked `*`|cannot specialize default item `{0}`
+token|`*` with value from a `*` loop|can only break with a value inside `loop` or breakable block
+token|`*` without an explicit lifetime name cannot be used here|explicit lifetime name needed here
+token|`*`'s failure ordering may not be `*` or `*`, since a failed `*` does not result in a write|invalid failure ordering
+token|`*`s inside `*` blocks cannot have `*` clauses|help: remove the `{2}` clause
+token|`*`s inside `*` blocks cannot have generic parameters|help: remove the generic parameters
+token|a `*` import cannot be `*`|`{1}` because of this
+token|a function cannot be both `*` and `*`|help: remove the `{1}`
+token|a macro definition cannot be `*`|`{0}` because of this
+token|a module cannot be `*`|`{0}` because of this
+token|a never pattern is always unreachable|this will never be executed
+token|a static item cannot be `*`|`{0}` because of this
+token|a struct cannot be `*`|`{0}` because of this
+token|a trait alias cannot be `*`|`{0}` because of this
+token|a trait cannot be `*`|`{0}` because of this
+token|a union cannot be `*`|`{0}` because of this
+token|a value of type `*` cannot be built from an iterator over elements of type `*`|value of type `{0}` cannot be built from `std::iter::Iterator<Item={1}>`
+token|a value of type `*` cannot be made by multiplying all elements of type `*` from an iterator|value of type `{0}` cannot be made by multiplying all elements from a `std::iter::Iterator<Item={1}>`
+token|a value of type `*` cannot be made by summing an iterator over elements of type `*`|value of type `{0}` cannot be made by summing a `std::iter::Iterator<Item={1}>`
+thing|a very descriptive error message|
+thing|absolute paths must start with `*`, `*`, `*`, or an external crate name in the 0 edition|
+token|access to union field is unsafe and requires unsafe function or block|access to union field
+name|align: Align(0 bytes)|
+statement|allocators cannot be `*`|
+statement|allocators must be statics|
+token|allow(deprecated) incompatible with previous forbid|overruled by previous forbid
+token|allow(non_snake_case) incompatible with previous forbid|overruled by previous forbid
+token|allow(nonstandard_style) incompatible with previous forbid|overruled by previous forbid
+token|allow(unsafe_code) incompatible with previous forbid|overruled by previous forbid
+token|allow(unused) incompatible with previous forbid|overruled by previous forbid
+token|allow(unused_variables) incompatible with previous forbid|overruled by previous forbid
+token|ambiguous associated constant `*` in bounds of `*`|ambiguous associated constant `{0}`
+token|ambiguous associated function `*` in bounds of `*`|ambiguous associated function `{0}`
+definition|ambiguous associated type|
+token|ambiguous associated type `*` in bounds of `*`|ambiguous associated type `{0}`
+token|an `*` pointer type cannot be `*`|`{1}` because of this
+token|an enum cannot be `*`|`{0}` because of this
+token|an extern block cannot be `*`|`{0}` because of this
+token|an extern crate cannot be `*`|`{0}` because of this
+token|an inner attribute is not permitted following an outer attribute|not permitted following an outer attribute
+token|an inner attribute is not permitted following an outer doc comment|not permitted following an outer doc comment
+attribute|an inner attribute is not permitted in this context|
+token|an item macro invocation cannot be `*`|`{0}` because of this
+token|anonymous lifetimes in `*` are unstable|expected named lifetime parameter
+thing|arbitrary expressions aren't allowed in patterns|
+thing|argument must be a string literal|
+token|argument never used|argument never used
+token|arguments for `*` function too large to pass via registers|does not fit in the available registers
+token|asm template modifiers are not allowed for `*` arguments|template modifier
+token|asm with `*` must specify explicit registers for outputs|generic outputs
+token|assign of moved value: `*`|value assigned here after move
+thing|assign to part of moved value: `*`|value partially assigned here after move
+token|assigned binding `*` isn't fully initialized|`{0}` assigned here but it isn't fully initialized
+thing|assigning to `*` is undefined behavior, consider using an `*`|
+statement|associated `*` items are not allowed|
+token|associated constant `*` has 0 const parameter but its trait declaration has 0 const parameters|found 1 const parameter
+token|associated constant `*` has 0 type parameter but its trait declaration has 0 type parameters|found 1 type parameter
+token|associated constant `*` has 0 type parameters but its trait declaration has 0 type parameter|found 0 type parameters
+token|associated constant `*` is private|private associated constant
+token|associated constant binding in trait object type mentions `*`|contains a mention of `{0}`
+token|associated function `*` has 0 const parameter but its trait declaration has 0 const parameters|found 1 const parameter
+token|associated function `*` has 0 const parameters but its trait declaration has 0 const parameter|found 0 const parameters
+token|associated function `*` has 0 type parameter but its trait declaration has 0 type parameters|found 1 type parameter
+token|associated function `*` has 0 type parameters but its trait declaration has 0 type parameter|found 0 type parameters
+token|associated function `*` has 0 type parameters but its trait declaration has 0 type parameters|found 0 type parameters
+token|associated function `*` is private|private associated function
+definition|associated function in `*` without body|
+token|associated function takes 0 generic argument but 0 generic arguments were supplied|expected 1 generic argument
+token|associated function takes 0 generic arguments but 0 generic argument was supplied|expected 0 generic arguments
+token|associated function takes 0 generic arguments but 0 generic arguments were supplied|expected 0 generic arguments
+token|associated function takes 0 lifetime argument but 0 lifetime arguments were supplied|expected 1 lifetime argument
+token|associated function takes 0 lifetime arguments but 0 lifetime arguments were supplied|expected 0 lifetime arguments
+token|associated function takes at most 0 generic arguments but 0 generic arguments were supplied|expected at most 2 generic arguments
+token|associated item constraints are not allowed here|associated item constraint not allowed here
+token|associated type `*` has 0 type parameter but its trait declaration has 0 type parameters|found 1 type parameter
+token|associated type `*` has 0 type parameters but its trait declaration has 0 type parameter|found 0 type parameters
+token|associated type `*` is private|private associated type
+token|associated type `*` not found for `*`|associated type `{0}` not found
+token|associated type `*` not found for `*` in the current scope|associated item not found in `{1}`
+token|associated type binding in trait object type mentions `*`|contains a mention of `{0}`
+token|associated type takes 0 generic argument but 0 generic arguments were supplied|expected 1 generic argument
+token|associated type takes 0 generic arguments but 0 generic argument was supplied|expected 0 generic arguments
+token|associated type takes 0 lifetime argument but 0 lifetime arguments were supplied|expected 1 lifetime argument
+token|async block may outlive the current function, but it borrows `*`, which is owned by the current function|may outlive borrowed value `{0}`
+token|async gen block may outlive the current function, but it borrows `*`, which is owned by the current function|may outlive borrowed value `{0}`
+type|at least one trait is required for an object type|
+type|at least one trait must be specified|
+thing|attempt to calculate the remainder of `*` with a divisor of zero|
+thing|attempt to compute `*`, which would overflow|
+thing|attempt to divide `*` by zero|
+thing|attempt to negate `*`, which would overflow|
+token|attempt to use a non-constant value in a constant|non-constant value
+token|attempted to take value of method `*` on type `*`|method, not a field
+token|attribute items not separated with `*`|help: try adding `{0}` here
+token|attribute proc macro has incorrect signature|incorrect number of function parameters
+token|attribute should be applied to function or closure|not a function or closure
+meta|attribute value must be a literal|
+token|attribute without generic parameters|attributes are only permitted when preceding parameters
+token|attribute without where predicates|attributes are only permitted when preceding predicates
+token|attributes cannot be applied to `*` branches|attributes are not allowed here
+token|attributes cannot be applied to generic arguments|attributes are not allowed here
+token|attributes cannot be applied to types|attributes are not allowed here
+place|attributes on expressions are experimental|
+item|auto traits are experimental and possibly buggy|
+token|avoid using labels containing only the digits `*` and `*` in inline assembly|use a different label that doesn't start with `{0}` or `{1}`
+token|binary assignment operation `*` cannot be used in a let chain|cannot use `{0}` in a let chain
+thing|binding for associated type `*` references lifetime `*`, which does not appear in the trait input types|
+token|block label not supported here|not supported here
+thing|bonjour|
+type|borrow of moved value: `*`|value borrowed here after move
+token|borrow of partially moved value|value borrowed here after partial move
+type|borrow of partially moved value: `*`|value borrowed here after partial move
+thing|borrowed data escapes outside of closure|
+thing|borrowed data escapes outside of function|
+token|bounds on generic parameters in type aliases are not enforced|will not be checked at usage sites of the type alias
+token|bounds on generic parameters in unchecked type aliases are not enforced|will not be checked at usage sites of the type alias
+definition|braces around A is unnecessary|
+token|call to deprecated safe function `*` is unsafe and requires unsafe block|call to unsafe function
+token|call to foreign function with FFI-unwind ABI|call to foreign function with FFI-unwind ABI
+token|call to function `*` with `*` is unsafe and requires unsafe block|call to function with `{1}`
+token|call to function `*` with `*` is unsafe and requires unsafe function or block|call to function with `{1}`
+token|call to function pointer with FFI-unwind ABI|call to function pointer with FFI-unwind ABI
+token|call to inline assembly that may unwind|call to inline assembly that may unwind
+thing|call to unsafe function `*` is unsafe and requires unsafe block|call to unsafe function
+thing|call to unsafe function `*` is unsafe and requires unsafe function or block|call to unsafe function
+token|call to unsafe function is unsafe and requires unsafe function or block|call to unsafe function
+thing|calls to `*` with a reference instead of an owned value does nothing|
+thing|calls to `*` with a value that implements `*` does nothing|
+token|can't call method `*` on type `*`|can't call method `{0}` on type `{1}`
+thing|can't compare `*` with `*`|no implementation for `{0} == {1}`
+token|can't compare two types|these are parsed as "less than" and "greater than"
+token|can't find crate for `*`|can't find crate
+token|can't mark as unstable using an already stable feature|this feature is already stable
+token|can't use `*` from outer item|use of `{0}` from outer item
+token|can't use generic parameters from outer item|use of generic parameter from outer item
+token|cannot add auto trait `*` to dyn bound via pointer cast|unsupported cast
+token|cannot add auto traits `*`, `*`, and `*` to dyn bound via pointer cast|unsupported cast
+token|cannot add-assign `*` to `*`|no implementation for `{1} += {0}`
+attribute|cannot apply unary operator `*` to type `*`|cannot apply unary operator `{0}`
+token|cannot assign `*` in indexing expression|cannot assign
+token|cannot assign `*` in match guard|cannot assign
+thing|cannot assign to `*` because it is borrowed|`{0}` is assigned to here but it was already borrowed
+token|cannot assign to `*`, as `*` closures cannot mutate their captured variables|cannot assign
+thing|cannot assign to `*`, as `*` is an immutable static item|cannot assign
+thing|cannot assign to `*`, as `*` is not declared as mutable|cannot assign
+thing|cannot assign to `*`, as it is a captured variable in a `*` closure|cannot assign
+thing|cannot assign to `*`, as it is immutable for the pattern guard|cannot assign
+thing|cannot assign to `*`, as it is not declared as mutable|cannot assign
+thing|cannot assign to `*`, which is behind a `*` pointer|
+thing|cannot assign to `*`, which is behind a `*` reference|
+token|cannot assign to data in a `*` pointer|cannot assign
+token|cannot assign to data in a `*` reference|cannot assign
+token|cannot assign to data in an `*`|cannot assign
+token|cannot assign to data in an index of `*`|cannot assign
+thing|cannot assign to immutable argument `*`|cannot assign to immutable argument
+thing|cannot assign to immutable static item `*`|cannot assign
+thing|cannot assign twice to immutable variable `*`|cannot assign twice to immutable variable
+token|cannot borrow `*` (via `*`) as immutable because it is also borrowed as mutable (via `*`)|immutable borrow of `{1}` -- which overlaps with `{2}` -- occurs here
+token|cannot borrow `*` (via `*`) as mutable because it is also borrowed as immutable (via `*`)|mutable borrow of `{1}` -- which overlaps with `{2}` -- occurs here
+token|cannot borrow `*` (via `*`) as mutable more than once at a time|second mutable borrow occurs here (via `{1}`)
+thing|cannot borrow `*` as immutable because it is also borrowed as mutable|immutable borrow occurs here
+token|cannot borrow `*` as immutable because previous closure requires unique access|second borrow occurs here
+thing|cannot borrow `*` as mutable because it is also borrowed as immutable|mutable borrow occurs here
+token|cannot borrow `*` as mutable because previous closure requires unique access|second borrow occurs here
+type|cannot borrow `*` as mutable more than once at a time|second mutable borrow occurs here
+token|cannot borrow `*` as mutable, as `*` closures cannot mutate their captured variables|cannot borrow as mutable
+thing|cannot borrow `*` as mutable, as `*` is an immutable static item|cannot borrow as mutable
+thing|cannot borrow `*` as mutable, as `*` is not declared as mutable|cannot borrow as mutable
+token|cannot borrow `*` as mutable, as it is a captured variable in a `*` closure|cannot borrow as mutable
+thing|cannot borrow `*` as mutable, as it is behind a `*` pointer|
+place|cannot borrow `*` as mutable, as it is behind a `*` reference|
+token|cannot borrow `*` as mutable, as it is immutable for the pattern guard|cannot borrow as mutable
+type|cannot borrow `*` as mutable, as it is not declared as mutable|cannot borrow as mutable
+token|cannot borrow data in a `*` pointer as mutable|cannot borrow as mutable
+token|cannot borrow data in a `*` reference as mutable|cannot borrow as mutable
+thing|cannot borrow data in an `*` as mutable|cannot borrow as mutable
+place|cannot borrow data in an index of `*` as mutable|cannot borrow as mutable
+token|cannot borrow data in dereference of `*` as mutable|cannot borrow as mutable
+thing|cannot borrow immutable static item `*` as mutable|cannot borrow as mutable
+token|cannot borrow value as mutable, as it is not declared as mutable|cannot borrow as mutable
+token|cannot call associated function on trait without specifying the corresponding `*` type|cannot call associated function of trait
+thing|cannot call non-const associated function `*` in statics|
+thing|cannot call non-const function `*` in constant functions|
+thing|cannot call non-const function `*` in constants|
+thing|cannot call non-const function `*` in statics|
+thing|cannot cast enum `*` into integer `*` because it implements `*`|
+token|cannot cast to a pointer of an unknown kind|needs more type information
+token|cannot coerce functions which must be inlined to function pointers|cannot coerce functions which must be inlined to function pointers
+token|cannot coerce intrinsics to function pointers|cannot coerce intrinsics to function pointers
+type|cannot construct `*` with struct literal syntax due to private fields|
+statement|cannot declare a file module inside a block unless it has a path attribute|
+type|cannot deduce the lifetime bound for this trait object type from context|
+name|cannot define inherent `*` for a dyn auto trait|impl requires at least one non-auto trait
+definition|cannot define inherent `*` for a type outside of the crate where the type is defined|impl for type defined outside of crate
+definition|cannot define inherent `*` for primitive types|
+token|cannot define multiple global allocators|cannot define a new global allocator
+thing|cannot determine resolution for the import|
+token|cannot divide `*` by `*`|no implementation for `{0} / {1}`
+token|cannot explicitly borrow within an implicitly-borrowing pattern|explicit `ref` binding modifier not allowed when implicitly borrowing
+token|cannot explicitly borrow within an implicitly-borrowing pattern in Rust 0|explicit `ref` binding modifier not allowed when implicitly borrowing
+token|cannot explicitly dereference within an implicitly-borrowing pattern|reference pattern not allowed when implicitly borrowing
+token|cannot explicitly dereference within an implicitly-borrowing pattern in Rust 0|reference pattern not allowed when implicitly borrowing
+definition|cannot export macro_rules! macros from a `*` crate type currently|
+token|cannot find `*` in `*`|could not find `{0}` in `{1}`
+token|cannot find `*` in the list of imported crates|could not find `{0}` in the list of imported crates
+token|cannot find `*` in this scope|`{0}` is only available in impls, traits, and type definitions
+statement|cannot find a built-in macro with name `*`|
+token|cannot find associated type `*` in trait `*`|not found in `{1}`
+token|cannot find const `*` in this scope|not found in this scope
+token|cannot find crate `*` in the list of imported crates|not found in the list of imported crates
+token|cannot find derive macro `*` in trait `*`|a derive macro can't exist within a trait
+token|cannot find external crate `*` in the crate root|not found in the crate root
+token|cannot find function `*` in crate `*`|not found in `{1}`
+token|cannot find function `*` in module `*`|not found in `{1}`
+token|cannot find function `*` in this scope|not found in this scope
+token|cannot find function, tuple struct or tuple variant `*` in crate `*`|not found in `{1}`
+token|cannot find macro `*` in enum `*`|a macro can't exist within an enum
+token|cannot find macro `*` in the current scope when looking from module `*`|not found from module `{1}`
+token|cannot find macro `*` in the current scope when looking from the crate root|not found from the crate root
+token|cannot find macro parameter `*` in this scope|not found in this scope
+token|cannot find method or associated constant `*` in trait `*`|not found in `{1}`
+token|cannot find module `*` in the crate root|not found in the crate root
+token|cannot find module or crate `*` in the crate root|use of unresolved module or unlinked crate `{0}`
+token|cannot find module or crate `*` in this scope|use of unresolved module or unlinked crate `{0}`
+token|cannot find struct, variant or union type `*` in crate `*`|not found in `{1}`
+token|cannot find struct, variant or union type `*` in this scope|not found in this scope
+token|cannot find trait `*` in `*`|not found in `{1}`
+token|cannot find trait `*` in enum `*`|not found in `{1}`
+token|cannot find trait `*` in the crate root|not found in the crate root
+token|cannot find trait `*` in this scope|not found in this scope
+token|cannot find trait `*` in trait `*`|not found in `{1}`
+token|cannot find type `*` in `*`|not found in `{1}`
+token|cannot find type `*` in crate `*`|not found in `{1}`
+token|cannot find type `*` in module `*`|not found in `{1}`
+token|cannot find type `*` in the crate root|not found in the crate root
+token|cannot find type `*` in this scope|not found in this scope
+token|cannot find type alias or associated type with opaqaue types `*` in this scope|not found in this scope
+token|cannot find type or const parameter `*` in this scope|not found in this scope
+token|cannot find unit struct, unit variant or constant `*` in the crate root|not found in the crate root
+token|cannot find unit struct, unit variant or constant `*` in this scope|not found in this scope
+token|cannot find value `*` in `*`|not found in `{1}`
+token|cannot find value `*` in module `*`|not found in `{1}`
+token|cannot find value `*` in this scope|not found in this scope
+place|cannot index into a value of type `*`|
+token|cannot move a value of type `*`|the size of `{0}` cannot be statically determined
+place|cannot move out of `*` as enum variant `*` which is behind a mutable reference|
+place|cannot move out of `*` as enum variant `*` which is behind a shared reference|
+name|cannot move out of `*` because it is borrowed|move out of `{0}` occurs here
+place|cannot move out of `*` which is behind a mutable reference|
+place|cannot move out of `*` which is behind a raw pointer|
+place|cannot move out of `*` which is behind a shared reference|
+token|cannot move out of `*`, a captured variable in an `*` closure|`{0}` is moved here
+type|cannot move out of a mutable reference|
+thing|cannot move out of a raw pointer|
+definition|cannot move out of a shared reference|
+place|cannot move out of an `*`|
+place|cannot move out of dereference of `*`|
+place|cannot move out of type `*`, a non-copy array|cannot move out of here
+token|cannot move out of type `*`, a non-copy slice|cannot move out of here
+definition|cannot move out of type `*`, which implements the `*` trait|cannot move out of here
+token|cannot mutably bind by value or explicitly dereference within an implicitly-borrowing pattern in Rust 0|reference pattern not allowed when implicitly borrowing
+token|cannot mutably bind by value within an implicitly-borrowing pattern in Rust 0|`mut` binding modifier not allowed when implicitly borrowing
+token|cannot mutably borrow `*` in match guard|cannot mutably borrow
+token|cannot pass `*` by raw pointer|cannot pass `{0}` by raw pointer
+place|cannot pattern-match on an array without a fixed length|
+token|cannot refer to the associated constant on trait without specifying the corresponding `*` type|cannot refer to the associated constant of trait
+type|cannot resolve opaque type|
+thing|cannot return reference to function parameter `*`|returns a reference to data owned by the current function
+token|cannot return reference to local data `*`|returns a reference to data owned by the current function
+thing|cannot return reference to local variable `*`|returns a reference to data owned by the current function
+token|cannot return reference to temporary value|returns a reference to data owned by the current function
+token|cannot return value referencing function parameter|returns a value referencing data owned by the current function
+token|cannot return value referencing local data `*`|returns a value referencing data owned by the current function
+thing|cannot return value referencing local variable `*`|returns a value referencing data owned by the current function
+thing|cannot return value referencing temporary value|returns a value referencing data owned by the current function
+token|cannot subtract `*` from `*`|no implementation for `{1} - {0}`
+thing|cannot take address of a temporary|temporary value
+operand|cannot transmute between types of different sizes, or dependently-sized types|
+token|cannot use NaN in patterns|evaluates to `NaN`, which is not allowed in patterns
+place|cannot use `*` because it was mutably borrowed|
+token|cannot use `*` with testing attributes|`{0}` is incompatible with testing attributes
+definition|cannot use a `*` macro fragment here|
+token|cannot write explicit binding modifiers or explicitly dereference within an implicitly-borrowing pattern in Rust 0|reference pattern not allowed when implicitly borrowing
+token|cannot yield value referencing local variable `*`|yields a value referencing data owned by the current function
+thing|captured variable cannot escape `*` closure body|
+thing|casting `*` as `*` is invalid|
+name|changes to closure capture in Rust 0 will affect drop order|
+name|changes to closure capture in Rust 0 will affect which traits the closure implements|
+token|closure is expected to take 0 argument, but it takes 0 arguments|expected closure that takes 1 argument
+token|closure is expected to take 0 arguments, but it takes 0 argument|expected closure that takes 2 arguments
+token|closure is expected to take 0 arguments, but it takes 0 arguments|expected closure that takes 2 arguments
+token|closure is expected to take 0 distinct arguments, but it takes a single 0-tuple as argument|expected closure that takes 2 distinct arguments
+token|closure is expected to take a single 0-tuple as argument, but it takes 0 distinct arguments|expected closure that takes a single 2-tuple as argument
+token|closure may outlive the current block, but it borrows `*`, which is owned by the current block|may outlive borrowed value `{0}`
+token|closure may outlive the current function, but it borrows `*`, which is owned by the current function|may outlive borrowed value `{0}`
+token|closure requires unique access to `*` but it is already borrowed|closure construction occurs here
+name|closure returning async block can be made into an async closure|
+closure|closure/coroutine type that references itself|recursive type with infinite-size name
+name|closures cannot be static|
+thing|concrete type differs from previous defining opaque type use|
+token|conditional `*` is not supported for `*`|expected `{`
+token|conflicting doc inlining attributes|this attribute...
+definition|conflicting implementations of trait `*`|conflicting implementation
+head|conflicting implementations of trait `*` for type `*`|conflicting implementation for `{1}`
+token|const `*` for trait `*` which is not `*`|this trait is not `{2}`
+statement|const `*` is not a member of trait `*`|not a member of trait `{1}`
+token|const and type arguments are not allowed on builtin type `*`|const and type arguments not allowed
+token|const arguments are not allowed on builtin type `*`|const argument not allowed
+token|const globals cannot be mutable|cannot be mutable
+token|const not compatible with trait|lifetime mismatch
+token|constant `*` is private|private constant
+thing|constant evaluation is taking a long time|
+token|constant import `*` is private|private constant import
+token|constant of non-structural type `*` in a pattern|constant of non-structural type
+token|constant parameters cannot be referenced in patterns|can't be used in patterns
+token|constant pattern cannot depend on generic parameters|`const` depends on a generic parameter
+token|constructing invalid value of type &&!: encountered a reference pointing to uninhabited type `*`|it is undefined behavior to use this value
+token|constructing invalid value of type &&(!, [i0]): encountered a reference pointing to uninhabited type `*`|it is undefined behavior to use this value
+token|constructing invalid value of type &&mut u0: at .<deref>, encountered mutable reference or box pointing to read-only memory|it is undefined behavior to use this value
+token|constructing invalid value of type &(): encountered a dangling reference (use-after-free)|it is undefined behavior to use this value
+token|constructing invalid value of type &Atomic<i0>: at .<deref>.v, encountered `*` in read-only memory|it is undefined behavior to use this value
+token|constructing invalid value of type &Bar: encountered a reference pointing to uninhabited type `*`|it is undefined behavior to use this value
+token|constructing invalid value of type &MySlice<[bool; 0]>: at .<deref>.0, encountered 0x0, but expected a boolean|it is undefined behavior to use this value
+token|constructing invalid value of type &MySlice<[bool; 0]>: at .<deref>.0[0], encountered 0x0, but expected a boolean|it is undefined behavior to use this value
+token|constructing invalid value of type &MyStr: at .<deref>.0, encountered a pointer, but expected a string|it is undefined behavior to use this value
+token|constructing invalid value of type &MyStr: at .<deref>.0, encountered uninitialized memory, but expected a string|it is undefined behavior to use this value
+token|constructing invalid value of type &MyStr: encountered invalid reference metadata: slice is bigger than largest supported object|it is undefined behavior to use this value
+token|constructing invalid value of type &S: at .<deref>.y.<enum-variant(B)>.0, encountered `*` in read-only memory|it is undefined behavior to use this value
+token|constructing invalid value of type &Wrap<Wrap<!>>: encountered a reference pointing to uninhabited type `*`|it is undefined behavior to use this value
+token|constructing invalid value of type &Wrapper: encountered a dangling reference (use-after-free)|it is undefined behavior to use this value
+token|constructing invalid value of type &[!; 0]: encountered a reference pointing to uninhabited type `*`|it is undefined behavior to use this value
+token|constructing invalid value of type &[!]: at .<deref>[0], encountered a value of the never type `*`|it is undefined behavior to use this value
+token|constructing invalid value of type &[()]: encountered a null reference|it is undefined behavior to use this value
+token|constructing invalid value of type &[bool; 0]: at .<deref>[0], encountered 0x0, but expected a boolean|it is undefined behavior to use this value
+token|constructing invalid value of type &[bool]: at .<deref>[0], encountered 0x0, but expected a boolean|it is undefined behavior to use this value
+token|constructing invalid value of type &[u0]: at .<deref>[0], encountered a pointer, but expected an integer|it is undefined behavior to use this value
+token|constructing invalid value of type &[u0]: at .<deref>[0], encountered uninitialized memory, but expected an integer|it is undefined behavior to use this value
+token|constructing invalid value of type &[u0]: encountered a dangling reference (going beyond the bounds of its allocation)|it is undefined behavior to use this value
+token|constructing invalid value of type &[u0]: encountered a null reference|it is undefined behavior to use this value
+token|constructing invalid value of type &[u0]: encountered an unaligned reference (required 0 byte alignment but found 0)|it is undefined behavior to use this value
+token|constructing invalid value of type &[u0]: encountered invalid reference metadata: slice is bigger than largest supported object|it is undefined behavior to use this value
+token|constructing invalid value of type &bool: at .<deref>, encountered 0x0a, but expected a boolean|it is undefined behavior to use this value
+token|constructing invalid value of type &dyn FnOnce(): at .<deref>.<dyn-downcast({closure@$DIR/ub-upvars.rs:0:0: 0:0})>.<captured-var(bad_ref)>, encountered a null reference|it is undefined behavior to use this value
+token|constructing invalid value of type &dyn Sync: at .<deref>.<dyn-downcast(Synced)>.x, encountered `*` in read-only memory|it is undefined behavior to use this value
+token|constructing invalid value of type &dyn Trait: at .<deref>.<dyn-downcast(bool)>, encountered 0x0, but expected a boolean|it is undefined behavior to use this value
+token|constructing invalid value of type &dyn Trait: encountered ALLOC$ID<imm>, but expected a vtable pointer|it is undefined behavior to use this value
+token|constructing invalid value of type &i0: at .<deref>, encountered uninitialized memory, but expected an integer|it is undefined behavior to use this value
+token|constructing invalid value of type &mut i0: encountered mutable reference or box pointing to read-only memory|it is undefined behavior to use this value
+token|constructing invalid value of type &mut u0: encountered mutable reference or box pointing to read-only memory|it is undefined behavior to use this value
+token|constructing invalid value of type &str: at .<deref>, encountered uninitialized memory, but expected a string|it is undefined behavior to use this value
+token|constructing invalid value of type &str: encountered a dangling reference (going beyond the bounds of its allocation)|it is undefined behavior to use this value
+token|constructing invalid value of type &u0: encountered a dangling reference (0x0[noalloc] has no provenance)|it is undefined behavior to use this value
+token|constructing invalid value of type &u0: encountered a dangling reference (use-after-free)|it is undefined behavior to use this value
+token|constructing invalid value of type &u0: encountered a null reference|it is undefined behavior to use this value
+token|constructing invalid value of type &u0: encountered an unaligned reference (required 0 byte alignment but found 0)|it is undefined behavior to use this value
+token|constructing invalid value of type (&str,): at .0, encountered invalid reference metadata: slice is bigger than largest supported object|it is undefined behavior to use this value
+token|constructing invalid value of type (pattern_type!(u0 is 0..), u0): at .0, encountered 0, but expected something greater or equal to 0|it is undefined behavior to use this value
+token|constructing invalid value of type *const dyn Trait: encountered ALLOC$ID<imm>, but expected a vtable pointer|it is undefined behavior to use this value
+token|constructing invalid value of type *const dyn Trait: encountered null pointer, but expected a vtable pointer|it is undefined behavior to use this value
+token|constructing invalid value of type ARRAY: at [0], encountered a maybe-null reference|it is undefined behavior to use this value
+token|constructing invalid value of type Box<()>: encountered a maybe-null box|it is undefined behavior to use this value
+token|constructing invalid value of type Box<[u0]>: encountered a dangling box (going beyond the bounds of its allocation)|it is undefined behavior to use this value
+token|constructing invalid value of type Box<u0>: encountered a dangling box (0x0[noalloc] has no provenance)|it is undefined behavior to use this value
+token|constructing invalid value of type Box<u0>: encountered a null box|it is undefined behavior to use this value
+token|constructing invalid value of type Box<u0>: encountered an unaligned box (required 0 byte alignment but found 0)|it is undefined behavior to use this value
+token|constructing invalid value of type Enum0: at .<enum-tag>, encountered 0x0, but expected a valid enum tag|it is undefined behavior to use this value
+token|constructing invalid value of type Enum: at .<enum-tag>, encountered 0x0, but expected a valid enum tag|it is undefined behavior to use this value
+token|constructing invalid value of type Fat<'_>: at .0, encountered a dangling reference (going beyond the bounds of its allocation)|it is undefined behavior to use this value
+token|constructing invalid value of type Foo: at .0.0, encountered 0, but expected something greater or equal to 0|it is undefined behavior to use this value
+token|constructing invalid value of type Meh: at .x.<deref>, encountered `*` in read-only memory|it is undefined behavior to use this value
+token|constructing invalid value of type NonNull<()>: at .pointer, encountered a maybe-null pointer, but expected something that is definitely non-zero|it is undefined behavior to use this value
+token|constructing invalid value of type NonNull<dyn Send>: at .pointer, encountered 0, but expected something greater or equal to 0|it is undefined behavior to use this value
+token|constructing invalid value of type NonNull<u0>: at .pointer, encountered 0, but expected something greater or equal to 0|it is undefined behavior to use this value
+token|constructing invalid value of type NonZero<u0>: at .0.0, encountered 0, but expected something greater or equal to 0|it is undefined behavior to use this value
+token|constructing invalid value of type NonZero<usize>: at .0.0, encountered 0, but expected something greater or equal to 0|it is undefined behavior to use this value
+token|constructing invalid value of type Option<&mut i0>: at .<enum-variant(Some)>.0, encountered a dangling reference (0x0a[noalloc] has no provenance)|it is undefined behavior to use this value
+token|constructing invalid value of type Option<&mut i0>: at .<enum-variant(Some)>.0, encountered a dangling reference (use-after-free)|it is undefined behavior to use this value
+token|constructing invalid value of type Option<(char, char)>: at .<enum-variant(Some)>.0.0, encountered 0xffffffff, but expected a valid unicode scalar value (in `*` but not in `*`)|it is undefined behavior to use this value
+token|constructing invalid value of type RestrictedRange0: at .0, encountered 0, but expected something in the range 0..=0|it is undefined behavior to use this value
+token|constructing invalid value of type RestrictedRange0: at .0, encountered 0, but expected something less or equal to 0, or greater or equal to 0|it is undefined behavior to use this value
+token|constructing invalid value of type UninhDiscriminant: at .<enum-tag>, encountered 0x0, but expected a valid enum tag|it is undefined behavior to use this value
+token|constructing invalid value of type UninhDiscriminant: at .<enum-tag>, encountered an uninhabited enum variant|it is undefined behavior to use this value
+token|constructing invalid value of type W<&dyn Trait>: at .0, encountered 0x0[noalloc], but expected a vtable pointer|it is undefined behavior to use this value
+token|constructing invalid value of type W<&dyn Trait>: at .0, encountered ALLOC$ID<imm>, but expected a vtable pointer|it is undefined behavior to use this value
+token|constructing invalid value of type Wide<'_>: at .0, encountered a dangling reference (going beyond the bounds of its allocation)|it is undefined behavior to use this value
+token|constructing invalid value of type WideRangeDiscriminants: at .<enum-tag>, encountered 0x0, but expected a valid enum tag|it is undefined behavior to use this value
+token|constructing invalid value of type [u0; 0]: at [0], encountered uninitialized memory, but expected an integer|it is undefined behavior to use this value
+token|constructing invalid value of type bool: encountered 0x0, but expected a boolean|it is undefined behavior to use this value
+token|constructing invalid value of type bool: encountered 0x0a, but expected a boolean|it is undefined behavior to use this value
+token|constructing invalid value of type fn(): encountered 0xd[noalloc], but expected a function pointer|it is undefined behavior to use this value
+token|constructing invalid value of type fn(): encountered ALLOC$ID+0xa, but expected a function pointer|it is undefined behavior to use this value
+token|constructing invalid value of type fn(): encountered ALLOC$ID<imm>, but expected a function pointer|it is undefined behavior to use this value
+token|constructing invalid value of type fn(): encountered null pointer, but expected a function pointer|it is undefined behavior to use this value
+token|constructing invalid value of type pattern_type!(char is 'A'..='Y'): encountered 0, but expected something in the range 0..=0|it is undefined behavior to use this value
+token|constructing invalid value of type pattern_type!(char is 'A'..='Y'): encountered 0xffffffff, but expected a valid unicode scalar value (in `*` but not in `*`)|it is undefined behavior to use this value
+token|constructing invalid value of type pattern_type!(u0 is 0..): encountered 0, but expected something greater or equal to 0|it is undefined behavior to use this value
+token|coroutine cannot be sent between threads safely|coroutine is not `Send`
+token|coroutine may outlive the current function, but it borrows `*`, which is owned by the current function|may outlive borrowed value `{0}`
+token|could not determine the target branch for this `*`|this value is too generic
+token|could not evaluate constant pattern|could not evaluate constant
+thing|couldn't read `*`: $FILE_NOT_FOUND_MSG|
+thing|couldn't read the file|
+token|crate import `*` is private|private crate import
+token|crate name using dashes are not valid in `*` statements|dash-separated idents are not valid
+place|crate-level attribute should be an inner attribute: add an exclamation mark: `*`|
+token|creating a mutable reference to mutable static|mutable reference to mutable static
+thing|creating a shared reference to mutable static|shared reference to mutable static
+token|cross-crate traits with a default impl, like `*`, can only be implemented for a struct/enum type defined in the current crate|can't implement cross-crate trait for type in another crate
+token|cross-crate traits with a default impl, like `*`, can only be implemented for a struct/enum type, not `*`|can't implement cross-crate trait with a default impl for non-struct/enum type
+meta|custom inner attributes are unstable|
+token|custom message|custom label
+token|default fields are not supported in tuple structs|default fields are only supported on structs
+token|definition of an unknown lang item: `*`|definition of unknown lang item `{0}`
+definition|denote infinite loops with `*`|help: use `loop`
+place|dereference of raw pointer is unsafe and requires unsafe block|dereference of raw pointer
+place|dereference of raw pointer is unsafe and requires unsafe function or block|dereference of raw pointer
+place|dereferencing a null pointer|this code causes undefined behavior when executed
+token|derive macro `*` is private|private derive macro
+token|derive macro import `*` is private|private derive macro import
+token|destructor of `*` cannot be evaluated at compile-time|the destructor for this type cannot be evaluated in constant functions
+token|doc comments cannot be applied to `*` branches|doc comments are not allowed here
+token|doc comments cannot be applied to types|doc comments are not allowed here
+token|documentation comments cannot be applied to function parameters|doc comments are not allowed here
+token|duplicate argument named `*`|duplicate argument
+definition|duplicate definitions with name `*`|duplicate definitions for `{0}`
+statement|duplicate definitions with name `*`:|duplicate definition
+attribute|duplicate matcher binding|duplicate binding
+type|eliding a lifetime that's named elsewhere is confusing|the same lifetime is elided here
+token|empty `*`-clause in `*`|empty `{0}`-clause here
+token|empty character literal|empty character literal
+token|empty unicode escape|this escape must have at least 1 hex digit
+token|encountered diff marker|between this marker and `=======` is the code that you are merging into
+token|enum `*` is private|private enum
+token|enum self type|unsatisfied trait bound
+token|enum takes 0 generic arguments but 0 generic argument was supplied|expected 2 generic arguments
+token|enum takes 0 generic arguments but 0 generic arguments were supplied|expected 2 generic arguments
+token|enum takes 0 lifetime arguments but 0 lifetime argument was supplied|expected 0 lifetime arguments
+token|enum takes 0 lifetime arguments but 0 lifetime arguments were supplied|expected 2 lifetime arguments
+thing|enum variant is more than three times larger (0 bytes) than the next largest|
+thing|environment variable `*` not defined at compile time|
+thing|evaluation panicked: |
+token|expect(unused_variables) incompatible with previous forbid|overruled by previous forbid
+token|expect(while_true) incompatible with previous forbid|overruled by previous forbid
+token|expected `*` after struct name, found `*`|expected `{0}` after struct name
+place|expected `*` or `*`, found `*`|expected `{0}` or `{1}`
+thing|expected `*` signature, found `*`|expected `{0}` signature, found `{1}`
+token|expected `*` to be a future that resolves to `*`, but it resolves to `*`|expected `{1}`, found `{2}`
+token|expected `*` to be an iterator that yields `*`, but it yields `*`|expected `{1}`, found `{2}`
+token|expected `*`, `*`, `*` or `*` after a label|expected `{0}`, `{1}`, `{2}` or `{3}` after a label
+token|expected `*`, `*`, `*`, or `*` after struct name, found keyword `*`|expected `{0}`, `{1}`, `{2}`, or `{3}` after struct name
+token|expected `*`, found `*`|expected `{0}`
+token|expected `*`, found end of `*` input|expected `{0}`
+token|expected `*`, found end of macro arguments|expected `{0}`
+token|expected `*`, found identifier `*`|expected `{0}`
+token|expected `*`, found keyword `*`|expected `{0}`
+token|expected `*`, or `*`, found `*`|help: try adding a comma: `{0}`
+token|expected `*`, or `*`, found keyword `*`|help: try adding a comma: `{0}`
+closure|expected a closure that implements the `*` trait, but this closure only implements `*`|this closure implements `{1}`, not `{0}`
+token|expected a literal (`*`, `*`, `*`, etc.) here, found expression|expressions are not allowed here
+token|expected a literal (`*`, `*`, `*`, etc.) here, found macro call|macro calls are not allowed here
+token|expected a pattern range bound, found an expression|not a pattern
+token|expected a pattern, found a function call|not a tuple struct or tuple variant
+token|expected a pattern, found an expression|not a pattern
+token|expected a single predicate in `*`|unexpected quantity of predicates here
+place|expected an array or slice, found `*`|pattern cannot match with input type `{0}`
+token|expected attribute, found derive macro `*`|not an attribute
+token|expected attribute, found macro `*`|not an attribute
+token|expected constant, found type|unexpected type
+token|expected derive macro, found attribute macro `*`|not a derive macro
+token|expected derive macro, found built-in attribute `*`|not a derive macro
+token|expected derive macro, found macro `*`|not a derive macro
+token|expected derive macro, found tool attribute `*`|not a derive macro
+token|expected expression, found `*`|expected expression
+attribute|expected expression, found `*` metavariable|expected expression
+thing|expected expression, found `*` statement|
+token|expected expression, found end of macro arguments|expected expression
+token|expected expression, found keyword `*`|expected expression
+token|expected expression, found reserved keyword `*`|expected expression
+named|expected field pattern, found `*`|
+token|expected function or static, found constant `*`|not a function or static
+operand|expected function, found `*`|call expression requires function
+token|expected function, found associated constant `*`|not a function
+token|expected function, found enum variant `*`|call expression requires function
+token|expected function, found function `*`|not a function
+token|expected function, found struct `*`|call expression requires function
+token|expected function, found unit variant `*`|not a function
+thing|expected generic lifetime parameter, found `*`|
+token|expected identifier, found `*`|expected identifier
+token|expected identifier, found doc comment `*`|expected identifier, found doc comment
+pattern|expected identifier, found keyword `*`|expected identifier, found keyword
+attribute|expected identifier, found metavariable|expected identifier, found metavariable
+token|expected identifier, found reserved identifier `*`|expected identifier, found reserved identifier
+token|expected identifier, found reserved keyword `*`|expected identifier, found reserved keyword
+place|expected item after attributes|expected an item after this
+token|expected item after doc comment|this doc comment doesn't document anything
+token|expected item, found `*`|expected item
+token|expected item, found keyword `*`|expected item
+token|expected item, found reserved keyword `*`|expected item
+token|expected lifetime, found keyword `*`|expected lifetime
+token|expected macro, found attribute macro `*`|not a macro
+token|expected macro, found derive macro `*`|not a macro
+token|expected macro, found tool attribute `*`|not a macro
+token|expected module, found enum `*`|not a module
+token|expected module, found trait `*`|not a module
+token|expected non-macro attribute, found attribute macro `*`|not a non-macro attribute
+token|expected non-macro inner attribute, found attribute macro `*`|not a non-macro inner attribute
+token|expected one of `*` or `*`, found `*`|expected one of `{0}` or `{1}`
+token|expected one of `*` or `*`, found keyword `*`|expected one of `{0}` or `{1}`
+token|expected one of `*` or `*`, found reserved identifier `*`|expected one of `{0}` or `{1}`
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, or `*`, found `*`|expected one of 22 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, lifetime, or path, found `*`|expected one of 13 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, or `*`, found `*`|expected one of 11 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, or an operator, found `*`|expected one of 11 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, or `*`, found `*`|expected one of 10 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, or `*`, found keyword `*`|expected one of 10 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, or an operator, found `*`|expected one of 10 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, or `*`, found `*`|expected one of 9 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, `*`, or an operator, found `*`|expected one of 9 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, or `*`, found `*`|expected one of 8 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, or an operator, found `*`|expected one of 8 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, or an operator, found keyword `*`|expected one of 8 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, `*`, or an operator, found reserved keyword `*`|expected one of 8 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, or `*`, found `*`|expected one of 7 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, or `*`, found keyword `*`|expected one of 7 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, `*`, or an operator, found `*`|expected one of 7 possible tokens
+token|expected one of `*`, `*`, `*`, `*`, `*`, or `*`, found `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, `{4}`, or `{5}`
+token|expected one of `*`, `*`, `*`, `*`, `*`, or `*`, found keyword `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, `{4}`, or `{5}`
+token|expected one of `*`, `*`, `*`, `*`, `*`, or an operator, found doc comment `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, `{4}`, or an operator
+token|expected one of `*`, `*`, `*`, `*`, lifetime, or type, found `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, lifetime, or type
+token|expected one of `*`, `*`, `*`, `*`, or `*`, found `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, or `{4}`
+token|expected one of `*`, `*`, `*`, `*`, or `*`, found `*` metavariable|expected one of `{0}`, `{1}`, `{2}`, `{3}`, or `{4}`
+token|expected one of `*`, `*`, `*`, `*`, or `*`, found keyword `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, or `{4}`
+token|expected one of `*`, `*`, `*`, `*`, or an operator, found `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, or an operator
+token|expected one of `*`, `*`, `*`, `*`, or an operator, found `*` metavariable|expected one of `{0}`, `{1}`, `{2}`, `{3}`, or an operator
+token|expected one of `*`, `*`, `*`, `*`, or an operator, found doc comment `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, or an operator
+token|expected one of `*`, `*`, `*`, `*`, or an operator, found doc comment `//!foo|expected one of `{0}`, `{1}`, `{2}`, `{3}`, or an operator
+token|expected one of `*`, `*`, `*`, `*`, or an operator, found keyword `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, or an operator
+token|expected one of `*`, `*`, `*`, identifier, or lifetime, found `*`|expected one of `{0}`, `{1}`, `{2}`, identifier, or lifetime
+token|expected one of `*`, `*`, `*`, or `*`, found `*`|expected one of `{0}`, `{1}`, `{2}`, or `{3}`
+token|expected one of `*`, `*`, `*`, or `*`, found keyword `*`|expected one of `{0}`, `{1}`, `{2}`, or `{3}`
+token|expected one of `*`, `*`, `*`, or an operator, found `*`|expected one of `{0}`, `{1}`, `{2}`, or an operator
+token|expected one of `*`, `*`, `*`, or an operator, found reserved identifier `*`|unexpected token
+token|expected one of `*`, `*`, `*`, or path, found `*`|expected one of `{0}`, `{1}`, `{2}`, or path
+token|expected one of `*`, `*`, or `*`, found `*`|expected one of `{0}`, `{1}`, or `{2}`
+token|expected one of `*`, `*`, or `*`, found keyword `*`|expected one of `{0}`, `{1}`, or `{2}`
+token|expected one of `*`, `*`, or `*`, found reserved identifier `*`|expected one of `{0}`, `{1}`, or `{2}`
+token|expected one of `*`, `*`, or an operator, found `*`|expected one of `{0}`, `{1}`, or an operator
+token|expected one of `*`, `*`, or an operator, found keyword `*`|expected one of `{0}`, `{1}`, or an operator
+token|expected one of `*`, a const expression, lifetime, or type, found `*`|expected one of `{0}`, a const expression, lifetime, or type
+token|expected one of `*`, a const expression, lifetime, or type, found keyword `*`|expected one of `{0}`, a const expression, lifetime, or type
+token|expected operand, clobber_abi, options, or additional template string|expected operand, clobber_abi, options, or additional template string
+token|expected operand, options, or additional template string|expected operand, options, or additional template string
+token|expected parameter name, found `*`|expected parameter name
+meta|expected path to a trait, found literal|not a trait
+token|expected pattern, found `*`|expected pattern
+token|expected pattern, found keyword `*`|expected pattern
+place|expected statement after outer attribute|
+token|expected string literal|not a string literal
+token|expected struct, variant or union type, found `*`|not a struct
+token|expected struct, variant or union type, found associated type|not a struct
+token|expected struct, variant or union type, found builtin type `*`|not a struct, variant or union type
+token|expected struct, variant or union type, found enum `*`|not a struct, variant or union type
+token|expected struct, variant or union type, found inferred type|not a struct
+token|expected struct, variant or union type, found module `*`|not a struct, variant or union type
+token|expected struct, variant or union type, found trait `*`|not a struct, variant or union type
+token|expected struct, variant or union type, found type parameter `*`|not a struct
+token|expected token: `*`|expected `{0}`
+token|expected trait bound, found `*` type|not a trait
+token|expected trait, found associated type `*`|not a trait
+token|expected trait, found builtin type `*`|not a trait
+token|expected trait, found enum `*`|not a trait
+token|expected trait, found module `*`|not a trait
+token|expected trait, found self type `*`|`{0}` is only available in impls, traits, and type definitions
+token|expected trait, found struct `*`|not a trait
+token|expected trait, found trait alias `*`|not a trait
+token|expected trait, found type alias `*`|type aliases cannot be used as traits
+token|expected trait, found type parameter `*`|not a trait
+token|expected trait, found union `*`|not a trait
+token|expected trait, found variant `*`|not a trait
+token|expected tuple struct or tuple variant, found associated constant `*`|not a tuple struct or tuple variant
+token|expected tuple struct or tuple variant, found associated function `*`|`fn` calls are not allowed in patterns
+token|expected tuple struct or tuple variant, found constant `*`|not a tuple struct or tuple variant
+token|expected tuple struct or tuple variant, found self constructor `*`|not a tuple struct or tuple variant
+thing|expected tuple struct or tuple variant, found struct variant `*`|not a tuple struct or tuple variant
+thing|expected tuple struct or tuple variant, found unit struct `*`|
+thing|expected tuple struct or tuple variant, found unit variant `*`|
+token|expected type or const parameter, found function `*`|not a type or const parameter
+token|expected type or const parameter, found local variable `*`|not a type or const parameter
+token|expected type, found `*`|expected type
+token|expected type, found `*` metavariable|expected type
+token|expected type, found constant|unexpected constant
+token|expected type, found crate `*`|not a type
+token|expected type, found keyword `*`|expected type
+token|expected type, found lifetime|expected type
+token|expected type, found module `*`|not a type
+token|expected type, found tool module `*`|not a type
+token|expected type, found variant `*`|not a type
+token|expected unit struct, found self constructor `*`|not a unit struct
+token|expected unit struct, unit variant or constant, found associated function `*`|not a unit struct, unit variant or constant
+token|expected unit struct, unit variant or constant, found associated function `str<{|not a unit struct, unit variant or constant
+token|expected unit struct, unit variant or constant, found function `*`|not a unit struct, unit variant or constant
+token|expected unit struct, unit variant or constant, found local variable `*`|`{0}` value is a keyword and may not be bound to variables or shadowed
+token|expected unit struct, unit variant or constant, found static `*`|not a unit struct, unit variant or constant
+token|expected unit struct, unit variant or constant, found struct variant `*`|not a unit struct, unit variant or constant
+token|expected value, found struct variant `*`|not a value
+token|explicit impls for the `*` trait are not permitted|impl of `{0}` not allowed
+token|explicit impls for the `*` trait are not permitted for structurally pinned types|impl of `{0}` not allowed
+thing|explicit lifetime required in the type of `*`|
+token|explicit use of destructor method|explicit destructor calls not allowed
+definition|extern static is too large for the target architecture|
+statement|extern types are experimental|
+token|externally implementable items may not have type parameters|can't have type parameters
+token|fallback message|later filter label
+token|feature `*` has been removed|feature has been removed
+token|feature has been removed|feature has been removed
+token|field `*` bound multiple times in the pattern|multiple uses of `{0}` in pattern
+token|field `*` has a default value that is only checked when a value of `*` is constructed|this can't be const-evaluated until use
+meta|field `*` is already declared|field already declared
+token|field `*` of struct `*` is private|private field
+token|field `*` of union `*` is private|private field
+token|field `*` specified more than once|used more than once
+meta|field must implement `*` or be wrapped in `*` to be used in a union|
+thing|for loop over an `*`. This is more readably written as an `*` statement|
+token|foreign items may not have const parameters|can't have const parameters
+token|foreign items may not have type or const parameters|can't have type or const parameters
+token|foreign items may not have type parameters|can't have type parameters
+token|format specifiers are not permitted in diagnostic attributes|remove this format specifier
+token|found both `*` and `*` as identifiers, which look alike|this identifier can be confused with `{0}`
+token|found both positive and negative implementation of trait `*` for type `*`:|negative implementation here
+definition|free function without a body|
+token|frontmatter close does not match the opening|the opening here has 4 dashes...
+token|function `*` is private|private function
+definition|function cannot return without recursing|cannot return without recursing
+token|function import `*` is private|private function import
+token|function is expected to take 0 argument, but it takes 0 arguments|expected function that takes 1 argument
+token|function is expected to take 0 arguments, but it takes 0 argument|expected function that takes 0 arguments
+token|function is expected to take a single 0-tuple as argument, but it takes 0 arguments|expected function that takes a single 2-tuple as argument
+token|function parameters cannot shadow statics|cannot be named the same as a static
+thing|function parameters require top-level or-patterns in parentheses|
+token|function pointers and raw pointers not derived from integers in patterns behave unpredictably and should not be relied upon|can't be used in patterns
+token|function takes 0 generic argument but 0 generic arguments were supplied|expected 1 generic argument
+token|function takes 0 generic arguments but 0 generic arguments were supplied|expected 3 generic arguments
+token|function takes 0 lifetime argument but 0 lifetime arguments were supplied|expected 1 lifetime argument
+token|function takes 0 lifetime arguments but 0 lifetime argument was supplied|expected 0 lifetime arguments
+token|function takes 0 lifetime arguments but 0 lifetime arguments were supplied|expected 2 lifetime arguments
+token|function takes at most 0 generic arguments but 0 generic arguments were supplied|expected at most 2 generic arguments
+token|functional record updates are not allowed in destructuring assignments|help: consider removing the trailing pattern
+attribute|functions cannot be both `*` and `*`|`{0}` because of this
+token|functions in `*` blocks cannot have `*` qualifier|help: remove the `{1}` qualifier
+token|functions in trait impls cannot be declared const|functions in trait impls cannot be const
+token|functions in traits cannot be declared const|functions in traits cannot be const
+statement|functions used as benches must have signature `*`|
+statement|functions using `*` must return `*`|
+thing|future cannot be sent between threads safely|
+token|gen block may outlive the current function, but it borrows `*`, which is owned by the current function|may outlive borrowed value `{0}`
+token|general type equality constraints are not supported|not supported
+token|generic arguments must come before the first constraint|generic arguments
+token|generic parameters on `*` clauses are reserved for future use|currently unsupported
+token|global paths cannot start with `*`|cannot start with this
+token|hiding a lifetime that's elided elsewhere is confusing|the same lifetime is hidden here
+thing|hiding a lifetime that's named elsewhere is confusing|the same lifetime is hidden here
+token|i0 filter message|later filter label
+token|identifier `*` is bound more than once in the same pattern|used in a pattern more than once
+token|identifier `*` is bound more than once in this parameter list|used as parameter more than once
+place|impl trait in impl method signature does not match trait method signature|
+type|implementation of `*` is not general enough|
+token|implementing `*` currently requires source and target to have at most one non-ZST reborrow data field|in this `{0}` implementation
+type|implementing `*` does not allow multiple fields to be coerced|
+thing|implicit autoref creates a reference to the dereference of a raw pointer|
+type|implicit elided lifetime not allowed here|expected lifetime parameter
+token|impls of auto traits cannot be default|auto trait
+thing|imports need to be explicitly named|
+token|in expressions, `*` can only be used on the left-hand side of an assignment|`{0}` not allowed here
+token|incorrect `*` inside `*` block|cannot have a body
+token|incorrect function inside `*` block|cannot have a body
+token|incorrect unicode escape sequence|incorrect unicode escape sequence
+attribute|incorrect use of `*`|
+thing|index out of bounds: the length is 0 but the index is 0|
+token|indexed format arguments are not permitted in diagnostic attributes|remove this format argument
+token|inherent impls cannot be default|inherent impl for this type
+type|inherent impls cannot be negative|inherent impl for this type
+token|inherent impls cannot be unsafe|inherent impl for this type
+token|initializing type with an unsafe field is unsafe and requires unsafe block|initialization of struct with unsafe field
+meta|inner macro attributes are unstable|
+thing|interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed|this borrow of an interior mutable value refers to such a temporary
+token|internal compiler error[E0]: cannot find value `*` in this scope|not found in this scope
+token|internal filter message|stable label
+token|internal message|stable label
+thing|interpreting an invalid 0-bit value as a bool: 0x0|
+token|intrinsic has wrong number of const parameters: found 0, expected 0|expected 0 const parameters
+token|intrinsic has wrong number of lifetime parameters: found 0, expected 0|expected 0 lifetime parameters
+token|intrinsic has wrong number of type parameters: found 0, expected 0|expected 1 type parameter
+token|invalid ABI: found `*`|invalid ABI
+token|invalid Mach-O section specifier|not a valid Mach-O section specifier
+token|invalid `*` in type|`{0}` is only allowed on expressions, not types
+thing|invalid `*` parameter type: `*`|
+token|invalid arguments to pair macro invocation|expected a type and value here
+token|invalid asm output|cannot assign to this expression
+token|invalid asm template modifier `*` for this register class|template modifier
+token|invalid asm template string: expected `*`, found `*`|expected `{0}` in asm template string
+token|invalid asm template string: unmatched `*` found|unmatched `{0}` in asm template string
+token|invalid character in numeric character escape: `*`|invalid character in numeric character escape
+token|invalid character in unicode escape: `*`|invalid character in unicode escape
+token|invalid format string: expected `*` but string was terminated|expected `{0}` in format string
+thing|invalid format string: expected `*`, found `*`|expected `{0}` in format string
+token|invalid format string: expected format parameter to occur after `*`|expected `?` to occur after `:` in format string
+token|invalid format string: field access isn't supported|not supported in format string
+token|invalid format string: invalid argument name `*`|invalid argument name in format string
+thing|invalid format string: raw identifiers are not supported|
+token|invalid format string: the `*` sign flag must appear after `*` in a format string|expected `{1}` before `{0}` sign flag in format string
+token|invalid format string: tuple index access isn't supported|not supported in format string
+thing|invalid format string: unmatched `*` found|unmatched `{0}` in format string
+token|invalid lifetime parameter name: `*`|'static is a reserved lifetime name
+thing|invalid monomorphization of `*` intrinsic: cannot return `*`, expected `*` or `*`|
+thing|invalid monomorphization of `*` intrinsic: expected SIMD argument type, found non-SIMD `*`|
+thing|invalid monomorphization of `*` intrinsic: expected SIMD input type, found non-SIMD `*`|
+thing|invalid monomorphization of `*` intrinsic: expected SIMD return type, found non-SIMD `*`|
+thing|invalid monomorphization of `*` intrinsic: expected element type `*` of second argument `*` to be a pointer to the element type `*` of the first argument `*`, found `*` != `*`|
+thing|invalid monomorphization of `*` intrinsic: expected element type `*` of vector type `*` to be a signed or unsigned integer type|
+thing|invalid monomorphization of `*` intrinsic: expected mask element type to be an integer, found `*`|
+thing|invalid monomorphization of `*` intrinsic: expected return element type `*` (element of input `*`), found `*` with element type `*`|
+thing|invalid monomorphization of `*` intrinsic: expected return type `*` (element of input `*`), found `*`|
+thing|invalid monomorphization of `*` intrinsic: expected return type of length 0, found `*` with length 0|
+thing|invalid monomorphization of `*` intrinsic: expected return type with length 0 (same as input type `*`), found `*` with length 0|
+thing|invalid monomorphization of `*` intrinsic: expected third argument with length 0 (same as input type `*`), found `*` with length 0|
+thing|invalid monomorphization of `*` intrinsic: invalid bitmask `*`, expected `*` or `*`|
+thing|invalid monomorphization of `*` intrinsic: mismatched lengths: mask length `*` != other vector length `*`|
+thing|invalid monomorphization of `*` intrinsic: simd_shuffle index must be a SIMD vector of `*`, got `*`|
+thing|invalid monomorphization of `*` intrinsic: unsupported operation on `*` with element `*`|
+thing|invalid monomorphization of `*` intrinsic: unsupported simd_reduce_all from `*` with element `*` to `*`|
+thing|invalid monomorphization of `*` intrinsic: unsupported simd_reduce_and from `*` with element `*` to `*`|
+thing|invalid monomorphization of `*` intrinsic: unsupported simd_reduce_any from `*` with element `*` to `*`|
+thing|invalid monomorphization of `*` intrinsic: unsupported simd_reduce_or from `*` with element `*` to `*`|
+thing|invalid monomorphization of `*` intrinsic: unsupported simd_reduce_xor from `*` with element `*` to `*`|
+token|invalid reference to argument at index 0|from here
+token|invalid route method|no rules expected this token in macro call
+token|invalid start of unicode escape: `*`|invalid start of unicode escape
+token|invalid suffix `*` for float literal|invalid suffix `{0}`
+token|invalid suffix `*` for number literal|invalid suffix `{0}`
+token|invalid trailing slash in literal|invalid trailing slash in literal
+token|invalid unicode character escape|invalid escape
+thing|irrefutable `*` guard pattern|
+thing|irrefutable `*` pattern|
+token|it works `*` `*`|label it works
+token|item `*` is an associated const, which doesn't match its trait `*`|does not match trait
+token|item `*` is an associated method, which doesn't match its trait `*`|does not match trait
+token|item `*` is an associated type, which doesn't match its trait `*`|does not match trait
+item|items in `*` blocks cannot use non-ascii identifiers|
+item|items in `*` blocks without an `*` qualifier cannot have safety qualifiers|
+token|label name `*` shadows a label name that is already in scope|label `{0}` already in scope
+token|leading `*` is not supported|unexpected `{0}`
+thing|lel|
+token|let bindings cannot shadow const parameters|cannot be named the same as a const parameter
+token|let bindings cannot shadow statics|cannot be named the same as a static
+token|let bindings cannot shadow tuple structs|cannot be named the same as a tuple struct
+token|let bindings cannot shadow tuple variants|cannot be named the same as a tuple variant
+token|let-chain with missing `*`|expected `{0}` expression, found assignment
+token|lifetime arguments are not allowed on builtin type `*`|lifetime argument not allowed
+thing|lifetime may not live long enough|
+token|lifetime name `*` shadows a lifetime name that is already in scope|lifetime `{0}` already in scope
+token|lifetime parameter `*` is never used|unused lifetime parameter
+token|lifetime parameter `*` only used once|this lifetime...
+token|lifetime parameters or bounds of `*` do not match the declaration|lifetimes do not match
+token|lifetime parameters or bounds on associated constant `*` do not match the trait declaration|lifetimes do not match associated constant in trait
+token|lifetime parameters or bounds on associated function `*` do not match the trait declaration|lifetimes do not match associated function in trait
+definition|lifetime parameters or bounds on associated type `*` do not match the trait declaration|lifetimes do not match associated type in trait
+token|lifetime parameters or bounds on method `*` do not match the trait declaration|lifetimes do not match method in trait
+token|lifetimes are not permitted in this context|lifetime is not allowed here
+meta|link cfg is unstable|
+token|link name must not be empty|empty link name
+token|lint `*` has been renamed to `*`|help: use the new name: `{1}`
+token|literals inside `*`-clauses are not supported|unexpected literal here
+token|lower bound for range pattern must be less than or equal to upper bound|lower bound larger than upper bound
+token|macro expansion ends with an incomplete expression: expected expression|expected expression
+token|macro expansion ends with an incomplete expression: expected one of `*` or `*`|expected one of `{0}` or `{1}`
+token|macro expansion ends with an incomplete expression: expected one of `*`, `*`, `*`, `*`, or `*`|expected one of `{0}`, `{1}`, `{2}`, `{3}`, or `{4}`
+token|macro names aren't followed by a `*`|help: remove the `{0}`
+token|macro requires a boolean expression as an argument|boolean expression required
+token|macro requires a cfg-pattern as an argument|cfg-pattern required
+path|macros cannot use qualified paths|
+thing|macros that expand to items must be delimited with braces or followed by a semicolon|
+token|malformed `*` attribute|invalid option found here
+meta|malformed `*` attribute input|
+token|malformed lint attribute input|reason in lint attribute must come last
+token|manual implementations of `*` are experimental|manual implementations of `{0}` are experimental
+definition|marker traits cannot have associated items|
+token|match bindings cannot shadow const parameters|cannot be named the same as a const parameter
+token|match bindings cannot shadow constants|cannot be named the same as a constant
+token|match bindings cannot shadow statics|cannot be named the same as a static
+token|match bindings cannot shadow tuple structs|cannot be named the same as a tuple struct
+token|match bindings cannot shadow tuple variants|cannot be named the same as a tuple variant
+token|match bindings cannot shadow unit variants|cannot be named the same as a unit variant
+token|message|label
+attribute|meta-variable repeats with different Kleene operator|
+thing|method `*` has 0 parameter but the declaration in trait `*` has 0|expected 2 parameters, found 1
+token|method `*` has 0 parameters but the declaration in trait `*` has 0|expected 1 parameter, found 0
+token|method `*` has 0 type parameter but its trait declaration has 0 type parameters|found 1 type parameter
+definition|method `*` has a `*` declaration in the impl, but not in the trait|`{1}` used in impl
+definition|method `*` has a `*` declaration in the trait, but not in the impl|expected `{1}` in impl
+thing|method `*` has an incompatible type for trait|
+statement|method `*` is not a member of trait `*`|not a member of trait `{1}`
+token|method `*` is private|private method
+token|method `*` with `*` is only supported for the `*` trait|not a `{2}::pin_{0}` implementation
+token|method takes 0 generic argument but 0 generic arguments were supplied|expected 1 generic argument
+token|method takes 0 generic arguments but 0 generic argument was supplied|expected 0 generic arguments
+token|method takes 0 generic arguments but 0 generic arguments were supplied|expected 3 generic arguments
+token|method takes 0 lifetime argument but 0 lifetime arguments were supplied|expected 1 lifetime argument
+token|method takes 0 lifetime arguments but 0 lifetime argument was supplied|expected 2 lifetime arguments
+token|method takes 0 lifetime arguments but 0 lifetime arguments were supplied|expected 2 lifetime arguments
+token|mismatched `*` parameter type|lifetime mismatch
+thing|mismatched types|
+closure|missing `*` for function definition|
+attribute|missing `*` for method definition|
+name|missing `*` for struct definition|
+closure|missing `*` or `*` for enum or struct definition|
+closure|missing `*` or `*` for function or struct definition|
+token|missing condition for `*` expression|expected condition here
+meta|missing documentation for a struct field|
+head|missing documentation for the crate|
+token|missing field `*` in initializer|fields that do not have a defaulted value must be provided explicitly
+token|missing field `*` in initializer of `*`|missing `{0}`
+token|missing fields `*` and `*` in initializer of `*`|missing `{0}` and `{1}`
+token|missing fields `*`, `*` and `*` in initializer of `*`|missing `{0}`, `{1}` and `{2}`
+token|missing fields `*`, `*`, `*` and 0 other field in initializer of `*`|missing `{0}`, `{1}`, `{2}` and 1 other field
+token|missing fields `*`, `*`, `*` and 0 other fields in initializer of `*`|missing `{0}`, `{1}`, `{2}` and 2 other fields
+attribute|missing fragment specifier|
+token|missing generics for associated type `*`|expected 1 lifetime argument
+token|missing generics for struct `*`|expected 1 generic argument
+token|missing generics for trait `*`|expected 1 generic argument
+token|missing generics for type alias `*`|expected 1 generic argument
+token|missing lifetime in associated type|this lifetime must come from the implemented type
+token|missing lifetime specifier|expected named lifetime parameter
+token|missing lifetime specifiers|expected named lifetime parameter
+named|missing pattern for `*` argument|
+token|missing type for item|not allowed in type signatures
+thing|modifying a static's initial value from another static's initializer|
+token|module `*` is private|private module
+token|module import `*` is private|private module import
+token|moving 0 bytes|value moved from here
+token|multiple `*` attributes|help: remove this attribute
+token|multiple lines skipped by escaped newline|skipping everything up to and including this point
+token|multiple patterns overlap on their endpoints|... with this range
+token|multiple unused asm arguments|argument never used
+token|multiple unused formatting arguments|argument never used
+token|mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed|this mutable borrow refers to such a temporary
+thing|my error message|
+token|my message|my label
+token|my message {Foo}|my label {Bar}
+token|named argument `*` is not used by name|this named argument is referred to by position in formatting string
+token|named argument never used|named argument never used
+expr|negative impls are experimental|
+token|negative integers cannot be used to index on a `*`|cannot use a negative integer for indexing on `{0}`
+thing|nested `*` is not allowed|nested `{0}` here
+thing|nested quantification of lifetimes|
+token|no associated function or constant named `*` found for fn pointer `*` in the current scope|associated function or constant not found in `{1}`
+token|no associated function or constant named `*` found for reference `*` in the current scope|associated function or constant not found in `{1}`
+token|no associated function or constant named `*` found for slice `*` in the current scope|associated function or constant not found in `{1}`
+token|no associated function or constant named `*` found for struct `*` in the current scope|associated function or constant not found in `{1}`
+token|no associated function or constant named `*` found for trait object `*` in the current scope|associated function or constant not found in `{1}`
+token|no associated function or constant named `*` found for tuple `*` in the current scope|associated function or constant not found in `{1}`
+token|no associated function or constant named `*` found for type `*` in the current scope|associated function or constant not found in `{1}`
+token|no associated function or constant named `*` found for type parameter `*` in the current scope|associated function or constant not found in `{1}`
+token|no associated function or constant named `*` found for unit type `*` in the current scope|associated function or constant not found in `{1}`
+token|no field `*` on type `*`|unknown field
+token|no field named `*` on enum variant `*`|this enum variant...
+token|no method named `*` found for array `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for associated type `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for closure `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for enum `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for enum constructor `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for fn item `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for fn pointer `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for mutable reference `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for opaque type `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for raw pointer `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for reference `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for slice `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for struct `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for struct constructor `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for trait object `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for tuple `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for type `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for type parameter `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for union `*` in the current scope|method not found in `{1}`
+token|no method named `*` found for unit type `*` in the current scope|method not found in `{1}`
+type|no nominal type found for inherent implementation|impl requires a nominal type
+token|no rules expected `*`|no rules expected this token in macro call
+token|no rules expected `*` metavariable|no rules expected this token in macro call
+token|no rules expected keyword `*`|no rules expected this token in macro call
+token|no rules expected reserved identifier `*`|no rules expected this token in macro call
+token|no variant, associated function, or constant named `*` found for enum `*` in the current scope|variant, associated function, or constant not found in `{1}`
+token|non-ASCII character in byte literal|must be ASCII
+token|non-binding let on a `*`|this `{0}` is not assigned to a binding and is immediately dropped
+token|non-binding let on a synchronization lock|this lock is not assigned to a binding and is immediately dropped
+token|non-exhaustive patterns: `*` and `*` not covered|patterns `{0}` and `{1}` not covered
+type|non-exhaustive patterns: `*` not covered|pattern `{0}` not covered
+token|non-exhaustive patterns: `*`, `*` and `*` not covered|patterns `{0}`, `{1}` and `{2}` not covered
+token|non-exhaustive patterns: `*`, `*`, `*` and 0 more not covered|patterns `{0}`, `{1}`, `{2}` and 2 more not covered
+type|non-exhaustive patterns: type `*` is non-empty|
+token|non-item in item list|non-item starts here
+thing|non-primitive cast: `*` as `*`|an `as` expression can only be used to convert between primitive types or to coerce to a specific trait object
+thing|none of the predicates in this `*` evaluated to true|
+definition|not all trait items implemented, missing one of: `*`, `*`|missing one of `{0}`, `{1}` in implementation
+head|not all trait items implemented, missing: `*`|missing `{0}` in implementation
+definition|not all trait items implemented, missing: `*`, `*`|missing `{0}`, `{1}` in implementation
+token|not all trait items implemented, missing: `*`, `*`, `*`|missing `{0}`, `{1}`, `{2}` in implementation
+definition|not all trait items implemented, missing: `*`, `*`, `*`, `*`|missing `{0}`, `{1}`, `{2}`, `{3}` in implementation
+definition|not all trait items implemented, missing: `*`, `*`, `*`, `*`, `*`, `*`, `*`|missing `{0}`, `{1}`, `{2}`, `{3}`, `{4}`, `{5}`, `{6}` in implementation
+thing|oh no|
+token|only `*` can be cast as `*`, not `*`|invalid cast
+thing|only `*` can be cast into `*`|
+token|only auto traits can be used as additional traits in a trait object|second non-auto trait comes from this alias
+token|opaque type `*` cannot be used in patterns|opaque type can't be used in patterns
+token|opaque type's hidden type cannot be another opaque type from the same scope|one of the two opaque types used here has to be outside its defining scope
+token|out of range hex escape|must be a character in the range [\x00-\x7f]
+token|overlong unicode escape|must have at most 6 hex digits
+token|pair! expects exactly two arguments|unexpected extra input starts here
+token|parenthesized type parameters may only be used with a `*` trait|only `{0}` traits may use parentheses
+thing|partially assigned binding `*` isn't fully initialized|`{0}` partially assigned here but it isn't fully initialized
+token|passing `*` by reference|help: try passing by value: `{0}`
+item|path statement with no effect|
+token|pattern binding `*` is named the same as one of the variants of the type `*`|help: to match on the variant, qualify the path: `{1}::{0}`
+operand|pattern does not mention field `*`|missing field `{0}`
+token|pattern does not mention field `*` and inaccessible fields|missing field `{0}` and inaccessible fields
+token|pattern does not mention fields `*` and `*`|missing fields `{0}` and `{1}`
+token|pattern does not mention fields `*`, `*` and inaccessible fields|missing fields `{0}`, `{1}` and inaccessible fields
+token|pattern does not mention fields `*`, `*`, `*` and inaccessible fields|missing fields `{0}`, `{1}`, `{2}` and inaccessible fields
+name|pattern on wrong side of `*`|
+token|pattern requires 0 element but array has 0|expected 2 elements
+place|pattern requires 0 elements but array has 0|
+operand|pattern requires `*` due to inaccessible fields|
+place|pattern requires at least 0 elements but array has 0|
+token|patterns aren't allowed in foreign function declarations|pattern not allowed in foreign function
+token|patterns aren't allowed in functions without bodies|pattern not allowed in function without body
+place|patterns aren't allowed in methods without bodies|
+token|placeholder `*` is not allowed for the path in struct literals|not allowed in struct literals
+place|please do not the AAAAAA|
+token|positional arguments are not permitted in diagnostic attributes|remove this format argument
+token|positional arguments cannot follow named arguments|positional arguments must be before named arguments
+token|positional arguments cannot follow named arguments or explicit register arguments|positional argument
+token|prefix `*` is unknown|unknown prefix
+token|private associated type `*` in public interface|can't leak private associated type
+token|private trait `*` in public interface|can't leak private trait
+token|private type `*` in public interface|can't leak private type
+thing|reached the configured maximum number of stack frames|
+token|reached the recursion limit while auto-dereferencing `*`|deref recursion limit reached
+thing|recursion limit reached while expanding `*`|
+definition|recursive type `*` has infinite size|
+name|recursive types `*` and `*` have infinite size|
+token|redundant `*` fn marker in const impl|help: remove the `{0}`
+token|redundant argument|help: this can be removed
+pattern|refutable pattern in `*` loop binding|
+thing|refutable pattern in function argument|
+type|refutable pattern in local binding|
+token|register `*` conflicts with register `*`|register `{0}`
+place|repetition matches empty token tree|
+thing|requires a destination and format arguments, like `*`|
+thing|requires at least a format string argument|
+thing|requires at least a template string argument|
+thing|return statement outside of function body|the return is part of this body...
+token|return type cannot be a trait object without pointer indirection|doesn't have a size known at compile-time
+thing|return type references lifetime `*`, which is not constrained by the fn input types|
+token|return type should be specified after the function parameters|expected one of `(`, `+`, `,`, `::`, `<`, or `{`
+token|return value of `*` function too large to pass via registers|this type doesn't fit in the available registers
+place|rule #0 of macro `*` is never used|
+token|runtime values cannot be referenced in patterns|references a runtime value
+token|scalable vector types cannot be initialised using their constructor|you can create scalable vectors using intrinsics
+name|size: Size(0 bytes)|
+item|specialization is experimental|
+token|stable message|internal label
+token|static `*` is private|private static
+token|static initializer forms a cycle involving `*`|part of this cycle
+token|statics cannot be referenced in patterns|can't be used in patterns
+token|struct `*` does not have a field named `*`|struct `{0}` does not have this field
+token|struct `*` does not have fields named `*` and `*`|struct `{0}` does not have these fields
+token|struct `*` is private|private struct
+token|struct fields are separated by `*`|help: replace `;` with `,`
+token|struct import `*` is private|private struct import
+place|struct literal body without path|struct name missing for struct literal
+token|struct self type|unsatisfied trait bound
+token|struct takes 0 generic argument but 0 generic arguments were supplied|expected 1 generic argument
+token|struct takes 0 generic arguments but 0 generic argument was supplied|expected 0 generic arguments
+token|struct takes 0 generic arguments but 0 generic arguments were supplied|expected 2 generic arguments
+token|struct takes 0 lifetime argument but 0 lifetime arguments were supplied|expected 1 lifetime argument
+token|struct takes 0 lifetime arguments but 0 lifetime argument was supplied|expected 0 lifetime arguments
+token|struct takes at least 0 generic argument but 0 generic arguments were supplied|expected at least 1 generic argument
+token|struct takes at least 0 generic arguments but 0 generic argument was supplied|expected at least 2 generic arguments
+token|struct takes at least 0 generic arguments but 0 generic arguments were supplied|expected at least 2 generic arguments
+token|struct takes at most 0 generic arguments but 0 generic arguments were supplied|expected at most 2 generic arguments
+meta|suggestions on deprecated items are unstable|
+type|temporary value dropped while borrowed|creates a temporary value which is freed while still in use
+attribute|the `*` attribute can only be used at the crate root|
+token|the `*` attribute may only be used on a free function|the `{0}` attribute causes a function to be run as a test and has no effect on non-functions
+statement|the `*` function cannot be declared in an `*` block|
+meta|the `*` in this pattern is redundant|
+token|the `*` operand cannot be used with `*`|the `{0}` operand is not meaningful for global-scoped inline assembly, remove it
+token|the `*` operator can only be used in a closure that returns `*` or `*` (or another type that implements `*`)|cannot use the `?` operator in a closure that returns `{integer}`
+token|the `*` operator can only be used in an async block that returns `*` or `*` (or another type that implements `*`)|cannot use the `?` operator in an async block that returns `{integer}`
+token|the `*` option cannot be used with `*`|the `{0}` option is not meaningful for global-scoped inline assembly
+token|the `*` option was already provided|this option was already provided
+token|the `*` trait may only be implemented for local structs, enums, and unions|must be a struct, enum, or union in the current crate
+token|the associated function or constant `*` exists for struct `*`, but its trait bounds were not satisfied|associated function or constant cannot be called on `{1}` due to unsatisfied trait bounds
+token|the associated type `*` exists for `*`, but its trait bounds were not satisfied|associated type cannot be referenced on `{1}` due to unsatisfied trait bounds
+thing|the associated type `*` may not live long enough|the associated type `{0}` must be valid for the static lifetime...
+token|the const parameter `*` is not constrained by the impl trait, self type, or predicates|unconstrained const parameter
+thing|the constant `*` is not of type `*`|
+token|the crate root in paths can only be used in start position|can only be used in path start position
+token|the feature named `*` is not valid for this target|`{0}` is not valid for this target
+thing|the item `*` is imported redundantly|
+token|the lifetime parameter `*` is not constrained by the impl trait, self type, or predicates|unconstrained lifetime parameter
+meta|the meaning of the `*` fragment specifier is changing in Rust 0, which may affect this macro|
+token|the method `*` exists for opaque type `*`, but its trait bounds were not satisfied|method cannot be called on `{1}` due to unsatisfied trait bounds
+token|the method `*` exists for reference `*`, but its trait bounds were not satisfied|method cannot be called on `{1}` due to unsatisfied trait bounds
+token|the method `*` exists for struct `*`, but its trait bounds were not satisfied|method cannot be called on `{1}` due to unsatisfied trait bounds
+token|the method `*` exists for tuple `*`, but its trait bounds were not satisfied|method cannot be called on `{1}` due to unsatisfied trait bounds
+token|the method `*` exists for union `*`, but its trait bounds were not satisfied|method cannot be called on `{1}` due to unsatisfied trait bounds
+token|the name `*` is already used for a generic parameter in this item's generic parameters|already used
+statement|the name `*` is defined multiple times|`{0}` redefined here
+token|the object type `*` automatically implements the trait `*`|`{0}` automatically implements trait `{1}`
+type|the parameter type `*` may not live long enough|the parameter type `{0}` must be valid for the static lifetime...
+token|the placeholder `*` is not allowed within types on item signatures for associated constants|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for associated functions|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for associated types|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for closures|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for constants|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for enums|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for functions|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for implementations|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for methods|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for opaque types|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for return types|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for static variables|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for statics|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for structs|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for traits|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for type aliases|not allowed in type signatures
+token|the placeholder `*` is not allowed within types on item signatures for unions|not allowed in type signatures
+thing|the range pattern here has ambiguous interpretation|
+thing|the return value of `*` is unspecified when called with a non-enum type|
+token|the size for values of type `*` cannot be known|doesn't have a known size
+type|the size for values of type `*` cannot be known at compilation time|doesn't have a size known at compile-time
+thing|the trait `*` cannot be implemented for this type|
+token|the trait `*` cannot be implemented for this type; the type has a destructor|`{0}` not allowed on types with destructors
+type|the trait `*` is not dyn compatible|`{0}` is not dyn compatible
+token|the trait `*` may not be implemented for this struct|struct fields are less visible than the struct
+token|the trait alias `*` is not dyn compatible|`{0}` is not dyn compatible
+thing|the trait bound `*` is not satisfied|
+place|the trait bound `*` is not satisfied in `*`|
+token|the type `*` cannot be indexed by `*`|slice indices are of type `usize` or ranges of `usize`
+token|the type `*` does not `*`|unsatisfied trait bound
+token|the type `*` does not permit being left uninitialized|this code causes undefined behavior when executed
+token|the type `*` does not permit zero-initialization|this code causes undefined behavior when executed
+thing|the type `*` may contain interior mutability and a reference may not be safely transferable across a catch_unwind boundary|`{0}` may contain interior mutability and a reference may not be safely transferable across a catch_unwind boundary
+thing|the type `*` may not be safely transferred across an unwind boundary|
+token|the type of the associated constant `*` must not depend on `*`|its type must not depend on `{1}`
+token|the type parameter `*` is not constrained by the impl trait, self type, or predicates|unconstrained type parameter
+token|the value of the associated type `*` in trait `*` is already specified|re-bound here
+token|the variant of a transparent enum needs at most one non-trivial field, but has 0|needs at most one non-trivial field, but has 2
+token|the variant, associated function, or constant `*` exists for enum `*`, but its trait bounds were not satisfied|variant, associated function, or constant cannot be called on `{1}` due to unsatisfied trait bounds
+thing|there is no argument named `*`|
+thing|this arithmetic operation will overflow|
+token|this attribute can only be applied to a `*` item|only applicable on `{0}` items
+token|this creates a dangling pointer because temporary `*` is dropped at end of statement|pointer created here
+operand|this enum variant takes 0 argument but 0 arguments were supplied|
+token|this format argument is not allowed in `*`|remove this format argument
+token|this function call requires the `*` target feature, which is not enabled in the caller|function called here
+token|this function call uses ABI "vectorcall" which requires the `*` target feature, which is not enabled in the caller|function called here
+token|this function call uses unsized type `*` which is not supported with the chosen ABI|function called here
+token|this function definition requires the `*` target feature, which is not enabled|function defined here
+token|this function definition uses ABI "vectorcall" which requires the `*` target feature, which is not enabled|function defined here
+token|this function definition uses SIMD vector type `*` which is not currently supported with the chosen ABI|function defined here
+token|this function definition uses unsized type `*` which is not supported with the chosen ABI|function defined here
+operand|this function takes 0 argument but 0 arguments were supplied|
+operand|this function takes 0 arguments but 0 argument was supplied|
+operand|this function takes 0 arguments but 0 arguments were supplied|
+place|this is a block expression, not an array|
+definition|this labeled break expression is easy to confuse with an unlabeled break with a labeled value expression|
+place|this message|this label
+operand|this method takes 0 argument but 0 arguments were supplied|
+type|this method takes 0 arguments but 0 arguments were supplied|
+thing|this operation will panic at runtime|
+token|this pattern has 0 fields, but the corresponding tuple struct has 0 field|expected 1 field, found 0
+thing|this pattern has 0 fields, but the corresponding tuple struct has 0 fields|
+token|this pattern has 0 fields, but the corresponding tuple variant has 0 field|expected 1 field, found 2
+thing|this pattern has 0 fields, but the corresponding tuple variant has 0 fields|
+thing|this relaxed bound is not permitted here|
+item|this syntax is internal|
+token|thread-local variable borrowed past end of function|thread-local variables cannot be borrowed beyond the end of the function
+name|to use `*` on this trait, the `*` feature must be enabled|
+token|too many leading `*` keywords within `*`|this `{0}` would go above the crate root
+definition|too many parameters for a coroutine (expected 0 or 0 parameters)|
+token|trailing attribute after generic parameter|attributes must go before parameters
+thing|trailing semicolon in macro used in expression position|
+token|trait `*` is private|private trait
+token|trait alias takes 0 generic arguments but 0 generic argument was supplied|expected 0 generic arguments
+token|trait aliases cannot be `*`|trait aliases cannot be `{0}`
+token|trait aliases cannot be `*`-restricted|trait aliases cannot be `{0}`-restricted
+place|trait has `*` and `*` as params|trait has `{0}` and `{1}` as params
+thing|trait method `*` will become ambiguous in Rust 0|
+token|trait object `*` cannot be used in patterns|trait object can't be used in patterns
+token|trait takes 0 generic argument but 0 generic arguments were supplied|expected 1 generic argument
+token|trait takes 0 generic arguments but 0 generic argument was supplied|expected 0 generic arguments
+token|trait takes 0 lifetime argument but 0 lifetime arguments were supplied|expected 1 lifetime argument
+token|trait takes 0 lifetime arguments but 0 lifetime arguments were supplied|expected 3 lifetime arguments
+token|trait takes at most 0 generic argument but 0 generic arguments were supplied|expected at most 1 generic argument
+token|trait takes at most 0 generic arguments but 0 generic arguments were supplied|expected at most 2 generic arguments
+meta|traits in `*` don't accept arguments|help: remove the arguments
+meta|traits in `*` don't accept values|help: remove the value
+token|transparent enum needs exactly one variant, but has 0|needs exactly one variant, but has 2
+token|transparent struct needs at most one non-trivial field, but has 0|needs at most one non-trivial field, but has 2
+token|transparent union needs at most one non-trivial field, but has 0|needs at most one non-trivial field, but has 2
+definition|transparent unions are unstable|
+token|tuple struct `*` is private|private tuple struct
+token|tuple struct constructor `*` is private|private tuple struct constructor
+token|tuple variant `*` is private|private tuple variant
+operand|tuple variant `*` written as struct variant|
+token|two closures require unique access to `*` at the same time|second closure is constructed here
+thing|type `*` cannot be dereferenced|can't be dereferenced
+statement|type `*` is not a member of trait `*`|not a member of trait `{1}`
+thing|type `*` is private|private type
+token|type alias `*` is private|private type alias
+token|type alias takes 0 generic argument but 0 generic arguments were supplied|expected 1 generic argument
+token|type alias takes 0 generic arguments but 0 generic argument was supplied|expected 0 generic arguments
+token|type alias takes 0 lifetime argument but 0 lifetime arguments were supplied|expected 1 lifetime argument
+name|type annotations needed|
+token|type arguments are not allowed on builtin type `*`|type argument not allowed
+token|type arguments are not allowed on local variable|type argument not allowed
+token|type arguments are not allowed on module `*`|type argument not allowed
+token|type arguments are not allowed on self constructor|type argument not allowed
+token|type arguments are not allowed on self type|type argument not allowed
+token|type arguments are not allowed on this type|type argument not allowed
+token|type arguments are not allowed on tuple variant `*`|type argument not allowed
+token|type arguments are not allowed on type parameter `*`|type argument not allowed
+token|type arguments are not allowed on unit variant `*`|type argument not allowed
+token|type arguments are not allowed on variant `*`|type argument not allowed
+thing|type mismatch in closure arguments|expected due to this
+token|type mismatch in coroutine arguments|expected due to this
+thing|type mismatch in function arguments|expected due to this
+thing|type mismatch resolving `*`|
+token|type parameter `*` is never used|unused type parameter
+token|type parameter `*` must be covered by another type when it appears before the first local type (`*`)|uncovered type parameter
+token|type parameter `*` must be used as an argument to some local type (e.g., `*`)|uncovered type parameter
+thing|unable to turn pointer into integer|
+type|unconstrained opaque type|
+token|unexpected `*`|not a valid pattern
+thing|unexpected `*` condition value: `*`|
+token|unexpected `*` keyword|help: remove the extra `{0}`
+token|unexpected `*` parameter declaration|expected a `{0}` expression, not a parameter declaration
+token|unexpected `*` parameter in function|must be the first parameter of an associated function
+token|unexpected closing delimiter: `*`|unexpected closing delimiter
+token|unexpected colon after `*`|help: remove the colon
+attribute|unexpected default lifetime parameter|lifetime parameters cannot have default values
+thing|unexpected end of macro invocation|missing tokens in macro arguments
+named|unexpected token: `*`|
+token|unexpected token: keyword `*`|unexpected token after this
+token|unexpected trailing tokens|help: try removing these tokens
+token|unicode codepoint changing visible direction of text present in comment|this comment contains invisible unicode text flow control codepoints
+token|unicode codepoint changing visible direction of text present in doc comment|this doc comment contains invisible unicode text flow control codepoints
+token|unicode codepoint changing visible direction of text present in literal|this literal contains an invisible unicode text flow control codepoint
+token|unicode escape in byte string|unicode escape in byte string
+token|union `*` does not have a field named `*`|union `{0}` does not have this field
+token|union self type|unsatisfied trait bound
+token|unit struct `*` is private|private unit struct
+token|unit struct import `*` is private|private unit struct import
+token|unit variant `*` is private|private unit variant
+type|unknown `*` attribute `*`|
+token|unknown byte escape: `*`|unknown byte escape
+token|unknown character escape: `*`|unknown character escape
+attribute|unknown macro variable `*`|
+token|unlabeled `*` inside of a labeled block|`{0}` statements that would diverge to or through a labeled block need to bear a label
+token|unnecessary `*` block|unnecessary `{0}` block
+type|unnecessary allocation, use `*` instead|
+token|unnecessary associated type bound for dyn-incompatible associated type|help: remove this bound
+token|unnecessary trailing semicolon|help: remove this semicolon
+token|unnecessary trailing semicolons|help: remove these semicolons
+thing|unnecessary transmute|
+token|unreachable arm|unreachable arm
+place|unreachable block in `*` or `*` expression|unreachable block in `{0}` or `{1}` expression
+token|unreachable call|unreachable call
+token|unreachable configuration predicate|this configuration predicate is never reached
+token|unreachable definition|unreachable definition
+thing|unreachable expression|unreachable expression
+pattern|unreachable pattern|no value can reach this
+thing|unreachable statement|unreachable statement
+token|unrecognized intrinsic function: `*`|unrecognized intrinsic
+token|unrecognized metavariable expression|not a valid metavariable expression
+name|unresolved import `*`|
+token|unresolved item import `*` is private|private unresolved item import
+token|unsafe attribute used without unsafe|usage of unsafe attribute
+token|unterminated raw string|unterminated raw string
+token|unused `*` call that must be used|the `{0}` call produces a value
+thing|unused `*` in tuple element 0 that must be used|
+thing|unused `*` that must be used|
+token|unused arithmetic operation that must be used|the arithmetic operation produces a value
+thing|unused array of `*` that must be used|
+thing|unused array of arrays of arrays of `*` that must be used|
+thing|unused array of boxed `*` trait objects in tuple element 0 that must be used|
+place|unused array of boxed arrays of closures that must be used|
+thing|unused array of implementers of `*` that must be used|
+attribute|unused attribute|help: remove this attribute
+token|unused bitwise operation that must be used|the bitwise operation produces a value
+thing|unused borrow that must be used|the borrow produces a value
+thing|unused boxed `*` trait object in tuple element 0 that must be used|
+thing|unused boxed `*` trait object that must be used|
+thing|unused boxed boxed `*` trait object that must be used|
+thing|unused closure that must be used|
+token|unused comparison that must be used|the comparison produces a value
+definition|unused extern crate|unused
+thing|unused implementer of `*` that must be used|
+named|unused import: `*`|
+thing|unused imports: `*` and `*`|
+thing|unused logical operation that must be used|the logical operation produces a value
+thing|unused pinned `*` that must be used|
+thing|unused pinned boxed `*` that must be used|
+thing|unused return value of `*` that must be used|
+token|unused unary operation that must be used|the unary operation produces a value
+token|unused variable: `*`|help: if this is intentional, prefix it with an underscore: `_{0}`
+statement|usage of an `*` block|
+token|use of extern static is unsafe and requires unsafe block|use of extern static
+token|use of extern static is unsafe and requires unsafe function or block|use of extern static
+token|use of inline assembly is unsafe and requires unsafe function or block|use of inline assembly
+place|use of moved value: `*`|value used here after move
+token|use of mutable static is unsafe and requires unsafe block|use of mutable static
+token|use of mutable static is unsafe and requires unsafe function or block|use of mutable static
+token|use of partially moved value|value used here after partial move
+place|use of partially moved value: `*`|value used here after partial move
+token|use of undeclared label `*`|undeclared label `{0}`
+token|use of undeclared lifetime name `*`|undeclared lifetime
+token|use of unreachable label `*`|unreachable label `{0}`
+token|use of unsafe field is unsafe and requires unsafe block|use of unsafe field
+import|use of unstable library feature `*`|
+type|used binding `*` is possibly-uninitialized|`{0}` used here but it is possibly-uninitialized
+place|used binding `*` isn't initialized|`{0}` used here but it isn't initialized
+token|used binding `*` isn't initialized on any path leading to this point|`{0}` used here but it isn't initialized on any path leading to this point
+thing|using function pointers as const generic parameters is forbidden|
+thing|using raw pointers as const generic parameters is forbidden|
+thing|valid forms for the attribute are `*` and `*`|
+thing|value assigned to `*` is never read|
+name|value passed to `*` is never read|
+token|variable `*` is bound inconsistently across alternatives separated by `*`|bound in different ways
+type|variable `*` is not bound in all patterns|pattern doesn't bind `{0}`
+attribute|variable `*` is still repeating at this depth|
+token|variant `*` does not have a field named `*`|variant `{0}` does not have this field
+token|variant `*` has no field named `*`|field does not exist
+token|visibility `*` is not followed by an item|the visibility
+token|visibility qualifiers are not permitted here|help: remove the qualifier
+token|visibility qualifiers have no effect on `*` declarations|help: remove the qualifier
+token|warn(unsafe_code) incompatible with previous forbid|overruled by previous forbid
+token|warn(unused) incompatible with previous forbid|overruled by previous forbid
+token|where clauses are not allowed before const item bodies|unexpected where clause
+token|where clauses are not allowed before tuple struct bodies|unexpected where clause
+token|where clauses on type aliases are not enforced|will not be checked at usage sites of the type alias
+place|{DoesNotExist}|
+place|{from_desugaring}{direct}{cause}{integral}{integer}{struct}{enum}{union}|{float}{_Self}{crate_local}{this}{item_context}{this}{this}
