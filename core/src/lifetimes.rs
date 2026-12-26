@@ -1272,8 +1272,9 @@ impl Fx<'_> {
         let r: Rc<Vec<Pat>> = Rc::new(
             g.item_types(it)
                 .map(|(item, t)| {
-                    let said = asks.iter().flat_map(|a| &a.items).find(|y| y.0 == g.atys[item as usize].name);
-                    said.map(|y| y.1.clone()).unwrap_or_else(|| {
+                    // Perhaps a trait above says it: `impl Lines<&D>` with `trait Lines<I>: Iterator<Item = I>`.
+                    let said = asks.iter().find_map(|a| self.item_above(a, g.atys[item as usize].name, 0));
+                    said.unwrap_or_else(|| {
                         let mut p = Pat::default();
                         self.unknown(t, &mut p.l, &mut p.tys);
                         p

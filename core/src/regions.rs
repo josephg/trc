@@ -763,13 +763,17 @@ impl Maker<'_, '_> {
         own || o.n == 0 && o.parts.iter().all(|t| self.only_hidden(*t))
     }
     /// The result `a` of a fn whose signature is `sig` has the lifetimes of what its `impl Trait` captures.
-    fn captured_by(&mut self, s: &mut Lives, sig: &Sig, ret: Ty, own: &[u32], a: &mut Full, tk: u32) {
+    fn captured_by(&mut self, s: &mut Lives, sig: &Sig, (ret, args): (Ty, &[Ty]), own: &[u32], a: &mut Full, tk: u32) {
         let mut l = vec![];
         self.opaques_in(a.ty, &mut 0, &mut l);
         // That of another fn in the types that it is given has what stands there.
-        let mut named = vec![];
+        let (mut named, mut given) = (vec![], vec![]);
         self.opaques_in(ret, &mut 0, &mut named);
-        l.retain(|x| named.iter().any(|y| y.2 == x.2));
+        for t in args {
+            self.opaques_in(*t, &mut 0, &mut given);
+        }
+        // Not only those that the result names stay: for a fn of a trait it is the one of the impl.
+        l.retain(|x| named.iter().any(|y| y.2 == x.2) || !given.iter().any(|y| y.2 == x.2));
         if l.is_empty() {
             return;
         }
@@ -843,13 +847,15 @@ impl Maker<'_, '_> {
             return None;
         }
         let mut at = 1;
-        let (_, t) = self.g.item_types(me).find(|x| {
+        let Some((_, t)) = self.g.item_types(me).find(|x| {
             let found = x.0 == it;
             if !found {
                 at += self.g.life_slots(x.1) as usize;
             }
             found
-        })?;
+        }) else {
+            return self.item_above_hidden(s, it, of, me, args);
+        };
         let mut p = Pat::default();
         self.fx.unknown(t, &mut p.l, &mut p.tys);
         for (i, x) in p.l.iter_mut().filter(|x| **x == UNKNOWN).enumerate() {
@@ -862,6 +868,27 @@ impl Maker<'_, '_> {
             s.lose([of.ty, t]);
         }
         Some(r)
+    }
+    /// The associated type `it` of the `impl Trait` `of` by what a trait above says, as in `impl Lines<&D>` with `trait
+    /// Lines<I>: Iterator<Item = I>`. That has no slots of its own in the type: a lifetime of the fn is what the whole
+    /// has captured, see `captured_by`.
+    fn item_above_hidden(&mut self, s: &mut Lives, it: u32, of: &Full, me: u32, args: Ty) -> Option<Vec<u32>> {
+        let g = self.g;
+        let x = &g.atys[me as usize];
+        let given = |b: &&Bound| b.tr & BIND == 0 && b.tr < OPQ && g.traits[b.tr as usize].np > 1;
+        g.bounds.slice(x.b0 as usize, x.nb as usize).iter().find(given)?;
+        let by = g.fn_that_hides(me)?;
+        let sig = self.fx.known_sig(by)?;
+        let asks = self.fx.asks_at(x.tok, by, &sig);
+        let name = g.atys[it as usize].name;
+        let mut p = asks.iter().find_map(|a| self.fx.item_above(a, name, 0))?;
+        for x in &mut p.l {
+            if matches!(slot(*x), Slot::Region(x) if x != STATIC && x < BOUND) {
+                *x = 1;
+            }
+        }
+        let (own, parts) = self.segments(of);
+        self.put_in(s, &p, own.get(..1)?, &parts, &g.hidden_args(me, args))
     }
     fn captures(&mut self, s: &Lives, sig: &Sig, known: &[Vec<bool>], l: &mut Vec<(u32, String)>) {
         let Some(h) = sig.hides.as_ref().filter(|h| !h.all) else {
@@ -1883,7 +1910,7 @@ impl Maker<'_, '_> {
         self.given = around;
         let mut r = r?;
         if sig.hides.is_some() || sig.out.is_some() {
-            self.captured_by(s, &sig, fun.ret, &own, &mut r, fun.sig);
+            self.captured_by(s, &sig, (fun.ret, &args), &own, &mut r, fun.sig);
         }
         Some(r)
     }
@@ -2640,7 +2667,7 @@ impl Maker<'_, '_> {
         let mut ret = self.asked(s, &sig.ret, fun.ret, &own, &parts, &args);
         self.given = around;
         if let (Some(a), true) = (&mut ret, sig.hides.is_some() || sig.out.is_some()) {
-            self.captured_by(s, &sig, fun.ret, &own, a, tk);
+            self.captured_by(s, &sig, (fun.ret, &args), &own, a, tk);
         }
         if let (Some(a), Some(b), false) = (ret, self.held(s, c.to), s.dead) {
             self.relate(s, &a, &b, CO, tk, Why::Boring);
