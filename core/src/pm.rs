@@ -198,7 +198,9 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
 }
 /// Does the crate with this id use foreign macros, or one that it depends on? Who depends on it may be led to those.
 /// The image may hold a hundred others that do, as crates are put together for a program: they do not count, as all is
-/// much slower with such macros.
+/// much slower with such macros. Whatever leads to a foreign macro, a `use` of a `use`, `#[macro_use]`, or a macro of a
+/// dependency that writes the call, begins in a crate that names the one of macros, and that has it in `procs`. Were
+/// one missed, `call` would refuse it.
 #[cold]
 pub fn reached_from(g: &G, id: u64) -> bool {
     let mut due = vec![id];
@@ -207,12 +209,10 @@ pub fn reached_from(g: &G, id: u64) -> bool {
         if !seen.insert(id) {
             continue;
         }
-        let Some(c) = g.crates.iter().find(|c| c.id == id) else {
-            continue;
-        };
-        if !c.procs.is_empty() {
+        // One that is not there may have some.
+        let Some(c) = g.crates.iter().find(|c| c.id == id).filter(|c| c.procs.is_empty()) else {
             return true;
-        }
+        };
         due.extend(c.externs.iter().map(|x| x.1));
     }
     false
