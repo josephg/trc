@@ -1,23 +1,37 @@
-//! The global allocator: for the short lists that are not in reserved memory (see `util`). Blocks have sizes of powers of two;
-//! each thread cuts them from pages of its own and keeps those that are freed for itself, so no thread ever waits for another.
-//! macOS' `malloc` needs a millisecond with eight new threads until it no longer does.
+//! The global allocator: for the short lists that are not in reserved memory (see `util`). Blocks have sizes of powers
+//! of two; each thread cuts them from pages of its own and keeps those that are freed for itself, so no thread ever
+//! waits for another. macOS' `malloc` needs a millisecond with eight new threads until it no longer does.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ptr::null_mut;
 
-/// Larger blocks are left to the system, and so are the few that must be aligned to more than 16 bytes: a freed block can become any
-/// other of its size, so all have the same alignment.
+/// Larger blocks are left to the system, and so are the few that must be aligned to more than 16 bytes: a freed block
+/// can become any other of its size, so all have the same alignment.
 const MAX: usize = 1 << LOG;
 const LOG: usize = 16;
-/// No list of ours is this large. An endless loop that fills one ends here ("memory allocation failed") instead of taking down the machine.
+/// No list of ours is this large. An endless loop that fills one ends here ("memory allocation failed") instead of
+/// taking down the machine.
 const TOO_MUCH: usize = 2 << 30;
 const CHUNK: usize = 1 << 20;
-struct Heap { at: Cell<usize>, end: Cell<usize>, free: [Cell<*mut u8>; LOG + 1] }
-thread_local! { static HEAP: Heap = const { Heap { at: Cell::new(0), end: Cell::new(0), free: [const { Cell::new(null_mut()) }; LOG + 1] } }; }
+struct Heap {
+    at: Cell<usize>,
+    end: Cell<usize>,
+    free: [Cell<*mut u8>; LOG + 1],
+}
+thread_local! {
+    static HEAP: Heap = const {
+        Heap { at: Cell::new(0), end: Cell::new(0), free: [const { Cell::new(null_mut()) }; LOG + 1] }
+    };
+}
 pub struct Global;
 
 #[inline]
-fn size(l: Layout) -> usize { if l.align() > 16 { return usize::MAX; } l.size().max(16).next_power_of_two() }
+fn size(l: Layout) -> usize {
+    if l.align() > 16 {
+        return usize::MAX;
+    }
+    l.size().max(16).next_power_of_two()
+}
 impl Heap {
     /// A block of `n` bytes, a power of two, and whether it is known to be zero.
     #[inline]
@@ -25,9 +39,15 @@ impl Heap {
         let f = &self.free[n.trailing_zeros() as usize];
         let p = f.get();
         // A free block starts with the address of the next.
-        if !p.is_null() { f.set(unsafe { *(p as *mut *mut u8) }); return (p, false); }
+        if !p.is_null() {
+            f.set(unsafe { *(p as *mut *mut u8) });
+            return (p, false);
+        }
         let mut p = self.at.get();
-        if p + n > self.end.get() { p = crate::util::reserve_kept(CHUNK) as usize; self.end.set(p + CHUNK); }
+        if p + n > self.end.get() {
+            p = crate::util::reserve_kept(CHUNK) as usize;
+            self.end.set(p + CHUNK);
+        }
         self.at.set(p + n);
         (p as *mut u8, true)
     }
@@ -36,29 +56,60 @@ unsafe impl GlobalAlloc for Global {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let n = size(l);
-        if n > MAX { return if l.size() > TOO_MUCH { null_mut() } else { System.alloc(l) }; }
+        if n > MAX {
+            return if l.size() > TOO_MUCH {
+                null_mut()
+            } else {
+                System.alloc(l)
+            };
+        }
         HEAP.with(|h| h.get(n).0)
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         let n = size(l);
-        if n > MAX { return if l.size() > TOO_MUCH { null_mut() } else { System.alloc_zeroed(l) }; }
+        if n > MAX {
+            return if l.size() > TOO_MUCH {
+                null_mut()
+            } else {
+                System.alloc_zeroed(l)
+            };
+        }
         let (p, zero) = HEAP.with(|h| h.get(n));
-        if !zero { p.write_bytes(0, l.size()); }
+        if !zero {
+            p.write_bytes(0, l.size());
+        }
         p
     }
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let n = size(l);
-        if n > MAX { return System.dealloc(p, l); }
-        HEAP.with(|h| { let f = &h.free[n.trailing_zeros() as usize]; *(p as *mut *mut u8) = f.get(); f.set(p); });
+        if n > MAX {
+            return System.dealloc(p, l);
+        }
+        HEAP.with(|h| {
+            let f = &h.free[n.trailing_zeros() as usize];
+            *(p as *mut *mut u8) = f.get();
+            f.set(p);
+        });
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
         let to = Layout::from_size_align_unchecked(new, l.align());
         let (a, b) = (size(l), size(to));
-        if a == b && a <= MAX { return p; }
-        if a > MAX && b > MAX { return if new > TOO_MUCH { null_mut() } else { System.realloc(p, l, new) }; }
+        if a == b && a <= MAX {
+            return p;
+        }
+        if a > MAX && b > MAX {
+            return if new > TOO_MUCH {
+                null_mut()
+            } else {
+                System.realloc(p, l, new)
+            };
+        }
         let q = self.alloc(to);
-        if !q.is_null() { std::ptr::copy_nonoverlapping(p, q, l.size().min(new)); self.dealloc(p, l); }
+        if !q.is_null() {
+            std::ptr::copy_nonoverlapping(p, q, l.size().min(new));
+            self.dealloc(p, l);
+        }
         q
     }
 }

@@ -1,8 +1,9 @@
-//! What is said when the compiler touches memory that is not there. A table that is read with a wrong number does that only now and then, as it depends on
-//! what lies behind the table; so one message has to be enough to find the place: the offset into the code, for `addr2line` with the same build, and the command.
-//! With `DERUST_STRICT`, as in all tests, `addr2line` or `atos` is asked at once, because the build is often gone afterwards.
-//!
-//! In the handler only calls that are allowed there: no memory is taken, and no lock but that of the loader, by `dladdr`; `alarm` is for that one.
+//! What is said when the compiler touches memory that is not there. A table that is read with a wrong number does that
+//! only now and then, as it depends on what lies behind the table; so one message has to be enough to find the place:
+//! the offset into the code, for `addr2line` with the same build, and the command. With `DERUST_STRICT`, as in all
+//! tests, `addr2line` or `atos` is asked at once, because the build is often gone afterwards.
+//!  In the handler only calls that are allowed there: no memory is taken, and no lock but that of the loader, by
+//! `dladdr`; `alarm` is for that one.
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::Relaxed};
 
@@ -16,12 +17,7 @@ mod system {
         pub flags: i32,
         pub restorer: usize,
     }
-    pub const NONE: Action = Action {
-        handler: 0,
-        mask: [0; 16],
-        flags: 0,
-        restorer: 0,
-    };
+    pub const NONE: Action = Action { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
     /// `SA_SIGINFO | SA_ONSTACK`: the stack may be what is full.
     pub const FLAGS: i32 = 4 | 0x0800_0000;
     pub const SIGNALS: [i32; 1] = [11];
@@ -45,11 +41,7 @@ mod system {
         pub mask: u32,
         pub flags: i32,
     }
-    pub const NONE: Action = Action {
-        handler: 0,
-        mask: 0,
-        flags: 0,
-    };
+    pub const NONE: Action = Action { handler: 0, mask: 0, flags: 0 };
     pub const FLAGS: i32 = 0x40 | 1;
     /// It may also be SIGBUS there.
     pub const SIGNALS: [i32; 2] = [11, 10];
@@ -93,12 +85,7 @@ struct Object {
 }
 /// Where the program or library begins that has `address`.
 fn start_of(address: usize) -> usize {
-    let mut found = Object {
-        file: std::ptr::null(),
-        start: 0,
-        symbol: std::ptr::null(),
-        symbol_at: 0,
-    };
+    let mut found = Object { file: std::ptr::null(), start: 0, symbol: std::ptr::null(), symbol_at: 0 };
     unsafe { dladdr(address as *const c_void, &mut found) };
     found.start
 }
@@ -117,11 +104,7 @@ static LIBRARY: AtomicUsize = AtomicUsize::new(0);
 pub fn explain(args: &'static [String]) {
     ARGS.store(args.as_ptr().cast_mut(), Relaxed);
     COUNT.store(args.len(), Relaxed);
-    let new = Action {
-        handler: handler as *const () as usize,
-        flags: FLAGS,
-        ..NONE
-    };
+    let new = Action { handler: handler as *const () as usize, flags: FLAGS, ..NONE };
     for s in SIGNALS {
         let mut old = NONE;
         unsafe {
@@ -135,7 +118,8 @@ pub fn explain(args: &'static [String]) {
         touch();
     }
 }
-/// The place in the code is to be looked up, and the crash noted in the file `notes`, if that is a path. `touch` asks for a crash.
+/// The place in the code is to be looked up, and the crash noted in the file `notes`, if that is a path. `touch` asks
+/// for a crash.
 pub fn look_up(notes: &str) {
     let text = |s: &str| CString::new(s).map_or(std::ptr::null_mut(), |s| s.into_raw() as *mut i8);
     if let Some(p) = std::env::current_exe().ok().as_ref().and_then(|p| p.to_str()) {

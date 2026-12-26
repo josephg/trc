@@ -2,7 +2,8 @@
 //!
 //! 1. Is the conflict before the last use of anything that the loan may have got into? (`ends`)
 //! 2. Is any of that alive at the conflict? (`at_conflict`)
-//! 3. Is some of it alive all the way from the loan to the conflict, and does nothing kill the loan? (`Follow::go`) This is the verdict of NLL.
+//! 3. Is some of it alive all the way from the loan to the conflict, and does nothing kill the loan? (`Follow::go`)
+//!    This is the verdict of NLL.
 //! 4. Was the loan really there, by the rules of Polonius? (`Flow`, and the way again)
 //!
 //! In valid programs of today question 1 clears nearly everything and 4 is hardly ever asked.
@@ -132,7 +133,14 @@ impl Solver {
             for i in first..past {
                 let (from, to) = self.last_doubt[i];
                 let flow = &mut self.flow;
-                self.follow.go(log, self.last[i], &self.kept[from as usize..to as usize], false, &mut self.guilty, |b, p| flow.alive_until(log, (i - first) as u32, b, p));
+                self.follow.go(
+                    log,
+                    self.last[i],
+                    &self.kept[from as usize..to as usize],
+                    false,
+                    &mut self.guilty,
+                    |b, p| flow.alive_until(log, (i - first) as u32, b, p),
+                );
             }
         }
     }
@@ -141,7 +149,8 @@ impl Solver {
         let loan = &log.loans[number as usize];
         let from = around.map_or(loan.place + 1, |l| l.0);
         self.doubt.clear();
-        self.doubt.extend(list(&log.conflicts, loan.conflict).filter(|c| from <= *c && *c <= end));
+        self.doubt
+            .extend(list(&log.conflicts, loan.conflict).filter(|c| from <= *c && *c <= end));
         if self.doubt.is_empty() {
             return;
         }
@@ -158,7 +167,13 @@ impl Solver {
             let live = &mut self.live;
             let suspects = &mut self.suspects;
             let one = rules == Rules::Polonius;
-            self.follow.go(log, number, &self.doubt, one, &mut self.guilty, |b, p| if everywhere { log.places(b).1 + 1 } else { covered(log, live, suspects, b, p) });
+            self.follow.go(log, number, &self.doubt, one, &mut self.guilty, |b, p| {
+                if everywhere {
+                    log.places(b).1 + 1
+                } else {
+                    covered(log, live, suspects, b, p)
+                }
+            });
             if rules == Rules::Nll {
                 return;
             }
@@ -196,8 +211,8 @@ impl Solver {
         false
     }
 
-    /// Fills `suspects` with the variables that a loan in region `r` may get into, without those that lead to nothing at or after `from`.
-    /// True if it may get into a region that is alive everywhere.
+    /// Fills `suspects` with the variables that a loan in region `r` may get into, without those that lead to nothing
+    /// at or after `from`. True if it may get into a region that is alive everywhere.
     fn reached(&mut self, log: &Log, r: u32, from: u32) -> bool {
         self.suspects.clear();
         self.stamp += 1;
@@ -213,7 +228,8 @@ impl Solver {
             if region.flags & UNIVERSAL as u32 != 0 {
                 return true;
             }
-            self.suspects.extend(region.vars.iter().filter(|v| **v != NONE).chain(log.more_of(region)));
+            self.suspects
+                .extend(region.vars.iter().filter(|v| **v != NONE).chain(log.more_of(region)));
             let mut at = region.rel;
             while at != NONE {
                 let x = &log.rels[at as usize];
@@ -230,14 +246,15 @@ impl Solver {
     }
 }
 
-/// If nothing that the loan may get into is used here or later, no conflict comes in time: the first conflict after the loan, or where a loop
-/// around it goes back.
+/// If nothing that the loan may get into is used here or later, no conflict comes in time: the first conflict after the
+/// loan, or where a loop around it goes back.
 #[inline]
 fn limit(log: &Log, loan: &Loan) -> u32 {
     if log.loops.is_empty() {
         return loan.first;
     }
-    log.innermost_loop(loan.place).map_or(loan.first, |l| loan.first.min(log.loops[l].1))
+    log.innermost_loop(loan.place)
+        .map_or(loan.first, |l| loan.first.min(log.loops[l].1))
 }
 
 /// The places in a linked list, last first.
@@ -250,8 +267,8 @@ pub fn list(links: &[Link], first: u32) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
-/// The first place in block `b` from `p` on at which none of the variables is alive. The one that lasts longest is put first: it is likely
-/// to be alive in the next block as well, and then the others need not be asked.
+/// The first place in block `b` from `p` on at which none of the variables is alive. The one that lasts longest is put
+/// first: it is likely to be alive in the next block as well, and then the others need not be asked.
 fn covered(log: &Log, live: &mut Live, vars: &mut [u32], b: u32, mut p: u32) -> u32 {
     let last = log.places(b).1;
     loop {

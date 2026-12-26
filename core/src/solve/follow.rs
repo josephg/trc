@@ -4,7 +4,7 @@ use super::{list, log::*};
 #[derive(Default)]
 pub struct Follow {
     walk: Vec<(u32, u32)>, // block, from
-    seen: Vec<u32>, // of each block: the last walk that was there
+    seen: Vec<u32>,        // of each block: the last walk that was there
     stamp: u32,
     kills: Vec<u32>,
 }
@@ -22,7 +22,15 @@ impl Follow {
 
     /// From the loan as long as it is alive and not killed: adds the conflicts in `doubt` that it meets to `guilty`.
     /// `dead(block, from)`: the first place from there on where it is not alive. `one`: one conflict is enough.
-    pub fn go(&mut self, log: &Log, number: u32, doubt: &[u32], one: bool, guilty: &mut Vec<(u32, u32)>, mut dead: impl FnMut(u32, u32) -> u32) {
+    pub fn go(
+        &mut self,
+        log: &Log,
+        number: u32,
+        doubt: &[u32],
+        one: bool,
+        guilty: &mut Vec<(u32, u32)>,
+        mut dead: impl FnMut(u32, u32) -> u32,
+    ) {
         let loan = &log.loans[number as usize];
         let start = loan.place;
         let old = guilty.len();
@@ -42,7 +50,11 @@ impl Follow {
             let first = from + begin as u32;
             begin = false;
             // It need not be alive after it is killed.
-            let killed = self.kills.get(self.kills.partition_point(|k| *k < from)).copied().filter(|k| *k < past);
+            let killed = self
+                .kills
+                .get(self.kills.partition_point(|k| *k < from))
+                .copied()
+                .filter(|k| *k < past);
             let mut end = first;
             while end < past && killed.is_none_or(|k| end <= k) {
                 let next = if end == start { end + 1 } else { dead(b, end).min(past) };
@@ -60,7 +72,8 @@ impl Follow {
             }
             if killed.is_none() && end >= past {
                 // What comes next in the body is looked at first: conflicts are mostly near.
-                self.walk.extend(log.succ_of(b).iter().rev().map(|y| (*y, log.blocks[*y as usize].at)));
+                self.walk
+                    .extend(log.succ_of(b).iter().rev().map(|y| (*y, log.blocks[*y as usize].at)));
             }
         }
         // The first block may have been seen twice.
