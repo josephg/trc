@@ -43,7 +43,7 @@ syms! { NPRE:
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
   STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   INCLUDE "include" INCLUDE_STR "include_str" INCLUDE_BYTES "include_bytes" ENV "env" OPTION_ENV "option_env" CONCAT_BYTES "concat_bytes"
-  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" GEN "gen" COROUTINE "coroutine" }
+  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" GEN "gen" COROUTINE "coroutine" ITEM "Item" }
 /// `union`, which only the name after it makes the begin of an item.
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
 /// `gen`, a keyword of 2024 that nothing else needs: see `G::gen_at`.
@@ -86,7 +86,7 @@ pub struct Syms {
     /// `G::patsym`, and the names with `DROPS` that occur here.
     marks: *const u8, pub drops: std::sync::Mutex<Vec<u32>>,
     /// Was there a `MACID`?
-    pub macs: std::sync::atomic::AtomicBool, /* the names that are written `r#name` somewhere, here or below: a bit for each, `raw_bit`, which others may share */ pub raws: std::sync::atomic::AtomicU64, /* a `macro_rules` within brackets */ pub rules: std::sync::atomic::AtomicBool,
+    pub macs: std::sync::atomic::AtomicBool, /* the names that are written `r#name` somewhere, here or below: a bit for each, `raw_bit`, which others may share */ pub raws: std::sync::atomic::AtomicU64, /* a `macro_rules` within brackets */ pub rules: std::sync::atomic::AtomicBool, /* an `include!` within brackets */ pub includes: std::sync::atomic::AtomicBool,
     /// Where those are: addresses of the tokens. Some may be there twice, or not be there any more, as a chunk may be lexed again.
     pub spots: std::sync::Mutex<Vec<usize>>,
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is used, and all text up to its end.
@@ -146,7 +146,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), keys: VArr::new(src_len + PRE.len() + 2 + FRESH), first: 0, old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), spots: Default::default(), room: std::ptr::null(), text: 0, end: 0, strict: true, e24: false, e15: false, blocks: std::ptr::null_mut(), places: (std::ptr::null(), std::ptr::null_mut()) };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), keys: VArr::new(src_len + PRE.len() + 2 + FRESH), first: 0, old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), raws: 0.into(), rules: false.into(), includes: false.into(), spots: Default::default(), room: std::ptr::null(), text: 0, end: 0, strict: true, e24: false, e15: false, blocks: std::ptr::null_mut(), places: (std::ptr::null(), std::ptr::null_mut()) };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -279,7 +279,7 @@ pub struct LexErr(pub usize, pub &'static str);
 
 /// `}` and `{` tokens (local indices) whose partner is in another chunk.
 #[derive(Default)]
-pub struct Loose { pub close: Vec<u32>, pub open: Vec<u32>, /* `Syms::strict`, if the text is of another crate */ pub strict: Option<bool> }
+pub struct Loose { /** Every doc comment is an attribute, whatever follows: the text that a proc macro parses. */ pub docs: bool, pub close: Vec<u32>, pub open: Vec<u32>, /* `Syms::strict`, if the text is of another crate */ pub strict: Option<bool> }
 
 /// Character-class bitmaps for one 64-byte block.
 #[derive(Clone, Copy)]
@@ -472,10 +472,11 @@ fn lex1<const POS: bool, const AT: bool>(src: &[u8], begin: usize, end: usize, o
     macro_rules! stale { () => { if about.0 < n && unsafe { *out.add(about.0) } == k::SEMI { return Err(LexErr(about.1, NOTHING)); } }; }
     macro_rules! doc { ($s:expr, $e:expr) => {{
         let (l, e) = (open.len(), $e);
-        let inside = l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
+        let docs = loose.as_ref().is_some_and(|l| l.docs);
+        let inside = docs || l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
         // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
         let usual = at!($s + 2) != b'!' && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC) && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0)) && !(POS && src[$s..e].contains(&b'\r'));
-        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { stale!(); about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
+        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if docs { usize::MAX / 2 } else if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { stale!(); about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
     let mut base = begin;
     let mut b;
     // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where in it the next can start. Blocks within
@@ -652,6 +653,7 @@ fn bang(out: *mut u32, n: usize, syms: &Syms, inside: bool) {
     if *t & 63 != k::IDENT { return; }
     *t += k::MACID - k::IDENT;
     if inside && *t >> 6 == s::MACRO_RULES { syms.rules.store(true, Relaxed); syms.spots.lock().unwrap().push(t as *mut u32 as usize); }
+    if inside && *t >> 6 == s::INCLUDE { syms.includes.store(true, Relaxed); }
     if !syms.macs.load(Relaxed) { syms.macs.store(true, Relaxed); }
 }
 /// The token for a character that only macros use.

@@ -64,7 +64,7 @@ impl Fx<'_> {
         self.binds = binds;
         // Only behind a pointer; the fn itself knows better what it is.
         if relaxed && self.g.tok(start - 1) == k::ARROW && !g.asks_size(me, &l) { fail(start, "the size for values of type `impl ?Sized` cannot be known"); }
-        if l.is_empty() && (ret || self.rlx >> n & 1 == 0) && !self.sized_only(start) { fail(start, "at least one trait must be specified"); }
+        if l.is_empty() && (ret || n > 63 || self.rlx >> n & 1 == 0) && !self.sized_only(start) { fail(start, "at least one trait must be specified"); }
         if ret {
             let x = g.atys.at(it as usize); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
             if at & ALI == 0 { if let Some(t) = g.fns[self.chain.0 as usize].of_trait() { g.atys.at(self.rets(t, start) as usize).hid = it + 1; } }

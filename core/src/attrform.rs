@@ -255,6 +255,8 @@ pub fn item(g: &G, end: u32) -> u32 {
 pub fn is_const(g: &G, end: u32) -> bool { let mut q = item(g, end); while g.tok(q) & 63 == k::KW && g.tok(q) != kw(s::FN) { if g.tok(q) == kw(s::CONST) { return true; } q += 1; } g.tok(q) & 63 == k::IDENT }
 /// The `{` around the attribute at `p`, or 0.
 pub fn around(g: &G, p: u32) -> u32 { let (mut q, mut d) = (p, 0); while q > 1 { q -= 1; match g.tok(q) & 63 { k::RC => d += 1, k::LC => { if d == 0 { return q; } d -= 1; } k::EOF => return 0, _ => {} } } 0 }
+/// The end of the file with the token `p`.
+fn file_end(g: &G, mut p: u32) -> u32 { while g.tok(p) & 63 != k::EOF { p += if matches!(g.tok(p) & 63, k::LC | k::LP | k::LB | k::GAP) { g.tok(p) >> 6 } else { 1 }; } p }
 /// Is it in a trait or an impl that is `const`?
 fn of_const(g: &G, p: u32) -> bool { let mut q = around(g, p); if q == 0 { return false; } while !matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF) { q -= 1; if g.tok(q) == kw(s::CONST) && (g.tok(q + 1) == kw(s::IMPL) || g.tok(q + 1) == kw(s::TRAIT) || g.tok(q + 1) & 63 == k::KW) { return true; } } false }
 /// Is it before a fn of a trait that has no body?
@@ -451,7 +453,7 @@ pub fn forbids(g: &G) {
         if word(g, p) != "forbid" || !g.own(p) { continue; }
         let inner = g.tok(p - 1) & 63 == k::LB && g.tok(p - 2) == k::BANG;
         // Where it holds: all, up to the end of the braces around it, or of what follows it.
-        let to = if inner && on_top(g, p) { u32::MAX } else if inner { let a = around(g, p); if a == 0 { u32::MAX } else { a + (g.tok(a) >> 6) } } else {
+        let to = if inner && on_top(g, p) { u32::MAX } else if inner { let a = around(g, p); if a == 0 { file_end(g, p) } else { a + (g.tok(a) >> 6) } } else {
             let mut q = item(g, end);
             loop { let t = g.tok(q); match t & 63 { k::LC => break q + (t >> 6), k::SEMI | k::COMMA | k::EOF | k::RC => break q, k::LP | k::LB => q += t >> 6, _ => {} } q += 1; }
         };

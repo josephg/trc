@@ -29,9 +29,8 @@ pub struct Opts {
     pub unwind: bool,
     /// `-C panic=abort` was asked for: a panic ends the program with a signal, not with 101.
     pub aborts: bool,
-    /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
     /// A crate of others, that nobody here edits: one of the library, or cargo wants no lints of it.
-    pub outer: bool, pub remap: Vec<(String, String)>, /** See `tables`. */ pub symbols: bool, pub lines: bool,
+    pub outer: bool, /** `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics. */ pub remap: Vec<(String, String)>, /** See `tables`. */ pub symbols: bool, pub lines: bool,
     /// Files to write; none if empty.
     pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String, /** `--emit llvm-ir`: see `outputs`. */ pub ll: String,
     /// See `opt.rs`.
@@ -298,6 +297,11 @@ pub fn parse(args: &[String]) -> Opts {
     // On wasm, a `cdylib` is a program without `main`.
     let cdylib = !test && target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
     let procmac = types.contains(&"proc-macro") && !alone;
+    // cargo asks for both at once, and goes on without a file that is not there: what depends on such a crate only needs the library.
+    if types.contains(&"cdylib") && target.arch != target::Arch::Wasm32 && types.iter().any(|t| matches!(*t, "lib" | "rlib")) {
+        types.retain(|t| *t != "cdylib");
+        if last("--cap-lints") != Some("allow") { tell("warning", "crate type `cdylib` is not supported: only the library for Rust is made", ""); }
+    }
     let mut lib = None;
     for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "cdylib" | "dylib" | "staticlib" | "proc-macro" if test => false, "proc-macro" if procmac => false, "lib" | "rlib" => true, "sdylib" => bad("`sdylib` crate type is unstable".into()), _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
     let lib = !test && lib.unwrap_or(false);

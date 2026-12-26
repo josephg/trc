@@ -6,7 +6,7 @@
 //! know nothing. An image holds one crate and names the image it stands on, by path and the sum of its content, and so on down to our core; of these it
 //! has only what its crate changed there. So a compilation stands on a row of images: if its dependencies are in several rows, `stand` makes one that has
 //! them all, from the text that is in the others.
-use crate::{glob::*, lex::Syms, load::{File, Libs, PAD, X0}, mac::{self, MDef}, par, target::{self, Target}, util::*};
+use crate::{glob::*, ir::{op, Inst, Kept}, lex::{s, Syms}, load::{File, Libs, PAD, X0}, mac::{self, MDef}, par, target::{self, Target}, util::*};
 use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering::*}, sync::{Arc, Mutex}};
 
 /// Which compiler this is.
@@ -26,7 +26,7 @@ const LONG: usize = 1 << 24;
 pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub impls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub insts: u32, pub clos: u32, pub kinsts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, /* one behind the other, each with a 0 after it */ pub cfgs: &'static str, /* `Opts::outer` */ pub outer: bool, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)>, /* see `mac::FEATS`; known when its image is made */ pub feats: u64, /* the names of all its features */ pub named: &'static str, /* `#![recursion_limit]`, also then */ pub limit: u32, /* `t::params` */ pub params: u32 }
+pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, /* one behind the other, each with a 0 after it */ pub cfgs: &'static str, /* `Opts::outer` */ pub outer: bool, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)>, /* see `pm::vars` */ pub vars: String, /* see `mac::FEATS`; known when its image is made */ pub feats: u64, /* the names of all its features */ pub named: &'static str, /* `#![recursion_limit]`, also then */ pub limit: u32, /* `t::params` */ pub params: u32 }
 impl Crate {
     pub fn cfgs(&self) -> std::str::SplitTerminator<'static, char> { self.cfgs.split_terminator('\0') }
     pub fn has(&self, cfg: &str) -> bool { self.cfgs().any(|x| x == cfg) }
@@ -90,7 +90,7 @@ impl Info {
             for x in [c.root, c.dollar, c.tok, c.xtok] { o.n(x as u64); }
             o.l(&c.libs, |o, x| { o.s(&x.0); o.n(x.1); });
             o.l(&c.procs, |o, x| { o.s(&x.0); o.s(&x.1); });
-            o.n(c.feats); o.n(c.limit as u64); o.n(c.params as u64); o.s(c.named);
+            o.s(&c.vars); o.n(c.feats); o.n(c.limit as u64); o.n(c.params as u64); o.s(c.named);
         });
         o.raw(self.files.paths); o.raw(self.files.files); o.raw(self.files.cuts);
         o.l(&self.lang, |o, x| o.n(*x as u64));
@@ -100,7 +100,7 @@ impl Info {
     fn unpack(b: &'static [u8]) -> Option<Info> {
         let mut i = In(b);
         let below = i.l(|i| Some((i.s()?, i.n()?)))?.pop();
-        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.str()?, outer: i.n()? != 0, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))?, feats: i.n()?, limit: i.n()? as u32, params: i.n()? as u32, named: i.str()? }))?.pop()?;
+        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.str()?, outer: i.n()? != 0, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))?, vars: i.s()?, feats: i.n()?, limit: i.n()? as u32, params: i.n()? as u32, named: i.str()? }))?.pop()?;
         if krate.params > 64 { t::one_more(krate.params - 1); }
         let files = crate::load::Lib { paths: i.raw()?, files: i.raw()?, cuts: i.raw()? };
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
@@ -186,6 +186,9 @@ fn close(g: &G) {
     let old = |o: u32| o != 0 && o < b.objs;
     if !g.old.making { for i in 0..b.kinsts as usize { let k = g.kinsts.at(i); if k.obj >= b.objs { k.obj = 0; } } }
     for i in 0..g.consts.len() { let c = g.consts.at(i); if c.np == 0 && (g.old.making || i < b.consts as usize && old(c.obj)) { continue; } if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
+    // `const { .. }` and promoted operands come back only when the body around them is read again.
+    let forgotten = |i: &Inst| i.op == op::ACADDR && (b.consts as usize..g.consts.len()).contains(&(i.a as usize)) && matches!(g.consts[i.a as usize].name, s::UNDERSCORE | s::REF);
+    g.cbodies.lock().unwrap().retain(|_, k| !unsafe { &*(*k as *const Kept) }.insts.iter().any(forgotten));
     let gp = |t: Ty| if t == NONE || t & BASE >= LOCAL { 0 } else { g.gp.raw_get(t & BASE) & 128 };
     for t in b.tys as usize..g.tys.len() {
         let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |x, t| x | gp(*t));

@@ -32,6 +32,9 @@ impl Fine {
     }
 }
 
+/// In a round that is not strict: does it still wait for what another import will define? That goes before all that globs bring, so the first round of
+/// that kind takes only names that no import has. Often it is enough: `pub use lib as path; pub use fill::*;` with a glob in `fill` that needs `path`.
+static CAREFUL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A definition, and where it is visible under the name that was looked up.
 type Seen = (Def, u32);
 /// What `sym` is in module `m` for module `from`: 0 if it is private there. `strict`: `WAIT` if that may change; otherwise whatever is found now.
@@ -40,7 +43,7 @@ fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
     let e = g.names.get(m, sym);
     let r = if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) };
     let x = &g.modules[m as usize];
-    let r = if r.0 != 0 && dk(r.0) != d::IMPORT { r } else if strict && r.0 != 0 { return (WAIT, 0) }
+    let r = if r.0 != 0 && dk(r.0) != d::IMPORT { r } else if r.0 != 0 && (strict || CAREFUL.load(std::sync::atomic::Ordering::Relaxed)) { return (WAIT, 0) }
         else if x.globs != 0 { if strict { g.lookup_globs::<true, true>(m, sym, ns, from) } else { g.lookup_globs::<false, true>(m, sym, ns, from) } } else if strict && x.open != 0 { (WAIT, 0) } else { (0, 0) };
     if g.sees(r.1, from) { r } else { (0, 0) }
 }
@@ -223,8 +226,10 @@ impl Imports {
                 m.open -= 1; any = true;
                 false
             });
-            if !any && !strict { break; }
+            let careful = CAREFUL.load(std::sync::atomic::Ordering::Relaxed);
+            if !any && !strict && !careful { break; }
             self.loose |= any && !strict;
+            CAREFUL.store(strict && !any, std::sync::atomic::Ordering::Relaxed);
             strict = any;
         }
     }
@@ -379,6 +384,9 @@ fn without(g: &G, im: &Import, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
     let mut up = im.up;
     while up != 0 { l.push(up); up = g.steps[up as usize - 1].up; }
     let st = g.steps[l[l.len() - 1] as usize - 1];
+    // An item of the module goes before all that globs bring, and the import cannot define its name again.
+    let item = g.names.get(im.module, st.sym).ty;
+    if item != 0 && item_tok(g, item, im.module) != 0 { return find(g, im, false, last); }
     if st.sym != im.name || g.near(st.tok, im.module, st.sym) != im.module || g.root15(im.module).unwrap_or(im.module) != im.module { return find(g, im, false, last); }
     let m = im.module;
     let r = g.lookup_globs::<false, true>(m, st.sym, 0, m);

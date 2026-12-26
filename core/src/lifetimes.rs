@@ -556,7 +556,7 @@ impl Fx<'_> {
                     if uses.is_none_or(|u| q > u) { h.may.push(i + 1); }
                     if deep == 0 && (g.tok(q - 1) == k::PLUS || q == start + 1) { h.outlives.push(i + 1); }
                 }
-                t if (t & 63 == k::IDENT || t & 63 == k::KW && g.tok(q + 1) == k::PATH) && q >= own && self.leaves_out(q) => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); if deep > 0 { h.items.push(i + 1); } },
+                t if (t & 63 == k::IDENT || matches!(t & 63, k::KW) && matches!(t >> 6, s::CRATE | s::SUPER | s::SELF) && g.tok(q + 1) == k::PATH) && q >= own && self.leaves_out(q) => if let Some((0, i)) = self.bound_by(s::UNDERSCORE) { h.may.push(i + 1); if deep > 0 { h.items.push(i + 1); } },
                 _ => {}
             }
         }

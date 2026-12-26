@@ -334,20 +334,22 @@ impl Fx<'_> {
             P::MinMax(ty, max) => (match (ty, max) { (t::I128, false) => i128::MIN, (t::I128 | t::U128, true) => i128::MAX, (_, false) => if is_signed(ty) { -1i128 << (g.layout(ty).size * 8 - 1) } else { 0 }, _ => u64::MAX as i128 >> (64 - g.layout(ty).size * 8 + is_signed(ty) as u32) }, ty),
             P::Def(_, v) if dk(v) == d::CONST && g.consts[di(v)].kind == 0 => {
                 let c = &g.consts[di(v)];
-                if c.np == 0 { if self.kclo && crate::ceval::active(g, di(v)) { return None; } crate::ceval::need(g, di(v)); if !c.scalar { return None; } (c.val as i128, c.ty) } else {
+                if c.np == 0 { if self.kclo && crate::ceval::active(g, di(v)) { return None; } crate::ceval::need(g, di(v)); if !c.scalar { return self.no_path(); } (c.val as i128, c.ty) } else {
                     let own = self.pty;
                     let (a, ty) = self.const_args(di(v), own, q);
-                    if !self.conc(a) { return None; }
+                    if !self.conc(a) { return self.no_path(); }
                     let x = &g.kinsts[crate::ceval::inst(g, di(v) as u32, a) as usize];
-                    if !x.scalar { return None; }
+                    if !x.scalar { return self.no_path(); }
                     (x.val as i128, self.sh(ty))
                 }
             }
-            _ => return None,
+            _ => return self.no_path(),
         };
         self.targs.clear(); self.tq.clear();
         is_int(ty).then_some((self.p, if is_signed(ty) { v } else { v as u64 as i128 }))
     }
+    /// What the path just read had in angle brackets is not for the next one.
+    fn no_path<T>(&mut self) -> Option<T> { self.targs.clear(); self.tq.clear(); None }
     fn val_mac(&mut self, q: u32) -> Option<(u32, i128)> { self.in_mac(q, |s, a, e| s.prom_val(a).filter(|r| r.0 == e)).map(|((_, v), after)| (after, v)) }
     /// May the integer `lhs..o`, of type `ty`, be divided by what follows the `/` at `o`? That must be a number that is known, and if it is -1 the first as well.
     fn prom_div(&mut self, lhs: u32, o: u32, ty: Ty) -> bool {
@@ -478,8 +480,10 @@ impl Fx<'_> {
             _ if crate::mac::path_start(t) => {
                 if matches!(t & 63, k::IDENT | k::KW) && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH { return None; }
                 self.p = q;
-                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(ty, _) | P::Par(_, ty) => { self.pt = self.sh(ty); return Some(self.p); } P::SizeOf(_) if g.tok(self.p) & 63 == k::LP && g.tok(self.p + 1) == k::RP => { self.pt = t::USIZE; return Some(self.p + 2); } P::Mac => return self.prom_mac(q), _ => return None };
+                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(ty, _) | P::Par(_, ty) => { self.pt = self.sh(ty); return Some(self.p); } P::SizeOf(_) if g.tok(self.p) & 63 == k::LP && g.tok(self.p + 1) == k::RP => { self.pt = t::USIZE; return Some(self.p + 2); } P::Mac => return self.prom_mac(q), _ => return self.no_path() };
                 let (q, u) = (self.p, g.tok(self.p));
+                // `S { .. }` is the struct, also if there is a fn or a const of that name.
+                let vd = if u & 63 == k::LC && !self.nostruct && matches!(dk(vd), d::FN | d::CONST) && matches!(dk(td), d::TYPE | d::ALIAS) { 0 } else { vd };
                 if dk(vd) == d::CONST {
                     let c = &g.consts[di(vd)];
                     let own = self.pty;
@@ -512,12 +516,12 @@ impl Fx<'_> {
                     }
                     d::VARIANT => g.variants[di(vd)].adt,
                     // A unit struct may have a `Fn` trait.
-                    d::CTOR if u & 63 == k::LP && g.adts[di(vd)].kind == 2 => return None,
+                    d::CTOR if u & 63 == k::LP && g.adts[di(vd)].kind == 2 => return self.no_path(),
                     d::CTOR => di(vd) as u32,
                     // What an opaque type stands for is not known to constants.
-                    d::FN if u & 63 != k::LP => return (g.fns[di(vd)].opaques == 0).then_some(q),
-                    _ if td != 0 && dk(td) == d::TYPE => match g.tys[di(td)] { Tk::Struct(a) | Tk::App(a, ..) => a, _ => return None },
-                    _ => return None,
+                    d::FN if u & 63 != k::LP => { let _: Option<()> = self.no_path(); return (g.fns[di(vd)].opaques == 0).then_some(q); }
+                    _ if td != 0 && dk(td) == d::TYPE => match g.tys[di(td)] { Tk::Struct(a) | Tk::App(a, ..) => a, _ => return self.no_path() },
+                    _ => return self.no_path(),
                 };
                 if g.adts[adt as usize].drop != 0 { self.targs.clear(); self.tq.clear(); return None; }
                 let end = q + (u >> 6);

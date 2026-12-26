@@ -485,6 +485,7 @@ impl Fx<'_> {
         self.binder(true);
         // `!` stands for `Self`, which has no name here.
         self.bound_list(t::NEVER, &mut l);
+        if let Some(b) = l.iter().find(|b| b.tr & BIND == 0 && !g.is_auto(b.tr)) { self.object_lives(b.tr); }
         let mark = self.binder_end();
         if l.iter().any(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].spec == 3) { self.expand_aliases(&mut l, start); }
         if std::mem::replace(&mut self.relaxes, relaxes) { fail(start, "`?Trait` is not permitted in trait object types"); }

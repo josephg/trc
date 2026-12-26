@@ -73,6 +73,8 @@ impl Around<'_> {
     }
     /// Is this surely where an expression is written, if not a type?
     fn wants_value(&self) -> bool { self.after(s::RETURN) || self.kind_before() == k::EQ && self.variable(self.before - 1) }
+    /// Is it behind an operator, and not one that repeats something, as in `$(#[$m])* $p`?
+    fn is_operand(&self) -> bool { matches!(self.kind_before(), k::PLUS | k::STAR) && matches!(self.g.tok(self.before - 1) & 63, k::IDENT | k::INT) }
     /// Is it a statement, or the first part of one that no type begins?
     fn is_statement(&self) -> bool {
         matches!(self.kind_before(), k::LC | k::SEMI)
@@ -91,9 +93,8 @@ pub fn why(g: &G, q: u32, kind: u32) -> Option<String> {
     match kind {
         fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK if x.wants_type() => wrong("type"),
         fr::PAT | fr::PATP if x.wants_type() => wrong("type"),
-        fr::PAT | fr::PATP if x.wants_value() || matches!(x.kind_before(), k::EQ | k::PLUS | k::STAR) => wrong("expression"),
-        // `s if s >= MAX as $t =>`
-        fr::TY if x.after(s::LET) || x.kind_behind() == k::FATARROW && !x.after(s::AS) => wrong("pattern"),
+        fr::PAT | fr::PATP if x.wants_value() || x.kind_before() == k::EQ || x.is_operand() => wrong("expression"),
+        fr::TY if x.after(s::LET) || x.kind_behind() == k::FATARROW && matches!(x.kind_before(), k::LC | k::RC | k::COMMA | k::OR) => wrong("pattern"),
         fr::TY if x.wants_value() || x.is_statement() => wrong("expression"),
         _ => None,
     }

@@ -1493,7 +1493,7 @@ impl G {
     }
     #[inline]
     /// The fn of trait `t` that has the `impl Trait` for which `x` stands; a type may also be called `r#impl`.
-    pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<u32> { (t.f0..t.f0 + t.nf).filter(|f| self.fns[*f as usize].sig < x.tok).max_by_key(|f| self.fns[*f as usize].sig) }
+    pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<u32> { (t.f0..t.f0 + t.nf).filter(|f| self.fns[*f as usize].sig <= x.tok).max_by_key(|f| self.fns[*f as usize].sig) }
     /// What associated type `it` of a trait is (+ 1) in an impl with the arguments `args` and `np` parameters that does not say it, or 0.
     pub fn default_type(&self, it: u32, args: Ty, np: u32) -> u32 {
         let x = &self.atys[it as usize];
@@ -1882,9 +1882,10 @@ impl G {
         // An opaque type is no associated one.
         if self.opaque(it) { return None; }
         let tr = self.atys[it as usize].tr;
-        if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT { return None; }
-        if let Some(t) = self.body_gives(it, a) { return Some(t); }
-        if let Some(t) = self.opaque_says(it, a).or_else(|| self.item_gives(it, a)) { return Some(t); }
+        if a & LOCAL != 0 { return None; }
+        let (a, own) = self.own_split(it, a);
+        if own == t::UNIT { if let Some(t) = self.body_gives(it, a) { return Some(t); } }
+        if own == t::UNIT { if let Some(t) = self.opaque_says(it, a).or_else(|| self.item_gives(it, a)) { return Some(t); } }
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
@@ -1892,7 +1893,7 @@ impl G {
             if mods(within) != 0 { break; }
             within = if !self.opaque(i) { let Some(t) = self.type_by_impl(i, x, env, depth + 1) else { break }; t } else if shown() { self.reveal(i, x) } else { break };
         }
-        if within != a { if let Some(t) = self.body_gives(it, within) { return Some(t); } }
+        if within != a && own == t::UNIT { if let Some(t) = self.body_gives(it, within) { return Some(t); } }
         let a = within;
         let mut r = Sel { tr, args: a, im: 0, iargs: 0 };
         for h in [self.head(self.trargs(tr, &a)[0]), ANY] {
@@ -1911,7 +1912,7 @@ impl G {
         if r.im == 0 { return None; }
         let k = self.iitem(mkdef(d::ATYPE, it), tr);
         let (v, iargs) = self.slot(&r, k);
-        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k)).then(|| self.subst(v - 1, self.tuple_of(iargs)))
+        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k)).then(|| self.subst(v - 1, &[self.tuple_of(iargs), if own == t::UNIT { &[] } else { self.tuple_of(own) }].concat()))
     }
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool { self.matr(p, t, b, 0) }
@@ -2129,6 +2130,8 @@ impl G {
                 let said = self.told_by_items(self.led_in(t, env, 0));
                 if said != t { return self.auto(tr, said, env, caps, seen); }
                 if let Some(t) = self.type_by_impl(it, whole, env, 1) { return self.auto(tr, t, env, caps, seen); }
+                // What a closure of the body being read returns may tell it: see `LEFT`.
+                if self.unread(whole) { LEFT.with_borrow_mut(|l| if !l.contains(&(tr, t)) { l.push((tr, t)); }); return 2; }
                 // Of one that names an opaque type, once it is known what that is.
                 let own: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
                 let real = if shown() { self.subst(t, &own) } else { t };
@@ -2909,14 +2912,29 @@ impl G {
             _ => None,
         }
     }
+    /// `v`, or the smallest area of a trait that an object in `t` is of.
+    #[cold]
+    fn dyn_area(&self, t: Ty, v: u32) -> u32 {
+        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM { return v; }
+        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().fold(v, |v, t| self.dyn_area(*t, v));
+        match self.tys[(t & BASE) as usize] {
+            Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
+            Tk::Dyn(..) => self.dyn_bounds(t & BASE).iter().filter(|b| b.tr & BIND == 0).fold(v, |v, b| { let t = &self.traits[b.tr as usize]; self.narrower(v, self.names.get(t.module, t.name).tvis) }),
+            _ => v,
+        }
+    }
     /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
     pub fn check_area(&self, tr: u32, args: Ty, ty: Ty, tk: u32) {
         let t = &self.traits[tr as usize];
-        if let Some(a) = self.not_pub(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none()) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); } }
+        if let Some(a) = self.not_pub(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none() && self.dyn_area(*t, 0) == 0) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); } }
         if self.hasj(ty) { if let Some(x) = self.private_proj(ty) { if self.names.get(t.module, t.name).tvis == 0 && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none() && self.private_proj(*t).is_none()) { fail(tk, format!("private trait `{}` in public interface", self.name(x.name))); } } }
         if self.gp(ty & BASE) & 128 == 0 { return; }
         let v = self.trargs(tr, &args).iter().fold(if tr < NBT { 0 } else { self.names.get(t.module, t.name).tvis }, |v, t| self.area(*t, v));
-        if let Some(a) = self.hidden(ty, v) { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); }
+        if let Some(a) = self.hidden(ty, v) {
+            let v = self.trargs(tr, &args).iter().fold(v, |v, t| self.dyn_area(*t, v));
+            if self.hidden(ty, v).is_some() { fail(tk, format!("private type `{}` in public interface", self.name(a.name))); }
+        }
     }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
     #[inline]
@@ -2931,6 +2949,14 @@ impl G {
     // Not within `ty_unsized`, which each type goes through: few names come from globs.
     #[inline(never)]
     pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool { let e = self.names.get(m, sym); (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) && !self.lets_clash(m) }
+    /// Does a supertrait of `tr` name an associated type? `S: Send2<B>, B: Body` with `trait Send2<B: Body>: Up<B::Data>`.
+    pub fn names_types(&self, tr: u32, depth: u32) -> bool {
+        let t = &self.traits[(tr & !BIND) as usize];
+        t.np > 1 && depth < 8 && self.bounds.slice(t.b0 as usize, t.na as usize).iter().any(|s| self.hasj(s.args) || self.names_types(s.tr, depth + 1))
+    }
+    /// Does a name that is visible within `v` come to `m` through a glob in `cur`? That takes only what `cur` sees itself.
+    #[inline]
+    fn through_glob(&self, v: u32, cur: u32, m: u32) -> bool { self.is_visible(v, m) && (cur == m || self.is_visible(v, cur)) }
     /// In a module of another crate that is but a lint.
     #[cold]
     fn lets_clash(&self, m: u32) -> bool { m < *self.root && self.syms.find("ambiguous_glob_imports").is_some_and(|n| self.allows(n)) }
@@ -2952,7 +2978,7 @@ impl G {
                 let is_mod = dk(gb.target) == d::MOD;
                 let t = di(gb.target) as u32;
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
-                if r != 0 && if is_mod { self.is_visible(v, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
+                if r != 0 && if is_mod { self.through_glob(v, cur, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
                 // A name of its own hides what comes from globs there, seen or not.
                 else if is_mod && r == 0 && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
             }
@@ -3033,7 +3059,7 @@ impl G {
                 let e = self.names.get(own, sym);
                 // Variants are also types.
                 let (r, v) = if ns == 0 && tm != NONE { (e.ty, e.tvis) } else { (e.val, e.vvis) };
-                if r != 0 && dk(r) != d::IMPORT && (tm == NONE && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m)) || tm != NONE && self.is_visible(v, m)) {
+                if r != 0 && dk(r) != d::IMPORT && (tm == NONE && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m)) || tm != NONE && self.through_glob(v, cur, m)) {
                     // The list is the wrong way round, and the first counts where a clash is but a lint.
                     if !VIS { found = r; continue; }
                     let v = self.narrower(gv, if tm == NONE { self.adt(di(gb.target) as u32).unwrap().vis } else { v });

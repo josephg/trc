@@ -36,6 +36,8 @@ line!() as i64 * 7
 pub fn d() -> i64 { 5 }
 //@ sub/inner/m2.rs
 pub fn q() -> i64 { 60 + include!("../e2.rs") }
+//@ sub/set.rs
+{ static SET: Option<[&str; 2]> = Some(["a", "b"]); fn len() -> usize { 3 } struct N(usize); if len() > 4 { let _ = N(1).0; } &SET }
 //@ gone
 sub/t.txt low/n.rs
 //@ env
@@ -53,6 +55,7 @@ fn main() {
     io::n(include!("sub/e.rs")); io::n(it() + again::it()); io::n(N as i64 + B[3] as i64); io::s(include_str!("sub/two.rs"));
     io::n(inner::m2::q() + again::inner::m2::q()); io::n(mm!());
     p(option_env!("DERUST_X")); p(option_env!("DERUST_NOWHERE")); p(Some(env!("DERUST_V", "not set"))); p(Some(l::ver!()));
+    io::n(include!(concat!("sub", "/set.rs")).as_ref().map_or(0, |s| s.iter().filter(|x| **x == "b").count()) as i64);
     let y = f!("two"); io::n(y);
     io::s(l::S); io::s(l::gen(1).0); io::n(l::gen(1).1[10] as i64); io::n(l::hard(1u8) as i64); io::n(l::expr(3) as i64); let v = l::var(1); p(v.0); p(v.1);
     io::s(concat!(include_str!("sub/two.rs"), env!("DERUST_V"), 1)); io::s("\n");
@@ -70,6 +73,7 @@ no
 none
 1.2
 1.2
+1
 2
 "quoted" \ ü
 "quoted" \ ü
