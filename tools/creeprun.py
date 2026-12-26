@@ -19,6 +19,9 @@ MOST = 1.05  # more instructions than that times those of BASE are too many
 UNSURE = 0.05  # two layouts of the same code differ by up to that in time
 FILES = ["empty", "r100", "r1m", "n100"]
 FEWER_RUNS = {"r1m": 3}  # a third of the runs
+# Threads make the image of the library, so its tables are in another order each time. What an empty program needs differs by up to 5 % between
+# two images of the same compiler, hence it is measured with several.
+IMAGES = 4
 WHOLE = ["ripgrep-16.0.0", "just-1.60.0"]
 WHOLE_RUNS = 3
 CORES = {1: "2", 8: "0-7"}
@@ -63,24 +66,30 @@ class Report:
 # ---- one file, one call of the compiler ----
 
 
-def compile_file(compiler, file, jobs, out):
+def with_image(cache):
+    """The environment for a compiler that has the image of the library in the folder `cache`, or, if that is `None`, where it always is."""
+    return dict(os.environ, DERUST_CACHE=cache) if cache else None
+
+
+def compile_file(compiler, file, jobs, out, cache):
     """Milliseconds of each phase and in all, as the compiler tells them, and instructions."""
     time.sleep(PAUSE)
-    said, instructions, _ = counted(["taskset", "-c", CORES[jobs], compiler, file, "-o", out, "-j", str(jobs), "--time"])
+    command = ["taskset", "-c", CORES[jobs], compiler, file, "-o", out, "-j", str(jobs), "--time"]
+    said, instructions, _ = counted(command, env=with_image(cache))
     phases = {name: float(ms) for name, ms in re.findall(r"(\w+) ([\d.]+)", said.split("| ")[0])}
     phases["total"] = float(re.search(r"total ([\d.]+)", said)[1])
     phases["instructions"] = instructions
     return phases
 
 
-def least(compilers, file, jobs, runs, out):
-    """The least of each number for each compiler. They take turns, each time in another order."""
+def least(compilers, file, jobs, runs, out, images):
+    """The least of each number for each compiler, of so many runs with each of its images. They take turns, each time in another order."""
     best = [{} for _ in compilers]
     for _ in range(runs):
-        turns = list(zip(best, compilers))
+        turns = [(numbers, compiler, cache) for numbers, compiler, caches in zip(best, compilers, images) for cache in caches]
         random.shuffle(turns)
-        for numbers, compiler in turns:
-            for name, value in compile_file(compiler, file, jobs, out).items():
+        for numbers, compiler, cache in turns:
+            for name, value in compile_file(compiler, file, jobs, out, cache).items():
                 numbers[name] = min(value, numbers.get(name, value))
     return best
 
@@ -91,17 +100,32 @@ def grown_phases(old, new):
     return "".join(f"   {x} +{ms:.2f} ms" for ms, x in sorted(more, reverse=True) if ms > max(0.005 * old["total"], 0.02))
 
 
+def fresh_images(compiler, file, folder, number):
+    """Has the compiler make the image of the library anew, `IMAGES` times, by compiling `file`. The folders they are in."""
+    caches = [f"{folder}/image-{number}-{i}" for i in range(IMAGES)]
+    for cache in caches:
+        os.mkdir(cache)
+        subprocess.run([compiler, file, "-o", f"{folder}/out"], env=with_image(cache), check=True, capture_output=True)
+    return caches
+
+
 def files(compilers, runs, report):
     with tempfile.TemporaryDirectory(dir="target/tmp") as folder:
-        with open(f"{folder}/empty.rs", "w") as f:
+        empty = f"{folder}/empty.rs"
+        with open(empty, "w") as f:
             f.write("fn main() {}\n")
         # A compiler that is new here first makes the image of the library, once, and says so.
         for compiler in compilers:
-            subprocess.run([compiler, f"{folder}/empty.rs", "-o", f"{folder}/out"], check=True)
+            subprocess.run([compiler, empty, "-o", f"{folder}/out"], check=True)
         for name in FILES:
-            path = f"{folder}/empty.rs" if name == "empty" else f"target/bench/{name}.rs"
+            if name == "empty":
+                images = [fresh_images(compiler, empty, folder, i) for i, compiler in enumerate(compilers)]
+                path, times = empty, max(3, runs // IMAGES)
+            else:
+                images = [[None] for _ in compilers]
+                path, times = f"target/bench/{name}.rs", max(3, runs // FEWER_RUNS.get(name, 1))
             for jobs in CORES:
-                old, new = least(compilers, path, jobs, max(3, runs // FEWER_RUNS.get(name, 1)), f"{folder}/out")
+                old, new = least(compilers, path, jobs, times, f"{folder}/out", images)
                 report.times(f"{name} -j{jobs}", old["total"], new["total"])
                 if jobs == 1:
                     report.instructions(name, old["instructions"], new["instructions"], grown_phases(old, new))
