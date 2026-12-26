@@ -2223,11 +2223,17 @@ impl Maker<'_, '_> {
         if g.own_life_count(it) == 0 {
             return Some(Full { ty, l: a.l.clone() });
         }
-        // Only its own lifetimes are known, not those in `Self`.
+        // Only its own lifetimes are known, not those in `Self`; but in a fn of the impl that is what its header says.
+        let me = s.sig.as_ref().and_then(|x| x.me.as_ref()).map(regions_of);
+        let own = (self.fx.cur != NONE).then(|| g.fns[self.fx.cur as usize].self_ty);
         let of: Vec<Full> = g
             .trargs(tr, &args)
             .iter()
-            .map(|t| Full { ty: *t, l: vec![UNKNOWN; self.slots(*t) as usize].into() })
+            .map(|t| {
+                let n = self.slots(*t) as usize;
+                let said = me.clone().filter(|l| own == Some(*t) && l.len() == n);
+                Full { ty: *t, l: said.unwrap_or_else(|| vec![UNKNOWN; n]).into() }
+            })
             .collect();
         let l = self.project(s, it, &[], &a.l, &of)?;
         if l.contains(&UNKNOWN) {
