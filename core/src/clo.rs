@@ -910,6 +910,31 @@ impl Fx<'_> {
             }
         }
     }
+    /// Has a comparison of an `l` with an `r` to wait? A number may be compared with other types than its own if there
+    /// are impls for that: then it says nothing of an `r` that is not known yet.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn compares_late(&mut self, l: Ty, r: Ty) -> bool {
+        self.on() && self.is_var(r) && self.is_number(l) && self.others_compare(l) && !self.learn(r)
+    }
+    fn is_number(&self, t: Ty) -> bool {
+        let t = self.sh(t);
+        is_int(t) || is_float(t) || self.open_number(t)
+    }
+    /// Is there an impl by which the number `t` is compared with something else than its own type?
+    fn others_compare(&mut self, t: Ty) -> bool {
+        let g = self.g;
+        let eq = self.lang(La::EQ);
+        let other = |t: Ty| {
+            let mut l = g.impls_for(eq, t, || None);
+            std::iter::from_fn(|| l.next(g)).any(|(_, im)| g.trargs(eq, &im.args)[1] != t)
+        };
+        let t = self.sh(t);
+        if t & LOCAL == 0 {
+            return other(t);
+        }
+        (0..t::NPRIM).any(|t| (is_int(t) || is_float(t)) && other(t))
+    }
     /// Decides an operator once its left operand is known.
     #[cold]
     pub(super) fn prove_op(&mut self, o: u8, a: Ty, tk: u32) -> bool {
@@ -919,7 +944,18 @@ impl Fx<'_> {
         if self.is_var(x) {
             return false;
         }
-
+        if (op::EQ..=op::GE).contains(&o) && self.on() && self.is_number(x) {
+            if self.is_var(y) && self.others_compare(x) {
+                return false;
+            }
+            // `1 == *d` where `d` turns out to be a `&i32_le`.
+            if !self.is_var(y) && !self.prim(y) {
+                if let Some(&(_, at)) = self.binops.iter().rev().find(|b| b.0 == tk) {
+                    self.casts.push((y, at | RIGHT, NONE));
+                    return true;
+                }
+            }
+        }
         if x & LOCAL != 0
             && (matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y))
                 || matches!(self.lk_any(x), Lt::FloatVar) && !is_float(y))

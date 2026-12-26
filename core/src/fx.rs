@@ -868,6 +868,8 @@ const ARGT: u32 = 1 << 31;
 const FUEL: u32 = 20000;
 /// With the place of a `match` or the like in `castv`: the type of its arms.
 const ARMS: u32 = 1 << 31;
+/// With the place of a comparison in `castv`: the type of its right operand.
+pub(crate) const RIGHT: u32 = 1 << 31;
 /// Of associated types of more associated types than this no bounds are known. With `trait Native { type Ty: Num; }`
 /// and `trait Num { type Native: Native; }` those of each name two more, without end.
 const DEEP: u32 = 8;
@@ -1761,7 +1763,8 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ inference
     fn newvar(&mut self, int: bool) -> Ty {
-        if self.lt.len() as u32 == self.wnext {
+        // One of a trial goes again, and has the number of a later one.
+        if self.lt.len() as u32 == self.wnext && !self.trying {
             return self.forced();
         }
         self.lt.push(if int { Lt::IntVar } else { Lt::Var });
@@ -2473,7 +2476,7 @@ impl<'g> Fx<'g> {
         for (v, tk, _) in std::mem::take(&mut self.casts) {
             let to = self.norm(v, false);
             if to & LOCAL != 0 {
-                fail(tk, "type annotations needed");
+                fail(tk & !(ARMS | RIGHT), "type annotations needed");
             }
             self.castv.push((tk, to));
             again = true;
@@ -10895,6 +10898,10 @@ impl<'g> Fx<'g> {
                     if self.tl_on {
                         self.tl.take_as(trail::K::Look);
                     }
+                    if !self.castv.is_empty() {
+                        self.told_op(at | RIGHT, r.ty());
+                    }
+                    let late = r.ty() & LOCAL != 0 && self.compares_late(l.ty(), r.ty());
                     if self.lnt.is_some() {
                         self.limits(t, st, at, l.ty());
                     }
@@ -10919,6 +10926,7 @@ impl<'g> Fx<'g> {
                         let y = self.sh(r.ty());
                         let r = if mods(y) != 0 { self.rv(r) } else { self.at_place(r, y) };
                         self.hzv(l.v(), t0);
+                        self.binat = at;
                         l = self.for_op(at, |f| f.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r));
                         continue;
                     }
@@ -10935,7 +10943,7 @@ impl<'g> Fx<'g> {
                     } else {
                         r
                     };
-                    if l.ty() & LOCAL != 0 && self.is_var(l.ty()) {
+                    if late || l.ty() & LOCAL != 0 && self.is_var(l.ty()) {
                         let r = self.rv(r);
                         self.hzv(l.v(), t0);
                         self.binat = at;

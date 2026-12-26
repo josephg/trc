@@ -486,6 +486,7 @@ impl<'g> Fx<'g> {
             }
         }
         self.hzv(l.v(), t0);
+        self.binat = at;
         self.for_op(at, |f| f.cmp_places(o, l, r))
     }
     /// Is there an impl that orders what these two references lead to?
@@ -524,6 +525,15 @@ impl<'g> Fx<'g> {
             }
             l = self.deref(l);
             r = self.deref(r);
+        }
+        if r.ty() & LOCAL != 0 {
+            if !self.castv.is_empty() {
+                self.told_op(self.binat | RIGHT, r.ty());
+            }
+            if self.compares_late(l.ty(), r.ty()) {
+                let (l, r) = (self.rv(l), self.rv(r));
+                return self.open_op(o, l, r);
+            }
         }
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         if mods(a) != 0 && self.der(a).0 > MUTREF && self.cls(a) != Cls::Scalar {
