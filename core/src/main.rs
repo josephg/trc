@@ -32,23 +32,31 @@ mod crash {
     pub fn explain(_: &[String]) {}
     pub fn look_up(_: &str) {}
 }
+mod assoc;
+mod builtin;
+mod calls;
 mod crowd;
 mod ctypes;
 mod cycles;
 mod dead;
 mod dump;
 mod elf;
+mod fail;
 mod features;
 mod flat;
 mod fx;
 mod glob;
+mod heads;
 mod heap;
+mod ids;
 mod image;
 mod imports;
 mod inline;
+mod insts;
 mod ir;
 mod known;
 mod layout;
+mod layouts;
 mod lex;
 mod life;
 mod lines;
@@ -56,10 +64,12 @@ mod link;
 mod linkargs;
 mod lint;
 mod load;
+mod lookup;
 mod mac;
 mod macho;
 mod mention;
 mod metavars;
+mod needsdrop;
 mod neon;
 mod nudge;
 mod objs;
@@ -73,6 +83,8 @@ mod pm;
 mod pre;
 mod realstd;
 mod reflect;
+mod traits;
+mod types;
 #[rustfmt::skip] // generated
 mod routines;
 mod sha;

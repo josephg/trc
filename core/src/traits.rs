@@ -1,0 +1,1100 @@
+//! Which type has which trait: `holds` and `select` for types without parameters, `follows` with bounds in scope,
+//! `auto`.
+use crate::{attr, glob::*, lex::*, util::*};
+
+thread_local!(static GOALS: std::cell::RefCell<Goals> = const { std::cell::RefCell::new(Goals { l: vec![],
+    low: usize::MAX, n: 0 }) });
+/// One level more in what a thread counts, until it is dropped: also if an error leaves it that is caught.
+pub struct Nest(&'static std::thread::LocalKey<std::cell::Cell<u32>>);
+impl Nest {
+    #[inline]
+    pub fn on(of: &'static std::thread::LocalKey<std::cell::Cell<u32>>) -> Nest {
+        of.set(of.get() + 1);
+        Nest(of)
+    }
+}
+impl Drop for Nest {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+/// The bounds that this thread looks for impls for, each needed by the one before, the first of them on which an answer
+/// that is not final depends, and how many of these there were.
+struct Goals {
+    l: Vec<(u32, Ty)>,
+    low: usize,
+    n: u32,
+}
+impl Goals {
+    /// `f()`, which finds the impl for `args: tr`, and whether that is the last word. What needs itself does not hold,
+    /// or does if all on the way are `#[rustc_coinductive]`.
+    fn with(g: &G, tr: u32, args: Ty, f: impl FnOnce() -> Sel) -> (Sel, bool) {
+        struct Out;
+        impl Drop for Out {
+            fn drop(&mut self) {
+                GOALS.with_borrow_mut(|x| {
+                    x.l.pop();
+                });
+            }
+        }
+        let again = GOALS.with_borrow_mut(|x| {
+            let Some(k) = x.l.iter().position(|y| *y == (tr, args)) else {
+                x.l.push((tr, args));
+                return None;
+            };
+            (x.low, x.n) = (x.low.min(k), x.n + 1);
+            Some((x.l[k..].iter().all(|y| g.coind(y.0)), x.n > 20000))
+        });
+        if let Some((yes, many)) = again {
+            if many {
+                GOALS.with_borrow_mut(|x| x.n = 0);
+                g.too_deep(tr, args);
+            }
+            return (Sel { tr, args, im: if yes { VIRT } else { 0 }, iargs: 0 }, false);
+        }
+        let out = Out;
+        let r = f();
+        drop(out);
+        (
+            r,
+            GOALS.with_borrow_mut(|x| {
+                let last = x.low >= x.l.len();
+                if last {
+                    (x.low, x.n) = (usize::MAX, 0);
+                }
+                last
+            }),
+        )
+    }
+}
+
+thread_local! { static AUTO: std::cell::RefCell<Vec<(u32, Ty)>> = const { std::cell::RefCell::new(vec![]) }; }
+/// The goals about auto traits that are being evaluated in this thread, in all searches: an impl may ask for another
+/// trait, whose impls ask for an auto trait again. A cycle within one search holds; one that goes through another trait
+/// does not, and is an error.
+struct Above;
+impl Above {
+    fn new(g: &G, tr: u32, t: Ty, first: bool) -> Above {
+        let l = AUTO.with(|l| {
+            let mut l = l.borrow_mut();
+            let r = (l.len(), first && l.contains(&(tr, t)));
+            l.push((tr, t));
+            r
+        });
+        let up = Above; // before `fail`, which may unwind
+                        // The type may be too long to print.
+        if l.1 || l.0 > g.limits().min(1000) as usize && Above::deep(g) {
+            fail(0, format!("overflow evaluating the requirement `_: {}`", g.name(g.traits[tr as usize].name)));
+        }
+        up
+    }
+    /// What an async block holds, and what is behind an opaque type, does not count as a step.
+    #[cold]
+    fn deep(g: &G) -> bool {
+        AUTO.with(|l| {
+            let l = l.borrow();
+            l.len() > 1000
+                || l.iter()
+                    .filter(|x| {
+                        mods(x.1) != 0
+                            || g.coro(x.1).is_none() && !matches!(g.tys[x.1 as usize], Tk::Proj(it, _) if g.opaque(it))
+                    })
+                    .count()
+                    > g.limits() as usize
+        })
+    }
+}
+impl Drop for Above {
+    fn drop(&mut self) {
+        AUTO.with(|l| {
+            l.borrow_mut().pop();
+        });
+    }
+}
+
+impl G {
+    /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
+    fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool {
+        self.matr(p, t, b, 0)
+    }
+    /// The same where the parameters in `rlx` may be a type without a size.
+    pub fn matr(&self, p: Ty, t: Ty, b: &mut [Ty], rlx: u64) -> bool {
+        if !self.hasv(p) {
+            return p == t;
+        }
+        if mods(p) != 0 {
+            if mods(t) == 0 {
+                return false;
+            }
+            let ((kp, ip), (kt, it)) = (self.deref(p), self.deref(t));
+            return kp == kt && self.matr(ip, it, b, rlx);
+        }
+        if let Tk::Param(i) = self.tys[p as usize] {
+            let x = &mut b[i as usize];
+            if *x == NONE {
+                *x = t;
+            }
+            return *x == t && !(mods(t) == 0 && (i > 63 || rlx >> i & 1 == 0) && self.lacking(t));
+        }
+        if let Tk::Proj(..) = self.tys[p as usize] {
+            return true;
+        } // compared when all parameters are bound
+        if mods(t) != 0 {
+            return false;
+        }
+        let mut list = |a: u32, c: u32, n: u32| {
+            (0..n).all(|i| self.matr(self.tylist[(a + i) as usize], self.tylist[(c + i) as usize], b, rlx))
+        };
+        match (self.tys[p as usize], self.tys[t as usize]) {
+            (Tk::Array(e, n), Tk::Array(f, m)) => {
+                (n == m && n < LEN || n >= LEN && self.matr(n & !LEN, self.len_ty(m), b, rlx))
+                    && self.matr(e, f, b, rlx)
+            }
+            (Tk::Slice(e), Tk::Slice(f)) => self.matr(e, f, b, rlx),
+            (Tk::FnPtr(e, x), Tk::FnPtr(f, y)) => x == y && self.matr(e, f, b, rlx),
+            (Tk::Dyn(x, e, m), Tk::Dyn(y, f, n)) => x == y && m == n && self.matr(e, f, b, rlx),
+            (Tk::App(d, a, n), Tk::App(e, c, _)) => d == e && list(a, c, n),
+            (Tk::Tuple(a, n), Tk::Tuple(c, m)) => n == m && list(a, c, n),
+            _ => false,
+        }
+    }
+    /// Does concrete type `t` have builtin trait `tr`?
+    pub fn builtin(&self, tr: u32, t: Ty) -> bool {
+        if mods(t) != 0 {
+            return self.deref(t).0 != MUTREF;
+        }
+        let b = self.gp(t);
+        if b & 4 != 0 {
+            return b >> (3 + tr) & 1 != 0;
+        }
+        let list = |a: u32, n: u32| {
+            let (mut c, mut l) = (true, true);
+            for x in self.tylist.slice(a as usize, n as usize) {
+                c &= self.builtin(COPY, *x);
+                l &= self.builtin(CLONE, *x);
+            }
+            c as u8 | (l as u8) << 1
+        };
+        let r = match self.tys[t as usize] {
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> HAND != 0 => {
+                (COPY..=CLONE).map(|i| (self.holds(i, t, 0) as u8) << i).sum()
+            }
+            Tk::Struct(a) | Tk::Enum(a) => self.adts[a as usize].derive,
+            // Of something packed, copies of the fields are cloned.
+            Tk::App(d, a, n) => {
+                let l = list(a, n);
+                let x = &self.adts[d as usize];
+                x.derive & if x.repr & attr::PACKED != 0 { (l & 1) * 3 } else { l }
+            }
+            Tk::Tuple(a, n) => list(a, n),
+            Tk::Closure(..) if self.coro(t).is_some() => 0,
+            Tk::Closure(c, a) => {
+                let c = &self.clos[c as usize];
+                let a = self.tuple_of(a);
+                let l: Vec<Ty> = self
+                    .tylist
+                    .slice(c.caps as usize, c.ncaps as usize)
+                    .iter()
+                    .map(|t| self.subst(*t, a))
+                    .collect();
+                if l.iter().any(|t| self.hasp(*t)) {
+                    return false;
+                }
+                self.builtin(COPY, self.intern_tuple(&l)) as u8
+                    | (self.builtin(CLONE, self.intern_tuple(&l)) as u8) << 1
+            }
+            Tk::FnDef(..) | Tk::FnPtr(_, _) | Tk::Val(..) => 3,
+            Tk::Proj(..) => (COPY..=CLONE).map(|i| (self.by_opaque(i, t) as u8) << i).sum(),
+            Tk::Array(e, _) => self.builtin(COPY, e) as u8 | (self.builtin(CLONE, e) as u8) << 1,
+            _ => {
+                if t == t::STR || t >= t::NPRIM {
+                    0
+                } else {
+                    3
+                }
+            }
+        };
+        self.set_gp(t, b | 4 | r << 3); // racing workers write the same
+        r >> tr & 1 != 0
+    }
+    /// Does an impl say if `t` has `Copy` or `Clone`?
+    pub fn by_hand(&self, tr: u32, t: Ty) -> bool {
+        self.adt(t)
+            .is_some_and(|a| a.derive >> (HAND + tr) & 1 != 0 && (a.derive >> tr & 1 == 0 || self.odd_arg(t)))
+    }
+    /// Has `t` an argument without a size? `derive` says nothing of such a type, so an impl may.
+    #[cold]
+    pub fn odd_arg(&self, t: Ty) -> bool {
+        let Tk::App(_, a, n) = self.tys[t as usize] else {
+            return false;
+        };
+        self.tylist
+            .slice(a as usize, n as usize)
+            .iter()
+            .any(|x| *x == t::STR || mods(*x) == 0 && matches!(self.tys[*x as usize], Tk::Slice(_) | Tk::Dyn(..)))
+    }
+    /// Does concrete type `t`, a struct or enum, have `tr` by `derive`?
+    fn derived(&self, tr: u32, t: Ty) -> bool {
+        self.adt(t).unwrap().derive >> tr & 1 != 0
+            && if let Tk::App(_, a, n) = self.tys[t as usize] {
+                self.tylist.slice(a as usize, n as usize).iter().all(|x| self.builtin(tr, *x))
+            } else {
+                true
+            }
+    }
+    /// Does `args: tr` follow from `env`, also with parameters in the types? Says no when that takes inference.
+    pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
+        let args = if self.hasj(args) { self.told(args, env) } else { args };
+        if env.iter().any(|b| (b.tr, b.args) == (tr, args)) {
+            return true;
+        }
+        // Of a closure that is still being read `env` tells.
+        if !self.hasp(args) && !(tr <= CLONE && self.unread(args)) {
+            return self.holds(tr, args, depth);
+        }
+        if tr & BIND != 0 {
+            let ((a, t), it) = (self.pair(args), tr & !BIND);
+            // Both sides may name others: `B: Future<Output = A::Output>`.
+            if self.hasj(args) {
+                let l = self.led_in(args, env, depth);
+                if l != args {
+                    return self.follows(tr, l, env, depth + 1);
+                }
+            }
+            return t & LOCAL == 0
+                && (self
+                    .output_of(it, a, env)
+                    .is_some_and(|x| x == t || self.leads_to(x, t, env, depth))
+                    || self
+                        .type_by_impl(it, a, env, depth + 1)
+                        .is_some_and(|x| x == t || self.led_in(x, env, depth) == t));
+        }
+        if (FNONCE..=FN).contains(&tr) {
+            let (f, l) = self.pair(self.led_in(args, env, depth));
+            return self.called_with(f, l).is_some_and(|x| x.0 as u32 > tr - FNONCE);
+        }
+        if self.hasc(args) && !self.unread(args) && self.flows(tr, args).is_some() {
+            return true;
+        }
+        if depth > 32 || tr > CLONE && tr <= FN {
+            return false;
+        }
+        if self.is_auto(tr) {
+            let n = LEFT.with_borrow(|l| l.len());
+            return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len());
+        }
+        if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) {
+            if self.item_says(it, whole, tr, args) {
+                return true;
+            }
+            if let Some(t) = self.type_by_impl(it, whole, env, depth + 1) {
+                return self.follows(tr, t, env, depth + 1);
+            }
+        }
+        if tr <= CLONE && !self.by_hand(tr, args) {
+            let all = |a: u32, n: u32| {
+                self.tylist
+                    .slice(a as usize, n as usize)
+                    .iter()
+                    .all(|x| self.follows(tr, *x, env, depth + 1))
+            };
+            if mods(args) != 0 {
+                return self.deref(args).0 != MUTREF;
+            }
+            return match self.tys[args as usize] {
+                Tk::App(d, a, n) => self.adts[d as usize].derive >> tr & 1 != 0 && all(a, n),
+                Tk::Tuple(a, n) => all(a, n),
+                Tk::Array(e, _) => self.follows(tr, e, env, depth + 1),
+                Tk::FnDef(..) | Tk::FnPtr(_, _) => true,
+                // As what it captures; a coroutine never.
+                Tk::Closure(c, a) if self.coro(args).is_none() && !self.unread(args) => {
+                    let c = &self.clos[c as usize];
+                    let a = self.tuple_of(a);
+                    self.tylist
+                        .slice(c.caps as usize, c.ncaps as usize)
+                        .iter()
+                        .all(|x| self.follows(tr, self.subst(*x, a), env, depth + 1))
+                }
+                _ => false,
+            };
+        }
+        // An impl fits what an associated type in it is, as in `F: FnOnce1<Fut::Output>`.
+        if self.hasj(args) {
+            let l = self.led_in(args, env, depth);
+            if l != args {
+                return self.follows(tr, l, env, depth + 1);
+            }
+        }
+        [self.head(self.trargs(tr, &args)[0]), ANY].into_iter().any(|h| {
+            let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
+            while let Some((_, im)) = l.next(self) {
+                let mut b = vec![NONE; im.np as usize];
+                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                if self.matr(im.args, args, &mut b, im.rlx)
+                    && (!b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, depth))
+                    && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1))
+                {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+    #[inline]
+    pub fn is_auto(&self, tr: u32) -> bool {
+        tr >= NBT && tr & BIND == 0 && self.traits[tr as usize].auto
+    }
+    /// Is this trait one of those that all types implement, or all tuples, without anyone saying so? With what `La`
+    /// that is.
+    pub fn innate(&self, tr: u32) -> Option<La> {
+        let l = self.traits[tr as usize].lang;
+        [La::POINTEE, La::DISCR, La::TUPLE, La::DESTRUCT, La::TRYDYN]
+            .into_iter()
+            .find(|x| *x as u8 + 1 == l)
+    }
+    /// Is this `FnPtr`, which exactly the fn pointers implement?
+    pub fn fn_ptr_trait(&self, tr: u32) -> bool {
+        self.traits[tr as usize].is(La::FNPTR)
+    }
+    /// Does auto trait `tr` hold for `t`, given `env`? 0 no, 1 not known yet, 2 yes. An impl for the type constructor
+    /// decides; without one, it is what all that a value holds has. `caps`: captures of a closure in the body being
+    /// read. `seen`: goals around this one, or found to hold. One that comes up again holds.
+    pub fn auto(
+        &self,
+        tr: u32,
+        t: Ty,
+        env: &[Bound],
+        caps: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+        seen: &mut Vec<(u32, Ty)>,
+    ) -> u8 {
+        // Of a `dyn` type that gives no associated type.
+        if self.traits[tr as usize].is(La::TRYDYN) {
+            return if t & LOCAL != 0 {
+                1
+            } else if env.iter().any(|b| (b.tr, b.args) == (tr, t))
+                || self.is_dyn(t) && matches!(self.tys[t as usize], Tk::Dyn(d, _, _) if self.shape(d).1.is_empty())
+            {
+                2
+            } else {
+                0
+            };
+        }
+        if let Some(l) = self.innate(tr) {
+            return if l != La::TUPLE
+                || t & LOCAL == 0 && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t as usize], Tk::Tuple(..)))
+                || env.iter().any(|b| (b.tr, b.args) == (tr, t))
+            {
+                2
+            } else {
+                0
+            };
+        }
+        if t & LOCAL != 0 {
+            return 1;
+        }
+        if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) {
+            return 2;
+        }
+        // `Sized`, which only bounds on other types than parameters say.
+        if tr == self.lang[La::TSIZED as usize] {
+            return !(self.lacking(t) || self.open_proj(t)) as u8 * 2;
+        }
+        let n = seen.len();
+        let up = Above::new(self, tr, t, n == 0);
+        seen.push((tr, t));
+        let r = self.auto1(tr, t, env, caps, seen);
+        drop(up);
+        // What was taken to hold on the way to a no may not.
+        if r == 0 {
+            seen.truncate(n);
+        }
+        r
+    }
+    fn auto1(
+        &self,
+        tr: u32,
+        t: Ty,
+        env: &[Bound],
+        caps: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+        seen: &mut Vec<(u32, Ty)>,
+    ) -> u8 {
+        if self.fn_ptr_trait(tr) {
+            return matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_, _) if mods(t) == 0) as u8 * 2;
+        }
+        let h = self.head(t);
+        for h in [h, ANY] {
+            let mut c = self.names.get(TROWN | tr, HEAD | h).val;
+            let any = c != 0 && h != ANY;
+            let mut r = 0;
+            while c != 0 {
+                let im = self.timpls[c as usize - 1];
+                let mut b = vec![NONE; im.np as usize];
+                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                if !self.matr(im.args, t, &mut b, im.rlx) {
+                    c = im.next;
+                    continue;
+                }
+                // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer
+                // would be kept. `Fx` does it, see `LEFT`.
+                if !im.neg
+                    && l.iter().any(|x| matches!(x.tr & !BIND, FNONCE..=FN) || x.tr == BIND | OUTPUT)
+                    && b.iter().any(|t| *t != NONE && self.unread(*t))
+                {
+                    LEFT.with_borrow_mut(|l| {
+                        if !l.contains(&(tr, t)) {
+                            l.push((tr, t));
+                        }
+                    });
+                    r = 2;
+                } else if !b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, 0) {
+                    let x = if im.neg {
+                        0
+                    } else {
+                        l.iter()
+                            .map(|x| {
+                                let a = self.subst(x.args, &b);
+                                if self.is_auto(x.tr) {
+                                    self.auto(x.tr, a, env, caps, seen)
+                                } else if a & LOCAL != 0 {
+                                    1
+                                } else {
+                                    self.follows(x.tr, a, env, 0) as u8 * 2
+                                }
+                            })
+                            .min()
+                            .unwrap_or(2)
+                    };
+                    // One that says no is not outdone by another.
+                    if im.neg {
+                        return 0;
+                    }
+                    r = r.max(x);
+                }
+                c = im.next;
+            }
+            // For fn pointers core has one of `Unpin`, for `fn(*const T)`, and one for `*const T` with a pattern.
+            if any
+                && !(mods(t) == 0
+                    && match self.tys[t as usize] {
+                        Tk::FnPtr(_, _) => true,
+                        Tk::App(a, ..) => a == self.lang[La::PATTERN as usize],
+                        _ => false,
+                    })
+                || r != 0
+            {
+                return r;
+            }
+        }
+        let mut all = |l: &[Ty]| {
+            let mut r = 2;
+            for x in l {
+                r = r.min(self.auto(tr, *x, env, caps, seen));
+                if r == 0 {
+                    break;
+                }
+            }
+            r
+        };
+        if mods(t) != 0 {
+            return all(&[self.deref(t).1]);
+        }
+        match self.tys[t as usize] {
+            Tk::Prim if t == t::STR => all(&[self.intern(Tk::Slice(t::U8))]),
+            Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_, _) => 2,
+            // An opaque type has those of the type it is, which is known after all bodies.
+            Tk::Proj(it, a) if self.opaque(it) => {
+                if shown() {
+                    self.auto(tr, self.reveal(it, a), env, caps, seen)
+                } else {
+                    GRANTED.set(true);
+                    2
+                }
+            }
+            // What its trait says of it, or else what it is by an impl.
+            Tk::Proj(it, whole) => {
+                if self.item_says(it, whole, tr, t) {
+                    return 2;
+                }
+                // What bounds say that it is, or a type in it: `S: Service<R, Future = F>` with `F: Send`.
+                let said = self.told_by_items(self.led_in(t, env, 0));
+                if said != t {
+                    return self.auto(tr, said, env, caps, seen);
+                }
+                if let Some(t) = self.type_by_impl(it, whole, env, 1) {
+                    return self.auto(tr, t, env, caps, seen);
+                }
+                // What a closure of the body being read returns may tell it: see `LEFT`.
+                if self.unread(whole) {
+                    LEFT.with_borrow_mut(|l| {
+                        if !l.contains(&(tr, t)) {
+                            l.push((tr, t));
+                        }
+                    });
+                    return 2;
+                }
+                // Of one that names an opaque type, once it is known what that is.
+                let own: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
+                let real = if shown() { self.subst(t, &own) } else { t };
+                if real != t {
+                    self.auto(tr, real, env, caps, seen)
+                } else {
+                    0
+                }
+            }
+            Tk::Ptr(_) | Tk::Param(_) => 0,
+            Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),
+            Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr, args: t }) as u8 * 2,
+            Tk::Tuple(a, n) => all(self.tylist.slice(a as usize, n as usize)),
+            Tk::App(d, a, n) if d == self.lang[La::PHANTOM as usize] => all(self.tylist.slice(a as usize, n as usize)),
+            Tk::Closure(c, _) if tr == self.lang[La::UNPIN as usize] && self.clos[c as usize].kind >= CORO => {
+                matches!(self.clos[c as usize].kind, GENR | COR) as u8 * 2
+            }
+            // The captures are a tuple in rustc: one step more.
+            Tk::Closure(c, a) => {
+                let _up = Above::new(self, tr, NONE, false);
+                match caps(t) {
+                    Some(l) => all(&l),
+                    None => {
+                        let c = &self.clos[c as usize];
+                        let a = self.tuple_of(a);
+                        let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize);
+                        all(&l(c.real, if c.kind >= CORO { c.st } else { c.ncaps })
+                            .iter()
+                            .chain(l(c.inner.0, c.inner.1))
+                            .map(|t| self.subst(*t, a))
+                            .collect::<Vec<_>>())
+                    }
+                }
+            }
+            Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => 0,
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => match caps(t) {
+                Some(l) => all(&l),
+                None => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()),
+            },
+        }
+    }
+    /// The error where `t: tr` does not hold.
+    #[cold]
+    pub fn unmet(&self, tr: u32, t: Ty) -> String {
+        let mut l = if t & LOCAL != 0 {
+            t::UNIT
+        } else {
+            self.trargs(tr, &t)[0]
+        };
+        if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[(l & BASE) as usize]) {
+            if self.opaque(it) && shown() && !self.hasp(a) && self.atys[it as usize].hid != 0 {
+                l = self.reveal(it, a);
+            }
+        }
+        let co = self.coro(l).map(|c| {
+            if self.clos[c.0 as usize].kind == CORO {
+                "future"
+            } else {
+                "coroutine"
+            }
+        });
+        match (self.name(self.traits[tr as usize].name), co) {
+            ("Send", Some(n)) => format!("{n} cannot be sent between threads safely"),
+            ("Sync", Some(n)) => format!("{n} cannot be shared between threads safely"),
+            _ => format!("the trait bound `{}` is not satisfied", self.brname(tr, t)),
+        }
+    }
+    /// The questions in `leaks`, once opaque types are known.
+    #[cold]
+    pub fn leaked(&self) {
+        let mut l = std::mem::take(&mut *self.leaks.lock().unwrap());
+        l.sort_by_key(|x| (x.0, x.1));
+        for (tk, tr, t, env) in l {
+            if self.auto(tr, t, &env, &|_| None, &mut vec![]) != 2 {
+                fail(tk, self.unmet(tr, t));
+            }
+        }
+    }
+    /// The same for a type without parameters, remembered.
+    fn auto_held(&self, tr: u32, t: Ty) -> bool {
+        let h = mix((tr as u64) << 32 | t as u64, 0x9E37_79B9_7F4A_7C15);
+        let eq = |i: u32| {
+            let x = &self.sels[i as usize];
+            (x.tr, x.args) == (tr, t)
+        };
+        let i = self.selmap.find(h, eq).unwrap_or_else(|| {
+            let was = GRANTED.replace(false);
+            let im = (self.auto(tr, t, &[], &|_| None, &mut vec![]) == 2) as u32;
+            if im != 0 && GRANTED.get() {
+                self.leaks.lock().unwrap().push((0, tr, t, vec![]));
+            }
+            GRANTED.set(was);
+            self.selmap.add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: 0 }))
+        });
+        self.sels[i as usize].im != 0
+    }
+    /// Is `args: tr` true for concrete types?
+    pub fn holds(&self, tr: u32, args: Ty, depth: u32) -> bool {
+        if self.is_auto(tr) {
+            self.auto_held(tr, args)
+        } else if tr & BIND != 0 {
+            let (a, t) = self.pair(args);
+            self.try_proj(tr & !BIND, a) == Some(t)
+        } else if tr <= CLONE && !self.by_hand(tr, args) {
+            if self.adt(args).is_some_and(|a| a.derive >> HAND != 0) {
+                self.derived(tr, args)
+            } else {
+                self.builtin(tr, args)
+            }
+        } else if tr > CLONE && tr <= FN {
+            let (f, a) = self.pair(args);
+            match self.callable(f) {
+                Some((k, p, _)) => k as u32 > tr - FNONCE && p == a,
+                None => self.sel(tr, args, depth).im != 0 || self.by_opaque(tr, args),
+            }
+        } else {
+            self.sel(tr, args, depth).im != 0 || self.by_opaque(tr, args)
+        }
+    }
+    /// Do the bounds of the opaque type that `args` is about say `args: tr`?
+    #[cold]
+    #[inline(never)]
+    fn by_opaque(&self, tr: u32, args: Ty) -> bool {
+        let l = self.trargs(tr, &args)[0];
+        let Tk::Proj(it, a) = self.tys[(l & BASE) as usize] else {
+            return false;
+        };
+        if mods(l) != 0 || !self.opaque(it) {
+            return false;
+        }
+        let (x, a) = (&self.atys[it as usize], self.tuple_of(a));
+        let mut l: Vec<Bound> = self
+            .bounds
+            .slice(x.b0 as usize, x.nb as usize)
+            .iter()
+            .map(|b| Bound { tr: b.tr, args: self.subst(b.args, a) })
+            .collect();
+        let mut i = 0;
+        while i < l.len() {
+            let b = l[i];
+            i += 1;
+            if (b.tr, b.args) == (tr, args) {
+                return true;
+            }
+            if b.tr & BIND != 0 {
+                continue;
+            }
+            let t = &self.traits[b.tr as usize];
+            for s in self.bounds.slice(t.b0 as usize, t.na as usize) {
+                let s = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) };
+                if !l.contains(&s) {
+                    l.push(s);
+                }
+            }
+        }
+        false
+    }
+    /// The impl that proves `args: tr` for concrete types, if any.
+    pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Sel> {
+        let s = self.sel(tr, args, depth);
+        if s.im != 0 && s.im != VIRT {
+            Some(Sel { iargs: self.known(s.iargs), ..s })
+        } else {
+            None
+        }
+    }
+    #[inline]
+    fn sel(&self, tr: u32, args: Ty, depth: u32) -> Sel {
+        let h = mix((tr as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
+        let eq = |i: u32| {
+            let x = &self.sels[i as usize];
+            (x.tr, x.args) == (tr, args)
+        };
+        if let Some(i) = self.selmap.find(h, eq) {
+            return self.sels[i as usize];
+        }
+        let (s, last) = Goals::with(self, tr, args, || self.find_impl(tr, args, depth));
+        // Nor is it the last word that there is no impl for a closure, see `no_proj`.
+        if last && (s.im != 0 || shown() || !self.hasc(args)) {
+            self.selmap.add(h, eq, || self.sels.push(s));
+        }
+        s
+    }
+    /// Some impls have become known: asks again for which there was none, of what was asked from number `from` on. Only
+    /// one thread runs.
+    #[cold]
+    pub fn select_again(&self, from: usize) {
+        loop {
+            let mut new = false;
+            for i in from..self.sels.len() {
+                let x = self.sels[i];
+                if x.im != 0 {
+                    continue;
+                }
+                let (s, _) = Goals::with(self, x.tr, x.args, || self.find_impl(x.tr, x.args, 0));
+                if s.im != 0 {
+                    *self.sels.at(i) = s;
+                    new = true;
+                }
+            }
+            if !new {
+                return;
+            }
+        }
+    }
+    /// The arguments with which impl `im` is one for `args`.
+    #[inline]
+    pub fn fit(&self, im: &TImpl, args: Ty, depth: u32) -> Option<Vec<Ty>> {
+        let mut b = vec![NONE; im.np as usize];
+        // An associated type, also one in the header, is there only if the other bounds hold.
+        let holds = |b: &[Ty], assoc: bool| {
+            self.bounds
+                .slice(im.b0 as usize, im.nb as usize)
+                .iter()
+                .filter(|x| self.hasj(x.args) == assoc)
+                .all(|x| self.holds(x.tr, self.subst(x.args, b), depth + 1))
+        };
+        (self.matr(im.args, args, &mut b, im.rlx)
+            && (!b.contains(&NONE)
+                || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, im.rlx, &[], depth))
+            && (!self.hasj(im.args)
+                || holds(&b, false)
+                    && (!self.projects(im.args, 1) || holds(&b, true))
+                    && self.subst(im.args, &b) == args)
+            && holds(&b, false)
+            && holds(&b, true))
+        .then_some(b)
+    }
+    /// Does impl `c` specialize impl `p` (numbers + 1)?
+    #[cold]
+    pub fn descends(&self, mut c: u32, p: u32) -> bool {
+        // A constant in a type may ask before `inherit` has looked at the impls.
+        let fits = |a: u32, b: u32| {
+            let (a, b) = (&self.timpls[a as usize - 1], &self.timpls[b as usize - 1]);
+            self.matr(b.args, a.args, &mut vec![NONE; b.np as usize], b.rlx)
+        };
+        if self.feat(crate::mac::SPECIAL)
+            && self.timpls[c as usize - 1].par | self.timpls[p as usize - 1].par == 0
+            && fits(c, p)
+            && !fits(p, c)
+        {
+            return true;
+        }
+        loop {
+            c = self.timpls[c as usize - 1].par;
+            if c == p || c == 0 {
+                return c == p;
+            }
+        }
+    }
+    /// The definition of item `k` of the trait that the impl selected by `s` has or inherits, 0 if none, and the
+    /// arguments of the impl that it is in.
+    #[inline]
+    pub fn slot(&self, s: &Sel, k: u32) -> (Def, Ty) {
+        let im = &self.timpls[s.im as usize - 1];
+        let v = self.iitems[(im.items + k) as usize];
+        if v != 0 || im.par == 0 {
+            return (v, s.iargs);
+        }
+        self.inherited(im, s, k)
+    }
+    #[cold]
+    #[inline(never)]
+    fn inherited(&self, im: &TImpl, s: &Sel, k: u32) -> (Def, Ty) {
+        let (p, v) = self.climb(im.par, k);
+        if v == 0 {
+            return (0, s.iargs);
+        }
+        let b = self.fit(&self.timpls[p as usize - 1], s.args, 0).unwrap();
+        (v, self.known(self.intern_tuple(&b)))
+    }
+    /// The first impl with item `k` from impl `p` (its number + 1) upwards, and the item, or 0.
+    pub fn climb(&self, mut p: u32, k: u32) -> (u32, Def) {
+        loop {
+            let im = &self.timpls[p as usize - 1];
+            let v = self.iitems[(im.items + k) as usize];
+            if v != 0 || im.par == 0 {
+                return (p, v);
+            }
+            p = im.par;
+        }
+    }
+    /// Is item `k` of an impl `default`?
+    pub fn is_default(&self, im: &TImpl, k: u32) -> bool {
+        im.part
+            || im.dfl && {
+                let t = &self.traits[im.tr as usize];
+                self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0
+            }
+    }
+    /// A wrong object type may be why.
+    #[cold]
+    pub fn too_deep(&self, tr: u32, args: Ty) -> ! {
+        self.check_dyns();
+        fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args)))
+    }
+    #[inline(never)]
+    fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
+        if self.flows(tr, args).is_some() {
+            return Sel { tr, args, im: VIRT, iargs: NONE };
+        }
+        if depth > self.deep() {
+            self.too_deep(tr, args);
+        }
+        let h = self.head(self.trargs(tr, &args)[0]);
+        let mut r = Sel { tr, args, im: 0, iargs: 0 };
+        if self.virt(tr, args) && self.dyn_types(tr, args, depth)
+            || self.traits[tr as usize].is(La::UNSIZE) && self.unsizes(args)
+            || self.traits[tr as usize].is(La::TRANSMUTE) && self.transmutes(args)
+            || self.traits[tr as usize].is(La::STRUCTEQ)
+                && mods(args) == 0
+                && self.adt(args).is_some_and(|a| a.der & 1 != 0)
+        {
+            r.im = VIRT;
+            return r;
+        }
+        for h in [h, ANY] {
+            let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
+            while let Some((c, im)) = l.next(self) {
+                if let Some(b) = self.fit(&im, args, depth) {
+                    // Of several the one that specializes the others.
+                    if r.im != 0
+                        && !self.traits[tr as usize].may_overlap()
+                        && !self.descends(c, r.im)
+                        && !self.descends(r.im, c)
+                    {
+                        if self.leaks(&im, args, depth) {
+                            continue;
+                        }
+                        if self.leaks(&self.timpls[r.im as usize - 1], args, depth) {
+                            (r.im, r.iargs) = (c, self.intern_tuple(&b));
+                            continue;
+                        }
+                        self.two_impls(c, r.im, tr, args);
+                    }
+                    if r.im == 0 || self.descends(c, r.im) {
+                        (r.im, r.iargs) = (c, self.intern_tuple(&b));
+                    }
+                }
+            }
+        }
+        r
+    }
+    /// Fails because impls `c` and `d` both fit. Those for the same are an error of the later one.
+    #[cold]
+    fn two_impls(&self, c: u32, d: u32, tr: u32, args: Ty) -> ! {
+        let (a, b) = (&self.timpls[c.min(d) as usize - 1], &self.timpls[c.max(d) as usize - 1]);
+        if a.args == b.args && a.nb == 0 && b.nb == 0 && c.min(d) > self.base.timpls {
+            fail(
+                b.tok,
+                format!(
+                    "conflicting implementations of trait `{}` for type `{}`",
+                    self.name(self.traits[tr as usize].name),
+                    self.tyname(self.trargs(tr, &b.args)[0])
+                ),
+            );
+        }
+        fail(b.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args)))
+    }
+    pub fn coind(&self, tr: u32) -> bool {
+        tr & BIND == 0 && self.traits[tr as usize].is_coinductive()
+    }
+    pub fn brname(&self, tr: u32, args: Ty) -> String {
+        if tr & BIND != 0 {
+            let (a, t) = self.pair(args);
+            return format!("{} == {}", self.tyname(self.intern(Tk::Proj(tr & !BIND, a))), self.tyname(t));
+        }
+        let l = if args & LOCAL != 0 { &[] } else { self.trargs(tr, &args) };
+        let n = self.name(self.traits[tr as usize].name);
+        match l {
+            [] => n.into(),
+            [s] => format!("{}: {n}", self.tyname(*s)),
+            [s, r @ ..] => format!(
+                "{}: {n}<{}>",
+                self.tyname(*s),
+                r.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")
+            ),
+        }
+    }
+    /// What a call of trait fn `f` with concrete arguments (a tuple type) calls: a plain fn, or Err(instance).
+    /// Is `t` the type `s`, or that of its last field, or the last field of that and so on?
+    #[cold]
+    pub fn ends_in(&self, mut s: Ty, t: Ty) -> bool {
+        // A struct has a size only if its last field has one.
+        while s != t {
+            if s & LOCAL != 0 || s < t::NPRIM || mods(s) != 0 {
+                return false;
+            }
+            s = self.tail_type(s);
+        }
+        true
+    }
+    /// Does fn `f` say `PointeeSized` of a type parameter? `?Sized` asks for something whose size a pointer tells.
+    #[cold]
+    pub fn any_pointee(&self, f: &Func) -> bool {
+        let said = |mut q: u32, end: u32| {
+            while q < end && !(end == u32::MAX && matches!(self.tok(q) & 63, k::LC | k::SEMI | k::EOF)) {
+                if self.tok(q) == tok(k::IDENT, crate::lex::s::POINTEE_SIZED) {
+                    return true;
+                }
+                q += 1;
+            }
+            false
+        };
+        let of = f.of_trait().map_or(0, |t| self.traits[t as usize].tok);
+        [f.igt, f.gt].iter().any(|q| {
+            *q != 0 && {
+                let q = q & !GC;
+                said(q, self.skip_angles(q))
+            }
+        }) || f.sig != 0 && said(f.sig + (self.tok(f.sig) >> 6) + 1, u32::MAX)
+            || of != 0 && said(of, u32::MAX)
+    }
+    /// Does one of these bounds say that `t` is `Sized`?
+    #[cold]
+    pub fn asks_size(&self, t: Ty, l: &[Bound]) -> bool {
+        l.iter().any(|b| {
+            b.tr & BIND == 0
+                && self.ends_in(self.bself(b), t)
+                && (b.tr == self.lang[La::TSIZED as usize] || self.self_sized(b.tr))
+        })
+    }
+    /// Must what implements `tr` be `Sized`?
+    pub fn self_sized(&self, tr: u32) -> bool {
+        let t = &self.traits[tr as usize];
+        tr <= CLONE
+            || t.sized
+            || self
+                .bounds
+                .slice(t.b0 as usize, t.ns as usize)
+                .iter()
+                .any(|b| b.tr & BIND == 0 && self.self_sized(b.tr))
+    }
+    /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
+    pub fn holds_self(&self, t: Ty, top: bool) -> bool {
+        if t == NONE || t & LOCAL != 0 || !self.hasp(t) {
+            return false;
+        }
+        if t & BASE == t::PARAM0 {
+            return top && mods(t) == 0;
+        }
+        match self.tys[(t & BASE) as usize] {
+            Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true),
+            Tk::Ptr(e) => self.holds_self(e, false),
+            Tk::App(d, a, n) => (0..n).any(|i| {
+                let x = self.tylist[(a + i) as usize];
+                self.holds_self(x, false) || self.holds_self(x, true) && !crate::fx::relaxed(self, d, i)
+            }),
+            Tk::Tuple(a, n) => {
+                (0..n).any(|i| self.holds_self(self.tylist[(a + i) as usize], i + 1 != n || top && mods(t) == 0))
+            }
+            _ => false,
+        }
+    }
+    pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
+        let (m, l) = self.resolved(f, args);
+        if l == NONE {
+            Ok(m)
+        } else {
+            Err(self.instance(m, l, depth))
+        }
+    }
+    /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
+    pub fn resolved(&self, f: u32, args: Ty) -> (u32, Ty) {
+        let Tk::Tuple(a, n) = self.tys[args as usize] else {
+            unreachable!()
+        };
+        let l = self.tylist.slice(a as usize, n as usize);
+        let tr = self.fns[f as usize].tr - 1;
+        let t = self.traits[tr as usize];
+        let f = if f == FCLONE { t.f0 } else { f };
+        let (own, rest) = l.split_at(t.np as usize);
+        let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
+        if let Some((c, a)) = self.flows(tr, ta) {
+            return if f == t.f0 { (CLOF | c, a) } else { (f, args) };
+        }
+        if tr == CLONE && !self.by_hand(CLONE, ta) {
+            return if f == t.f0 { (FCLONE, ta) } else { (f, args) };
+        }
+        if t.auto && self.fn_ptr_trait(tr) && self.holds(tr, ta, 0) {
+            let f0 = &self.fns[f as usize];
+            return if f0.body != 0 { (f, args) } else { (FADDR, f0.ret) };
+        }
+        if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.callable(l[0]).is_some() {
+            return (FSPREAD, self.intern_tuple(&[l[0], l[1], FKIND[(tr - FNONCE) as usize]]));
+        }
+        let Some(s) = self.select(tr, ta, 0) else {
+            if self.virt(tr, ta) || t.is(La::TRANSMUTE) {
+                return (f, args);
+            }
+            fail(0, self.unmet(tr, ta))
+        };
+        let (m, iargs) = self.slot(&s, f - t.f0);
+        if m == 0 {
+            return (f, args);
+        }
+        let Tk::Tuple(a, n) = self.tys[iargs as usize] else {
+            unreachable!()
+        };
+        let k = n + rest.len() as u32;
+        if k == 0 {
+            return (di(m) as u32, NONE);
+        }
+        (
+            di(m) as u32,
+            if rest.is_empty() {
+                iargs
+            } else {
+                self.intern_tuple(&Few::new(0, k, |i| {
+                    if i < n {
+                        self.tylist[(a + i) as usize]
+                    } else {
+                        rest[(i - n) as usize]
+                    }
+                }))
+            },
+        )
+    }
+    /// The definition, with its arguments, of const `c` applied to `args`.
+    pub fn resolve_const(&self, c: u32, args: Ty) -> (u32, Ty) {
+        let k = &self.consts[c as usize];
+        if k.tr == 0 || k.tr & IMPLF != 0 {
+            return (c, args);
+        }
+        let tr = k.tr - 1;
+        let Tk::Tuple(a, _) = self.tys[args as usize] else {
+            unreachable!()
+        };
+        let ta = if k.np == 1 { self.tylist[a as usize] } else { args };
+        let Some(s) = self.select(tr, ta, 0) else {
+            fail(0, self.unmet(tr, ta))
+        };
+        let (m, iargs) = self.slot(&s, self.iitem(mkdef(d::CONST, c), tr));
+        if m == 0 {
+            (c, args)
+        } else {
+            (di(m) as u32, iargs)
+        }
+    }
+    /// Does impl `im` not need item `k` of its trait, as that is `where Self: Sized` and its type has no size?
+    #[cold]
+    pub fn skips(&self, im: &TImpl, k: u32) -> bool {
+        let t = &self.traits[im.tr as usize];
+        (if k < t.nf {
+            self.fns[(t.f0 + k) as usize].sized
+        } else if k < t.nf + t.nc {
+            false
+        } else {
+            self.atys[(t.t0 + k - t.nf - t.nc) as usize].sized
+        }) && self.no_size(self.trargs(im.tr, &im.args)[0])
+    }
+
+    /// Those of the crates below come first.
+    pub fn impl_at(&self, i: usize) -> &Impl {
+        let n = self.base.impls as usize;
+        if i < n {
+            &self.lib_impls[i]
+        } else {
+            &self.impls[i - n]
+        }
+    }
+    pub fn items(&self, im: &Impl) -> &[(u32, Def, u32)] {
+        self.assoc.slice(im.items as usize, im.n as usize)
+    }
+}
