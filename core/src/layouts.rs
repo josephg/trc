@@ -1071,7 +1071,8 @@ impl G {
         let Tk::Enum(a) = self.tys[t as usize] else {
             return false;
         };
-        if *self.ready == 3 {
+        // The body that is read may be the one that tells what is in the opaque type of a field.
+        if *self.ready == 3 && !self.aliased.load(Relaxed) {
             self.layout(t).kind != 0
         } else {
             self.unit_only(a)
