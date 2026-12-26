@@ -33,6 +33,7 @@ JOBS = "4"
 PROGRAM_SECONDS = 3 * 3600
 MOST_SECONDS = {"rustc": 1800}  # of processor time for one call; 60 for derust
 LEAST = 0.05  # what takes less than so many seconds is no suspect
+SMALL = 10_000  # bytes: the time of a smaller crate says only what it links
 # Stands for the compiler: notes for each call how long it took and how to do it again.
 WRAPPER = """\
 #!/usr/bin/python3 -I
@@ -41,6 +42,9 @@ import json, os, resource, sys
 arguments = sys.argv[1:]
 if any(x.startswith("--print") for x in arguments) or "-vV" in arguments or "___" in arguments:
     os.execvp("rustc", ["rustc", *arguments])
+command = [os.environ["DERUST"], *os.environ["DERUST_FLAGS"].split(), *arguments]
+if not any(x.startswith("--emit=dep-info") for x in arguments):  # a build script that tries what the compiler can do
+    os.execvp(command[0], command)
 
 
 def source_bytes():
@@ -53,12 +57,11 @@ def source_bytes():
     return sum(os.path.getsize(x.replace("\\\\ ", " ")) for x in files)
 
 
-compiler = os.environ["DERUST"]
 child = os.fork()
 if child == 0:
     seconds = int(os.environ["SLOW_SECONDS"])
     resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 5))
-    os.execvp(compiler, [compiler, *os.environ["DERUST_FLAGS"].split(), *arguments])
+    os.execvp(command[0], command)
 _, status, used = os.wait4(child, 0)
 code = os.waitstatus_to_exitcode(status)
 known = os.environ["SLOW_KNOWN"].split(",")
@@ -234,7 +237,7 @@ def show(args):
     ratios = {key: call["seconds"] / theirs[key]["seconds"] for key, call in ours.items() if key in theirs}
     if ratios and args.compiler != "rustc":
         show_order("derust's time / rustc's", ratios, ours, theirs, args.n)
-    sizes = {key: call["seconds"] * 1e6 / call["bytes"] for key, call in ours.items() if call["bytes"]}
+    sizes = {key: call["seconds"] * 1e6 / call["bytes"] for key, call in ours.items() if call["bytes"] >= SMALL}
     show_order("microseconds for each byte of source", sizes, ours, theirs, args.n)
 
 
