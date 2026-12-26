@@ -5,6 +5,7 @@
     tools/landing.py merge [NAME..]       merges what is waiting (all, or these) into the newest batch
     tools/landing.py go                   checks the newest batch on Linux and on the Mac, lands it, and does what follows:
                                           next batch, main folder, FreeBSD, compile time, tidying up
+    tools/landing.py --batch N after BEFORE   only what follows, if `go` died between; BEFORE: what main was before it
 
 `go` stops before the landing if anything fails or a test of rustc got worse (`--accept-worse N` after a look at it).
 What follows a landing does not stop at a failure, it is in the report. Outputs: target/batch/N.*.txt.
@@ -79,6 +80,12 @@ def go(args):
     before = git("rev-parse", "main", cwd=batch.ROOT)
     batch.land(args)
     after_landing(target, before)
+
+
+def after(args):
+    if not args.batch:
+        raise Failed("which batch? --batch N")
+    after_landing(batch.Batch(args.batch), git("rev-parse", args.before, cwd=batch.ROOT))
 
 
 # ---- what follows a landing ----
@@ -169,6 +176,9 @@ def main():
     going.add_argument("--accept-worse", type=int, default=0, metavar="N", help="so many tests of rustc may get worse")
     going.add_argument("--skip-check", action="store_true", help="if exactly this commit has passed already")
     going.set_defaults(function=go)
+    following = commands.add_parser("after")
+    following.add_argument("before", metavar="BEFORE")
+    following.set_defaults(function=after)
     args = parser.parse_args()
     try:
         args.function(args)

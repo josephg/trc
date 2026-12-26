@@ -33,7 +33,10 @@ for c in git('log', 'HEAD', '--format=%h %cI', '--abbrev=12', '--', 'tests/upstr
     sha, when = c.split(' ')
     for f in git('diff-tree', '--root', '-m', '--no-commit-id', '--name-only', '--diff-filter=d', '-r', sha, '--', 'tests/upstream').split():
         if f.endswith(('bugs.txt', 'triage.txt')): continue
-        head = git('show', f'{sha}:{f}').split('\n', 2); n = ast.literal_eval(re.search(r'\{.*\}', head[1]).group())
+        head = git('show', f'{sha}:{f}').split('\n', 2)
+        counts = len(head) > 1 and re.search(r'\{.*\}', head[1])
+        if not counts: continue # of another kind, as ui-messages.txt
+        n = ast.literal_eval(counts.group())
         g = lambda k: n.get(k, 0); tests = sum(n.values()); rel = tests - g('skip'); ok = g('pass') + g('shim')
         r = [when, sha, when, 'main', 'baseline', '-', os.path.basename(f)[:-4], ','.join([x for x, y in (('shim', '--shim'), ('helpers', ' with helpers')) if y in head[0]] + re.findall(r'\brules\d+|\btests-[\w.]+\w', head[0])) or '-', '-', tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', g('wrong-accept'), g('wrong-run'), g('wrong-crash'), g('gap'), g('weak'), '-']
         rows[tuple(map(str, r))] = 1
