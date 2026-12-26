@@ -173,6 +173,8 @@ pub struct Macro {
     pub order: AtomicU32,
     rules: bool,
     calls: Vec<u32>,
+    /// Does it call what a variable names, `$name!(..)`?
+    pub calls_named: bool,
     /// Can it be seen in its rules that they make items?
     pub items: bool,
     /// Its opening bracket; of a foreign one, the symbol of a text: the path of its program and its helper attributes.
@@ -195,6 +197,7 @@ impl Macro {
             rules: false,
             items: false,
             calls: vec![],
+            calls_named: false,
             open: 0,
             dollar: 0,
         }
@@ -2894,6 +2897,7 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
                 m.items = true;
             }
             if t & 63 == k::MACID {
+                m.calls_named |= g.tok(q - 1) == crate::lex::odd::DOLLAR;
                 if t >> 6 == s::MACRO_RULES {
                     m.rules = true;
                 } else if !m.calls.contains(&(t >> 6)) {

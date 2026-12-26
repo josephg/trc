@@ -5297,13 +5297,44 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
             known[n as usize] = true;
         }
         known[s::MACRO_RULES as usize] = true;
-        for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() {
-            let t = g.tok(q);
-            if t & 63 == k::MACID && !known[(t >> 6) as usize] {
-                let n = (t >> 6) as usize;
+        let mut may_be = |name: u32| {
+            let n = name as usize;
+            if !known[n] {
                 guess[n] |= !names[n];
                 names[n] = true;
                 any = true;
+            }
+        };
+        // `$name!(..)` in the rules of one: any name that a call of it has may be that of such a macro.
+        let calls_named = |a: u32, b: u32| {
+            tokens(g, a, b).any(|q| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1) & 63 == k::MACID)
+        };
+        let callers: Vec<u32> = local
+            .iter()
+            .filter(|l| calls_named(l.1, l.2))
+            .map(|l| l.0)
+            .chain(
+                chunks
+                    .iter()
+                    .flat_map(|c| &c.marks)
+                    .filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None })
+                    .filter(|m| m.calls_named)
+                    .map(|m| m.name),
+            )
+            .collect();
+        for q in chunks.iter().filter_map(|c| Some(tokens(g, c.from.0, c.args?.0))).flatten() {
+            let t = g.tok(q);
+            if t & 63 != k::MACID {
+                continue;
+            }
+            may_be(t >> 6);
+            if callers.contains(&(t >> 6)) {
+                let o = call_group(g, q);
+                if opens(g.tok(o)) {
+                    tokens(g, o + 1, o + (g.tok(o) >> 6))
+                        .filter(|q| g.tok(*q) & 63 == k::IDENT)
+                        .for_each(|q| may_be(g.tok(q) >> 6));
+                }
             }
         }
         *g.mac.guess.get_mut() = guess;

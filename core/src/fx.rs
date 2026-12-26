@@ -11685,8 +11685,16 @@ impl<'g> Fx<'g> {
         {
             self.begin(e);
         }
+        // The number was `0.`, with the dot of the next field or method in it.
+        let mut dotted = false;
         loop {
-            match self.t() & 63 {
+            let t = if std::mem::take(&mut dotted) {
+                self.p -= 1;
+                k::DOT
+            } else {
+                self.t() & 63
+            };
+            match t {
                 k::DOT => {
                     if self.p == self.stop {
                         return e;
@@ -11742,7 +11750,7 @@ impl<'g> Fx<'g> {
                         if DR {
                             self.d.extm = ext && self.only_fields(self.p);
                         }
-                        e = self.two_fields(e, t >> 6);
+                        (e, dotted) = self.two_fields(e, t >> 6);
                         if DR {
                             self.d.extm = false;
                         }
@@ -12001,23 +12009,12 @@ impl<'g> Fx<'g> {
             },
         }
     }
-    /// `e.0.1`, where `0.1` is one token.
+    /// `e.0.1`, where `0.1` is one token. In `e.0. x` that is `0.`: is it, so that more must follow?
     #[cold]
-    fn two_fields(&mut self, mut e: E, sym: u32) -> E {
-        let l = self.g.tok_text(tok(k::FLOAT, sym));
-        // `e.0. 1`
-        if l.ends_with('.') {
-            if self.t() & 63 != k::INT {
-                self.err("expected a field after `.`");
-            }
-            self.p += 1;
-        }
-        let l = if l.ends_with('.') {
-            l + &(self.g.tok(self.p - 1) >> 6).to_string()
-        } else {
-            l
-        };
-        for i in l.split('.') {
+    fn two_fields(&mut self, mut e: E, sym: u32) -> (E, bool) {
+        let text = self.g.tok_text(tok(k::FLOAT, sym));
+        let numbers = text.strip_suffix('.').unwrap_or(&text);
+        for i in numbers.split('.') {
             let Ok(n) = i.parse() else {
                 self.p -= 1;
                 self.err("unexpected token after `.`")
@@ -12028,7 +12025,7 @@ impl<'g> Fx<'g> {
             }
             e = self.field(e, n, true);
         }
-        e
+        (e, numbers.len() < text.len())
     }
     fn field(&mut self, e: E, name: u32, idx: bool) -> E {
         if self.tl_on && self.tl.pend.is_none() && mods(self.sh(e.ty())) != 0 {
@@ -14840,7 +14837,7 @@ impl<'g> Fx<'g> {
         if sym == s::SELFTY
             && self.self_ty != NONE
             && (self.own != NONE && self.peek(2) == k::PATH && !self.at_lt(3)
-                || self.peek(2) & 63 == k::LC && self.lit_of_assoc()
+                || matches!(self.peek(2) & 63, k::LC | k::PATH) && self.lit_of_assoc()
                 || self.hides && self.t() == k::PATH && self.peek(2) & 63 != k::LC
                 || mods(self.self_ty) != 0
                 || !matches!(self.g.tys[self.self_ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)))
@@ -14858,7 +14855,12 @@ impl<'g> Fx<'g> {
     /// Is `Self::X {`, with the cursor behind `Self`, about an associated type?
     #[cold]
     fn lit_of_assoc(&mut self) -> bool {
-        self.own != NONE && !self.nostruct && {
+        let behind = if self.peek(2) == k::PATH {
+            self.at_lt(3) && self.g.tok(self.g.skip_angles(self.p + 3)) & 63 == k::LC
+        } else {
+            true
+        };
+        behind && self.own != NONE && !self.nostruct && {
             let t = self.tdef(self.self_ty);
             self.assoc(t, self.peek(1) >> 6) == 0
         }
@@ -15239,7 +15241,10 @@ impl<'g> Fx<'g> {
             self.unify(ty, self.g.fns[di(r)].self_ty);
         }
         // `T::A { x: 1 }`; `<T>::A {..}` is not stable.
-        if r == 0 && self.t() & 63 == k::LC && self.targs.is_empty() && self.g.tok(tk - 2) != k::GT {
+        if r == 0 && self.t() & 63 == k::LC && self.g.tok(tk - 2) != k::GT {
+            // Its arguments, as in `Self::A::<'a> {`, are read as those of a type.
+            self.targs.clear();
+            self.p = tk + 1;
             let t = self.assoc_ty(ty, sym, kwself, tk);
             if let Some(d) = self.nominal(t) {
                 return P::Def(d, 0);
