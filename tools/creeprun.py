@@ -20,7 +20,7 @@ UNSURE = 0.05  # two layouts of the same code differ by up to that in time
 FILES = ["empty", "r100", "r1m", "n100"]
 FEWER_RUNS = {"r1m": 3}  # a third of the runs
 # Threads make the image of the library, so its tables are in another order each time. What an empty program needs differs by up to 5 % between
-# two images of the same compiler, hence it is measured with several.
+# two images of the same compiler, hence it is measured with several. The least of four is good to 1 %.
 IMAGES = 4
 WHOLE = ["ripgrep-16.0.0", "just-1.60.0"]
 WHOLE_RUNS = 3
@@ -105,7 +105,9 @@ def fresh_images(compiler, file, folder, number):
     caches = [f"{folder}/image-{number}-{i}" for i in range(IMAGES)]
     for cache in caches:
         os.mkdir(cache)
-        subprocess.run([compiler, file, "-o", f"{folder}/out"], env=with_image(cache), check=True, capture_output=True)
+        done = subprocess.run([compiler, file, "-o", f"{folder}/out"], env=with_image(cache), capture_output=True, text=True, errors="replace")
+        if done.returncode != 0:
+            sys.exit(f"creeprun.py: an image of the library was not made\n{done.stderr[-1500:]}")
     return caches
 
 
@@ -129,6 +131,9 @@ def files(compilers, runs, report):
                 report.times(f"{name} -j{jobs}", old["total"], new["total"])
                 if jobs == 1:
                     report.instructions(name, old["instructions"], new["instructions"], grown_phases(old, new))
+            # They are 200 MB each, and target/tmp may be in memory.
+            for cache in (x for caches in images for x in caches if x):
+                shutil.rmtree(cache)
 
 
 # ---- whole programs with cargo ----

@@ -7,8 +7,8 @@ Measures an empty `main`; r100 and r1m, generated, with 100 thousand lines and a
 crates of others; and whole programs that cargo builds from nothing. With one thread (-j1) and eight; crates with one. If COMMIT is main,
 BASE is what main was before. On the machine for timings, alone; about a minute once both are built.
 
-`GREW ..` is printed for each that needs over 5 % more instructions. These are good to 0.5 %; for
-that `empty` is measured with four images of the library, made for this. Times are the least of all runs, but
+`GREW ..` is printed for each that needs over 5 % more instructions. These are good to 0.5 %, those
+of `empty` to 1 %: they depend on the image of the library too, so four are made for each compiler and the least counts. Times are the least of all runs, but
 each commit is built once, and the layout of its code alone moves them: a change below 5 % has a `~`, and says nothing.
 
 --note adds the numbers of COMMIT as a row to docs/CREEP.md.
