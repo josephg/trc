@@ -63,7 +63,7 @@ pub fn derives(g: &'static G) {
                 );
             }
             // The value has no fields.
-            if lang == La::DEFAULT && a.kind == 3 {
+            if lang == La::DEFAULT && a.is_enum() {
                 b.clear();
             }
             let hash = lang == La::HASH;
@@ -193,7 +193,7 @@ pub fn derived_bounds(g: &'static G, from: usize) {
         let mut b = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
         b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
         // The value that is the default has no fields.
-        let nf = if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] {
+        let nf = if a.is_enum() && im.tr == g.lang[La::DEFAULT as usize] {
             0
         } else {
             a.nf
@@ -250,7 +250,7 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         let im = g.timpls[i];
         let (ty, np) = (g.trargs(im.tr, &im.args)[0], g.traits[im.tr as usize].np);
         let a = g.adt(ty).unwrap();
-        if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] {
+        if a.is_enum() && im.tr == g.lang[La::DEFAULT as usize] {
             continue;
         }
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] {

@@ -19,6 +19,7 @@ mod crash;
 mod decls;
 mod derives;
 mod drive;
+mod entry;
 mod impls;
 mod instances;
 mod overlaps;

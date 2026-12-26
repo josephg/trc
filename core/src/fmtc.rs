@@ -871,7 +871,7 @@ impl Fx<'_> {
         let g = self.g;
         let f = self.rv(f);
         let ft = g.adts[self.lang(La::FORMATTER) as usize].ty;
-        let list = if ad.kind == 3 {
+        let list = if ad.is_enum() {
             (ad.variants..ad.variants + ad.nvariants)
                 .map(|v| {
                     let x = &g.variants[v as usize];
@@ -1095,7 +1095,7 @@ impl Fx<'_> {
                 self.push_arg(E::new(t::USIZE, S(n)));
             }
             let gv = self.fresh_on(f.ret, 1);
-            self.call_end(of(if t.flags & 4 != 0 { "bench" } else { "add" }), base, ND, gv, NONE);
+            self.call_end(of(if t.flags & BENCH != 0 { "bench" } else { "add" }), base, ND, gv, NONE);
         }
         self.start_with(of("run"), args, start);
     }

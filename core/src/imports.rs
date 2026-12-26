@@ -252,7 +252,7 @@ fn own_vis(g: &G, x: Def) -> Option<u32> {
             (t.module, t.name)
         }
         d::TYPE => {
-            let a = g.adt(di(x) as Ty).filter(|a| a.kind == 3)?;
+            let a = g.adt(di(x) as Ty).filter(|a| a.is_enum())?;
             (a.module, a.name)
         }
         _ => return None,

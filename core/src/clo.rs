@@ -978,7 +978,7 @@ impl Fx<'_> {
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
             let x = self.g.adts[a as usize];
-            if x.kind == 3
+            if x.is_enum()
                 && x.drop == 0
                 && self
                     .g

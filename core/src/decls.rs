@@ -2,12 +2,13 @@
 //! allowed. `signatures` does it in order; bodies come after that, in `instances.rs` and `fx.rs`.
 use crate::{
     attr, attrform, cabi, ceval, collect,
-    compile::macro_crate,
     derives::{copies, copy_fields, derived_bounds, derived_fields, derives},
-    fx,
+    entry, fx,
+    fx::Fx,
     glob::{self, *},
+    impls::*,
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
-    inside, lex, life, mac,
+    inside, lex, life, mac, overlaps,
     overlaps::{cands, overlaps, twins},
     par::{self, par},
     structs::{discs, drop_bounds, finite, laid, occur, occur_lifetimes, packed_tail, unions},
@@ -152,7 +153,7 @@ pub fn trait_bounds(g: &G, i: usize) {
     let (mut imp, mut rest): (Vec<Bound>, Vec<Bound>) =
         rest.into_iter().partition(|b| fx.implied.contains(b) || inner(b));
     // All that is said in an alias is implied by it.
-    if t.spec == 3 {
+    if t.is_alias() {
         imp.append(&mut rest);
     }
     if imp.iter().any(|b| b.tr == i as u32) {
@@ -188,7 +189,7 @@ pub fn trait_bounds(g: &G, i: usize) {
         fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name)));
     }
     // An alias holds for whatever has all of it.
-    if t.spec == 3 {
+    if t.is_alias() {
         let x = *x;
         let rlx = (fx.rlx & !fx.szd) & !1 | !x.sized as u64;
         let id = g.timpls.push(TImpl {
@@ -270,7 +271,7 @@ fn traits(g: &'static G) {
         let t = &g.traits[at as usize];
         for b in g.bounds.slice(t.b0 as usize, t.ns as usize) {
             if b.tr & BIND == 0 {
-                if g.traits[b.tr as usize].spec == 3 {
+                if g.traits[b.tr as usize].is_alias() {
                     all(g, i, b.tr, l);
                 } else {
                     l.push((b.tr, i));
@@ -279,7 +280,7 @@ fn traits(g: &'static G) {
         }
     }
     for i in 0..g.traits.len() as u32 {
-        if g.traits[i as usize].spec == 3 {
+        if g.traits[i as usize].is_alias() {
             all(g, i, i, g.stands.get_mut());
         }
     }
@@ -650,8 +651,6 @@ fn big_signatures(g: &G, lib: bool) {
     }
 }
 
-/// Resolves impl headers, field types, discriminants, signatures and constants.
-/// `lib`: there is no `main`.
 /// `f()`; an error without a place is at `tok`.
 fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
     guard(f).unwrap_or_else(|mut e| {
@@ -662,60 +661,168 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
     })
 }
 
+/// Reads what the items of the crate declare, and checks it. What stands above is needed below:
+///
+/// 1. traits with their bounds, headers of impls, derived impls;
+/// 2. associated types, bounds of structs and enums;
+/// 3. fields, discriminants, layouts;
+/// 4. signatures of fns;
+/// 5. all checks that need the whole: impls that overlap, items that a trait asks for, bounds of types;
+/// 6. `main` or the tests;
+/// 7. constants and statics, lifetimes.
+///
+/// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`.
 pub fn signatures(g: &'static G, threads: usize, lib: bool) {
-    let mut fx = fx::Fx::new(g);
-    let tr = g.traits.len() as u32 > NBT;
-    if tr {
+    let mut fx = Fx::new(g);
+    let own_traits = g.traits.len() as u32 > NBT;
+    if own_traits {
         traits(g);
     }
     let impls = g.impls.slice(0, g.impls.len());
-    let late = std::cell::RefCell::new(vec![]);
-    let clash = each(
-        g,
-        &mut fx,
-        threads,
-        impls.len(),
-        |fx, i, clash| {
-            fx.lf = 0;
-            if impls[i].for_tok != 0 {
-                trait_impl(g, fx, &impls[i])
-            } else {
-                inherent_impl(g, fx, &impls[i], clash)
-            }
-            if fx.lf != 0 || impls[i].lt != 0 {
-                g.note_life(0, i);
-            }
-        },
-        |l| {
-            // What those run, for constants in their headers, may need the others.
-            let mut l = l.iter().peekable();
-            for (i, im) in impls.iter().enumerate() {
-                if l.next_if_eq(&&i).is_some() {
-                    late.borrow_mut().push(i);
-                } else if im.for_tok != 0 && !for_proj(g, im) {
-                    link_impl(g, im);
-                }
-            }
-        },
-    );
-    let twin = cands(g, &mut fx, &clash);
-    for i in late.into_inner() {
-        let im = &impls[i];
-        if im.for_tok != 0 && !for_proj(g, im) {
-            link_impl(g, im);
-        }
-    }
-    let der0 = g.timpls.len();
+    let twins = impl_headers(g, &mut fx, impls, threads);
+    let first_derived = g.timpls.len();
     if g.core.0 != 0 {
         subt(" headers");
         derives(g);
         subt(" derives");
-    } else if let Some(a) = (g.base.adts as usize..g.adts.len())
-        .map(|i| &g.adts[i])
-        .find(|a| a.der & 127 != 0)
-    {
+    } else if let Some(a) = own_adts(g).iter().find(|a| a.der & 127 != 0) {
         fail(a.tok, "unsupported derive without our core");
     }
+    what_drops(g);
+    // Without any of these nothing depends on an impl, and most of what follows has nothing to do.
+    let traits = own_traits || *g.mayd || *g.hc;
+
+    *g.ready.get_mut() = 1;
+    if traits {
+        associated_types(g, &mut fx, impls);
+    }
+    *g.ready.get_mut() = 2;
+    if traits {
+        plain_heads(g, &mut fx, impls);
+    }
+    plain_owners(g, &mut fx);
+    adt_bounds(g, &mut fx);
+    // What a constant means may depend on which impl goes before the other.
+    let special = traits && g.feat(mac::SPECIAL);
+    if special {
+        overlaps(g, &mut fx);
+    }
+    subt("impls");
+
+    fields(g, first_derived);
+    layouts(g, threads, lib);
+    *g.ready.get_mut() = 3;
+    for a in own_adts(g) {
+        if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 && !a.is_enum() {
+            attr::thin(g, a);
+        }
+        if a.repr & (attr::C | attr::PACKED) == attr::C | attr::PACKED {
+            attr::aligned_within(g, a);
+        }
+    }
+
+    let mut fx = Fx::new(g);
+    collect::within_check(g);
+    fn_signatures(g, &mut fx, threads);
+    if g.bigs.load(Relaxed) {
+        big_signatures(g, lib);
+    }
+    *g.sigs.get_mut() = true;
+    if traits {
+        for i in g.base.timpls as usize..first_derived {
+            fx.opaque_rets(&g.timpls[i]);
+        }
+    }
+    if g.aliased.load(Relaxed) || !g.definers.lock().unwrap().is_empty() {
+        fx::opaque::link(g, &mut fx);
+    }
+    g.check_dyns();
+    g.check_odds();
+    subt("fnsigs");
+
+    cabi::check(g);
+    if traits {
+        self_by_value(g);
+        if !special {
+            overlaps(g, &mut fx);
+        }
+    }
+    if !twins.is_empty() {
+        overlaps::twins(g, &mut fx, &twins);
+    }
+    subt("overlaps");
+    check_impls(g, &mut fx, first_derived, traits);
+    check_types(g, &mut fx, traits);
+    check_flat_bounds(g, &mut fx);
+    if !inside() && *g.main != NONE && g.mac.limit.load(Relaxed) == 0 {
+        fail(0, "queries overflow the depth limit!");
+    }
+
+    let needs_std = entry::check(g, &mut fx, lib);
+    *g.nstr0.get_mut() = g.objs.len() as u32;
+    constants(g, &mut fx, lib, needs_std, traits);
+    subt("consts");
+    life::check(g);
+    subt("lifetimes");
+    *g.nstr1.get_mut() = g.objs.len() as u32;
+}
+
+/// The structs, enums and unions of this crate.
+pub fn own_adts(g: &G) -> &[Adt] {
+    g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize)
+}
+
+/// Its constants and statics.
+fn own_consts(g: &G) -> &[Konst] {
+    g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)
+}
+
+/// Reads the headers of all impls. Returns the items of one name in inherent impls that may be for the same type.
+fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], threads: usize) -> Vec<(Def, Def, u32)> {
+    let link = |im: &Impl| {
+        if im.for_tok != 0 && !for_proj(g, im) {
+            link_impl(g, im);
+        }
+    };
+    let deferred = std::cell::RefCell::new(vec![]);
+    let clash = each(
+        g,
+        fx,
+        threads,
+        impls.len(),
+        |fx, i, clash| {
+            let im = &impls[i];
+            fx.lf = 0;
+            if im.for_tok != 0 {
+                trait_impl(g, fx, im);
+            } else {
+                inherent_impl(g, fx, im, clash);
+            }
+            if fx.lf != 0 || im.lt != 0 {
+                g.note_life(LifeIn::Impl, i);
+            }
+        },
+        |l| {
+            // What the deferred ones run, for constants in their headers, may need the others.
+            let mut l = l.iter().peekable();
+            for (i, im) in impls.iter().enumerate() {
+                if l.next_if_eq(&&i).is_some() {
+                    deferred.borrow_mut().push(i);
+                } else {
+                    link(im);
+                }
+            }
+        },
+    );
+    let twins = cands(g, fx, &clash);
+    for i in deferred.into_inner() {
+        link(&impls[i]);
+    }
+    twins
+}
+
+/// Finds out whether bodies must care about drops, `G::mayd`.
+fn what_drops(g: &G) {
     // What core has to drop only matters to those who use it. What macros that are programs will write is not known.
     // The future of an `async fn` counts as one that has something to drop, which tells if it is kept until its scope
     // ends.
@@ -723,46 +830,39 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
         *g.mayd.get_mut() = true;
     }
     if *g.dr && !g.base.dr {
-        g.list_item(
-            lex::s::FDROP,
-            g.titems
-                .push(TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: 0, n: 0 }),
-        );
+        let drop = TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: 0, n: 0 };
+        g.list_item(lex::s::FDROP, g.titems.push(drop));
     }
-    let tr = tr || *g.mayd || *g.hc;
-    *g.ready.get_mut() = 1;
-    if tr {
-        for (i, im) in impls.iter().enumerate() {
-            if im.for_tok != 0 {
-                fx.lf = 0;
-                impl_types(g, &mut fx, im, im.id as usize);
-                if fx.lf != 0 {
-                    g.note_life(0, i);
-                }
-            }
+}
+
+fn associated_types(g: &'static G, fx: &mut Fx, impls: &[Impl]) {
+    for (i, im) in impls.iter().enumerate().filter(|x| x.1.for_tok != 0) {
+        fx.lf = 0;
+        impl_types(g, fx, im, im.id as usize);
+        if fx.lf != 0 {
+            g.note_life(LifeIn::Impl, i);
         }
     }
-    *g.ready.get_mut() = 2;
-    if tr {
-        plain_heads(g, &mut fx, impls);
-    }
-    // `impl Bar<<Foo as T>::A>`.
-    let l = std::mem::take(&mut *g.selfj.lock().unwrap());
-    for x in l {
+}
+
+/// `impl Bar<<Foo as T>::A>`: now it is known what type that is.
+fn plain_owners(g: &'static G, fx: &mut Fx) {
+    for x in std::mem::take(&mut *g.selfj.lock().unwrap()) {
         fx.reset();
-        match dk(x) {
-            d::FN => {
-                let f = g.fns.at(di(x));
-                (fx.p, fx.module) = (f.sig, f.module);
-                f.self_ty = fx.nz(f.self_ty);
-            }
-            _ => {
-                let c = g.consts.at(di(x));
-                (fx.p, fx.module) = (c.tok, c.module);
-                c.self_ty = fx.nz(c.self_ty);
-            }
+        if dk(x) == d::FN {
+            let f = g.fns.at(di(x));
+            (fx.p, fx.module) = (f.sig, f.module);
+            f.self_ty = fx.nz(f.self_ty);
+        } else {
+            let c = g.consts.at(di(x));
+            (fx.p, fx.module) = (c.tok, c.module);
+            c.self_ty = fx.nz(c.self_ty);
         }
     }
+}
+
+/// Reads the bounds of structs and enums.
+fn adt_bounds(g: &'static G, fx: &mut Fx) {
     for i in g.base.adts as usize..g.adts.len() {
         let a = *g.adts.at(i);
         if a.np == 0 && a.wh == 0 {
@@ -778,26 +878,25 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
         }
         fx.param_bounds(a.gt, &mut l, true);
         if fx.lf != 0 {
-            g.note_life(1, i);
+            g.note_life(LifeIn::Adt, i);
         }
-        if a.np != 0 && !l.is_empty() {
-            let x = g.adts.at(i);
-            (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
+        if l.is_empty() {
+            continue;
+        }
+        let x = g.adts.at(i);
+        (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
+        // One without parameters that names a lifetime counts within the type, also if it never holds; any other is
+        // looked at by itself.
+        if a.np != 0 {
             *g.adtb.get_mut() = true;
             g.wfs.store(true, Relaxed);
         }
-        // One that names a lifetime counts within the type, also if it never holds; any other is looked at by itself.
-        else if !l.is_empty() {
-            let x = g.adts.at(i);
-            (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
-        }
     }
-    // What a constant means may depend on it.
-    let spec = tr && g.feat(mac::SPECIAL);
-    if spec {
-        overlaps(g, &mut fx);
-    }
-    subt("impls");
+}
+
+/// Reads the types of all fields, and the discriminants of enums. The derived impls, from `first_derived` on, get the
+/// bounds that depend on fields.
+fn fields(g: &'static G, first_derived: usize) {
     // A constant that one of these needs may need others.
     for i in g.base.adts as usize..g.adts.len() {
         placed(g.adts[i].tok, || ceval::fields(g, i as u32));
@@ -806,53 +905,56 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
     occur(g);
     finite(g);
     subt("fields");
-    if der0 != g.timpls.len() {
-        derived_bounds(g, der0);
+    if first_derived != g.timpls.len() {
+        derived_bounds(g, first_derived);
     }
-    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
-        if a.nvariants != 0 {
-            discs(g, a);
-        }
+    for a in own_adts(g).iter().filter(|a| a.nvariants != 0) {
+        discs(g, a);
     }
     subt("discs");
-    // Those of a library go to its file, so their order matters.
-    let (b, n) = (g.base.adts as usize, g.adts.len() - g.base.adts as usize);
-    let waits = |a: &Adt| {
-        let r = g.aliased.load(Relaxed)
-            && g.has_opaque(
-                if a.np == 0 {
-                    a.ty
-                } else {
-                    g.intern_app(
-                        match g.tys[a.ty as usize] {
-                            Tk::Struct(d) | Tk::Enum(d) => d,
-                            _ => return false,
-                        },
-                        &(0..a.np).map(|i| t::PARAM0 + i as u32).collect::<Vec<_>>(),
-                    )
-                },
-                0,
-            );
-        if r {
+}
+
+/// Lays all structs and enums out.
+fn layouts(g: &'static G, threads: usize, lib: bool) {
+    /// So many a thread takes at once.
+    const FEW: usize = 32;
+    let (first, n) = (g.base.adts as usize, own_adts(g).len());
+    // One with an opaque type in it that a fn defines is laid out when that is known.
+    let waits = |i: usize, a: &Adt| {
+        if !g.aliased.load(Relaxed) {
+            return false;
+        }
+        let own = if a.np == 0 {
+            a.ty
+        } else {
+            g.intern_app(i as u32, &params(a.np))
+        };
+        let waits = g.has_opaque(own, 0);
+        if waits {
             g.later.lock().unwrap().push(a.ty);
         }
-        r
+        waits
     };
-    // Its bounds never hold.
-    let vain = |a: &Adt| g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| g.hasj(f.ty));
-    let l = par::map(
-        if lib { 1 } else { threads.min(n / 64 + 1) },
-        n.div_ceil(32),
+    // The bounds of such a type without parameters never hold.
+    let vain =
+        |a: &Adt| a.wh != 0 && a.np == 0 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| g.hasj(f.ty));
+    // Those of a library go to its file, so their order matters.
+    let threads = if lib { 1 } else { threads.min(n / 64 + 1) };
+    let results = par::map(
+        threads,
+        n.div_ceil(FEW),
         |_| (),
         |_, k| {
             guard(|| {
-                for i in b + k * 32..b + n.min((k + 1) * 32) {
+                for i in first + k * FEW..first + n.min((k + 1) * FEW) {
                     let a = &g.adts[i];
                     placed(a.tok, || {
-                        if waits(a) || a.wh != 0 && a.np == 0 && vain(a) {
-                        } else if a.np == 0 {
+                        if waits(i, a) || vain(a) {
+                            return;
+                        }
+                        if a.np == 0 {
                             laid(g, a.ty);
-                        } else if a.kind == 3 {
+                        } else if a.is_enum() {
                             g.discs(i as u32);
                         }
                     })
@@ -860,64 +962,27 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
             })
         },
     );
-    for r in l {
-        if let Err(e) = r {
-            std::panic::resume_unwind(Box::new(e));
-        }
+    for r in results {
+        r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
     }
     if g.aliased.load(Relaxed) {
         g.unlaid(&g.later.lock().unwrap());
     }
     subt("layouts");
-    *g.ready.get_mut() = 3;
-    for i in b..g.adts.len() {
-        let a = &g.adts[i];
-        if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 && a.kind != 3 {
-            attr::thin(g, &g.adts[i]);
-        }
-        if a.repr & (attr::C | attr::PACKED) == attr::C | attr::PACKED {
-            attr::aligned_within(g, a);
-        }
-    }
-    let mut fx = fx::Fx::new(g);
-    collect::within_check(g);
-    fn_signatures(g, &mut fx, threads);
-    if g.bigs.load(Relaxed) {
-        big_signatures(g, lib);
-    }
-    *g.sigs.get_mut() = true;
-    if tr {
-        for i in g.base.timpls as usize..der0 {
-            fx.opaque_rets(&g.timpls[i]);
-        }
-    }
-    if g.aliased.load(Relaxed) || !g.definers.lock().unwrap().is_empty() {
-        fx::opaque::link(g, &mut fx);
-    }
-    g.check_dyns();
-    g.check_odds();
-    subt("fnsigs");
-    cabi::check(g);
-    if tr {
-        self_by_value(g);
-        if !spec {
-            overlaps(g, &mut fx);
-        }
-    }
-    if !twin.is_empty() {
-        twins(g, &mut fx, &twin);
-    }
-    subt("overlaps");
+}
+
+/// Have the impls what their traits ask for? Derived ones begin at `first_derived`.
+fn check_impls(g: &'static G, fx: &mut Fx, first_derived: usize, traits: bool) {
     // What a trait says of its own is wrong there, not where an impl takes it.
-    if tr {
+    if traits {
         for i in g.base.atys as usize..g.atys.len() {
             let x = &g.atys[i];
             if x.hid != 0 && x.tr & OPAQUE == 0 && x.name != lex::s::IMPL {
-                default_types(g, &mut fx, x.tr);
+                default_types(g, fx, x.tr);
             }
         }
     }
-    for i in g.base.timpls as usize..der0 {
+    for i in g.base.timpls as usize..first_derived {
         fx.check_impl(i as u32, &g.timpls[i]);
     }
     if g.feat(mac::CONSTT) {
@@ -927,28 +992,30 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
         attrform::staged(g);
     }
     subt("check impls");
-    if der0 != g.timpls.len() {
-        derived_fields(g, &mut fx, der0);
+    if first_derived != g.timpls.len() {
+        derived_fields(g, fx, first_derived);
     }
     subt("derived fields");
+}
+
+/// Do types meet the bounds of what they are made of?
+fn check_types(g: &'static G, fx: &mut Fx, traits: bool) {
     if g.packed.load(Relaxed) {
-        for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
-            if a.repr & attr::PACKED != 0 && a.tail != t::UNIT {
-                packed_tail(g, a);
-            }
+        for a in own_adts(g).iter().filter(|a| a.repr & attr::PACKED != 0 && a.tail != t::UNIT) {
+            packed_tail(g, a);
         }
     }
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
     if !inside() {
         fx.open_decls();
     }
-    if tr {
-        well_formed(g, &mut fx, *g.adtb && (g.wfs.load(Relaxed) || !g.only_std()));
+    if traits {
+        well_formed(g, fx, *g.adtb && (g.wfs.load(Relaxed) || !g.only_std()));
     }
     if *g.mayd {
-        drop_bounds(g, &mut fx);
+        drop_bounds(g, fx);
     }
-    if tr && !inside() {
+    if traits && !inside() {
         for i in g.base.timpls as usize..g.timpls.len() {
             let im = &g.timpls[i];
             if im.nb != 0 {
@@ -957,153 +1024,46 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
         }
     }
     if g.lang[La::COERCE as usize] != 0 {
-        coercions(g, &mut fx);
+        coercions(g, fx);
     }
-    copy_fields(g, &mut fx);
+    copy_fields(g, fx);
     if g.unions.load(Relaxed) {
-        unions(g, &mut fx);
+        unions(g, fx);
     }
     if *g.hc || g.packed.load(Relaxed) {
-        copies(g, &mut fx);
+        copies(g, fx);
     }
+}
+
+/// Bounds without a parameter in them, `where u8: Tr`, must hold.
+fn check_flat_bounds(g: &'static G, fx: &mut Fx) {
     let mut flats = std::mem::take(&mut *g.flats.lock().unwrap());
     flats.sort_by_key(|x| x.0);
-    for (q, b) in flats {
+    for (at, b) in flats {
         fx.reset();
-        let a = fx.nz(b.args);
-        if !g.holds(b.tr, a, 0) {
-            fail(
-                q,
-                if b.tr & BIND != 0 {
-                    "type mismatch resolving an associated type in a bound".into()
-                } else {
-                    g.unmet(b.tr, a)
-                },
-            );
+        let args = fx.nz(b.args);
+        if g.holds(b.tr, args, 0) {
+            continue;
         }
+        if b.tr & BIND != 0 {
+            fail(at, "type mismatch resolving an associated type in a bound");
+        }
+        fail(at, g.unmet(b.tr, args));
     }
-    if !inside() && *g.main != NONE && g.mac.limit.load(Relaxed) == 0 {
-        fail(0, "queries overflow the depth limit!");
-    }
-    if *g.procmac {
-        macro_crate(g, &mut fx);
-    }
-    let mut nostd = false;
-    if *g.procmac && !*g.testing {
-        let f = g.fns.at(*g.start as usize);
-        let l = [t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)];
-        (f.body, f.params, f.nparams, f.ret) = (f.sig, g.tylist.extend(&l), 2, t::ISIZE);
-    } else if *g.testing {
-        for t in &g.test_fns() {
-            let mf = g.fns[t.f as usize];
-            if mf.self_ty != NONE || mf.tr != 0 {
-                fail(t.at, "the `#[test]` attribute may only be used on a free function");
-            }
-            if mf.asyn {
-                fail(t.at, "async functions cannot be used for tests");
-            }
-            if t.flags & 4 != 0 {
-                if mf.nparams != 1 {
-                    fail(
-                        attr::head_of(g, mf.sig - 1),
-                        "functions used as benches must have signature `fn(&mut Bencher) -> impl Termination`",
-                    );
-                }
-                let x = g.tylist[mf.params as usize];
-                if mods(x) == 0
-                    || g.deref(x).0 != MUTREF
-                    || g.adt(g.deref(x).1).is_none_or(|a| g.name(a.name) != "Bencher")
-                {
-                    fail(mf.sig, format!("mismatched types: expected `&mut Bencher`, found `{}`", g.tyname(x)));
-                }
-            } else if mf.nparams != 0 {
-                fail(attr::head_of(g, mf.sig - 1), "functions used as tests can not have any arguments");
-            }
-            if mf.np != 0 {
-                fail(
-                    attr::head_of(g, mf.sig - 1),
-                    "functions used as tests can not have any non-lifetime generic parameters",
-                );
-            }
-            if t.flags & 6 == 2 && g.tok(mf.sig + (g.tok(mf.sig) >> 6) + 1) == lex::k::ARROW {
-                fail(attr::head_of(g, mf.sig - 1), "functions using `#[should_panic]` must return `()`");
-            }
-            if mf.opaques == 0
-                && mf.ret != t::UNIT
-                && mf.ret != t::NEVER
-                && !g.holds(g.real_std("process", "Termination", 0).map_or(NONE, |t| di(t) as u32), mf.ret, 0)
-            {
-                fail(mf.sig, format!("the trait bound `{}: Termination` is not satisfied", g.tyname(mf.ret)));
-            }
-        }
-        let f = g.fns.at(*g.start as usize);
-        // Only native programs get the arguments that way.
-        let l = if g.pw == 8 {
-            vec![t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)]
-        } else {
-            vec![]
-        };
-        (f.body, f.params, f.nparams, f.ret) = (f.sig, g.tylist.extend(&l), l.len() as u32, t::ISIZE);
-    } else if !lib && *g.start == 0 && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
-        fail(0, "unsupported: code that runs before `main`, in a program without that of Rust");
-    } else if !lib && *g.main != u32::MAX && !g.feat(mac::NOMAIN) {
-        let mf = g.fns[*g.main as usize];
-        if mf.asyn {
-            fail(mf.sig, "`main` function is not allowed to be `async`");
-        }
-        if mf.feat {
-            fail(mf.sig, "`main` function is not allowed to have `#[target_feature]`");
-        }
-        if mf.track {
-            fail(
-                attr::attr_of(g, mf.sig - 1, "track_caller"),
-                "`main` function is not allowed to be `#[track_caller]`",
-            );
-        }
-        if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) {
-            fail(mf.sig - 1, "`main` function is not allowed to have generic parameters");
-        }
-        if g.find_where(mf.sig) != 0 {
-            fail(mf.sig, "`main` function is not allowed to have a `where` clause");
-        }
-        if mf.nparams != 0 {
-            fail(mf.sig, "`main` function must take no arguments");
-        }
-        if mf.cabi || mf.unsaf {
-            fail(mf.sig, "`main` function has wrong type");
-        }
-        let real = g.real_std("rt", "lang_start", 1);
-        if (real.is_none() || !matches!(g.unseen.std, 0 | NONE)) && g.lang[La::VALIST as usize] != 0 {
-            nostd = true;
-        }
-        if real.is_some() {
-            let tr = g.real_std("process", "Termination", 0).map_or(NONE, |t| di(t) as u32);
-            // An opaque type is looked at in the call.
-            if tr == NONE || mf.opaques == 0 && mf.ret != t::UNIT && !g.holds(tr, mf.ret, 0) {
-                fail(mf.sig, format!("`main` has invalid return type `{}`", g.tyname(mf.ret)));
-            }
-            let f = g.fns.at(*g.start as usize);
-            let l = if g.target.os != "wasi" {
-                vec![t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)]
-            } else {
-                vec![]
-            };
-            (f.body, f.params, f.nparams, f.ret) = (mf.sig, g.tylist.extend(&l), l.len() as u32, t::ISIZE);
-            *g.main.get_mut() = *g.start;
-        }
-    }
-    *g.nstr0.get_mut() = g.objs.len() as u32;
+}
+
+/// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.
+fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: bool) {
     ceval::all(g);
-    for c in g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize) {
+    for c in own_consts(g) {
         if c.kind != 0 && c.ty >= t::NEVER && mods(c.ty) == 0 && g.lx(c.ty).un {
             fail(c.tok - 1, "static of uninhabited type");
         }
     }
-    let sync = g.lang[La::SYNC as usize];
     if !g.marks.lock().unwrap().is_empty() {
         attrform::later(g, lib);
     }
-    if nostd {
+    if needs_std {
         g.lasts.lock().unwrap().push(CompileError {
             tok: 0,
             msg: "using `fn main` requires the standard library".into(),
@@ -1120,19 +1080,16 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
         }
     }
     if g.core.0 != 0 {
-        for c in &g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)[..] {
+        let sync = g.lang[La::SYNC as usize];
+        for c in own_consts(g) {
             if c.kind == 1 && !c.tls && has_init(g, c.tok) && !g.holds(sync, c.ty, 0) {
                 fail(c.tok + 1, format!("`{}` cannot be shared between threads safely", g.tyname(c.ty)));
             }
         }
     }
-    if tr {
+    if traits {
         for c in g.base.consts as usize..g.consts.len() {
             fx.check_const(c);
         }
     }
-    subt("consts");
-    life::check(g);
-    subt("lifetimes");
-    *g.nstr1.get_mut() = g.objs.len() as u32;
 }

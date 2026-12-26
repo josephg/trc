@@ -68,7 +68,7 @@ pub fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let test = |fx: &mut fx::Fx, specs: &mut Vec<(usize, usize)>, i: usize, j: usize| {
         let (a, b) = (g.timpls[i], g.timpls[j]);
         if fx.conflict(&a, &b) {
-            if g.traits[a.tr as usize].spec & 4 != 0 && !a.neg && !b.neg {
+            if g.traits[a.tr as usize].may_overlap() && !a.neg && !b.neg {
                 // The same but for lifetimes: which one is meant cannot be told. Nor by us which ones differ.
                 if a.args == b.args && a.nb == 0 && b.nb == 0 && g.head_lifes(a.tok) & g.head_lifes(b.tok) & 1 != 0 {
                     fail(
@@ -130,7 +130,7 @@ pub fn overlaps(g: &'static G, fx: &mut fx::Fx) {
                 return;
             }
             fail(at, told());
-        } else if g.traits[a.tr as usize].spec & 4 == 0 && fx.near(&a, &b) && !denied_for_all(g, fx, &a, &b) {
+        } else if !g.traits[a.tr as usize].may_overlap() && fx.near(&a, &b) && !denied_for_all(g, fx, &a, &b) {
             // rustc only warns: types that bind other lifetimes are different ones.
             let l = &g.timpls[i.max(j)];
             g.lint.note(
@@ -256,8 +256,7 @@ pub fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     if spec && !g.feat(mac::SPECALL) {
         for i in g.base.timpls as usize..g.timpls.len() {
             let a = g.timpls[i];
-            if !a.neg && g.traits[a.tr as usize].spec & 4 == 0 && (a.par != 0 || g.traits[a.tr as usize].spec & 3 == 2)
-            {
+            if !a.neg && !g.traits[a.tr as usize].may_overlap() && (a.par != 0 || g.traits[a.tr as usize].is_always()) {
                 fx.applies_always(&a);
             }
         }
@@ -265,7 +264,7 @@ pub fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     if !spec && g.mac.feats.load(Relaxed) & mac::RUSTC != 0 {
         for i in g.base.timpls as usize..g.timpls.len() {
             let a = &g.timpls[i];
-            if g.traits[a.tr as usize].spec & 3 == 2 {
+            if g.traits[a.tr as usize].is_always() {
                 fail(a.tok, "implementing `rustc_specialization_trait` traits is unstable");
             }
         }

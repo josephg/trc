@@ -113,16 +113,16 @@ pub fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if fx.constrained() {
         fail(im.ty_tok, "associated item constraints are not allowed here");
     }
-    if g.traits[tr as usize].spec == 3 {
+    if g.traits[tr as usize].is_alias() {
         fail(im.ty_tok, format!("expected trait, found trait alias `{}`", g.name(g.traits[tr as usize].name)));
     }
-    if g.traits[tr as usize].lang == La::TSIZED as u8 + 1 {
+    if g.traits[tr as usize].is(La::TSIZED) {
         fail(im.ty_tok, "explicit impls for the `Sized` trait are not permitted");
     }
-    if g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 {
+    if g.traits[tr as usize].is(La::UNSIZE) {
         fail(im.ty_tok, "explicit impls for the `Unsize` trait are not permitted");
     }
-    if g.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 {
+    if g.traits[tr as usize].is(La::TRANSMUTE) {
         fail(im.ty_tok, "explicit impls for the `TransmuteFrom` trait are not permitted");
     }
     if g.fn_ptr_trait(tr) {
@@ -189,7 +189,7 @@ pub fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
             "negative impls cannot have any items",
         );
     }
-    if t.spec & 4 != 0 && im.n != 0 {
+    if t.may_overlap() && im.n != 0 {
         fail(im.ty_tok, "impls for marker traits cannot contain items");
     }
     if im.neg && tr == DROP {
@@ -528,12 +528,12 @@ pub fn link_impl(g: &'static G, im: &Impl) {
     if x.tr <= CLONE {
         hand_impl(g, x.tr, x.args, im);
     }
-    if g.traits[x.tr as usize].lang == La::LEGACY as u8 + 1 {
+    if g.traits[x.tr as usize].is(La::LEGACY) {
         if let Some(d) = adt_no(g, x.args) {
             g.adts.at(d as usize).repr |= attr::RECV;
         }
     }
-    if g.traits[x.tr as usize].lang == La::COERCE as u8 + 1 {
+    if g.traits[x.tr as usize].is(La::COERCE) {
         if let Some(d) = adt_no(g, g.trargs(x.tr, &x.args)[0]) {
             g.adts.at(d as usize).repr |= attr::COERCE;
         }
@@ -613,7 +613,7 @@ pub fn coercions(g: &'static G, fx: &mut fx::Fx) {
         if mods(from) != 0 && g.core.0 == *g.root {
             continue;
         } // those of pointers are in core
-        let of = |t: Ty| adt_no(g, t).filter(|a| g.adts[*a as usize].kind != 3);
+        let of = |t: Ty| adt_no(g, t).filter(|a| !g.adts[*a as usize].is_enum());
         let a = match (of(from), of(to)) {
             (Some(a), Some(b)) if a == b => &g.adts[a as usize],
             _ => fail(im.tok, format!("the trait `{name}` may only be implemented for a coercion between structures")),
