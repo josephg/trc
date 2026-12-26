@@ -556,7 +556,7 @@ impl G {
         }
         match (self.tys[t as usize], self.tys[u as usize]) {
             (Tk::Array(x, _), Tk::Slice(y)) => x == y,
-            (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && self.adts[d as usize].kind != 3 => {
+            (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && !self.adts[d as usize].is_enum() => {
                 // Only the last field may change, by parameters that it alone has.
                 self.ends_open(d)
                     && self.ends_alone(d)
@@ -1030,7 +1030,7 @@ impl Fx<'_> {
             self.object_lives(b.tr);
         }
         let mark = self.binder_end();
-        if l.iter().any(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].spec == 3) {
+        if l.iter().any(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].is_alias()) {
             self.expand_aliases(&mut l, start);
         }
         if std::mem::replace(&mut self.relaxes, relaxes) {
@@ -1378,7 +1378,7 @@ impl Fx<'_> {
             (Lt::Array(x, _), Lt::Slice(y)) => self.unify(x, y),
             (Lt::App(d, s, n), Lt::App(e, z, _)) if d == e => {
                 let i = self.g.adts[d as usize].tail.wrapping_sub(t::PARAM0);
-                if i >= n || self.g.adts[d as usize].kind == 3 {
+                if i >= n || self.g.adts[d as usize].is_enum() {
                     return false;
                 }
                 for j in 0..n {

@@ -331,7 +331,7 @@ impl Fx<'_> {
                 if self.conc(ty)
                     && !g.hasj(ty)
                     && !g.has_opaque(ty, 0)
-                    && self.adt_of(ty).is_none_or(|a| g.adts[a as usize].kind != 3)
+                    && self.adt_of(ty).is_none_or(|a| !g.adts[a as usize].is_enum())
                 {
                     says(
                         l::enum_intrinsics_non_enums,

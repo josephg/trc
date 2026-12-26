@@ -488,7 +488,7 @@ pub struct Adt {
     pub ty: Ty,
     pub fields: u32,
     pub nfields: u32,
-    pub kind: u8,   // 0 named 1 tuple 2 unit 3 enum
+    pub kind: u8,   // 0 named 1 tuple 2 unit 3 enum, see `is_enum`
     pub thin: u8,   // may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner`
     pub state: u8,  // of the list of fields: 0 not read, 1 being read, 2 there
     pub lang: u8,   // index in `LANGS` + 1
@@ -508,6 +508,36 @@ pub struct Adt {
     pub forever: bool, // `'static` is in the text of its fields, or an alias with lifetimes: known with these
     pub drop: u32,     // its impl of `Drop` + 1, or 0
     pub vis: u32,
+}
+impl Adt {
+    #[inline(always)]
+    pub fn is_enum(&self) -> bool {
+        self.kind == 3
+    }
+    #[inline(always)]
+    pub fn is(&self, lang: La) -> bool {
+        self.lang == lang as u8 + 1
+    }
+}
+/// What `G::note_life` is told about, each with the table that the number is of.
+#[derive(Clone, Copy)]
+pub enum LifeIn {
+    /// `G::impls`
+    Impl,
+    /// `G::adts`
+    Adt,
+    /// `G::fns`
+    Fn,
+    /// `G::consts`
+    Const,
+}
+/// `TestFn::flags`.
+pub const IGNORE: u32 = 1;
+pub const SHOULD_PANIC: u32 = 2;
+pub const BENCH: u32 = 4;
+/// The first `n` parameters, as types: the arguments of an item within itself.
+pub fn params(n: u32) -> Vec<Ty> {
+    (0..n).map(|i| t::PARAM0 + i).collect()
 }
 pub const SIZED: u8 = 1;
 pub const OPEN_TAIL: u8 = 2;
@@ -714,6 +744,15 @@ pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31;
 pub const RINST: u32 = 1 << 29;
+/// The number of the closure that `f` in `Instance::f` is, or `None` for a fn.
+#[inline(always)]
+pub fn closure_in(f: u32) -> Option<u32> {
+    if f & CLOF != 0 {
+        Some(f & !CLOF)
+    } else {
+        None
+    }
+}
 /// The number of the instance that this code is, or `None` for a fn.
 #[inline(always)]
 pub fn instance_in(code: u32) -> Option<u32> {
@@ -920,6 +959,37 @@ pub struct Trait {
     pub konst: bool,
     // 1 for `attr::MARK`, 2 for `ALWAYS`, 3: an alias, `trait A = B;`; or with 4 for `OVERLAP`, 8 for `COIND`
     pub spec: u8,
+}
+impl Trait {
+    #[inline(always)]
+    pub fn is(&self, lang: La) -> bool {
+        self.lang == lang as u8 + 1
+    }
+    /// `trait A = B;`
+    #[inline(always)]
+    pub fn is_alias(&self) -> bool {
+        self.spec == 3
+    }
+    /// Impls may specialize on it, and it has no items: `attr::MARK`.
+    #[inline(always)]
+    pub fn is_mark(&self) -> bool {
+        self.spec & 3 == 1
+    }
+    /// The same, but it may have items, and `Fx::applies_always` looks at each impl of it: `attr::ALWAYS`.
+    #[inline(always)]
+    pub fn is_always(&self) -> bool {
+        self.spec & 3 == 2
+    }
+    /// `#[marker]`
+    #[inline(always)]
+    pub fn may_overlap(&self) -> bool {
+        self.spec & 4 != 0
+    }
+    /// A type implements it also if that needs itself: `attr::COIND`.
+    #[inline(always)]
+    pub fn is_coinductive(&self) -> bool {
+        self.spec & 8 != 0
+    }
 }
 /// Associated type of a trait, with the bounds on it.
 #[derive(Clone, Copy)]
@@ -1202,10 +1272,11 @@ pub struct G {
     pub id: usize,
     pub syms: Phase<Syms>,
     pub path: String,
-    /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
     /// Tokens of lifetimes named in bodies.
     pub lifes: Mutex<Vec<u32>>,
-    pub lifeq: Mutex<[Vec<u32>; 4]>,
+    /// What `note_life` was told, per `LifeIn`.
+    pub lifeq: Mutex<[Vec<u32>; LifeIn::Const as usize + 1]>,
+    /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
     pub vispaths: std::sync::Mutex<Vec<(u32, u32, u32)>>,
     pub files: crate::load::Files,
     pub tys: VArr<Tk>,
@@ -2977,7 +3048,7 @@ impl G {
             }
             intr::NAME => self.name_obj(t).1 as i64,
             intr::CONSTS => 0,
-            intr::VARIANTS => self.adt(t).map_or(0, |a| if a.kind == 3 { a.nvariants as i64 } else { 0 }),
+            intr::VARIANTS => self.adt(t).map_or(0, |a| if a.is_enum() { a.nvariants as i64 } else { 0 }),
             intr::OFLOW => 0,
             intr::UB => (self.ub != crate::pre::quiet()) as i64,
             intr::LANES => self.lanes(t),
@@ -2998,7 +3069,7 @@ impl G {
     pub fn vector(&self, t: Ty) -> Option<(Ty, u32)> {
         let a = self
             .adt(t)
-            .filter(|a| a.repr & attr::SIMD != 0 && a.kind != 3 && a.nfields != 0)?;
+            .filter(|a| a.repr & attr::SIMD != 0 && !a.is_enum() && a.nfields != 0)?;
         let l = if let Tk::App(_, s, n) = self.tys[t as usize] {
             self.tylist.slice(s as usize, n as usize)
         } else {
@@ -3223,7 +3294,7 @@ impl G {
                 }
             }
         };
-        if ad.kind != 3 {
+        if !ad.is_enum() {
             add(NONE, ad.fields, ad.nfields);
         } else {
             for v in ad.variants..ad.variants + ad.nvariants {
@@ -3365,7 +3436,7 @@ impl G {
         a != 0
             && (a == self.lang[La::BOX as usize]
                 || a == self.lang[La::PIN as usize]
-                || self.adts[a as usize].kind != 3 && self.adts[a as usize].repr & crate::attr::LIKEREF != 0)
+                || !self.adts[a as usize].is_enum() && self.adts[a as usize].repr & crate::attr::LIKEREF != 0)
     }
     pub fn is_box(&self, t: Ty) -> bool {
         mods(t) == 0
@@ -3645,7 +3716,7 @@ impl G {
             }
             Tk::App(a, ..) if a == self.lang[La::PHANTOM as usize] => Some(0),
             Tk::App(a, ..)
-                if self.adts[a as usize].repr & crate::attr::UNION == 0 && self.adts[a as usize].kind != 3 =>
+                if self.adts[a as usize].repr & crate::attr::UNION == 0 && !self.adts[a as usize].is_enum() =>
             {
                 let r = self.adts[a as usize].repr;
                 if r & (crate::attr::ALIGNED | crate::attr::PACKED) != 0 {
@@ -4591,7 +4662,7 @@ impl G {
     #[cold]
     pub fn innate_type(&self, la: La, t: Ty) -> Ty {
         if la == La::DISCR {
-            return self.adt(t).filter(|a| a.kind == 3).map_or(t::U8, |a| {
+            return self.adt(t).filter(|a| a.is_enum()).map_or(t::U8, |a| {
                 if a.repr >> attr::INT == 0 {
                     t::ISIZE
                 } else {
@@ -4614,7 +4685,7 @@ impl G {
     }
     /// Is this `FnPtr`, which exactly the fn pointers implement?
     pub fn fn_ptr_trait(&self, tr: u32) -> bool {
-        self.traits[tr as usize].lang == La::FNPTR as u8 + 1
+        self.traits[tr as usize].is(La::FNPTR)
     }
     /// Does auto trait `tr` hold for `t`, given `env`? 0 no, 1 not known yet, 2 yes. An impl for the type constructor
     /// decides; without one, it is what all that a value holds has. `caps`: captures of a closure in the body being
@@ -4628,7 +4699,7 @@ impl G {
         seen: &mut Vec<(u32, Ty)>,
     ) -> u8 {
         // Of a `dyn` type that gives no associated type.
-        if self.traits[tr as usize].lang == La::TRYDYN as u8 + 1 {
+        if self.traits[tr as usize].is(La::TRYDYN) {
             return if t & LOCAL != 0 {
                 1
             } else if env.iter().any(|b| (b.tr, b.args) == (tr, t))
@@ -5099,9 +5170,9 @@ impl G {
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
         if self.virt(tr, args) && self.dyn_types(tr, args, depth)
-            || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args)
-            || self.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 && self.transmutes(args)
-            || self.traits[tr as usize].lang == La::STRUCTEQ as u8 + 1
+            || self.traits[tr as usize].is(La::UNSIZE) && self.unsizes(args)
+            || self.traits[tr as usize].is(La::TRANSMUTE) && self.transmutes(args)
+            || self.traits[tr as usize].is(La::STRUCTEQ)
                 && mods(args) == 0
                 && self.adt(args).is_some_and(|a| a.der & 1 != 0)
         {
@@ -5114,7 +5185,7 @@ impl G {
                 if let Some(b) = self.fit(&im, args, depth) {
                     // Of several the one that specializes the others.
                     if r.im != 0
-                        && self.traits[tr as usize].spec & 4 == 0
+                        && !self.traits[tr as usize].may_overlap()
                         && !self.descends(c, r.im)
                         && !self.descends(r.im, c)
                     {
@@ -5152,7 +5223,7 @@ impl G {
         fail(b.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args)))
     }
     pub fn coind(&self, tr: u32) -> bool {
-        tr & BIND == 0 && self.traits[tr as usize].spec & 8 != 0
+        tr & BIND == 0 && self.traits[tr as usize].is_coinductive()
     }
     pub fn brname(&self, tr: u32, args: Ty) -> String {
         if tr & BIND != 0 {
@@ -5364,7 +5435,7 @@ impl G {
             return (FSPREAD, self.intern_tuple(&[l[0], l[1], FKIND[(tr - FNONCE) as usize]]));
         }
         let Some(s) = self.select(tr, ta, 0) else {
-            if self.virt(tr, ta) || t.lang == La::TRANSMUTE as u8 + 1 {
+            if self.virt(tr, ta) || t.is(La::TRANSMUTE) {
                 return (f, args);
             }
             fail(0, self.unmet(tr, ta))
@@ -5821,7 +5892,7 @@ impl G {
     }
     /// What has no variants has discriminant 0 for `discriminant_value`.
     pub fn no_enum(&self, t: Ty) -> bool {
-        !self.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants != 0)
+        !self.adt(t).is_some_and(|a| a.is_enum() && a.nvariants != 0)
     }
     /// How to tell from an enum of concrete type `t` whether it is of variant `v`.
     pub fn is_variant(&self, t: Ty, v: u32) -> Is {
@@ -6112,7 +6183,7 @@ impl G {
         crate::ceval::fields(self, a);
         let x = self.adts[a as usize];
         if x.np != 0 {
-            if x.kind == 3 {
+            if x.is_enum() {
                 self.discs(a);
             }
         } else if !self.is_cenum(x.ty) {
@@ -6208,7 +6279,7 @@ impl G {
             let l = layout::overlaid(p, ad.repr, of);
             return (self.lay_ok(ty, l.size, l.lg), PLAIN);
         }
-        if ad.kind != 3 {
+        if !ad.is_enum() {
             // The order is the same for all arguments, so that one with a size can be seen as one without.
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
             if ad.repr & attr::SIMD != 0 {
@@ -6515,12 +6586,12 @@ impl G {
             }
         }
     }
-    /// The lifetime at `q` has a name that one can have.
-    /// Notes that life.rs must look at something: 0 impl, 1 struct or enum, 2 fn, 3 const.
+    /// Notes that life.rs must look at the lifetimes in something, number `i` of its table.
     #[cold]
-    pub fn note_life(&self, kind: usize, i: usize) {
-        self.lifeq.lock().unwrap()[kind].push(i as u32);
+    pub fn note_life(&self, what: LifeIn, i: usize) {
+        self.lifeq.lock().unwrap()[what as usize].push(i as u32);
     }
+    /// The lifetime at `q` has a name that one can have.
     pub fn life(&self, q: u32) {
         let n = self.tok(q) >> 6;
         if n < NKW && n != s::STATIC && n != s::UNDERSCORE

@@ -135,7 +135,7 @@ impl Fx<'_> {
         let (mut all_known, mut unsure) = (true, false);
         // Per variant: how many fields take part, and the pointer among them.
         let mut variants: Vec<(u32, u32, Option<(bool, Ty)>)> = vec![];
-        if let Some(a) = adt.filter(|a| a.kind == 3) {
+        if let Some(a) = adt.filter(|a| a.is_enum()) {
             variants.extend((a.variants..a.variants + a.nvariants).map(|v| (v, 0, None)));
         } else {
             variants.push((NONE, 0, None));
@@ -172,8 +172,8 @@ impl Fx<'_> {
         let refused = crate::attr::ALIGNED
             | crate::attr::PACKED
             | crate::attr::UNION
-            | if a.kind == 3 { crate::attr::C } else { 0 };
-        if a.repr & refused != 0 || a.kind == 3 && a.repr >> crate::attr::INT != 0 {
+            | if a.is_enum() { crate::attr::C } else { 0 };
+        if a.repr & refused != 0 || a.is_enum() && a.repr >> crate::attr::INT != 0 {
             return Err(No::Generic);
         }
         match variants[..] {

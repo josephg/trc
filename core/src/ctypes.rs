@@ -57,7 +57,7 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
         return None;
     };
     let to = g.tylist[s as usize];
-    if mods(t) != 0 || g.adts[a as usize].kind != 3 || !is_ptr(to) || f.gt & !GC == 0 {
+    if mods(t) != 0 || !g.adts[a as usize].is_enum() || !is_ptr(to) || f.gt & !GC == 0 {
         return None;
     }
     let to = g.deref(to).1;
@@ -265,7 +265,7 @@ impl Types<'_> {
         }
         crate::ceval::fields(g, a);
         let ad = &g.adts[a as usize];
-        if ad.kind == 3 {
+        if ad.is_enum() {
             if ad.nvariants == 0 {
                 return No;
             }

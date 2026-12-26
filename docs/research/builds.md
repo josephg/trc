@@ -99,7 +99,7 @@ The clean build paid about 100 ms there, as the workspace's crates were joined o
 | 1a now | 1385 | 677 | 361 | 359 |
 
 - **b** is "images for dependencies as for std". It needs to know all crates of the lock file: from the calls of the build before. The first build joins as now.
-- **Risk of b**: a crate would see impls of crates that it does not depend on, which can make a type ambiguous (`superfluous` in main.rs is about that already). Impls of crates that are not below it have to be hidden. Without that, no b.
+- **Risk of b**: a crate would see impls of crates that it does not depend on, which can make a type ambiguous (`superfluous` in drive.rs is about that already). Impls of crates that are not below it have to be hidden. Without that, no b.
 
 ### 2. No code for fns that nobody calls
 Done (`uncalled.rs`). Such fns are checked, and their constants are evaluated, as in rustc; `tests/uncalled.py --rustc` compares the verdicts. If the linker meets one after all, it is made then. Fns of trait impls always get code.

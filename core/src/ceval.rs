@@ -260,7 +260,7 @@ fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
         kc.ty = head(g, fx, kc);
         HEADS.with(|h| h.borrow_mut().push(c));
         if fx.lf & 1 != 0 {
-            g.note_life(3, c);
+            g.note_life(LifeIn::Const, c);
         }
         if kc.import != 0 {
             return None;
@@ -832,7 +832,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             _ if g.is_union(t) => {}
             Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {}
             _ => {
-                if let Some(a) = g.adt(t).filter(|a| a.kind == 3) {
+                if let Some(a) = g.adt(t).filter(|a| a.is_enum()) {
                     if a.nvariants == 0 {
                         bad("a value of an uninhabited type");
                     }
@@ -912,7 +912,7 @@ fn variant(g: &G, t: Ty, ob: &Obj, off: u32) -> Option<u32> {
 }
 /// The types and places of the fields that the value of type `t` at `off` in `ob` has, of an enum those of its variant.
 fn live(g: &G, t: Ty, ob: &Obj, off: u32) -> Vec<(Ty, u32)> {
-    let is = if g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants > 1) {
+    let is = if g.adt(t).is_some_and(|a| a.is_enum() && a.nvariants > 1) {
         variant(g, t, ob, off)
     } else {
         None
@@ -1172,7 +1172,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         let z = g.layout(e).size;
         return list((0..n).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect());
     }
-    let a = g.adt(ty).filter(|a| a.kind == 3);
+    let a = g.adt(ty).filter(|a| a.is_enum());
     let is = a.map_or(NONE, |a| {
         if a.nvariants == 1 {
             a.variants
@@ -1358,7 +1358,7 @@ fn read_fields(g: &G, adt: u32) {
                 break;
             }
             // Fields of variants are as visible as the enum.
-            let vis = if a.kind != 3 {
+            let vis = if !a.is_enum() {
                 crate::collect::vis_at(g, a.module, &mut p)
             } else if g.tok(p) == kw(s::PUB) {
                 fail(p, "visibility qualifiers are not permitted here")
@@ -1381,7 +1381,7 @@ fn read_fields(g: &G, adt: u32) {
             (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { fx.self_ty });
             let ty = fx.ty_unsized();
             // What a struct of another type ends in is known with its fields.
-            let last = a.kind != 3 && a.repr & crate::attr::UNION == 0 && (fx.p >= end || fx.p + 1 >= end);
+            let last = !a.is_enum() && a.repr & crate::attr::UNION == 0 && (fx.p >= end || fx.p + 1 >= end);
             if let (true, 0, Tk::App(d, ..) | Tk::Struct(d)) = (
                 ty >= t::NPRIM && ty & LOCAL == 0,
                 mods(ty),
@@ -1391,7 +1391,7 @@ fn read_fields(g: &G, adt: u32) {
                     Tk::Prim
                 },
             ) {
-                if g.adts[d as usize].state == 0 && g.adts[d as usize].kind != 3 {
+                if g.adts[d as usize].state == 0 && !g.adts[d as usize].is_enum() {
                     self::fields(g, d);
                 }
             }
@@ -1413,7 +1413,7 @@ fn read_fields(g: &G, adt: u32) {
             if kind == 0 && l[first..].iter().any(|f| f.name == name) {
                 fail(p - 1, "field is already declared");
             }
-            let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
+            let leak = g.hidden(ty, if a.is_enum() { a.vis } else { vis }).is_some();
             l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
             p = fx.p;
             if p < end {
@@ -1432,7 +1432,7 @@ fn read_fields(g: &G, adt: u32) {
         }
         (first as u32, (l.len() - first) as u32)
     };
-    if a.kind != 3 {
+    if !a.is_enum() {
         (x.fields, x.nfields) = list(a.tok, a.kind);
     } else {
         let mut p = a.tok + 1;
@@ -1450,16 +1450,16 @@ fn read_fields(g: &G, adt: u32) {
         }
     }
     if fx.lf != 0 || a.lt != 0 {
-        g.note_life(1, adt as usize);
+        g.note_life(LifeIn::Adt, adt as usize);
     }
     x.forever = fx.forever;
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields += f0;
-    if let (true, Some(f)) = (a.kind != 3, l.last()) {
+    if let (true, Some(f)) = (!a.is_enum(), l.last()) {
         x.tail = tail(g, &a, adt, f.ty, &fx);
     }
-    if a.kind == 3 {
+    if a.is_enum() {
         for v in a.variants..a.variants + a.nvariants {
             g.variants.at(v as usize).fields += f0;
         }
@@ -1484,7 +1484,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
                 break;
             }
             let next = g.skip_field(p, end);
-            if a.kind != 3 {
+            if !a.is_enum() {
                 crate::collect::past_vis(g, &mut p);
             }
             if kind == 0 {
@@ -1524,7 +1524,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
             p = next;
         }
     };
-    if a.kind != 3 {
+    if !a.is_enum() {
         list(a.tok, a.kind);
         return l;
     }
@@ -2935,7 +2935,7 @@ impl Vm<'_> {
                                 }
                                 continue;
                             }
-                            let is = if g.adt(t).is_some_and(|a| a.kind == 3) {
+                            let is = if g.adt(t).is_some_and(|a| a.is_enum()) {
                                 self.variant(p, t)
                             } else {
                                 NONE
@@ -3002,7 +3002,7 @@ impl Vm<'_> {
                             self.exec(&code.0, &[p], Cv::default());
                             self.depth -= 1;
                         }
-                        let is = if a.is_some_and(|a| a.kind == 3) {
+                        let is = if a.is_some_and(|a| a.is_enum()) {
                             Some(self.variant(p, t))
                         } else {
                             None

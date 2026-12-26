@@ -1744,7 +1744,7 @@ impl Fx<'_> {
         self.slo.rec.as_mut().unwrap().me = Some(Pat { l: own, tys: vec![] });
         self.slo.rec.as_mut().unwrap().item = Some(0);
         let mut r = Fields::default();
-        if a.kind != 3 {
+        if !a.is_enum() {
             self.read_fields(a.tok, a.kind, &mut r)?;
         } else {
             let mut p = a.tok + 1;

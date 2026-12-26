@@ -3,10 +3,10 @@ use crate::{
     bodies::Bodies,
     cg::{self, Gen},
     collect, crowd,
-    decls::{flat_preludes, lang_items, names_that_drop, signatures},
+    decls::signatures,
     drive::{lacking, named, superfluous, test_named, Job, Stop, DROPS},
     fx,
-    glob::{self, *},
+    glob::*,
     image::{self, Crate},
     inside,
     instances::instances,
@@ -16,7 +16,9 @@ use crate::{
     load::{self, X0},
     mac, mention, opt, opts, par, pm, pre, prelude_of, realstd,
     report::{report, tell, told, Errors},
-    routines, subt,
+    routines,
+    stdnames::{flat_preludes, lang_items, names_that_drop},
+    subt,
     util::{self, *},
 };
 use std::sync::atomic::{AtomicUsize, Ordering::*};
@@ -1131,117 +1133,6 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
             c.unw().word_of(s)
         );
     }
-}
-
-/// What a crate of macros may have in it, and the signatures of its macros.
-#[cold]
-pub fn macro_crate(g: &'static G, fx: &mut fx::Fx) {
-    use lex::{k, kw, s};
-    let is_pub = |p: u32| g.tok(p) == kw(s::PUB) && g.tok(p + 1) & 63 != k::LP;
-    let macs = g.mac_fns();
-    if !*g.testing {
-        let fns = g
-            .fns
-            .slice(g.base.fns as usize, g.fns.len() - g.base.fns as usize)
-            .iter()
-            .enumerate();
-        let fns = fns
-            .filter(|(i, f)| {
-                f.module == *g.root
-                    && f.self_ty == NONE
-                    && f.tr == 0
-                    && f.import == 0
-                    && f.body != 0
-                    && is_pub(quals(g, f.sig) - 1)
-                    && !macs.iter().any(|m| m.f == g.base.fns + *i as u32)
-            })
-            .map(|(_, f)| f.sig - 1);
-        let adts = g
-            .adts
-            .slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize)
-            .iter()
-            .filter(|a| a.module == *g.root && a.vis == 0)
-            .map(|a| a.tok);
-        let uses = (0..g.imports.len())
-            .map(|i| &g.imports[i])
-            .filter(|i| i.module == *g.root && i.vis == 0 && i.flags & glob::XCRATE == 0)
-            .map(|i| i.tok);
-        if let Some(p) = fns.chain(adts).chain(uses).min() {
-            fail(
-                p,
-                "`proc-macro` crate types currently cannot export any items other than functions tagged with \
-                `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`",
-            );
-        }
-    }
-    let exported = (g.base.macs as usize..g.mac.list.len())
-        .map(|i| g.mac_of(i))
-        .filter(|m| m.exported && g.own(m.open) && g.tok(m.open - 2) != kw(s::MACRO));
-    if let Some(p) = exported.map(|m| m.open - 3).min() {
-        fail(p, "cannot export macro_rules! macros from a `proc-macro` crate type currently");
-    }
-    let ts = g.token_stream();
-    for m in &macs {
-        let (mf, n) =
-            (g.fns[m.f as usize], ["", "proc_macro", "proc_macro_attribute", "proc_macro_derive"][m.kind as usize]);
-        if mf.module != *g.root || mf.self_ty != NONE || mf.tr != 0 {
-            fail(mf.sig, format!("functions tagged with `#[{n}]` must currently reside in the root of the crate"));
-        }
-        if !is_pub(quals(g, mf.sig) - 1) {
-            fail(mf.sig, format!("functions tagged with `#[{n}]` must be `pub`"));
-        }
-        if m.kind == 2 && matches!(&m.name[..], "cfg" | "cfg_attr") {
-            fail(mf.sig, format!("name `{}` is reserved in attribute namespace", m.name));
-        }
-        // Its own parameters may stand for a `TokenStream`.
-        let l = g.tylist.slice(mf.params as usize, mf.nparams as usize);
-        let fits = l.iter().chain([&mf.ret]).all(|t| {
-            let t = fx.nz(*t);
-            t == ts || matches!(g.tys[t as usize], Tk::Param(..))
-        });
-        if mf.unsaf || mf.cabi || mf.asyn || l.len() != 1 + (m.kind == 2) as usize || !fits {
-            fail(
-                mf.sig,
-                format!(
-                    "{} macro has incorrect signature",
-                    ["", "function-like proc", "attribute proc", "derive proc"][m.kind as usize]
-                ),
-            );
-        }
-    }
-    for (i, m) in macs.iter().enumerate() {
-        // Where it says its name.
-        let mine = if m.kind == 3 {
-            m.at + 2
-        } else {
-            g.fns[m.f as usize].sig - 1
-        };
-        let other = g.names.get(*g.root, mac::MACSYM | g.tok(mine) >> 6).ty;
-        let at = if macs[..i].iter().any(|x| x.name == m.name) {
-            mine
-        } else if dk(other) == d::MACRO && g.own(g.mac_of(di(other)).open) {
-            g.mac_of(di(other)).open.max(mine)
-        } else {
-            continue;
-        };
-        fail(at, format!("the name `{}` is defined multiple times", m.name));
-    }
-}
-
-/// Where `const unsafe extern "C" fn` begins of the fn whose parameters are at `q`.
-fn quals(g: &G, mut q: u32) -> u32 {
-    use lex::{kw, s};
-    while g.tok(q) != kw(s::FN) {
-        q -= 1;
-    }
-    while g.tok(q - 1) & 63 == lex::k::STR
-        || [s::UNSAFE, s::EXTERN, s::CONST, s::ASYNC]
-            .iter()
-            .any(|k| g.tok(q - 1) == kw(*k))
-    {
-        q -= 1;
-    }
-    q
 }
 
 /// The types, traits and fns that the compiler knows by number.

@@ -239,7 +239,7 @@ impl Fx<'_> {
             || self.dead
             || !self.conc(to)
             || mods(to) != 0
-            || self.adt_of(to).is_none_or(|a| g.adts[a as usize].kind != 3)
+            || self.adt_of(to).is_none_or(|a| !g.adts[a as usize].is_enum())
         {
             return e;
         }

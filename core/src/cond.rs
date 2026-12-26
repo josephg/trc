@@ -29,7 +29,7 @@ fn impl_head(g: &G, im: u32) -> (u32, u32) {
         return (0, 0);
     }
     let x = &g.timpls[im as usize];
-    if g.traits[x.tr as usize].spec == 3 {
+    if g.traits[x.tr as usize].is_alias() {
         return trait_head(g, x.tr);
     }
     let mut q = x.tok;

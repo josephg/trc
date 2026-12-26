@@ -259,7 +259,7 @@ impl Maker<'_, '_> {
                 || self
                     .g
                     .adt(t)
-                    .is_some_and(|a| a.kind == 3 && a.nvariants == 1 && a.der & crate::attr::OPEN == 0))
+                    .is_some_and(|a| a.is_enum() && a.nvariants == 1 && a.der & crate::attr::OPEN == 0))
     }
     fn drops(&self, n: u32) -> bool {
         let t = self.ty(n);

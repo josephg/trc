@@ -277,7 +277,7 @@ impl Fx<'_> {
             }
             return;
         }
-        let (is, l) = if g.adt(ty).is_some_and(|a| a.kind == 3) {
+        let (is, l) = if g.adt(ty).is_some_and(|a| a.is_enum()) {
             (g.num(l[0]) as u32, &l[1..])
         } else {
             (NONE, l)

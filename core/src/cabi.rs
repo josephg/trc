@@ -101,7 +101,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
                 return f(off, VEC | l.size.trailing_zeros() as u8);
             }
             let e = g.enc(t);
-            if a.kind == 3 && e.one == NONE && e.big == NONE {
+            if a.is_enum() && e.one == NONE && e.big == NONE {
                 if e.kind & MIXW != 0 {
                     f(off, KPTR);
                     f(off + 8, KPTR);
