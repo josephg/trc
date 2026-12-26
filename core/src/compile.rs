@@ -468,6 +468,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         tsym: VArr::new(cap),
         titems: VArr::new(cap),
         crowds: crowd::Crowds::new(o.crowds),
+        watched: std::env::var_os("DERUST_STRICT").is_some_and(|x| !x.is_empty()),
+        body_order: o.body_order,
         layout: o.layout,
         atys: VArr::new(cap),
         ready: Phase::new(0),

@@ -120,6 +120,9 @@ impl<C: Gen> Worker<C> {
     fn batch(&mut self, i: usize, number: usize, errs: &Errors) -> link::Batch {
         let g = self.g;
         let ins = g.inst_at(i);
+        if g.body_order == crate::bodies::Order::Alone {
+            self.fx = None;
+        }
         g.whose(i as u32);
         if g.lines {
             self.c.apart();

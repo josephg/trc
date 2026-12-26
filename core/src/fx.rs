@@ -29,6 +29,8 @@ mod fxmac;
 mod names;
 #[path = "object.rs"]
 pub mod object;
+#[path = "resting.rs"]
+mod resting;
 #[path = "say.rs"]
 pub mod say;
 #[path = "soft.rs"]
@@ -917,7 +919,7 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = KEPT
         .with(|k| k[body as usize].borrow_mut().pop())
-        .filter(|f| std::ptr::eq(f.g, g))
+        .filter(|f| std::ptr::eq(f.g, g) && g.body_order != crate::bodies::Order::Alone)
         .unwrap_or_else(|| Box::new(Fx::new(g)));
     let r = f(&mut fx);
     KEPT.with(|k| k[body as usize].borrow_mut().push(fx));
@@ -1596,9 +1598,12 @@ impl<'g> Fx<'g> {
     fn forget_places(&mut self) {
         (self.gone, self.elem1, self.listed) = (0, 0, 0);
         (self.mutp, self.lent_star, self.half_or, self.uasg) = (0, 0, 0, 0);
-        self.rawp = NONE;
-        self.kpath = (0, 0);
-        self.none = false;
+        (self.tail, self.bound_at, self.binat, self.argat, self.behind) = (0, 0, 0, 0, 0);
+        (self.rawp, self.neg, self.eqp) = (NONE, NONE, NONE);
+        (self.kpath, self.counted, self.branch) = ((0, 0), (0, 0), (0, 0));
+        (self.none, self.unsure, self.bhd) = (false, false, 0);
+        (self.pfi, self.chosen) = (0, 0);
+        self.last_text.0 = NOREF;
     }
     fn unscope(&mut self) {
         (self.own, self.trown, self.kb, self.pl, self.wh, self.supq, self.gat) = (NONE, NONE, (0, 0), 0, 0, 0, 0);
@@ -1718,6 +1723,9 @@ impl<'g> Fx<'g> {
         self.kctx = false;
         self.tagc = NOTAG;
         self.bind_base = 0;
+        if self.g.watched {
+            self.at_rest();
+        }
     }
 
     // ------------------------------------------------------------ tokens

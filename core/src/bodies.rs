@@ -24,6 +24,16 @@ use crate::{
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
+/// `-Z body-order`, for tests: the program must not depend on which body is read after which.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Order {
+    Usual,
+    /// The last batch first.
+    Back,
+    /// Nothing is left of any other body when one is read.
+    Alone,
+}
+
 /// The bodies of a crate on their way to code. Fns that lie next to each other form a batch, which one thread does.
 pub struct Bodies<'a, C> {
     g: &'static G,
@@ -119,6 +129,11 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 if i >= bodies.batches.len() {
                     break;
                 }
+                let i = if g.body_order == Order::Back {
+                    bodies.batches.len() - 1 - i
+                } else {
+                    i
+                };
                 bodies.batch(&mut w, number, i);
             }
             // Who has no more bodies looks at the items.
@@ -182,11 +197,15 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Batch `i`, by thread `number`.
     fn batch(&self, w: &mut Worker<C>, number: usize, i: usize) {
         let mut b = self.batches[i];
+        let alone = self.g.body_order == Order::Alone;
         w.code.begin();
         b.worker = (number + self.g.old.parts.len()) as u32;
         b.begin(&w.code);
         for f in b.first_fn..b.end_fn {
             if self.g.fns[f as usize].body != 0 && !self.definers.contains(&f) {
+                if alone {
+                    w.fx = Fx::new(self.g);
+                }
                 self.body(w, f, i as u32);
             }
         }
