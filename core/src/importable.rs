@@ -337,7 +337,8 @@ fn all_places(g: &G) -> &[Vec<Place>] {
     })
 }
 
-/// A name in a module that stands for a module or an enum: what it is, the name, and where it is visible.
+/// A name in a module that stands for a module or an enum: what it is, the name, and where it is visible. Not what the
+/// root calls other crates, with the mark `EXT`: these begin paths of their own.
 type Child = (Def, u32, u32);
 
 fn children(g: &G) -> HashMap<u32, Vec<Child>> {
@@ -345,7 +346,7 @@ fn children(g: &G) -> HashMap<u32, Vec<Child>> {
     g.names.each(|e| {
         let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
         let is_enum = || dk(e.ty) == d::TYPE && g.adt(di(e.ty) as Ty).is_some_and(|adt| adt.is_enum());
-        if owner != 0 && owner < HEAD && e.ty != 0 && (dk(e.ty) == d::MOD || is_enum()) {
+        if owner != 0 && owner < HEAD && name & EXT == 0 && e.ty != 0 && (dk(e.ty) == d::MOD || is_enum()) {
             all.entry(owner).or_default().push((e.ty, name, e.tvis));
         }
     });
