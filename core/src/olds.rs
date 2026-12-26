@@ -208,7 +208,7 @@ impl Scan<'_> {
         let module = self.group().module;
         self.paths.push((q, module));
     }
-    fn in_plain_macro(&self) -> bool {
+    pub(super) fn in_plain_macro(&self) -> bool {
         let g = self.g;
         for x in self.groups.iter().rev().take_while(|x| x.what == In::Macro) {
             let a = open(g, x.end);

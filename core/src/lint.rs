@@ -418,6 +418,8 @@ pub struct Facts {
     pub same: (u32, u32),
     /// Where a field is named, by `.` or in `offset_of!`, with the struct it is of: by its `Adt::tok`.
     pub fields: Vec<(u32, u32)>,
+    /// Where the name of a fn is that is called, and the fn; or that of a variable, and `NONE`.
+    called: Vec<(u32, u32)>,
     /// Where a method is named, and the trait it was found in, or `NONE`.
     pub methods: Vec<(u32, u32)>,
     /// A union is made by a field of this name, and has others.
@@ -441,6 +443,7 @@ impl Facts {
         let (q, n) = std::mem::take(&mut self.last);
         self.names[i] = if n == sym { q } else { 0 };
         if self.names[i] != 0 {
+            self.called.push((q, NONE));
             self.vars.entry(q).or_insert(0);
         }
     }
@@ -450,6 +453,7 @@ impl Facts {
         let Some(n) = self.names.get(i).filter(|n| **n != 0) else {
             return;
         };
+        self.called.push((q, NONE));
         let prev = |mut p: u32| {
             p -= 1;
             while g.tok(p) & 63 == k::NTO {
@@ -501,6 +505,13 @@ impl Facts {
     /// Fn `f` is called, with arguments that end at `q`.
     pub fn call(&mut self, g: &G, f: usize, q: u32) {
         if g.tok(q) & 63 == k::RP {
+            let mut name = open(g, q) - 1;
+            if matches!(g.tok(name), k::GT | k::SHR) {
+                name = crate::spans::open_angle(g, name) - 2;
+            }
+            if g.mine(name) && g.tok(name) & 63 == k::IDENT && g.tok(name) >> 6 == g.fns[f].name {
+                self.called.push((name, f as u32));
+            }
             if g.fns[f].ret == t::NEVER {
                 self.leaves(g, q);
             }
@@ -557,6 +568,7 @@ impl Facts {
         all.paths.append(&mut self.paths);
         all.idle.append(&mut self.idle);
         all.fields.append(&mut self.fields);
+        all.called.append(&mut self.called);
         all.methods.append(&mut self.methods);
         all.filled.append(&mut self.filled);
         self.names.clear();
@@ -1507,7 +1519,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         t.read(a, b);
     }
     found.append(&mut t.found);
-    let [fields, filled, methods] = bodies(g, found);
+    let [fields, filled, methods, called] = bodies(g, found);
     if WORDS.iter().any(|x| lint.wants(*x)) {
         found.extend(crate::words::read(g));
     }
@@ -1547,7 +1559,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         lint.wants(l::deprecated),
         (lint.wants(l::dead_code) || lint.wants(l::dead_code_pub_in_binary)) && !*g.mac.procs,
     );
-    let mut items = (public || old || dead).then(|| crate::dead::items(g, &fields, old));
+    let mut items = (public || old || dead).then(|| crate::dead::items(g, &fields, &called, old));
     if let Some(items) = items.as_mut().filter(|_| public) {
         found.extend(crate::dead::public::read(g, items));
     }
@@ -1811,7 +1823,7 @@ impl crate::fx::Fx<'_> {
     }
 }
 /// From the facts about bodies.
-fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 3] {
+fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
     let f = std::mem::take(&mut *g.lint.facts.lock().unwrap());
     let naked = g.nakeds.lock().unwrap().clone();
     // A naked fn has its parameters in registers, and cannot name them.
@@ -1884,7 +1896,7 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 3] {
             found.push((q, l::unreachable_code, m.into()));
         }
     }
-    [f.fields, f.filled, f.methods]
+    [f.fields, f.filled, f.methods, f.called]
 }
 /// Is the `return` at `q` an argument of a macro that prints or formats? The rest of that is not reached.
 fn in_format(g: &G, q: u32) -> bool {
