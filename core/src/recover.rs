@@ -430,7 +430,8 @@ impl Left<'_> {
         }
         let label = e.more.as_ref().map_or("", |more| &more.label);
         let syntax = e.msg.starts_with("expected ") && e.code().is_none();
-        let unknown = |text: &str| text.contains("found `_`") || text.contains("expected `_`") || text.contains("& _`");
+        let tells_types = |text: &str| ["found `", "expected `", " & "].iter().any(|word| text.contains(word));
+        let unknown = |text: &str| tells_types(text) && crate::wording::names_unknown(text);
         if unknown(&e.msg) || unknown(label) {
             return true;
         }

@@ -14594,20 +14594,25 @@ impl<'g> Fx<'g> {
         self.untold(e.ty(), nt);
         self.no_method(e0.ty(), name, nt)
     }
+    /// Is there an impl of `Deref` for `adt`, with whatever arguments?
+    #[cold]
+    fn derefs(&self, adt: &Adt) -> bool {
+        let (g, deref) = (self.g, self.lang(La::DEREF));
+        (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
+            im.tr == deref
+                && im.args & LOCAL == 0
+                && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == adt.tok)
+        })
+    }
     /// If struct or enum `ty` has no `name` with any arguments, rustc writes it with its parameters: `S<T>`.
     #[cold]
     fn unapplied(&self, ty: Ty, name: u32) -> Option<String> {
         let (g, a) = (self.g, self.adt_of(ty)?);
         let a = &g.adts[a as usize];
-        let deref = self.lang(La::DEREF);
         if a.gt == 0 && a.lt == 0 || g.names.get(TYOWN | a.ty, name).val != 0 {
             return None;
         }
-        let derefs = (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
-            im.tr == deref
-                && im.args & LOCAL == 0
-                && g.adt(g.trargs(im.tr, &im.args)[0]).is_some_and(|x| x.tok == a.tok)
-        });
+        let derefs = self.derefs(a);
         (!derefs).then(|| format!("{}<{}>", g.name(a.name), crate::wording::param_names(g, a.gt | a.lt).join(", ")))
     }
     /// What `e` derefs to gave `error`: if that is that it has no method `name`, that is told of `e`.
@@ -14622,7 +14627,9 @@ impl<'g> Fx<'g> {
     fn no_method(&self, ty: Ty, name: u32, tk: u32) -> ! {
         let ty = self.sh(ty);
         let of = self.tn(ty);
-        if of == "_" {
+        // What is not known may be what the type derefs to.
+        let is_open = |a| self.derefs(&self.g.adts[a as usize]);
+        if of == "_" || crate::wording::names_unknown(&of) && self.adt_of(ty).is_some_and(is_open) {
             fail(tk, "type annotations needed");
         }
         let kind = crate::wording::kind_of(self.g, if ty & LOCAL == 0 { ty } else { self.norm(ty, false) });
