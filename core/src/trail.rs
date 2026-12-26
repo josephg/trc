@@ -225,8 +225,8 @@ pub struct Trail {
     pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
     pub init: (u32, u32),
-    /// What `tl_extended` reads.
-    pub part: Part,
+    /// What `tl_extended` reads: for each `let` that is being read its initialiser, for each expansion what it made.
+    pub texts: Vec<Text>,
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -309,6 +309,7 @@ impl Trail {
         self.rest = NONE;
         self.within.clear();
         self.init = (0, 0);
+        self.texts.clear();
         self.vars.clear();
         self.consts.clear();
         self.came = (0, 0);
@@ -943,10 +944,32 @@ impl Fx<'_> {
     /// one: a field, an element, the end of a block.
     #[cold]
     pub(super) fn tl_extended(&mut self, amp: u32) -> bool {
+        self.is_part(self.tl.texts.len(), amp)
+    }
+    /// The same for the first `n` of `Trail::texts`, where `amp` is in the last of these. If that is an expansion, its
+    /// call has to be a part of the text around it. Only a `&` asks for that, once: most macros have none.
+    fn is_part(&mut self, n: usize, amp: u32) -> bool {
+        if n == 0 || !self.is_part_of_text(n - 1, amp) {
+            return false;
+        }
+        let Text { call, kept, .. } = self.tl.texts[n - 1];
+        if call == 0 {
+            return true;
+        }
+        if let Some(kept) = kept {
+            return kept;
+        }
+        let kept = self.is_part(n - 1, call);
+        self.tl.texts[n - 1].kept = Some(kept);
+        kept
+    }
+    /// The same within one text. Between two of them may lie the text of all crates, so nothing is read from one to the
+    /// other.
+    fn is_part_of_text(&mut self, i: usize, amp: u32) -> bool {
         let g = self.g;
-        let Part { start, way } = &mut self.tl.part;
-        let start = *start;
-        if start == 0 || amp < start {
+        debug_assert!(i + 1 < self.tl.texts.len() || self.tl.texts[i].depth == self.x.depth);
+        let Text { start, ref mut way, .. } = self.tl.texts[i];
+        if amp < start {
             return false;
         }
         if way.first().is_none_or(|w| w.at > amp) {
@@ -1902,14 +1925,23 @@ impl Fx<'_> {
         false
     }
 }
-/// The text whose parts a `let` keeps, for `Fx::tl_extended`.
-#[derive(Default)]
-pub struct Part {
-    /// Where the initialiser begins, or what a macro made of a call in it. 0 if that is none of its parts.
-    pub start: u32,
+/// The initialiser of a `let`, whose parts that keeps, or an expansion. For `Fx::tl_extended`.
+pub struct Text {
+    start: u32,
+    /// The call that made it, in the text before this one, or 0 for an initialiser.
+    call: u32,
+    /// Is that call a part of an initialiser? `None`: nobody asked yet.
+    kept: Option<bool>,
+    /// How many expansions it is in, to find who forgets to add one here.
+    depth: u32,
     /// The groups that the `&` asked for last is in, the first is all. The next one mostly is in the same, further on:
     /// reading them from their start for each took quadratic time.
     way: Vec<Group>,
+}
+impl Text {
+    pub fn new(start: u32, call: u32, depth: u32) -> Self {
+        Text { start, call, kept: None, depth, way: vec![] }
+    }
 }
 /// A group on the way to an `&`, and the element, the field, the arm or the end of a block in it that has the `&`.
 struct Group {

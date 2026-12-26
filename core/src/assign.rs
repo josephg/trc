@@ -206,8 +206,10 @@ impl Fx<'_> {
             {
                 let (a, b, _) = self.expand();
                 self.x.depth += 1;
+                self.tl.texts.push(trail::Text::new(a, self.p, self.x.depth));
                 self.p = a;
                 self.take_apart(e, b, out);
+                self.tl.texts.pop();
                 self.x.depth -= 1;
                 self.p = end;
             }
