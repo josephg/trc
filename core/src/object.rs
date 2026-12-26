@@ -961,17 +961,17 @@ impl G {
                     .zip(v)
                     .map(|(i, t)| format!("{} = {}", self.name(self.atys[*i as usize].name), self.tyname(*t))),
             );
-            let n = self.name(self.traits[tr as usize].name);
+            let n = self.trimmed_path(mkdef(d::TRAIT, tr));
             let is_fn = matches!(tr, FN | FNMUT | FNONCE);
             p.push(if let Some((of, result)) = is_fn.then(|| self.parameters_and_result(a, v)).flatten() {
                 format!("{n}({}){result}", of.join(", "))
             } else if x.is_empty() {
-                n.into()
+                n
             } else {
                 format!("{n}<{}>", x.join(", "))
             });
         }
-        p.extend(autos.iter().map(|a| self.name(self.traits[*a as usize].name).to_string()));
+        p.extend(autos.iter().map(|a| self.trimmed_path(mkdef(d::TRAIT, *a))));
         format!("dyn {}", p.join(" + "))
     }
 }

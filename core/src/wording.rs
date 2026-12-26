@@ -48,6 +48,20 @@ struct Scope {
     to: u32,
     is_trait: bool,
     lists: [u32; 2],
+    /// The `(` of a fn, or 0.
+    head: u32,
+}
+
+/// The texts of the `impl Trait` in the parameters of the fn whose `(` is at `open`: rustc calls their types so.
+fn unnamed_params(g: &G, open: u32) -> Vec<String> {
+    let text = |q: u32| {
+        let place = crate::report::Stretch::of(g, q, crate::marks::Extent::Type, "")?;
+        Some(String::from_utf8_lossy(&g.src[place.start..place.end]).into_owned())
+    };
+    (open..open + (g.tok(open) >> 6))
+        .filter(|q| g.tok(*q) == kw(s::IMPL))
+        .map(|q| guard(|| text(q)).ok().flatten().unwrap_or("impl Trait".into()))
+        .collect()
 }
 
 /// The names of the type parameters where token `at` is, in the order of their numbers.
@@ -74,23 +88,29 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
         }
         let of = f.of_trait();
         let outer = of.map_or(f.igt, |t| g.traits[t as usize].gt);
-        look(Scope { from: f.sig - 1, to: end(f.sig), is_trait: of.is_some(), lists: [outer, f.gt] });
+        look(Scope {
+            from: f.sig - 1,
+            to: end(f.sig),
+            is_trait: of.is_some(),
+            lists: [outer, f.gt],
+            head: f.sig,
+        });
     }
     for i in g.base.adts as usize..g.adts.len() {
         let a = &g.adts[i];
         if a.tok != 0 {
-            look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0] });
+            look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0], head: 0 });
         }
     }
     for i in g.base.aliases as usize..g.aliases.len() {
         let a = &g.aliases[i];
-        look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0] });
+        look(Scope { from: a.tok - 1, to: end(a.tok), is_trait: false, lists: [a.gt, 0], head: 0 });
     }
     for i in g.base.traits as usize..g.traits.len() {
         let t = &g.traits[i];
         if t.tok != 0 {
             let from = if t.gt == 0 { t.tok } else { t.gt & !GC };
-            look(Scope { from: from - 1, to: end(t.tok), is_trait: true, lists: [t.gt, 0] });
+            look(Scope { from: from - 1, to: end(t.tok), is_trait: true, lists: [t.gt, 0], head: 0 });
         }
     }
     for im in (0..g.impls.len()).map(|i| &g.impls[i]) {
@@ -100,6 +120,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             to: end(im.ty_tok.max(im.for_tok)),
             is_trait: false,
             lists: [im.gt, 0],
+            head: 0,
         });
     }
     let Some(scope) = inner else { return vec![] };
@@ -109,6 +130,9 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
     }
     for list in scope.lists.into_iter().filter(|q| *q != 0) {
         let _ = guard(|| g.generics(list, |name, _| names.push(g.name(name).into())));
+    }
+    if scope.head != 0 {
+        names.extend(unnamed_params(g, scope.head));
     }
     names
 }

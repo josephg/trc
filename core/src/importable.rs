@@ -5,6 +5,7 @@ use crate::fail::{Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
+use crate::typenames::Kind;
 use crate::{attr, stability, wording};
 use std::collections::{HashMap, HashSet};
 
@@ -427,4 +428,52 @@ fn places(g: &G, children: &HashMap<u32, Vec<Child>>, roots: Vec<Root>, imported
 /// A token of the crate that is compiled.
 fn attr_token(g: &G) -> u32 {
     g.crates.last().map_or(0, |of| of.tok)
+}
+
+/// The path of `def`, a type or trait of another crate with this name, by which this crate can name it.
+pub fn visible_path(g: &G, def: Def, name: u32) -> Option<String> {
+    shortest_path(g, name, 0, |found| found == def)
+}
+
+fn shortest_path(g: &G, name: u32, ns: usize, is_it: impl Fn(Def) -> bool) -> Option<String> {
+    let mut paths: Vec<String> = vec![];
+    for place in all_places(g).iter().flatten().filter(|place| dk(place.def) == d::MOD) {
+        let (found, seen_in) = g.lookup_vis(di(place.def) as u32, name, ns, *g.root);
+        if is_it(found) && g.is_visible(seen_in, *g.root) {
+            paths.push(joined(&place.path, g.name(name)));
+        }
+    }
+    // The nearest one, and of these the one that comes first.
+    paths
+        .into_iter()
+        .min_by_key(|path| (path.starts_with("core::"), path.matches("::").count(), path.clone()))
+}
+
+/// Calls `add` with the name and the definition of each type, trait, module and fn that another crate shows.
+pub fn each_foreign_name(g: &G, add: &mut dyn FnMut(Kind, u32, Def)) {
+    let direct: Vec<u32> = all_places(g)
+        .iter()
+        .flatten()
+        .filter(|place| dk(place.def) == d::MOD && (di(place.def) as u32) < *g.root)
+        .map(|place| di(place.def) as u32)
+        .collect();
+    let direct: HashSet<u32> = direct.into_iter().collect();
+    g.names.each(|e| {
+        let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
+        if !direct.contains(&owner) || name >= SCOPE {
+            return;
+        }
+        if g.is_visible(e.tvis, *g.root) && matches!(dk(e.ty), d::TYPE | d::TRAIT | d::MOD) {
+            add(Kind::Type, name, e.ty);
+        }
+        if g.is_visible(e.vvis, *g.root) && matches!(dk(e.val), d::FN | d::CONST) {
+            add(Kind::Value, name, e.val);
+        }
+    });
+}
+
+/// The path by which this crate can name fn `f` of another one.
+pub fn visible_fn(g: &G, f: &Func) -> Option<String> {
+    let is_it = |def: Def| dk(def) == d::FN && std::ptr::eq(&g.fns[di(def)], f);
+    shortest_path(g, f.name, 1, is_it)
 }

@@ -596,6 +596,11 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         labels::derived(g, msg, if msg.starts_with("cannot find ") { start } else { tok })
     });
     let given = e.more.as_ref().map(|more| more.label.clone()).filter(|label| !label.is_empty());
+    let usual = if e.more.as_ref().is_some_and(|more| more.is_unlabelled) {
+        String::new()
+    } else {
+        usual
+    };
     let label = crate::closures::shortened(&derived.label.take().or(given).unwrap_or(usual));
     let in_text = e.more.as_ref().map_or(&[][..], |more| &more.in_text);
     let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);

@@ -36,6 +36,10 @@ pub struct Lenient {
     gone: Mutex<std::collections::HashMap<u32, u32>>,
     /// See similar.rs.
     pub names_of_modules: std::sync::OnceLock<crate::similar::Names>,
+    /// See typenames.rs.
+    pub ambiguous: std::sync::OnceLock<crate::typenames::Ambiguous>,
+    /// See alike.rs.
+    pub members: std::sync::OnceLock<crate::fx::alike::Members>,
     /// Is this such a go at all?
     pub on: bool,
     /// The type that stands for wrong ones, which only such a go has: to any other it would hide an error.

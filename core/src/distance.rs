@@ -75,7 +75,7 @@ pub fn distance(a: &str, b: &str, limit: usize) -> Option<usize> {
     Some(last[b.len()]).filter(|distance| *distance <= limit)
 }
 
-fn distance_with_parts(a: &str, b: &str, limit: usize) -> Option<usize> {
+pub fn distance_with_parts(a: &str, b: &str, limit: usize) -> Option<usize> {
     let (n, m) = (a.chars().count(), b.chars().count());
     let is_far = n * 2 < m || m * 2 < n;
     let longer = m.abs_diff(n);

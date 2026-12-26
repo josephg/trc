@@ -22,6 +22,7 @@ pub struct More {
     pub code: u16,
     /// What rustc writes beside the place.
     pub label: String,
+    pub is_unlabelled: bool,
     /// Of a value of another type: which one it should be of.
     pub wanted: Option<String>,
     /// Of a type that does not implement a trait.
@@ -147,6 +148,14 @@ impl CompileError {
     #[cold]
     pub fn unmet(mut self, unmet: Unmet) -> CompileError {
         self.more.get_or_insert_default().unmet = Some(unmet);
+        self
+    }
+    /// Nothing is said beside the place, not even what marks.txt has for it.
+    #[cold]
+    pub fn unlabelled(mut self) -> CompileError {
+        let more = self.more.get_or_insert_default();
+        more.is_unlabelled = true;
+        more.label.clear();
         self
     }
     /// Another place that is marked, with what is said there.

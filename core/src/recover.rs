@@ -63,13 +63,16 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     };
     for round in 0..rounds {
         let mut fx = Fx::new(g);
+        fx.telling = true;
         // The borrow checker has nothing to say beside other errors.
         let read = guard(|| {
-            if left.parts.is_empty() {
-                fx.func(f as usize)
-            } else {
-                fx.read_body(f as usize)
-            }
+            crate::typenames::telling(|| {
+                if left.parts.is_empty() {
+                    fx.func(f as usize)
+                } else {
+                    fx.read_body(f as usize)
+                }
+            })
         });
         left.put_back();
         let Err(mut e) = read else { break };
@@ -81,10 +84,9 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
         }
         g.blame(&mut e);
         if left.parts.is_empty() {
-            if e.msg != first.msg {
+            if (e.tok, e.code()) != (first.tok, first.code()) && e.msg != first.msg {
                 break;
             }
-            e = first.clone();
         }
         if stage(&e) == 3 {
             found.push(e);
@@ -774,7 +776,7 @@ fn operand(g: &G, from: u32, to: u32, q: u32) -> Option<(u32, u32)> {
 }
 
 /// Where the parts begin that commas between `from` and `to` separate.
-fn list(g: &G, from: u32, to: u32) -> Vec<u32> {
+pub fn list(g: &G, from: u32, to: u32) -> Vec<u32> {
     std::iter::successors(Some(from), |p| Some(part_end(g, *p, to) + 1))
         .take_while(|p| *p < to)
         .collect()
