@@ -381,26 +381,6 @@ impl G {
     }
     /// `t` with `_` for its parameters.
     fn blank(&self, t: Ty) -> String {
-        let s = self.long(t, &Life::default());
-        let b = s.as_bytes();
-        let mut r = String::new();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b'T'
-                && (i == 0 || !b[i - 1].is_ascii_alphanumeric() && b[i - 1] != b'_' && b[i - 1] != b':')
-                && b.get(i + 1).is_some_and(|c| c.is_ascii_digit())
-            {
-                r.push('_');
-                i += 1;
-                while i < b.len() && b[i].is_ascii_digit() {
-                    i += 1;
-                }
-            } else {
-                let c = s[i..].chars().next().unwrap();
-                r.push(c);
-                i += c.len_utf8();
-            }
-        }
-        r
+        crate::wording::with_open_params(&self.long(t, &Life::default()))
     }
 }

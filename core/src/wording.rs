@@ -172,6 +172,27 @@ const UNMET: &[(&str, &str)] = &[
     ("TransmuteFrom", "`{1}` cannot be safely transmuted into `{0}`"),
 ];
 
+/// The text of a binary operator that a trait stands for.
+pub fn operator(g: &G, t: u32) -> Option<String> {
+    (k::MULEQ..=k::GE).contains(&t).then(|| g.tok_text(t))
+}
+
+/// The error where type `me` has no impl at all of the trait of an operator.
+#[cold]
+pub fn no_operator(g: &G, tok: u32, tr: u32, sign: &str, me: &str, others: &[String]) -> CompileError {
+    let assigns = sign.ends_with('=') && !["==", "!=", "<=", ">="].contains(&sign);
+    if assigns {
+        let msg = format!("binary assignment operation `{sign}` cannot be applied to type `{me}`");
+        return CompileError::new(tok, msg).with_code(368);
+    }
+    let msg = if sign.contains(['=', '>', '<']) && !matches!(sign, "<<" | ">>") {
+        format!("binary operation `{sign}` cannot be applied to type `{me}`")
+    } else {
+        g.unmet_text(tr, me, others)
+    };
+    CompileError::new(tok, msg).with_code(369)
+}
+
 impl G {
     /// The error where type `me` does not implement trait `tr`, see `unmet_text`.
     #[cold]
@@ -188,6 +209,9 @@ impl G {
             return text
                 .replace("{0}", me).replace("{1}", args.first().map_or(me, |x| x));
         }
+        if let Some(text) = self.own_message(t) {
+            return filled(self, t, &text, me, args);
+        }
         if matches!(tr, FN | FNMUT | FNONCE) {
             let given = args.first().map_or("()", |x| x);
             let given = if given.starts_with('(') { given.into() } else { format!("({given})") };
@@ -196,6 +220,53 @@ impl G {
         let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
         format!("the trait bound `{me}: {name}{args}` is not satisfied")
     }
+}
+
+impl G {
+    /// What `#[diagnostic::on_unimplemented(message = "..")]` of trait `t` says.
+    fn own_message(&self, t: &Trait) -> Option<String> {
+        if t.tok == 0 || self.in_lib(t.module) {
+            return None;
+        }
+        let head = (1..t.tok).rev().find(|q| self.tok(*q) == kw(s::TRAIT))?;
+        let mut start = head;
+        while matches!(self.tok(start - 1) & 63, k::KW | k::IDENT | k::RP) {
+            start = if self.tok(start - 1) & 63 == k::RP { crate::lint::open(self, start - 1) } else { start - 1 };
+        }
+        while self.tok(start - 1) & 63 == k::RB {
+            let from = crate::lint::open(self, start - 1);
+            let names = |q: u32, name: &str| self.tok(q) & 63 == k::IDENT && self.name(self.tok(q) >> 6) == name;
+            let is = (from..start).any(|q| names(q, "on_unimplemented") || names(q, "rustc_on_unimplemented"));
+            // Not one within `on(..)`, which is for some types.
+            let mut q = from + 1;
+            let mut depth = 0;
+            while is && q + 2 < start {
+                match self.tok(q) & 63 {
+                    k::LP if depth == 1 => q += self.tok(q) >> 6,
+                    k::LP => depth += 1,
+                    _ => {}
+                }
+                if names(q, "message") && self.tok(q + 1) == k::EQ && self.tok(q + 2) & 63 == k::STR {
+                    let text = crate::lex::str_bytes(self.lit(self.tok(q + 2) >> 6), 0);
+                    return Some(String::from_utf8_lossy(&text).into());
+                }
+                q += 1;
+            }
+            start = from - 1;
+        }
+        None
+    }
+}
+
+/// `text` of trait `t` with the types for `{Self}` and the parameters.
+fn filled(g: &G, t: &Trait, text: &str, me: &str, args: &[String]) -> String {
+    let mut out = text.replace("{Self}", me).replace("{This}", g.name(t.name));
+    if t.gt != 0 {
+        for (i, name) in param_names(g, t.gt).iter().filter(|name| !name.starts_with('\'')).enumerate() {
+            out = out.replace(&format!("{{{name}}}"), args.get(i).map_or(me, |x| x));
+        }
+    }
+    out.replace("{{", "{").replace("}}", "}")
 }
 
 /// What a type is, as in "no method named `f` found for struct `S`".
@@ -372,7 +443,62 @@ pub fn token(g: &G, q: u32) -> String {
     match t & 63 {
         k::EOF => "`<eof>`".into(),
         k::KW if t == kw(s::UNDERSCORE) => "reserved identifier `_`".into(),
-        k::KW => format!("keyword `{text}`"),
+        k::KW if t >> 6 < s::NPRE => format!("keyword `{text}`"),
+        k::STR if g.lit(t >> 6)[0] == b'/' => "doc comment".into(),
         _ => format!("`{text}`"),
+    }
+}
+
+/// `msg`, which says what is expected at token `q`, with what is there, and behind an expression also with what may go
+/// on with it: rustc tells of all that it has looked for.
+#[cold]
+pub fn with_found(g: &G, msg: &str, q: u32) -> String {
+    let complete = !msg.starts_with("expected ")
+        || msg.contains(", found")
+        || !["expression", "identifier", "type", "pattern", "item"].contains(&&msg[9..]) && !msg.ends_with('`');
+    if complete || matches!(g.tok(q) & 63, k::NTO | k::NTC) {
+        return msg.into();
+    }
+    let msg = match behind_expression(g, msg, q) {
+        Some(all) => all,
+        None => msg.into(),
+    };
+    format!("{msg}, found {}", token(g, q))
+}
+
+/// The list of all that rustc expects at `q` instead of the end of an expression, `msg`, if that is on the same line.
+fn behind_expression(g: &G, msg: &str, q: u32) -> Option<String> {
+    let ends: &[&str] = match msg {
+        "expected `;`" if after_let(g, q) => &["`;`", "`else`"],
+        "expected `;`" => &["`;`", "`}`"],
+        "expected `,` or `)`" => &["`)`", "`,`"],
+        "expected `,` or `}`" => &["`,`", "`}`"],
+        "expected `,` or `]`" => &["`,`", "`]`"],
+        _ => return None,
+    };
+    let last = g.tok(q - 1);
+    let more: &[&str] = match last & 63 {
+        k::IDENT => &["`!`", "`.`", "`::`", "`?`", "`{`"],
+        k::INT | k::INTBIG | k::FLOAT | k::STR | k::CHAR | k::BYTE | k::BSTR | k::RP | k::RB => &["`.`", "`?`"],
+        _ => return None,
+    };
+    if ends[0] == "`;`" && g.place(q - 1).0 != g.place(q).0 {
+        return None;
+    }
+    let mut all: Vec<&str> = ends.iter().chain(more).copied().collect();
+    all.sort();
+    Some(format!("expected one of {}, or an operator", all.join(", ")))
+}
+
+/// Does the statement before `q` begin with `let`?
+fn after_let(g: &G, mut q: u32) -> bool {
+    loop {
+        q -= 1;
+        match g.tok(q) {
+            t if t == kw(s::LET) => return true,
+            t if matches!(t & 63, k::SEMI | k::LC | k::RC | k::EOF) => return false,
+            t if matches!(t & 63, k::RP | k::RB) => q = crate::lint::open(g, q),
+            _ => {}
+        }
     }
 }

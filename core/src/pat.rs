@@ -1578,7 +1578,7 @@ impl Fx<'_> {
         self.test_bytes(p, b, fl);
         if text {
             if self.kctx && !self.g.feature("const_cmp") {
-                self.gated("a pattern that is a `str`");
+                self.gated("a pattern that is a `str` is not allowed");
             }
             let nd = self.pnote(pn::STR, t::STR, hash(b) as i128, b.len() as i128);
             self.noted(nd);

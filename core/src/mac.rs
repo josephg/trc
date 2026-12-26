@@ -5840,12 +5840,14 @@ impl G {
         if e.at.is_some() || q == NONE {
             return;
         }
+        let found = crate::wording::with_found(self, &e.msg, q);
+        let written = std::mem::replace(&mut e.msg, found);
         // What is missing at the end of a line, or of the file, is behind what is there.
         if q < X0 && q > 1 && q >= self.base.tok + 2 {
             let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
             let ends = self.tok(q) & 63 == k::EOF
                 || !more
-                    && (e.msg == "expected `;`" || e.msg == "expected `,`" || e.msg.starts_with("expected `;` or"))
+                    && (written == "expected `;`" || written == "expected `,`" || written.starts_with("expected `;` or"))
                     && self.place(q - 1).0 != self.place(q).0;
             if ends {
                 e.tok = q - 1;

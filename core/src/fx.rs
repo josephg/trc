@@ -3954,10 +3954,50 @@ impl<'g> Fx<'g> {
         if tr == FN || tr == FNMUT {
             self.wrong_kind(tr, self.trself(tr, a), tk);
         }
-        if a & LOCAL == 0 {
+        let me = self.trself(tr, a);
+        let sign = crate::wording::operator(g, g.tok(tk));
+        if a & LOCAL == 0 && sign.is_none() {
             g.unmet(tk, tr, a).raise();
         }
-        g.unmet_error(tk, tr, &self.tn(self.trself(tr, a)), &[]).raise()
+        // The arguments of the trait, but not one that is `Self` by default.
+        let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
+            Lt::Tuple(s, n) if g.traits[tr as usize].np > 1 => (1..n).map(|i| self.telem(self.sh(a), s, i)).collect(),
+            _ => vec![],
+        };
+        let others: Vec<String> = others.into_iter().map(|t| self.tn(t)).filter(|t| *t != self.tn(me)).collect();
+        let tk = if sign.as_ref().is_some_and(|sign| sign.ends_with('=')) && matches!(g.tok(tk), k::MULEQ..=k::OREQ) {
+            crate::attr::start_of(g, tk)
+        } else {
+            tk
+        };
+        if let Some(sign) = sign.filter(|_| !self.implements_any(tr, me)) {
+            crate::wording::no_operator(g, tk, tr, &sign, &self.tn(me), &others).raise();
+        }
+        g.unmet_error(tk, tr, &self.tn(me), &others).raise()
+    }
+    /// Is there an impl of `tr` for types like `ty`, for any arguments of the trait?
+    #[cold]
+    fn implements_any(&self, tr: u32, ty: Ty) -> bool {
+        let g = self.g;
+        let ty = self.sh(ty);
+        let head = |t: Ty| g.adt(t).map_or(t, |a| a.ty);
+        let own = self.adt_of(ty).map_or(ty, |a| g.adts[a as usize].ty);
+        let number = matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar) && mods(ty) == 0;
+        number
+            || (0..g.timpls.len()).map(|i| &g.timpls[i]).any(|im| {
+                im.tr == tr && im.args & LOCAL == 0 && {
+                    let of = g.trargs(tr, &im.args)[0];
+                    let (kind, inner) = if is_ptr(of) { g.deref(of) } else { (0, of) };
+                    let (own_kind, own_inner) = if mods(ty) != 0 { self.der(ty) } else { (0, own) };
+                    // `impl<T: ..> Tr for T` is for few, as fn pointers; `for &T` is for those whose `T` has it.
+                    kind == own_kind
+                        && if matches!(g.tys[(inner & BASE) as usize], Tk::Param(_)) {
+                            kind != 0 && self.implements_any(tr, own_inner)
+                        } else {
+                            head(inner) == self.adt_of(own_inner).map_or(own_inner, |a| g.adts[a as usize].ty)
+                        }
+                }
+            })
     }
     /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
     #[cold]
@@ -8110,7 +8150,10 @@ impl<'g> Fx<'g> {
             l
         };
         if np as usize != l.len() {
-            let a = &self.g.adts[self.adt_of(ty).unwrap() as usize];
+            let Some(a) = self.adt_of(ty) else {
+                fail(tk + 2, format!("type arguments are not allowed on builtin type `{}`", self.g.tyname(ty)));
+            };
+            let a = &self.g.adts[a as usize];
             let (kind, name) = (crate::wording::adt_kind(a), self.g.name(a.name));
             let takes = crate::wording::takes(self.g, a.gt);
             crate::wording::wrong_count(tk, kind, name, "generic", takes, l.len() as u32).raise();
@@ -12579,7 +12622,7 @@ impl<'g> Fx<'g> {
             lo = Some(self.s(i));
         }
         let r = if self.t() == k::DOT2 || self.t() == k::DOT2EQ {
-            self.gated("this index");
+            self.gated("cannot call non-const operator");
             let incl = self.t() == k::DOT2EQ;
             self.p += 1;
             let t1 = self.pos();
@@ -19655,7 +19698,7 @@ impl<'g> Fx<'g> {
     fn looplike1(&mut self, label: u32, want: Ty, dst: Dst) -> E {
         let (t, div) = (self.t(), self.div);
         if t == kw(s::FOR) {
-            self.gated("`for`");
+            self.gated("cannot use `for` loop");
         }
         self.p += 1;
         if t == kw(s::LOOP) {
@@ -21942,7 +21985,7 @@ impl<'g> Fx<'g> {
                         && di(cur) < t::NPRIM as usize
                         && self.g.tok(self.p - 2) != k::LT
                     {
-                        fail(start, "generic arguments are not allowed on a builtin type");
+                        fail(start + 2, format!("type arguments are not allowed on builtin type `{}`", self.g.tyname(di(cur) as u32)));
                     }
                     l
                 } else {

@@ -16,7 +16,8 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn gated(&self, what: &str) {
         if self.kctx && !self.past() && !self.g.in_core(self.module) && !self.ctraits() {
-            self.err(format!("{what} is not allowed in {}", self.const_context()));
+            let place = self.const_context();
+            CompileError::new(self.p, format!("{what} in {place}")).with_code(15).raise();
         }
     }
     pub(super) fn lang(&self, l: La) -> u32 {
@@ -70,9 +71,9 @@ impl<'g> Fx<'g> {
         let l = self.tuple(&[a, b]);
         self.fuel = FUEL;
         if !self.may(tr, l, 0) {
-            fail(at, format!("there is no such operator for `{}` and `{}`", self.tn(a), self.tn(b)));
+            self.unproved(tr, l, at);
         }
-        self.gated("this operator");
+        self.gated("cannot call non-const operator");
     }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) {
@@ -249,7 +250,7 @@ impl<'g> Fx<'g> {
             self.tl_relent(true, false);
             self.tl.arg();
         }
-        self.gated("this operator");
+        self.gated("cannot call non-const operator");
         let at = self.p - 1;
         let o = [
             La::MUL_A,
@@ -426,7 +427,7 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.take_as(trail::K::Look);
         }
-        self.gated("this comparison");
+        self.gated("cannot call non-const operator");
         let (st, at) = (self.st, self.p - 1);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
@@ -988,7 +989,7 @@ impl<'g> Fx<'g> {
     }
     /// `e[i]` by `Index`.
     pub(super) fn index_by(&mut self, e: E, i: E) -> E {
-        self.gated("this index");
+        self.gated("cannot call non-const operator");
         let t = self.sh(e.ty());
         let base = self.args.len();
         let i = self.operand(self.lang(La::INDEX), t, i);
@@ -1302,7 +1303,7 @@ impl<'g> Fx<'g> {
     }
     fn question0(&mut self, e: E) -> E {
         let tk = self.p - 1;
-        self.gated("`?`");
+        self.gated("`?` is not allowed");
         self.learn(e.ty());
         let ty = self.sh(e.ty());
         let ai = self.adt_of(ty);

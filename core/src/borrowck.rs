@@ -49,7 +49,14 @@ impl Fx<'_> {
         self.p = at;
         match error {
             Ok(None) => self.tell_wrong_move(),
-            Ok(Some(e)) => fail(e.tk, e.msg),
+            Ok(Some(e)) => {
+                // What a pattern moves is told where the `match` or `let` begins.
+                let begins = self.wrong_move.take().filter(|x| {
+                    let (a, b) = (self.g.srcpos(x.tok), self.g.srcpos(e.tk));
+                    x.msg.starts_with(&e.msg[..e.msg.len().min(16)]) && self.g.place(a).0 != self.g.place(b).0
+                });
+                fail(begins.map_or(e.tk, |x| x.tok), e.msg)
+            }
             // The program may be right, but nothing passes unchecked: that is a bug of ours, to be mended there.
             Err(e) => {
                 self.tell_wrong_move();

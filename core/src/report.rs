@@ -153,7 +153,7 @@ pub fn report(g: &G, e: &CompileError) {
     }
 }
 
-/// Is `s`, an error of syntax, told instead of `e`? Not if that is on the same line: it knows more then. Nor if the
+/// Is `s`, an error of syntax, told instead of `e`? Not if that is about syntax too and on the same line: it knows more then. Nor if the
 /// text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
 fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
     let line = |e: &CompileError| {
@@ -167,7 +167,7 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
     if e.tok == 0 {
         return e.at.is_none();
     }
-    line(e) != line(s)
+    line(e) != line(s) || e.code().is_some()
 }
 
 pub fn tell(g: &G, level: &str, e: &CompileError) {
