@@ -307,7 +307,12 @@ impl Maker<'_, '_> {
         if calm && self.g.bck < borrowck::SHOW {
             return vec![];
         }
-        let Some(sig) = self.fx.known_sig(f) else { return vec![] };
+        let Some(sig) = self.fx.known_sig(f) else {
+            if self.fx.has_text(f) {
+                fail(self.g.fns[f as usize].sig, "the lifetimes in this signature are not known");
+            }
+            return vec![];
+        };
         // `'static` alone outlives all; a type may not.
         if sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 && !self.asks_any_here() {
             return vec![];
@@ -1159,7 +1164,8 @@ impl Maker<'_, '_> {
         // the bound.
         let sig = self.given.clone();
         let tr = self.g.atys[it as usize].tr;
-        let same = |x: &Ask| x.who == of[0] && x.tr == tr && x.types.iter().zip(&of[1..]).all(|(x, y)| x == y);
+        let g = self.g;
+        let same = |x: &Ask| x.who == of[0] && x.tr == tr && given_these(g, x, &of[1..]);
         let mut ask = sig.as_ref().and_then(|c| c.asks.iter().find(|x| same(x))).cloned();
         // `Self::Item` in `trait Sub<'a>: Tr<'a>`.
         if ask.is_none() && !self.g.lifes_of(self.g.traits[tr as usize].lt).is_empty() {
@@ -1871,7 +1877,11 @@ impl Maker<'_, '_> {
             self.impl_asks(s, tr, &lifes, &of, s.here);
         }
         let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
-        let mut r = self.asked(s, &sig.ret, fun.ret, &own, &parts, &args)?;
+        // The associated types in it are those of the traits that the fn asks for, or of its own.
+        let around = self.given.replace(sig.clone());
+        let r = self.asked(s, &sig.ret, fun.ret, &own, &parts, &args);
+        self.given = around;
+        let mut r = r?;
         if sig.hides.is_some() || sig.out.is_some() {
             self.captured_by(s, &sig, fun.ret, &own, &mut r, fun.sig);
         }
@@ -2445,8 +2455,12 @@ impl Maker<'_, '_> {
             if fixed.is_some() {
                 continue;
             }
-            for f in g.fields.slice(x.f0 as usize, x.nf as usize) {
-                adts_in(g, f.ty, &mut |b| {
+            // Also what stands for the associated types in the fields.
+            let known = self.fx.known_fields(id);
+            let items: Vec<Ty> = known.iter().flat_map(|x| &x.items).map(|x| x.1).collect();
+            let fields = g.fields.slice(x.f0 as usize, x.nf as usize).iter().map(|f| f.ty);
+            for t in fields.chain(items) {
+                adts_in(g, t, &mut |b| {
                     if !all.contains(&b) && !self.fx.tl.known.vars.contains_key(&b) {
                         all.push(b)
                     }
@@ -2833,7 +2847,9 @@ impl Maker<'_, '_> {
     /// What holds as a bound says so has the lifetimes and types of that bound, if there is just one: `of[0]: tr<lifes,
     /// of[1..]>`.
     pub(super) fn by_ask(&mut self, s: &mut Lives, here: &Sig, tr: u32, lifes: &[u32], of: &[Full], tk: u32) {
-        let same = |a: &&Ask| a.types.iter().zip(&of[1..]).all(|(x, y)| *x == y.ty);
+        let g = self.g;
+        let types: Vec<Ty> = of[1..].iter().map(|x| x.ty).collect();
+        let same = |a: &&Ask| given_these(g, a, &types);
         let mut asks = here.asks.iter().filter(|a| a.who == of[0].ty && a.tr == tr).filter(same);
         let above;
         let ask = match (asks.next(), asks.next()) {
@@ -3420,6 +3436,11 @@ impl Maker<'_, '_> {
             let Some(p) = self.fx.item_above(a, name, 0) else {
                 continue;
             };
+            // One that is an associated type itself, as in `I: Iterator<Item = <u8 as Tr<'a>>::Of>`, says less than the
+            // impl does.
+            if p.l.iter().any(|x| !matches!(slot(*x), Slot::Region(x) if x != UNKNOWN)) {
+                continue;
+            }
             // What the bound says of one lifetime holds only for that.
             for (x, y) in a.own.iter().zip(of.l.iter()).filter(|(x, _)| **x < BOUND) {
                 s.edge(*x, *y, s.here, Why::Predicate);
@@ -4088,6 +4109,20 @@ impl Maker<'_, '_> {
         "lifetime may not live long enough".into()
     }
 }
+/// Is the trait of the bound given these types? `ask` has a `()` where the trait asks for a constant.
+fn given_these(g: &G, a: &Ask, types: &[Ty]) -> bool {
+    let differs = |i: usize| a.types.get(i).zip(types.get(i)).is_some_and(|(x, y)| x != y);
+    let mut left: Vec<usize> = (0..types.len()).filter(|i| differs(*i)).collect();
+    if left.iter().all(|i| a.types[*i] == t::UNIT) && !left.is_empty() {
+        let (gt, mut i) = (g.traits[a.tr as usize].gt, 0);
+        g.generics(gt, |_, q| {
+            left.retain(|x| *x != i || g.tok(q - 1) != kw(s::CONST));
+            i += 1;
+        });
+    }
+    left.is_empty()
+}
+
 /// The slots that `p` has in the item whose parameters it names: those have none there.
 fn regions_of(p: &Pat) -> Vec<u32> {
     p.l.iter()

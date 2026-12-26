@@ -420,6 +420,23 @@ impl Fx<'_> {
             rest.fill(BOUND);
         }
     }
+    /// How much has been recorded, for `record_constant`.
+    pub(super) fn recorded_so_far(&self) -> Option<(usize, usize)> {
+        self.slo
+            .rec
+            .as_ref()
+            .filter(|_| self.marking)
+            .map(|c| (c.l.len(), c.segs.len()))
+    }
+    /// A constant in a list of arguments was read. It has no lifetimes, but it counts; the types that were read for it,
+    /// such as its own, do not.
+    pub(super) fn record_constant(&mut self, before: Option<(usize, usize)>) {
+        if let (Some(c), Some((l, segs))) = (&mut self.slo.rec, before) {
+            c.l.truncate(l);
+            c.segs.truncate(segs);
+            c.segs.push((c.starts.len(), l, l));
+        }
+    }
     #[cold]
     #[track_caller]
     fn not_read(&mut self, t: Ty) {
@@ -1396,6 +1413,12 @@ impl Fx<'_> {
             };
         }
         None
+    }
+    /// Is there a text that says what the lifetimes of fn `f` are? Without one it has no signature, and needs none;
+    /// with one but no signature nobody knows.
+    pub(super) fn has_text(&self, f: u32) -> bool {
+        let fun = &self.g.fns[f as usize];
+        fun.sig != 0 && !fun.derived()
     }
     /// The lifetimes in the signature of fn `f`, or `None` if they cannot be read.
     pub(super) fn known_sig(&mut self, f: u32) -> Option<Rc<Sig>> {
@@ -2731,14 +2754,14 @@ impl Fx<'_> {
                 g.generics(gt, |_, q| consts.push(g.tok(q - 1) == kw(s::CONST)));
             }
             while q < x.for_tok {
-                if consts.get(r.args.len()) == Some(&true) {
-                    self.p = self.arg_end(self.p);
-                    r.args.push(Pat::default());
-                } else if self.t() & 63 == k::LIFE {
+                if self.t() & 63 == k::LIFE {
                     let name = self.t() >> 6;
                     let to = self.bound_by(name);
                     r.lifes.push(self.slo.rec.as_ref().unwrap().region(to, name));
                     self.p += 1;
+                } else if consts.get(r.args.len()) == Some(&true) {
+                    self.p = self.arg_end(self.p);
+                    r.args.push(Pat::default());
                 } else {
                     self.ty_unsized();
                     r.args.push(self.recorded());

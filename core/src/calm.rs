@@ -232,7 +232,11 @@ impl Maker<'_, '_> {
         }
         self.lends_one(fun, params)
             || !self.changes_params()
-                && (self.takes_only(params, fun.ret) || self.fx.known_sig(self.fx.cur).is_none_or(|s| self.settled(&s)))
+                && (self.takes_only(params, fun.ret)
+                    || match self.fx.known_sig(self.fx.cur) {
+                        Some(s) => self.settled(&s),
+                        None => !self.fx.has_text(self.fx.cur),
+                    })
     }
     /// Does the body put something with a lifetime into a parameter, or lend it to be changed? Then it has the
     /// lifetimes that the signature says, no shorter ones.
@@ -304,6 +308,7 @@ impl Maker<'_, '_> {
         let mut to = vec![false; sig.n as usize];
         for x in &sig.ret.l {
             match slot(*x) {
+                Slot::Region(UNKNOWN) => return false,
                 Slot::Region(x) if x < BOUND => to[x as usize] = true,
                 Slot::Proj(_) => return false,
                 _ => {}
@@ -397,7 +402,7 @@ impl Maker<'_, '_> {
         }
         let little = self.fx.says_little(f);
         let r = little && self.g.bck < borrowck::SHOW
-            || self.fx.known_sig(f).is_none_or(|s| {
+            || self.fx.known_sig(f).map_or(!self.fx.has_text(f), |s| {
                 let fun = &self.g.fns[f as usize];
                 let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
                 let own = |b: &Bound| {
@@ -409,6 +414,7 @@ impl Maker<'_, '_> {
                     }
                 };
                 !s.params.iter().any(|p| p.l.contains(&STATIC))
+                    && !s.ret.l.contains(&UNKNOWN)
                     && !s.outlives.iter().any(|x| x.1 == STATIC)
                     && !s.types.iter().any(|x| x.1 == STATIC && x.0 != NONE)
                     && (!s.ret.l.contains(&STATIC) || self.takes_only(&[fun.ret], t::UNIT))

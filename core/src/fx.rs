@@ -7498,7 +7498,9 @@ impl<'g> Fx<'g> {
             } else if self.binds.len() != nb {
                 self.err("generic arguments must come before the first constraint")
             } else if self.at_carg() {
+                let before = self.recorded_so_far();
                 let t = self.carg(of, l.len());
+                self.record_constant(before);
                 l.push(t);
             } else {
                 (self.argat, self.argin) = (self.p, (of, l.len()));
