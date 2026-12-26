@@ -1051,7 +1051,22 @@ impl Fx<'_> {
             return None;
         }
         let given = self.with_default_types(alias, given)?;
-        let put_in = |l: &[u32], parts: &[Vec<u32>]| {
+        while let Some(x) = self.alias_default(alias, parts.len() as u32) {
+            let l = self.said_in_alias(&x, life, &parts, &given)?;
+            parts.push(l);
+        }
+        self.said_in_alias(p, life, &parts, &given)
+    }
+    /// The list of `p`, a type in the text of an alias, for the arguments `given`, which have the lists `parts`.
+    fn said_in_alias(
+        &mut self,
+        p: &Pat,
+        life: &impl Fn(u32) -> u32,
+        parts: &[Vec<u32>],
+        given: &[Ty],
+    ) -> Option<Vec<u32>> {
+        let g = self.g;
+        let put_in = |l: &[u32]| {
             let mut r = vec![];
             for x in l {
                 match slot(*x) {
@@ -1062,19 +1077,22 @@ impl Fx<'_> {
             }
             Some(r)
         };
-        while let Some(x) = self.alias_default(alias, parts.len() as u32) {
-            parts.push(put_in(&x.l, &parts)?);
-        }
-        let mut l = vec![];
-        for x in &p.l {
+        let (mut l, mut at) = (vec![], 0);
+        while let Some(x) = p.l.get(at) {
+            at += 1;
             let Slot::Proj(i) = slot(*x) else {
-                l.extend(put_in(&[*x], &parts)?);
+                l.extend(put_in(&[*x])?);
                 continue;
             };
             let t = p.tys[i as usize];
             let (0, Tk::Proj(it, args)) = (mods(t), g.tys[(t & BASE) as usize]) else {
                 return None;
             };
+            // Its own lifetimes, as in `<D as Data>::Value<'a>`, come behind it.
+            let n = g.opened(t).n as usize;
+            let mut lent = put_in(p.l.get(at..at + n)?)?;
+            lent.truncate(g.own_life_count(it) as usize);
+            at += n;
             // Those of its trait, and then its own, as in `<D as Shape>::Of<I>`.
             let (args, more) = self.item_args(it, args);
             let mut types = g.trargs(g.atys[it as usize].tr, &args).to_vec();
@@ -1089,12 +1107,13 @@ impl Fx<'_> {
                     Some(of) => own = of.args.get(i)?.clone(),
                     None => self.unknown(*t, &mut own.l, &mut own.tys),
                 }
-                pats.push(put_in(&own.l, &parts)?);
+                // `<<S as System>::In as Input>::Inner<'a>` has one in another.
+                pats.push(self.said_in_alias(&own, life, parts, given)?);
             }
             let lifes: Vec<u32> = of.map_or(vec![], |of| of.lifes.iter().map(|x| life(*x)).collect());
-            let types: Vec<Ty> = types.iter().map(|t| g.subst(*t, &given)).collect();
+            let types: Vec<Ty> = types.iter().map(|t| self.nz(g.subst(*t, given))).collect();
             let more = types[of_trait..].iter().copied().zip(pats.split_off(of_trait)).collect();
-            l.extend(self.by_impl(it, &types[..of_trait], &lifes, pats, &[], more, 0)?);
+            l.extend(self.by_impl(it, &types[..of_trait], &lifes, pats, &lent, more, 0)?);
         }
         Some(l)
     }
@@ -1162,7 +1181,7 @@ impl Fx<'_> {
         let tr = g.atys[it as usize].tr;
         self.assume_own();
         let (of, more) = self.item_args(it, a);
-        let types: Vec<Ty> = self.g.trargs(tr, &of).iter().map(|t| self.own_item(*t)).collect();
+        let types: Vec<Ty> = self.g.trargs(tr, &of).iter().map(|t| self.own_items(*t)).collect();
         let (im, mut params) = self.chosen(tr, self.args_of_trait(&types))?;
         params.extend(more);
         let is = g.iitems[(g.timpls[im as usize].items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
@@ -1310,6 +1329,8 @@ impl Fx<'_> {
             return None;
         }
         self.assume_own();
+        // `<Self as Tr<Self::Item>>::Of` in the impl that says what `Item` is; also in a default, `&'a Self::Item`.
+        let types: Vec<Ty> = types.iter().map(|t| self.own_items(*t)).collect();
         let (mut pats, mut at) = (vec![], 0);
         let lifes;
         if matches!(g.tok(start), k::LT | k::SHL) {
@@ -1338,8 +1359,6 @@ impl Fx<'_> {
         }
         let own = said.get(at..at + g.own_life_count(it) as usize).unwrap_or(&[]);
         let more = self.split_own(more, said, at);
-        // `<Self as Tr<Self::Item>>::Of` in the impl that says what `Item` is.
-        let types: Vec<Ty> = types.iter().map(|t| self.own_item(*t)).collect();
         let l = self.by_impl(it, &types, &lifes, pats, own, more, 0)?;
         if l.contains(&UNKNOWN) {
             self.not_read(t);
@@ -2780,6 +2799,11 @@ impl Fx<'_> {
             }
         }
     }
+    /// `t` with those associated types in it replaced of which the impl itself says what they are.
+    fn own_items(&self, t: Ty) -> Ty {
+        self.g
+            .with_items(t, &|it, a| Some(self.own_item(self.g.intern(Tk::Proj(it, a)))))
+    }
     fn own_item(&self, t: Ty) -> Ty {
         self.slo
             .rec
@@ -2997,9 +3021,17 @@ impl Fx<'_> {
         }
         // `Tr<A>` of `trait Tr<A, B = Self>`.
         let x = &g.traits[r.tr as usize];
-        if who != NONE && r.types.len() as u32 + 1 < x.np {
+        if r.types.len() as u32 + 1 < x.np {
             self.marking = false;
-            self.defaults(x.gt, x.module, Some(who), &mut r.types);
+            if who != NONE {
+                self.defaults(x.gt, x.module, Some(who), &mut r.types);
+            } else {
+                // That of an `impl Tr`: which type `Self` is there is not said.
+                let mut types = r.types.clone();
+                if guard(|| self.defaults(x.gt, x.module, None, &mut types)).is_ok() {
+                    r.types = types;
+                }
+            }
             for t in &r.types[r.args.len()..] {
                 let mut p = Pat::default();
                 self.unknown(*t, &mut p.l, &mut p.tys);

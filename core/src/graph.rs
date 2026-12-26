@@ -230,6 +230,8 @@ pub struct Maker<'a, 'g> {
     pub quiet: bool,
     /// How many associated types are being looked up, one in another.
     pub deep: u32,
+    /// Is there a bound on a type that has an impl, as `where Vec<&'a T>: Tr`? See `Maker::by_impls`.
+    pub shadowed: bool,
     /// Are the ways of values written too, and the ends of variables?
     pub notes: bool,
     /// While a closure is looked at: `Maker::kept_by`.
@@ -255,6 +257,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             asks: false,
             given: None,
             deep: 0,
+            shadowed: false,
             notes: false,
             inner: None,
         };

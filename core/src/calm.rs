@@ -19,7 +19,7 @@ const FOREVER: u32 = 32;
 const SHRINKS: u32 = 64;
 const VARIES: u32 = 128;
 /// Closures and associated types.
-const HIDDEN: u32 = 256;
+pub(super) const HIDDEN: u32 = 256;
 const COUNT: u32 = 9;
 /// What is only true of the type itself, not of one that it is in.
 const OWN: u32 = SHRINKS | VARIES;
@@ -310,7 +310,15 @@ impl Maker<'_, '_> {
     }
     /// Are the parameters covariant in all their lifetimes, and has the result none?
     fn takes_only(&mut self, params: &[Ty], ret: Ty) -> bool {
-        self.about(ret) & LIVES == 0 && params.iter().all(|t| self.shrinks(*t))
+        self.about(ret) & LIVES == 0 && params.iter().all(|t| self.shrinks(*t)) && !self.item_lives(ret)
+    }
+    /// Is the result `Self::Item`, for which the impl says a type with lifetimes? As an associated type it has none.
+    fn item_lives(&mut self, ret: Ty) -> bool {
+        if self.about(ret) & HIDDEN == 0 {
+            return false;
+        }
+        let is = guard(|| self.fx.nz(ret));
+        self.fx.heard(is).is_none_or(|t| self.about(t) & LIVES != 0)
     }
     /// May all lifetimes in the type be shortened?
     pub(super) fn shrinks(&mut self, t: Ty) -> bool {

@@ -1,0 +1,17 @@
+mod part1 {
+use std::ops::Deref; use std::cell::{Ref, RefCell}; pub struct Va<'v>(&'v u8); pub struct Sm<T>(T); fn eq<T>(a: &Sm<T>, b: &Sm<T>) -> bool { true } trait Sl<'v> { type Cr<'a>: Deref<Target = Sm<Va<'v>>> where Self: 'a, 'v: 'a; fn co<'a>(&'a self) -> Self::Cr<'a>; } pub struct Sg<T>(T); trait Av<'v>: Sized + 'v { type Sv; type Ex: 'v; } pub struct Tr<'v>(&'v u8); pub struct Rp<T>(T); trait Tc<'v> { fn tr(&mut self, t: &Tr<'v>); } pub struct Lg<T>(T); pub struct Ld<'v>(&'v u8); impl<'v, T: Tc<'v>> Tc<'v> for Lg<T> { fn tr(&mut self, t: &Tr<'v>) { self.0.tr(t) } } impl<'v> Tc<'v> for Ld<'v> { fn tr(&mut self, t: &Tr<'v>) { self.0 = t.0; } } struct Al; impl<'v> Av<'v> for Al { type Sv = Lg<Ld<'v>>; type Ex = Va<'v>; } unsafe fn hc<'v, A>(m: *mut Rp<A::Sv>, t: &Tr<'v>, f: impl FnOnce(&mut A::Sv, &Tr<'v>)) -> Va<'v> where A: Av<'v> { loop {} }
+impl<'v, T: Sl<'v> + 'v> Sg<T> { fn e(&self, o: Va<'v>, s: &Sm<Va<'v>>) -> bool { eq(&self.0.co(), s) } }
+fn a<'v>(m: *mut Rp<Lg<Ld<'v>>>, t: &Tr<'v>) -> Va<'v> { unsafe { hc::<Al>(m, t, Tc::tr) } }
+trait Hc<'v>: Av<'v> { unsafe fn h(m: *mut Rp<Self::Sv>, t: &Tr<'v>) -> Va<'v>; } impl<'v> Hc<'v> for Al { unsafe fn h(m: *mut Rp<Self::Sv>, t: &Tr<'v>) -> Va<'v> { unsafe { hc::<Self>(m, t, Tc::tr) } } }
+fn es(t: &str, r: impl Fn(u8) -> Option<&'static str>) -> usize { t.bytes().filter_map(&r).fold(0, |l, e| l + e.len()) }
+}
+mod part2 {
+use std::ops::Deref; use std::cell::{Ref, RefCell}; pub struct Va<'v>(&'v u8); pub struct Sm<T>(T); fn eq<T>(a: &Sm<T>, b: &Sm<T>) -> bool { true } trait Sl<'v> { type Cr<'a>: Deref<Target = Sm<Va<'v>>> where Self: 'a, 'v: 'a; fn co<'a>(&'a self) -> Self::Cr<'a>; } pub struct Sg<T>(T); trait Av<'v>: Sized + 'v { type Sv; type Ex: 'v; } pub struct Tr<'v>(&'v u8); pub struct Rp<T>(T); trait Tc<'v> { fn tr(&mut self, t: &Tr<'v>); } pub struct Lg<T>(T); pub struct Ld<'v>(&'v u8); impl<'v, T: Tc<'v>> Tc<'v> for Lg<T> { fn tr(&mut self, t: &Tr<'v>) { self.0.tr(t) } } impl<'v> Tc<'v> for Ld<'v> { fn tr(&mut self, t: &Tr<'v>) { self.0 = t.0; } } struct Al; impl<'v> Av<'v> for Al { type Sv = Lg<Ld<'v>>; type Ex = Va<'v>; } unsafe fn hc<'v, A>(m: *mut Rp<A::Sv>, t: &Tr<'v>, f: impl FnOnce(&mut A::Sv, &Tr<'v>)) -> Va<'v> where A: Av<'v> { loop {} }
+impl<'v, T: Sl<'v> + 'v> Sg<T> { fn e(&self, o: Va<'v>, s: &Sg<Sm<Va<'v>>>) -> bool { let c = self.0.co(); eq(&c, &s.0) } }
+fn es<'a>(t: &str, r: impl Fn(u8) -> Option<&'a str>) -> Option<&'a str> { t.bytes().filter_map(&r).next() }
+}
+mod part3 {
+use std::ops::Deref; use std::cell::{Ref, RefCell}; pub struct Va<'v>(&'v u8); pub struct Sm<T>(T); fn eq<T>(a: &Sm<T>, b: &Sm<T>) -> bool { true } trait Sl<'v> { type Cr<'a>: Deref<Target = Sm<Va<'v>>> where Self: 'a, 'v: 'a; fn co<'a>(&'a self) -> Self::Cr<'a>; } pub struct Sg<T>(T); trait Av<'v>: Sized + 'v { type Sv; type Ex: 'v; } pub struct Tr<'v>(&'v u8); pub struct Rp<T>(T); trait Tc<'v> { fn tr(&mut self, t: &Tr<'v>); } pub struct Lg<T>(T); pub struct Ld<'v>(&'v u8); impl<'v, T: Tc<'v>> Tc<'v> for Lg<T> { fn tr(&mut self, t: &Tr<'v>) { self.0.tr(t) } } impl<'v> Tc<'v> for Ld<'v> { fn tr(&mut self, t: &Tr<'v>) { self.0 = t.0; } } struct Al; impl<'v> Av<'v> for Al { type Sv = Lg<Ld<'v>>; type Ex = Va<'v>; } unsafe fn hc<'v, A>(m: *mut Rp<A::Sv>, t: &Tr<'v>, f: impl FnOnce(&mut A::Sv, &Tr<'v>)) -> Va<'v> where A: Av<'v> { loop {} }
+fn es<'a, F: FnMut(u8) -> Option<&'a str>>(t: &str, mut r: F) -> Option<&'a str> { t.bytes().filter_map(&mut r).next() }
+}
+fn main() {}
