@@ -461,8 +461,14 @@ def one(args):
             shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
 
 
+def make_images(compiler):
+    """Makes all images of the library now: in the sandbox nothing can be written there."""
+    subprocess.run([compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
+
+
 def why(args):
     """Prints the messages of a build with our compiler, and for a compiler that died the command that did it."""
+    make_images(os.path.abspath(args.compiler))
     app = next(app for app in read_list() if app.name == args.name)
     directory = f"{APPS}/work/why-{app.name}"
     shutil.rmtree(directory, ignore_errors=True)
@@ -544,8 +550,7 @@ def run(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit(f"apps.py: another run is at work in {APPS}")
-    # All images now: in the sandbox nothing can be written there.
-    subprocess.run([args.compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
+    make_images(args.compiler)
     apps = [app for app in read_list() if not args.names or app.name in args.names]
     wanted = [app for app in apps if args.again or not is_done(app, args)]
     print(f"{len(wanted)} of {len(apps)} to do", flush=True)
