@@ -17,9 +17,14 @@ mod compile;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod crash;
 mod decls;
+mod derives;
 mod drive;
+mod impls;
 mod instances;
+mod overlaps;
 mod report;
+mod stdnames;
+mod structs;
 /// Elsewhere a crash explains nothing.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod crash {

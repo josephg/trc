@@ -3,7 +3,7 @@ use crate::{
     bodies::Bodies,
     cg::{self, Gen},
     collect, crowd,
-    decls::{flat_preludes, lang_items, names_that_drop, signatures},
+    decls::signatures,
     drive::{lacking, named, superfluous, test_named, Job, Stop, DROPS},
     fx,
     glob::{self, *},
@@ -16,7 +16,9 @@ use crate::{
     load::{self, X0},
     mac, mention, opt, opts, par, pm, pre, prelude_of, realstd,
     report::{report, tell, told, Errors},
-    routines, subt,
+    routines,
+    stdnames::{flat_preludes, lang_items, names_that_drop},
+    subt,
     util::{self, *},
 };
 use std::sync::atomic::{AtomicUsize, Ordering::*};

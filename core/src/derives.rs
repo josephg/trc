@@ -1,0 +1,417 @@
+//! `#[derive(..)]`: the impls it stands for, and whether the fields have what is derived.
+use crate::{
+    attr, fx,
+    glob::{self, *},
+    lex, mac,
+};
+
+/// Makes the headers of derived impls: trait and type, one fn without tokens, and a bound for each parameter.
+/// Those of a crate that uses `derive_const` count as `const`, also where it says `derive`.
+pub fn derives(g: &'static G) {
+    let n: u32 = (g.base.adts as usize..g.adts.len())
+        .map(|i| (g.adts[i].der & 127).count_ones())
+        .sum();
+    g.names.get_mut().reserve(n as usize);
+    let hasher = g.syms.find("Hasher").map_or(0, |s| {
+        let h = g.syms.find("hash").unwrap();
+        di(g.lookup(di(g.lookup(g.core.0, h, 0)) as u32, s, 0))
+    }) as u32;
+    // In core most are `derive_const`; programs without the feature are kept from them in `const_call`.
+    let dconst = g.feat(mac::DERIVEC) || g.core.1 == u32::MAX;
+    for i in g.base.adts as usize..g.adts.len() {
+        let a = *g.adts.at(i);
+        if a.np != 0 && (a.der & 127 != 0 || a.derive & 3 != 0) {
+            g.generics(a.gt, |sym, q| {
+                if sym == a.name {
+                    fail(q, format!("type arguments are not allowed on type parameter `{}`", g.name(sym)));
+                }
+            });
+        }
+        if a.der & 127 == 0 {
+            continue;
+        }
+        let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
+        let ty = if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) };
+        for (k, &(_, lang)) in DERIVES.iter().enumerate() {
+            if a.der >> k & 1 == 0 {
+                continue;
+            }
+            let tr = g.lang[lang as usize];
+            let x = g.traits[tr as usize];
+            let args = if x.np == 1 { ty } else { g.intern_tuple(&[ty, ty]) };
+            let mut skip = vec![];
+            if a.gt & GC != 0 {
+                g.generics(a.gt, |_, q| skip.push(g.tok(q - 1) == lex::kw(lex::s::CONST)));
+            }
+            let mut b: Vec<Bound> = l
+                .iter()
+                .enumerate()
+                .filter(|x| skip.get(x.0) != Some(&true))
+                .map(|x| x.1)
+                .map(|t| Bound { tr, args: if x.np == 1 { *t } else { g.intern_tuple(&[*t, *t]) } })
+                .collect();
+            for (i, _) in skip.iter().enumerate().filter(|x| *x.1) {
+                b.extend([COPY, CLONE].map(|tr| Bound { tr, args: l[i] }));
+            }
+            // It works on copies of the fields.
+            if a.repr & attr::PACKED != 0 {
+                b.extend(
+                    l.iter()
+                        .enumerate()
+                        .filter(|x| skip.get(x.0) != Some(&true))
+                        .map(|x| Bound { tr: COPY, args: *x.1 }),
+                );
+            }
+            // The value has no fields.
+            if lang == La::DEFAULT && a.kind == 3 {
+                b.clear();
+            }
+            let hash = lang == La::HASH;
+            let nb = b.len();
+            if hash {
+                b.push(Bound { tr: hasher, args: t::PARAM0 + a.np });
+            }
+            let b0 = if b.is_empty() { 0 } else { g.bounds.extend(&b) };
+            let id = g.timpls.len() as u32;
+            let mut items = vec![0; (x.nf + x.nc + x.nt) as usize];
+            // Those of the real `Eq` have bodies.
+            if x.nf != 0 && g.fns[x.f0 as usize].body == 0 {
+                let r = ty | REF << 24;
+                let lt = |l: La| g.adts[g.lang[l as usize] as usize].ty;
+                let (ps, ret) = match lang {
+                    La::DEFAULT => (vec![], ty),
+                    La::HASH => (vec![r, (t::PARAM0 + a.np) | MUTREF << 24], t::UNIT),
+                    La::DEBUG => (
+                        vec![r, lt(La::FORMATTER) | MUTREF << 24],
+                        g.intern_app(g.lang[La::RESULT as usize], &[t::UNIT, lt(La::FMT_ERROR)]),
+                    ),
+                    _ => (
+                        vec![r, r],
+                        if lang == La::EQ {
+                            t::BOOL
+                        } else {
+                            let o = g.adts[g.lang[La::ORDERING as usize] as usize].ty;
+                            if lang == La::ORD {
+                                o
+                            } else {
+                                g.intern_app(g.lang[La::OPTION as usize], &[o])
+                            }
+                        },
+                    ),
+                };
+                let f = Func {
+                    name: g.fns[x.f0 as usize].name,
+                    module: a.module,
+                    self_ty: ty,
+                    sig: a.tok,
+                    body: a.tok,
+                    params: g.tylist.extend(&ps),
+                    nparams: ps.len() as u32,
+                    ret,
+                    import: 1,
+                    igt: a.gt,
+                    gt: 0,
+                    tr: IMPLF | id,
+                    b0,
+                    nb: b.len() as u16,
+                    nig: a.np as u16,
+                    nib: 0,
+                    np: (a.np + hash as u32) as u16,
+                    has_self: !ps.is_empty(),
+                    sized: false,
+                    cabi: false,
+                    win: false,
+                    track: false,
+                    vari: false,
+                    asyn: false,
+                    unsaf: false,
+                    feat: false,
+                    inner: false,
+                    konst: dconst,
+                    anon: false,
+                    opaques: 0,
+                    imp: 0,
+                    forever: false,
+                    still: false,
+                    gives: false,
+                    intr: 0,
+                    inl: 0,
+                    vis: 0,
+                };
+                items[0] = mkdef(d::FN, g.fns.push(f));
+            }
+            let head = HEAD | g.head(ty);
+            g.timpls.push(TImpl {
+                tr,
+                args,
+                np: a.np,
+                b0,
+                nb: nb as u32,
+                items: g.iitems.extend(&items),
+                next: 0,
+                tok: a.tok,
+                neg: false,
+                part: false,
+                konst: dconst,
+                rlx: (0..a.np.min(64)).filter(|j| fx::relaxed(g, i as u32, *j)).map(|j| 1 << j).sum(),
+                dfl: false,
+                par: 0,
+            });
+            g.list_impl(tr, head, id);
+        }
+    }
+}
+
+/// Calls `f` for the projections of parameters in `t`.
+fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
+    match g.tys[(t & BASE) as usize] {
+        Tk::Proj(_, e) => {
+            if g.hasp(t) {
+                f(t & BASE);
+            }
+            projs(g, e, f)
+        }
+        Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => projs(g, e, f),
+        Tk::Tuple(a, n) | Tk::App(_, a, n) => {
+            for e in g.tylist.slice(a as usize, n as usize) {
+                projs(g, *e, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A derived impl has the bounds of its struct or enum too, and one for each projection in the type of a field.
+pub fn derived_bounds(g: &'static G, from: usize) {
+    for i in from..g.timpls.len() {
+        let im = g.timpls[i];
+        if im.np == 0 {
+            continue;
+        }
+        let np = g.traits[im.tr as usize].np;
+        let a = g.adt(g.trargs(im.tr, &im.args)[0]).unwrap();
+        let mut b = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
+        b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
+        // The value that is the default has no fields.
+        let nf = if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] {
+            0
+        } else {
+            a.nf
+        };
+        for (k, f) in g.fields.slice(a.f0 as usize, nf as usize).iter().enumerate() {
+            let mut told = None;
+            projs(g, f.ty, &mut |t| {
+                if !*told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) {
+                    return;
+                }
+                let x = Bound { tr: im.tr, args: if np == 1 { t } else { g.intern_tuple(&[t, t]) } };
+                if !b.iter().any(|y| (y.tr, y.args) == (x.tr, x.args)) {
+                    b.push(x);
+                }
+            });
+        }
+        if b.len() == im.nb as usize {
+            continue;
+        }
+        let nb = b.len() as u32;
+        // Those of the fn come after them.
+        let f = (g.traits[im.tr as usize].nf != 0 && g.iitems[im.items as usize] != 0)
+            .then(|| g.fns.at(di(g.iitems[im.items as usize]) as usize));
+        if let Some(f) = &f {
+            b.extend(g.bounds.slice((f.b0 + im.nb) as usize, f.nb as usize - im.nb as usize));
+        }
+        let b0 = g.bounds.extend(&b);
+        let x = g.timpls.at(i);
+        (x.b0, x.nb) = (b0, nb);
+        if let Some(f) = f {
+            (f.b0, f.nb) = (b0, b.len() as u16);
+        }
+    }
+}
+
+/// Is `name` in a `derive_const` of `a`?
+#[cold]
+fn derived_const(g: &G, a: &glob::Adt, name: &str) -> bool {
+    use lex::k;
+    let mut q = a.tok - 1;
+    while q > 1 && !matches!(g.tok(q) & 63, k::RC | k::SEMI | k::EOF) {
+        q -= 1;
+        if g.tok(q) == lex::tok(k::IDENT, lex::s::DERIVE_CONST) {
+            return (q + 2..q + 1 + (g.tok(q + 1) >> 6))
+                .any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == name);
+        }
+    }
+    false
+}
+
+/// What is derived must hold for every field.
+pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
+    for i in from..g.timpls.len() {
+        let im = g.timpls[i];
+        let (ty, np) = (g.trargs(im.tr, &im.args)[0], g.traits[im.tr as usize].np);
+        let a = g.adt(ty).unwrap();
+        if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] {
+            continue;
+        }
+        let l = if let Tk::App(_, s, n) = g.tys[ty as usize] {
+            g.tylist.slice(s as usize, n as usize)
+        } else {
+            &[]
+        };
+        fx.enter_wf(im.b0, im.nb, None, im.tok);
+        // Traits that it stands on may be written by hand, with other bounds.
+        let bit = DERIVES.iter().position(|d| g.lang[d.1 as usize] == im.tr).unwrap();
+        for k in [&[][..], &[0], &[0], &[1, 2], &[], &[], &[]][bit] {
+            if a.der >> k & 1 != 0 {
+                continue;
+            }
+            let up = g.lang[DERIVES[*k].1 as usize];
+            fx.demand(
+                up,
+                if g.traits[up as usize].np == 1 {
+                    ty
+                } else {
+                    g.intern_tuple(&[ty, ty])
+                },
+                attr::name_at(g, a),
+            );
+        }
+        let konst = g.feat(mac::DERIVEC) && !g.in_lib(*g.root) && derived_const(g, a, DERIVES[bit].0);
+        attr::each_field(g, a, false, |f| {
+            let t = fx.nz(g.subst(f.ty, l));
+            if konst
+                && g.adt(t).is_some()
+                && g.select(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, 0)
+                    .is_some_and(|x| x.im as usize <= g.timpls.len() && !g.timpls[x.im as usize - 1].konst)
+            {
+                fail(
+                    a.tok - 1,
+                    format!(
+                        "cannot call the non-const `{}` of `{}` in constant functions",
+                        DERIVES[bit].0,
+                        g.tyname(t)
+                    ),
+                );
+            }
+            fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1);
+            if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] {
+                fx.demand(COPY, t, a.tok - 1);
+            }
+        });
+    }
+}
+
+/// What is `Copy` must be `Clone`, have no `drop`, and only fields that are `Copy`. For what is derived, only the first
+/// is checked here.
+pub fn copies(g: &'static G, fx: &mut fx::Fx) {
+    for i in g.base.adts as usize..g.adts.len() {
+        let a = &g.adts[i];
+        if a.derive & 3 == 1 << CLONE && a.repr & attr::PACKED != 0 {
+            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
+            fx.assume_all(&(0..a.np).map(|i| Bound { tr: COPY, args: t::PARAM0 + i }).collect::<Vec<_>>());
+            attr::each_field(g, a, false, |f| {
+                let t = fx.nz(f.ty);
+                fx.demand(COPY, t, a.tok - 1);
+            });
+        }
+        if a.derive & 3 != 1 << COPY {
+            continue;
+        }
+        let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
+        fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
+        fx.assume_all(&l.iter().map(|t| Bound { tr: COPY, args: *t }).collect::<Vec<_>>());
+        fx.demand(CLONE, if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) }, a.tok - 1);
+    }
+    for i in g.base.timpls as usize..g.timpls.len() {
+        let im = g.timpls[i];
+        if im.tr != COPY || im.neg {
+            continue;
+        }
+        let Some(a) = (if mods(im.args) == 0 { g.adt(im.args) } else { None }) else {
+            continue;
+        };
+        if a.drop != 0 {
+            fail(im.tok, "the trait `Copy` cannot be implemented for a type with a destructor");
+        }
+        let l = if let Tk::App(_, s, n) = g.tys[im.args as usize] {
+            g.tylist.slice(s as usize, n as usize)
+        } else {
+            &[]
+        };
+        fx.enter_wf(im.b0, im.nb, None, im.tok);
+        for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
+            let t = fx.nz(g.subst(f.ty, l));
+            if fx.builtin(COPY, t) != 2 {
+                fail(
+                    im.tok,
+                    format!(
+                        "the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`",
+                        g.tyname(t)
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// Where `Copy` or `Clone` is derived, all fields must have it if the parameters do.
+pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
+    // Most fields, without `Fx`: they derive what is asked for themselves.
+    let easy = |t: Ty, d: u8| {
+        if mods(t) != 0 {
+            g.deref(t).0 != MUTREF
+        } else {
+            t < t::NPRIM
+                || matches!(g.tys[t as usize], Tk::Struct(a) | Tk::Enum(a)
+                    if g.adts[a as usize].derive & (d | 3 << HAND) == d)
+        }
+    };
+    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+        let d = a.derive & 3;
+        if d == 0 {
+            continue;
+        }
+        let fs = g.fields.slice(a.f0 as usize, a.nf as usize);
+        if fs.iter().all(|f| easy(f.ty, d)) {
+            continue;
+        }
+        for tr in [CLONE, COPY] {
+            // What a union does is said in `unions`.
+            if a.derive >> tr & 1 == 0 || tr == CLONE && a.repr & attr::UNION != 0 {
+                continue;
+            }
+            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
+            // As in `derived_bounds`.
+            let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
+            for (k, f) in fs.iter().enumerate().filter(|_| a.np != 0) {
+                let mut told = None;
+                projs(g, f.ty, &mut |t| {
+                    if *told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) {
+                        l.push(Bound { tr, args: t });
+                    }
+                });
+            }
+            fx.assume_all(&l);
+            attr::each_field(g, a, false, |f| {
+                if easy(f.ty, d) {
+                    return;
+                }
+                let t = fx.nz(f.ty);
+                if fx.builtin(tr, t) != 2 {
+                    fail(
+                        a.tok - 1,
+                        if tr == CLONE {
+                            format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t))
+                        } else {
+                            format!(
+                                "the trait `Copy` cannot be implemented for this type: a field is `{}`, which is \
+                                not `Copy`",
+                                g.tyname(t)
+                            )
+                        },
+                    );
+                }
+            });
+        }
+    }
+}
