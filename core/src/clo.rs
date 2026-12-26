@@ -2587,8 +2587,14 @@ impl Fx<'_> {
         let rt = self.sh(self.ret);
         match self.cls(rt) {
             Cls::Agg if self.regs(rt) => {
-                let d = self.memlocal(rt);
-                self.put(d, e);
+                let room = self.coro.room;
+                let d = if room.p != NOREF && e.v() == M(room.p, 0) {
+                    room
+                } else {
+                    let d = self.memlocal(rt);
+                    self.put(d, e);
+                    d
+                };
                 self.exit_to(0);
                 self.u(d.p);
                 let p = self.b.sret;
