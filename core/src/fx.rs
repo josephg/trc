@@ -4107,7 +4107,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let me = self.sh(self.trself(tr, a));
         let what = match self.tn(me).as_str() {
-            "{closure}" => "closure",
+            name if name.starts_with("{closure") => "closure",
             name if name.starts_with("fn") => "function",
             _ => return,
         };

@@ -16,6 +16,7 @@ mod cfg;
 mod cg;
 mod change;
 mod checkcfg;
+mod closures;
 mod codes;
 mod collect;
 mod compile;

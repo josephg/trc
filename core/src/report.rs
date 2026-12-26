@@ -514,7 +514,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     let explained = unmet.and_then(|unmet| guard(|| explained(unmet)).ok());
     let mut derived = explained.unwrap_or_else(|| labels::derived(g, msg, tok));
     let given = e.more.as_ref().map(|more| more.label.clone()).filter(|label| !label.is_empty());
-    let label = derived.label.take().or(given).unwrap_or(usual);
+    let label = crate::closures::shortened(&derived.label.take().or(given).unwrap_or(usual));
     let in_text = e.more.as_ref().map_or(&[][..], |more| &more.in_text);
     let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
     let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
@@ -703,15 +703,15 @@ fn section(g: &G, marked: Vec<Marked>) -> Section {
 
 /// A stretch of a file.
 #[derive(Clone)]
-struct Stretch {
-    file: &'static crate::load::File,
-    start: usize,
-    end: usize,
+pub struct Stretch {
+    pub file: &'static crate::load::File,
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Stretch {
     /// None if the text is not known: that of a library in an image.
-    fn of(g: &G, tok: u32, extent: Extent, msg: &str) -> Option<Stretch> {
+    pub fn of(g: &G, tok: u32, extent: Extent, msg: &str) -> Option<Stretch> {
         let cut = g.cut(tok).filter(|_| g.old_spot(tok).is_none())?;
         let (start, end) = marks::stretch(g, tok, extent, msg);
         Some(Stretch { file: cut.file, start, end })

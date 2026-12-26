@@ -138,10 +138,13 @@ pub fn all_errors(g: &G, f: u32, first: CompileError) -> Vec<CompileError> {
     if !found.iter().all(endless) {
         found.retain(|e| !endless(e));
     }
-    // One with an error in it is no coroutine yet.
-    let of_coroutine = |e: &CompileError| e.has_code("E0277") && e.msg.contains("`{coroutine}: ");
-    if !found.iter().all(of_coroutine) {
-        found.retain(|e| !of_coroutine(e));
+    // One with an error in it is no coroutine yet, and what a closure holds is not known either.
+    let of_contents = |e: &CompileError| {
+        let of_closure = e.msg.contains("{closure@") && (e.msg.contains("}: Copy`") || e.msg.contains("}: Clone`"));
+        e.has_code("E0277") && (e.msg.contains("`{coroutine") && e.msg.contains("}: ") || of_closure)
+    };
+    if !found.iter().all(of_contents) {
+        found.retain(|e| !of_contents(e));
     }
     found
 }

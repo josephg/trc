@@ -727,15 +727,7 @@ impl G {
                 let args: Vec<String> = self.tuple_of(args).iter().map(|x| self.tyname(*x)).collect();
                 self.name_of_fn(f, &args)
             }
-            Tk::Closure(c, _) => match self.clos[c as usize].kind {
-                CORO => "{async block}",
-                GENR => "{gen block}",
-                AGEN => "{async gen block}",
-                COR => "{coroutine}",
-                SCOR => "{static coroutine}",
-                _ => "{closure}",
-            }
-            .into(),
+            Tk::Closure(c, _) => crate::closures::name(self, &self.clos[c as usize]),
             Tk::Dyn(..) => self.dyn_name(t),
             Tk::App(d, a, n) => {
                 let l = self.tylist.slice(a as usize, n as usize);

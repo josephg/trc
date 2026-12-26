@@ -390,6 +390,10 @@ impl Syms {
         self.here(Self::key(n)).is_some()
     }
     fn key(n: &str) -> u64 {
+        // It reads some bytes behind the name.
+        if n.len() > 24 {
+            return key_of(&[n.as_bytes(), &[0; 16]].concat(), 0, n.len());
+        }
         let mut b = [0u8; 40];
         b[..n.len()].copy_from_slice(n.as_bytes());
         key_of(&b, 0, n.len())
