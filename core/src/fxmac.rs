@@ -246,6 +246,7 @@ impl<'g> Fx<'g> {
         }
         if g.lint.wants(l::semicolon_in_expressions_from_non_local_macros) && g.mine(call) {
             g.lint.note(
+                g,
                 call,
                 l::semicolon_in_expressions_from_non_local_macros,
                 "trailing semicolon in macro used in expression position".into(),

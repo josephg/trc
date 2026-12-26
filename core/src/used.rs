@@ -69,6 +69,8 @@ struct Scan<'a> {
     modules: HashSet<u32>,
     /// By the place of the name of a method: the names of the traits that gave it, `NONE` for the type itself.
     methods: HashMap<u32, HashSet<u32>>,
+    /// The names, by where they are, that a `pub use` brings to what only this crate can name.
+    hidden: HashSet<u32>,
 }
 
 /// The first place in each `use`, and the message.
@@ -155,6 +157,15 @@ pub fn crates(g: &G) -> Vec<(u32, String)> {
     found.sort();
     found
 }
+/// See `Scan::hidden`.
+fn hidden(g: &G) -> HashSet<u32> {
+    let reach = crate::dead::public::Reach::new(g);
+    (0..g.imports.len())
+        .map(|i| &g.imports[i])
+        .filter(|i| g.mine(i.tok) && !reach.gives(i.module))
+        .map(|i| i.tok)
+        .collect()
+}
 fn scan(g: &G) -> Scan<'_> {
     let mut s = Scan {
         g,
@@ -168,6 +179,7 @@ fn scan(g: &G) -> Scan<'_> {
         made: HashSet::new(),
         modules: HashSet::new(),
         methods: HashMap::new(),
+        hidden: hidden(g),
     };
     let files = regions(g, false);
     for &(a, b) in &files {
@@ -179,7 +191,7 @@ fn scan(g: &G) -> Scan<'_> {
     for &(a, b) in regions(g, true).iter().skip(files.len()) {
         s.expansions(a, b);
     }
-    if s.imports.iter().any(|i| i.shared) {
+    if s.imports.iter().any(|i| i.shared || i.public) {
         s.leaves.sort_unstable();
         s.through.sort_unstable();
     }
@@ -427,7 +439,7 @@ impl Scan<'_> {
         let g = self.g;
         let traits = || (0..g.traits.len()).map(|t| &g.traits[t]).filter(|t| t.name == l.old);
         // Without a name others can only use a trait.
-        if i.public {
+        if i.public && !self.hidden.contains(&l.tok) {
             return l.name != s::UNDERSCORE || traits().next().is_some();
         }
         // The `main` of a program may come from a module.
@@ -437,12 +449,13 @@ impl Scan<'_> {
         if l.name != s::UNDERSCORE && (self.made.contains(&l.name) || self.seen(&self.first, l.name, i)) {
             return true;
         }
-        if i.shared && self.used_elsewhere(l, i) {
+        let shared = i.shared || i.public;
+        if shared && self.used_elsewhere(l, i) {
             return true;
         }
         // A name of a macro and the like is not known here, so any trait of that name counts. A `*` elsewhere may bring
         // a shared one.
-        let elsewhere = i.shared && !self.stars.is_empty();
+        let elsewhere = shared && !self.stars.is_empty();
         traits().any(|t| self.gives(t, i) || elsewhere && self.names_of(t).any(|n| self.occurs(n)))
     }
     /// May another module of this crate use the import `i`, which it can see: by a path to it, or by a `*`?

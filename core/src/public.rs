@@ -14,7 +14,7 @@ const LARGEST: u32 = 256;
 
 pub fn read(g: &G, items: &mut Items) -> Vec<(u32, u8, String)> {
     let s = &mut items.0;
-    let reach = Reach::new(s);
+    let reach = Reach::new(s.g);
     let mut found = vec![];
     if g.lint.wants(l::missing_docs) {
         s.undocumented(&reach, &mut found);
@@ -37,15 +37,14 @@ pub fn read(g: &G, items: &mut Items) -> Vec<(u32, u8, String)> {
 }
 
 /// What another crate can name, by a path through public modules and imports.
-struct Reach {
+pub struct Reach {
     given: HashSet<Def>,
     /// The modules by the token of their name.
     modules: HashMap<u32, u32>,
     root: u32,
 }
 impl Reach {
-    fn new(s: &Scan) -> Reach {
-        let g = s.g;
+    pub fn new(g: &G) -> Reach {
         let root = *g.root;
         let mut names: HashMap<u32, Vec<u32>> = HashMap::new();
         for e in g.names.new_ones() {
@@ -71,6 +70,10 @@ impl Reach {
             }
         }
         reach
+    }
+    /// Can others name the module `m`?
+    pub fn gives(&self, m: u32) -> bool {
+        m == self.root || self.given.contains(&mkdef(d::MOD, m))
     }
     fn module(&self, s: &Scan, x: &Item) -> Option<u32> {
         if x.module == 0 || x.module == NONE {

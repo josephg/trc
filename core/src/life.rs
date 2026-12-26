@@ -1327,6 +1327,7 @@ pub fn given(g: &G, f: &Func, i: u32, method: bool) {
     // For a method rustc only warns. A path in its parameters may have lifetimes that are left out.
     if method && some && g.mine(i) {
         g.lint.note(
+            g,
             i + 1,
             crate::lint::l::late_bound_lifetime_arguments,
             "cannot specify lifetime arguments explicitly if late bound lifetime parameters are present".into(),

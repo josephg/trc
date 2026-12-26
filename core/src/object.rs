@@ -974,6 +974,7 @@ impl Fx<'_> {
         }
         if start < crate::X0 && g.mine(start) {
             g.lint.note(
+                g,
                 start,
                 crate::lint::l::bare_trait_objects,
                 "trait objects without an explicit `dyn` are deprecated".into(),

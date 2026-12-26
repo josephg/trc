@@ -472,6 +472,7 @@ fn macro_export(g: &G, p: u32, end: u32, r: &mut u32) {
     }
     if !inner || p + 4 != end {
         g.lint.note(
+            g,
             p,
             crate::lint::l::invalid_macro_export_arguments,
             "valid forms for the attribute are `macro_export` and `macro_export(local_inner_macros)`".into(),

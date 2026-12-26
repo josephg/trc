@@ -62,7 +62,7 @@ impl Fx<'_> {
             q
         };
         g.lint
-            .note(crate::spans::path_start(g, name), l::unnecessary_transmutes, "unnecessary transmute".into());
+            .note(g, crate::spans::path_start(g, name), l::unnecessary_transmutes, "unnecessary transmute".into());
     }
     /// The method whose name is at `q` was called for a value of type `ty`, and gave a `ret`; the cursor is behind the
     /// call.
@@ -113,6 +113,7 @@ impl Fx<'_> {
             ("deref", "dereferencing")
         };
         g.lint.note(
+            g,
             q,
             l::suspicious_double_ref_op,
             format!(
@@ -138,7 +139,7 @@ impl Fx<'_> {
             return;
         }
         g.lint
-            .note(head(g, sig), l::unconditional_recursion, "function cannot return without recursing".into());
+            .note(g, head(g, sig), l::unconditional_recursion, "function cannot return without recursing".into());
     }
     /// Or, for a `Drop::drop`, does it drop a whole value of the type?
     fn calls_itself(&self, i: &Inst, f: u32) -> bool {

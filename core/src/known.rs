@@ -72,16 +72,20 @@ impl Fx<'_> {
         if x.is_none() && !alone {
             return;
         }
-        let v = x.unwrap_or(1);
         let kd = self.kind(ty);
         // Of a type that is not known yet: what fits the smallest ones fits all.
-        let fits = if kd != 0 {
-            fold(o, v, y, kd).is_some()
-        } else {
-            fold(o, v, y, 0).is_some() && fold(o, v, y, 4).is_some()
+        let fits = |v: i64| {
+            if kd != 0 {
+                fold(o, v, y, kd).is_some()
+            } else {
+                fold(o, v, y, 0).is_some() && fold(o, v, y, 4).is_some()
+            }
         };
-        if !fits {
-            self.odd(o, ty, if x.is_none() { NOREF } else { a }, b, v, y);
+        if alone && !fits(1) {
+            // Whatever is divided or shifted.
+            self.odd(o, ty, NOREF, b, 1, y);
+        } else if x.is_some_and(|x| !fits(x)) {
+            self.odd(o, ty, a, b, x.unwrap(), y);
         }
     }
     /// The next instruction checks that index `a` is below `b`.
@@ -113,7 +117,7 @@ impl Fx<'_> {
             let vars = [i.a, i.b].iter().filter(|r| rk(**r) == LOC && **r != NOREF).count()
                 - (i.a == i.b && rk(i.b) == LOC) as usize;
             let sure = |r: Ref| r == NOREF || self.set_once(r, i.at as usize, CHAIN);
-            if sure(i.a) && sure(i.b) && !self.steered(i.at as usize) && told(self.g, i.q, vars, i.a == NOREF) {
+            if sure(i.a) && sure(i.b) && self.gets_to(i.at as usize) && told(self.g, i.q, vars, i.a == NOREF) {
                 self.sures.push((i.q, i.op, i.ty, i.x, i.y));
             }
         }
@@ -144,9 +148,67 @@ impl Fx<'_> {
         };
         (self.b.insts.iter().filter(|i| sets(i)).count() == 1 || near()).then_some(def)
     }
-    /// Does a branch before `at` depend only on what may be known? Then rustc may see that nothing gets to `at`.
-    fn steered(&self, at: usize) -> bool {
-        (0..at).any(|p| matches!(self.b.insts[p].op, op::BRT | op::BRF) && self.from_consts(self.b.insts[p].a, p, 8))
+    /// Is it sure that rustc gets to `at` when it follows what is known? It takes only one way at a branch on that.
+    fn gets_to(&self, at: usize) -> bool {
+        let (mut here, mut led) = (true, vec![]);
+        for (p, i) in self.b.insts[..at].iter().enumerate() {
+            match i.op {
+                op::LABEL => here |= led.contains(&i.a),
+                _ if !here => {}
+                op::JMP => {
+                    led.push(i.a);
+                    here = false;
+                }
+                op::BRT | op::BRF => match self.value(i.a, p, 8) {
+                    Some(v) if (v != 0) == (i.op == op::BRT) => {
+                        led.push(i.b);
+                        here = false;
+                    }
+                    Some(_) => {}
+                    None if self.from_consts(i.a, p, 8) && self.leads_past(p, at) => return false,
+                    None => led.push(i.b),
+                },
+                op::RET | op::RETG | op::TRAP => here = false,
+                op::CALL | op::CALLG if i.ty == t::NEVER => here = false,
+                _ => {}
+            }
+        }
+        here
+    }
+    /// The value that `r` has for certain in instruction `at`, if only plain operations on numbers lead to it.
+    fn value(&self, r: Ref, at: usize, left: usize) -> Option<i64> {
+        if r == NOREF || left == 0 {
+            return None;
+        }
+        match rk(r) {
+            LOC if self.b.locals[ri(r)].flags & MEM == 0 => {
+                let def = self.setter(r, at)?;
+                self.value(self.b.insts[def].b, def, left - 1)
+            }
+            TMP => {
+                let i = &self.b.insts[ri(r)];
+                match i.op {
+                    op::MUL..=op::GE if i.ty & LOCAL == 0 => {
+                        let (x, y) = (self.value(i.a, ri(r), left - 1)?, self.value(i.b, ri(r), left - 1)?);
+                        fold(i.op, x, y, self.kind(i.ty))
+                    }
+                    op::NOT if i.ty == t::BOOL => Some((self.value(i.a, ri(r), left - 1)? == 0) as i64),
+                    _ => None,
+                }
+            }
+            _ => self.b.cval(r),
+        }
+    }
+    /// May what is from the branch `p` on leave without getting to `at`?
+    fn leads_past(&self, p: usize, at: usize) -> bool {
+        let between = &self.b.insts[p..at];
+        let meets = |l: u32| between.iter().any(|i| i.op == op::LABEL && i.a == l);
+        between.iter().any(|i| match i.op {
+            op::BRT | op::BRF => !meets(i.b),
+            op::JMP => !meets(i.a),
+            op::RET | op::RETG | op::TRAP => true,
+            _ => false,
+        })
     }
     /// May rustc know what `r` is in instruction `at`?
     fn from_consts(&self, r: Ref, at: usize, left: usize) -> bool {

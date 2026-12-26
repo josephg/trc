@@ -89,7 +89,7 @@ pub fn told(g: &G, x: Def, q: u32) {
     let mut found = vec![];
     tell(g, x, q, &mut found);
     for (q, m) in found {
-        g.lint.note(q, crate::lint::l::deprecated, m);
+        g.lint.note(g, q, crate::lint::l::deprecated, m);
     }
 }
 /// Item `x` is named at `q`.
