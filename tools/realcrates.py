@@ -9,7 +9,7 @@ No text of a crate is kept in the repository. Crates that the registry, $CARGO_H
   --update   writes the results into the list
   --list     with rustc as COMPILER: makes the list anew from the newest version of each crate in the registry; what derust can do is kept
   --rust-src DIR  for derust: where the source of the real library is, if not with the rustc at hand
-  --warnings  which places does only derust warn of, or only rustc, among the lints that derust has?
+  --warnings  for each lint: how many warnings are the same as with rustc, by line and column, how many are missing and how many false; -v names those
   --trees [N]  crates that need others, up to N (6) in all, built by cargo with COMPILER, also build scripts and proc macros; rustc only answers cargo's
              questions. tests/realtrees.txt lists them; with --list and rustc it is made anew. Takes minutes: cargo runs once per tree
   --run      compiling is not enough: runs the examples in the documentation and the files in tests/ of the crates that compile, and compares with rustc.
@@ -98,53 +98,56 @@ def wrong_lints(cc, crates, tmp, jobs):
         return [x for x in ex.map(one, crates) if x]
 
 
+def warnings_in(text, directory):
+    """{(lint, file, line, column): message} of the messages in JSON in `text`."""
+    found = {}
+    for line in text.splitlines():
+        if not line.startswith('{'):
+            continue
+        said = json.loads(line)
+        lint = (said.get('code') or {}).get('code')
+        # The text for people begins with the main place, which has no span of its own if a macro of another crate is there.
+        place = re.search(r'--> (.*?):(\d+):(\d+)', said.get('rendered') or '')
+        if lint and place:
+            found[lint, place[1].replace(directory + '/', ''), int(place[2]), int(place[3])] = said['message']
+    return found
+
+
 def places(cc, crate, tmp):
-    """{(file, line): (lint or None, message)} of all that `cc` warns of in the crate. Not with -Dwarnings: then rustc stops at the first kind of them."""
+    """What `cc` warns of in the crate, see `warnings_in`, or None if it does not compile. Not with -Dwarnings: then rustc stops at the first kind of them."""
     directory = where(crate)
     options, root, env = setup(directory)
-    out = os.path.join(tmp, crate + '.rlib')
-    how = ['--error-format=json'] if cc == 'rustc' else ['--warnings']
+    out = os.path.join(tmp, crate + ('.rustc' if cc == 'rustc' else '') + '.rlib')
+    how = ['--error-format=json'] + ([] if cc == 'rustc' else ['--warnings'])
     try:
         done = subprocess.run([*compiler(cc), *options, *how, root, '-o', out], capture_output=True, text=True, errors='replace',
                               timeout=60, env={**os.environ, **env}, cwd=tmp, preexec_fn=limits)
     except subprocess.TimeoutExpired:
-        return {}
+        return None
     if os.path.exists(out):
         os.remove(out)
-    found = {}
-    if cc != 'rustc':
-        for message, file, line in re.findall(r'(?m)^(?:error|warning): (.*)\n\s*--> (.*?):(\d+):\d+', done.stderr):
-            found[file.replace(directory + '/', ''), int(line)] = None, message
-        return found
-    for text in done.stderr.splitlines():
-        said = json.loads(text) if text.startswith('{') else {}
-        lint = (said.get('code') or {}).get('code')
-        for span in said.get('spans', []):
-            if lint and span['is_primary']:
-                found.setdefault((span['file_name'].replace(directory + '/', ''), span['line_start']), (lint, said['message']))
-    return found
+    return warnings_in(done.stderr, directory) if done.returncode == 0 else None
 
 
 def compare_warnings(cc, crates, tmp, jobs, verbose):
-    """Prints where only one of the two compilers warns; returns whether derust does where rustc does not."""
-    with open(os.path.join(ROOT, 'core/src/lint.rs')) as f:
-        ours = set(re.findall(r'(\w+) (?:ALLOW|WARN|DENY) (?:true|false)', re.search(r'lints! \{(.*?)\}', f.read(), re.S)[1]))
+    """Prints for each lint how many warnings are the same, missing and false, by line and column; returns whether any is false."""
     with ThreadPoolExecutor(jobs) as ex:
         found = list(ex.map(lambda c: (places(cc, c, tmp), places('rustc', c, tmp)), crates))
-    same, wrong, missed = 0, [], []
-    for crate, (mine, theirs) in zip(crates, found):
-        same += len(mine.keys() & theirs.keys())
-        wrong += [(crate, place, mine[place][1]) for place in mine.keys() - theirs.keys()]
-        missed += [(crate, place, theirs[place][0]) for place in theirs.keys() - mine.keys() if theirs[place][0] in ours]
-    if verbose:
-        for crate, (file, line), what in sorted(wrong):
-            print(f'ONLY OURS: {crate}/{file}:{line}: {what}')
-        for crate, (file, line), what in sorted(missed):
-            print(f'only rustc: {crate}/{file}:{line}: {what}')
-    for lint, n in collections.Counter(what for *_, what in missed).most_common():
-        print(f'{n:5} places that only rustc names: {lint}')
-    print(f'warnings in {len(crates)} crates: {same} places as with rustc, {len(wrong)} only with derust, {len(missed)} only with rustc')
-    return bool(wrong)
+    same, missing, false = collections.Counter(), collections.Counter(), collections.Counter()
+    compared = [(crate, mine, theirs) for crate, (mine, theirs) in zip(crates, found) if mine is not None and theirs is not None]
+    for crate, mine, theirs in compared:
+        same.update(x[0] for x in mine.keys() & theirs.keys())
+        missing.update(x[0] for x in theirs.keys() - mine.keys())
+        false.update(x[0] for x in mine.keys() - theirs.keys())
+        if verbose:
+            for name, some, other in ('FALSE', mine, theirs), ('missing', theirs, mine):
+                for lint, file, line, column in sorted(some.keys() - other.keys()):
+                    print(f'{name}: {lint}: {crate}/{file}:{line}:{column}: {some[lint, file, line, column]}')
+    print(f"{'same':>6}{'missing':>9}{'false':>7}")
+    for lint in sorted({*same, *missing, *false}, key=lambda x: (-false[x], -missing[x], x)):
+        print(f'{same[lint]:6}{missing[lint]:9}{false[lint]:7}  {lint}')
+    print(f'warnings in {len(compared)} crates that both compile: {same.total()} same, {missing.total()} missing, {false.total()} false')
+    return bool(false)
 
 
 TREES = os.path.join(ROOT, 'tests/realtrees.txt')

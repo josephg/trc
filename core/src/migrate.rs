@@ -35,43 +35,76 @@ pub struct Part {
     pub mode: u8,
 }
 
+/// What the drop of a value does.
+enum Dropped {
+    /// It has a `drop` of its own that does more than to free memory.
+    Itself,
+    /// It frees memory, and drops values of these types.
+    Held(Vec<Ty>),
+    /// It drops these fields, see `G::drop_fields`.
+    Fields(Vec<(u32, u32, Ty)>),
+}
+
 impl Fx<'_> {
     /// Does it matter when a value of type `t` is dropped?
     fn drop_matters(&self, t: Ty) -> bool {
-        let mut l = vec![];
-        self.drops_in(t, 0, &mut l);
-        !l.is_empty()
+        self.holds_drop(t, &mut std::collections::HashSet::new())
+    }
+    /// The same. `seen`: the types that were looked at, as `Expr` holds a `Box<Expr>`.
+    fn holds_drop(&self, t: Ty, seen: &mut std::collections::HashSet<Ty>) -> bool {
+        if !self.g.needs_drop(t) || !seen.insert(t) {
+            return false;
+        }
+        match self.dropped(t) {
+            Dropped::Itself => true,
+            Dropped::Held(of) => of.into_iter().any(|x| self.holds_drop(x, seen)),
+            Dropped::Fields(of) => of.into_iter().any(|x| self.holds_drop(x.2, seen)),
+        }
     }
     /// The values in one of type `t` at `at`, itself or what can be moved out of it, that have a `drop` for which it
     /// matters when it is called: where they are and their types.
     fn drops_in(&self, t: Ty, at: u64, l: &mut Vec<(u64, Ty)>) {
-        let g = self.g;
-        if !g.needs_drop(t) {
+        if !self.g.needs_drop(t) {
             return;
         }
-        let fields = g.drop_fields(t);
-        let own = if let Some(a) = g.adt(t) {
-            let marked = || {
-                g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH
-                    && g.feat(crate::mac::RUSTC)
-            };
-            if g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked() {
-                if matches!(g.tys[t as usize], Tk::App(_, s, n)
-                    if g.tylist.slice(s as usize, n as usize).iter().any(|x| self.drop_matters(*x)))
-                {
+        match self.dropped(t) {
+            Dropped::Itself => l.push((at, t)),
+            Dropped::Held(_) => {
+                if self.drop_matters(t) {
                     l.push((at, t));
                 }
-                return;
             }
-            a.drop != 0
-        } else {
-            fields.is_empty()
-        };
-        if own {
-            return l.push((at, t));
+            Dropped::Fields(of) => {
+                for (_, i, f) in of {
+                    self.drops_in(f, at + self.g.field_off(t, i), l);
+                }
+            }
         }
-        for (_, i, f) in fields {
-            self.drops_in(f, at + g.field_off(t, i), l);
+    }
+    /// What happens when a value of type `t`, which needs drop, is dropped.
+    fn dropped(&self, t: Ty) -> Dropped {
+        let g = self.g;
+        let fields = g.drop_fields(t);
+        let Some(a) = g.adt(t) else {
+            return if fields.is_empty() {
+                Dropped::Itself
+            } else {
+                Dropped::Fields(fields)
+            };
+        };
+        let marked = || {
+            g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH && g.feat(crate::mac::RUSTC)
+        };
+        if g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked() {
+            return Dropped::Held(match g.tys[t as usize] {
+                Tk::App(_, s, n) => g.tylist.slice(s as usize, n as usize).to_vec(),
+                _ => vec![],
+            });
+        }
+        if a.drop != 0 {
+            Dropped::Itself
+        } else {
+            Dropped::Fields(fields)
         }
     }
     /// Which of `Clone` and the auto traits that a closure may have does type `t` have? A bit for each; the second
