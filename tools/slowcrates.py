@@ -80,6 +80,15 @@ with open(os.environ["SLOW_CALLS"], "a") as f:
 sys.exit(code if code >= 0 else 128 - code)
 """
 
+# The sandbox does not pass on the processor time of what runs in it, so this measures inside: the last line has the seconds.
+TIMER = """\
+import os, subprocess, sys
+code = subprocess.run(sys.argv[1:]).returncode
+used = os.times()
+print(f"\\n{used.children_user + used.children_system:.4f}", file=sys.stderr)
+sys.exit(code if code >= 0 else 128 - code)
+"""
+
 Key = collections.namedtuple("Key", "package version crate kind features")
 
 
@@ -244,26 +253,31 @@ def show(args):
 # ---- some crates again ----
 
 
+def repeat(call, compiler, folder, flags=()):
+    """Calls `compiler` once more as `call` says, but for what it writes, which goes to `folder`: (exit code, seconds, what it said)."""
+    arguments = list(call["arguments"])
+    arguments[arguments.index("--out-dir") + 1] = folder
+    environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, **call["environment"]}
+    environment["DERUST_CACHE"] = cratetests.CACHE
+    readable = [cratetests.CARGO_HOME, cratetests.CACHE, os.path.dirname(compiler), f"{SLOW}/source", f"{SLOW}/built"]
+    timer = ["/usr/bin/python3", "-I", "-c", TIMER]
+    command = cratetests.sandboxed([*timer, compiler, "-j", "1", *flags, *arguments], folder, readable)
+    done = subprocess.run(command, cwd=call["directory"], env=environment, capture_output=True, text=True, errors="replace", timeout=300)
+    said, _, seconds = done.stderr.rstrip().rpartition("\n")
+    return done.returncode, float(seconds), done.stdout + said
+
+
 def again(args):
-    calls = fastest(read_calls(calls_file(args)) if not args.calls else read_calls(args.calls))
+    calls = fastest(read_calls(args.calls or calls_file(args)))
     folder = f"{SLOW}/again"
     os.makedirs(folder, exist_ok=True)
-    readable = [cratetests.CARGO_HOME, cratetests.CACHE, os.path.dirname(args.compiler), f"{SLOW}/source", f"{SLOW}/built"]
     for key, call in calls.items():
         if key.package not in args.names:
             continue
-        arguments = list(call["arguments"])
-        arguments[arguments.index("--out-dir") + 1] = folder
-        environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, **call["environment"]}
-        environment["DERUST_CACHE"] = cratetests.CACHE
-        command = cratetests.sandboxed([args.compiler, "-j", "1", *args.flags.split(), *arguments], folder, readable)
-        before = os.times()
-        done = subprocess.run(command, cwd=call["directory"], env=environment, capture_output=True, text=True, errors="replace", timeout=300)
-        after = os.times()
-        seconds = after.children_user + after.children_system - before.children_user - before.children_system
-        print(f"{seconds:8.2f} s, was {call['seconds']:.2f}, exit {done.returncode}  {' '.join(key)[:120]}", flush=True)
-        if args.flags or done.returncode:
-            print(done.stdout[-4000:] + done.stderr[-4000:])
+        code, seconds, said = repeat(call, args.compiler, folder, args.flags.split())
+        print(f"{seconds:8.2f} s, was {call['seconds']:.2f}, exit {code}  {' '.join(key)[:120]}", flush=True)
+        if args.flags or code:
+            print(said[-4000:])
 
 
 def main():
