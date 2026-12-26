@@ -78,8 +78,10 @@ again="$(dirname "$0")/failed/$2-$$.sh"
 {
     printf 'cd %q || exit 1\\n' "$PWD"
     export -p | grep -E '^declare -x (CARGO|OUT_DIR)'
+    # with the flags of this run, and with room for more: `bash CALL -j1`
     printf '"$DERUST" '
-    printf '%q ' "$@"
+    printf '%q ' $DERUST_FLAGS "$@"
+    printf '"$@"\\n'
 } > "$again"
 exit $code''')
 
