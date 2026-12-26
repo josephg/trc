@@ -780,7 +780,7 @@ impl<'g> Fx<'g> {
             (r.1, r.2)
         };
         let x = self.ptr_to(i, MUTREF);
-        let e = self.rv(E::new(x, L(q, qo)));
+        let e = self.pointer_in(E::new(x, L(q, qo)), q);
         if self.incl {
             self.note_unboxed(e.v(), t);
         }
@@ -1012,9 +1012,10 @@ impl<'g> Fx<'g> {
     }
     /// A place found through `Index::index` or `Deref::deref`, the call of which is instruction `i`, is about to be
     /// changed: that takes the other fn. Returns what the place was found in.
+    /// `behind`: the change is behind a pointer in that place. That takes the other fn if there is one.
     #[cold]
     #[inline(never)]
-    pub(super) fn mutably(&mut self, i: usize) -> Ref {
+    pub(super) fn mutably(&mut self, i: usize, behind: bool) -> Ref {
         let x = self.b.insts[i];
         if x.a & GENF == 0 {
             return NOREF;
@@ -1022,13 +1023,12 @@ impl<'g> Fx<'g> {
         if self.ufld.1.contains(&(x.a & !GENF)) {
             self.err("not automatically applying `DerefMut` on `ManuallyDrop` union field");
         }
-        let c = &mut self.b.gcalls[(x.a & !GENF) as usize];
+        let c = self.b.gcalls[(x.a & !GENF) as usize];
         for (a, b) in [(La::INDEX, La::INDEX_MUT), (La::DEREF, La::DEREF_MUT)] {
             let (a, b) = (self.g.lang[a as usize], self.g.lang[b as usize]);
             if a == 0 || c.0 != self.g.traits[a as usize].f0 {
                 continue;
             }
-            c.0 = self.g.traits[b as usize].f0;
             let at = c.1 as usize;
             let args = if self.g.traits[b as usize].np == 1 {
                 self.b.gargs[at]
@@ -1036,7 +1036,16 @@ impl<'g> Fx<'g> {
                 let (t, i) = (self.b.gargs[at], self.b.gargs[at + 1]);
                 self.tuple(&[t, i])
             };
-            self.oblige(b, args, if self.st != 0 { self.st } else { self.p - 1 });
+            if !behind {
+                self.oblige(b, args, if self.st != 0 { self.st } else { self.p - 1 });
+            } else if !self.may_implement(b, args) {
+                return NOREF;
+            }
+            if behind && self.tl_on {
+                let of = self.trself(b, args);
+                self.tl_changed_behind(of);
+            }
+            self.b.gcalls[(x.a & !GENF) as usize].0 = self.g.traits[b as usize].f0;
             let r = self.b.extra[x.b as usize + 2];
             if self.incl {
                 self.note_changed(r);

@@ -1168,6 +1168,43 @@ impl Fx<'_> {
             self.tl.point(p.node, p.tk, ty);
         }
     }
+    /// The place that is changed now lies behind a pointer, and that in what a value of type `of` led to by `Deref` or
+    /// `Index`. That was lent to the other fn of these, though the change is elsewhere.
+    #[cold]
+    pub(super) fn tl_changed_behind(&mut self, of: Ty) {
+        // It was noted already, or is still to be.
+        let noted = || {
+            // Behind it is what was given or lent.
+            let at = self.tl.l.iter().rposition(|e| !matches!(e.k, Give | Lend))?;
+            let e = self.tl.l[at];
+            matches!(e.k, Set | Change | Mut).then_some((e.tk, e.node, at))
+        };
+        let Some((mut tk, node, at)) = self.tl.pend.map(|p| (p.tk, p.node, self.tl.l.len())).or_else(noted) else {
+            return;
+        };
+        if self.tl.quiet != 0 {
+            return;
+        }
+        // `&mut *s.f`, `&raw mut *s.f`: told of at the `s`.
+        if self.g.tok(tk) == k::AND {
+            tk += (1..3).find(|i| self.g.tok(tk + i) == kw(s::MUT)).map_or(0, |i| i + 1);
+        }
+        while self.g.tok(tk) == k::STAR {
+            tk += 1;
+        }
+        let of = self.sh(of);
+        let (mut n, mut behind) = (node, false);
+        while self.tl.nodes[n as usize].par != NONE {
+            let Place { par, el, ty, .. } = self.tl.nodes[n as usize];
+            let up = self.sh(self.tl.nodes[par as usize].ty);
+            if behind && matches!(el, El::Over | El::Index) && up == of {
+                self.tl.l.insert(at, Ev { k: Mut, x: 0, tk, node: n, ty });
+                return;
+            }
+            behind |= el == El::Deref;
+            n = par;
+        }
+    }
     /// The operand is the argument for a parameter of type `pt`, a variable. Would the bounds of the callee, `f` with
     /// its types at `gv`, say what that is? Then a `&mut` is lent on, else it moves.
     #[cold]
