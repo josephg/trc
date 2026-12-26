@@ -864,6 +864,13 @@ impl Fx<'_> {
         }
     }
     /// Where the item is whose body this is.
+    fn unlike_before(&self) -> ! {
+        let mut at = self.def_tok();
+        if self.cur != u32::MAX && self.g.tok(at) & 63 == k::LP {
+            at = crate::spans::sig_type(self.g, at, u32::MAX);
+        }
+        fail(at, "concrete type differs from previous defining opaque type use")
+    }
     fn def_tok(&self) -> u32 {
         if self.cur == u32::MAX {
             self.p.saturating_sub(1)
@@ -932,11 +939,11 @@ impl Fx<'_> {
             let x = self.g.atys.at(it as usize);
             // With other arguments in the same body.
             if x.al != 0 && self.hidt[..i].iter().any(|h| h.0 == it && h.1 != t) {
-                fail(self.def_tok(), "concrete type differs from previous defining opaque type use");
+                self.unlike_before();
             }
             // The same body, read again, has closures with other numbers.
             if x.al != 0 && x.hid != 0 && x.hid != t + 1 && x.tr != OPAQUE | self.cur {
-                fail(self.def_tok(), "concrete type differs from previous defining opaque type use");
+                self.unlike_before();
             }
             if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) {
                 x.tr = OPAQUE | self.cur;

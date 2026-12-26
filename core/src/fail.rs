@@ -8,6 +8,8 @@ pub struct CompileError {
     pub tok: u32,
     pub msg: String,
     pub at: Option<FilePlace>,
+    /// `G::blame` has found the place to be told.
+    pub placed: bool,
     pub more: Option<Box<More>>,
 }
 pub type FilePlace = (&'static crate::load::File, usize);
@@ -21,7 +23,7 @@ pub struct More {
 }
 impl CompileError {
     pub fn new(tok: u32, msg: impl Into<String>) -> CompileError {
-        CompileError { tok, msg: msg.into(), at: None, more: None }
+        CompileError { tok, msg: msg.into(), at: None, placed: false, more: None }
     }
     pub fn at(at: FilePlace, msg: impl Into<String>) -> CompileError {
         CompileError { at: Some(at), ..CompileError::new(0, msg) }

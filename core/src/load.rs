@@ -601,11 +601,7 @@ fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
     }
     // It shows at the end of the file, but where it opens says more.
     let line = g.src[file.s..e.0].iter().filter(|c| **c == b'\n').count() + 1;
-    let last = g.src[p..file.e]
-        .iter()
-        .rposition(|c| !c.is_ascii_whitespace())
-        .map_or(e.0, |i| p + i);
-    CompileError::at((file, last), "this file contains an unclosed delimiter")
+    CompileError::at((file, file.e), "this file contains an unclosed delimiter")
         .label(format!("the `{}` in line {line}", g.src[e.0] as char))
 }
 
@@ -1600,7 +1596,10 @@ impl G {
                 .sum::<usize>()
         };
         let t = &self.src[file.s..file.e];
-        let o = (o - file.s).min(t.len());
+        let mut o = (o - file.s).min(t.len());
+        // The end of the file is not on a line of its own behind the last newline, but one further on the last line.
+        let behind = o == t.len() && t.last() == Some(&b'\n');
+        o -= behind as usize;
         let l = file.lines.get_or_init(|| {
             let mut n = 0;
             t.chunks(B)
@@ -1613,6 +1612,6 @@ impl G {
                 .collect()
         });
         let a = t[..o].iter().rposition(|c| *c == b'\n').map_or(0, |a| a + 1);
-        (1 + l[o / B] as usize + count(&t[o / B * B..o]), String::from_utf8_lossy(&t[a..o]).chars().count() + 1)
+        (1 + l[o / B] as usize + count(&t[o / B * B..o]), String::from_utf8_lossy(&t[a..o]).chars().count() + 1 + behind as usize)
     }
 }

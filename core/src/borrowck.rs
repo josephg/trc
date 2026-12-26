@@ -55,13 +55,22 @@ impl Fx<'_> {
                     let (a, b) = (self.g.srcpos(x.tok), self.g.srcpos(e.tk));
                     x.msg.starts_with(&e.msg[..e.msg.len().min(16)]) && self.g.place(a).0 != self.g.place(b).0
                 });
-                fail(begins.map_or(e.tk, |x| x.tok), e.msg)
+                fail(begins.map_or_else(|| self.with_stars(e.tk, &e.msg), |x| x.tok), e.msg)
             }
             // The program may be right, but nothing passes unchecked: that is a bug of ours, to be mended there.
             Err(e) => {
                 self.tell_wrong_move();
                 fail(e.tok, format!("the borrow checker has no answer: {}", e.msg))
             }
+        }
+    }
+    /// The place that `msg` names begins with as many `*`: those are before `tk`.
+    fn with_stars(&self, tk: u32, msg: &str) -> u32 {
+        let stars = msg.split('`').nth(1).map_or(0, |name| name.len() - name.trim_start_matches('*').len()) as u32;
+        if stars != 0 && tk > stars && (tk - stars..tk).all(|q| self.g.tok(q) == k::STAR) {
+            tk - stars
+        } else {
+            tk
         }
     }
     /// See `Fx::tell_later`.

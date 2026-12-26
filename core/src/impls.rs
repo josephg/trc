@@ -86,7 +86,7 @@ fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
                 ),
             ),
             Tk::Param(i) if !consts(i) => fail(
-                tk,
+                param_at(g, im.gt, i),
                 format!(
                     "type parameter `{0}` must be used as an argument to some local type (e.g., `MyStruct<{0}>`)",
                     g.tyname(t::PARAM0 + i)
@@ -309,7 +309,12 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
         let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
         let at = || item_at(g, x);
         if of_trait == 0 || dk(of_trait) != dk(x) {
-            fail(at(), format!("`{}` is not a member of trait `{}`", g.name(name), g.name(t.name)));
+            let kind = match dk(x) {
+                d::FN => "method",
+                d::CONST => "const",
+                _ => "type",
+            };
+            fail(at(), format!("{kind} `{}` is not a member of trait `{}`", g.name(name), g.name(t.name)));
         }
         let new = match dk(of_trait) {
             d::CONST => true,
@@ -598,7 +603,7 @@ fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
     if a.derive >> tr & 1 != 0 && !g.odd_arg(ty) {
         fail(
             im.ty_tok,
-            format!("conflicting implementations of trait `{name}` for type `{}`: it is derived too", g.tyname(ty)),
+            format!("conflicting implementations of trait `{name}` for type `{}`", g.tyname(ty)),
         );
     }
     a.derive |= 1 << (HAND + tr);
@@ -958,12 +963,19 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
     }
 }
 
+/// The token of parameter `i` in the list at `gt`.
+#[cold]
+fn param_at(g: &G, gt: u32, i: u32) -> u32 {
+    let mut l = vec![];
+    g.generics(gt, |_, q| l.push(q));
+    l[i as usize]
+}
+
 /// Nothing says what parameter `i` of the impl with the list at `gt` is.
 #[cold]
 fn unconstrained(g: &G, gt: u32, i: u32) -> ! {
-    let mut l = vec![];
-    g.generics(gt, |name, q| l.push((name, q)));
-    let (name, q) = l[i as usize];
+    let q = param_at(g, gt, i);
+    let name = g.tok(q) >> 6;
     let kind = if g.tok(q - 1) == lex::kw(lex::s::CONST) { "const" } else { "type" };
     fail(
         q,

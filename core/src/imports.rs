@@ -787,16 +787,26 @@ impl Imports {
         };
         let i = bad.iter().map(|i| last(*i)).min().unwrap();
         let e = g.names.get(g.imports[i as usize].module, g.imports[i as usize].name);
-        let at = [e.ty, e.val]
+        let import = g.imports[i as usize].tok;
+        let item = [e.ty, e.val]
             .map(|x| item_tok(g, x, g.imports[i as usize].module))
             .into_iter()
-            .fold(g.imports[i as usize].tok, u32::max);
+            .fold(0, u32::max);
+        let at = import.max(item);
         // Of a path that a macro made, the last name may be from its arguments.
         let mut at = at;
         while at > crate::X0 && g.tok(at - 1) == crate::lex::k::PATH {
             at -= 2;
         }
-        fail(at, format!("the name `{}` is defined multiple times", g.name(g.imports[i as usize].name)))
+        let external = [import, at].iter().any(|q| g.tok(q - 1) == kw(s::CRATE));
+        CompileError::new(at, format!("the name `{}` is defined multiple times", g.name(g.imports[i as usize].name)))
+            .with_code(match (external, item != 0) {
+                (false, false) => 252,
+                (false, true) => 255,
+                (true, false) => 254,
+                (true, true) => 260,
+            })
+            .raise()
     }
 }
 /// Import `i` finds nothing. Perhaps only because its path names another one that finds nothing: rustc tells of that

@@ -11,7 +11,7 @@ use crate::{
 /// `name Kind` of each `#[lang]` item, from tools/features.py.
 const LANGITEMS: &str = include_str!("langitems.txt");
 
-fn text(g: &G, q: u32) -> Vec<u8> {
+pub fn text(g: &G, q: u32) -> Vec<u8> {
     str_bytes(g.lit(g.tok(q) >> 6), 0)
 }
 fn is_str(g: &G, q: u32) -> bool {

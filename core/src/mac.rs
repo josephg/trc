@@ -5831,9 +5831,15 @@ impl G {
     /// if one does.
     #[cold]
     pub fn blame(&self, e: &mut CompileError) {
+        if std::mem::replace(&mut e.placed, true) {
+            return;
+        }
         self.name_params(e);
         if e.msg == NO_SEMI {
             *e = CompileError::new(self.no_semi(e.tok), "expected `;`");
+        }
+        if e.at.is_none() && e.tok != NONE {
+            e.tok = crate::spans::begin(self, &e.msg, e.tok);
         }
         let q = e.tok;
         e.tok = self.srcpos(q);

@@ -3923,34 +3923,11 @@ impl<'g> Fx<'g> {
         }
         tk
     }
-    /// If `tk` ends a call with one argument, where that begins: rustc finds it to blame.
-    #[cold]
-    fn blame(&self, tk: u32) -> u32 {
-        let g = self.g;
-        if g.tok(tk) != k::RP {
-            return tk;
-        }
-        let Some(q) = (tk.saturating_sub(1 << 16)..tk)
-            .rev()
-            .find(|q| g.tok(*q) & 63 == k::LP && q + (g.tok(*q) >> 6) == tk)
-        else {
-            return tk;
-        };
-        let mut p = q + 1;
-        while p < tk {
-            match g.tok(p) & 63 {
-                k::COMMA if p + 1 != tk => return tk,
-                k::LP | k::LB | k::LC | k::NTO => p += g.tok(p) >> 6,
-                _ => {}
-            }
-            p += 1;
-        }
-        (q + 1).min(tk)
-    }
     #[cold]
     fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! {
         self.uncover_fn(a);
-        let (g, tk) = (self.g, self.blame(self.sign_at(tr, tk)));
+        let g = self.g;
+        let tk = crate::spans::argument(g, self.sign_at(tr, tk), tr);
         if tr == FN || tr == FNMUT {
             self.wrong_kind(tr, self.trself(tr, a), tk);
         }
@@ -6624,10 +6601,13 @@ impl<'g> Fx<'g> {
                 self.prove(b.tr, b.args, f.sig);
             }
         }
-        for (a, b) in sig {
+        for (i, (a, b)) in sig.into_iter().enumerate() {
             let (a, b) = (self.nz(a), self.nz(b));
             if a != b && !g.but_marks(a, b) {
-                incompatible(&format!("expected `{}`, found `{}`", g.tyname(a), g.tyname(b)));
+                let first = format!("method `{}` has an incompatible type for trait", g.name(f.name));
+                CompileError::new(crate::spans::sig_type(g, f.sig, i as u32), first)
+                    .label(format!("expected `{}`, found `{}`", g.tyname(a), g.tyname(b)))
+                    .raise();
             }
         }
         self.cut_env(0);

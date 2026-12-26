@@ -3021,7 +3021,7 @@ pub fn head_of(g: &G, mut q: u32) -> u32 {
     }
 }
 /// The bracket that the one at `q` closes.
-fn open_of(g: &G, mut q: u32) -> u32 {
+pub fn open_of(g: &G, mut q: u32) -> u32 {
     let mut depth = 0;
     loop {
         let t = g.tok(q);

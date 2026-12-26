@@ -96,6 +96,7 @@ mod routines;
 mod sha;
 mod simdcheck;
 mod spelling;
+mod spans;
 mod sse;
 mod stability;
 mod stdpack;

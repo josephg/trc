@@ -11,6 +11,7 @@ use crate::{
     lex::*,
     routines::UMULH,
 };
+use crate::places::pn;
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 // Boxed: they are large, and move for each constant.
@@ -2098,6 +2099,66 @@ impl Vm<'_> {
         fail(self.tok(), m.into())
     }
     #[cold]
+    fn panicked(&self, message: Option<String>) -> ! {
+        self.bad(match message {
+            Some(text) => format!("evaluation panicked: {text}"),
+            None => "evaluation panicked".into(),
+        })
+    }
+    /// What the panic of `trap` says, which our own code for `panic!` and `assert!` made.
+    #[cold]
+    fn message_of(&self, trap: &Inst, at: At) -> Option<String> {
+        let g = self.g;
+        match at.what() {
+            // In a constant the message is not looked at before.
+            pn::EXPLICIT if trap.b > 1 && g.tok(trap.b) == crate::lex::odd::TRAP => {
+                crate::spans::panic_text(g, trap.b)
+            }
+            pn::EXPLICIT => Some("explicit panic".into()),
+            pn::TEXT => Some(String::from_utf8_lossy(&g.ob(trap.a as usize).bytes).into_owned()),
+            pn::COND => {
+                let mut text = "assertion failed: ".to_string();
+                g.write_text(trap.a, trap.a.wrapping_add(trap.b), &mut text);
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+    /// The text of the `fmt::Arguments` at `p`. In a constant they are a `str`, or a template whose arguments are
+    /// some.
+    #[cold]
+    fn message_at(&self, p: Cv) -> Option<String> {
+        let word = self.g.pw as usize;
+        let (template, args) = (self.get(p, 0, word, false), self.get(p, word, word, false));
+        if !args.is_pointer() && args.v & 1 != 0 {
+            return self.str_at(template, args.v as usize >> 1);
+        }
+        let (mut text, mut at, mut arg) = (String::new(), 0, 0);
+        let byte = |at: usize| self.get(template, at, 1, false).v as usize;
+        loop {
+            let (skip, len) = match byte(at) {
+                0 => return Some(text),
+                0x80 => (3, byte(at + 1) | byte(at + 2) << 8),
+                0xC0 => {
+                    let value = self.get(args, arg * 2 * word, word, false);
+                    let (start, len) = (self.get(value, 0, word, false), self.get(value, word, word, false));
+                    text += &self.str_at(start, len.v as usize)?;
+                    arg += 1;
+                    (1, 0)
+                }
+                n if n < 0x80 => (1, n),
+                _ => return None,
+            };
+            text += &self.str_at(Cv { v: template.v + (at + skip) as i64, ..template }, len)?;
+            at += skip + len;
+        }
+    }
+    #[cold]
+    fn str_at(&self, start: Cv, len: usize) -> Option<String> {
+        let bytes: Vec<u8> = (0..len).map(|i| self.get(start, i, 1, false).v as u8).collect();
+        String::from_utf8(bytes).ok()
+    }
+    #[cold]
     fn fails(&mut self) -> i64 {
         self.fails_as(|| OVER.into())
     }
@@ -3182,7 +3243,8 @@ impl Vm<'_> {
                         self.bad("calls of closures, fn pointers and `clone` are not allowed in constants");
                     }
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::PANICF {
-                        self.bad("evaluation panicked");
+                        let message = if n > skip { self.message_at(val!(b.extra[x + 2 + skip])) } else { None };
+                        self.panicked(message);
                     }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
@@ -3283,11 +3345,13 @@ impl Vm<'_> {
                     (tmp[pc], second) = (r[0], r[1]);
                 }
                 op::RET2 => tmp[pc] = second,
-                op::TRAP => self.bad(if i.x == 2 {
-                    "constructing invalid value: encountered a value of an uninhabited type"
-                } else {
-                    "evaluation panicked"
-                }),
+                op::TRAP if i.x == 2 => {
+                    self.bad("constructing invalid value: encountered a value of an uninhabited type")
+                }
+                op::TRAP => {
+                    let at = b.at.binary_search_by_key(&(pc as u32), |a| a.i).ok().map(|at| b.at[at]);
+                    self.panicked(at.and_then(|at| self.message_of(&i, at)))
+                }
                 _ => self.bad("unsupported operation in constant"),
             }
             pc += 1;
