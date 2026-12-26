@@ -13952,6 +13952,10 @@ impl<'g> Fx<'g> {
         if !self.eat(k::RP) {
             self.arity(fun.nparams - skip);
         }
+        // Where such a fn is declared nobody asks for it.
+        if fun.cabi && fun.body == 0 && self.unsized_(ret) {
+            self.no_size(ret, st);
+        }
         self.nostruct = ns;
         self.hints.truncate(h);
         if early {
