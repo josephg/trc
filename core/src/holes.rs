@@ -130,6 +130,35 @@ impl<'g> Collect<'g> {
         self.p = end;
         self.sc.log(end);
     }
+    /// The same in a block of items, such as an impl, which `f` reads. False: all of it must wait.
+    pub fn mac_in(&mut self, flags: u32, f: &mut dyn FnMut(&mut Self, u32) -> bool) -> bool {
+        if self.x.is_none() {
+            return false;
+        }
+        self.mac(flags, false, &mut |c, e| {
+            if !f(c, e) {
+                c.nobody()
+            }
+        });
+        true
+    }
+    /// The item at the cursor in such a block has macros among its attributes, from `first` on: see `foreign`. False:
+    /// all of the block must wait.
+    pub fn foreign_in(&mut self, first: u32, f: &mut dyn FnMut(&mut Self, u32) -> bool) -> bool {
+        if self.x.is_none() {
+            return false;
+        }
+        let r = self.foreign(first, self.p, &mut |c, e| {
+            if !f(c, e) {
+                c.nobody()
+            }
+        });
+        if let Foreign::Later = r {
+            self.p = first;
+            return false;
+        }
+        true
+    }
     /// The attribute at the cursor, in an expansion in an impl or a trait, may be a macro that is not known yet: all of
     /// it once more, later.
     #[cold]

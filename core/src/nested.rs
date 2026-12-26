@@ -439,11 +439,7 @@ impl<'g> Collect<'g> {
                 } else {
                     o.1
                 };
-                if self.x.is_none() {
-                    self.marks.push(Mark::Close(o.0 + 1));
-                } else {
-                    self.sc.leave(o.0 + 1);
-                }
+                self.leave_module(o.0 + 1);
             }
             if at == NONE {
                 return items || self.made.len() > n;
@@ -451,12 +447,7 @@ impl<'g> Collect<'g> {
             if blocks.peek() == Some(&at) {
                 blocks.next();
                 let new = Module { block: true, parent: self.m, tok: at, ..Default::default() };
-                let id = if self.x.is_none() {
-                    self.mods.push(new);
-                    self.mods.len() as u32 - 1
-                } else {
-                    g.modules.extend(&[new])
-                };
+                let id = self.new_module(new);
                 self.o
                     .names
                     .push(Name { m: AT, sym: BLOCK | at, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: at });
@@ -465,11 +456,7 @@ impl<'g> Collect<'g> {
                 if self.x.is_some() {
                     self.note_uses(at, &all);
                 }
-                if self.x.is_none() {
-                    self.marks.push(Mark::Open(false));
-                } else {
-                    self.sc.enter(false);
-                }
+                self.enter_module(false);
                 continue;
             }
             if l.next().unwrap().2 == 2 {
