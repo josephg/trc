@@ -74,7 +74,7 @@ Compiler without PGO, so "now" is a little slower than above:
 | body in `diamond_types` | 527 | 377 | 344 |
 | body in `rle` | 658 | 454 | 369 |
 
-- **a is built** (`bottom` in main.rs). `--cap-lints` in cargo's call tells crates of others from those of the workspace. It is done only if the text of the workspace's crates, and of what needs them, is shorter than that of the crates joined otherwise.
+- **a is built** (`lower` in drive.rs). `--cap-lints` in cargo's call tells crates of others from those of the workspace. It is done only if the text of the workspace's crates, and of what needs them, is shorter than that of the crates joined otherwise.
 
 What was built, whole time of `dt` [M]. simbox, debug, medians of 9, both without PGO and with the borrow checker on; before is main 2993ffff, after is b109ecc4:
 

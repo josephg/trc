@@ -183,14 +183,14 @@ const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 3, 1, 1, 3 << 3, 3 << 3, 0, 0];
 /// `Reloc::target` for wasm.
 enum Target {
     /// Calls a fn or an instance.
-    Code(u32),
+    Code(CodeRef),
     Object(usize),
     /// Calls that one of `HELP`.
     Help(usize),
     /// The type of an indirect call, a place in `Wasm::isigs`.
     Signature(usize),
     /// The table slot of a fn or an instance.
-    Address(u32),
+    Address(CodeRef),
 }
 
 impl Target {
@@ -283,7 +283,7 @@ impl<'g> Numbers<'g> {
         ours: usize,
         places: &VArr<FnPlace>,
         runtime: &Runtime,
-        code_objects: &[(u32, u32)],
+        code_objects: &[(u32, CodeRef)],
         (declared, reached): (&[u32], &[u32]),
     ) -> Self {
         let name = |f: usize| g.link_name(&g.fns[f]);
@@ -388,10 +388,10 @@ impl<'g> Numbers<'g> {
 
     /// Of a fn or an instance.
     #[inline(always)]
-    fn code(&self, code: u32) -> u32 {
-        match instance_in(code) {
+    fn code(&self, code: CodeRef) -> u32 {
+        match code.as_instance() {
             Some(i) => self.of_batch[self.batch_of[i as usize] as usize],
-            None => self.of_fn[code as usize],
+            None => self.of_fn[code.bits() as usize],
         }
     }
 
@@ -407,11 +407,11 @@ impl<'g> Numbers<'g> {
 }
 
 /// Which fns the code calls or takes the address of. Instances are not looked at.
-fn used_fns(g: &G, cgs: &[Wasm], o: &Order, code_objects: &[(u32, u32)]) -> Vec<bool> {
+fn used_fns(g: &G, cgs: &[Wasm], o: &Order, code_objects: &[(u32, CodeRef)]) -> Vec<bool> {
     let mut used = vec![false; g.fns.len()];
-    let mut mark = |code: u32| {
-        if instance_in(code).is_none() {
-            used[code as usize] = true;
+    let mut mark = |code: CodeRef| {
+        if let Some(f) = code.as_fn() {
+            used[f as usize] = true;
         }
     };
     for b in &o.batches {
@@ -622,9 +622,9 @@ pub fn link(
     let (mut table, mut object_at) = (Table::default(), vec![0u32; g.objs.len()]);
     let mut l: Vec<_> = code_objects
         .iter()
-        .filter(|x| match instance_in(x.1) {
+        .filter(|x| match x.1.as_instance() {
             Some(i) => numbers.batch_of[i as usize] != u32::MAX,
-            None => fnpos[x.1 as usize] != FnPlace::UNMADE,
+            None => fnpos[x.1.bits() as usize] != FnPlace::UNMADE,
         })
         .map(|x| (numbers.code(x.1), x.0))
         .collect();
@@ -1042,14 +1042,14 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace>, ours: usize, o: &mut Order)
     let to = |is: &[u32], c: &Wasm, t: u32| {
         match Target::of(t) {
             Target::Code(x) | Target::Address(x) => {
-                let instance = instance_in(x).or_else(|| match fnpos[x as usize].get() {
+                let instance = x.as_instance().or_else(|| match fnpos[x.bits() as usize].get() {
                     // One of an image that is named as itself.
                     Where::Instance(i) => Some(i),
                     _ => None,
                 });
                 match instance {
                     Some(i) => (t >> 30, is[o.batch_of[i as usize] as usize] as u64),
-                    None => ((t >> 30) + 5, x as u64),
+                    None => ((t >> 30) + 5, x.bits() as u64),
                 }
             }
             // Workers have their own numbers for signatures.

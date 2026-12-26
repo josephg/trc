@@ -933,7 +933,7 @@ fn reached_errors<C: Gen>(g: &'static G, cgs: &[C], order: &link::Order, places:
     if unsure.is_empty() {
         return Ok(());
     }
-    let l: Vec<u32> = unsure.iter().map(|x| x.0).collect();
+    let l: Vec<CodeRef> = unsure.iter().map(|x| x.0).collect();
     if let Some(i) = link::first_reached(g, cgs, order, places, &l) {
         report(g, &unsure.iter().find(|x| x.0 == i).unwrap().1);
         return Err(Stop::Failed);
@@ -1099,26 +1099,23 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
                 format!(
                     "{}:{}",
                     r.at - s,
-                    if r.target == cg::RPANIC {
-                        NONE
-                    } else {
-                        {
-                            let t = if r.target & RINST != 0 {
-                                g.insts[(r.target & (RINST - 1)) as usize].f - FRT
-                            } else {
-                                NONE
-                            };
-                            l.iter().position(|x| {
-                                if t != NONE {
-                                    g.name(g.fns[*x].name)[3..] == *routines::NAMES[t as usize]
-                                } else {
-                                    *x == r.target as usize
-                                }
-                            })
-                        }
-                        .unwrap_or_else(|| {
+                    if let cg::RelocTarget::Code(code) = r.refers_to() {
+                        let place = if let Some(i) = code.as_instance() {
+                            let name = routines::NAMES[(g.insts[i as usize].f - FRT) as usize];
+                            l.iter().position(|x| g.name(g.fns[*x].name)[3..] == *name)
+                        } else {
+                            l.iter().position(|x| *x == code.bits() as usize)
+                        };
+                        place.unwrap_or_else(|| {
                             panic!("a routine may only call others: {:x} in {}", r.target, g.name(g.fns[f].name))
                         }) as u32
+                    } else if r.target == cg::RPANIC {
+                        NONE
+                    } else if g.target.arch == crate::target::Arch::Wasm32 && r.target >> 29 == crate::wasm::RSIG >> 29
+                    {
+                        cg::INDIRECT
+                    } else {
+                        panic!("a routine may only call others: {:x} in {}", r.target, g.name(g.fns[f].name))
                     }
                 )
             })

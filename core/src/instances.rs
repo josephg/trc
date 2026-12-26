@@ -141,7 +141,7 @@ impl<C: Gen> Worker<C> {
             let unsure = ceval::ran() && !g.old.making && *g.main != u32::MAX && ins.f >= NBF;
             if unsure && stub(g, ins, &mut self.c, &mut batch) {
                 g.blame(&mut e);
-                g.unsure.lock().unwrap().push((glob::RINST | i as u32, e));
+                g.unsure.lock().unwrap().push((CodeRef::of_instance(i as u32), e));
                 self.inl = None;
             } else {
                 batch.end_fn = u32::MAX;

@@ -1,6 +1,6 @@
 //! `asm!`: the text becomes machine code here, by an assembler of our own, see docs/design/simd.md.
 use crate::{
-    cg::{Reloc, RADDR, RFN, ROBJ},
+    cg::{Reloc, RelocTarget},
     glob::res,
     glob::{fail, G},
     ir::{op, ri, rk, Ir, Ref, OBJ, TMP},
@@ -447,13 +447,13 @@ pub fn operands(
     depth: u32,
 ) -> (Vec<u8>, Vec<Reloc>) {
     let arg = |i: usize| b.extra[x + 4 + i];
-    let addr = |i: usize| -> Option<(u32, bool)> {
+    let addr = |i: usize| -> Option<RelocTarget> {
         let r = arg(i);
         if rk(r) == OBJ {
-            return Some((ri(r) as u32, false));
+            return Some(RelocTarget::Object(ri(r)));
         }
         let k = b.insts.get(ri(r)).filter(|k| rk(r) == TMP && k.op == op::FNADDR)?;
-        Some((g.code_of(res(g, b.ltres, k.b), depth), true))
+        Some(RelocTarget::Address(g.code_of(res(g, b.ltres, k.b), depth)))
     };
     let value = |i: usize| {
         if addr(i).is_some() {
@@ -475,20 +475,12 @@ pub fn operands(
     let rel = rel
         .iter()
         .map(|&(at, i, jump)| {
-            let (t, f) = addr(i as usize).unwrap();
-            if jump && !f {
-                fail(tk, "unsupported: a jump to a static in `asm!`");
-            }
-            Reloc {
-                at,
-                target: t | if jump {
-                    RFN
-                } else if f {
-                    RADDR
-                } else {
-                    ROBJ
-                },
-            }
+            let to = match addr(i as usize).unwrap() {
+                RelocTarget::Address(code) if jump => RelocTarget::Code(code),
+                _ if jump => fail(tk, "unsupported: a jump to a static in `asm!`"),
+                to => to,
+            };
+            Reloc { at, target: to.bits() }
         })
         .collect();
     (code, rel)

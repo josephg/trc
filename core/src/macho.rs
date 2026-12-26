@@ -625,8 +625,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
 
     let (batches, bases, batch_of) = (&batches[..], &bases[..], &batch_of[..]);
     let addresses = CodeAddresses { g, batches, bases, batch_of, fnpos, stubs: routines.stubs, stub: STUB };
-    let code = |t: u32| addresses.of(t);
-    let unwinding = |i: usize| code(RINST | g.unwind_fns[i].load(Relaxed));
+    let code = |t: CodeRef| addresses.of(t);
+    let unwinding = |i: usize| code(CodeRef::of_instance(g.unwind_fns[i].load(Relaxed)));
 
     // ---- The pointers that the loader fills in.
 
@@ -820,7 +820,11 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
         .u32s(&[fixups_at as u32, fixups.len() as u32]);
     commands.add_text(lc::LOAD_DYLINKER, &[12], "/usr/lib/dyld");
     let main = commands.add(lc::MAIN, 24);
-    main.u64(if unwinds { routines.wrappers } else { code(*g.main) } as u64);
+    main.u64(if unwinds {
+        routines.wrappers
+    } else {
+        code(CodeRef::of_fn(*g.main))
+    } as u64);
     main.u64(crate::linkargs::args().stack.unwrap_or(0).next_multiple_of(PAGE as u64));
     commands.load_library("/usr/lib/libSystem.B.dylib");
     commands.bytes.0.extend(&lib_commands.bytes.0);
@@ -883,7 +887,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
         put_code(attempt(routines.wrappers + TRY));
     }
     if unwinds {
-        put_code(around_main(routines.wrappers, code(*g.main), unwinding(part::MAIN)));
+        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(*g.main)), unwinding(part::MAIN)));
     }
     if let Some(tables) = unwind_tables {
         let catch = |pad| if unwinds { vec![kind::TRY, pad] } else { vec![] };

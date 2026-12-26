@@ -79,7 +79,7 @@ pub fn symbols(
                 let end = base + b.end - b.start;
                 if whose[k] != NONE {
                     all.push(Symbol { at: base, end, name: w.out.len() as u32 });
-                    w.code(RINST | whose[k]);
+                    w.code(CodeRef::of_instance(whose[k]));
                     w.out.push(0);
                     continue;
                 }
@@ -95,7 +95,7 @@ pub fn symbols(
                 }
                 for (j, (at, f)) in fns.iter().enumerate() {
                     all.push(Symbol { at: *at, end: fns.get(j + 1).map_or(end, |x| x.0), name: w.out.len() as u32 });
-                    w.code(*f);
+                    w.code(CodeRef::of_fn(*f));
                     w.out.push(0);
                 }
             }
@@ -266,17 +266,17 @@ impl<'a> Writer<'a> {
         }
         self.put("::");
     }
-    /// The code `t`: a fn, or `RINST` and an instance.
-    fn code(&mut self, t: u32) {
+    /// The code `t`, a fn or an instance.
+    fn code(&mut self, t: CodeRef) {
         self.end = self.out.len() + LONG[self.g.lines as usize];
         // What the system calls, if the program's `main` is not that itself.
-        if t == *self.g.start {
+        if t.as_fn() == Some(*self.g.start) {
             return self.put("main");
         }
-        let Some(i) = instance_in(t) else {
-            return self.of(t, t::UNIT);
-        };
-        let i = i as usize;
+        if let Some(f) = t.as_fn() {
+            return self.of(f, t::UNIT);
+        }
+        let i = t.as_instance().unwrap() as usize;
         let x = self.g.insts[i];
         if self.g.lines && i < self.g.pbatch.len() {
             if let Some(n) = self.g.ready_name(x.f, x.args) {

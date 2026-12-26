@@ -730,7 +730,7 @@ impl G {
             t => self.inner(self.subst(t, all)),
         };
         let held = if mods(me) == 0 && me != t::PARAM0 {
-            crate::cg::AGGR
+            CodeRef::IN_STRUCT
         } else {
             0
         };
@@ -770,15 +770,11 @@ impl G {
         at(FN).or_else(|| at(FNMUT)).or_else(|| at(FNONCE)).unwrap() as u32 + 3
     }
     /// The code to call a value of type `t` by its address, and if `once` to drop it.
-    fn shared(&self, t: Ty, tr: u32, args: Ty, depth: u32) -> u32 {
+    fn shared(&self, t: Ty, tr: u32, args: Ty, depth: u32) -> CodeRef {
         let once = tr == FNONCE;
         if self.callable(t).is_none() {
-            return RINST
-                | self.instance(
-                    if once { FONCE } else { FSHIM },
-                    self.intern_tuple(&[t, self.pair(args).1, FKIND[(tr - FNONCE) as usize]]),
-                    depth,
-                );
+            let args = self.intern_tuple(&[t, self.pair(args).1, FKIND[(tr - FNONCE) as usize]]);
+            return self.instance_code(if once { FONCE } else { FSHIM }, args, depth);
         }
         let direct = mods(t) == 0
             && matches!(self.tys[t as usize], Tk::Closure(c, _)
@@ -787,7 +783,7 @@ impl G {
         if direct {
             return self.code_of(t, depth);
         }
-        RINST | self.instance(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth)
+        self.instance_code(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth)
     }
     /// The last field of struct `t`, and its type.
     pub fn last_field(&self, t: Ty) -> (u32, Ty) {
@@ -897,12 +893,11 @@ impl G {
                 self.fn_obj(if self.is_box(t) {
                     self.box_drop(t, depth + 1)
                 } else {
-                    RINST
-                        | if self.coro(t).is_some() {
-                            self.instance(FCORO, self.intern_tuple(&[t]), depth + 1)
-                        } else {
-                            self.instance(FDROP, t, depth + 1)
-                        }
+                    CodeRef::of_instance(if self.coro(t).is_some() {
+                        self.instance(FCORO, self.intern_tuple(&[t]), depth + 1)
+                    } else {
+                        self.instance(FDROP, t, depth + 1)
+                    })
                 }),
                 0,
             ));
@@ -920,10 +915,7 @@ impl G {
                     if self.no_slot(f, tr, l) {
                         continue;
                     }
-                    self.fn_obj(match self.resolve(f, l, depth + 1) {
-                        Ok(f) => self.plain_fn(f),
-                        Err(i) => RINST | i,
-                    })
+                    self.fn_obj(self.resolve(f, l, depth + 1))
                 }
                 Slot::Up(b) => self.vtable_for(t, Some(b), depth + 1),
                 Slot::Call(tr, args) => self.fn_obj(self.shared(t, tr, args, depth + 1)),

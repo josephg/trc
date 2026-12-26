@@ -13353,7 +13353,7 @@ impl<'g> Fx<'g> {
         );
         let mut e = CompileError { tok, msg, at: None };
         g.blame(&mut e);
-        g.unsure.lock().unwrap().push((self.cur, e));
+        g.unsure.lock().unwrap().push((CodeRef::of_fn(self.cur), e));
     }
     fn c_fats(&mut self, fun: &Func, base: usize, ret: Ty, gv: u32) -> u32 {
         let l = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
