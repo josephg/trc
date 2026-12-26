@@ -21,9 +21,26 @@ WAYS = [
     ["-j1", "-Z", "body-order=alone"],
     ["-j1"],
     ["-j1", "-Z", "body-order=back"],
+    ["-j3"],
     ["-j8"],
 ]
 SECONDS = 60
+
+
+def calls_in_bodies(count):
+    """A program with many calls of macros in bodies. Where their expansions are depends on the threads, and where the calls
+    are is written in them: these numbers were once read as names, so that a fn that nobody calls was called now and then."""
+    fns = "\n".join(
+        f"impl S {{ fn quiet{i}(&self) -> u32 {{ {i} }} }}\nitem! {{ fn nobody{i}() {{ block! {{ {'S.quiet%d(); ' % i * 20} }} }} }}"
+        for i in range(count)
+    )
+    return f"""#![allow(dead_code)]
+struct S;
+macro_rules! block {{ ($($t:tt)*) => {{{{ #[allow(unused)] struct Mark; $($t)* }}}} }}
+macro_rules! item {{ ($($t:tt)*) => {{ $($t)* }} }}
+{fns}
+fn main() {{ println!("{{}}", S.quiet1()); }}
+"""
 
 
 def flags_of(file):
@@ -70,7 +87,10 @@ def compare(compiler, file):
 def main():
     compiler = os.path.abspath(sys.argv[1])
     files = sys.argv[2:] or sorted(x for folder in FOLDERS for x in glob.glob(f"{ROOT}/tests/{folder}/*.rs"))
-    with ThreadPoolExecutor(int(os.environ.get("JOBS", "4"))) as pool:
+    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(int(os.environ.get("JOBS", "4"))) as pool:
+        files.append(f"{folder}/calls_in_bodies.rs")
+        with open(files[-1], "w") as f:
+            f.write(calls_in_bodies(200))
         wrong = [(file, w) for file, w in zip(files, pool.map(lambda x: compare(compiler, x), files)) if w]
     for file, what in wrong:
         print(f"FAIL {os.path.relpath(file, ROOT)}: {what}")
