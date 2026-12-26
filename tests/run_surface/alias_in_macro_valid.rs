@@ -1,0 +1,7 @@
+pub mod ps { pub struct Bu<'a>(pub &'a u8); pub type Ps<'a> = &'a Bu<'a>; } pub fn q0<R>(f: impl Fn(u8) -> R) -> R { f(1) } macro_rules! m { ($a:ident, $b:ident) => { pub fn $a(input: $crate::ps::Ps) -> &u8 { $crate::q0(|_c| 1u8); input.0 } pub fn $b<'a>(input: $crate::ps::Ps<'a>) -> &'a u8 { $crate::q0(|_c| input.0) } } } m!(ma, mb);
+pub trait Rf<'a> { type Ref: 'a; } pub struct Co; pub struct Mu; pub struct Ad<M, T: ?Sized>(std::marker::PhantomData<M>, std::marker::PhantomData<T>); impl<'a, T: ?Sized + 'a> Rf<'a> for Ad<Co, T> { type Ref = &'a T; } impl<'a, T: ?Sized + 'a> Rf<'a> for Ad<Mu, T> { type Ref = &'a mut T; } pub type Re<'a, M, T> = <Ad<M, T> as Rf<'a>>::Ref;
+pub struct Bl<T>([T]); impl<'a, T> TryFrom<&'a [T]> for &'a Bl<T> { type Error = u8; fn try_from(_: &'a [T]) -> Result<Self, u8> { Err(1) } } pub struct Dm<'a, M, T: 'a>(&'a u8, std::marker::PhantomData<(M, T)>); impl<'a, M, T> Dm<'a, M, T> { pub fn ib(self) -> Bd<'a, M, T> where Ad<M, [T]>: Rf<'a>, Ad<M, Bl<T>>: Rf<'a>, Re<'a, M, Bl<T>>: TryFrom<Re<'a, M, [T]>> { loop {} } }
+pub enum Bd<'a, M, T> where Ad<M, Bl<T>>: Rf<'a> { E(Re<'a, M, Bl<T>>), F(std::marker::PhantomData<(M, T)>) } impl<T> Bl<T> { pub fn dm(&self) -> Dm<Co, T> { loop {} } pub fn bd(&self) -> Bd<Co, T> { self.dm().ib() } }
+fn a<'a, T>(d: &'a Bl<T>) -> Bd<'a, Co, T> { d.dm().ib() }
+fn c<'a>(x: &'a u8) -> &'a u8 { mb(&ps::Bu(x)); x }
+fn main() {}

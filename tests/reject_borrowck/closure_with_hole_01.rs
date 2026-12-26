@@ -1,0 +1,9 @@
+// E0373
+use std::{future::Future, marker::PhantomData, sync::Arc, borrow::Borrow}; pub trait Fm<T> { fn cv(x: T) -> Self; }
+pub trait Cbs<T>: Default + Send { fn sp(self, i: usize) -> (Self, Self); fn cb(self, p: &impl Fn(&T, &T) -> bool) -> impl Iterator<Item = Self>; } pub trait Dt { type V<'a>: Clone; }
+pub trait Df { type F<'a> where Self: 'a; type E: Into<String>; fn af(&self) -> Res<Option<Self::F<'_>>, Self::E>; }
+pub trait Lo<'s>: Sized { type Er: Default + 's; type Ex; } pub struct Lr<'s, T: Lo<'s>> { pub s: &'s str, pub e: T::Ex } impl<'s, T: Lo<'s>> Lr<'s, T> { pub fn sl(&self) -> &'s str { self.s } } #[derive(Default)] pub enum Le<'s> { U(&'s str), #[default] O } pub struct Tk<'a>(&'a [u8]); impl<'a, 's> Lo<'s> for Tk<'a> { type Er = Le<'s>; type Ex = &'a Vec<u8>; }
+pub struct Oc<T>(pub Option<T>); impl<T> Oc<T> { pub async fn gi<E, F, Fu>(&self, f: F) -> Result<&T, E> where F: FnOnce() -> Fu, Fu: Future<Output = Result<T, E>> { let _ = f().await?; Ok(self.0.as_ref().unwrap()) } } pub type Res<T, E = String> = Result<T, E>; pub trait Pr: Send + Sync + Unpin + 'static { type H: Send + Sync + Unpin + 'static; fn op(&self) -> impl Future<Output = Res<Self::H>> + Send; } pub struct Pd<R: Pr> { pub h: Arc<Oc<R::H>>, pub r: Arc<R> }
+pub trait Rw { type El; } pub trait Da: Rw {} pub struct Ab<S: Rw, D>(pub S, pub D); pub struct Av<'a, A, D>(pub &'a mut A, pub D); pub trait Ms<'a, A, D> where A: 'a { type Output; fn mv(&self, v: Av<'a, A, D>) -> Self::Output; } impl<S: Rw, D> Ab<S, D> { pub fn vm(&mut self) -> Av<'_, S::El, D> where S: Da { loop {} } }
+fn m<'x>(v: &'x [u8], n: u8) -> Option<&'x [u8]> { let w = vec![1u8]; let p = |i: u8| { (i, 1, w.get(0..1)) }; let mut c = (0..n).map(&p).chain(v.iter().map(|u| (*u, 2, Some(v)))); c.next()?.2 } //~ ERROR
+fn main() {}

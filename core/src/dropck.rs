@@ -206,7 +206,7 @@ pub(super) fn opaque_in(g: &G, t: Ty) -> bool {
     if t == NONE || t & LOCAL != 0 {
         return false;
     }
-    mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(it, _) if g.opaque(it))
+    mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(it, _) if g.is_hidden(it))
         || g.opened(t).parts.iter().any(|t| opaque_in(g, *t))
 }
 /// The structs and enums in a type.

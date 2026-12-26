@@ -92,17 +92,8 @@ impl Maker<'_, '_> {
             return;
         }
         let fun = &self.g.fns[f as usize];
-        self.fulfilled(
-            s,
-            here,
-            self.g.bounds.slice(fun.b0 as usize, fun.nb as usize),
-            &sig.asks,
-            own,
-            parts,
-            args,
-            tk,
-            0,
-        );
+        let asks = all_asks(&sig.asks, &sig.whole);
+        self.fulfilled(s, here, self.g.bounds.slice(fun.b0 as usize, fun.nb as usize), &asks, own, parts, args, tk, 0);
     }
     fn general_at(&mut self, s: &mut Lives, here: &Sig, mut a: Asked, tk: u32, depth: u32) {
         let (start, first) = (s.edges.len(), s.placed.len());
@@ -124,20 +115,28 @@ impl Maker<'_, '_> {
         } else {
             g.intern_tuple(&types)
         };
-        let found = guard(|| g.select(a.tr, args, 0))
-            .ok()
-            .flatten()
-            .and_then(|x| Some((x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32)?, x.iargs)));
+        let found = guard(|| g.select(a.tr, args, 0));
+        // Where only the bounds here decide, more than one impl may do.
+        let found = match found {
+            Err(_) if g.hasp(args) => None,
+            x => self.fx.heard(x).flatten(),
+        }
+        .and_then(|x| Some((x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32)?, x.iargs)));
         let Some((im, iargs)) = found else {
-            return if a.lifes.len() + a.of.len() > 1 && !self.known_otherwise(a.of[0].ty, a.tr) {
+            return if a.lifes.len() + a.of.len() > 1
+                && (!here.asks.iter().any(|x| x.who == a.of[0].ty && x.tr == a.tr)
+                    || !self.known_otherwise(a.of[0].ty, a.tr))
+            {
                 self.by_ask(s, here, a.tr, &a.lifes, &a.of, tk)
             };
         };
-        let Some(head) = self.fx.known_needs(im) else { return };
+        let Some(head) = self.fx.known_needs(im) else {
+            return s.lose([args, NONE]);
+        };
         let params = g.tuple_of(iargs).to_vec();
         let mut same = vec![];
         let Some((mut own, mut parts)) = self.matched(&head.head, &params, &a.of, &mut same) else {
-            return;
+            return s.lose([args, NONE]);
         };
         for (x, y) in head.head.lifes.iter().zip(&a.lifes) {
             match own.get_mut((*x as usize).wrapping_sub(1)) {
@@ -154,7 +153,7 @@ impl Maker<'_, '_> {
         for x in own.iter_mut().filter(|x| **x == UNKNOWN) {
             *x = s.fresh();
         }
-        self.by_bounds(s, im, &params, &own, &mut parts);
+        self.by_bounds(s, im, &params, &mut own, &mut parts);
         let at = |x: u32| {
             if x == STATIC || x >= BOUND {
                 x
@@ -177,10 +176,10 @@ impl Maker<'_, '_> {
         let bounds = g
             .bounds
             .slice(g.timpls[im as usize].b0 as usize, g.timpls[im as usize].nb as usize);
-        self.fulfilled(s, here, bounds, &head.asks, &own, &parts, &params, tk, depth + 1);
+        self.fulfilled(s, here, bounds, &all_asks(&head.asks, &head.whole), &own, &parts, &params, tk, depth + 1);
     }
     /// The same for bounds of a fn or an impl, where `asks` is what the text says of the lifetimes in them. Those that
-    /// say something of another type than a parameter are left out.
+    /// say something of another type than a parameter or its `T::Of<'a>` are left out.
     fn fulfilled(
         &mut self,
         s: &mut Lives,
@@ -200,7 +199,8 @@ impl Maker<'_, '_> {
             let who = me
                 .checked_sub(t::PARAM0)
                 .map(|i| i as usize)
-                .and_then(|i| Some(Full { ty: *args.get(i)?, l: (*parts.get(i)?).into() }));
+                .and_then(|i| Some(Full { ty: *args.get(i)?, l: (*parts.get(i)?).into() }))
+                .or_else(|| self.item_bound(s, b.tr, me, asks, own, parts, args));
             let Some(who) = who else { continue };
             let calls = (FNONCE..=FN).contains(&b.tr);
             if calls && types[0] == t::UNIT {
@@ -214,7 +214,9 @@ impl Maker<'_, '_> {
             }
             let (mut lifes, mut of) = (vec![], vec![who]);
             if !types.is_empty() || g.traits[b.tr as usize].lt != 0 {
-                let Some(ask) = asks.iter().find(|a| a.who == me && a.tr == b.tr && a.args.len() == types.len()) else {
+                let Some(ask) = asks.iter().find(|a| {
+                    a.who == me && a.tr == b.tr && a.args.len() == types.len() && (calls || given_these(g, a, &types))
+                }) else {
                     continue;
                 };
                 lifes.extend(ask.lifes.iter().map(|x| {
@@ -240,6 +242,23 @@ impl Maker<'_, '_> {
             }
             self.general_at(s, here, Asked { tr: b.tr, lifes, of }, tk, depth);
         }
+    }
+    /// `T::Of<'a>` in `for<'a> T::Of<'a>: Tr<'a>`, if `me` is that.
+    fn item_bound(
+        &mut self,
+        s: &mut Lives,
+        tr: u32,
+        me: Ty,
+        asks: &[Ask],
+        own: &[u32],
+        parts: &[&[u32]],
+        args: &[Ty],
+    ) -> Option<Full> {
+        let own_lives = mods(me) == 0
+            && matches!(self.g.tys[(me & BASE) as usize], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
+        let ask = asks.iter().find(|a| own_lives && a.who == me && a.tr == tr)?;
+        let p = self.bound_whole(ask)?;
+        self.asked(s, &p, me, own, parts, args)
     }
     /// The closure of type `t` is called with `l`, in which some lifetimes are any at each call. One that nobody told
     /// so when it was read takes only a certain one.

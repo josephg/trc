@@ -1967,14 +1967,24 @@ pub fn away() -> u32 {
 }
 /// `f()`, on behalf of the crate with module `m`. It checks a body, for which opaque types stay what they are.
 pub fn within<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
-    struct Back(u32, bool);
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            crate::glob::show(self.0);
+        }
+    }
+    let _back = Back(crate::glob::show(false));
+    in_text_of(g, m, f)
+}
+/// `f()`, which reads text of the crate with module `m`: a `cfg` there asks for the features of that crate.
+pub fn in_text_of<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
+    struct Back(u32);
     impl Drop for Back {
         fn drop(&mut self) {
             AWAY.set(self.0);
-            crate::glob::show(self.1);
         }
     }
     let r = g.crate_of(m);
-    let _back = Back(AWAY.replace(if r == *g.root { 0 } else { r }), crate::glob::show(false));
+    let _back = Back(AWAY.replace(if r == *g.root { 0 } else { r }));
     f()
 }

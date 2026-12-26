@@ -216,6 +216,8 @@ impl Work {
 pub struct Maker<'a, 'g> {
     pub fx: &'a mut Fx<'g>,
     pub g: &'g G,
+    /// The signature whose types get their lifetimes now, see `Maker::projected`.
+    pub(super) given: Option<std::rc::Rc<super::lifetimes::Sig>>,
     pub nodes: Vec<Place>,
     pub w: Box<Work>,
     /// Does a pattern name elements of an array?
@@ -251,6 +253,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             quiet: false,
             parts: false,
             asks: false,
+            given: None,
             deep: 0,
             notes: false,
             inner: None,

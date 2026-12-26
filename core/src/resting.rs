@@ -64,7 +64,7 @@ impl Fx<'_> {
                 cheads kept ltl vars undo loopstack cx args hints opens asms again choice ends lents named reps anys
                 numeq raws good lent negs ptr_casts narrow dyns lits late pn chk unal pclos iconsts early roots cpin
                 marks later trans unsized_values simds divs psc apb targs binops casts env cparq goals proofs hid hidt
-                unlike defs aldyn held seenp unasked saids binds tried noted pending tq wrong_move
+                unlike defs aldyn held seenp unasked saids binds tried noted pending tq wrong_move moving
                 others
             }
             other {

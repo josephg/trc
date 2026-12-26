@@ -1,0 +1,4 @@
+// E0502
+struct H<I>(I); fn range<'a, K>(tx: &'a str, _k: K) -> impl Iterator<Item = u8> + 'a { tx.bytes() } fn keep<'a, K: Copy + 'a>(tx: &'a str, k: K) -> impl Iterator<Item = K> + 'a { tx.bytes().map(move |_| k) } fn plain<'a, K>(tx: &'a str, _k: K) -> impl Iterator<Item = u8> + use<'a, K> { tx.bytes() } fn held<'a, K>(tx: &'a str, _k: K) -> H<impl Iterator<Item = u8> + 'a> { H(tx.bytes()) } fn stat<K: Copy>(k: K) -> impl Iterator<Item = u8> + 'static { std::iter::empty() }
+fn e() { let mut s = String::new(); let mut it = range(&s, 0); s.clear(); it.next(); } //~ ERROR
+fn main() {}
