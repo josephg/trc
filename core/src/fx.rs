@@ -650,7 +650,9 @@ pub struct Fx<'g> {
     pool: Vec<Body>,
     // cast to an integer: (type, token, 1: or a float, 2 or 3: that is what it is cast to), checked at the end
     later: Vec<(Ty, u32, u8)>,
-    trans: Vec<(Ty, Ty, u32)>,       // transmute: (from, to, token), checked at the end
+    trans: Vec<(Ty, Ty, u32)>, // transmute: (from, to, token), checked at the end
+    /// Fns named as values with a parameter of a `?Sized` type parameter: see `note_unsized_values`.
+    unsized_values: Vec<(Ty, u32)>,
     simds: Vec<(u32, Vec<Ty>, u32)>, // `simd_*`: (name, type arguments, token), checked at the end
     // types given to values of type `!`: what they are if nothing else settles them (rustc before 1.100: `()`)
     divs: Vec<Ty>,
@@ -1203,6 +1205,7 @@ impl<'g> Fx<'g> {
             pool: vec![],
             later: vec![],
             trans: vec![],
+            unsized_values: vec![],
             simds: vec![],
             divs: vec![],
             trying: false,
@@ -23572,6 +23575,7 @@ impl<'g> Fx<'g> {
                 self.unlike.clear();
                 self.later.clear();
                 self.trans.clear();
+                self.unsized_values.clear();
                 self.simds.clear();
                 return;
             }
@@ -23620,6 +23624,9 @@ impl<'g> Fx<'g> {
         }
         if !self.trans.is_empty() {
             self.check_trans();
+        }
+        if !self.unsized_values.is_empty() {
+            self.check_unsized_values();
         }
         if self.risk.0.get() != NONE {
             fail(self.risk.0.get(), self.risk.1.take());

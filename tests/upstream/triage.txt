@@ -348,7 +348,6 @@ type/type-check: issue-88577-check-fn-with-more-than-65535-arguments
 typeck: repeat-expr-checks-wf
 unsafe-fields: unsafe-fields-crate
 unsized: unsized6
-unsized-locals: unsized-exprs3
 
 [later layout-of-messages] how rustc lays out its messages: labels, colours, widths, JSON; comes with rustc's exact messages
 argument-suggestions: wrong-highlight-span-extra-arguments-147070
