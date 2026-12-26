@@ -192,7 +192,7 @@ pub fn bodiless(g: &G, x: Def, q: u32) -> bool {
         && by_hand(g, q)
         && lacks(g, q, def_at(g, x).and_then(|at| item_attr(g, at, "rustc_default_body_unstable")))
 }
-/// The same for the attribute `unstable` at `at`.
+/// Rejects the use at `q` of what has the attribute `unstable` at `at`, unless this crate has the feature.
 #[cold]
 pub fn refuse_at(g: &G, at: Option<(u32, u32)>, q: u32) {
     if let Some(a) = at {

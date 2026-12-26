@@ -355,6 +355,9 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
 }
 /// The same for one that stands for `sym`.
 pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
+    if sym == s::DERIVE_CONST {
+        g.needs(p + 1, DERIVEC);
+    }
     match sym {
         s::REPR | s::INLINE if *r & attr::HELPER != 0 && !crate::inside() => {
             crate::attrform::check(g, p, end, g.name(g.tok(p) >> 6), true)
@@ -369,24 +372,17 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
             attr::placed(g, p, end, attr::NO_MACRO);
             *r |= attr::REPR;
         }
-        s::INLINE if p + 1 != end => {
-            if g.tok(p + 1) & 63 != k::LP
-                || p + 4 != end && (p + 5 != end || g.tok(p + 3) != k::COMMA)
-                || !matches!(g.name(g.tok(p + 2) >> 6), "always" | "never")
-            {
-                attr::malformed(g, p, end);
-            } else {
-                attr::placed(g, p, end, attr::FNS);
-                *r |= if g.name(g.tok(p + 2) >> 6) == "never" {
-                    NEVER
-                } else {
-                    HINT
-                };
-            }
-        }
         s::INLINE => {
+            let bit = if p + 1 == end {
+                Some(HINT)
+            } else {
+                inline_word(g, p, end)
+            };
+            let Some(bit) = bit else {
+                return attr::malformed(g, p, end);
+            };
             attr::placed(g, p, end, attr::FNS);
-            *r |= HINT;
+            *r |= bit;
         }
         s::ALLOW | s::WARN | s::DENY | s::EXPECT => attr::lints(g, p, end),
         s::DOC => {
@@ -403,23 +399,7 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
             }
         }
         s::MUST_USE if p + 1 == end => {}
-        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => {
-            g.needs(p, LANGI);
-            if !crate::inside() && g.own(p) {
-                crate::attrform::check(g, p, end, "lang", false);
-                if crate::attrform::coreless(g) {
-                    return;
-                }
-            }
-            let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); // `eq` there is `PartialEq`, see `attr::other`
-
-            if crate::inside() && l == b"eq" {
-                return;
-            }
-            if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) {
-                *r |= (i as u32 + 1) << 16;
-            }
-        }
+        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => lang(g, p, end, r),
         s::FR_PATH => {
             if *r & OFF == 0 {
                 path_lit(g, p, end);
@@ -431,145 +411,181 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
             }
             *r |= USED;
         }
-        s::MACRO_EXPORT => {
-            if p + 1 != end
-                && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros"))
-            {
-                if g.tok(p + 1) & 63 != k::LP {
-                    attr::malformed(g, p, end);
-                }
-                g.lint.note(
-                    p,
-                    crate::lint::l::invalid_macro_export_arguments,
-                    "valid forms for the attribute are `macro_export` and `macro_export(local_inner_macros)`".into(),
-                );
-            }
-            *r |= EXPORTED;
-            if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" {
-                *r |= crate::mac::LOCAL_INNER;
-            }
-        }
-        s::DERIVE_CONST
-            if {
-                g.needs(p + 1, DERIVEC);
-                false
-            } => {}
+        s::MACRO_EXPORT => macro_export(g, p, end, r),
         s::DERIVE | s::DERIVE_CONST if g.tok(p + 1) & 63 != k::LP || p + 1 == end => attr::malformed(g, p, end),
         s::DERIVE if g.tok(p - 2) == k::BANG => fail(p, "`derive` attribute cannot be used at crate level"),
-        s::DERIVE | s::DERIVE_CONST => {
-            attr::placed(g, p, end, attr::ADTS);
-            let mut q = p + 1;
-            while q + 2 < end {
-                q += 1;
-                if *r & OFF != 0 {
-                    continue;
-                }
-                if g.tok(q) == k::COMMA {
-                    if q == p + 2 || g.tok(q - 1) == k::COMMA {
-                        fail(q, "expected identifier, found `,`");
-                    }
-                    continue;
-                }
-                if g.tok(q) & 63 == k::IDENT && g.tok(q - 1) & 63 == k::IDENT {
-                    fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q) >> 6)));
-                }
-                if *g.mac.procs && matches!(g.tok(q) & 63, k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG {
-                    *r |= PROC;
-                    q += 1;
-                    continue;
-                }
-                let mut lib = false;
-                if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
-                    pub const AT: [(&str, &str); 10] = [
-                        ("marker", "ConstParamTy"),
-                        ("clone", "Clone"),
-                        ("marker", "Copy"),
-                        ("cmp", "PartialEq"),
-                        ("cmp", "Eq"),
-                        ("cmp", "PartialOrd"),
-                        ("cmp", "Ord"),
-                        ("hash", "Hash"),
-                        ("default", "Default"),
-                        ("fmt", "Debug"),
-                    ];
-                    match attr::lib_path(g, q, end - 1) {
-                        Some((e, m))
-                            if AT
-                                .iter()
-                                .any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) =>
-                        {
-                            (q, lib) = (e, true)
-                        }
-                        _ if *g.mac.procs => {
-                            *r |= PROC;
-                            while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end {
-                                q += 1;
-                            }
-                            continue;
-                        }
-                        _ => {
-                            while g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
-                                q += 1;
-                            }
-                            no_derive(g, q)
-                        }
-                    }
-                }
-                let t = g.tok(q);
-                let bit = match (t & 63 == k::IDENT).then(|| derive_bit(g, t >> 6)).flatten() {
-                    Some(i) => i,
-                    None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue,
-                    None if *g.mac.procs && t & 63 == k::IDENT => {
-                        *r |= PROC;
-                        continue;
-                    }
-                    _ => renamed_derive(g, q).unwrap_or_else(|| no_derive(g, q)),
-                };
-                // It may be a foreign one with the same name.
-                if !lib && *g.mac.shadow >> bit & 1 != 0 {
-                    *r |= PROC;
-                    continue;
-                }
-                if *r >> bit & 1 != 0 {
-                    fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6)));
-                }
-                *r |= 1 << bit;
-            }
-        }
+        s::DERIVE | s::DERIVE_CONST => derive(g, p, end, r),
         // What is behind a `cfg` that does not hold is not looked at.
         s::CFG | s::CFG_ATTR if *r & OFF != 0 => {}
-        s::CFG | s::CFG_ATTR => {
-            if g.tok(p + 1) & 63 != k::LP {
-                fail(p + 1, "expected `(`");
-            }
-            let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
-            let on = g.cfg(&mut q);
-            if g.tok(p) >> 6 == s::CFG {
-                if q != e {
-                    fail(q, "malformed `cfg`: it takes one predicate, such as `any(a, b)` or `all(a, b)`");
-                }
-                if !on {
-                    *r |= OFF;
-                }
-            } else if g.tok(q) != k::COMMA {
-                fail(q, "expected `,`");
-            }
-            // `q` is at a comma.
-            else if on {
-                each_cfg_attr(g, p, |a, q| {
-                    if q == a {
-                        fail(q, "expected an attribute");
-                    }
-                    attr(g, a, q, r)
-                });
-            }
-        }
+        s::CFG | s::CFG_ATTR => conditional(g, p, r),
         // What is cut out may have any.
         _ => {
             if *r & OFF == 0 {
                 attr::other(g, p, end, r)
             }
         }
+    }
+}
+/// What `inline(always)` or `inline(never)` at `p` means.
+fn inline_word(g: &G, p: u32, end: u32) -> Option<u32> {
+    let one = p + 4 == end || p + 5 == end && g.tok(p + 3) == k::COMMA;
+    if g.tok(p + 1) & 63 != k::LP || !one {
+        return None;
+    }
+    match g.name(g.tok(p + 2) >> 6) {
+        "always" => Some(HINT),
+        "never" => Some(NEVER),
+        _ => None,
+    }
+}
+/// `lang = ".."` at `p`: its number goes into the upper half of `r`.
+fn lang(g: &G, p: u32, end: u32, r: &mut u32) {
+    g.needs(p, LANGI);
+    if !crate::inside() && g.own(p) {
+        crate::attrform::check(g, p, end, "lang", false);
+        if crate::attrform::coreless(g) {
+            return;
+        }
+    }
+    let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0);
+    // `eq` there is `PartialEq`, see `attr::other`.
+    if crate::inside() && l == b"eq" {
+        return;
+    }
+    if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) {
+        *r |= (i as u32 + 1) << 16;
+    }
+}
+/// `macro_export` or `macro_export(local_inner_macros)` at `p`. With other arguments it is only warned about.
+fn macro_export(g: &G, p: u32, end: u32, r: &mut u32) {
+    *r |= EXPORTED;
+    if p + 1 == end {
+        return;
+    }
+    let group = g.tok(p + 1) & 63 == k::LP;
+    if !group {
+        attr::malformed(g, p, end);
+    }
+    let inner = group && g.name(g.tok(p + 2) >> 6) == "local_inner_macros";
+    if inner {
+        *r |= LOCAL_INNER;
+    }
+    if !inner || p + 4 != end {
+        g.lint.note(
+            p,
+            crate::lint::l::invalid_macro_export_arguments,
+            "valid forms for the attribute are `macro_export` and `macro_export(local_inner_macros)`".into(),
+        );
+    }
+}
+/// `cfg(..)` or `cfg_attr(.., ..)` at `p`.
+fn conditional(g: &G, p: u32, r: &mut u32) {
+    if g.tok(p + 1) & 63 != k::LP {
+        fail(p + 1, "expected `(`");
+    }
+    let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
+    let on = g.cfg(&mut q);
+    if g.tok(p) >> 6 == s::CFG {
+        if q != e {
+            fail(q, "malformed `cfg`: it takes one predicate, such as `any(a, b)` or `all(a, b)`");
+        }
+        if !on {
+            *r |= OFF;
+        }
+        return;
+    }
+    if g.tok(q) != k::COMMA {
+        fail(q, "expected `,`");
+    }
+    if on {
+        each_cfg_attr(g, p, |a, q| {
+            if q == a {
+                fail(q, "expected an attribute");
+            }
+            attr(g, a, q, r)
+        });
+    }
+}
+/// The traits of the library that can be derived by a path: the module and the name.
+const BY_PATH: [(&str, &str); 10] = [
+    ("marker", "ConstParamTy"),
+    ("clone", "Clone"),
+    ("marker", "Copy"),
+    ("cmp", "PartialEq"),
+    ("cmp", "Eq"),
+    ("cmp", "PartialOrd"),
+    ("cmp", "Ord"),
+    ("hash", "Hash"),
+    ("default", "Default"),
+    ("fmt", "Debug"),
+];
+/// `derive(..)` at `p`: sets the bits of the traits, and `PROC` if one is not of the library.
+fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
+    attr::placed(g, p, end, attr::ADTS);
+    let mut q = p + 1;
+    while q + 2 < end {
+        q += 1;
+        if *r & OFF != 0 {
+            continue;
+        }
+        if g.tok(q) == k::COMMA {
+            if q == p + 2 || g.tok(q - 1) == k::COMMA {
+                fail(q, "expected identifier, found `,`");
+            }
+            continue;
+        }
+        if g.tok(q) & 63 == k::IDENT && g.tok(q - 1) & 63 == k::IDENT {
+            fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q) >> 6)));
+        }
+        if *g.mac.procs && matches!(g.tok(q) & 63, k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG {
+            *r |= PROC;
+            q += 1;
+            continue;
+        }
+        let mut lib = false;
+        if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
+            match attr::lib_path(g, q, end - 1) {
+                Some((e, m))
+                    if BY_PATH
+                        .iter()
+                        .any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) =>
+                {
+                    (q, lib) = (e, true)
+                }
+                _ if *g.mac.procs => {
+                    *r |= PROC;
+                    while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end {
+                        q += 1;
+                    }
+                    continue;
+                }
+                _ => {
+                    while g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
+                        q += 1;
+                    }
+                    no_derive(g, q)
+                }
+            }
+        }
+        let t = g.tok(q);
+        let bit = match (t & 63 == k::IDENT).then(|| derive_bit(g, t >> 6)).flatten() {
+            Some(i) => i,
+            None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue,
+            None if *g.mac.procs && t & 63 == k::IDENT => {
+                *r |= PROC;
+                continue;
+            }
+            _ => renamed_derive(g, q).unwrap_or_else(|| no_derive(g, q)),
+        };
+        // It may be a foreign one with the same name.
+        if !lib && *g.mac.shadow >> bit & 1 != 0 {
+            *r |= PROC;
+            continue;
+        }
+        if *r >> bit & 1 != 0 {
+            fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6)));
+        }
+        *r |= 1 << bit;
     }
 }
 /// `f(start, end)` for the attributes in the `cfg_attr` at `p`, if they hold.

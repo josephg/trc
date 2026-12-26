@@ -52,6 +52,7 @@ pub fn within(g: &G, m: u32, mut q: u32) -> u32 {
 }
 
 const NOTAROUND: &str = "visibilities can only be restricted to ancestor modules";
+/// Were the guesses of `within` right?
 pub fn within_check(g: &G) {
     let mut l = std::mem::take(&mut *g.vispaths.lock().unwrap());
     l.sort_by_key(|x| g.order(x.0));
