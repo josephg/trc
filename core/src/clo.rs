@@ -3843,6 +3843,26 @@ impl Fx<'_> {
         }
         r
     }
+    /// The `&mut T` at `off` in a value of type `t`, where `want` is `&T`.
+    fn mutable_at(&self, t: Ty, off: u64, want: Ty) -> Option<Ty> {
+        let t = self.sh(t);
+        if t == want {
+            return None;
+        }
+        if mods(t) != 0 {
+            let (kind, to) = self.der(t);
+            return (off == 0 && kind == MUTREF && self.sh(to) == self.sh(self.der(want).1)).then_some(t);
+        }
+        if !self.conc(t) || self.g.is_union(t) {
+            return None;
+        }
+        self.g.all_fields(t).into_iter().find_map(|(_, i, field)| {
+            let at = self.g.field_off(t, i);
+            (at..at + self.size_of(field))
+                .contains(&off)
+                .then(|| self.mutable_at(field, off - at, want))?
+        })
+    }
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
     fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node], chain: &[(u32, Ty)]) -> (Ty, Ty) {
         let x = self.vars[it.var as usize];
@@ -3924,7 +3944,19 @@ impl Fx<'_> {
                 && path.iter().all(|n| !matches!(nodes[*n as usize].step, Step::Deref(..)));
             return (m << 24 | if own { t::NEVER } else { 0 }, self.ptr_to(t, m));
         }
-        let ty = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
+        let mut ty = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
+        // A body that only reads through a `&mut` has it as a `&`. What moves in is the `&mut`: the closure is no
+        // `Copy`, and it is `Send` if what that points to is.
+        if !it.reborrow && mods(ty) != 0 && self.der(ty).0 == REF {
+            let from = match nodes[it.at.node as usize].step {
+                Step::Var(_) => e.ty(),
+                Step::Field(i, t) if t & LOCAL == 0 => {
+                    self.g.all_fields(t).iter().find(|x| x.1 == i).map_or(ty, |x| x.2)
+                }
+                _ => ty,
+            };
+            ty = self.mutable_at(from, it.at.off as u64, ty).unwrap_or(ty);
+        }
         let v = if chain.is_empty() { shift(v, it.at.off) } else { v };
         let r = self.rv(E::new(ty, v));
         if self.incl && it.bx != NONE {
