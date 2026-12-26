@@ -887,11 +887,7 @@ impl G {
         if a.args == b.args && a.nb == 0 && b.nb == 0 && c.min(d) > self.base.timpls {
             fail(
                 b.tok,
-                format!(
-                    "conflicting implementations of trait `{}` for type `{}`",
-                    self.name(self.traits[tr as usize].name),
-                    self.tyname(self.trargs(tr, &b.args)[0])
-                ),
+                crate::overlaps::conflict_text(self, a, b),
             );
         }
         fail(b.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args)))

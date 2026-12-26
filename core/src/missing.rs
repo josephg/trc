@@ -13,6 +13,8 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn not_found(&self, start: u32, what: &str) -> ! {
         let g = self.g;
+        // An argument could be a type or a constant: then rustc tells of a type.
+        let what = if what == "value" && self.is_argument(start) { "type" } else { what };
         let mut q = start + (g.tok(start) == k::PATH) as u32;
         let word = |q: u32| matches!(g.tok(q) & 63, k::IDENT | k::MACID | k::KW);
         if !word(q) {
@@ -43,6 +45,20 @@ impl Fx<'_> {
             found = self.step_into(parent, g.tok(q) >> 6);
         }
     }
+    /// Is the path from `start` a generic argument alone?
+    fn is_argument(&self, start: u32) -> bool {
+        let g = self.g;
+        let mut end = start;
+        while g.tok(end) == k::PATH || g.tok(end + 1) == k::PATH {
+            end += 1;
+        }
+        let behind = g.tok(end + 1);
+        match g.tok(start - 1) {
+            k::LT => matches!(behind, k::GT | k::SHR | k::COMMA),
+            k::COMMA => matches!(behind, k::GT | k::SHR),
+            _ => false,
+        }
+    }
     fn starts_with_crate(&self, start: u32) -> bool {
         self.g.tok(start) == kw(s::CRATE)
     }
@@ -55,8 +71,8 @@ impl Fx<'_> {
             s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
             s::SELFTY if self.self_ty != NONE => self.adt_of(self.self_ty).map_or(0, |a| mkdef(d::TYPE, g.adts[a as usize].ty)),
             sym => match self.scoped(self.module, sym, 0) {
-                0 if g.scoped(self.module, sym, 0) != 0 => g.scoped(self.module, sym, 0),
-                0 => prim(sym),
+                0 if prim(sym) != 0 => prim(sym),
+                0 => g.outside(self.module, sym),
                 found => found,
             },
         }
@@ -217,6 +233,22 @@ impl Fx<'_> {
             q -= 1;
         }
         false
+    }
+    /// Fails if type `ty`, which has no field `name`, never has fields, or has a method of that name.
+    #[cold]
+    pub(super) fn no_plain_field(&self, ty: Ty, name: u32) {
+        let g = self.g;
+        let ty = self.sh(ty);
+        let at = self.p;
+        if (is_int(ty) || self.is_flo(ty) || matches!(ty, t::BOOL | t::CHAR)) || matches!(self.lk_any(ty), Lt::IntVar) {
+            let msg = format!("`{}` is a primitive type and therefore doesn't have fields", self.tn(ty));
+            CompileError::new(at, msg).with_code(610).raise();
+        }
+        let own = self.adt_of(ty).is_some_and(|a| dk(self.assoc(g.adts[a as usize].ty, name)) == d::FN);
+        if own {
+            let msg = format!("attempted to take value of method `{}` on type `{}`", g.name(name), self.tn(ty));
+            CompileError::new(at, msg).with_code(615).raise();
+        }
     }
     /// Fails: the struct or variant `ty` is made at `start` without some of its `n` fields from `fields` on.
     #[cold]

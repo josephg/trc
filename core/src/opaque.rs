@@ -44,7 +44,7 @@ impl Fx<'_> {
         }
         let at = self.impls;
         if at == 0 {
-            fail(start, "`impl Trait` is not allowed here");
+            fail(start, format!("`impl Trait` is not allowed in {}", crate::spans::kind_of_place(self.g, start)));
         }
         if at & NEST != 0 {
             fail(start, "nested `impl Trait` is not allowed");

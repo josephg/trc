@@ -313,7 +313,7 @@ impl Maker<'_, '_> {
                     if matches!(x.what, Do::Note | Do::Dead) || of[x.node as usize] == NONE {
                         return;
                     }
-                    if let Some(msg) = self.wrong(x, &of, w, now) {
+                    if let Some(msg) = self.wrong(gr, x, &of, w, now) {
                         out.push(Error { tk: x.tk, msg, of: NONE });
                     }
                 },
@@ -661,7 +661,7 @@ impl Maker<'_, '_> {
         &gr.sts[b.start as usize..(b.end.max(b.start) as usize).min(gr.sts.len())]
     }
     /// What is wrong with a statement before which the state is `now`.
-    fn wrong(&self, x: &St, of: &[u32], w: usize, now: &[u64]) -> Option<String> {
+    fn wrong(&self, gr: &Graph, x: &St, of: &[u32], w: usize, now: &[u64]) -> Option<String> {
         let has = |i: u32, at: usize| {
             let i = of[i as usize] as usize;
             now[at + i / 64] >> (i % 64) & 1 != 0
@@ -687,6 +687,10 @@ impl Maker<'_, '_> {
             _ => "use",
         };
         if moved {
+            let node = &self.nodes[x.node as usize];
+            if matches!(node.el, El::Rest(_) | El::Tail(_)) {
+                return Some(format!("{how} of partially moved value: `{}`", self.name_of(node.par)));
+            }
             let text = format!("{how} of {}moved value", if whole { "" } else { "partially " });
             return Some(if self.nodes[x.node as usize].el == El::Value {
                 text
@@ -694,8 +698,12 @@ impl Maker<'_, '_> {
                 format!("{text}: `{name}`")
             });
         }
-        let root = self.name_of(self.nodes[x.node as usize].root);
-        Some(if whole {
+        let of_root = self.nodes[x.node as usize].root;
+        let root = self.name_of(of_root);
+        let set = |st: &St| st.what == Do::Set && self.nodes[st.node as usize].root == of_root;
+        Some(if whole && gr.sts.iter().any(set) {
+            format!("used binding `{root}` is possibly-uninitialized")
+        } else if whole {
             format!("used binding `{root}` isn't initialized")
         } else {
             format!("partially assigned binding `{root}` isn't fully initialized")

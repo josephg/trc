@@ -95,7 +95,14 @@ fn orphan(g: &G, tr: u32, args: Ty, im: &Impl) {
             _ => {}
         }
     }
-    fail(tk, "only traits defined in the current crate can be implemented for types defined outside of the crate");
+    let of = match g.tys[(l[0] & BASE) as usize] {
+        Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) if mods(l[0]) == 0 => "types defined outside of the crate",
+        Tk::Prim if mods(l[0]) == 0 && l[0] != t::UNIT && l[0] != t::NEVER => "primitive types",
+        _ => "arbitrary types",
+    };
+    CompileError::new(tk, format!("only traits defined in the current crate can be implemented for {of}"))
+        .with_code(117)
+        .raise();
 }
 
 /// Reads the header of trait impl `im`, checks what can be told without knowing the other impls, and matches its items
@@ -361,7 +368,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
 
 /// Fails if an item of trait `t` has no default and is not in `items` either.
 fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
-    let missing = |name: u32| fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(name)));
+    let mut missing = vec![];
     // Not what is `where Self: Sized`, perhaps: see `Fx::check_impl`.
     let may_lack = |mut q: u32| {
         while !matches!(g.tok(q) & 63, lex::k::SEMI | lex::k::LC | lex::k::EOF) {
@@ -380,13 +387,13 @@ fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
     for i in (0..t.nc).filter(|i| consts[*i as usize] == 0) {
         let c = &g.consts[(t.c0 + i) as usize];
         if !has_init(g, c.tok) || collect::bodiless(g, mkdef(d::CONST, t.c0 + i), im.ty_tok) {
-            missing(c.name);
+            missing.push((c.tok, c.name));
         }
     }
     for i in (0..t.nt).filter(|i| types[*i as usize] == 0) {
         let a = &g.atys[(t.t0 + i) as usize];
         if a.name != lex::s::IMPL && a.hid == 0 && !may_lack(a.tok) {
-            missing(a.name);
+            missing.push((a.tok, a.name));
         }
     }
     for i in (0..t.nf).filter(|i| fns[*i as usize] == 0) {
@@ -397,8 +404,14 @@ fn nothing_missing(g: &G, im: &Impl, tr: u32, t: &Trait, items: &[Def]) {
             *g.staged > g.old.modules && collect::bodiless(g, mkdef(d::FN, t.f0 + i), im.ty_tok)
         };
         if lacks {
-            missing(f.name);
+            missing.push((f.sig, f.name));
         }
+    }
+    if !missing.is_empty() {
+        // As they follow each other in the trait.
+        missing.sort();
+        let names: Vec<String> = missing.iter().map(|x| format!("`{}`", g.name(x.1))).collect();
+        fail(im.ty_tok, format!("not all trait items implemented, missing: {}", names.join(", ")));
     }
 }
 

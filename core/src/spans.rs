@@ -36,6 +36,9 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if starts(&["cannot move out of"]) {
         return matched_value(g, q).unwrap_or(q);
     }
+    if starts(&["only traits defined in the current crate"]) {
+        return impl_start(g, q);
+    }
     if starts(&["call to unsafe function"]) && g.tok(q) & 63 == k::RP {
         return primary_start(g, q + 1);
     }
@@ -96,7 +99,15 @@ pub fn panic_text(g: &G, q: u32) -> Option<String> {
 fn matched_value(g: &G, q: u32) -> Option<u32> {
     // The end of the pattern: `=`, `=>`, `|` or `:`, or that of the parameter.
     let (mut p, mut bar) = (q + 1, None);
+    if g.tok(q) == k::STAR {
+        return None;
+    }
     loop {
+        // No pattern goes on like that.
+        if g.tok(p) & 63 == k::IDENT && matches!(g.tok(p - 1) & 63, k::RC | k::IDENT) && p > q + 1 {
+            p = bar?;
+            break;
+        }
         match g.tok(p) & 63 {
             k::OR if bar.is_none() => bar = Some(p),
             k::FATARROW | k::EQ => break,
@@ -322,6 +333,10 @@ fn operation_start(g: &G, q: u32) -> u32 {
 /// parameter is: that whose type has the bound with trait `tr`, or if that is `NONE` any bound. Else with the fn.
 #[cold]
 pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
+    // The parameters of a fn itself.
+    if g.tok(q) & 63 == k::LP && g.tok(generics_of(g, q) - 2) == kw(s::FN) {
+        return q;
+    }
     if g.tok(q) & 63 == k::LP && ends_operand(g.tok(q - 1)) {
         q += g.tok(q) >> 6;
     }
@@ -520,10 +535,91 @@ pub fn is_free_arm(g: &G, at: u32) -> bool {
     }
     let words = head_words(g, p);
     let Some(back) = words.iter().position(|word| *word == kw(s::MATCH)) else { return false };
-    let before = words.get(back + 1).copied();
-    let untyped = before == Some(k::EQ) && {
-        let binding = &words[back + 2..];
-        binding.iter().position(|word| *word == kw(s::LET)).is_some_and(|n| !binding[..n].contains(&k::COLON))
+    others && is_untyped(g, p - 1 - back as u32)
+}
+
+/// Is `at` in the last statement of an `else` whose `if` has a type that nothing asks for?
+#[cold]
+pub fn is_free_else(g: &G, at: u32) -> bool {
+    let mut p = at;
+    while g.tok(p) & 63 != k::LC {
+        match g.tok(p) & 63 {
+            k::EOF | k::GAP | k::LP | k::LB => return false,
+            _ if p < 2 => return false,
+            _ => p -= 1,
+        }
+        if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
+            p = open_of(g, p);
+        }
+    }
+    let mut follows = false;
+    // From the `{` of a branch to the `if` of the first one.
+    loop {
+        if g.tok(p - 1) == kw(s::ELSE) {
+            if g.tok(p - 2) & 63 != k::RC {
+                return false;
+            }
+            p = open_of(g, p - 2);
+            follows = true;
+            continue;
+        }
+        let words = head_words(g, p);
+        let Some(back) = words.iter().position(|word| *word == kw(s::IF)) else { return false };
+        let start = p - 1 - back as u32;
+        if g.tok(start - 1) != kw(s::ELSE) {
+            return follows && is_untyped(g, start);
+        }
+        p = start;
+    }
+}
+
+/// Does nothing say which type the expression at `start` must have? It is a statement, or the value of a `let` without
+/// a type.
+fn is_untyped(g: &G, start: u32) -> bool {
+    let words = head_words(g, start);
+    match words.first() {
+        None => g.tok(start - 1) & 63 != k::LC,
+        Some(&k::EQ) => {
+            words.iter().position(|word| *word == kw(s::LET)).is_some_and(|n| !words[..n].contains(&k::COLON))
+        }
+        _ => false,
+    }
+}
+
+/// The token of a bound with trait `name` in the head of the fn with its parameters at `sig`, if possible for `param`.
+#[cold]
+pub fn own_bound(g: &G, sig: u32, name: u32, param: &str) -> Option<u32> {
+    let end = (sig..).find(|q| matches!(g.tok(*q) & 63, k::LC | k::SEMI | k::EOF | k::GAP))?;
+    let start = generics_of(g, sig);
+    let bounds: Vec<u32> = (start..end)
+        .filter(|q| g.tok(*q) & 63 == k::IDENT && g.tok(*q) >> 6 == name)
+        .map(|q| path_start(g, q))
+        .filter(|q| matches!(g.tok(*q - 1), k::COLON | k::PLUS))
+        .collect();
+    let of_param = |q: &u32| {
+        let mut p = *q - 1;
+        while p > start && g.tok(p) != k::COLON {
+            p -= 1;
+        }
+        g.tok_text(g.tok(p - 1)) == param
     };
-    others && (before.is_none() || untyped)
+    bounds.iter().copied().find(of_param).or(bounds.first().copied())
+}
+
+/// Where the type at `start` is: "paths" or "the type of variable bindings", or what else that is read as one.
+#[cold]
+pub fn kind_of_place(g: &G, start: u32) -> &'static str {
+    let words = head_words(g, start);
+    match words.first() {
+        Some(&k::LT | &k::COMMA) => "paths",
+        Some(&k::COLON) if words.contains(&kw(s::LET)) => "the type of variable bindings",
+        Some(&k::COLON) if words.contains(&kw(s::CONST)) => "const types",
+        Some(&k::COLON) if words.contains(&kw(s::STATIC)) => "static types",
+        Some(&k::COLON) => "field types",
+        Some(&k::EQ) if words.contains(&kw(s::TYPE)) => "type aliases",
+        Some(word) if *word == kw(s::AS) => "cast expression types",
+        Some(word) if *word == kw(s::FOR) => "impl headers",
+        Some(word) if *word == kw(s::WHERE) => "bounds",
+        _ => "paths",
+    }
 }

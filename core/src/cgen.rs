@@ -164,6 +164,12 @@ impl Fx<'_> {
                 let n = self.tn(ty);
                 if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() {
                     format!("`{n}` can't be used as a const parameter type")
+                } else if self.g.tok(at) == kw(s::FN) || n.starts_with("fn(") {
+                    "using function pointers as const generic parameters is forbidden".into()
+                } else if self.g.tok(at) == k::STAR {
+                    "using raw pointers as const generic parameters is forbidden".into()
+                } else if self.g.hasp(ty) {
+                    "the type of const parameters must not depend on other generic parameters".into()
                 } else {
                     format!("`{n}` is forbidden as the type of a const generic parameter")
                 }

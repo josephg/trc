@@ -9,6 +9,9 @@ use crate::wording::token;
 #[cold]
 pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
     let expected = msg.strip_prefix("expected ").and_then(|what| what.split(", found ").next());
+    if q > 3 && q != NONE && msg == "argument must be a string literal" && in_format(g, q) {
+        return Some(("format argument must be a string literal".into(), q));
+    }
     if q < 3 || q == NONE || expected.is_none() && !msg.starts_with("right curly brace") {
         return None;
     }
@@ -17,6 +20,9 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
         return Some((format!("`{}...else` loops are not supported", loop_before(g, q)?), q));
     }
     let found = match expected? {
+        "one of `,` or `)`" if word == k::COLON && before & 63 == k::RP && !in_body(g, q) => {
+            ("patterns aren't allowed in methods without bodies", crate::attr::open_of(g, q - 1))
+        }
         "expression" => match (word, next) {
             (k::HASH, k::BANG) => ("an inner attribute is not permitted in this context", q),
             (k::PLUS, _) if before == k::PLUS && ends_operand(g.tok(q - 2)) => {
@@ -52,6 +58,20 @@ fn is_word(g: &G, q: u32, word: &str) -> bool {
     g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == word
 }
 
+/// Is `q` in the arguments of a macro that takes a text with `{}`?
+fn in_format(g: &G, q: u32) -> bool {
+    let mut p = q - 1;
+    while !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
+        if matches!(g.tok(p) & 63, k::EOF | k::GAP | k::SEMI) || p < 3 {
+            return false;
+        }
+        p = if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) { crate::attr::open_of(g, p) } else { p } - 1;
+    }
+    let name = if g.tok(p - 1) == k::BANG { p - 2 } else { p - 1 };
+    let formats = ["panic", "print", "println", "eprint", "eprintln", "format", "write", "writeln", "todo"];
+    matches!(g.tok(name) & 63, k::IDENT | k::MACID) && formats.contains(&g.name(g.tok(name) >> 6))
+}
+
 /// Which loop ends before the `else` at `q`?
 fn loop_before(g: &G, q: u32) -> Option<&'static str> {
     let mut p = crate::attr::open_of(g, q - 1);
@@ -72,6 +92,9 @@ fn loop_before(g: &G, q: u32) -> Option<&'static str> {
 fn no_item(g: &G, mut q: u32) -> Option<(String, u32)> {
     if g.tok(q) == kw(s::PUB) {
         q += 1;
+    }
+    if g.tok(q) & 63 == k::LP && g.tok(q - 1) == kw(s::PUB) {
+        return Some(("incorrect visibility restriction".into(), q + 1));
     }
     if g.tok(q) == kw(s::CONST) && g.tok(q + 1) & 63 == k::LC {
         return Some(("const block items are experimental".into(), q));

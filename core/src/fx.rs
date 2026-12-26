@@ -3899,8 +3899,10 @@ impl<'g> Fx<'g> {
             k::STAR + i..k::STAR + i + 1
         } else if let Some(i) = nth(&ASSIGNS) {
             k::MULEQ + i..k::MULEQ + i + 1
-        } else if nth(&[La::EQ, La::PARTIAL_ORD]).is_some() {
-            k::EQEQ..k::GE + 1
+        } else if nth(&[La::EQ]).is_some() {
+            k::EQEQ..k::NE + 1
+        } else if nth(&[La::PARTIAL_ORD]).is_some() && crate::spans::in_body(g, tk) {
+            k::LT..k::GE + 1
         } else {
             return tk;
         };
@@ -3936,6 +3938,9 @@ impl<'g> Fx<'g> {
             self.wrong_kind(tr, self.trself(tr, a), tk);
         }
         let me = self.trself(tr, a);
+        self.stricter(tr, me, tk);
+        self.not_changeable(tr, me, tk);
+        self.wrong_arguments(tr, a, tk);
         let operator = g.tok(tk - 1);
         if tr == self.lang(La::NOT) && operator == k::BANG || tr == self.lang(La::NEG) && operator == k::MINUS {
             let msg = format!("cannot apply unary operator `{}` to type `{}`", g.tok_text(operator), self.tn(me));
@@ -3955,10 +3960,76 @@ impl<'g> Fx<'g> {
         } else {
             tk
         };
+        // What is compared with a number must be the same.
+        let compares = tr == self.lang(La::EQ) || tr == self.lang(La::PARTIAL_ORD);
+        if let (true, Some(_), [other]) = (compares && me & LOCAL == 0 && self.prim(me), &sign, &others[..]) {
+            mismatched(tk + 1, format!("expected `{}`, found `{other}`", self.tn(me)));
+        }
         if let Some(sign) = sign.filter(|_| !self.implements_any(tr, me)) {
             crate::wording::no_operator(g, tk, tr, &sign, &self.tn(me), &others).raise();
         }
         g.unmet_error(tk, tr, &self.tn(me), &others).raise()
+    }
+    /// Fails if the fn whose parameters are at `sig` is that of an impl and asks more of `me` than that of the trait.
+    #[cold]
+    fn stricter(&self, tr: u32, me: Ty, sig: u32) {
+        let g = self.g;
+        let Some(f) = (g.base.fns as usize..g.fns.len()).map(|i| &g.fns[i]).find(|f| f.sig == sig) else { return };
+        let bounds = g.bounds.slice(f.b0 as usize, f.nb as usize);
+        if f.sig == 0 || f.self_ty == NONE || !bounds.iter().any(|b| b.tr == tr) {
+            return;
+        }
+        let real = if tr & BIND == 0 { tr } else { g.atys[(tr & !BIND) as usize].tr };
+        if let Some(at) = crate::spans::own_bound(g, sig, g.traits[real as usize].name, &self.tn(me)) {
+            CompileError::new(at, "impl has stricter requirements than trait").with_code(276).raise();
+        }
+    }
+    /// Fails if `me` would have to be `DerefMut` or `IndexMut` for what is done with the place at `tk`.
+    #[cold]
+    fn not_changeable(&self, tr: u32, me: Ty, tk: u32) {
+        let g = self.g;
+        let index = tr == self.lang(La::INDEX_MUT);
+        if tr == 0 || !index && tr != self.lang(La::DEREF_MUT) {
+            return;
+        }
+        let start = crate::attr::start_of(g, tk + 1);
+        let name = self.tn(me);
+        let what = match name.split('<').next() {
+            _ if index => format!("data in an index of `{name}`"),
+            Some(count @ ("Rc" | "Arc")) => format!("data in an `{count}`"),
+            _ => format!("data in dereference of `{name}`"),
+        };
+        if crate::spans::assigned(g, start) {
+            CompileError::new(start, format!("cannot assign to {what}")).with_code(594).raise();
+        }
+        let start = if g.tok(start - 1) == kw(s::MUT) && g.tok(start - 2) == k::AND { start - 2 } else { start };
+        CompileError::new(start, format!("cannot borrow {what} as mutable")).with_code(596).raise()
+    }
+    /// Fails if trait `tr`, one of `Fn`, `FnMut` and `FnOnce`, does not hold as the parameters are of other types.
+    #[cold]
+    fn wrong_arguments(&self, tr: u32, a: Ty, tk: u32) {
+        if !matches!(tr, FN | FNMUT | FNONCE) {
+            return;
+        }
+        let g = self.g;
+        let me = self.sh(self.trself(tr, a));
+        let what = match self.tn(me).as_str() {
+            "{closure}" => "closure",
+            name if name.starts_with("fn") => "function",
+            _ => return,
+        };
+        // A closure is told of at what it is given to.
+        let mut at = tk;
+        if what == "closure" {
+            let mut p = tk - 1;
+            while !matches!(g.tok(p) & 63, k::LP | k::SEMI | k::LC | k::EOF | k::GAP) {
+                p = if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) { crate::attr::open_of(g, p) } else { p } - 1;
+            }
+            if g.tok(p) & 63 == k::LP && g.tok(p - 1) & 63 == k::IDENT {
+                at = if g.tok(p - 2) == k::DOT { p - 1 } else { crate::spans::path_start(g, p - 1) };
+            }
+        }
+        CompileError::new(at, format!("type mismatch in {what} arguments")).with_code(631).raise()
     }
     /// Is there an impl of `tr` for types like `ty`, for any arguments of the trait?
     #[cold]
@@ -8482,6 +8553,8 @@ impl<'g> Fx<'g> {
         }
         if crate::spans::is_free_arm(g, at) {
             "`match` arms have incompatible types"
+        } else if crate::spans::is_free_else(g, at) {
+            "`if` and `else` have incompatible types"
         } else if g.tok(at) == kw(s::RETURN) && g.tok(at + 1) == k::SEMI {
             "`return;` in a function whose return type is not `()`"
         } else {
@@ -12496,6 +12569,9 @@ impl<'g> Fx<'g> {
         }
         self.p -= 1;
         self.untold(ty, self.p);
+        if !idx {
+            self.no_plain_field(ty, name);
+        }
         let m = format!(
             "no field `{}` on type `{}`",
             if idx {
@@ -13039,6 +13115,19 @@ impl<'g> Fx<'g> {
         );
         let of_value = self.g.tok(open - 1) & 63 != k::IDENT || self.g.tok(name - 1) != k::DOT && self.is_local(name);
         CompileError::new(name, msg).with_code(if of_value { 57 } else { 61 }).raise()
+    }
+    /// The last name of what is called before the cursor, and where its path begins.
+    #[cold]
+    pub(super) fn called(&self) -> (u32, u32) {
+        let g = self.g;
+        let close = (self.p - 1..self.p + 2).find(|q| g.tok(*q) & 63 == k::RP).unwrap_or(self.p);
+        let end = self.before(crate::attr::open_of(g, close));
+        let start = self.callee_from(end);
+        let mut last = end;
+        while last > start && g.tok(last) & 63 != k::IDENT || g.tok(last + 1) != k::PATH && last != end && last > start {
+            last -= 1;
+        }
+        (g.tok(last) >> 6, start)
     }
     /// Is the name at `q` that of a variable?
     #[cold]
@@ -16112,10 +16201,23 @@ impl<'g> Fx<'g> {
                 self.g,
                 tk,
                 crate::lint::l::overflowing_literals,
-                format!("literal out of range for `{}`", self.g.tyname(t)),
+                self.range_text(t, v, tk),
             );
         }
         ok
+    }
+    /// What is said of literal `v` at `tk`, which is too large for a `ty`.
+    #[cold]
+    fn range_text(&self, ty: Ty, v: u128, tk: u32) -> String {
+        let g = self.g;
+        let max = u128::MAX >> (128 - 8 * g.layout(ty).size as u32 + is_signed(ty) as u32);
+        if g.tok(tk + 1) == kw(s::AS) && g.tok(tk + 2) == tok(k::IDENT, s::TCHAR) {
+            "only `u8` can be cast into `char`".into()
+        } else if g.tok(tk - 1) == k::DOT2 && v - 1 == max {
+            format!("range endpoint is out of range for `{}`", g.tyname(ty))
+        } else {
+            format!("literal out of range for `{}`", g.tyname(ty))
+        }
     }
     fn primary(&mut self, want: Ty, mut dst: Dst) -> E {
         // The value may be of another type, and then has to be converted before it goes there.
@@ -17200,6 +17302,9 @@ impl<'g> Fx<'g> {
                 if !found {
                     self.p -= 1;
                     self.untold(ty, self.p);
+                    if !idx {
+                        self.no_plain_field(ty, name);
+                    }
                     self.err(format!(
                         "no field `{}` on type `{}`",
                         if idx {
@@ -18671,7 +18776,18 @@ impl<'g> Fx<'g> {
     #[cold]
     fn no_pat(&self, t: u32, from: u32) -> ! {
         if t == k::COLON {
-            self.err("expected one of `:`, `@`, or `|` after the pattern of a parameter");
+            let mut q = from;
+            while matches!(self.g.tok(q), k::AND | k::ANDAND) || self.g.tok(q) == kw(s::MUT) {
+                q += 1;
+            }
+            if self.g.tok(q) & 63 != k::IDENT {
+                fail(q, format!("expected parameter name, found {}", crate::wording::token(self.g, q)));
+            }
+            while self.g.tok(q + 1) == k::PATH {
+                q += 2;
+            }
+            let found = crate::wording::token(self.g, q + 1);
+            fail(q + 1, format!("expected one of `:`, `@`, or `|`, found {found}"));
         }
         fail(
             from,
@@ -18710,7 +18826,8 @@ impl<'g> Fx<'g> {
             let m = format!("expected `()`, found `{}`", self.tn(ty));
             mismatched(crate::attr::expr_start(self.g, self.p, false), m);
         }
-        fail(at, "`if` without `else` has type `()`")
+        let label = format!("expected `{}`, found `()`", self.tn(ty));
+        CompileError::new(at, "`if` may be missing an `else` clause").with_code(317).label(label).raise()
     }
     #[inline(never)]
     fn if_(&mut self, want: Ty, dst: Dst) -> E {

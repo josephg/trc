@@ -182,6 +182,27 @@ fn negative(g: &'static G, fx: &mut Fx, i: usize) {
     }
 }
 
+/// What is said of impls `a` and `b` for the same type, with `_` for what both leave open.
+#[cold]
+pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
+    let open = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Param(_));
+    let types: Vec<Ty> = g
+        .trargs(a.tr, &a.args)
+        .iter()
+        .zip(g.trargs(a.tr, &b.args))
+        .map(|(x, y)| if open(*x) { *y } else { *x })
+        .collect();
+    let written = g.written_args(a.tr, types[0], &types[1..]);
+    let args: Vec<String> = written.iter().map(|ty| crate::wording::without_params(&g.tyname(*ty))).collect();
+    let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
+    let of = if open(types[0]) {
+        String::new()
+    } else {
+        format!(" for type `{}`", crate::wording::without_params(&g.tyname(types[0])))
+    };
+    format!("conflicting implementations of trait `{}{args}`{of}", g.name(g.traits[a.tr as usize].name))
+}
+
 /// Fails if impls `i` and `j` of one trait may be for the same type, unless one goes before the other: that is noted in
 /// `pairs`, or for lifetimes alone in `TImpl::par`. `special`: the crate has specialization.
 fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usize, j: usize) {
@@ -189,8 +210,7 @@ fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usiz
     let t = &g.traits[a.tr as usize];
     let later = g.timpls[i.max(j)];
     let conflict = || {
-        let me = g.trargs(a.tr, &later.args)[0];
-        format!("conflicting implementations of trait `{}` for type `{}`", g.name(t.name), g.tyname(me))
+        conflict_text(g, &a, &b)
     };
     if !fx.conflict(&a, &b) {
         if !t.may_overlap() && fx.near(&a, &b) && !denied_for_all(g, fx, &a, &b) {

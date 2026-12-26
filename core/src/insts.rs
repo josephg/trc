@@ -121,14 +121,40 @@ impl G {
                 (x.f, x.args) == (f, args)
             })
     }
+    /// Has the name of `ty` no more than `left` parts? Those are taken from it.
+    #[cold]
+    fn is_small(&self, ty: Ty, left: &mut u32) -> bool {
+        if *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        if mods(ty) != 0 {
+            return self.is_small(self.deref(ty).1, left);
+        }
+        match self.tys[ty as usize] {
+            Tk::Tuple(from, n) | Tk::App(_, from, n) => {
+                self.tylist.slice(from as usize, n as usize).iter().all(|part| self.is_small(*part, left))
+            }
+            Tk::Array(part, _) => self.is_small(part, left),
+            _ => true,
+        }
+    }
     #[cold]
     pub fn too_deep_fn(&self, at: u32, f: u32, args: Ty) -> ! {
+        if f & CLOF != 0 {
+            fail(at, "reached the recursion limit while instantiating `{closure}`");
+        }
         let mut name = self.name(self.fns[f as usize].name).to_string();
-        if args != NONE && args & LOCAL == 0 {
-            let list: Vec<String> = self.tuple_of(args).iter().map(|ty| self.tyname(*ty)).collect();
-            if !list.is_empty() {
-                name += &format!("::<{}>", list.join(", "));
-            }
+        if let (true, Tk::Tuple(from, n)) = (args < LOCAL && mods(args) == 0, self.tys[args.min(LOCAL - 1) as usize]) {
+            // The types may be so large that their names never end.
+            let mut left = 100;
+            let list: Vec<String> = self
+                .tylist
+                .slice(from as usize, n as usize)
+                .iter()
+                .map(|ty| if self.is_small(*ty, &mut left) { self.tyname(*ty) } else { "...".into() })
+                .collect();
+            name += &format!("::<{}>", list.join(", "));
         }
         fail(at, format!("reached the recursion limit while instantiating `{name}`"))
     }

@@ -435,12 +435,29 @@ pub fn takes(g: &G, gt: u32) -> (u32, u32) {
     (needed.count() as u32, params.len() as u32)
 }
 
+/// `text` with `_` for each parameter of a type.
+#[cold]
+pub fn without_params(text: &str) -> String {
+    let mut parts = text.split(PARAM);
+    let mut all = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        all += "_";
+        all += part.split_once(PARAM_END).map_or(part, |x| x.1);
+    }
+    all
+}
+
 /// Token `q` as in "found `x`".
 #[cold]
 pub fn token(g: &G, q: u32) -> String {
     let t = g.tok(q);
     if matches!(t & 63, k::EOF | k::GAP) {
         return "`<eof>`".into();
+    }
+    if t & 63 == k::NTO {
+        let mut text = String::new();
+        g.write_text(q + 1, q + (t >> 6), &mut text);
+        return format!("`{text}`");
     }
     let text = g.tok_text(t);
     match t & 63 {
