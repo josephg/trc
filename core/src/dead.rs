@@ -1,15 +1,39 @@
-//! The lint `dead_code`, from the tokens of the program: only read if something asks for it, see lint.rs.
-//! Every item has the names that occur in it. From the roots (`main`, what others can see, tests, what `allow` is said of) one gets to
-//! all items with a name that occurs in one that is reached. Two items with one name are used together: so an unused one may be missed,
-//! but none is reported that is used.
-use crate::{collect, glob::*, lex::{k, kw, s, tok, UNI}, lint::{angles, close, cut_out, extent, hollow, open, regions}, mac};
+//! The lint `dead_code`, from the tokens of the program: only read if something asks for it, see lint.rs. Every item
+//! has the names that occur in it. From the roots (`main`, what others can see, tests, what `allow` is said of) one
+//! gets to all items with a name that occurs in one that is reached. Two items with one name are used together: so an
+//! unused one may be missed, but none is reported that is used.
+use crate::{
+    collect,
+    glob::*,
+    lex::{k, kw, s, tok, UNI},
+    lint::{angles, close, cut_out, extent, hollow, open, regions},
+    mac,
+};
 use std::collections::{HashMap, HashSet};
 
-#[path = "public.rs"] pub mod public;
-#[path = "olds.rs"] pub mod olds;
+#[path = "olds.rs"]
+pub mod olds;
+#[path = "public.rs"]
+pub mod public;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Macro, Fn, Struct, Enum, Union, Variant, Field, Place, Const, Static, Alias, Trait, Impl, Mod, Use }
+pub enum Kind {
+    Macro,
+    Fn,
+    Struct,
+    Enum,
+    Union,
+    Variant,
+    Field,
+    Place,
+    Const,
+    Static,
+    Alias,
+    Trait,
+    Impl,
+    Mod,
+    Use,
+}
 
 struct Item {
     kind: Kind,
@@ -32,9 +56,24 @@ struct Item {
 
 /// What a group of tokens is.
 #[derive(Clone, Copy, PartialEq)]
-enum In { Else, Fields(u32), Places(u32), Variants(u32), Members(u32), Methods(u32), Mod, Arms, Macro }
+enum In {
+    Else,
+    Fields(u32),
+    Places(u32),
+    Variants(u32),
+    Members(u32),
+    Methods(u32),
+    Mod,
+    Arms,
+    Macro,
+}
 
-struct Group { end: u32, what: In, owner: u32, module: u32 }
+struct Group {
+    end: u32,
+    what: In,
+    owner: u32,
+    module: u32,
+}
 
 struct Scan<'a> {
     g: &'a G,
@@ -63,33 +102,69 @@ struct Scan<'a> {
     /// The name `main`.
     main: Option<u32>,
     /// Where paths end, and in which module; see olds.rs.
-    paths: Vec<(u32, u32)>, with_paths: bool,
+    paths: Vec<(u32, u32)>,
+    with_paths: bool,
 }
 
 /// What the lints of this file, public.rs and olds.rs look at, read once for all of them.
 pub struct Items<'a>(Scan<'a>);
-/// `fields`: names of fields in bodies, by their places, with the `Adt::tok` of the struct they are of. `paths`: also where paths are, for olds.rs.
-pub fn items<'a>(g: &'a G, fields: &[(u32, u32)], paths: bool) -> Items<'a> { Items(scan(g, fields, paths)) }
+/// `fields`: names of fields in bodies, by their places, with the `Adt::tok` of the struct they are of. `paths`: also
+/// where paths are, for olds.rs.
+pub fn items<'a>(g: &'a G, fields: &[(u32, u32)], paths: bool) -> Items<'a> {
+    Items(scan(g, fields, paths))
+}
 /// All items of the program.
 fn scan<'a>(g: &'a G, fields: &[(u32, u32)], paths: bool) -> Scan<'a> {
     let mut typed: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (q, adt) in fields { let l = typed.entry(*q).or_default(); if !l.contains(adt) { l.push(*adt); } }
+    for (q, adt) in fields {
+        let l = typed.entry(*q).or_default();
+        if !l.contains(adt) {
+            l.push(*adt);
+        }
+    }
     let mut s = Scan {
-        g, items: vec![], groups: vec![], pattern: 0, bar: 0, read: HashSet::new(), places: HashSet::new(), typed, read_of: HashSet::new(), numbers: HashSet::new(), made: HashSet::new(), whole: false, named: HashSet::new(), given: HashSet::new(), open: HashSet::new(), main: g.syms.find("main"), paths: vec![], with_paths: paths,
+        g,
+        items: vec![],
+        groups: vec![],
+        pattern: 0,
+        bar: 0,
+        read: HashSet::new(),
+        places: HashSet::new(),
+        typed,
+        read_of: HashSet::new(),
+        numbers: HashSet::new(),
+        made: HashSet::new(),
+        whole: false,
+        named: HashSet::new(),
+        given: HashSet::new(),
+        open: HashSet::new(),
+        main: g.syms.find("main"),
+        paths: vec![],
+        with_paths: paths,
     };
     // What lies in no item is always used.
     s.add(Kind::Mod, 0, 0, NONE, NONE);
     s.items[0].root = true;
-    for (a, b) in regions(g, false) { s.file(a, b); }
+    for (a, b) in regions(g, false) {
+        s.file(a, b);
+    }
     s.settle_modules();
     s
 }
 
 /// What is dead: where, what, and whether it is only so because this is a program and nobody else can use it.
 /// `filled`: names of fields that unions are made by. Last, as it takes the items.
-pub fn dead(g: &G, items: Items, library: bool, filled: &[(u32, u32)], allowed: &dyn Fn(u32) -> bool) -> Vec<(u32, String, bool)> {
+pub fn dead(
+    g: &G,
+    items: Items,
+    library: bool,
+    filled: &[(u32, u32)],
+    allowed: &dyn Fn(u32) -> bool,
+) -> Vec<(u32, String, bool)> {
     // Nobody knows what these make.
-    if *g.mac.procs { return vec![]; }
+    if *g.mac.procs {
+        return vec![];
+    }
     let mut s = items.0;
     s.open.clear();
     s.read_of.extend(filled);
@@ -104,28 +179,55 @@ pub fn dead(g: &G, items: Items, library: bool, filled: &[(u32, u32)], allowed: 
     if !library {
         let known: HashSet<u32> = found.iter().map(|x| x.0).collect();
         // What `dead_code` is allowed for does not make public what it uses.
-        for (x, root) in s.items.iter_mut().zip(roots) { (x.live, x.idle, x.root) = (false, false, root); }
+        for (x, root) in s.items.iter_mut().zip(roots) {
+            (x.live, x.idle, x.root) = (false, false, root);
+        }
         s.reach(|_| false);
         let public: HashSet<u32> = s.items.iter().filter(|x| x.public).map(|x| x.tok).collect();
-        found.extend(s.report(&vec![false; seeds.len()]).into_iter().filter(|x| public.contains(&x.0) && !known.contains(&x.0)).map(|(q, m)| (q, m, true)));
+        found.extend(
+            s.report(&vec![false; seeds.len()])
+                .into_iter()
+                .filter(|x| public.contains(&x.0) && !known.contains(&x.0))
+                .map(|(q, m)| (q, m, true)),
+        );
     }
     found
 }
 
 impl Scan<'_> {
     fn add(&mut self, kind: Kind, name: u32, at: u32, up: u32, module: u32) -> u32 {
-        self.items.push(Item { kind, name, tok: at, up, module, public: false, root: false, uses: vec![], parts: vec![], live: false, idle: false });
+        self.items.push(Item {
+            kind,
+            name,
+            tok: at,
+            up,
+            module,
+            public: false,
+            root: false,
+            uses: vec![],
+            parts: vec![],
+            live: false,
+            idle: false,
+        });
         let i = self.items.len() - 1;
         // In the text or the arguments of a macro it may be anything.
         if self.groups.iter().any(|x| x.what == In::Macro) {
             self.items[i].root = true;
             // Also a name for something else.
-            if name != NONE && !matches!(kind, Kind::Place | Kind::Impl) { self.items[0].uses.push(name); self.made.insert(name); self.read.insert(name); }
+            if name != NONE && !matches!(kind, Kind::Place | Kind::Impl) {
+                self.items[0].uses.push(name);
+                self.made.insert(name);
+                self.read.insert(name);
+            }
         }
         i as u32
     }
-    fn group(&self) -> &Group { self.groups.last().unwrap() }
-    fn push(&mut self, end: u32, what: In, owner: u32, module: u32) { self.groups.push(Group { end, what, owner, module }); }
+    fn group(&self) -> &Group {
+        self.groups.last().unwrap()
+    }
+    fn push(&mut self, end: u32, what: In, owner: u32, module: u32) {
+        self.groups.push(Group { end, what, owner, module });
+    }
 
     fn file(&mut self, a: u32, b: u32) {
         // The module is known when all files are read; until then it is the place of its `mod x;`.
@@ -136,7 +238,9 @@ impl Scan<'_> {
         (self.pattern, self.bar) = (0, 0);
         let mut q = a;
         while q < b {
-            while self.groups.len() > 1 && self.group().end <= q { self.groups.pop(); }
+            while self.groups.len() > 1 && self.group().end <= q {
+                self.groups.pop();
+            }
             q = self.token(q, b).max(q + 1);
         }
     }
@@ -144,39 +248,72 @@ impl Scan<'_> {
     fn token(&mut self, q: u32, end: u32) -> u32 {
         let g = self.g;
         let (t, n) = (g.tok(q), g.tok(q + 1));
-        let (what, owner, module) = { let x = self.group(); (x.what, x.owner, x.module) };
+        let (what, owner, module) = {
+            let x = self.group();
+            (x.what, x.owner, x.module)
+        };
         match t & 63 {
             k::GAP => return q + (t >> 6),
             k::HASH if n & 63 == k::LB => {
                 // In the arguments of a macro it need not be before an item.
-                if what != In::Macro { if let Some(e) = cut_out(g, q, self.group().end) { return e.max(q + 1); } }
+                if what != In::Macro {
+                    if let Some(e) = cut_out(g, q, self.group().end) {
+                        return e.max(q + 1);
+                    }
+                }
                 return close(g, q + 1) + 1;
             }
             k::HASH if n == k::BANG && g.tok(q + 2) & 63 == k::LB => return close(g, q + 2) + 1,
             k::MACID if n == k::BANG => {
                 let p = collect::call_group(g, q);
-                if g.tok(p) & 63 != k::LP && g.tok(p) & 63 != k::LB && g.tok(p) & 63 != k::LC { return p; }
+                if g.tok(p) & 63 != k::LP && g.tok(p) & 63 != k::LB && g.tok(p) & 63 != k::LC {
+                    return p;
+                }
                 self.name(t >> 6, q);
-                if t >> 6 == s::MACRO_RULES && n == k::BANG && g.tok(q + 2) & 63 == k::IDENT && collect::item_attr(g, q, "macro_export").is_some() {
+                if t >> 6 == s::MACRO_RULES
+                    && n == k::BANG
+                    && g.tok(q + 2) & 63 == k::IDENT
+                    && collect::item_attr(g, q, "macro_export").is_some()
+                {
                     let i = self.add(Kind::Macro, g.tok(q + 2) >> 6, q + 2, 0, 0);
                     (self.items[i as usize].root, self.items[i as usize].public) = (true, true);
                 }
                 // What a macro writes may be used anywhere.
                 let owner = if t >> 6 == s::MACRO_RULES { 0 } else { owner };
-                if g.name(t >> 6) == "offset_of" { for i in p..close(g, p) { if g.tok(i) & 63 == k::INT { self.numbers.insert(g.tok(i) >> 6); } } }
+                if g.name(t >> 6) == "offset_of" {
+                    for i in p..close(g, p) {
+                        if g.tok(i) & 63 == k::INT {
+                            self.numbers.insert(g.tok(i) >> 6);
+                        }
+                    }
+                }
                 self.push(close(g, p), In::Macro, owner, module);
                 return p + 1;
             }
             // Such a fn is not there, so that nothing is said of it.
-            k::LC if what != In::Macro && hollow(g, q) => { self.items[owner as usize].root = true; return close(g, q) + 1; }
+            k::LC if what != In::Macro && hollow(g, q) => {
+                self.items[owner as usize].root = true;
+                return close(g, q) + 1;
+            }
             k::LP | k::LB | k::LC => {
                 let e = close(g, q);
                 // The parts of a pattern are patterns; a block in one is not looked at closer.
                 self.push(e, if what == In::Macro { In::Macro } else { In::Else }, owner, module);
                 return q + 1;
             }
-            k::STR if what == In::Macro => { self.text(t); return q + 1; }
-            k::OR if self.pattern <= q && self.bar != q && what != In::Macro && !matches!(g.tok(q - 1) & 63, k::IDENT | k::INT | k::STR | k::RP | k::RB | k::RC) => { self.closure(q); return q + 1; }
+            k::STR if what == In::Macro => {
+                self.text(t);
+                return q + 1;
+            }
+            k::OR
+                if self.pattern <= q
+                    && self.bar != q
+                    && what != In::Macro
+                    && !matches!(g.tok(q - 1) & 63, k::IDENT | k::INT | k::STR | k::RP | k::RB | k::RC) =>
+            {
+                self.closure(q);
+                return q + 1;
+            }
             _ => {}
         }
         match what {
@@ -186,12 +323,24 @@ impl Scan<'_> {
             In::Arms if self.pattern <= q && self.arm_begins(q) => self.arm(q),
             _ => {}
         }
-        if t == UNI && n & 63 == k::IDENT && g.item_at(q) { return self.adt(q, Kind::Union); }
-        if t & 63 == k::IDENT { self.name(t >> 6, q); return q + 1; }
-        if t & 63 == k::INT && g.tok(q - 1) == k::DOT { self.numbers.insert(t >> 6); }
+        if t == UNI && n & 63 == k::IDENT && g.item_at(q) {
+            return self.adt(q, Kind::Union);
+        }
+        if t & 63 == k::IDENT {
+            self.name(t >> 6, q);
+            return q + 1;
+        }
+        if t & 63 == k::INT && g.tok(q - 1) == k::DOT {
+            self.numbers.insert(t >> 6);
+        }
         // `x.0.1` has the token `0.1`.
-        if t & 63 == k::FLOAT && g.tok(q - 1) == k::DOT { self.numbers.extend(g.tok_text(t).split('.').filter_map(|i| i.parse::<u32>().ok())); }
-        if t & 63 != k::KW { return q + 1; }
+        if t & 63 == k::FLOAT && g.tok(q - 1) == k::DOT {
+            self.numbers
+                .extend(g.tok_text(t).split('.').filter_map(|i| i.parse::<u32>().ok()));
+        }
+        if t & 63 != k::KW {
+            return q + 1;
+        }
         match t >> 6 {
             s::FN if n & 63 == k::IDENT => self.function(q),
             s::STRUCT if n & 63 == k::IDENT => self.adt(q, Kind::Struct),
@@ -200,27 +349,61 @@ impl Scan<'_> {
             s::IMPL if self.is_impl(q) => self.impl_(q),
             s::MOD if n & 63 == k::IDENT => self.module(q),
             s::TYPE if n & 63 == k::IDENT => self.simple(q, q + 1, Kind::Alias),
-            s::STATIC if n & 63 == k::IDENT || n == kw(s::MUT) => self.simple(q, q + 1 + (n == kw(s::MUT)) as u32, Kind::Static),
+            s::STATIC if n & 63 == k::IDENT || n == kw(s::MUT) => {
+                self.simple(q, q + 1 + (n == kw(s::MUT)) as u32, Kind::Static)
+            }
             // Not a parameter of something generic.
-            s::CONST if !matches!(g.tok(q - 1) & 63, k::LT | k::COMMA) && (n & 63 == k::IDENT || n == kw(s::UNDERSCORE)) && g.tok(q + 2) == k::COLON => self.simple(q, q + 1, Kind::Const),
-            s::MACRO if n & 63 == k::IDENT => { let i = self.item(q, q + 1, Kind::Macro); self.items[i as usize].root = true; q + 2 }
+            s::CONST
+                if !matches!(g.tok(q - 1) & 63, k::LT | k::COMMA)
+                    && (n & 63 == k::IDENT || n == kw(s::UNDERSCORE))
+                    && g.tok(q + 2) == k::COLON =>
+            {
+                self.simple(q, q + 1, Kind::Const)
+            }
+            s::MACRO if n & 63 == k::IDENT => {
+                let i = self.item(q, q + 1, Kind::Macro);
+                self.items[i as usize].root = true;
+                q + 2
+            }
             s::USE if g.item_at(q) => self.import(q),
             s::MATCH if what != In::Macro => {
                 let mut p = q + 1;
-                while !matches!(g.tok(p) & 63, k::LC | k::EOF | k::RC) { p = if matches!(g.tok(p) & 63, k::LP | k::LB) { close(g, p) } else { p } + 1; }
+                while !matches!(g.tok(p) & 63, k::LC | k::EOF | k::RC) {
+                    p = if matches!(g.tok(p) & 63, k::LP | k::LB) {
+                        close(g, p)
+                    } else {
+                        p
+                    } + 1;
+                }
                 self.head(q + 1, p, end);
-                if g.tok(p) & 63 != k::LC { return p; }
+                if g.tok(p) & 63 != k::LC {
+                    return p;
+                }
                 self.push(close(g, p), In::Arms, owner, module);
                 p + 1
             }
             s::SELFTY => {
                 // Which type that is says the impl around it.
-                let of = self.groups.iter().rev().map(|x| &self.items[x.owner as usize]).find(|x| x.kind == Kind::Impl).map(|x| x.name);
-                if let Some(of) = of { self.shape(of, q); }
+                let of = self
+                    .groups
+                    .iter()
+                    .rev()
+                    .map(|x| &self.items[x.owner as usize])
+                    .find(|x| x.kind == Kind::Impl)
+                    .map(|x| x.name);
+                if let Some(of) = of {
+                    self.shape(of, q);
+                }
                 q + 1
             }
-            s::LET => { self.pattern = self.pattern_end(q + 1); q + 1 }
-            s::FOR if n & 63 != k::LT => { self.pattern = self.until(q + 1, |t| t == kw(s::IN) || t & 63 == k::LC); q + 1 }
+            s::LET => {
+                self.pattern = self.pattern_end(q + 1);
+                q + 1
+            }
+            s::FOR if n & 63 != k::LT => {
+                self.pattern = self.until(q + 1, |t| t == kw(s::IN) || t & 63 == k::LC);
+                q + 1
+            }
             _ => q + 1,
         }
     }
@@ -229,7 +412,9 @@ impl Scan<'_> {
         let depth = self.groups.len();
         let mut q = a;
         while q < b {
-            while self.groups.len() > depth && self.group().end <= q { self.groups.pop(); }
+            while self.groups.len() > depth && self.group().end <= q {
+                self.groups.pop();
+            }
             q = self.token(q, end).max(q + 1);
         }
         self.groups.truncate(depth);
@@ -238,69 +423,114 @@ impl Scan<'_> {
     fn until(&self, mut q: u32, ends: impl Fn(u32) -> bool) -> u32 {
         loop {
             let t = self.g.tok(q);
-            if ends(t) || matches!(t & 63, k::SEMI | k::EOF | k::RP | k::RB | k::RC) { return q; }
-            if matches!(t & 63, k::LP | k::LB | k::LC) { q = close(self.g, q); }
+            if ends(t) || matches!(t & 63, k::SEMI | k::EOF | k::RP | k::RB | k::RC) {
+                return q;
+            }
+            if matches!(t & 63, k::LP | k::LB | k::LC) {
+                q = close(self.g, q);
+            }
             q += 1;
         }
     }
-    fn pattern_end(&self, q: u32) -> u32 { self.until(q, |t| t & 63 == k::EQ || t == k::COLON) }
+    fn pattern_end(&self, q: u32) -> u32 {
+        self.until(q, |t| t & 63 == k::EQ || t == k::COLON)
+    }
     /// Is a pattern due at `q`, in the body of a `match`?
     fn arm_begins(&self, q: u32) -> bool {
         let g = self.g;
-        matches!(g.tok(q - 1) & 63, k::LC | k::COMMA | k::RB | k::RC) && g.tok(self.until(q, |t| t == k::FATARROW || t == k::COMMA)) == k::FATARROW
+        matches!(g.tok(q - 1) & 63, k::LC | k::COMMA | k::RB | k::RC)
+            && g.tok(self.until(q, |t| t == k::FATARROW || t == k::COMMA)) == k::FATARROW
     }
-    fn arm(&mut self, q: u32) { self.pattern = self.until(q, |t| t == k::FATARROW || t == kw(s::IF)); }
+    fn arm(&mut self, q: u32) {
+        self.pattern = self.until(q, |t| t == k::FATARROW || t == kw(s::IF));
+    }
     /// The parameters of a closure are patterns.
-    fn closure(&mut self, q: u32) { self.bar = self.until(q + 1, |t| t == k::OR); self.pattern = self.until(q + 1, |t| t == k::OR || t == k::COLON); }
+    fn closure(&mut self, q: u32) {
+        self.bar = self.until(q + 1, |t| t == k::OR);
+        self.pattern = self.until(q + 1, |t| t == k::OR || t == k::COLON);
+    }
 
     /// Is the occurrence at `q` in a pattern?
-    fn in_pattern(&self, q: u32) -> bool { q < self.pattern }
+    fn in_pattern(&self, q: u32) -> bool {
+        q < self.pattern
+    }
     /// The name `n` occurs at `q`.
     fn name(&mut self, n: u32, q: u32) {
         let g = self.g;
         let owner = self.group().owner as usize;
         self.items[owner].uses.push(n);
-        if g.tok(q) & 63 == k::MACID && matches!(g.name(n), "write" | "writeln") { if let Some(f) = g.syms.find("write_fmt") { self.items[owner].uses.push(f); } }
+        if g.tok(q) & 63 == k::MACID && matches!(g.name(n), "write" | "writeln") {
+            if let Some(f) = g.syms.find("write_fmt") {
+                self.items[owner].uses.push(f);
+            }
+        }
         self.named.insert(n);
-        if self.with_paths { self.note_path(q); }
+        if self.with_paths {
+            self.note_path(q);
+        }
         let (prev, next) = (g.tok(q - 1), g.tok(q + 1));
         let (macro_, pattern) = (self.group().what == In::Macro, self.in_pattern(q));
-        if macro_ || !pattern { self.made.insert(n); }
+        if macro_ || !pattern {
+            self.made.insert(n);
+        }
         if prev == k::DOT {
             // Also in `x.f = 1`, as in rustc.
             self.reads(n, q);
         } else if macro_ && prev & 63 != k::PATH {
             self.reads(n, q);
-        } else if pattern && matches!(prev & 63, k::LC | k::COMMA | k::KW | k::RB) && !(next == k::COLON && g.tok(q + 2) == kw(s::UNDERSCORE) && matches!(g.tok(q + 3) & 63, k::COMMA | k::RC)) {
+        } else if pattern
+            && matches!(prev & 63, k::LC | k::COMMA | k::KW | k::RB)
+            && !(next == k::COLON && g.tok(q + 2) == kw(s::UNDERSCORE) && matches!(g.tok(q + 3) & 63, k::COMMA | k::RC))
+        {
             self.read.insert(n);
         }
         self.shape(n, q);
     }
     /// The field `n` is read at `q`: that of a struct, or if a body does not say which, of any.
     fn reads(&mut self, n: u32, q: u32) {
-        match self.typed.get(&q) { Some(l) => self.read_of.extend(l.iter().map(|adt| (n, *adt))), None => { self.read.insert(n); } }
+        match self.typed.get(&q) {
+            Some(l) => self.read_of.extend(l.iter().map(|adt| (n, *adt))),
+            None => {
+                self.read.insert(n);
+            }
+        }
     }
     /// Is the field `x` of the struct or union `up` read somewhere?
     fn is_read(&self, x: &Item, up: &Item) -> bool {
         let g = self.g;
         // `Adt::tok` is behind the name and the parameters.
-        let of = |adt: u32| up.kind != Kind::Variant && adt > up.tok && (up.tok + 1..adt).all(|q| !matches!(g.tok(q) & 63, k::SEMI | k::RC));
+        let of = |adt: u32| {
+            up.kind != Kind::Variant
+                && adt > up.tok
+                && (up.tok + 1..adt).all(|q| !matches!(g.tok(q) & 63, k::SEMI | k::RC))
+        };
         self.read.contains(&x.name) || self.read_of.iter().any(|r| r.0 == x.name && of(r.1))
     }
     /// What the group behind the type or variant `n` at `q` says of its fields.
     fn shape(&mut self, n: u32, q: u32) {
         let (next, macro_, pattern) = (self.g.tok(q + 1) & 63, self.group().what == In::Macro, self.in_pattern(q));
-        if next == k::LP && (pattern || macro_) { self.look(n, q + 1); }
-        if next == k::LC && !pattern { self.taken_over(q + 1); }
+        if next == k::LP && (pattern || macro_) {
+            self.look(n, q + 1);
+        }
+        if next == k::LC && !pattern {
+            self.taken_over(q + 1);
+        }
     }
     /// The pattern `n(..)`: which places does it look at?
     fn look(&mut self, n: u32, at: u32) {
         let g = self.g;
         let (mut q, e, mut i) = (at + 1, close(g, at), 0);
         while q < e {
-            if g.tok(q) == k::DOT2 { for i in i..32 { self.places.insert((n, i)); } return; }
+            if g.tok(q) == k::DOT2 {
+                for i in i..32 {
+                    self.places.insert((n, i));
+                }
+                return;
+            }
             let z = self.until(q, |t| t == k::COMMA);
-            if !(z == q + 1 && g.tok(q) == kw(s::UNDERSCORE)) { self.places.insert((n, i)); }
+            if !(z == q + 1 && g.tok(q) == kw(s::UNDERSCORE)) {
+                self.places.insert((n, i));
+            }
             (q, i) = (z + 1, i + 1);
         }
     }
@@ -308,7 +538,10 @@ impl Scan<'_> {
     fn taken_over(&mut self, at: u32) {
         let (mut q, e) = (at + 1, close(self.g, at));
         while q < e {
-            if self.g.tok(q) == k::DOT2 && self.g.tok(q + 1) & 63 != k::RC { self.whole = true; return; }
+            if self.g.tok(q) == k::DOT2 && self.g.tok(q + 1) & 63 != k::RC {
+                self.whole = true;
+                return;
+            }
             q = self.until(q, |t| t == k::COMMA) + 1;
         }
     }
@@ -317,8 +550,17 @@ impl Scan<'_> {
         let g = self.g;
         let b = crate::lex::str_bytes(g.lit(t >> 6), 0);
         for (i, _) in b.iter().enumerate().filter(|x| *x.1 == b'{') {
-            let n = b[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
-            let Some(sym) = std::str::from_utf8(&b[i + 1..i + 1 + n]).ok().filter(|x| !x.is_empty()).and_then(|x| g.syms.find(x)) else { continue };
+            let n = b[i + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
+                .count();
+            let Some(sym) = std::str::from_utf8(&b[i + 1..i + 1 + n])
+                .ok()
+                .filter(|x| !x.is_empty())
+                .and_then(|x| g.syms.find(x))
+            else {
+                continue;
+            };
             let owner = self.group().owner as usize;
             self.items[owner].uses.push(sym);
         }
@@ -327,7 +569,10 @@ impl Scan<'_> {
     /// An item whose keyword is at `q` and whose name is at `at`.
     fn item(&mut self, q: u32, at: u32, kind: Kind) -> u32 {
         let g = self.g;
-        let (owner, module) = { let x = self.group(); (x.owner, x.module) };
+        let (owner, module) = {
+            let x = self.group();
+            (x.owner, x.module)
+        };
         let i = self.add(kind, g.tok(at) >> 6, at, owner, module);
         let public = self.visible(q);
         let x = &mut self.items[i as usize];
@@ -337,7 +582,12 @@ impl Scan<'_> {
     /// Is `pub` before the item whose keyword is at `q`?
     fn visible(&self, mut q: u32) -> bool {
         let g = self.g;
-        while matches!(g.tok(q - 1) & 63, k::STR) || g.tok(q - 1) & 63 == k::KW && matches!(g.tok(q - 1) >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN) || g.tok(q - 1) == crate::lex::GENI { q -= 1; }
+        while matches!(g.tok(q - 1) & 63, k::STR)
+            || g.tok(q - 1) & 63 == k::KW && matches!(g.tok(q - 1) >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN)
+            || g.tok(q - 1) == crate::lex::GENI
+        {
+            q -= 1;
+        }
         g.tok(q - 1) == kw(s::PUB)
     }
     /// The end of the item at `q`, whose body is read as `what`.
@@ -348,9 +598,16 @@ impl Scan<'_> {
         // Up to its body, the head is a part of the item.
         if what != In::Else {
             let mut p = q;
-            while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::EOF) && !(matches!(what, In::Places(_)) && g.tok(p) & 63 == k::LP) { p += 1; }
+            while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::EOF)
+                && !(matches!(what, In::Places(_)) && g.tok(p) & 63 == k::LP)
+            {
+                p += 1;
+            }
             self.head(q, p, u32::MAX);
-            if matches!(g.tok(p) & 63, k::LC | k::LP) { self.push(close(g, p), what, i, module); return p + 1; }
+            if matches!(g.tok(p) & 63, k::LC | k::LP) {
+                self.push(close(g, p), what, i, module);
+                return p + 1;
+            }
             return p;
         }
         q
@@ -384,8 +641,20 @@ impl Scan<'_> {
         let i = self.item(q, q + 1, kind);
         let mut p = if g.tok(q + 2) == k::LT { angles(g, q + 2) } else { q + 2 };
         let bounds = g.tok(p) == kw(s::WHERE);
-        while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::EOF) && (bounds || g.tok(p) & 63 != k::LP) { p = if matches!(g.tok(p) & 63, k::LP | k::LB) { close(g, p) } else { p } + 1; }
-        let what = if kind == Kind::Enum { In::Variants(i) } else if g.tok(p) & 63 == k::LP && g.tok(q + 2) != kw(s::WHERE) { In::Places(i) } else { In::Fields(i) };
+        while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::EOF) && (bounds || g.tok(p) & 63 != k::LP) {
+            p = if matches!(g.tok(p) & 63, k::LP | k::LB) {
+                close(g, p)
+            } else {
+                p
+            } + 1;
+        }
+        let what = if kind == Kind::Enum {
+            In::Variants(i)
+        } else if g.tok(p) & 63 == k::LP && g.tok(q + 2) != kw(s::WHERE) {
+            In::Places(i)
+        } else {
+            In::Fields(i)
+        };
         self.enter(q + 2, i, what)
     }
     fn trait_(&mut self, q: u32) -> u32 {
@@ -394,36 +663,59 @@ impl Scan<'_> {
     }
     fn is_impl(&self, q: u32) -> bool {
         let mut a = q;
-        while self.g.tok(a - 1) == kw(s::UNSAFE) || self.g.tok(a - 1) == kw(s::CONST) { a -= 1; }
-        self.g.item_at(q) && matches!(self.g.tok(a - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF | k::GAP | k::NTC)
+        while self.g.tok(a - 1) == kw(s::UNSAFE) || self.g.tok(a - 1) == kw(s::CONST) {
+            a -= 1;
+        }
+        self.g.item_at(q)
+            && matches!(self.g.tok(a - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF | k::GAP | k::NTC)
     }
     fn impl_(&mut self, q: u32) -> u32 {
         let g = self.g;
         let start = if g.tok(q + 1) == k::LT { angles(g, q + 1) } else { q + 1 };
         let mut brace = self.until(start, |t| t & 63 == k::LC);
         // `Tr<{ N }>`
-        while g.tok(brace) & 63 == k::LC && matches!(g.tok(brace - 1) & 63, k::LT | k::COMMA) && matches!(g.tok(close(g, brace) + 1) & 63, k::COMMA | k::GT | k::SHR) { brace = self.until(close(g, brace) + 1, |t| t & 63 == k::LC); }
+        while g.tok(brace) & 63 == k::LC
+            && matches!(g.tok(brace - 1) & 63, k::LT | k::COMMA)
+            && matches!(g.tok(close(g, brace) + 1) & 63, k::COMMA | k::GT | k::SHR)
+        {
+            brace = self.until(close(g, brace) + 1, |t| t & 63 == k::LC);
+        }
         // `impl Tr for S`, but `for<'a>` is a part of a type.
         let mut of = 0;
         let mut p = start;
         while p < brace {
-            if g.tok(p) == kw(s::FOR) && g.tok(p + 1) != k::LT { of = p; }
-            if g.tok(p) == kw(s::WHERE) { break; }
-            if matches!(g.tok(p) & 63, k::LP | k::LB) { p = close(g, p); }
+            if g.tok(p) == kw(s::FOR) && g.tok(p + 1) != k::LT {
+                of = p;
+            }
+            if g.tok(p) == kw(s::WHERE) {
+                break;
+            }
+            if matches!(g.tok(p) & 63, k::LP | k::LB) {
+                p = close(g, p);
+            }
             p += 1;
         }
         let ty = self.last_name(if of != 0 { of + 1 } else { start });
         let i = self.add(Kind::Impl, ty, q, self.group().owner, self.group().module);
-        if of != 0 { let tr = self.last_name(start + (g.tok(start) == k::BANG) as u32); self.items[i as usize].parts.push(tr); }
-        if g.tok(brace) & 63 != k::LC { return brace; }
+        if of != 0 {
+            let tr = self.last_name(start + (g.tok(start) == k::BANG) as u32);
+            self.items[i as usize].parts.push(tr);
+        }
+        if g.tok(brace) & 63 != k::LC {
+            return brace;
+        }
         let module = self.group().module;
         // What stands in the head is used with it, but the type and the trait themselves are not.
         for p in q + 1..brace {
             let n = g.tok(p) >> 6;
-            if g.tok(p) & 63 != k::IDENT { continue; }
+            if g.tok(p) & 63 != k::IDENT {
+                continue;
+            }
             self.made.insert(n);
             self.note_path(p);
-            if n != ty && !self.items[i as usize].parts.contains(&n) { self.items[i as usize].uses.push(n); }
+            if n != ty && !self.items[i as usize].parts.contains(&n) {
+                self.items[i as usize].uses.push(n);
+            }
         }
         self.push(close(g, brace), if of != 0 { In::Members(i) } else { In::Methods(i) }, i, module);
         brace + 1
@@ -431,15 +723,26 @@ impl Scan<'_> {
     /// The last name of the path at `q`, or `NONE` if there is something else.
     fn last_name(&self, mut q: u32) -> u32 {
         let g = self.g;
-        while matches!(g.tok(q) & 63, k::AND | k::LIFE | k::PATH) || matches!(g.tok(q), x if x == kw(s::MUT) || x == kw(s::DYN) || x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER)) { q += 1; }
-        if g.tok(q) & 63 != k::IDENT { return NONE; }
-        while g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT { q += 2; }
+        while matches!(g.tok(q) & 63, k::AND | k::LIFE | k::PATH)
+            || matches!(g.tok(q), x if x == kw(s::MUT) || x == kw(s::DYN) || x == kw(s::CRATE) || x == kw(s::SELF)
+                || x == kw(s::SUPER))
+        {
+            q += 1;
+        }
+        if g.tok(q) & 63 != k::IDENT {
+            return NONE;
+        }
+        while g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT {
+            q += 2;
+        }
         g.tok(q) >> 6
     }
     fn module(&mut self, q: u32) -> u32 {
         let i = self.item(q, q + 1, Kind::Mod);
         // Its tokens are in no item.
-        if self.g.tok(q + 2) & 63 != k::LC { return q + 2; }
+        if self.g.tok(q + 2) & 63 != k::LC {
+            return q + 2;
+        }
         self.push(close(self.g, q + 2), In::Mod, 0, i);
         q + 3
     }
@@ -465,17 +768,42 @@ impl Scan<'_> {
             let (t, n) = (g.tok(p), g.tok(p + 1));
             // The `main` of a program may come from elsewhere.
             if root && self.main.is_some_and(|m| t == tok(k::IDENT, m) || t == k::STAR) {
-                let old = if g.tok(p - 1) == kw(s::AS) { g.tok(p - 2) >> 6 } else { self.main.unwrap() };
+                let old = if g.tok(p - 1) == kw(s::AS) {
+                    g.tok(p - 2) >> 6
+                } else {
+                    self.main.unwrap()
+                };
                 self.items[0].uses.push(old);
             }
-            if t == k::STAR && public { self.everything(p); }
+            if t == k::STAR && public {
+                self.everything(p);
+            }
             // The variants of an enum.
-            if t == k::STAR { if let Some(n) = self.path_before(p) { let owner = self.group().owner as usize; self.items[owner].uses.push(n); } }
-            if t & 63 != k::IDENT { continue; }
-            if n == kw(s::AS) && g.tok(p + 2) & 63 == k::IDENT { renamed.push((g.tok(p + 2) >> 6, t >> 6)); }
+            if t == k::STAR {
+                if let Some(n) = self.path_before(p) {
+                    let owner = self.group().owner as usize;
+                    self.items[owner].uses.push(n);
+                }
+            }
+            if t & 63 != k::IDENT {
+                continue;
+            }
+            if n == kw(s::AS) && g.tok(p + 2) & 63 == k::IDENT {
+                renamed.push((g.tok(p + 2) >> 6, t >> 6));
+            }
             // `use Enum::Variant` alone does not use the enum, but then each use of the variant does.
-            if n != kw(s::AS) && g.tok(p - 1) == k::PATH && g.tok(p - 2) & 63 == k::IDENT && g.name(g.tok(p - 2) >> 6).starts_with(char::is_uppercase) { renamed.push((t >> 6, g.tok(p - 2) >> 6)); }
-            if public { self.items[0].uses.push(t >> 6); self.made.insert(t >> 6); self.given.insert(t >> 6); }
+            if n != kw(s::AS)
+                && g.tok(p - 1) == k::PATH
+                && g.tok(p - 2) & 63 == k::IDENT
+                && g.name(g.tok(p - 2) >> 6).starts_with(char::is_uppercase)
+            {
+                renamed.push((t >> 6, g.tok(p - 2) >> 6));
+            }
+            if public {
+                self.items[0].uses.push(t >> 6);
+                self.made.insert(t >> 6);
+                self.given.insert(t >> 6);
+            }
         }
         for (new, old) in renamed {
             let i = self.item(q, q, Kind::Use);
@@ -485,48 +813,81 @@ impl Scan<'_> {
         }
         e
     }
-    fn path_before(&self, p: u32) -> Option<u32> { (self.g.tok(p - 1) == k::PATH && self.g.tok(p - 2) & 63 == k::IDENT).then(|| self.g.tok(p - 2) >> 6) }
+    fn path_before(&self, p: u32) -> Option<u32> {
+        (self.g.tok(p - 1) == k::PATH && self.g.tok(p - 2) & 63 == k::IDENT).then(|| self.g.tok(p - 2) >> 6)
+    }
     /// `pub use m::*`: all that is public in `m`, or in any module of that name.
-    fn everything(&mut self, p: u32) { if let Some(n) = self.path_before(p) { self.items[0].uses.push(n); self.items[0].parts.push(n); } }
+    fn everything(&mut self, p: u32) {
+        if let Some(n) = self.path_before(p) {
+            self.items[0].uses.push(n);
+            self.items[0].parts.push(n);
+        }
+    }
 
     fn field(&mut self, q: u32, of: u32) -> u32 {
         let g = self.g;
         self.part(q, of, Kind::Field, g.tok(q) >> 6);
         // A `PhantomData` holds nothing to read.
-        if (q + 2..self.until(q + 2, |t| t == k::COMMA || t == k::LT)).any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == "PhantomData") { self.read.insert(g.tok(q) >> 6); }
+        if (q + 2..self.until(q + 2, |t| t == k::COMMA || t == k::LT))
+            .any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == "PhantomData")
+        {
+            self.read.insert(g.tok(q) >> 6);
+        }
         q + 2
     }
     /// Is the name at `q` that of a type parameter in the list between `a` and `b`?
     fn is_parameter(&self, q: u32, a: u32, b: u32) -> bool {
         let g = self.g;
-        g.tok(q) & 63 == k::IDENT && g.tok(q - 1) != k::PATH && (a..b).any(|i| g.tok(i) == g.tok(q) && matches!(g.tok(i - 1), k::LT | k::COMMA))
+        g.tok(q) & 63 == k::IDENT
+            && g.tok(q - 1) != k::PATH
+            && (a..b).any(|i| g.tok(i) == g.tok(q) && matches!(g.tok(i - 1), k::LT | k::COMMA))
     }
     fn part(&mut self, q: u32, of: u32, kind: Kind, name: u32) -> u32 {
         let module = self.group().module;
         let i = self.add(kind, name, q, of, module);
         // All of an enum can be seen where it can.
-        self.items[i as usize].public = kind == Kind::Variant || self.items[of as usize].kind == Kind::Variant || self.visible(q);
+        self.items[i as usize].public =
+            kind == Kind::Variant || self.items[of as usize].kind == Kind::Variant || self.visible(q);
         i
     }
     /// The next field of a tuple struct or variant.
     fn place(&mut self, q: u32, of: u32, _end: u32) -> u32 {
         let g = self.g;
         // The end of a tuple with a comma before it, `S((u8,),)`, is no place.
-        if matches!(g.tok(q) & 63, k::RP | k::RB) { return q + 1; }
+        if matches!(g.tok(q) & 63, k::RP | k::RB) {
+            return q + 1;
+        }
         let first = self.group().end;
         let from = open(g, first);
-        if q != from + 1 && g.tok(q - 1) != k::COMMA && g.tok(q - 1) & 63 != k::RB { if g.tok(q) & 63 == k::IDENT { self.name(g.tok(q) >> 6, q); } return q + 1; }
-        let n = self.items[of as usize..].iter().filter(|x| x.kind == Kind::Place && x.up == of).count() as u32;
+        if q != from + 1 && g.tok(q - 1) != k::COMMA && g.tok(q - 1) & 63 != k::RB {
+            if g.tok(q) & 63 == k::IDENT {
+                self.name(g.tok(q) >> 6, q);
+            }
+            return q + 1;
+        }
+        let n = self.items[of as usize..]
+            .iter()
+            .filter(|x| x.kind == Kind::Place && x.up == of)
+            .count() as u32;
         let mut p = q;
-        while g.tok(p) == kw(s::PUB) || g.tok(p) & 63 == k::LP && g.tok(p - 1) == kw(s::PUB) && matches!(g.tok(p + 1), x if x == kw(s::CRATE) || x == kw(s::SUPER) || x == kw(s::IN) || x == kw(s::SELF)) { p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1; }
+        while g.tok(p) == kw(s::PUB)
+            || g.tok(p) & 63 == k::LP
+                && g.tok(p - 1) == kw(s::PUB)
+                && matches!(g.tok(p + 1), x if x == kw(s::CRATE) || x == kw(s::SUPER) || x == kw(s::IN)
+                    || x == kw(s::SELF))
+        {
+            p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1;
+        }
         // `()`, `PhantomData` and `PhantomPinned` hold nothing.
         let of_tok = self.items[of as usize].tok;
         let end = self.until(p, |t| t == k::COMMA);
         let nothing = g.tok(p) & 63 == k::LP && g.tok(p + 1) & 63 == k::RP
-            || (p..self.until(p, |t| t == k::COMMA || t == k::LT) + 1).any(|i| matches!(g.name_at(i), Some("PhantomData" | "PhantomPinned")))
+            || (p..self.until(p, |t| t == k::COMMA || t == k::LT) + 1).any(|i| matches!(g.name_at(i),
+                Some("PhantomData" | "PhantomPinned")))
             // A parameter of the struct may stand for such a type.
             // What it is made of may have no size, too.
-            || !matches!(g.tok(p) & 63, k::AND | k::STAR) && !matches!(g.name_at(p), Some("Vec" | "Box")) && (p..end).any(|q| self.is_parameter(q, of_tok, from))
+            || !matches!(g.tok(p) & 63, k::AND | k::STAR) && !matches!(g.name_at(p), Some("Vec" | "Box"))
+                && (p..end).any(|q| self.is_parameter(q, of_tok, from))
             // Of a pointer to one without a size the layout is open, and rustc says nothing.
             || (of_tok..from).any(|i| {
                 let relaxed = g.tok(i) == k::COLON && g.tok(i + 1) == crate::lex::odd::QUEST;
@@ -534,28 +895,50 @@ impl Scan<'_> {
             });
         let i = self.part(p, of, Kind::Place, n);
         self.items[i as usize].public |= p > q && g.tok(p - 1) == kw(s::PUB);
-        if nothing { self.places.insert((self.items[of as usize].name, n)); }
+        if nothing {
+            self.places.insert((self.items[of as usize].name, n));
+        }
         // The type itself is read with the next tokens.
         let e = self.until_type(p);
         self.head_of_type(p, e);
-        for q in p..e { self.note_path(q); }
+        for q in p..e {
+            self.note_path(q);
+        }
         e
     }
     /// The `,` behind the type at `p`, or what closes the group.
     fn until_type(&self, mut p: u32) -> u32 {
         loop {
             let t = self.g.tok(p);
-            match t & 63 { k::LT => { p = angles(self.g, p); continue; } k::COMMA => return p + 1, k::RP | k::EOF => return p, k::LP | k::LB | k::LC => p = close(self.g, p), _ => {} }
+            match t & 63 {
+                k::LT => {
+                    p = angles(self.g, p);
+                    continue;
+                }
+                k::COMMA => return p + 1,
+                k::RP | k::EOF => return p,
+                k::LP | k::LB | k::LC => p = close(self.g, p),
+                _ => {}
+            }
             p += 1;
         }
     }
-    fn head_of_type(&mut self, a: u32, b: u32) { for q in a..b { if self.g.tok(q) & 63 == k::IDENT { let owner = self.group().owner as usize; self.items[owner].uses.push(self.g.tok(q) >> 6); } } }
+    fn head_of_type(&mut self, a: u32, b: u32) {
+        for q in a..b {
+            if self.g.tok(q) & 63 == k::IDENT {
+                let owner = self.group().owner as usize;
+                self.items[owner].uses.push(self.g.tok(q) >> 6);
+            }
+        }
+    }
     fn variant(&mut self, q: u32, of: u32) -> u32 {
         let g = self.g;
         let i = self.part(q, of, Kind::Variant, g.tok(q) >> 6);
         let module = self.group().module;
         let default = collect::item_attr(g, q, "default").is_some();
-        if default { self.items[i as usize].root = true; }
+        if default {
+            self.items[i as usize].root = true;
+        }
         let n = g.tok(q + 1) & 63;
         if n == k::LC || n == k::LP {
             // Its types are used with the enum.
@@ -573,22 +956,49 @@ impl Scan<'_> {
 
     /// Modules in other files are found by the place of their name.
     fn settle_modules(&mut self) {
-        let by: HashMap<u32, u32> = self.items.iter().enumerate().filter(|x| x.1.kind == Kind::Mod).map(|(i, x)| (x.tok, i as u32)).collect();
-        let settle = |m: &mut u32| if *m != NONE && *m > NONE / 2 { *m = by.get(&(NONE - *m)).copied().unwrap_or(0); };
-        for x in &mut self.items { settle(&mut x.module); }
-        for x in &mut self.paths { settle(&mut x.1); }
+        let by: HashMap<u32, u32> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|x| x.1.kind == Kind::Mod)
+            .map(|(i, x)| (x.tok, i as u32))
+            .collect();
+        let settle = |m: &mut u32| {
+            if *m != NONE && *m > NONE / 2 {
+                *m = by.get(&(NONE - *m)).copied().unwrap_or(0);
+            }
+        };
+        for x in &mut self.items {
+            settle(&mut x.module);
+        }
+        for x in &mut self.paths {
+            settle(&mut x.1);
+        }
     }
     /// Can other crates name item `i`, if it is `pub`?
     fn seen_outside(&self, i: usize) -> bool {
         let x = &self.items[i];
-        if matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant) || x.up != 0 && self.items[x.up as usize].kind == Kind::Impl {
-            if self.items[x.up as usize].kind != Kind::Impl { return self.items[x.up as usize].public && self.seen_outside(x.up as usize); }
+        if matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant)
+            || x.up != 0 && self.items[x.up as usize].kind == Kind::Impl
+        {
+            if self.items[x.up as usize].kind != Kind::Impl {
+                return self.items[x.up as usize].public && self.seen_outside(x.up as usize);
+            }
             // Several may have the name, in other modules or in the arguments of macros.
             let name = self.items[x.up as usize].name;
-            let mut types = self.items.iter().enumerate().filter(|y| y.1.name == name && matches!(y.1.kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait)).peekable();
+            let mut types = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|y| {
+                    y.1.name == name && matches!(y.1.kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait)
+                })
+                .peekable();
             return types.peek().is_none() || types.any(|y| y.1.public && self.seen_outside(y.0));
         }
-        if x.up != 0 { return false; }
+        if x.up != 0 {
+            return false;
+        }
         self.outside(x.module) || self.open.contains(&x.name)
     }
     /// Finds what other crates can get from a `pub use` or a public item that names it.
@@ -597,9 +1007,17 @@ impl Scan<'_> {
         loop {
             let before = self.open.len();
             for x in &self.items {
-                if x.public && x.up == 0 && x.kind != Kind::Mod && (self.open.contains(&x.name) || self.outside(x.module)) { self.open.extend(&x.uses); }
+                if x.public
+                    && x.up == 0
+                    && x.kind != Kind::Mod
+                    && (self.open.contains(&x.name) || self.outside(x.module))
+                {
+                    self.open.extend(&x.uses);
+                }
             }
-            if self.open.len() == before { return; }
+            if self.open.len() == before {
+                return;
+            }
         }
     }
     /// Can other crates name what is in module `m`?
@@ -607,8 +1025,12 @@ impl Scan<'_> {
         while m != 0 && m != NONE {
             let y = &self.items[m as usize];
             // Everything in it is given on.
-            if self.items[0].parts.contains(&y.name) || self.given.contains(&y.name) { return true; }
-            if !y.public { return false; }
+            if self.items[0].parts.contains(&y.name) || self.given.contains(&y.name) {
+                return true;
+            }
+            if !y.public {
+                return false;
+            }
             m = y.module;
         }
         true
@@ -617,12 +1039,32 @@ impl Scan<'_> {
         let g = self.g;
         for i in 1..self.items.len() {
             let x = &self.items[i];
-            let n = if matches!(x.name, NONE) { "" } else if x.kind == Kind::Place { "" } else { g.name(x.name) };
+            let n = if matches!(x.name, NONE) {
+                ""
+            } else if x.kind == Kind::Place {
+                ""
+            } else {
+                g.name(x.name)
+            };
             let main = x.kind == Kind::Fn && x.module == 0 && n == "main" && x.up == 0;
             // What is in a fn that is `_` is quiet with it.
-            let inside = x.up != 0 && self.items[x.up as usize].kind == Kind::Fn && g.name(self.items[x.up as usize].name).starts_with('_');
-            let quiet = inside || n.starts_with('_') && !n.is_empty() || matches!(x.kind, Kind::Const) && x.name == s::UNDERSCORE;
-            let whole = matches!(x.kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Variant | Kind::Fn | Kind::Static | Kind::Const | Kind::Trait) && self.marked(i);
+            let inside = x.up != 0
+                && self.items[x.up as usize].kind == Kind::Fn
+                && g.name(self.items[x.up as usize].name).starts_with('_');
+            let quiet = inside
+                || n.starts_with('_') && !n.is_empty()
+                || matches!(x.kind, Kind::Const) && x.name == s::UNDERSCORE;
+            let whole = matches!(
+                x.kind,
+                Kind::Struct
+                    | Kind::Union
+                    | Kind::Enum
+                    | Kind::Variant
+                    | Kind::Fn
+                    | Kind::Static
+                    | Kind::Const
+                    | Kind::Trait
+            ) && self.marked(i);
             let used = x.root || main || quiet || whole;
             let only_allowed = !used && !matches!(x.kind, Kind::Impl | Kind::Use | Kind::Mod) && allowed(x.tok);
             let x = &mut self.items[i];
@@ -635,76 +1077,191 @@ impl Scan<'_> {
         let g = self.g;
         let x = &self.items[i];
         let mut q = x.tok;
-        if x.kind != Kind::Variant { q -= 1; if g.tok(q) == kw(s::MUT) { q -= 1; } }
-        ["no_mangle", "export_name", "used", "test", "bench", "panic_handler", "global_allocator", "lang", "proc_macro", "proc_macro_derive", "proc_macro_attribute", "rustc_main", "unsafe", "start", "link_section"].iter().any(|n| collect::item_attr_path(g, q, n).is_some())
+        if x.kind != Kind::Variant {
+            q -= 1;
+            if g.tok(q) == kw(s::MUT) {
+                q -= 1;
+            }
+        }
+        [
+            "no_mangle",
+            "export_name",
+            "used",
+            "test",
+            "bench",
+            "panic_handler",
+            "global_allocator",
+            "lang",
+            "proc_macro",
+            "proc_macro_derive",
+            "proc_macro_attribute",
+            "rustc_main",
+            "unsafe",
+            "start",
+            "link_section",
+        ]
+        .iter()
+        .any(|n| collect::item_attr_path(g, q, n).is_some())
     }
     /// Are all fields of item `i` read by what `derive` makes, or by others that know how it lies in memory?
     fn all_read(&self, i: u32) -> bool {
         let g = self.g;
         let x = &self.items[i as usize];
-        if x.kind == Kind::Variant { return self.all_read(x.up); }
-        let names = |n: &str| collect::item_attr_path(g, x.tok - 1, n).map_or(vec![], |(a, e)| (a + 1..e).filter(|q| matches!(g.tok(*q) & 63, k::IDENT | k::MACID) && g.tok(*q + 1) != k::PATH).map(|q| g.name(g.tok(q) >> 6)).collect());
-        names("derive").iter().any(|n| !matches!(*n, "Clone" | "Copy" | "Debug" | "Default" | "Eq")) || names("repr").iter().any(|n| matches!(*n, "C" | "simd" | "transparent"))
+        if x.kind == Kind::Variant {
+            return self.all_read(x.up);
+        }
+        let names = |n: &str| {
+            collect::item_attr_path(g, x.tok - 1, n).map_or(vec![], |(a, e)| {
+                (a + 1..e)
+                    .filter(|q| matches!(g.tok(*q) & 63, k::IDENT | k::MACID) && g.tok(*q + 1) != k::PATH)
+                    .map(|q| g.name(g.tok(q) >> 6))
+                    .collect()
+            })
+        };
+        names("derive")
+            .iter()
+            .any(|n| !matches!(*n, "Clone" | "Copy" | "Debug" | "Default" | "Eq"))
+            || names("repr").iter().any(|n| matches!(*n, "C" | "simd" | "transparent"))
     }
 
     /// Marks all that is used from the roots, and from those that `seed` names.
     fn reach(&mut self, seed: impl Fn(usize) -> bool) {
         let mut by: HashMap<u32, Vec<u32>> = HashMap::new();
         for (i, x) in self.items.iter().enumerate() {
-            if matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant | Kind::Mod) && i != 0 { continue; }
-            if x.kind != Kind::Impl { by.entry(x.name).or_default().push(i as u32); }
-            if x.kind == Kind::Trait { for n in &x.parts { by.entry(*n).or_default().push(i as u32); } }
+            if matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant | Kind::Mod) && i != 0 {
+                continue;
+            }
+            if x.kind != Kind::Impl {
+                by.entry(x.name).or_default().push(i as u32);
+            }
+            if x.kind == Kind::Trait {
+                for n in &x.parts {
+                    by.entry(*n).or_default().push(i as u32);
+                }
+            }
         }
-        let one = |s: &Self, i: u32| { let x = &s.items[i as usize]; x.live || x.kind == Kind::Alias && x.uses.iter().any(|n| by.get(n).is_some_and(|l| l.iter().any(|j| s.items[*j as usize].live))) };
-        let known = |s: &Self, n: u32, tr: bool| by.get(&n).is_none_or(|l| { let mut l = l.iter().filter(|i| (s.items[**i as usize].kind == Kind::Trait) == tr && !matches!(s.items[**i as usize].kind, Kind::Fn | Kind::Const | Kind::Static)).peekable(); l.peek().is_none() || l.any(|i| one(s, *i) && !s.items[*i as usize].idle) });
-        let mut todo: Vec<u32> = (0..self.items.len() as u32).filter(|i| self.items[*i as usize].root || seed(*i as usize)).collect();
+        let one = |s: &Self, i: u32| {
+            let x = &s.items[i as usize];
+            x.live
+                || x.kind == Kind::Alias
+                    && x.uses
+                        .iter()
+                        .any(|n| by.get(n).is_some_and(|l| l.iter().any(|j| s.items[*j as usize].live)))
+        };
+        let known = |s: &Self, n: u32, tr: bool| {
+            by.get(&n).is_none_or(|l| {
+                let mut l = l
+                    .iter()
+                    .filter(|i| {
+                        (s.items[**i as usize].kind == Kind::Trait) == tr
+                            && !matches!(s.items[**i as usize].kind, Kind::Fn | Kind::Const | Kind::Static)
+                    })
+                    .peekable();
+                l.peek().is_none() || l.any(|i| one(s, *i) && !s.items[*i as usize].idle)
+            })
+        };
+        let mut todo: Vec<u32> = (0..self.items.len() as u32)
+            .filter(|i| self.items[*i as usize].root || seed(*i as usize))
+            .collect();
         loop {
             while let Some(i) = todo.pop() {
                 let x = &mut self.items[i as usize];
-                if std::mem::replace(&mut x.live, true) { continue; }
+                if std::mem::replace(&mut x.live, true) {
+                    continue;
+                }
                 let uses = std::mem::take(&mut self.items[i as usize].uses);
                 for j in uses.iter().filter_map(|n| by.get(n)).flatten() {
                     let y = &mut self.items[*j as usize];
                     y.idle = false;
-                    if !y.live { todo.push(*j); }
+                    if !y.live {
+                        todo.push(*j);
+                    }
                 }
                 self.items[i as usize].uses = uses;
             }
             // An impl is used if the type is and the trait is, as far as they are of this crate.
             for i in 0..self.items.len() {
                 let x = &self.items[i];
-                if x.kind == Kind::Impl && !x.live && known(self, x.name, false) && x.parts.first().is_none_or(|t| known(self, *t, true)) {
+                if x.kind == Kind::Impl
+                    && !x.live
+                    && known(self, x.name, false)
+                    && x.parts.first().is_none_or(|t| known(self, *t, true))
+                {
                     todo.push(i as u32);
-                    if let Some(l) = by.get(&x.name) { todo.extend(l.iter().filter(|j| self.items[**j as usize].kind == Kind::Alias)); }
+                    if let Some(l) = by.get(&x.name) {
+                        todo.extend(l.iter().filter(|j| self.items[**j as usize].kind == Kind::Alias));
+                    }
                 }
             }
-            if todo.is_empty() { break; }
+            if todo.is_empty() {
+                break;
+            }
         }
     }
     fn report(&self, seeds: &[bool]) -> Vec<(u32, String)> {
         let g = self.g;
         let mut out = vec![];
         for (i, x) in self.items.iter().enumerate() {
-            if x.live || x.root || seeds[i] || i == 0 || mac::in_prelude(x.tok) { continue; }
+            if x.live || x.root || seeds[i] || i == 0 || mac::in_prelude(x.tok) {
+                continue;
+            }
             let up = &self.items[x.up.min(self.items.len() as u32 - 1) as usize];
-            let n = if x.name == NONE || x.kind == Kind::Place { "" } else { g.name(x.name) };
+            let n = if x.name == NONE || x.kind == Kind::Place {
+                ""
+            } else {
+                g.name(x.name)
+            };
             // What is in something dead is not told again.
-            if x.up != 0 && matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant) && !up.live && up.kind != Kind::Variant { continue; }
+            if x.up != 0
+                && matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant)
+                && !up.live
+                && up.kind != Kind::Variant
+            {
+                continue;
+            }
             let what = match x.kind {
-                Kind::Fn if up.kind == Kind::Impl => if has_self(g, x.tok) { "method" } else { "associated function" },
+                Kind::Fn if up.kind == Kind::Impl => {
+                    if has_self(g, x.tok) {
+                        "method"
+                    } else {
+                        "associated function"
+                    }
+                }
                 Kind::Const if up.kind == Kind::Impl => "associated constant",
-                Kind::Fn => "function", Kind::Const => "constant", Kind::Static => "static", Kind::Alias => "type alias", Kind::Trait => "trait",
-                Kind::Struct => "struct", Kind::Enum => "enum", Kind::Union => "union",
+                Kind::Fn => "function",
+                Kind::Const => "constant",
+                Kind::Static => "static",
+                Kind::Alias => "type alias",
+                Kind::Trait => "trait",
+                Kind::Struct => "struct",
+                Kind::Enum => "enum",
+                Kind::Union => "union",
                 Kind::Variant if !self.made.contains(&x.name) => "variant",
                 Kind::Field if !self.is_read(x, up) && !self.whole && !self.all_read(x.up) => "field",
-                Kind::Place if self.unread_place(x) => { out.push((x.tok, format!("field `{}` is never read", x.name))); continue; }
+                Kind::Place if self.unread_place(x) => {
+                    out.push((x.tok, format!("field `{}` is never read", x.name)));
+                    continue;
+                }
                 _ => continue,
             };
-            if matches!(x.kind, Kind::Field) && up.kind == Kind::Variant && (!self.items[up.up as usize].live || !self.made.contains(&up.name)) { continue; }
-            if x.kind == Kind::Variant && !up.live { continue; }
+            if matches!(x.kind, Kind::Field)
+                && up.kind == Kind::Variant
+                && (!self.items[up.up as usize].live || !self.made.contains(&up.name))
+            {
+                continue;
+            }
+            if x.kind == Kind::Variant && !up.live {
+                continue;
+            }
             // A method of something dead.
-            if x.up != 0 && up.kind == Kind::Impl && !up.live { continue; }
-            let how = match x.kind { Kind::Struct | Kind::Variant => "constructed", Kind::Field => "read", _ => "used" };
+            if x.up != 0 && up.kind == Kind::Impl && !up.live {
+                continue;
+            }
+            let how = match x.kind {
+                Kind::Struct | Kind::Variant => "constructed",
+                Kind::Field => "read",
+                _ => "used",
+            };
             out.push((x.tok, format!("{what} `{n}` is never {how}")));
         }
         out
@@ -713,12 +1270,21 @@ impl Scan<'_> {
     fn unread_place(&self, x: &Item) -> bool {
         let up = &self.items[x.up as usize];
         // A pattern may name the struct by an alias.
-        let looked = self.places.iter().any(|p| p.1 == x.name && (p.0 == up.name || self.items.iter().any(|y| y.name == p.0 && matches!(y.kind, Kind::Alias | Kind::Use))));
+        let looked = self.places.iter().any(|p| {
+            p.1 == x.name
+                && (p.0 == up.name
+                    || self
+                        .items
+                        .iter()
+                        .any(|y| y.name == p.0 && matches!(y.kind, Kind::Alias | Kind::Use)))
+        });
         up.kind != Kind::Variant && !self.numbers.contains(&x.name) && !looked && !self.whole && !self.all_read(x.up)
     }
 }
 /// Is the first parameter of the fn whose name is at `q` a `self`?
 fn has_self(g: &G, q: u32) -> bool {
     let p = if g.tok(q + 1) == k::LT { angles(g, q + 1) } else { q + 1 };
-    (p + 1..p + 5).take_while(|q| !matches!(g.tok(*q) & 63, k::COMMA | k::RP | k::COLON)).any(|q| g.tok(q) == kw(s::SELF))
+    (p + 1..p + 5)
+        .take_while(|q| !matches!(g.tok(*q) & 63, k::COMMA | k::RP | k::COLON))
+        .any(|q| g.tok(q) == kw(s::SELF))
 }

@@ -1,7 +1,7 @@
 //! What `for<'a>` rules out when an impl or a type is chosen, and other last ways to tell a type.
-//!
-//! The numbers of types know no lifetimes. So `impl Tr<'static> for ()` seems to prove `for<'a> (): Tr<'a>`, and if another impl does too, nothing is chosen.
-//! Only then, where there would be an error, the text of both is compared here. rustc calls that the leak check.
+//!  The numbers of types know no lifetimes. So `impl Tr<'static> for ()` seems to prove `for<'a> (): Tr<'a>`, and if
+//! another impl does too, nothing is chosen. Only then, where there would be an error, the text of both is compared
+//! here. rustc calls that the leak check.
 use super::*;
 
 /// How deep bounds of impls are followed.
@@ -18,57 +18,99 @@ impl<'g> Fx<'g> {
         for h in std::iter::once(h).chain((h != ANY).then_some(ANY)) {
             let mut l = g.impls_for(tr, h, || self.second(tr, args));
             while let Some((_, im)) = l.next(g) {
-                if self.tried(|s| s.told_by(&im, args)) { fit.push(im); }
+                if self.tried(|s| s.told_by(&im, args)) {
+                    fit.push(im);
+                }
             }
         }
-        if fit.len() > 1 { self.without_leaks(tr, args, tk, &mut fit); }
+        if fit.len() > 1 {
+            self.without_leaks(tr, args, tk, &mut fit);
+        }
         fit
     }
-    /// The parameter types `ps` of fn `f`, for a closure that is an argument. In `for<'a> fn(..) -> <U as Tr<'a>>::X` the last is known early if the result that is
-    /// expected of the call, in `hints` from `h` on, tells `U`: rustc keeps such a type as it is written until then. Without a `for` it is a variable by then.
+    /// The parameter types `ps` of fn `f`, for a closure that is an argument. In `for<'a> fn(..) -> <U as Tr<'a>>::X`
+    /// the last is known early if the result that is expected of the call, in `hints` from `h` on, tells `U`: rustc
+    /// keeps such a type as it is written until then. Without a `for` it is a variable by then.
     #[cold]
     pub(super) fn told_by_result(&mut self, f: usize, ps: &mut [Ty], h: usize) {
         let fun = self.g.fns[f];
-        if !self.g.names_any_fn(fun.sig, fun.body) { return; }
+        if !self.g.names_any_fn(fun.sig, fun.body) {
+            return;
+        }
         for t in ps {
             let Lt::FnPtr(l, marks) = self.lk_any(*t) else { continue };
-            if mods(*t) != 0 { continue; }
+            if mods(*t) != 0 {
+                continue;
+            }
             let open = self.elems(l);
             let told: Vec<Ty> = open.iter().map(|t| self.told_item(*t, h).unwrap_or(*t)).collect();
-            if told != open { let l = self.tuple(&told); *t = self.mkfnptr(l, marks); }
+            if told != open {
+                let l = self.tuple(&told);
+                *t = self.mkfnptr(l, marks);
+            }
         }
     }
     /// The associated type that variable `t` stands for, if that has lifetimes and `hints` tell whose it is.
     fn told_item(&mut self, t: Ty, h: usize) -> Option<Ty> {
-        if t == NONE || !self.is_var(t) { return None; }
+        if t == NONE || !self.is_var(t) {
+            return None;
+        }
         let t = self.sh(t);
-        let (it, a) = self.pending.iter().filter(|o| o.tr & BIND != 0 && o.tr < OPQ).find_map(|o| { let (a, r) = self.pair(o.args); (self.sh(r) == t).then_some((o.tr & !BIND, a)) })?;
-        if !self.g.with_lifetimes(it) { return None; }
+        let (it, a) = self.pending.iter().filter(|o| o.tr & BIND != 0 && o.tr < OPQ).find_map(|o| {
+            let (a, r) = self.pair(o.args);
+            (self.sh(r) == t).then_some((o.tr & !BIND, a))
+        })?;
+        if !self.g.with_lifetimes(it) {
+            return None;
+        }
         let a = self.hint(a, h);
-        if a == NONE || self.unsized_(a) { return None; }
-        if self.conc(a) { self.g.try_proj(it, a) } else { self.try_proj(it, a, NONE) }
+        if a == NONE || self.unsized_(a) {
+            return None;
+        }
+        if self.conc(a) {
+            self.g.try_proj(it, a)
+        } else {
+            self.try_proj(it, a, NONE)
+        }
     }
-    /// Is only one impl left for a bound with `for<..>`, `raw: tr`, here for `args`? Then its types are those of the impl.
+    /// Is only one impl left for a bound with `for<..>`, `raw: tr`, here for `args`? Then its types are those of the
+    /// impl.
     #[cold]
     pub(super) fn only_one(&mut self, tr: u32, raw: Ty, args: Ty) -> bool {
-        if !self.g.binders.lock().unwrap().iter().any(|b| b.0 == Bound { tr, args: raw }) { return false; }
+        if !self.g.binders.lock().unwrap().iter().any(|b| b.0 == Bound { tr, args: raw }) {
+            return false;
+        }
         let fit = self.fitting(tr, args, NONE);
         let [im] = fit[..] else { return false };
         let gv = self.fresh(im.np);
         let head = self.inst(im.args, gv);
         self.solves(head, args)
     }
-    /// The one impl for `<A as Tr>::X` with its arguments, if it leaves the type to its own bounds: `impl<T: Tr<X = U>, U> Tr for W<T> { type X = U; }`.
+    /// The one impl for `<A as Tr>::X` with its arguments, if it leaves the type to its own bounds: `impl<T: Tr<X = U>,
+    /// U> Tr for W<T> { type X = U; }`.
     #[cold]
     pub(super) fn left_to_bounds(&mut self, it: u32, a: Ty) -> Option<(TImpl, u32, Ty)> {
         let g = self.g;
         let tr = g.atys[it as usize].tr;
-        if g.opaque(it) || g.atys[it as usize].np != 0 { return None; }
-        let Pick::Impl(i, gv) = self.select(tr, a, 1) else { return None };
-        if !self.knowable(tr, a) { return None; }
+        if g.opaque(it) || g.atys[it as usize].np != 0 {
+            return None;
+        }
+        let Pick::Impl(i, gv) = self.select(tr, a, 1) else {
+            return None;
+        };
+        if !self.knowable(tr, a) {
+            return None;
+        }
         let im = g.timpls[i as usize];
         let v = g.iitems[(im.items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
-        if im.dfl || im.par != 0 || v == 0 || !matches!(g.tys[((v - 1) & BASE) as usize], Tk::Param(_)) || mods(v - 1) != 0 { return None; }
+        if im.dfl
+            || im.par != 0
+            || v == 0
+            || !matches!(g.tys[((v - 1) & BASE) as usize], Tk::Param(_))
+            || mods(v - 1) != 0
+        {
+            return None;
+        }
         let head = self.inst(im.args, gv);
         let x = self.inst(v - 1, gv);
         (self.unify(head, a) && self.is_var(x)).then_some((im, gv, x))
@@ -90,9 +132,17 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let asked: Vec<(Bound, u32)> = g.binders.lock().unwrap().iter().filter(|b| b.0.tr == tr).copied().collect();
         for (b, q) in asked {
-            if !g.asked_by(q, tk) { continue; }
-            if self.tried(|s| { let gv = s.fresh(t::params()); let a = s.inst(b.args, gv); s.unify(a, args) }) {
-                let Some((at, names)) = g.for_names(q, tr) else { continue };
+            if !g.asked_by(q, tk) {
+                continue;
+            }
+            if self.tried(|s| {
+                let gv = s.fresh(t::params());
+                let a = s.inst(b.args, gv);
+                s.unify(a, args)
+            }) {
+                let Some((at, names)) = g.for_names(q, tr) else {
+                    continue;
+                };
                 fit.retain(|im| !self.leaks(im, at, &names, args, 0));
             }
         }
@@ -102,13 +152,20 @@ impl<'g> Fx<'g> {
     fn asks_too_much(&mut self, im: &TImpl, args: Ty) -> bool {
         let g = self.g;
         for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
-            let Some(q) = g.binders.lock().unwrap().iter().find(|x| x.0 == *b).map(|x| x.1) else { continue };
-            let Some((at, names)) = g.for_names(q, b.tr) else { continue };
-            if self.all_leak(im, args, b, at, &names, 0) { return true; }
+            let Some(q) = g.binders.lock().unwrap().iter().find(|x| x.0 == *b).map(|x| x.1) else {
+                continue;
+            };
+            let Some((at, names)) = g.for_names(q, b.tr) else {
+                continue;
+            };
+            if self.all_leak(im, args, b, at, &names, 0) {
+                return true;
+            }
         }
         false
     }
-    /// `b` is a bound of `im`, which is for `args`. Its trait is named at `at`, with some of the lifetimes `names`, which may be any. Does no impl prove that?
+    /// `b` is a bound of `im`, which is for `args`. Its trait is named at `at`, with some of the lifetimes `names`,
+    /// which may be any. Does no impl prove that?
     fn all_leak(&mut self, im: &TImpl, args: Ty, b: &Bound, at: u32, names: &[u32], depth: u32) -> bool {
         let g = self.g;
         let old = self.lt.to_vec();
@@ -116,7 +173,9 @@ impl<'g> Fx<'g> {
         let head = self.inst(im.args, gv);
         let mut leak = self.unify(head, args);
         let a = self.inst(b.args, gv);
-        if self.env.iter().any(|x| x.tr == b.tr) { leak = false; }
+        if self.env.iter().any(|x| x.tr == b.tr) {
+            leak = false;
+        }
         if leak {
             let me = self.trself(b.tr, a);
             let h = self.head(me);
@@ -124,7 +183,9 @@ impl<'g> Fx<'g> {
             for h in std::iter::once(h).chain((h != ANY).then_some(ANY)) {
                 let mut l = g.impls_for(b.tr, h, || self.second(b.tr, a));
                 while let Some((_, other)) = l.next(g) {
-                    if !self.tried(|s| s.told_by(&other, a)) { continue; }
+                    if !self.tried(|s| s.told_by(&other, a)) {
+                        continue;
+                    }
                     any = true;
                     leak &= self.leaks(&other, at, names, a, depth + 1);
                 }
@@ -135,18 +196,36 @@ impl<'g> Fx<'g> {
         self.lt.copy_from_slice(&old);
         leak
     }
-    /// The trait named at `at` is asked for with some of the lifetimes `names`, which may be any. Does `im` only hold for some, or would a type that is still open name one?
+    /// The trait named at `at` is asked for with some of the lifetimes `names`, which may be any. Does `im` only hold
+    /// for some, or would a type that is still open name one?
     fn leaks(&mut self, im: &TImpl, at: u32, names: &[u32], args: Ty, depth: u32) -> bool {
         let g = self.g;
-        let Some((head, end)) = g.impl_head(im.tok) else { return false };
-        let Some(same) = g.lifetimes_met(at + 2, head, names) else { return true };
-        if depth > DEEP || same.is_empty() { return false; }
+        let Some((head, end)) = g.impl_head(im.tok) else {
+            return false;
+        };
+        let Some(same) = g.lifetimes_met(at + 2, head, names) else {
+            return true;
+        };
+        if depth > DEEP || same.is_empty() {
+            return false;
+        }
         for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
-            if b.tr & BIND != 0 { continue; }
+            if b.tr & BIND != 0 {
+                continue;
+            }
             let name = tok(k::IDENT, g.traits[b.tr as usize].name);
-            let with_one = |q: &u32| g.tok(*q) == name && g.tok(q + 1) == k::LT && (q + 2..g.skip_angles(q + 1)).any(|i| g.tok(i) & 63 == k::LIFE && same.contains(&(g.tok(i) >> 6)));
-            let Some(q) = (head..end).chain(g.impl_start(im.tok)..head).find(with_one) else { continue };
-            if self.all_leak(im, args, b, q, &same, depth) { return true; }
+            let with_one = |q: &u32| {
+                g.tok(*q) == name
+                    && g.tok(q + 1) == k::LT
+                    && (q + 2..g.skip_angles(q + 1))
+                        .any(|i| g.tok(i) & 63 == k::LIFE && same.contains(&(g.tok(i) >> 6)))
+            };
+            let Some(q) = (head..end).chain(g.impl_start(im.tok)..head).find(with_one) else {
+                continue;
+            };
+            if self.all_leak(im, args, b, q, &same, depth) {
+                return true;
+            }
         }
         false
     }
@@ -155,13 +234,24 @@ impl<'g> Fx<'g> {
     pub(super) fn settle_last(&mut self) -> bool {
         for i in 0..self.pending.len() {
             let Ob { tr, args, tk, .. } = self.pending[i];
-            if tr & BIND == 0 { if self.by_trait(tr, args) { return true; } continue; }
-            if tr >= OPQ { continue; }
+            if tr & BIND == 0 {
+                if self.by_trait(tr, args) {
+                    return true;
+                }
+                continue;
+            }
+            if tr >= OPQ {
+                continue;
+            }
             let it = tr & !BIND;
-            if self.by_same(it, args, tk) { return true; }
+            if self.by_same(it, args, tk) {
+                return true;
+            }
             let x = self.g.atys[it as usize];
             let whole = self.pair(args).0;
-            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.tr, whole) { return true; }
+            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.tr, whole) {
+                return true;
+            }
         }
         false
     }
@@ -169,30 +259,64 @@ impl<'g> Fx<'g> {
     fn by_same(&mut self, it: u32, args: Ty, tk: u32) -> bool {
         let (a, t) = self.pair(args);
         let t = self.norm(t, false);
-        let other = match self.lk_any(t) { Lt::Opq(i, x) if i == it => Some(x), _ if t & LOCAL == 0 && mods(t) == 0 => match self.g.tys[t as usize] { Tk::Proj(i, x) if i == it => Some(x), _ => None }, _ => None };
-        // Only within `for<'a> fn(..)` such a type stays as it is written; elsewhere it could be the same for other types.
-        if let Some(x) = other.filter(|_| self.g.with_lifetimes(it) && self.g.near_fn_type(tk)) { return self.solves(x, a); }
+        let other = match self.lk_any(t) {
+            Lt::Opq(i, x) if i == it => Some(x),
+            _ if t & LOCAL == 0 && mods(t) == 0 => match self.g.tys[t as usize] {
+                Tk::Proj(i, x) if i == it => Some(x),
+                _ => None,
+            },
+            _ => None,
+        };
+        // Only within `for<'a> fn(..)` such a type stays as it is written; elsewhere it could be the same for other
+        // types.
+        if let Some(x) = other.filter(|_| self.g.with_lifetimes(it) && self.g.near_fn_type(tk)) {
+            return self.solves(x, a);
+        }
         let own: Vec<Ty> = self.env.iter().filter(|b| b.tr == BIND | it).map(|b| b.args).collect();
-        if self.g.atys[it as usize].np == 0 { return false; }
-        let mut fit = own.into_iter().map(|b| self.pair(b).0).filter(|x| self.same(*x, a) != 0).collect::<Vec<_>>();
+        if self.g.atys[it as usize].np == 0 {
+            return false;
+        }
+        let mut fit = own
+            .into_iter()
+            .map(|b| self.pair(b).0)
+            .filter(|x| self.same(*x, a) != 0)
+            .collect::<Vec<_>>();
         fit.dedup();
-        if let [x] = fit[..] { self.solves(x, a) } else { false }
+        if let [x] = fit[..] {
+            self.solves(x, a)
+        } else {
+            false
+        }
     }
     /// What the trait asks of its parameters tells `Self`: `trait Tr<U: Same<Ty = Self>>`.
     fn by_trait(&mut self, tr: u32, args: Ty) -> bool {
         let (g, tk) = (self.g, self.p);
         let t = &g.traits[tr as usize];
-        if t.np < 2 { return false; }
+        if t.np < 2 {
+            return false;
+        }
         let gv = self.ltl.len() as u32;
         let args = self.sh(args);
-        for i in 0..t.np { let Lt::Tuple(s, _) = self.lk(args) else { return false }; let a = self.telem(args, s, i); self.ltl.push(a); }
+        for i in 0..t.np {
+            let Lt::Tuple(s, _) = self.lk(args) else { return false };
+            let a = self.telem(args, s, i);
+            self.ltl.push(a);
+        }
         for b in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {
-            if b.tr & BIND == 0 { continue; }
+            if b.tr & BIND == 0 {
+                continue;
+            }
             let a = self.inst(b.args, gv);
             let (a, want) = self.pair(a);
             let a = self.norm(a, false);
-            if !self.is_var(want) { continue; }
-            if let Some(x) = self.try_proj(b.tr & !BIND, a, tk) { if self.solves(want, x) { return true; } }
+            if !self.is_var(want) {
+                continue;
+            }
+            if let Some(x) = self.try_proj(b.tr & !BIND, a, tk) {
+                if self.solves(want, x) {
+                    return true;
+                }
+            }
         }
         false
     }
@@ -206,81 +330,144 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn opaque_sized(&self, f: Ty) -> bool {
         let g = self.g;
-        let it = match self.lk_any(f) { Lt::Opq(it, _) => it, _ if f & LOCAL == 0 && mods(f) == 0 => match g.tys[f as usize] { Tk::Proj(it, _) => it, _ => return true }, _ => return true };
-        if !g.opaque(it) { return true; }
+        let it = match self.lk_any(f) {
+            Lt::Opq(it, _) => it,
+            _ if f & LOCAL == 0 && mods(f) == 0 => match g.tys[f as usize] {
+                Tk::Proj(it, _) => it,
+                _ => return true,
+            },
+            _ => return true,
+        };
+        if !g.opaque(it) {
+            return true;
+        }
         let x = &g.atys[it as usize];
-        g.never_relaxed(x.tok + 1) || g.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr & BIND == 0 && (b.tr == g.lang[La::TSIZED as usize] || g.self_sized(b.tr)))
+        g.never_relaxed(x.tok + 1)
+            || g.bounds
+                .slice(x.b0 as usize, x.nb as usize)
+                .iter()
+                .any(|b| b.tr & BIND == 0 && (b.tr == g.lang[La::TSIZED as usize] || g.self_sized(b.tr)))
     }
 }
 
 /// Does the list of an argument end at `t`?
-fn ends(t: u32) -> bool { matches!(t & 63, k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ | k::RP | k::RB | k::RC | k::LC | k::SEMI | k::EOF) }
+fn ends(t: u32) -> bool {
+    matches!(t & 63, k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ | k::RP | k::RB | k::RC | k::LC | k::SEMI | k::EOF)
+}
 
 impl G {
-    /// Is the bound at `q` one of the fn that is called at `tk`, or of something else than a fn? What such a bound leads to is asked for later, and then not for all lifetimes.
+    /// Is the bound at `q` one of the fn that is called at `tk`, or of something else than a fn? What such a bound
+    /// leads to is asked for later, and then not for all lifetimes.
     fn asked_by(&self, mut q: u32, tk: u32) -> bool {
-        if tk == NONE { return true; }
-        while !matches!(self.tok(q) & 63, k::SEMI | k::LC | k::RC | k::EOF) && self.tok(q) != kw(s::FN) { q -= 1; }
-        self.tok(q) != kw(s::FN) || (crate::lint::begins(self, tk)..=tk).any(|i| self.tok(i) >> 6 == self.tok(q + 1) >> 6 && self.tok(i) & 63 == k::IDENT)
+        if tk == NONE {
+            return true;
+        }
+        while !matches!(self.tok(q) & 63, k::SEMI | k::LC | k::RC | k::EOF) && self.tok(q) != kw(s::FN) {
+            q -= 1;
+        }
+        self.tok(q) != kw(s::FN)
+            || (crate::lint::begins(self, tk)..=tk)
+                .any(|i| self.tok(i) >> 6 == self.tok(q + 1) >> 6 && self.tok(i) & 63 == k::IDENT)
     }
     /// Has impl `im`, which fits `args`, a bound with `for<..>` that no impl proves for all lifetimes?
     #[cold]
     pub fn leaks(&self, im: &TImpl, args: Ty, depth: u32) -> bool {
-        let Some(l) = self.fit(im, args, depth) else { return true };
+        let Some(l) = self.fit(im, args, depth) else {
+            return true;
+        };
         self.bounds.slice(im.b0 as usize, im.nb as usize).iter().any(|b| {
-            let Some(q) = self.binders.lock().unwrap().iter().find(|x| x.0 == *b).map(|x| x.1) else { return false };
-            let Some((at, names)) = self.for_names(q, b.tr) else { return false };
+            let Some(q) = self.binders.lock().unwrap().iter().find(|x| x.0 == *b).map(|x| x.1) else {
+                return false;
+            };
+            let Some((at, names)) = self.for_names(q, b.tr) else {
+                return false;
+            };
             let a = self.subst(b.args, &l);
             let h = self.head(self.trargs(b.tr, &a)[0]);
             let mut fit = vec![];
             for h in [h, ANY] {
                 let mut l = self.impls_for(b.tr, h, || Some(self.second(b.tr, a)));
-                while let Some((_, other)) = l.next(self) { if self.fit(&other, a, depth + 1).is_some() { fit.push(other); } }
+                while let Some((_, other)) = l.next(self) {
+                    if self.fit(&other, a, depth + 1).is_some() {
+                        fit.push(other);
+                    }
+                }
             }
-            !fit.is_empty() && fit.iter().all(|other| self.impl_head(other.tok).is_some_and(|(head, _)| self.lifetimes_met(at + 2, head, &names).is_none()))
+            !fit.is_empty()
+                && fit.iter().all(|other| {
+                    self.impl_head(other.tok)
+                        .is_some_and(|(head, _)| self.lifetimes_met(at + 2, head, &names).is_none())
+                })
         })
     }
-    /// Of a bound with `for<..>` that begins at `q`: where trait `tr` is named, if it has arguments, and all lifetimes that are bound.
+    /// Of a bound with `for<..>` that begins at `q`: where trait `tr` is named, if it has arguments, and all lifetimes
+    /// that are bound.
     fn for_names(&self, mut q: u32, tr: u32) -> Option<(u32, Vec<u32>)> {
         // Not a trait but an associated type: `-> U` of `for<'a> Fn(&'a T) -> U`.
-        if tr & BIND != 0 { return None; }
+        if tr & BIND != 0 {
+            return None;
+        }
         let name = tok(k::IDENT, self.traits[tr as usize].name);
         let mut names = vec![];
         for _ in 0..1000 {
             let t = self.tok(q);
-            if t == name { return (self.tok(q + 1) == k::LT).then_some((q, names)); }
+            if t == name {
+                return (self.tok(q + 1) == k::LT).then_some((q, names));
+            }
             if t == kw(s::FOR) && self.tok(q + 1) == k::LT {
                 let end = self.skip_angles(q + 1);
                 names.extend((q + 2..end).map(|i| self.tok(i)).filter(|t| t & 63 == k::LIFE).map(|t| t >> 6));
                 q = end;
                 continue;
             }
-            if matches!(t & 63, k::SEMI | k::EOF) { return None; }
+            if matches!(t & 63, k::SEMI | k::EOF) {
+                return None;
+            }
             q += 1;
         }
         None
     }
     /// `impl` of the impl for the type at `tok`.
-    fn impl_start(&self, tok: u32) -> u32 { let mut q = tok; while q > 0 && self.tok(q) != kw(s::IMPL) { q -= 1; } q }
+    fn impl_start(&self, tok: u32) -> u32 {
+        let mut q = tok;
+        while q > 0 && self.tok(q) != kw(s::IMPL) {
+            q -= 1;
+        }
+        q
+    }
     /// Where the arguments of its trait begin, and where its head ends.
     fn impl_head(&self, tok: u32) -> Option<(u32, u32)> {
         let mut q = self.impl_start(tok) + 1;
-        if self.tok(q) == k::LT { q = self.skip_angles(q); }
-        while !matches!(self.tok(q) & 63, k::LT | k::LC | k::SEMI | k::EOF) && self.tok(q) != kw(s::FOR) { q += 1; }
-        if self.tok(q) != k::LT { return None; }
+        if self.tok(q) == k::LT {
+            q = self.skip_angles(q);
+        }
+        while !matches!(self.tok(q) & 63, k::LT | k::LC | k::SEMI | k::EOF) && self.tok(q) != kw(s::FOR) {
+            q += 1;
+        }
+        if self.tok(q) != k::LT {
+            return None;
+        }
         let end = (q..).find(|i| matches!(self.tok(*i) & 63, k::LC | k::SEMI | k::EOF))?;
         Some((q + 1, end))
     }
-    /// Compares the arguments of a trait at `a`, where the lifetimes `names` may be any, with those of an impl at `b`. Which lifetimes of the impl are among them?
-    /// `None` if the impl is for `'static` there, or if a type that is only named at `a` would have one of them in it.
+    /// Compares the arguments of a trait at `a`, where the lifetimes `names` may be any, with those of an impl at `b`.
+    /// Which lifetimes of the impl are among them? `None` if the impl is for `'static` there, or if a type that is only
+    /// named at `a` would have one of them in it.
     fn lifetimes_met(&self, mut a: u32, mut b: u32, names: &[u32]) -> Option<Vec<u32>> {
         let (mut met, mut inside) = (vec![], vec![]);
         loop {
             let (x, y) = (self.tok(a), self.tok(b));
-            if matches!(x & 63, k::EOF | k::SEMI) || matches!(y & 63, k::EOF | k::SEMI) { break; }
+            if matches!(x & 63, k::EOF | k::SEMI) || matches!(y & 63, k::EOF | k::SEMI) {
+                break;
+            }
             if x & 63 == k::LIFE {
                 if y & 63 == k::LIFE {
-                    if names.contains(&(x >> 6)) { if y >> 6 == s::STATIC { return None; } met.push(y >> 6); }
+                    if names.contains(&(x >> 6)) {
+                        if y >> 6 == s::STATIC {
+                            return None;
+                        }
+                        met.push(y >> 6);
+                    }
                     b += 1;
                 }
                 a += 1;
@@ -289,42 +476,68 @@ impl G {
                 inside.push(b..end);
                 (a, b) = (a + 1, end);
             } else if x == y {
-                if matches!(x & 63, k::GT | k::SHR) && self.tok(a + 1) & 63 != k::COMMA && !matches!(self.tok(a + 1) & 63, k::GT | k::SHR) { break; }
+                if matches!(x & 63, k::GT | k::SHR)
+                    && self.tok(a + 1) & 63 != k::COMMA
+                    && !matches!(self.tok(a + 1) & 63, k::GT | k::SHR)
+                {
+                    break;
+                }
                 (a, b) = (a + 1, b + 1);
-            } else { break }
+            } else {
+                break;
+            }
         }
-        let named = inside.into_iter().flatten().any(|q| self.tok(q) & 63 == k::LIFE && met.contains(&(self.tok(q) >> 6)));
+        let named = inside
+            .into_iter()
+            .flatten()
+            .any(|q| self.tok(q) & 63 == k::LIFE && met.contains(&(self.tok(q) >> 6)));
         (!named).then_some(met)
     }
     /// The end of the generic argument at `q`.
     fn argument_end(&self, mut q: u32) -> u32 {
-        while !ends(self.tok(q)) { match self.tok(q) & 63 { k::LT => q = self.skip_angles(q), k::LP | k::LB => q += (self.tok(q) >> 6) + 1, _ => q += 1 } }
+        while !ends(self.tok(q)) {
+            match self.tok(q) & 63 {
+                k::LT => q = self.skip_angles(q),
+                k::LP | k::LB => q += (self.tok(q) >> 6) + 1,
+                _ => q += 1,
+            }
+        }
         q
     }
     /// Is the type of a fn pointer written in the statement around `q`, before that?
     fn near_fn_type(&self, mut q: u32) -> bool {
         while !matches!(self.tok(q) & 63, k::SEMI | k::LC | k::RC | k::EOF) {
-            if self.tok(q) == kw(s::FN) && self.tok(q + 1) & 63 == k::LP { return true; }
+            if self.tok(q) == kw(s::FN) && self.tok(q + 1) & 63 == k::LP {
+                return true;
+            }
             q -= 1;
         }
         false
     }
     /// Is a `for<'a> fn(..)` written from `q` on, before `end`?
     fn names_any_fn(&self, q: u32, end: u32) -> bool {
-        (q..end).filter(|q| self.tok(*q) == kw(s::FOR) && self.tok(q + 1) == k::LT).any(|q| {
-            let mut q = self.skip_angles(q + 1);
-            while self.tok(q) == kw(s::UNSAFE) || self.tok(q) == kw(s::EXTERN) || self.tok(q) & 63 == k::STR { q += 1; }
-            self.tok(q) == kw(s::FN)
-        })
+        (q..end)
+            .filter(|q| self.tok(*q) == kw(s::FOR) && self.tok(q + 1) == k::LT)
+            .any(|q| {
+                let mut q = self.skip_angles(q + 1);
+                while self.tok(q) == kw(s::UNSAFE) || self.tok(q) == kw(s::EXTERN) || self.tok(q) & 63 == k::STR {
+                    q += 1;
+                }
+                self.tok(q) == kw(s::FN)
+            })
     }
     /// Has associated type `it` or its trait parameters for lifetimes?
     fn with_lifetimes(&self, it: u32) -> bool {
         let x = &self.atys[it as usize];
-        if self.opaque(it) { return false; }
+        if self.opaque(it) {
+            return false;
+        }
         // `tok` of both is behind the parameters.
         let first = |end: u32, word: u32| {
             let mut q = end;
-            while q > 0 && self.tok(q) != kw(word) { q -= 1; }
+            while q > 0 && self.tok(q) != kw(word) {
+                q -= 1;
+            }
             self.tok(q + 2) == k::LT && self.tok(q + 3) & 63 == k::LIFE && q + 3 < end
         };
         first(x.tok, s::TYPE) || first(self.traits[x.tr as usize].tok, s::TRAIT)
@@ -332,9 +545,19 @@ impl G {
     /// Is there no `?Sized` among the bounds that begin at `q`?
     fn never_relaxed(&self, mut q: u32) -> bool {
         loop {
-            if self.relaxing(q) { return false; }
-            while !ends(self.tok(q)) && self.tok(q) != k::PLUS { match self.tok(q) & 63 { k::LT => q = self.skip_angles(q), k::LP | k::LB => q += (self.tok(q) >> 6) + 1, _ => q += 1 } }
-            if self.tok(q) != k::PLUS { return true; }
+            if self.relaxing(q) {
+                return false;
+            }
+            while !ends(self.tok(q)) && self.tok(q) != k::PLUS {
+                match self.tok(q) & 63 {
+                    k::LT => q = self.skip_angles(q),
+                    k::LP | k::LB => q += (self.tok(q) >> 6) + 1,
+                    _ => q += 1,
+                }
+            }
+            if self.tok(q) != k::PLUS {
+                return true;
+            }
             q += 1;
         }
     }

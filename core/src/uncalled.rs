@@ -1,9 +1,15 @@
-//! Which fns of a program nobody calls: they are only checked, as rustc does, which makes code for what `main` leads to and for nothing else. In `cargo test` that is `main` with all below it.
-//!
-//! This is known before bodies are read, from the names in them: a fn may be called if its name stands in the body of one that may be called, or outside of all bodies. Two fns with one name are
-//! called together, and those of impls of traits always. A name that nobody sees here, as what a macro of another crate puts there, does no harm: if `link::order` then comes to such a fn, its
-//! code is made at that point, see `Walk::unmade`. That is only slower, `--time` shows how often.
-use crate::{glob::*, lex::{k, kw, s}, lint::{angles, close, regions}};
+//! Which fns of a program nobody calls: they are only checked, as rustc does, which makes code for what `main` leads to
+//! and for nothing else. In `cargo test` that is `main` with all below it.
+//!  This is known before bodies are read, from the names in them: a fn may be called if its name stands in the body of
+//! one that may be called, or outside of all bodies. Two fns with one name are called together, and those of impls of
+//! traits always. A name that nobody sees here, as what a macro of another crate puts there, does no harm: if
+//! `link::order` then comes to such a fn, its code is made at that point, see `Walk::unmade`. That is only slower,
+//! `--time` shows how often.
+use crate::{
+    glob::*,
+    lex::{k, kw, s},
+    lint::{angles, close, regions},
+};
 use std::collections::HashSet;
 
 /// In `fnpos`, behind `link::LATE`: there is no code yet.
@@ -28,16 +34,33 @@ impl Names<'_> {
         let outside = !skip.is_empty();
         let mut skip = skip[skip.partition_point(|x| x.0 < p)..].iter().peekable();
         while p < end {
-            if let Some(x) = skip.next_if(|x| x.0 <= p) { p = p.max(x.1); continue; }
+            if let Some(x) = skip.next_if(|x| x.0 <= p) {
+                p = p.max(x.1);
+                continue;
+            }
             let t = g.tok(p);
             match t & 63 {
-                k::GAP => { p += (t >> 6).max(1); continue; }
+                k::GAP => {
+                    p += (t >> 6).max(1);
+                    continue;
+                }
                 // `#[tokio::main]` is no call of `main`.
                 _ if t == k::HASH && g.tok(p + 1) & 63 == k::LB => p = close(g, p + 1),
                 // What is no fn of the crate is the text that an attribute like `#[tokio::main]` was given, or cut out.
-                k::KW if outside && t == kw(s::FN) && g.tok(p + 1) & 63 == k::IDENT && !self.known.contains(&if g.tok(p + 2) == k::LT { angles(g, p + 2) } else { p + 2 }) => {
-                    while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::RC | k::EOF) && p < end { p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1; }
-                    if g.tok(p) & 63 == k::LC { p = close(g, p); }
+                k::KW
+                    if outside
+                        && t == kw(s::FN)
+                        && g.tok(p + 1) & 63 == k::IDENT
+                        && !self
+                            .known
+                            .contains(&if g.tok(p + 2) == k::LT { angles(g, p + 2) } else { p + 2 }) =>
+                {
+                    while !matches!(g.tok(p) & 63, k::LC | k::SEMI | k::RC | k::EOF) && p < end {
+                        p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1;
+                    }
+                    if g.tok(p) & 63 == k::LC {
+                        p = close(g, p);
+                    }
                 }
                 k::IDENT if g.tok(p - 1) != kw(s::FN) => self.name(t >> 6),
                 _ => {}
@@ -47,35 +70,89 @@ impl Names<'_> {
     }
     fn name(&mut self, n: u32) {
         let mut i = self.of.get_mut(n as usize).map_or(0, std::mem::take);
-        while i != 0 { self.call(i - 1); i = self.before[i as usize - 1]; }
+        while i != 0 {
+            self.call(i - 1);
+            i = self.before[i as usize - 1];
+        }
     }
-    fn call(&mut self, i: u32) { if std::mem::take(&mut self.idle[i as usize]) { self.todo.push(i); } }
+    fn call(&mut self, i: u32) {
+        if std::mem::take(&mut self.idle[i as usize]) {
+            self.todo.push(i);
+        }
+    }
 }
 
 /// By fn from `G::base.fns` to `end`: is it one that nobody calls?
 pub fn find(g: &G, end: u32) -> Vec<bool> {
     let lo = g.base.fns;
-    let body = |i: usize| { let b = g.fns[lo as usize + i].body; (b, b + (g.tok(b) >> 6)) };
-    let may = |i: &usize| { let f = &g.fns[lo as usize + i]; f.body != 0 && f.import == 0 && f.tr == 0 && !g.is_short(lo + *i as u32) };
+    let body = |i: usize| {
+        let b = g.fns[lo as usize + i].body;
+        (b, b + (g.tok(b) >> 6))
+    };
+    let may = |i: &usize| {
+        let f = &g.fns[lo as usize + i];
+        f.body != 0 && f.import == 0 && f.tr == 0 && !g.is_short(lo + *i as u32)
+    };
     let mut idle = vec![false; (end - lo) as usize];
     let list: Vec<usize> = (0..idle.len()).filter(may).collect();
-    if list.is_empty() { return idle; }
-    let mut n = Names { g, of: vec![0; g.syms.count()], before: vec![0; idle.len()], idle: vec![], todo: vec![], known: (lo as usize..g.fns.len()).map(|f| g.fns[f].sig).collect() };
+    if list.is_empty() {
+        return idle;
+    }
+    let mut n = Names {
+        g,
+        of: vec![0; g.syms.count()],
+        before: vec![0; idle.len()],
+        idle: vec![],
+        todo: vec![],
+        known: (lo as usize..g.fns.len()).map(|f| g.fns[f].sig).collect(),
+    };
     for &i in &list {
         idle[i] = true;
         let name = g.fns[lo as usize + i].name as usize;
-        if let Some(x) = n.of.get_mut(name) { n.before[i] = std::mem::replace(x, i as u32 + 1); } else { idle[i] = false; }
+        if let Some(x) = n.of.get_mut(name) {
+            n.before[i] = std::mem::replace(x, i as u32 + 1);
+        } else {
+            idle[i] = false;
+        }
     }
     n.idle = idle;
     let mut bodies: Vec<(u32, u32)> = list.iter().map(|i| body(*i)).collect();
     bodies.sort_unstable();
-    for (a, b) in regions(g, true) { n.read(a.max(1), b, &bodies); }
-    let tests = if *g.testing { g.test_fns().iter().map(|t| t.f).collect() } else { vec![] };
+    for (a, b) in regions(g, true) {
+        n.read(a.max(1), b, &bodies);
+    }
+    let tests = if *g.testing {
+        g.test_fns().iter().map(|t| t.f).collect()
+    } else {
+        vec![]
+    };
     // A C library may ask for what has a name for the linker.
-    let named: Vec<u32> = g.exports.lock().unwrap().iter().map(|x| x.0).filter(|f| f & crate::attr::OWN == 0).collect();
+    let named: Vec<u32> = g
+        .exports
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|x| x.0)
+        .filter(|f| f & crate::attr::OWN == 0)
+        .collect();
     // What the system starts is a fn made around `main`, with the same signature.
-    let main: Vec<u32> = if *g.main == NONE || *g.testing { vec![] } else { let sig = g.fns[*g.main as usize].sig; list.iter().map(|i| lo + *i as u32).filter(|f| g.fns[*f as usize].sig == sig).collect() };
-    for f in g.roots().into_iter().chain(main).chain(named).chain(tests) { if (lo..end).contains(&f) { n.call(f - lo); } }
-    while let Some(i) = n.todo.pop() { let (a, b) = body(i as usize); n.read(a, b, &[]); }
+    let main: Vec<u32> = if *g.main == NONE || *g.testing {
+        vec![]
+    } else {
+        let sig = g.fns[*g.main as usize].sig;
+        list.iter()
+            .map(|i| lo + *i as u32)
+            .filter(|f| g.fns[*f as usize].sig == sig)
+            .collect()
+    };
+    for f in g.roots().into_iter().chain(main).chain(named).chain(tests) {
+        if (lo..end).contains(&f) {
+            n.call(f - lo);
+        }
+    }
+    while let Some(i) = n.todo.pop() {
+        let (a, b) = body(i as usize);
+        n.read(a, b, &[]);
+    }
     n.idle
 }

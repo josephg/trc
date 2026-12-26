@@ -1,5 +1,6 @@
-//! The checks of the borrow checker on the graph that `graph.rs` makes: so far that nothing is used that was moved or never set. The rules
-//! are those of `rustc_borrowck` 1.100 (`check_if_path_or_subpath_is_moved` and its neighbours). See docs/research/borrowck.md.
+//! The checks of the borrow checker on the graph that `graph.rs` makes: so far that nothing is used that was moved or
+//! never set. The rules are those of `rustc_borrowck` 1.100 (`check_if_path_or_subpath_is_moved` and its neighbours).
+//! See docs/research/borrowck.md.
 use super::{graph::*, trail::*, *};
 use std::collections::{HashMap, HashSet};
 
@@ -36,11 +37,15 @@ impl Fx<'_> {
         self.tl.flush();
         let at = self.p;
         let mut m = Maker::new(self);
-        if m.g.bck == TRAIL { m.show(name); }
+        if m.g.bck == TRAIL {
+            m.show(name);
+        }
         let error = guard(|| m.verdict(name));
         m.end();
         // It may have stopped anywhere.
-        if error.is_err() { self.tl.spare = None; }
+        if error.is_err() {
+            self.tl.spare = None;
+        }
         self.p = at;
         match error {
             Ok(None) => {}
@@ -55,52 +60,103 @@ impl Maker<'_, '_> {
     /// The error of the body called `name`, if there is one.
     fn verdict(&mut self, name: u32) -> Option<Error> {
         let straight = self.straight();
-        if !straight || self.g.bck >= SHOW { self.read(); }
-        if self.g.bck >= SHOW { self.report(name); }
-        if let Some(e) = self.not_understood() { return Some(e); }
+        if !straight || self.g.bck >= SHOW {
+            self.read();
+        }
+        if self.g.bck >= SHOW {
+            self.report(name);
+        }
+        if let Some(e) = self.not_understood() {
+            return Some(e);
+        }
         let error = self.check(straight);
         if straight && error.is_some() && self.w.done.is_empty() {
             self.read();
-            if let Some(e) = self.not_understood() { return Some(e); }
+            if let Some(e) = self.not_understood() {
+                return Some(e);
+            }
         }
         error
     }
     /// Something in the body that the checker cannot read. It is an error, as nothing passes unchecked.
     fn not_understood(&self) -> Option<Error> {
         let (tk, why) = self.w.gaps.first()?;
-        Some(Error { tk: *tk, msg: format!("the borrow checker does not understand this: {why}"), of: NONE })
+        Some(Error {
+            tk: *tk,
+            msg: format!("the borrow checker does not understand this: {why}"),
+            of: NONE,
+        })
     }
     pub(super) fn word(&self, tk: u32) -> String {
         let t = self.g.tok(tk);
-        if matches!(t & 63, k::NTO | k::NTC | k::EOF) { "part of a macro".into() } else { self.g.tok_text(t) }
+        if matches!(t & 63, k::NTO | k::NTC | k::EOF) {
+            "part of a macro".into()
+        } else {
+            self.g.tok_text(t)
+        }
     }
     /// For `-C borrowck=show`: what is not checked, and why.
     fn report(&self, name: u32) {
         let g = self.g;
         let name = g.name(name);
-        if self.w.gaps.is_empty() { eprintln!("borrowck: read {name}"); }
-        for (tk, why) in &self.w.gaps { eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), self.word(*tk)); }
+        if self.w.gaps.is_empty() {
+            eprintln!("borrowck: read {name}");
+        }
+        for (tk, why) in &self.w.gaps {
+            eprintln!("borrowck: gap in {name}: {why} at token {} `{}`", g.written(*tk), self.word(*tk));
+        }
     }
     fn show(&mut self, name: u32) {
         let g = self.g;
         eprintln!("trail of {}", g.name(name));
         let f = self.fx.cur;
-        if f != NONE { let s = self.fx.known_sig(f); eprintln!("lifetimes: {s:?}"); }
+        if f != NONE {
+            let s = self.fx.known_sig(f);
+            eprintln!("lifetimes: {s:?}");
+        }
         for (i, e) in self.fx.tl.l.iter().enumerate() {
-            let place = if e.node < self.nodes.len() as u32 && !matches!(e.k, K::Call | K::Ends | K::Closure | K::Break | K::Continue | K::May) { format!("{} ({})", self.name_of(e.node), if self.ty(e.node) == NONE { "?".into() } else { g.tyname(self.ty(e.node)) }) } else { e.node.to_string() };
+            let place = if e.node < self.nodes.len() as u32
+                && !matches!(e.k, K::Call | K::Ends | K::Closure | K::Break | K::Continue | K::May)
+            {
+                format!(
+                    "{} ({})",
+                    self.name_of(e.node),
+                    if self.ty(e.node) == NONE {
+                        "?".into()
+                    } else {
+                        g.tyname(self.ty(e.node))
+                    }
+                )
+            } else {
+                e.node.to_string()
+            };
             eprintln!("{i:4} {:?} {} {place} {} at {} `{}`", e.k, e.x, e.ty, g.written(e.tk), self.word(e.tk));
         }
     }
     /// The first error in the order of the text.
     fn check(&mut self, straight: bool) -> Option<Error> {
-        let mut l: Vec<Error> = std::mem::take(&mut self.w.early).into_iter().map(|(tk, msg)| Error { tk, msg, of: NONE }).collect();
+        let mut l: Vec<Error> = std::mem::take(&mut self.w.early)
+            .into_iter()
+            .map(|(tk, msg)| Error { tk, msg, of: NONE })
+            .collect();
         for i in 0..self.w.done.len() {
             let gr = std::mem::take(&mut self.w.done[i]);
             self.moved(&gr, &mut l);
             self.changed(&gr, &mut l);
             self.w.done[i] = gr;
         }
-        if self.g.bck >= SHOW { eprintln!("  {}", if !straight { "in branches" } else if l.is_empty() { "straight" } else { "WRONG: straight" }); }
+        if self.g.bck >= SHOW {
+            eprintln!(
+                "  {}",
+                if !straight {
+                    "in branches"
+                } else if l.is_empty() {
+                    "straight"
+                } else {
+                    "WRONG: straight"
+                }
+            );
+        }
         // rustc looks at all lifetimes first.
         let mut borrowed = self.borrowed();
         // What may not be changed at all is not told of a second time, at the call that it is for.
@@ -115,24 +171,38 @@ impl Maker<'_, '_> {
     fn bits(&mut self, gr: &Graph, of: &mut Vec<u32>) -> usize {
         let mut any = false;
         for x in &gr.sts {
-            if x.what != Do::Live && (x.what != Do::Move || self.nodes[x.node as usize].way & MINE == 0) { continue; }
+            if x.what != Do::Live && (x.what != Do::Move || self.nodes[x.node as usize].way & MINE == 0) {
+                continue;
+            }
             let r = self.nodes[x.node as usize].root as usize;
-            if matches!(self.nodes[r].el, El::Var(_) | El::Value) { (self.nodes[r].way, any) = (self.nodes[r].way | LATE, true); }
+            if matches!(self.nodes[r].el, El::Var(_) | El::Value) {
+                (self.nodes[r].way, any) = (self.nodes[r].way | LATE, true);
+            }
         }
-        if !any { return 0; }
+        if !any {
+            return 0;
+        }
         let mut n = 0;
         of.clear();
         of.extend(self.nodes.iter().map(|x| {
-            if self.nodes[x.root as usize].way & LATE == 0 { return NONE; }
+            if self.nodes[x.root as usize].way & LATE == 0 {
+                return NONE;
+            }
             n += 1;
             n - 1
         }));
-        for x in &mut self.nodes { x.way &= !LATE; }
+        for x in &mut self.nodes {
+            x.way &= !LATE;
+        }
         (n as usize).div_ceil(64)
     }
-    pub(super) fn owned(&self, n: u32) -> bool { self.nodes[n as usize].way & MINE != 0 }
+    pub(super) fn owned(&self, n: u32) -> bool {
+        self.nodes[n as usize].way & MINE != 0
+    }
     /// Is that no element of an array?
-    fn nothing(&self, n: u32) -> bool { matches!(self.nodes[n as usize].el, El::Rest(i) if { let (a, b) = self.fx.tl.ranges[i as usize]; a == b }) }
+    fn nothing(&self, n: u32) -> bool {
+        matches!(self.nodes[n as usize].el, El::Rest(i) if { let (a, b) = self.fx.tl.ranges[i as usize]; a == b })
+    }
     /// The node and all in it.
     pub(super) fn within(&self, n: u32, f: &mut impl FnMut(u32)) {
         f(n);
@@ -142,7 +212,8 @@ impl Maker<'_, '_> {
             i = self.nodes[i as usize].next;
         }
     }
-    /// What `x` does to a state: two sets of `w` words, the places that may have no value, and of those what was moved out.
+    /// What `x` does to a state: two sets of `w` words, the places that may have no value, and of those what was moved
+    /// out.
     fn apply(&self, x: &St, of: &[u32], w: usize, state: &mut [u64]) {
         let (unset, moved) = match x.what {
             Do::Move if self.nothing(x.node) => return,
@@ -151,19 +222,33 @@ impl Maker<'_, '_> {
             Do::Let | Do::Set => (false, false),
             _ => return,
         };
-        if of[x.node as usize] == NONE { return; }
+        if of[x.node as usize] == NONE {
+            return;
+        }
         let mut mark = |i: u32| {
             let i = of[i as usize] as usize;
-            for (at, on) in [(i / 64, unset), (w + i / 64, moved)] { if on { state[at] |= 1 << (i % 64); } else { state[at] &= !(1 << (i % 64)); } }
+            for (at, on) in [(i / 64, unset), (w + i / 64, moved)] {
+                if on {
+                    state[at] |= 1 << (i % 64);
+                } else {
+                    state[at] &= !(1 << (i % 64));
+                }
+            }
         };
         self.within(x.node, &mut mark);
-        if x.what == Do::Move && !self.fx.tl.rests.is_empty() { self.common(x.node, &mut mark); }
+        if x.what == Do::Move && !self.fx.tl.rests.is_empty() {
+            self.common(x.node, &mut mark);
+        }
     }
     /// The places that have elements of an array in common with `n`, or with what `n` is in.
     #[cold]
     fn common(&self, n: u32, f: &mut impl FnMut(u32)) {
         let tl = &self.fx.tl;
-        let of = |i: u32| match self.nodes[i as usize].el { El::At(i) => Some((i / 2, i / 2 + 1)), El::Rest(i) => Some(tl.ranges[i as usize]), _ => None };
+        let of = |i: u32| match self.nodes[i as usize].el {
+            El::At(i) => Some((i / 2, i / 2 + 1)),
+            El::Rest(i) => Some(tl.ranges[i as usize]),
+            _ => None,
+        };
         let mut i = n;
         while self.nodes[i as usize].par != NONE {
             let par = self.nodes[i as usize].par;
@@ -171,11 +256,17 @@ impl Maker<'_, '_> {
                 let meets = |x: u32| x != i && of(x).is_some_and(|(c, d)| a.max(c) < b.min(d));
                 // One element has nothing in common with others but the ranges.
                 if matches!(self.nodes[i as usize].el, El::At(_)) {
-                    for &x in &tl.rests { if self.nodes[x as usize].par == par && meets(x) { f(x); } }
+                    for &x in &tl.rests {
+                        if self.nodes[x as usize].par == par && meets(x) {
+                            f(x);
+                        }
+                    }
                 } else {
                     let mut x = self.nodes[par as usize].child;
                     while x != NONE {
-                        if meets(x) { self.within(x, f); }
+                        if meets(x) {
+                            self.within(x, f);
+                        }
                         x = self.nodes[x as usize].next;
                     }
                 }
@@ -188,10 +279,20 @@ impl Maker<'_, '_> {
         let mut of = std::mem::take(&mut f.of);
         let w = self.bits(gr, &mut of);
         if w != 0 {
-            self.flow(&mut f, gr, 2 * w, |x, now| self.apply(x, &of, w, now), |_, x, now| {
-                if matches!(x.what, Do::Note | Do::Dead) || of[x.node as usize] == NONE { return; }
-                if let Some(msg) = self.wrong(x, &of, w, now) { out.push(Error { tk: x.tk, msg, of: NONE }); }
-            });
+            self.flow(
+                &mut f,
+                gr,
+                2 * w,
+                |x, now| self.apply(x, &of, w, now),
+                |_, x, now| {
+                    if matches!(x.what, Do::Note | Do::Dead) || of[x.node as usize] == NONE {
+                        return;
+                    }
+                    if let Some(msg) = self.wrong(x, &of, w, now) {
+                        out.push(Error { tk: x.tk, msg, of: NONE });
+                    }
+                },
+            );
         }
         f.of = of;
         self.w.flow = f;
@@ -201,28 +302,51 @@ impl Maker<'_, '_> {
     fn changed(&mut self, gr: &Graph, out: &mut Vec<Error>) {
         let mut bad = vec![];
         for (i, x) in gr.sts.iter().enumerate() {
-            if x.clo || !matches!(x.what, Do::Set | Do::Mut) { continue; }
+            if x.clo || !matches!(x.what, Do::Set | Do::Mut) {
+                continue;
+            }
             let Some(why) = self.frozen(x.node) else { continue };
             // That is said where the closure is, see `capture`.
-            if !gr.mv && !gr.behind.contains(&x.node) && self.nodes[why as usize].el == El::Deref && self.nodes[self.nodes[why as usize].root as usize].own < gr.id { continue; }
+            if !gr.mv
+                && !gr.behind.contains(&x.node)
+                && self.nodes[why as usize].el == El::Deref
+                && self.nodes[self.nodes[why as usize].root as usize].own < gr.id
+            {
+                continue;
+            }
             bad.push((i, why));
         }
-        if bad.is_empty() { return; }
+        if bad.is_empty() {
+            return;
+        }
         let mut f = std::mem::take(&mut self.w.flow);
         let set = self.set_before(&mut f, gr, &bad);
         self.w.flow = f;
         let from = out.len();
         for &(i, why) in &bad {
             let x = &gr.sts[i];
-            let known = match set.get(&(i as u32)) { Some(s) => *s, None => false };
-            if !known { continue; }
+            let known = match set.get(&(i as u32)) {
+                Some(s) => *s,
+                None => false,
+            };
+            if !known {
+                continue;
+            }
             let root = self.nodes[x.node as usize].root;
             let first = out[from..].iter().any(|e: &Error| e.of == root);
-            if out[from..].iter().any(|e| e.of == root && e.tk == x.tk) { continue; }
+            if out[from..].iter().any(|e| e.of == root && e.tk == x.tk) {
+                continue;
+            }
             let msg = self.why_frozen(gr, x, why);
             // Two or more borrows of the same variable are one error, where that is bound.
             if x.what == Do::Mut && why == root && first {
-                if let El::Var(tk) = self.nodes[root as usize].el { for e in &mut out[from..] { if e.of == root { e.tk = tk; } } }
+                if let El::Var(tk) = self.nodes[root as usize].el {
+                    for e in &mut out[from..] {
+                        if e.of == root {
+                            e.tk = tk;
+                        }
+                    }
+                }
                 continue;
             }
             out.push(Error { tk: x.tk, msg, of: if x.what == Do::Mut && why == root { root } else { NONE } });
@@ -235,12 +359,18 @@ impl Maker<'_, '_> {
         loop {
             let x = &self.nodes[n as usize];
             if x.par == NONE {
-                let ok = match x.el { El::Var(tk) => any || self.said_mut(tk), El::Frozen(_) => false, _ => true };
+                let ok = match x.el {
+                    El::Var(tk) => any || self.said_mut(tk),
+                    El::Frozen(_) => false,
+                    _ => true,
+                };
                 return (!ok).then_some(n);
             }
             if x.el == El::Deref {
                 let up = self.nodes[x.par as usize].ty;
-                if up == NONE { return None; }
+                if up == NONE {
+                    return None;
+                }
                 if mods(up) != 0 {
                     match self.g.deref(up).0 {
                         REF | CPTR => return Some(n),
@@ -256,32 +386,54 @@ impl Maker<'_, '_> {
     fn said_mut(&self, tk: u32) -> bool {
         let g = self.g;
         let (a, b) = (g.tok(tk - 1), g.tok(tk - 2));
-        if a & 63 == k::NTO { return true; }
+        if a & 63 == k::NTO {
+            return true;
+        }
         // `ref mut x`, `&mut x`, `&'a mut self`
         a == kw(s::MUT) && b != kw(s::REF) && !matches!(b & 63, k::AND | k::ANDAND | k::LIFE)
     }
-    /// For each of these statements that is in a block that is reached: may its variable have been given a value before?
+    /// For each of these statements that is in a block that is reached: may its variable have been given a value
+    /// before?
     fn set_before(&self, f: &mut Flows, gr: &Graph, bad: &[(usize, u32)]) -> HashMap<u32, bool> {
         // Variables without a value at first, a bit for each; the others have one.
         let roots: HashSet<u32> = bad.iter().map(|b| self.nodes[gr.sts[b.0].node as usize].root).collect();
         let mut late: HashMap<u32, usize> = HashMap::new();
-        for x in &gr.sts { if x.what == Do::Live && roots.contains(&x.node) { let n = late.len(); late.entry(x.node).or_insert(n); } }
+        for x in &gr.sts {
+            if x.what == Do::Live && roots.contains(&x.node) {
+                let n = late.len();
+                late.entry(x.node).or_insert(n);
+            }
+        }
         let bit = |n: u32| late.get(&n).copied();
         let words = late.len().div_ceil(64);
         let step = |x: &St, now: &mut [u64]| {
-            if !matches!(x.what, Do::Live | Do::Let | Do::Set) { return; }
+            if !matches!(x.what, Do::Live | Do::Let | Do::Set) {
+                return;
+            }
             let Some(i) = bit(x.node) else { return };
-            if x.what == Do::Live { now[i / 64] &= !(1 << (i % 64)); } else { now[i / 64] |= 1 << (i % 64); }
+            if x.what == Do::Live {
+                now[i / 64] &= !(1 << (i % 64));
+            } else {
+                now[i / 64] |= 1 << (i % 64);
+            }
         };
         let mut r = HashMap::new();
         self.flow(f, gr, words, step, |i, x, now| {
-            if x.clo || !matches!(x.what, Do::Set | Do::Mut) { return; }
+            if x.clo || !matches!(x.what, Do::Set | Do::Mut) {
+                return;
+            }
             r.insert(i, bit(self.nodes[x.node as usize].root).is_none_or(|i| now[i / 64] >> (i % 64) & 1 != 0));
         });
         r
     }
     /// What the place `n`, a `*`, follows.
-    pub fn behind(&self, n: u32) -> &'static str { if self.g.deref(self.nodes[self.nodes[n as usize].par as usize].ty).0 == REF { "a `&` reference" } else { "a `*const` pointer" } }
+    pub fn behind(&self, n: u32) -> &'static str {
+        if self.g.deref(self.nodes[self.nodes[n as usize].par as usize].ty).0 == REF {
+            "a `&` reference"
+        } else {
+            "a `*const` pointer"
+        }
+    }
     /// Why nothing can move out of the place `n`, if that is so.
     pub fn cannot_move(&self, n: u32) -> Option<String> {
         let g = self.g;
@@ -297,18 +449,38 @@ impl Maker<'_, '_> {
             }
             let up = self.nodes[x.par as usize].ty;
             // What is not known is not an error.
-            if up == NONE { return None; }
+            if up == NONE {
+                return None;
+            }
             match x.el {
-                El::Over => why = Some(if self.nodes[x.par as usize].el == El::Index { "cannot move out of an index".into() } else { format!("cannot move out of dereference of `{}`", g.tyname(up)) }),
-                El::Deref if mods(up) != 0 => {
-                    let kind = match g.deref(up).0 { REF => "a shared reference", MUTREF => "a mutable reference", _ => "a raw pointer" };
-                    let named = !matches!(self.nodes[x.root as usize].el, El::Temp | El::Value);
-                    why = Some(if named { format!("cannot move out of `{}` which is behind {kind}", self.name_of(n)) } else { format!("cannot move out of {kind}") });
+                El::Over => {
+                    why = Some(if self.nodes[x.par as usize].el == El::Index {
+                        "cannot move out of an index".into()
+                    } else {
+                        format!("cannot move out of dereference of `{}`", g.tyname(up))
+                    })
                 }
-                El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop != 0) && !g.is_box(up) => why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up))),
+                El::Deref if mods(up) != 0 => {
+                    let kind = match g.deref(up).0 {
+                        REF => "a shared reference",
+                        MUTREF => "a mutable reference",
+                        _ => "a raw pointer",
+                    };
+                    let named = !matches!(self.nodes[x.root as usize].el, El::Temp | El::Value);
+                    why = Some(if named {
+                        format!("cannot move out of `{}` which is behind {kind}", self.name_of(n))
+                    } else {
+                        format!("cannot move out of {kind}")
+                    });
+                }
+                El::Field(_) if mods(up) == 0 && g.adt(up).is_some_and(|a| a.drop != 0) && !g.is_box(up) => {
+                    why = Some(format!("cannot move out of type `{}`, which implements the `Drop` trait", g.tyname(up)))
+                }
                 El::Index | El::At(_) | El::Rest(_) | El::Tail(_) if mods(up) == 0 => match g.tys[up as usize] {
                     Tk::Slice(_) => why = Some(format!("cannot move out of type `{}`, a non-copy slice", g.tyname(up))),
-                    Tk::Array(..) if x.el == El::Index => why = Some(format!("cannot move out of type `{}`, a non-copy array", g.tyname(up))),
+                    Tk::Array(..) if x.el == El::Index => {
+                        why = Some(format!("cannot move out of type `{}`, a non-copy array", g.tyname(up)))
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -318,28 +490,51 @@ impl Maker<'_, '_> {
     }
     /// What a guard does with a variable of its arm that is only lent to it.
     pub fn in_guard(&self, what: Do, n: u32) -> Option<String> {
-        if !matches!(what, Do::Move | Do::Mut | Do::Set) || !self.w.guard.contains(&self.nodes[n as usize].root) { return None; }
+        if !matches!(what, Do::Move | Do::Mut | Do::Set) || !self.w.guard.contains(&self.nodes[n as usize].root) {
+            return None;
+        }
         let name = self.name_of(n);
-        if what == Do::Move { return self.owned(n).then(|| format!("cannot move out of `{name}` in pattern guard")); }
+        if what == Do::Move {
+            return self.owned(n).then(|| format!("cannot move out of `{name}` in pattern guard"));
+        }
         let mut i = n;
         while self.nodes[i as usize].par != NONE {
             let x = &self.nodes[i as usize];
             let up = self.nodes[x.par as usize].ty;
             // Behind another reference it has nothing to do with the guard.
-            if x.el == El::Deref && (up == NONE || mods(up) != 0 && self.g.deref(up).0 != MUTREF) { return None; }
+            if x.el == El::Deref && (up == NONE || mods(up) != 0 && self.g.deref(up).0 != MUTREF) {
+                return None;
+            }
             i = x.par;
         }
-        Some(if what == Do::Set { format!("cannot assign to `{name}`, as it is immutable for the pattern guard") } else { format!("cannot borrow `{name}` as mutable, as it is immutable for the pattern guard") })
+        Some(if what == Do::Set {
+            format!("cannot assign to `{name}`, as it is immutable for the pattern guard")
+        } else {
+            format!("cannot borrow `{name}` as mutable, as it is immutable for the pattern guard")
+        })
     }
     fn why_frozen(&self, gr: &Graph, x: &St, why: u32) -> String {
         let name = self.name_of(x.node);
         let root = &self.nodes[self.nodes[x.node as usize].root as usize];
         let own = root.own >= gr.id;
-        if x.what == Do::Set && why == x.node && self.nodes[why as usize].par == NONE && own && matches!(root.el, El::Var(_)) {
+        if x.what == Do::Set
+            && why == x.node
+            && self.nodes[why as usize].par == NONE
+            && own
+            && matches!(root.el, El::Var(_))
+        {
             let bound = gr.sts.iter().any(|y| y.node == x.node && matches!(y.what, Do::Let | Do::Live));
-            return if bound { format!("cannot assign twice to immutable variable `{name}`") } else { format!("cannot assign to immutable argument `{name}`") };
+            return if bound {
+                format!("cannot assign twice to immutable variable `{name}`")
+            } else {
+                format!("cannot assign to immutable argument `{name}`")
+            };
         }
-        let (start, end) = if x.what == Do::Set { ("assign to", "") } else { ("borrow", " as mutable") };
+        let (start, end) = if x.what == Do::Set {
+            ("assign to", "")
+        } else {
+            ("borrow", " as mutable")
+        };
         let by = &self.nodes[why as usize];
         let reason = match by.el {
             El::Frozen(_) if why == x.node => return format!("cannot {start} immutable static item `{name}`{end}"),
@@ -347,30 +542,66 @@ impl Maker<'_, '_> {
             El::Var(_) if why == x.node => ", as it is not declared as mutable".into(),
             El::Var(_) => format!(", as `{}` is not declared as mutable", self.name_of(why)),
             _ => {
-                format!(", {} {}", if x.what == Do::Set { "which is behind" } else { "as it is behind" }, self.behind(why))
+                format!(
+                    ", {} {}",
+                    if x.what == Do::Set {
+                        "which is behind"
+                    } else {
+                        "as it is behind"
+                    },
+                    self.behind(why)
+                )
             }
         };
         format!("cannot {start} `{name}`{end}{reason}")
     }
-    /// Goes through the blocks until nothing changes: `step` is what a statement does to the state, sets of `w` words that only grow where ways
-    /// meet. Then `see` gets each statement that is reached, with its number and the state before it.
-    fn flow(&self, f: &mut Flows, gr: &Graph, w: usize, step: impl Fn(&St, &mut [u64]), see: impl FnMut(u32, &St, &[u64])) { self.flow_from(f, gr, w, &[], step, see) }
+    /// Goes through the blocks until nothing changes: `step` is what a statement does to the state, sets of `w` words
+    /// that only grow where ways meet. Then `see` gets each statement that is reached, with its number and the state
+    /// before it.
+    fn flow(
+        &self,
+        f: &mut Flows,
+        gr: &Graph,
+        w: usize,
+        step: impl Fn(&St, &mut [u64]),
+        see: impl FnMut(u32, &St, &[u64]),
+    ) {
+        self.flow_from(f, gr, w, &[], step, see)
+    }
     /// The same with a state to begin with.
-    pub(super) fn flow_from(&self, f: &mut Flows, gr: &Graph, w: usize, start: &[u64], step: impl Fn(&St, &mut [u64]), mut see: impl FnMut(u32, &St, &[u64])) {
+    pub(super) fn flow_from(
+        &self,
+        f: &mut Flows,
+        gr: &Graph,
+        w: usize,
+        start: &[u64],
+        step: impl Fn(&St, &mut [u64]),
+        mut see: impl FnMut(u32, &St, &[u64]),
+    ) {
         let n = gr.blocks.len();
         ways(f, gr);
         let Flows { first, next, states, seen, todo, now, .. } = f;
-        for (l, x) in [(&mut *seen, false), (&mut *todo, false)] { l.clear(); l.resize(n, x); }
-        for (l, m) in [(&mut *states, n * w), (&mut *now, w)] { l.clear(); l.resize(m, 0); }
+        for (l, x) in [(&mut *seen, false), (&mut *todo, false)] {
+            l.clear();
+            l.resize(n, x);
+        }
+        for (l, m) in [(&mut *states, n * w), (&mut *now, w)] {
+            l.clear();
+            l.resize(m, 0);
+        }
         (seen[0], todo[0]) = (true, true);
         states[..start.len()].copy_from_slice(start);
         // Blocks are numbered about as they come after another: only loops need another round.
         let mut on = true;
         while std::mem::take(&mut on) {
             for i in 0..n {
-                if !std::mem::take(&mut todo[i]) { continue; }
+                if !std::mem::take(&mut todo[i]) {
+                    continue;
+                }
                 now.copy_from_slice(&states[i * w..(i + 1) * w]);
-                for x in self.of_block(gr, i) { step(x, now); }
+                for x in self.of_block(gr, i) {
+                    step(x, now);
+                }
                 for &j in &next[first[i] as usize..first[i + 1] as usize] {
                     let j = j as usize;
                     let mut more = !std::mem::replace(&mut seen[j], true);
@@ -384,7 +615,9 @@ impl Maker<'_, '_> {
             }
         }
         for i in 0..n {
-            if !seen[i] { continue; }
+            if !seen[i] {
+                continue;
+            }
             now.copy_from_slice(&states[i * w..(i + 1) * w]);
             for (j, x) in self.of_block(gr, i).iter().enumerate() {
                 see(gr.blocks[i].start + j as u32, x, now);
@@ -398,39 +631,78 @@ impl Maker<'_, '_> {
     }
     /// What is wrong with a statement before which the state is `now`.
     fn wrong(&self, x: &St, of: &[u32], w: usize, now: &[u64]) -> Option<String> {
-        let has = |i: u32, at: usize| { let i = of[i as usize] as usize; now[at + i / 64] >> (i % 64) & 1 != 0 };
-        if matches!(x.what, Do::Let | Do::Live) { return None; }
-        if x.what == Do::Set { return self.set_wrong(x, of, w, now); }
+        let has = |i: u32, at: usize| {
+            let i = of[i as usize] as usize;
+            now[at + i / 64] >> (i % 64) & 1 != 0
+        };
+        if matches!(x.what, Do::Let | Do::Live) {
+            return None;
+        }
+        if x.what == Do::Set {
+            return self.set_wrong(x, of, w, now);
+        }
         let (mut part, mut moved) = (false, false);
         self.within(x.node, &mut |i| {
             part |= has(i, 0);
             moved |= has(i, w);
         });
-        if !part { return None; }
+        if !part {
+            return None;
+        }
         let name = self.name_of(x.node);
         let whole = has(x.node, 0);
-        let how = match x.what { Do::Ref | Do::Mut => "borrow", _ => "use" };
+        let how = match x.what {
+            Do::Ref | Do::Mut => "borrow",
+            _ => "use",
+        };
         if moved {
             let text = format!("{how} of {}moved value", if whole { "" } else { "partially " });
-            return Some(if self.nodes[x.node as usize].el == El::Value { text } else { format!("{text}: `{name}`") });
+            return Some(if self.nodes[x.node as usize].el == El::Value {
+                text
+            } else {
+                format!("{text}: `{name}`")
+            });
         }
         let root = self.name_of(self.nodes[x.node as usize].root);
-        Some(if whole { format!("used binding `{root}` isn't initialized") } else { format!("partially assigned binding `{root}` isn't fully initialized") })
+        Some(if whole {
+            format!("used binding `{root}` isn't initialized")
+        } else {
+            format!("partially assigned binding `{root}` isn't fully initialized")
+        })
     }
     /// An assignment needs what is around the place, not the place itself.
     fn set_wrong(&self, x: &St, of: &[u32], w: usize, now: &[u64]) -> Option<String> {
-        let has = |i: u32, at: usize| { let i = of[i as usize] as usize; now[at + i / 64] >> (i % 64) & 1 != 0 };
+        let has = |i: u32, at: usize| {
+            let i = of[i as usize] as usize;
+            now[at + i / 64] >> (i % 64) & 1 != 0
+        };
         let mut n = x.node;
         while self.nodes[n as usize].par != NONE {
             let el = self.nodes[n as usize].el;
             n = self.nodes[n as usize].par;
             let (unset, moved) = (has(n, 0), has(n, w));
             if unset && el != El::Over {
-                if moved { return Some(format!("{} moved value: `{}`", if matches!(el, El::Field(_)) { "assign to part of" } else { "use of" }, self.name_of(n))); }
+                if moved {
+                    return Some(format!(
+                        "{} moved value: `{}`",
+                        if matches!(el, El::Field(_)) {
+                            "assign to part of"
+                        } else {
+                            "use of"
+                        },
+                        self.name_of(n)
+                    ));
+                }
                 let root = self.name_of(self.nodes[n as usize].root);
-                return Some(if !matches!(el, El::Field(_)) { format!("used binding `{root}` isn't initialized") } else { format!("partially assigned binding `{root}` isn't fully initialized") });
+                return Some(if !matches!(el, El::Field(_)) {
+                    format!("used binding `{root}` isn't initialized")
+                } else {
+                    format!("partially assigned binding `{root}` isn't fully initialized")
+                });
             }
-            if el == El::Deref { return None; }
+            if el == El::Deref {
+                return None;
+            }
         }
         None
     }
@@ -445,7 +717,10 @@ impl Maker<'_, '_> {
             El::Deref => format!("*{}", up()),
             El::Over => up(),
             // `a.b` where `*a` has the field
-            El::Field(_) | El::Index | El::At(_) | El::Rest(_) | El::Tail(_) if self.nodes[x.par as usize].el == El::Deref && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp => {
+            El::Field(_) | El::Index | El::At(_) | El::Rest(_) | El::Tail(_)
+                if self.nodes[x.par as usize].el == El::Deref
+                    && self.nodes[self.nodes[x.par as usize].par as usize].el != El::Temp =>
+            {
                 let whole = self.piece(x);
                 format!("{}{whole}", self.name_of(self.nodes[x.par as usize].par))
             }
@@ -459,7 +734,11 @@ impl Maker<'_, '_> {
             El::Field(f) if f & PART != 0 => format!(".{}", f & !PART),
             El::Field(f) => {
                 let name = g.fields[f as usize].name;
-                if self.nodes[x.par as usize].ty != NONE && name != 0 { format!(".{}", g.name(name)) } else { ".0".into() }
+                if self.nodes[x.par as usize].ty != NONE && name != 0 {
+                    format!(".{}", g.name(name))
+                } else {
+                    ".0".into()
+                }
             }
             _ => "[..]".into(),
         }
@@ -470,7 +749,9 @@ fn ways(f: &mut Flows, gr: &Graph) {
     let n = gr.blocks.len();
     f.first.clear();
     f.first.resize(n + 1, 0);
-    for e in &gr.edges { f.first[e.0 as usize] += 1; }
+    for e in &gr.edges {
+        f.first[e.0 as usize] += 1;
+    }
     let mut sum = 0;
     for x in &mut f.first {
         sum += *x;

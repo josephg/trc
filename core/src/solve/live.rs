@@ -152,8 +152,8 @@ impl Live {
         log.succ_of(b).iter().any(|y| starts[*y as usize / 64] >> (y % 64) & 1 != 0)
     }
 
-    /// The same by looking ahead from `b` for the next mentions. For few questions that is cheaper than `make_starts`, which looks at the whole
-    /// body; None once all questions together have looked at as many blocks as the body has.
+    /// The same by looking ahead from `b` for the next mentions. For few questions that is cheaper than `make_starts`,
+    /// which looks at the whole body; None once all questions together have looked at as many blocks as the body has.
     fn ahead(&mut self, log: &Log, v: u32, b: u32) -> Option<bool> {
         if self.budget == 0 {
             return None;
@@ -252,7 +252,12 @@ impl Live {
             }
             to = Some(m / 2);
         }
-        let from = list[..i].iter().rev().take_while(|m| **m >= first * 2).find(|m| *m & 1 != 0).map_or(first, |m| m / 2 + 1);
+        let from = list[..i]
+            .iter()
+            .rev()
+            .take_while(|m| **m >= first * 2)
+            .find(|m| *m & 1 != 0)
+            .map_or(first, |m| m / 2 + 1);
         if !closed && self.alive_after(log, v, b) {
             to = Some(last);
         }
@@ -310,7 +315,8 @@ impl Live {
     }
 }
 
-/// Adds the runs of a variable in block `b`, which has the next of its mentions; returns the block that has the next after these.
+/// Adds the runs of a variable in block `b`, which has the next of its mentions; returns the block that has the next
+/// after these.
 fn runs_of_block(log: &Log, b: u32, alive: bool, starts: &[u64], mentions: &mut &[u32], out: &mut Vec<Run>) -> u32 {
     let (first, last) = log.places(b);
     // Where its value came from, if there is one, and the last use of that.
@@ -349,15 +355,23 @@ pub fn merge_runs(lists: &mut [Vec<Run>; 2]) {
     first.clear();
     let (mut x, mut y) = second.split_at(all);
     while !x.is_empty() || !y.is_empty() {
-        let list = if y.is_empty() || !x.is_empty() && x[0].span.0 <= y[0].span.0 { &mut x } else { &mut y };
+        let list = if y.is_empty() || !x.is_empty() && x[0].span.0 <= y[0].span.0 {
+            &mut x
+        } else {
+            &mut y
+        };
         add_run(first, list[0].block, list[0].span);
         *list = &list[1..];
     }
 }
 
-/// May `v` be used after `place`, the end of a block: later in the body, or before it in a loop around that `v` is older than?
+/// May `v` be used after `place`, the end of a block: later in the body, or before it in a loop around that `v` is
+/// older than?
 #[inline]
 fn used_after(log: &Log, v: u32, place: u32) -> bool {
     let x = &log.vars[v as usize];
-    x.last_use > place || log.loop_around(place, |l| l.0 > x.declared || x.declared == 0).is_some_and(|l| l.0 <= x.last_use)
+    x.last_use > place
+        || log
+            .loop_around(place, |l| l.0 > x.declared || x.declared == 0)
+            .is_some_and(|l| l.0 <= x.last_use)
 }

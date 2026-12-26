@@ -1,5 +1,6 @@
-//! The log of a body as a compiler writes it while it compiles: each event once, in order, and linked to the one before of the same variable,
-//! region or loan. The links cost a store or two an event, and with them the solver only ever touches what it asks for.
+//! The log of a body as a compiler writes it while it compiles: each event once, in order, and linked to the one before
+//! of the same variable, region or loan. The links cost a store or two an event, and with them the solver only ever
+//! touches what it asks for.
 
 pub const NONE: u32 = u32::MAX;
 pub const EVERYWHERE: u32 = u32::MAX;
@@ -10,8 +11,8 @@ pub const BACKWARD: u8 = 2;
 /// Alive everywhere: the caller chose this region, or it belongs to the hidden type of an `impl Trait`.
 pub const UNIVERSAL: u8 = 4;
 
-/// Places are numbers that grow through the body. At one place first conflicts are looked at, then variables are used, then loans are made and
-/// regions related, then variables get a new value.
+/// Places are numbers that grow through the body. At one place first conflicts are looked at, then variables are used,
+/// then loans are made and regions related, then variables get a new value.
 #[derive(Clone, Copy, Debug)]
 pub struct Rel {
     pub to: u32,
@@ -24,10 +25,11 @@ pub struct Rel {
 pub struct Region {
     /// The last relation out of it.
     pub rel: u32,
-    /// The variable that has it in its type, or NONE for a region of a temporary. There is a second one where a drop keeps fewer regions
-    /// alive than a use: its mentions are the drops.
+    /// The variable that has it in its type, or NONE for a region of a temporary. There is a second one where a drop
+    /// keeps fewer regions alive than a use: its mentions are the drops.
     pub vars: [u32; 2],
-    /// More variables, a list in `Log::more`, or NONE: a closure has one set of lifetimes, whichever variables it is in.
+    /// More variables, a list in `Log::more`, or NONE: a closure has one set of lifetimes, whichever variables it is
+    /// in.
     pub more: u32,
     pub flags: u32,
 }
@@ -36,7 +38,8 @@ pub struct Region {
 pub struct Var {
     pub mention: u32,
     pub last_use: u32,
-    /// Where it comes into being. It has no value there, so it is not alive around a loop that this place is in. 0 if that is not known.
+    /// Where it comes into being. It has no value there, so it is not alive around a loop that this place is in. 0 if
+    /// that is not known.
     pub declared: u32,
 }
 
@@ -154,7 +157,8 @@ impl Log {
     /// `loops` has the ways back, first and last place, in any order: sorts them, and finds out which is in which.
     pub fn nest(&mut self) {
         self.loops.sort_by_key(|l| (l.0, std::cmp::Reverse(l.1)));
-        // Loops of another making than the `loop` and `while` of a program may overlap: the first then takes in the second.
+        // Loops of another making than the `loop` and `while` of a program may overlap: the first then takes in the
+        // second.
         let mut open: Vec<usize> = vec![];
         for i in 0..self.loops.len() {
             while open.last().is_some_and(|o| self.loops[*o].1 < self.loops[i].0) {
@@ -178,11 +182,16 @@ impl Log {
         }
     }
 
-    /// What the solver relies on and does not look at again. A compiler can call this in debug builds: each entry is a demand not met.
-    /// All that is asked here is about form; whether every use, relation and conflict was written down only tests can tell.
+    /// What the solver relies on and does not look at again. A compiler can call this in debug builds: each entry is a
+    /// demand not met. All that is asked here is about form; whether every use, relation and conflict was written down
+    /// only tests can tell.
     pub fn broken(&self) -> Vec<&'static str> {
         let mut found = vec![];
-        let mut must = |ok: bool, what: &'static str| if !ok && !found.contains(&what) { found.push(what) };
+        let mut must = |ok: bool, what: &'static str| {
+            if !ok && !found.contains(&what) {
+                found.push(what)
+            }
+        };
         let places = self.blocks.last().unwrap().at;
         must(self.blocks.windows(2).all(|w| w[0].at < w[1].at), "blocks have places, one after the other");
         for b in 0..self.blocks.len() as u32 - 1 {
@@ -196,13 +205,17 @@ impl Log {
             must(self.blocks.binary_search_by_key(&(l.1 + 1), |b| b.at).is_ok(), "a loop ends with a block");
             let around = (0..i).rev().find(|o| self.loops[*o].1 >= l.0);
             must(self.outer[i] == around.map_or(NONE, |o| o as u32), "outer is the next loop around");
-            must(self.loops[..i].iter().all(|o| o.1 < l.0 || o.0 <= l.0 && l.1 <= o.1), "loops are apart or one in the other, the outer first");
+            must(
+                self.loops[..i].iter().all(|o| o.1 < l.0 || o.0 <= l.0 && l.1 <= o.1),
+                "loops are apart or one in the other, the outer first",
+            );
         }
         for r in &self.regions {
             must(r.flags as u8 & (FORWARD | BACKWARD) != 0, "a region has a direction, both if it is not known");
             must(r.vars[0] != NONE || r.vars[1] == NONE && r.more == NONE, "the first variable comes first");
         }
-        // Between two places a loan stays only in what is alive. A region of a temporary that no variable has must be left where it is entered.
+        // Between two places a loan stays only in what is alive. A region of a temporary that no variable has must be
+        // left where it is entered.
         let mut entered: Vec<Vec<u32>> = vec![vec![]; self.regions.len()];
         for r in &self.rels {
             entered[r.to as usize].push(r.at);
@@ -210,11 +223,19 @@ impl Log {
         for l in &self.loans {
             entered[l.region as usize].push(l.place);
         }
-        for (r, places) in self.regions.iter().zip(&entered).filter(|x| x.0.vars[0] == NONE && x.0.flags & UNIVERSAL as u32 == 0) {
+        for (r, places) in self
+            .regions
+            .iter()
+            .zip(&entered)
+            .filter(|x| x.0.vars[0] == NONE && x.0.flags & UNIVERSAL as u32 == 0)
+        {
             let mut at = r.rel;
             while at != NONE {
                 let x = self.rels[at as usize];
-                must(x.at == EVERYWHERE || places.iter().all(|p| *p == EVERYWHERE || *p == x.at), "a region without a variable is left where it is entered");
+                must(
+                    x.at == EVERYWHERE || places.iter().all(|p| *p == EVERYWHERE || *p == x.at),
+                    "a region without a variable is left where it is entered",
+                );
                 at = x.next;
             }
         }
@@ -235,8 +256,15 @@ impl Log {
                 at = m.next;
             }
             must(v.last_use == last_use, "last_use is the last use");
-            for l in self.loops.iter().filter(|l| v.declared != 0 && l.0 <= v.declared && v.declared <= l.1) {
-                must(!live.var_at(self, i as u32, self.block_of(l.0), l.0), "a variable declared in a loop does not live where the loop begins");
+            for l in self
+                .loops
+                .iter()
+                .filter(|l| v.declared != 0 && l.0 <= v.declared && v.declared <= l.1)
+            {
+                must(
+                    !live.var_at(self, i as u32, self.block_of(l.0), l.0),
+                    "a variable declared in a loop does not live where the loop begins",
+                );
             }
         }
         for l in self.loans.iter().filter(|l| l.conflict != NONE || l.kill != NONE) {
@@ -245,7 +273,10 @@ impl Log {
                 let list: Vec<u32> = super::list(links, first).collect();
                 must(list.windows(2).all(|w| w[0] >= w[1]), "conflicts and kills are in the order of places");
             }
-            let first = super::list(&self.conflicts, l.conflict).filter(|c| *c > l.place).min().unwrap_or(NONE);
+            let first = super::list(&self.conflicts, l.conflict)
+                .filter(|c| *c > l.place)
+                .min()
+                .unwrap_or(NONE);
             must(l.first == first, "first is the first conflict after the loan");
         }
         found
@@ -266,7 +297,8 @@ impl Log {
         self.blocks.partition_point(|b| b.at <= place) as u32 - 1
     }
 
-    /// The innermost loop around a place. There is none if the last one that begins before it and all around that one are over.
+    /// The innermost loop around a place. There is none if the last one that begins before it and all around that one
+    /// are over.
     #[inline]
     pub fn innermost_loop(&self, place: u32) -> Option<usize> {
         let mut at = self.loops.partition_point(|l| l.0 <= place).wrapping_sub(1);

@@ -1,14 +1,13 @@
 //! Question 4 in one pass: at which places does a region that is alive hold a loan?
-//!
-//! Loans move through a graph, and it is the same for all loans. A region that is alive in part of the body is cut into runs: places one after the
-//! other in one block at which it is alive. If loans move forwards and backwards in it, all runs that touch are one node. If only forwards, a node
-//! is what remains of a run from the place where loans come in. Regions are cut up when the first loan comes by.
-//!
-//! Regions that are equal everywhere, as a lifetime that the caller chose and that of the variable for the argument, are one region here (`Same`).
-//! Otherwise each loan would move between them at each place of the body.
-//!
-//! The graph is made from the loans on, by the search of Tarjan, which gives its strongly connected components, last ones first. What is in one
-//! component holds the same loans, so each 64 loans take one look at each edge between components, and no more.
+//!  Loans move through a graph, and it is the same for all loans. A region that is alive in part of the body is cut
+//! into runs: places one after the other in one block at which it is alive. If loans move forwards and backwards in it,
+//! all runs that touch are one node. If only forwards, a node is what remains of a run from the place where loans come
+//! in. Regions are cut up when the first loan comes by.
+//!  Regions that are equal everywhere, as a lifetime that the caller chose and that of the variable for the argument,
+//! are one region here (`Same`). Otherwise each loan would move between them at each place of the body.
+//!  The graph is made from the loans on, by the search of Tarjan, which gives its strongly connected components, last
+//! ones first. What is in one component holds the same loans, so each 64 loans take one look at each edge between
+//! components, and no more.
 use super::{live::*, log::*};
 
 /// With fewer blocks it costs more to find regions that are the same than to walk through each of them.
@@ -19,9 +18,11 @@ const MANY_BLOCKS: usize = 30;
 struct Piece {
     span: Span,
     block: u32,
-    /// The node of loans that come in where it begins; in a region with both directions, that of loans that come in anywhere. NONE: not made yet.
+    /// The node of loans that come in where it begins; in a region with both directions, that of loans that come in
+    /// anywhere. NONE: not made yet.
     node: u32,
-    /// The next piece of the same node. If loans only move forwards: where in `onward` the pieces are that they move on to.
+    /// The next piece of the same node. If loans only move forwards: where in `onward` the pieces are that they move on
+    /// to.
     next: u32,
 }
 
@@ -33,7 +34,8 @@ struct Region {
     rels: (u32, u32),
     /// Of the relations, those from here on hold everywhere.
     always: u32,
-    /// Where loans move backwards though the region as a whole only leads forwards: a part of `backs`, in order. See `Graph::expand_forward`.
+    /// Where loans move backwards though the region as a whole only leads forwards: a part of `backs`, in order. See
+    /// `Graph::expand_forward`.
     backs: (u32, u32),
     flags: u8,
 }
@@ -94,7 +96,7 @@ struct Graph {
     pairs: Vec<(u32, u32, bool)>,
     group: Vec<(u32, u8, u32)>,
     pieces: Vec<Piece>,
-    rels: Vec<(u32, u32)>, // place, region it flows into
+    rels: Vec<(u32, u32)>,  // place, region it flows into
     links: Vec<(u32, u32)>, // relation, next link
     /// Lists of pieces, each with NONE at the end.
     onward: Vec<u32>,
@@ -152,7 +154,8 @@ impl Flow {
         self.run = 0;
     }
 
-    /// How large the graph of the last body became: pieces, nodes, components, edges between them. These do not depend on the machine.
+    /// How large the graph of the last body became: pieces, nodes, components, edges between them. These do not depend
+    /// on the machine.
     pub fn sizes(&self) -> [usize; 4] {
         [self.graph.pieces.len(), self.graph.nodes.len(), self.ends.len(), self.out.len()]
     }
@@ -170,7 +173,8 @@ impl Flow {
         self.graph.nodes[n as usize].comp
     }
 
-    /// Where are the loans that start in these components? After it `alive_until` answers for them by their position in the list.
+    /// Where are the loans that start in these components? After it `alive_until` answers for them by their position in
+    /// the list.
     pub fn pass(&mut self, starts: impl Iterator<Item = u32>) {
         self.run += 1;
         self.held.clear();
@@ -276,7 +280,12 @@ impl Flow {
         let first = self.graph.edges.len() as u32;
         self.graph.expand(log, live, n);
         assert!(self.graph.edges.len() <= 8 * self.graph.limit, "too many edges");
-        self.calls.push(Call { node: n, first, edge: self.graph.edges.len() as u32, cross: self.cross.len() as u32 });
+        self.calls.push(Call {
+            node: n,
+            first,
+            edge: self.graph.edges.len() as u32,
+            cross: self.cross.len() as u32,
+        });
     }
 
     /// The nodes from `root` on in the stack are a component; `cross[from..]` is where it leads.
@@ -316,7 +325,11 @@ impl Flow {
             };
             // Many regions of one component may be alive in all of a block: once is enough.
             let first = &mut self.first[piece.block as usize];
-            if !self.alive.get(*first as usize).is_some_and(|a| a.comp == comp && a.span == span) {
+            if !self
+                .alive
+                .get(*first as usize)
+                .is_some_and(|a| a.comp == comp && a.span == span)
+            {
                 self.alive.push(Alive { span, comp, next: *first });
                 *first = self.alive.len() as u32 - 1;
             }
@@ -340,8 +353,10 @@ impl Graph {
             self.begins.resize(log.blocks.len(), 0);
             self.stops.resize(log.blocks.len(), 0);
         }
-        // A region has at most one piece more in a block than it gets new values there, and nodes begin at those, at relations and at loans.
-        self.limit = 8 * (log.regions.len() * log.blocks.len() + 2 * log.mentions.len() + log.rels.len() + log.loans.len());
+        // A region has at most one piece more in a block than it gets new values there, and nodes begin at those, at
+        // relations and at loans.
+        self.limit =
+            8 * (log.regions.len() * log.blocks.len() + 2 * log.mentions.len() + log.rels.len() + log.loans.len());
         self.pieces.clear();
         self.rels.clear();
         self.links.clear();
@@ -358,13 +373,21 @@ impl Graph {
     /// The region that stands for `r`.
     fn first_of(&self, r: u32) -> u32 {
         let x = &self.same[r as usize];
-        if x.made == self.now { x.first } else { r }
+        if x.made == self.now {
+            x.first
+        } else {
+            r
+        }
     }
 
     /// The region that stands for the same as `r` after `r`, or NONE.
     fn next_of(&self, r: u32) -> u32 {
         let x = &self.same[r as usize];
-        if x.made == self.now { x.next } else { NONE }
+        if x.made == self.now {
+            x.next
+        } else {
+            NONE
+        }
     }
 
     /// While `find_same` runs: `first` leads to the one that stands for all.
@@ -377,7 +400,12 @@ impl Graph {
 
     fn find_same(&mut self, log: &Log) {
         self.pairs.clear();
-        self.pairs.extend(log.always.iter().filter(|x| x.0 != x.1).map(|(a, b)| (*a.min(b), *a.max(b), a < b)));
+        self.pairs.extend(
+            log.always
+                .iter()
+                .filter(|x| x.0 != x.1)
+                .map(|(a, b)| (*a.min(b), *a.max(b), a < b)),
+        );
         self.pairs.sort_unstable();
         self.pairs.dedup();
         self.group.clear();
@@ -408,17 +436,22 @@ impl Graph {
         }
     }
 
-    /// `group[from..to]` are all the same. If one of them leads forwards everywhere, one region can stand for all; otherwise one for each way
-    /// in which loans move in them.
+    /// `group[from..to]` are all the same. If one of them leads forwards everywhere, one region can stand for all;
+    /// otherwise one for each way in which loans move in them.
     fn set_same(&mut self, log: &Log, from: usize, to: usize) {
         let everywhere = FORWARD | UNIVERSAL;
-        let one = self.group[from..to].iter().any(|x| log.regions[x.2 as usize].flags as u8 & everywhere == everywhere);
+        let one = self.group[from..to]
+            .iter()
+            .any(|x| log.regions[x.2 as usize].flags as u8 & everywhere == everywhere);
         let mut first = from;
         for i in from..to {
             if !one && self.group[i].1 != self.group[first].1 {
                 first = i;
             }
-            let next = self.group[..to].get(i + 1).filter(|x| one || x.1 == self.group[i].1).map_or(NONE, |x| x.2);
+            let next = self.group[..to]
+                .get(i + 1)
+                .filter(|x| one || x.1 == self.group[i].1)
+                .map_or(NONE, |x| x.2);
             self.same[self.group[i].2 as usize] = Same { made: self.now, first: self.group[first].2, next };
         }
     }
@@ -437,8 +470,19 @@ impl Graph {
         let backs = self.backs.len() as u32;
         self.runs_of(log, live, r, flags);
         assert!(first as usize + self.runs[0].len() <= self.limit, "a region has too many pieces");
-        self.pieces.extend(self.runs[0].iter().map(|x| Piece { span: x.span, block: x.block, node: NONE, next: NONE }));
-        let region = Region { made: self.now, pieces: (first, self.pieces.len() as u32), rels: (first_rel, self.rels.len() as u32), always, backs: (backs, self.backs.len() as u32), flags };
+        self.pieces.extend(
+            self.runs[0]
+                .iter()
+                .map(|x| Piece { span: x.span, block: x.block, node: NONE, next: NONE }),
+        );
+        let region = Region {
+            made: self.now,
+            pieces: (first, self.pieces.len() as u32),
+            rels: (first_rel, self.rels.len() as u32),
+            always,
+            backs: (backs, self.backs.len() as u32),
+            flags,
+        };
         self.regions[r as usize] = region;
         if flags & FORWARD != 0 && flags & BACKWARD != 0 {
             self.join(log, live, region);
@@ -456,10 +500,15 @@ impl Graph {
         if self.next_of(r) == NONE {
             return flags;
         }
-        let list = std::iter::successors(Some(r), |r| Some(self.next_of(*r)).filter(|r| *r != NONE)).map(|r| log.regions[r as usize].flags as u8);
+        let list = std::iter::successors(Some(r), |r| Some(self.next_of(*r)).filter(|r| *r != NONE))
+            .map(|r| log.regions[r as usize].flags as u8);
         // What only leads backwards in some places is in `backs`.
         let everywhere = list.clone().filter(|f| f & UNIVERSAL != 0).fold(0, |all, f| all | f);
-        if everywhere & FORWARD != 0 { everywhere } else { list.fold(0, |all, f| all | f) }
+        if everywhere & FORWARD != 0 {
+            everywhere
+        } else {
+            list.fold(0, |all, f| all | f)
+        }
     }
 
     /// Where region `r` is alive, in `runs[0]`; adds to `backs`.
@@ -556,7 +605,8 @@ impl Graph {
         }
     }
 
-    /// Finds which pieces touch, by way of the blocks: until `nodes_of_joined`, `next` is a piece of the same node with a smaller number.
+    /// Finds which pieces touch, by way of the blocks: until `nodes_of_joined`, `next` is a piece of the same node with
+    /// a smaller number.
     fn join(&mut self, log: &Log, live: &mut Live, region: Region) {
         let (first, end) = region.pieces;
         for i in first..end {
@@ -576,10 +626,14 @@ impl Graph {
                 continue;
             }
             for y in live.pred_of(log, x.block) {
-                if let Some(before) = self.of_block(&self.stops, region, *y).filter(|p| self.pieces[*p as usize].span.1 == log.places(*y).1) {
+                if let Some(before) = self
+                    .of_block(&self.stops, region, *y)
+                    .filter(|p| self.pieces[*p as usize].span.1 == log.places(*y).1)
+                {
                     self.unite(i, before);
                 } else {
-                    // Not alive at the end of the block before, but a loan that is there moves on to all blocks after it.
+                    // Not alive at the end of the block before, but a loan that is there moves on to all blocks after
+                    // it.
                     let other = log.succ_of(*y).iter().find_map(|z| self.beginning(log, region, *z)).unwrap();
                     self.unite(i, other);
                 }
@@ -595,7 +649,8 @@ impl Graph {
 
     /// While the region is cut up: its piece where block `b` begins.
     fn beginning(&self, log: &Log, region: Region, b: u32) -> Option<u32> {
-        self.of_block(&self.begins, region, b).filter(|p| self.pieces[*p as usize].span.0 == log.blocks[b as usize].at)
+        self.of_block(&self.begins, region, b)
+            .filter(|p| self.pieces[*p as usize].span.0 == log.blocks[b as usize].at)
     }
 
     fn root(&mut self, mut i: u32) -> u32 {
@@ -637,12 +692,14 @@ impl Graph {
             let at = self.rels[i as usize].0;
             if let Some(p) = self.piece_near(log, region, at) {
                 let node = &mut self.nodes[self.pieces[p as usize].node as usize];
-                self.links.push((i, std::mem::replace(&mut node.links, self.links.len() as u32)));
+                self.links
+                    .push((i, std::mem::replace(&mut node.links, self.links.len() as u32)));
             }
         }
     }
 
-    /// The piece that place `at` is in, or that begins after it. If several blocks come after it, their pieces are of one node.
+    /// The piece that place `at` is in, or that begins after it. If several blocks come after it, their pieces are of
+    /// one node.
     fn piece_near(&self, log: &Log, region: Region, at: u32) -> Option<u32> {
         let i = self.piece_from(region, at);
         if i < region.pieces.1 {
@@ -655,7 +712,9 @@ impl Graph {
         if at != log.places(b).1 {
             return None;
         }
-        log.succ_of(b).iter().find_map(|y| self.piece_at(region, log.blocks[*y as usize].at))
+        log.succ_of(b)
+            .iter()
+            .find_map(|y| self.piece_at(region, log.blocks[*y as usize].at))
     }
 
     /// The first piece that ends at `at` or later.
@@ -671,7 +730,8 @@ impl Graph {
 
     fn add_node(&mut self, region: u32, piece: u32, asked: Span) -> u32 {
         assert!(self.nodes.len() < self.limit, "too many nodes");
-        self.nodes.push(Node { region, piece, asked, links: NONE, number: 0, low: 0, comp: NONE, next: NONE });
+        self.nodes
+            .push(Node { region, piece, asked, links: NONE, number: 0, low: 0, comp: NONE, next: NONE });
         self.nodes.len() as u32 - 1
     }
 
@@ -683,7 +743,11 @@ impl Graph {
         let mut at = asked.0;
         // `at` grows with each step.
         while at <= asked.1 {
-            let piece = if i < region.pieces.1 { self.pieces[i as usize].span } else { (NONE, NONE) };
+            let piece = if i < region.pieces.1 {
+                self.pieces[i as usize].span
+            } else {
+                (NONE, NONE)
+            };
             if at < piece.0 {
                 // It is not alive in between.
                 let to = asked.1.min(piece.0 - 1);
@@ -831,7 +895,13 @@ impl Graph {
         }
         self.follow_always(log, live, region, (from, piece.span.1));
         let i = self.rel_from(region, from);
-        let next = |g: &Graph, i: u32| if i < region.always { Some(g.rels[i as usize].0).filter(|at| *at <= piece.span.1) } else { None };
+        let next = |g: &Graph, i: u32| {
+            if i < region.always {
+                Some(g.rels[i as usize].0).filter(|at| *at <= piece.span.1)
+            } else {
+                None
+            }
+        };
         if let Some(at) = next(self, i) {
             self.follow_rels(log, live, region, (at, at));
             if next(self, self.rel_from(region, at + 1)).is_some() {
@@ -847,11 +917,17 @@ impl Graph {
         }
     }
 
-    /// A loan at `from` that is in one of `backs` gets to the place before that. From there it leads forwards again, so that is enough; what
-    /// begins after `from` leads back to no other place than those to which the loan comes anyway.
+    /// A loan at `from` that is in one of `backs` gets to the place before that. From there it leads forwards again, so
+    /// that is enough; what begins after `from` leads back to no other place than those to which the loan comes anyway.
     fn go_back(&mut self, log: &Log, live: &mut Live, r: u32, region: Region, b: u32, from: u32) {
         let list = &self.backs[region.backs.0 as usize..region.backs.1 as usize];
-        let Some(run) = list.get(list.partition_point(|x| x.span.1 < from)).copied().filter(|x| x.span.0 <= from) else { return };
+        let Some(run) = list
+            .get(list.partition_point(|x| x.span.1 < from))
+            .copied()
+            .filter(|x| x.span.0 <= from)
+        else {
+            return;
+        };
         if run.span.0 > log.places(b).0 {
             return self.enter(log, live, r, (run.span.0 - 1, run.span.0 - 1));
         }
