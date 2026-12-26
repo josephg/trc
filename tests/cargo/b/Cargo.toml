@@ -4,3 +4,7 @@ version = "0.1.0"
 edition = "2021"
 [dependencies]
 a = { path = "../a", features = ["extra"] }
+
+# Of these only the library for Rust is made, and it must not be made again each time for want of the others.
+[lib]
+crate-type = ["cdylib", "rlib", "staticlib"]

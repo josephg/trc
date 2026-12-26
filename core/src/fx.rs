@@ -12,6 +12,7 @@ use crate::{
 };
 #[path = "asmx.rs"]
 mod asmx;
+pub use asmx::Entries;
 #[path = "assign.rs"]
 mod assign;
 #[path = "clo.rs"]
@@ -698,6 +699,8 @@ pub struct Fx<'g> {
     opent: std::cell::Cell<u32>, // where a value of open type first appeared, or 0
     /// Bounds in scope, closed over supertraits.
     pub(super) env: Vec<Bound>,
+    /// Set while `poll` asks again. An error leaves it set, up to the next `poll`.
+    polls: bool,
     /// The trait (and its arguments) whose impl the item is in: in scope there even if not imported.
     pub own: u32,
     pub owna: Ty,
@@ -1193,6 +1196,7 @@ impl<'g> Fx<'g> {
             given_item: NONE,
             gret: NOREF,
             opent: Default::default(),
+            polls: false,
             env: vec![],
             pending: vec![],
             fuel: 0,
@@ -3359,11 +3363,26 @@ impl<'g> Fx<'g> {
         let n = t::params();
         self.ltl.extend((0..n).map(|i| t::PARAM0 + i));
         let r = self.inst(t, gv as u32);
+        let r = if r & LOCAL != 0 { self.told_by_waiting(r) } else { r };
         // Bounds that name one another ask for this millions of times.
         if self.lt.len() == lv && self.ltl.len() == gv + n as usize {
             self.ltl.truncate(gv);
         }
         r
+    }
+    /// `t`, which came from a type without variables. One that is in it now is a parameter of an impl that only its
+    /// bounds tell, as `T` in `impl<T, L: Deref<Target = N>, N: Number<Real = T>> Mul for Row<L> { type Output = T; }`.
+    /// Some of these wait until another one is known, so they are asked again.
+    #[cold]
+    fn told_by_waiting(&mut self, t: Ty) -> Ty {
+        let known = self.norm(t, false);
+        // Not while `poll` goes through the list. It may also come back here with the same type, if that is an opaque
+        // one with itself in its bounds.
+        if known & LOCAL == 0 || self.spec || self.pending.is_empty() || self.polls {
+            return known;
+        }
+        self.poll(true);
+        self.norm(t, false)
     }
     /// A trait applied to its own parameters.
     pub fn identity(&mut self, tr: u32) -> Ty {
@@ -6274,6 +6293,7 @@ impl<'g> Fx<'g> {
     fn poll(&mut self, all: bool) {
         let mut i = 0;
         while i < self.pending.len() {
+            self.polls = true;
             let o = self.pending[i];
             if !all && o.watch != NONE && !matches!(self.lt[o.watch as usize], Lt::Link(_))
                 || !self.prove(o.tr, o.args, o.tk)
@@ -6284,6 +6304,7 @@ impl<'g> Fx<'g> {
             self.pending.remove(i);
             i = 0;
         }
+        self.polls = false;
     }
     /// The head of type `t` is needed but unknown: can bounds tell?
     #[inline]
@@ -7081,12 +7102,17 @@ impl<'g> Fx<'g> {
                     })
             })
     }
-    /// `t` with these types for the parameters, of which nothing stays open.
+    /// `t` with these types for the parameters. `NONE` if something in it stays open.
     pub(super) fn with_args(&mut self, t: Ty, args: &[Ty]) -> Ty {
         let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
+        let waiting = self.pending.len();
         self.ltl.extend(args);
         let t = self.inst(t, gv as u32);
+        let t = self.told_by_waiting(t);
         let t = self.norm(t, true);
+        // Its variables are gone after this, and so are the bounds that wait for them.
+        let t = if t & LOCAL != 0 { NONE } else { t };
+        self.pending.truncate(waiting);
         self.ltl.truncate(gv);
         self.cut_lt(lv);
         self.cut_env(known.0);
@@ -14659,6 +14685,7 @@ impl<'g> Fx<'g> {
             && (self.scoped(self.module, SCOPE | tr, 0) == 0
                 || self.g.modules[self.module as usize].globs != 0 && self.hidden(tr))
             && !self.by_alias(tr)
+            && !self.implemented_around(tr)
         {
             return false;
         }
@@ -14720,6 +14747,29 @@ impl<'g> Fx<'g> {
                 _ => true,
             }
         })
+    }
+    /// Is the item in the body of a fn of an impl of trait `tr`? Then the trait is in scope as in that fn itself,
+    /// unless another impl is in between.
+    #[cold]
+    fn implemented_around(&self, tr: u32) -> bool {
+        let g = self.g;
+        // Whether this item is in an impl or a trait itself.
+        let mut within = self.own != NONE || self.trown != NONE || self.self_ty != NONE;
+        let mut m = self.module;
+        while !within && m != 0 && m != NONE {
+            if !g.modules[m as usize].block {
+                m = g.modules[m as usize].parent;
+                continue;
+            }
+            let Some(f) = g.fn_around_block(m) else { return false };
+            let around = &g.fns[f as usize];
+            if around.tr & IMPLF != 0 {
+                return g.timpls[(around.tr & !IMPLF) as usize].tr == tr;
+            }
+            within = around.tr != 0 || around.self_ty != NONE;
+            m = around.module;
+        }
+        false
     }
     /// Trait `tr` is in scope. Does it only come from globs, to a module that has something else of this name, itself
     /// or by an earlier glob?

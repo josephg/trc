@@ -10,7 +10,7 @@ use crate::{
     lex::{k, odd},
     link::{Batch, Img},
     load::X0,
-    mac::PTOKS,
+    mac::{CTX, PTOKS},
     par,
     places::pn,
     symbols::{Symbol, Symbols},
@@ -599,6 +599,21 @@ impl G {
                 .map(|x| x.1)
         };
         find(own).or_else(|| self.old.parts.iter().find_map(|p| find(crate::pre::list(p.raw.lines[3]))))
+    }
+    /// The fn in whose body the block `m` is, or which has it as its body.
+    #[cold]
+    pub fn fn_around_block(&self, m: u32) -> Option<u32> {
+        let block = &self.modules[m as usize];
+        let mut at = if block.veiled { self.tok(block.tok) } else { block.tok };
+        loop {
+            let f = self.fn_with(at);
+            if f.is_some() || at < X0 || at == NONE {
+                return f;
+            }
+            // What a macro wrote is where it was called.
+            let w = self.sidew(at);
+            at = if w & CTX == 0 { w } else { self.tok(w & !CTX) };
+        }
     }
     #[cold]
     pub fn of_core(&self) -> &Known {

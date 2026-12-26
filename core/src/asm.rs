@@ -400,6 +400,60 @@ pub fn from_att(t: &Target, text: &str) -> Result<String, String> {
     }
     Ok(s)
 }
+/// Takes what is between `.pushsection` and `.popsection` out of a text. Returns the rest, and the lines of each such
+/// section that is loaded with the program. The others hold notes for tools, as `usdt` writes them, which nothing in
+/// the program sees. `.ifndef` around a section says that it is there once, whoever defines what is in it.
+pub fn sections(text: &str) -> Result<(String, Vec<String>), String> {
+    let (mut rest, mut loaded) = (String::new(), vec![]);
+    let (mut section, mut conditions): (Option<(bool, String)>, u32) = (None, 0);
+    for line in text.lines() {
+        let line = line.trim();
+        let (op, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        match (op, &mut section) {
+            (".ifndef", None) => conditions += 1,
+            (".endif", None) if conditions != 0 => conditions -= 1,
+            (".pushsection", None) => {
+                let flags = split(args).get(1).cloned().unwrap_or_default();
+                section = Some((flags.contains('a'), String::new()));
+            }
+            (".popsection", Some(_)) => {
+                let (is_loaded, lines) = section.take().unwrap();
+                if is_loaded {
+                    loaded.push(lines);
+                }
+            }
+            (_, Some((_, lines))) => {
+                *lines += line;
+                *lines += "\n";
+            }
+            _ if conditions != 0 && !line.is_empty() => {
+                return Err("unsupported: `.ifndef` around code".into());
+            }
+            _ => {
+                rest += line;
+                rest += "\n";
+            }
+        }
+    }
+    if section.is_some() || conditions != 0 {
+        return Err("unmatched `.pushsection` or `.ifndef`".into());
+    }
+    Ok((rest, loaded))
+}
+/// The data in the lines of a section, and the name of its first label.
+pub fn data(t: &Target, text: &str) -> Result<(String, Vec<u8>, u32), String> {
+    let (mut name, mut bytes, mut align) = (None, vec![], 1);
+    for line in lines(t, text)? {
+        if name.is_some() && !line.labels.is_empty() {
+            return Err("unsupported: two labels in one section".into());
+        }
+        name = name.or(line.labels.into_iter().next());
+        if !line.op.is_empty() {
+            align = align.max(directive(t, &Line { labels: vec![], ..line }, &mut bytes)?);
+        }
+    }
+    Ok((name.ok_or("a section without a label")?, bytes, align))
+}
 /// The labels in `text` that `.globl` makes known to others.
 pub fn globals(text: &str) -> Vec<String> {
     let names = text.split(['\n', ';']).filter_map(|l| {
@@ -419,6 +473,8 @@ pub struct Assembled {
     pub refers: Vec<(u32, u32, bool)>,
     /// The largest alignment that the text asks for: the code has to begin at a multiple of this.
     pub align: u32,
+    /// Where the labels are that `.globl` names.
+    pub entries: HashMap<String, u32>,
 }
 /// `text`, whose code begins with that behind the label `name`.
 pub fn entered(t: &Target, text: &str, name: &str) -> String {
@@ -510,6 +566,11 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
     let mut align = 1;
     // The operand that a name stands for.
     let sym = |s: &str| -> Option<u32> { s.strip_prefix('\u{1}')?.strip_suffix('\u{1}')?.parse().ok() };
+    // The same with a distance from there, see `far_entry`.
+    let sym_and_more = |s: &str| -> Option<(u32, i64)> {
+        let (s, more) = s.split_once('+').unwrap_or((s, "0"));
+        Some((sym(s)?, more.parse().ok()?))
+    };
     // The lines with each label, in order: only numbers may be there more than once.
     let mut lines_with: HashMap<&str, Vec<usize>> = HashMap::default();
     for (i, x) in l.iter().enumerate() {
@@ -553,9 +614,9 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
             }
             let named = std::cell::Cell::new(None);
             let to = |s: &str| {
-                if let Some(i) = sym(s.strip_suffix("@PLT").unwrap_or(s)) {
-                    named.set(Some(i));
-                    Ok(if t.arch == Arch::X64 { FAR } else { 0 })
+                if let Some((i, more)) = sym_and_more(s.strip_suffix("@PLT").unwrap_or(s)) {
+                    named.set(Some((i, more)));
+                    Ok(if t.arch == Arch::X64 { FAR + more } else { more })
                 } else if round == 0 {
                     find(i, s, &at).map(|_| 0)
                 } else {
@@ -572,12 +633,16 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
                     r => out.extend(r?),
                 }
                 // The distance has to be the last of the instruction.
-                if let Some(n) = named.get() {
+                if let Some((n, more)) = named.get() {
                     let k = out.len();
-                    if k - at[i] < 5 || out[k - 4..] != (FAR as i32 - (k - at[i]) as i32).to_le_bytes() {
+                    let more = more as i32;
+                    if k - at[i] < 5 || out[k - 4..] != (FAR as i32 + more - (k - at[i]) as i32).to_le_bytes() {
                         return Err("unsupported: `sym` in this instruction".into());
                     }
-                    rel.push((k as u32 - 4, n, false));
+                    // The linker adds the distance to what is there.
+                    out[k - 4..].copy_from_slice(&more.to_le_bytes());
+                    // Only for a call or jump the linker heeds what is there.
+                    rel.push((k as u32 - 4, n, more != 0));
                 }
                 continue;
             }
@@ -614,8 +679,8 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
                 .map(|a| if jump { a.clone() } else { a.to_ascii_lowercase() })
                 .collect();
             out.extend(crate::asm_arm::one(&x.op, &args, &to)?.to_le_bytes());
-            if let Some(n) = named.get() {
-                if !matches!(x.op.as_str(), "b" | "bl") {
+            if let Some((n, more)) = named.get() {
+                if !matches!(x.op.as_str(), "b" | "bl") || more != 0 {
                     return Err(format!("unsupported: `sym` in `{}`", x.op));
                 }
                 rel.push((at[i] as u32, n, true));
@@ -629,7 +694,17 @@ pub fn assemble(t: &Target, text: &str) -> Result<Assembled, String> {
             return Err("labels do not come to rest".into());
         }
     }
-    Ok(Assembled { code: out, refers: rel, align })
+    let globals = if text.contains(".glob") { globals(text) } else { vec![] };
+    let entries = globals.into_iter().filter_map(|name| {
+        let line = *lines_with.get(name.as_str())?.first()?;
+        Some((name, at[line] as u32))
+    });
+    let entries = entries.collect();
+    Ok(Assembled { code: out, refers: rel, align, entries })
+}
+/// A jump to `distance` bytes behind the start of the fn that is operand 0.
+pub fn far_entry(distance: u32) -> String {
+    format!("jmp {}+{distance}", mark(0))
 }
 /// For now the distance to a name of which only the linker knows where it is: too far for a short jump.
 const FAR: i64 = 1 << 20;
