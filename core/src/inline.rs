@@ -625,8 +625,8 @@ pub struct Inl {
     root: u32,
     path: Vec<(u32, Ty, u32, bool)>,
     ring: Vec<(u32, Ty, u32)>,
-    /// A fn calls itself with other types each time. Until `path` is empty nothing more is taken in, and nobody takes in
-    /// what is on it.
+    /// A fn calls itself with other types each time. Until `path` is empty nothing more is taken in, and nobody takes
+    /// in what is on it.
     endless: bool,
     volatile: [u32; 2],
     /// The real library's fns that ask `ub_checks()`, and whether there are any.
