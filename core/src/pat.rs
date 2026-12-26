@@ -1621,6 +1621,7 @@ impl Fx<'_> {
         }
         if self.lnt.is_some() {
             self.constant_as_pattern(tk);
+            self.advise_constant(mkdef(d::CONST, c as u32));
         }
         self.learn(e.ty());
         let (ty, v) = self.const_val(c, own, tk, e.ty());

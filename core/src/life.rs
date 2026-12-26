@@ -1745,7 +1745,13 @@ impl W<'_> {
                     (None, Some(_), Some(_)) => ("eliding", "named"),
                     _ => return None,
                 };
-                let at = first(Way::Hidden).or(first(Way::Elided)).unwrap();
+                // Those that are named are not to be changed.
+                let main = l.iter().find(|x| x.way != Way::Named).unwrap();
+                let at = if main.way == Way::Hidden {
+                    crate::spans::path_start(self.g, main.at)
+                } else {
+                    main.at
+                };
                 // Of a type that a macro makes nobody can say where.
                 if at >= crate::X0 && f.sig < crate::X0 {
                     return None;

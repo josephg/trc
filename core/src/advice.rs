@@ -156,10 +156,23 @@ pub fn old_note(g: &G, x: crate::glob::Def, q: u32) -> Option<String> {
 }
 
 impl Fx<'_> {
+    /// Constant or static `x` was named before the cursor, maybe by what a macro was given: olds.rs only reads the text.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn advise_constant(&self, x: crate::glob::Def) {
+        let (g, q) = (self.g, self.p - 1);
+        if self.dead || g.old.making || !g.mine(q) || g.tok(q) & 63 != k::IDENT {
+            return;
+        }
+        crate::dead::olds::told(g, x, q);
+    }
     /// Fn `f` is called, with the arguments of its parameters from `gv` on. The cursor is behind the call.
     #[cold]
     #[inline(never)]
     pub(super) fn advise_call(&mut self, f: usize, fun: &Func, gv: u32) {
+        if self.cmode {
+            return self.advise_const_call(f, fun);
+        }
         let (g, end) = (self.g, self.p - 1);
         if g.tok(end) & 63 != k::RP || !self.listens(end) {
             return;
@@ -199,6 +212,15 @@ impl Fx<'_> {
             _ => {}
         }
         self.deprecated(f, fun, from);
+    }
+    /// Fn `f` is called for the value of a constant. The cursor is behind the call.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn advise_const_call(&mut self, f: usize, fun: &Func) {
+        let (g, end) = (self.g, self.p - 1);
+        if g.tok(end) & 63 == k::RP && !self.dead && !g.old.making && g.mine(end) {
+            self.deprecated(f, fun, open(g, end));
+        }
     }
     /// The prelude of 2024 has two traits more, with `poll` and `into_future`, which other traits may also have.
     fn in_later_prelude(&mut self, fun: &Func, from: u32, gv: u32) {
@@ -355,9 +377,13 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn advise_cast(&self) {
         if self.listens(self.p - 1) {
+            let mut q = self.p - 1;
+            while self.g.tok(q) != kw(s::AS) {
+                q -= 1;
+            }
             denied::found(
                 self.g,
-                self.p - 1,
+                q,
                 l::function_casts_as_integer,
                 "direct cast of function item into an integer",
             );

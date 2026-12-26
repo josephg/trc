@@ -56,7 +56,12 @@ impl Fx<'_> {
         } else {
             end
         };
-        g.lint.note(q, l::unnecessary_transmutes, "unnecessary transmute".into());
+        let name = if g.tok(q) == k::GT {
+            crate::spans::open_angle(g, q) - 2
+        } else {
+            q
+        };
+        g.lint.note(crate::spans::path_start(g, name), l::unnecessary_transmutes, "unnecessary transmute".into());
     }
     /// The method whose name is at `q` was called for a value of type `ty`, and gave a `ret`; the cursor is behind the
     /// call.

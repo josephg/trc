@@ -84,6 +84,14 @@ fn is_variant(g: &G, x: Def, name: u32) -> bool {
     let e = g.names.get(crate::glob::TYOWN | di(x) as u32, name);
     dk(e.ty) == d::VARIANT || dk(e.val) == d::VARIANT
 }
+/// Item `x` is named at `q`, in a body that is compiled.
+pub fn told(g: &G, x: Def, q: u32) {
+    let mut found = vec![];
+    tell(g, x, q, &mut found);
+    for (q, m) in found {
+        g.lint.note(q, crate::lint::l::deprecated, m);
+    }
+}
 /// Item `x` is named at `q`.
 fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
     if x == 0 || dk(x) == d::IMPORT || dk(x) == d::FN && matches!(g.tok(q + 1), t if t == k::PATH || t & 63 == k::LP) {

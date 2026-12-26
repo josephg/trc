@@ -14015,6 +14015,8 @@ impl<'g> Fx<'g> {
         if let Some(l) = &mut self.lnt {
             l.call(self.g, f, self.p - 1);
             self.advise_call(f, fun, gv);
+        } else if self.cmode && self.g.lint.may_want(crate::lint::l::deprecated) {
+            self.advise_const_call(f, fun);
         }
         if fun.inl & crate::inline::LOOK != 0 {
             self.looked(fun, base, gv);
@@ -17068,6 +17070,9 @@ impl<'g> Fx<'g> {
                     self.kpath = (tk, self.p);
                 }
                 self.no_targs(tk);
+                if self.lnt.is_some() || self.cmode && self.g.lint.may_want(crate::lint::l::deprecated) {
+                    self.advise_constant(vd);
+                }
                 let e = self.const_ref(di(vd), own, tk);
                 let e = E::new(self.plain_ty(e.ty()), e.v());
                 if self.tl_on {
