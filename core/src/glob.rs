@@ -159,6 +159,38 @@ pub struct Adt {
     pub vis: u32,
 }
 impl Adt {
+    /// `struct name;`, in the crate that is first of all.
+    pub fn unit(name: u32) -> Adt {
+        Adt {
+            tail: t::UNIT,
+            name,
+            module: 0,
+            tok: 0,
+            ty: 0,
+            fields: 0,
+            nfields: 0,
+            kind: 2,
+            thin: 0,
+            state: 0,
+            lang: 0,
+            der: 0,
+            derive: 0,
+            repr: 0,
+            variants: 0,
+            nvariants: 0,
+            gt: 0,
+            lt: 0,
+            np: 0,
+            f0: 0,
+            nf: 0,
+            wh: 0,
+            b0: 0,
+            nb: 0,
+            forever: false,
+            drop: 0,
+            vis: 0,
+        }
+    }
     #[inline(always)]
     pub fn is_enum(&self) -> bool {
         self.kind == 3
@@ -656,6 +688,9 @@ pub struct G {
     pub ub: bool,
     /// The routines of the runtime are made, which may have no objects.
     pub rt: bool,
+
+    /// The second go over a crate with an error in a declaration.
+    pub lenient: crate::lenient::Lenient,
 
     // ---- The text: tokens, symbols, macros.
     /// Not that of any other `G` of this process, unlike the address of `toks`: for what a thread keeps from one call

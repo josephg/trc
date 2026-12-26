@@ -326,6 +326,9 @@ impl Left<'_> {
     /// Does error `e` in `part` come from what is left out?
     fn follows(&self, e: &CompileError, part: Option<Part>) -> bool {
         let g = self.g;
+        if g.follows(e) || part.is_some_and(|part| g.names_lost(part.from, part.to)) {
+            return true;
+        }
         if self.parts.is_empty() {
             return false;
         }
@@ -689,7 +692,7 @@ fn names_never(text: &str) -> bool {
 }
 
 /// The names in the quoted parts of a message.
-fn words(text: &str) -> Vec<&str> {
+pub fn words(text: &str) -> Vec<&str> {
     let quoted = text.split('`').skip(1).step_by(2);
     quoted
         .flat_map(|part| part.split(|c: char| !c.is_alphanumeric() && c != '_'))

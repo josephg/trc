@@ -2950,6 +2950,7 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     self.relax(me);
                 }
+                k::ODD => self.p += odd::wrongs(self.t()),
                 k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => {
                     self.sized |= me == t::PARAM0;
                     self.says_sized(me);
@@ -22370,6 +22371,10 @@ impl<'g> Fx<'g> {
                     _ if t == kw(s::IMPL) => self.impl_ty(start),
                     _ => self.not_found(start, "type"),
                 }
+            }
+            k::ODD if odd::wrongs(t) != 0 => {
+                self.p += odd::wrongs(t);
+                self.g.wrong_type()
             }
             _ => self.mac_ty(),
         }

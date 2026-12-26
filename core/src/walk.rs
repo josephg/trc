@@ -1011,33 +1011,11 @@ impl<'g> Collect<'g> {
     /// A type `name`, whose fields are at the cursor, as long as no more is known of it.
     fn bare_adt(&self, name: u32, vis: u32) -> Adt {
         Adt {
-            tail: t::UNIT,
-            name,
             module: self.m,
             tok: self.p,
-            ty: 0,
-            fields: 0,
-            nfields: 0,
-            kind: 2,
-            thin: 0,
-            state: 0,
-            lang: 0,
-            der: 0,
-            derive: 0,
-            repr: 0,
             variants: self.o.variants.len() as u32,
-            nvariants: 0,
-            gt: 0,
-            lt: 0,
-            np: 0,
-            f0: 0,
-            nf: 0,
-            wh: 0,
-            b0: 0,
-            nb: 0,
-            forever: false,
-            drop: 0,
             vis,
+            ..Adt::unit(name)
         }
     }
     /// The variants of enum `id`, which is `a`, with the cursor at the `{`.
