@@ -188,7 +188,8 @@ const FOLLOWS_OTHERS: [&str; 15] = [
     "E0015", "E0038", "E0050", "E0076", "E0080", "E0119", "E0199", "E0206", "E0282", "E0283", "E0382", "E0506",
     "E0583", "E0658", "E0700",
 ];
-/// The types of values are certain once the declarations are right, but for names that nobody knows.
+/// What is said of the types of values, unless the first error is one of names. This is a debt: rustc tells these beside
+/// wrong declarations as well. Quiet should be only what depends on the wrong declaration, which is not known yet.
 const OF_VALUES: [&str; 6] = ["E0057", "E0061", "E0308", "E0368", "E0369", "E0600"];
 /// And these, without a code or with one that says more.
 const FOLLOWING: [&str; 13] = [
