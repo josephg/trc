@@ -2,7 +2,6 @@
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 
-
 /// `tyname` writes a type parameter as its number between these, as it does not know the names. Those come from the
 /// item around the place of the error, in `with_names`.
 pub const PARAM: char = '\u{E000}';
@@ -35,7 +34,8 @@ fn replace_params(text: &str, name: impl Fn(usize) -> String) -> String {
     out
 }
 
-/// An item with parameters: from which token to which, whether `Self` is the first of them, and the lists of the others.
+/// An item with parameters: from which token to which, whether `Self` is the first of them, and the lists of the
+/// others.
 struct Scope {
     from: u32,
     to: u32,
@@ -88,7 +88,12 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
     }
     for im in (0..g.impls.len()).map(|i| &g.impls[i]) {
         let from = if im.gt == 0 { im.ty_tok } else { im.gt & !GC };
-        look(Scope { from: from - 1, to: end(im.ty_tok.max(im.for_tok)), is_trait: false, lists: [im.gt, 0] });
+        look(Scope {
+            from: from - 1,
+            to: end(im.ty_tok.max(im.for_tok)),
+            is_trait: false,
+            lists: [im.gt, 0],
+        });
     }
     let Some(scope) = inner else { return vec![] };
     let mut names = vec![];
@@ -206,18 +211,25 @@ impl G {
         let name = self.name(t.name);
         let own = UNMET.iter().find(|x| x.0 == name).filter(|_| self.in_lib(t.module));
         if let Some((_, text)) = own {
-            return text
-                .replace("{0}", me).replace("{1}", args.first().map_or(me, |x| x));
+            return text.replace("{0}", me).replace("{1}", args.first().map_or(me, |x| x));
         }
         if let Some(text) = self.own_message(t) {
             return filled(self, t, &text, me, args);
         }
         if matches!(tr, FN | FNMUT | FNONCE) {
             let given = args.first().map_or("()", |x| x);
-            let given = if given.starts_with('(') { given.into() } else { format!("({given})") };
+            let given = if given.starts_with('(') {
+                given.into()
+            } else {
+                format!("({given})")
+            };
             return format!("expected `{name}{given}` signature, found `{me}`");
         }
-        let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
+        let args = if args.is_empty() {
+            String::new()
+        } else {
+            format!("<{}>", args.join(", "))
+        };
         format!("the trait bound `{me}: {name}{args}` is not satisfied")
     }
 }
@@ -231,7 +243,11 @@ impl G {
         let head = (1..t.tok).rev().find(|q| self.tok(*q) == kw(s::TRAIT))?;
         let mut start = head;
         while matches!(self.tok(start - 1) & 63, k::KW | k::IDENT | k::RP) {
-            start = if self.tok(start - 1) & 63 == k::RP { crate::lint::open(self, start - 1) } else { start - 1 };
+            start = if self.tok(start - 1) & 63 == k::RP {
+                crate::lint::open(self, start - 1)
+            } else {
+                start - 1
+            };
         }
         while self.tok(start - 1) & 63 == k::RB {
             let from = crate::lint::open(self, start - 1);
@@ -359,7 +375,11 @@ pub fn const_context(g: &G, at: u32, in_fn: bool) -> &'static str {
     let around = (g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|c| {
         let mut end = c.tok;
         while !matches!(g.tok(end) & 63, k::SEMI | k::EOF) {
-            end += if matches!(g.tok(end) & 63, k::LP | k::LB | k::LC) { g.tok(end) >> 6 } else { 0 } + 1;
+            end += if matches!(g.tok(end) & 63, k::LP | k::LB | k::LC) {
+                g.tok(end) >> 6
+            } else {
+                0
+            } + 1;
         }
         c.tok != 0 && (c.tok..end).contains(&at)
     });
@@ -431,7 +451,10 @@ pub fn takes(g: &G, gt: u32) -> (u32, u32) {
     let mut params = vec![];
     let (_, end) = g.generics(gt, |_, q| params.push(q));
     let ends = params.iter().skip(1).copied().chain([end]);
-    let needed = params.iter().zip(ends).filter(|(from, to)| !(**from..*to).any(|q| g.tok(q) == k::EQ));
+    let needed = params
+        .iter()
+        .zip(ends)
+        .filter(|(from, to)| !(**from..*to).any(|q| g.tok(q) == k::EQ));
     (needed.count() as u32, params.len() as u32)
 }
 

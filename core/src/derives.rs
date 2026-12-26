@@ -411,5 +411,7 @@ pub fn not_copy(g: &G, at: u32, why: &str) -> CompileError {
         .take_while(|q| g.tok(*q) & 63 != lex::k::LC)
         .find(|q| g.tok(*q) == lex::kw(lex::s::FOR))
         .map_or(at, |q| q + 1);
-    CompileError::new(place, "the trait `Copy` cannot be implemented for this type").with_code(204).label(why)
+    CompileError::new(place, "the trait `Copy` cannot be implemented for this type")
+        .with_code(204)
+        .label(why)
 }

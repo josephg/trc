@@ -66,7 +66,10 @@ impl Fx<'_> {
     }
     /// The place that `msg` names begins with as many `*`: those are before `tk`.
     fn with_stars(&self, tk: u32, msg: &str) -> u32 {
-        let stars = msg.split('`').nth(1).map_or(0, |name| name.len() - name.trim_start_matches('*').len()) as u32;
+        let stars = msg
+            .split('`')
+            .nth(1)
+            .map_or(0, |name| name.len() - name.trim_start_matches('*').len()) as u32;
         if stars != 0 && tk > stars && (tk - stars..tk).all(|q| self.g.tok(q) == k::STAR) {
             tk - stars
         } else {

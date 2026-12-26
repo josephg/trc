@@ -153,8 +153,8 @@ pub fn report(g: &G, e: &CompileError) {
     }
 }
 
-/// Is `s`, an error of syntax, told instead of `e`? Not if that is about syntax too and on the same line: it knows more then. Nor if the
-/// text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
+/// Is `s`, an error of syntax, told instead of `e`? Not if that is about syntax too and on the same line: it knows more
+/// then. Nor if the text cannot be cut into tokens, as with a comment that has no end: rustc does that first.
 fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
     let line = |e: &CompileError| {
         let mut e = e.clone();

@@ -622,7 +622,8 @@ impl Fx<'_> {
             return self.tell_later(self.moves_at(), format!("cannot move out of type `[{t}]`, a non-copy slice"));
         }
         if ptr {
-            return self.tell_later(self.moves_at(), format!("cannot move out of a value of type `{t}` behind a pointer"));
+            return self
+                .tell_later(self.moves_at(), format!("cannot move out of a value of type `{t}` behind a pointer"));
         }
         let o = ri(p) as u32;
         if let Some(c) = (0..self.g.consts.len())

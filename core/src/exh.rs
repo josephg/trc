@@ -156,15 +156,13 @@ impl Fx<'_> {
             let w = &w[0];
             let refutable = |of: &str| (format!("refutable pattern in {of}"), format!("pattern `{w}` not covered"));
             let (first, label) = match c.what {
-                    MATCH if c.nodes.is_empty() => {
-                        (format!("non-exhaustive patterns: type `{}` is non-empty", self.g.tyname(ty)), String::new())
-                    }
-                    MATCH => {
-                        (format!("non-exhaustive patterns: `{w}` not covered"), format!("pattern `{w}` not covered"))
-                    }
-                    LET => refutable("local binding"),
-                    PARAM => refutable("function argument"),
-                    _ => refutable("`for` loop binding"),
+                MATCH if c.nodes.is_empty() => {
+                    (format!("non-exhaustive patterns: type `{}` is non-empty", self.g.tyname(ty)), String::new())
+                }
+                MATCH => (format!("non-exhaustive patterns: `{w}` not covered"), format!("pattern `{w}` not covered")),
+                LET => refutable("local binding"),
+                PARAM => refutable("function argument"),
+                _ => refutable("`for` loop binding"),
             };
             CompileError::new(c.tk, first).label(label).raise();
         }

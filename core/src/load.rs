@@ -1613,6 +1613,9 @@ impl G {
                 .collect()
         });
         let a = t[..o].iter().rposition(|c| *c == b'\n').map_or(0, |a| a + 1);
-        (1 + l[o / B] as usize + count(&t[o / B * B..o]), String::from_utf8_lossy(&t[a..o]).chars().count() + 1 + behind as usize)
+        (
+            1 + l[o / B] as usize + count(&t[o / B * B..o]),
+            String::from_utf8_lossy(&t[a..o]).chars().count() + 1 + behind as usize,
+        )
     }
 }

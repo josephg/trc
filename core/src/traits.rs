@@ -891,10 +891,7 @@ impl G {
     fn two_impls(&self, c: u32, d: u32, tr: u32, args: Ty) -> ! {
         let (a, b) = (&self.timpls[c.min(d) as usize - 1], &self.timpls[c.max(d) as usize - 1]);
         if a.args == b.args && a.nb == 0 && b.nb == 0 && c.min(d) > self.base.timpls {
-            fail(
-                b.tok,
-                crate::overlaps::conflict_text(self, a, b),
-            );
+            fail(b.tok, crate::overlaps::conflict_text(self, a, b));
         }
         fail(b.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args)))
     }

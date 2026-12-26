@@ -40,7 +40,8 @@ pub struct Fun {
     pub tr: u32,
     pub inl: u8,
 }
-const NOCONST: [&str; 2] = ["functions in traits cannot be declared const", "functions in trait impls cannot be declared const"];
+const NOCONST: [&str; 2] =
+    ["functions in traits cannot be declared const", "functions in trait impls cannot be declared const"];
 /// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block; there are items in the body; a `const fn`; an intrinsic;
 /// an `unsafe fn`.
 pub const CDEF: u32 = 1 << 31;
@@ -438,7 +439,11 @@ impl<'g> Collect<'g> {
         }
         let start = crate::attr::head_of(self.g, sig - 1);
         let of_impl = crate::spans::item_around(self.g, start) == Some(s::IMPL);
-        let msg = if of_impl { "associated function in `impl` without body" } else { "free function without a body" };
+        let msg = if of_impl {
+            "associated function in `impl` without body"
+        } else {
+            "free function without a body"
+        };
         fail(start, msg)
     }
     /// Behind what may stand before a `fn` there is none.
@@ -2129,9 +2134,7 @@ impl<'g> Collect<'g> {
             loop {
                 match self.t() & 63 {
                     k::SEMI => break,
-                    k::LC if self.at_body() => {
-                        fail(at, "incorrect function inside `extern` block")
-                    }
+                    k::LC if self.at_body() => fail(at, "incorrect function inside `extern` block"),
                     k::LP | k::LB | k::LC => self.skip_group(),
                     k::EOF => fail(self.p, "expected `;`"),
                     _ => self.p += 1,
@@ -2258,10 +2261,7 @@ impl<'g> Collect<'g> {
                     let name = self.renamed().unwrap_or_else(|| {
                         let l = self.o.steps[up as usize - 1];
                         if self.g.tok(l.tok) & 63 == k::KW {
-                            fail(
-                                tk,
-                                "imports need to be explicitly named",
-                            );
+                            fail(tk, "imports need to be explicitly named");
                         }
                         l.sym
                     });

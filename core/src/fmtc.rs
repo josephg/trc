@@ -408,7 +408,19 @@ impl Fx<'_> {
         self.p += 1;
         if !self.dead {
             let loud = self.g.loud;
-            self.raw(op::TRAP, 0, 0, if loud { a } else { 0 }, if loud && self.cmode { at } else if loud { b } else { 0 });
+            self.raw(
+                op::TRAP,
+                0,
+                0,
+                if loud { a } else { 0 },
+                if loud && self.cmode {
+                    at
+                } else if loud {
+                    b
+                } else {
+                    0
+                },
+            );
             let st = std::mem::replace(&mut self.st, at);
             self.tell(kind);
             self.st = st;

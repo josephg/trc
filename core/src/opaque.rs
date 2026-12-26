@@ -891,7 +891,11 @@ impl Fx<'_> {
         for (i, x) in l.iter().enumerate() {
             let p = x.wrapping_sub(t::PARAM0);
             if p >= to.len() as u32 {
-                let kind = if matches!(g.tys[(x & BASE) as usize], Tk::Val(..)) { "constant" } else { "type" };
+                let kind = if matches!(g.tys[(x & BASE) as usize], Tk::Val(..)) {
+                    "constant"
+                } else {
+                    "type"
+                };
                 let msg = format!("expected generic {kind} parameter, found `{}`", g.tyname(*x));
                 CompileError::new(tk, msg).with_code(792).raise();
             }

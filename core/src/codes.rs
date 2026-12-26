@@ -13,7 +13,10 @@ const TABLE: &str = include_str!("codes.txt");
 #[cold]
 pub fn of(text: &str) -> Option<&'static str> {
     let first = text.lines().next().unwrap_or("");
-    if ["evaluation panicked", "entering unreachable code"].iter().any(|text| first.starts_with(text)) {
+    if ["evaluation panicked", "entering unreachable code"]
+        .iter()
+        .any(|text| first.starts_with(text))
+    {
         return Some("E0080");
     }
     let wanted = pattern(first);

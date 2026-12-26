@@ -132,9 +132,11 @@ impl G {
             return self.is_small(self.deref(ty).1, left);
         }
         match self.tys[ty as usize] {
-            Tk::Tuple(from, n) | Tk::App(_, from, n) => {
-                self.tylist.slice(from as usize, n as usize).iter().all(|part| self.is_small(*part, left))
-            }
+            Tk::Tuple(from, n) | Tk::App(_, from, n) => self
+                .tylist
+                .slice(from as usize, n as usize)
+                .iter()
+                .all(|part| self.is_small(*part, left)),
             Tk::Array(part, _) => self.is_small(part, left),
             _ => true,
         }
@@ -152,7 +154,13 @@ impl G {
                 .tylist
                 .slice(from as usize, n as usize)
                 .iter()
-                .map(|ty| if self.is_small(*ty, &mut left) { self.tyname(*ty) } else { "...".into() })
+                .map(|ty| {
+                    if self.is_small(*ty, &mut left) {
+                        self.tyname(*ty)
+                    } else {
+                        "...".into()
+                    }
+                })
                 .collect();
             name += &format!("::<{}>", list.join(", "));
         }

@@ -720,7 +720,12 @@ impl Fx<'_> {
                     }
                     self.noted(nd);
                     if i != n {
-                        let start = self.p - (self.g.tok(end - (0..end).find(|n| self.g.tok(end - n) & 63 == k::LP && self.g.tok(end - n) >> 6 == *n).unwrap()) >> 6);
+                        let start = self.p
+                            - (self.g.tok(
+                                end - (0..end)
+                                    .find(|n| self.g.tok(end - n) & 63 == k::LP && self.g.tok(end - n) >> 6 == *n)
+                                    .unwrap(),
+                            ) >> 6);
                         mismatched(start, "expected a tuple with another number of elements");
                     }
                 }
@@ -1624,13 +1629,7 @@ impl Fx<'_> {
             fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty)));
         }
         if !self.matchable(ty) {
-            fail(
-                tk,
-                format!(
-                    "constant of non-structural type `{}` in a pattern",
-                    self.g.tyname(ty)
-                ),
-            );
+            fail(tk, format!("constant of non-structural type `{}` in a pattern", self.g.tyname(ty)));
         }
         self.cpat(e.typed(self.sh(e.ty())), ty, v, fl, tk);
     }
@@ -1747,9 +1746,7 @@ impl Fx<'_> {
             {
                 return self.cpat_ref(e, ty, c, (0, 0), fl, tk);
             }
-            let Cv::At(o, off) = c else {
-                fail(tk, UNPREDICTABLE)
-            };
+            let Cv::At(o, off) = c else { fail(tk, UNPREDICTABLE) };
             let Some(r) = obj(o).relocs.iter().find(|r| r.0 == off) else {
                 fail(tk, "unsupported: this pointer in a pattern")
             };
@@ -1830,13 +1827,7 @@ impl Fx<'_> {
                     || a.der & 1 != 0 && a.np != 0 && ty & LOCAL == 0 && self.other_eq(ty, a.tok))
                     && (ai == 0 || ai != g.lang[La::PATTERN as usize])
                 {
-                    fail(
-                        tk,
-                        format!(
-                            "constant of non-structural type `{}` in a pattern",
-                            g.tyname(ty)
-                        ),
-                    );
+                    fail(tk, format!("constant of non-structural type `{}` in a pattern", g.tyname(ty)));
                 }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.is_enum() {

@@ -8,13 +8,26 @@ enum Outside {
     Parameter,
 }
 
+/// The code of the error that there is no `what`.
+fn code_of(what: &str) -> u16 {
+    match what {
+        "struct, variant or union type" => 422,
+        "tuple struct or tuple variant" | "unit struct, unit variant or constant" => 531,
+        _ => 425,
+    }
+}
+
 impl Fx<'_> {
     /// Fails: nothing is there for the path that begins at `start`, where a `what` is needed.
     #[cold]
     pub(super) fn not_found(&self, start: u32, what: &str) -> ! {
         let g = self.g;
         // An argument could be a type or a constant: then rustc tells of a type.
-        let what = if what == "value" && self.is_argument(start) { "type" } else { what };
+        let what = if what == "value" && self.is_argument(start) {
+            "type"
+        } else {
+            what
+        };
         let mut q = start + (g.tok(start) == k::PATH) as u32;
         let word = |q: u32| matches!(g.tok(q) & 63, k::IDENT | k::MACID | k::KW);
         if !word(q) {
@@ -38,7 +51,9 @@ impl Fx<'_> {
                     }
                     _ => format!("`{}`", g.name(g.tok(q - 2) >> 6)),
                 };
-                CompileError::new(q, format!("cannot find `{name}` in {place}")).with_code(433).raise();
+                CompileError::new(q, format!("cannot find `{name}` in {place}"))
+                    .with_code(433)
+                    .raise();
             }
             parent = found;
             q += 2;
@@ -69,7 +84,9 @@ impl Fx<'_> {
             s::CRATE => module(*g.root),
             s::SELF => module(self.outer_module(self.module)),
             s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
-            s::SELFTY if self.self_ty != NONE => self.adt_of(self.self_ty).map_or(0, |a| mkdef(d::TYPE, g.adts[a as usize].ty)),
+            s::SELFTY if self.self_ty != NONE => {
+                self.adt_of(self.self_ty).map_or(0, |a| mkdef(d::TYPE, g.adts[a as usize].ty))
+            }
             sym => match self.scoped(self.module, sym, 0) {
                 0 if prim(sym) != 0 => prim(sym),
                 0 => g.outside(self.module, sym),
@@ -95,8 +112,14 @@ impl Fx<'_> {
     /// `name` at `q`, the first of a path, is in no scope. `what`: the kind of thing needed, if it is the only one.
     fn nowhere(&self, q: u32, name: &str, what: Option<&str>) -> ! {
         let Some(what) = what else {
-            let kind = if name.starts_with(char::is_uppercase) { "type" } else { "module or crate" };
-            CompileError::new(q, format!("cannot find {kind} `{name}` in this scope")).with_code(433).raise()
+            let kind = if name.starts_with(char::is_uppercase) {
+                "type"
+            } else {
+                "module or crate"
+            };
+            CompileError::new(q, format!("cannot find {kind} `{name}` in this scope"))
+                .with_code(433)
+                .raise()
         };
         let outside = self.outside(q);
         let (text, code) = match outside {
@@ -104,7 +127,10 @@ impl Fx<'_> {
             Some((Outside::Parameter, false)) => ("generic parameters may not be used in const operations", 0),
             Some((Outside::Variable, false)) => ("attempt to use a non-constant value in a constant", 435),
             Some((Outside::Variable, true)) => ("can't capture dynamic environment in a fn item", 434),
-            None => fail(q, format!("cannot find {what} `{name}` in this scope")),
+            None => {
+                let msg = format!("cannot find {what} `{name}` in this scope");
+                CompileError::new(q, msg).with_code(code_of(what)).raise()
+            }
         };
         CompileError::new(q, text).with_code(code).raise()
     }
@@ -114,7 +140,9 @@ impl Fx<'_> {
         let owner = match dk(parent) {
             d::MOD => {
                 let m = di(parent);
-                let hidden = (0..2).map(|ns| g.lookup_vis(m as u32, g.tok(q) >> 6, ns, self.module).0).find(|x| *x != 0);
+                let hidden = (0..2)
+                    .map(|ns| g.lookup_vis(m as u32, g.tok(q) >> 6, ns, self.module).0)
+                    .find(|x| *x != 0);
                 if let Some(hidden) = hidden {
                     crate::wording::private(g, m as u32, g.tok(q) >> 6, hidden, q).raise();
                 }
@@ -124,18 +152,28 @@ impl Fx<'_> {
                     0 => format!("crate `{path}`"),
                     _ => format!("module `{path}`"),
                 };
-                fail(q, format!("cannot find {what} `{name}` in {place}"))
+                CompileError::new(q, format!("cannot find {what} `{name}` in {place}"))
+                    .with_code(code_of(what))
+                    .raise()
             }
             d::TRAIT => {
                 let of = g.name(g.traits[di(parent)].name);
-                let what = if what == "type" { "associated type" } else { "method or associated constant" };
-                CompileError::new(q, format!("cannot find {what} `{name}` in trait `{of}`")).with_code(576).raise()
+                let what = if what == "type" {
+                    "associated type"
+                } else {
+                    "method or associated constant"
+                };
+                CompileError::new(q, format!("cannot find {what} `{name}` in trait `{of}`"))
+                    .with_code(576)
+                    .raise()
             }
             d::TYPE => parent,
             _ => fail(q, format!("cannot find {what} `{name}` in this scope")),
         };
         if what == "type" {
-            CompileError::new(self.path_begin(q), "ambiguous associated type").with_code(223).raise();
+            CompileError::new(self.path_begin(q), "ambiguous associated type")
+                .with_code(223)
+                .raise();
         }
         let ty = di(owner) as Ty;
         let kind = match crate::wording::kind_of_def(g, owner) {
@@ -262,7 +300,9 @@ impl Fx<'_> {
         while !matches!(g.tok(p) & 63, k::EOF | k::GAP) && g.tok(p) != kw(s::FN) && p > 2 {
             p -= 1;
             if g.tok(p) == g.tok(q) && g.tok(p + 1) == k::COLON {
-                CompileError::new(q, format!("use of unreachable label `'{name}`")).with_code(767).raise();
+                CompileError::new(q, format!("use of unreachable label `'{name}`"))
+                    .with_code(767)
+                    .raise();
             }
             if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
                 p = crate::attr::open_of(g, p);
@@ -300,7 +340,9 @@ impl Fx<'_> {
             let msg = format!("`{}` is a primitive type and therefore doesn't have fields", self.tn(ty));
             CompileError::new(at, msg).with_code(610).raise();
         }
-        let own = self.adt_of(ty).is_some_and(|a| dk(self.assoc(g.adts[a as usize].ty, name)) == d::FN);
+        let own = self
+            .adt_of(ty)
+            .is_some_and(|a| dk(self.assoc(g.adts[a as usize].ty, name)) == d::FN);
         if own {
             let msg = format!("attempted to take value of method `{}` on type `{}`", g.name(name), self.tn(ty));
             CompileError::new(at, msg).with_code(615).raise();

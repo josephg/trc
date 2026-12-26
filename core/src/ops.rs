@@ -1499,14 +1499,12 @@ impl<'g> Fx<'g> {
             let adt = self.adt_of(self.sh(ty)).filter(|a| *a < self.g.base.adts)?;
             kinds.iter().find(|kind| **kind == self.g.name(self.g.adts[adt as usize].name))
         };
-        let context = if block {
-            "a `try` block"
-        } else {
-            self.where_it_is()
-        };
+        let context = if block { "a `try` block" } else { self.where_it_is() };
         let text = match (kind(result), kind(ty)) {
             (Some(all @ &"Result"), Some(own @ &"Option")) | (Some(all @ &"Option"), Some(own @ &"Result")) => {
-                format!("the `?` operator can only be used on `{all}`s, not `{own}`s, in {context} that returns `{all}`")
+                format!(
+                    "the `?` operator can only be used on `{all}`s, not `{own}`s, in {context} that returns `{all}`"
+                )
             }
             (Some(&"ControlFlow"), Some(&"ControlFlow")) => format!(
                 "the `?` operator in {context} that returns `ControlFlow<B, _>` can only be used on other \

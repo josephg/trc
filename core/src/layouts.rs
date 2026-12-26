@@ -894,7 +894,10 @@ impl G {
                 let ad = self.adts[a as usize];
                 let _in = Inside::enter(self, ty, &ad);
                 if ad.np != 0 {
-                    fail(ad.tok, format!("missing generics for {} `{}`", crate::wording::adt_kind(&ad), self.name(ad.name)));
+                    fail(
+                        ad.tok,
+                        format!("missing generics for {} `{}`", crate::wording::adt_kind(&ad), self.name(ad.name)),
+                    );
                 }
                 let p: Vec<Part> = self
                     .fields

@@ -1,5 +1,6 @@
 //! Constant evaluation: consts and statics go through the ordinary body pass; whatever does not
 //! fold on the way is run by this small IR interpreter.
+use crate::places::pn;
 use crate::{
     fx::*,
     fx::{
@@ -11,7 +12,6 @@ use crate::{
     lex::*,
     routines::UMULH,
 };
-use crate::places::pn;
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 // Boxed: they are large, and move for each constant.
@@ -1684,7 +1684,11 @@ pub fn build(g: &G, c: usize) {
 
 fn cycle(g: &G, c: u32) -> ! {
     let k = &g.consts[c as usize];
-    let word = if g.tok(k.tok - 1) & 63 == crate::lex::k::KW { k.tok - 1 } else { k.tok };
+    let word = if g.tok(k.tok - 1) & 63 == crate::lex::k::KW {
+        k.tok - 1
+    } else {
+        k.tok
+    };
     let msg = format!("cycle detected when checking if `{}` is a trivial const", g.name(k.name));
     CompileError::new(word, msg).with_code(391).raise()
 }
@@ -2113,9 +2117,7 @@ impl Vm<'_> {
         let g = self.g;
         match at.what() {
             // In a constant the message is not looked at before.
-            pn::EXPLICIT if trap.b > 1 && g.tok(trap.b) == crate::lex::odd::TRAP => {
-                crate::spans::panic_text(g, trap.b)
-            }
+            pn::EXPLICIT if trap.b > 1 && g.tok(trap.b) == crate::lex::odd::TRAP => crate::spans::panic_text(g, trap.b),
             pn::EXPLICIT => Some("explicit panic".into()),
             pn::TEXT => Some(String::from_utf8_lossy(&g.ob(trap.a as usize).bytes).into_owned()),
             pn::COND => {
@@ -3245,7 +3247,11 @@ impl Vm<'_> {
                         self.bad("calls of closures, fn pointers and `clone` are not allowed in constants");
                     }
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::PANICF {
-                        let message = if n > skip { self.message_at(val!(b.extra[x + 2 + skip])) } else { None };
+                        let message = if n > skip {
+                            self.message_at(val!(b.extra[x + 2 + skip]))
+                        } else {
+                            None
+                        };
                         self.panicked(message);
                     }
                     self.step();

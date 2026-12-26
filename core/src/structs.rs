@@ -422,10 +422,7 @@ pub fn packed_tail(g: &G, a: &Adt) {
     if drops {
         fail(
             attr::field_at(g, a, a.nf - 1).0,
-            format!(
-                "the size for values of type `{}` cannot be known at compilation time",
-                g.tyname(t)
-            ),
+            format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(t)),
         );
     }
 }

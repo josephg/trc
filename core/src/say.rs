@@ -88,7 +88,9 @@ impl Fx<'_> {
             plural(given.len()),
             plural(n as usize)
         );
-        CompileError::new(given.first().copied().unwrap_or(start), msg).with_code(23).raise()
+        CompileError::new(given.first().copied().unwrap_or(start), msg)
+            .with_code(23)
+            .raise()
     }
     /// Nothing around the `break` or `continue` that `word` is can be left with it.
     #[cold]
@@ -154,7 +156,9 @@ impl Fx<'_> {
             .find(|v| inside(v.fields, v.nfields) && v.nfields != 0)
             .map(|v| format!("variant `{}::{}`", g.name(g.adts[v.adt as usize].name), g.name(v.name)))
             .or_else(|| {
-                let adt = (0..g.adts.len()).map(|i| &g.adts[i]).find(|a| inside(a.fields, a.nfields) && a.nfields != 0 && !a.is_enum())?;
+                let adt = (0..g.adts.len())
+                    .map(|i| &g.adts[i])
+                    .find(|a| inside(a.fields, a.nfields) && a.nfields != 0 && !a.is_enum())?;
                 Some(format!("{} `{}`", crate::wording::adt_kind(adt), g.name(adt.name)))
             });
         let msg = format!("{} does not have a field named `{name}`", owner.unwrap_or("struct".into()));

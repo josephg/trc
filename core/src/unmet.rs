@@ -1,5 +1,5 @@
-//! Why a trait does not hold for a type: rustc tells of the innermost type that lacks it, `Bar: Copy` where `Option<Bar>`
-//! has to be `Copy`. Looked up once the error is certain.
+//! Why a trait does not hold for a type: rustc tells of the innermost type that lacks it, `Bar: Copy` where
+//! `Option<Bar>` has to be `Copy`. Looked up once the error is certain.
 use crate::glob::*;
 
 impl G {
@@ -71,10 +71,18 @@ impl G {
             // What is derived asks it of the arguments.
             Tk::App(a, from, n) if tr <= CLONE => {
                 let derives = self.adts[a as usize].derive >> tr & 1 != 0;
-                if derives { list(from, n) } else { vec![] }
+                if derives {
+                    list(from, n)
+                } else {
+                    vec![]
+                }
             }
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if tr > CLONE => {
-                let args = if let Tk::App(_, from, n) = self.tys[ty as usize] { list(from, n) } else { vec![] };
+                let args = if let Tk::App(_, from, n) = self.tys[ty as usize] {
+                    list(from, n)
+                } else {
+                    vec![]
+                };
                 let adt = &self.adts[a as usize];
                 self.fields
                     .slice(adt.f0 as usize, adt.nf as usize)

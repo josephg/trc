@@ -65,7 +65,11 @@ fn in_format(g: &G, q: u32) -> bool {
         if matches!(g.tok(p) & 63, k::EOF | k::GAP | k::SEMI) || p < 3 {
             return false;
         }
-        p = if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) { crate::attr::open_of(g, p) } else { p } - 1;
+        p = if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
+            crate::attr::open_of(g, p)
+        } else {
+            p
+        } - 1;
     }
     let name = if g.tok(p - 1) == k::BANG { p - 2 } else { p - 1 };
     let formats = ["panic", "print", "println", "eprint", "eprintln", "format", "write", "writeln", "todo"];
@@ -152,7 +156,14 @@ pub fn in_text(src: &[u8], mut at: usize, msg: &str) -> (usize, String) {
     }
     let text = with_character(src, at, msg);
     // Of two brackets that do not fit the first is shown.
-    (if msg == "mismatched closing bracket" { opening(src, at).unwrap_or(place) } else { at }, text)
+    (
+        if msg == "mismatched closing bracket" {
+            opening(src, at).unwrap_or(place)
+        } else {
+            at
+        },
+        text,
+    )
 }
 
 /// The bracket before the closing one at `end` that has no other, as far as strings do not hide it.
@@ -174,7 +185,11 @@ fn with_character(src: &[u8], at: usize, msg: &str) -> String {
     let end = (1..5).find(|n| rest.get(*n).is_none_or(|b| b & 0xC0 != 0x80)).unwrap_or(1);
     let first = std::str::from_utf8(&rest[..end]).ok().and_then(|text| text.chars().next());
     let Some(first) = first else { return msg.into() };
-    let shown = if (' '..='~').contains(&first) { first.to_string() } else { first.escape_default().to_string() };
+    let shown = if (' '..='~').contains(&first) {
+        first.to_string()
+    } else {
+        first.escape_default().to_string()
+    };
     match msg {
         "unknown start of token" | "unexpected character" => format!("unknown start of token: {shown}"),
         "unmatched closing bracket" | "unexpected closing delimiter" => {
@@ -183,7 +198,11 @@ fn with_character(src: &[u8], at: usize, msg: &str) -> String {
         "mismatched closing bracket" => format!("mismatched closing delimiter: `{shown}`"),
         "unknown character escape" => {
             let quote = src[..at].iter().rposition(|b| matches!(b, b'"' | b'\'')).unwrap_or(0);
-            let kind = if quote > 0 && src[quote - 1] == b'b' { "byte" } else { "character" };
+            let kind = if quote > 0 && src[quote - 1] == b'b' {
+                "byte"
+            } else {
+                "character"
+            };
             format!("unknown {kind} escape: `{shown}`")
         }
         "unknown literal prefix" => {

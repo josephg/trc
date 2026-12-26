@@ -193,8 +193,15 @@ pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
         .map(|(x, y)| if open(*x) { *y } else { *x })
         .collect();
     let written = g.written_args(a.tr, types[0], &types[1..]);
-    let args: Vec<String> = written.iter().map(|ty| crate::wording::without_params(&g.tyname(*ty))).collect();
-    let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
+    let args: Vec<String> = written
+        .iter()
+        .map(|ty| crate::wording::without_params(&g.tyname(*ty)))
+        .collect();
+    let args = if args.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", args.join(", "))
+    };
     let of = if open(types[0]) {
         String::new()
     } else {
@@ -209,9 +216,7 @@ fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usiz
     let (a, b) = (g.timpls[i], g.timpls[j]);
     let t = &g.traits[a.tr as usize];
     let later = g.timpls[i.max(j)];
-    let conflict = || {
-        conflict_text(g, &a, &b)
-    };
+    let conflict = || conflict_text(g, &a, &b);
     if !fx.conflict(&a, &b) {
         if !t.may_overlap() && fx.near(&a, &b) && !denied_for_all(g, fx, &a, &b) {
             // rustc only warns: types that bind other lifetimes are different ones.

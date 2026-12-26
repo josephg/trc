@@ -614,10 +614,7 @@ fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
     };
     let a = g.adts.at(a as usize);
     if a.derive >> tr & 1 != 0 && !g.odd_arg(ty) {
-        fail(
-            im.ty_tok,
-            format!("conflicting implementations of trait `{name}` for type `{}`", g.tyname(ty)),
-        );
+        fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`", g.tyname(ty)));
     }
     a.derive |= 1 << (HAND + tr);
     *g.hc.get_mut() = true;
@@ -897,10 +894,7 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
     }
     if let Tk::Dyn(d, _, _) = g.tys[(ty & glob::BASE) as usize] {
         if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits {
-            fail(
-                im.ty_tok,
-                "cannot define inherent `impl` for a type outside of the crate where the type is defined",
-            );
+            fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined");
         }
     }
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) {
@@ -991,7 +985,11 @@ fn param_at(g: &G, gt: u32, i: u32) -> u32 {
 fn unconstrained(g: &G, gt: u32, i: u32) -> ! {
     let q = param_at(g, gt, i);
     let name = g.tok(q) >> 6;
-    let kind = if g.tok(q - 1) == lex::kw(lex::s::CONST) { "const" } else { "type" };
+    let kind = if g.tok(q - 1) == lex::kw(lex::s::CONST) {
+        "const"
+    } else {
+        "type"
+    };
     fail(
         q,
         format!(

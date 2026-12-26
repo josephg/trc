@@ -826,7 +826,11 @@ fn unresolved(g: &G, im: &Import) -> ! {
         }
         let wrong = last || path(g, im.module, steps[i + 1].0, false) == 0;
         if wrong {
-            let at = if last && im.flags & GLOB == 0 { crate::spans::path_start(g, tok) } else { tok };
+            let at = if last && im.flags & GLOB == 0 {
+                crate::spans::path_start(g, tok)
+            } else {
+                tok
+            };
             fail(at, format!("unresolved import `{path_text}`"));
         }
     }

@@ -265,7 +265,9 @@ impl G {
         for b in l.iter().filter(|b| !alias && b.tr & BIND == 0) {
             if let Some(why) = self.no_dyn(b.tr) {
                 let name = self.name(self.traits[tr as usize].name);
-                CompileError::new(tok, format!("the trait `{name}` is not dyn compatible")).label(why).raise();
+                CompileError::new(tok, format!("the trait `{name}` is not dyn compatible"))
+                    .label(why)
+                    .raise();
             }
         }
         // What a supertrait says of a type counts, unless it names `Self`, which the object hides.

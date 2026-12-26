@@ -1,6 +1,6 @@
 //! Where rustc says that something is wrong: at the beginning of the expression or item that its message is about. What
-//! finds an error knows a token of that, often the last one. The rest is read again here, from the tokens, once an error
-//! is certain.
+//! finds an error knows a token of that, often the last one. The rest is read again here, from the tokens, once an
+//! error is certain.
 use crate::attr::{head_of, open_of};
 use crate::glob::*;
 use crate::lex::{k, kw, odd, s};
@@ -92,7 +92,11 @@ pub fn panic_text(g: &G, q: u32) -> Option<String> {
         return None;
     }
     let text = text.replace("{{", "{").replace("}}", "}");
-    Some(if what == 1 { format!("{unreachable}: {text}") } else { text })
+    Some(if what == 1 {
+        format!("{unreachable}: {text}")
+    } else {
+        text
+    })
 }
 
 /// The value that the pattern around the name at `q` is for; of a parameter the pattern itself. None outside of one.
@@ -312,7 +316,11 @@ fn operation_start(g: &G, q: u32) -> u32 {
         if sign & 63 == k::SEMI && g.tok(q) & 63 == k::RC {
             return operation_start(g, q + 1);
         }
-        return if ends_operand(g.tok(q - 1)) && g.tok(q) & 63 == k::RP { primary_start(g, q + 1) } else { right };
+        return if ends_operand(g.tok(q - 1)) && g.tok(q) & 63 == k::RP {
+            primary_start(g, q + 1)
+        } else {
+            right
+        };
     }
     let mut left = operand_start(g, right - 1);
     while ends_operand(g.tok(left - 2)) && (g.tok(left - 1) & !63) == 0 && crate::fx::prec(g.tok(left - 1)) >= level {
@@ -366,7 +374,11 @@ pub fn argument(g: &G, mut q: u32, tr: u32) -> u32 {
             if let (Some(arg), None) = (with.next(), with.next()) {
                 return *arg;
             }
-            let given = if turbofish { list(g, angle + 1, open - 1) } else { vec![] };
+            let given = if turbofish {
+                list(g, angle + 1, open - 1)
+            } else {
+                vec![]
+            };
             let lifetimes = given.iter().filter(|q| g.tok(**q) & 63 == k::LIFE).count();
             if let Some(of_fn) = (param as usize).checked_sub(f.nig as usize) {
                 if let Some(ty) = given.get(lifetimes + of_fn) {
@@ -413,13 +425,15 @@ pub fn list(g: &G, start: u32, end: u32) -> Vec<u32> {
 
 /// The only fn of this crate with that name.
 fn the_fn(g: &G, name: u32) -> Option<&Func> {
-    let mut found = (g.base.fns as usize..g.fns.len()).map(|i| g.fns.at(i)).filter(|f| f.name == name);
+    let mut found = (g.base.fns as usize..g.fns.len())
+        .map(|i| g.fns.at(i))
+        .filter(|f| f.name == name);
     let first = found.next()?;
     found.next().is_none().then_some(first)
 }
 
-/// The parameter of `f` that has a bound with trait `tr`, or if that is `NONE` one that says what an associated type is.
-/// Only if there are not several.
+/// The parameter of `f` that has a bound with trait `tr`, or if that is `NONE` one that says what an associated type
+/// is. Only if there are not several.
 fn bounded(g: &G, f: &Func, tr: u32) -> Option<u32> {
     let mut param = None;
     for b in g.bounds.slice(f.b0 as usize, f.nb as usize) {
@@ -534,7 +548,9 @@ pub fn is_free_arm(g: &G, at: u32) -> bool {
         }
     }
     let words = head_words(g, p);
-    let Some(back) = words.iter().position(|word| *word == kw(s::MATCH)) else { return false };
+    let Some(back) = words.iter().position(|word| *word == kw(s::MATCH)) else {
+        return false;
+    };
     others && is_untyped(g, p - 1 - back as u32)
 }
 
@@ -564,7 +580,9 @@ pub fn is_free_else(g: &G, at: u32) -> bool {
             continue;
         }
         let words = head_words(g, p);
-        let Some(back) = words.iter().position(|word| *word == kw(s::IF)) else { return false };
+        let Some(back) = words.iter().position(|word| *word == kw(s::IF)) else {
+            return false;
+        };
         let start = p - 1 - back as u32;
         if g.tok(start - 1) != kw(s::ELSE) {
             return follows && is_untyped(g, start);
@@ -579,9 +597,10 @@ fn is_untyped(g: &G, start: u32) -> bool {
     let words = head_words(g, start);
     match words.first() {
         None => g.tok(start - 1) & 63 != k::LC,
-        Some(&k::EQ) => {
-            words.iter().position(|word| *word == kw(s::LET)).is_some_and(|n| !words[..n].contains(&k::COLON))
-        }
+        Some(&k::EQ) => words
+            .iter()
+            .position(|word| *word == kw(s::LET))
+            .is_some_and(|n| !words[..n].contains(&k::COLON)),
         _ => false,
     }
 }
