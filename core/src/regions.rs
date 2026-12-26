@@ -3427,7 +3427,7 @@ impl Maker<'_, '_> {
         if mods(takes) != 0 || !matches!(g.tys[(takes & BASE) as usize], Tk::Tuple(..)) {
             return;
         }
-        let mut part = |me: &mut Self, s: &mut Lives, t: Ty, said: Option<&Pat>| {
+        let part = |me: &mut Self, s: &mut Lives, t: Ty, said: Option<&Pat>| {
             let mut p = Pat::default();
             match said {
                 Some(said) => p = said.clone(),
