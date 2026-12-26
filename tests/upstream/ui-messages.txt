@@ -1,6 +1,6 @@
 # How much of our errors is as in rustc's .stderr, tools/messages.py, written by --update tests-1.101.0.
-# messages of 10526 tests: number 6825 (64.8%), places 5007 (47.6%), lines 4722 (44.9%), codes 5805 (55.1%), exact 3728 (35.4%)
-= exact
+# messages of 10526 tests: number 6825 (64.8%), places 5007 (47.6%), lines 4722 (44.9%), codes 5805 (55.1%), heads 3728 (35.4%)
+= heads
 abi: abi-typo-unstable#feature_disabled abi-typo-unstable#feature_enabled no_delayed_bug
 allocator: function-allocator no-thread-local
 annotate-snippet: missing-type multiple-files
