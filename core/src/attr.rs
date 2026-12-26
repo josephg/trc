@@ -3105,10 +3105,25 @@ pub fn start_of(g: &G, end: u32) -> u32 {
             }
             continue;
         }
-        if block && t == k::ARROW {
+        if let Some(start) = matches!(t & 63, k::GT | k::SHR)
+            .then(|| start_of_arguments(g, q - 1, next))
+            .flatten()
+        {
+            q = start;
+            continue;
+        }
+        if t == k::OR || t == k::OROR {
+            if let Some(start) = start_of_closure(g, q - 1) {
+                return start;
+            }
+        }
+        // The result of a closure may be there too.
+        let of_closure = matches!(g.tok(q - 2), k::OR | k::OROR);
+        if block && t == k::ARROW && !of_closure {
             return q;
         }
-        let heads = [s::IF, s::WHILE, s::MATCH, s::FOR, s::FN].iter().any(|w| t == kw(*w));
+        let is_pointer = t == kw(s::FN) && next & 63 == k::LP;
+        let heads = !is_pointer && [s::IF, s::WHILE, s::MATCH, s::FOR, s::FN].iter().any(|w| t == kw(*w));
         if heads && block {
             if g.tok(q - 2) == kw(s::ELSE) {
                 q -= 2;
@@ -3124,6 +3139,48 @@ pub fn start_of(g: &G, end: u32) -> u32 {
         }
         q -= 1;
     }
+}
+/// Where the `<` is for the `>` at `close`, if that ends arguments and is no comparison. `next`: what comes behind it.
+fn start_of_arguments(g: &G, close: u32, next: u32) -> Option<u32> {
+    let mut depth = 0;
+    let mut q = close;
+    loop {
+        match g.tok(q) & 63 {
+            k::GT => depth += 1,
+            k::SHR => depth += 2,
+            k::LT => depth -= 1,
+            k::SHL => depth -= 2,
+            k::RP | k::RB | k::RC => q = open_of(g, q),
+            k::LP | k::LB | k::LC | k::SEMI | k::EOF | k::GAP | k::ANDAND | k::OROR => return None,
+            _ => {}
+        }
+        if depth <= 0 {
+            return (g.tok(q - 1) == k::PATH || next == k::PATH).then_some(q);
+        }
+        q -= 1;
+    }
+}
+/// Where the closure begins whose parameters end with the `|` at `close`, if they do.
+fn start_of_closure(g: &G, close: u32) -> Option<u32> {
+    let mut open = close;
+    if g.tok(close) == k::OR {
+        loop {
+            open -= 1;
+            match g.tok(open) & 63 {
+                k::OR => break,
+                k::RP | k::RB => open = open_of(g, open),
+                k::LP | k::LB | k::LC | k::RC | k::SEMI | k::EOF | k::GAP => return None,
+                _ => {}
+            }
+        }
+    }
+    if crate::spans::ends_operand(g.tok(open - 1)) {
+        return None;
+    }
+    while [s::MOVE, s::ASYNC, s::STATIC].iter().any(|word| g.tok(open - 1) == kw(*word)) {
+        open -= 1;
+    }
+    Some(open)
 }
 /// Where the last `derive(Default)` before `p` is.
 #[cold]

@@ -143,6 +143,7 @@ impl Parse<'_> {
         if let Some(x) = self.names.iter().find(|x| x.1 == n) {
             if self.g.mine(self.tk) {
                 self.g.lint.note(
+                    self.g,
                     self.tk,
                     crate::lint::l::named_arguments_used_positionally,
                     format!("named argument `{}` is not used by name", x.0),

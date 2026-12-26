@@ -961,17 +961,17 @@ impl G {
                     .zip(v)
                     .map(|(i, t)| format!("{} = {}", self.name(self.atys[*i as usize].name), self.tyname(*t))),
             );
-            let n = self.name(self.traits[tr as usize].name);
+            let n = self.trimmed_path(mkdef(d::TRAIT, tr));
             let is_fn = matches!(tr, FN | FNMUT | FNONCE);
             p.push(if let Some((of, result)) = is_fn.then(|| self.parameters_and_result(a, v)).flatten() {
                 format!("{n}({}){result}", of.join(", "))
             } else if x.is_empty() {
-                n.into()
+                n
             } else {
                 format!("{n}<{}>", x.join(", "))
             });
         }
-        p.extend(autos.iter().map(|a| self.name(self.traits[*a as usize].name).to_string()));
+        p.extend(autos.iter().map(|a| self.trimmed_path(mkdef(d::TRAIT, *a))));
         format!("dyn {}", p.join(" + "))
     }
 }
@@ -987,6 +987,7 @@ impl Fx<'_> {
         }
         if start < crate::X0 && g.mine(start) {
             g.lint.note(
+                g,
                 start,
                 crate::lint::l::bare_trait_objects,
                 "trait objects without an explicit `dyn` are deprecated".into(),
@@ -1359,10 +1360,18 @@ impl Fx<'_> {
             return Some(E::new(w, F(p, mk(LOC, r))));
         }
         if self.unsized_(f) {
+            // Nothing else can be made of a `str` or a slice.
+            if mods(f) == 0 && (f == t::STR || matches!(self.lk(f), Lt::Slice(_))) {
+                let at = crate::attr::start_of(g, self.p);
+                for b in self.dyn_parts(o, f) {
+                    self.oblige(b.tr, b.args, at);
+                }
+                self.no_size(f, at);
+            }
             return None;
         }
         if self.may_open(f) && !self.env_asks_size(f) || !self.opaque_sized(f) {
-            self.no_size(f, tk);
+            self.no_size(f, crate::attr::start_of(g, self.p));
         }
         for b in self.dyn_parts(o, f) {
             self.oblige(b.tr, b.args, tk);

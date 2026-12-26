@@ -924,7 +924,7 @@ impl Fx<'_> {
                                 .map_or(n, |x| x as u32)
                         };
                         if i >= n {
-                            self.no_such_field(fields);
+                            self.no_such_field(fields, n);
                         }
                         if i < 128 && seen >> i & 1 != 0 {
                             self.err("field bound multiple times in the pattern");
@@ -1051,7 +1051,7 @@ impl Fx<'_> {
     }
     /// Fails: a literal, range or path at the cursor for a value of type `ty`, which is no number.
     #[cold]
-    fn no_number(&self, ty: Ty) -> ! {
+    fn no_number(&mut self, ty: Ty) -> ! {
         let name = matches!(self.t() & 63, k::IDENT | k::PATH | k::LT)
             || self.t() & 63 == k::KW && !matches!(self.t() >> 6, s::TRUE | s::FALSE);
         if name {

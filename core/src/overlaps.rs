@@ -224,7 +224,7 @@ fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usiz
     if !fx.conflict(&a, &b) {
         if !t.may_overlap() && fx.near(&a, &b) && !denied_for_all(g, fx, &a, &b) {
             // rustc only warns: types that bind other lifetimes are different ones.
-            g.lint.note(later.tok, lint::l::coherence_leak_check, conflict());
+            g.lint.note(g, later.tok, lint::l::coherence_leak_check, conflict());
         }
         return;
     }
@@ -262,7 +262,7 @@ fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: usiz
                 g.timpls.at(child).par = parent as u32 + 1;
             }
             // Who asks for it is looked at later.
-            g.lint.note(later.tok, lint::l::coherence_leak_check, conflict());
+            g.lint.note(g, later.tok, lint::l::coherence_leak_check, conflict());
             return;
         }
     }

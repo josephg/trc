@@ -10,7 +10,7 @@
     tools/check.py --list                prints the steps and their commands
 
 Several steps run at the same time, those that take longest first, each with a share of $JOBS programs at once
-(default 4, for a laptop). No program gets more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
+(default 4, for a laptop). No program gets more than 20 s of CPU time.
 The output of a step comes as a whole when it is done, and at the end the seconds of each.
 Expected results are kept in target/oracle of the main checkout. Nothing runs for FreeBSD here, only its hashes are
 compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD machine.
@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4322, 'tests': 1629, 'wasm': 1610, 'cuts': 728}
+COUNTS = {'rejects': 4407, 'tests': 1657, 'wasm': 1638, 'cuts': 728}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"

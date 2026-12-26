@@ -85,11 +85,15 @@ fn leave_out_doubted(g: &G, errs: &mut Vec<CompileError>, declared: &[CompileErr
     let of_types = declared.iter().filter(|e| !e.has_code("E0277"));
     let doubtful: Vec<u32> = of_types.flat_map(|e| g.heads_of(e.tok)).collect();
     // A trait that there can be no `dyn` of is so wherever it is named.
-    let no_dyn: Vec<String> = declared.iter().filter(|e| e.has_code("E0038")).map(|e| e.msg.clone()).collect();
+    let no_dyn: Vec<String> = declared
+        .iter()
+        .chain(errs.iter())
+        .filter(|e| e.has_code("E0038"))
+        .map(|e| e.msg.clone())
+        .collect();
     let no_dyn: Vec<&str> = no_dyn.iter().flat_map(|msg| crate::recover::words(msg)).collect();
     errs.retain(|e| {
-        let label = e.more.as_ref().map_or("", |more| &more.label);
-        let mut names = crate::recover::words(&e.msg).into_iter().chain(crate::recover::words(label));
+        let mut names = e.texts().flat_map(crate::recover::words);
         let mut doubted =
             || names.any(|name| no_dyn.contains(&name) || doubtful.iter().any(|sym| g.name(*sym) == name));
         !(about_types.iter().any(|code| e.has_code(code)) && doubted())
@@ -141,6 +145,32 @@ pub struct Told {
     pub next: Vec<Told>,
     /// Is its place known? Else it is the start of the crate.
     pub placed: bool,
+    pub named: Named,
+}
+
+/// What stands around a name at the place of an error.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Named {
+    /// `name(..)`
+    Called,
+    /// `name::other` and no more
+    Owner,
+    Else,
+}
+
+impl Named {
+    fn at(g: &G, tok: u32) -> Named {
+        if g.tok(tok) & 63 != lex::k::IDENT || g.original(tok - 1) == lex::k::PATH {
+            return Named::Else;
+        }
+        let is_name = |q: u32| g.tok(q) & 63 == lex::k::IDENT;
+        let is_owner = g.tok(tok + 1) == lex::k::PATH && is_name(tok + 2);
+        match g.tok(tok + 1) & 63 {
+            lex::k::LP => Named::Called,
+            _ if is_owner && !(g.tok(tok + 3) == lex::k::PATH && is_name(tok + 4)) => Named::Owner,
+            _ => Named::Else,
+        }
+    }
 }
 
 impl Told {
@@ -200,10 +230,6 @@ const FOLLOWS_OTHERS: [&str; 15] = [
     "E0015", "E0038", "E0050", "E0076", "E0080", "E0119", "E0199", "E0206", "E0282", "E0283", "E0382", "E0506",
     "E0583", "E0658", "E0700",
 ];
-/// What is said of the types of values, unless the first error is one of names. This is a debt: rustc tells these
-/// beside wrong declarations as well. Quiet should be only what depends on the wrong declaration, which is not known
-/// yet.
-const OF_VALUES: [&str; 6] = ["E0057", "E0061", "E0308", "E0368", "E0369", "E0600"];
 /// And these, without a code or with one that says more.
 const FOLLOWING: [&str; 13] = [
     "`#[link_ordinal]` is only supported",
@@ -269,7 +295,6 @@ fn follows(e: &Told, first: &Told) -> bool {
     nameless
         || is(&FOLLOWS)
         || is(&FOLLOWS_OTHERS) && e.code != first.code
-        || is(&OF_VALUES) && e.code != first.code && !NAMES.iter().any(|code| first.has(code))
         || FOLLOWING.iter().any(|begins| e.msg.starts_with(begins))
         || signature
 }
@@ -296,6 +321,43 @@ fn leave_out_doubtful(all: &mut Vec<Told>) {
     // Without a crate that it needs rustc ends after the macros.
     if all.iter().any(|e| e.has("E0463")) {
         all.retain(|e| e.has("E0463") || e.code.is_none() && e.msg.starts_with("cannot find"));
+    }
+}
+
+/// Which pass of rustc tells `e`: it goes over the crate once for the imports, once for the macros, once for the other
+/// names and then for the types. `no_bodies`: is what is in the fns not looked at for types?
+#[cold]
+fn pass(e: &Told, no_bodies: bool) -> u8 {
+    const IMPORTS: u8 = 0;
+    const MACROS: u8 = 1;
+    const NAMES_AT_ONCE: u8 = 2;
+    const NAMES_WITH_HELP: u8 = 3;
+    const TYPES: u8 = 4;
+    // What a later pass may know better waits for it.
+    const FIRST_OF_PATH: u8 = 5;
+    const CALLED: u8 = 6;
+    let Some(code) = e.code.as_deref() else {
+        let of_macro = ["cannot find macro `", "cannot find derive macro `", "cannot find attribute `"];
+        return if of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
+            MACROS
+        } else {
+            TYPES
+        };
+    };
+    let later = |pass| if no_bodies { pass } else { TYPES };
+    let is_of_import = |text: &str| text.starts_with("consider importing ") || text.contains(" inaccessible");
+    let has_import = e.parts.iter().any(|part| is_of_import(&part.text));
+    match code {
+        "E0364" | "E0365" | "E0429" | "E0430" | "E0431" | "E0432" | "E0463" => IMPORTS,
+        "E0128" | "E0261" | "E0262" | "E0263" | "E0401" | "E0403" | "E0407" | "E0408" | "E0415" | "E0416" | "E0426"
+        | "E0434" | "E0435" | "E0437" | "E0438" => NAMES_AT_ONCE,
+        "E0433" if has_import => NAMES_WITH_HELP,
+        "E0433" if e.named == Named::Owner => later(FIRST_OF_PATH),
+        "E0433" => NAMES_AT_ONCE,
+        "E0425" if e.named == Named::Called && !has_import => later(CALLED),
+        "E0404" | "E0405" | "E0411" | "E0412" | "E0422" | "E0423" | "E0424" | "E0425" | "E0531" | "E0532" | "E0573"
+        | "E0574" | "E0575" | "E0576" => NAMES_WITH_HELP,
+        _ => TYPES,
     }
 }
 
@@ -333,7 +395,12 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     if all.iter().any(|e| ENDS_ALL.iter().any(|code| e.has(code))) {
         all.retain(of_names);
     }
-    all.sort_by(|a, b| (a.order, &a.msg, &a.place, a.call).cmp(&(b.order, &b.msg, &b.place, b.call)));
+    let no_bodies = all.iter().any(|e| ENDS_TYPES.iter().chain(&ENDS_ALL).any(|code| e.has(code)));
+    all.sort_by(|a, b| {
+        let by_text =
+            |a: &Told, b: &Told| (a.order, &a.msg, &a.place, a.call).cmp(&(b.order, &b.msg, &b.place, b.call));
+        pass(a, no_bodies).cmp(&pass(b, no_bodies)).then_with(|| by_text(a, b))
+    });
     all.dedup_by(|a, b| (a.order, a.call) == (b.order, b.call) && a.msg == b.msg && a.place == b.place);
     // Of many errors the first decides whether one of syntax is told instead.
     let first = errs.iter().find(|e| told_as(g, e).order == all[0].order);
@@ -493,6 +560,11 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
     Told {
         order,
         placed: e.tok != 0 || e.at.is_some(),
+        named: if e.code().is_some() {
+            Named::at(g, e.tok)
+        } else {
+            Named::Else
+        },
         code: e.code(),
         msg: msg.to_string(),
         place: format!("\n --> {}:{}:{}", path, line, column),
@@ -517,14 +589,22 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         crate::unimplemented::explained(g, unmet, tok, derives)
     };
     let explained = unmet.and_then(|unmet| guard(|| explained(unmet)).ok());
-    let mut derived = explained.unwrap_or_else(|| labels::derived(g, msg, tok));
+    let start = if e.spot == 0 { tok } else { e.spot };
+    let mut derived = explained.unwrap_or_else(|| {
+        // Of a name in a macro what its text has around it counts.
+        labels::derived(g, msg, if msg.starts_with("cannot find ") { start } else { tok })
+    });
     let given = e.more.as_ref().map(|more| more.label.clone()).filter(|label| !label.is_empty());
+    let usual = if e.more.as_ref().is_some_and(|more| more.is_unlabelled) {
+        String::new()
+    } else {
+        usual
+    };
     let label = crate::closures::shortened(&derived.label.take().or(given).unwrap_or(usual));
     let in_text = e.more.as_ref().map_or(&[][..], |more| &more.in_text);
     let mut extent = e.more.as_ref().and_then(|more| more.extent).unwrap_or(extent);
     let (beside, remarks) = e.more.as_ref().map_or((&[][..], &[][..]), |more| (&more.beside, &more.remarks));
     let (mut beside, mut remarks) = (beside.to_vec(), remarks.to_vec());
-    let start = if e.spot == 0 { tok } else { e.spot };
     // The same text is said of an operator and of an argument, which is marked as a whole.
     if unmet.is_some() && matches!(extent, Extent::Token) && !crate::spans::ends_operand(g.tok(start - 1)) {
         extent = Extent::Thing;
@@ -583,7 +663,13 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         label: x.label.clone(),
         ..Marked::at(Stretch { file, start: x.start, end: x.end })
     }));
-    marked.extend(beside.iter().filter_map(|label| Marked::of(g, label, false)));
+    marked.extend(
+        derived
+            .places
+            .iter()
+            .chain(&beside)
+            .filter_map(|label| Marked::of(g, label, false)),
+    );
     let made = if opts::JSON.get().is_some() {
         crate::expansions::of_error(g, msg, start, &marked[0].place, &beside, &calls)
     } else {

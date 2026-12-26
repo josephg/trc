@@ -22,7 +22,7 @@ pub fn special(o: u8) -> bool {
 /// Notes a finding.
 #[cold]
 pub fn found(g: &G, q: u32, lint: u8, m: impl Into<String>) {
-    g.lint.note(q, lint, m.into());
+    g.lint.note(g, q, lint, m.into());
 }
 
 /// The first cast of the operand in `a..e`, `x as T as U`: where its type ends.

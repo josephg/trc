@@ -1134,7 +1134,6 @@ impl Fx<'_> {
         life: &impl Fn(u32) -> u32,
         parts: &[Vec<u32>],
     ) -> Option<Vec<u32>> {
-        let g = self.g;
         let given = std::mem::take(&mut self.slo.rec.as_mut().unwrap().alias_args);
         let mut parts = parts.to_vec();
         if parts.len() > given.len() {
@@ -2836,13 +2835,15 @@ impl Fx<'_> {
             self.held_by(x, f);
         }
     }
-    /// The type at `q` in a `where`, if it is more than a name, where the `:` behind it is, and its lifetimes.
+    /// The type at `q` in a `where`, if it is more than a parameter, where the `:` behind it is, and its lifetimes.
     /// `fors`: where a `for<..>` before it is, or 0.
     fn whose(&mut self, q: u32, fors: u32) -> Option<(Ty, u32, Vec<u32>, Option<Pat>)> {
         let g = self.g;
+        // `T: Tr`, but not `Id: Tr` with a `struct Id`.
+        let param = |t: u32| t == kw(s::SELFTY) || self.psc.iter().any(|x| x.0 == t >> 6);
         if !matches!(g.tok(q) & 63, k::IDENT | k::PATH | k::LP | k::LB | k::AND | k::ANDAND | k::LT | k::SHL)
             && g.tok(q) != kw(s::SELFTY)
-            || g.tok(q + 1) == k::COLON
+            || g.tok(q + 1) == k::COLON && param(g.tok(q))
         {
             return None;
         }
@@ -2960,6 +2961,10 @@ impl Fx<'_> {
     /// What the bound `a`, which was read last, says of its associated types: `S: System<In: Input<Of = &'a u8>>` is
     /// `S: System` and `S::In: Input<Of = &'a u8>`.
     fn bounds_of_items(&mut self, fors: u32, a: &Ask, asks: &mut Vec<Ask>) {
+        // The bounds of an `impl Trait` are read without a type that they are about: its items have none either.
+        if a.who == NONE {
+            return;
+        }
         let g = self.g;
         let x = &g.traits[a.tr as usize];
         let types: Vec<Ty> = std::iter::once(a.who).chain(a.types.iter().copied()).collect();

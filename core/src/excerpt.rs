@@ -101,7 +101,8 @@ pub fn below(parts: &[Part]) -> String {
             continue;
         }
         if i > 0 {
-            out += &headed(&format!("{}: ", part.level), &part.text);
+            let like: String = part.changes.iter().take(SHOWN_WAYS).map(Change::likeness).collect();
+            out += &headed(&format!("{}: ", part.level), &format!("{}{like}", part.text));
         }
         for (j, section) in part.sections.iter().enumerate() {
             out += "\n";

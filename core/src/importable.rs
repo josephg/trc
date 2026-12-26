@@ -5,6 +5,7 @@ use crate::fail::{Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
+use crate::typenames::Kind;
 use crate::{attr, stability, wording};
 use std::collections::{HashMap, HashSet};
 
@@ -38,7 +39,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
     let Some(name) = name.filter(|_| tok < crate::X0) else {
         return vec![];
     };
-    let module = module_around(g, tok);
+    let module = module_around(g, tok, false);
     let ns = !matches!(what, "type" | "trait" | "struct, variant or union type") as usize;
     let found = candidates(g, name, ns, module, tok, |def| fits(g, what, def));
     let paths = sorted(&found, true);
@@ -88,7 +89,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
 }
 
 /// Could `def` be what is needed, a `what`?
-fn fits(g: &G, what: &str, def: Def) -> bool {
+pub fn fits(g: &G, what: &str, def: Def) -> bool {
     let has_list = |def: Def| match dk(def) {
         d::VARIANT => g.variants[di(def)].kind == 1,
         d::CTOR => g.adts[di(def)].kind == 1,
@@ -114,19 +115,23 @@ fn fits(g: &G, what: &str, def: Def) -> bool {
     }
 }
 
-fn kind(g: &G, def: Def) -> &'static str {
+pub fn kind(g: &G, def: Def) -> &'static str {
     match wording::kind_of_def(g, def) {
         "tuple struct constructor" => "tuple struct",
         kind => kind,
     }
 }
 
-/// The module that `tok` is in.
-fn module_around(g: &G, tok: u32) -> u32 {
+/// The module that `tok` is in. `block`: or a block with items of its own.
+pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
     let mut open = crate::around::opener(g, tok);
     let mut found = None;
     while found.is_none() && !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
-        if g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) {
+        if block && g.tok(open) & 63 == k::LC {
+            let is_it = |m: &usize| g.modules[*m].block && g.modules[*m].tok == open;
+            found = (*g.root as usize..g.modules.len()).find(is_it).map(|m| m as u32);
+        }
+        if found.is_none() && g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) {
             found = (0..g.modules.len()).find(|m| g.modules[*m].tok == open - 1).map(|m| m as u32);
         }
         open = crate::around::opener(g, open);
@@ -175,20 +180,31 @@ fn keyword(g: &G, item: u32) -> u32 {
     }
 }
 
+/// Where `def` is defined. None if its text is not known.
+pub fn place_of(g: &G, def: Def, label: String) -> Option<Labelled> {
+    let def = if dk(def) == d::CTOR {
+        mkdef(d::TYPE, g.adts[di(def)].ty)
+    } else {
+        def
+    };
+    let tok = stability::def_at(g, def).filter(|tok| g.old_spot(*tok).is_none())?;
+    if dk(def) == d::VARIANT {
+        return Some(Labelled { tok, extent: Extent::Token, label });
+    }
+    let head = attr::head_of(g, tok);
+    // As `guess_head_span` of rustc does: up to a `{`, or all.
+    let end = guard(|| g.skip_item(head)).ok()?;
+    let extent = if g.tok(end - 1) == k::SEMI {
+        Extent::Item
+    } else {
+        Extent::Head
+    };
+    Some(Labelled { tok: head, extent, label })
+}
+
 /// Notes about what there is but cannot be used.
 fn inaccessible(g: &G, found: &[Candidate]) -> Vec<Remark> {
-    let place = |x: &Candidate, label: String| {
-        let tok = stability::def_at(g, x.def)?;
-        let head = attr::head_of(g, tok);
-        // As `guess_head_span` of rustc does: up to a `{`, or all.
-        let end = guard(|| g.skip_item(head)).ok()?;
-        let extent = if g.tok(end - 1) == k::SEMI {
-            Extent::Item
-        } else {
-            Extent::Head
-        };
-        Some(Labelled { tok: head, extent, label })
-    };
+    let place = |x: &Candidate, label: String| place_of(g, x.def, label);
     let paths = sorted(found, false);
     let of_path = |path: &String| found.iter().find(|x| x.path == *path).unwrap();
     let (text, places): (String, Vec<_>) = if let [path] = &paths[..] {
@@ -337,7 +353,8 @@ fn all_places(g: &G) -> &[Vec<Place>] {
     })
 }
 
-/// A name in a module that stands for a module or an enum: what it is, the name, and where it is visible.
+/// A name in a module that stands for a module or an enum: what it is, the name, and where it is visible. Not what the
+/// root calls other crates, with the mark `EXT`: these begin paths of their own.
 type Child = (Def, u32, u32);
 
 fn children(g: &G) -> HashMap<u32, Vec<Child>> {
@@ -345,7 +362,8 @@ fn children(g: &G) -> HashMap<u32, Vec<Child>> {
     g.names.each(|e| {
         let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
         let is_enum = || dk(e.ty) == d::TYPE && g.adt(di(e.ty) as Ty).is_some_and(|adt| adt.is_enum());
-        if owner != 0 && owner < HEAD && e.ty != 0 && (dk(e.ty) == d::MOD || is_enum()) {
+        // Those for a crate itself are written otherwise.
+        if owner != 0 && owner < HEAD && name < SCOPE && e.ty != 0 && (dk(e.ty) == d::MOD || is_enum()) {
             all.entry(owner).or_default().push((e.ty, name, e.tvis));
         }
     });
@@ -383,7 +401,10 @@ fn places(g: &G, children: &HashMap<u32, Vec<Child>>, roots: Vec<Root>, imported
             &none
         };
         for &(def, name, visible) in within {
-            let is_crate = dk(def) == d::MOD && g.crates.iter().any(|x| x.root == di(def) as u32);
+            // Since 2018 each is a root of its own.
+            let is_crate = dk(def) == d::MOD
+                && g.crates.iter().any(|x| x.root == di(def) as u32)
+                && !(is_own && g.edition_of(attr_token(g)) < "2018");
             if !is_own && !g.is_visible(visible, *g.root) || is_crate || !seen.insert(def) {
                 continue;
             }
@@ -408,4 +429,56 @@ fn places(g: &G, children: &HashMap<u32, Vec<Child>>, roots: Vec<Root>, imported
 /// A token of the crate that is compiled.
 fn attr_token(g: &G) -> u32 {
     g.crates.last().map_or(0, |of| of.tok)
+}
+
+/// The path of `def`, a type or trait of another crate with this name, by which this crate can name it.
+pub fn visible_path(g: &G, def: Def, name: u32) -> Option<String> {
+    shortest_path(g, name, 0, |found| found == def)
+}
+
+fn shortest_path(g: &G, name: u32, ns: usize, is_it: impl Fn(Def) -> bool) -> Option<String> {
+    let mut paths: Vec<String> = vec![];
+    for place in all_places(g).iter().flatten().filter(|place| dk(place.def) == d::MOD) {
+        // What this crate imports is no other name for it.
+        if di(place.def) as u32 >= *g.root {
+            continue;
+        }
+        let (found, seen_in) = g.lookup_vis(di(place.def) as u32, name, ns, *g.root);
+        if is_it(found) && g.is_visible(seen_in, *g.root) {
+            paths.push(joined(&place.path, g.name(name)));
+        }
+    }
+    // The nearest one, and of these the one that comes first.
+    paths
+        .into_iter()
+        .min_by_key(|path| (path.starts_with("core::"), path.matches("::").count(), path.clone()))
+}
+
+/// Calls `add` with the name and the definition of each type, trait, module and fn that another crate shows.
+pub fn each_foreign_name(g: &G, add: &mut dyn FnMut(Kind, u32, Def)) {
+    let direct: Vec<u32> = all_places(g)
+        .iter()
+        .flatten()
+        .filter(|place| dk(place.def) == d::MOD && (di(place.def) as u32) < *g.root)
+        .map(|place| di(place.def) as u32)
+        .collect();
+    let direct: HashSet<u32> = direct.into_iter().collect();
+    g.names.each(|e| {
+        let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
+        if !direct.contains(&owner) || name >= SCOPE {
+            return;
+        }
+        if g.is_visible(e.tvis, *g.root) && matches!(dk(e.ty), d::TYPE | d::TRAIT | d::MOD) {
+            add(Kind::Type, name, e.ty);
+        }
+        if g.is_visible(e.vvis, *g.root) && matches!(dk(e.val), d::FN | d::CONST) {
+            add(Kind::Value, name, e.val);
+        }
+    });
+}
+
+/// The path by which this crate can name fn `f` of another one.
+pub fn visible_fn(g: &G, f: &Func) -> Option<String> {
+    let is_it = |def: Def| dk(def) == d::FN && std::ptr::eq(&g.fns[di(def)], f);
+    shortest_path(g, f.name, 1, is_it)
 }

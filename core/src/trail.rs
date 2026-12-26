@@ -436,8 +436,8 @@ impl Trail {
             self.brief.push(self.nodes[n as usize].root);
         }
     }
-    /// Was `n`, a value without a name that was read just now, made of parts one of which is a variable or a pointer to
-    /// one? Then it is no constant.
+    /// Was `n`, a value without a name that was read just now, made of parts one of which is a variable, a pointer to
+    /// one or what a call gave? Then it is no constant.
     fn holds_local(&self, n: u32) -> bool {
         let named = |n: u32| matches!(self.nodes[self.nodes[n as usize].root as usize].el, El::Var(_));
         let begin = self
@@ -447,7 +447,9 @@ impl Trail {
             .unwrap_or(0);
         self.l[begin..].iter().any(|e| {
             let part = e.k == Give && e.node != NONE && e.node != n && self.nodes[e.node as usize].root == n;
-            part && (named(e.ty) || self.l[begin..].iter().any(|b| b.k == Lend && b.node == e.ty && named(b.ty)))
+            part && (named(e.ty)
+                || self.l[begin..].iter().any(|b| b.k == Lend && b.node == e.ty && named(b.ty))
+                || self.calls.iter().rev().any(|c| c.to == self.nodes[e.ty as usize].root))
         })
     }
     /// The same for one that the `let` being read keeps: it ends with the block of that.
@@ -966,6 +968,25 @@ impl Fx<'_> {
             x = self.sh(x);
         }
         self.tl_relent(m, if k > MUTREF { w } else { NONE });
+        if m && self.changes_kind(x, to) {
+            if let Some(e) = self.tl.l.iter_mut().rev().take(3).find(|e| e.k == Mut) {
+                e.x = 0;
+            }
+        }
+    }
+    /// Does a pointer to an `x` become one to a `to` by a call of `deref_mut` or by losing a size? That changes what it
+    /// points to at once: `take(v, v.len())` is an error where a `&mut Vec` becomes a `&mut [T]`.
+    fn changes_kind(&mut self, x: Ty, to: Ty) -> bool {
+        if x == to || mods(to) != 0 || self.is_var(x) || self.is_var(to) {
+            return false;
+        }
+        let own = self.adt_of(x);
+        // What is in a box is behind it without a call.
+        if own == Some(self.lang(La::BOX)) && self.adt_of(to) != own {
+            let inner = self.app_args(x);
+            return self.changes_kind(self.sh(self.ltl[inner as usize]), to);
+        }
+        self.unsized_(to) && !self.unsized_(x) || (own.is_some() || self.is_param(x)) && self.adt_of(to) != own
     }
     /// Does the `let` that is being read keep the operand of the `&` at `amp`? That is its initialiser, or a part of
     /// one: a field, an element, the end of a block.
@@ -1016,10 +1037,13 @@ impl Fx<'_> {
             }
             // An argument of a call is not a part, a field of a tuple struct is.
             let by = g.tok(p - 1);
-            if g.tok(p) & 63 == k::LP
-                && p > start
-                && (by & 63 == k::GT || by & 63 == k::IDENT && !g.name(by >> 6).starts_with(char::is_uppercase))
-            {
+            let calls = || match by & 63 {
+                k::GT => true,
+                k::IDENT => !names_tuple(g, p - 1, p),
+                k::RP => !names_tuple(g, crate::lint::open(g, p - 1) + 1, p - 1),
+                _ => false,
+            };
+            if g.tok(p) & 63 == k::LP && p > start && calls() {
                 return false;
             }
             if way.get(depth).is_none_or(|w| w.open != p || w.at > amp) {
@@ -1176,6 +1200,43 @@ impl Fx<'_> {
             self.tl_raw(raw);
         }
     }
+    /// The place that is changed now lies behind a pointer, and that in what a value of type `of` led to by `Deref` or
+    /// `Index`. That was lent to the other fn of these, though the change is elsewhere.
+    #[cold]
+    pub(super) fn tl_changed_behind(&mut self, of: Ty) {
+        // It was noted already, or is still to be.
+        let noted = || {
+            // Behind it is what was given or lent.
+            let at = self.tl.l.iter().rposition(|e| !matches!(e.k, Give | Lend))?;
+            let e = self.tl.l[at];
+            matches!(e.k, Set | Change | Mut).then_some((e.tk, e.node, at))
+        };
+        let Some((mut tk, node, at)) = self.tl.pend.map(|p| (p.tk, p.node, self.tl.l.len())).or_else(noted) else {
+            return;
+        };
+        if self.tl.quiet != 0 {
+            return;
+        }
+        // `&mut *s.f`, `&raw mut *s.f`: told of at the `s`.
+        if self.g.tok(tk) == k::AND {
+            tk += (1..3).find(|i| self.g.tok(tk + i) == kw(s::MUT)).map_or(0, |i| i + 1);
+        }
+        while self.g.tok(tk) == k::STAR {
+            tk += 1;
+        }
+        let of = self.sh(of);
+        let (mut n, mut behind) = (node, false);
+        while self.tl.nodes[n as usize].par != NONE {
+            let Place { par, el, ty, .. } = self.tl.nodes[n as usize];
+            let up = self.sh(self.tl.nodes[par as usize].ty);
+            if behind && matches!(el, El::Over | El::Index) && up == of {
+                self.tl.l.insert(at, Ev { k: Mut, x: 0, tk, node: n, ty });
+                return;
+            }
+            behind |= el == El::Deref;
+            n = par;
+        }
+    }
     /// The operand is the argument for a parameter of type `pt`, a variable. Would the bounds of the callee, `f` with
     /// its types at `gv`, say what that is? Then a `&mut` is lent on, else it moves.
     #[cold]
@@ -1301,7 +1362,14 @@ impl Fx<'_> {
             let recv = self.tl.recv;
             let (brief, came) = (recv != NONE && self.ends_soon(recv, was.ty(), by == MUTREF), self.tl_came());
             if brief || came || self.nd(was.ty()) && !self.lasts(by) {
-                let (n, tk) = (self.tl.root(El::Temp, was.ty()), if came { self.tl.came.1 } else { self.p });
+                let tk = if came {
+                    self.tl.came.1
+                } else if recv != NONE {
+                    recv
+                } else {
+                    self.p
+                };
+                let n = self.tl.root(El::Temp, was.ty());
                 self.tl.made(n, tk);
                 if brief {
                     self.tl.passing(n);
@@ -1362,7 +1430,8 @@ impl Fx<'_> {
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
-        let made = self.nd(was) && !self.lasts(by)
+        let made = by == MUTREF
+            || self.nd(was) && !self.lasts(by)
             || self.tl_came()
             || self.tl.calls.last().is_some_and(|c| {
                 c.to == n
@@ -1593,7 +1662,7 @@ impl Fx<'_> {
             return true;
         }
         let round = !self.loopstack.is_empty();
-        let tl = &mut *self.tl;
+        let tl = &*self.tl;
         let given = |n: u32| n != NONE && tl.given[from..].contains(&n);
         // Back to the first of them. `since`: what is done after event `i`, and to which variables; `change`: where the
         // only pointer for a change is made.
@@ -1646,8 +1715,13 @@ impl Fx<'_> {
                     }
                 }
                 Use if e.ty >= t::NPRIM => {
-                    let pointer = mods(e.ty) != 0 || e.ty & LOCAL != 0 || e.ty == NONE;
-                    if !pointer {
+                    // The type may be known better by now, or still be that of any number: `let i = 0`.
+                    let ty = self.sh(e.ty);
+                    let number = ty < t::NPRIM || matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar);
+                    let pointer = mods(ty) != 0 || ty & LOCAL != 0 || ty == NONE;
+                    if number {
+                        (tl.nodes[e.node as usize].root, Way::Read)
+                    } else if !pointer {
                         (tl.nodes[e.node as usize].root, Way::Move)
                     } else {
                         // One that is copied: it may be to anything.
@@ -1664,6 +1738,7 @@ impl Fx<'_> {
             };
             n += 1;
         }
+        let tl = &mut *self.tl;
         // They stand for numbers of events.
         if tl.within.last().is_some_and(|x| x.2 > i as u32) {
             return false;
@@ -2015,6 +2090,14 @@ struct Group {
     end: u32,
     /// It is not an element but a statement.
     statement: bool,
+}
+/// Is `p..end` a path that by its name leads to a tuple struct or variant, as `Some`?
+pub(super) fn names_tuple(g: &G, p: u32, end: u32) -> bool {
+    let last = g.tok(end - 1);
+    p < end
+        && last & 63 == k::IDENT
+        && g.name(last >> 6).starts_with(char::is_uppercase)
+        && (p..end).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH))
 }
 /// The part of the group at `open` that `amp` is in. `p`: in it, before `amp` and in no other group.
 fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {

@@ -206,6 +206,8 @@ pub struct Drops {
     recs: Vec<(Ref, u32, Ty, u32)>,
     /// Pointers of boxes that this body owns: what they lead to can be moved.
     pub boxes: Vec<Ref>,
+    /// Pointers read from a place that `Deref` or `Index` gave, to go on to what they lead to: see `Fx::own`.
+    pub through: Vec<Ref>,
     /// Of the last box that was opened and holds something without a size: where it is, its type, and the pointer. See
     /// `push_unsized`.
     pub held: ((Ref, u32), Ty, Ref),
@@ -225,6 +227,7 @@ pub struct Drops {
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
     pub rel: bool,  // a path with an alias was read
+    pub wraps: u32, // the path to read is in parentheses that end before this
     pub unit: u32,  // a `None` in a constant ended here: no cell is in it, whatever its type says
     sup: bool,      // the next `let` is a `super let`
     pub lim: u32,
@@ -311,6 +314,7 @@ impl Fx<'_> {
         d.el.0 = NOREF;
         d.recs.clear();
         d.boxes.clear();
+        d.through.clear();
         d.held.2 = NOREF;
         d.kids.clear();
         d.wide.clear();
@@ -327,6 +331,7 @@ impl Fx<'_> {
         d.moves = 0;
         d.open = false;
         (d.ext, d.under, d.extm, d.top) = (false, false, false, false);
+        d.wraps = 0;
         d.tail = u32::MAX;
         d.test = (0, 0, 0);
     }
@@ -531,6 +536,7 @@ impl Fx<'_> {
     /// Instructions from `n` on are gone.
     pub(super) fn trim_paths(&mut self, n: u32) {
         self.d.boxes.retain(|q| rk(*q) != TMP || (ri(*q) as u32) < n);
+        self.d.through.retain(|q| (ri(*q) as u32) < n);
         for a in &mut self.d.at {
             if rk(a.0) == TMP && ri(a.0) as u32 >= n {
                 a.0 = NOREF;
