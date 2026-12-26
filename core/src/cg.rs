@@ -155,25 +155,35 @@ impl Reloc {
     }
 }
 /// `Reloc::target`, taken apart: the kind is in the top 2 bits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RelocTarget {
-    /// Calls a fn, or an instance with `RINST`.
-    Code(u32),
+    /// Calls a fn or an instance.
+    Code(CodeRef),
     /// Takes the address of an object.
     Object(usize),
     /// Calls code that the linker makes, one of `ROUTINE_PANIC` and those behind it. wasm has others, see `RSIG`.
     Routine(u32),
     /// Takes the address of a fn or an instance.
-    Address(u32),
+    Address(CodeRef),
 }
 impl RelocTarget {
     #[inline(always)]
     pub fn of(target: u32) -> RelocTarget {
         let x = target & 0x3fff_ffff;
         match target >> 30 {
-            0 => RelocTarget::Code(x),
+            0 => RelocTarget::Code(CodeRef::from_bits(x)),
             1 => RelocTarget::Object(x as usize),
             2 => RelocTarget::Routine(x),
-            _ => RelocTarget::Address(x),
+            _ => RelocTarget::Address(CodeRef::from_bits(x)),
+        }
+    }
+    #[inline(always)]
+    pub fn bits(self) -> u32 {
+        match self {
+            RelocTarget::Code(x) => x.bits(),
+            RelocTarget::Object(x) => ROBJ | x as u32,
+            RelocTarget::Routine(x) => RPANIC | x,
+            RelocTarget::Address(x) => RADDR | x.bits(),
         }
     }
 }
@@ -181,16 +191,13 @@ impl RelocTarget {
 pub const ROUTINE_PANIC: u32 = 0;
 pub const ROUTINE_LOCATE: u32 = 1;
 pub const ROUTINE_TRY: u32 = 2;
-pub const RFN: u32 = 0;
 pub const ROBJ: u32 = 1 << 30;
 pub const RPANIC: u32 = 2 << 30;
-/// Not in relocations: through slot `target & SLOT` of the vtable of the first argument.
-pub const RVIRT: u32 = RPANIC | 1 << 29;
-pub const SLOT: u32 = (1 << 28) - 1;
-/// With this in it that argument is a struct with the pointer in it, such as `Pin<&mut Self>`, see `G::slot_of`.
-pub const AGGR: u32 = 1 << 28;
 pub const RADDR: u32 = 3 << 30;
 
+/// Among the relocations of a routine: the signature of an indirect call on wasm. There is no form for it in the table,
+/// and no need: only `rt_flush` and `rt_report` have one, and on wasm the library says what a panic says.
+pub const INDIRECT: u32 = NONE - 1;
 /// Appends the code of routine `n`; its signature.
 pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u32) -> u64 {
     let (b, sig, rel) = crate::routines::CODE[g.target.arch as usize][n as usize];
@@ -202,8 +209,10 @@ pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u3
             at: code.n as u32 + at,
             target: if t == NONE {
                 RPANIC
+            } else if t == INDIRECT {
+                unreachable!("a routine with an indirect call is not for wasm")
             } else {
-                RINST | g.instance(FRT + t, g.intern_tuple(&[t::UNIT]), depth)
+                g.instance_code(FRT + t, g.intern_tuple(&[t::UNIT]), depth).bits()
             },
         });
     }
@@ -318,7 +327,7 @@ pub trait Emit: Sized {
     /// Moves arguments, `extra[at..]` or those in `fl` if `at` is `NONE`, to where the callee expects them. `ptr`,
     /// `sret`: needed after that.
     fn place(&mut self, b: &Ir, at: u32, n: usize, ptr: Ref, sret: Ref);
-    fn call_to(&mut self, g: &G, target: u32);
+    fn call_to(&mut self, g: &G, target: CodeRef);
     fn call_reg(&mut self, r: u32);
     fn result(&mut self, b: &Ir, i: usize);
     /// Emits only the code in the call of `asm_` whose operands are at `x` of `b.extra`.
@@ -329,7 +338,7 @@ pub trait Emit: Sized {
     }
     /// 16 bytes, all read before the first is written.
     fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32);
-    fn tail(&mut self, target: u32);
+    fn tail(&mut self, target: CodeRef);
     /// Jumps, to where the result gets patched to, if flag `off` in the frame is not set.
     fn unless_flag(&mut self, off: i32) -> usize;
     /// Is `r`, of kind `k`, one of the `n` values from `v` on? The condition for that, whose last bit negates it. If
@@ -443,9 +452,9 @@ pub struct Cg<I> {
     /// See `pre::quiet`.
     quiet: bool,
     pub insts: crate::neon::Rows,
-    pub icache: Vec<(u32, u32, u32)>, // direct-mapped (fn, args tuple) -> instance + 1
-    pub busy: u64,                    // registers that hold a local at some time
-    pub depth: u32,                   // instantiation depth of the function being compiled
+    pub icache: Vec<(u32, u32, CodeRef)>, // direct-mapped (fn, args tuple) -> what is called, or `CodeRef::NONE`
+    pub busy: u64,                        // registers that hold a local at some time
+    pub depth: u32,                       // instantiation depth of the function being compiled
 
     /// What they have to be aligned to.
     pub out_align: u32,
@@ -516,7 +525,7 @@ where
             live_lazy: vec![],
             stats: Stats::default(),
             fl: vec![],
-            icache: vec![(0, 0, 0); 1024],
+            icache: vec![(0, 0, CodeRef::NONE); 1024],
             quiet: false,
             busy: 0,
             depth: 0,
@@ -587,7 +596,7 @@ where
         let q = crate::pre::quiet();
         if q != self.quiet {
             self.quiet = q;
-            self.icache.fill((0, 0, 0));
+            self.icache.fill((0, 0, CodeRef::NONE));
         }
     }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
@@ -1653,8 +1662,8 @@ where
                         if let Some(o) = vt {
                             self.objaddr(d, o);
                         } else {
-                            let target = RADDR | g.code_of(t, self.depth + 1);
-                            self.codeaddr(d, target);
+                            let code = g.code_of(t, self.depth + 1);
+                            self.codeaddr(d, RelocTarget::Address(code).bits());
                         }
                         self.fin(b, i, d);
                     }
@@ -1866,7 +1875,7 @@ where
         self.sites.raw.push(Site { at: self.code.n as u32, ..s });
     }
     /// Call `i` ends here.
-    fn called(&mut self, g: &G, b: &Ir, i: u32, target: u32) {
+    fn called(&mut self, g: &G, b: &Ir, i: u32, target: CodeRef) {
         while self.nat < b.at.len() && b.at[self.nat].i < i {
             self.nat += 1;
         }
@@ -1875,13 +1884,8 @@ where
             return;
         }
         if a.what() == pn::MAY {
-            if target >= RPANIC {
+            let Some(f) = target.as_fn().or_else(|| target.as_instance().map(|i| g.told_of(i))) else {
                 return;
-            }
-            let f = if target & RINST != 0 {
-                g.told_of(target & (RINST - 1))
-            } else {
-                target
             };
             if f & CLOF != 0 || !g.fns[f as usize].track {
                 return;
@@ -2141,7 +2145,7 @@ where
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
         let (mut code, mut ptr, mut more, mut cres, mut c, mut virt) =
-            (NONE, (NOREF, 0), 0, None, false, (NOREF, 0, 0));
+            (CodeRef::NONE, (NOREF, 0), 0, None, false, (NOREF, 0, 0));
         let rt = if typed { g.inner(res(g, b.ltres, ins.ty)) } else { 0 };
         if typed {
             self.fl.clear();
@@ -2171,13 +2175,13 @@ where
                 let t = if ins.a & GENF != 0 {
                     self.gcallee(g, b, ins.a)
                 } else {
-                    0
+                    CodeRef::NONE
                 };
-                if t & !(SLOT | AGGR) == RVIRT {
+                if t.is_virtual() {
                     // The method that is called has a thin pointer there, or a struct of one, which is the same.
                     s.0[0] = t::USIZE;
                     let a = self.fl[0].0;
-                    if t & AGGR == 0 {
+                    if !t.in_struct() {
                         virt = self.fl.remove(1);
                     } else {
                         self.fl[0].2 = KPTR;
@@ -2197,18 +2201,18 @@ where
             n = self.fl.len();
         }
         let mut target = if ins.a & GENF == 0 {
-            RFN | g.called(ins.a)
-        } else if code != NONE {
+            g.called(ins.a)
+        } else if code != CodeRef::NONE {
             code
         } else if ptr.0 != NOREF {
-            NONE
+            CodeRef::NONE
         } else {
             self.gcallee(g, b, ins.a)
         };
-        let held = target & !SLOT == RVIRT | AGGR && virt.0 == NOREF;
+        let held = target.in_struct() && virt.0 == NOREF;
         if virt.0 != NOREF {
             ptr.0 = virt.0;
-        } else if target & !(SLOT | AGGR) == RVIRT && !held {
+        } else if target.is_virtual() && !held {
             // The receiver arrives as an address. The other word of it says where the vtable is.
             if !typed {
                 self.fl.clear();
@@ -2242,7 +2246,7 @@ where
         }
         // A fn pointer: found last, so that it needs no register of its own while the arguments are placed.
         if virt.0 != NOREF {
-            let at = ((target & SLOT) * 8) as i32;
+            let at = (target.slot_number() * 8) as i32;
             let r = if virt.2 == 0 {
                 self.reg(b, virt.0, Self::B)
             } else {
@@ -2251,11 +2255,11 @@ where
                 Self::B
             };
             self.mem(false, KPTR, Self::B, r, at);
-            target = NONE;
+            target = CodeRef::NONE;
         } else if held {
             self.mem(false, KPTR, Self::B, Self::arg(0), 8);
-            self.mem(false, KPTR, Self::B, Self::B, ((target & SLOT) * 8) as i32);
-            target = NONE;
+            self.mem(false, KPTR, Self::B, Self::B, (target.slot_number() * 8) as i32);
+            target = CodeRef::NONE;
         } else if ptr.0 != NOREF {
             if ptr.1 == 0 {
                 let r = self.reg(b, ptr.0, Self::B);
@@ -2289,7 +2293,7 @@ where
         } else {
             None
         };
-        if target == NONE {
+        if target == CodeRef::NONE {
             self.call_reg(Self::B);
         } else {
             self.call_to(g, target);
@@ -2315,7 +2319,7 @@ where
             }
             return;
         }
-        if c && target == NONE && !fl {
+        if c && target == CodeRef::NONE && !fl {
             let k = if rt == t::NEVER { 0 } else { g.layout(rt).kind };
             if k != 0 {
                 self.small(Self::R0, k);
@@ -2347,7 +2351,7 @@ where
     /// Call of a value: replaces the first of the flattened arguments. Returns the code to call or a fn pointer with
     /// the number of loads to get at it, and how many more loads the first argument needs.
     #[inline(never)]
-    pub fn call_val(&mut self, g: &G, b: &Ir, c: u32) -> (u32, (Ref, u32), u32) {
+    pub fn call_val(&mut self, g: &G, b: &Ir, c: u32) -> (CodeRef, (Ref, u32), u32) {
         let (f, s, n) = b.gcalls[(c & !GENF) as usize];
         let l = if n == TUPLE {
             g.tuple_of(res(g, b.ltres, s))
@@ -2369,9 +2373,9 @@ where
             Tk::FnPtr(l, _) if f == FPTR || !g.is_c(t) => {
                 self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] });
                 self.fl.remove(0);
-                (NONE, (a, d + (f != FPTR) as u32), 0)
+                (CodeRef::NONE, (a, d + (f != FPTR) as u32), 0)
             }
-            Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
+            Tk::Dyn(..) if d == 0 => (CodeRef::slot(g.call_slot(t)), (NOREF, 0), 0),
             _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => {
                 (self.callee(g, FONCE, g.intern_tuple(&[t])), (NOREF, 0), 0)
             }
@@ -2407,41 +2411,38 @@ where
         }
     }
     /// What call target `c` of a body, one with `GENF`, stands for.
-    pub fn gcallee(&mut self, g: &G, b: &Ir, c: u32) -> u32 {
+    pub fn gcallee(&mut self, g: &G, b: &Ir, c: u32) -> CodeRef {
         let (f, s, n) = b.gcalls[(c & !GENF) as usize];
         let t = if n == TUPLE {
             res(g, b.ltres, s)
         } else {
             g.intern_tuple(&b.gargs[s as usize..(s + n) as usize])
         };
-        RFN | self.callee(g, f, t)
+        self.callee(g, f, t)
     }
-    /// Relocation target for generic fn `f` applied to the tuple `t`.
-    pub fn callee(&mut self, g: &G, f: u32, t: Ty) -> u32 {
+    /// What a call of generic fn `f` applied to the tuple `t` refers to.
+    pub fn callee(&mut self, g: &G, f: u32, t: Ty) -> CodeRef {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
-        if e.2 != 0 && (e.0, e.1) == (f, t) {
-            return e.2 - 1;
+        if e.2 != CodeRef::NONE && (e.0, e.1) == (f, t) {
+            return e.2;
         }
         let r = if f & CLOF != 0 {
-            RINST | g.instance(f, t, self.depth + 1)
+            g.instance_code(f, t, self.depth + 1)
         } else if g.fns[f as usize].np == 0 {
             g.called(f)
         } else if g.fns[f as usize].vari && g.own_args(f, t) != t {
             return self.callee(g, f, g.own_args(f, t));
         } else if g.fns[f as usize].of_trait().is_some() {
             if g.fn_virt(f, t) {
-                RVIRT | g.slot_of(f, t)
+                CodeRef::slot(g.slot_of(f, t))
             } else {
-                match g.resolve(f, t, self.depth + 1) {
-                    Ok(f) => g.plain_fn(f),
-                    Err(i) => RINST | i,
-                }
+                g.resolve(f, t, self.depth + 1)
             }
         } else {
-            RINST | g.instance(f, t, self.depth + 1)
+            g.instance_code(f, t, self.depth + 1)
         };
-        self.icache[c] = (f, t, r + 1);
+        self.icache[c] = (f, t, r);
         r
     }
     // ---- what a panic drops
@@ -2717,12 +2718,12 @@ where
             self.patch(at, n);
         }
     }
-    pub fn bl(&mut self, g: &G, target: u32) {
+    pub fn bl(&mut self, g: &G, target: CodeRef) {
         self.call_to(g, target);
         self.free |= Self::ARGS;
     }
     /// Calls what drops a value of type `t`.
-    fn bl_drop(&mut self, g: &G, t: Ty, target: u32) {
+    fn bl_drop(&mut self, g: &G, t: Ty, target: CodeRef) {
         let was = if g.lines {
             let n = self.code.n as u32;
             self.lines.drops(g, n, t)

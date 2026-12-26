@@ -1551,7 +1551,7 @@ impl<'g> Fx<'g> {
         let is = |x: La| l == x as u32;
         if is(La::DEFAULT) {
             let d = self.rdst;
-            if ad.kind == 3 {
+            if ad.is_enum() {
                 let v = (ad.variants..ad.variants + ad.nvariants)
                     .find(|v| g.variants[*v as usize].dflt)
                     .unwrap();
@@ -1744,7 +1744,7 @@ impl<'g> Fx<'g> {
             let on = |i: &u32| first.is_empty() || first[(*i - ad.f0) as usize];
             l.clone().filter(on).chain(l.filter(move |i| !on(i)))
         };
-        if ad.kind != 3 {
+        if !ad.is_enum() {
             for i in list(ad.fields, ad.nfields) {
                 each(self, i);
             }

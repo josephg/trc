@@ -556,7 +556,7 @@ impl G {
         }
         match (self.tys[t as usize], self.tys[u as usize]) {
             (Tk::Array(x, _), Tk::Slice(y)) => x == y,
-            (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && self.adts[d as usize].kind != 3 => {
+            (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && !self.adts[d as usize].is_enum() => {
                 // Only the last field may change, by parameters that it alone has.
                 self.ends_open(d)
                     && self.ends_alone(d)
@@ -730,7 +730,7 @@ impl G {
             t => self.inner(self.subst(t, all)),
         };
         let held = if mods(me) == 0 && me != t::PARAM0 {
-            crate::cg::AGGR
+            CodeRef::IN_STRUCT
         } else {
             0
         };
@@ -770,15 +770,11 @@ impl G {
         at(FN).or_else(|| at(FNMUT)).or_else(|| at(FNONCE)).unwrap() as u32 + 3
     }
     /// The code to call a value of type `t` by its address, and if `once` to drop it.
-    fn shared(&self, t: Ty, tr: u32, args: Ty, depth: u32) -> u32 {
+    fn shared(&self, t: Ty, tr: u32, args: Ty, depth: u32) -> CodeRef {
         let once = tr == FNONCE;
         if self.callable(t).is_none() {
-            return RINST
-                | self.instance(
-                    if once { FONCE } else { FSHIM },
-                    self.intern_tuple(&[t, self.pair(args).1, FKIND[(tr - FNONCE) as usize]]),
-                    depth,
-                );
+            let args = self.intern_tuple(&[t, self.pair(args).1, FKIND[(tr - FNONCE) as usize]]);
+            return self.instance_code(if once { FONCE } else { FSHIM }, args, depth);
         }
         let direct = mods(t) == 0
             && matches!(self.tys[t as usize], Tk::Closure(c, _)
@@ -787,7 +783,7 @@ impl G {
         if direct {
             return self.code_of(t, depth);
         }
-        RINST | self.instance(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth)
+        self.instance_code(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth)
     }
     /// The last field of struct `t`, and its type.
     pub fn last_field(&self, t: Ty) -> (u32, Ty) {
@@ -897,12 +893,11 @@ impl G {
                 self.fn_obj(if self.is_box(t) {
                     self.box_drop(t, depth + 1)
                 } else {
-                    RINST
-                        | if self.coro(t).is_some() {
-                            self.instance(FCORO, self.intern_tuple(&[t]), depth + 1)
-                        } else {
-                            self.instance(FDROP, t, depth + 1)
-                        }
+                    CodeRef::of_instance(if self.coro(t).is_some() {
+                        self.instance(FCORO, self.intern_tuple(&[t]), depth + 1)
+                    } else {
+                        self.instance(FDROP, t, depth + 1)
+                    })
                 }),
                 0,
             ));
@@ -920,10 +915,7 @@ impl G {
                     if self.no_slot(f, tr, l) {
                         continue;
                     }
-                    self.fn_obj(match self.resolve(f, l, depth + 1) {
-                        Ok(f) => self.plain_fn(f),
-                        Err(i) => RINST | i,
-                    })
+                    self.fn_obj(self.resolve(f, l, depth + 1))
                 }
                 Slot::Up(b) => self.vtable_for(t, Some(b), depth + 1),
                 Slot::Call(tr, args) => self.fn_obj(self.shared(t, tr, args, depth + 1)),
@@ -1033,7 +1025,7 @@ impl Fx<'_> {
             self.object_lives(b.tr);
         }
         let mark = self.binder_end();
-        if l.iter().any(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].spec == 3) {
+        if l.iter().any(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].is_alias()) {
             self.expand_aliases(&mut l, start);
         }
         if std::mem::replace(&mut self.relaxes, relaxes) {
@@ -1381,7 +1373,7 @@ impl Fx<'_> {
             (Lt::Array(x, _), Lt::Slice(y)) => self.unify(x, y),
             (Lt::App(d, s, n), Lt::App(e, z, _)) if d == e => {
                 let i = self.g.adts[d as usize].tail.wrapping_sub(t::PARAM0);
-                if i >= n || self.g.adts[d as usize].kind == 3 {
+                if i >= n || self.g.adts[d as usize].is_enum() {
                     return false;
                 }
                 for j in 0..n {

@@ -1692,13 +1692,13 @@ impl<'g> Collect<'g> {
                 }
                 a.thin = if a.repr & attr::TRANSPARENT != 0 {
                     1
-                } else if a.kind == 3
+                } else if a.is_enum()
                     && a.nvariants == 2
                     && a.repr == 0
                     && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != 2)
                 {
                     2
-                } else if a.lang == La::BOX as u8 + 1 {
+                } else if a.is(La::BOX) {
                     3
                 } else {
                     0
@@ -1893,7 +1893,7 @@ impl<'g> Collect<'g> {
                 ) {
                     fail(p, "auto traits cannot have associated items");
                 }
-                if (a.spec & 3 == 1 || a.spec & 4 != 0) && a.nf + a.nc + a.nt != 0 {
+                if (a.is_mark() || a.may_overlap()) && a.nf + a.nc + a.nt != 0 {
                     let q = (at..).find(|q| g.tok(*q) & 63 == k::LC).unwrap() + 1;
                     fail(attrs(g, q).0, "marker traits cannot have associated items");
                 }
@@ -5784,7 +5784,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
     for i in i0..g.traits.len() as u32 {
         let t = g.traits[i as usize];
         // Asked about like an auto trait: see `G::auto`.
-        if t.lang == La::TSIZED as u8 + 1 || g.innate(i).is_some() {
+        if t.is(La::TSIZED) || g.innate(i).is_some() {
             g.traits.at(i as usize).auto = true;
         }
         let Some(&(_, to)) = ADOPTED.iter().find(|x| x.0 as u8 + 1 == t.lang) else {
@@ -5966,7 +5966,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let vis = mods.get(g, x.vis, m);
         g.adts
             .set(id as usize, Adt { module: m, ty, variants: x.variants + b.variants, vis, ..*x });
-        g.new_adt(ty, id, x.kind == 3, vis);
+        g.new_adt(ty, id, x.is_enum(), vis);
         if matches!(x.kind, 1 | 2) {
             g.mark(x.name, 1);
         }

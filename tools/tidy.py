@@ -149,7 +149,11 @@ def main():
     host = os.environ.get("DERUST_HOST", "leaf")
     call = ["ssh", host, "nice", "python3", "-", "--here", "--hours", str(args.hours), *(["--go"] if args.go else [])]
     with open(__file__) as script:
-        sys.exit(subprocess.run(call, stdin=script).returncode)
+        code = subprocess.run(call, stdin=script).returncode
+    if code == 255:  # of ssh itself: the user has the machine, or it is off
+        print(f"{host} does not answer: nothing to tidy")
+        code = 0
+    sys.exit(code)
 
 
 if __name__ == "__main__":

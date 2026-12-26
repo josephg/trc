@@ -289,7 +289,7 @@ impl Cx<'_> {
                     missing(self, "_".into())
                 }
             }
-            Tk::Enum(_) | Tk::App(..) | Tk::Struct(_) if g.adt(c.ty).is_some_and(|a| a.kind == 3) => {
+            Tk::Enum(_) | Tk::App(..) | Tk::Struct(_) if g.adt(c.ty).is_some_and(|a| a.is_enum()) => {
                 let a = *g.adt(c.ty).unwrap();
                 let more = a.der & crate::attr::OPEN != 0 && self.open_enum(c.ty);
                 if a.nvariants == 0 && !more {
@@ -481,7 +481,7 @@ impl Cx<'_> {
         match g.tys[ty as usize] {
             Tk::Array(e, n) => n != 0 && self.empty(e, depth + 1),
             Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
-                if let Some(a) = g.adt(ty).filter(|a| a.kind == 3) {
+                if let Some(a) = g.adt(ty).filter(|a| a.is_enum()) {
                     return !(a.nvariants == 0 && self.open_enum(ty))
                         && (a.variants..a.variants + a.nvariants).all(|v| self.fields_of(c, v, depth));
                 }

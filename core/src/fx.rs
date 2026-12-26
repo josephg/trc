@@ -2933,7 +2933,7 @@ impl<'g> Fx<'g> {
                     if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE {
                         hr |= (tk..self.p).any(|q| matches!(self.g.tok(q) & 63, k::AND | k::ANDAND | k::LIFE));
                     }
-                    let sized = self.g.traits[b.tr as usize].lang == La::TSIZED as u8 + 1;
+                    let sized = self.g.traits[b.tr as usize].is(La::TSIZED);
                     const PSZ: u8 = La::PSIZED as u8;
                     const MSZ: u8 = La::MSIZED as u8;
                     if part {
@@ -3390,7 +3390,7 @@ impl<'g> Fx<'g> {
         let (g, mut i) = (self.g, 0);
         while i < l.len() {
             let b = l[i];
-            if b.tr & BIND != 0 || g.traits[b.tr as usize].spec != 3 {
+            if b.tr & BIND != 0 || !g.traits[b.tr as usize].is_alias() {
                 i += 1;
                 continue;
             }
@@ -3429,7 +3429,7 @@ impl<'g> Fx<'g> {
         if kwself && self.own != NONE {
             l.extend(self.sup_type(Bound { tr: self.own, args: self.owna }, sym));
             if !l.is_empty() {
-                if let Some(a) = self.adt_of(ty).filter(|a| self.g.adts[*a as usize].kind == 3) {
+                if let Some(a) = self.adt_of(ty).filter(|a| self.g.adts[*a as usize].is_enum()) {
                     if dk(self.g.names.get(TYOWN | self.g.adts[a as usize].ty, sym).val) == d::VARIANT {
                         denied::found(
                             self.g,
@@ -4241,7 +4241,7 @@ impl<'g> Fx<'g> {
         } else if la == La::DISCR {
             if let Some(d) = self.adt_of(t) {
                 let d = &self.g.adts[d as usize];
-                return Some(if d.kind != 3 {
+                return Some(if !d.is_enum() {
                     t::U8
                 } else if d.repr >> crate::attr::INT == 0 {
                     t::ISIZE
@@ -4806,7 +4806,7 @@ impl<'g> Fx<'g> {
             }
             l.extend(g.parts_of(t));
         }
-        has.extend(own.iter().filter(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].spec & 3 == 2));
+        has.extend(own.iter().filter(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].is_always()));
         let has = clause(self, &has);
         // Constants are always `Copy`.
         let (mut q, mut vals) = (a.tok, vec![]);
@@ -4828,7 +4828,7 @@ impl<'g> Fx<'g> {
             }
             let mut l = vec![];
             g.params_in(b.args, &mut l);
-            if l.is_empty() || has.contains(&b) || b.tr & BIND == 0 && g.traits[b.tr as usize].spec & 3 == 1 {
+            if l.is_empty() || has.contains(&b) || b.tr & BIND == 0 && g.traits[b.tr as usize].is_mark() {
                 continue;
             }
             if b.tr & BIND != 0 {
@@ -5241,19 +5241,19 @@ impl<'g> Fx<'g> {
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
     fn select(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
         let r = self.select_any(tr, args, depth);
-        if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 {
+        if matches!(r, Pick::No) && self.g.traits[tr as usize].is(La::UNSIZE) {
             if let Some(l) = self.tail_pair(args) {
                 return self.select(tr, l, depth + 1);
             }
         }
         // `derive(PartialEq)` implements it.
         if matches!(r, Pick::No)
-            && self.g.traits[tr as usize].lang == La::STRUCTEQ as u8 + 1
+            && self.g.traits[tr as usize].is(La::STRUCTEQ)
             && self.adt_of(args).is_some_and(|a| self.g.adts[a as usize].der & 1 != 0)
         {
             return Pick::Builtin;
         }
-        if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 {
+        if matches!(r, Pick::No) && self.g.traits[tr as usize].is(La::TRANSMUTE) {
             let a = self.norm(args, false);
             return if self.conc(a) && self.g.transmutes(a) {
                 Pick::Builtin
@@ -5280,7 +5280,7 @@ impl<'g> Fx<'g> {
             return None;
         };
         let i = self.g.adts[d as usize].tail.wrapping_sub(t::PARAM0);
-        if d != e || i >= n || self.g.adts[d as usize].kind == 3 {
+        if d != e || i >= n || self.g.adts[d as usize].is_enum() {
             return None;
         }
         for j in 0..n {
@@ -5320,7 +5320,7 @@ impl<'g> Fx<'g> {
             return true;
         } // no other impls can come up: they are `#[fundamental]`
           // `dyn A: Unsize<dyn B>` holds without an impl.
-        if self.g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 {
+        if self.g.traits[tr as usize].is(La::UNSIZE) {
             return false;
         }
         // The crate of the trait may add one unless a type of this crate is there.
@@ -5640,7 +5640,7 @@ impl<'g> Fx<'g> {
                     // Of several the one that specializes the others: like rustc even if that settles a variable. With
                     // none it must be proved.
                     let Pick::Impl(p, pgv) = hit else { unreachable!() };
-                    if g.traits[tr as usize].spec & 4 != 0 {
+                    if g.traits[tr as usize].may_overlap() {
                         if self.norm(args, false) & LOCAL != 0 {
                             return Pick::Maybe;
                         }
@@ -5770,7 +5770,7 @@ impl<'g> Fx<'g> {
                 let a = self.adt_of(t).unwrap();
                 crate::ceval::fields(g, a);
                 let a = &g.adts[a as usize];
-                let vs: Vec<_> = if a.kind != 3 {
+                let vs: Vec<_> = if !a.is_enum() {
                     vec![(a.fields, a.nfields)]
                 } else {
                     (a.variants..a.variants + a.nvariants)
@@ -12067,7 +12067,7 @@ impl<'g> Fx<'g> {
                     self.g.early(a);
                 }
                 let a = self.g.adts[a as usize];
-                if idx == (a.kind == 1) && a.kind != 3 {
+                if idx == (a.kind == 1) && !a.is_enum() {
                     let i = if idx {
                         if name < a.nfields {
                             name
@@ -13411,7 +13411,7 @@ impl<'g> Fx<'g> {
         );
         let mut e = CompileError { tok, msg, at: None };
         g.blame(&mut e);
-        g.unsure.lock().unwrap().push((self.cur, e));
+        g.unsure.lock().unwrap().push((CodeRef::of_fn(self.cur), e));
     }
     fn c_fats(&mut self, fun: &Func, base: usize, ret: Ty, gv: u32) -> u32 {
         let l = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
@@ -16417,7 +16417,7 @@ impl<'g> Fx<'g> {
             let v = &g.variants[di(x)];
             (v.adt, v.open)
         } else {
-            (di(x) as u32, g.adts[di(x)].kind != 3 && g.adts[di(x)].der & crate::attr::OPEN != 0)
+            (di(x) as u32, !g.adts[di(x)].is_enum() && g.adts[di(x)].der & crate::attr::OPEN != 0)
         };
         open && a < g.base.adts && g.own(self.p)
     }
@@ -16671,7 +16671,7 @@ impl<'g> Fx<'g> {
                     let a = self.g.adts[a as usize];
                     // A variant: of an enum the place is that of a field of one.
                     let mut found = false;
-                    if a.kind == 3 {
+                    if a.is_enum() {
                         if within != NONE {
                             let v = self.g.variants[std::mem::replace(&mut within, NONE) as usize];
                             let i = if idx != (v.kind == 1) {
@@ -16710,7 +16710,7 @@ impl<'g> Fx<'g> {
                             ));
                         }
                     }
-                    let i = if a.kind == 3 {
+                    let i = if a.is_enum() {
                         None
                     } else if idx != (a.kind == 1) {
                         None
@@ -17526,7 +17526,7 @@ impl<'g> Fx<'g> {
         let is = f.nparams == 0
             && self
                 .adt_of(f.self_ty)
-                .is_some_and(|a| self.g.adts[a as usize].lang == La::MAYBE_UNINIT as u8 + 1)
+                .is_some_and(|a| self.g.adts[a as usize].is(La::MAYBE_UNINIT))
             && self.g.name(f.name) == "uninit";
         if is {
             self.b.insts[t0 as usize].op = op::NOP;
@@ -18465,7 +18465,7 @@ impl<'g> Fx<'g> {
             return e;
         };
         let a = self.g.adts[a as usize];
-        if a.kind != 3 || a.nvariants < 2 {
+        if !a.is_enum() || a.nvariants < 2 {
             return e;
         }
         let t = self.norm(ty, false);
@@ -21959,7 +21959,7 @@ impl<'g> Fx<'g> {
             || matches!(g.tok(fun.sig - 1), k::GT | k::SHR)
                 && (fun.gt == 0 || g.tok((fun.gt & !GC) + 1) & 63 == k::LIFE)
         {
-            g.note_life(2, f);
+            g.note_life(LifeIn::Fn, f);
         }
     }
     /// `Self<N = u8>`, at the `<`.
@@ -22608,7 +22608,7 @@ impl<'g> Fx<'g> {
             {
                 return true;
             }
-            if a.kind == 3 {
+            if a.is_enum() {
                 return false;
             }
         }

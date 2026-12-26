@@ -4,6 +4,7 @@ use crate::{
     ceval,
     cg::Gen,
     fx,
+    fx::Fx,
     glob::{self, *},
     image, inline, ir, lines, link, mention, opt,
     par::par,
@@ -28,26 +29,22 @@ pub fn instances<C: Gen>(
     more: bool,
     errs: &Errors,
 ) -> bool {
+    /// The most that a thread takes at once.
+    const MOST: usize = 32;
     let (first, next, busy) = (next, Alone(AtomicUsize::new(next.load(Relaxed))), Alone(AtomicUsize::new(0)));
     let (next, busy) = (&next.0, &busy.0);
     let done: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let n = cgs.lock().unwrap().len();
     let (left, since) = (std::sync::atomic::AtomicBool::new(false), Instant::now());
     par(n, |_| {
-        let Some((w, mut c)) = cgs.lock().unwrap().pop() else {
+        let Some((number, c)) = cgs.lock().unwrap().pop() else {
             return;
         };
-        let mut own = ir::Own::default();
-        let mut fx: Option<fx::Fx> = None;
-        let mut inl: Option<inline::Inl> = None;
-        let lib = g.libopt && g.opt.has(opt::LIB);
+        let mut w = Worker { g, c, fx: None, inl: None, own: ir::Own::default() };
         // Only here: this thread may read bodies again, in another go.
         let old = show(true);
-        loop {
+        while !g.halt.load(Relaxed) && !left.load(Relaxed) {
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
-            if g.halt.load(Relaxed) || left.load(Relaxed) {
-                break;
-            }
             busy.fetch_add(1, SeqCst);
             let i = next.load(SeqCst);
             let len = g.insts.len();
@@ -57,283 +54,10 @@ pub fn instances<C: Gen>(
             }
             if i < len {
                 // Several at a time while there are plenty: most instances are tiny.
-                let k = ((len - i) / (2 * n)).clamp(1, 32);
+                let k = ((len - i) / (2 * n)).clamp(1, MOST);
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
                     for i in i..i + k {
-                        let ins = g.inst_at(i);
-                        g.whose(i as u32);
-                        if g.lines {
-                            c.apart();
-                        }
-                        c.begin();
-                        let mut r = link::Batch { worker: (w + g.old.parts.len()) as u32, ..Default::default() };
-                        r.begin(&c);
-                        let e = guard(|| {
-                            if ins.f < NBF {
-                                c.depth(ins.depth);
-                                return if (FSIZE..FRT).contains(&ins.f) {
-                                    let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
-                                    let l = g.tuple_of(ins.args);
-                                    let t = l[0];
-                                    if ins.f == FCORO {
-                                        fx.drop_coro(t);
-                                    } else if ins.f > FCORO {
-                                        fx.lent_shim(ins.f, t);
-                                    } else if ins.f == FSPREAD {
-                                        fx.spread(l);
-                                    } else if ins.f >= FSHIM {
-                                        fx.shim(ins.f == FONCE, l);
-                                    } else {
-                                        fx.with_meta(ins.f, t);
-                                    }
-                                    if *DUMP {
-                                        fx.b.ir().dump(g, &format!("builtin {}", ins.f));
-                                    }
-                                    c.func(g, &fx.b.ir(), false);
-                                } else if ins.f >= FRT {
-                                    c.routine(g, ins.f - FRT)
-                                } else if ins.f == FDROP {
-                                    c.glue(g, ins.args)
-                                } else if ins.f == FADDR {
-                                    c.same(g, ins.args)
-                                } else if ins.f == FMOVED {
-                                    c.moved(g, ins.args)
-                                } else {
-                                    c.clone_glue(g, ins.args)
-                                };
-                            }
-                            // Bodies of the library always have all optimisations, those in the image and those that
-                            // the program makes the code of.
-                            let whose = |f: u32| {
-                                if f & CLOF != 0 {
-                                    g.clos[(f & !CLOF) as usize].own
-                                } else {
-                                    f
-                                }
-                            };
-                            // Bodies of the library in the image always have all optimisations.
-                            let all = g.opt.has(opt::INLINE) || g.of_image(i as u32);
-                            let better = all
-                                || lib && {
-                                    let f = whose(ins.f);
-                                    f != NOWN && g.in_lib(g.fns[f as usize].module)
-                                };
-                            let better = better && {
-                                let x = inl.get_or_insert_with(|| inline::Inl::new(g));
-                                x.few = !all;
-                                all || x.gains(ins.f)
-                            };
-                            let mut inl = inl.as_mut().filter(|_| better);
-                            if let Some(x) = &mut inl {
-                                x.inst = i as u32;
-                            }
-                            let depends = |lib: u8| {
-                                if g.old.making {
-                                    if lib & pre::DEPENDS != 0 {
-                                        g.note_inst(i as u32, pre::CHECKS);
-                                    }
-                                    if lib & pre::ASKS != 0 {
-                                        g.note_inst(i as u32, pre::LAX);
-                                    }
-                                }
-                            };
-                            if let Some(k) = inl.as_mut().and_then(|x| x.alone(ins.f, ins.args)) {
-                                c.depth(ins.depth);
-                                depends(k.lib);
-                                if g.old.making {
-                                    let n = if inline::Inl::is_big(k) && k.lib & pre::DEPENDS == 0 {
-                                        pre::BIG
-                                    } else {
-                                        0
-                                    } | if inl.as_ref().is_some_and(|x| x.is_own(ins.f, k)) {
-                                        pre::OWN
-                                    } else {
-                                        0
-                                    };
-                                    if n != 0 {
-                                        g.note_inst(i as u32, n);
-                                    }
-                                }
-                                if *DUMP {
-                                    k.dump(
-                                        g,
-                                        &format!(
-                                            "finished {}",
-                                            if ins.f & CLOF != 0 {
-                                                "closure"
-                                            } else {
-                                                g.name(g.fns[ins.f as usize].name)
-                                            }
-                                        ),
-                                    );
-                                }
-                                c.func(g, k, false);
-                                return;
-                            }
-                            // A fn pointer to a method of an object: it may have no body.
-                            let virt = ins.f & CLOF == 0
-                                && g.fns[ins.f as usize].of_trait().is_some()
-                                && g.fn_virt(ins.f, ins.args);
-                            let b = if virt {
-                                wide_body(g, ins.f, None, fx.get_or_insert_with(|| fx::Fx::new(g)))
-                            } else if ins.f & CLOF != 0 {
-                                g.clo_ir(ins.f & !CLOF, &mut fx)
-                            } else if ins.f >= g.base.fns && ins.f < *g.dfn0 {
-                                g.gbodies.raw_get(ins.f)
-                            } else {
-                                let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
-                                // Also one without parameters: read a second time for the pass, its closures and
-                                // constants would be there twice.
-                                dep_body(g, ins.f, fx)
-                            };
-                            let b0 = b;
-                            let fun = if ins.f & CLOF == 0 {
-                                ins.f
-                            } else {
-                                g.clos[(ins.f & !CLOF) as usize].own
-                            };
-                            let b = if virt {
-                                b
-                            } else if fun != NOWN
-                                && ins.args != t::UNIT
-                                && (g.tuple_of(ins.args).iter().any(|t| g.no_size(*t))
-                                    || is_open(g, unsafe { &*b }, ins.args))
-                            {
-                                let w = wide_body(g, fun, Some(ins.args), fx.get_or_insert_with(|| fx::Fx::new(g)));
-                                let by = unsafe { (*w).open };
-                                if !by.is_empty() {
-                                    let l = g.tuple_of(ins.args);
-                                    if by.iter().any(|t| !g.no_size(g.subst(*t, l))) {
-                                        fail(
-                                            0,
-                                            "unsupported: a value that has a size, passed on where another has none",
-                                        );
-                                    }
-                                }
-                                if ins.f & CLOF == 0 {
-                                    w
-                                } else {
-                                    let x = g.clos[(ins.f & !CLOF) as usize];
-                                    let (y, kept) = g.wide_clo(fun, x.nth, &mut fx);
-                                    let (yc, y) = (y, g.clos[y as usize]);
-                                    // Callers know the first closure: the second must have the same captures.
-                                    let caps = |c: &Clo| {
-                                        let l = g.tuple_of(ins.args);
-                                        g.tylist
-                                            .slice(c.caps as usize, c.ncaps as usize)
-                                            .iter()
-                                            .map(|t| {
-                                                let l = g.layout(g.subst(*t, l));
-                                                (l.size, l.lg)
-                                            })
-                                            .collect::<Vec<_>>()
-                                    };
-                                    // Fields that share their room, too.
-                                    let whole = |c: u32| {
-                                        let t = g.intern(Tk::Closure(c, ins.args));
-                                        let l = g.layout(t);
-                                        (
-                                            l.size,
-                                            l.lg,
-                                            (0..g.clos[c as usize].ncaps)
-                                                .map(|i| g.field_off(t, i))
-                                                .collect::<Vec<_>>(),
-                                        )
-                                    };
-                                    if x.kind != y.kind
-                                        || caps(&x) != caps(&y)
-                                        || x.at != y.at && whole(ins.f & !CLOF) != whole(yc)
-                                    {
-                                        fail(x.tok, "unsupported: this closure with a type that has no size");
-                                    }
-                                    kept
-                                }
-                            } else {
-                                b
-                            };
-                            // `()`: a fn of another crate without parameters, see `plain_fn`.
-                            let args = if ins.args == t::UNIT {
-                                g.intern_tuple(&[])
-                            } else {
-                                ins.args
-                            };
-                            // The same body with its small callees in it. It is for the pass only.
-                            let raw = unsafe { &*b };
-                            let mut tried = false;
-                            let b = raw.instance(g, args, &mut own);
-                            if b.deadb {
-                                b.required(g);
-                                if ins.f & CLOF == 0 && args != t::UNIT {
-                                    mention::endless(g, raw, &b, ins.f);
-                                }
-                            }
-                            depends(b.lib);
-                            c.depth(ins.depth);
-                            if *DUMP {
-                                b.dump(
-                                    g,
-                                    &format!(
-                                        "instance {}",
-                                        if ins.f & CLOF != 0 {
-                                            "closure"
-                                        } else {
-                                            g.name(g.fns[ins.f as usize].name)
-                                        }
-                                    ),
-                                );
-                            }
-                            if let Some(x) = inl.as_mut().filter(|_| std::ptr::eq(raw, b0)) {
-                                if !inline::busy(g, &b) {
-                                    if let Some(k) = x.flat(ins.f, raw, false).filter(|k| !is_open(g, k, args)) {
-                                        let mut own = ir::Own::default();
-                                        tried = true;
-                                        if let Some(b) = x.top(ins.f, &k.instance(g, args, &mut own)) {
-                                            depends(b.lib);
-                                            if *DUMP {
-                                                b.dump(g, "better");
-                                            }
-                                            c.func(g, &b, false);
-                                            return;
-                                        }
-                                    }
-                                }
-                            }
-                            let better = inl.as_mut().filter(|_| !tried).and_then(|x| x.top(ins.f, &b));
-                            if let Some(k) = &better {
-                                depends(k.lib);
-                                if *DUMP {
-                                    k.dump(g, "better");
-                                }
-                            }
-                            c.func(g, better.as_ref().unwrap_or(&b), ins.f == *g.main);
-                        });
-                        let e = match e {
-                            Err(e)
-                                if ceval::ran()
-                                    && !g.old.making
-                                    && *g.main != u32::MAX
-                                    && ins.f >= NBF
-                                    && stub(g, ins, &mut c, &mut r) =>
-                            {
-                                let mut e = e;
-                                g.blame(&mut e);
-                                g.unsure.lock().unwrap().push((glob::RINST | i as u32, e));
-                                inl = None;
-                                fx = None;
-                                Ok(())
-                            }
-                            e => e,
-                        };
-                        if let Err(mut e) = e {
-                            r.end_fn = u32::MAX;
-                            fx = None;
-                            if e.tok == 0 {
-                                e.tok = g.ftok(ins.f);
-                            }
-                            errs.add(g, e);
-                        }
-                        r.finish(&c);
-                        out.set(i, r);
+                        out.set(i, w.batch(i, number, errs));
                     }
                 }
                 busy.fetch_sub(1, SeqCst);
@@ -349,11 +73,280 @@ pub fn instances<C: Gen>(
         }
         show(old);
         pre::loud();
-        done.lock().unwrap().push((w, c));
+        done.lock().unwrap().push((number, w.c));
     });
     first.store(next.load(Relaxed), Relaxed);
     cgs.lock().unwrap().extend(done.into_inner().unwrap());
     left.into_inner()
+}
+
+/// What a thread needs to make the code of instances. The parts for bodies are made when the first one asks for them.
+struct Worker<C> {
+    g: &'static G,
+    c: C,
+    /// Reads bodies.
+    fx: Option<Fx<'static>>,
+    /// Puts bodies into others, `inline.rs`.
+    inl: Option<inline::Inl>,
+    /// Memory for the IR of one instance, used again for the next.
+    own: ir::Own,
+}
+
+/// The fn whose body has the code of `f`: itself, or for a closure the fn around it, which may be `NOWN`.
+fn fn_around(g: &G, f: u32) -> u32 {
+    closure_in(f).map_or(f, |c| g.clos[c as usize].own)
+}
+
+/// For `DUMP`.
+fn shown_name(g: &G, f: u32) -> &str {
+    if closure_in(f).is_some() {
+        "closure"
+    } else {
+        g.name(g.fns[f as usize].name)
+    }
+}
+
+/// The arguments of an instance as a tuple. `()` is a fn of another crate without parameters, see `plain_fn`.
+fn args_of(g: &G, ins: &Instance) -> Ty {
+    if ins.args == t::UNIT {
+        g.intern_tuple(&[])
+    } else {
+        ins.args
+    }
+}
+
+impl<C: Gen> Worker<C> {
+    /// Makes the code of instance `i` and says where it is. `number`: of this worker. An error goes to `errs`.
+    fn batch(&mut self, i: usize, number: usize, errs: &Errors) -> link::Batch {
+        let g = self.g;
+        let ins = g.inst_at(i);
+        g.whose(i as u32);
+        if g.lines {
+            self.c.apart();
+        }
+        self.c.begin();
+        let mut batch = link::Batch { worker: (number + g.old.parts.len()) as u32, ..Default::default() };
+        batch.begin(&self.c);
+        let made = guard(|| {
+            if ins.f < NBF {
+                self.builtin(ins);
+            } else {
+                self.body(i as u32, ins);
+            }
+        });
+        if let Err(mut e) = made {
+            // It read bodies when it failed.
+            self.fx = None;
+            // A constant that ran and failed is an error only if the program needs this instance: see `G::unsure`.
+            let unsure = ceval::ran() && !g.old.making && *g.main != u32::MAX && ins.f >= NBF;
+            if unsure && stub(g, ins, &mut self.c, &mut batch) {
+                g.blame(&mut e);
+                g.unsure.lock().unwrap().push((CodeRef::of_instance(i as u32), e));
+                self.inl = None;
+            } else {
+                batch.end_fn = u32::MAX;
+                if e.tok == 0 {
+                    e.tok = g.ftok(ins.f);
+                }
+                errs.add(g, e);
+            }
+        }
+        batch.finish(&self.c);
+        batch
+    }
+
+    /// The code of a fn that no source has: `F..` below `NBF`.
+    fn builtin(&mut self, ins: Instance) {
+        let Worker { g, c, fx, .. } = self;
+        let g = *g;
+        c.depth(ins.depth);
+        match ins.f {
+            FSIZE..FRT => {
+                let fx = fx.get_or_insert_with(|| Fx::new(g));
+                let l = g.tuple_of(ins.args);
+                let t = l[0];
+                match ins.f {
+                    FCORO => fx.drop_coro(t),
+                    f if f > FCORO => fx.lent_shim(f, t),
+                    FSPREAD => fx.spread(l),
+                    f if f >= FSHIM => fx.shim(f == FONCE, l),
+                    f => fx.with_meta(f, t),
+                }
+                if *DUMP {
+                    fx.b.ir().dump(g, &format!("builtin {}", ins.f));
+                }
+                c.func(g, &fx.b.ir(), false);
+            }
+            f if f >= FRT => c.routine(g, f - FRT),
+            FDROP => c.glue(g, ins.args),
+            FADDR => c.same(g, ins.args),
+            FMOVED => c.moved(g, ins.args),
+            _ => c.clone_glue(g, ins.args),
+        }
+    }
+
+    /// The code of instance `i`, a fn or closure with a body. There are three ways, if it is to be optimised:
+    ///
+    /// 1. `Inl::alone` has it finished, for whoever wants to put it into another too;
+    /// 2. the generic body gets its callees and then the arguments: `Inl::flat`, `top`;
+    /// 3. if that does not work, the body with its arguments gets callees: `top` alone.
+    fn body(&mut self, i: u32, ins: Instance) {
+        let Worker { g, c, fx, inl, own } = self;
+        let g = *g;
+        // Bodies of the library always have all optimisations: those in the image, and with `LIB` those that the
+        // program makes the code of, if they gain by it.
+        let all = g.opt.has(opt::INLINE) || g.of_image(i);
+        let in_lib = || {
+            let f = fn_around(g, ins.f);
+            f != NOWN && g.in_lib(g.fns[f as usize].module)
+        };
+        let mut better = all || g.libopt && g.opt.has(opt::LIB) && in_lib();
+        if better {
+            let x = inl.get_or_insert_with(|| inline::Inl::new(g));
+            x.few = !all;
+            better = all || x.gains(ins.f);
+        }
+        let mut inl = inl.as_mut().filter(|_| better);
+        if let Some(x) = &mut inl {
+            x.inst = i;
+        }
+        // An image says what its instances depend on.
+        let note = |what: u32| {
+            if g.old.making && what != 0 {
+                g.note_inst(i, what);
+            }
+        };
+        let depends = |lib: u8| {
+            if lib & pre::DEPENDS != 0 {
+                note(pre::CHECKS);
+            }
+            if lib & pre::ASKS != 0 {
+                note(pre::LAX);
+            }
+        };
+        if let Some(k) = inl.as_mut().and_then(|x| x.alone(ins.f, ins.args)) {
+            c.depth(ins.depth);
+            depends(k.lib);
+            if g.old.making {
+                let big = inline::Inl::is_big(k) && k.lib & pre::DEPENDS == 0;
+                let is_own = inl.as_ref().is_some_and(|x| x.is_own(ins.f, k));
+                note(if big { pre::BIG } else { 0 } | if is_own { pre::OWN } else { 0 });
+            }
+            if *DUMP {
+                k.dump(g, &format!("finished {}", shown_name(g, ins.f)));
+            }
+            c.func(g, k, false);
+            return;
+        }
+
+        let (kept, wide) = body_for(g, ins, fx);
+        let args = args_of(g, &ins);
+        // SAFETY: bodies stay where they are as long as `g`.
+        let raw = unsafe { &*kept };
+        let b = raw.instance(g, args, own);
+        if b.deadb {
+            b.required(g);
+            if closure_in(ins.f).is_none() && args != t::UNIT {
+                mention::endless(g, raw, &b, ins.f);
+            }
+        }
+        depends(b.lib);
+        c.depth(ins.depth);
+        if *DUMP {
+            b.dump(g, &format!("instance {}", shown_name(g, ins.f)));
+        }
+        let mut tried = false;
+        if let Some(x) = inl.as_mut().filter(|_| !wide && !inline::busy(g, &b)) {
+            // The same body with its small callees in it. It is for the pass only.
+            if let Some(k) = x.flat(ins.f, raw, false).filter(|k| !is_open(g, k, args)) {
+                let mut own = ir::Own::default();
+                tried = true;
+                if let Some(b) = x.top(ins.f, &k.instance(g, args, &mut own)) {
+                    depends(b.lib);
+                    if *DUMP {
+                        b.dump(g, "better");
+                    }
+                    c.func(g, &b, false);
+                    return;
+                }
+            }
+        }
+        let better = inl.as_mut().filter(|_| !tried).and_then(|x| x.top(ins.f, &b));
+        if let Some(k) = &better {
+            depends(k.lib);
+            if *DUMP {
+                k.dump(g, "better");
+            }
+        }
+        c.func(g, better.as_ref().unwrap_or(&b), ins.f == *g.main);
+    }
+}
+
+/// The body that instance `ins` has the code of, and whether it is another than the usual one: arguments that have no
+/// size need one in which pointers to them have two words.
+fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (*const ir::Kept, bool) {
+    let closure = closure_in(ins.f);
+    // A fn pointer to a method of an object: it may have no body.
+    if closure.is_none() && g.fns[ins.f as usize].of_trait().is_some() && g.fn_virt(ins.f, ins.args) {
+        return (wide_body(g, ins.f, None, fx.get_or_insert_with(|| Fx::new(g))), false);
+    }
+    let b = if let Some(c) = closure {
+        g.clo_ir(c, fx)
+    } else if ins.f >= g.base.fns && ins.f < *g.dfn0 {
+        g.gbodies.raw_get(ins.f)
+    } else {
+        // Also one without parameters: read a second time for the pass, its closures and constants would be there
+        // twice.
+        dep_body(g, ins.f, fx.get_or_insert_with(|| Fx::new(g)))
+    };
+    let f = fn_around(g, ins.f);
+    if f == NOWN || ins.args == t::UNIT {
+        return (b, false);
+    }
+    let l = g.tuple_of(ins.args);
+    // SAFETY: as in `Worker::body`.
+    if !l.iter().any(|t| g.no_size(*t)) && !is_open(g, unsafe { &*b }, ins.args) {
+        return (b, false);
+    }
+    let w = wide_body(g, f, Some(ins.args), fx.get_or_insert_with(|| Fx::new(g)));
+    // SAFETY: the same.
+    let open = unsafe { (*w).open };
+    if open.iter().any(|t| !g.no_size(g.subst(*t, l))) {
+        fail(0, "unsupported: a value that has a size, passed on where another has none");
+    }
+    let wide = match closure {
+        Some(c) => wide_closure(g, c, f, ins.args, fx),
+        None => w,
+    };
+    (wide, true)
+}
+
+/// The body of closure `c` in the wide body of `f`. Callers know the first closure: this one must have the same
+/// captures.
+fn wide_closure(g: &'static G, c: u32, f: u32, args: Ty, fx: &mut Option<Fx<'static>>) -> *const ir::Kept {
+    let x = g.clos[c as usize];
+    let (wide, kept) = g.wide_clo(f, x.nth, fx);
+    let y = g.clos[wide as usize];
+    let captures = |c: &Clo| {
+        let l = g.tuple_of(args);
+        let size = |t: &Ty| {
+            let l = g.layout(g.subst(*t, l));
+            (l.size, l.lg)
+        };
+        let types = g.tylist.slice(c.caps as usize, c.ncaps as usize);
+        types.iter().map(size).collect::<Vec<_>>()
+    };
+    // Fields that share their room, too.
+    let whole = |c: u32| {
+        let t = g.intern(Tk::Closure(c, args));
+        let l = g.layout(t);
+        let places: Vec<_> = (0..g.clos[c as usize].ncaps).map(|i| g.field_off(t, i)).collect();
+        (l.size, l.lg, places)
+    };
+    if x.kind != y.kind || captures(&x) != captures(&y) || x.at != y.at && whole(c) != whole(wide) {
+        fail(x.tok, "unsupported: this closure with a type that has no size");
+    }
+    kept
 }
 
 /// Code for an instance that cannot be made, which only panics: it is linked if nothing ever calls it. False if there

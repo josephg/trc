@@ -875,7 +875,7 @@ impl W<'_> {
             self.unclear(
                 lt,
                 a.wh,
-                if a.kind == 0 || a.kind == 3 {
+                if a.kind == 0 || a.is_enum() {
                     a.tok
                 } else {
                     self.semi(a.wh)
@@ -885,7 +885,7 @@ impl W<'_> {
         if lt != 0 {
             self.scan(g.skip_angles(lt), a.tok, M::Bound);
         }
-        if a.kind != 3 {
+        if !a.is_enum() {
             if a.kind != 2 {
                 self.fields(a.tok);
                 let q = a.tok + (self.t(a.tok) >> 6) + 1;
@@ -1050,7 +1050,7 @@ impl W<'_> {
         let g = self.g;
         self.generics(x.lt.max(x.gt & !GC));
         let mut e = x.tok;
-        while self.t(e) & 63 != if x.spec == 3 { k::SEMI } else { k::LC } {
+        while self.t(e) & 63 != if x.is_alias() { k::SEMI } else { k::LC } {
             e = self.ext(e + 1, u32::MAX, true);
         }
         self.scan(x.tok, e, M::Bound);

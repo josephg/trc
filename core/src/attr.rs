@@ -418,11 +418,13 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
             p,
             match n {
                 "test" => 0,
-                "ignore" => 1,
-                _ => 2,
+                "ignore" => IGNORE,
+                _ => SHOULD_PANIC,
             },
         )),
-        "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => g.tests.lock().unwrap().push((p, 4)),
+        "bench" if *g.testing && g.real_std("rt", "lang_start", 1).is_some() => {
+            g.tests.lock().unwrap().push((p, BENCH))
+        }
         "proc_macro" | "proc_macro_attribute" | "proc_macro_derive" if *g.procmac => {
             if n == "proc_macro_derive" {
                 mac_name(g, p);
@@ -1882,7 +1884,7 @@ pub const FOREIGN: u32 = 16 << INT;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
-    let (en, mut r, mut rust, mut any) = (a.kind == 3, 0u32, false, false);
+    let (en, mut r, mut rust, mut any) = (a.is_enum(), 0u32, false, false);
     each(g, p, end, &mut |p, end| {
         if g.tok(p) >> 6 != s::REPR {
             return;
@@ -1946,7 +1948,7 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 "Rust" => rust = true,
                 "transparent" => r |= TRANSPARENT,
                 "simd" => {
-                    if a.kind == 3 {
+                    if a.is_enum() {
                         fail(at, "attribute should be applied to a struct");
                     }
                     g.needs(at, crate::mac::SIMDR);
@@ -2025,7 +2027,7 @@ pub fn llvm(g: &G, (f, n): (u32, u32), b: u32) -> bool {
 /// Has a `transparent` type at most one field that is not empty?
 #[cold]
 pub fn thin(g: &G, a: &Adt) {
-    if a.repr & SIMD != 0 && a.kind != 3 {
+    if a.repr & SIMD != 0 && !a.is_enum() {
         if a.nf != 1 {
             fail(
                 a.tok,
@@ -2072,7 +2074,7 @@ pub fn aligned_within(g: &G, a: &Adt) {
     fn has(g: &G, a: &Adt, on: &mut Vec<u32>) -> bool {
         g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| {
             g.adt(f.ty).filter(|_| mods(f.ty) == 0).is_some_and(|x| {
-                if x.kind == 3 || x.repr & C == 0 || on.contains(&x.tok) {
+                if x.is_enum() || x.repr & C == 0 || on.contains(&x.tok) {
                     return false;
                 }
                 on.push(x.tok);
@@ -2124,7 +2126,7 @@ impl G {
                     &[]
                 };
                 a.repr & C == 0
-                    && (self.plain(t) || a.repr & ALIGNED == 0 && (a.kind != 3 || a.nvariants < 2))
+                    && (self.plain(t) || a.repr & ALIGNED == 0 && (!a.is_enum() || a.nvariants < 2))
                     && self.fields.slice(a.f0 as usize, a.nf as usize).iter().all(|f| {
                         !(i < self.base.adts && f.vis != 0 && !self.as_inside(a)) && self.empty(self.subst(f.ty, l))
                     })
@@ -2148,7 +2150,7 @@ impl G {
                 } else {
                     &[]
                 };
-                a.repr & what & if a.kind == 3 { !SIMD } else { !0 } != 0
+                a.repr & what & if a.is_enum() { !SIMD } else { !0 } != 0
                     || (a.f0..a.f0 + a.nf).any(|i| self.inside(self.subst(self.fields[i as usize].ty, l), what))
             }
             _ => false,
@@ -2855,7 +2857,7 @@ impl G {
             .map(|f| (g.fns[f].sig, f as u32))
             .collect();
         let mut l: Vec<TestFn> = vec![];
-        for &(p, what) in at.iter().filter(|x| x.1 & 3 == 0 && x.1 < 16) {
+        for &(p, what) in at.iter().filter(|x| x.1 & (IGNORE | SHOULD_PANIC) == 0 && x.1 < 16) {
             // It is not there if a `cfg` cuts it out.
             let Some(q) = fn_behind(g, p) else { continue };
             let Some(&f) = of.get(&q) else { continue };
@@ -2891,7 +2893,7 @@ impl G {
                 end: col + g.raw(x.name).chars().count(),
             });
         }
-        for &(p, what) in at.iter().filter(|x| x.1 & 3 != 0) {
+        for &(p, what) in at.iter().filter(|x| x.1 & (IGNORE | SHOULD_PANIC) != 0) {
             let Some(q) = fn_behind(g, p) else { continue };
             let Some(t) = l.iter_mut().find(|t| g.fns[t.f as usize].sig == q) else {
                 continue;
@@ -2906,7 +2908,7 @@ impl G {
                 continue;
             };
             let s = str_bytes(g.lit(g.tok(q) >> 6), 0);
-            if what == 1 {
+            if what == IGNORE {
                 t.why = s;
             } else {
                 t.expected = s;
@@ -3191,7 +3193,7 @@ pub fn field_at(g: &G, a: &crate::glob::Adt, i: u32) -> (u32, u32) {
         None
     }
     let mut left = i;
-    if a.kind != 3 {
+    if !a.is_enum() {
         return within(g, a.tok, &mut left).unwrap_or((a.tok - 1, a.tok - 1));
     }
     let (mut p, end) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6));

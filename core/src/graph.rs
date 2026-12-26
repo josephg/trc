@@ -370,7 +370,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                     return was;
                 };
                 return (was
-                    | if a.kind != 3 && a.repr & crate::attr::UNION != 0 {
+                    | if !a.is_enum() && a.repr & crate::attr::UNION != 0 {
                         UNION
                     } else {
                         0
@@ -580,7 +580,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             if matches!(x.el, El::Field(f) if f & PART == 0)
                 && ty != NONE
                 && mods(ty) == 0
-                && self.g.adt(ty).is_some_and(|a| a.kind != 3 && a.repr & crate::attr::UNION != 0)
+                && self.g.adt(ty).is_some_and(|a| !a.is_enum() && a.repr & crate::attr::UNION != 0)
             {
                 r = x.par;
             }
@@ -1291,7 +1291,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 El::Deref => value || self.pointer(up.ty) && self.g.deref(up.ty).0 > MUTREF,
                 El::Field(f) if f & PART == 0 && up.ty != NONE && mods(up.ty) == 0 => {
                     self.g.adt(up.ty).is_some_and(|a| {
-                        a.kind == 3 && a.nvariants > 1
+                        a.is_enum() && a.nvariants > 1
                             || a.repr & crate::attr::UNION != 0
                             || a.drop != 0 && moves
                             || a.repr & crate::attr::PACKED != 0

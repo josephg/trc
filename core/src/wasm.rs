@@ -22,12 +22,12 @@ pub const RSIG: u32 = RPANIC | 1 << 29;
 /// is in the globals `WHAT` and `WHERE`, the last for overflow.
 pub const HELP: [&str; 9] =
     ["__trap", "__umul", "__smul", "__fail", "__report", "__panic", "__locate", "__over", "__bounds"];
-const FAIL: u32 = RPANIC | 3;
-const REPORT: u32 = RPANIC | 4;
-const QUIET: u32 = RPANIC | 5;
-const LOCATE: u32 = RPANIC | 6;
-const OVER: u32 = RPANIC | 7;
-const BOUNDS: u32 = RPANIC | 8;
+const FAIL: CodeRef = CodeRef::routine(3);
+const REPORT: CodeRef = CodeRef::routine(4);
+const QUIET: CodeRef = CodeRef::routine(5);
+const LOCATE: CodeRef = CodeRef::routine(6);
+const OVER: CodeRef = CodeRef::routine(7);
+const BOUNDS: CodeRef = CodeRef::routine(8);
 /// Globals: the place that a fn with `track_caller` was called from; what a routine says if it panics, see
 /// `places::record`.
 pub const CALLER: u8 = 1;
@@ -208,7 +208,7 @@ pub struct Wasm {
     relocs: Vec<Reloc>,
     stats: Stats,
     depth: u32,
-    icache: Vec<(u32, u32, u32)>,
+    icache: Vec<(u32, u32, CodeRef)>,
     /// See `pre::quiet`.
     quiet: bool,
     pub fns: Vec<(u32, Sig)>,
@@ -294,7 +294,7 @@ impl Gen for Wasm {
             sites: Default::default(),
             stats: Stats::default(),
             depth: 0,
-            icache: vec![(0, 0, 0); 1024],
+            icache: vec![(0, 0, CodeRef::NONE); 1024],
             quiet: false,
             fns: vec![],
             isigs: vec![],
@@ -395,7 +395,7 @@ impl Gen for Wasm {
         let q = crate::pre::quiet();
         if q != self.quiet {
             self.quiet = q;
-            self.icache.fill((0, 0, 0));
+            self.icache.fill((0, 0, CodeRef::NONE));
         }
     }
     fn link(
@@ -809,7 +809,7 @@ impl Gen for Wasm {
         if matches!(n, crate::routines::PANIC | crate::routines::REMI) {
             for r in &mut self.relocs[r0..] {
                 if r.target == RPANIC {
-                    r.target = OVER;
+                    r.target = OVER.bits();
                 }
             }
         }
@@ -1156,9 +1156,9 @@ impl Wasm {
         self.relocs.push(Reloc { at: self.code.n as u32, target });
         self.code.n += n;
     }
-    fn bl(&mut self, target: u32) {
+    fn bl(&mut self, target: CodeRef) {
         self.op(0x10);
-        self.rel(target, 4);
+        self.rel(target.bits(), 4);
     }
     /// Traps if what is on the stack is not 0.
     /// Panics if what is on the stack is not 0.
@@ -1321,7 +1321,7 @@ impl Wasm {
     fn end(&mut self, n0: usize, r0: usize, sig: Sig, insts: usize) {
         if self.cold {
             self.op(END);
-            self.bl(RPANIC);
+            self.bl(CodeRef::routine(ROUTINE_PANIC));
             self.op(0);
         }
         self.op(END);
@@ -2551,7 +2551,7 @@ impl Wasm {
                 return self.out(b, i, I32, 0);
             }
             op::FNADDR => {
-                let t = RADDR | g.code_of(res(g, b.ltres, y), self.depth + 1);
+                let t = RelocTarget::Address(g.code_of(res(g, b.ltres, y), self.depth + 1)).bits();
                 self.op(0x41);
                 self.rel(t, 5);
                 return self.out(b, i, I32, 0);
@@ -2856,7 +2856,7 @@ impl Wasm {
                 if self.says {
                     self.tell(g, b, true);
                 }
-                return self.bl(RPANIC | 1 + sg as u32);
+                return self.bl(CodeRef::routine(1 + sg as u32));
             }
             let e = if sg { EXT_S } else { EXT_U };
             let r = self.local(I64);
@@ -2954,7 +2954,7 @@ impl Wasm {
         let rt = res(g, b.ltres, ins.ty);
         let mut ops = std::mem::take(&mut self.ops);
         ops.clear();
-        let (mut code, mut ptr) = (NONE, (NOREF, 0));
+        let (mut code, mut ptr) = (CodeRef::NONE, (NOREF, 0));
         if ins.op == op::CALLG {
             self.fl.clear();
             for j in 0..n {
@@ -2994,11 +2994,11 @@ impl Wasm {
             }
         }
         let mut target = if ins.a & GENF == 0 {
-            RFN | g.plain_fn(ins.a)
-        } else if code != NONE {
+            g.plain_fn(ins.a)
+        } else if code != CodeRef::NONE {
             code
         } else if ptr.0 != NOREF {
-            NONE
+            CodeRef::NONE
         } else {
             let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize];
             let t = if n == TUPLE {
@@ -3006,12 +3006,12 @@ impl Wasm {
             } else {
                 g.intern_tuple(&b.gargs[s as usize..(s + n) as usize])
             };
-            RFN | self.callee(g, f, t)
+            self.callee(g, f, t)
         };
         // See `Cg::call`.
-        let virt = if target & !(SLOT | AGGR) != RVIRT {
+        let virt = if !target.is_virtual() {
             None
-        } else if target & AGGR == 0 {
+        } else if !target.in_struct() {
             Some(ops.remove(1))
         } else {
             let o = ops[0];
@@ -3024,7 +3024,7 @@ impl Wasm {
         let (mut c, mut one) = (self.csig.take(), None);
         if let (true, Some(c)) = (virt.is_some(), &mut c) {
             c.0[0] = t::USIZE;
-            ops[0].load = if target & AGGR != 0 { g.pk } else { ops[0].load };
+            ops[0].load = if target.in_struct() { g.pk } else { ops[0].load };
         }
         if let Some(c) = &mut c {
             if c.2 != NONE {
@@ -3108,13 +3108,13 @@ impl Wasm {
         }
         self.ops = ops;
         if virt.is_some() {
-            self.mem(false, g.pk, ((target & SLOT) * g.pw) as i32);
-            target = NONE;
+            self.mem(false, g.pk, (target.slot_number() * g.pw) as i32);
+            target = CodeRef::NONE;
         }
         if g.loud {
             self.called(g, b, target);
         }
-        if target == RPANIC | 1 {
+        if target == CodeRef::routine(ROUTINE_LOCATE) {
             if self.place != NONE {
                 self.get(self.place);
             } else {
@@ -3122,7 +3122,7 @@ impl Wasm {
             }
             target = LOCATE;
         }
-        if target == NONE {
+        if target == CodeRef::NONE {
             let small = if c.is_some() && result(g, rt) == 1 {
                 self.kt(g, rt)
             } else {
@@ -3140,7 +3140,7 @@ impl Wasm {
             }
         } else {
             self.bl(target);
-            if target < RINST && g.fns[target as usize].body == 0 {
+            if target.as_fn().is_some_and(|f| g.fns[f as usize].body == 0) {
                 let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) };
                 if k != 0 && k & 3 < 2 {
                     self.ext(k);
@@ -3207,20 +3207,14 @@ impl Wasm {
         1
     }
     /// `Cg::called`.
-    fn called(&mut self, g: &G, b: &Ir, target: u32) {
+    fn called(&mut self, g: &G, b: &Ir, target: CodeRef) {
         let Ok(a) = b.at.binary_search_by_key(&self.cur, |a| a.i) else {
             return;
         };
-        let f = if target == NONE {
-            None
-        } else if target & RINST != 0 {
-            Some(g.told_of(target & (RINST - 1)))
-        } else {
-            Some(target)
-        };
+        let f = target.as_fn().or_else(|| target.as_instance().map(|i| g.told_of(i)));
         match b.at[a].what() {
             pn::MAY => {
-                if f.is_some_and(|f| f & CLOF == 0 && f < RPANIC && g.fns[f as usize].track) {
+                if f.is_some_and(|f| f & CLOF == 0 && g.fns[f as usize].track) {
                     self.tell(g, b, false);
                 }
             }
@@ -3274,7 +3268,7 @@ impl Wasm {
         }
     }
     /// See `Cg::call_val`.
-    fn call_val(&mut self, g: &G, b: &Ir, c: u32) -> (u32, (Ref, u32), u32) {
+    fn call_val(&mut self, g: &G, b: &Ir, c: u32) -> (CodeRef, (Ref, u32), u32) {
         let (f, s, n) = b.gcalls[(c & !GENF) as usize];
         let l = if n == TUPLE {
             g.tuple_of(res(g, b.ltres, s))
@@ -3296,9 +3290,9 @@ impl Wasm {
             Tk::FnPtr(l, _) if f == FPTR || !g.is_c(t) => {
                 self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] });
                 self.fl.remove(0);
-                (NONE, (a, d + (f != FPTR) as u32), 0)
+                (CodeRef::NONE, (a, d + (f != FPTR) as u32), 0)
             }
-            Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
+            Tk::Dyn(..) if d == 0 => (CodeRef::slot(g.call_slot(t)), (NOREF, 0), 0),
             _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => {
                 (self.callee(g, FONCE, g.intern_tuple(&[t])), (NOREF, 0), 0)
             }
@@ -3334,11 +3328,11 @@ impl Wasm {
         }
     }
     /// See `Cg::callee`.
-    fn callee(&mut self, g: &G, f: u32, t: Ty) -> u32 {
+    fn callee(&mut self, g: &G, f: u32, t: Ty) -> CodeRef {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
-        if e.2 != 0 && (e.0, e.1) == (f, t) {
-            return e.2 - 1;
+        if e.2 != CodeRef::NONE && (e.0, e.1) == (f, t) {
+            return e.2;
         }
         let r = if f & CLOF == 0 && g.fns[f as usize].np == 0 {
             g.plain_fn(f)
@@ -3346,17 +3340,14 @@ impl Wasm {
             return self.callee(g, f, g.own_args(f, t));
         } else if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() {
             if g.fn_virt(f, t) {
-                RVIRT | g.slot_of(f, t)
+                CodeRef::slot(g.slot_of(f, t))
             } else {
-                match g.resolve(f, t, self.depth + 1) {
-                    Ok(f) => g.plain_fn(f),
-                    Err(i) => RINST | i,
-                }
+                g.resolve(f, t, self.depth + 1)
             }
         } else {
-            RINST | g.instance(f, t, self.depth + 1)
+            g.instance_code(f, t, self.depth + 1)
         };
-        self.icache[c] = (f, t, r + 1);
+        self.icache[c] = (f, t, r);
         r
     }
     // ---- drop

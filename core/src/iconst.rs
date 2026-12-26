@@ -709,7 +709,7 @@ impl Fx<'_> {
             // The address of something is not known.
             if to < t::NPRIM
                 && !self.number()
-                && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].kind == 3))
+                && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].is_enum()))
             {
                 return None;
             }

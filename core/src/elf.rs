@@ -854,9 +854,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
         stubs: routines.stubs,
         stub: STUB,
     };
-    let code = |t: u32| addresses.of(t);
-    let unwinding = |i: usize| code(RINST | g.unwind_fns[i].load(Relaxed));
-    let main = if unwinds { routines.wrappers } else { code(*g.main) };
+    let code = |t: CodeRef| addresses.of(t);
+    let unwinding = |i: usize| code(CodeRef::of_instance(g.unwind_fns[i].load(Relaxed)));
+    let main = if unwinds {
+        routines.wrappers
+    } else {
+        code(CodeRef::of_fn(*g.main))
+    };
     crate::subt("place");
 
     // ---- Tables for the loader, in the file after the data and mapped on their own.
@@ -1170,7 +1174,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
         put_code(asm);
     }
     if unwinds {
-        put_code(around_main(routines.wrappers, code(*g.main), unwinding(part::MAIN)));
+        put_code(around_main(routines.wrappers, code(CodeRef::of_fn(*g.main)), unwinding(part::MAIN)));
     }
     if tries {
         put_code(attempt(routines.wrappers + TRY));
@@ -1388,12 +1392,14 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace>, mut o: Order, threa
             let field = unsafe { begin.add(offset) };
             let to = match r.refers_to() {
                 RelocTarget::Code(x) => {
-                    let f = instance_in(x).is_none().then(|| &g.fns[x as usize]).filter(|f| f.body == 0);
+                    let f = x.as_fn().filter(|f| g.fns[*f as usize].body == 0);
                     match f {
                         // Calls of imports go through the pointer at once, not through the stub.
-                        Some(f) if f.import & crate::attr::OWN == 0 => pointer_to(f.import as usize),
+                        Some(f) if g.fns[f as usize].import & crate::attr::OWN == 0 => {
+                            pointer_to(g.fns[f as usize].import as usize)
+                        }
                         // It was only declared when this code of an image was made, and is in the program after all.
-                        Some(_) if x < g.base.fns => {
+                        Some(f) if f < g.base.fns => {
                             // SAFETY: such a reference has an instruction in front.
                             unsafe { no_pointer(field) };
                             code(x)

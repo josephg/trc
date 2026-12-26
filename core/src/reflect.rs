@@ -47,7 +47,7 @@ impl G {
                         Tk::FnPtr(_, _) => 14,
                         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
                             let a = &self.adts[a as usize];
-                            if a.kind == 3 {
+                            if a.is_enum() {
                                 5
                             } else if a.repr & crate::attr::UNION != 0 {
                                 6

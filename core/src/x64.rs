@@ -1781,9 +1781,9 @@ impl Emit for Cg<X64> {
     fn blob(&mut self, g: &G, b: &Ir, x: usize) {
         self.blob1(g, b, x)
     }
-    fn call_to(&mut self, g: &G, target: u32) {
-        let f = if target & (3 << 30 | RINST) == 0 {
-            Some(&g.fns[target as usize]).filter(|f| f.body == 0)
+    fn call_to(&mut self, g: &G, target: CodeRef) {
+        let f = if let Some(f) = target.as_fn() {
+            Some(&g.fns[f as usize]).filter(|f| f.body == 0)
         } else {
             None
         };
@@ -1799,14 +1799,14 @@ impl Emit for Cg<X64> {
             if f.import & crate::attr::OWN == 0 {
                 f.cabi || !crate::inside()
             } else {
-                target < g.base.fns && g.slotted(target)
+                target.as_fn().is_some_and(|f| f < g.base.fns && g.slotted(f))
             }
         }) {
             self.e(0x15ff, 2);
         } else {
             self.e(0xe8, 1);
         } // an imported fn: through its slot; what the crates of the library declare for each other is none
-        self.relocs.push(Reloc { at: self.code.n as u32, target });
+        self.relocs.push(Reloc { at: self.code.n as u32, target: target.bits() });
         self.e(0, 4);
         // C leaves the upper bits of small results open.
         if let Some(f) = f {
@@ -1844,9 +1844,9 @@ impl Emit for Cg<X64> {
             self.mov(d, A);
         }
     }
-    fn tail(&mut self, target: u32) {
+    fn tail(&mut self, target: CodeRef) {
         self.e(0xe9, 1);
-        self.relocs.push(Reloc { at: self.code.n as u32, target });
+        self.relocs.push(Reloc { at: self.code.n as u32, target: target.bits() });
         self.e(0, 4);
     }
     fn unless_flag(&mut self, off: i32) -> usize {

@@ -1836,7 +1836,7 @@ impl Fx<'_> {
                     );
                 }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
-                if a.kind == 3 {
+                if a.is_enum() {
                     let x = if self.is_cenum(ty) {
                         let v = num(c, l.kind);
                         (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v)

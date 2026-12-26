@@ -215,7 +215,7 @@ impl G {
             return Some(l);
         }
         let vs: Vec<u32> = match self.adt(t) {
-            Some(a) if a.kind == 3 => (a.variants..a.variants + a.nvariants).collect(),
+            Some(a) if a.is_enum() => (a.variants..a.variants + a.nvariants).collect(),
             _ => vec![NONE],
         };
         let mut all = vec![];
