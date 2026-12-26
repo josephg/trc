@@ -54,8 +54,11 @@ impl Fx<'_> {
         }
         let ret = at & 3 == RET;
         let n = self.psc.len() as u32;
-        if !ret && n >= t::NPARAM {
-            fail(start, "too many generic parameters");
+        if !ret && n >= 64 {
+            if n >= t::NPARAM {
+                fail(start, "too many generic parameters");
+            }
+            t::one_more(n);
         }
         let g = self.g;
         let (me, it) = if ret {
@@ -103,7 +106,7 @@ impl Fx<'_> {
         if relaxed && self.g.tok(start - 1) == k::ARROW && !g.asks_size(me, &l) {
             fail(start, "the size for values of type `impl ?Sized` cannot be known");
         }
-        if l.is_empty() && (ret || self.rlx >> n & 1 == 0) && !self.sized_only(start) {
+        if l.is_empty() && (ret || n > 63 || self.rlx >> n & 1 == 0) && !self.sized_only(start) {
             fail(start, "at least one trait must be specified");
         }
         if ret {
@@ -299,6 +302,10 @@ impl Fx<'_> {
             }
             let mut q = tf.sig + (g.tok(tf.sig) >> 6) + 1;
             while !matches!(g.tok(q) & 63, k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) {
+                if g.tok(q) & 63 == k::MACID {
+                    q = crate::collect::past_call(g, q);
+                    continue;
+                }
                 if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))] == 0 {
                     fail(
                         f.sig - 1,
@@ -874,10 +881,11 @@ impl Fx<'_> {
             fail(tk, "type annotations needed");
         }
         let l = g.tuple_of(a);
-        let (mut to, id) = (vec![NONE; t::NPARAM as usize], (0..t::NPARAM).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>());
+        let (mut to, id) =
+            (vec![NONE; t::params() as usize], (0..t::params()).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>());
         for (i, x) in l.iter().enumerate() {
             let p = x.wrapping_sub(t::PARAM0);
-            if p >= t::NPARAM {
+            if p >= to.len() as u32 {
                 fail(tk, format!("expected generic parameter, found `{}`", g.tyname(*x)));
             }
             if to[p as usize] != NONE {
@@ -974,7 +982,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         } else {
             x.tok
         };
-        let id: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
+        let id: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
         // Of a closure: what the fn that it is in asks for. It is checked there that it meets the bounds.
         let mut l = vec![];
         g.closures_in(x.hid - 1, &mut l);
@@ -1469,7 +1477,7 @@ impl G {
             .filter(|it| *it >= self.base.atys)
             .collect();
         for it in defined {
-            crate::ask_own(self, it);
+            crate::instances::ask_own(self, it);
         }
         for it in self.base.atys..self.atys.len() as u32 {
             let x = &self.atys[it as usize];

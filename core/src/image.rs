@@ -8,7 +8,8 @@
 //! dependencies are in several rows, `stand` makes one that has them all, from the text that is in the others.
 use crate::{
     glob::*,
-    lex::Syms,
+    ir::{op, Inst, Kept},
+    lex::{s, Syms},
     load::{File, Libs, PAD, X0},
     mac::{self, MDef},
     par,
@@ -95,12 +96,16 @@ pub struct Crate {
     pub libs: Vec<(String, u64)>,
     // crates of macros: name, file
     pub procs: Vec<(String, String)>,
+    // see `pm::vars`
+    pub vars: String,
     // see `mac::FEATS`; known when its image is made
     pub feats: u64,
     // the names of all its features
     pub named: &'static str,
     // `#![recursion_limit]`, also then
     pub limit: u32,
+    // `t::params`
+    pub params: u32,
 }
 impl Crate {
     pub fn cfgs(&self) -> std::str::SplitTerminator<'static, char> {
@@ -144,7 +149,7 @@ struct Head {
     // `G::report`
     report: u64,
     // `G::uws`
-    uws: [u64; 4],
+    unwind_fns: [u64; 4],
     patches: (u64, u64),
     // number in the row
     nth: u64,
@@ -328,8 +333,10 @@ impl Info {
                 o.s(&x.0);
                 o.s(&x.1);
             });
+            o.s(&c.vars);
             o.n(c.feats);
             o.n(c.limit as u64);
+            o.n(c.params as u64);
             o.s(c.named);
         });
         o.raw(self.files.paths);
@@ -374,12 +381,17 @@ impl Info {
                     xtok: i.n()? as u32,
                     libs: i.l(|i| Some((i.s()?, i.n()?)))?,
                     procs: i.l(|i| Some((i.s()?, i.s()?)))?,
+                    vars: i.s()?,
                     feats: i.n()?,
                     limit: i.n()? as u32,
+                    params: i.n()? as u32,
                     named: i.str()?,
                 })
             })?
             .pop()?;
+        if krate.params > 64 {
+            t::one_more(krate.params - 1);
+        }
         let files = crate::load::Lib { paths: i.raw()?, files: i.raw()?, cuts: i.raw()? };
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
         let mut pairs = || i.raw();
@@ -582,6 +594,16 @@ fn close(g: &G) {
             (c.state, c.obj) = (0, 0);
         }
     }
+    // `const { .. }` and promoted operands come back only when the body around them is read again.
+    let forgotten = |i: &Inst| {
+        i.op == op::ACADDR
+            && (b.consts as usize..g.consts.len()).contains(&(i.a as usize))
+            && matches!(g.consts[i.a as usize].name, s::UNDERSCORE | s::REF)
+    };
+    g.cbodies
+        .lock()
+        .unwrap()
+        .retain(|_, k| !unsafe { &*(*k as *const Kept) }.insts.iter().any(forgotten));
     let gp = |t: Ty| {
         if t == NONE || t & BASE >= LOCAL {
             0
@@ -882,6 +904,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 libs: crate::link::own_libs(g),
                 feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed),
                 limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed),
+                params: t::params(),
                 named: g
                     .mac
                     .named
@@ -1088,7 +1111,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         pre: [(0, 0); 27],
         iparts: [0; 16],
         report: g.report.load(Relaxed) as u64,
-        uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64),
+        unwind_fns: std::array::from_fn(|i| g.unwind_fns[i].load(Relaxed) as u64),
         patches: (0, 0),
         nth,
         whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) },
@@ -1806,7 +1829,7 @@ impl Image {
             (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
             g.report.store(m.head.report as u32, Relaxed);
             g.kmap.stand_on(std::iter::once([list::<u64>(p[19]).as_ptr()]));
-            for (x, i) in g.uws.iter().zip(m.head.uws) {
+            for (x, i) in g.unwind_fns.iter().zip(m.head.unwind_fns) {
                 x.store(i as u32, Relaxed);
             }
         }

@@ -51,7 +51,7 @@ pub struct Opts {
     /// named.
     pub externs: Vec<(String, String)>,
     pub base: Option<String>,
-    /// Other libraries to link (`-l`), as in `link::natives`.
+    /// Other libraries to link (`-l`), as in `link::native_libs`.
     pub libs: Vec<(String, u64)>,
     /// Shall the bytes of a library depend only on what it is made from (`--reproducible`)? Those of a program always
     /// do.
@@ -62,9 +62,9 @@ pub struct Opts {
     pub unwind: bool,
     /// `-C panic=abort` was asked for: a panic ends the program with a signal, not with 101.
     pub aborts: bool,
-    /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
     /// A crate of others, that nobody here edits: one of the library, or cargo wants no lints of it.
     pub outer: bool,
+    /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
     pub remap: Vec<(String, String)>,
     /// See `tables`.
     pub symbols: bool,
@@ -758,6 +758,17 @@ pub fn parse(args: &[String]) -> Opts {
     // On wasm, a `cdylib` is a program without `main`.
     let cdylib = !test && target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
     let procmac = types.contains(&"proc-macro") && !alone;
+    // cargo asks for both at once, and goes on without a file that is not there: what depends on such a crate only
+    // needs the library.
+    if types.contains(&"cdylib")
+        && target.arch != target::Arch::Wasm32
+        && types.iter().any(|t| matches!(*t, "lib" | "rlib"))
+    {
+        types.retain(|t| *t != "cdylib");
+        if last("--cap-lints") != Some("allow") {
+            tell("warning", "crate type `cdylib` is not supported: only the library for Rust is made", "");
+        }
+    }
     let mut lib = None;
     for t in types {
         let l = match t {

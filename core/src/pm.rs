@@ -128,6 +128,48 @@ pub fn locate(path: &str) -> Option<String> {
         .find(|p| p.exists())
         .map(|p| p.to_string_lossy().into_owned())
 }
+/// The name of `vars` among the texts of a crate that is compiled again.
+pub const VARS: &str = "<vars>";
+/// What a macro may ask of where its crate is compiled: the variables that cargo sets for it, `NAME=VALUE` each with a
+/// 0 behind it, and first the current directory. The image of the crate has them, as it may be compiled again for
+/// another, whose variables are not the same.
+pub fn vars(g: &G) -> String {
+    if let Some(l) = &g.given {
+        return l.get(VARS).map_or(String::new(), |t| String::from_utf8_lossy(t).into_owned());
+    }
+    let of_crate = |n: &str| {
+        n == "OUT_DIR"
+            || ["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_CRATE_", "CARGO_BIN_NAME", "CARGO_PRIMARY_PACKAGE"]
+                .iter()
+                .any(|x| n.starts_with(x))
+    };
+    let mut l: Vec<String> = std::env::vars_os()
+        .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
+        .filter(|x| of_crate(&x.0))
+        .map(|(n, v)| format!("{n}={v}\0"))
+        .collect();
+    if l.is_empty() {
+        return String::new();
+    }
+    l.sort_unstable();
+    format!("{}\0{}", std::env::current_dir().map_or(String::new(), |d| d.to_string_lossy().into_owned()), l.concat())
+}
+/// Runs `c` with these variables, and none of another crate.
+#[cold]
+fn with_vars(c: &mut Command, vars: &str) {
+    let mut l = vars.split_terminator('\0');
+    if let Some(dir) = l.next().filter(|d| std::path::Path::new(d).is_dir()) {
+        c.current_dir(dir);
+    }
+    for (n, _) in std::env::vars_os() {
+        if n.to_str().is_some_and(|n| n == "OUT_DIR" || n.starts_with("CARGO_")) {
+            c.env_remove(n);
+        }
+    }
+    for (n, v) in l.filter_map(|x| x.split_once('=')) {
+        c.env(n, v);
+    }
+}
 /// Enters what is in `l`: each crate is a module above all others that has only macros. Returns them, for the names in
 /// the root.
 pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
@@ -370,7 +412,13 @@ struct Frame {
     s: Vec<u32>,
 }
 impl Kid {
-    fn start(path: &str, name: &str) -> Result<Kid, String> {
+    /// `vars`: see there; empty for the crate that is compiled now, whose variables are those of this process.
+    fn start(path: &str, name: &str, vars: &str) -> Result<Kid, String> {
+        let path = if vars.is_empty() {
+            path
+        } else {
+            &std::fs::canonicalize(path).map_or(path.into(), |p| p.to_string_lossy().into_owned())
+        };
         let mut c = match host(path) {
             Some(h) => {
                 let mut c = Command::new(h);
@@ -383,6 +431,9 @@ impl Kid {
                 format!("./{path}")
             }),
         };
+        if !vars.is_empty() {
+            with_vars(&mut c, vars);
+        }
         let child = c
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -947,8 +998,12 @@ fn literal(g: &G, t: &str) -> Result<Vec<u32>, String> {
 fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> {
     // Nobody writes behind it, where the lexer may look.
     let at = g.new_room(t);
-    let (mut b, mut pos) = (Vec::with_capacity(t.len() + 130), vec![]);
-    let mut loose = Loose { strict: (!edition.is_empty()).then_some(edition >= "2021"), ..Default::default() };
+    let (mut b, mut pos) = (Vec::with_capacity(2 * t.len() + 130), vec![]);
+    let mut loose = Loose {
+        strict: (!edition.is_empty()).then_some(edition >= "2021"),
+        docs: true,
+        ..Default::default()
+    };
     let n = lex(
         &g.src[..(at + t.len() + 128).min(g.src.len())],
         at,
@@ -1012,13 +1067,21 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     }
     let path = parts(g, m)[0];
     let name = g.name(m.name);
+    // A library that is compiled again for a row, or whose body is read here, was compiled with other variables.
+    let (own, me) = (g.crates.last().unwrap(), g.crate_at(call));
+    let (vars, whose) = if g.given.is_none() && std::ptr::eq(own, me) {
+        ("", String::new())
+    } else {
+        (&me.vars[..], format!("{path}\0{}\0{}", me.name, me.metadata))
+    };
+    let kid = if vars.is_empty() { path } else { &whose };
     let slot = {
         let mut l = KIDS.lock().unwrap_or_else(|e| e.into_inner());
-        match l.iter().find(|x| x.0 == path) {
+        match l.iter().find(|x| x.0 == kid) {
             Some(x) => x.1.clone(),
             None => {
                 let s = Slot::default();
-                l.push((path.into(), s.clone()));
+                l.push((kid.into(), s.clone()));
                 s
             }
         }
@@ -1028,7 +1091,7 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
         *held = Some(
             locate(path)
                 .ok_or_else(|| format!("the crate of the macro `{name}` is missing: `{path}`"))
-                .and_then(|p| Kid::start(&p, name))
+                .and_then(|p| Kid::start(&p, name, vars))
                 .unwrap_or_else(|e| fail(call, e)),
         );
     }

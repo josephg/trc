@@ -3,6 +3,7 @@
 . "$(dirname "$0")/../tools/rustversion.sh"
 export RUSTUP_AUTO_INSTALL=0
 unset RUSTC_BOOTSTRAP # build scripts look at it
+tests=$(cd "$(dirname "$0")" && pwd)
 cc=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); T=$(mktemp -d); cp -R "$(dirname "$0")/cargo" $T/ws; cd $T/ws || exit 1; ulimit -t 20
 export RUSTC=$cc CARGO_TARGET_DIR=$T/target CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never RUSTFLAGS= ; unset RUSTC_WRAPPER
 bad() { echo "BAD cargo: $1"; tail -20 $T/log; rm -rf "$T"; exit 1; }
@@ -42,4 +43,7 @@ fn text() -> String { "7".into() }
 #[test] fn of_text() { assert_eq!(text(), "7"); }
 E
 cd $T/pm && c test --lib || bad "tests of a crate of macros"; grep -q '^test of_text ... ok' $T/log || bad "output of tests of a crate of macros"; cd $T/ws
+# A macro asks for the package that calls it, also where a body of a library is compiled with the program, or the library again.
+cp -R "$tests/cargo_macros" $T/macros; cd $T/macros || exit 1
+c run -q || bad "macros"; grep -q '^app of app, one of one, two of two, one of one, two of two$' $T/log || bad "the environment of macros"
 rm -rf "$T"; echo "cargo: ok"

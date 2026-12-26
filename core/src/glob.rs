@@ -56,7 +56,20 @@ pub mod t {
     pub const CABI: u32 = STR;
     /// `PARAM0 + i` is generic parameter `i` of the enclosing item (impl parameters come first).
     pub const PARAM0: u32 = NPRIM;
-    pub const NPARAM: u32 = 64;
+    pub const NPARAM: u32 = 512;
+    /// More parameters than any list has had so far, and at least 64: what makes room for all of them need not do so
+    /// for `NPARAM`.
+    #[inline]
+    pub fn params() -> u32 {
+        ROOM.load(Relaxed)
+    }
+    static ROOM: AtomicU32 = AtomicU32::new(64);
+    /// There is a parameter `n`, of which no type has been made yet.
+    #[cold]
+    pub fn one_more(n: u32) {
+        ROOM.fetch_max(n + 1, Relaxed);
+    }
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 /// `App(adt, start, n)`: generic struct or enum applied to `tylist[start..start + n]`. `Proj(item, args)`: associated
@@ -701,6 +714,15 @@ pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31;
 pub const RINST: u32 = 1 << 29;
+/// The number of the instance that this code is, or `None` for a fn.
+#[inline(always)]
+pub fn instance_in(code: u32) -> Option<u32> {
+    if code & RINST != 0 {
+        Some(code & (RINST - 1))
+    } else {
+        None
+    }
+}
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
 /// By number, see `intr`.
 pub const INTRINSICS: &[&str] = &[
@@ -1133,7 +1155,7 @@ pub struct Obj {
     pub cst: bool,                    // value of a `const`
     pub var: bool,                    // in a `static`: must be in memory that can be written to
     pub own: u32,                     // the static whose value this is, or NONE
-    pub val: bool,                    // the value of a constant, or what one points to: see `link::twins`
+    pub val: bool,                    // the value of a constant, or what one points to: see `link::equal_constants`
 }
 impl Obj {
     /// The `n` (up to 8) bytes at `o` as a number, if they are one and stay the same.
@@ -1469,7 +1491,8 @@ pub struct G {
     pub unwinds: bool,
     /// `Opts::aborts`.
     pub aborts: bool,
-    pub uws: [AtomicU32; 4],
+    /// By `unwind::part`: these instances, or `NONE`.
+    pub unwind_fns: [AtomicU32; 4],
     /// The program has a table with the names of its fns, see `symbols.rs`.
     pub symbols: bool,
     /// And one with its lines, see `lines.rs`.
@@ -3294,7 +3317,7 @@ impl G {
     /// The fn of trait `t` that has the `impl Trait` for which `x` stands; a type may also be called `r#impl`.
     pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<u32> {
         (t.f0..t.f0 + t.nf)
-            .filter(|f| self.fns[*f as usize].sig < x.tok)
+            .filter(|f| self.fns[*f as usize].sig <= x.tok)
             .max_by_key(|f| self.fns[*f as usize].sig)
     }
     /// What associated type `it` of a trait is (+ 1) in an impl with the arguments `args` and `np` parameters that does
@@ -3589,10 +3612,10 @@ impl G {
         // That of another crate is found when it is needed; `reveal` runs only after all bodies of this one were
         // checked.
         if f < self.base.fns {
-            crate::ask_body(self, f);
+            crate::instances::ask_body(self, f);
         }
         if x.hid == 0 {
-            crate::ask_own(self, it);
+            crate::instances::ask_own(self, it);
         }
         if self.atys[it as usize].hid == 0 {
             fail(x.tok, "cannot resolve opaque type");
@@ -3997,7 +4020,7 @@ impl G {
     /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold. `env`: bounds in
     /// scope.
     #[cold]
-    fn bind_rest(&self, l: &[Bound], b: &mut [Ty], env: &[Bound], depth: u32) -> bool {
+    fn bind_rest(&self, l: &[Bound], b: &mut [Ty], rlx: u64, env: &[Bound], depth: u32) -> bool {
         while b.contains(&NONE) {
             let n = b.iter().filter(|x| **x == NONE).count();
             for x in l {
@@ -4013,7 +4036,7 @@ impl G {
                         } else {
                             r
                         };
-                        if !self.mat(t, r, b) {
+                        if !self.matr(t, r, b, rlx) {
                             return false;
                         }
                     }
@@ -4167,14 +4190,19 @@ impl G {
             return None;
         }
         let tr = self.atys[it as usize].tr;
-        if a & LOCAL != 0 || self.own_split(it, a).1 != t::UNIT {
+        if a & LOCAL != 0 {
             return None;
         }
-        if let Some(t) = self.body_gives(it, a) {
-            return Some(t);
+        let (a, own) = self.own_split(it, a);
+        if own == t::UNIT {
+            if let Some(t) = self.body_gives(it, a) {
+                return Some(t);
+            }
         }
-        if let Some(t) = self.opaque_says(it, a).or_else(|| self.item_gives(it, a)) {
-            return Some(t);
+        if own == t::UNIT {
+            if let Some(t) = self.opaque_says(it, a).or_else(|| self.item_gives(it, a)) {
+                return Some(t);
+            }
         }
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
@@ -4196,7 +4224,7 @@ impl G {
                 break;
             };
         }
-        if within != a {
+        if within != a && own == t::UNIT {
             if let Some(t) = self.body_gives(it, within) {
                 return Some(t);
             }
@@ -4215,7 +4243,7 @@ impl G {
                     return None;
                 }
                 // Of impls only one holds for a type.
-                if !self.bind_rest(l, &mut b, env, depth)
+                if !self.bind_rest(l, &mut b, im.rlx, env, depth)
                     || !l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth))
                 {
                     continue;
@@ -4231,8 +4259,9 @@ impl G {
         }
         let k = self.iitem(mkdef(d::ATYPE, it), tr);
         let (v, iargs) = self.slot(&r, k);
-        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k))
-            .then(|| self.subst(v - 1, self.tuple_of(iargs)))
+        (v != 0 && !self.is_default(&self.timpls[r.im as usize - 1], k)).then(|| {
+            self.subst(v - 1, &[self.tuple_of(iargs), if own == t::UNIT { &[] } else { self.tuple_of(own) }].concat())
+        })
     }
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool {
@@ -4504,7 +4533,7 @@ impl G {
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if self.matr(im.args, args, &mut b, im.rlx)
-                    && (!b.contains(&NONE) || self.bind_rest(l, &mut b, env, depth))
+                    && (!b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, depth))
                     && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1))
                 {
                     return true;
@@ -4677,7 +4706,7 @@ impl G {
                         }
                     });
                     r = 2;
-                } else if !b.contains(&NONE) || self.bind_rest(l, &mut b, env, 0) {
+                } else if !b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, 0) {
                     let x = if im.neg {
                         0
                     } else {
@@ -4754,8 +4783,17 @@ impl G {
                 if let Some(t) = self.type_by_impl(it, whole, env, 1) {
                     return self.auto(tr, t, env, caps, seen);
                 }
+                // What a closure of the body being read returns may tell it: see `LEFT`.
+                if self.unread(whole) {
+                    LEFT.with_borrow_mut(|l| {
+                        if !l.contains(&(tr, t)) {
+                            l.push((tr, t));
+                        }
+                    });
+                    return 2;
+                }
                 // Of one that names an opaque type, once it is known what that is.
-                let own: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
+                let own: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
                 let real = if shown() { self.subst(t, &own) } else { t };
                 if real != t {
                     self.auto(tr, real, env, caps, seen)
@@ -4973,7 +5011,7 @@ impl G {
         };
         (self.matr(im.args, args, &mut b, im.rlx)
             && (!b.contains(&NONE)
-                || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, &[], depth))
+                || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, im.rlx, &[], depth))
             && (!self.hasj(im.args)
                 || holds(&b, false)
                     && (!self.projects(im.args, 1) || holds(&b, true))
@@ -5997,7 +6035,7 @@ impl G {
                 if self.opaque(it)
                     && (it < self.base.atys || {
                         if self.aliased.load(Relaxed) || crate::ceval::busy() {
-                            crate::ask_own(self, it);
+                            crate::instances::ask_own(self, it);
                         }
                         self.atys[it as usize].hid != 0
                     }) =>
@@ -6691,12 +6729,37 @@ impl G {
             _ => None,
         }
     }
+    /// `v`, or the smallest area of a trait that an object in `t` is of.
+    #[cold]
+    fn dyn_area(&self, t: Ty, v: u32) -> u32 {
+        if t == NONE || t & LOCAL != 0 || t & BASE < t::NPRIM {
+            return v;
+        }
+        let list = |a: u32, n: u32| {
+            self.tylist
+                .slice(a as usize, n as usize)
+                .iter()
+                .fold(v, |v, t| self.dyn_area(*t, v))
+        };
+        match self.tys[(t & BASE) as usize] {
+            Tk::App(_, s, n) | Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.dyn_area(e, v),
+            Tk::Dyn(..) => self.dyn_bounds(t & BASE).iter().filter(|b| b.tr & BIND == 0).fold(v, |v, b| {
+                let t = &self.traits[b.tr as usize];
+                self.narrower(v, self.names.get(t.module, t.name).tvis)
+            }),
+            _ => v,
+        }
+    }
     /// Rejects associated types of an impl that are visible in fewer places than the trait and the types it is for.
     pub fn check_area(&self, tr: u32, args: Ty, ty: Ty, tk: u32) {
         let t = &self.traits[tr as usize];
         if let Some(a) = self.not_pub(ty) {
             if self.names.get(t.module, t.name).tvis == 0
-                && self.trargs(tr, &args).iter().all(|t| self.not_pub(*t).is_none())
+                && self
+                    .trargs(tr, &args)
+                    .iter()
+                    .all(|t| self.not_pub(*t).is_none() && self.dyn_area(*t, 0) == 0)
             {
                 fail(tk, format!("private type `{}` in public interface", self.name(a.name)));
             }
@@ -6725,7 +6788,10 @@ impl G {
             |v, t| self.area(*t, v),
         );
         if let Some(a) = self.hidden(ty, v) {
-            fail(tk, format!("private type `{}` in public interface", self.name(a.name)));
+            let v = self.trargs(tr, &args).iter().fold(v, |v, t| self.dyn_area(*t, v));
+            if self.hidden(ty, v).is_some() {
+                fail(tk, format!("private type `{}` in public interface", self.name(a.name)));
+            }
         }
     }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
@@ -6747,6 +6813,24 @@ impl G {
     pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
         let e = self.names.get(m, sym);
         (if ns == 0 { e.ty } else { e.val }) == 0 && self.clash_of(m, sym, ns) && !self.lets_clash(m)
+    }
+    /// Does a supertrait of `tr` name an associated type? `S: Send2<B>, B: Body` with `trait Send2<B: Body>:
+    /// Up<B::Data>`.
+    pub fn names_types(&self, tr: u32, depth: u32) -> bool {
+        let t = &self.traits[(tr & !BIND) as usize];
+        t.np > 1
+            && depth < 8
+            && self
+                .bounds
+                .slice(t.b0 as usize, t.na as usize)
+                .iter()
+                .any(|s| self.hasj(s.args) || self.names_types(s.tr, depth + 1))
+    }
+    /// Does a name that is visible within `v` come to `m` through a glob in `cur`? That takes only what `cur` sees
+    /// itself.
+    #[inline]
+    fn through_glob(&self, v: u32, cur: u32, m: u32) -> bool {
+        self.is_visible(v, m) && (cur == m || self.is_visible(v, cur))
     }
     /// In a module of another crate that is but a lint.
     #[cold]
@@ -6784,7 +6868,7 @@ impl G {
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
                 if r != 0
                     && if is_mod {
-                        self.is_visible(v, m)
+                        self.through_glob(v, cur, m)
                     } else {
                         dk(r) == d::VARIANT
                     }
@@ -6928,7 +7012,7 @@ impl G {
                 if r != 0
                     && dk(r) != d::IMPORT
                     && (tm == NONE && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m))
-                        || tm != NONE && self.is_visible(v, m))
+                        || tm != NONE && self.through_glob(v, cur, m))
                 {
                     // The list is the wrong way round, and the first counts where a clash is but a lint.
                     if !VIS {
@@ -7439,13 +7523,13 @@ impl G {
         let x = &self.fns[f as usize];
         // A new one has to go into `of_linker` too.
         if x.intr == intr::LOCATE {
-            return crate::cg::RPANIC | 1;
+            return crate::cg::RPANIC | crate::cg::ROUTINE_LOCATE;
         }
         if x.intr == intr::TRY && self.unwinds {
             if self.unwind {
                 self.ask_unwind();
             }
-            return crate::cg::RPANIC | 2;
+            return crate::cg::RPANIC | crate::cg::ROUTINE_TRY;
         }
         let f = if x.body == 0 && x.import & attr::OWN != 0 {
             if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 {
@@ -7464,13 +7548,13 @@ impl G {
     /// There is something to do on the way of a panic.
     #[cold]
     pub fn ask_unwind(&self) {
-        if self.uws[2].load(Relaxed) != NONE {
+        if self.unwind_fns[crate::unwind::part::PERSONALITY].load(Relaxed) != NONE {
             return;
         }
-        for i in 0..self.uws.len() {
+        for i in 0..self.unwind_fns.len() {
             let f = self.lang[La::UNWSTART as usize + i];
             if f != 0 {
-                self.uws[i].store(self.instance(f, t::UNIT, 0), Relaxed);
+                self.unwind_fns[i].store(self.instance(f, t::UNIT, 0), Relaxed);
             }
         }
     }

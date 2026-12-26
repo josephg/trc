@@ -581,7 +581,7 @@ impl Fx<'_> {
             q += 1;
         }
         if x.state == 0 {
-            crate::trait_bounds(g, tr as usize);
+            crate::decls::trait_bounds(g, tr as usize);
         }
         let x = &g.traits[tr as usize];
         if r != 1 && depth < 20 {
@@ -1575,7 +1575,10 @@ impl Fx<'_> {
                         h.outlives.push(i + 1);
                     }
                 }
-                t if (t & 63 == k::IDENT || t & 63 == k::KW && g.tok(q + 1) == k::PATH)
+                t if (t & 63 == k::IDENT
+                    || matches!(t & 63, k::KW)
+                        && matches!(t >> 6, s::CRATE | s::SUPER | s::SELF)
+                        && g.tok(q + 1) == k::PATH)
                     && q >= own
                     && self.leaves_out(q) =>
                 {

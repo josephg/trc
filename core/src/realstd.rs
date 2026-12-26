@@ -675,7 +675,7 @@ fn used(d: &Path) {
 fn is_image(n: &str) -> bool {
     is_set(n) || left(n).is_some_and(|n| CRATES.iter().any(|c| c.0 == n) || MORE.iter().any(|c| c.0 == n))
 }
-/// `derust-set-HASH.img`, which programs with tests put beside the images that they stand on (`joined` in main.rs), or
+/// `derust-set-HASH.img`, which programs with tests put beside the images that they stand on (`stand` in drive.rs), or
 /// `derust-set-HASH.img.PID-N`.
 fn is_set(n: &str) -> bool {
     n.strip_prefix("derust-set-").is_some_and(|n| {

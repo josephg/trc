@@ -165,7 +165,7 @@ impl Fx<'_> {
             if g.hasj(t) {
                 return Err(No::Unsure);
             }
-            let probe = g.subst(t, &vec![t::UNIT; t::NPARAM as usize]);
+            let probe = g.subst(t, &vec![t::UNIT; t::params() as usize]);
             return crate::glob::guard(|| of_layout(g, probe)).map_err(|_| No::Unsure);
         }
         let Some(a) = adt else { return Err(No::Generic) };

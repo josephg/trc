@@ -1683,7 +1683,7 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
     }
     g.tok(q) >> 6
 }
-/// `#[link(name = "..")]`: see `link::natives`. `wasm_import_module` matters on wasm only, see `import_module`.
+/// `#[link(name = "..")]`: see `link::native_libs`. `wasm_import_module` matters on wasm only, see `import_module`.
 fn link(g: &G, p: u32, end: u32) {
     // Many old crates have this one, which does nothing.
     if g.tok(p + 1) == k::EQ && str_bytes(g.lit(value(g, p, end)), 0)[..] == *b"dl" {

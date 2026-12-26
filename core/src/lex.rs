@@ -70,7 +70,7 @@ CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
 INCLUDE "include" INCLUDE_STR "include_str" INCLUDE_BYTES "include_bytes" ENV "env"
 OPTION_ENV "option_env" CONCAT_BYTES "concat_bytes"
 CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc"
-POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" GEN "gen" COROUTINE "coroutine" }
+POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" GEN "gen" COROUTINE "coroutine" ITEM "Item" }
 /// `union`, which only the name after it makes the begin of an item.
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
 /// `gen`, a keyword of 2024 that nothing else needs: see `G::gen_at`.
@@ -138,6 +138,8 @@ pub struct Syms {
     pub raws: std::sync::atomic::AtomicU64,
     // a `macro_rules` within brackets
     pub rules: std::sync::atomic::AtomicBool,
+    // an `include!` within brackets
+    pub includes: std::sync::atomic::AtomicBool,
     /// Where those are: addresses of the tokens. Some may be there twice, or not be there any more, as a chunk may be
     /// lexed again.
     pub spots: std::sync::Mutex<Vec<usize>>,
@@ -235,6 +237,7 @@ impl Syms {
             macs: false.into(),
             raws: 0.into(),
             rules: false.into(),
+            includes: false.into(),
             spots: Default::default(),
             room: std::ptr::null(),
             text: 0,
@@ -462,6 +465,8 @@ pub struct LexErr(pub usize, pub &'static str);
 /// `}` and `{` tokens (local indices) whose partner is in another chunk.
 #[derive(Default)]
 pub struct Loose {
+    /// Every doc comment is an attribute, whatever follows: the text that a proc macro parses.
+    pub docs: bool,
     pub close: Vec<u32>,
     pub open: Vec<u32>,
     // `Syms::strict`, if the text is of another crate
@@ -900,7 +905,8 @@ fn lex1<const POS: bool, const AT: bool>(
     }
     macro_rules! doc { ($s:expr, $e:expr) => {{
         let (l, e) = (open.len(), $e);
-        let inside = l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
+        let docs = loose.as_ref().is_some_and(|l| l.docs);
+        let inside = docs || l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
         // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
         let usual = at!($s + 2) != b'!'
             && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC)
@@ -908,10 +914,11 @@ fn lex1<const POS: bool, const AT: bool>(
                     && !(POS && src[$s..e].contains(&b'\r'));
         let m =
             if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n,
-                if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? };
-                    if m == NONE { stale!(); about = (n, $s); } else {
-                        if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } }
-                            if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
+                if !inside { None } else { Some(if docs { usize::MAX / 2 } else if POS { 128 } else { 0 }) }, &open,
+                    syms)? };
+                        if m == NONE { stale!(); about = (n, $s); } else {
+                            if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } }
+                                if AT { for i in n..n + m { unsafe { *places.add(i) = $s as u32; } } } n += m; } }}; }
     let mut base = begin;
     let mut b;
     // Notes for `G::offset` how many tokens are before the block at `base`, but for the first one, and above that where
@@ -1395,6 +1402,9 @@ fn bang(out: *mut u32, n: usize, syms: &Syms, inside: bool) {
     if inside && *t >> 6 == s::MACRO_RULES {
         syms.rules.store(true, Relaxed);
         syms.spots.lock().unwrap().push(t as *mut u32 as usize);
+    }
+    if inside && *t >> 6 == s::INCLUDE {
+        syms.includes.store(true, Relaxed);
     }
     if !syms.macs.load(Relaxed) {
         syms.macs.store(true, Relaxed);

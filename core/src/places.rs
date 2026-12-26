@@ -533,7 +533,7 @@ impl Table {
         ) = (vec![], vec![], vec![], vec![]);
         for (i, b) in batches.iter().enumerate() {
             let s = cgs[b.worker as usize].sites();
-            let (mut from, to) = (b.p0 as usize, b.p1 as usize);
+            let (mut from, to) = (b.first_site as usize, b.end_site as usize);
             // The end of what this thread compiled before says nothing here: which that was is chance.
             if from < to && s.parts[from].at == b.start && s.parts[from].flags == BARE {
                 from += 1;

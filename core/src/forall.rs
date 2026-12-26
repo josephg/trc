@@ -136,7 +136,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if self.tried(|s| {
-                let gv = s.fresh(t::NPARAM);
+                let gv = s.fresh(t::params());
                 let a = s.inst(b.args, gv);
                 s.unify(a, args)
             }) {

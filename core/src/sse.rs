@@ -62,7 +62,7 @@ impl Cg<X64> {
         } else {
             b.gcalls[(c & !GENF) as usize].0
         } as usize];
-        if *crate::DUMP && g.name(fun.name).starts_with("simd_") {
+        if *crate::instances::DUMP && g.name(fun.name).starts_with("simd_") {
             eprintln!(
                 "in Rust: {} {:?}",
                 g.name(fun.name),

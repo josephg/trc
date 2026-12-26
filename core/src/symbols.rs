@@ -4,7 +4,7 @@
 use crate::{
     glob::*,
     lex::{k, kw, s},
-    link::{Batch, Img},
+    link::{Batch, FnPlace, Img},
     load::X0,
     mac::CTX,
     par::par,
@@ -49,14 +49,14 @@ pub fn symbols(
     g: &G,
     batches: &[Batch],
     bases: &[usize],
-    ipos: &[u32],
-    fnpos: &VArr<(u32, u32)>,
+    batch_of: &[u32],
+    fnpos: &VArr<FnPlace>,
     more: &[(usize, &str)],
     threads: usize,
 ) -> Symbols {
     // Which instance a batch is the code of.
     let mut whose = vec![NONE; batches.len()];
-    for (i, k) in ipos.iter().enumerate() {
+    for (i, k) in batch_of.iter().enumerate() {
         if *k != u32::MAX {
             whose[*k as usize] = i as u32;
         }
@@ -85,11 +85,11 @@ pub fn symbols(
                 }
                 let own = |f: u32| {
                     let x = &g.fns[f as usize];
-                    let q = fnpos[f as usize];
-                    (x.body != 0 && x.np == 0 && q.0 as usize == k).then(|| (base + q.1 - b.start, f))
+                    let (batch, at) = fnpos[f as usize].batch()?;
+                    (x.body != 0 && x.np == 0 && batch as usize == k).then(|| (base + at - b.start, f))
                 };
                 fns.clear();
-                fns.extend((b.f0..b.f1).filter_map(own));
+                fns.extend((b.first_fn..b.end_fn).filter_map(own));
                 if !fns.is_sorted() {
                     fns.sort_unstable();
                 }
@@ -273,10 +273,10 @@ impl<'a> Writer<'a> {
         if t == *self.g.start {
             return self.put("main");
         }
-        if t & RINST == 0 {
+        let Some(i) = instance_in(t) else {
             return self.of(t, t::UNIT);
-        }
-        let i = (t & (RINST - 1)) as usize;
+        };
+        let i = i as usize;
         let x = self.g.insts[i];
         if self.g.lines && i < self.g.pbatch.len() {
             if let Some(n) = self.g.ready_name(x.f, x.args) {

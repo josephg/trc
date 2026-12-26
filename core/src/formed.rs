@@ -52,8 +52,8 @@ impl Items {
             }
         }
     }
-    pub fn errors(self) -> Vec<CompileError> {
-        self.errs.into_inner().unwrap()
+    pub fn errors(&self) -> Vec<CompileError> {
+        std::mem::take(&mut *self.errs.lock().unwrap())
     }
 }
 /// So many items a thread takes at once.

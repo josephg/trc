@@ -408,7 +408,7 @@ const NODERIVE: &str = "`derive` may only be applied to `struct`s, `enum`s and `
 pub fn attrs(g: &G, p: u32) -> (u32, u32) {
     let (q, r) = item_attrs(g, p);
     if r & PROC != 0 {
-        unknown(g, p);
+        unknown(g, p, 0);
     }
     (q, r & !(HINT | NEVER))
 }
@@ -423,7 +423,7 @@ pub fn item_attrs(g: &G, p: u32) -> (u32, u32) {
 pub fn stmt_attrs(g: &G, p: u32) -> (u32, u32) {
     let r = item_attrs(g, p);
     if r.1 & PROC != 0 && !g.item_at(r.0) {
-        unknown(g, p);
+        unknown(g, p, 0);
     }
     r
 }
@@ -434,7 +434,7 @@ pub fn variant_attrs(g: &G, p: u32) -> (u32, u32) {
     }
     let r = attrs1(g, p, 1, attr::HELPER);
     if r.1 & PROC != 0 {
-        unknown(g, p);
+        unknown(g, p, attr::HELPER);
     }
     r
 }
@@ -442,7 +442,7 @@ pub fn variant_attrs(g: &G, p: u32) -> (u32, u32) {
 pub fn inner(g: &G, p: u32) -> (u32, u32) {
     let r = attrs1(g, p, 2, 0);
     if r.1 & PROC != 0 {
-        unknown(g, p);
+        unknown(g, p, 0);
     }
     r
 }
@@ -567,15 +567,15 @@ pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
 fn misplaced(p: u32) -> ! {
     fail(p, "an inner attribute is not permitted in this context")
 }
-/// Fails at the one of the attributes at `p` that nobody knows, if there is one: a macro and a helper may have the same
-/// name, and no macro is called here.
+/// Fails at the one of the attributes at `p` that nobody knows, if there is one (`place`: `HELPER` before a variant): a
+/// macro and a helper may have the same name, and no macro is called here.
 #[cold]
-fn unknown(g: &G, mut p: u32) {
-    fn one(g: &G, a: u32, e: u32) {
+fn unknown(g: &G, mut p: u32, place: u32) {
+    fn one(g: &G, a: u32, e: u32, place: u32) {
         if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) {
-            return each_cfg_attr(g, a, |a, e| one(g, a, e));
+            return each_cfg_attr(g, a, |a, e| one(g, a, e, place));
         }
-        let mut r = 0;
+        let mut r = place;
         attr(g, a, e, &mut r);
         let n = g.name(g.tok(a) >> 6);
         if r & PROC != 0 && (g.tok(a + 1) == k::PATH || !g.mac.helpers.iter().any(|h| h == n)) {
@@ -585,9 +585,13 @@ fn unknown(g: &G, mut p: u32) {
     while g.tok(p) == k::HASH {
         let a = p + 1 + (g.tok(p + 1) == k::BANG) as u32;
         let e = a + (g.tok(a) >> 6);
-        one(g, a + 1, e);
+        one(g, a + 1, e, place);
         p = e + 1;
     }
+}
+/// Is the attribute in `a..e` a `derive(A!)`? That is no derive but an attribute macro with its name.
+fn no_plain_derive(g: &G, a: u32, e: u32) -> bool {
+    g.tok(a) == tok(k::IDENT, s::DERIVE) && (a + 2..e - 1).any(|q| g.tok(q) == k::BANG)
 }
 /// Is the attribute at `a` named like one of a crate of macros? `test` and `bench` are macros themselves, which others
 /// may hide.
@@ -782,6 +786,11 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
                 }
                 if g.tok(q) & 63 == k::IDENT && g.tok(q - 1) & 63 == k::IDENT {
                     fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q) >> 6)));
+                }
+                if *g.mac.procs && matches!(g.tok(q) & 63, k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG {
+                    *r |= PROC;
+                    q += 1;
+                    continue;
                 }
                 let mut lib = false;
                 if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
@@ -2717,6 +2726,10 @@ impl<'g> Collect<'g> {
             if matches!(t & 63, k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) {
                 return;
             }
+            if t & 63 == k::MACID {
+                q = past_call(self.g, q);
+                continue;
+            }
             if t == kw(s::IMPL) {
                 self.ret_type(q, id);
             }
@@ -2854,6 +2867,7 @@ impl<'g> Collect<'g> {
         let g = self.g;
         let (mut local, mut ahead, mut globs, mut libs) = (vec![], vec![], false, vec![]);
         let start = q;
+        let noted = self.x.as_ref().unwrap().uses.len();
         while q < end {
             if g.tok(q) == k::HASH {
                 if let Some(e) = cut_out(g, q, end) {
@@ -2871,7 +2885,10 @@ impl<'g> Collect<'g> {
                 let x = self.x.as_mut().unwrap();
                 let n = x.uses.len();
                 x.note_use(self.m, q + 1, 0);
-                let new = x.uses.split_off(n);
+                // The modules stay: paths of the next ones may begin with them.
+                let (mods, new): (Vec<_>, Vec<_>) =
+                    x.uses.split_off(n).into_iter().partition(|u| u.1 != NONE && u.1 & IS_MOD != 0);
+                x.uses.extend(mods);
                 // What is in modules of other crates is known.
                 libs.extend(
                     new.iter()
@@ -2899,6 +2916,7 @@ impl<'g> Collect<'g> {
             }
             q += 1;
         }
+        self.x.as_mut().unwrap().uses.truncate(noted);
         q = start;
         // What is in the arguments of a call may be cut out, by `cfg_select!` say, and what `in_bodies` only guesses to
         // come from a file may be defined by another macro of the body: in the end nothing waits for these.
@@ -2943,7 +2961,10 @@ impl<'g> Collect<'g> {
                         && !((globs || makes) && g.tok(q - 1) != k::PATH)
                         && !(g.mac.last.load(Relaxed) && (q < args || g.mac.guess.get(sym as usize) == Some(&true)))
                 {
-                    return true;
+                    if !m.0.is_null() || g.tok(q - 1) == k::PATH || !self.maker(start, q) {
+                        return true;
+                    }
+                    makes = true;
                 }
             }
             // It may define macros by the names that it is given.
@@ -3036,7 +3057,17 @@ impl<'g> Collect<'g> {
             self.unsure = true;
             return;
         }
+        let file = unsafe { &*f.0 }.native == Native::Include;
+        // Macros in the name of the file: those that are not known yet, by an import, are when the body is read, which
+        // takes an expression.
+        let own =
+            |q: u32| self.g.tok(q) & 63 == k::MACID && !(s::STRINGIFY..=s::OPTION_ENV).contains(&(self.g.tok(q) >> 6));
+        if file && (f.2..f.2 + (self.g.tok(f.2) >> 6)).any(|q| own(q) && x.find(q).0.is_null()) {
+            return;
+        }
+        x.expr = file;
         let (s, e, after) = x.call(p);
+        x.expr = false;
         x.depth += 1;
         let n = self.made.len();
         self.made.push((p, s, e));
@@ -3226,6 +3257,18 @@ impl<'g> Collect<'g> {
     }
     /// Macros that a `use` in the block at `b` names, or that are defined there, may make items there.
     fn note_uses(&mut self, b: u32, l: &[(u32, u32, u8)]) {
+        // A path may begin with what a `use` further down names.
+        let g = self.g;
+        let is_use = |x: &&(u32, u32, u8)| x.0 == b && x.2 == 0 && g.tok(x.1) == kw(s::USE);
+        if l.iter().filter(is_use).count() > 1 {
+            let (x, m) = (self.x.as_mut().unwrap(), self.m);
+            let n = x.uses.len();
+            for u in l.iter().filter(is_use) {
+                x.note_use(m, u.1 + 1, 0);
+            }
+            let mods: Vec<_> = x.uses.drain(n..).filter(|u| u.1 != NONE && u.1 & IS_MOD != 0).collect();
+            x.uses.extend(mods);
+        }
         for x in l.iter().filter(|x| x.0 == b && x.2 == 0) {
             let mut q = x.1;
             while self.g.tok(q) == k::HASH {
@@ -3579,7 +3622,7 @@ impl<'g> Collect<'g> {
         if !self.g.mac.last.load(Relaxed) {
             return self.unsure = true;
         }
-        unknown(self.g, self.p);
+        unknown(self.g, self.p, 0);
         fail(self.p, "expected item")
     }
     /// The item at `start` has foreign derives or attributes, from `first` on: calls the macros, up to the first
@@ -3592,10 +3635,16 @@ impl<'g> Collect<'g> {
         // The attributes that hold: from, to, and the `#` of what they are in.
         fn one(g: &G, a: u32, e: u32, h: u32, l: &mut Vec<(u32, u32, u32)>) {
             if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) {
-                each_cfg_attr(g, a, |a, e| one(g, a, e, h, l));
-            } else if g.tok(a) != tok(k::IDENT, s::CFG) {
-                l.push((a, e, h));
+                return each_cfg_attr(g, a, |a, e| one(g, a, e, h, l));
             }
+            if g.tok(a) == tok(k::IDENT, s::CFG) {
+                return;
+            }
+            // `::core::prelude::v1::derive` is the derive from its name on.
+            let q = attr::lib_path(g, a, e)
+                .filter(|x| g.tok(x.0) == tok(k::IDENT, s::DERIVE) && x.1.starts_with("prelude"))
+                .map_or(a, |x| x.0);
+            l.push((q, e, h));
         }
         let mut l = vec![];
         let mut p = first;
@@ -3628,11 +3677,11 @@ impl<'g> Collect<'g> {
         // Derives: number of the attribute, path and name, macro. `bits`: those of the library that others have the
         // name of.
         let (mut ds, mut bits, mut lost) = (vec![], 0, None);
-        for (i, &(a, e, _)) in l
-            .iter()
-            .enumerate()
-            .filter(|x| g.tok(x.1 .0) == tok(k::IDENT, s::DERIVE) && g.tok(x.1 .0 + 1) & 63 == k::LP)
-        {
+        for (i, &(a, e, _)) in l.iter().enumerate().filter(|x| {
+            g.tok(x.1 .0) == tok(k::IDENT, s::DERIVE)
+                && g.tok(x.1 .0 + 1) & 63 == k::LP
+                && !no_plain_derive(g, x.1 .0, x.1 .1)
+        }) {
             let mut q = a + 2;
             while q < e - 1 {
                 let mut n = q;
@@ -3665,6 +3714,22 @@ impl<'g> Collect<'g> {
         let mut am = None;
         for (i, &(a, e, _)) in l.iter().enumerate() {
             let mut r = 0;
+            if no_plain_derive(g, a, e) {
+                match x.named(a, a) {
+                    Some(m) if m.native == crate::mac::Native::Attribute => {
+                        am = Some((i, a, a, e, m));
+                        break;
+                    }
+                    _ if !last => {
+                        lost.get_or_insert((i, a, "attribute"));
+                        break;
+                    }
+                    _ => fail(
+                        (a..e).find(|q| g.tok(*q) == k::BANG).unwrap(),
+                        "expected one of `(`, `,`, `::`, or `=`, found `!`",
+                    ),
+                }
+            }
             if g.tok(a) & 63 == k::IDENT && matches!(g.tok(a) >> 6, s::DERIVE | s::DOC)
                 || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "link"
             {
@@ -3700,7 +3765,10 @@ impl<'g> Collect<'g> {
                 continue;
             }
             let q = name(a, e);
-            if q == a && ds.iter().any(|d| g.is_helper(d.2, g.name(g.tok(a) >> 6))) {
+            if q == a
+                && (ds.iter().any(|d| g.is_helper(d.2, g.name(g.tok(a) >> 6)))
+                    || g.mac.helped(a).iter().any(|m| g.is_helper(m, g.name(g.tok(a) >> 6))))
+            {
                 continue;
             }
             match x.named(a, q) {
@@ -3731,8 +3799,12 @@ impl<'g> Collect<'g> {
             fail(q, format!("cannot find {what} `{}` in this scope", g.name(g.tok(q) >> 6)));
         }
         let write = |o: &mut Vec<u32>, x: &(u32, u32, u32)| {
+            let mut a = x.0;
+            while g.tok(a - 1) == k::PATH {
+                a -= 1 + (g.tok(a - 2) & 63 == k::IDENT) as u32;
+            }
             o.extend([x.2, x.2 + 1]);
-            o.extend(x.0..x.1);
+            o.extend(a..x.1);
             o.push(x.2 + 1 + (g.tok(x.2 + 1) >> 6));
         };
         if !last
@@ -3814,6 +3886,12 @@ impl<'g> Collect<'g> {
             item.push(q);
         }
         let r = self.x.as_mut().unwrap().foreign(m, q, &args, &item, Some((start, &front)));
+        // The derives that have run left the attributes that are theirs: `derive_where` has one macro of its name, too.
+        let mut before = g.mac.helped(start);
+        before.extend(ds.iter().map(|d| d.2));
+        if !before.is_empty() {
+            g.mac.helped.lock().unwrap().push((r.0, r.1, before));
+        }
         self.read(r, end, f);
         self.p = end;
         Foreign::Done
@@ -5001,6 +5079,16 @@ fn named(g: &G, q: u32) -> bool {
 pub fn call_group(g: &G, q: u32) -> u32 {
     q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32
 }
+/// Where the call `m!(..)` of a macro at `q` ends.
+pub fn past_call(g: &G, q: u32) -> u32 {
+    let o = call_group(g, q);
+    o + 1
+        + if matches!(g.tok(o) & 63, k::LP | k::LB | k::LC) {
+            g.tok(o) >> 6
+        } else {
+            0
+        }
+}
 /// Is `unsafe extern "C" fn(..)` at `q`, a type?
 fn fn_type(g: &G, mut q: u32) -> bool {
     while matches!(g.tok(q), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN) || x & 63 == k::STR) {
@@ -5106,6 +5194,11 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     }
     for x in g.mac.renamed.iter() {
         names[x.0 as usize] = true;
+        any = true;
+    }
+    // The expression in such a file may be a block with items.
+    if g.syms.includes.load(Relaxed) {
+        names[s::INCLUDE as usize] = true;
         any = true;
     }
     // Those in bodies are not known by more than their tokens.

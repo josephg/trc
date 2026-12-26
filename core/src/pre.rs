@@ -529,7 +529,7 @@ impl G {
         for i in from..n {
             if on(i) {
                 let b = &self.pbatch[i];
-                for r in &relocs[b.r0 as usize..b.r1 as usize] {
+                for r in &relocs[b.first_reloc as usize..b.end_reloc as usize] {
                     if r.target >> 30 == 0 && r.target & RINST != 0 {
                         let t = r.target & (RINST - 1);
                         if (t as usize) < from {
@@ -551,7 +551,7 @@ impl G {
             }
         }
         for i in from..n {
-            if asks[i] && !have.contains(&i) && self.pbatch[i].f1 == 0 {
+            if asks[i] && !have.contains(&i) && self.pbatch[i].end_fn == 0 {
                 self.other_of(i, TWIN);
             }
         }
@@ -898,16 +898,15 @@ pub fn make<C: crate::cg::Gen + 'static>(
             x.body != 0 && (x.np != 0 || x.opaques != 0)
         })
         .collect();
-    // `fx` is there again after an error.
     let each = |l: &[u32], f: &(dyn Fn(u32, &mut crate::fx::Fx<'static>) + Sync)| {
         crate::par::map(
             threads,
             l.len(),
-            |_| Some(crate::fx::Fx::new(g)),
+            |_| crate::fx::Fx::new(g),
             |fx, i| {
-                let r = guard(|| f(l[i], fx.as_mut().unwrap()));
+                let r = guard(|| f(l[i], fx));
                 if r.is_err() {
-                    *fx = Some(fx.take().unwrap().anew());
+                    fx.anew();
                 }
                 r.err().map(|mut e| {
                     if e.tok == 0 {
@@ -921,7 +920,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
     };
     errs.extend(
         each(&l, &|f, fx| {
-            crate::dep_body(g, f, fx);
+            crate::instances::dep_body(g, f, fx);
         })
         .into_iter()
         .flatten(),
@@ -929,7 +928,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
     // And for arguments without a size. What cannot be made is left to the program, if it asks.
     each(&l, &|f, fx| {
         if g.fns[f as usize].np != 0 && fx.relaxed_of(f as usize) != 0 {
-            crate::wide_ir(g, f, false, fx);
+            crate::instances::wide_ir(g, f, false, fx);
         }
     });
     crate::subt("generic bodies");
@@ -1095,9 +1094,9 @@ pub fn make<C: crate::cg::Gen + 'static>(
     };
     for i in i0..n {
         let x = g.insts.at(i);
-        x.depth = ALL | (g.pbatch[i].f1 != 0) as u32 * FAILED | galloc(x.f) as u32 * GALLOC;
+        x.depth = ALL | (g.pbatch[i].end_fn != 0) as u32 * FAILED | galloc(x.f) as u32 * GALLOC;
         let b = g.pbatch.at(i);
-        (b.f0, b.f1) = (0, 0);
+        (b.first_fn, b.end_fn) = (0, 0);
     }
     for (i, f) in g.old.notes.lock().unwrap().iter() {
         g.insts.at(*i as usize).depth |= f;
