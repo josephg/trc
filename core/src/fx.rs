@@ -380,6 +380,8 @@ struct Coro {
     kind: u8,
     yt: Ty,
     rt: Ty,
+    /// Where the body makes what a call returns. It has no place in the frame: nothing in it outlives an `.await`.
+    room: Dst,
     /// What it was given when it went on.
     arg: Option<V>,
     /// Where it goes when it is asked again after the end.
@@ -410,6 +412,7 @@ const NO_CORO: Coro = Coro {
     kind: CORO,
     yt: NONE,
     rt: NONE,
+    room: ND,
     arg: None,
     none: 0,
     wide: false,
@@ -16586,10 +16589,11 @@ impl<'g> Fx<'g> {
                     }
                     self.p += 1;
                     let (rt, was) = (self.ret, self.div);
-                    let mut d = self.rdst;
-                    if self.dr && self.clash(d, 0) {
-                        d = ND;
-                    }
+                    let d = if self.coro.out == NONE || !self.may_wait(self.p) {
+                        self.return_dst()
+                    } else {
+                        ND
+                    };
                     let ns = std::mem::replace(&mut self.nostruct, false);
                     let e = if self.at_end() || self.t() == k::DOT {
                         Self::unit()
