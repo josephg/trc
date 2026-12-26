@@ -322,6 +322,16 @@ impl G {
             }
         }
     }
+    /// Is `sup` a supertrait of `tr`, or one of a supertrait?
+    pub fn has_super(&self, tr: u32, sup: u32, depth: u32) -> bool {
+        let t = &self.traits[tr as usize];
+        depth < 16
+            && self
+                .bounds
+                .slice(t.b0 as usize, t.ns as usize)
+                .iter()
+                .any(|b| b.tr & BIND == 0 && (b.tr == sup || self.has_super(b.tr, sup, depth + 1)))
+    }
     /// Do the supertraits of `tr`, or theirs, name associated types?
     pub fn supers_name(&self, tr: u32, depth: u32) -> bool {
         if depth > 8 || tr & BIND != 0 {

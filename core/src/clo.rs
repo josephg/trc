@@ -180,7 +180,7 @@ impl Fx<'_> {
             match self.lk(t) {
                 Lt::Opq(..) => self.know(t),
                 Lt::Dyn(..) => self.know_dyn(t),
-                _ => {}
+                _ => self.ask_about(t),
             }
             for tr in [FN, FNMUT, FNONCE] {
                 let Some(i) = self.env.iter().position(|b| {
