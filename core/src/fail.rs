@@ -38,6 +38,16 @@ pub struct More {
     /// Errors that are told behind it.
     pub next: Vec<CompileError>,
 }
+impl CompileError {
+    /// All that it says, in the order of the output.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let more = self.more.iter().flat_map(|more| {
+            let of_type = std::iter::once(&more.label).chain(&more.wanted);
+            of_type.chain(more.remarks.iter().map(|remark| &remark.text))
+        });
+        std::iter::once(&self.msg).chain(more).map(|text| &text[..])
+    }
+}
 /// A stretch of the text of the file that the error is in.
 #[derive(Clone)]
 pub struct InText {

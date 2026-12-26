@@ -85,11 +85,15 @@ fn leave_out_doubted(g: &G, errs: &mut Vec<CompileError>, declared: &[CompileErr
     let of_types = declared.iter().filter(|e| !e.has_code("E0277"));
     let doubtful: Vec<u32> = of_types.flat_map(|e| g.heads_of(e.tok)).collect();
     // A trait that there can be no `dyn` of is so wherever it is named.
-    let no_dyn: Vec<String> = declared.iter().filter(|e| e.has_code("E0038")).map(|e| e.msg.clone()).collect();
+    let no_dyn: Vec<String> = declared
+        .iter()
+        .chain(errs.iter())
+        .filter(|e| e.has_code("E0038"))
+        .map(|e| e.msg.clone())
+        .collect();
     let no_dyn: Vec<&str> = no_dyn.iter().flat_map(|msg| crate::recover::words(msg)).collect();
     errs.retain(|e| {
-        let label = e.more.as_ref().map_or("", |more| &more.label);
-        let mut names = crate::recover::words(&e.msg).into_iter().chain(crate::recover::words(label));
+        let mut names = e.texts().flat_map(crate::recover::words);
         let mut doubted =
             || names.any(|name| no_dyn.contains(&name) || doubtful.iter().any(|sym| g.name(*sym) == name));
         !(about_types.iter().any(|code| e.has_code(code)) && doubted())
@@ -226,10 +230,6 @@ const FOLLOWS_OTHERS: [&str; 15] = [
     "E0015", "E0038", "E0050", "E0076", "E0080", "E0119", "E0199", "E0206", "E0282", "E0283", "E0382", "E0506",
     "E0583", "E0658", "E0700",
 ];
-/// What is said of the types of values, unless the first error is one of names. This is a debt: rustc tells these
-/// beside wrong declarations as well. Quiet should be only what depends on the wrong declaration, which is not known
-/// yet.
-const OF_VALUES: [&str; 6] = ["E0057", "E0061", "E0308", "E0368", "E0369", "E0600"];
 /// And these, without a code or with one that says more.
 const FOLLOWING: [&str; 13] = [
     "`#[link_ordinal]` is only supported",
@@ -295,7 +295,6 @@ fn follows(e: &Told, first: &Told) -> bool {
     nameless
         || is(&FOLLOWS)
         || is(&FOLLOWS_OTHERS) && e.code != first.code
-        || is(&OF_VALUES) && e.code != first.code && !NAMES.iter().any(|code| first.has(code))
         || FOLLOWING.iter().any(|begins| e.msg.starts_with(begins))
         || signature
 }

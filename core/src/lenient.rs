@@ -10,6 +10,7 @@
 //! that is found only when the others are mended.
 //!
 //! This go never writes anything. If it does not find the error of the first go, that is told all the same.
+use crate::around::opener;
 use crate::fx::Fx;
 use crate::glob::*;
 use crate::lex::{k, kw, odd, s, tok};
@@ -270,7 +271,8 @@ impl G {
             "E0747", "E0782",
         ];
         let at = e.tok;
-        let new = !self.lenient.places.lock().unwrap().contains(&at);
+        // Another macro may have had its tokens at the same place before.
+        let new = at >= crate::X0 || !self.lenient.places.lock().unwrap().contains(&at);
         let replace = replace && new && OF_TYPES.iter().any(|code| e.has_code(code));
         self.keep(e);
         self.unfinished();
@@ -374,6 +376,11 @@ impl G {
         if e.has_code("E0567") || e.has_code("E0568") {
             let name = (1..e.tok).rev().find(|q| self.tok(*q) == kw(s::TRAIT)).map_or(0, |q| q + 1);
             self.lose(self.tok(name) >> 6);
+        }
+        // Which one of two with the same name is meant is not known.
+        if e.has_code("E0201") {
+            let name = words(&e.msg).first().and_then(|name| self.syms.find(name));
+            name.into_iter().for_each(|name| self.lose(name));
         }
         if e.code().is_some() {
             return;
@@ -634,7 +641,12 @@ impl G {
 
     /// Puts the type or bound around token `at`, which is wrong, out of the way. False if that is none, or it is done.
     fn replace(&self, at: u32) -> bool {
-        let Some((from, to)) = self.type_around(at) else {
+        let place = if at < crate::X0 {
+            self.type_around(at)
+        } else {
+            self.call_as_type(at)
+        };
+        let Some((from, to)) = place else {
             return false;
         };
         self.put_away(from, to);
@@ -731,6 +743,33 @@ impl G {
             q += 1;
         }
         self.lose_names();
+    }
+    /// From where to where the call `name!(..)` reaches that stands for a type and has made the token `at`. That may be
+    /// one of its arguments. Of calls in calls the outermost one.
+    fn call_as_type(&self, at: u32) -> Option<(u32, u32)> {
+        let written = if at == NONE { return None } else { self.srcpos(at) };
+        if written == 0 || written >= crate::X0 {
+            return None;
+        }
+        let mut found = None;
+        // At the name of the macro, or within its brackets.
+        let mut open = if self.tok(written) & 63 == k::MACID {
+            written + 2
+        } else {
+            opener(self, written)
+        };
+        while matches!(self.tok(open) & 63, k::LP | k::LB | k::LC) {
+            if self.tok(open - 1) == k::BANG && self.tok(open - 2) & 63 == k::MACID {
+                let from = path_start(self, open - 2);
+                // One behind these is an item.
+                if matches!(self.tok(from - 1) & 63, k::SEMI | k::LC | k::RC | k::RB | k::EOF | k::GAP) {
+                    break;
+                }
+                found = Some((from, open + (self.tok(open) >> 6) + 1));
+            }
+            open = opener(self, open);
+        }
+        found
     }
     /// From where to where the type or bound reaches in which `at` is.
     fn type_around(&self, at: u32) -> Option<(u32, u32)> {
@@ -847,7 +886,7 @@ impl G {
     #[cold]
     fn may_follow(&self, e: &CompileError) -> bool {
         let label = e.more.as_ref().map_or("", |more| &more.label);
-        if e.msg.contains(WRONG) || label.contains(WRONG) || e.tok != 0 && odd::wrongs(self.tok(e.tok)) != 0 {
+        if e.texts().any(|text| text.contains(WRONG)) || e.tok != 0 && odd::wrongs(self.tok(e.tok)) != 0 {
             return true;
         }
         if e.msg.starts_with("cannot find attribute") && self.lenient.derives.load(Relaxed) {
@@ -875,7 +914,7 @@ impl G {
             return true;
         }
         // What names something lost is told only if that is a wrong name, too.
-        if e.tok != 0 && !is_of_name(e) && self.names_lost(e.tok, e.tok + 1) {
+        if e.tok != 0 && !is_of_name(e) && self.names_lost(e.tok, self.path_end(e.tok)) {
             return true;
         }
         if e.msg.starts_with("at least one trait must be") {
@@ -887,6 +926,13 @@ impl G {
         ];
         let vague = self.lenient.vague.lock().unwrap();
         vague.iter().any(|x| (x.0..x.1).contains(&e.tok)) && of_traits.iter().any(|code| e.has_code(code))
+    }
+    /// Behind the path at `q`, or `q + 1`.
+    fn path_end(&self, mut q: u32) -> u32 {
+        while self.tok(q + 1) == k::PATH && matches!(self.tok(q + 2) & 63, k::IDENT | k::KW) {
+            q += 2;
+        }
+        q + 1
     }
     /// Is something lost that is named in `from..to`, or before that in the same statement?
     #[cold]

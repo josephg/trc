@@ -438,6 +438,10 @@ pub fn visible_path(g: &G, def: Def, name: u32) -> Option<String> {
 fn shortest_path(g: &G, name: u32, ns: usize, is_it: impl Fn(Def) -> bool) -> Option<String> {
     let mut paths: Vec<String> = vec![];
     for place in all_places(g).iter().flatten().filter(|place| dk(place.def) == d::MOD) {
+        // What this crate imports is no other name for it.
+        if di(place.def) as u32 >= *g.root {
+            continue;
+        }
         let (found, seen_in) = g.lookup_vis(di(place.def) as u32, name, ns, *g.root);
         if is_it(found) && g.is_visible(seen_in, *g.root) {
             paths.push(joined(&place.path, g.name(name)));

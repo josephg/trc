@@ -22791,7 +22791,7 @@ impl<'g> Fx<'g> {
             let (a, b) = self.generics(fun.igt, fun.gt, tr);
             (fun.nig, fun.np) = (a as u16, b as u16);
         }
-        if fun.igt | fun.gt | fun.tr != 0 {
+        if fun.igt | fun.gt | fun.tr != 0 || fun.nb != 0 {
             self.scope_item(fun.tr);
             (self.kb, self.pl, self.wh) = ((fun.b0, fun.nb as u32), fun.gt, fun.sig);
         } else {

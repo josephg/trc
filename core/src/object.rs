@@ -1359,10 +1359,18 @@ impl Fx<'_> {
             return Some(E::new(w, F(p, mk(LOC, r))));
         }
         if self.unsized_(f) {
+            // Nothing else can be made of a `str` or a slice.
+            if mods(f) == 0 && (f == t::STR || matches!(self.lk(f), Lt::Slice(_))) {
+                let at = crate::attr::start_of(g, self.p);
+                for b in self.dyn_parts(o, f) {
+                    self.oblige(b.tr, b.args, at);
+                }
+                self.no_size(f, at);
+            }
             return None;
         }
         if self.may_open(f) && !self.env_asks_size(f) || !self.opaque_sized(f) {
-            self.no_size(f, tk);
+            self.no_size(f, crate::attr::start_of(g, self.p));
         }
         for b in self.dyn_parts(o, f) {
             self.oblige(b.tr, b.args, tk);
