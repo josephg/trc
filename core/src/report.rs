@@ -318,6 +318,11 @@ fn leave_out_doubtful(all: &mut Vec<Told>) {
     if all.iter().any(|e| e.has("E0432")) {
         leave_out(all, |e| e.code.is_none() && e.msg.starts_with("cannot find "));
     }
+    // An attribute that stands for a macro ends it as well.
+    let of_crate = |e: &Told| e.code.is_none() && e.msg.ends_with(" attribute cannot be used at crate level");
+    if all.iter().any(of_crate) {
+        all.retain(|e| of_crate(e) || e.code.is_none() && e.msg.starts_with("cannot find "));
+    }
     // Without a crate that it needs rustc ends after the macros.
     if all.iter().any(|e| e.has("E0463")) {
         all.retain(|e| e.has("E0463") || e.code.is_none() && e.msg.starts_with("cannot find"));
@@ -679,7 +684,9 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         let reasons = crate::around::reasons(g, start, wanted, &label);
         // `$a: T` of a macro is no place: rustc shows what was given for it.
         let is_parameter = |x: &Labelled| x.tok < crate::X0 && g.src[g.offset(x.tok)] == b'$';
-        beside.extend(reasons.beside.into_iter().filter(|x| !is_parameter(x)));
+        let known: Vec<u32> = beside.iter().map(|x| x.tok).collect();
+        let is_new = |x: &Labelled| !is_parameter(x) && !known.contains(&x.tok);
+        beside.extend(reasons.beside.into_iter().filter(is_new));
         remarks.extend(reasons.remarks);
         extent = reasons.extent.unwrap_or(extent);
     }

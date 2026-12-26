@@ -564,6 +564,24 @@ impl Fx<'_> {
         self.unify(ty, r);
         r
     }
+    /// Fails, as what is of type `want` is no tuple with as many elements as the pattern `open..=end`. `wanted`: how
+    /// many it has, if it is one.
+    #[cold]
+    fn no_tuple(&self, open: u32, end: u32, want: Ty, wanted: Option<u32>) -> ! {
+        let parts = crate::spans::list(self.g, open + 1, end);
+        let count = parts.iter().filter(|part| self.g.tok(**part) != k::DOT2).count();
+        let name = match count {
+            1 => "(_,)".into(),
+            _ => format!("({})", vec!["_"; count].join(", ")),
+        };
+        let error = self.unlike_pattern(open, want, "tuple", &name);
+        let Some(wanted) = wanted else { error.raise() };
+        let elements = |count: usize| format!("{count} element{}", if count == 1 { "" } else { "s" });
+        let (wanted, count) = (elements(wanted as usize), elements(count));
+        error
+            .label(format!("expected a tuple with {wanted}, found one with {count}"))
+            .raise()
+    }
     pub(super) fn pat1(&mut self, e: E, mode: u32, fl: u32) {
         if !self.tl_on {
             return self.pat1_(e, mode, fl);
@@ -664,6 +682,8 @@ impl Fx<'_> {
                 }
             }
             k::LB => self.slice_pat(e, mode, fl),
+            // What recover.rs puts in the place of a wrong one.
+            k::LC if self.telling => self.p += (t >> 6) + 1,
             k::LP => {
                 let end = self.p + (t >> 6);
                 let q = self.p + 1;
@@ -688,13 +708,7 @@ impl Fx<'_> {
                     };
                     let Lt::Tuple(s0, n) = self.lk(e.ty()) else {
                         self.uncover_for(e.ty(), e.ty());
-                        let parts = crate::spans::list(self.g, q, end);
-                        let count = parts.iter().filter(|part| self.g.tok(**part) != k::DOT2).count();
-                        let name = match count {
-                            1 => "(_,)".into(),
-                            _ => format!("({})", vec!["_"; count].join(", ")),
-                        };
-                        self.unlike_pattern(q - 1, e.ty(), "tuple", &name).raise()
+                        self.no_tuple(q - 1, end, e.ty(), None)
                     };
                     let (p, o) = self.place(e);
                     let (mut i, mut rest) = (0, false);
@@ -703,10 +717,13 @@ impl Fx<'_> {
                         let r = self.rest_at(self.p, false);
                         if r != 0 {
                             i = self.skip_rest(r, i, n, end, &mut rest);
+                            if i == NONE {
+                                self.no_tuple(q - 1, end, e.ty(), Some(n));
+                            }
                             continue;
                         }
                         if i >= n {
-                            self.err("too many elements in tuple pattern");
+                            self.no_tuple(q - 1, end, e.ty(), Some(n));
                         }
                         let et = self.telem(e.ty(), s0, i);
                         if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR {
@@ -728,13 +745,7 @@ impl Fx<'_> {
                     }
                     self.noted(nd);
                     if i != n {
-                        let start = self.p
-                            - (self.g.tok(
-                                end - (0..end)
-                                    .find(|n| self.g.tok(end - n) & 63 == k::LP && self.g.tok(end - n) >> 6 == *n)
-                                    .unwrap(),
-                            ) >> 6);
-                        mismatched(start, "expected a tuple with another number of elements");
+                        self.no_tuple(q - 1, end, e.ty(), Some(n));
                     }
                 }
                 if self.p != end {
@@ -874,6 +885,9 @@ impl Fx<'_> {
                     if r != 0 {
                         if nx == k::LP {
                             cnt = self.skip_rest(r, cnt, n, end, &mut rest);
+                            if cnt == NONE {
+                                self.miscounted_pattern(n, end);
+                            }
                             continue;
                         }
                         if uni {
@@ -885,7 +899,7 @@ impl Fx<'_> {
                     }
                     if nx == k::LP {
                         if cnt >= n {
-                            self.err("too many fields in pattern");
+                            self.miscounted_pattern(n, end);
                         }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
                         if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR {
@@ -1271,7 +1285,8 @@ impl Fx<'_> {
             _ => 0,
         }
     }
-    /// Behind a `..` of `r` tokens: how many of the `n` parts are before the next one that is written.
+    /// Behind a `..` of `r` tokens: how many of the `n` parts are before the next one that is written. `NONE`
+    /// if there are more than `n`.
     #[inline(never)]
     fn skip_rest(&mut self, r: u32, i: u32, n: u32, end: u32, rest: &mut bool) -> u32 {
         if std::mem::replace(rest, true) {
@@ -1283,7 +1298,7 @@ impl Fx<'_> {
         }
         let l = self.parts(end).into_iter().filter(|x| !(self.g.tok(x.0) == k::HASH)).count() as u32;
         if i + l > n {
-            self.err("too many elements in the pattern");
+            return NONE;
         }
         n - l
     }
