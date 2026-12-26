@@ -332,10 +332,11 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
     const MACROS: u8 = 1;
     const NAMES_AT_ONCE: u8 = 2;
     const NAMES_WITH_HELP: u8 = 3;
-    const TYPES: u8 = 4;
+    const MAIN: u8 = 4;
+    const TYPES: u8 = 5;
     // What a later pass may know better waits for it.
-    const FIRST_OF_PATH: u8 = 5;
-    const CALLED: u8 = 6;
+    const FIRST_OF_PATH: u8 = 6;
+    const CALLED: u8 = 7;
     let Some(code) = e.code.as_deref() else {
         let of_macro = ["cannot find macro `", "cannot find derive macro `", "cannot find attribute `"];
         return if of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
@@ -351,6 +352,7 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
         "E0364" | "E0365" | "E0429" | "E0430" | "E0431" | "E0432" | "E0463" => IMPORTS,
         "E0128" | "E0261" | "E0262" | "E0263" | "E0401" | "E0403" | "E0407" | "E0408" | "E0415" | "E0416" | "E0426"
         | "E0434" | "E0435" | "E0437" | "E0438" => NAMES_AT_ONCE,
+        "E0601" => MAIN,
         "E0433" if has_import => NAMES_WITH_HELP,
         "E0433" if e.named == Named::Owner => later(FIRST_OF_PATH),
         "E0433" => NAMES_AT_ONCE,
@@ -387,13 +389,27 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     }
     if all.iter().any(|e| ENDS_TYPES.iter().any(|code| e.has(code))) {
         let bounds: Vec<Told> = declared.iter().filter(|e| e.has_code("E0277")).map(|e| told_as(g, e)).collect();
-        all.retain(|e| e.code.is_none() || NAMES.iter().chain(&ENDS_TYPES).chain(&DECLARED).any(|code| e.has(code)));
+        all.retain(|e| {
+            e.code.is_none() || {
+                NAMES
+                    .iter()
+                    .chain(&ENDS_TYPES)
+                    .chain(&DECLARED)
+                    .chain(&["E0601"])
+                    .any(|code| e.has(code))
+            }
+        });
         all.extend(bounds);
     }
     let codeless = |e: &Told| e.code.is_none() && !e.msg.starts_with("`Self` is not valid in the self type");
     let of_names = |e: &Told| codeless(e) || NAMES.iter().chain(&ENDS_ALL).any(|code| e.has(code));
     if all.iter().any(|e| ENDS_ALL.iter().any(|code| e.has(code))) {
         all.retain(of_names);
+    }
+    // Behind these it does not look for `main`.
+    let ends_early = |e: &Told| e.has("E0658") || codeless(e) && !e.msg.starts_with("cannot find ");
+    if all.iter().any(ends_early) {
+        all.retain(|e| !e.has("E0601"));
     }
     let no_bodies = all.iter().any(|e| ENDS_TYPES.iter().chain(&ENDS_ALL).any(|code| e.has(code)));
     all.sort_by(|a, b| {
@@ -454,20 +470,71 @@ pub fn foreign_main(g: &G) {
     }
 }
 
-/// `e` is told at the last token of the first file, or its last character if it has none.
-#[cold]
-pub fn at_end_of_root(g: &G, e: &mut CompileError) {
-    let Some(first) = g.cut(g.crates.last().map_or(0, |c| c.tok)) else {
-        return;
-    };
-    let last = end_of_root(g);
-    if last > first.base && g.tok(last) & 63 != lex::k::EOF {
-        return;
-    }
+/// The place behind all that the root file consists of; None if it is empty.
+fn behind_root(g: &G) -> Option<crate::fail::FilePlace> {
+    let first = g.cut(g.crates.last()?.tok)?;
     let file = first.file;
-    if let Some(i) = g.src[file.s..file.e].iter().rposition(|c| !c.is_ascii_whitespace()) {
-        (e.tok, e.at) = (0, Some((file, file.s + i)));
+    let last = last_of_root(g).filter(|last| g.tok(*last) & 63 != lex::k::EOF);
+    // There may be a comment and nothing else.
+    let of_text = || g.src[file.s..file.e].iter().rposition(|c| *c != b'\n');
+    let end = match last {
+        Some(last) => marks::stretch(g, last, Extent::Behind, "").1,
+        None => file.s + of_text()? + 1,
+    };
+    Some((file, end))
+}
+
+/// The error for a crate without `main`: that others have that name, or something else has, may be the reason.
+#[cold]
+pub fn without_main(g: &G) -> CompileError {
+    let (name, file) = g.crates.last().map_or(("", &g.path[..]), |of| {
+        let file = g.cut(of.tok).map_or(&g.path[..], |cut| cut.file.path);
+        (&of.name[..], file)
+    });
+    let msg = format!("`main` function not found in crate `{name}`");
+    let place = behind_root(g);
+    let mut error = CompileError::new(0, msg).with_code(601);
+    error.at = place;
+    let mut elsewhere: Vec<u32> = (g.base.fns as usize..g.fns.len())
+        .map(|f| &g.fns[f])
+        .filter(|f| f.name == lex::s::MAIN && f.tr == 0 && f.self_ty == NONE && f.sig < crate::X0 && g.own(f.sig))
+        .map(|f| attr::head_of(g, f.sig - 1))
+        .collect();
+    elsewhere.sort_unstable();
+    let label = if elsewhere.is_empty() {
+        format!("consider adding a `main` function to `{file}`")
+    } else {
+        format!("the main function must be defined at the crate level (in `{file}`)")
+    };
+    error = if place.is_some() {
+        error.label(label)
+    } else {
+        error.note(label)
+    };
+    let imported = (0..g.imports.len())
+        .map(|i| &g.imports[i])
+        .find(|import| import.module == *g.root && import.name == lex::s::MAIN);
+    if let Some(import) = imported {
+        let mut start = import.tok;
+        while g.tok(start - 1) == lex::k::PATH && g.tok(start - 2) & 63 != lex::k::GT {
+            start -= 2;
+        }
+        error = error.beside(start, marks::Extent::Import, "non-function item at `crate::main` is found");
     }
+    for tok in &elsewhere {
+        error = error.remark(Remark {
+            level: "note",
+            text: "here is a function named `main`".into(),
+            places: vec![Labelled { tok: *tok, extent: marks::Extent::Head, label: String::new() }],
+            ..Remark::default()
+        });
+    }
+    if elsewhere.is_empty() {
+        return error;
+    }
+    error
+        .note("you have one or more functions named `main` not defined at the crate level")
+        .help("consider moving the `main` function definitions")
 }
 
 /// What is imported as `main`, else the last token of the root file.
@@ -479,16 +546,15 @@ pub fn end_of_root(g: &G) -> u32 {
     if let Some(i) = named {
         return i.tok;
     }
-    let Some(first) = g.cut(g.crates.last().map_or(0, |c| c.tok)) else {
-        return 0;
-    };
-    let last = g
-        .files
-        .cuts
-        .iter()
-        .filter(|c| c.n != 0 && std::ptr::eq(c.file, first.file))
-        .last();
-    last.map_or(0, |c| c.base + c.n - 1)
+    last_of_root(g).unwrap_or(0)
+}
+
+/// The last token of the root file, which may be its end.
+fn last_of_root(g: &G) -> Option<u32> {
+    let first = g.cut(g.crates.last()?.tok)?;
+    let cuts = g.files.cuts.iter();
+    let last = cuts.filter(|c| c.n != 0 && std::ptr::eq(c.file, first.file)).last()?;
+    Some(last.base + last.n - 1)
 }
 
 pub fn report(g: &G, e: &CompileError) {
@@ -634,7 +700,10 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks));
     }
     let place = match e.at {
-        Some((file, start)) if e.spot == 0 => Stretch { file, start, end: start + 1 },
+        Some((file, start)) if e.spot == 0 => {
+            let is_end = start >= file.e || g.src[start] == b'\n';
+            Stretch { file, start, end: start + usize::from(!is_end) }
+        }
         _ => match Stretch::of(g, start, extent, msg) {
             Some(place) => place,
             None => return vec![],
