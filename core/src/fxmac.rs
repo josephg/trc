@@ -7,6 +7,8 @@ impl<'g> Fx<'g> {
     pub fn anew(&mut self) {
         let mut x = Fx::new(self.g);
         std::mem::swap(&mut x.x, &mut self.x);
+        std::mem::swap(&mut x.readers, &mut self.readers);
+        x.readers.iter_mut().for_each(|r| r.anew());
         *self = x;
     }
     // ------------------------------------------------------------ hygiene A variable bound by a token of a macro's

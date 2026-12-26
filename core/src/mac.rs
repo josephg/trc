@@ -3055,7 +3055,15 @@ impl<'g> X<'g> {
     /// where they were.
     #[inline]
     pub fn again(&mut self) {
-        self.pos = self.base;
+        self.go_back();
+    }
+    /// What comes next is written over the expansions since `base`.
+    #[inline]
+    fn go_back(&mut self) {
+        if self.pos != self.base {
+            crate::pm::forget_editions(self.base, self.pos);
+            self.pos = self.base;
+        }
     }
     /// Forgets all expansions.
     #[inline]
@@ -3063,7 +3071,7 @@ impl<'g> X<'g> {
         if self.g.lint.keeps() && self.pos != self.base {
             self.keep();
         }
-        self.pos = self.base;
+        self.go_back();
         self.unfit.0 = 0;
         self.depth = 0;
         self.home.set((NONE, false));
