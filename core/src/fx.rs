@@ -10901,7 +10901,7 @@ impl<'g> Fx<'g> {
                     if !self.castv.is_empty() {
                         self.told_op(at | RIGHT, r.ty());
                     }
-                    let late = r.ty() & LOCAL != 0 && self.compares_late(l.ty(), r.ty());
+                    let late = r.ty() & LOCAL != 0 && self.compares_late((t - k::EQEQ) as u8 + op::EQ, l.ty(), r.ty());
                     if self.lnt.is_some() {
                         self.limits(t, st, at, l.ty());
                     }

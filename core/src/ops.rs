@@ -530,7 +530,7 @@ impl<'g> Fx<'g> {
             if !self.castv.is_empty() {
                 self.told_op(self.binat | RIGHT, r.ty());
             }
-            if self.compares_late(l.ty(), r.ty()) {
+            if self.compares_late(o, l.ty(), r.ty()) {
                 let (l, r) = (self.rv(l), self.rv(r));
                 return self.open_op(o, l, r);
             }

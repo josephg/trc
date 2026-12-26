@@ -56,6 +56,20 @@ impl<'g> Fx<'g> {
         }
         false
     }
+    /// Does the crate of this body see one of these impls?
+    #[cold]
+    pub(super) fn sees_any(&self, impls: &[TImpl]) -> bool {
+        let g = self.g;
+        let root = g.crate_of(self.module);
+        if root == *g.root {
+            return true;
+        }
+        let seen = g.crates_seen_by(root);
+        impls.iter().any(|im| {
+            let of = g.crate_at(im.tok).root;
+            g.in_lib(of) || seen.contains(&of)
+        })
+    }
 }
 impl G {
     /// The roots of the crate with this one and of all that it uses, also through others. The library is left out.
