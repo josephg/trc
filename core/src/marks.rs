@@ -1,6 +1,5 @@
 //! How far the mark below a line goes, and what stands beside it. rustc mostly says the same beside errors of the same
 //! text, and marks the same: a name, an expression, the head of an item. So the text decides, as with the codes.
-use crate::excerpt::Mark;
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use crate::spans;

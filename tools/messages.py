@@ -17,6 +17,7 @@ import collections
 import json
 import os
 import re
+import warnings
 
 STAGES = ("number", "places", "lines", "codes")
 HEADS = "heads"  # all of them
@@ -71,7 +72,9 @@ def normal(test, text):
             continue
         put = parts[2].replace("$$", "$")
         try:
-            text = re.sub(parts[1], lambda _, put=put: put, text)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # `[[` is no set in Python yet
+                text = re.sub(parts[1], lambda _, put=put: put, text)
         except re.error:
             pass  # what only Rust's regular expressions have
     return text

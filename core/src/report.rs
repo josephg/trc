@@ -554,7 +554,10 @@ fn section(g: &G, marked: Vec<Marked>) -> Section {
     let start = marked.iter().map(|x| x.place.start).min().unwrap().clamp(file.s, file.e);
     let end = marked.iter().map(|x| x.place.end).max().unwrap().clamp(start, file.e);
     let is_newline = |c: &u8| *c == b'\n';
-    let from = text[file.s..start]
+    // The end of the file belongs to its last line, also if that ends with a newline.
+    let is_behind_all = start == file.e && text[file.s..].ends_with(b"\n");
+    let within = start - is_behind_all as usize;
+    let from = text[file.s..within]
         .iter()
         .rposition(is_newline)
         .map_or(file.s, |at| file.s + at + 1);
@@ -567,7 +570,7 @@ fn section(g: &G, marked: Vec<Marked>) -> Section {
     };
     Section {
         path: file.path.into(),
-        line: g.line(file, start).0,
+        line: g.line(file, within).0,
         text: String::from_utf8_lossy(&text[from..to]).into(),
         marks: marked.into_iter().map(mark).collect(),
     }
