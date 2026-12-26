@@ -635,13 +635,15 @@ def write_table(args):
 
 
 def print_times(results):
-    """The sums of what `one` measured, and the programs that our compiler needs longest for."""
+    """The sums of what `one` measured, and what our compiler needs longest for. Only of programs where all is well: what we reject
+    is over early, and would make us look fast."""
+    results = [result for result in results if result["verdict"] == "ok"]
     sums = collections.Counter()
     for result in results:
         sums.update(result.get("time", {}))
     if not sums:
         return
-    print(f"\nseconds, all programs together; rustc's side is an old one for {sum(bool(result.get('kept')) for result in results)} of them")
+    print(f"\nseconds, the {len(results)} programs that match together; rustc's side is an old one for {sum(bool(result.get('kept')) for result in results)} of them")
     for what, seconds in sums.most_common():
         print(f"{seconds:8.0f}  {what}")
     built = [(result["app"].split(SEPARATOR)[0], *result["seconds"]) for result in results if "seconds" in result]
