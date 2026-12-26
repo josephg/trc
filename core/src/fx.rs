@@ -836,6 +836,8 @@ pub struct Fx<'g> {
     risk: (std::cell::Cell<u32>, std::cell::Cell<String>),
     // what a closure or an `async` block returns, where only a `?` has said it, and where that is
     tried: Vec<(Ty, u32)>,
+    /// Behind the value of the last assignment that had another type than the place: only for errors.
+    assigned_value: u32,
     never: u32,  // the last label that nothing jumps to because a condition is known
     ghost: bool, // in a branch that is not taken, whose drops are asked for all the same: see `mention`
     gener: bool, // in a fn with type parameters
@@ -1183,6 +1185,7 @@ impl<'g> Fx<'g> {
             need_safe: false,
             hints: vec![],
             tried: vec![],
+            assigned_value: 0,
             never: NONE,
             risk: (std::cell::Cell::new(NONE), Default::default()),
             mwant: NONE,
@@ -8863,6 +8866,14 @@ impl<'g> Fx<'g> {
                     crate::attr::expr_start(self.g, self.p, unit)
                 }
             });
+            let mut types = types;
+            if unit && self.assigned_value != self.p {
+                let value = crate::attr::start_of(self.g, self.p);
+                if let Some(start) = crate::attr::assignment(self.g, value - 1) {
+                    at = start;
+                    types = types.marking(crate::marks::Extent::UpTo(self.p));
+                }
+            }
             // A pattern.
             if self.g.tok(at) == kw(s::LET) && self.p > at + 1 {
                 at += 1;
@@ -11312,8 +11323,10 @@ impl<'g> Fx<'g> {
             self.note_value(r);
         }
         r = self.rv(r);
-        if t == k::EQ {
+        if t == k::EQ && r.ty() != lty {
+            self.assigned_value = self.p;
             r = self.coerce(r, lty);
+            self.assigned_value = 0;
         }
         if self.tl_on {
             self.tl.flush();
@@ -17888,6 +17901,7 @@ impl<'g> Fx<'g> {
         let mut seen = 0u128;
         let mut cnt = 0;
         let mut guess = 0;
+        let mut left_out = false;
         while self.p < end {
             if self.t() == k::HASH {
                 self.elem();
@@ -17949,6 +17963,12 @@ impl<'g> Fx<'g> {
                 } else {
                     fs.iter().position(|f| f.name == t >> 6).map_or(n, |x| x as u32)
                 }
+            } else if t == crate::lex::odd::ANYTHING {
+                // A wrong field without a value of its own is left out: nobody knows which one.
+                left_out = true;
+                self.p += 1;
+                self.eat(k::COMMA);
+                continue;
             } else {
                 self.no_field(ty, fields, n)
             };
@@ -18018,7 +18038,7 @@ impl<'g> Fx<'g> {
         if uni && self.lnt.is_some() {
             self.note_filled(ty, n, seen.trailing_zeros());
         }
-        if cnt < n && !uni {
+        if cnt < n && !uni && !left_out {
             let start = crate::attr::start_of(self.g, end + 1);
             self.not_filled(start, ty, fields, n, &|i| i < 128 && seen >> i & 1 != 0);
         }

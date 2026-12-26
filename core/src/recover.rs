@@ -28,6 +28,8 @@ enum Kind {
     Statement,
     /// All alternatives of it.
     Pattern,
+    /// One that a tuple or array on the left of a `=` gives a value.
+    Place,
 }
 
 /// The variable that token `word` names has no type between `from` and `to`.
@@ -565,7 +567,7 @@ impl Left<'_> {
             self.tokens.retain(|x| x.0 != at);
             self.tokens.push((at, token));
         };
-        if kind == Kind::Pattern {
+        if matches!(kind, Kind::Pattern | Kind::Place) {
             // Braces that nothing stands before are no pattern of a program: `Fx::pat1` takes these for a `_`.
             if to - from == 1 {
                 put(from, kw(s::UNDERSCORE));
@@ -633,6 +635,9 @@ fn names_without_type(g: &G, part: Part) -> Vec<Open> {
     let is_new = |open: &Open| !g.name(open.word >> 6).starts_with(char::is_uppercase);
     if part.kind == Kind::Pattern {
         return named(part.from, part.to, scope_end(g, part.to)).filter(is_new).collect();
+    }
+    if part.kind == Kind::Place {
+        return vec![];
     }
     let start = if part.kind == Kind::Statement {
         Some(part.from)
@@ -779,8 +784,26 @@ fn pattern_of(g: &G, from: u32, to: u32, q: u32) -> Option<Part> {
     (q < end).then_some(Part { from: word + 1, to: end, kind: Kind::Pattern })
 }
 
+/// The parts around `q` of the pattern `(a, b)` or `[a, b]` at `open`, which stands before the `=` of an assignment.
+fn in_places(g: &G, open: u32, q: u32, parts: &mut Vec<Part>) {
+    let close = open + (g.tok(open) >> 6);
+    let found = list(g, open + 1, close)
+        .into_iter()
+        .map(|from| (from, part_end(g, from, close)));
+    for (from, to) in found.filter(|(from, to)| (*from..*to).contains(&q)) {
+        parts.push(Part { from, to, kind: Kind::Place });
+        if matches!(g.tok(from) & 63, k::LP | k::LB) && g.behind_tree(from) == to {
+            in_places(g, from, q, parts);
+        }
+    }
+}
+
 /// The same for the expression `from..to`.
 fn in_expression(g: &G, from: u32, to: u32, q: u32, parts: &mut Vec<Part>) {
+    if matches!(g.tok(from) & 63, k::LP | k::LB) && g.tok(g.behind_tree(from)) == k::EQ && q < g.behind_tree(from) {
+        in_places(g, from, q, parts);
+        return;
+    }
     if let Some(pattern) = pattern_of(g, from, to, q) {
         parts.push(pattern);
         return;
@@ -872,6 +895,12 @@ fn in_expression(g: &G, from: u32, to: u32, q: u32, parts: &mut Vec<Part>) {
         None if named => {
             // The fields of a struct.
             for field in list(g, open + 1, close) {
+                // `S { a }`
+                let is_short = field == q && matches!(g.tok(field + 1), t if t == k::COMMA || field + 1 == close);
+                if is_short && g.tok(field) & 63 == k::IDENT {
+                    parts.push(Part { from: field, to: field + 1, kind: Kind::Expression });
+                    return;
+                }
                 let from = field + 2;
                 let to = part_end(g, from, close);
                 if g.tok(field + 1) == k::COLON && (from..to).contains(&q) {

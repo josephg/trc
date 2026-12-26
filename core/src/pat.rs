@@ -51,6 +51,24 @@ fn hash(b: &[u8]) -> i64 {
 const UNPREDICTABLE: &str = "function pointers and raw pointers not derived from integers in patterns behave \
     unpredictably and should not be relied upon";
 
+/// The pattern `[..]` at `open` is for a value of type `name`.
+#[cold]
+pub(super) fn no_list(open: u32, name: &str) -> ! {
+    fail(open, format!("expected an array or slice, found `{name}`"))
+}
+/// The pattern `[..]` at `open` has `given` elements, the array that it is for `n`.
+#[cold]
+pub(super) fn other_length(open: u32, n: u32, given: u32, has_rest: bool) -> ! {
+    let least = if has_rest { "at least " } else { "" };
+    let elements = |count: u32| format!("{count} element{}", if count == 1 { "" } else { "s" });
+    let label = if has_rest {
+        format!("pattern cannot match array of {}", elements(n))
+    } else {
+        format!("expected {}", elements(n))
+    };
+    let msg = format!("pattern requires {least}{} but array has {n}", elements(given));
+    CompileError::new(open, msg).label(label).raise()
+}
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
         self.bound_at = self.p - 1;
@@ -567,7 +585,7 @@ impl Fx<'_> {
     /// Fails, as what is of type `want` is no tuple with as many elements as the pattern `open..=end`. `wanted`: how
     /// many it has, if it is one.
     #[cold]
-    fn no_tuple(&self, open: u32, end: u32, want: Ty, wanted: Option<u32>) -> ! {
+    pub(super) fn no_tuple(&self, open: u32, end: u32, want: Ty, wanted: Option<u32>) -> ! {
         let parts = crate::spans::list(self.g, open + 1, end);
         let count = parts.iter().filter(|part| self.g.tok(**part) != k::DOT2).count();
         let name = match count {
@@ -1357,10 +1375,7 @@ impl Fx<'_> {
         let (el, len) = match if mods(ty) == 0 { self.lk(ty) } else { Lt::Var } {
             Lt::Array(el, n) => (el, Some(n)),
             Lt::Slice(el) => (el, None),
-            _ => {
-                let m = format!("expected an array or slice, found `{}`", self.tn(ty));
-                fail(open, m)
-            }
+            _ => no_list(open, &self.tn(ty)),
         };
         let nd =
             self.pnote(pn::SEQ, ty, rest.map_or(k, |r| r as u32) as i128, rest.map_or(0, |r| k - r as u32) as i128);
@@ -1369,14 +1384,7 @@ impl Fx<'_> {
         // Start, offset, and for a slice its length.
         let (p, o, n) = if let Some(n) = len {
             if rest.is_none() && k != n || k > n {
-                fail(
-                    open,
-                    format!(
-                        "pattern requires {}{k} element{} but array has {n}",
-                        if rest.is_some() { "at least " } else { "" },
-                        if k == 1 { "" } else { "s" }
-                    ),
-                );
+                other_length(open, n, k, rest.is_some());
             }
             let (p, o) = self.place(e);
             (p, o, NOREF)
