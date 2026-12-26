@@ -11,30 +11,51 @@ use std::sync::LazyLock;
 
 /// Made by tools/simdtab_x86.py, which says what is in it.
 static TABLE: LazyLock<crate::neon::Names> = LazyLock::new(|| by_name(include_str!("sse.txt")));
+/// Made by tools/simdtab_avx512.py. Apart, as few programs ask for any of these and a table is read as a whole.
+static AVX512: LazyLock<crate::neon::Names> = LazyLock::new(|| by_name(include_str!("avx512.txt")));
+fn table(name: &str) -> &'static crate::neon::Names {
+    if name.starts_with("x86.avx512.") {
+        &AVX512
+    } else {
+        &TABLE
+    }
+}
 /// Has a call of LLVM's `n` code here?
 pub fn knows(n: &str) -> bool {
     let n = n.strip_prefix("llvm.").unwrap_or(n);
     let n = by_lanes(n).unwrap_or(n);
     matches!(n, "asm_" | "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn")
-        || TABLE.contains_key(n)
+        || table(n).contains_key(n)
 }
 /// Of an instruction of AVX-512 that does the same with each 16 bytes: the name of the one for 16.
 fn by_lanes(n: &str) -> Option<&str> {
-    Some(match n {
-        "x86.avx512.pavg.b.512" => "x86.sse2.pavg.b",
-        "x86.avx512.pavg.w.512" => "x86.sse2.pavg.w",
-        "x86.avx512.pmulh.w.512" => "x86.sse2.pmulh.w",
-        "x86.avx512.pmulhu.w.512" => "x86.sse2.pmulhu.w",
-        _ => {
-            return n
-                .strip_suffix(".512")
-                .filter(|n| n.starts_with("x86.pclmulqdq") || n.starts_with("x86.aesni."))
-        }
-    })
+    match n {
+        "x86.vgf2p8mulb.512" => Some("x86.vgf2p8mulb.128"),
+        "x86.vgf2p8affineqb.512" => Some("x86.vgf2p8affineqb.128"),
+        "x86.vgf2p8affineinvqb.512" => Some("x86.vgf2p8affineinvqb.128"),
+        _ => n
+            .strip_suffix(".512")
+            .filter(|n| n.starts_with("x86.pclmulqdq") || n.starts_with("x86.aesni.")),
+    }
 }
-/// Kinds of operands and result, level, bytes: all that `name` has for `types`.
-fn rows<'a>(name: &'a str, types: &'a str) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + 'a {
-    TABLE.get(name).into_iter().flatten().flat_map(move |l| {
+/// Has a fn with the features `level`, see `Fx::level`, what a line of a table needs? 6 stands there for FMA, 7 for
+/// AVX512F and 8 for AVX512BW.
+fn enough(level: u32, need: u32) -> bool {
+    match need {
+        6 => level & 8 != 0,
+        // Who has FMA has AVX.
+        4 => level & 7 >= 4 || level & 8 != 0,
+        7 | 8 => level & 7 >= need - 1,
+        _ => level & 7 >= need,
+    }
+}
+/// Kinds of operands and result, level, bytes: all that `name` has for `types` in `table`.
+fn rows<'a>(
+    table: &'static crate::neon::Names,
+    name: &'a str,
+    types: &'a str,
+) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + 'a {
+    table.get(name).into_iter().flatten().flat_map(move |l| {
         let mut w = l.split(' ');
         let kinds = w.nth(1).unwrap_or("");
         std::iter::from_fn(move || loop {
@@ -140,6 +161,7 @@ impl Cg<X64> {
             let t = match name {
                 "simd_splat" => types(g, ret),
                 "simd_cast" | "simd_as" => types(g, ret).and_then(|r| Some(r + &types(g, *ps.first()?)?)),
+                "simd_select_bitmask" => types(g, ret),
                 "simd_select" => ps
                     .first()
                     .filter(|p| g.layout(**p).size == g.layout(ret).size)
@@ -151,17 +173,11 @@ impl Cg<X64> {
         };
         let name = llvm.map_or(name, |n| n.strip_prefix("llvm.").unwrap_or(n));
         // The first row whose numbers are there.
-        let look = |name: &str, key: &str| {
-            rows(name, key).find_map(|(kinds, need, code)| {
+        let look = |table, name: &str, key: &str| {
+            rows(table, name, key).find_map(|(kinds, need, code)| {
                 let y = need.ends_with('y');
                 let need: u32 = need.trim_end_matches('y').parse().unwrap();
-                if llvm.is_none()
-                    && if need == 6 {
-                        level & 8 == 0
-                    } else {
-                        level & 7 < need && !(need == 4 && level & 8 != 0)
-                    }
-                {
+                if llvm.is_none() && !enough(level, need) {
                     return None;
                 }
                 let mut num = None;
@@ -193,8 +209,13 @@ impl Cg<X64> {
         // One that is too large for the features, or for any we know, in pieces of 16 bytes: lane by lane it is the
         // same.
         let mut parts = 1;
-        let found = look(name, &key).or_else(|| {
-            let most = ps.iter().map(|p| g.layout(*p).size).max()?.max(g.layout(ret).size);
+        let most = ps.iter().map(|p| g.layout(*p).size).max().unwrap_or(0).max(g.layout(ret).size);
+        let first = if most == 64 && llvm.is_none() && enough(level, 7) {
+            &AVX512
+        } else {
+            table(name)
+        };
+        let found = look(first, name, &key).or_else(|| {
             let lanes = llvm.and(by_lanes(name));
             if llvm.is_some() && lanes.is_none() || !matches!(most, 32 | 64) || number(ret) != 0 || sret == NOREF {
                 return None;
@@ -209,8 +230,11 @@ impl Cg<X64> {
                 }
                 small += &format!(".v{}{}", m / parts, &t[at..]);
             }
-            look(lanes.unwrap_or(name), &small).filter(|r| {
+            look(&TABLE, lanes.unwrap_or(name), &small).filter(|r| {
+                // A pointer in a register would be the same for each piece.
+                let from_memory = r.0.contains('v') && r.0.contains('x') && !r.0.starts_with("x>");
                 r.0.ends_with(">v")
+                    && !from_memory
                     && r.0.bytes().filter(|c| *c == b'v').count() < 5
                     && (rk(sret) == ADDR || r.0.bytes().filter(|c| matches!(c, b'v' | b'u' | b'x')).count() < 4)
             })
@@ -369,9 +393,20 @@ impl Cg<X64> {
             self.e(c as u64, 1);
         }
     }
-    /// Moves `size` bytes, a power of two up to 32, between `v` and memory.
+    /// Moves `size` bytes, a power of two up to 64, between `v` and memory.
     fn vmem(&mut self, store: bool, size: u32, v: u32, n: u32, off: i32) {
         match size {
+            // vmovups of a whole zmm, with the prefix of AVX-512.
+            64 => {
+                let high = if v < 8 { 0x80 } else { 0 } | if n < 8 { 0x20 } else { 0 };
+                self.e(0x62 | (0x51 | high) << 8 | 0x7c << 16 | 0x48 << 24, 4);
+                self.e(if store { 0x11 } else { 0x10 }, 1);
+                self.e((0x80 | (v & 7) << 3 | n & 7) as u64, 1);
+                if n & 7 == SP {
+                    self.e(0x24, 1);
+                }
+                self.e(off as u32 as u64, 4);
+            }
             32 => {
                 self.e(
                     (0xc4
@@ -398,6 +433,17 @@ impl Cg<X64> {
                 }
             }
         }
+    }
+    /// `kmovw`, or `kmovq` with `all`, between the mask `k` and memory.
+    fn kmov(&mut self, store: bool, all: bool, k: u32, n: u32, off: i32) {
+        let base = if n < 8 { 0xe1 } else { 0xc1 };
+        self.e(0xc4 | base << 8 | if all { 0xf8 } else { 0x78 } << 16, 3);
+        self.e(if store { 0x91 } else { 0x90 }, 1);
+        self.e((0x80 | k << 3 | n & 7) as u64, 1);
+        if n & 7 == SP {
+            self.e(0x24, 1);
+        }
+        self.e(off as u32 as u64, 4);
     }
     /// An instruction with the prefix `p`, 0x0f `op`, and two registers.
     fn vv0(&mut self, p: u32, op: u32, r: u32, m: u32) {
@@ -657,10 +703,12 @@ impl Cg<X64> {
             let narrow = w >> 12 & 15;
             match w >> 8 & 15 {
                 0 => s.mem(store, narrow.checked_sub(1).unwrap_or(3) as u8, r, Self::SP, at),
+                4 => s.kmov(store, !matches!(narrow, 1 | 2), r, SP, at),
                 // movss, movsd
                 _ if narrow > 2 => s.rm(crate::x64::fp(narrow as u8 - 1), 0x100f, r, Self::SP, at),
                 1 => s.rm(0, if store { 0x110f } else { 0x100f }, r, Self::SP, at),
-                _ => s.vmem(store, 32, r, SP, at),
+                2 => s.vmem(store, 32, r, SP, at),
+                _ => s.vmem(store, 64, r, SP, at),
             }
         };
         let (ins, outs, saves) = (5..5 + n[0], 5 + n[0]..5 + n[0] + n[1], 5 + n[0] + n[1]..5 + n[0] + n[1] + n[2]);

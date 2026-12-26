@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""neontest.py [-x|-w] [--seed S] OUTDIR [N] [REGEX]: programs that call each stable fn of core::arch::aarch64, with -x of x86_64 up to AVX2, with -w of wasm32, with some operands and print a hash of what it gives, N fns (300) in each. With a seed, one program with N of them that it chooses, and operands from it.
+"""neontest.py [-x [--avx512]|-w] [--seed S] OUTDIR [N] [REGEX]: programs that call each stable fn of core::arch::aarch64, with -x of x86_64 up to AVX2 (those of AVX-512 instead with --avx512), with -w of wasm32, with some operands and print a hash of what it gives, N fns (300) in each. With a seed, one program with N of them that it chooses, and operands from it.
 
 rustc compiles them as they are (RUSTC_BOOTSTRAP=1), derust with `--std real`.
 """
@@ -8,18 +8,27 @@ import rustversion  # rustc of the version that we follow
 RAND = int(sys.argv.pop(sys.argv.index('--seed') + 1)) if '--seed' in sys.argv else None
 if RAND is not None: sys.argv.remove('--seed')
 X86 = sys.argv[1] == '-x' and sys.argv.pop(1)
+AVX512 = '--avx512' in sys.argv
+if AVX512: sys.argv.remove('--avx512')
 WASM = sys.argv[1] == '-w' and sys.argv.pop(1)
 out, per, want = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 300, re.compile(sys.argv[3] if len(sys.argv) > 3 else '')
 CORE = subprocess.check_output(['rustc', '--print', 'sysroot'], text=True).strip() + '/lib/rustlib/src/rust/library/stdarch/crates/core_arch/src'
 I8MM = X86 or subprocess.run(['sysctl', '-n', 'hw.optional.arm.FEAT_I8MM'], capture_output=True, text=True).stdout.strip() != '0'
-VEC = re.compile(r'(__m)(128|256)[id]?$' if X86 else r'(v)(128)$' if WASM else r'(?:int|uint|poly|float)(\d+)x(\d+)(?:x(\d))?_t$')
+VEC = re.compile(r'(__m)(128|256|512)[id]?$' if X86 else r'(v)(128)$' if WASM else r'(?:int|uint|poly|float)(\d+)x(\d+)(?:x(\d))?_t$')
 NUM = {'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'f32', 'f64', 'p8', 'p16', 'p64', 'p128'}
 OK = {'neon', 'aes', 'sha2', 'sha3', 'crc', 'dotprod', 'i8mm', 'rdm', 'fcma', 'frintts', 'jsconv', 'v8', 'crypto', 'fp-armv8', 'v7'}
 if WASM: OK = {'simd128', 'relaxed-simd'}
 if X86: OK = set('sse sse2 sse3 ssse3 sse4.1 sse4.2 avx avx2 fma aes pclmulqdq sha bmi1 bmi2 adx lzcnt popcnt'.split())
+if AVX512:
+    # Those of the processor that the tests run on.
+    OK |= set('avx512f avx512dq avx512ifma avx512cd avx512bw avx512vl avx512vbmi avx512vbmi2 avx512vnni avx512bitalg avx512vpopcntdq gfni vaes vpclmulqdq'.split())
+    NUM |= {f'__mmask{n}' for n in (8, 16, 32, 64)}
 # Those that ask the processor, jump, or read where a random number says.
-NOT = re.compile('gather|csr|_undefined|_MM_|rdtsc|rdrand|rdseed|xsave|xgetbv|fxsave|cpuid|_bittest|broadcast_[ps][sd]$')
+NOT = re.compile('gather|scatter|csr|_undefined|_MM_|rdtsc|rdrand|rdseed|xsave|xgetbv|fxsave|cpuid|_bittest|broadcast_[ps][sd]$')
 XF = [f'{d}/{f}.rs' for d, l in (('x86', 'sse sse2 sse3 ssse3 sse41 sse42 avx avx2 fma aes pclmulqdq sha bmi1 bmi2 adx abm'), ('x86_64', 'sse sse2 sse41 sse42 avx bmi bmi2 adx abm')) for f in l.split()]
+if AVX512:
+    XF = [f'x86/{f}.rs' for f in 'avx512f avx512dq avx512ifma avx512cd avx512bw avx512vbmi avx512vbmi2 avx512vnni avx512bitalg avx512vpopcntdq gfni vaes vpclmulqdq'.split()]
+    XF += [f'x86_64/{f}.rs' for f in 'avx512f avx512bw'.split()]
 calls = {}
 for f in XF if X86 else ('wasm32/simd128.rs', 'wasm32/relaxed_simd.rs') if WASM else ('arm_shared/neon/generated.rs', 'arm_shared/neon/mod.rs', 'aarch64/neon/generated.rs', 'aarch64/neon/mod.rs', 'arm_shared/crc.rs', 'aarch64/crc.rs', 'arm_shared/crypto.rs'):
     if not os.path.exists(f'{CORE}/{f}'): continue
@@ -27,6 +36,7 @@ for f in XF if X86 else ('wasm32/simd128.rs', 'wasm32/relaxed_simd.rs') if WASM 
     for m in re.finditer(r'((?:^#\[(?:[^\n]|\n(?!\n|pub|#\[))*\n)+)pub (?:const )?(?:unsafe )?fn (\w+)(<[^>]*>)?\s*\(([^)]*)\)\s*(?:->\s*([^\s{]+)\s*)?\{(.*?)^\}', t, re.M | re.S):
         at, name, gen, args, ret, body = m.groups()
         if re.search('mmla|sudot|usdot', name) and not I8MM or not want.search(name) or 'cfg(target_arch = "arm")' in at and 'not(' not in at: continue
+        if re.search(r'\bunstable\(\s*feature', at): continue
         if 'unstable(feature' in re.sub(r'rustc_const_unstable\(feature|target_arch = "arm",\s*unstable|cfg_attr\(\s*target_arch = "arm".*?unstable', '', at, flags=re.S): continue
         if 'target_endian = "big"' in at and 'not(target_endian' not in at: continue
         fs = {x for y in re.findall(r'target_feature\(enable = "([^"]*)"', at) for x in y.split(',')}
@@ -41,12 +51,17 @@ for f in XF if X86 else ('wasm32/simd128.rs', 'wasm32/relaxed_simd.rs') if WASM 
         cs = [[]]
         for g in re.findall(r'const (\w+)\s*:', gen or ''):
             lo, hi = 0, 0
-            if r := re.search(rf'static_assert!\(\s*{g} >= (-?\d+) && {g} <= (-?\d+)', body): lo, hi = int(r[1]), int(r[2])
+            if 'static_assert_round_mode' in body: cs = [c + [v] for c in cs for v in range(5)]; continue
+            elif 'static_assert_extended_rounding' in body: cs = [c + [v] for c in cs for v in (0, 2, 4, 8, 11)]; continue
+            elif r := re.search(rf'static_assert!\(\s*{g} >= (-?\d+) && {g} <= (-?\d+)', body): lo, hi = int(r[1]), int(r[2])
             elif r := re.search(rf'static_assert!\(\s*{g} == (\d+)(?: \|\| {g} == (\d+))*', body): lo, hi = int(r[1]), int(r[1])
             elif r := re.search(rf'static_assert_uimm_bits!\(\s*{g}, (\d+)', body): lo, hi = 0, (1 << int(r[1])) - 1
-            elif 'static_assert_rounding' in body: cs = [c + [v] for c in cs for v in (0, 8, 9, 10, 11)]; continue
+            elif 'static_assert_sae' in body and g == 'SAE': cs = [c + [v] for c in cs for v in (4, 8)]; continue
+            elif 'static_assert_mantissas_sae' in body and g == 'SAE': cs = [c + [v] for c in cs for v in (4, 8, 12)]; continue
+            elif (g == 'ROUNDING' and AVX512 or 'static_assert_rounding' in body) and (g == 'ROUNDING' or not AVX512): cs = [c + [v] for c in cs for v in (4 * AVX512, 8, 9, 10, 11)]; continue
             elif r := WASM and re.search(rf'static_assert!\(\s*{g} < (\d+)', body): lo, hi = 0, int(r[1]) - 1
             elif WASM: lo, hi = 0, (int(m[1]) if (m := re.search(r'x(\d+)_', name)) else 128 // int(re.search(r'(?:load|store)(\d+)', name)[1])) - 1
+            elif AVX512 and re.search(r'IMM|COUNT|MASK', g): lo, hi = 0, 255
             elif 'static_assert' in body and g in body or X86: print('?', name); continue
             # Some of their own checks allow too much.
             if not X86 and 'LANE' in g or 'IMM5' in g and 'get' in name: hi = min(hi, max(int(VEC.match(p)[2]) for p in ps if VEC.match(p)) - 1)
@@ -74,7 +89,7 @@ fn fill(p: *mut u8, n: usize, how: usize) {
     } }
 }
 fn val<T>(how: usize) -> T { let mut x = core::mem::MaybeUninit::<T>::uninit(); fill(x.as_mut_ptr() as *mut u8, size_of::<T>(), how); unsafe { x.assume_init() } }
-#[repr(C, align(32))]
+#[repr(C, align(64))]
 struct Buf([u8; 128]);
 struct H(u64);
 impl H { fn add<T>(&mut self, x: T) { let p = &x as *const T as *const u8; for i in 0..size_of::<T>() { self.0 = (self.0 ^ unsafe { *p.add(i) } as u64).wrapping_mul(0x100000001b3); } } }
@@ -95,7 +110,7 @@ names = sorted(calls)
 if RAND is not None: names = sorted(random.Random(RAND).sample(names, min(per, len(names))))
 def how(t, n=''):
     if WASM and t == 'v128': t = (re.findall(r'[fiu]\d+(?=x)', n) or 'i')[-1]
-    return 4 if t in ('__m128', '__m256') else 8 if t in ('__m128d', '__m256d') else 0 if not (t.startswith('float') or t[0] == 'f') else 4 if '32' in t else 8
+    return 4 if t in ('__m128', '__m256', '__m512') else 8 if t in ('__m128d', '__m256d', '__m512d') else 0 if not (t.startswith('float') or t[0] == 'f') else 4 if '32' in t else 8
 for i in range(0, len(names), per):
     s, l = HEAD, names[i:i + per]
     for n in l:

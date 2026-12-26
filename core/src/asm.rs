@@ -9,7 +9,7 @@ use crate::{
 use std::collections::HashMap;
 
 /// Of a register. `Low`: one of the first 16 vectors, or of the first four registers of x86; `Clobber`: only its name
-/// may be given; `Label`: the name of a block.
+/// may be given; `Label`: the name of a block; `Mask`: `k1` to `k7`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Class {
     Reg,
@@ -18,6 +18,8 @@ pub enum Class {
     Byte,
     Abcd,
     Ymm,
+    Zmm,
+    Mask,
     Clobber,
     Const,
     Label,
@@ -26,6 +28,10 @@ impl Class {
     /// A register that is no vector?
     pub fn general(self) -> bool {
         matches!(self, Class::Reg | Class::Byte | Class::Abcd)
+    }
+    /// May two operands of these classes want the same register?
+    pub fn shares(self, other: Class) -> bool {
+        self.general() == other.general() && (self == Class::Mask) == (other == Class::Mask)
     }
 }
 pub fn class(t: &Target, s: &str) -> Option<Class> {
@@ -37,6 +43,8 @@ pub fn class(t: &Target, s: &str) -> Option<Class> {
         (Arch::X64, "reg_byte") => Class::Byte,
         (Arch::X64, "xmm_reg") => Class::Vreg,
         (Arch::X64, "ymm_reg") => Class::Ymm,
+        (Arch::X64, "zmm_reg") => Class::Zmm,
+        (Arch::X64, "kreg") => Class::Mask,
         _ => return None,
     })
 }
@@ -90,8 +98,13 @@ pub fn register(t: &Target, s: &str) -> Result<(Class, u32), String> {
         if let Some(i) = n("ymm").filter(|i| *i < 16) {
             return Ok((Class::Ymm, i));
         }
-        if n("k")
-            .or_else(|| n("mm"))
+        if let Some(i) = n("zmm").filter(|i| *i < 16) {
+            return Ok((Class::Zmm, i));
+        }
+        if let Some(i) = n("k").filter(|i| *i < 8) {
+            return Ok((Class::Mask, i));
+        }
+        if n("mm")
             .or_else(|| n("tmm"))
             .or_else(|| s.strip_prefix("st(").and_then(|s| s.strip_suffix(')')?.parse().ok()))
             .is_some_and(|i| i < 8)
@@ -135,7 +148,9 @@ pub fn pool(t: &Target, c: Class) -> &'static [u32] {
         ],
         (Arch::X64, Class::Reg | Class::Byte) => &[0, 1, 2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
         (Arch::X64, Class::Abcd) => &[0, 1, 2],
-        (_, Class::Low | Class::Vreg | Class::Ymm) => V,
+        (_, Class::Low | Class::Vreg | Class::Ymm | Class::Zmm) => V,
+        // k0 stands for no mask at all.
+        (_, Class::Mask) => &V[1..8],
         _ => &[],
     }
 }
@@ -149,9 +164,11 @@ pub fn kept(t: &Target, c: Class, r: u32) -> bool {
         (8..16).contains(&r)
     }
 }
-/// Bytes for each operand in the block of memory.
-pub fn slot(t: &Target) -> u32 {
-    if t.arch == Arch::X64 {
+/// Bytes for each operand in the block of memory. `whole`: may one be all of a register of AVX-512?
+pub fn slot(t: &Target, whole: bool) -> u32 {
+    if whole {
+        64
+    } else if t.arch == Arch::X64 {
         32
     } else {
         16
@@ -190,9 +207,10 @@ pub fn regname(t: &Target, c: Class, r: u32, m: Option<char>) -> Result<String, 
             }
             (Class::Reg | Class::Abcd, Some('l')) | (Class::Byte, None) => byte,
             (Class::Abcd, Some('h')) => ["ah", "ch", "dh"][i].to_string(),
-            (Class::Vreg, None) | (Class::Vreg | Class::Ymm, Some('x')) => format!("xmm{r}"),
-            (Class::Ymm, None) | (Class::Vreg | Class::Ymm, Some('y')) => format!("ymm{r}"),
-            (Class::Vreg | Class::Ymm, Some('z')) => format!("zmm{r}"),
+            (Class::Vreg, None) | (Class::Vreg | Class::Ymm | Class::Zmm, Some('x')) => format!("xmm{r}"),
+            (Class::Ymm, None) | (Class::Vreg | Class::Ymm | Class::Zmm, Some('y')) => format!("ymm{r}"),
+            (Class::Zmm, None) | (Class::Vreg | Class::Ymm | Class::Zmm, Some('z')) => format!("zmm{r}"),
+            (Class::Mask, None) => format!("k{r}"),
             _ => return Err("invalid asm template modifier for this register class".into()),
         });
     }
