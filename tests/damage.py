@@ -55,6 +55,12 @@ with tempfile.TemporaryDirectory() as T:
     w('e/libb', open(f'{T}/libb', 'rb').read()); os.rename(f'{T}/d/liba', f'{T}/e/liba')
     if run('two.rs', '--extern', 'b=e/libb', '-o', 'p6')[0] != 0: bad.append('not found next to it')
     b = bytearray(open(f'{T}/e/liba', 'rb').read()); b[20000] ^= 1; w('f/liba', b); os.remove(f'{T}/e/liba'); rejected('damaged below', *two, '-L', 'f', say='has changed or is missing')
+    # In a high row each image looked in several places for the one below it, and that one again: twice the work for each level, so this never ended.
+    for i in range(40):
+        w(f'row{i}.rs', f'pub fn f() -> i32 {{ row{i - 1}::f() }}' if i else 'pub fn f() -> i32 { 1 }')
+        assert lib(f'row{i}', *(('--extern', f'row{i - 1}=librow{i - 1}') if i else ()))[0] == 0
+    w('high.rs', 'fn main() { row39::f(); }'); os.remove(f'{T}/librow0')
+    rejected('the lowest of a high row is gone', 'high.rs', '--extern', 'row39=librow39', '-L', 'd', '-L', 'e', say='librow0`, which has changed or is missing')
     # By how many threads a library was made shows in it, unless it shall not, and never in a program. Made anew in another way it is not what `b` stands on.
     ps, ls, many = set(), set(), dict(CHUNK='300')
     for i, j in enumerate('18285'):

@@ -251,7 +251,7 @@ def repeat(call, compiler, folder, flags=()):
     arguments = list(call["arguments"])
     arguments[arguments.index("--out-dir") + 1] = folder
     environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, **call["environment"]}
-    environment["DERUST_CACHE"] = cratetests.CACHE
+    environment.update(DERUST_CACHE=cratetests.CACHE, DERUST_STRICT="1")
     readable = [cratetests.CARGO_HOME, cratetests.CACHE, os.path.dirname(compiler), f"{SLOW}/source", f"{SLOW}/built"]
     counter = ["perf", "stat", "-x", ",", "-e", "task-clock,instructions:u", "-o", f"{folder}/counted"]
     command = cratetests.sandboxed([*counter, compiler, "-j", "1", *flags, *arguments], folder, readable)

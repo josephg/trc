@@ -188,11 +188,14 @@ impl G {
     }
     /// What `marks` has for a pointer to `f`.
     pub fn fn_marks(&self, f: &Func) -> usize {
-        f.cabi as usize + 2 * f.unsaf as usize + 4 * f.vari as usize + if f.cabi { self.fn_abi(f) } else { 0 }
+        f.cabi as usize + 2 * f.unsaf as usize + 4 * f.vari as usize + if f.cabi { 8 * f.abi as usize } else { 0 }
     }
+    /// The number in `ABIS` of the C fn with signature `sig`, for `Func::abi`. `last`: `sig` and the result for one
+    /// that was declared before it. If nothing opens or closes a block between them, they are in the same one: so a
+    /// block with thousands of fns is read once, and not from its start for each of them.
     #[cold]
-    fn fn_abi(&self, f: &Func) -> usize {
-        let mut q = f.sig;
+    pub fn fn_abi(&self, sig: u32, body: u32, last: (u32, u8)) -> u8 {
+        let mut q = sig;
         while q != 0 && self.tok(q) != kw(s::FN) {
             q -= 1;
         }
@@ -203,7 +206,7 @@ impl G {
         if self.tok(p) & 63 == k::NTC {
             p -= 1;
         }
-        if self.tok(p) == kw(s::EXTERN) || f.body != 0 && self.tok(p) & 63 != k::STR {
+        if self.tok(p) == kw(s::EXTERN) || body != 0 && self.tok(p) & 63 != k::STR {
             return 0;
         }
         // In a block: that has it.
@@ -219,6 +222,9 @@ impl G {
                 if p == 0 {
                     return 0;
                 }
+                if p == last.0 && n == 0 {
+                    return last.1;
+                }
                 p -= 1;
             }
             p -= 1;
@@ -226,7 +232,7 @@ impl G {
                 p -= 1;
             }
         }
-        self.abi_no(p)
+        (self.abi_no(p) / 8) as u8
     }
     /// Is the fn whose name or parameters are at `q` an `extern "rust-call"`?
     #[cold]

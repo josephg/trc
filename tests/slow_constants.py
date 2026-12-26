@@ -114,10 +114,22 @@ def endless_recursion(folder, compiler):
     return compare("a fn that calls itself with other types without end, and one that does not", slow, other, 5)
 
 
+def calls_of_c(folder, compiler):
+    """For each use of a fn in an `extern` block the block was read from there to its start, for the name behind `extern`: 10 % of a test that stands on libc."""
+    names = [f"some_function_{i}" for i in range(20000)]
+    calls = "fn main() { if std::env::args().count() > 100 { unsafe { " + " ".join(f"{name}();" for name in names) + " } } }"
+    linked = "#[no_mangle] pub extern \"C\" fn {}() {{}}"
+    made = "mod made { " + " ".join(linked.format(name) for name in names) + " }\n"
+    declared = [f"fn {name}();" for name in names]
+    one = made + 'extern "C" { ' + " ".join(declared) + " }\n" + calls
+    many = made + "\n".join(f'extern "C" {{ {text} }}' for text in declared) + "\n" + calls
+    return compare("20000 calls of fns of one `extern` block, and of one each", seconds(folder, compiler, "one", one), seconds(folder, compiler, "many", many), 2)
+
+
 def main():
     compiler = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
     with tempfile.TemporaryDirectory() as folder:
-        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion]
+        tests = [included_files, loops, calls_in_an_expansion, file_in_an_expansion, bounds_that_name_bounds, endless_recursion, calls_of_c]
         results = [test(folder, compiler) for test in tests]
     sys.exit(not all(results))
 
