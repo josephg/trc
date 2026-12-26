@@ -6,7 +6,7 @@ use crate::attr;
 use crate::fail::{Edit, Remark, Unmet};
 use crate::glob::*;
 use crate::lex::{k, kw, s, UNI};
-use crate::requires::{bounded_name, bounds_of};
+use crate::requires::bounded_name;
 use crate::spans;
 use crate::wording::{with_names, PARAM};
 
@@ -196,7 +196,7 @@ fn begins_item(g: &G, q: u32) -> bool {
 const DERIVABLE: [&str; 9] = ["Copy", "Clone", "PartialEq", "PartialOrd", "Eq", "Ord", "Hash", "Debug", "Default"];
 
 /// `#[derive(..)]` for a type of this program all fields of which have the trait.
-fn derived(g: &G, unmet: &Unmet) -> Option<Remark> {
+pub fn derived(g: &G, unmet: &Unmet) -> Option<Remark> {
     let name = g.name(g.traits[unmet.tr as usize].name);
     if unmet.me == NONE || !g.in_lib(g.traits[unmet.tr as usize].module) || !DERIVABLE.contains(&name) {
         return None;

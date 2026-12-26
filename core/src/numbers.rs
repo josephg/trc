@@ -56,7 +56,7 @@ pub fn converted(g: &G, from: u32, wanted: &str, found: &str) -> Option<Remark> 
     };
     let help =
         |text: String, way: Vec<Edit>| Some(Remark { level: "help", text, ways: vec![way], ..Remark::default() });
-    if to == from + 1 && matches!(g.tok(from) & 63, k::INT | k::FLOAT) {
+    if to == from + 1 && matches!(g.tok(from) & 63, k::INT | k::INTBIG | k::FLOAT) {
         let literal = source(g, from, to);
         if let Some(digits) = literal.strip_suffix(found.name) {
             let is_cut = found.kind == b'f' && wanted.kind != b'f';

@@ -50,6 +50,8 @@ pub enum Extent {
     Parameter,
     /// What a `match`, `if let` or `for` looks at, up to its `{`.
     Scrutinee,
+    /// `a::b!(c)`
+    Call,
     /// Nothing: the line is shown, as what is marked belongs to it.
     Line,
 }
@@ -86,12 +88,27 @@ pub fn stretch(g: &G, q: u32, extent: Extent, msg: &str) -> (usize, usize) {
         return (g.offset(q), behind_meta(g.src, g.offset(q)));
     }
     let end = guard(|| behind(g, q, extent, msg)).unwrap_or(q + 1).max(q + 1);
-    let last = g.offset(end - 1) + g.text_len(end - 1);
+    let last = if matches!(g.tok(end), k::SHR | k::SHREQ) && is_half_open(g, q, end) {
+        g.offset(end) + 1
+    } else {
+        g.offset(end - 1) + g.text_len(end - 1)
+    };
     if extent == Extent::Behind {
         (last, last)
     } else {
         (g.offset(q), last)
     }
+}
+
+/// Does the first `>` of a `>>` at `end` belong to what begins at `from`, as in `A<B<C>>` to `B<C>`?
+fn is_half_open(g: &G, from: u32, end: u32) -> bool {
+    let depth = |q: u32| match g.tok(q) {
+        k::LT => 1,
+        k::GT => -1,
+        k::SHR => -2,
+        _ => 0,
+    };
+    (from..end).map(depth).sum::<i32>() == 1
 }
 
 /// Behind the word at `at` in an attribute and what belongs to it. By its text, as the tokens of attributes that were
@@ -175,6 +192,13 @@ fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
                 p = g.behind_tree(p);
             }
             p
+        }
+        Extent::Call => {
+            let mut p = q;
+            while g.tok(p) != k::BANG {
+                p += 1;
+            }
+            g.behind_tree(p + 1)
         }
         Extent::Meta | Extent::Line => q + 1,
     }

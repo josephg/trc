@@ -604,6 +604,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
         Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
     }
     let foreign = pm::enter(g, &job.procs);
+    *g.mac.procs.get_mut() = !job.procs.is_empty() || job.externs.iter().any(|(_, id)| pm::reached_from(g, *id));
     if *g.mac.procs {
         g.note_foreign();
     }

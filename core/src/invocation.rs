@@ -1,0 +1,54 @@
+//! Where a macro was called whose definition has the place of an error, and which one that is: as
+//! `render_multispan_macro_backtrace` of rustc (MIT or Apache-2.0). Only for errors.
+use crate::around::opener;
+use crate::fail::Labelled;
+use crate::glob::*;
+use crate::lex::k;
+use crate::marks::Extent;
+
+/// What is shown beside the token `at` of a macro's definition. `call`: the outermost macro that was called.
+#[cold]
+pub fn beside(g: &G, at: u32, call: u32) -> Vec<Labelled> {
+    let Some(name) = name_of_call(g, call) else {
+        return vec![];
+    };
+    let mut start = call;
+    while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2) & 63, k::IDENT | k::KW) {
+        start -= 2;
+    }
+    let mut shown = vec![Labelled { tok: start, extent: Extent::Call, label: "in this macro invocation".into() }];
+    if let Some(definition) = definition_around(g, at) {
+        let own_name = g.tok_text(g.tok(definition + 2));
+        let is_same_line = g.place(definition).0 == g.place(at).0;
+        // The line with the name says enough, unless another macro called this one.
+        let (extent, label) = if is_same_line || own_name == name {
+            (Extent::Line, String::new())
+        } else {
+            let outer = format!("which comes from the expansion of the macro `{name}`");
+            (Extent::Item, format!("this error originates in the macro `{own_name}` {outer}"))
+        };
+        shown.push(Labelled { tok: definition, extent, label });
+    }
+    shown
+}
+
+/// The name before the `!` of the call at `call`.
+fn name_of_call(g: &G, call: u32) -> Option<String> {
+    let mut q = call;
+    while g.tok(q + 1) == k::PATH {
+        q += 2;
+    }
+    (g.tok(q + 1) == k::BANG).then(|| g.tok_text(g.tok(q)).to_string())
+}
+
+/// The `macro_rules` around `at`.
+fn definition_around(g: &G, at: u32) -> Option<u32> {
+    let mut open = opener(g, at);
+    while open > 3 {
+        if g.tok(open - 2) == k::BANG && g.tok_text(g.tok(open - 3)) == "macro_rules" {
+            return Some(open - 3);
+        }
+        open = opener(g, open);
+    }
+    None
+}

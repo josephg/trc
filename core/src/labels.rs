@@ -15,6 +15,8 @@ pub struct Derived {
     pub beside: Vec<String>,
     /// What follows below it.
     pub remark: Option<Remark>,
+    /// And below that.
+    pub notes: Vec<Remark>,
 }
 
 /// The label for an error at `tok` with this first line.
@@ -53,7 +55,7 @@ pub fn derived(g: &G, msg: &str, tok: u32) -> Derived {
     if msg.starts_with("the parameter type `") && msg.ends_with("` may not live long enough") {
         beside.push(format!("...so that the type `{}` will meet its required lifetime bounds", names[0]));
     }
-    Derived { label, beside, remark: None }
+    Derived { label, beside, ..Derived::default() }
 }
 
 /// What helps where a path begins with a name that is no module or crate.
@@ -97,7 +99,7 @@ fn behind_reference(names: &[&str], why: &str, other: &str) -> String {
 }
 
 /// The struct, enum or union of this program that a message calls so, with or without arguments.
-fn own_type<'a>(g: &'a G, text: &str) -> Option<&'a Adt> {
+pub fn own_type<'a>(g: &'a G, text: &str) -> Option<&'a Adt> {
     let name = text.split('<').next()?;
     let mut found = (g.base.adts as usize..g.adts.len())
         .map(|i| &g.adts[i])
@@ -140,7 +142,7 @@ fn unsatisfied(g: &G, bound: &str) -> Derived {
 }
 
 /// Where the item begins whose name is at `name`: at its `pub`, or `struct`.
-fn head_of(g: &G, name: u32) -> u32 {
+pub fn head_of(g: &G, name: u32) -> u32 {
     let mut q = name;
     let is_word = |q: u32| g.tok(q) == kw(s::STRUCT) || g.tok(q) == kw(s::ENUM) || g.tok(q) == kw(s::UNION);
     while q > 1 && !is_word(q) {

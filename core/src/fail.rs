@@ -30,8 +30,20 @@ pub struct More {
     pub extent: Option<crate::marks::Extent>,
     /// Other places, with what is said there.
     pub beside: Vec<Labelled>,
+    /// The same for a text without tokens, as it could not be cut into them.
+    pub in_text: Vec<InText>,
     /// What it says below all.
     pub remarks: Vec<Remark>,
+    /// Errors that are told behind it.
+    pub next: Vec<CompileError>,
+}
+/// A stretch of the text of the file that the error is in.
+#[derive(Clone)]
+pub struct InText {
+    pub start: usize,
+    pub end: usize,
+    pub primary: bool,
+    pub label: String,
 }
 /// `name` does not implement trait `tr` with the arguments `args`.
 #[derive(Clone)]
