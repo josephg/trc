@@ -19965,15 +19965,13 @@ impl<'g> Fx<'g> {
             s.inst(t, gv)
         };
         let w = match good(self) {
-            Some((_, f)) => payload(self, f),
-            None => self.try_out(ty, tk).unwrap_or(Ty::NONE),
+            Some((_, f)) => Some(payload(self, f)),
+            None => self.try_out(ty, tk),
         };
-        let e = self.block(w, ND);
+        let e = self.block(w.unwrap_or(Ty::NONE), ND);
         if self.sh(e.ty()) == t::NEVER {
             // `try { x? }`, where `x` has no value: its own is one that is never there.
-            if w != Ty::NONE && self.is_var(w) {
-                self.divs.push(w);
-            }
+            self.divs.extend(w.filter(|w| self.is_var(*w)));
             return e;
         }
         if good(self).is_none() {
