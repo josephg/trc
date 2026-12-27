@@ -353,7 +353,7 @@ impl Maker<'_, '_> {
         }
         let r = self.root(of);
         let x = &s.spots[r as usize];
-        if end >= x.dead && self.on_stack(of) {
+        if end >= x.dead && self.ends_with_variable(of) {
             return false;
         }
         let (mut i, mut left) = (x.access, 64);
