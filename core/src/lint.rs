@@ -1631,14 +1631,37 @@ impl crate::fx::Fx<'_> {
     #[cold]
     #[inline(never)]
     pub fn doubt(&mut self, o: u8, ty: Ty, x: i64, y: i64) {
-        // The library allows what it does on purpose, and cargo hides the lints of other crates.
-        let g = self.g;
         let z = self.p - 1;
-        // What a call gives, as `size_of`, is not known to rustc here.
-        let called = |q: u32| g.tok(q) & 63 == k::LP && matches!(g.tok(q - 1) & 63, k::IDENT | k::GT);
-        if self.doubts_here(z) && !(begins(g, z)..z).any(called) {
+        if self.is_known_here(z) {
             self.sures.push((z, o, ty, x, y));
         }
+    }
+    /// Operation `o` of two constants of 128 bits panics.
+    #[cold]
+    #[inline(never)]
+    pub fn doubt128(&mut self, o: u8, (x, y): (u128, u128), signed: bool) {
+        let z = self.p - 1;
+        if self.is_known_here(z) {
+            let label = self.with_type_of_shift(crate::ir::unfolded128(o, x, y, signed), z);
+            let (l, m) = Self::certain_failure(o);
+            self.g.lint.note_labelled(self.g, z, l, m.into(), label);
+        }
+    }
+    /// The lint and the text for operation `o`.
+    fn certain_failure(o: u8) -> (u8, &'static str) {
+        if matches!(o, op::CHKIDX | op::DIV | op::REM) {
+            (l::unconditional_panic, "this operation will panic at runtime")
+        } else {
+            (l::arithmetic_overflow, "this arithmetic operation will overflow")
+        }
+    }
+    /// Does rustc know the operands of the operation that ends at `z` too? The library allows what it does on purpose,
+    /// and cargo hides the lints of other crates.
+    fn is_known_here(&self, z: u32) -> bool {
+        let g = self.g;
+        // What a call gives, as `size_of`, is not known to rustc here.
+        let called = |q: u32| g.tok(q) & 63 == k::LP && matches!(g.tok(q - 1) & 63, k::IDENT | k::GT);
+        self.doubts_here(z) && !(begins(g, z)..z).any(called)
     }
     /// Are operations looked at that end at `z`? As in rustc not those of `async` blocks and other coroutines.
     pub fn doubts_here(&self, z: u32) -> bool {
@@ -1671,11 +1694,7 @@ impl crate::fx::Fx<'_> {
             if o != op::CHKIDX && (kd == 0 || crate::ir::fold(o, x, y, kd).is_some()) {
                 continue;
             }
-            let (l, m) = if matches!(o, op::CHKIDX | op::DIV | op::REM) {
-                (l::unconditional_panic, "this operation will panic at runtime")
-            } else {
-                (l::arithmetic_overflow, "this arithmetic operation will overflow")
-            };
+            let (l, m) = Self::certain_failure(o);
             let label = if o == op::CHKIDX {
                 format!("index out of bounds: the length is {y} but the index is {x}")
             } else {

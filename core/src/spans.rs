@@ -34,7 +34,10 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if crate::codes::of(msg) == Some("E0080") {
         return evaluated(g, q);
     }
-    if starts(&["attempt to ", "index out of bounds", "this arithmetic operation", "this operation will panic"]) {
+    if starts(&["this arithmetic operation", "this operation will panic"]) {
+        return ended_operation(g, q);
+    }
+    if starts(&["attempt to ", "index out of bounds"]) {
         return operation_start(g, q);
     }
     if crate::codes::of(msg) == Some("E0271") || crate::codes::of(msg) == Some("E0277") {
@@ -272,6 +275,10 @@ pub fn open_angle(g: &G, q: u32) -> u32 {
         p -= 1;
     }
 }
+/// Does the `>` or `>>` at `q` end the arguments of a path, `f::<T>`? Else it is an operator.
+fn ends_arguments(g: &G, q: u32) -> bool {
+    matches!(g.tok(q), k::GT | k::SHR) && crate::attr::start_of_arguments(g, q, 0).is_some()
+}
 
 /// Where the operand begins whose last token is before `end`, without the operators in front of it: `a.b(1)[2]?`.
 pub fn primary_start(g: &G, end: u32) -> u32 {
@@ -283,7 +290,7 @@ pub fn primary_start(g: &G, end: u32) -> u32 {
             let before = g.tok(q - 1);
             if before == k::BANG && g.tok(q - 2) & 63 == k::MACID {
                 q -= 2;
-            } else if t & 63 == k::RC || !(ends_operand(before) || matches!(before, k::GT | k::SHR)) {
+            } else if t & 63 == k::RC || !(ends_operand(before) || ends_arguments(g, q - 1)) {
                 return q;
             } else {
                 q -= 1;
@@ -347,6 +354,22 @@ pub fn innermost_tail(g: &G, q: u32) -> u32 {
 }
 
 /// The start of the binary operation, or the index, that has token `q` in its right operand or right behind that.
+/// Where the operation begins whose last token is at `last`.
+fn ended_operation(g: &G, last: u32) -> u32 {
+    let mut right = operand_start(g, last + 1);
+    while g.tok(right - 1) == kw(s::AS) {
+        right = operand_start(g, right - 1);
+    }
+    let sign = g.tok(right - 1);
+    let is_operator = sign & 63 == sign && crate::fx::prec(sign) != 0 || matches!(sign, k::MULEQ..=k::OREQ);
+    if is_operator && ends_operand(g.tok(right - 2)) {
+        binary_start(g, right)
+    } else if g.tok(right) == k::MINUS {
+        right
+    } else {
+        operation_start(g, last)
+    }
+}
 fn operation_start(g: &G, q: u32) -> u32 {
     // Which operator?
     let mut right = q;
@@ -373,7 +396,19 @@ fn operation_start(g: &G, q: u32) -> u32 {
             right
         };
     }
+    binary_start(g, right)
+}
+/// Where the operation of two operands begins whose right one begins at `right`.
+fn binary_start(g: &G, right: u32) -> u32 {
+    let sign = g.tok(right - 1);
+    let level = crate::fx::prec(sign & 63);
     let mut left = operand_start(g, right - 1);
+    while g.tok(left - 1) == kw(s::AS) {
+        left = operand_start(g, left - 1);
+    }
+    if level == 0 {
+        return left;
+    }
     while ends_operand(g.tok(left - 2)) && (g.tok(left - 1) & !63) == 0 && crate::fx::prec(g.tok(left - 1)) >= level {
         left = operand_start(g, left - 1);
     }

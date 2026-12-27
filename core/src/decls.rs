@@ -322,40 +322,13 @@ fn self_by_value(g: &G) {
                 return;
             }
             let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
-            for b in g.bounds.slice(t.b0 as usize, t.nb as usize) {
-                if b.tr & BIND == 0
-                    && g.trargs(b.tr, &b.args)[1..].iter().enumerate().any(|(i, t)| {
-                        g.holds_self(*t, true)
-                            && !(*t == t::PARAM0 && {
-                                let x = &g.traits[b.tr as usize];
-                                let mut wh = x.tok;
-                                while !matches!(g.tok(wh), lex::k::LC | lex::k::SEMI | lex::k::EOF)
-                                    && g.tok(wh) & 63 != lex::k::LC
-                                    && g.tok(wh) != lex::kw(lex::s::WHERE)
-                                {
-                                    wh += 1;
-                                }
-                                fx::relaxed_in(
-                                    g,
-                                    x.gt,
-                                    if g.tok(wh) == lex::kw(lex::s::WHERE) { wh } else { 0 },
-                                    i as u32,
-                                )
-                            })
-                    })
-                {
-                    no(t.tok - 1);
-                }
-            }
-            for f in g.fns.slice(t.f0 as usize, t.nf as usize) {
-                if !f.sized
-                    && g.tylist
-                        .slice(f.params as usize, f.nparams as usize)
-                        .iter()
-                        .chain([&f.ret])
-                        .any(|t| g.holds_self(*t, f.body != 0 && !g.feat(mac::UNSZ)))
-                {
-                    no(f.sig);
+            for f in g.fns.slice(t.f0 as usize, t.nf as usize).iter().filter(|f| !f.sized) {
+                let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+                let as_values = f.body != 0 && !g.feat(mac::UNSZ);
+                for (i, ty) in params.iter().chain([&f.ret]).enumerate() {
+                    if g.holds_self(*ty, as_values) {
+                        g.alone(|| no(crate::spans::sig_type(g, f.sig, i as u32)));
+                    }
                 }
             }
         });
@@ -510,7 +483,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             if !(full || more && a.nb != 0 || l.iter().any(|f| j(&f.ty))) {
                 return;
             }
-            fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
+            fx.enter_wf_adt(i as u32);
             attr::each_field(g, a, true, |f| {
                 fx.piece(|fx| {
                     fx.wf_own(f.ty, a.tok - 1);
@@ -564,7 +537,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                 return;
             }
             let t = g.traits[m.tr as usize];
-            fx.enter_wf(m.b0, m.nb, None, m.tok);
+            fx.enter_wf_impl(&m);
             fx.wf_bounds(m.b0, m.nb, m.tok);
             if !full {
                 return;
@@ -594,7 +567,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                     || g.given_at(&m, it),
                     || {
                         if g.atys[it as usize].np != 0 {
-                            fx.enter_wf(m.b0, m.nb, None, m.tok);
+                            fx.enter_wf_impl(&m);
                             fx.gat_impl(i as u32, &m, it);
                         }
                         if *v == 0 {
@@ -613,7 +586,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                         let t = fx.nz(*v - 1);
                         fx.wf(t, m.tok);
                         if own != 0 || x.np != 0 {
-                            fx.enter_wf(m.b0, m.nb, None, m.tok);
+                            fx.enter_wf_impl(&m);
                         }
                     },
                 );

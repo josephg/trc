@@ -86,7 +86,10 @@ impl G {
                 }
                 k::SHL => d += 2,
                 k::LP | k::LB | k::LC => q += t >> 6,
-                k::EOF | k::SEMI | k::RC => fail(open, "expected `>`"),
+                k::EOF | k::SEMI | k::RC => {
+                    crate::mac::syntax::unclosed_params(self, open);
+                    fail(open, "expected `>`")
+                }
                 _ => {}
             }
             q += 1;

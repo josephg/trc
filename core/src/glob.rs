@@ -442,6 +442,16 @@ pub struct TImpl {
     pub dfl: bool, // some items are `default`: behind `items` is one more word for each, 1 if it is
     pub par: u32,  // the impl it specializes most closely, + 1
 }
+impl TImpl {
+    /// `rlx`, but of a derived impl, where that is not known, nothing.
+    pub fn rlx_said(&self) -> u64 {
+        if self.rlx == !0 {
+            0
+        } else {
+            self.rlx
+        }
+    }
+}
 /// A trait item, listed by name.
 #[derive(Clone, Copy)]
 pub struct TItem {

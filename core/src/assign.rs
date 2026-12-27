@@ -225,6 +225,9 @@ impl Fx<'_> {
                 }
                 let l = self.parts(end);
                 let rest = l.iter().position(|q| self.is_rest(q.0, q.1));
+                if let Some(second) = l.iter().skip(rest.map_or(l.len(), |r| r + 1)).find(|q| self.is_rest(q.0, q.1)) {
+                    super::pat::second_rest(second.0, t & 63 == k::LP);
+                }
                 if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty()) {
                     let s = self.fresh(l.len() as u32);
                     let t = if l.is_empty() {
