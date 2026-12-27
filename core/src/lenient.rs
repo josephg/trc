@@ -157,12 +157,17 @@ impl Lenient {
 /// rustc reads no further either.
 #[cold]
 pub fn worthwhile(g: &G, e: &CompileError) -> bool {
+    may_go_on(g, e, ends_reading(e))
+}
+
+/// `is_syntax`: if the text around `e` is no Rust, that is what is wrong.
+fn may_go_on(g: &G, e: &CompileError, is_syntax: bool) -> bool {
     if g.lenient.on || g.given.is_some() || e.is_internal() {
         return false;
     }
-    // One of a text that is Rust comes from a macro, or is none of syntax.
-    let ends = || crate::mac::syntax::first(g).is_some_and(|s| ends_reading(e) || ends_reading(&s));
-    let in_words = || ends().then(|| in_other_words(g, e).unwrap_or_else(|| e.clone()));
+    // What a macro has made may be no Rust where the text of the program is. Of that itself `first` does not know all.
+    let of_text = || e.tok < crate::X0 && ends_reading(e) || crate::mac::syntax::first(g).is_some();
+    let in_words = || (is_syntax && of_text()).then(|| in_other_words(g, e).unwrap_or_else(|| e.clone()));
     let syntax = syntax_instead(g, e).or_else(in_words);
     if let Some(syntax) = &syntax {
         let line = line_of(g, syntax);
@@ -191,7 +196,10 @@ pub fn worthwhile_for_syntax(g: &G, errs: &[CompileError]) -> bool {
     };
     let line = line_of(g, &syntax);
     let is_the_same = |e: &&CompileError| e.code().is_none() && line_of(g, e) == line;
-    errs.iter().find(is_the_same).or(errs.first()).is_some_and(|e| worthwhile(g, e))
+    errs.iter()
+        .find(is_the_same)
+        .or(errs.first())
+        .is_some_and(|e| may_go_on(g, e, true))
 }
 
 /// The error that ended the first go.

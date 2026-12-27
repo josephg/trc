@@ -4361,7 +4361,12 @@ impl<'g> X<'g> {
         let error = if self.far >= s && self.far < e {
             CompileError::new(self.far, format!("no rules expected {}", no_rule::given(self.g, self.far)))
         } else {
-            CompileError::new(if s < e { e } else { call }, "unexpected end of macro invocation")
+            let text = "unexpected end of macro invocation";
+            if s < e {
+                CompileError::new(e - 1, text).marking(crate::marks::Extent::Behind)
+            } else {
+                CompileError::new(call, text)
+            }
         };
         let stuck = guard(|| self.stuck(m, s..e, call)).ok().flatten();
         no_rule::explained(self.g, error, m, stuck).raise()
