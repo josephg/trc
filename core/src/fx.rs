@@ -900,6 +900,8 @@ pub struct Fx<'g> {
     unsure: bool,
     /// Is a promoted constant read, and did an operator in it overflow?
     pub(super) prom: bool,
+    /// The `n` of `[x; n]`, an expression, is read.
+    pub(super) repeats: bool,
     over: bool,
     /// The place in a constant that was read last in `const_expr`, if it is one.
     within: Option<(Ref, u32)>,
@@ -1278,6 +1280,7 @@ impl<'g> Fx<'g> {
             whole: false,
             unsure: false,
             prom: false,
+            repeats: false,
             over: false,
             coro: NO_CORO,
             aout: NONE,
@@ -18998,7 +19001,10 @@ impl<'g> Fx<'g> {
                 let e = self.rv(e);
                 self.tl_part(whole, trail::El::Index);
                 let holes = std::mem::replace(&mut self.holes, true);
+                // rustc has always allowed a generic `Self` here, and tells whoever asks that it is no good.
+                self.repeats = true;
                 let cnt = self.const_usize();
+                self.repeats = false;
                 self.holes = holes;
                 if self.p != end {
                     self.err("expected `]`");
