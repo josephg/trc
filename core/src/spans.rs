@@ -561,6 +561,13 @@ pub fn argument(g: &G, q: u32, tr: Option<Asks>) -> u32 {
     }
     let is_behind = matches!(g.tok(q).kind(), k::SEMI | k::COMMA | k::RC) && g.tok(q - 1).kind() == k::RP;
     let mut q = if is_behind { q - 1 } else { q };
+    // The last token of `&a`.
+    if matches!(g.tok(q + 1).kind(), k::COMMA | k::RP) && !matches!(g.tok(q).kind(), k::RP | k::RB | k::RC) {
+        let start = value_before(g, q + 1);
+        if g.tok(start) == k::AND && matches!(g.tok(start - 1).kind(), k::LP | k::COMMA) {
+            return start;
+        }
+    }
     // The parameters of a fn itself.
     if g.tok(q).kind() == k::LP && g.tok(generics_of(g, q) - 2) == kw(s::FN) {
         let result = g.behind_tree(q) + 1;
@@ -792,7 +799,7 @@ pub fn value_behind_pointer(g: &G, q: u32) -> Option<u32> {
 
 /// The only struct or enum of this program with a struct or variant `name`, and its fields: from which one on, and how
 /// many.
-fn fields_named(g: &G, name: u32) -> Option<(&Adt, (u32, u32))> {
+pub fn fields_named(g: &G, name: u32) -> Option<(&Adt, (u32, u32))> {
     let own = g.own_adts();
     let fields_of = |a: &Adt| {
         let variants = g.variants.slice(a.variants as usize, a.nvariants as usize);
@@ -809,7 +816,7 @@ fn fields_named(g: &G, name: u32) -> Option<(&Adt, (u32, u32))> {
 }
 
 /// What `field` is given in the braces at `open`.
-fn value_of_field(g: &G, open: u32, field: u32) -> Option<u32> {
+pub fn value_of_field(g: &G, open: u32, field: u32) -> Option<u32> {
     let close = open + g.tok(open).payload();
     let at = list(g, open + 1, close)
         .into_iter()

@@ -177,7 +177,7 @@ impl Fx<'_> {
     }
     /// `e`, about a bound of the impls that were looked at, with what these impls are needed for.
     #[cold]
-    pub(super) fn with_impls(&self, mut e: CompileError) -> CompileError {
+    pub(super) fn with_impls(&self, e: CompileError) -> CompileError {
         let g = self.g;
         let name = |tr: Asks, args: Ty| {
             let tr = tr.as_trait()?;
@@ -204,10 +204,20 @@ impl Fx<'_> {
         else {
             return e;
         };
-        for note in crate::unmet::notes_of_impls(notes) {
-            e = e.note(note);
-        }
-        e
+        let traits: Vec<Option<TraitId>> = self.proofs.iter().rev().map(|x| x.0.as_trait()).collect();
+        let tell = |i: usize| Remark { level: "note", text: notes[i].clone(), ..Remark::default() };
+        let notes = crate::unmet::notes_of(&traits, |tr| *tr, tell);
+        notes.into_iter().fold(e, CompileError::remark)
+    }
+    /// The impls that ask for what is looked at now, the last one first, as far as their types are known.
+    #[cold]
+    pub(super) fn steps_of_proofs(&self) -> Vec<crate::unmet::Step> {
+        let known = |x: &(Asks, Ty)| {
+            let args = self.norm(x.1, false);
+            let goal = crate::unmet::Goal { tr: x.0.as_trait()?, args };
+            (!args.is_local()).then_some(crate::unmet::Step::Impl(goal))
+        };
+        self.proofs.iter().rev().map_while(known).collect()
     }
     /// `ty` without the references around it.
     fn behind_references(&self, ty: Ty) -> Lent {
@@ -412,6 +422,11 @@ impl Fx<'_> {
             asked: tr,
             is_formatted: false,
             cast: None,
+            within: None,
+            borrowed: None,
+            chain: vec![],
+            told: None,
+            argument: None,
         };
         let implementers = slice_index.and_then(|tr| crate::implementers::remark(g, &of_index(tr)));
         if let Some(implementers) = implementers {

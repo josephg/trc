@@ -453,7 +453,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
                     let t = fx.nz(f.ty);
                     if fx.builtin(tr, t) != Answer::Yes {
                         if tr == CLONE {
-                            fail(a.tok - 1, format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)));
+                            g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, t).raise();
                         }
                         not_copy(g, a.tok - 1, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
                     }

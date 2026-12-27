@@ -2,6 +2,8 @@
 //! for.
 use super::nomethod::Way;
 use super::*;
+use crate::marks::Extent;
+use crate::spans;
 
 /// Of the item in `Fx::asker`: it is a constant.
 pub(super) const IN_CONST: u32 = 1 << 31;
@@ -292,6 +294,70 @@ impl Fx<'_> {
         self.lacks_of_trait(tr, me, &mut lacks);
         lacks.is_empty()
     }
+    /// What the only impl of `tr` that could be for `me` asks for in vain, each with its place.
+    pub(crate) fn requirements(&mut self, tr: TraitId, me: Ty) -> Vec<Labelled> {
+        let mut lacks = vec![];
+        self.lacks_of_trait(tr, me, &mut lacks);
+        let place = |lack: &Lack| {
+            let label = format!("unsatisfied requirement introduced here: `{}`", lack.need.text);
+            let is_token = lack.unsized_param.is_some() || matches!(lack.asker, Some(AskedBy::Derived { .. }));
+            let extent = if is_token { Extent::Token } else { Extent::Type };
+            Some(Labelled { tok: lack.bound?, extent, label })
+        };
+        // What a `derive` made is shown at its name.
+        let call = lacks.first().and_then(|lack| match lack.asker {
+            Some(AskedBy::Derived { call, .. }) => {
+                Some(Labelled { tok: call, extent: Extent::Token, label: String::new() })
+            }
+            _ => None,
+        });
+        call.into_iter().chain(lacks.iter().filter_map(place)).collect()
+    }
+    /// Where the only impl of `tr` that could be for `me` is, and its bound that does not hold; `of`: the trait in
+    /// words. Nothing if it is one of a library.
+    pub(crate) fn place_of_need(&mut self, tr: TraitId, me: Ty, of: &str) -> Option<Remark> {
+        let g = self.g;
+        let mut lacks = vec![];
+        self.lacks_of_trait(tr, me, &mut lacks);
+        let lack = lacks.first()?;
+        let mut places = vec![];
+        let label = match lack.asker? {
+            AskedBy::Impl(head) => {
+                let of_head = spans::trait_of_impl(g, head).into_iter().chain([spans::type_of_impl(g, head)]);
+                places.extend(of_head.map(|tok| Labelled { tok, extent: Extent::Type, label: String::new() }));
+                if lack.unsized_param.is_some() {
+                    "unsatisfied trait bound implicitly introduced here".to_string()
+                } else {
+                    "unsatisfied trait bound introduced here".to_string()
+                }
+            }
+            AskedBy::Derived { call, .. } => {
+                let adt = self.adt_of(me).map(|a| &g.adts[a])?;
+                let name = crate::attr::name_at(g, adt);
+                let place = |tok: u32, label: &str| Labelled { tok, extent: Extent::Token, label: label.into() };
+                places.push(place(name, ""));
+                places.push(place(call, "in this derive macro expansion"));
+                format!("type parameter would need to implement `{of}`")
+            }
+        };
+        let primaries = if matches!(lack.asker, Some(AskedBy::Impl(_))) {
+            places.len()
+        } else {
+            1
+        };
+        places.extend(lack.bound.map(|tok| {
+            let is_given = g.tok(tok + 1) == k::EQ;
+            let extent = if lack.unsized_param.is_some() || matches!(lack.asker, Some(AskedBy::Derived { .. })) {
+                Extent::Token
+            } else if is_given {
+                Extent::UpTo(spans::end_of_type(g, tok + 2))
+            } else {
+                Extent::Type
+            };
+            Labelled { tok, extent, label }
+        }));
+        Some(Remark { places, primaries, ..Remark::default() })
+    }
     /// The same for the only impl of `tr` that could be for `me`.
     fn lacks_of_trait(&mut self, tr: TraitId, me: Ty, lacks: &mut Vec<Lack>) {
         let g = self.g;
@@ -356,10 +422,7 @@ impl Fx<'_> {
                 }
                 return true;
             }
-            let word = (1..=im.tok)
-                .rev()
-                .find(|q| g.tok(*q) == kw(s::IMPL))
-                .filter(|word| g.own(*word));
+            let word = (1..=im.tok).rev().find(|q| g.tok(*q) == kw(s::IMPL));
             let list = word.filter(|word| g.tok(*word + 1) == k::LT).map_or(0, |word| word + 1);
             let relaxed = im.rlx_said();
             let of = Tried { gv, wanted: Some(wanted), head: word, list };
@@ -375,6 +438,7 @@ impl Fx<'_> {
     /// Which of the first `count` parameters of an impl have no size, but for those that are `relaxed`. The others are
     /// as for `lacks_among`.
     fn lacks_size_among(&mut self, count: usize, relaxed: u64, of: &Tried, lacks: &mut Vec<Lack>) {
+        let g = self.g;
         for i in 0..count {
             let ty = self.ltl[of.gv as usize + i];
             let ty = self.sh(ty);
@@ -386,7 +450,7 @@ impl Fx<'_> {
             lacks.push(Lack {
                 need: self.need(SIZED_TEXT, None, ty),
                 wanted: of.wanted.clone(),
-                asker: of.head.map(AskedBy::Impl),
+                asker: of.head.filter(|head| g.own(*head)).map(AskedBy::Impl),
                 bound: param,
                 unsized_param: param,
                 is_quiet: false,
@@ -426,7 +490,7 @@ impl Fx<'_> {
             lacks.push(Lack {
                 need: self.need_of(bound.tr, args),
                 wanted: of.wanted.clone(),
-                asker: head.map(AskedBy::Impl),
+                asker: head.filter(|head| g.own(*head)).map(AskedBy::Impl),
                 bound: written.or(of_item),
                 unsized_param: None,
                 is_quiet: false,

@@ -27,6 +27,13 @@ pub struct Wrong<'a> {
 #[cold]
 pub fn proposals(g: &G, wrong: &Wrong) -> Vec<Remark> {
     let found = unless_wrong(|| match (wrong.unmet, wrong.wanted) {
+        (Some(Unmet { borrowed: Some(sign), .. }), _) => vec![Remark {
+            applicability: Applicability::MaybeIncorrect,
+            ..help(
+                format!("consider {}borrowing here", if *sign == "&" { "" } else { "mutably " }),
+                Edit::before(wrong.tok, *sign),
+            )
+        }],
         (Some(unmet), _) => derived(g, unmet)
             .or_else(|| restricted(g, wrong.tok, unmet))
             .into_iter()
@@ -348,6 +355,11 @@ pub fn restricted_operand(g: &G, tok: u32, tr: TraitId, name: &str) -> Option<Re
             asked: tr,
             is_formatted: false,
             cast: None,
+            within: None,
+            borrowed: None,
+            chain: vec![],
+            told: None,
+            argument: None,
         },
     )
 }

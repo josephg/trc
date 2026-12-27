@@ -4243,7 +4243,8 @@ impl<'g> Fx<'g> {
             }
         }
         if !a.is_local() && sign.is_none() {
-            self.with_impls(g.unmet(Written::at(tk), tr, a)).raise();
+            let env: Vec<Bound> = self.env.iter().filter(|b| !b.args.is_local()).copied().collect();
+            g.unmet_for(Written::at(tk), tr, a, self.steps_of_proofs(), &env).raise();
         }
         // The arguments of the trait, but not one that is `Self` by default.
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {

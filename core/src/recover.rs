@@ -116,6 +116,8 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
         g.blame(&mut e);
         if left.parts.is_empty() {
             if (e.tok, e.code()) != (first.tok, first.code()) && e.msg != first.msg {
+                let what = format!("{}:{}: the second reading of a body, first `{}`", file!(), line!(), first.msg);
+                crate::fail::tell_dropped(&what, &e);
                 break;
             }
         }

@@ -207,26 +207,72 @@ fn help(text: &str, edits: Vec<Edit>) -> Remark {
     }
 }
 
+/// Where the fields of the struct or enum `adt` of this program are written, in their order.
+#[cold]
+pub fn written_fields(g: &G, adt: &Adt) -> Vec<Labelled> {
+    let Some(open) = body_of(g, adt) else { return vec![] };
+    let close = open + g.tok(open).payload();
+    let fields_in = |open: u32| {
+        let close = open + g.tok(open).payload();
+        let starts = spans::list(g, open + 1, close);
+        let ends: Vec<u32> = starts
+            .iter()
+            .skip(1)
+            .map(|next| next - 1)
+            .chain([end_of_list(g, close)])
+            .collect();
+        let field = |(start, end): (u32, u32)| Labelled {
+            tok: behind_attributes(g, start),
+            extent: Extent::UpTo(end),
+            label: String::new(),
+        };
+        starts.into_iter().zip(ends).map(field).collect::<Vec<_>>()
+    };
+    if !adt.is_enum() {
+        return fields_in(open);
+    }
+    let lists = spans::list(g, open + 1, close)
+        .into_iter()
+        .map(|variant| behind_attributes(g, variant) + 1);
+    let has_fields = |q: &u32| matches!(g.tok(*q).kind(), k::LP | k::LC);
+    lists.filter(has_fields).flat_map(fields_in).collect()
+}
+
+/// The `{` or `(` of the fields or variants of `adt`.
+fn body_of(g: &G, adt: &Adt) -> Option<u32> {
+    let mut open = crate::attr::name_at(g, adt) + 1;
+    if g.tok(open) == k::LT {
+        open = g.skip_angles(open);
+    }
+    while !matches!(g.tok(open).kind(), k::LC | k::LP) {
+        if matches!(g.tok(open).kind(), k::SEMI | k::EOF) {
+            return None;
+        }
+        open = g.behind_tree(open);
+    }
+    Some(open)
+}
+
+/// The end of the last element of the list that ends at `close`: there may be a comma behind it.
+fn end_of_list(g: &G, close: u32) -> u32 {
+    close - u32::from(g.tok(close - 1) == k::COMMA)
+}
+
+fn behind_attributes(g: &G, mut start: u32) -> u32 {
+    while g.tok(start) == k::HASH {
+        start = g.behind_tree(start + 1);
+    }
+    start
+}
+
 /// The last field of struct `adt` of this program, as what a type without a size is needed for.
 #[cold]
 pub fn last_field(g: &G, adt: &Adt) -> Option<Labelled> {
     if !g.own(adt.tok) || adt.is_enum() {
         return None;
     }
-    let mut open = crate::attr::name_at(g, adt) + 1;
-    if g.tok(open) == k::LT {
-        open = g.skip_angles(open);
-    }
-    while !matches!(g.tok(open).kind(), k::LC | k::LP) {
-        open = Some(g.behind_tree(open)).filter(|q| g.tok(*q).kind() != k::EOF)?;
-    }
-    let close = open + g.tok(open).payload();
-    let mut start = *spans::list(g, open + 1, close).last()?;
-    while g.tok(start) == k::HASH {
-        start = g.behind_tree(start + 1);
-    }
-    let end = if g.tok(close - 1) == k::COMMA { close - 1 } else { close };
-    Some(Labelled { tok: start, extent: Extent::UpTo(end), label: "required by this field".into() })
+    let last = written_fields(g, adt).pop()?;
+    Some(Labelled { label: "required by this field".into(), ..last })
 }
 
 /// What rustc says below an error with the first line `msg` whose mark begins at `place`. `is_said`: it says itself

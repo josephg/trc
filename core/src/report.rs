@@ -836,14 +836,19 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         calls = around.unwrap_or_default();
     }
     let of_size = msg.starts_with("the size for values of type `").then(|| g.lang_tr(La::TSIZED));
-    let implementers = unmet.and_then(|unmet| unless_wrong(|| crate::implementers::remark(g, unmet)).flatten());
+    // Where a reference is what was meant nothing else is proposed.
+    let implementers = unmet
+        .filter(|unmet| unmet.borrowed.is_none())
+        .and_then(|unmet| unless_wrong(|| crate::implementers::remark(g, unmet)).flatten());
     if let Some(tr) = unmet.map(|unmet| unmet.asked).or(of_size) {
         let of_question = unmet
             .map(|unmet| crate::fx::question_mark::reasons(g, start, unmet))
             .unwrap_or_default();
         beside.extend(of_question.0);
         remarks.splice(0..0, of_question.1);
-        let reasons = crate::requires::reasons(g, start, tr, unmet.map_or("", |unmet| &unmet.name));
+        beside.extend(unless_wrong(|| crate::requires::deriving(g, start, tr)).flatten());
+        let argument = unmet.and_then(|unmet| unmet.argument).unwrap_or(start);
+        let reasons = crate::requires::reasons(g, argument, tr, unmet.map_or("", |unmet| &unmet.name));
         beside.extend(reasons.beside);
         let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());
         let origin = implementers.as_ref().and_then(|remark| crate::implementers::origin(g, remark));
@@ -852,7 +857,11 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
             text: format!("required for the cast from `{from}` to `{to}`"),
             ..Remark::default()
         });
-        remarks.splice(at..at, implementers.into_iter().chain(reasons.remarks).chain(cast));
+        // What an explanation of its own has said already is not said again.
+        let chain = unmet.map_or(vec![], |unmet| unmet.chain.clone()).into_iter();
+        let chain = chain.filter(|note| derived.notes.iter().all(|said| said.text != note.text));
+        let of_bounds = chain.chain(reasons.remarks).chain(cast);
+        remarks.splice(at..at, implementers.into_iter().chain(of_bounds));
         remarks.extend(origin);
     }
     let place = match e.at {

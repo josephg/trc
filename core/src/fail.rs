@@ -74,6 +74,16 @@ pub struct Unmet {
     pub is_formatted: bool,
     /// From which type to which the value is to be cast.
     pub cast: Option<(String, String)>,
+    /// The type that holds one of the type that lacks the trait.
+    pub within: Option<String>,
+    /// What before the value would make it one that has the trait: `&` or `&mut `.
+    pub borrowed: Option<&'static str>,
+    /// What is between this and what was asked for, in words.
+    pub chain: Vec<Remark>,
+    /// Another trait that the first line is about, of the same type: that was asked for, and needs this one.
+    pub told: Option<Box<Unmet>>,
+    /// The argument that is asked for a trait, where only a part of it lacks that and is marked.
+    pub argument: Option<u32>,
 }
 /// `note: the lint level is defined here`
 #[derive(Clone, Default)]
@@ -310,11 +320,35 @@ pub fn explained<R>(f: impl FnOnce() -> R, explain: impl FnOnce(CompileError) ->
 }
 /// What `f` finds out, for the words of an error that is told anyway. None if the program is wrong there, too. A crash
 /// is none of that: it goes on.
+#[track_caller]
 pub fn unless_wrong<R>(f: impl FnOnce() -> R) -> Option<R> {
+    let asked_at = std::panic::Location::caller();
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(found) => Some(found),
-        Err(e) if e.is::<CompileError>() => None,
-        Err(crash) => std::panic::resume_unwind(crash),
+        Err(e) => match e.downcast::<CompileError>() {
+            Ok(error) => {
+                tell_dropped(&asked_at.to_string(), &error);
+                None
+            }
+            Err(crash) => std::panic::resume_unwind(crash),
+        },
+    }
+}
+/// Something for the words of an error was left out: with `DERUST_DROPPED=1` it is said why, and `DERUST_DROPPED=PATH`
+/// adds that to a file, to count over many programs. A message that says less than it should mostly lost it so.
+#[cold]
+pub fn tell_dropped(what: &str, why: &CompileError) {
+    let Ok(to) = std::env::var("DERUST_DROPPED") else {
+        return;
+    };
+    let line = format!("{what}: {} (token {})\n", why.msg.replace('\n', " "), why.tok);
+    if !to.contains('/') {
+        eprint!("dropped: {line}");
+        return;
+    }
+    let file = std::fs::File::options().create(true).append(true).open(&to);
+    if let Err(e) = file.and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes())) {
+        eprintln!("error: cannot write `{to}`: {e}");
     }
 }
 

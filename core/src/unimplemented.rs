@@ -205,13 +205,15 @@ fn filled(g: &G, t: &Trait, text: &str, me: &str, args: &[String]) -> String {
 /// What stands beside the place, and the explanation below. `derives`: is a `#[derive]` proposed?
 #[cold]
 pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
-    let of = &g.traits[unmet.tr];
+    // The label is about what the first line tells, the explanation about what is missing for that.
+    let told = unmet.told.as_deref().unwrap_or(unmet);
+    let of = &g.traits[told.tr];
     if of.is(crate::builtin::La::TRANSMUTE) {
         // marks.txt says what is in the way of a safe `transmute`.
         return Derived::default();
     }
-    let name = with_names(g, &unmet.name, tok);
-    let args: Vec<String> = unmet.args.iter().map(|arg| with_names(g, arg, tok)).collect();
+    let name = with_names(g, &told.name, tok);
+    let args: Vec<String> = told.args.iter().map(|arg| with_names(g, arg, tok)).collect();
     let is_loop = g.name(of.name) == "IntoIterator" && g.in_lib(of.module);
     let label = match g.words_of(of) {
         _ if is_loop && name.starts_with("RangeTo<") => {
@@ -221,7 +223,7 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
             "if you meant to iterate until a value (including it), add a starting value".into()
         }
         _ if is_loop => format!("`{name}` is not an iterator{}", how_to_iterate(&name)),
-        _ if unmet.is_formatted && g.name(of.name) == "Display" => {
+        _ if told.is_formatted && g.name(of.name) == "Display" => {
             let hint = if is_path(&name) {
                 "; call `.display()` on it"
             } else {
@@ -229,16 +231,18 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
             };
             format!("`{name}` cannot be formatted with the default formatter{hint}")
         }
-        _ if unmet.is_formatted && g.name(of.name) == "Debug" => {
+        _ if told.is_formatted && g.name(of.name) == "Debug" => {
             format!("`{name}` cannot be formatted using `{{:?}}` because it doesn't implement `Debug`")
         }
-        _ if matches!(unmet.tr, FN | FNMUT | FNONCE) => g.unmet_text(unmet.tr, &name, &args),
+        _ if matches!(told.tr, FN | FNMUT | FNONCE) => g.unmet_text(told.tr, &name, &args),
         Some(words) => words.label.replace("{0}", &name).replace("{1}", args.first().unwrap_or(&name)),
         None => {
             let own = g.own_words(of, "label");
             own.map_or(String::new(), |text| filled(g, of, &text, &name, &args))
         }
     };
+    let of = &g.traits[unmet.tr];
+    let args: Vec<String> = unmet.args.iter().map(|arg| with_names(g, arg, tok)).collect();
     // What cannot be iterated over is no iterator, and only that could be turned into one.
     let wanted: &str = match g.name(of.name) {
         "Display" if g.in_lib(of.module) => "std::fmt::Display",
@@ -250,15 +254,20 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
     } else {
         crate::wording::listed(&args)
     };
-    let what = if g.name(of.name) == "Step" && g.in_lib(of.module) {
+    let is_unstable = g.in_lib(of.module) && crate::stability::is_marked_unstable(g, unmet.tr);
+    let what = if is_unstable {
         "nightly-only, unstable trait"
     } else {
         "trait"
     };
     let why = format!("the {what} `{wanted}{listed}` is not implemented for `{name}`");
+    let why = match &unmet.within {
+        Some(whole) => format!("within `{}`, {why}", with_names(g, whole, tok)),
+        None => why,
+    };
     // Beside a `?` a note of its own shows that.
     let is_shown = crate::fx::question_mark::converts(g, tok, unmet.tr);
-    let definition = definition(g, unmet).filter(|_| !derives && !is_shown);
+    let definition = definition(g, unmet).filter(|_| !derives && !is_shown && unmet.borrowed.is_none());
     let is_param = unmet.name.starts_with(PARAM) && name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric());
     if label.is_empty() && definition.is_none() {
         return Derived { label: Some(why), notes: notes(g, unmet, derives), ..Derived::default() };

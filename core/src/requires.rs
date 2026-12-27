@@ -18,7 +18,7 @@ pub fn reasons(g: &G, at: u32, tr: TraitId, name: &str) -> Reasons {
 
 fn required(g: &G, at: u32, tr: TraitId, name: &str) -> Reasons {
     for user in users(g, at) {
-        let mut items = items_named(g, g.tok(user.name).payload());
+        let mut items = items_named(g, g.original(user.name).payload());
         items.extend(user.item);
         let is_known = !items.is_empty();
         let mut found = items.iter().filter_map(|item| Some((item, item.bound(g, tr, &user.which)?)));
@@ -82,6 +82,22 @@ pub fn bound_of(g: &G, name: u32, tr: TraitId) -> Option<Remark> {
     unless_wrong(find).flatten()
 }
 
+/// The name of `tr` in the `#[derive(..)]` of the struct or enum in whose fields `at` is: what that makes asks for it.
+#[cold]
+pub fn deriving(g: &G, at: u32, tr: TraitId) -> Option<Labelled> {
+    let holds = |adt: &&Adt| {
+        let fields = crate::sizeless::written_fields(g, adt);
+        fields
+            .iter()
+            .any(|field| matches!(field.extent, Extent::UpTo(end) if (field.tok..end).contains(&at)))
+    };
+    let adt = g.own_adts().map(|i| &g.adts[i]).filter(|adt| adt.tok != 0).find(holds)?;
+    let name = attr::name_at(g, adt);
+    let call = attr::derive_at(g, name, g.traits[tr].name);
+    let label = "in this derive macro expansion".into();
+    (call != name).then_some(Labelled { tok: call, extent: Extent::Token, label })
+}
+
 /// Which type of an item it is that has to implement the trait.
 enum Which {
     /// That of an argument of a fn, `self` not counted.
@@ -120,7 +136,8 @@ fn users(g: &G, at: u32) -> Vec<User> {
         }
     }
     users.extend(around_generic(g, at));
-    if g.tok(at).kind() == k::IDENT {
+    // A wrong type in a declaration is replaced once it is known.
+    if g.original(at).kind() == k::IDENT {
         let mut name = at;
         while g.tok(name + 1) == k::PATH && g.tok(name + 2).kind() == k::IDENT {
             name += 2;
