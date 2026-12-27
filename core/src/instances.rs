@@ -12,8 +12,10 @@ use crate::{
     report::Errors,
     util::*,
 };
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::Mutex;
+use std::thread::ThreadId;
 use std::time::Instant;
 
 pub static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
@@ -458,9 +460,17 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
 }
 
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait: that depends on no
-/// other body.
+/// other body, unless that has opaque types and one of them may have no size. In a circle of these it fails.
 pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     let slot = unsafe { AtomicUsize::from_ptr(g.gbodies.spot(f as usize) as *mut usize) };
+    let has_opaque = g.fns[f as usize].opaques != 0;
+    let me = std::thread::current().id();
+    let mut rounds = 0;
+    let reads = |yes: bool| {
+        if has_opaque {
+            g.reading.lock().unwrap().0.insert(f, yes.then_some(me));
+        }
+    };
     loop {
         match slot.load(Acquire) {
             0 => {
@@ -468,16 +478,29 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
                     slot.store(k as usize, Release);
                     return k;
                 } else if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
-                    match guard(|| {
+                    reads(true);
+                    let read = guard(|| {
                         image::within(g, g.fns[f as usize].module, || {
                             fx.func(f as usize);
                             fx.publish();
                             fx.b.keep(g)
                         })
-                    }) {
+                    });
+                    reads(false);
+                    match read {
                         Ok(k) => {
                             slot.store(k as usize, Release);
                             return k;
+                        }
+                        Err(e) if e.msg == fx::opaque::AGAIN => {
+                            fx.anew();
+                            slot.store(0, Release);
+                            rounds += 1;
+                            let is_nested = g.reading.lock().unwrap().0.values().any(|by| *by == Some(me));
+                            if is_nested || rounds > 100 {
+                                std::panic::resume_unwind(Box::new(e));
+                            }
+                            std::thread::yield_now();
                         }
                         Err(e) => {
                             fx.anew();
@@ -486,6 +509,19 @@ pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
                         }
                     }
                 }
+            }
+            1 if has_opaque => {
+                let mut l = g.reading.lock().unwrap();
+                let by = l.0.get(&f).copied().flatten();
+                if by.is_some_and(|by| waits_for_me(&l, me, by)) {
+                    l.1.remove(&me);
+                    drop(l);
+                    fail(g.fns[f as usize].sig, fx::opaque::LATER);
+                }
+                l.1.insert(me, f);
+                drop(l);
+                std::thread::yield_now();
+                g.reading.lock().unwrap().1.remove(&me);
             }
             1 => std::thread::yield_now(),
             2 => fail(0, "error in a dependency"),
@@ -592,13 +628,34 @@ pub fn ask_body(g: &G, f: u32) {
     });
 }
 
+/// Which thread reads the body of a fn, with `None` once that is done, and for which fn a thread waits.
+pub type Reading = (HashMap<u32, Option<ThreadId>>, HashMap<ThreadId, u32>);
+
+/// Does thread `at`, which reads a body, wait for one that `me` reads, in the end?
+fn waits_for_me(l: &Reading, me: ThreadId, mut at: ThreadId) -> bool {
+    for _ in 0..1000 {
+        if at == me {
+            return true;
+        }
+        let Some(Some(Some(next))) = l.1.get(&at).map(|f| l.0.get(f)) else {
+            return false;
+        };
+        at = *next;
+    }
+    false
+}
+
 /// Reads the body of `f` of this crate, which defines opaque types, unless that was done; what waits for these types
 /// waits for it. Compiled is it last.
 pub fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileError> {
+    own_body_again(g, f, fx, 0)
+}
+
+fn own_body_again(g: &'static G, f: u32, fx: &mut fx::Fx, rounds: u32) -> Result<(), CompileError> {
     let me = std::thread::current().id();
     loop {
         let mut l = g.reading.lock().unwrap();
-        let mut at = match l.0.get(&f) {
+        let at = match l.0.get(&f) {
             None => {
                 l.0.insert(f, Some(me));
                 l.1.remove(&me);
@@ -610,17 +667,10 @@ pub fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileErr
             }
             Some(Some(t)) => *t,
         };
-        // Who reads it may wait for somebody, too: for this one in the end?
-        for _ in 0..1000 {
-            if at == me {
-                l.1.remove(&me);
-                drop(l);
-                return guard(|| fail(g.fns[f as usize].sig, fx::opaque::LATER));
-            }
-            let Some(Some(Some(t))) = l.1.get(&at).map(|f| l.0.get(f)) else {
-                break;
-            };
-            at = *t;
+        if waits_for_me(&l, me, at) {
+            l.1.remove(&me);
+            drop(l);
+            return guard(|| fail(g.fns[f as usize].sig, fx::opaque::LATER));
         }
         l.1.insert(me, f);
         drop(l);
@@ -640,6 +690,14 @@ pub fn own_body(g: &'static G, f: u32, fx: &mut fx::Fx) -> Result<(), CompileErr
             l.0.insert(f, None);
         } else {
             l.0.remove(&f);
+            // The others go on with what this body has told, and it with what they tell then.
+            let is_again = r.as_ref().is_err_and(|e| e.msg == fx::opaque::AGAIN);
+            if is_again && rounds < 100 && !l.0.values().any(|by| *by == Some(me)) {
+                drop(l);
+                fx.anew();
+                std::thread::yield_now();
+                return own_body_again(g, f, fx, rounds + 1);
+            }
         }
     }
     r.map_err(|mut e| {
