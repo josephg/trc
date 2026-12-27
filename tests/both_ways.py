@@ -18,30 +18,15 @@ NOISE = re.compile(r"(?m)^(derust: (compiling the library|waiting for another co
 SECONDS = 60
 # Differences that are known and wait to be mended: they are shown and counted, and only others are bad. One that is gone is told, so that it goes from here.
 KNOWN = {
-    # Errors that a project does not tell.
-    "reject_gaps/const_dangling_unit": "a constant that nobody uses",
+    # An error that a project does not tell.
+    "reject_gaps/const_dangling_unit": "a dangling reference to a value without a size, in a constant",
     # Programs that do something else.
     "panic/16_promoted_late": "the column of a panic in a promoted constant",
     "realstd/backtrace_stripped": "a fn twice in the list",
-    # Alone it says too much or crashes.
-    "realstd/f16_f128": "crashes alone, as a library",
-    "reject_async/await_no_future": "",
-    "reject_borrowck/await_of_objects_02": "",
-    "reject_borrowck/hidden_result_of_fn_item_07": "",
-    "reject_borrowck/hidden_type_says_how_long_01": "",
-    "reject_borrowck/life_190": "",
-    "reject_borrowck/life_194": "",
-    "reject_borrowck/life_205": "",
-    "reject_borrowck/life_208": "",
-    # Other words for opaque types, or another order.
-    "reject_bugs/bounds_hide_from_own_opaque": "",
-    "reject_core/opaque_in_type": "",
-    "reject_gaps/impl_in_dyn_for": "",
-    "reject_gaps/opaque_alias_not_named": "",
+    # Alone it crashes.
+    "realstd/f16_f128": "as a library",
+    # Other words, another order, addresses.
     "reject_gaps/opaque_alias_pair_meets": "",
-    "reject_surface/opaque_part": "",
-    "reject_surface/opaque_unknown": "",
-    "reject_surface/own_opaque_bounds": "",
     "run_c/01_forms": "addresses in a backtrace",
     "run_freebsd/01_system": "",
 }
