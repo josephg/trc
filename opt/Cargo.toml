@@ -1,0 +1,12 @@
+[package]
+name = "derust-opt"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+debug = "line-tables-only"
