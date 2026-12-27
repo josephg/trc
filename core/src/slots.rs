@@ -728,12 +728,7 @@ impl<'g> Fx<'g> {
         let r = self.bound_by(name);
         let d = self.slo.binders.len() - 1;
         if self.slo.rec.is_some() {
-            // `fn f(x: &'static u8) -> &u8`
-            let near = || self.slo.binders.iter().rev().find(|b| b.elides != 0);
-            let forever = r.is_none()
-                && name == s::UNDERSCORE
-                && near().is_some_and(|b| b.elides == OUT && b.inputs[..] == [(FREE, s::STATIC)]);
-            self.record(r, if forever { s::STATIC } else { name });
+            self.record(r, name);
         }
         if let Some((k, i)) = r {
             let at = self.slot_in(k, d + 1);

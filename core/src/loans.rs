@@ -85,8 +85,6 @@ pub struct Look {
     pub(super) out: Vec<u32>,
     named: Vec<u32>,
     caught: Vec<u32>,
-    /// Those of them that it changes.
-    changed: Vec<u32>,
     /// For the look at single borrows, see `span`: per root its events in `events`, with the next one; per event
     /// whether its links are known; per node its links.
     of_root: Vec<u32>,
@@ -112,8 +110,6 @@ pub struct Look {
     /// many graphs, which must not all go through all of its places.
     here: Vec<u32>,
     is_here: Vec<bool>,
-    /// All events of the body are looked at, those of its closures too.
-    whole: bool,
     accesses: Vec<Access>,
     borrows: Vec<Borrow>,
     loops: Vec<(u32, u32)>,
@@ -885,15 +881,11 @@ impl Maker<'_, '_> {
             }
         }
         k.caught.clear();
-        k.changed.clear();
         k.out.clear();
         if let Some(gr) = gr {
             for (i, x) in gr.sts.iter().enumerate() {
                 if x.clo {
                     k.caught.push(x.node);
-                    if x.what == Do::Mut {
-                        k.changed.push(x.node);
-                    }
                 }
                 if matches!(x.what, Do::Let | Do::Live) && k.up[self.root(x.node) as usize] != NONE {
                     k.begins(self.root(x.node), i as u32 + 1);
@@ -1005,7 +997,6 @@ impl Maker<'_, '_> {
     /// Which variables the graph names, or all if there is none.
     fn named_here(&self, l: &[Ev], gr: Option<&Graph>, k: &mut Look) {
         k.here.clear();
-        k.whole = gr.is_none();
         let Some(gr) = gr else {
             return k.here.extend(0..self.nodes.len() as u32);
         };
@@ -1094,20 +1085,8 @@ impl Maker<'_, '_> {
                 // What it captures stands before it.
                 if e.k == K::ClosureEnd {
                     k.named.append(&mut k.caught);
-                } else {
-                    k.changed.clear();
                 }
                 let mut one = to.map_or(NONE, |n| self.root(n));
-                // What a closure is given by those that call it gets to its parameters.
-                if e.k == K::ClosureEnd && k.whole {
-                    let l = &self.fx.tl.closed;
-                    let own = l.binary_search_by_key(&e.node, |x| x.0).map_or(NONE, |i| l[i].1);
-                    for x in self.fx.tl.asked_of(own) {
-                        let r = self.root(x.1);
-                        k.ways
-                            .extend([(one, r), (r, one), (one, self.outer(x.1)), (self.outer(x.1), one)]);
-                    }
-                }
                 if let Some(to) = to {
                     k.ways.push((one, self.outer(to)));
                 }
@@ -1138,8 +1117,7 @@ impl Maker<'_, '_> {
                     if e.k == K::ClosureEnd || !self.apart_in(f, i as u32) {
                         k.ways.push((self.outer(n), one));
                     }
-                    // What a closure changes gets what it is given.
-                    if to.is_some() && !k.changed.contains(&n) && self.one_way(n) {
+                    if to.is_some() && self.one_way(n) {
                         k.ways.push((r, one));
                     } else {
                         k.both(one, r);

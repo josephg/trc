@@ -10125,8 +10125,6 @@ impl<'g> Fx<'g> {
         if !self.unify(want, e.ty()) {
             return self.coerce_fn(e, w, f);
         }
-        // `fn(&u8)` as a `fn(&'static u8)`: these are the same to `unify`, but not to regions.rs.
-        let e = if w & LOCAL == 0 { e.typed(w) } else { e };
         if let M(..) = e.v() {
             self.pre(e)
         } else {

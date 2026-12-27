@@ -149,17 +149,11 @@ impl Fx<'_> {
         // Also `F: FnMut(Self::Item)`: what that is may have some.
         let asks = |b: &Bound| (FNONCE..=FN).contains(&b.tr) && (g.life_slots(b.args) != 0 || g.hasj(b.args));
         let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
-        // Another trait may have an `impl<F: Fn(&u8)> Handler for F`, or ask for that itself.
-        let other = |b: &Bound| b.tr & BIND == 0 && !(FNONCE..=FN).contains(&b.tr) && !g.is_auto(b.tr);
-        let other = bounds.iter().any(other) || fun.of_trait().is_some_and(|tr| !(FNONCE..=FN).contains(&tr));
-        if !other && !bounds.iter().any(asks) {
+        if !bounds.iter().any(asks) {
             return false;
         }
         (0..fun.np as u32).any(|i| {
             let mut t = self.sh(self.ltl.get((gv + i) as usize).copied().unwrap_or(NONE));
-            if other && self.has_code(t, 0) {
-                return true;
-            }
             // `&F` and `Box<F>` can be called as `F` can.
             for _ in 0..8 {
                 if t == NONE {
@@ -188,24 +182,6 @@ impl Fx<'_> {
                 }
             }
         })
-    }
-    /// Is there a fn or a pointer to one in the type?
-    fn has_code(&self, t: Ty, depth: u32) -> bool {
-        let t = self.sh(t);
-        if t == NONE || t < super::t::NPRIM || depth > 4 {
-            return depth > 4;
-        }
-        if mods(t) != 0 {
-            return self.has_code(self.der(t).1, depth + 1);
-        }
-        match self.lk_any(t) {
-            Lt::FnDef(..) => true,
-            Lt::FnPtr(..) => self.life_slots(t) != 0,
-            Lt::App(_, s, n) => (0..n).any(|i| self.has_code(self.telem(t, s, i), depth + 1)),
-            Lt::Tuple(s, n) => (0..n).any(|i| self.has_code(self.telem(t, s, i), depth + 1)),
-            Lt::Array(t, _) | Lt::Slice(t) => self.has_code(t, depth + 1),
-            _ => false,
-        }
     }
     /// Does fn `f` ask nothing of the lifetimes of its arguments, and say so itself?
     pub(super) fn asks_little(&mut self, f: usize) -> bool {
