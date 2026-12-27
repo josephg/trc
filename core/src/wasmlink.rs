@@ -620,6 +620,8 @@ pub fn link(
     let is_open = |x: &&(&str, FnId)| !x.0.contains('\0') && !runtime.fns.contains(&x.1.row());
     let open: Vec<&str> = numbers.imports.iter().filter(is_open).map(|x| x.0).collect();
     if !open.is_empty() {
+        // To say who refers to them.
+        o.batch_of = numbers.batch_of.clone();
         crate::undefined::report(g, &crate::undefined::Code { cgs, order: &o, places: fnpos }, &open);
     }
     let Order { batches: all, literals, .. } = o;
