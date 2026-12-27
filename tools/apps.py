@@ -255,6 +255,7 @@ class Built(cratetests.Project):
         self.flags = ""
         self.built, self.errors, self.crashes = set(), {}, []
         self.hangs = []  # files with the stacks of the compilers that were stopped
+        self.finished = False  # does cargo say that all it was asked for is built?
         self.again = []  # the crates that were stopped, and had a second chance
         self.done = {}  # what `build` gave, by the flags
         self.time = collections.Counter()  # seconds, by what they were for
@@ -336,12 +337,13 @@ class Built(cratetests.Project):
     def build_now(self):
         with self.timed("build without borrowck" if self.flags != self.noted else "build"):
             command = ["build", "--keep-going", *self.library(), "--bins", "--examples", "--tests", "--message-format=json", *self.options, *self.asked]
-            _, out, said = self.cargo(*command, "-j", JOBS)
+            code, out, said = self.cargo(*command, "-j", JOBS)
             # With many more threads than cores a compilation takes three times its usual processor time (boa_engine, 28 December 2026).
             # So what was stopped has a second chance, one at a time; `again` tells that it needed one.
             if self.hangs and "signal: 24" in said:
                 self.again = re.findall(r"could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\(signal: 24", said)
-                _, out, said = self.cargo(*command, "-j", "1")
+                code, out, said = self.cargo(*command, "-j", "1")
+        self.finished = code == 0
         self.crates = self.crates or self.read_times()
         programs, self.built, self.errors, self.libraries = {}, set(), {}, {}
         for message in map(json.loads, (line for line in out.splitlines() if line.startswith("{"))):
@@ -495,7 +497,7 @@ def compare_with_kept(app, theirs, ours, kept):
         raise Doubt
     ours.build()
     both = AgainstKept(theirs, ours, kept)
-    if set(kept["built"]) - ours.built:
+    if set(kept["built"]) - ours.built and not ours.finished:
         raise Doubt
     both.run_ours()
     if both.failures:
@@ -657,6 +659,7 @@ def compare(app, args, directory):
     result["seconds"] = [round(before.get("build", theirs.time["build"])), round(ours.time["build"])]
     result["kept"] = bool(before)
     result["crashes"] = ours.crashes
+    result["other crates"] = [sorted((set(kept["built"]) if before else theirs.built) - ours.built), sorted(ours.built - (set(kept["built"]) if before else theirs.built))] if ours.finished else []
     result["hangs"] = ours.hangs
     result["compiled again"] = ours.again
     result["time"] = {f"{name}, {what}": round(seconds, 1) for name, project in (("rustc", theirs), ("derust", ours)) for what, seconds in project.time.items()}
@@ -673,7 +676,8 @@ def compare_both(app, args, theirs, ours):
         return {"verdict": "out", "why": first_error(theirs)}
     keep(app, args, theirs, both)
     both.run_ours()
-    missing = sorted(theirs.built - ours.built)
+    # Where cargo is content, what is not there is a crate that is not needed for the processor that our default supposes.
+    missing = [] if ours.finished else sorted(theirs.built - ours.built)
     result = {"targets": len(theirs.built), "missing": missing, "errors": own_errors(theirs, ours), "tests": both.count, "good": both.good,
               "failures": [[target, test, said[-2500:] or "(it says nothing)"] for target, test, said in both.failures]}
     ends, with_rustc = both.bad_ends()
@@ -1017,6 +1021,7 @@ def summary(app, result):
     more += "".join(f", stopped, stacks in {path}" for path in [*result.get("hangs", []), *result.get("engine", {}).get("hangs", [])])
     more += f", took too long at first: {'; '.join(result['compiled again'])}" if result.get("compiled again") else ""
     more += "".join(f", without {len(tests)} tests that rustc's {target} dies of or hangs in" for target, tests in result.get("skipped", {}).items())
+    more += f", needs {' '.join(result['other crates'][1]) or 'nothing'} in place of {' '.join(result['other crates'][0])}"[:200] if any(result.get("other crates", [])) else ""
     more += f", {len(result['too long'])} test programs not run: too long with rustc, too" if result.get("too long") else ""
     more += f", {len(result['not compared'])} commands not compared" if result.get("not compared") else ""
     more += f", without {len(result['dropped'])} dependencies" if result.get("dropped") else ""
