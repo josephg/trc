@@ -3124,7 +3124,9 @@ impl Fx<'_> {
             fx.enter_trait(tr, x);
             fx.item_names(x.lt);
             let (mut outlives, mut types) = (vec![], vec![]);
-            let heads = [(x.lt.max(x.gt & !GC), None), (fx.g.find_where(x.tok), None)];
+            // `trait Tr: Up<Item: 'static>` says it, too.
+            let own = if fx.g.tok(x.tok) == k::COLON { x.tok } else { 0 };
+            let heads = [(x.lt.max(x.gt & !GC), None), (own, Some(t::PARAM0)), (fx.g.find_where(x.tok), None)];
             fx.read_bounds(&heads, &mut outlives, &mut types, None);
             types
         })
