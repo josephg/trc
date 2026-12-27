@@ -1787,6 +1787,14 @@ fn link(g: &G, p: u32, end: u32) {
         }
     }
 }
+/// `n` is what the linker calls the item with its name at `tok`; `lit` as in `G::exports`. With `#[no_mangle]` it is
+/// the name of the item itself, and not every linker takes other letters.
+#[inline]
+fn own_name_is_ascii(n: &str, lit: u32, tok: u32) {
+    if lit == NONE && !n.is_ascii() {
+        fail(tok, "`#[no_mangle]` requires ASCII identifier");
+    }
+}
 /// Calls `f(from, end)` for each attribute at `p..end` that holds, also those in `cfg_attr`, `unsafe(..)` and
 /// `$x:meta`.
 #[cold]
@@ -2598,6 +2606,7 @@ impl G {
                         names.entry(n).or_insert(linked);
                         continue;
                     }
+                    own_name_is_ascii(n, lit, x.tok - 1);
                     if n == "main" && !self.feat(crate::mac::NOMAIN)
                         || names.insert(n, linked).is_some() && !self.codeless
                     {
@@ -2636,6 +2645,7 @@ impl G {
                     names.entry(n).or_insert(linked);
                     continue;
                 }
+                own_name_is_ascii(n, lit, x.sig - 1);
                 if n == "main" && !self.feat(crate::mac::NOMAIN)
                     || names.insert(n, linked).is_some() && (lit == HANDLER || !self.codeless)
                 {

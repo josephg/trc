@@ -402,6 +402,7 @@ impl Fx<'_> {
                 if !lts {
                     self.err("lifetime parameter must be listed before non-lifetime parameters");
                 }
+                self.lf |= 1;
                 self.p += 1;
             } else {
                 lts = false;

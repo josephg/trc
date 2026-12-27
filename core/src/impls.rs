@@ -6,7 +6,7 @@ use crate::{
     fx,
     fx::Fx,
     glob::{self, *},
-    inside, lex, load, mac,
+    inside, lex, lint, load, mac,
     overlaps::twice_at,
 };
 
@@ -52,46 +52,85 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
         });
         r
     };
-    for t in l {
-        // `&T` and `Box<T>` are as local as `T`.
-        let mut t = *t;
-        loop {
-            t = if mods(t) != 0 {
-                let (k, i) = g.deref(t);
-                if k > MUTREF {
-                    break;
-                }
-                i
-            } else {
-                match g.tys[t] {
-                    Tk::App(a, l) if g.funda(a) && a < g.base.adts => g.list(l)[0],
-                    _ => break,
-                }
-            };
+    // `&T` and `Box<T>` are as local as `T`.
+    let inner = |mut t: Ty| loop {
+        t = if mods(t) != 0 {
+            let (k, i) = g.deref(t);
+            if k > MUTREF {
+                return t;
+            }
+            i
+        } else {
+            match g.tys[t] {
+                Tk::App(a, l) if g.funda(a) && a < g.base.adts => g.list(l)[0],
+                _ => return t,
+            }
+        };
+    };
+    let is_local = |t: Ty| {
+        mods(t) == 0
+            && match g.tys[t] {
+                Tk::Dyn(d, _, _) => g.shape(d).0.is_some_and(|tr| tr >= g.base.traits),
+                _ => adt(t).is_some_and(|a| a >= g.base.adts),
+            }
+    };
+    let covered = |i: u32, local: Ty| {
+        format!(
+            "type parameter `{}` must be covered by another type when it appears before the first local type (`{}`)",
+            g.tyname(Ty::param(i)),
+            crate::wording::replace_params(&g.tyname(local), |_| "_".into())
+        )
+    };
+    // The parameters in a projection before the first local type. What that is may be the parameter itself, but rustc
+    // has not always looked at them, so it only warns.
+    let mut projected = vec![];
+    for (n, t) in l.iter().map(|t| inner(*t)).enumerate() {
+        if is_local(t) {
+            projected.sort_unstable();
+            projected.dedup();
+            for i in projected {
+                g.lint
+                    .note(g, param_at(g, im.gt, i), lint::l::uncovered_param_in_projection, covered(i, t));
+            }
+            return;
         }
         if mods(t) != 0 {
             continue;
         }
-        match g.tys[t] {
-            _ if adt(t).is_some_and(|a| a >= g.base.adts) => return,
-            Tk::Dyn(d, _, _) if g.shape(d).0.is_some_and(|tr| tr >= g.base.traits) => return,
-            // What it is may be the parameter itself.
-            Tk::Proj(it, a) if g.opaque(it) && g.hasp(a) => fail(
-                tk,
-                format!(
-                    "type parameter `{}` must be covered by another type when it appears before the first local type",
-                    g.tyname(t)
-                ),
+        let i = match g.tys[t] {
+            Tk::Proj(it, _) if g.hasp(t) => {
+                let mut l = vec![];
+                g.params_in(t, &mut l);
+                l.retain(|i| !consts(*i));
+                match l.first() {
+                    Some(i) if g.opaque(it) => *i,
+                    _ if projected.is_empty() => {
+                        projected = l;
+                        continue;
+                    }
+                    _ => continue,
+                }
+            }
+            Tk::Param(i) if !consts(i) => {
+                if !is_projection(g, im, n) {
+                    i
+                } else {
+                    if projected.is_empty() {
+                        projected.push(i);
+                    }
+                    continue;
+                }
+            }
+            _ => continue,
+        };
+        let msg = match l[n + 1..].iter().map(|t| inner(*t)).find(|t| is_local(*t)) {
+            Some(local) => covered(i, local),
+            None => format!(
+                "type parameter `{0}` must be used as an argument to some local type (e.g., `MyStruct<{0}>`)",
+                g.tyname(Ty::param(i))
             ),
-            Tk::Param(i) if !consts(i) => fail(
-                param_at(g, im.gt, i),
-                format!(
-                    "type parameter `{0}` must be used as an argument to some local type (e.g., `MyStruct<{0}>`)",
-                    g.tyname(Ty::param(i))
-                ),
-            ),
-            _ => {}
-        }
+        };
+        fail(param_at(g, im.gt, i), msg);
     }
     let of = match g.kind(l[0]) {
         Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) if mods(l[0]) == 0 => "types defined outside of the crate",
@@ -101,6 +140,51 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
     CompileError::new(tk, format!("only traits defined in the current crate can be implemented for {of}"))
         .with_code(117)
         .raise();
+}
+
+/// Is input `n` of the trait reference of `im`, of which 0 is the type that it is for, written as an associated type,
+/// `<T as Trait>::Item` or `T::Item`, or as a reference to one?
+#[cold]
+fn is_projection(g: &G, im: &Impl, n: usize) -> bool {
+    use lex::{k, kw, s};
+    let mut q = im.for_tok + 1;
+    if let Some(mut commas) = n.checked_sub(1) {
+        let end = im.for_tok - 1;
+        if !matches!(g.tok(end), k::GT | k::SHR) {
+            return false;
+        }
+        q = crate::spans::open_angle(g, end);
+        // `Trait<<T as Other>::Item>`
+        let mut depth = (g.tok(q) == k::SHL) as i32;
+        if depth == 1 && commas == 0 {
+            return true;
+        }
+        q += 1;
+        while q < end && (commas != 0 || g.tok(q).kind() == k::LIFE) {
+            match g.tok(q) {
+                k::LT => depth += 1,
+                k::SHL => depth += 2,
+                k::GT => depth -= 1,
+                k::SHR => depth -= 2,
+                k::COMMA if depth == 0 => commas -= 1,
+                t if mac::opens(t) => q += t.payload(),
+                // A lifetime is not among the types.
+                t if t.kind() == k::LIFE && depth == 0 && g.tok(q + 1) == k::COMMA => q += 1,
+                _ => {}
+            }
+            q += 1;
+        }
+    }
+    while matches!(g.tok(q).kind(), k::AND | k::ANDAND | k::LIFE | k::LP) || g.tok(q) == kw(s::MUT) {
+        q += 1;
+    }
+    let t = g.tok(q);
+    let is_type = || {
+        let mut is = t == kw(s::SELFTY);
+        g.generics(im.gt, |sym, _| is |= t == lex::tok(k::IDENT, sym));
+        is
+    };
+    t == k::LT || g.tok(q + 1) == k::PATH && is_type()
 }
 
 /// Reads the header of trait impl `im`, checks what can be told without knowing the other impls, and matches its items
