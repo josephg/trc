@@ -13,3 +13,8 @@ EDITS+=[
  ('a generic body that is taken in elsewhere','itoa','src/lib.rs','pub fn new() -> Buffer {','pub fn new() -> Buffer {\n        let _more = 1 + 1;'),
  ('what is printed','serde_json','src/ser.rs','fn write_null<W>(&mut self, writer: &mut W) -> io::Result<()>\n    where\n        W: ?Sized + io::Write,\n    {\n        writer.write_all(b"null")','fn write_null<W>(&mut self, writer: &mut W) -> io::Result<()>\n    where\n        W: ?Sized + io::Write,\n    {\n        writer.write_all(b"NULL")'),
 ]
+EDITS+=[
+ ('body of a const fn that nobody has run','http','src/status.rs','as_u16(&self) -> u16 {\n','as_u16(&self) -> u16 {\n        let _more = 1 + 1;\n'),
+ ('no constant can call what a const fn calls','http','src/status.rs','as_u16(&self) -> u16 {\n','as_u16(&self) -> u16 {\n        let _s = String::from("no");\n'),
+ ('body of a const fn whose value is in a table','http','src/uri/path.rs','const fn build_path_map() -> [u8; 256] {\n','const fn build_path_map() -> [u8; 256] {\n    if true { return [1; 256]; }\n'),
+]

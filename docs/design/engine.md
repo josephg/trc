@@ -101,6 +101,7 @@ The same generated code compiled three ways, 8 threads [M], `tests/engine/ovh.py
 - `extern crate test` and tests; a project on macOS and Windows was not tried.
 - One row of the line table of `-g` differs with the number of threads: for a fn with a hidden type (`clap_builder`, `styled_str.rs`).
 - Warnings of libraries are not told.
+- The body of a `const fn` that was ever run for a constant (`cbodies`) counts as a changed item: its value may be anywhere. One that was not is a body like any other.
 - An edit that adds or changes an item compiles all crates above again, even if none of them uses it. For that rows need keys, and front ends a read log.
 - Memory grows with each edit, by 18 MB for a body in a library of bigtree and 38 MB for one in the program [M].
 - A new file that takes precedence over one that was read (`a.rs` beside `a/mod.rs`) is not noticed, nor are changed variables of the environment.

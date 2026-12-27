@@ -36,10 +36,16 @@ impl Plan {
     }
 }
 
-/// May the body of `f` be replaced? Not if others know more of it than its signature.
-fn is_plain(g: &G, f: &Func) -> bool {
+/// Was fn `f` ever run for a constant? What came out may be in types and values anywhere.
+fn was_run(g: &G, f: u32) -> bool {
+    let l = g.cbodies.lock().unwrap();
+    l.contains_key(&(f, false)) || l.contains_key(&(f, true))
+}
+/// May the body of fn `n` be replaced? Not if others know more of it than its signature.
+fn is_plain(g: &G, n: u32) -> bool {
+    let f = &g.fns[n as usize];
     f.body != 0
-        && !f.konst
+        && !(f.konst && was_run(g, n))
         && !f.inner
         && f.opaques == 0
         && !f.asyn
@@ -143,7 +149,7 @@ pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
         if a & 63 != b & 63 {
             return no(g, path, 3);
         }
-        if let Some(f) = at.get(&p).filter(|f| p >= exact && is_plain(g, &g.fns[**f as usize])) {
+        if let Some(f) = at.get(&p).filter(|f| p >= exact && is_plain(g, **f)) {
             let (n, m) = (a >> 6, b >> 6);
             let (o, w) = (start(p), start(q));
             if g.src[o..start(p + n)] != g.src[w..start(q + m)] {
