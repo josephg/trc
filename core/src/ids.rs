@@ -1,7 +1,7 @@
 //! The hash tables: `Ids`, sets of numbers whose keys are elsewhere, and `Names`, what each name stands for in a
 //! module.
 use crate::{glob::*, util::*};
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
@@ -54,30 +54,66 @@ impl std::hash::Hasher for Hh {
 /// power of two) splits it by hash, for sets that many threads add to; `new` may then run in several threads at once.
 /// Below may lie the tables of images, which nothing changes.
 pub struct Ids<const P: usize = 1> {
-    old: Phase<Vec<[*const AtomicU64; P]>>,
-    tab: [AtomicPtr<AtomicU64>; P],
-    n: [Alone<Spin<usize>>; P],
-} // word 0 of a table: mask; then hash (upper half) | id + 1
+    old: Phase<Vec<[Slots; P]>>,
+    tab: [ToldRef<Slots>; P],
+    /// Held by who adds to a part, and how many are in it.
+    locks: [Alone<(Spin, AtomicUsize)>; P],
+}
+/// A table of `Ids`, as many slots as a power of two: 0, or hash (upper half) | id + 1.
+#[derive(Clone, Copy)]
+pub struct Slots(&'static [AtomicU64]);
+impl Slots {
+    fn new(n: usize) -> Slots {
+        Slots(rows(n))
+    }
+    /// As `Ids::dump` writes it: first the mask.
+    pub fn written(l: &'static [AtomicU64]) -> Slots {
+        let n = l[0].load(Relaxed) as usize + 1;
+        assert!(n.is_power_of_two());
+        Slots(&l[1..=n])
+    }
+    #[inline(always)]
+    fn at(self, i: usize) -> &'static AtomicU64 {
+        &self.0[i & (self.0.len() - 1)]
+    }
+    #[inline(always)]
+    fn seek(self, h: u64, eq: &impl Fn(u32) -> bool) -> Option<u32> {
+        let mut i = (h >> 32) as usize;
+        loop {
+            let e = self.at(i).load(Acquire);
+            if e == 0 {
+                return None;
+            }
+            if e >> 32 == h >> 32 && eq(e as u32 - 1) {
+                return Some(e as u32 - 1);
+            }
+            i += 1;
+        }
+    }
+    /// One at a time does this.
+    fn put(self, e: u64) {
+        let mut i = (e >> 32) as usize;
+        while self.at(i).load(Relaxed) != 0 {
+            i += 1;
+        }
+        self.at(i).store(e, Release);
+    }
+    fn all(self) -> impl Iterator<Item = u64> {
+        self.0.iter().map(|e| e.load(Relaxed)).filter(|e| *e != 0)
+    }
+}
 impl<const P: usize> Default for Ids<P> {
     fn default() -> Self {
+        let (all, n) = (rows(1 << 12), (1 << 12) / P);
+        let table = |i: usize| Box::leak(Box::new(Slots(&all[i * n..(i + 1) * n])));
         Ids {
             old: Phase::new(vec![]),
-            tab: Self::fresh(),
-            n: std::array::from_fn(|_| Default::default()),
+            tab: std::array::from_fn(|i| ToldRef::new(Some(table(i)))),
+            locks: std::array::from_fn(|_| Default::default()),
         }
     }
 }
 impl<const P: usize> Ids<P> {
-    fn fresh() -> [AtomicPtr<AtomicU64>; P] {
-        let (c, p) = ((1 << 12) / P, reserve(((1 << 12) + P) * 8) as *mut AtomicU64);
-        std::array::from_fn(|i| AtomicPtr::new(Self::table(unsafe { p.add(i * (c + 1)) }, c)))
-    }
-    fn table(p: *mut AtomicU64, cap: usize) -> *mut AtomicU64 {
-        unsafe {
-            (*p).store(cap as u64 - 1, Relaxed);
-        }
-        p
-    }
     #[inline]
     fn part(h: u64) -> usize {
         if P == 1 {
@@ -86,27 +122,16 @@ impl<const P: usize> Ids<P> {
             (h >> (64 - P.trailing_zeros())) as usize
         }
     }
+    #[inline(always)]
+    fn table(&self, part: usize) -> Slots {
+        *self.tab[part].get().expect("`default` makes one")
+    }
     #[inline]
     pub fn find(&self, h: u64, eq: impl Fn(u32) -> bool) -> Option<u32> {
-        let t = self.tab[Self::part(h)].load(Acquire);
-        Self::seek(t, h, &eq).or_else(|| self.old.iter().find_map(|t| Self::seek(t[Self::part(h)], h, &eq)))
-    }
-    #[inline(always)]
-    fn seek(t: *const AtomicU64, h: u64, eq: &impl Fn(u32) -> bool) -> Option<u32> {
-        unsafe {
-            let m = (*t).load(Relaxed) as usize;
-            let mut i = (h >> 32) as usize;
-            loop {
-                let e = (*t.add(1 + (i & m))).load(Acquire);
-                if e == 0 {
-                    return None;
-                }
-                if e >> 32 == h >> 32 && eq(e as u32 - 1) {
-                    return Some(e as u32 - 1);
-                }
-                i += 1;
-            }
-        }
+        let part = Self::part(h);
+        self.table(part)
+            .seek(h, &eq)
+            .or_else(|| self.old.iter().find_map(|t| t[part].seek(h, &eq)))
     }
     /// The id of the key with hash `h`; `new` creates it, one caller at a time in each part.
     #[inline]
@@ -118,13 +143,8 @@ impl<const P: usize> Ids<P> {
         }
     }
     /// What is new in part `i`, and what is in the tables `more`, as one table, for an image.
-    pub fn dump(&self, i: usize, more: impl Iterator<Item = *const u64>) -> Vec<u64> {
-        let mut l: Vec<u64> = vec![];
-        for t in std::iter::once(self.tab[i].load(Relaxed) as *const u64).chain(more) {
-            unsafe {
-                l.extend((0..=*t as usize).map(|i| *t.add(1 + i)).filter(|e| *e != 0));
-            }
-        }
+    pub fn dump(&self, i: usize, more: impl Iterator<Item = Slots>) -> Vec<u64> {
+        let l: Vec<u64> = std::iter::once(self.table(i)).chain(more).flat_map(|t| t.all()).collect();
         let m = (l.len() * 2 + 2).next_power_of_two() - 1;
         let mut v = vec![0; m + 2];
         v[0] = m as u64;
@@ -137,45 +157,30 @@ impl<const P: usize> Ids<P> {
         }
         v
     }
-    pub fn below(&self, i: usize) -> impl Iterator<Item = *const u64> + '_ {
-        self.old.iter().map(move |t| t[i] as *const u64)
+    pub fn below(&self, i: usize) -> impl Iterator<Item = Slots> + '_ {
+        self.old.iter().map(move |t| t[i])
     }
-    pub fn stand_on(&self, l: impl Iterator<Item = [*const u64; P]>) {
-        *self.old.get_mut() = l.map(|t| t.map(|t| t as *const AtomicU64)).collect();
+    pub fn stand_on(&self, l: impl Iterator<Item = [Slots; P]>) {
+        *self.old.get_mut() = l.collect();
     }
     #[inline(never)]
     pub fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {
-        let tab = &self.tab[Self::part(h)];
-        let mut n = self.n[Self::part(h)].0.lock();
+        let part = Self::part(h);
+        let (lock, count) = &self.locks[part].0;
+        let _held = lock.lock();
         if let Some(i) = self.find(h, eq) {
             return i;
         }
         let id = new();
-        let put = |t: *mut AtomicU64, e: u64| unsafe {
-            let m = (*t).load(Relaxed) as usize;
-            let mut i = (e >> 32) as usize;
-            while (*t.add(1 + (i & m))).load(Relaxed) != 0 {
-                i += 1;
-            }
-            (*t.add(1 + (i & m))).store(e, Release);
-        };
-        let mut t = tab.load(Relaxed);
-        *n += 1;
-        unsafe {
-            let m = (*t).load(Relaxed) as usize;
-            if *n * 2 > m {
-                let u = Self::table(reserve((m + 1) * 32 + 8) as *mut AtomicU64, (m + 1) * 4);
-                for i in 0..=m {
-                    let e = (*t.add(1 + i)).load(Relaxed);
-                    if e != 0 {
-                        put(u, e);
-                    }
-                }
-                tab.store(u, Release);
-                t = u;
-            }
+        let mut t = self.table(part);
+        let n = count.fetch_add(1, Relaxed) + 1;
+        if n * 2 > t.0.len() - 1 {
+            let larger = Slots::new(t.0.len() * 4);
+            t.all().for_each(|e| larger.put(e));
+            self.tab[part].set(Box::leak(Box::new(larger)));
+            t = larger;
         }
-        put(t, h >> 32 << 32 | (id + 1) as u64);
+        t.put(h >> 32 << 32 | (id + 1) as u64);
         id
     }
 }

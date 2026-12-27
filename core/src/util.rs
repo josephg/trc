@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -17,7 +17,9 @@ extern "C" {
 /// would clear one.
 pub fn reserve(bytes: usize) -> *mut u8 {
     const ALL: usize = 32 << 30;
-    static ROOM: Spin<(usize, usize)> = Spin(AtomicUsize::new(0), UnsafeCell::new((0, 0)));
+    static LOCK: Spin = Spin::new();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static END: AtomicUsize = AtomicUsize::new(0);
     // What is smaller than this is there to be used.
     // In a project hundreds of crates ask, and each mapping makes all faults and the end of the process slower.
     let least = if crate::project::on() { 0 } else { 64 << 20 };
@@ -26,17 +28,17 @@ pub fn reserve(bytes: usize) -> *mut u8 {
         MAPS.add(p as usize, bytes);
         return p;
     }
-    let mut l = ROOM.lock();
-    let l = &mut *l;
+    let _held = LOCK.lock();
     let n = bytes.next_multiple_of(PAGE);
-    if l.1 - l.0 < n {
+    if END.load(Relaxed) - NEXT.load(Relaxed) < n {
         let p = reserve_one(ALL) as usize;
         BLOCKS.add(p, ALL);
-        *l = (p, p + ALL);
+        NEXT.store(p, Relaxed);
+        END.store(p + ALL, Relaxed);
     }
-    l.0 += n;
-    MAPS.add((l.0 - n) | CUT, n);
-    (l.0 - n) as *mut u8
+    let p = NEXT.fetch_add(n, Relaxed);
+    MAPS.add(p | CUT, n);
+    p as *mut u8
 }
 /// PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE.
 fn flags_of_reservation() -> i32 {
@@ -630,17 +632,20 @@ pub struct VArr<T, K = usize> {
 #[derive(Default)]
 pub struct Alone<T>(pub T);
 pub const FRONT: usize = 128;
-/// A lock for sections of a few dozen instructions: waiting for one must not put the thread to sleep.
+/// A lock for sections of a few dozen instructions: waiting for one must not put the thread to sleep. What it is for
+/// are atomics beside it.
 #[derive(Default)]
-pub struct Spin<T>(AtomicUsize, UnsafeCell<T>);
-unsafe impl<T: Send> Sync for Spin<T> {}
-pub struct Held<'a, T>(&'a Spin<T>);
-impl<T> Spin<T> {
+pub struct Spin(AtomicBool);
+pub struct Held<'a>(&'a Spin);
+impl Spin {
+    pub const fn new() -> Self {
+        Spin(AtomicBool::new(false))
+    }
     #[inline]
-    pub fn lock(&self) -> Held<'_, T> {
+    pub fn lock(&self) -> Held<'_> {
         let mut n = 0u32;
-        while self.0.compare_exchange_weak(0, 1, Acquire, Relaxed).is_err() {
-            while self.0.load(Relaxed) != 0 {
+        while self.0.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
+            while self.0.load(Relaxed) {
                 n += 1;
                 if n % 256 == 0 {
                     std::thread::yield_now();
@@ -652,21 +657,10 @@ impl<T> Spin<T> {
         Held(self)
     }
 }
-impl<T> Drop for Held<'_, T> {
+impl Drop for Held<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.0 .0.store(0, Release);
-    }
-}
-impl<T> Deref for Held<'_, T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        unsafe { &*self.0 .1.get() }
-    }
-}
-impl<T> std::ops::DerefMut for Held<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        unsafe { &mut *self.0 .1.get() }
+        self.0 .0.store(false, Release);
     }
 }
 unsafe impl<T, K> Sync for VArr<T, K> {}

@@ -1856,9 +1856,9 @@ impl Image {
     fn syms(&self) -> OldSyms {
         (self.head.key0 as u32, list(cut(self.map, self.head.keys)), list(cut(self.map, self.head.symtab)))
     }
-    fn types(&self) -> [*const u64; 16] {
-        let t: &[u64] = list(cut(self.map, self.head.types));
-        std::array::from_fn(|i| &t[self.head.parts[i] as usize] as *const u64)
+    fn types(&self) -> [Slots; 16] {
+        let t = list(cut(self.map, self.head.types));
+        self.head.parts.map(|at| Slots::written(&t[at as usize..]))
     }
     pub fn free(&self) -> Free {
         Free { text: self.head.text as usize, toks: self.head.toks as usize }
@@ -1946,7 +1946,7 @@ impl Image {
     pub fn load_code(&self, g: &G) {
         let row = self.row();
         for m in row.iter().filter(|m| m.head.pre[1].1 != 0) {
-            let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[18])));
+            let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<AtomicU64>(cut(m.map, m.head.pre[18])));
             g.take(
                 std::array::from_fn(|i| p[i]),
                 crate::pre::Raw {
@@ -1964,8 +1964,8 @@ impl Image {
             // In a project the first of all has done that.
             if g.win.no == 0 {
                 g.instmap
-                    .stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
-                g.kmap.stand_on(std::iter::once([list::<u64>(p[19]).as_ptr()]));
+                    .stand_on(std::iter::once(m.head.iparts.map(|at| Slots::written(&im[at as usize..]))));
+                g.kmap.stand_on(std::iter::once([Slots::written(list(p[19]))]));
             }
             (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
             g.report.store(m.head.report as u32, Relaxed);
