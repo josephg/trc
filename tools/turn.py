@@ -12,9 +12,10 @@ quiet CMD: a timing, alone on the machine; its ticket is in target/timings until
   When one has waited for 20 minutes, no busy job starts any more, of whatever kind; those that run go on to their end. Then all timings in line run one after the other, also those that come before the last has ended.
   After 45 minutes of that no further one begins and the others get a turn: the timings that are left wait as if they had just come.
 Nobody has to clear any of this away: it follows from the tickets of living processes, from locks, and from times (target/timings.last: when the timings in a row began, and when the last one ended, 0 while it runs).
-The exit code is that of CMD. TERM, INT and HUP go on to CMD and all that it started. TURN_NAME: whose job it is, for tools/queueview.py. For tests: DERUST_LOCKS, a folder in place of target."""
+The exit code is that of CMD. TERM, INT and HUP go on to CMD and all that it started. TURN_NAME: whose job it is, for tools/queueview.py. For tests: DERUST_LOCKS, a folder in place of target.
+What a busy job says is kept for a day in /scratch/derust/output/TICKET.log, for the page; it still goes to the caller as it is."""
 # Starting it costs about 15 ms: hence no modules that load many others (re, subprocess), and -IS.
-import fcntl, os, resource, signal, sys, time
+import _thread, fcntl, os, resource, select, signal, stat as modes, sys, time
 
 ENV = dict(v.split(b"=", 1) for v in open("/proc/self/environ", "rb").read().split(b"\0") if b"=" in v)  # os.environ may have been changed by Python itself
 get = lambda name, default="": os.fsdecode(ENV.get(name.encode(), b"")) or default
@@ -22,6 +23,8 @@ DRAIN, WAIT, BACK, ROW, AGED, FILL = (int(get("QUIET_" + n, d)) for n, d in (("D
 HOME = get("HOME") + "/src/derust"
 DIR = get("DERUST_LOCKS", HOME + "/target")
 KIND, CMD = os.path.basename(sys.argv[0]), sys.argv[1:]
+SAID = "/scratch/derust/output" if os.path.isdir("/scratch/derust") and not get("DERUST_LOCKS") else DIR + "/output"
+KEPT = 2 << 20  # bytes of what a job says; of more, the end
 LINE = DIR + ("/queue" if KIND == "busy" else "/timings")
 SIGNALS = [s for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN]  # nohup: not those that the caller ignores
 
@@ -304,7 +307,164 @@ def cut_log():
         os.replace(f.name, DIR + "/queue.log")
 
 
-def run():
+class Copy:
+    """What a busy job writes into pipes goes to the caller through a process of its own, which keeps a copy. stdout and stderr stay apart, or one if they are one.
+    If the caller stops reading, the job is told by SIGPIPE as ever. Files get no copy, only a link to them. A timing is left alone: nothing may run beside it."""
+
+    def __init__(self):
+        self.streams, self.ends, self.child = {}, {}, 0
+        try:
+            os.makedirs(SAID, exist_ok=True)
+            self.path = f"{SAID}/{os.path.basename(TICKET)}.log"
+            for fd in (1, 2):
+                self.look(fd)
+            if KIND == "quiet":
+                self.streams = {}
+            if self.streams:
+                self.log = os.open(self.path if not os.path.islink(self.path) else self.path[:-3] + "err", os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o664)
+                self.start()
+        except OSError:  # no room, or a pipe that is closed: then the job simply writes to the caller
+            self.streams, self.ends = {}, {}
+
+    def look(self, fd):
+        try:
+            what = os.fstat(fd)
+        except OSError:
+            return
+        if modes.S_ISFIFO(what.st_mode) or modes.S_ISSOCK(what.st_mode):
+            self.streams.setdefault((what.st_dev, what.st_ino), []).append(fd)
+        elif modes.S_ISREG(what.st_mode) and not os.path.islink(self.path):
+            file = os.readlink(f"/proc/self/fd/{fd}")
+            if file.startswith((os.path.realpath(HOME) + "/", "/scratch/derust/")):
+                os.symlink(file, self.path)
+
+    def start(self):
+        self.ends = {tuple(fds): os.pipe() for fds in self.streams.values()}
+        told, self.tell = os.pipe()
+        self.heard, hear = os.pipe()
+        self.child = os.fork()
+        if self.child:
+            os.close(told)
+            os.close(hear)
+            os.close(self.log)
+            return
+        try:
+            for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):  # it ends when nobody writes any more: a job that is told to end may still say something
+                signal.signal(s, signal.SIG_IGN)
+            wanted = {told, hear, self.log, *(end[0] for end in self.ends.values()), *(fds[0] for fds in self.ends)}
+            for fd in range(256):
+                if fd not in wanted:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            self.writes, self.size, left = _thread.allocate_lock(), 0, []
+            for fds, (end, _) in self.ends.items():
+                left.append(_thread.allocate_lock())
+                left[-1].acquire()
+                _thread.start_new_thread(self.pass_on, (end, fds[0], told, hear, left[-1]))
+            for lock in left:
+                lock.acquire()
+        finally:
+            os._exit(0)
+
+    def pass_on(self, end, to, told, hear, done):
+        """From the job to the caller, until nobody has the pipe any more. When CMD has ended (`told`), it says so once all that was written is through."""
+        wait, asked = select.poll(), False
+        wait.register(end, select.POLLIN)
+        wait.register(told, select.POLLIN)
+        try:
+            while True:
+                if end not in [fd for fd, _ in wait.poll()]:
+                    asked = True
+                    wait.unregister(told)
+                    self.say(hear)
+                    continue
+                data = os.read(end, 1 << 16)
+                if not data:
+                    break
+                self.write(to, data)
+                self.keep(data)
+        except OSError:  # nobody reads
+            pass
+        finally:
+            os.close(end)
+            os.close(to)
+            if not asked:
+                self.say(hear)
+            done.release()
+
+    def say(self, hear):
+        try:
+            os.write(hear, b".")
+        except OSError:  # this program was killed, and its job goes on
+            pass
+
+    def write(self, to, data):
+        while data:
+            try:
+                data = data[os.write(to, data) :]
+            except BlockingIOError:
+                room = select.poll()
+                room.register(to, select.POLLOUT)
+                room.poll()
+
+    def keep(self, data):
+        with self.writes:
+            try:
+                os.write(self.log, data)
+                self.size += len(data)
+                if self.size > KEPT:
+                    end = os.pread(self.log, KEPT // 2, self.size - KEPT // 2)
+                    file = os.readlink(f"/proc/self/fd/{self.log}")
+                    new = os.open(file + ".new", os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o664)
+                    os.write(new, end)
+                    os.replace(file + ".new", file)
+                    os.close(self.log)
+                    self.log, self.size = new, len(end)
+            except OSError:
+                pass
+
+    def give(self):
+        """In CMD, before it begins."""
+        for fds, (_, end) in self.ends.items():
+            for fd in fds:
+                os.dup2(end, fd)
+
+    def close(self):
+        for ends in self.ends.values():
+            for end in ends:
+                os.close(end)
+
+    def finish(self, got):
+        """Waits until all that CMD has said is with the caller: what comes after this program must not overtake it. What CMD has left behind may go on writing.
+        After a signal (`got`) for two seconds at most, as the caller may not read any more."""
+        if self.child:
+            os.close(self.tell)
+            wait, missing, since = select.poll(), len(self.ends), time.time()
+            wait.register(self.heard, select.POLLIN)
+            while missing > 0 and not (got and time.time() - since > 2):
+                if wait.poll(100):
+                    words = os.read(self.heard, missing)
+                    if not words:  # that process is gone
+                        break
+                    missing -= len(words)
+                elif more := signal.sigtimedwait(SIGNALS, 0):
+                    die(more.si_signo)
+
+
+def forget_old():
+    """Removes what jobs have said more than a day ago. Now and then is enough."""
+    if os.getpid() % 16 == 0:
+        try:
+            for file in os.scandir(SAID):
+                if time.time() - file.stat(follow_symlinks=False).st_mtime > 86400:
+                    leave(file.path)
+        except OSError:
+            pass
+
+
+def run(copy):
     """Starts CMD, with the signals as this program got them. Its process, and the name that systemd gave to it and all that it starts."""
     unit, command = f"busy-{os.getpid()}-{time.time_ns()}", CMD
     if KIND == "busy":
@@ -314,6 +474,8 @@ def run():
         limits = ["MemoryMax=" + get("TURN_MEMORY", "40%"), "MemorySwapMax=0", "CPUWeight=" + get("TURN_WEIGHT", "100"), "OOMPolicy=continue"]
         command = ["systemd-run", "--user", "--scope", "-q", "--collect", "--unit=" + unit, *(a for limit in limits for a in ("-p", limit)), *CMD]
     ENV[b"CORES"] = b"%d" % CORES
+    if KIND == "busy":
+        ENV.setdefault(b"PYTHONUNBUFFERED", b"1")  # else ours say nothing until the end when they write into a pipe
     ENV.setdefault(b"DERUST_CACHE", os.fsencode(HOME + "/target/std"))
     child = os.fork()
     if child:
@@ -330,6 +492,7 @@ def run():
         if CPUS and len(CPUS) < TOTAL:
             os.sched_setaffinity(0, CPUS)
         restore()
+        copy.give()
         try:
             os.execvpe(command[0], command, ENV)
         except OSError as error:
@@ -456,7 +619,12 @@ os.close(held[0])  # the gate; its cores and the machine stay taken until this p
 if KIND == "quiet":
     cut_log()
 log()
-status, got = attend(*run())
+forget_old()
+copy = Copy()
+job = run(copy)
+copy.close()
+status, got = attend(*job)
+copy.finish(got)
 number = status & 127
 # After a signal it ends by that, as if it had not caught it; after INT only if CMD did.
 killed = got and (got != signal.SIGINT or number == got or status >> 8 == 130)
