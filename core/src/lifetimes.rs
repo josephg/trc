@@ -197,6 +197,18 @@ pub struct Ask {
     pub of_items: Vec<(u32, Vec<u32>)>,
 }
 impl Ask {
+    /// Does it name neither a parameter nor a lifetime of the item, as `dyn Tr + 'static: Tr`? Then an impl goes first.
+    pub(super) fn names_nothing(&self, g: &G) -> bool {
+        let of_none = |x: &u32| matches!(slot(*x), Slot::Region(x) if x == STATIC || x > BOUND && x != UNKNOWN);
+        !g.hasp(self.who)
+            && !self.types.iter().any(|t| g.hasp(*t))
+            && self
+                .own
+                .iter()
+                .chain(&self.lifes)
+                .chain(self.args.iter().flat_map(|p| &p.l))
+                .all(of_none)
+    }
     /// `who: tr`, which says nothing of lifetimes.
     pub(super) fn plain(who: Ty, tr: TraitId) -> Self {
         Ask {
@@ -1752,7 +1764,7 @@ impl Fx<'_> {
         c.say_of(Of { ty: t, lifes, args });
     }
     /// What the trait of the associated type `it` is given, and what its own list is, as in `T::Of<U>`: `a` has both.
-    fn item_args(&self, it: ATyId, a: Ty) -> (Ty, Vec<Ty>) {
+    pub(super) fn item_args(&self, it: ATyId, a: Ty) -> (Ty, Vec<Ty>) {
         if self.g.atys[it].np == 0 {
             return (a, vec![]);
         }
@@ -1918,8 +1930,8 @@ impl Fx<'_> {
                 *o = *y;
             }
         }
-        if own.contains(&UNKNOWN) {
-            self.own_by_bounds(im, &mut own, &parts, &params, depth);
+        if own.contains(&UNKNOWN) || parts.contains(&None) {
+            self.own_by_bounds(im, &mut own, &mut parts, &params, depth);
         }
         // `impl<A, F: Fn() -> A> Tr for W<F>`: only the bound says what `A` is, and one here says that of `F`.
         for (part, t) in parts.iter_mut().zip(&params).filter(|x| x.0.is_none()) {
@@ -1972,7 +1984,14 @@ impl Fx<'_> {
     }
     /// The lifetimes of impl `im` that only its bounds tell: `'x` in `impl<'a, 'x, T: Tr<'a, Item = &'x u8>> Tr<'a> for
     /// W<T>` is that of `T::Item`.
-    fn own_by_bounds(&mut self, im: TImplId, own: &mut [u32], parts: &[Option<Vec<u32>>], params: &[Ty], depth: u32) {
+    fn own_by_bounds(
+        &mut self,
+        im: TImplId,
+        own: &mut [u32],
+        parts: &mut [Option<Vec<u32>>],
+        params: &[Ty],
+        depth: u32,
+    ) {
         let g = self.g;
         let Some(needs) = self.known_needs(im) else { return };
         // No impl says what `F: Fn(A) -> B` gives, and its types stand elsewhere: see `Ask::sugar`.
@@ -2003,6 +2022,14 @@ impl Fx<'_> {
                     continue;
                 };
                 let is = self.by_impl(it, &types, &lifes, pats.clone(), &[], vec![], depth + 1);
+                // `T: Tr<Item = X>`: that is `X`.
+                if let [Slot::Param(i)] = p.l.iter().map(|x| slot(*x)).collect::<Vec<_>>()[..] {
+                    if let Some(part) = parts.get_mut(i as usize).filter(|x| x.is_none()) {
+                        let n = self.entries(params[i as usize]);
+                        *part = is.filter(|l| l.len() == n);
+                    }
+                    continue;
+                }
                 let Some(is) = is.filter(|l| l.len() == p.l.len()) else {
                     continue;
                 };

@@ -4188,7 +4188,7 @@ impl Maker<'_, '_> {
         let types: Vec<Ty> = of[1..].iter().map(|x| x.ty).collect();
         let same = |a: &&Ask| given_these(g, a, &types);
         // `where &'a T: Tr`: it has the trait with this lifetime, if nothing else says so.
-        let own = |a: &&Ask| a.who == of[0].ty && a.tr == tr && a.own.len() == of[0].l.len();
+        let own = |a: &&Ask| !a.names_nothing(g) && a.who == of[0].ty && a.tr == tr && a.own.len() == of[0].l.len();
         let mut whole = here.whole.iter().filter(own).filter(same);
         let whole = whole.next().filter(|_| whole.next().is_none());
         if let Some(a) = whole {
