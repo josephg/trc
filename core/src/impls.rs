@@ -330,7 +330,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
     let mut items = vec![Def::NONE; (t.nf + t.nc + t.nt) as usize];
     for &(name, x, _) in g.items(im) {
         g.alone(|| {
-            let e = g.names.get(TROWN | tr.bits(), name);
+            let e = g.names.get(Owner::of_trait(tr), name);
             let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
             let at = || item_at(g, x);
             if of_trait.is_none() || dk(of_trait) != dk(x) {
@@ -741,7 +741,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: TImplId) {
         }
         fx.p = g.type_at[di(x)];
         // One that the trait does not have was told: as number 0 it would get the place of an item of another impl.
-        let of_trait = g.names.get(TROWN | ti.tr.bits(), n).ty;
+        let of_trait = g.names.get(Owner::of_trait(ti.tr), n).ty;
         if dk(of_trait) != d::ATYPE {
             continue;
         }
@@ -798,7 +798,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: TImplId) {
             fx.gat = 0;
         }
         g.iitems
-            .set((ti.items + g.iitem(g.names.get(TROWN | ti.tr.bits(), n).ty, ti.tr)) as usize, ImplItem::of_ty(ty));
+            .set((ti.items + g.iitem(g.names.get(Owner::of_trait(ti.tr), n).ty, ti.tr)) as usize, ImplItem::of_ty(ty));
     }
 }
 
@@ -1022,7 +1022,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
         if (own || object) && g.adt(ty).is_none() {
             g.mark(n, 2);
         }
-        if !g.names.at(TYOWN | owner, n).define(1, y, 0) {
+        if !g.names.at(Owner::of_type(owner), n).define(1, y, 0) {
             clash.push((owner, n, x));
         }
     }

@@ -725,7 +725,11 @@ fn legit(g: &G, kind: ConstKind, ty: Ty, o: u32, tk: u32) {
             continue;
         }
         if let Tk::Array(el, n) = g.tys[t as usize] {
-            for i in 0..if g.layout(el).size == 0 { n.min(1) } else { n } {
+            for i in 0..if g.layout(el).size == 0 {
+                n.or_many().min(1)
+            } else {
+                n.known()
+            } {
                 todo.push((el, o, off + i * g.layout(el).size, false));
             }
             continue;
@@ -936,8 +940,8 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
         match g.tys[t as usize] {
             Tk::Array(el, n) => {
                 let z = g.layout(el).size;
-                if n != 0 && !numbers(g, el, ob) {
-                    for i in 0..if z == 0 { 1 } else { n } {
+                if !n.is_zero() && !numbers(g, el, ob) {
+                    for i in 0..if z == 0 { 1 } else { n.known() } {
                         todo.push((el, ob, off + i * z, loose, 0));
                     }
                 }
@@ -1080,7 +1084,7 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
         Tk::Array(el, n) => {
             let z = g.layout(el).size as usize;
             let at = |i: usize| off as usize + i * z;
-            for i in 0..(if z == 0 { n.min(1) } else { n }) as usize {
+            for i in 0..(if z == 0 { n.or_many().min(1) } else { n.known() }) as usize {
                 if i == 0
                     || ob.bytes[at(i)..at(i + 1)] != ob.bytes[at(i - 1)..at(i)]
                     || ob
@@ -1323,7 +1327,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
     }
     if let Tk::Array(e, n) = g.tys[ty as usize] {
         let z = g.layout(e).size;
-        return list((0..n).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect());
+        return list((0..n.or_many()).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect());
     }
     let a = g.adt(ty).filter(|a| a.is_enum());
     let is = a.map_or(NONE, |a| {
@@ -3048,7 +3052,7 @@ impl Vm<'_> {
                         src.v += x[3] as i64;
                         self.copy(d, src, ty, 1);
                     } else if l.kind != 0 && i.x == 0 {
-                        let n = g.flen(b.ltres, x[3], l.size);
+                        let n = g.flen(b.ltres, Len::of_bits(x[3]), l.size);
                         if src.v != 0 || src.is_pointer() || src.un != 0 {
                             for _ in 0..n {
                                 self.put(d, 0, l.size as usize, src);
@@ -3058,7 +3062,7 @@ impl Vm<'_> {
                             self.zero(d, n as usize * l.size as usize);
                         }
                     } else {
-                        self.copy(d, src, ty, g.flen(b.ltres, x[3], l.size));
+                        self.copy(d, src, ty, g.flen(b.ltres, Len::of_bits(x[3]), l.size));
                     }
                 }
                 op::CHKIDX => {
@@ -3162,7 +3166,7 @@ impl Vm<'_> {
                         let bad =
                             || self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
                         if let Tk::Array(e, n) = g.tys[t as usize] {
-                            for k in (0..if n >> 31 != 0 { 0 } else { n }).rev() {
+                            for k in (0..n.number().unwrap_or(0)).rev() {
                                 let mut p = p;
                                 p.v += k as i64 * g.layout(e).size as i64;
                                 todo.push((e, p));

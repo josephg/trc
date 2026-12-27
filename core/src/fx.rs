@@ -233,7 +233,7 @@ enum Lt {
     Var,
     Link(Ty),
     Tuple(u32, u32),
-    Array(Ty, u32),
+    Array(Ty, Len),
     Slice(Ty),
     App(AdtId, u32, u32),
     FnDef(FnId, Ty),
@@ -610,7 +610,7 @@ pub struct Fx<'g> {
     /// `<` of the parameters of an associated type that is read, or 0.
     pub gat: u32,
     kpath: (u32, u32),
-    reps: Vec<(u32, Ty, u32)>,
+    reps: Vec<(Len, Ty, u32)>,
     anys: Vec<(Ty, Ty, u32)>,
     // see `cast_any`
     numeq: Vec<(Ty, Ty, u32, (Ty, Ty))>,
@@ -1425,8 +1425,8 @@ impl<'g> Fx<'g> {
         }
     }
     #[inline]
-    fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
-        let key = (owner as u64) << 32 | (sym as u64 + 1);
+    fn cached(&self, owner: impl Into<Owner>, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
+        let key = owner.into().key(sym);
         let c = &self.ncache[(key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - NCB)) as usize];
         let (ck, mut v) = c.get();
         if ck == key {
@@ -1495,7 +1495,7 @@ impl<'g> Fx<'g> {
     /// Associated item or variant `sym` of a nominal type.
     #[inline]
     fn assoc(&self, ty: Ty, sym: u32) -> Def {
-        self.cached(TYOWN | ty, sym, 1, || self.g.names.get(TYOWN | ty, sym).val)
+        self.cached(Owner::of_type(ty), sym, 1, || self.g.names.get(Owner::of_type(ty), sym).val)
     }
     fn member(&self, x: Def, sym: u32, ns: usize) -> Def {
         let r = match dk(x) {
@@ -1739,8 +1739,8 @@ impl<'g> Fx<'g> {
     }
     fn intern(&self, k: Tk) -> Ty {
         let (a, b) = match k {
-            Tk::Array(e, n) => (e, n),
-            Tk::Slice(e) => (e, 1 << 31),
+            Tk::Array(e, n) => (e, n.bits()),
+            Tk::Slice(e) => (e, Len::END),
             _ => return self.g.intern(k),
         };
         let c =
@@ -2307,7 +2307,7 @@ impl<'g> Fx<'g> {
     fn lk(&self, t: Ty) -> Lt {
         if t & LOCAL != 0 {
             return match self.lt[(t & (LOCAL - 1)) as usize] {
-                Lt::Array(e, n) if n >= LEN => Lt::Array(e, self.ln(n)),
+                Lt::Array(e, n) if n.ty().is_some() => Lt::Array(e, self.ln(n)),
                 l => l,
             };
         }
@@ -3578,7 +3578,7 @@ impl<'g> Fx<'g> {
         if !b.tr.is_trait() {
             return None;
         }
-        let e = g.names.get(TROWN | b.tr.expect_trait().bits(), sym).ty;
+        let e = g.names.get(Owner::of_trait(b.tr.expect_trait()), sym).ty;
         if e.is_some() {
             return Some((ATyId::of(e), b.args));
         }
@@ -3664,7 +3664,7 @@ impl<'g> Fx<'g> {
             l.extend(self.sup_type(Bound { tr: own.into(), args: self.owna }, sym));
             if !l.is_empty() {
                 if let Some(a) = self.adt_of(ty).filter(|a| self.g.adts[*a].is_enum()) {
-                    if dk(self.g.names.get(TYOWN | self.g.adts[a].ty, sym).val) == d::VARIANT {
+                    if dk(self.g.names.get(Owner::of_type(self.g.adts[a].ty), sym).val) == d::VARIANT {
                         denied::found(
                             self.g,
                             tk,
@@ -3680,7 +3680,7 @@ impl<'g> Fx<'g> {
                 for i in 0..self.env.len() {
                     let b = self.env[i];
                     if b.tr.is_trait() && self.trself(b.tr.expect_trait(), b.args) == ty {
-                        let e = self.g.names.get(TROWN | b.tr.expect_trait().bits(), sym).ty;
+                        let e = self.g.names.get(Owner::of_trait(b.tr.expect_trait()), sym).ty;
                         if e.is_some() {
                             l.push((ATyId::of(e), b.args));
                         }
@@ -3738,7 +3738,7 @@ impl<'g> Fx<'g> {
         let (g, only) = (self.g, std::mem::take(&mut self.dfl.1));
         if let Some(own) = self.trown.filter(|_| ty == t::PARAM0) {
             let args = self.identity(own);
-            let e = g.names.get(TROWN | own.bits(), sym).ty;
+            let e = g.names.get(Owner::of_trait(own), sym).ty;
             if e.is_some() {
                 l.push((ATyId::of(e), args));
             } else if g.traits[own].state == BoundsAre::Read {
@@ -3829,7 +3829,7 @@ impl<'g> Fx<'g> {
                 && (said(g.tok(p + 1)) || g.tok(p + 1) == k::LT && said(g.tok(g.skip_angles(p + 1))))
         };
         let end = (start + 1..self.p).find(|p| binds(*p)).unwrap_or(self.p);
-        self.anylf |= g.names.get(TROWN | tr.bits(), sym).ty.is_some()
+        self.anylf |= g.names.get(Owner::of_trait(tr), sym).ty.is_some()
             && hr
                 .into_iter()
                 .any(|q| g.tok(q).kind() == k::LIFE && (start..end).any(|p| g.tok(p) == g.tok(q)));
@@ -5949,7 +5949,7 @@ impl<'g> Fx<'g> {
         }
         let im = g.timpls[k.home.expect_impl()];
         self.enter_const(&k);
-        let tk = &g.consts[ConstId::of(g.names.get(TROWN | im.tr.bits(), k.name).val)];
+        let tk = &g.consts[ConstId::of(g.names.get(Owner::of_trait(im.tr), k.name).val)];
         let want = self.nz(g.subst(tk.ty, g.trargs(im.tr, &im.args)));
         if want != k.ty && !g.but_marks(want, k.ty) {
             CompileError::new(
@@ -5959,7 +5959,7 @@ impl<'g> Fx<'g> {
             .label(g.mismatch_label(want, k.ty))
             .raise();
         }
-        self.check_const_fits(c, ConstId::of(g.names.get(TROWN | im.tr.bits(), k.name).val));
+        self.check_const_fits(c, ConstId::of(g.names.get(Owner::of_trait(im.tr), k.name).val));
     }
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
     fn select(&mut self, tr: TraitId, args: Ty, depth: u32) -> Pick {
@@ -6198,7 +6198,7 @@ impl<'g> Fx<'g> {
                 true
             }
             (Lt::Array(x, n), Lt::Array(y, k)) => {
-                (n == k || n & k >= LEN && self.alike(n & !LEN, k & !LEN, m)) && self.alike(x, y, m)
+                (n == k || n.ty().zip(k.ty()).is_some_and(|(n, k)| self.alike(n, k, m))) && self.alike(x, y, m)
             }
             (Lt::Slice(x), Lt::Slice(y)) | (Lt::FnPtr(x, _), Lt::FnPtr(y, _)) => self.alike(x, y, m),
             (Lt::FnDef(f, x), Lt::FnDef(h, y)) => f == h && self.alike(x, y, m),
@@ -6918,10 +6918,9 @@ impl<'g> Fx<'g> {
             Lt::Var | Lt::IntVar | Lt::FloatVar => t & (LOCAL - 1),
             Lt::Array(e, n) => {
                 let v = self.open_var(e);
-                if v == NONE && n >= LEN {
-                    self.open_var(n & !LEN)
-                } else {
-                    v
+                match n.ty() {
+                    Some(n) if v == NONE => self.open_var(n),
+                    _ => v,
                 }
             }
             Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e, _) | Lt::Ptr(e) | Lt::Opq(_, e) | Lt::Dyn(_, e, _) => {
@@ -7116,8 +7115,8 @@ impl<'g> Fx<'g> {
             Lt::FloatVar => with(t ^ 1 << 29),
             Lt::Array(e, n) => {
                 let h = self.open_after(e, h);
-                if h != 0 && n >= LEN {
-                    crate::util::mix(h ^ 0x243f_6a88_85a3_08d3, n as u64) | 1
+                if h != 0 && n.ty().is_some() {
+                    crate::util::mix(h ^ 0x243f_6a88_85a3_08d3, n.bits() as u64) | 1
                 } else {
                     h
                 }
@@ -7152,7 +7151,7 @@ impl<'g> Fx<'g> {
                 if Self::ln_open(n) {
                     fail(tk, "type annotations needed: the length of an array");
                 }
-                if n > 1 {
+                if n.or_many() > 1 {
                     self.oblige(COPY.into(), t, Written::at(tk));
                 }
             }
@@ -7258,7 +7257,7 @@ impl<'g> Fx<'g> {
     fn check_impl_fn(&mut self, f: &Func) {
         let g = self.g;
         let im = g.timpls[f.home.expect_impl()];
-        let tf = &g.fns[FnId::of(g.names.get(TROWN | im.tr.bits(), f.name).val)];
+        let tf = &g.fns[FnId::of(g.names.get(Owner::of_trait(im.tr), f.name).val)];
         let bad = |m: &str| {
             let kind = if f.has_self { "method" } else { "associated function" };
             fail(crate::spans::generics_of(g, f.sig), format!("{kind} `{}` {m}", g.name(f.name)))
@@ -7769,7 +7768,7 @@ impl<'g> Fx<'g> {
             }
             Tk::Array(e, n) => {
                 let e = self.inst(e, gv);
-                let n = if n < LEN { n } else { LEN | self.inst(n & !LEN, gv) };
+                let n = n.ty().map_or(n, |n| Len::of_ty(self.inst(n, gv)));
                 self.mkarr(e, n)
             }
             Tk::Slice(e) => {
@@ -7917,15 +7916,15 @@ impl<'g> Fx<'g> {
             (_, Lt::IntVar) => return Answer::maybe(is_int(p)),
             (_, Lt::FloatVar) => return Answer::maybe(is_float(p)),
             (Lt::Array(e, n), Lt::Array(f, m)) => {
-                let r = if n | m < LEN {
+                let r = if Len::are_numbers(n, m) {
                     Answer::sure(n == m)
                 } else {
                     let m = self.g.len_ty(m);
-                    if n < LEN {
+                    if let Some(n) = n.ty() {
+                        self.mat(n, m, gv)
+                    } else {
                         let n = self.g.len_ty(n);
                         self.same(n, m)
-                    } else {
-                        self.mat(n & !LEN, m, gv)
                     }
                 };
                 return if r == Answer::No {
@@ -7988,7 +7987,7 @@ impl<'g> Fx<'g> {
             (Lt::Array(x, n), Lt::Array(y, m)) => {
                 let r = if n == m {
                     Answer::Yes
-                } else if n | m < LEN {
+                } else if Len::are_numbers(n, m) {
                     Answer::No
                 } else {
                     let (n, m) = (self.g.len_ty(n), self.g.len_ty(m));
@@ -8614,7 +8613,7 @@ impl<'g> Fx<'g> {
             return Def::NONE;
         }
         if dk(cur) == d::TYPE {
-            return g.names.get(TYOWN | di(cur) as u32, sym).val;
+            return g.names.get(Owner::of_type(di(cur) as Ty), sym).val;
         }
         if dk(cur) != d::MOD {
             return Def::NONE;
@@ -10198,7 +10197,7 @@ impl<'g> Fx<'g> {
             } else {
                 (t::U8, 1)
             };
-            self.intern(Tk::Array(el, (o.bytes.len() / z) as u32))
+            self.intern(Tk::Array(el, Len::of((o.bytes.len() / z) as u32)))
         } else {
             let i = self.b.insts[ri(root)];
             let a = if i.op == op::PICK { i.a } else { root };
@@ -14908,7 +14907,7 @@ impl<'g> Fx<'g> {
         }
         // On wasm they are passed in memory.
         if self.g.target.arch == crate::target::Arch::Wasm32 {
-            let t = self.mkarr(t::I64, l.len().max(1) as u32);
+            let t = self.mkarr(t::I64, Len::of(l.len().max(1) as u32));
             let d = self.memlocal(t);
             self.args.push((d.p, NONE));
         }
@@ -15677,7 +15676,7 @@ impl<'g> Fx<'g> {
     fn unapplied(&self, ty: Ty, name: u32) -> Option<String> {
         let (g, a) = (self.g, self.adt_of(ty)?);
         let a = &g.adts[a];
-        if a.gt == 0 && a.lt == 0 || g.names.get(TYOWN | a.ty, name).val.is_some() {
+        if a.gt == 0 && a.lt == 0 || g.names.get(Owner::of_type(a.ty), name).val.is_some() {
             return None;
         }
         let derefs = self.derefs(a);
@@ -16840,7 +16839,7 @@ impl<'g> Fx<'g> {
                             return P::Method(ty, t.payload());
                         }
                     }
-                    let mut r = self.g.names.get(TYOWN | ty, t.payload()).val;
+                    let mut r = self.g.names.get(Owner::of_type(ty), t.payload()).val;
                     if self.g.unseen.name && r.is_some() && ty < t::NPRIM && self.unseen(ty, t.payload()) {
                         r = Def::NONE;
                     }
@@ -16904,7 +16903,7 @@ impl<'g> Fx<'g> {
                 }
                 if dk(cur) == d::TRAIT {
                     self.fn_member(TraitId::at(di(cur) as u32));
-                    let r = self.g.names.get(TROWN | di(cur) as u32, t.payload()).val;
+                    let r = self.g.names.get(Owner::of_trait(TraitId::of(cur)), t.payload()).val;
                     self.using(r, self.p - 1);
                     return P::Def(Def::NONE, r);
                 }
@@ -16962,7 +16961,7 @@ impl<'g> Fx<'g> {
             }
         }
         self.fn_member(b.tr.expect_trait());
-        let r = self.g.names.get(TROWN | b.tr.expect_trait().bits(), sym).val;
+        let r = self.g.names.get(Owner::of_trait(b.tr.expect_trait()), sym).val;
         self.using(r, self.p - 1);
         P::Def(Def::NONE, r)
     }
@@ -17082,7 +17081,7 @@ impl<'g> Fx<'g> {
     }
     /// `<.. as b>::sym`, a type.
     fn item_ty(&mut self, b: Bound, sym: u32, tk: u32) -> Ty {
-        let e = self.g.names.get(TROWN | b.tr.expect_trait().bits(), sym).ty;
+        let e = self.g.names.get(Owner::of_trait(b.tr.expect_trait()), sym).ty;
         if e.is_none() {
             fail(
                 tk,
@@ -17525,7 +17524,7 @@ impl<'g> Fx<'g> {
             k::BSTR => {
                 self.p += 1;
                 let (o, n) = self.g.str_obj(t.payload());
-                E::new(self.intern(Tk::Array(t::U8, n)) | REF << 24, S(mk(OBJ, o)))
+                E::new(self.intern(Tk::Array(t::U8, Len::of(n))) | REF << 24, S(mk(OBJ, o)))
             }
             k::IDENT if t == GENI && self.g.gen_at(tk) => {
                 self.p += 1;
@@ -19215,10 +19214,10 @@ impl<'g> Fx<'g> {
             s.rewind(&mark);
             s.d.ext = ext;
             s.nostruct = ns;
-            s.lt.push(Lt::Array(ptr, 0));
+            s.lt.push(Lt::Array(ptr, Len::ZERO));
             s.array_(LOCAL | (s.lt.len() as u32 - 1), dst, 0)
         };
-        let mut n = 0u32;
+        let (mut n, mut repeated) = (0u32, None);
         let whole = self.tl_whole(end, NONE);
         while self.p < end {
             if self.t() == k::HASH {
@@ -19324,7 +19323,7 @@ impl<'g> Fx<'g> {
                         self.rewind(&mark);
                         self.d.ext = ext;
                         self.nostruct = ns;
-                        self.lt.push(Lt::Array(f, 0));
+                        self.lt.push(Lt::Array(f, Len::ZERO));
                         return self.array_(LOCAL | (self.lt.len() as u32 - 1), dst, n);
                     }
                 }
@@ -19345,7 +19344,7 @@ impl<'g> Fx<'g> {
                 if self.p != end {
                     self.err("expected `]`");
                 }
-                if !anew && cnt > 1 && self.sh(el) >= t::NPRIM {
+                if !anew && cnt.or_many() > 1 && self.sh(el) >= t::NPRIM {
                     if Self::ln_open(cnt) || self.norm(el, false) & LOCAL != 0 {
                         self.reps.push((cnt, el, e0));
                     } else {
@@ -19367,17 +19366,17 @@ impl<'g> Fx<'g> {
                     self.u(d.p);
                     self.u(val);
                     let x = self.b.extra.len() as u32;
-                    self.b.extra.extend([d.p, d.off, val, cnt]);
+                    self.b.extra.extend([d.p, d.off, val, cnt.bits()]);
                     let byref = !matches!(e.v(), S(_)) as u16;
                     self.raw(op::FILL, byref, el, x, 0);
                 }
-                if self.dr && cnt == 0 && !anew && !self.cast_const(e0, shut) {
+                if self.dr && cnt.is_zero() && !anew && !self.cast_const(e0, shut) {
                     self.drop_unused(e.typed(el));
                 }
-                if cnt == 0 && self.g.tok(e0) == kw(s::CONST) {
+                if cnt.is_zero() && self.g.tok(e0) == kw(s::CONST) {
                     self.unmade(t0, c0);
                 }
-                n = cnt;
+                repeated = Some(cnt);
                 break;
             }
             self.put(d, e);
@@ -19394,8 +19393,9 @@ impl<'g> Fx<'g> {
         self.p = end + 1;
         self.nostruct = ns;
         let ne = self.norm(el, false);
-        self.huge |= n >= LEN;
-        let ty = if n >= LEN {
+        let n = repeated.unwrap_or(Len::of(n));
+        self.huge |= n.ty().is_some();
+        let ty = if n.ty().is_some() {
             self.mkarr(ne, n)
         } else if ne & LOCAL == 0 {
             self.intern(Tk::Array(ne, n))
@@ -24199,7 +24199,7 @@ impl<'g> Fx<'g> {
         let d = self.memlocal(ty);
         // What the prologue leaves there, see `cabi::c_params`.
         if g.target.arch == crate::target::Arch::X64 {
-            let a = self.mkarr(t::I64, 24);
+            let a = self.mkarr(t::I64, Len::of(24));
             let a = self.memlocal(a);
             self.b.params.push(ri(a.p) as u32 | REST);
             for (to, from) in [(8, 0), (0, 8)] {
@@ -24595,7 +24595,7 @@ impl<'g> Fx<'g> {
             }
             self.assume_fn(fun);
             if fun.home.is_impl() && self.tl_on {
-                let tf = g.names.get(TROWN | g.timpls[fun.home.expect_impl()].tr.bits(), fun.name).val;
+                let tf = g.names.get(Owner::of_trait(g.timpls[fun.home.expect_impl()].tr), fun.name).val;
                 self.check_fits(f, FnId::of(tf));
             }
         }
@@ -24804,7 +24804,7 @@ impl<'g> Fx<'g> {
         }
         let g = self.g;
         if let Tk::Array(of, n) = g.tys[t as usize] {
-            return n != 0 && self.sure_drop(of);
+            return !n.is_zero() && self.sure_drop(of);
         }
         if let Some(a) = self.adt_of(t) {
             let a = &g.adts[a];

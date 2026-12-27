@@ -50,7 +50,7 @@ impl G {
                 Tk::Param(_) | Tk::Proj(..) => Answer::Maybe,
                 Tk::Dyn(..) => Answer::Yes,
                 Tk::Array(e, n) => {
-                    if n == 0 {
+                    if n.is_zero() {
                         Answer::No
                     } else {
                         self.nd(e)
@@ -105,7 +105,7 @@ impl G {
         mods(t) == 0
             && t >= t::NPRIM
             && match self.tys[t as usize] {
-                Tk::Array(e, n) => n != 0 && self.has_glue(e),
+                Tk::Array(e, n) => !n.is_zero() && self.has_glue(e),
                 Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) || self.is_lang(a, La::MAYBE_UNINIT) => false,
                 _ => {
                     self.adt(t).is_some_and(|a| a.drop.is_some())
@@ -121,7 +121,7 @@ impl G {
         }
         match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => true,
-            Tk::Array(e, n) => n != 0 && self.cells(e),
+            Tk::Array(e, n) => !n.is_zero() && self.cells(e),
             Tk::App(a, ..) if self.is_lang(a, La::UNSAFE_CELL) => true,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => {
                 self.once(t, 4, || !self.parts(t, |t| self.cells(t)).is_empty())
@@ -143,11 +143,11 @@ impl G {
         let Tk::Array(e, n) = self.tys[t as usize] else {
             return self.drop_fields(t);
         };
-        let (mut l, mut a) = (vec![], 0);
+        let (n, mut l, mut a) = (n.or_many(), vec![], 0);
         for i in 0..=n {
             if i == n || kid(i) {
                 if i > a {
-                    l.push((NONE, a, self.intern(Tk::Array(e, i - a))));
+                    l.push((NONE, a, self.intern(Tk::Array(e, Len::of(i - a)))));
                 }
                 if i < n {
                     l.push((NONE, i, e));
@@ -219,7 +219,7 @@ impl G {
             return true;
         }
         match self.tys[t as usize] {
-            Tk::Array(e, n) => n == 0 || self.flat(e),
+            Tk::Array(e, n) => n.is_zero() || self.flat(e),
             Tk::Struct(a) | Tk::Enum(a) if self.adts[a].derive & 3 == 3 => true, // as rustc's `derive` does it
             Tk::App(..) if self.by_hand(CLONE, t) => false,
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].derive >> CLONE.bits() & 1 == 0 => {
@@ -300,7 +300,7 @@ impl G {
                 break self.instance_code(FCORO.into(), self.intern_tuple(&[u]), depth);
             }
             if let Tk::Array(e, n) = self.tys[u as usize] {
-                if n == 1 {
+                if n == Len::of(1) {
                     u = e;
                     continue;
                 }

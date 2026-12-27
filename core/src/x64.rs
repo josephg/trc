@@ -2293,7 +2293,7 @@ impl Emit for Cg<X64> {
         let e = ins.a as usize;
         let l = g.layout(res(g, b.ltres, ins.ty));
         let (dp, doff, val, cnt) =
-            (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
+            (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, Len::of_bits(b.extra[e + 3]), l.size));
         if l.size == 0 || cnt == 0 {
             self.drop1(b, dp);
             self.drop1(b, val);

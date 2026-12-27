@@ -445,7 +445,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             (El::Tail(_), _) => up,
             (El::Rest(i), Tk::Array(t, _)) => {
                 let (a, b) = self.fx.tl.ranges[i as usize];
-                self.g.intern(Tk::Array(t, b - a))
+                self.g.intern(Tk::Array(t, Len::of(b - a)))
             }
             (El::Field(f), Tk::Tuple(..)) => self.g.tuple_of(up).get((f & !PART) as usize).copied().unwrap_or(NONE),
             (El::Field(f), Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) if f & PART == 0 => self.field_ty(up, f),

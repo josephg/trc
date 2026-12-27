@@ -385,7 +385,7 @@ impl Fx<'_> {
         match self.lk(t) {
             Lt::Var => true,
             Lt::Opq(..) => self.builtin(COPY, t) != Answer::Yes,
-            Lt::Array(e, n) => n != 0 && self.nd(e),
+            Lt::Array(e, n) => !n.is_zero() && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
             Lt::App(d, s, n) => {
                 let t = self.intern_app(d, Few::new().fill(0, n, |i| t::PARAM0 + i));

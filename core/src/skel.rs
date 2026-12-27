@@ -106,22 +106,22 @@ impl Fx<'_> {
         }
         Ok(Pointer { never_null, tail })
     }
-    fn array_skel(&mut self, e: Ty, n: u32, deep: u32) -> Result<Skel, No> {
+    fn array_skel(&mut self, e: Ty, n: Len, deep: u32) -> Result<Skel, No> {
         let g = self.g;
         let generic = if g.feature("transmute_generic_consts") {
             No::Unsure
         } else {
             No::Generic
         };
-        if n >= LEN {
-            return Err(if matches!(g.tys[(n & !LEN) as usize], Tk::Param(_)) {
+        if let Some(n) = n.ty() {
+            return Err(if matches!(g.tys[n as usize], Tk::Param(_)) {
                 generic
             } else {
                 No::Unsure
             });
         }
         match self.skel(e, deep + 1) {
-            Ok(Known { size, align }) => Ok(Known { size: size * n as u64, align }),
+            Ok(Known { size, align }) => Ok(Known { size: size * n.known() as u64, align }),
             Ok(Pointer { .. }) => Err(generic),
             Err(No::Generic) => Err(generic),
             e => e,

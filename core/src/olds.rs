@@ -81,7 +81,7 @@ fn upper(g: &G, sym: u32) -> bool {
     }
 }
 fn is_variant(g: &G, x: Def, name: u32) -> bool {
-    let e = g.names.get(crate::glob::TYOWN | di(x) as u32, name);
+    let e = g.names.get(Owner::of_type(di(x) as Ty), name);
     dk(e.ty) == d::VARIANT || dk(e.val) == d::VARIANT
 }
 /// Item `x` is named at `q`.
@@ -179,7 +179,7 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
     match dk(cur) {
         d::MOD if cur.is_some() => (0..2).map(|ns| g.lookup(di(cur) as u32, name, ns)).collect(),
         d::TYPE => {
-            let e = g.names.get(crate::glob::TYOWN | di(cur) as u32, name);
+            let e = g.names.get(Owner::of_type(di(cur) as Ty), name);
             vec![if e.val.is_some() { e.val } else { e.ty }]
         }
         _ => vec![],

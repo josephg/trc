@@ -745,7 +745,7 @@ impl Gen for Wasm {
         (self.nloc, self.frame, self.cold) = (1, 0, false);
         if let Tk::Array(e, n) = g.tys[t as usize] {
             let (target, o) = g.drop_target(e, self.depth + 1);
-            self.each(n, |s, _| {
+            self.each(n.known(), |s, _| {
                 s.get(0);
                 s.addi(o as i32);
                 s.bl(target);
@@ -915,7 +915,7 @@ impl Gen for Wasm {
             };
             if let Tk::Array(e, n) = g.tys[t as usize] {
                 let z = g.layout(e).size as i32;
-                self.each(n, |s, _| {
+                self.each(n.known(), |s, _| {
                     one(s, e, 0);
                     for r in [0, 1] {
                         s.get(r);
@@ -2445,7 +2445,7 @@ impl Wasm {
         let e = ins.a as usize;
         let l = g.layout(res(g, b.ltres, ins.ty));
         let (dp, doff, val, cnt) =
-            (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
+            (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, Len::of_bits(b.extra[e + 3]), l.size));
         if l.size == 0 || cnt == 0 {
             self.drop1(b, dp);
             self.drop1(b, val);

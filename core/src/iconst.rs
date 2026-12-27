@@ -594,7 +594,7 @@ impl Fx<'_> {
                         (t::NEVER, None)
                     } else {
                         match self.lk_any(self.pt) {
-                            Lt::Array(e, n) => (e, (n < LEN).then_some(n)),
+                            Lt::Array(e, n) => (e, n.number()),
                             _ => (t::NEVER, None),
                         }
                     };
@@ -1130,9 +1130,9 @@ impl Fx<'_> {
                 }
                 // One that is not known must not be asked for anyway.
                 if el != t::NEVER {
-                    let n = self.prom_len(q, end + 1).filter(|n| *n < LEN);
+                    let n = self.prom_len(q, end + 1).filter(|n| *n < Len::END);
                     self.pt = if let Some(n) = n {
-                        self.newlt(Lt::Array(el, n))
+                        self.newlt(Lt::Array(el, Len::of(n)))
                     } else {
                         t::NEVER
                     };

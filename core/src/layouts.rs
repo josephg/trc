@@ -264,7 +264,7 @@ impl G {
                     let (t, u) = self.unsized_end(l[0], l[1]);
                     (if mods(t) == 0 { self.tys[t as usize] } else { Tk::Prim }, !self.is_dyn(u))
                 } {
-                    n as i64
+                    n.bits() as i64
                 } else {
                     -1
                 }
@@ -1076,7 +1076,7 @@ impl G {
             }
             Tk::Array(e, n) => {
                 let f = self.layout(e);
-                if n != 0 {
+                if !n.is_zero() {
                     let y = self.lx(e);
                     (x.niche, x.un) = (y.niche, y.un);
                 }

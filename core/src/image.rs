@@ -656,7 +656,7 @@ fn close(g: &G) {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a) | list(s, n),
             Tk::Tuple(s, n) => list(s, n),
-            Tk::Array(e, n) => gp(e) | if n >= LEN { gp(n & !LEN) } else { 0 },
+            Tk::Array(e, n) => gp(e) | n.ty().map_or(0, gp),
             Tk::Slice(e)
             | Tk::Ptr(e)
             | Tk::FnPtr(e, _)
@@ -1483,7 +1483,7 @@ fn names(n: &Names, over: &[&Image]) -> Vec<NameSlot> {
     let c = (all().count() * 2 + 2).next_power_of_two();
     let mut v = vec![NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 }; c];
     for e in all() {
-        let mut i = Names::home(e.key, e.key as u32 - 1) & (c - 1);
+        let mut i = Names::home(e.key, e.sym()) & (c - 1);
         while v[i].key != 0 && v[i].key != e.key {
             i = (i + 1) & (c - 1);
         }

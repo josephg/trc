@@ -552,7 +552,7 @@ impl Fx<'_> {
             t = self.sh(t);
         }
         let Some(a) = self.adt_of(t) else { return };
-        let x = self.g.names.get(TYOWN | self.g.adts[a].ty, n).val;
+        let x = self.g.names.get(Owner::of_type(self.g.adts[a].ty), n).val;
         if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == Form::Unit && !self.g.old.making {
             let m = format!(
                 "pattern binding `{}` is named the same as one of the variants of the type `{}`",
@@ -1387,7 +1387,7 @@ impl Fx<'_> {
                 fail(open, "type annotations needed");
             }
             let v = self.newvar(false);
-            let t = self.newlt(Lt::Array(v, k));
+            let t = self.newlt(Lt::Array(v, Len::of(k)));
             self.unify(e.ty(), t);
         }
         let ty = self.sh(e.ty());
@@ -1555,6 +1555,7 @@ impl Fx<'_> {
         self.p = end + 1;
     }
     pub(super) fn array_of(&mut self, el: Ty, n: u32) -> Ty {
+        let n = Len::of(n);
         let e = self.norm(el, false);
         if e & LOCAL == 0 {
             self.intern(Tk::Array(e, n))
@@ -1596,7 +1597,7 @@ impl Fx<'_> {
             if slice {
                 self.intern(Tk::Slice(t::U8))
             } else {
-                self.intern(Tk::Array(t::U8, b.len() as u32))
+                self.intern(Tk::Array(t::U8, Len::of(b.len() as u32)))
             }
         } | REF << 24;
         let ty = self.sh(e.ty());
@@ -1936,12 +1937,12 @@ impl Fx<'_> {
             }
             Tk::Array(el, n) => {
                 let (p, o) = self.place(e);
-                if self.incl && n != 0 {
+                if self.incl && !n.is_zero() {
                     self.note_all(p, o, ty);
                 }
-                let nd = self.pnote(pn::SEQ, ty, n as i128, 0);
+                let nd = self.pnote(pn::SEQ, ty, n.or_many() as i128, 0);
                 let z = g.layout(el).size;
-                for i in 0..if z == 0 { n.min(1) } else { n } {
+                for i in 0..if z == 0 { n.or_many().min(1) } else { n.known() } {
                     self.part_of(i);
                     self.cpat(E::new(el, L(p, o + i * z)), el, part(c, i * z), fl, tk);
                 }

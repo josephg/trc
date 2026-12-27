@@ -606,7 +606,7 @@ impl Fx<'_> {
         // An `impl Trait` in it is none of this reader's.
         let x = g.impl_at(im);
         let ti = &g.timpls[x.id];
-        let it = ATyId::of(g.names.get(TROWN | ti.tr.bits(), name).ty);
+        let it = ATyId::of(g.names.get(Owner::of_trait(ti.tr), name).ty);
         let known = g.iitems[(ti.items + g.iitem(it.def(), ti.tr)) as usize];
         Some(ItemTree {
             name,
@@ -1460,7 +1460,7 @@ impl Fx<'_> {
         w.inputs.clear();
         // What it says of its own types holds from the beginning.
         for item in &header.items {
-            let it = ATyId::of(g.names.get(TROWN | ti.tr.bits(), item.name).ty);
+            let it = ATyId::of(g.names.get(Owner::of_trait(ti.tr), item.name).ty);
             if g.atys[it].np == 0 && g.own_life_count(it) == 0 {
                 let (of, is) = (g.intern(Tk::Proj(it, ti.args)), self.nz_or(item.ty));
                 self.is_item(of, is);

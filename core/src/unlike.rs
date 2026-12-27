@@ -221,7 +221,7 @@ impl G {
         }
         match (self.tys[want as usize], self.tys[is as usize]) {
             (Tk::Array(a, n), Tk::Array(b, m)) if a == b => {
-                let size = |n: u32| if n < LEN { n.to_string() } else { self.tyname(n & !LEN) };
+                let size = |n: Len| n.said(|n| self.tyname(n));
                 Some(format!("{ARRAY_SIZES} {}, found one with a size of {}", size(n), size(m)))
             }
             (Tk::Dyn(..), Tk::Dyn(..)) => {
@@ -288,11 +288,7 @@ impl Fx<'_> {
             Lt::Tuple(first, count) => format!("({})", names(first, count)),
             Lt::Array(of, n) => {
                 let n = self.ln(n);
-                let size = if Self::ln_open(n) || n >= LEN {
-                    "_".into()
-                } else {
-                    n.to_string()
-                };
+                let size = n.said(|_| "_".into());
                 format!("[{}; {size}]", self.tn(of))
             }
             Lt::Slice(of) => format!("[{}]", self.tn(of)),

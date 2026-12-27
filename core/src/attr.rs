@@ -2134,7 +2134,7 @@ impl G {
             return false;
         }
         match self.tys[t as usize] {
-            Tk::Array(e, n) => n == 0 && self.plain(e) || self.empty(e),
+            Tk::Array(e, n) => n.is_zero() && self.plain(e) || self.empty(e),
             Tk::Tuple(a, n) => (a..a + n).all(|i| self.empty(self.tylist[i as usize])),
             Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => {
                 if self.is_lang(i, La::PHANTOM) {

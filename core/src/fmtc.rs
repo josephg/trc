@@ -928,7 +928,7 @@ impl Fx<'_> {
     fn fmt_slots(&mut self, slots: &[(usize, u8)], args: &[(Ty, Ref)]) -> Ref {
         let g = self.g;
         let ty = g.adts[self.lang_adt(La::ARGUMENT)].ty;
-        let d = self.memlocal(self.g.intern(Tk::Array(ty, slots.len() as u32)));
+        let d = self.memlocal(self.g.intern(Tk::Array(ty, Len::of(slots.len() as u32))));
         for (i, &(a, kind)) in slots.iter().enumerate() {
             let off = d.off + i as u32 * 2 * g.pw;
             let (at, r) = args[a];
@@ -1039,7 +1039,7 @@ impl Fx<'_> {
                 let Tk::Slice(e) = g.tys[g.deref(dynd).1 as usize] else {
                     unreachable!()
                 };
-                (g.deref(e).1, self.memlocal(g.intern(Tk::Array(e, nf))))
+                (g.deref(e).1, self.memlocal(g.intern(Tk::Array(e, Len::of(nf)))))
             } else {
                 (g.deref(dynd).1, ND)
             };

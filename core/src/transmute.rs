@@ -198,7 +198,7 @@ impl G {
             Tk::Array(e, n) => {
                 let z = self.layout(e).size as usize;
                 let mut l = blank(size);
-                for i in 0..n as usize {
+                for i in 0..n.or_many() as usize {
                     l = put(l, e, i * z)?;
                 }
                 return Some(l);

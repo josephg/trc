@@ -254,7 +254,7 @@ impl G {
     /// The first impl of `tr` for kind of type `h` (without `HEAD`).
     #[inline]
     pub fn first_impl(&self, tr: TraitId, h: u32) -> Option<TImplId> {
-        self.seen_impl(self.names.listed(TROWN | tr.bits(), HEAD | h).1)
+        self.seen_impl(self.names.listed(tr, HEAD | h).1)
     }
     /// The crate that has the token at `q`, by its number here; only in a project.
     pub fn crate_of_token(&self, q: u32) -> u16 {

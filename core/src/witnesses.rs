@@ -231,7 +231,7 @@ impl Cx<'_> {
                     missing.push(Ctor::Any(Some(Special::Open)));
                 }
             }
-            Tk::Array(el, n) => self.lengths(Some(n), el, heads, (&mut present, &mut missing, &mut empty)),
+            Tk::Array(el, n) => self.lengths(Some(n.or_many()), el, heads, (&mut present, &mut missing, &mut empty)),
             Tk::Slice(el) => self.lengths(None, el, heads, (&mut present, &mut missing, &mut empty)),
             Tk::Tuple(..) | Tk::Struct(_) | Tk::App(..) => return only(self.empty(ty, 0)),
             _ => {

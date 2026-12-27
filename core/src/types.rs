@@ -8,9 +8,87 @@ use std::sync::atomic::{AtomicU8, Ordering::*};
 pub type Ty = u32;
 pub const LOCAL: u32 = 1 << 23;
 pub const BASE: u32 = (1 << 24) - 1;
-/// In the length of an array type: the rest is a type that stands for it, a parameter (in `Fx` also a variable). Never
-/// one whose value is known.
-pub const LEN: u32 = 1 << 31;
+/// The length of an array type: a number below 2^31, or a type that stands for it. That is a parameter, in `Fx` also a
+/// variable, or the `Tk::Val` of a larger number: never one whose value fits here.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(transparent)]
+pub struct Len(u32);
+/// What a `Len` is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Length {
+    Number(u32),
+    Type(Ty),
+}
+impl Len {
+    /// One more than the largest number.
+    pub const END: u32 = 1 << 31;
+    pub const ZERO: Len = Len(0);
+    /// `n` is less than `END`.
+    #[inline(always)]
+    pub const fn of(n: u32) -> Len {
+        debug_assert!(n < Self::END);
+        Len(n)
+    }
+    /// `G::len_of` makes a number of a type whose value is known.
+    #[inline(always)]
+    pub const fn of_ty(t: Ty) -> Len {
+        Len(Self::END | t)
+    }
+    #[inline(always)]
+    pub const fn get(self) -> Length {
+        if self.0 < Self::END {
+            Length::Number(self.0)
+        } else {
+            Length::Type(self.0 & !Self::END)
+        }
+    }
+    #[inline(always)]
+    pub fn number(self) -> Option<u32> {
+        (self.0 < Self::END).then_some(self.0)
+    }
+    #[inline(always)]
+    pub fn ty(self) -> Option<Ty> {
+        (self.0 >= Self::END).then_some(self.0 & !Self::END)
+    }
+    /// The number, where it must be one: there are no parameters any more, and the array is not too large.
+    #[inline(always)]
+    #[track_caller]
+    pub fn known(self) -> u32 {
+        debug_assert!(self.0 < Self::END, "the length of an array is not known: {self:?}");
+        self.0
+    }
+    /// The number to compare others with: if a type stands for it, one that is larger than all of them.
+    #[inline(always)]
+    pub const fn or_many(self) -> u32 {
+        self.0
+    }
+    /// Known to be 0.
+    #[inline(always)]
+    pub const fn is_zero(self) -> bool {
+        self.0 == 0
+    }
+    /// Are both numbers?
+    #[inline(always)]
+    pub const fn are_numbers(a: Len, b: Len) -> bool {
+        a.0 | b.0 < Self::END
+    }
+    /// In a message; `name` is that of a type.
+    pub fn said(self, name: impl FnOnce(Ty) -> String) -> String {
+        match self.get() {
+            Length::Number(n) => n.to_string(),
+            Length::Type(t) => name(t),
+        }
+    }
+    /// For the words of the IR and hashes.
+    #[inline(always)]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+    #[inline(always)]
+    pub const fn of_bits(bits: u32) -> Len {
+        Len(bits)
+    }
+}
 pub const REF: u32 = 1;
 pub const MUTREF: u32 = 2;
 pub const CPTR: u32 = 3;
@@ -71,7 +149,7 @@ pub enum Tk {
     Struct(AdtId),
     Enum(AdtId),
     Tuple(u32, u32),
-    Array(Ty, u32),
+    Array(Ty, Len),
     Slice(Ty),
     Ptr(Ty),
     Param(u32),
@@ -146,7 +224,7 @@ impl G {
             |t| self.tys[t as usize] == k,
             || {
                 let gp = match k {
-                    Tk::Array(e, n) => (self.gp(e & BASE) | if n >= LEN { self.gp(n & BASE) } else { 0 }) & 225,
+                    Tk::Array(e, n) => (self.gp(e & BASE) | n.ty().map_or(0, |n| self.gp(n & BASE))) & 225,
                     Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.gp(e & BASE) & 225,
                     // What `impl Trait` in the result of a fn is, is known late, as what a closure is.
                     Tk::FnDef(f, e) => self.gp(e & BASE) & 225 | ((self.fns[f].opaques.is_some()) as u8) << 6,
@@ -162,19 +240,18 @@ impl G {
     pub fn array(&self, e: Ty, n: Ty) -> Ty {
         self.intern(Tk::Array(e, self.len_of(n)))
     }
-    pub fn len_of(&self, n: Ty) -> u32 {
+    pub fn len_of(&self, n: Ty) -> Len {
         match self.tys[n as usize] {
-            Tk::Val(_, lo, hi) if hi == 0 && lo < LEN => lo,
-            _ => LEN | n,
+            Tk::Val(_, lo, hi) if hi == 0 && lo < Len::END => Len::of(lo),
+            _ => Len::of_ty(n),
         }
     }
     /// The type that stands for a length. One of 2^31 or more is always that: what needs a layout then fails, as the
     /// type is too large.
-    pub fn len_ty(&self, n: u32) -> Ty {
-        if n < LEN {
-            self.val(t::USIZE, n as i64)
-        } else {
-            n & !LEN
+    pub fn len_ty(&self, n: Len) -> Ty {
+        match n.get() {
+            Length::Number(n) => self.val(t::USIZE, n as i64),
+            Length::Type(t) => t,
         }
     }
     /// `i128` and `u128`: two types for the halves.
@@ -195,26 +272,21 @@ impl G {
     /// A length in the IR, whose types are in `lt`, of an array with elements of `z` bytes: none if they take no memory
     /// and are too many to count.
     #[inline]
-    pub fn flen(&self, lt: &[Ty], n: u32, z: u32) -> u32 {
-        if n < LEN {
-            n
-        } else {
-            let n = self.len_of(res(self, lt, n & !LEN));
-            if n >= LEN {
-                if z == 0 {
-                    return 0;
-                }
-                fail(0, "unsupported: an array of 2^31 or more elements in memory");
-            }
-            n
+    pub fn flen(&self, lt: &[Ty], n: Len, z: u32) -> u32 {
+        match n.get() {
+            Length::Number(n) => n,
+            Length::Type(t) => match self.len_of(res(self, lt, t)).get() {
+                Length::Number(n) => n,
+                Length::Type(_) if z == 0 => 0,
+                Length::Type(_) => fail(0, "unsupported: an array of 2^31 or more elements in memory"),
+            },
         }
     }
     /// The length `n` of an array whose elements take no memory, or are few enough to be looked at.
-    pub fn count(&self, n: u32) -> u64 {
-        if n < LEN {
-            n as u64
-        } else {
-            self.num(n & !LEN) as u64
+    pub fn count(&self, n: Len) -> u64 {
+        match n.get() {
+            Length::Number(n) => n as u64,
+            Length::Type(t) => self.num(t) as u64,
         }
     }
     /// Several threads may be here: elements of `tys`, `lay` and `gp` are claimed first and published by `tymap`.
@@ -344,10 +416,9 @@ impl G {
             Tk::Param(i) => args[i as usize],
             Tk::Array(e, n) => {
                 let e = self.subst(e, args);
-                if n < LEN {
-                    self.intern(Tk::Array(e, n))
-                } else {
-                    self.array(e, self.subst(n & !LEN, args))
+                match n.ty() {
+                    None => self.intern(Tk::Array(e, n)),
+                    Some(n) => self.array(e, self.subst(n, args)),
                 }
             }
             Tk::Slice(e) => self.intern(Tk::Slice(self.subst(e, args))),
@@ -498,7 +569,7 @@ impl G {
         self.hasp(t)
             && match self.tys[(t & BASE) as usize] {
                 Tk::Param(j) => i == j,
-                Tk::Array(e, n) => self.occurs(e, i) || n >= LEN && self.occurs(n & !LEN, i),
+                Tk::Array(e, n) => self.occurs(e, i) || n.ty().is_some_and(|n| self.occurs(n, i)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.occurs(e, i),
                 Tk::Proj(..) => false,
                 Tk::Tuple(a, n) | Tk::App(_, a, n) => {
@@ -512,7 +583,7 @@ impl G {
         self.hasp(t)
             && match self.tys[(t & BASE) as usize] {
                 Tk::Param(j) => f(j),
-                Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f),
+                Tk::Array(e, n) => self.mentions(e, f) || n.ty().is_some_and(|n| self.mentions(n, f)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) | Tk::Proj(_, e) => self.mentions(e, f),
                 Tk::Tuple(a, n) | Tk::App(_, a, n) => {
                     self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f))
@@ -529,7 +600,7 @@ impl G {
         self.hasj(t)
             && match self.tys[(t & BASE) as usize] {
                 Tk::Proj(_, e) => f(t & BASE) || self.names_proj(e, f),
-                Tk::Array(e, n) => self.names_proj(e, f) || n >= LEN && self.names_proj(n & !LEN, f),
+                Tk::Array(e, n) => self.names_proj(e, f) || n.ty().is_some_and(|n| self.names_proj(n, f)),
                 Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.names_proj(e, f),
                 Tk::FnDef(_, e) | Tk::Closure(_, e) => self.names_proj(e, f),
                 Tk::Tuple(a, l) | Tk::App(_, a, l) => {
@@ -644,7 +715,7 @@ impl G {
                     .join(", ")
             ),
             Tk::Array(e, n) => {
-                format!("[{}; {}]", self.tyname(e), if n < LEN { n.to_string() } else { self.tyname(n & !LEN) })
+                format!("[{}; {}]", self.tyname(e), n.said(|n| self.tyname(n)))
             }
             Tk::Val(ty, a, b) if is_wide(ty) => {
                 let v = self.num(a) as u64 as u128 | (self.num(b) as u64 as u128) << 64;

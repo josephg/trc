@@ -220,7 +220,7 @@ impl G {
         l.extend(
             env.filter(|b| b.tr.is_trait())
                 .map(|b| b.tr.expect_trait())
-                .map(|tr| (tr, self.names.get(TROWN | tr.bits(), name).val))
+                .map(|tr| (tr, self.names.get(Owner::of_trait(tr), name).val))
                 .filter(|x| x.1.is_some()),
         );
         l.sort_unstable();
@@ -325,7 +325,7 @@ impl G {
         let to_id = Maybe::from(Some(id)).bits();
         if let Some(l) = &self.lists {
             let _one = l.lock.lock().unwrap();
-            let (n, first) = self.names.listed(TROWN | tr.bits(), head);
+            let (n, first) = self.names.listed(tr, head);
             // The library's part of the list stays behind all others.
             let (mut before, mut link) = (None, first);
             while let Some(next) = Maybe::of_bits(link).get().filter(|next| *next > id) {
@@ -335,20 +335,20 @@ impl G {
             if let Some(before) = before {
                 self.impl_links.publish(before, to_id);
             }
-            let e = l.impls.at(TROWN | tr.bits(), head);
+            let e = l.impls.at(Owner::of_trait(tr), head);
             e.put(0, n + 1);
             e.put(1, if before.is_none() { to_id } else { first });
             return;
         }
-        let (n, first) = self.names.listed(TROWN | tr.bits(), head);
+        let (n, first) = self.names.listed(tr, head);
         self.impl_links.set(id, first);
-        self.names.list(TROWN | tr.bits(), head, n + 1, to_id);
+        self.names.list(tr, head, n + 1, to_id);
     }
     /// The impls of `tr` for types of kind `h`; if they are very many, only those that fit `second`, which gives a kind
     /// (see there) if it is known.
     #[inline]
     pub fn impls_for(&self, tr: TraitId, h: u32, second: impl FnOnce() -> Option<u32>) -> Impls {
-        let (n, first) = self.names.listed(TROWN | tr.bits(), HEAD | h);
+        let (n, first) = self.names.listed(tr, HEAD | h);
         if n > self.crowds.limits.1 && *self.ready >= 3 {
             if let Some(k) = second() {
                 return self.some_impls(tr, h, k);
@@ -428,7 +428,7 @@ impl G {
             } else {
                 self.impls_of(a.tr).into_iter().filter(of).collect()
             }
-        } else if self.names.listed(TROWN | a.tr.bits(), HEAD | h).0 <= self.crowds.limits.1 {
+        } else if self.names.listed(a.tr, HEAD | h).0 <= self.crowds.limits.1 {
             return Impls { next: self.next_impl(i), some: None };
         } else {
             let (l, k) = (self.sorted_impls(), self.second(a.tr, a.args));

@@ -273,7 +273,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     if b.ty >= LOCAL - 1 {
         fail(0, "too many types");
     }
-    let bad: Vec<(u32, u32)> = list
+    let bad: Vec<(Owner, u32)> = list
         .iter()
         .zip(&bases)
         .flat_map(|((i, piece), base)| put(g, piece, base, &mods[*i]))
@@ -351,7 +351,8 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             if to == FNONCE && dk(x.def) == d::ATYPE {
                 x.def = OUTPUT.def();
             }
-            g.names.set(TROWN | to.bits(), x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
+            g.names
+                .set(Owner::of_trait(to), x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
             // `drop` is only entered in programs where something has one, see `signatures`.
             if to == DROP {
                 x.name = s::DERIVE;
@@ -360,7 +361,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
     }
 }
 /// Copies a piece into the tables. Returns names (owner, symbol) that were taken.
-fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
+fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(Owner, u32)> {
     let mut x = Placed { g, p, b, mods, bad: vec![] };
     x.fns();
     x.exports();
@@ -379,7 +380,7 @@ struct Placed<'a> {
     b: &'a Base,
     mods: &'a Mods,
     /// Names (owner, symbol) that were taken.
-    bad: Vec<(u32, u32)>,
+    bad: Vec<(Owner, u32)>,
 }
 impl Placed<'_> {
     #[inline]
@@ -557,12 +558,12 @@ impl Placed<'_> {
             if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
-            if !g
-                .names
-                .at(TYOWN | b.ty + x.adt.bits(), x.name)
-                .define(1, mkdef(d::VARIANT, b.variants + i as u32), 0)
-            {
-                self.bad.push((TYOWN | b.ty + x.adt.bits(), x.name));
+            if !g.names.at(Owner::of_type(b.ty + x.adt.bits()), x.name).define(
+                1,
+                mkdef(d::VARIANT, b.variants + i as u32),
+                0,
+            ) {
+                self.bad.push((Owner::of_type(b.ty + x.adt.bits()), x.name));
             }
         }
         for (i, x) in p.aliases.iter().enumerate() {
@@ -593,10 +594,10 @@ impl Placed<'_> {
             g.titems.set(b.titems as usize + i, TItem { def, tr, name: x.name, n: 0 });
             if !g
                 .names
-                .at(TROWN | tr.bits(), x.name)
+                .at(Owner::of_trait(tr), x.name)
                 .define((dk(def) != d::ATYPE) as usize, def, 0)
             {
-                self.bad.push((TROWN | tr.bits(), x.name));
+                self.bad.push((Owner::of_trait(tr), x.name));
             }
         }
     }
@@ -636,7 +637,7 @@ impl Placed<'_> {
                 n.vis
             };
             if (n.ty.is_some() && !e.define(0, n.ty, n.vis)) | (n.val.is_some() && !e.define(1, n.val, vis)) {
-                self.bad.push((n.m, n.sym));
+                self.bad.push((n.m.into(), n.sym));
             }
             if dk(n.ty) == d::TRAIT {
                 g.names.at(n.m, SCOPE | di(n.ty) as u32).widen(g, 0, n.ty, n.vis);
@@ -770,14 +771,14 @@ impl Base {
 /// Reports the names in `bad` that are defined twice. Which definition of a name came first is not known:
 /// that depended on the threads.
 #[cold]
-fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(u32, u32)]) {
-    let mut all: Vec<((u32, u32, usize), Def, u32)> = vec![];
+fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(Owner, u32)]) {
+    let mut all: Vec<((Owner, u32, usize), Def, u32)> = vec![];
     for ((c, p), b) in list.iter().zip(bases) {
         for x in &p.names {
             let n = b.name(g, &mods[*c], x);
             for (ns, x) in [n.ty, n.val].into_iter().enumerate() {
                 if x.is_some() {
-                    all.push(((n.m, n.sym, ns), x, n.tok));
+                    all.push(((n.m.into(), n.sym, ns), x, n.tok));
                 }
             }
         }
@@ -793,12 +794,12 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
                 }
                 q += if opens(t) { t.payload() } else { 0 } + 1;
             }
-            all.push(((TYOWN | a.ty, v.name, 1), mkdef(d::VARIANT, b.variants + i), at));
+            all.push(((Owner::of_type(a.ty), v.name, 1), mkdef(d::VARIANT, b.variants + i), at));
         }
         for x in &p.titems {
             let y = b.item(x.def).nth(if dk(x.def) == d::ATYPE { b.atys } else { 0 });
             all.push((
-                (TROWN | x.tr.bits() + b.traits, x.name, (dk(y) != d::ATYPE) as usize),
+                (Owner::of_trait(b.trait_at(x.tr.bits())), x.name, (dk(y) != d::ATYPE) as usize),
                 y,
                 match dk(y) {
                     d::FN => g.fns[FnId::of(y)].sig,

@@ -309,9 +309,9 @@ impl G {
     }
     /// The same, whatever the module itself has under the name.
     pub fn clash_of(&self, m: u32, sym: u32, ns: usize) -> bool {
-        let own = |m: u32| {
-            let e = self.names.get(m, sym);
-            if ns == 0 && m & TYOWN == 0 {
+        let own = |of: Owner| {
+            let e = self.names.get(of, sym);
+            if ns == 0 && !of.is_type() {
                 (e.ty, e.tvis)
             } else {
                 (e.val, e.vvis)
@@ -319,7 +319,7 @@ impl G {
         };
         // Mostly there is one: `use super::*`.
         let one = self.globs[self.modules[m as usize].globs as usize - 1];
-        if one.next == 0 && dk(one.target) == d::MOD && own(di(one.target) as u32).0.is_some() {
+        if one.next == 0 && dk(one.target) == d::MOD && own((di(one.target) as u32).into()).0.is_some() {
             return false;
         }
         let (mut seen, mut i, mut found) = (vec![m], 0, Def::NONE);
@@ -335,7 +335,7 @@ impl G {
                 }
                 let is_mod = dk(gb.target) == d::MOD;
                 let t = di(gb.target) as u32;
-                let (r, v) = own(if is_mod { t } else { TYOWN | t });
+                let (r, v) = own(if is_mod { t.into() } else { Owner::of_type(t) });
                 if r.is_some()
                     && if is_mod {
                         self.through_glob(v, cur, m)
@@ -390,7 +390,7 @@ impl G {
         for x in self.globs_of(m) {
             let t = di(x) as u32;
             if dk(x) != d::MOD {
-                if self.names.get(TYOWN | t, sym).val.is_some() {
+                if self.names.get(Owner::of_type(t), sym).val.is_some() {
                     return Def::NONE;
                 }
                 continue;
@@ -473,9 +473,9 @@ impl G {
                 }
                 let gv = if VIS { self.narrower(cv, gb.vis) } else { 0 };
                 let (own, tm) = if dk(gb.target) == d::MOD {
-                    (di(gb.target) as u32, di(gb.target) as u32)
+                    ((di(gb.target) as u32).into(), di(gb.target) as u32)
                 } else {
-                    (TYOWN | di(gb.target) as u32, NONE)
+                    (Owner::of_type(di(gb.target) as Ty), NONE)
                 };
                 let e = self.names.get(own, sym);
                 // Variants are also types.
@@ -559,7 +559,7 @@ impl G {
                     Def::NONE
                 }
             }
-            d::TYPE => self.names.get(TYOWN | di(x) as u32, sym).val,
+            d::TYPE => self.names.get(Owner::of_type(di(x) as Ty), sym).val,
             _ => Def::NONE,
         }
     }

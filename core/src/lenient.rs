@@ -615,7 +615,7 @@ impl G {
         let ti = &self.timpls[im.id];
         for &(name, def, _) in self.items(im) {
             if dk(def) == d::ATYPE {
-                let item = self.iitem(self.names.get(TROWN | ti.tr.bits(), name).ty, ti.tr);
+                let item = self.iitem(self.names.get(Owner::of_trait(ti.tr), name).ty, ti.tr);
                 self.iitems.set((ti.items + item) as usize, ImplItem::of_ty(self.wrong_type()));
             }
         }

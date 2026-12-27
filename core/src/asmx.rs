@@ -135,7 +135,7 @@ impl Fx<'_> {
             n
         };
         // One for each, and one to save the register in.
-        let block = self.memlocal(g.intern(Tk::Array(t::U128, (2 * (commas + 1) * (slot / 16)).max(1))));
+        let block = self.memlocal(g.intern(Tk::Array(t::U128, Len::of((2 * (commas + 1) * (slot / 16)).max(1)))));
         // Where the blocks of `label` are.
         let mut blocks: Vec<u32> = vec![];
         let (mut ops, mut opts, mut abi): (Vec<Op>, u32, bool) = (vec![], 0, false);
@@ -808,7 +808,7 @@ impl Fx<'_> {
         let ty = self.mkfndef(entries.first, g.intern_tuple(&[]));
         let first = self.reify(E::new(ty, Unit));
         let first = self.s(first);
-        let block = self.memlocal(g.intern(Tk::Array(t::U128, 1)));
+        let block = self.memlocal(g.intern(Tk::Array(t::U128, Len::of(1))));
         self.asm_call(tk, &Default::default(), &[first], 1, crate::asm::far_entry(at).as_bytes(), block);
         self.raw(op::TRAP, 0, 0, 0, 0);
         (self.dead, self.div) = (true, true);

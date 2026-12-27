@@ -1458,7 +1458,7 @@ impl Fx<'_> {
             self.tl.point(n, self.tl.val_tk, ty);
         }
         // Nothing is in a `[]`, which is there for ever.
-        let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, 0));
+        let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, Len::ZERO));
         if !empty && (made || array && !self.lasts(by, was) || self.tl.holds_local(n)) {
             if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) {
                 let of = e.ty;
