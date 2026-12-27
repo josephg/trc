@@ -166,10 +166,10 @@ impl Fx<'_> {
         let Some(tr) = of(callee) else { return callee == f };
         // Within its trait: for the same types.
         if callee == f {
-            return (0..g.traits[tr as usize].np).all(|i| args[i as usize] == t::PARAM0 + i as u32);
+            return (0..g.traits[tr].np).all(|i| args[i as usize] == t::PARAM0 + i as u32);
         }
         // A call of a closure has fewer.
-        if args.len() < g.traits[tr as usize].np as usize
+        if args.len() < g.traits[tr].np as usize
             || of(f).is_some()
             || args.iter().any(|t| g.hasp(*t))
             || args.first().is_some_and(|t| g.is_dyn(*t))

@@ -275,10 +275,10 @@ impl Fx<'_> {
                 e.raise()
             }
             d::TRAIT => {
-                let of = g.name(g.traits[di(parent)].name);
+                let of = g.name(g.traits[TraitId::at(di(parent) as u32)].name);
                 let start = self.path_begin(q);
                 if g.tok(start) != k::LT {
-                    self.trait_as_type(di(parent) as u32, start, what);
+                    self.trait_as_type(TraitId::at(di(parent) as u32), start, what);
                 }
                 let what = if what == "type" {
                     "associated type"
@@ -337,7 +337,7 @@ impl Fx<'_> {
         }
     }
     /// Fails: the path from `start` goes through a trait as if that were a type.
-    fn trait_as_type(&self, tr: u32, start: u32, what: &str) {
+    fn trait_as_type(&self, tr: TraitId, start: u32, what: &str) {
         let g = self.g;
         if what == "type" {
             CompileError::new(start, "ambiguous associated type").with_code(223).raise();
@@ -347,8 +347,8 @@ impl Fx<'_> {
                 .with_code(782)
                 .raise();
         }
-        if g.no_dyn(tr).is_some() {
-            let msg = format!("the trait `{}` is not dyn compatible", g.name(g.traits[tr as usize].name));
+        if g.no_dyn(tr.into()).is_some() {
+            let msg = format!("the trait `{}` is not dyn compatible", g.name(g.traits[tr].name));
             CompileError::new(start, msg).with_code(38).raise();
         }
     }

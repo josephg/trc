@@ -33,7 +33,7 @@
 //! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
 //!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
 //! - `Instance::f`: a fn, `CLOF` and a closure (`closure_in`), or below `NBF` one that the compiler makes, as `FDROP`;
-//! - `Bound::tr`: a trait, or `BIND` and an associated type;
+//! - `Bound::tr`: a trait or an associated type, see `keys::Asked`;
 //! - `vis`: a module, with `LEAK` or without;
 //! - owners in `Names`: a module, `TYOWN` and a type, `TROWN` and a trait; see there for `BLOCK`, `HEAD`, `SCOPE`,
 //!   `EXT`.
@@ -310,8 +310,6 @@ pub struct TestFn {
 pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
-/// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
-pub const BIND: u32 = 1 << 30;
 /// In `Instance::f`: a closure.
 pub const CLOF: u32 = 1 << 31;
 /// The number of the closure that `f` in `Instance::f` is, or `None` for a fn.
@@ -330,7 +328,7 @@ impl Func {
     }
     /// The trait that declares this fn.
     #[inline]
-    pub fn of_trait(&self) -> Option<u32> {
+    pub fn of_trait(&self) -> Option<TraitId> {
         self.home.as_trait()
     }
 }
@@ -422,14 +420,14 @@ pub struct AType {
 /// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Bound {
-    pub tr: u32,
+    pub tr: Asks,
     pub args: Ty,
 }
 /// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn, const and type
 /// (+ 1) of the trait, or 0.
 #[derive(Default, Clone, Copy)]
 pub struct TImpl {
-    pub tr: u32,
+    pub tr: TraitId,
     pub args: Ty,
     pub np: u32,
     pub b0: u32,
@@ -458,7 +456,7 @@ impl TImpl {
 #[derive(Clone, Copy)]
 pub struct TItem {
     pub def: Def,
-    pub tr: u32,
+    pub tr: TraitId,
     pub name: u32,
     pub n: u32, // how many there are from here on
 }
@@ -475,7 +473,7 @@ pub struct Chosen {
 /// `VIRT` if it does without an impl, else that one + 1.
 #[derive(Clone, Copy)]
 pub struct Sel {
-    pub tr: u32,
+    pub tr: TraitId,
     pub args: Ty,
     pub im: u32,
     pub iargs: Ty,
@@ -780,7 +778,7 @@ pub struct G {
     pub fns: VArr<Func>,
     pub consts: VArr<Konst>,
     pub aliases: VArr<Alias>,
-    pub traits: VArr<Trait>,
+    pub traits: VArr<Trait, TraitId>,
     pub atys: VArr<AType>,
     pub bounds: VArr<Bound>,
     pub impls: VArr<Impl>,
@@ -882,7 +880,7 @@ pub struct G {
     pub objs: VArr<*const Obj>,
     pub objlock: crate::shared::One<Mutex<()>>,
     pub strs: crate::shared::One<Mutex<HashMap<(u32, bool), u32, Bh>>>,
-    pub vtabs: crate::shared::One<Mutex<HashMap<(Ty, u32, Ty), u32>>>,
+    pub vtabs: crate::shared::One<Mutex<HashMap<(Ty, Option<Asks>, Ty), u32>>>,
     /// Objects that stand for the code of a fn, and the way back.
     pub fnobjs: crate::shared::One<Mutex<(Vec<(u32, CodeRef)>, HashMap<CodeRef, u32, Bh>)>>,
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that
@@ -989,7 +987,7 @@ pub struct G {
     pub put_off: Mutex<Vec<u32>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
     /// See `leaked`.
-    pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
+    pub leaks: std::sync::Mutex<Vec<(u32, Asks, Ty, Vec<Bound>)>>,
 
     // ---- Noted while the items are read, for checks that come later.
     /// Tokens of lifetimes named in bodies.
@@ -1022,7 +1020,7 @@ pub struct G {
     pub selfj: Mutex<Vec<Def>>,
     pub headers: Mutex<crate::decls::HeadersOfImpls>,
     /// Traits and the aliases that stand for them.
-    pub stands: Phase<Vec<(u32, u32)>>,
+    pub stands: Phase<Vec<(TraitId, TraitId)>>,
     /// The attributes about lints: name and end.
     pub lintat: Mutex<Vec<(u32, u32)>>,
     /// The names of macros in `#[doc = name!()]`.

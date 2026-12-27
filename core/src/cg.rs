@@ -442,6 +442,9 @@ pub struct Cg<I> {
     /// x86-64: the call that takes the vector at this place, and not what the comparison before it would have made of
     /// it. See `only_signs`.
     pub signs: Option<(usize, Ref)>,
+    /// x86-64: here AVX is certain and may be in use, so 16 bytes are done in its form too, see `x64::vexed`. Only
+    /// while the code of an instruction is made.
+    pub vex: bool,
     pub vecs: crate::vecs::Vecs,
     pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
     pub kinds: Vec<u8>,
@@ -533,6 +536,7 @@ where
             out_align: 16,
             vlast: (0, 0, NOREF),
             signs: None,
+            vex: false,
             vecs: Default::default(),
             insts: Default::default(),
             modes: false,
@@ -1562,6 +1566,7 @@ where
         self.free = self.temps() | Self::FTEMPS | self.extra | if b.ncalls != 0 { Self::ARGS } else { 0 };
         self.owner = [u32::MAX; 64];
         self.lazy = 0;
+        self.vex = false;
         self.fix.clear();
         self.cold.clear();
         self.rets.clear();
@@ -1631,6 +1636,7 @@ where
                 next = at(nd).min(new(nl));
             }
             self.cur = i as u32;
+            self.vex = self.vecs.safe(i);
             if self.vecs.clean(i) {
                 self.vec_end();
             }
@@ -1995,6 +2001,8 @@ where
             }
             i += 1;
         }
+        // What follows does not belong to an instruction of which `vecs` knows, and the next fn may not have AVX.
+        self.vex = false;
         // Epilogue.
         let end = self.code.n as u32;
         for j in 0..self.rets.len() {

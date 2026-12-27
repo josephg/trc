@@ -252,7 +252,7 @@ impl Known {
             let f = &g.fns[i as usize];
             let (name, module) = (g.name(f.name), g.name(g.modules[f.module as usize].name));
             if let Some(j) = METHODS.iter().position(|m| *m == name) {
-                let tr = FNONCE + j as u32;
+                let tr = FN_TRAITS[j];
                 if f.home.as_trait() == Some(tr) {
                     r.calls[j] = g.spot(g.fn_start(f));
                 } else if f.home.is_impl()

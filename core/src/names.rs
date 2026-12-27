@@ -121,8 +121,8 @@ impl G {
                 let (tr, items, autos) = self.shape(d);
                 let l = self.tuple_of(l);
                 let mut p = vec![];
-                if tr != NONE {
-                    let x = &self.traits[tr as usize];
+                if let Some(tr) = tr {
+                    let x = &self.traits[tr];
                     let (a, v) = l.split_at(l.len() - items.len());
                     let n = self.item_path(x.module, x.tok, x.name);
                     p.push(
@@ -173,7 +173,7 @@ impl G {
                     );
                 }
                 p.extend(autos.iter().map(|a| {
-                    let x = &self.traits[*a as usize];
+                    let x = &self.traits[*a];
                     self.item_path(x.module, x.tok, x.name)
                 }));
                 if lives {
@@ -361,7 +361,7 @@ impl G {
             }
         };
         if x.home.as_trait().is_some() {
-            let t = &self.traits[x.home.expect_trait() as usize];
+            let t = &self.traits[x.home.expect_trait()];
             let p = self.item_path(t.module, t.tok, t.name);
             return if a.is_empty() {
                 format!("{p}::{n}")
@@ -371,7 +371,7 @@ impl G {
         }
         if !x.home.is_own() {
             let i = &self.timpls[x.home.expect_impl() as usize];
-            let t = &self.traits[i.tr as usize];
+            let t = &self.traits[i.tr];
             return format!("<{} as {}>::{n}{}", of(x.self_ty), self.item_path(t.module, t.tok, t.name), show(b));
         }
         if x.self_ty != NONE {

@@ -94,9 +94,8 @@ impl Fx<'_> {
         }
         let tail = self.end_ty(to);
         // A bound may say what the metadata are.
-        let pointee = g.lang[La::POINTEE as usize];
-        if pointee != 0 && tail & LOCAL == 0 {
-            let metadata = self.intern(Tk::Proj(g.traits[pointee as usize].t0, tail));
+        if let Some(pointee) = g.lang_trait(La::POINTEE).filter(|_| tail & LOCAL == 0) {
+            let metadata = self.intern(Tk::Proj(g.traits[pointee].t0, tail));
             let metadata = self.nz(metadata);
             match self.norm(metadata, true) {
                 t::UNIT => return known(1),

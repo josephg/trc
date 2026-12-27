@@ -258,14 +258,8 @@ impl Walk {
                     let tr = g.fns[f as usize].home.expect_trait();
                     let l = g.trargs(tr, &args);
                     let a = g.on_self(t, &l[1..]);
-                    self.todo.push(Item::Fn(
-                        f,
-                        if g.traits[tr as usize].np == 1 {
-                            g.intern_tuple(&[a])
-                        } else {
-                            a
-                        },
-                    ));
+                    self.todo
+                        .push(Item::Fn(f, if g.traits[tr].np == 1 { g.intern_tuple(&[a]) } else { a }));
                 }
                 crate::fx::object::Slot::Up(b) => self.table(t, b),
                 _ => {}

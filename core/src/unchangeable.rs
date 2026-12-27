@@ -88,10 +88,10 @@ fn only_index(g: &G, start: u32, end: u32) -> Option<u32> {
 impl Fx<'_> {
     /// Fails if `me` would have to be `DerefMut` or `IndexMut` for what is done with the place at `tk`.
     #[cold]
-    pub(super) fn not_changeable(&self, tr: u32, me: Ty, args: Ty, tk: u32) {
+    pub(super) fn not_changeable(&self, tr: TraitId, me: Ty, args: Ty, tk: u32) {
         let g = self.g;
-        let is_index = tr == self.lang(La::INDEX_MUT);
-        if tr == 0 || !is_index && tr != self.lang(La::DEREF_MUT) {
+        let is_index = self.lang_trait(La::INDEX_MUT) == Some(tr);
+        if !is_index && self.lang_trait(La::DEREF_MUT) != Some(tr) {
             return;
         }
         // The borrow checker comes when all types are known.

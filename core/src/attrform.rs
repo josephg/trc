@@ -1420,7 +1420,8 @@ fn one_of(g: &G, p: u32, end: u32) {
             fail(*a, "functions names are duplicated");
         }
     }
-    let Some(tr) = (g.base.traits as usize..g.traits.len())
+    let Some(tr) = g
+        .own_traits()
         .filter(|i| g.traits[*i].tok > end)
         .min_by_key(|i| g.traits[*i].tok)
     else {
@@ -1441,7 +1442,7 @@ fn one_of(g: &G, p: u32, end: u32) {
         .collect();
     for i in g.base.timpls as usize..g.timpls.len() {
         let im = &g.timpls[i];
-        if im.tr as usize != tr || im.neg || own.iter().any(|k| g.iitems[(im.items + k) as usize] != 0) {
+        if im.tr != tr || im.neg || own.iter().any(|k| g.iitems[(im.items + k) as usize] != 0) {
             continue;
         }
         fail(
