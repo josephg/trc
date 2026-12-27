@@ -15,7 +15,7 @@ ok: #2021 fn f(c:&u8) { fn peek(i:Ps)->bool{true} pi(c,peek); }
 E0308: #2021 fn f(c:&u8) { pi(c,ps); }
 ok: #2021 fn f(c:&u8,p:fn(Ps)->bool) { pi(c,p); }
 ok: #2021 fn f(c:&u8,p:fn(Pt)->bool) { pi(c,p); }
-E0308 BUT ok: #2021 fn f(c:&u8,p:fn(Ps)->bool) { p2(c,p); }
+E0308: #2021 fn f(c:&u8,p:fn(Ps)->bool) { p2(c,p); }
 ok: #2021 fn f(c:&u8,p:Pf) { pi(c,p); p3(c,p); }
 ok: #2021 fn f(c:&u8) { pi(c,|i|true); pi(c,|i|i.0.get()==&1); }
 ok: #2021 fn f(c:&u8) { let p:fn(Ps)->bool=pk; pi(c,p); }

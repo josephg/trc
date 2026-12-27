@@ -469,6 +469,20 @@ impl Maker<'_, '_> {
         if e.k == K::Item && e.x == REIFIED {
             return true;
         }
+        if e.k == K::Call {
+            // What a pointer or a closure takes is not looked up here.
+            let c = &self.fx.tl.calls[e.node as usize];
+            let args = &self.fx.tl.args[c.args.0 as usize..c.args.1 as usize];
+            let takes = (c.f != NONE).then(|| {
+                let fun = &self.g.fns[c.f as usize];
+                self.g.tylist.slice(fun.params as usize, fun.nparams as usize)
+            });
+            return args.iter().enumerate().any(|(i, n)| {
+                *n != NONE
+                    && self.about(self.ty(*n)) & MARKED != 0
+                    && takes.is_none_or(|l| l.get(i).is_some_and(|t| *t != self.ty(*n)))
+            });
+        }
         if e.k != K::Give {
             return false;
         }
@@ -495,6 +509,7 @@ impl Maker<'_, '_> {
                     && e.x != constlife::WRITTEN
                     && !(self.lives_in(e.node) && (e.ty..self.g.skip_ty(e.ty)).any(|q| self.g.tok(q) & 63 == k::LIFE))
             }
+            K::Call if self.binds_others(e) => false,
             K::Call => {
                 let c = self.fx.tl.calls[e.node as usize];
                 if c.said != 0 || c.f != NONE && self.asks_any(c.f) {
