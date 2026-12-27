@@ -227,7 +227,7 @@ fn main() {
                 };
             }
             opts::end_of_report();
-            util::end(internal::tell(c))
+            std::process::exit(internal::tell(c))
         })
         .unwrap()
         .join()
