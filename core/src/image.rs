@@ -439,9 +439,9 @@ pub struct Free {
 }
 
 /// The tables, in the order of the regions, with how much of each is stored.
-fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
-    fn t<T: Copy, K: Key>(v: &VArr<T, K>, n: usize) -> (*mut u8, usize) {
-        (unsafe { (v.raw() as *mut u8).sub(FRONT) }, FRONT + n * std::mem::size_of::<T>())
+fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize, &'static crate::util::Old)> {
+    fn t<T: Copy, K: Key>(v: &VArr<T, K>, n: usize) -> (*mut u8, usize, &'static crate::util::Old) {
+        (unsafe { (v.raw() as *mut u8).sub(FRONT) }, FRONT + n * std::mem::size_of::<T>(), v.old)
     }
     let nt = g.tys.len();
     // Those of a crate without code are of no use to others.
@@ -852,6 +852,7 @@ fn changed(a: &[u8], b: &[u8], places: &[std::ops::Range<usize>]) -> Vec<std::op
 fn news<'a>(
     mut old: Vec<(Sec, &[u8])>,
     l: Vec<(u32, usize, &'a [u8])>,
+    tables: &[&'static crate::util::Old],
     threads: usize,
 ) -> (Vec<(u32, usize, &'a [u8])>, Vec<(u32, usize, &'a [u8])>) {
     old.sort_unstable_by_key(|x| (x.0.region, x.0.at));
@@ -877,15 +878,17 @@ fn news<'a>(
         }
     }
     // Those of the library are large, and to compare all of it would touch each of its pages, here and in the file.
-    let pages = crate::util::Pagemap::open();
+    // Text and tokens are never written again, which only a build with debug assertions looks at.
     let diff = par::map(
         threads,
         both.len(),
         |_| (),
         |_, i| {
             let (r, at, a, b) = both[i];
-            let l = changed(a, b, &pages.may_differ(a));
-            debug_assert_eq!(l, changed(a, b, &[0..a.len()]), "a page that differs from the file is not told of");
+            let l = tables
+                .get(r as usize)
+                .map_or(vec![], |t| changed(a, b, &t.may_differ(at..at + a.len())));
+            debug_assert_eq!(l, changed(a, b, &[0..a.len()]), "region {r}, {at}: written without a note");
             l.into_iter().map(|x| (r, at + x.start, &a[x])).collect::<Vec<_>>()
         },
     );
@@ -1178,7 +1181,8 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             }
         }
     }
-    let (l, patches) = news(below, l, threads);
+    let olds: Vec<_> = tables(g, nsym).iter().map(|t| t.2).collect();
+    let (l, patches) = news(below, l, &olds, threads);
     assert!(patches.iter().all(|p| (p.0 as usize) < TEXT), "text of another crate has changed");
     // Text ends with whole pages, so what is free begins at one.
     let ends = |i: usize| {
@@ -1913,7 +1917,12 @@ impl Image {
     }
     /// Puts the regions that `which` names in place, also of what is below; returns where all are.
     fn regions(&self, g: &G, which: impl Fn(usize) -> bool) -> std::io::Result<Vec<*mut u8>> {
-        let mut to: Vec<*mut u8> = tables(g, 0).into_iter().map(|t| t.0).collect();
+        let tables = tables(g, 0);
+        for (r, t) in tables.iter().enumerate().filter(|x| which(x.0)) {
+            let here = self.laid().into_iter().filter(|x| x.1.region as usize == r);
+            t.2.from_images(here.map(|x| (x.1.at + x.1.len) as usize).max().unwrap_or(0));
+        }
+        let mut to: Vec<*mut u8> = tables.iter().map(|t| t.0).collect();
         to.extend([
             g.src.as_ptr() as *mut u8,
             g.toks as *mut u8,
@@ -1941,6 +1950,7 @@ impl Image {
             let (a, b) = l.0.split_at(n);
             l.0 = b;
             if which(r as usize) {
+                tables[r as usize].2.note(at..at + n);
                 unsafe {
                     std::ptr::copy_nonoverlapping(a.as_ptr(), to[r as usize].add(at), n);
                 }

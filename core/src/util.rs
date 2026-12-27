@@ -7,6 +7,7 @@ use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ops::{Deref, Index, Range};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
+use std::sync::OnceLock;
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -576,40 +577,54 @@ pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Re
     }
 }
 
-/// What the system knows of the pages of this process: which of those that `map_over` made are still the file's.
-pub struct Pagemap(Option<std::fs::File>);
-impl Pagemap {
-    pub fn open() -> Self {
-        // Pages of other sizes than 4096 bytes are only on other processors.
-        let known = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-        Pagemap(known.then(|| std::fs::File::open("/proc/self/pagemap").ok()).flatten())
+/// How much of a table comes from images, and which pages of that somebody may have written since: all that writes to a
+/// table asks for the row here, so nobody has to compare all of it with the file to know what has changed.
+pub struct Old {
+    /// The size of a row, and how many rows there are from images. Offsets are from the front of the table.
+    size: usize,
+    rows: AtomicUsize,
+    pages: OnceLock<Vec<AtomicU64>>,
+}
+impl Old {
+    const PAGE: usize = 4096;
+    fn new(size: usize) -> &'static Self {
+        Box::leak(Box::new(Old { size, rows: 0.into(), pages: OnceLock::new() }))
     }
-    /// The parts of `a`, memory that `map_over` or a copy has filled, that may differ from the file: all pages but
-    /// those that are the file's, or were never touched. All of it where the system does not say.
-    pub fn may_differ(&self, a: &[u8]) -> Vec<Range<usize>> {
-        const SIZE: usize = 4096;
-        // See Documentation/admin-guide/mm/pagemap.rst of Linux: a page is there, is swapped out, is one of a file.
-        const THERE: u64 = 1 << 63;
-        const SWAPPED: u64 = 1 << 62;
-        const FILE: u64 = 1 << 61;
-        let start = a.as_ptr() as usize;
-        let first = start / SIZE;
-        let mut rows = vec![0u8; ((start + a.len()).div_ceil(SIZE) - first) * 8];
-        let read = self
-            .0
-            .as_ref()
-            .map(|f| std::os::unix::fs::FileExt::read_exact_at(f, &mut rows, first as u64 * 8));
-        if !matches!(read, Some(Ok(()))) {
-            return vec![0..a.len()];
+    /// The first `n` bytes come from images. Before anybody writes there.
+    pub fn from_images(&self, n: usize) {
+        let pages = (0..n.div_ceil(Self::PAGE).div_ceil(64)).map(|_| AtomicU64::new(0)).collect();
+        assert!(self.pages.set(pages).is_ok(), "a table gets its rows from images once");
+        self.rows.store(n.saturating_sub(FRONT).div_ceil(self.size.max(1)), Release);
+    }
+    /// Something may write to row `i`.
+    #[inline(always)]
+    fn writes(&self, i: usize) {
+        if i < self.rows.load(Relaxed) {
+            self.note(FRONT + i * self.size..FRONT + (i + 1) * self.size);
         }
-        let mut l: Vec<Range<usize>> = vec![];
-        for (i, row) in rows.chunks_exact(8).enumerate() {
-            let row = u64::from_ne_bytes(row.try_into().unwrap());
-            if row & SWAPPED == 0 && (row & THERE == 0 || row & FILE != 0) {
-                continue;
+    }
+    /// Something writes there.
+    #[inline(never)]
+    pub fn note(&self, bytes: Range<usize>) {
+        let pages = self.pages.get().expect("rows from images have pages");
+        for k in bytes.start / Self::PAGE..bytes.end.div_ceil(Self::PAGE) {
+            // The last row may end behind what is from images.
+            if let Some(word) = pages.get(k / 64).filter(|w| w.load(Relaxed) >> (k % 64) & 1 == 0) {
+                word.fetch_or(1 << (k % 64), Relaxed);
             }
-            let page = (first + i) * SIZE;
-            let (x, y) = (page.max(start) - start, (page + SIZE - start).min(a.len()));
+        }
+    }
+    /// The parts of `bytes` that may differ from the images, counted from its start. The front always may: the length
+    /// is there.
+    pub fn may_differ(&self, bytes: Range<usize>) -> Vec<Range<usize>> {
+        let Some(pages) = self.pages.get() else {
+            return vec![0..bytes.len()];
+        };
+        let written = |k: usize| k == 0 || pages.get(k / 64).is_none_or(|w| w.load(Relaxed) >> (k % 64) & 1 != 0);
+        let mut l: Vec<Range<usize>> = vec![];
+        for k in (bytes.start / Self::PAGE..bytes.end.div_ceil(Self::PAGE)).filter(|k| written(*k)) {
+            let x = (k * Self::PAGE).max(bytes.start) - bytes.start;
+            let y = ((k + 1) * Self::PAGE).min(bytes.end) - bytes.start;
             match l.last_mut() {
                 Some(last) if last.end == x => last.end = y,
                 _ => l.push(x..y),
@@ -629,6 +644,7 @@ pub struct VArr<T, K = usize> {
     n: *const AtomicUsize,
     /// See `shared::TABLES`.
     pub table: u8,
+    pub old: &'static Old,
     key: PhantomData<fn(K)>,
 }
 /// Keeps a value that several threads write away from its neighbours.
@@ -697,6 +713,7 @@ impl<T: Copy + Zeroed, K> VArr<T, K> {
             cap,
             n: p as *const AtomicUsize,
             table: 0,
+            old: Old::new(std::mem::size_of::<T>()),
             key: PhantomData,
         }
     }
@@ -748,6 +765,7 @@ impl<T: Copy, K: Key> VArr<T, K> {
     pub fn set(&self, i: K, v: T) {
         let i = i.row();
         debug_assert!(i < self.cap);
+        self.old.writes(i);
         unsafe { self.ptr.add(i).write(v) }
     }
     #[inline]
@@ -756,6 +774,7 @@ impl<T: Copy, K: Key> VArr<T, K> {
     pub fn at(&self, i: K) -> &mut T {
         let i = i.row();
         self.has(i);
+        self.old.writes(i);
         unsafe { &mut *self.ptr.add(i) }
     }
     #[inline]
@@ -781,6 +800,7 @@ impl<T: Copy, K: Key> VArr<T, K> {
         let i = i.row();
         debug_assert!(i < self.cap);
         const { assert!(std::mem::align_of::<T>() == std::mem::size_of::<T>()) };
+        self.old.writes(i);
         unsafe {
             match std::mem::size_of::<T>() {
                 1 => (*(self.ptr.add(i) as *const AtomicU8)).store(std::mem::transmute_copy(&v), Release),
@@ -801,6 +821,7 @@ impl<T: Copy, K: Key> VArr<T, K> {
     pub fn spot(&self, i: K) -> *mut T {
         let i = i.row();
         debug_assert!(i < self.cap, "{i} is behind a table for {}", self.cap);
+        self.old.writes(i);
         unsafe { self.ptr.add(i) }
     }
     pub fn raw(&self) -> *mut T {
@@ -837,7 +858,7 @@ impl<T, K> VArr<T, K> {
     /// # Safety
     /// No two may write the same rows.
     pub unsafe fn part(&self, n: &'static AtomicUsize, cap: usize, table: u8) -> Self {
-        VArr { ptr: self.ptr, cap, n, table, key: PhantomData }
+        VArr { ptr: self.ptr, cap, n, table, old: self.old, key: PhantomData }
     }
     /// The same table, with all that is and will be in it.
     pub fn shared(&self) -> Self {
