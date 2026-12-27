@@ -1454,6 +1454,11 @@ impl Fx<'_> {
             ND,
             1 | (c && mods(ret) != 0 && self.is_fat(ret)) as u32 * 2,
         );
+        // An instance may call a fn that asks for its caller here.
+        if self.g.loud && f == FCALL && self.is_param(ty) {
+            let call = self.last_call;
+            self.tell_method(call, ty, kind);
+        }
         if once {
             self.drop_callee(ty, me);
         }

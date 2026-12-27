@@ -3248,12 +3248,9 @@ impl Wasm {
         let Ok(a) = b.at.binary_search_by_key(&self.cur, |a| a.i) else {
             return;
         };
-        let f = target
-            .as_fn()
-            .or_else(|| target.as_instance().and_then(|i| g.told_of(i).as_fn()));
         match b.at[a].what() {
             pn::MAY => {
-                if f.is_some_and(|f| g.fns[f].track) {
+                if crate::places::is_asked(g, b, &b.insts[self.cur as usize], target) {
                     self.tell(g, b, false);
                 }
             }

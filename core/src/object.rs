@@ -1942,6 +1942,10 @@ impl Fx<'_> {
             self.owe_callee(t, me);
         }
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
+        if g.loud && g.asks_for_caller(u) {
+            let by = if once { CallBy::FnOnce } else { CallBy::Fn };
+            self.tell_method(self.last_call, t, by);
+        }
         if lends {
             self.keep(held, u, d, ret);
         }
