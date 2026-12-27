@@ -27,7 +27,7 @@ const MOST_WITHIN: usize = 4;
 pub(super) fn members(g: &G) -> &Members {
     g.lenient.members.get_or_init(|| {
         let of_type = |self_ty: Ty, home: HomeBits| match home.get() {
-            Home::Own => self_ty != NONE,
+            Home::Own => self_ty != Ty::NONE,
             Home::Trait(_) => true,
             Home::Impl(_) => false,
         };
@@ -158,18 +158,18 @@ impl Fx<'_> {
         let known = self.norm(ty, false);
         let is_pointer = mods(known) == 0
             && (matches!(self.lk_any(known), Lt::FnPtr(..))
-                || known & LOCAL == 0 && matches!(g.tys[known as usize], Tk::FnPtr(..)));
+                || !known.is_local() && matches!(g.tys[known], Tk::FnPtr(..)));
         let of_trait = |tr: TraitId| g.all(&g.timpls).map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
         of_trait(tr).any(|im| {
-            if im.args & LOCAL != 0 {
+            if im.args.is_local() {
                 return false;
             }
             let of = g.trargs(tr, &im.args)[0];
             let mut bounds = g.bounds.slice(im.b0 as usize, im.nb as usize).iter();
             mods(of) == 0
-                && matches!(g.tys[of as usize], Tk::Param(_))
+                && matches!(g.tys[of], Tk::Param(_))
                 && bounds.all(|bound| {
-                    let is_asked = bound.tr.is_trait() && bound.args & LOCAL == 0;
+                    let is_asked = bound.tr.is_trait() && !bound.args.is_local();
                     // Fn pointers have this trait without an impl.
                     let of_pointers = || g.name(g.traits[bound.tr.expect_trait()].name) == "FnPtr";
                     is_pointer && is_asked && of_pointers()
@@ -198,7 +198,7 @@ impl Fx<'_> {
         let Some(of) = self.adt_of(ty).map(|a| &g.adts[a]) else {
             return error;
         };
-        let def = mkdef(d::TYPE, of.ty);
+        let def = of.ty.def();
         let Some(place) = crate::importable::place_of(g, def, String::new()).filter(|place| g.own(place.tok)) else {
             return error;
         };

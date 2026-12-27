@@ -269,7 +269,7 @@ pub fn names_of(g: &G, module: u32) -> Vec<u32> {
         };
         open.extend(g.globs_of(module).into_iter().filter_map(|target| match dk(target) {
             d::MOD => Some((di(target) as u32).into()),
-            d::TYPE => Some(Owner::of_type(di(target) as Ty)),
+            d::TYPE => Some(Owner::of_type(target.ty())),
             _ => None,
         }));
     }
@@ -570,7 +570,7 @@ impl Around {
         if g.tok(of).kind() != k::IDENT || g.tok(of + 1) == k::PATH || dk(def) != d::TYPE {
             return false;
         }
-        let Some(adt) = g.adt(di(def) as Ty).filter(|adt| !adt.is_enum()) else {
+        let Some(adt) = g.adt(def.ty()).filter(|adt| !adt.is_enum()) else {
             return false;
         };
         (0..adt.nfields).any(|i| g.fields[(adt.fields + i) as usize].name == sym)

@@ -11,8 +11,8 @@ impl G {
         let b = self.long(t, &Life::default()).into_bytes();
         let n = b.len();
         (
-            *self.paths.lock().unwrap().entry(1 << 40 | t as u64).or_insert_with(|| {
-                if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t, 0]) {
+            *self.paths.lock().unwrap().entry(1 << 40 | t.bits() as u64).or_insert_with(|| {
+                if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t.bits(), 0]) {
                     o
                 } else {
                     self.new_obj(Obj {
@@ -35,7 +35,7 @@ impl G {
         if is_ptr(t) {
             let (k, i) = self.deref(t);
             let bound = k <= MUTREF && life.next();
-            let object = mods(i) == 0 && matches!(self.tys[i as usize], Tk::Dyn(..)) && life.bound();
+            let object = mods(i) == 0 && matches!(self.tys[i], Tk::Dyn(..)) && life.bound();
             let s = self.long(i, life);
             let s = if object { format!("({s})") } else { s };
             return format!(
@@ -52,7 +52,7 @@ impl G {
     }
     fn long1(&self, t: Ty, life: &Life) -> String {
         let list = |l: &[Ty]| l.iter().map(|x| self.long(*x, life)).collect::<Vec<_>>().join(", ");
-        match self.tys[t as usize] {
+        match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => self.adt_path(a, &[], life),
             Tk::App(a, l, n) => self.adt_path(a, self.tylist.slice(l as usize, n as usize), life),
             Tk::Tuple(a, n) => {
@@ -116,7 +116,7 @@ impl G {
                         if matches!(tr, FN | FNMUT | FNONCE)
                             && a.len() == 1
                             && mods(a[0]) == 0
-                            && (a[0] == t::UNIT || matches!(self.tys[a[0] as usize], Tk::Tuple(..)))
+                            && (a[0] == t::UNIT || matches!(self.tys[a[0]], Tk::Tuple(..)))
                         {
                             {
                                 let p: Vec<String> = self
@@ -360,7 +360,7 @@ impl G {
             let t = &self.traits[i.tr];
             return format!("<{} as {}>::{n}{}", of(x.self_ty), self.item_path(t.module, t.tok, t.name), show(b));
         }
-        if x.self_ty != NONE {
+        if x.self_ty != Ty::NONE {
             return format!("{}::{n}{}", of(x.self_ty), show(b));
         }
         format!(

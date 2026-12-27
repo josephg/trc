@@ -120,7 +120,7 @@ impl Impls {
 impl G {
     /// `head`; an associated type may be any type.
     fn kind(&self, t: Ty) -> u32 {
-        if mods(t) == 0 && matches!(self.tys[t as usize], Tk::Proj(..)) {
+        if mods(t) == 0 && matches!(self.tys[t], Tk::Proj(..)) {
             ANY
         } else {
             self.head(t)
@@ -399,7 +399,7 @@ impl G {
         } else if l.len() > 1 {
             l[1]
         } else {
-            match self.tys[l[0] as usize] {
+            match self.tys[l[0]] {
                 Tk::App(_, a, n) | Tk::Tuple(a, n) if n != 0 => self.tylist[a as usize],
                 Tk::Array(e, _) | Tk::Slice(e) => e,
                 _ => return ANY,

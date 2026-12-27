@@ -575,7 +575,7 @@ pub fn operands(
             return Some(RelocTarget::Object(ri(r)));
         }
         let k = b.insts.get(ri(r)).filter(|k| rk(r) == TMP && k.op == op::FNADDR)?;
-        Some(RelocTarget::Address(g.code_of(res(g, b.ltres, k.b), depth)))
+        Some(RelocTarget::Address(g.code_of(res(g, b.ltres, crate::glob::Ty::of_bits(k.b)), depth)))
     };
     let value = |i: usize| {
         if addr(i).is_some() {

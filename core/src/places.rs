@@ -439,7 +439,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
         k => k,
     };
     let ty = if (pn::INDEX..=pn::ORDER).contains(&kind) {
-        t::USIZE
+        t::USIZE.bits()
     } else if kind == pn::ALIGN {
         pn::ROT
     } else if (pn::NULL..=pn::ENUM).contains(&kind) {

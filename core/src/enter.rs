@@ -391,7 +391,7 @@ impl Placed<'_> {
     /// parameters and their number. Items of a trait have its parameters, `Self` first.
     fn of_trait(&self, tr: u32) -> (HomeBits, Ty, u32, u32) {
         if tr == 0 {
-            (HomeBits::OWN, NONE, 0, 0)
+            (HomeBits::OWN, Ty::NONE, 0, 0)
         } else {
             let t = &self.p.traits[tr as usize - 1];
             (Home::Trait(self.b.trait_at(tr - 1)).into(), t::PARAM0, t.gt, t.np)
@@ -434,7 +434,7 @@ impl Placed<'_> {
                     .into(),
                     params: 0,
                     nparams: 0,
-                    ret: 0,
+                    ret: t::UNIT,
                     has_self: false,
                     sized: false,
                     cabi,
@@ -516,7 +516,7 @@ impl Placed<'_> {
                     } else {
                         ExternalBits::NONE
                     },
-                    ty: NONE,
+                    ty: Ty::NONE,
                     state: ValueIs::Unknown,
                     kind: match x.kind & 3 {
                         0 => ConstKind::Const,
@@ -542,7 +542,7 @@ impl Placed<'_> {
     fn types(&mut self) {
         let Placed { g, p, b, mods, .. } = *self;
         for (i, x) in p.adts.iter().enumerate() {
-            let (id, ty) = (AdtId::at(b.adts + i as u32), b.ty + i as u32);
+            let (id, ty) = (AdtId::at(b.adts + i as u32), Ty::at(b.ty + i as u32));
             let m = self.module(x.module);
             let vis = mods.get(g, x.vis, m);
             g.adts
@@ -558,12 +558,12 @@ impl Placed<'_> {
             if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
-            if !g.names.at(Owner::of_type(b.ty + x.adt.bits()), x.name).define(
+            if !g.names.at(Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name).define(
                 1,
                 mkdef(d::VARIANT, b.variants + i as u32),
                 0,
             ) {
-                self.bad.push((Owner::of_type(b.ty + x.adt.bits()), x.name));
+                self.bad.push((Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name));
             }
         }
         for (i, x) in p.aliases.iter().enumerate() {

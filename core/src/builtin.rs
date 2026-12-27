@@ -103,10 +103,10 @@ impl CallBy {
     }
     /// What stands for it among type arguments: with the arguments' tuple it goes along with calls of a value whose
     /// type only an instance knows.
-    pub fn tag(self) -> u32 {
+    pub fn tag(self) -> Ty {
         [t::U8, t::U16, t::U32][self as usize]
     }
-    pub fn of_tag(tag: u32) -> Option<CallBy> {
+    pub fn of_tag(tag: Ty) -> Option<CallBy> {
         match tag {
             t::U8 => Some(CallBy::FnOnce),
             t::U16 => Some(CallBy::FnMut),

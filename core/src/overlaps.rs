@@ -84,9 +84,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                 return;
             }
             if a.neg {
-                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) =
-                    (mods(a.args), g.tys[(a.args & BASE) as usize])
-                {
+                if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[a.args.base()]) {
                     same_bounds(g, fx, &g.adts[d], &a);
                 }
             }
@@ -117,7 +115,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                 one(c);
             }
             // An associated type may be any type.
-            if g.is_proj(head(&a)) && !a.neg {
+            if g.is_proj(Ty::of_bits(head(&a))) && !a.neg {
                 for j in g.impls_of(a.tr).into_iter() {
                     if j != i && !g.timpls[j].neg {
                         one(j);
@@ -193,7 +191,7 @@ fn negative(g: &'static G, fx: &mut Fx, i: TImplId) {
 /// What is said of impls `a` and `b` for the same type, with `_` for what both leave open.
 #[cold]
 pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
-    let open = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Param(_));
+    let open = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty], Tk::Param(_));
     let types: Vec<Ty> = g
         .trargs(a.tr, &a.args)
         .iter()

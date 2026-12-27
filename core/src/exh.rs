@@ -137,7 +137,7 @@ impl Fx<'_> {
     pub(super) fn check_matches(&mut self) {
         for mut c in std::mem::take(&mut self.chk) {
             for x in &mut c.nodes {
-                if x.ty != NONE {
+                if x.ty != Ty::NONE {
                     x.ty = self.norm(x.ty, true);
                 }
             }
@@ -251,7 +251,7 @@ impl Cx<'_> {
         let head = rows.iter().map(|r| r[0]).find(|x| *x != NONE).map(|i| self.n[i as usize]);
         let mut pre = String::new();
         // What is behind a reference may be anything.
-        if head.is_some() && c.ty != NONE {
+        if head.is_some() && c.ty != Ty::NONE {
             while mods(c.ty) != 0 {
                 let (k, to) = self.g.deref(c.ty);
                 pre.push_str(if k == MUTREF { "&mut " } else { "&" });
@@ -270,7 +270,7 @@ impl Cx<'_> {
             Some(v)
         };
         // The fields `f..f + n` of rows whose node `is` right, then the other columns.
-        if c.ty == NONE || mods(c.ty) != 0 {
+        if c.ty == Ty::NONE || mods(c.ty) != 0 {
             if lead.is_some() {
                 return any(cols);
             }
@@ -289,7 +289,7 @@ impl Cx<'_> {
             _ => {}
         }
         let g = self.g;
-        match g.tys[c.ty as usize] {
+        match g.tys[c.ty] {
             _ if c.ty == t::NEVER => {
                 if c.valid || c.top {
                     None
@@ -341,7 +341,7 @@ impl Cx<'_> {
                         continue;
                     }
                     let fs = self.fields(c, v);
-                    if c.valid && fs.iter().any(|f| f.ty != NONE && self.empty(f.ty, 0)) {
+                    if c.valid && fs.iter().any(|f| f.ty != Ty::NONE && self.empty(f.ty, 0)) {
                         continue;
                     }
                     return missing(
@@ -434,7 +434,7 @@ impl Cx<'_> {
         let g = self.g;
         // What is in a union need not be a value of its type.
         let col = |ty: Ty| Col { ty, valid: c.valid && !g.is_union(c.ty), top: false };
-        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty as usize] {
+        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty] {
             Tk::Tuple(a, n) => return g.tylist.slice(a as usize, n as usize).iter().map(|t| col(*t)).collect(),
             Tk::App(a, s, n) => (a, g.tylist.slice(s as usize, n as usize)),
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
@@ -463,7 +463,7 @@ impl Cx<'_> {
                         || self.led && a < g.base.adts && !g.only_std())
                         && self.empty(ty, 0)
                     {
-                        NONE
+                        Ty::NONE
                     } else {
                         ty
                     },
@@ -474,7 +474,7 @@ impl Cx<'_> {
     /// Is the enum `ty` one of another crate with `#[non_exhaustive]`?
     fn open_enum(&self, ty: Ty) -> bool {
         let g = self.g;
-        let i = match g.tys[ty as usize] {
+        let i = match g.tys[ty] {
             Tk::App(a, ..) | Tk::Enum(a) => a,
             _ => return false,
         };
@@ -485,12 +485,12 @@ impl Cx<'_> {
         if ty == t::NEVER {
             return true;
         }
-        if ty == NONE || mods(ty) != 0 || ty < t::NPRIM || ty & LOCAL != 0 || depth > 40 {
+        if ty == Ty::NONE || mods(ty) != 0 || ty.is_prim() || ty.is_local() || depth > 40 {
             return false;
         }
         let g = self.g;
         let c = Col { ty, valid: true, top: false };
-        match g.tys[ty as usize] {
+        match g.tys[ty] {
             Tk::Array(e, n) => !n.is_zero() && self.empty(e, depth + 1),
             Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 if let Some(a) = g.adt(ty).filter(|a| a.is_enum()) {
@@ -504,7 +504,7 @@ impl Cx<'_> {
     }
     fn fields_of(&self, c: Col, v: u32, depth: u32) -> bool {
         let g = self.g;
-        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty as usize] {
+        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty] {
             Tk::Tuple(a, n) => return g.tylist.slice(a as usize, n as usize).iter().any(|t| self.empty(*t, depth + 1)),
             Tk::App(a, s, n) => (a, g.tylist.slice(s as usize, n as usize)),
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
@@ -879,7 +879,7 @@ impl Fx<'_> {
                     let q = n.len();
                     n.extend(arm.nodes[i..i + len].iter().map(|x| {
                         let mut x = *x;
-                        if x.ty != NONE {
+                        if x.ty != Ty::NONE {
                             x.ty = self.norm(x.ty, true);
                         }
                         x
