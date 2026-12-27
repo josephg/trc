@@ -3168,7 +3168,7 @@ impl<'g> Fx<'g> {
                 }
             }
             if !self.eat(k::COMMA) {
-                if !matches!(self.t() & 63, k::LC | k::SEMI | k::EQ) {
+                if !matches!(self.t() & 63, k::LC | k::SEMI) && !self.at_eq() {
                     self.err("expected `,` or `{`");
                 }
                 break;
@@ -11581,6 +11581,10 @@ impl<'g> Fx<'g> {
                         self.tl.take_as(trail::K::Look);
                     }
                     let at = self.p - 1;
+                    // `None::<u8>= x`: the `>` of the `>=` ended the arguments.
+                    if self.eqp == at {
+                        fail(at, "invalid left-hand side of assignment");
+                    }
                     if t == k::LT && self.t() == k::MINUS {
                         self.no_arrow(at);
                     }

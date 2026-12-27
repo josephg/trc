@@ -508,12 +508,23 @@ impl<'g> Collect<'g> {
     /// Over a `where` in front of the `=` of a type.
     fn to_eq(&mut self) {
         if self.t() == kw(s::WHERE) {
-            while !matches!(self.t() & 63, k::EQ | k::SEMI | k::EOF | k::RC) {
-                self.p += match self.t() & 63 {
-                    k::LP | k::LB | k::LC => (self.t() >> 6) + 1,
-                    _ => 1,
-                };
+            while !matches!(self.t() & 63, k::EQ | k::GE | k::SHREQ | k::SEMI | k::EOF | k::RC) {
+                match self.t() & 63 {
+                    k::LP | k::LB | k::LC => self.p += (self.t() >> 6) + 1,
+                    // The `=` of `Iterator<Item = u8>` is not the one.
+                    k::LT | k::SHL => self.p = self.g.skip_angles(self.p),
+                    _ => self.p += 1,
+                }
             }
+        }
+    }
+    /// The `=` of a `type` whose name ends at `name`. In `type A<T>= ..` the lexer has read `>=`.
+    fn want_eq(&mut self, name: u32) {
+        self.to_eq();
+        if self.p != name && matches!(self.t(), k::GE | k::SHREQ) {
+            self.p += 1;
+        } else {
+            self.want(k::EQ, "`=`");
         }
     }
     fn ident(&mut self) -> u32 {
@@ -1427,15 +1438,10 @@ impl<'g> Collect<'g> {
     /// `type name = ..;`, with the cursor at the name.
     fn alias(&mut self, h: &Head) {
         let name = self.ident();
+        let end = self.p;
         let lt = self.lt();
         let (gt, np) = self.skip_generics();
-        self.to_eq();
-        // `type A<T>= ..`: the lexer has read `>=`.
-        if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) {
-            self.p += 1;
-        } else {
-            self.want(k::EQ, "`=`");
-        }
+        self.want_eq(end);
         let id = self.o.aliases.len() as u32;
         self.o
             .aliases
@@ -1958,8 +1964,7 @@ impl<'g> Collect<'g> {
                 if self.t() == k::LT {
                     self.p = self.g.skip_angles(q);
                 }
-                self.to_eq();
-                self.want(k::EQ, "`=`");
+                self.want_eq(q);
                 self.skip_to_semi();
                 self.heads(q);
                 (n, mkdef(d::ATYPE, q))
@@ -2045,10 +2050,12 @@ impl<'g> Collect<'g> {
             self.gen_();
             if self.eat(kw(s::TYPE)) {
                 nm = self.ident();
+                let end = self.p;
                 let (gt, np) = self.skip_generics();
                 x = mkdef(d::ATYPE, self.o.atys.len() as u32);
                 self.o.atys.push(AType { name: nm, gt, np, ..bare_aty(id, self.p) });
-                if !matches!(self.t(), k::COLON | k::SEMI | k::EQ) && self.t() != kw(s::WHERE) {
+                let glued = self.p != end && matches!(self.t(), k::GE | k::SHREQ);
+                if !glued && !matches!(self.t(), k::COLON | k::SEMI | k::EQ) && self.t() != kw(s::WHERE) {
                     fail(self.p, "expected `:` or `;`");
                 }
                 self.skip_to_semi();
