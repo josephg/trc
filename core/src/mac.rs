@@ -1,10 +1,10 @@
 //! `macro_rules!`: definitions, matching, transcription, and where macro names are looked up. Design:
-//! docs/design/macros.md.
-//!  An expansion is a run of tokens in the same index space as the source, behind it (`G::x0`): whoever parses just
-//! moves its cursor there and back. Next to each such token, `G::side` says where it comes from: the position in the
-//! source it was copied from, or `CTX | c` if it was written in the macro's body. `c` is the context: two words in
-//! front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for the token in the
-//! macro's body, `tok(c + 1) >> 6` = `Macro::at`.
+//! docs/design/macros.md. An expansion is a run of tokens in the same index space as the source, behind it (`G::x0`):
+//! whoever parses just moves its cursor there and back. Next to each such token, `G::side` says where it comes from:
+//! the position in the source it was copied from, or `CTX | c` if it was written in the macro's body. `c` is the
+//! context: two words in front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for
+//! the token in the macro's body, `tok(c + 1) >> 6` = `Macro::at`. With `TOUCHES` the token is the second half of a
+//! sign, see `G::glued`.
 use crate::follow::Ended;
 use crate::load::{PAD, X0};
 use crate::marks::Extent;
@@ -28,6 +28,9 @@ pub mod rules;
 pub mod syntax;
 
 pub const CTX: u32 = 1 << 31;
+/// In a `side` word, which else has a place below that or a context: nothing is between this token and the one before,
+/// and they are one sign for a macro. Only `G::sidew` hides it.
+pub const TOUCHES: u32 = 1 << 30;
 /// Room for the text of literals made by macros, behind the source text.
 pub const TEXT: usize = 1 << 28;
 /// Expansions within expansions, as many as rustc allows.
@@ -837,6 +840,9 @@ impl G {
     /// Is there nothing between the token at `q`, the first half of a sign, and the next one?
     #[cold]
     pub fn touches_next(&self, q: u32) -> bool {
+        if self.is_second_half(q + 1) {
+            return true;
+        }
         let at = |q| self.offset(self.srcpos(q));
         at(q) + if self.tok(q) == k::DOT2 { 2 } else { 1 } == at(q + 1)
     }
@@ -3456,8 +3462,9 @@ impl<'g> X<'g> {
         // `sources` as it is: 0 stands for what `side` says, and that of a context is a place with flags, which
         // `source_of` must not follow.
         for i in 0..old {
-            let (q, mut w) = (self.start + i, self.g.sidew(self.start + i));
-            if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos {
+            let q = self.start + i;
+            let (mut w, context) = (self.g.marked_side(q), self.g.sidew(q) & !CTX);
+            if w & CTX != 0 && context >= self.start && context < self.pos {
                 w += new - self.start;
             }
             self.set(new + i, self.g.tok(q), w);
@@ -3518,7 +3525,7 @@ impl<'g> X<'g> {
         if s < X0 || self.marks {
             s
         } else {
-            self.g.sidew(s)
+            self.g.marked_side(s)
         }
     }
     /// Writes a token that belongs to the first context of this expansion.
@@ -4614,13 +4621,11 @@ impl<'g> X<'g> {
         let w = self.g.ctx(q);
         CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32
     }
-    /// The sign of two tokens at `q` of a macro's body has been written to `to`. Other tokens only know the call, but
-    /// another macro that gets these has to see that nothing is between them.
+    /// The token at `q` has been written behind the first half of its sign. The place that it knows is that of the
+    /// call, but another macro that gets it has to see that nothing is between them.
     #[cold]
-    fn keep_place(&self, q: u32, to: u32) {
-        for i in 0..2 {
-            self.set(to + i, self.g.tok(q + i), q + i);
-        }
+    fn mark_second_half(&self, q: u32) {
+        unsafe { *self.g.side.add(q as usize) |= TOUCHES };
     }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
@@ -4641,7 +4646,7 @@ impl<'g> X<'g> {
                         self.pos += n;
                     }
                     for q in arm.signs.iter().filter(|q| (s..s + n).contains(q)) {
-                        self.keep_place(*q, self.pos - (s + n - q));
+                        self.mark_second_half(self.pos - (s + n - q) + 1);
                     }
                 }
                 Out::Open(k, j) => {
@@ -4836,7 +4841,7 @@ impl<'g> X<'g> {
                                 self.push(norm(self.g.tok(sep)), c);
                             }
                             if n == 2 {
-                                self.keep_place(sep, self.pos - 2);
+                                self.mark_second_half(self.pos - 1);
                             }
                         }
                         for &(v, (lv, _), s) in &old {
@@ -6123,7 +6128,16 @@ impl G {
     /// The `side` word of a token in an expansion.
     #[inline]
     pub fn sidew(&self, q: u32) -> u32 {
+        self.marked_side(q) & !TOUCHES
+    }
+    /// The same with `TOUCHES`, for whoever copies the token.
+    #[inline]
+    pub fn marked_side(&self, q: u32) -> u32 {
         unsafe { *self.side.add(q as usize) }
+    }
+    /// Is the token at `q` marked as the second half of a sign? In the source none is.
+    pub fn is_second_half(&self, q: u32) -> bool {
+        q >= X0 && self.marked_side(q) & TOUCHES != 0
     }
     /// The context of the token at `q`: 0 if it was written outside of macros.
     #[inline]
@@ -7160,6 +7174,9 @@ impl G {
     }
     /// Is the token at `q` followed by a space where it was written? In macros all are.
     pub fn spaced(&self, q: u32) -> bool {
+        if q >= X0 && self.is_second_half(q + 1) {
+            return false;
+        }
         let r = if q < X0 { q } else { self.sidew(q) };
         if r & CTX != 0 {
             return true;
@@ -7170,6 +7187,18 @@ impl G {
             return true;
         }
         self.src[at + self.raw_len(r)].is_ascii_whitespace()
+    }
+    /// Is there a sign directly behind the token at `q` where it was written?
+    pub fn was_before_sign(&self, q: u32) -> bool {
+        if self.spaced(q) {
+            return false;
+        }
+        let r = if q < X0 { q } else { self.sidew(q) };
+        if r & CTX != 0 {
+            return false;
+        }
+        let rest = &self.src[self.offset(r) + self.raw_len(r)..];
+        b"+-*/%^!&|=<>@.,;:#$~?".contains(&rest[0]) && !rest.starts_with(b"//") && !rest.starts_with(b"/*")
     }
     /// Length of a token in the source.
     pub fn raw_len(&self, q: u32) -> usize {
@@ -7286,7 +7315,11 @@ impl G {
                     o.push_str(&self.tok_text(t));
                 }
                 // What stands behind it may be from elsewhere: `$a == $b`.
-                joint = !self.spaced(q) && (q < X0 || q + 1 == e || self.sidew(q).wrapping_add(1) == self.sidew(q + 1));
+                joint = !self.spaced(q)
+                    && (q < X0
+                        || q + 1 == e
+                        || self.sidew(q).wrapping_add(1) == self.sidew(q + 1)
+                        || self.is_second_half(q + 1));
                 // Two parts of one `>>=`.
                 if t == k::GT && q >= X0 && q + 1 < e && r & CTX == 0 && self.sidew(q + 1) == r {
                     joint = true;

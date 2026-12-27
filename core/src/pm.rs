@@ -7,7 +7,7 @@ use crate::load::X0;
 use crate::{
     glob::*,
     lex::*,
-    mac::{Macro, Native, CTX},
+    mac::{Macro, Native, CTX, TOUCHES},
     util::map_shared,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -724,7 +724,16 @@ struct Coded {
 }
 /// The tokens at the positions `l`; their spans count from `first`.
 fn code(g: &G, k: &mut Kid, l: &[u32], first: u32) -> Coded {
-    coded(k, l.len(), |i| (g.tok(l[i]), first + i as u32), |i| g.lit_str(l[i]), |i| g.spaced(l[i]), |i| raw(g, l[i]), g)
+    coded(
+        k,
+        l.len(),
+        |i| (g.tok(l[i]), first + i as u32),
+        |i| g.lit_str(l[i]),
+        |i| g.spaced(l[i]),
+        |i| g.was_before_sign(l[i]),
+        |i| raw(g, l[i]),
+        g,
+    )
 }
 /// Is there an `r#` before the name at `q`, which is no keyword?
 fn raw(g: &G, q: u32) -> bool {
@@ -735,13 +744,15 @@ fn raw(g: &G, q: u32) -> bool {
         && g.src[g.offset(r)..].starts_with(b"r#")
 }
 /// The same for `n` tokens: `at` gives them with their spans, `text` those of literals, `apart` says whether something
-/// is between token and the next.
+/// is between token and the next, `before_sign` whether there was a sign directly behind the last one where that is
+/// from.
 fn coded(
     k: &mut Kid,
     n: usize,
     at: impl Fn(usize) -> (u32, u32),
     text: impl Fn(usize) -> String,
     apart: impl Fn(usize) -> bool,
+    before_sign: impl Fn(usize) -> bool,
     raw: impl Fn(usize) -> bool,
     g: &G,
 ) -> Coded {
@@ -821,13 +832,18 @@ fn coded(
                 } else {
                     PTEXT[t.kind() as usize - k::LP as usize]
                 };
-                let next = i + 1 < n
-                    && {
-                        let u = at(i + 1).0;
-                        (k::COMMA..=k::BANG).contains(&u.kind()) || u.kind() == k::ODD
-                    }
-                    && near
-                    && !parted(p, at(i + 1).0);
+                // In `<->` they are not `<` and `->`, and in `....` not `..` twice.
+                let ends_sign =
+                    i > 0 && matches!((at(i - 1).0, t), (k::LT, k::MINUS) | (k::DOT2, k::DOT)) && !apart(i - 1);
+                let next = if i + 1 == n {
+                    // As the only token of a `$a:tt` it keeps what it was in the call.
+                    before_sign(i)
+                } else {
+                    let u = at(i + 1).0;
+                    ((k::COMMA..=k::BANG).contains(&u.kind()) || u.kind() == k::ODD)
+                        && near
+                        && (ends_sign || !parted(p, u))
+                };
                 for (j, b) in p.bytes().enumerate() {
                     put(if j + 1 < p.len() || next { W_JOINT } else { W_ALONE } | (b as u32) << 3);
                 }
@@ -1004,6 +1020,18 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                     return bad("an unknown character");
                 };
                 i += m - 1;
+                // Our tokens have halves of these, see `G::glued`.
+                let second = match l {
+                    [b'<', b'-', _] if t == k::LT => Some(k::MINUS),
+                    [b'.', b'.', b'.'] => Some(k::DOT),
+                    _ => None,
+                };
+                if let Some(second) = second {
+                    i += 1;
+                    o.t.extend([t, second]);
+                    o.s.extend([s, s | TOUCHES]);
+                    continue;
+                }
                 // What the lexer calls an identifier before a `!`.
                 if t == k::BANG {
                     if let Some(p) = o.t.last_mut() {
@@ -1276,7 +1304,8 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
                         let src = |i: usize| &g.src[pos[i] as usize..];
                         let text = |i: usize| g.lit_at(l[i], Some(src(i)));
                         let apart = |i: usize| pos[i] as usize + g.len_at(l[i], src(i)) != pos[i + 1] as usize;
-                        let c = coded(k, l.len(), |i| (l[i], 0), text, apart, |i| src(i).starts_with(b"r#"), g);
+                        let c =
+                            coded(k, l.len(), |i| (l[i], 0), text, apart, |_| false, |i| src(i).starts_with(b"r#"), g);
                         k.send(F_LEXED, [&c, &Coded::default()], [1, 0, 0])?
                     }
                 }
@@ -1334,15 +1363,18 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
     }
 }
 /// The side word of each token of an answer, for `X::foreign`: from where it is in the call, or what `site` says.
+/// With `TOUCHES` that is said of the token, too.
 pub fn side(g: &G, call: u32, own: u32, a: &[u32], b: &[u32], s: u32) -> u32 {
     let at = |q: u32| if q < X0 { q } else { g.sidew(q) };
-    match s {
+    let (touches, s) = (s & TOUCHES, s & !TOUCHES);
+    let side = match s {
         0 => at(call),
         1 | 2 => CTX | own,
         _ => {
             let i = (s - SITES) as usize;
             at(if i < a.len() { a[i] } else { b[i - a.len()] })
         }
-    }
+    };
+    side | touches
 }
 use std::sync::atomic::Ordering::Relaxed;

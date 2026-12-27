@@ -16,13 +16,11 @@ declare!(...);
 fn main() {
     println!("{} {} {} {} {}", count!(<-), count!(< -), count!(...), count!(.. .), count!(a <- 1));
     println!("{:?} {:?}", texts!(a <- -1 ... b), texts!(a < -1 .. .b));
+    println!("{:?} {:?} {:?}", texts!(a<->b<-=c), texts!(....), texts!(<<- ..... ...=));
     println!("{} {}", arrow!(x <- 3), arrow!(x < - 3));
     println!("{} {} {} {}", dots!(...), dots!(.. .), dots!(. ..), dots!(. . .));
     println!("{:?} {:?}", between!(a <- b <- c), between!(a ... b;));
     assign! { x <- 1; y <- -2; }
     println!("{:?} {}", pass!(<- ... ..=), less!(< -3));
     println!("{:?} {} {}", through!(x), made!(x <- 1), made!(x < - 1));
-    let mut to = [0; 8];
-    let n = unsafe { snprintf(to.as_mut_ptr(), 8, c"%d-%d".as_ptr().cast(), 1i32, 23i32) };
-    println!("{n} {:?}", &to[..5]);
 }

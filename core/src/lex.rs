@@ -1476,11 +1476,23 @@ fn lex1<const POS: bool, const AT: bool>(
                         );
                         tail = st + 3;
                         seek!(st + 3);
+                    } else if e == b'.' && c == b'.' {
+                        // `...`, see `G::glued`: what comes behind it does not begin with its last `.`.
+                        push!(k::DOT2, st);
+                        push!(k::DOT, st + 2);
+                        tail = st + 3;
+                        seek!(st + 3);
                     } else {
                         two!(t[2])
                     }
                 } else if d == b'>' && (c == b'-' || c == b'=') {
                     two!(if c == b'-' { k::ARROW } else { k::FATARROW })
+                } else if c == b'<' && d == b'-' {
+                    // `<-`, the same: in `<->` there is no `->`.
+                    push!(k::LT, st);
+                    push!(k::MINUS, st + 1);
+                    tail = st + 2;
+                    seek!(st + 2);
                 } else {
                     push!(t[0] as u32, st)
                 }
