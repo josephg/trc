@@ -190,7 +190,7 @@ class Built(cratetests.Project):
         self.environment["RUSTC"] = f"{directory}/wrapper"
         self.asked = [f"--features={x[9:]}" if x.startswith("features=") else "--no-default-features" for x in app.features]
         self.flags = ""
-        self.built, self.errors = set(), {}
+        self.built, self.errors, self.crashes = set(), {}, []
         self.done = {}  # what `build` gave, by the flags
         self.time = collections.Counter()  # seconds, by what they were for
         self.crates = {}  # processor time of the compiler for each crate, of the first build
@@ -277,6 +277,9 @@ class Built(cratetests.Project):
             elif message["reason"] == "compiler-message" and message["message"]["level"].startswith("error"):
                 self.errors.setdefault(name, "\n".join(message["message"]["rendered"].splitlines()[:8]))
         self.said = said
+        # Each crash of our compiler, also one that it had while it looked for other errors.
+        everything = said + "\n".join(json.loads(line)["message"].get("rendered") or "" for line in out.splitlines() if line.startswith('{"reason":"compiler-message"'))
+        self.crashes += [line[:400] for line in dict.fromkeys(re.findall(r"^error: (?:internal compiler error|the compiler crashed)[^\n]*", everything, re.M))]
         # A compiler that dies has no message of its own.
         # 70: a panic that it catches, see DERUST_STRICT.
         for crash in re.findall(r"error: could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\((signal[^)]*|exit status: 70)\)", said):
@@ -565,6 +568,7 @@ def compare(app, args, directory):
     # `seconds`: the two builds, for the table. That of rustc may be an old one.
     result["seconds"] = [round(before.get("build", theirs.time["build"])), round(ours.time["build"])]
     result["kept"] = bool(before)
+    result["crashes"] = ours.crashes
     result["time"] = {f"{name}, {what}": round(seconds, 1) for name, project in (("rustc", theirs), ("derust", ours)) for what, seconds in project.time.items()}
     if args.engine:
         ours.flags = UNCHECKED if args.unchecked else ""  # `compare_both` may have built without borrowck last
@@ -676,11 +680,9 @@ def why(args):
     errors = [part for part in re.split(r"\n(?=error)", said) if part.startswith("error")]
     for part in errors:
         print(part[: args.length], end="\n\n")
-    if code and not errors:
-        # What runs cargo has failed, or it was too slow.
-        sys.exit(f"apps.py: cargo ended with {code} and named no error:\n{said[-args.length:]}")
-    if not code:
-        print(f"built, in {directory}")
+    if code != 0 and not errors:
+        # Cargo did not even begin, for example because the sandbox could not mount a folder: `cargo` in $APPS must not be a link.
+        sys.exit(f"nothing was built: {said[-args.length:]}")
 
 
 def again(args):
@@ -943,6 +945,19 @@ def print_blockers(failing, count):
         print(f"{programs:8} {alone[crate]:10}  {crate}")
 
 
+def print_crashes(results):
+    """The places in our compiler where it crashed, each with the programs that show it."""
+    places = collections.defaultdict(set)
+    for result in results:
+        for text in [*result.get("crashes", []), *re.findall(r"error: (?:internal compiler error|the compiler crashed)[^\n]*", result.get("engine", {}).get("said", ""))]:
+            place = re.search(r"src/[\w/]+\.rs:\d+", text)
+            places[(place[0] if place else "?") + "  " + cause(text)].add(read_app(result["app"]).name)
+    if places:
+        print(f"\n{len(places)} places where the compiler crashes")
+    for place, names in sorted(places.items(), key=lambda x: -len(x[1])):
+        print(f"{len(names):4}  {place}\n        {' '.join(sorted(names)[:12])}")
+
+
 def print_engine(results):
     """What the engine made of the programs, and its failures by cause."""
     tried = [result for result in results if "engine" in result]
@@ -1070,6 +1085,7 @@ def show_results(args):
         for line in unsteady[: None if args.verbose else 20]:
             print(f"      {' / '.join(line.splitlines())[:200]}")
     print_blockers(failing, None if args.verbose else 40)
+    print_crashes(results)
     print_engine(results)
     print_times(results)
     print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.most_common()))
