@@ -242,6 +242,11 @@ def phase(now, running, timings, done):
     """What the machine is at: a title, and lines of text in which {"left": TIME} counts down to a time and {"since": TIME} up from it."""
     first, last = (int(n) for n in (read(DIR + "/timings.last").split() + ["0", "0"])[:2])
     at_work = next((r for r in running if r["kind"] == "timing alone"), None)
+    later = []
+    if first and now - first < ROW:
+        # As `in_row` in tools/turn.py: a round has those that were in line when it began.
+        later = [t for t in timings if int(t["arrived"]) > first] if at_work else []
+        timings = [t for t in timings if t not in later]
     if at_work:
         if last or first > at_work["start"] + 2:
             first = at_work["start"]  # one of the older turn.sh, which does not note it
@@ -257,12 +262,18 @@ def phase(now, running, timings, done):
             lines.append(["tests run again in ", {"left": first + ROW}, " at the latest, or when the benchmark that runs then has ended"])
         else:
             lines.append(["tests run again when it has ended"])
+        if later:
+            lines.append([f"{len(later)} more came later and wait{'s' * (len(later) == 1)} for the next round, 20 minutes after this one at the earliest"])
         return "Running benchmarks", lines + ([["probably in about ", {"left": free}, " (a guess, by earlier runs and time limits)"]] if free is not None else [])
     came = [max(t["arrived"], last) for t in timings]
-    in_row = first and now - first < ROW and any(not last or t["arrived"] < last + 1 for t in timings)
+    in_row = first and now - first < ROW and any(int(t["arrived"]) <= first for t in timings)
     if timings and (in_row or min(came) + DRAIN <= now):
         lines = [[f"for {timings[0]['who']}, {timings[0]['short']}, which waits for ", {"since": timings[0]["arrived"]}]]
         if running:
+            for pid, since in (x.split() for x in read(DIR + "/idle").splitlines()):
+                still = next((r for r in running if r["id"].endswith("." + pid)), None)
+                if still and now - os.path.getmtime(DIR + "/idle") < 60:
+                    lines.append([{"bad": f"{still['who']}, {still['short'][:70]}, has used no processor time for "}, {"since": int(since)}, {"bad": "; after 5 minutes it is ended"}])
             lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, {'only short ones start meanwhile' if not in_row and now - min(came) - DRAIN >= FILL else 'no other starts'}; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
         if timings[1:]:
             lines.append([f"then {len(timings) - 1} more: " + "; ".join(f"{t['who']}, {t['short']}" for t in timings[1:])])
@@ -375,7 +386,7 @@ function head() {
   $("title").textContent = s.title; $("lines").textContent = ""
   for (const line of s.lines) {
     const row = add($("lines"), "div", "")
-    for (const p of line) typeof p == "string" ? row.append(p) : add(row, "b", clock(p.left ? p.left - now() : now() - p.since))
+    for (const p of line) typeof p == "string" ? row.append(p) : p.bad ? add(row, "span", p.bad, "bad") : add(row, "b", clock(p.left ? p.left - now() : now() - p.since))
   }
 }
 setInterval(head, 1000)
