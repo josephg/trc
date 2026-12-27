@@ -1,0 +1,38 @@
+#head
+#![allow(warnings)] use std::ptr; fn id<T>(t:T)->T{t} fn c1(a:*const u8,b:*mut u8){} fn c2<T>(a:*const T,b:*mut T){} fn c3<T,U>(a:*const T,b:*mut U){} fn two<T>(a:&T,b:&mut T){} struct R{a:*const u8,b:*mut u8} struct Rg<T>{a:*const T,b:*mut T} struct Rt<T>(*const T,*mut T); struct M; impl M{fn m(&self,a:*const u8,b:*mut u8){} fn g<T>(&self,a:*const T,b:*mut T){}}
+fn main() {}
+#end
+ok: #2021 fn f(s:&mut [u8]) { unsafe { ptr::copy(s.get_unchecked(1),s.get_unchecked_mut(2),1); } }
+ok: #2021 fn f(s:&mut [u8]) { unsafe { ptr::copy(&s[1],&mut s[2],1); } }
+ok: #2021 fn f(s:&mut [u8]) { unsafe { ptr::copy(s.as_ptr(),s.as_mut_ptr(),1); } }
+ok: #2021 fn f(s:&mut [u8]) { unsafe { ptr::copy::<u8>(s.get_unchecked(1),s.get_unchecked_mut(2),1); } }
+ok: #2021 fn f(s:&mut [u8]) { c1(s.get(1).unwrap(),s.get_mut(1).unwrap()); }
+ok: #2021 fn f(s:&mut [u8]) { c2(s.get(1).unwrap(),s.get_mut(1).unwrap()); }
+ok: #2021 fn f(s:&mut [u8]) { c3(s.get(1).unwrap(),s.get_mut(1).unwrap()); }
+ok: #2021 fn f(s:&mut [u8]) { c1(&s[1],&mut s[1]); }
+ok: #2021 fn f(s:&mut [u8]) { c1(id(&s[1]),id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { c1(if true { &s[1] } else { &s[2] },&mut s[1]); }
+ok: #2021 fn f(s:&mut [u8]) { c1({ let x=&s[1]; x },&mut s[1]); }
+ok: #2021 fn f(s:&mut [u8]) { c1(id(&s[1]) as *const u8,id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { c1(id(&s[1]) as *const _,id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { let (a,b):(*const u8,*mut u8)=(id(&s[1]),id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { let (a,b):(*const _,*mut _)=(id(&s[1]),id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { let a=R{a:id(&s[1]),b:id(&mut s[1])}; }
+ok: #2021 fn f(s:&mut [u8]) { let a=Rg{a:id(&s[1]),b:id(&mut s[1])}; }
+ok: #2021 fn f(s:&mut [u8]) { let a=Rt(id(&s[1]),id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { let a:[*const u8;2]=[id(&s[1]),id(&mut s[1])]; }
+ok: #2021 fn f(s:&mut [u8]) { M.m(id(&s[1]),id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { M.g(id(&s[1]),id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { M::g(&M,id(&s[1]),id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { let c=|a:*const u8,b:*mut u8|{}; c(id(&s[1]),id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { let c:fn(*const u8,*mut u8)=c1; c(id(&s[1]),id(&mut s[1])); }
+ok: #2021 fn f(s:&mut [u8]) { let a:*const u8=id(&s[1]); s[1]=1; unsafe { *a }; }
+ok: #2021 fn f(s:&mut [u8]) { let a:*const _=id(&s[1]); s[1]=1; unsafe { *a }; }
+ok: #2021 fn f(s:&mut [u8]) { let a:*const _; a=id(&s[1]); s[1]=1; unsafe { *a }; }
+ok: #2021 fn f(s:&mut Vec<&'static str>) { unsafe { ptr::copy(s.get_unchecked(1),s.get_unchecked_mut(2),1); } }
+ok: #2021 fn f<'a>(s:&mut Vec<&'a str>) { unsafe { ptr::copy(s.get_unchecked(1),s.get_unchecked_mut(2),1); } }
+ok: #2021 fn f<T>(s:&mut Vec<T>) { unsafe { ptr::copy(s.get_unchecked(1),s.get_unchecked_mut(2),1); } }
+ok: #2021 fn f<T>(s:&mut Vec<T>) { unsafe { ptr::copy_nonoverlapping(s.as_ptr().add(1),s.get_unchecked_mut(2),1); ptr::swap(&mut s[1],&mut s[2]); } }
+E0499: #2021 fn f<T>(s:&mut Vec<T>) { std::mem::swap(&mut s[1],&mut s[2]); }
+E0502: #2021 fn f(s:&mut [u8]) { two(id(&s[1]),id(&mut s[1])); }
+E0500 BUT E0502: #2021 fn f<'a>(s:&'a mut [u8]) { s.iter().for_each(|x| c1(x,s.as_mut_ptr())); }

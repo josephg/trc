@@ -618,6 +618,16 @@ impl Sub {
         self
     }
 }
+/// Does the result of the call with `extra` and the type `ty` come in registers, though the call has a place for it?
+/// The body did not know its type. That place has to be a local.
+pub fn kept_from_registers(g: &G, extra: &[u32], ty: Ty) -> bool {
+    if extra[0] & GRET == 0 || ty == t::NEVER {
+        return false;
+    }
+    // A `Box` or an `Option<&T>` travels as the pointer that it is.
+    let ty = g.inner(ty);
+    mods(ty) != 0 && g.is_fat(ty) || g.layout(ty).kind != 0
+}
 pub struct Inl {
     pub g: &'static G,
     /// What `gains` found.
@@ -3953,6 +3963,10 @@ impl Inl {
                         name(*r, 2);
                     }
                     name(e[1], 1);
+                    // Codegen puts it there from registers, and only a local has a place that it knows.
+                    if rk(e[1]) == ADDR && kept_from_registers(g, e, i.ty) {
+                        ms[ri(e[1])].size = 0;
+                    }
                 }
                 _ => each_ref(&mut i, &mut self.s.extra, |r| name(*r, 2)),
             }
