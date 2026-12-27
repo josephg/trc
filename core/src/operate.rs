@@ -741,7 +741,8 @@ impl<'g> Fx<'g> {
                         l = self.known(l);
                     }
                     self.learn(l.ty());
-                    if l.ty().is_local() && mods(self.sh(l.ty())) != 0 {
+                    let waits = l.ty().is_local() && self.refers_to_open(l.ty());
+                    if l.ty().is_local() && mods(self.sh(l.ty())) != 0 && !waits {
                         l = self.known_ref(l);
                     }
                     let own = self.on() && !self.prim(l.ty());
@@ -787,12 +788,20 @@ impl<'g> Fx<'g> {
                     if DR && own {
                         self.land(m0);
                     }
+                    let own = if waits {
+                        l = self.told_by_right(t, l, r.ty());
+                        !self.prim(l.ty())
+                    } else {
+                        own
+                    };
                     self.st = st;
                     self.binat = at;
                     l = if own || self.on() && !self.prim(r.ty()) {
                         self.over_bin((t, at), l, r, t0, given)
                     } else {
-                        if self.tl_on {
+                        if self.tl_on && waits {
+                            self.tl_arith(given, at);
+                        } else if self.tl_on {
                             self.tl_operands(left, at);
                         }
                         self.arith(t, l, r, t0)
