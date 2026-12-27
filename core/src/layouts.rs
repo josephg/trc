@@ -262,7 +262,7 @@ impl G {
                 let l = self.tuple_of(t);
                 if let (Tk::Array(_, n), true) = {
                     let (t, u) = self.unsized_end(l[0], l[1]);
-                    (if mods(t) == 0 { self.tys[t] } else { Tk::Prim }, !self.is_dyn(u))
+                    (self.itself(t).unwrap_or(Tk::Prim), !self.is_dyn(u))
                 } {
                     n.bits() as i64
                 } else {

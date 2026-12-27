@@ -1548,11 +1548,11 @@ impl<'g> Fx<'g> {
     /// which were looked at.
     #[inline]
     fn of_older(&self, x: Def) -> bool {
-        if dk(x) == d::MOD {
-            (di(x) as u32) < *self.g.staged
-        } else {
-            // Whatever it is: of a trait, for example, its number says nothing here, but then nothing is found either.
-            self.g.older_type(Ty::of_bits(di(x) as u32))
+        match dk(x) {
+            d::MOD => (di(x) as u32) < *self.g.staged,
+            d::TYPE => self.g.older_type(x.ty()),
+            // A trait, for example: `using` asks whether the item itself is.
+            _ => true,
         }
     }
     /// Rejects the use at `tk` of `x` if that is an item of a library that needs a feature.

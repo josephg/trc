@@ -327,7 +327,7 @@ impl Fx<'_> {
                     continue;
                 }
                 let list = |s: List| g.list(s);
-                match (g.tys[p], if mods(v) == 0 { g.tys[v] } else { Tk::Prim }) {
+                match (g.tys[p], g.itself(v).unwrap_or(Tk::Prim)) {
                     (Tk::Proj(it, _), _) if g.atys[it].name == s::IMPL && !g.opaque(it) => {
                         g.iitems.set(slot(it), ImplItem::of_ty(v));
                         let y = g.atys[it].clone();

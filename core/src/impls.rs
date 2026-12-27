@@ -610,7 +610,7 @@ fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
 
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
 fn drop_impl(g: &G, ty: Ty, id: TImplId, np: u32, im: &Impl) {
-    let a = match if mods(ty) == 0 { g.tys[ty] } else { Tk::Prim } {
+    let a = match g.itself(ty).unwrap_or(Tk::Prim) {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a,
         _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums"),
     };
