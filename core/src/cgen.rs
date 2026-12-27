@@ -2,7 +2,7 @@
 //! them. A constant argument is the type `Tk::Val`, so that it is inferred, substituted and compared as types are; a
 //! parameter is `Tk::Param` as others are. Only an array type looks into them: see `LEN`.
 use super::*;
-use crate::ceval::Around;
+use crate::ceval::{Around, TypeParam};
 
 /// In place of the type of a const parameter: not known here.
 const ANYT: Ty = t::NEVER;
@@ -455,7 +455,8 @@ impl Fx<'_> {
         // them there, if the value does not depend on them. A pointer to one that is `?Sized` has no size known here.
         let psc = std::mem::take(&mut self.psc);
         let params: Vec<_> = if repeats {
-            psc.iter().copied().filter(|x| x.2 == 0 && !self.may_open(x.1)).collect()
+            let types = psc.iter().filter(|x| x.2 == 0 && !self.may_open(x.1));
+            types.map(|&(name, ty, _)| TypeParam { name, ty }).collect()
         } else {
             vec![]
         };
@@ -464,7 +465,7 @@ impl Fx<'_> {
         } else {
             self.env.iter().copied().filter(|b| b.args & LOCAL == 0).collect()
         };
-        self.psc.extend(&params);
+        self.name_types(&params);
         // What a path around it has so far.
         let path = (self.pty, std::mem::take(&mut self.targs), std::mem::take(&mut self.tq));
         let (p, checks, n0) = (self.p, self.chk.len(), self.pos());
@@ -526,9 +527,12 @@ impl Fx<'_> {
     /// A constant without a name is read, in the scope of what is around it.
     pub fn enter_around(&mut self, around: &Around) {
         (self.self_ty, self.own, self.owna) = (around.self_ty, around.own, around.owna);
-        self.psc.extend(around.params);
+        self.name_types(around.params);
         self.env.extend(around.bounds);
         self.used |= !around.bounds.is_empty();
+    }
+    fn name_types(&mut self, params: &[TypeParam]) {
+        self.psc.extend(params.iter().map(|x| (x.name, x.ty, 0)));
     }
     /// The default `{ .. }` of a constant parameter from `q` on: it may be another parameter, but not depend on one.
     #[cold]

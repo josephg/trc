@@ -1147,6 +1147,12 @@ pub fn type_of(g: &G, c: usize) -> Ty {
     }
     g.consts[c].ty
 }
+/// A parameter `T`, and the type that stands for it.
+#[derive(Clone, Copy)]
+pub struct TypeParam {
+    pub name: u32,
+    pub ty: Ty,
+}
 /// What a constant without a name may use of the item around it.
 #[derive(Clone, Copy)]
 pub struct Around<'a> {
@@ -1154,8 +1160,8 @@ pub struct Around<'a> {
     /// The trait of the impl, and its arguments.
     pub own: Option<TraitId>,
     pub owna: Ty,
-    /// The type parameters in scope, as in `Fx::psc`. Only the `n` of `[x; n]` may name them.
-    pub params: &'a [(u32, Ty, Ty)],
+    /// The type parameters in scope. Only the `n` of `[x; n]` may name them.
+    pub params: &'a [TypeParam],
     /// What holds for these, with all that follows from it.
     pub bounds: &'a [Bound],
 }
