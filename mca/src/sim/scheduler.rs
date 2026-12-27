@@ -66,16 +66,16 @@ fn take_out(set: &mut Vec<Seq>, mut is_done: impl FnMut(Seq) -> bool) -> Vec<Seq
 }
 
 impl Scheduler {
-    pub fn new(model: &Model, may_alias: bool) -> Scheduler {
+    pub fn new(model: &Model, stores_in_order: bool) -> Scheduler {
         Scheduler {
             resources: Resources::new(model),
-            memory: LoadStore::new(model.loads, model.stores, may_alias),
+            memory: LoadStore::new(model.loads, model.stores, stores_in_order),
             waiting: vec![],
             pending: vec![],
             ready: vec![],
             running: vec![],
             just_pending: 0,
-            in_the_way: Mask::NONE,
+            in_the_way: Mask::EMPTY,
         }
     }
 
@@ -186,11 +186,14 @@ impl Scheduler {
                 self.memory.executed(group);
             }
         }
-        self.pending.iter().chain(&self.waiting).for_each(|seq| window.get_mut(*seq).cycle());
+        self.pending
+            .iter()
+            .chain(&self.waiting)
+            .for_each(|seq| window.get_mut(*seq).cycle());
         self.wake_waiting(window);
         self.wake_pending(window);
         self.just_pending = 0;
-        self.in_the_way = Mask::NONE;
+        self.in_the_way = Mask::EMPTY;
         executed
     }
 

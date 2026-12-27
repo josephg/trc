@@ -1,8 +1,8 @@
 //! Reads the models in data/, which tools/tables.py makes of LLVM's (see NOTICE).
 
 use crate::model::{
-    Advance, Choice, Class, ClassId, Condition, Costs, File, FileClass, Fix, IdiomKind, IdiomRule, Latency, Model, Need,
-    RegisterKind, Resource, ResourceId, WriteKind,
+    Advance, Choice, Class, ClassId, Condition, Costs, File, FileClass, Fix, IdiomKind, IdiomRule, Latency, Model,
+    Need, RegisterKind, Resource, ResourceId, Units, WriteKind,
 };
 use crate::registers::Reg;
 use crate::sim::resources::masks;
@@ -19,8 +19,7 @@ macro_rules! sources {
     ($($name:literal)*) => { [$(Source { name: $name, text: include_str!(concat!("../data/", $name, ".txt")) }),*] };
 }
 
-static SOURCES: [Source; 7] =
-    sources!["haswell" "skylake" "icelake-client" "alderlake" "znver2" "znver3" "znver4"];
+static SOURCES: [Source; 7] = sources!["haswell" "skylake" "icelake-client" "alderlake" "znver2" "znver3" "znver4"];
 
 /// The model of LLVM for the processor. None: there is none.
 pub fn llvm_model(name: &str) -> Option<Model> {
@@ -82,10 +81,16 @@ fn read_line(model: &mut Model, line: &str) -> Option<()> {
             model.stores = optional(stores)?;
         }
         ["resource", name, units, buffer, parent, members] => {
-            let parent = if parent == "-" { None } else { Some(ResourceId(parent.parse().ok()?)) };
+            let parent = if parent == "-" {
+                None
+            } else {
+                Some(ResourceId(parent.parse().ok()?))
+            };
             let members = numbers(members)?.into_iter().map(ResourceId).collect();
             let (units, buffer) = (units.parse().ok()?, optional(buffer)?);
-            model.resources.push(Resource { name: name.to_string(), units, parent, buffer, members });
+            model
+                .resources
+                .push(Resource { name: name.to_string(), units, parent, buffer, members });
         }
         ["file", size, moves, only_zeros, ref classes @ ..] => {
             let classes = classes.iter().map(|x| {
@@ -130,7 +135,9 @@ fn read_line(model: &mut Model, line: &str) -> Option<()> {
                 let (when, class) = x.rsplit_once('?')?;
                 Some(Choice { when: condition(when)?, class: ClassId(class.parse().ok()?) })
             });
-            model.classes.insert(ClassId(class.parse().ok()?), Class::Depends(choices.collect::<Option<_>>()?));
+            model
+                .classes
+                .insert(ClassId(class.parse().ok()?), Class::Depends(choices.collect::<Option<_>>()?));
         }
         ["named", name, class] => {
             model.named.insert(name.to_string(), ClassId(class.parse().ok()?));
@@ -154,7 +161,10 @@ fn read_line(model: &mut Model, line: &str) -> Option<()> {
 
 /// Of data/corrections.txt what is for this processor.
 pub fn add_fixes(model: &mut Model, name: &str) {
-    for line in include_str!("../data/corrections.txt").lines().filter(|x| !x.starts_with('#') && !x.is_empty()) {
+    for line in include_str!("../data/corrections.txt")
+        .lines()
+        .filter(|x| !x.starts_with('#') && !x.is_empty())
+    {
         read_fix(model, name, line).unwrap_or_else(|| panic!("data/corrections.txt: {line}"));
     }
 }
@@ -173,7 +183,8 @@ fn read_fix(model: &mut Model, processor: &str, line: &str) -> Option<()> {
                 model.fixes.insert(word.to_string(), fix.clone());
             }
             Some(("uops", n)) => fix.uops = Some(n.parse().ok()?),
-            Some(("latency", n)) => fix.latency = Some(n.parse().ok()?),
+            Some(("latency", some)) => fix.latencies = numbers(some)?,
+            Some(("units", "half")) => fix.units = Some(Units::Half),
             Some(("units", some)) => {
                 let mut needs = vec![];
                 for unit in listed(some) {
@@ -181,7 +192,7 @@ fn read_fix(model: &mut Model, processor: &str, line: &str) -> Option<()> {
                     let id = ResourceId(model.resources.iter().position(|x| x.name == name)?);
                     needs.push(Need { resource: id, cycles: cycles.parse().ok()? });
                 }
-                fix.needs = Some(with_schedulers(model, needs));
+                fix.units = Some(Units::These(with_schedulers(model, needs)));
             }
             Some(_) => return None,
         }
@@ -191,7 +202,11 @@ fn read_fix(model: &mut Model, processor: &str, line: &str) -> Option<()> {
 
 /// The groups that have a scheduler count too, for each unit that is in them.
 fn with_schedulers(model: &Model, mut needs: Vec<Need>) -> Vec<Need> {
-    for (n, group) in masks(model).iter().enumerate().filter(|x| x.1.is_group() && model.resources[x.0].buffer.is_some()) {
+    for (n, group) in masks(model)
+        .iter()
+        .enumerate()
+        .filter(|x| x.1.is_group() && model.resources[x.0].buffer.is_some())
+    {
         let is_in = |x: &&Need| {
             let units = masks(model)[x.resource.0].members();
             !units.is_empty() && group.members() & units == units

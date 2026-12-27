@@ -46,7 +46,10 @@ impl Finding {
                 format!("reads {bytes} bytes, only some of them from {}, and waits for the cache", named(writes))
             }
             Finding::Merge { dirty_by, .. } => {
-                format!("SSE that keeps the high half of its register and waits for it, used by {}", named(&[*dirty_by]))
+                format!(
+                    "SSE that keeps the high half of its register and waits for it, used by {}",
+                    named(&[*dirty_by])
+                )
             }
             Finding::Transition { dirty_by, .. } => {
                 format!("a change between SSE and AVX while high halves are in use, by {}", named(&[*dirty_by]))
@@ -57,7 +60,10 @@ impl Finding {
 
 /// What the processor is for one row of the table.
 pub enum Row<'a> {
-    Known { estimate: &'a Estimate, plain: &'a Estimate },
+    Known {
+        estimate: &'a Estimate,
+        plain: &'a Estimate,
+    },
     /// The number of the instruction that it does not have.
     NotThere(usize),
 }
@@ -67,7 +73,9 @@ pub fn table(rows: &[(&Processor, Row)], is_loop: bool) -> String {
     let what = if is_loop { "cycles per round" } else { "cycles" };
     let columns = ["cycles", "llvm-mca", "units", "front end", "path", "loop"];
     write!(text, "{what:18}").expect("a String takes all");
-    columns.iter().for_each(|x| write!(text, "{x:>10}").expect("a String takes all"));
+    columns
+        .iter()
+        .for_each(|x| write!(text, "{x:>10}").expect("a String takes all"));
     text.push_str("  limit\n");
     for (processor, row) in rows {
         write!(text, "{:18}", processor.name).expect("a String takes all");
@@ -82,7 +90,9 @@ pub fn table(rows: &[(&Processor, Row)], is_loop: bool) -> String {
                     bounds.throughput.front_end,
                     bounds.critical_path.cycles,
                 ];
-                numbers.iter().for_each(|x| write!(text, "{x:10.2}").expect("a String takes all"));
+                numbers
+                    .iter()
+                    .for_each(|x| write!(text, "{x:10.2}").expect("a String takes all"));
                 if is_loop {
                     write!(text, "{:10.2}", bounds.loop_carried.cycles).expect("a String takes all");
                 } else {
@@ -101,7 +111,10 @@ fn limit(processor: &Processor, estimate: &Estimate, is_loop: bool) -> String {
     let chain = |x: &[usize]| format!("chain through {}", lines(x));
     let units = || {
         let busy = &bounds.throughput.busiest;
-        busy.iter().map(|x| &processor.model.resources[x.0].name[..]).collect::<Vec<_>>().join(" ")
+        busy.iter()
+            .map(|x| &processor.model.resources[x.0].name[..])
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     if !is_loop {
         return chain(&bounds.critical_path.insts);
@@ -126,7 +139,11 @@ pub fn pressure(program: &Program, processor: &Processor, estimate: &Estimate) -
     }
     let name = |port: &Port| {
         let resource = &processor.model.resources[port.resource.0];
-        let unit = if resource.units > 1 { format!(".{}", port.unit) } else { String::new() };
+        let unit = if resource.units > 1 {
+            format!(".{}", port.unit)
+        } else {
+            String::new()
+        };
         format!("{}{unit}", resource.name)
     };
     let mut text = String::new();
@@ -136,7 +153,13 @@ pub fn pressure(program: &Program, processor: &Processor, estimate: &Estimate) -
     }
     write(format_args!("\n"));
     let row = |values: Vec<u32>| -> String {
-        let cell = |x: u32| if x == 0 { "     -".to_string() } else { format!("{:6.2}", x as f64 / estimate.rounds as f64) };
+        let cell = |x: u32| {
+            if x == 0 {
+                "     -".to_string()
+            } else {
+                format!("{:6.2}", x as f64 / estimate.rounds as f64)
+            }
+        };
         values.into_iter().map(cell).collect()
     };
     let head: String = (0..used.len()).map(|n| format!("{:>6}", format!("[{n}]"))).collect();
@@ -189,7 +212,8 @@ pub fn waits(processor: &Processor, estimate: &Estimate) -> String {
         trace.cycles,
         trace.instructions as f64 / trace.cycles as f64
     );
-    let mut line = |cycles: u32, why: &str| writeln!(text, "{:5.1} %  {why}", part(cycles)).expect("a String takes all");
+    let mut line =
+        |cycles: u32, why: &str| writeln!(text, "{:5.1} %  {why}", part(cycles)).expect("a String takes all");
     line(trace.waits, "of the cycles something was held up:");
     line(trace.waits_for_units, "by units that were busy");
     line(trace.waits_for_registers, "by registers that were not written yet");

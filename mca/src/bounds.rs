@@ -82,7 +82,7 @@ fn throughput(program: &Program, model: &Model) -> Throughput {
         let all: Vec<(Mask, u32)> = masks.iter().copied().zip(model.resources.iter().map(|x| x.units)).collect();
         all.iter().filter(is_in).map(|x| x.1 as f64).sum()
     };
-    let single = masks.iter().filter(|x| !x.is_group()).fold(Mask::NONE, |all, x| all | *x);
+    let single = masks.iter().filter(|x| !x.is_group()).fold(Mask::EMPTY, |all, x| all | *x);
     // How many cycles each set of units is asked for.
     let mut needs: Vec<(Mask, f64)> = vec![];
     for (mask, usage) in program.items.iter().flat_map(|x| &x.what.resources).filter(|x| !x.1.reserved) {
@@ -105,8 +105,11 @@ fn throughput(program: &Program, model: &Model) -> Throughput {
         let within = needs.iter().filter(|x| (x.0 & !set).is_empty());
         within.map(|x| x.1).sum::<f64>() / units_in(set)
     };
-    let best = sets.iter().map(|x| (*x, load(*x))).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
-    let (set, units) = best.unwrap_or((Mask::NONE, 0.0));
+    let best = sets
+        .iter()
+        .map(|x| (*x, load(*x)))
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+    let (set, units) = best.unwrap_or((Mask::EMPTY, 0.0));
     let is_busy = |x: &(usize, &Mask)| !x.1.is_group() && !(*x.1 & set).is_empty();
     Throughput {
         front_end: uops as f64 / model.dispatch as f64,
@@ -200,7 +203,9 @@ fn critical_path(program: &Program, edges: &[Edge]) -> Path {
     }
     let latency = |n: usize| program.items[n].what.latency as f64;
     let ends = (0..steps.len()).map(|n| (n, steps[n].cycles + latency(n)));
-    let Some((end, cycles)) = ends.max_by(|a, b| a.1.total_cmp(&b.1)) else { return Path::default() };
+    let Some((end, cycles)) = ends.max_by(|a, b| a.1.total_cmp(&b.1)) else {
+        return Path::default();
+    };
     Path { cycles, insts: insts(program, &walk_back(&steps, end)) }
 }
 
@@ -230,7 +235,9 @@ fn longer_cycle(count: usize, edges: &[Edge], cycles: f64) -> Option<Vec<usize>>
 fn loop_carried(program: &Program, edges: &[Edge]) -> Path {
     let count = program.items.len();
     let (mut low, mut high) = (0.0, edges.iter().map(|x| x.cycles as f64).sum::<f64>() + 1.0);
-    let Some(mut path) = longer_cycle(count, edges, low) else { return Path::default() };
+    let Some(mut path) = longer_cycle(count, edges, low) else {
+        return Path::default();
+    };
     while high - low > 1e-3 {
         let middle = (low + high) / 2.0;
         match longer_cycle(count, edges, middle) {

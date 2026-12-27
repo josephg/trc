@@ -46,12 +46,18 @@ impl Body {
 
     /// Loops that are one piece: a jump back to a place with no other jump or call in between, and none into it.
     pub fn loops(&self) -> Vec<Range<usize>> {
-        let mut targets: Vec<usize> =
-            self.insts.iter().filter_map(|x| x.target()).filter_map(|x| self.position(x)).collect();
+        let mut targets: Vec<usize> = self
+            .insts
+            .iter()
+            .filter_map(|x| x.target())
+            .filter_map(|x| self.position(x))
+            .collect();
         targets.sort();
         let mut loops = vec![];
         for (end, inst) in self.insts.iter().enumerate().filter(|x| x.1.form.is_branch) {
-            let Some(start) = inst.target().and_then(|x| self.position(x)).filter(|x| *x <= end) else { continue };
+            let Some(start) = inst.target().and_then(|x| self.position(x)).filter(|x| *x <= end) else {
+                continue;
+            };
             let range = start..end + 1;
             let leaves = |x: &Inst| x.form.is_branch || x.form.is_call || x.form.is_return;
             let is_plain = !self.insts[start..end].iter().any(leaves) && !self.has_gap(&range);
@@ -65,8 +71,12 @@ impl Body {
 
     /// Pieces that are run from their start to their end.
     pub fn blocks(&self) -> Vec<Range<usize>> {
-        let mut starts: Vec<usize> =
-            self.insts.iter().filter_map(|x| x.target()).filter_map(|x| self.position(x)).collect();
+        let mut starts: Vec<usize> = self
+            .insts
+            .iter()
+            .filter_map(|x| x.target())
+            .filter_map(|x| self.position(x))
+            .collect();
         for (n, inst) in self.insts.iter().enumerate() {
             let next = self.insts.get(n + 1);
             let is_gap = next.is_some_and(|x| inst.address + inst.length as u64 != x.address);

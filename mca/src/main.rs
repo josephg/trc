@@ -106,14 +106,24 @@ fn run(args: Vec<String>) -> Outcome<()> {
 }
 
 fn processors(options: &Options) -> Outcome<Vec<Processor>> {
-    let one = |name: &String| Processor::new(name, options.plain).ok_or(format!("unknown processor {name}, see --help"));
+    let one =
+        |name: &String| Processor::new(name, options.plain).ok_or(format!("unknown processor {name}, see --help"));
     options.processors.iter().map(one).collect()
 }
 
 fn bytes(hex: &str) -> Outcome<Vec<u8>> {
     let digits: Vec<u8> = hex.bytes().filter(|x| !x.is_ascii_whitespace() && *x != b'.').collect();
-    let pair = |x: &[u8]| std::str::from_utf8(x).ok().filter(|x| x.len() == 2).and_then(|x| u8::from_str_radix(x, 16).ok());
-    digits.chunks(2).map(pair).collect::<Option<_>>().ok_or("--hex needs pairs of hexadecimal digits".to_string())
+    let pair = |x: &[u8]| {
+        std::str::from_utf8(x)
+            .ok()
+            .filter(|x| x.len() == 2)
+            .and_then(|x| u8::from_str_radix(x, 16).ok())
+    };
+    digits
+        .chunks(2)
+        .map(pair)
+        .collect::<Option<_>>()
+        .ok_or("--hex needs pairs of hexadecimal digits".to_string())
 }
 
 fn known(forms: &Forms, code: &[u8], address: u64) -> Outcome<Vec<Inst>> {
@@ -135,8 +145,17 @@ fn read_elf(path: &str) -> Outcome<Elf> {
 /// The machine code of a text for the assembler, by the C compiler of this machine.
 fn assemble(path: &str) -> Outcome<Vec<u8>> {
     let object = std::env::temp_dir().join(format!("mca-{}.o", std::process::id()));
-    let target: &[&str] = if cfg!(target_os = "macos") { &["-target", "x86_64-unknown-linux-gnu"] } else { &[] };
-    let status = Command::new("cc").args(target).args(["-c", "-x", "assembler", "-o"]).arg(&object).arg(path).status();
+    let target: &[&str] = if cfg!(target_os = "macos") {
+        &["-target", "x86_64-unknown-linux-gnu"]
+    } else {
+        &[]
+    };
+    let status = Command::new("cc")
+        .args(target)
+        .args(["-c", "-x", "assembler", "-o"])
+        .arg(&object)
+        .arg(path)
+        .status();
     if !status.map_err(|x| format!("cc: {x}"))?.success() {
         return Err(format!("{path}: the assembler failed"));
     }
@@ -150,20 +169,29 @@ fn show(forms: &Forms, options: &Options) -> Outcome<()> {
     if let Some(hex) = &options.hex {
         return report(&known(forms, &bytes(hex)?, 0)?, options);
     }
-    let [path] = &options.files[..] else { return Err("one file is needed, see --help".to_string()) };
+    let [path] = &options.files[..] else {
+        return Err("one file is needed, see --help".to_string());
+    };
     if options.function.is_none() && options.range.is_none() {
         return report(&known(forms, &assemble(path)?, 0)?, options);
     }
     let elf = read_elf(path)?;
     if let Some(range) = &options.range {
         let number = |x: &str| u64::from_str_radix(x.trim_start_matches("0x"), 16).ok();
-        let ends = range.split_once("..").and_then(|(a, b)| Some(number(a)?..number(b)?)).filter(|x| x.start < x.end);
+        let ends = range
+            .split_once("..")
+            .and_then(|(a, b)| Some(number(a)?..number(b)?))
+            .filter(|x| x.start < x.end);
         let range = ends.ok_or("--range needs two addresses, 0x1000..0x1020")?;
         let code = elf.code(range.clone()).ok_or("no code is there")?;
         return report(&known(forms, code, range.start)?, options);
     }
     let name = options.function.as_deref().unwrap_or_default();
-    let function = elf.functions.iter().find(|x| x.name == name).ok_or(format!("{path} has no function {name}"))?;
+    let function = elf
+        .functions
+        .iter()
+        .find(|x| x.name == name)
+        .ok_or(format!("{path} has no function {name}"))?;
     let body = body(forms, &elf, function);
     if options.straight {
         return report(&body.insts, options);
@@ -183,7 +211,11 @@ fn report(insts: &[Inst], options: &Options) -> Outcome<()> {
     if insts.is_empty() {
         return Err("there is no code".to_string());
     }
-    let rounds = if options.straight { 1 } else { options.rounds.unwrap_or(200) };
+    let rounds = if options.straight {
+        1
+    } else {
+        options.rounds.unwrap_or(200)
+    };
     let processors = processors(options)?;
     println!("{}", listing(insts));
     let mut rows = vec![];
@@ -231,11 +263,17 @@ fn report(insts: &[Inst], options: &Options) -> Outcome<()> {
 
 /// Each block of each function once, and innermost loops as such.
 fn lint(forms: &Forms, options: &Options) -> Outcome<()> {
-    let [path] = &options.files[..] else { return Err("lint needs one program".to_string()) };
+    let [path] = &options.files[..] else {
+        return Err("lint needs one program".to_string());
+    };
     let elf = read_elf(path)?;
     let processors = processors(options)?;
     let (mut functions, mut unknown, mut found) = (0, 0, 0);
-    for function in elf.functions.iter().filter(|x| options.function.as_ref().is_none_or(|name| x.name == *name)) {
+    for function in elf
+        .functions
+        .iter()
+        .filter(|x| options.function.as_ref().is_none_or(|name| x.name == *name))
+    {
         functions += 1;
         let body = body(forms, &elf, function);
         unknown += body.unknown.len();
@@ -245,7 +283,9 @@ fn lint(forms: &Forms, options: &Options) -> Outcome<()> {
             let insts = &body.insts[block];
             let mut findings: BTreeMap<_, Vec<&str>> = BTreeMap::new();
             for processor in &processors {
-                let Ok(program) = Program::new(insts, &processor.model, processor.extra) else { continue };
+                let Ok(program) = Program::new(insts, &processor.model, processor.extra) else {
+                    continue;
+                };
                 let mut arrivals = program.arrivals(if is_loop { 3 } else { 1 });
                 arrivals.by_ref().for_each(drop);
                 for one in arrivals.findings {

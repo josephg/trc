@@ -89,8 +89,8 @@ impl Queue {
 pub struct LoadStore {
     loads: Queue,
     stores: Queue,
-    /// Loads and stores that may be to the same place wait for each other.
-    may_alias: bool,
+    /// A store starts after all stores before it, as in llvm-mca. In truth only their way into the cache is in order.
+    stores_in_order: bool,
     groups: BTreeMap<GroupId, Group>,
     next: u32,
     load: Option<GroupId>,
@@ -100,11 +100,11 @@ pub struct LoadStore {
 }
 
 impl LoadStore {
-    pub fn new(loads: Option<u32>, stores: Option<u32>, may_alias: bool) -> LoadStore {
+    pub fn new(loads: Option<u32>, stores: Option<u32>, stores_in_order: bool) -> LoadStore {
         LoadStore {
             loads: Queue { size: loads, used: 0 },
             stores: Queue { size: stores, used: 0 },
-            may_alias,
+            stores_in_order,
             groups: BTreeMap::new(),
             next: 0,
             load: None,
@@ -139,7 +139,12 @@ impl LoadStore {
         if !end && is_running {
             return;
         }
-        if end { &mut group.after_end } else { &mut group.after_start }.push(after);
+        if end {
+            &mut group.after_end
+        } else {
+            &mut group.after_start
+        }
+        .push(after);
         let later = self.groups.get_mut(&after).expect("it was just made");
         later.before += 1;
         if is_running {
@@ -153,10 +158,10 @@ impl LoadStore {
         let last_load = self.load.max(self.load_barrier);
         if access.stores {
             let new = self.create();
-            self.order(last_load, new, self.may_alias);
+            self.order(self.load.filter(|_| self.stores_in_order).max(self.load_barrier), new, false);
             self.order(self.store_barrier, new, true);
-            if self.store != self.store_barrier {
-                self.order(self.store, new, self.may_alias);
+            if self.store != self.store_barrier && self.stores_in_order {
+                self.order(self.store, new, false);
             }
             self.store = Some(new);
             if access.store_barrier {
@@ -172,20 +177,23 @@ impl LoadStore {
         }
         if let Some(id) = last_load {
             let group = self.groups.get_mut(&id).expect("groups that are done are forgotten");
-            let joins = !access.load_barrier
-                && self.load_barrier != last_load
-                && Some(id) > self.store
-                && !group.is_running();
+            let joins =
+                !access.load_barrier && self.load_barrier != last_load && Some(id) > self.store && !group.is_running();
             if joins {
                 group.instructions += 1;
                 return id;
             }
         }
         let new = self.create();
-        if self.may_alias {
-            self.order(self.store, new, true);
-        }
-        self.order(if access.load_barrier { last_load } else { self.load_barrier }, new, true);
+        self.order(
+            if access.load_barrier {
+                last_load
+            } else {
+                self.load_barrier
+            },
+            new,
+            true,
+        );
         self.load = Some(new);
         if access.load_barrier {
             self.load_barrier = Some(new);

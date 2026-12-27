@@ -131,7 +131,11 @@ impl Elf {
             .map(|x| Section {
                 name: reader.text(names + x.name),
                 address: x.address,
-                file: if x.kind == NO_BITS { 0..0 } else { x.offset..x.offset.saturating_add(x.size).min(bytes.len()) },
+                file: if x.kind == NO_BITS {
+                    0..0
+                } else {
+                    x.offset..x.offset.saturating_add(x.size).min(bytes.len())
+                },
                 is_code: x.flags & EXECUTABLE != 0,
             })
             .collect();

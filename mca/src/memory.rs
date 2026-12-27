@@ -60,10 +60,13 @@ impl Span {
         self.may_compare(other) && self.start <= other.start && other.end() <= self.end()
     }
 
+    pub fn is_near(&self, other: &Span, distance: i64) -> bool {
+        self.may_compare(other) && (self.start - other.start).abs() < distance
+    }
+
     pub fn bytes(&self) -> i64 {
         self.bytes
     }
-
 }
 
 /// What each integer register has.
@@ -95,9 +98,21 @@ pub struct Touched {
 }
 
 impl Values {
+    fn register(&self, number: u8) -> Value {
+        self.registers[usize::from(number)]
+    }
+
+    fn set(&mut self, number: u8, value: Value) {
+        self.registers[usize::from(number)] = value;
+    }
+
     fn span(&self, place: &Place, inst: &Inst) -> Option<Span> {
-        let mut span =
-            Span { terms: vec![], segment: place.segment, start: place.offset, bytes: place.bytes? as i64 };
+        let mut span = Span {
+            terms: vec![],
+            segment: place.segment,
+            start: place.offset,
+            bytes: place.bytes? as i64,
+        };
         for (reg, times) in [(place.base, 1), (place.index, place.scale as i64)] {
             let value = match reg {
                 None => continue,
@@ -105,7 +120,7 @@ impl Values {
                     span.start = span.start.wrapping_add_unsigned(inst.address + inst.length as u64);
                     continue;
                 }
-                Some(Reg::Int(n, Part::Quad)) => self.registers[n as usize],
+                Some(Reg::Int(n, Part::Quad)) => self.register(n),
                 Some(_) => return None,
             };
             span.start = span.start.wrapping_add(value.offset.wrapping_mul(times));
@@ -121,7 +136,7 @@ impl Values {
     }
 
     fn stack(&self, offset: i64) -> Option<Span> {
-        let value = self.registers[RSP as usize];
+        let value = self.register(RSP);
         let terms = value.unknown.map(|unknown| Term { unknown, times: 1 }).into_iter().collect();
         Some(Span { terms, segment: None, start: value.offset + offset, bytes: 8 })
     }
@@ -146,13 +161,19 @@ impl Values {
             }
         }
         if is_push || is_pop {
-            self.registers[RSP as usize] = self.registers[RSP as usize].plus(if is_push { -8 } else { 8 });
+            let moved = self.register(RSP).plus(if is_push { -8 } else { 8 });
+            self.set(RSP, moved);
         }
         let new = self.result(inst);
-        let implicit = form.implicit_defs.iter().copied().filter(|x| !(is_push || is_pop) || x.whole() != Reg::RSP);
+        let implicit = form
+            .implicit_defs
+            .iter()
+            .copied()
+            .filter(|x| !(is_push || is_pop) || x.whole() != Reg::RSP);
         for reg in inst.explicit_defs().filter_map(|x| x.1).chain(implicit) {
             if let Reg::Int(n, _) = reg {
-                self.registers[n as usize] = new.unwrap_or_else(|| fresh(&mut self.next));
+                let value = new.unwrap_or_else(|| fresh(&mut self.next));
+                self.set(n, value);
             }
         }
         touched
@@ -161,7 +182,7 @@ impl Values {
     /// The new value of the register that the instruction writes, if it can be told.
     fn result(&self, inst: &Inst) -> Option<Value> {
         let value = |n: usize| match inst.operands.get(n) {
-            Some(Operand::Reg(Reg::Int(n, Part::Quad))) => Some(self.registers[*n as usize]),
+            Some(Operand::Reg(Reg::Int(n, Part::Quad))) => Some(self.register(*n)),
             _ => None,
         };
         let number = |n: usize| match inst.operands.get(n) {
@@ -182,7 +203,7 @@ impl Values {
             "LEA64r" => {
                 let place = inst.place()?;
                 match (place.base?, place.index) {
-                    (Reg::Int(n, Part::Quad), None) => Some(self.registers[n as usize].plus(place.offset)),
+                    (Reg::Int(n, Part::Quad), None) => Some(self.register(n).plus(place.offset)),
                     _ => None,
                 }
             }

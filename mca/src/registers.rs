@@ -107,7 +107,14 @@ impl Reg {
                     Part::Word => &PARTS[3..],
                     Part::Low | Part::High => &[],
                 };
-                (if has_high || parts.is_empty() { parts } else { &parts[..parts.len() - 1] }, &[])
+                (
+                    if has_high || parts.is_empty() {
+                        parts
+                    } else {
+                        &parts[..parts.len() - 1]
+                    },
+                    &[],
+                )
             }
             Reg::Vec(_, width) => (&[], &WIDTHS[width as usize + 1..]),
             _ => (&[], &[]),
@@ -116,9 +123,14 @@ impl Reg {
             Reg::Int(n, _) | Reg::Vec(n, _) => n,
             _ => 0,
         };
-        let flags: &[Reg] = if self == Reg::Flags { &[Reg::Carry, Reg::OtherFlags] } else { &[] };
+        let flags: &[Reg] = if self == Reg::Flags {
+            &[Reg::Carry, Reg::OtherFlags]
+        } else {
+            &[]
+        };
         let ints = ints.iter().map(move |&part| Reg::Int(number, part));
-        ints.chain(vectors.iter().map(move |&width| Reg::Vec(number, width))).chain(flags.iter().copied())
+        ints.chain(vectors.iter().map(move |&width| Reg::Vec(number, width)))
+            .chain(flags.iter().copied())
     }
 
     /// The registers that it is a part of, without itself.
@@ -164,13 +176,18 @@ impl Reg {
             ("cr", 16, Reg::Control),
             ("dr", 16, Reg::Debug),
         ];
-        if let Some(found) = several.iter().find_map(|(prefix, limit, make)| numbered(prefix, *limit).map(make)) {
+        if let Some(found) = several
+            .iter()
+            .find_map(|(prefix, limit, make)| numbered(prefix, *limit).map(make))
+        {
             return Some(found);
         }
         if let Some(n) = SEGMENTS.iter().position(|x| *x == name) {
             return Some(Reg::Segment(n as u8));
         }
-        (0..16).flat_map(|n| PARTS.map(|part| Reg::Int(n, part))).find(|reg| reg.to_string() == name)
+        (0..16)
+            .flat_map(|n| PARTS.map(|part| Reg::Int(n, part)))
+            .find(|reg| reg.to_string() == name)
     }
 }
 

@@ -22,7 +22,10 @@ pub enum Data {
 
 impl Data {
     pub fn of(inst: &Inst) -> Data {
-        let is_vector = inst.operands.iter().any(|x| matches!(x, Operand::Reg(Reg::Vec(..) | Reg::Mmx(_))));
+        let is_vector = inst
+            .operands
+            .iter()
+            .any(|x| matches!(x, Operand::Reg(Reg::Vec(..) | Reg::Mmx(_))));
         match inst.place().and_then(|x| x.bytes) {
             Some(32..) if is_vector => Data::Wide,
             _ if is_vector => Data::Vector,
@@ -109,6 +112,8 @@ pub struct Extra {
     pub complex_address: u32,
     /// Operations per cycle, if LLVM counts others than the front end does: an operation with its load or store is one.
     pub front_end: Option<u32>,
+    /// One write goes into the cache per cycle, or two of integers that are side by side.
+    pub pairs_writes: bool,
     /// Physical registers, where LLVM's model has none.
     pub files: Option<Files>,
 }
@@ -137,6 +142,7 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true }, // [Agner] 10.8
         complex_address: 0,
         front_end: Some(4), // [Agner] 10.7
+        pairs_writes: false,
         files: Some(Files { integer: 168, vector: 168 }),
     },
     Extra {
@@ -154,6 +160,7 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true }, // [Agner] 11.8
         complex_address: 0,
         front_end: Some(4),
+        pairs_writes: false,
         files: Some(Files { integer: 180, vector: 168 }),
     },
     Extra {
@@ -171,6 +178,7 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: false, vector: true }, // [Agner] 12.8
         complex_address: 0,
         front_end: Some(5),
+        pairs_writes: false,
         files: Some(Files { integer: 280, vector: 224 }),
     },
     Extra {
@@ -188,6 +196,7 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true },
         complex_address: 0,
         front_end: Some(6),
+        pairs_writes: false,
         files: Some(Files { integer: 280, vector: 332 }),
     },
     Extra {
@@ -205,6 +214,7 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true }, // [Agner] 22.13
         complex_address: 1,
         front_end: None,
+        pairs_writes: false,
         files: None,
     },
     Extra {
@@ -222,6 +232,7 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true },
         complex_address: 1,
         front_end: None,
+        pairs_writes: false,
         files: None,
     },
     Extra {
@@ -239,6 +250,7 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true },
         complex_address: 1, // [Zen 4] 2.12
         front_end: None,
+        pairs_writes: true, // [measured], tests/snippets.s: store-wide and others
         files: None,
     },
     Extra {
@@ -256,6 +268,7 @@ pub static PROCESSORS: [Extra; 8] = [
         moves: Moves { integer: true, vector: true },
         complex_address: 1,
         front_end: None,
+        pairs_writes: false,
         files: None,
     },
 ];
@@ -263,10 +276,13 @@ pub static PROCESSORS: [Extra; 8] = [
 impl Extra {
     /// The unit that jumps need if they are taken.
     pub const TAKEN_JUMPS: &'static str = "taken jumps";
+    pub const CACHE_WRITE: &'static str = "writes to the cache";
 
     /// A copy of a whole register, which the renamer can do.
     pub fn is_free_move(&self, inst: &Inst) -> bool {
-        let [Operand::Reg(to), Operand::Reg(from)] = inst.operands[..] else { return false };
+        let [Operand::Reg(to), Operand::Reg(from)] = inst.operands[..] else {
+            return false;
+        };
         let name = inst.form.name.trim_start_matches('V');
         match (to, from) {
             (Reg::Int(..), Reg::Int(..)) => {
@@ -298,8 +314,12 @@ impl Extra {
         }
         // [Agner] 11.12, 12.9, 24.15 and 25.15: one per cycle, and two on Zen 5.
         let units = if self.name == "znver5" { 2 } else { 1 };
-        let name = Extra::TAKEN_JUMPS.to_string();
-        model.resources.push(Resource { name, units, parent: None, buffer: None, members: vec![] });
+        for (name, units) in [(Extra::TAKEN_JUMPS, units), (Extra::CACHE_WRITE, 1)] {
+            let name = name.to_string();
+            model
+                .resources
+                .push(Resource { name, units, parent: None, buffer: None, members: vec![] });
+        }
         add_fixes(&mut model, self.name);
         model
     }
@@ -320,7 +340,9 @@ fn become_zen5(model: &mut Model) {
     let mut add = |name: &str, groups: &[&str]| {
         let id = ResourceId(model.resources.len());
         let parent = None;
-        model.resources.push(Resource { name: name.to_string(), units: 1, parent, buffer: None, members: vec![] });
+        model
+            .resources
+            .push(Resource { name: name.to_string(), units: 1, parent, buffer: None, members: vec![] });
         for group in groups {
             let group = named(model, group);
             model.resources[group.0].members.push(id);
@@ -344,7 +366,11 @@ fn become_zen5(model: &mut Model) {
         if costs.needs.iter().any(|x| x.resource == adders) {
             // [Agner] 25.9: 2 cycles, and 3 on Zen 4.
             let costs = Rc::make_mut(costs);
-            costs.latencies.iter_mut().filter(|x| matches!(x.cycles, 3 | 10 | 11)).for_each(|x| x.cycles -= 1);
+            costs
+                .latencies
+                .iter_mut()
+                .filter(|x| matches!(x.cycles, 3 | 10 | 11))
+                .for_each(|x| x.cycles -= 1);
         }
     }
 }
@@ -360,7 +386,9 @@ fn is_one_of(condition: i64, pairs: &[i64]) -> bool {
 
 impl Fusion {
     pub fn joins(self, first: &Inst, jump: &Inst) -> bool {
-        let Some(condition) = jump.condition().filter(|_| jump.is_conditional_jump()) else { return false };
+        let Some(condition) = jump.condition().filter(|_| jump.is_conditional_jump()) else {
+            return false;
+        };
         let form = &first.form;
         // The names in LLVM end with the size and the operands, `CMP32ri8`.
         let what = form.name.trim_start_matches(|x: char| x.is_ascii_uppercase());

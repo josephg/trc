@@ -14,7 +14,7 @@ use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, N
 pub struct Mask(pub u64);
 
 impl Mask {
-    pub const NONE: Mask = Mask(0);
+    pub const EMPTY: Mask = Mask(0);
 
     pub fn bit(n: usize) -> Mask {
         Mask(1 << n)
@@ -98,7 +98,7 @@ impl BitXorAssign for Mask {
 
 /// The mask of each resource of a model: first the units, then the groups (`computeProcResourceMasks`).
 pub fn masks(model: &Model) -> Vec<Mask> {
-    let mut masks = vec![Mask::NONE; model.resources.len()];
+    let mut masks = vec![Mask::EMPTY; model.resources.len()];
     let mut next = 0;
     for (mask, resource) in masks.iter_mut().zip(&model.resources) {
         if resource.members.is_empty() {
@@ -108,7 +108,7 @@ pub fn masks(model: &Model) -> Vec<Mask> {
     }
     for (n, resource) in model.resources.iter().enumerate() {
         if !resource.members.is_empty() {
-            let members = resource.members.iter().fold(Mask::NONE, |all, member| all | masks[member.0]);
+            let members = resource.members.iter().fold(Mask::EMPTY, |all, member| all | masks[member.0]);
             masks[n] = Mask::bit(next) | members;
             next += 1;
         }
@@ -141,7 +141,7 @@ struct Turn {
 
 impl Turn {
     fn new(all: Mask) -> Turn {
-        Turn { all, next: all, skipped: Mask::NONE }
+        Turn { all, next: all, skipped: Mask::EMPTY }
     }
 
     fn select(&mut self, ready: Mask) -> Mask {
@@ -222,24 +222,33 @@ impl Resources {
     pub fn new(model: &Model) -> Resources {
         let masks = model.masks();
         let mut all: Vec<(usize, Resource)> = vec![];
-        let mut groups_of = vec![Mask::NONE; masks.len()];
-        let mut units = Mask::NONE;
+        let mut groups_of = vec![Mask::EMPTY; masks.len()];
+        let mut units = Mask::EMPTY;
         for (n, (resource, &mask)) in model.resources.iter().zip(masks).enumerate() {
             let is_group = mask.is_group();
-            let ready = if is_group { mask.members() } else { Mask((1 << resource.units) - 1) };
+            let ready = if is_group {
+                mask.members()
+            } else {
+                Mask((1 << resource.units) - 1)
+            };
             let count = if is_group { 1 } else { resource.units };
-            all.push((mask.top(), Resource {
-                id: ResourceId(n),
-                is_group,
-                ready,
-                units: count,
-                buffer: resource.buffer,
-                slots: resource.buffer.unwrap_or(0),
-                reserved: false,
-                turn: (is_group || count > 1).then(|| Turn::new(ready)),
-            }));
+            all.push((
+                mask.top(),
+                Resource {
+                    id: ResourceId(n),
+                    is_group,
+                    ready,
+                    units: count,
+                    buffer: resource.buffer,
+                    slots: resource.buffer.unwrap_or(0),
+                    reserved: false,
+                    turn: (is_group || count > 1).then(|| Turn::new(ready)),
+                },
+            ));
             if is_group {
-                mask.members().bits().for_each(|member| groups_of[member.top()] |= Mask::bit(mask.top()));
+                mask.members()
+                    .bits()
+                    .for_each(|member| groups_of[member.top()] |= Mask::bit(mask.top()));
             } else {
                 units |= mask;
             }
@@ -250,9 +259,9 @@ impl Resources {
             groups_of,
             busy: vec![],
             units,
-            reserved_groups: Mask::NONE,
-            free_buffers: !Mask::NONE,
-            reserved_buffers: Mask::NONE,
+            reserved_groups: Mask::EMPTY,
+            free_buffers: !Mask::EMPTY,
+            reserved_buffers: Mask::EMPTY,
         }
     }
 
@@ -296,7 +305,9 @@ impl Resources {
         let was_used_up = !self.all[at].is_ready(1);
         self.all[at].ready ^= unit.unit;
         if was_used_up {
-            self.groups_of[at].bits().for_each(|group| self.all[group.top()].ready ^= unit.resource);
+            self.groups_of[at]
+                .bits()
+                .for_each(|group| self.all[group.top()].ready ^= unit.resource);
         }
     }
 
@@ -329,8 +340,8 @@ impl Resources {
 
     /// What is in the way of issuing it now (`checkAvailability`).
     pub fn in_the_way(&self, what: &Description) -> Mask {
-        let mut busy = Mask::NONE;
-        let mut consumed = Mask::NONE;
+        let mut busy = Mask::EMPTY;
+        let mut consumed = Mask::EMPTY;
         let mut left: Vec<(Mask, u32)> = vec![];
         for (mask, usage) in &what.resources {
             let units = if usage.reserved { 0 } else { usage.units };

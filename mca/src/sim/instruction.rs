@@ -14,6 +14,12 @@ use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Seq(pub u32);
 
+impl Seq {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
 /// One of the results of an instruction.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub struct WriteId {
@@ -141,10 +147,22 @@ pub struct Instruction {
 
 impl Instruction {
     pub fn new(what: Rc<Description>) -> Instruction {
-        let writes = what.writes.iter().map(|x| WriteState { is_zero: x.is_zero, ..WriteState::default() }).collect();
+        let writes = what
+            .writes
+            .iter()
+            .map(|x| WriteState { is_zero: x.is_zero, ..WriteState::default() })
+            .collect();
         let reads = what.reads.iter().map(|_| ReadState::new()).collect();
         let is_eliminated = false;
-        Instruction { what, stage: Stage::New, cycles_left: 0, writes, reads, is_eliminated, memory: None }
+        Instruction {
+            what,
+            stage: Stage::New,
+            cycles_left: 0,
+            writes,
+            reads,
+            is_eliminated,
+            memory: None,
+        }
     }
 
     pub fn number_of_users(&self) -> usize {
@@ -169,7 +187,11 @@ impl Instruction {
     pub fn update_pending(&mut self) -> bool {
         let latencies = self.what.writes.iter().map(|x| x.latency);
         let ready = self.reads.iter().all(|x| x.is_ready)
-            && self.writes.iter().zip(latencies).all(|(write, latency)| write.is_ready(latency));
+            && self
+                .writes
+                .iter()
+                .zip(latencies)
+                .all(|(write, latency)| write.is_ready(latency));
         if ready {
             self.stage = Stage::Ready;
         }
@@ -203,14 +225,14 @@ impl Instruction {
 /// The instructions that have been dispatched and not retired, in the order of the program.
 #[derive(Default)]
 pub struct Window {
-    first: u32,
+    first: usize,
     all: VecDeque<Instruction>,
 }
 
 impl Window {
     pub fn push(&mut self, instruction: Instruction) -> Seq {
         self.all.push_back(instruction);
-        Seq(self.first + self.all.len() as u32 - 1)
+        Seq((self.first + self.all.len()) as u32 - 1)
     }
 
     pub fn retire(&mut self) {
@@ -219,15 +241,15 @@ impl Window {
     }
 
     pub fn oldest(&self) -> Option<(Seq, &Instruction)> {
-        self.all.front().map(|x| (Seq(self.first), x))
+        self.all.front().map(|x| (Seq(self.first as u32), x))
     }
 
     pub fn get(&self, seq: Seq) -> &Instruction {
-        &self.all[(seq.0 - self.first) as usize]
+        &self.all[seq.index() - self.first]
     }
 
     pub fn get_mut(&mut self, seq: Seq) -> &mut Instruction {
-        &mut self.all[(seq.0 - self.first) as usize]
+        &mut self.all[seq.index() - self.first]
     }
 
     pub fn write(&self, id: WriteId) -> &WriteState {
@@ -270,7 +292,11 @@ impl Window {
     pub fn execute(&mut self, seq: Seq) {
         let instruction = self.get_mut(seq);
         instruction.cycles_left = instruction.what.latency;
-        instruction.stage = if instruction.what.latency == 0 { Stage::Executed } else { Stage::Executing };
+        instruction.stage = if instruction.what.latency == 0 {
+            Stage::Executed
+        } else {
+            Stage::Executing
+        };
         for index in 0..instruction.writes.len() {
             let instruction = self.get_mut(seq);
             let latency = instruction.what.writes[index].latency as i32;

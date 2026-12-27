@@ -3,7 +3,7 @@
 use crate::decode::{Inst, Operand};
 use crate::extra::{Data, Dirty, Extra};
 use crate::forms::Encoding;
-use crate::memory::{Found, Touched, Values, Writes};
+use crate::memory::{Found, Span, Touched, Values, Writes};
 use crate::model::{Model, Need, ResourceId};
 use crate::registers::{Part, Reg, Width};
 use crate::sim::describe::{Description, Unsupported};
@@ -40,7 +40,11 @@ pub enum Piece {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Finding {
     /// A read of bytes that are not all in one of the writes that are still on their way.
-    BlockedRead { read: usize, bytes: i64, writes: Vec<usize> },
+    BlockedRead {
+        read: usize,
+        bytes: i64,
+        writes: Vec<usize>,
+    },
     /// An old form of SSE that keeps a high half, and so waits for whoever made it.
     Merge { inst: usize, dirty_by: usize },
     /// The processor saves or restores all high halves here.
@@ -67,6 +71,8 @@ pub struct Program<'a> {
     pub items: Vec<Item>,
     extra: Option<&'static Extra>,
     stores: usize,
+    /// The unit that writes into the cache, where that is a limit of its own.
+    cache_write: Option<Mask>,
 }
 
 impl<'a> Program<'a> {
@@ -89,9 +95,10 @@ impl<'a> Program<'a> {
                 None => corrected(inst, model),
             };
             if let Ok(what) = &mut what {
-                let jumps_back = |x: &Inst| x.form.is_branch && (!x.is_conditional_jump() || x.target() == Some(insts[0].address));
+                let jumps_back =
+                    |x: &Inst| x.form.is_branch && (!x.is_conditional_jump() || x.target() == Some(insts[0].address));
                 if jump.into_iter().chain([inst]).any(jumps_back) {
-                    what.need(model, Extra::TAKEN_JUMPS, 1);
+                    *what = what.clone().with_unit(model.unit(Extra::TAKEN_JUMPS));
                 }
                 adjust(what, inst, extra);
             }
@@ -99,7 +106,8 @@ impl<'a> Program<'a> {
             pieces(what.map_err(missing)?, inst, model, extra, at..end, &mut items);
             at = end;
         }
-        Ok(Program { insts, items, extra, stores: model.stores.unwrap_or(64) as usize })
+        let cache_write = model.unit(Extra::CACHE_WRITE);
+        Ok(Program { insts, items, extra, stores: model.stores.unwrap_or(64) as usize, cache_write })
     }
 
     pub fn arrivals(&self, rounds: u32) -> Arrivals<'_> {
@@ -112,6 +120,7 @@ impl<'a> Program<'a> {
             values: Values::default(),
             touched: Touched::default(),
             writes: Writes::new(self.stores),
+            open: None,
             vectors: Vectors::default(),
             findings: BTreeSet::new(),
         }
@@ -121,7 +130,7 @@ impl<'a> Program<'a> {
 /// With LLVM's numbers, but where tools/micro.py has found others.
 fn corrected(inst: &Inst, model: &Model) -> Result<Description, Unsupported> {
     let mut what = Description::new(inst, model)?;
-    if let Some(fix) = model.fixes.get(&inst.form.name) {
+    if let Some(fix) = model.fix(inst) {
         what.uops = fix.uops.unwrap_or(what.uops);
     }
     Ok(what)
@@ -138,11 +147,15 @@ fn join(first: &Inst, jump: &Inst, model: &Model) -> Result<Description, Unsuppo
         some.min_by_key(|x| x.count())
     };
     // The comparison itself is what has a unit in common with the jump: it goes, and the load stays.
-    let jumps = smallest(&of_jump.needs, !Mask::NONE);
+    let jumps = smallest(&of_jump.needs, !Mask::EMPTY);
     let compares = jumps.and_then(|jumps| smallest(&costs.needs, jumps));
     if let Some(compares) = compares {
         let has_it = |x: &Need| units(x) & compares == compares;
-        costs.needs.iter_mut().filter(|x| has_it(x)).for_each(|x| x.cycles = x.cycles.saturating_sub(1));
+        costs
+            .needs
+            .iter_mut()
+            .filter(|x| has_it(x))
+            .for_each(|x| x.cycles = x.cycles.saturating_sub(1));
     }
     for need in &of_jump.needs {
         match costs.needs.iter_mut().find(|x| x.resource == need.resource) {
@@ -175,6 +188,10 @@ fn adjust(what: &mut Description, inst: &Inst, extra: &Extra) {
         what.reads.retain(|x| x.register != Some(Reg::RSP));
         what.writes.retain(|x| x.register != Some(Reg::RSP));
     }
+    if inst.place().is_some_and(|x| x.bytes == Some(64)) && extra.name == "znver4" {
+        // It moves 512 bits in two halves ([Zen 4] 2.12), so everything for the memory twice.
+        what.resources.iter_mut().for_each(|x| x.1.cycles *= 2);
+    }
     if name == "VZEROUPPER" && extra.name.starts_with("znver") {
         what.ends_group = true; // [measured], tests/snippets.s, mixed-cleaned
     }
@@ -192,36 +209,61 @@ fn adjust(what: &mut Description, inst: &Inst, extra: &Extra) {
         None if starts(&["ADC", "SBB", "RCL", "RCR", "CMC"]) => Reg::Carry,
         None => Reg::Flags,
     };
-    what.reads.iter_mut().filter(|x| x.register == Some(Reg::Flags)).for_each(|x| x.register = Some(read));
-    what.writes.iter_mut().filter(|x| x.register == Some(Reg::Flags)).for_each(|x| x.register = Some(written));
+    what.reads
+        .iter_mut()
+        .filter(|x| x.register == Some(Reg::Flags))
+        .for_each(|x| x.register = Some(read));
+    what.writes
+        .iter_mut()
+        .filter(|x| x.register == Some(Reg::Flags))
+        .for_each(|x| x.register = Some(written));
 }
 
 /// The items of an instruction: one, or if it does something with what it loads, two.
-fn pieces(mut what: Description, inst: &Inst, model: &Model, extra: &Extra, insts: Range<usize>, items: &mut Vec<Item>) {
-    let fix = model.fixes.get(&inst.form.name);
+fn pieces(
+    mut what: Description,
+    inst: &Inst,
+    model: &Model,
+    extra: &Extra,
+    insts: Range<usize>,
+    items: &mut Vec<Item>,
+) {
+    let fix = model.fix(inst);
     let is_pop = inst.form.name.starts_with("POP64");
     let is_one = !inst.form.lock && !inst.form.is_call && !inst.form.is_return && what.uops <= 4;
     if !(what.access.loads && is_one && (is_pop || inst.place().is_some_and(|x| x.is_one_place()))) {
         if let Some(fix) = fix {
             what.apply(fix, model);
         }
-        let to_memory = what.access.stores.then(|| what.add_value(if what.access.loads { what.latency } else { 0 }));
+        let to_memory = what
+            .access
+            .stores
+            .then(|| what.add_value(if what.access.loads { what.latency } else { 0 }));
         let from_memory = what.access.loads.then(|| what.await_value());
         items.push(Item { insts, part: Piece::Whole, what: Rc::new(what), from_memory, to_memory });
         return;
     }
     let data = Data::of(inst);
-    let complex = if inst.place().is_some_and(|x| x.is_complex()) { extra.complex_address } else { 0 };
+    let complex = if inst.place().is_some_and(|x| x.is_complex()) {
+        extra.complex_address
+    } else {
+        0
+    };
     let latency = model.load_latency(data) + complex;
     // Within the instruction the numbers of the registers of the address.
-    let at = inst.numbered_operands().find(|x| matches!(x.1, Operand::Memory(_))).map(|x| x.0);
+    let at = inst
+        .numbered_operands()
+        .find(|x| matches!(x.1, Operand::Memory(_)))
+        .map(|x| x.0);
     let address = at.map_or(0..0, |x| x.saturating_sub(inst.form.defs)..x.saturating_sub(inst.form.defs) + 5);
     let mut load = what.split_load(&address, model.load_needs(data), model);
-    let writes_part = what.writes.iter().any(|x| matches!(x.register, Some(Reg::Int(_, Part::Word | Part::Low | Part::High))));
-    let rest = match fix.and_then(|x| x.latency) {
-        Some(latency) => latency,
-        None if what.access.stores => 1, // LLVM's number has the way back into memory in it.
-        None => what.latency.saturating_sub(model.load_latency(data)),
+    let writes_part = what
+        .writes
+        .iter()
+        .any(|x| matches!(x.register, Some(Reg::Int(_, Part::Word | Part::Low | Part::High))));
+    let rest = match () {
+        _ if what.access.stores => 1, // LLVM's number has the way back into memory in it.
+        _ => what.latency.saturating_sub(model.load_latency(data)),
     };
     let is_pure = what.resources.is_empty() && !what.access.stores && !writes_part && fix.is_none();
     // If high halves are in use it keeps that of its register, and there is something to do after the load.
@@ -241,7 +283,13 @@ fn pieces(mut what: Description, inst: &Inst, model: &Model, extra: &Extra, inst
     load.latency = latency;
     let to_memory = Some(load.add_value(latency));
     let from_memory = Some(load.await_value());
-    items.push(Item { insts: insts.clone(), part: Piece::Load, what: Rc::new(load), from_memory, to_memory });
+    items.push(Item {
+        insts: insts.clone(),
+        part: Piece::Load,
+        what: Rc::new(load),
+        from_memory,
+        to_memory,
+    });
     what.set_latency(if may_merge { 0 } else { rest.max(1) });
     if let Some(fix) = fix {
         what.apply(fix, model);
@@ -264,6 +312,9 @@ struct Dirtier {
     inst: usize,
 }
 
+/// How far a write is from the last one for both to go into the cache in one cycle.
+const SIDE_BY_SIDE: i64 = 32;
+
 /// The entries of the pipeline, in the order of the program.
 pub struct Arrivals<'a> {
     program: &'a Program<'a>,
@@ -275,6 +326,8 @@ pub struct Arrivals<'a> {
     /// By the instruction that is entering.
     touched: Touched,
     writes: Writes<Writer>,
+    /// The last write, if another one can go into the cache together with it.
+    open: Option<Span>,
     vectors: Vectors,
     /// Of the second round and later, and of the first if there is only one.
     pub findings: BTreeSet<Finding>,
@@ -335,10 +388,23 @@ impl Arrivals<'_> {
             }
             (Some(read), _) => self.read(extra, item, read, inst, arrival),
         }
-        let Some(index) = item.to_memory.filter(|_| item.what.access.stores) else { return };
+        let Some(index) = item.to_memory.filter(|_| item.what.access.stores) else {
+            return;
+        };
         if let Some(span) = self.touched.written.take() {
-            let writer = Writer { inst: item.insts.start, id: WriteId { seq, index }, data: Data::of(inst) };
-            self.writes.add(span, writer);
+            let data = Data::of(inst);
+            if extra.pairs_writes {
+                let is_second = self
+                    .open
+                    .take()
+                    .is_some_and(|x| data == Data::Integer && x.is_near(&span, SIDE_BY_SIDE));
+                if !is_second {
+                    arrival.what = Rc::new((*arrival.what).clone().with_unit(self.program.cache_write));
+                    self.open = Some(span.clone()).filter(|_| data == Data::Integer);
+                }
+            }
+            self.writes
+                .add(span, Writer { inst: item.insts.start, id: WriteId { seq, index }, data });
         }
     }
 
@@ -349,7 +415,9 @@ impl Arrivals<'_> {
         let forwarding = &extra.forwarding;
         let mut add = |by: &Writer, more: u32| {
             let total = forwarding.latency(by.data, to) + more;
-            arrival.from_memory.push(FromMemory { write: by.id, read, late: total.saturating_sub(own) });
+            arrival
+                .from_memory
+                .push(FromMemory { write: by.id, read, late: total.saturating_sub(own) });
         };
         match self.writes.find(&span) {
             Found::Nothing => {}
@@ -398,8 +466,14 @@ impl Arrivals<'_> {
                 self.vectors.dirty[n as usize] = is_dirty.then_some(Dirtier { inst: at });
                 continue;
             }
-            let (Dirty::Merge, Some(dirtier)) = (extra.dirty, any) else { continue };
-            let reads_it = arrival.what.reads.iter().any(|x| x.register.is_some_and(|x| x.whole() == reg.whole()));
+            let (Dirty::Merge, Some(dirtier)) = (extra.dirty, any) else {
+                continue;
+            };
+            let reads_it = arrival
+                .what
+                .reads
+                .iter()
+                .any(|x| x.register.is_some_and(|x| x.whole() == reg.whole()));
             if !reads_it {
                 let mut what = (*arrival.what).clone();
                 what.merge(reg);

@@ -203,8 +203,8 @@ def write_instructions(records, info):
 
 
 def mnemonic(text):
-    text = re.sub(r"\{([^|{}]*)(?:\|([^{}]*))?\}", lambda m: m[2] or "", text.split("\t")[0])
-    return re.sub(r"\$\{?cond\}?", "", text).strip().replace(" ", "_") or "-"
+    text = re.sub(r"\$\{?cond\}?", "", text.split("\t")[0])
+    return re.sub(r"\{([^|{}]*)(?:\|([^{}]*))?\}", lambda m: m[2] or "", text).strip().replace(" ", "_") or "-"
 
 
 def table(text, name, fields):

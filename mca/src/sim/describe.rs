@@ -6,7 +6,7 @@
 
 use crate::decode::{Inst, Operand};
 use crate::forms::Encoding;
-use crate::model::{Advance, Costs, Fix, Model, Need, WriteKind};
+use crate::model::{Advance, Costs, Fix, Model, Need, Units, WriteKind};
 use crate::registers::{Part, Reg, Width};
 use crate::sim::loadstore::Access;
 use crate::sim::resources::Mask;
@@ -28,7 +28,8 @@ pub struct WriteDescription {
 pub struct ReadDescription {
     /// None: a value in memory.
     pub register: Option<Reg>,
-    pub use_index: usize,
+    /// Its number among the operands that LLVM counts, if it is one of these.
+    pub use_index: Option<usize>,
     /// The result is the same whatever it is, `xor eax, eax`.
     pub is_independent: bool,
     /// It is needed so many cycles after the start, besides what LLVM says.
@@ -111,7 +112,9 @@ impl Description {
 
     /// Its result comes earlier.
     pub fn hasten(&mut self, cycles: u32) {
-        self.writes.iter_mut().for_each(|x| x.latency = x.latency.saturating_sub(cycles));
+        self.writes
+            .iter_mut()
+            .for_each(|x| x.latency = x.latency.saturating_sub(cycles));
         self.latency = self.writes.iter().map(|x| x.latency).max().unwrap_or(0).max(1);
     }
 
@@ -123,30 +126,44 @@ impl Description {
 
     /// Numbers of ours in place of LLVM's. Its number of operations is not touched.
     pub fn apply(&mut self, fix: &Fix, model: &Model) {
-        if let Some(latency) = fix.latency {
-            self.set_latency(latency);
+        if let Some(last) = fix.latencies.last() {
+            for (n, write) in self.writes.iter_mut().filter(|x| x.register.is_some()).enumerate() {
+                write.latency = *fix.latencies.get(n).unwrap_or(last);
+            }
+            self.latency = fix.latencies.iter().copied().max().unwrap_or(0);
         }
-        if let Some(needs) = &fix.needs {
-            self.add_resources(&Costs { needs: needs.clone(), ..Costs::default() }, model);
+        match &fix.units {
+            None => {}
+            Some(Units::These(needs)) => {
+                self.add_resources(&Costs { needs: needs.clone(), ..Costs::default() }, model);
+            }
+            Some(Units::Half) => self.resources.iter_mut().for_each(|x| x.1.cycles = x.1.cycles.div_ceil(2)),
         }
     }
 
-    /// It has this unit besides.
-    pub fn need(&mut self, model: &Model, name: &str, cycles: u32) {
-        if let Some(n) = model.resources.iter().position(|x| x.name == name) {
-            self.resources.push((model.masks()[n], Usage { cycles, units: 1, reserved: false }));
-        }
+    /// It takes this unit too, for a cycle.
+    pub fn with_unit(mut self, unit: Option<Mask>) -> Description {
+        self.resources
+            .extend(unit.map(|x| (x, Usage { cycles: 1, units: 1, reserved: false })));
+        self
     }
 
     /// One more result, not in a register. Returns its number.
     pub fn add_value(&mut self, latency: u32) -> usize {
-        self.writes.push(WriteDescription { register: None, latency, kind: None, clears_wholes: false, is_zero: false });
+        self.writes.push(WriteDescription {
+            register: None,
+            latency,
+            kind: None,
+            clears_wholes: false,
+            is_zero: false,
+        });
         self.writes.len() - 1
     }
 
     /// One more operand, not in a register. Returns its number.
     pub fn await_value(&mut self) -> usize {
-        self.reads.push(ReadDescription { register: None, use_index: usize::MAX, is_independent: false, late: 0 });
+        self.reads
+            .push(ReadDescription { register: None, use_index: None, is_independent: false, late: 0 });
         self.reads.len() - 1
     }
 
@@ -169,7 +186,7 @@ impl Description {
             }
         }
         self.resources.retain(|x| x.1.cycles > 0);
-        let is_address = |x: &ReadDescription| address.contains(&x.use_index);
+        let is_address = |x: &ReadDescription| x.use_index.is_some_and(|x| address.contains(&x));
         load.reads = self.reads.iter().filter(|x| is_address(x)).cloned().collect();
         self.reads.retain(|x| !is_address(x));
         self.advances = Rc::default();
@@ -189,19 +206,29 @@ impl Description {
         }
         // The two halves come together in the last cycle.
         let late = self.latency as i32 - 1;
-        self.reads.push(ReadDescription { register: Some(reg.whole()), use_index: usize::MAX, is_independent: false, late });
+        self.reads.push(ReadDescription {
+            register: Some(reg.whole()),
+            use_index: None,
+            is_independent: false,
+            late,
+        });
     }
 
     /// How many cycles after the start the value is needed.
     pub fn advance(&self, read: &ReadDescription, kind: Option<WriteKind>) -> i32 {
-        let mut of_operand = self.advances.iter().filter(|x| x.operand == read.use_index);
+        let mut of_operand = self.advances.iter().filter(|x| Some(x.operand) == read.use_index);
         read.late + of_operand.find(|x| x.kind.is_none() || x.kind == kind).map_or(0, |x| x.cycles)
     }
 
     fn add_writes(&mut self, inst: &Inst, costs: &Costs, is_zero: bool) {
         let explicit = inst.explicit_defs();
         let first = inst.form.defs;
-        let implicit = inst.form.implicit_defs.iter().enumerate().map(|(n, reg)| (first + n, Some(*reg)));
+        let implicit = inst
+            .form
+            .implicit_defs
+            .iter()
+            .enumerate()
+            .map(|(n, reg)| (first + n, Some(*reg)));
         let is_vex = matches!(inst.form.encoding, Encoding::Vex | Encoding::Evex);
         for (at, reg) in explicit.chain(implicit) {
             let Some(reg) = reg else { continue };
@@ -224,17 +251,23 @@ impl Description {
     fn add_reads(&mut self, inst: &Inst, is_independent: impl Fn(usize) -> bool) {
         let uses = inst.explicit_uses();
         for (use_index, operand) in inst.numbered_operands() {
-            let Some(use_index) = use_index.checked_sub(inst.form.defs) else { continue };
+            let Some(use_index) = use_index.checked_sub(inst.form.defs) else {
+                continue;
+            };
             let mut add = |use_index: usize, register: Option<Reg>| {
                 if register.is_some() {
                     let is_independent = is_independent(use_index);
-                    self.reads.push(ReadDescription { register, use_index, is_independent, late: 0 });
+                    self.reads
+                        .push(ReadDescription { register, use_index: Some(use_index), is_independent, late: 0 });
                 }
             };
             match operand {
                 Operand::Reg(reg) => add(use_index, Some(*reg)),
                 Operand::Memory(place) => {
-                    place.registers().into_iter().for_each(|(at, reg)| add(use_index + at, Some(reg)));
+                    place
+                        .registers()
+                        .into_iter()
+                        .for_each(|(at, reg)| add(use_index + at, Some(reg)));
                 }
                 Operand::Number(_) => {}
             }
@@ -242,7 +275,8 @@ impl Description {
         for (n, reg) in inst.form.implicit_uses.iter().enumerate() {
             let use_index = uses + n;
             let is_independent = is_independent(use_index);
-            self.reads.push(ReadDescription { register: Some(*reg), use_index, is_independent, late: 0 });
+            self.reads
+                .push(ReadDescription { register: Some(*reg), use_index: Some(use_index), is_independent, late: 0 });
         }
     }
 
@@ -258,7 +292,7 @@ impl Description {
         let mut work: Vec<(Mask, Usage)> = vec![];
         let (mut all_in_order, mut any_hazard) = (true, false);
         self.resources.clear();
-        self.buffers = Mask::NONE;
+        self.buffers = Mask::EMPTY;
         for need in costs.needs.iter().filter(|x| x.cycles > 0) {
             let resource = &model.resources[need.resource.0];
             let mask = masks[need.resource.0];
@@ -282,8 +316,8 @@ impl Description {
         self.must_issue_at_once = all_in_order && any_hazard;
         // Units before groups, and small groups before large ones, which count what is within them.
         work.sort_by_key(|(mask, _)| (mask.count(), *mask));
-        let mut units_of_groups = Mask::NONE;
-        self.groups = Mask::NONE;
+        let mut units_of_groups = Mask::EMPTY;
+        self.groups = Mask::EMPTY;
         self.groups_overlap = false;
         for n in 0..work.len() {
             let (mask, usage) = work[n];

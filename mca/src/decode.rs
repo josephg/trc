@@ -1,6 +1,8 @@
 //! From bytes to instructions, by the table in forms.rs. What is not in the table is unknown, never guessed.
 
-use crate::forms::{Bit, Encoding, Field, Form, Forms, Key, Map, ModRm, OperandForm, OperandSize, Prefix, RegisterClass};
+use crate::forms::{
+    Bit, Encoding, Field, Form, Forms, Key, Map, ModRm, OperandForm, OperandSize, Prefix, RegisterClass,
+};
 use crate::registers::{Part, Reg, Width};
 use std::fmt;
 use std::rc::Rc;
@@ -168,8 +170,7 @@ impl Inst {
     }
 }
 
-const CONDITIONS: [&str; 16] =
-    ["o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"];
+const CONDITIONS: [&str; 16] = ["o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"];
 
 impl fmt::Display for Inst {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -250,7 +251,11 @@ impl Bytes<'_> {
         let end = self.at + bytes as usize;
         let part = self.all.get(self.at..end).ok_or(Failure::End)?;
         self.at = end;
-        let fill = if part.last().is_some_and(|x| x & 0x80 != 0) { 0xff } else { 0 };
+        let fill = if part.last().is_some_and(|x| x & 0x80 != 0) {
+            0xff
+        } else {
+            0
+        };
         let mut whole = [fill; 8];
         whole[..part.len()].copy_from_slice(part);
         Ok(i64::from_le_bytes(whole))
@@ -457,9 +462,7 @@ impl Head {
             let rounds = form.broadcast && matches!(form.modrm, ModRm::Registers { .. });
             let long_fits = rounds || is_set(form.long, self.long) && is_set(form.longest, self.longest);
             let evex_fits = form.encoding != Encoding::Evex
-                || form.masked == (self.aaa != 0)
-                    && form.zeroing == self.zeroing
-                    && form.broadcast == self.broadcast;
+                || form.masked == (self.aaa != 0) && form.zeroing == self.zeroing && form.broadcast == self.broadcast;
             let all = form.prefix == self.prefix && is_set(form.wide, self.wide) && long_fits && evex_fits;
             return all.then_some(loose);
         }
@@ -479,7 +482,13 @@ impl Head {
         }
         allow(form.lock == legacy.lock, 8);
         // 90 is a nop first of all, and not `xchg eax, eax`.
-        allow(!form.operands.iter().any(|x| matches!(x, OperandForm::Register(Field::Opcode, _))), 1);
+        allow(
+            !form
+                .operands
+                .iter()
+                .any(|x| matches!(x, OperandForm::Register(Field::Opcode, _))),
+            1,
+        );
         if form.prefix == Prefix::Free {
             allow(form.rep == (legacy.f3 || legacy.f2), 4);
         }
@@ -506,7 +515,13 @@ impl Head {
             Field::Vvvv | Field::Last | Field::Aaa => 0,
         };
         let n = number | high;
-        let int = |part: Part| if n < 16 { Ok(Reg::Int(n, part)) } else { Err(Failure::Unknown) };
+        let int = |part: Part| {
+            if n < 16 {
+                Ok(Reg::Int(n, part))
+            } else {
+                Err(Failure::Unknown)
+            }
+        };
         match class {
             RegisterClass::Bits8 => {
                 let is_high = (4..8).contains(&n) && self.encoding == Encoding::Legacy && self.legacy.rex.is_none();
@@ -532,7 +547,14 @@ impl Head {
         }
     }
 
-    fn place(&self, bytes: &mut Bytes, modrm: u8, form: &Form, size: Option<u16>, index_class: RegisterClass) -> Result<Place, Failure> {
+    fn place(
+        &self,
+        bytes: &mut Bytes,
+        modrm: u8,
+        form: &Form,
+        size: Option<u16>,
+        index_class: RegisterClass,
+    ) -> Result<Place, Failure> {
         let part = if self.legacy.address { Part::Double } else { Part::Quad };
         let (mode, low) = (modrm >> 6, modrm & 7);
         let mut place = Place {

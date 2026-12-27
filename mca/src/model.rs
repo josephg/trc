@@ -128,8 +128,16 @@ pub struct Costs {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Fix {
     pub uops: Option<u32>,
-    pub needs: Option<Vec<Need>>,
-    pub latency: Option<u32>,
+    pub units: Option<Units>,
+    /// Of each result; the last one counts for all others.
+    pub latencies: Vec<u32>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Units {
+    These(Vec<Need>),
+    /// Those of LLVM, for half as long.
+    Half,
 }
 
 /// What has to hold for an instruction to be in a class that depends on its operands. Operands have LLVM's numbers.
@@ -237,6 +245,17 @@ impl Model {
         }
     }
 
+    pub fn unit(&self, name: &str) -> Option<Mask> {
+        self.resources.iter().position(|x| x.name == name).map(|n| self.masks()[n])
+    }
+
+    /// `lea` of three parts is another operation than the others with its name.
+    pub fn fix(&self, inst: &Inst) -> Option<&Fix> {
+        let place = inst.place().filter(|_| inst.form.name.starts_with("LEA"));
+        let has_three = place.is_some_and(|x| x.base.is_some() && x.index.is_some() && x.offset != 0);
+        self.fixes.get(&inst.form.name).filter(|_| !has_three)
+    }
+
     fn named_costs(&self, name: &str) -> &Costs {
         match &self.classes[&self.named[name]] {
             Class::Plain(costs) => costs,
@@ -251,7 +270,12 @@ impl Model {
             Data::Vector => "VPADDDrm",
             Data::Wide => "VPADDDYrm",
         };
-        self.named_costs(name).advances.iter().map(|x| x.cycles.max(0) as u32).max().unwrap_or(0)
+        self.named_costs(name)
+            .advances
+            .iter()
+            .map(|x| x.cycles.max(0) as u32)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn load_needs(&self, data: Data) -> &[Need] {
@@ -265,7 +289,13 @@ impl Model {
 
     pub fn idiom(&self, inst: &Inst) -> Idiom {
         let mut idiom = Idiom { is_zero: false, is_move: false, independent: Independent::None };
-        for rule in self.idioms.get(&inst.form.name).into_iter().flatten().filter(|x| x.when.holds(inst)) {
+        for rule in self
+            .idioms
+            .get(&inst.form.name)
+            .into_iter()
+            .flatten()
+            .filter(|x| x.when.holds(inst))
+        {
             match rule.kind {
                 IdiomKind::Zero => idiom.is_zero = true,
                 IdiomKind::Move => idiom.is_move = true,
@@ -273,8 +303,11 @@ impl Model {
             }
             if rule.kind != IdiomKind::Move && idiom.independent == Independent::None {
                 let all = rule.operands.is_empty();
-                idiom.independent =
-                    if all { Independent::Explicit } else { Independent::Only(rule.operands.clone()) };
+                idiom.independent = if all {
+                    Independent::Explicit
+                } else {
+                    Independent::Only(rule.operands.clone())
+                };
             }
         }
         idiom

@@ -36,7 +36,10 @@ fn near(found: f64, measured: f64) -> bool {
 #[test]
 fn text() {
     let text: Vec<String> = insts(HALVES).iter().map(Inst::to_string).collect();
-    assert_eq!(text, ["movups [rsp], xmm0", "movups [rsp + 0x10], xmm0", "vmovups ymm1, [rsp]", "vpcmpeqb ymm0, ymm2, ymm1"]);
+    assert_eq!(
+        text,
+        ["movups [rsp], xmm0", "movups [rsp + 0x10], xmm0", "vmovups ymm1, [rsp]", "vpcmpeqb ymm0, ymm2, ymm1"]
+    );
 }
 
 #[test]

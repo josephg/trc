@@ -41,8 +41,12 @@ pub enum Prefix {
 pub enum ModRm {
     /// There is none.
     Absent,
-    Registers { extension: Option<u8> },
-    Memory { extension: Option<u8> },
+    Registers {
+        extension: Option<u8>,
+    },
+    Memory {
+        extension: Option<u8>,
+    },
     Exactly(u8),
 }
 
@@ -95,15 +99,28 @@ pub enum Field {
 pub enum OperandForm {
     Register(Field, RegisterClass),
     /// How many bytes, if that is known. `index`: vectors of addresses have a vector as index.
-    Memory { bytes: Option<u16>, index: RegisterClass },
+    Memory {
+        bytes: Option<u16>,
+        index: RegisterClass,
+    },
     /// `movs`, `lods` and the like: by rsi, or by rdi.
-    Source { bytes: Option<u16> },
-    Destination { bytes: Option<u16> },
+    Source {
+        bytes: Option<u16>,
+    },
+    Destination {
+        bytes: Option<u16>,
+    },
     /// An address without registers, of 8 bytes.
-    Absolute { bytes: Option<u16> },
-    Immediate { bytes: u8 },
+    Absolute {
+        bytes: Option<u16>,
+    },
+    Immediate {
+        bytes: u8,
+    },
     /// How far to jump.
-    Relative { bytes: u8 },
+    Relative {
+        bytes: u8,
+    },
     /// The condition in the low half of the opcode.
     Condition,
     /// The same as the operand with this number.
@@ -184,8 +201,17 @@ impl Forms {
             forms.by_opcode.entry(key).or_default().push(form.clone());
             if let ModRm::Absent = form.modrm {
                 let conditions = form.operands.contains(&OperandForm::Condition);
-                let registers = form.operands.iter().any(|x| matches!(x, OperandForm::Register(Field::Opcode, _)));
-                let others = if conditions { 1..16 } else if registers { 1..8 } else { 0..0 };
+                let registers = form
+                    .operands
+                    .iter()
+                    .any(|x| matches!(x, OperandForm::Register(Field::Opcode, _)));
+                let others = if conditions {
+                    1..16
+                } else if registers {
+                    1..8
+                } else {
+                    0..0
+                };
                 for n in others {
                     let key = Key { opcode: form.opcode + n, ..key };
                     forms.by_opcode.entry(key).or_default().push(form.clone());
@@ -277,7 +303,11 @@ fn parse(line: &str) -> Option<Form> {
             None => 1,
         },
         defs: defs.parse().ok()?,
-        operands: operands.split(',').filter(|x| *x != "-").map(parse_operand).collect::<Option<_>>()?,
+        operands: operands
+            .split(',')
+            .filter(|x| *x != "-")
+            .map(parse_operand)
+            .collect::<Option<_>>()?,
         implicit_defs: registers(written)?,
         implicit_uses: registers(read)?,
         loads: flags.contains('l'),
@@ -298,7 +328,13 @@ fn parse_operand(text: &str) -> Option<OperandForm> {
     }
     let (place, rest) = text.split_once(':')?;
     let (first, index) = rest.split_once('/').unwrap_or((rest, "r64"));
-    let bytes = || if first == "?" { Some(None) } else { first.parse().ok().map(Some) };
+    let bytes = || {
+        if first == "?" {
+            Some(None)
+        } else {
+            first.parse().ok().map(Some)
+        }
+    };
     let class = |name: &str| {
         Some(match name {
             "r8" => RegisterClass::Bits8,

@@ -65,6 +65,16 @@ pub struct Trace {
     pub stalls: BTreeMap<Stall, u32>,
 }
 
+impl Trace {
+    fn times_of(&mut self, seq: Seq) -> &mut Times {
+        &mut self.times[seq.index()]
+    }
+
+    fn usage_of(&mut self, seq: Seq) -> &mut Vec<(Port, u32)> {
+        &mut self.usage[seq.index()]
+    }
+}
+
 /// An instruction that has more operations than are taken in per cycle.
 struct Rest {
     uops: u32,
@@ -86,12 +96,12 @@ pub struct Pipeline<'a> {
 }
 
 impl<'a> Pipeline<'a> {
-    pub fn new(model: &'a Model, may_alias: bool) -> Pipeline<'a> {
+    pub fn new(model: &'a Model, stores_in_order: bool) -> Pipeline<'a> {
         Pipeline {
             model,
             window: Window::default(),
             registers: RegisterFile::new(model),
-            scheduler: Scheduler::new(model, may_alias),
+            scheduler: Scheduler::new(model, stores_in_order),
             reorder_free: model.reorder_buffer,
             slots: 0,
             rest: None,
@@ -177,7 +187,7 @@ impl<'a> Pipeline<'a> {
             }
             self.reorder_free += self.entries(&what);
             self.window.retire();
-            self.trace.times[seq.0 as usize].retired = self.trace.cycles;
+            self.trace.times_of(seq).retired = self.trace.cycles;
             retired += 1;
         }
     }
@@ -229,7 +239,9 @@ impl<'a> Pipeline<'a> {
     fn enter(&mut self, arrival: Arrival) {
         let what = arrival.what;
         let seq = self.window.push(Instruction::new(what.clone()));
-        self.trace.times.push(Times { dispatched: self.trace.cycles, ..Times::default() });
+        self.trace
+            .times
+            .push(Times { dispatched: self.trace.cycles, ..Times::default() });
         self.trace.usage.push(vec![]);
         self.trace.instructions += 1;
         self.trace.uops += what.uops;
@@ -249,7 +261,7 @@ impl<'a> Pipeline<'a> {
         if is_eliminated {
             let instruction = self.window.get_mut(seq);
             instruction.stage = Stage::Executed;
-            self.trace.times[seq.0 as usize].issued = self.trace.cycles;
+            self.trace.times_of(seq).issued = self.trace.cycles;
             self.executed(seq);
             return;
         }
@@ -261,25 +273,27 @@ impl<'a> Pipeline<'a> {
 
     /// Writes that have retired are in the cache.
     fn add_memory(&mut self, seq: Seq, all: &[FromMemory]) {
-        let Some((oldest, _)) = self.window.oldest() else { return };
+        let Some((oldest, _)) = self.window.oldest() else {
+            return;
+        };
         let in_flight = || all.iter().filter(|x| x.write.seq >= oldest);
         for from in in_flight() {
             let writes = in_flight().filter(|x| x.read == from.read).count();
             self.window.get_mut(seq).reads[from.read].depends_on(writes);
         }
         for from in in_flight() {
-            self.window.add_reader(from.write, ReadId { seq, index: from.read }, -(from.late as i32));
+            self.window
+                .add_reader(from.write, ReadId { seq, index: from.read }, -(from.late as i32));
         }
     }
 
     fn issue(&mut self, seq: Seq) {
         let issued = self.scheduler.issue(&mut self.window, seq);
         self.issued_uops += self.window.get(seq).what.uops;
-        self.trace.times[seq.0 as usize].issued = self.trace.cycles;
-        let usage = &mut self.trace.usage[seq.0 as usize];
+        self.trace.times_of(seq).issued = self.trace.cycles;
         for (unit, cycles) in issued.units {
             let resource = self.scheduler.resources.id(unit.resource);
-            usage.push((Port { resource, unit: Mask::top(unit.unit) as u32 }, cycles));
+            self.trace.usage_of(seq).push((Port { resource, unit: Mask::top(unit.unit) as u32 }, cycles));
         }
         if issued.is_executed {
             self.executed(seq);
@@ -288,6 +302,6 @@ impl<'a> Pipeline<'a> {
 
     fn executed(&mut self, seq: Seq) {
         self.registers.executed(&self.window, seq);
-        self.trace.times[seq.0 as usize].executed = self.trace.cycles;
+        self.trace.times_of(seq).executed = self.trace.cycles;
     }
 }

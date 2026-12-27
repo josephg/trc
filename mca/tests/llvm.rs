@@ -24,7 +24,9 @@ fn same_cycles_as_llvm() {
         let (insts, failure) = decode_all(&forms, &bytes(fields[1]), 0);
         assert!(failure.is_none(), "{}: {failure:?}", fields[0]);
         for (processor, expected) in processors.iter().zip(&fields[2..]) {
-            let Ok(expected) = expected.parse::<u32>() else { continue };
+            let Ok(expected) = expected.parse::<u32>() else {
+                continue;
+            };
             let found = estimate(&insts, processor, 100).expect("LLVM has it").trace.cycles;
             compared += 1;
             if found != expected {

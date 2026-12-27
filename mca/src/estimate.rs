@@ -56,7 +56,7 @@ impl Estimate {
 pub fn estimate(insts: &[Inst], processor: &Processor, rounds: u32) -> Result<Estimate, NotThere> {
     let program = Program::new(insts, &processor.model, processor.extra)?;
     let mut arrivals = program.arrivals(rounds);
-    let trace = Pipeline::new(&processor.model, false).run(&mut arrivals);
+    let trace = Pipeline::new(&processor.model, processor.extra.is_none()).run(&mut arrivals);
     let findings = arrivals.findings.into_iter().collect();
     Ok(Estimate { rounds, trace, bounds: Bounds::new(&program, &processor.model), findings })
 }

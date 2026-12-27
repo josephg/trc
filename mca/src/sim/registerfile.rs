@@ -103,7 +103,13 @@ impl RegisterFile {
                 }
             }
         }
-        RegisterFile { files, writes: vec![None; Reg::COUNT], renaming, zero: vec![false; Reg::COUNT], cycle: 0 }
+        RegisterFile {
+            files,
+            writes: vec![None; Reg::COUNT],
+            renaming,
+            zero: vec![false; Reg::COUNT],
+            cycle: 0,
+        }
     }
 
     pub fn cycle_start(&mut self) {
@@ -205,7 +211,9 @@ impl RegisterFile {
     pub fn retire_write(&mut self, window: &Window, id: WriteId) {
         let write = &window.get(id.seq).what.writes[id.index];
         let state = window.write(id);
-        let Some(reg) = write.register.filter(|_| !state.is_eliminated) else { return };
+        let Some(reg) = write.register.filter(|_| !state.is_eliminated) else {
+            return;
+        };
         let (kept, is_part) = self.kept_in(reg);
         if !state.is_zero && (!is_part || write.clears_wholes) {
             self.free(kept);
@@ -235,10 +243,14 @@ impl RegisterFile {
         }
         let mut moves = vec![];
         for (read, (index, write)) in what.reads.iter().zip(what.writes.iter().enumerate().rev()) {
-            let (Some(from), Some(to)) = (read.register, write.register) else { return false };
+            let (Some(from), Some(to)) = (read.register, write.register) else {
+                return false;
+            };
             moves.push(Move { from, to, index, clears_wholes: write.clears_wholes });
         }
-        let Some(id) = moves.first().and_then(|x| self.renaming[x.to.index()].file) else { return false };
+        let Some(id) = moves.first().and_then(|x| self.renaming[x.to.index()].file) else {
+            return false;
+        };
         let file = &self.files[id.0];
         let has_room = file.moves_per_cycle.is_none_or(|x| file.moves + moves.len() as u32 <= x);
         if !has_room || !moves.iter().all(|x| self.can_eliminate(x, id)) {
@@ -264,12 +276,16 @@ impl RegisterFile {
     pub fn add_read(&self, window: &mut Window, id: ReadId) {
         let what = window.get(id.seq).what.clone();
         let read = &what.reads[id.index];
-        let Some(reg) = read.register.filter(|_| !read.is_independent) else { return };
+        let Some(reg) = read.register.filter(|_| !read.is_independent) else {
+            return;
+        };
         let reg = self.renaming[reg.index()].alias.unwrap_or(reg);
         let mut waiting: Vec<WriteId> = vec![];
         let mut written: Vec<u32> = vec![];
         for place in std::iter::once(reg).chain(reg.parts()) {
-            let Some(last) = self.writes[place.index()] else { continue };
+            let Some(last) = self.writes[place.index()] else {
+                continue;
+            };
             match last.source {
                 Source::InFlight(index) => {
                     let write = WriteId { seq: last.seq, index };
@@ -306,6 +322,9 @@ impl RegisterFile {
                 needed[file] += cost;
             }
         }
-        self.files.iter().zip(needed).all(|(file, needed)| needed == 0 || file.size >= file.used + needed.min(file.size))
+        self.files
+            .iter()
+            .zip(needed)
+            .all(|(file, needed)| needed == 0 || file.size >= file.used + needed.min(file.size))
     }
 }
