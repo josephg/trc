@@ -303,12 +303,11 @@ fn definition(g: &G, unmet: &Unmet) -> Option<Labelled> {
         None => crate::labels::own_type(g, &unmet.name)?,
         Some(me) => g.adt(me).filter(|_| mods(me) == 0)?,
     };
-    let is_own = adt.tok != 0 && g.own_adts().any(|i| g.adts[i].tok == adt.tok);
+    let is_own = adt.is_written() && g.own_adts().any(|i| g.adts[i].tok == adt.tok);
     let tok = crate::labels::head_of(g, Some(adt.tok).filter(|_| is_own)?);
     Some(Labelled { tok, extent: Extent::Definition, label: String::new() })
 }
 
-/// The notes that belong to the trait.
 /// What makes an iterator of a type that is none.
 fn how_to_iterate(name: &str) -> &'static str {
     if name == "&str" || name == "String" {
@@ -344,6 +343,7 @@ fn is_path(name: &str) -> bool {
     matches!(name, "Path" | "PathBuf")
 }
 
+/// The notes that belong to the trait.
 fn notes(g: &G, unmet: &Unmet, derives: bool) -> Vec<Remark> {
     let of = &g.traits[unmet.tr];
     let name = &unmet.name;
@@ -353,7 +353,7 @@ fn notes(g: &G, unmet: &Unmet, derives: bool) -> Vec<Remark> {
             Some(format!("add `#[derive(Debug)]` to `{name}` or manually `impl Debug for {name}`"))
         }
         "Sync" => lock_instead(name),
-        "IntoIterator" => range_instead(name),
+        "IntoIterator" | "Iterator" => range_instead(name),
         "Step" => Some(
             "`Range` only implements `Iterator` for select types in the standard library, particularly integers; to see \
              the full list of types, see the documentation for the unstable `Step` trait"

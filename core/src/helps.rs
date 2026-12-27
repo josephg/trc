@@ -261,7 +261,7 @@ pub fn derived(g: &G, unmet: &Unmet) -> Option<Remark> {
     if !g.in_lib(g.traits[unmet.tr].module) || !DERIVABLE.contains(&name) {
         return None;
     }
-    let adt = g.adt(me).filter(|adt| adt.tok != 0 && mods(me) == 0)?;
+    let adt = g.adt(me).filter(|adt| adt.is_written() && mods(me) == 0)?;
     let is_own = g.own_adts().any(|i| g.adts[i].tok == adt.tok);
     if !is_own || g.old_spot(adt.tok).is_some() || !unmet.args.is_empty() || name == "Default" && adt.is_enum() {
         return None;

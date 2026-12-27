@@ -91,7 +91,7 @@ pub fn deriving(g: &G, at: u32, tr: TraitId) -> Option<Labelled> {
             .iter()
             .any(|field| matches!(field.extent, Extent::UpTo(end) if (field.tok..end).contains(&at)))
     };
-    let adt = g.own_adts().map(|i| &g.adts[i]).filter(|adt| adt.tok != 0).find(holds)?;
+    let adt = g.own_adts().map(|i| &g.adts[i]).filter(|adt| g.own(adt.tok)).find(holds)?;
     let name = attr::name_at(g, adt);
     let call = attr::derive_at(g, name, g.traits[tr].name);
     let label = "in this derive macro expansion".into();

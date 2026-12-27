@@ -221,12 +221,16 @@ pub fn written_fields(g: &G, adt: &Adt) -> Vec<Labelled> {
             .map(|next| next - 1)
             .chain([end_of_list(g, close)])
             .collect();
-        let field = |(start, end): (u32, u32)| Labelled {
+        let field = |start: u32, end: u32| Labelled {
             tok: behind_attributes(g, start),
             extent: Extent::UpTo(end),
             label: String::new(),
         };
-        starts.into_iter().zip(ends).map(field).collect::<Vec<_>>()
+        starts
+            .into_iter()
+            .zip(ends)
+            .map(|(start, end)| field(start, end))
+            .collect::<Vec<_>>()
     };
     if !adt.is_enum() {
         return fields_in(open);

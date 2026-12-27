@@ -94,7 +94,7 @@ impl G {
             places.extend(tok.map(|tok| Labelled { tok, extent: Extent::Closure, label: String::new() }));
         }
         let mut primaries = 0;
-        if let Some(adt) = self.adt(whole).filter(|adt| mods(whole) == 0 && adt.tok != 0) {
+        if let Some(adt) = self.adt(whole).filter(|adt| mods(whole) == 0 && adt.is_written()) {
             if self.own(adt.tok) {
                 places = unless_wrong(|| self.fields_of(whole, part, adt)).unwrap_or_default();
                 primaries = places.len();
@@ -413,12 +413,10 @@ fn part_of_value(g: &G, value: u32, whole: Ty, part: Ty) -> Option<u32> {
             let index = only(g.tylist.slice(from as usize, n as usize))?;
             let open = spans::bracket_behind_path(g, value);
             let name = (value..open).rev().find(|q| g.tok(*q).kind() == k::IDENT)?;
-            let (of, (first, count)) = spans::fields_named(g, g.tok(name).payload())?;
-            if of.ty != g.adts[adt].ty {
-                return None;
-            }
-            let mut fields = (first..first + count).filter(|i| g.fields[*i as usize].ty == Ty::param(index as u32));
-            let field = fields.next().filter(|_| fields.next().is_none())?;
+            let fields = spans::fields_by_name(g, &g.adts[adt], g.tok(name).payload())?;
+            let first = fields.start;
+            let mut of_param = fields.filter(|i| g.fields[*i as usize].ty == Ty::param(index as u32));
+            let field = of_param.next().filter(|_| of_param.next().is_none())?;
             match g.tok(open).kind() {
                 k::LP => elements(open).get((field - first) as usize).copied(),
                 k::LC => spans::value_of_field(g, open, g.fields[field as usize].name),
