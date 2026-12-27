@@ -680,8 +680,12 @@ pub fn parse(args: &[String]) -> Opts {
             .unwrap_or_default()
     };
     let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
-    let features =
-        crate::features::chosen(target.arch, target.base, &codegen("target-cpu"), &wish).unwrap_or_else(|e| bad(e));
+    let mut cpu = codegen("target-cpu");
+    // The library is made in advance for all programs, those for the oldest processors too.
+    if cpu.is_empty() && !has("--library") {
+        cpu = crate::features::usual(target.arch).into();
+    }
+    let features = crate::features::chosen(target.arch, target.base, &cpu, &wish).unwrap_or_else(|e| bad(e));
     let unwind = match codegen("panic").as_str() {
         "" => target.unwinds(),
         v => v == "unwind",

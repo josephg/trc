@@ -19,7 +19,10 @@ import tempfile
 
 import rustversion  # noqa: F401  rustc of the version that we follow
 
-WAYS = [["-O"], ["-O", "-C", "opt=-vectors"], ["-O", "-C", "target-cpu=x86-64-v3"], ["-C", "debug-assertions=off"], ["-O", "-C", "opt=-inline"], ["-Omax"]]
+IS_ARM = os.uname().machine in ("arm64", "aarch64")
+# The default has AVX. Whether code asks before it uses that can only be seen without.
+OLD = [] if IS_ARM else ["-C", "target-cpu=x86-64"]
+WAYS = [["-O", *OLD], ["-O", "-C", "opt=-vectors", *OLD], ["-O"], ["-C", "debug-assertions=off", *OLD], ["-O", "-C", "opt=-inline"], ["-Omax", "-C", "opt=-vectors"]]
 HEAD = """#![allow(unused, unsafe_op_in_unsafe_fn, unused_unsafe)]
 use std::arch::x86_64::*;
 #[derive(Clone, Copy)] struct Pair128 { a: __m128i, n: u32, b: __m128i }
@@ -58,7 +61,6 @@ two!(_mm_add_epi8 vaddq_u8 same same  _mm_sub_epi16 vsubq_u16 vreinterpretq_u16_
 #[inline(never)] unsafe fn far128(x: __m128i, y: &__m128i) -> __m128i { _mm_xor_si128(_mm_add_epi8(x, *y), _mm_set1_epi16(77)) }
 #[inline(never)] unsafe fn change(x: *mut u8, n: usize) { for i in 0..n { *x.add(i) = (*x.add(i)).wrapping_mul(3).wrapping_add(i as u8); } }
 """
-IS_ARM = os.uname().machine in ("arm64", "aarch64")
 OPS = ["add_epi8", "sub_epi16", "add_epi32", "sub_epi64", "cmpeq_epi8", "cmpgt_epi16", "max_epu8", "min_epi16", "unpacklo_epi8", "unpackhi_epi16", "madd_epi16", "mullo_epi16",
        "packus_epi16", "adds_epu8", "avg_epu8", "sad_epu8"]
 
@@ -255,7 +257,7 @@ def one(compiler, seed, keep):
             return [f"{seed}: rustc {expected}"]
         wrong = []
         without = subprocess.run([f"{folder}/rustc", "x"], capture_output=True, text=True).stdout
-        for i, way in enumerate(w for w in WAYS if not (IS_ARM and "target-cpu=x86-64-v3" in w)):
+        for i, way in enumerate(WAYS):
             found = outcome([compiler, *way], source, folder, f"ours{i}")
             # Slow, so for two ways only.
             if "avx: bool" in program(seed) and way in (WAYS[0], WAYS[3]) and not found.startswith("does not"):
