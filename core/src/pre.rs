@@ -393,16 +393,15 @@ impl G {
             return self.consts.add(c);
         }
         let k = next(CON);
-        if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
-            let i = ConstId::at(i);
+        let had = self.made(k).or_else(|| self.made_now(k)).map(ConstId::at);
+        // With other options than when the image was made a body may have other constants, or the same ones elsewhere
+        // in an expansion: those get rows of their own.
+        let same = |x: &Konst| (x.name, x.module, x.tok, x.np) == (c.name, c.module, c.tok, c.np);
+        if let Some(i) = had.filter(|i| same(&self.consts[*i])) {
             let x = &self.consts[i];
             // Each of the ways to read a body has numbers of its own, and nobody reads one twice the same way, but
             // where the first time did not end.
             debug_assert!(x.state.get() != ValueIs::Known, "a constant that others may use is written again");
-            assert!(
-                (x.name, x.module, x.tok, x.np) == (c.name, c.module, c.tok, c.np),
-                "a body is read again and has other constants"
-            );
             x.ty.set(c.ty.peek());
             x.val.set(c.val.peek());
             x.obj.set(c.obj.peek());
