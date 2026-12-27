@@ -1810,7 +1810,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             _ => fail(q, "expected pattern"),
         }
     }
-    fn attrs(&self, mut q: u32) -> u32 {
+    fn attrs(&mut self, mut q: u32) -> u32 {
         while self.t(q) == k::HASH && self.t(q + 1).kind() == k::LB {
             if DEEP {
                 self.attribute(q + 1);

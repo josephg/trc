@@ -369,7 +369,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 break;
             }
             if self.t(q) == k::SEMI && kind == Ended::Value {
-                self.open_body(self.attrs(start), q, end);
+                let begin = self.attrs(start);
+                self.open_body(begin, q, end);
             }
             if self.t(q) != k::COMMA {
                 // A first value in `[` may also have a `;` behind it.
@@ -492,31 +493,68 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             e
         }
     }
-    /// `[a::b]`, `[a = c]` or `[a(..)]` at `q`: what follows the path.
-    pub fn attribute(&self, q: u32) {
-        let (mut p, end) = (q + 1, self.close(q));
-        let is_word = |p: u32| matches!(self.t(p).kind(), k::IDENT | k::KW);
-        if !is_word(p) || self.is(p, s::UNSAFE) {
-            return;
+    /// `[a::b]`, `[a = c]`, `[a(..)]` or one of these in `unsafe(..)` at `q`.
+    pub fn attribute(&mut self, q: u32) {
+        let end = self.close(q);
+        if !self.is(q + 1, s::UNSAFE) {
+            return self.of_attribute(q + 1, end, "one of `(`, `::`, `=`, `[`, `]`, or `{`");
         }
-        while self.t(p + 1) == k::PATH && is_word(p + 2) {
-            p += 2;
+        if self.t(q + 2).kind() != k::LP {
+            self.wrong(q + 2, "`(`");
         }
-        p += 1;
+        let behind = self.group(q + 2);
+        self.of_attribute(q + 3, behind - 1, "one of `(`, `)`, `::`, `=`, `[`, or `{`");
+        if behind != end {
+            self.wrong(behind, "`]`");
+        }
+    }
+    /// From `p` to `end`; `next`: what may stand behind the path.
+    fn of_attribute(&mut self, mut p: u32, end: u32, next: &str) {
+        let close = if self.t(end).kind() == k::RP { "`)`" } else { "`]`" };
+        if self.t(p).kind() == k::NTO {
+            let (of, behind) = (self.nt(p), self.group(p));
+            if of == fr::META && close == "`)`" {
+                fail(p, "expected identifier, found metavariable");
+            }
+            if of == fr::META && behind != end {
+                self.wrong(behind, close);
+            }
+            if of != fr::PATH {
+                return;
+            }
+            p = behind;
+        } else {
+            p += (self.t(p) == k::PATH) as u32;
+            loop {
+                let t = self.t(p);
+                if t.kind() != k::IDENT && !(t.kind() == k::KW && path_kw(t)) {
+                    self.wrong(p, "identifier");
+                }
+                p += 1;
+                if self.t(p) != k::PATH {
+                    break;
+                }
+                p += 1;
+            }
+        }
         match self.t(p).kind() {
             _ if p == end => {}
             k::LP | k::LB | k::LC => {
                 let behind = self.group(p);
                 if behind != end {
-                    self.wrong(behind, "`]`");
+                    self.wrong(behind, close);
                 }
             }
             _ if self.t(p) == k::EQ => {
                 if p + 1 == end {
                     self.wrong(end, "expression");
                 }
+                let e = self.expr(p + 1, false);
+                if e != end {
+                    self.missing(e, Ended::Value, &[close]);
+                }
             }
-            _ => self.wrong(p, "one of `(`, `::`, `=`, `[`, `]`, or `{`"),
+            _ => self.wrong(p, next),
         }
     }
     fn field_pat(&mut self, q: u32) -> u32 {
@@ -715,8 +753,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
     }
 
-    fn inner_attrs(&self, mut q: u32) -> u32 {
+    fn inner_attrs(&mut self, mut q: u32) -> u32 {
         while self.t(q) == k::HASH && self.t(q + 1) == k::BANG && self.t(q + 2).kind() == k::LB {
+            self.attribute(q + 2);
             q = self.group(q + 2);
         }
         q
@@ -762,8 +801,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let end = block.end;
         self.diff_marker(from);
         let (q, whole) = self.statement(from, end);
-        if whole || q == end && !self.is(self.attrs(from), s::LET) {
+        if whole {
             return q;
+        }
+        if q == end {
+            let begin = self.attrs(from);
+            if !self.is(begin, s::LET) {
+                return q;
+            }
         }
         if self.t(q) == k::SEMI {
             return q + 1;
