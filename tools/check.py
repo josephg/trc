@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4636, 'tests': 1842, 'wasm': 1823}
+COUNTS = {'rejects': 4638, 'tests': 1845, 'wasm': 1826}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -71,6 +71,12 @@ def files(*patterns):
 
 def is_there(path):
     return os.path.isdir(path) or os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def without_places(files):
+    """Those of FILES that do not say that they print where a fn was called from: with --no-panic-messages there are no places."""
+    lines = lambda f: open(os.path.join(f, "main.rs") if os.path.isdir(f) else f, errors="replace").read().splitlines()
+    return [f for f in files if "// prints places" not in lines(f)]
 
 
 class Tests:
@@ -216,7 +222,7 @@ class Steps:
             self.add(f"run{name}", f"tests/target.sh {self.compiler} {HOST} {here}", FLAGS=options)
             self.add(f"run-wasm{name}", f"tests/target.sh {self.compiler} {WASM} {wasm}", FLAGS=options)
         # Without the places of panics, which on wasm are in globals. One reads them.
-        quiet = shlex.join(f for f in self.tests.wasm if f != "tests/run_bugs/derive_track.rs")
+        quiet = shlex.join(without_places(self.tests.wasm))
         self.add("run-wasm-quiet", f"tests/target.sh {self.compiler} {WASM} {quiet}", FLAGS="--no-panic-messages")
         for name, options in [("", ""), ("-O", " -O"), ("-asserts", " " + ASSERTS)]:
             self.add(f"messages{name}", f"tests/messages.sh '{self.compiler}{options}'")

@@ -33,3 +33,4 @@ fn main() {
     let m = M(T(1)); let n = m.clone(); let _ = m == n; show("eq");
     println!("{} {}", place(Some(1)), place(None));
 }
+// prints places

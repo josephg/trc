@@ -259,12 +259,19 @@ fn leave_out_ours(all: &mut Vec<Told>) {
         "invalid constant expression",
     ];
     let is_ours = |e: &Told| ours.iter().any(|begins| e.msg.starts_with(begins));
+    let remember = |l: &[Told]| {
+        let internal = l.iter().filter(|e| e.msg.starts_with(crate::fail::INTERNAL));
+        internal.for_each(|e| crate::internal::remember(e.msg.clone()));
+    };
     if all.iter().all(is_ours) {
         all.sort_by_key(|e| e.order);
+        if let [first, others @ ..] = &all[..] {
+            remember(others);
+            crate::internal::is_the_error(&first.msg);
+        }
         all.truncate(1);
     } else {
-        let internal = all.iter().filter(|e| e.msg.starts_with(crate::fail::INTERNAL));
-        internal.for_each(|e| crate::internal::remember(e.msg.clone()));
+        remember(all);
     }
     leave_out(all, is_ours);
 }

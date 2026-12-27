@@ -147,6 +147,41 @@ fn opnd(o: &mut Vec<u8>, x: Opnd) {
         }
     }
 }
+/// The type argument `i` of `FCALL`, if `ins` calls a value that way.
+fn value_called(g: &G, b: &Ir, ins: &Inst, i: usize) -> Option<Ty> {
+    if ins.a & GENF == 0 {
+        return None;
+    }
+    let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize];
+    if f != FCALL {
+        return None;
+    }
+    if n == TUPLE {
+        g.tuple_of(res(g, b.ltres, Ty::of_bits(s))).get(i).copied()
+    } else {
+        (i < n as usize).then(|| res(g, b.ltres, b.gargs[s as usize + i]))
+    }
+}
+/// Is a `MAY` at instruction `ins`, which calls `target`, one that counts: does the fn ask for its caller?
+pub fn is_asked(g: &G, b: &Ir, ins: &Inst, target: CodeRef) -> bool {
+    if let Some(t) = value_called(g, b, ins, 0) {
+        return g.asks_for_caller(t);
+    }
+    let instance = || target.as_instance().and_then(|i| g.told_of(i).as_fn());
+    target.as_fn().or_else(instance).is_some_and(|f| g.fns[f].track)
+}
+/// The token whose place note `a` of instruction `ins` tells. For a call of a value that only this instance knows it
+/// is that of a method of core, by the type of the value.
+fn told_place(g: &G, b: &Ir, a: &At, ins: &Inst) -> u32 {
+    if a.what() != pn::MAY {
+        return a.tok;
+    }
+    let argument = |i| value_called(g, b, ins, i);
+    match (argument(0), argument(2).and_then(CallBy::of_tag)) {
+        (Some(t), Some(by)) if g.asks_for_caller(t) => g.place_of_method(t, by),
+        _ => a.tok,
+    }
+}
 impl Sites {
     /// The code of a fn, from `start` on, is there. `up`: how far above the stack pointer its return address is, or
     /// `None` if it was pushed right before the call.
@@ -158,7 +193,7 @@ impl Sites {
                 continue;
             };
             let (a, ins) = (b.at[a], b.insts[(s.i & !BY0) as usize]);
-            let q = g.srcpos(a.tok);
+            let q = g.srcpos(told_place(g, b, &a, &ins));
             let Some(c) = g.cut(q) else { continue };
             let file = self.file(c.file, q);
             let here = b.track && a.here();
@@ -426,7 +461,7 @@ fn text(g: &G, bytes: Vec<u8>) -> u32 {
 /// messages: also that for overflow. `zero`: it is the check for that. Nothing for the runtime.
 pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     let a = &b.at[b.at.binary_search_by_key(&(i as u32), |a| a.i).ok()?];
-    let (ins, q) = (b.insts[i], g.srcpos(a.tok));
+    let (ins, q) = (b.insts[i], g.srcpos(told_place(g, b, a, &b.insts[i])));
     if g.cut(q)
         .is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME)
         || g.crate_at(q).name == crate::wasmlink::CRATE

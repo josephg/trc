@@ -487,7 +487,7 @@ pub(crate) fn hidden_tool(g: &G, at: u32) {
     let tool = g.tok(at);
     if g.feat(crate::mac::TOOL)
         && !matches!(g.name(tool.payload()), "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer")
-        && !crate::attr::registered(g, tool)
+        && !crate::attr::registered(g, tool, "register_attribute_tool")
     {
         return;
     }
@@ -517,17 +517,14 @@ pub(crate) fn hidden_tool(g: &G, at: u32) {
         q += if opens(q) { g.tok(q).payload() } else { 0 } + 1;
     }
 }
-/// The attributes `#![..]` of the crate from `q` to `p`.
+/// The attributes `#![..]` of the crate from `q` to `p`, also those in `cfg_attr`.
 pub fn each_top(g: &G, mut q: u32, p: u32, f: &mut dyn FnMut(u32, u32)) {
     while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG {
         let e = q + 2 + g.tok(q + 2).payload();
         if e > p {
             return;
         }
-        each(g, q + 1, e, &mut |a, b| f(a, b));
-        if g.tok(q + 3).kind() == k::IDENT {
-            f(q + 3, e);
-        }
+        each_within(g, q + 3, e, f);
         q = e + 1;
     }
 }
