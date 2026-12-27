@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Did the compiler get slower? Milliseconds and instructions of COMMIT (HEAD) and of BASE (main), borrow checker on.
+"""Did the compiler get slower? Milliseconds and instructions of COMMIT (HEAD) and of BASE (main), generated programs without the borrow checker.
 
     tools/creep.py [-n RUNS] [--note "WHAT LANDED"] [COMMIT [BASE]]
 
-Measures an empty `main`; r100 and r1m, generated, with 100 thousand lines and a million; n100, which uses the library a lot;
+Measures an empty `main`; generated crates of a hundred and of a thousand files with about 1000 lines each (tools/manyfiles.py);
 crates of others; and whole programs that cargo builds from nothing. With one thread (-j1) and eight; crates with one. If COMMIT is main,
 BASE is what main was before. On the machine for timings, alone; about a minute once both are built.
 
@@ -82,7 +82,7 @@ def send_crates():
 
 def send_tools():
     """The scripts and projects of this folder, to target/realcost there."""
-    files = ["-C", f"{ROOT}/tests", "bigtree", "creep", "-C", f"{ROOT}/tools", "creeprun.py", "realcost.py"]
+    files = ["-C", f"{ROOT}/tests", "bigtree", "creep", "-C", f"{ROOT}/tools", "creeprun.py", "realcost.py", "manyfiles.py", "cutfile.py"]
     packing = subprocess.run(["tar", "c", *files], env=dict(os.environ, COPYFILE_DISABLE="1"), stdout=subprocess.PIPE, check=True)
     subprocess.run(["ssh", HOST, "mkdir -p ~/src/derust/target/realcost && tar x -C ~/src/derust/target/realcost"], input=packing.stdout, check=True)
 

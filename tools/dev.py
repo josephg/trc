@@ -59,6 +59,8 @@ def waiting():
     except OSError:
         away = False
     found = []
+    if os.path.exists(f"{DIR}/no-drain"):
+        return found
     for path in glob.glob(f"{DIR}/timings/*"):
         name = os.path.basename(path)
         if os.path.exists(f"/proc/{name.rpartition('.')[2]}") and (not away or "given" in read(path)):

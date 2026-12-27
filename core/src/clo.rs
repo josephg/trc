@@ -2267,6 +2267,9 @@ impl Fx<'_> {
                 && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR)
                 && s.binds(nt.payload())
             {
+                if q == pats[i] {
+                    s.bound_alone(q, nt.payload(), ptys[i]);
+                }
                 let n = s.bsym(q, nt.payload());
                 s.bound_at = q;
                 s.push_var(n, ptys[i], vals[i]);

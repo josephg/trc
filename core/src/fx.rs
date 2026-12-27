@@ -509,6 +509,8 @@ impl PutsOff {
 }
 
 pub struct Fx<'g> {
+    /// See `both_ways`.
+    one_way: Option<wide::Checks>,
     /// `G::nsym` when this was made.
     names: usize,
     pub g: &'g G,
@@ -1156,6 +1158,7 @@ impl<'g> Fx<'g> {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx {
             g,
+            one_way: None,
             names: g.nsym.peek(),
             opat: Written::NOWHERE,
             huge: false,
@@ -5745,6 +5748,11 @@ impl<'g> Fx<'g> {
             let a = self.nz(b.args);
             self.wf(a, tk);
             self.wf_items(a, tk);
+            // `Item<u8> = X`: what the associated type asks of its own arguments.
+            if let Some(it) = b.tr.as_item().filter(|it| g.atys[*it].asks_of_own()) {
+                let of = self.pair(a).0;
+                self.own_where(it, of, tk);
+            }
             if !b.tr.is_trait() || a.is_local() {
                 continue;
             }
@@ -6033,6 +6041,9 @@ impl<'g> Fx<'g> {
         {
             return Pick::Builtin;
         }
+        if matches!(r, Pick::No) && self.g.traits[tr].is(La::TRIVIAL) {
+            return self.trivially_cloned(tr, args, depth);
+        }
         if matches!(r, Pick::No) && self.g.traits[tr].is(La::TRANSMUTE) {
             let a = self.norm(args, false);
             return if self.conc(a) && self.g.transmutes(a) {
@@ -6047,6 +6058,39 @@ impl<'g> Fx<'g> {
             return Pick::Maybe;
         }
         r
+    }
+    /// `G::trivially_cloned` for a type in this body, for which there is no impl.
+    #[cold]
+    fn trivially_cloned(&mut self, tr: TraitId, t: Ty, depth: u32) -> Pick {
+        let g = self.g;
+        let t = self.sh(t);
+        if mods(t) != 0 {
+            return Pick::No;
+        }
+        let parts: Vec<Ty> = match self.lk_any(t) {
+            Lt::FnDef(..) | Lt::FnPtr(_, _) => vec![],
+            Lt::Tuple(s) => self.telems(s).collect(),
+            _ if t == t::UNIT || self.adt_of(t).is_some_and(|a| g.derives_a_copy(a)) => vec![],
+            _ if t.is_local() || g.coro(t).is_some() => return Pick::No,
+            _ => match g.tys[t] {
+                Tk::Closure(..) if !self.pclos.is_empty() => self.clo_of(t).caps.clone(),
+                Tk::Closure(c, a) => {
+                    let (c, a) = (&g.clos[c], g.tuple_of(a));
+                    let captured = g.list(c.caps);
+                    captured.iter().map(|t| g.subst(*t, a)).collect()
+                }
+                _ => return Pick::No,
+            },
+        };
+        let mut all = Pick::Builtin;
+        for part in parts {
+            match self.select(tr, part, depth + 1) {
+                Pick::No => return Pick::No,
+                Pick::Maybe => all = Pick::Maybe,
+                Pick::Builtin | Pick::Env(_) | Pick::Impl(..) => {}
+            }
+        }
+        all
     }
     /// `S<.. T ..>: Unsize<S<.. U ..>>`, where the last field ends in that parameter, follows from `T: Unsize<U>`.
     #[cold]
@@ -12902,9 +12946,10 @@ impl<'g> Fx<'g> {
             }
             // Half of all operands are variables and small numbers: no expected type or destination matters to the
             // first, and nothing to follow it needs a look ahead. The one keyword that is a variable is `self`:
-            // `return` is none, also where there is an `r#return`.
+            // `return` is none, also where there is an `r#return`. A name that came later than `G::nsym` has no place
+            // in `scope`: that is only in an expansion, behind `fast`.
             k::IDENT | k::KW
-                if self.scope[t.payload() as usize] != 0
+                if self.scope.get(t.payload() as usize).is_some_and(|var| *var != 0)
                     && (t.kind() == k::IDENT || t == kw(s::SELF))
                     && !matches!(self.peek(1), n if n == k::PATH || n.kind() == k::LC && !self.nostruct)
                     && self.p < self.fast =>
@@ -14126,7 +14171,7 @@ impl<'g> Fx<'g> {
                     }
                 }
                 match self.t().kind() {
-                    k::RP | k::RB | k::RC | k::EOF => return,
+                    k::RP | k::RB | k::RC | k::EOF => return self.g.cut_elem(q, self.p),
                     k::COMMA => {
                         self.p += 1;
                         break;
@@ -14136,6 +14181,7 @@ impl<'g> Fx<'g> {
                     _ => self.p += 1,
                 }
             }
+            self.g.cut_elem(q, self.p);
         }
     }
 
@@ -19945,6 +19991,10 @@ impl<'g> Fx<'g> {
         };
         let e = self.block(w, ND);
         if self.sh(e.ty()) == t::NEVER {
+            // `try { x? }`, where `x` has no value: its own is one that is never there.
+            if w != Ty::NONE && self.is_var(w) {
+                self.divs.push(w);
+            }
             return e;
         }
         if good(self).is_none() {
@@ -20662,7 +20712,7 @@ impl<'g> Fx<'g> {
                     self.p = crate::collect::inner(self.g, self.p).0;
                     continue;
                 }
-                self.p = self.g.present(self.p, end, |q| self.g.skip_arm(q, end));
+                self.p = self.g.present(self.p, end, |q| self.g.cut_arm(q, end));
                 continue;
             }
             let f = self.label();
@@ -21623,6 +21673,7 @@ impl<'g> Fx<'g> {
         // An immutable loop variable can be the counter itself.
         let pt = self.t();
         if pt.kind() == k::IDENT && self.peek(1) == kw(s::IN) && self.binds(pt.payload()) {
+            self.bound_alone(self.p, pt.payload(), a.ty());
             let n = self.bsym(self.p, pt.payload());
             self.bound_at = self.p;
             self.push_var(n, a.ty(), Var(i));
@@ -22618,6 +22669,9 @@ impl<'g> Fx<'g> {
                 e
             };
             let (ty, v) = self.settle(e, l);
+            if q == pat {
+                self.bound_alone(q, nt.payload(), ty);
+            }
             let n = self.bsym(q, nt.payload());
             self.bound_at = q;
             self.push_var(n, ty, v);
@@ -24366,6 +24420,9 @@ impl<'g> Fx<'g> {
         let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
         let nt = g.tok(q);
         if nt.kind() == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt.payload()) {
+            if q == self.p {
+                self.bound_alone(q, nt.payload(), ty);
+            }
             let n = self.bsym(q, nt.payload());
             self.bound_at = q;
             self.push_var(n, ty, v);
@@ -24641,6 +24698,9 @@ impl<'g> Fx<'g> {
             let anon = g.tok(q + 1) != k::COLON && fun.of_trait().is_some() && self.unnamed();
             if anon {
             } else if nt.kind() == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt.payload()) {
+                if q == self.p {
+                    self.bound_alone(q, nt.payload(), ty);
+                }
                 let n = self.bsym(q, nt.payload());
                 self.bound_at = q;
                 self.push_var(n, ty, v);

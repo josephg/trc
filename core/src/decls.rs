@@ -275,12 +275,7 @@ fn traits(g: &'static G) {
             }
         }
     }
-    let below = g
-        .sees
-        .list
-        .iter()
-        .filter_map(|c| crate::project::left(*c))
-        .flat_map(|l| &l.aliases);
+    let below = g.left_below().flat_map(|l| &l.aliases);
     let library = if g.win.no == 0 {
         g.base.traits.row()
     } else {
@@ -401,7 +396,10 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         || g.bounds
             .slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize)
             .iter()
-            .any(|b| b.tr.is_trait() && (ask(&g.traits[b.tr.expect_trait()]) || knot(b) || g.hasj(b.args)));
+            .any(|b| match b.tr.as_trait() {
+                Some(tr) => ask(&g.traits[tr]) || knot(b) || g.hasj(b.args),
+                None => b.tr.as_item().is_some_and(|it| g.atys[it].asks_of_own()),
+            });
     let j = |t: &Ty| *t != Ty::NONE && g.hasj(*t);
     let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
     for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {

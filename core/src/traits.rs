@@ -387,6 +387,30 @@ impl G {
         })
         .is_some()
     }
+    /// Does `t` have `TrivialClone` by what it is? Its `clone` is a copy then, and core makes use of that: a `Vec` of
+    /// them is copied as a whole. `part`: the same for a part of it. For all other types there are impls in core.
+    pub fn trivially_cloned(&self, t: Ty, part: &dyn Fn(Ty) -> bool) -> bool {
+        if mods(t) != 0 {
+            return false;
+        }
+        match self.tys[t] {
+            Tk::FnDef(..) | Tk::FnPtr(_, _) => true,
+            Tk::Tuple(l) => self.list(l).iter().all(|t| part(*t)),
+            Tk::Closure(c, a) if self.coro(t).is_none() && !self.unread(t) => {
+                let (c, a) = (&self.clos[c], self.tuple_of(a));
+                let captured = self.list(c.caps);
+                captured.iter().all(|t| part(self.subst(*t, a)))
+            }
+            Tk::Struct(a) | Tk::Enum(a) => self.derives_a_copy(a),
+            _ => t == t::UNIT,
+        }
+    }
+    /// `#[derive(Clone, Copy)]` on a type without parameters: `clone` is written as a copy, and `TrivialClone` with it.
+    pub fn derives_a_copy(&self, a: AdtId) -> bool {
+        let both = 1 << COPY.bits() | 1 << CLONE.bits();
+        let a = &self.adts[a];
+        a.np == 0 && a.derive & (both | both << HAND) == both
+    }
     /// The last part of `follows`: what associated types say, `derive`, and the impls.
     fn follows_by_impl(&self, tr: TraitId, args: Ty, env: &[Bound], depth: u32) -> bool {
         if let (0, Tk::Proj(it, whole)) = (mods(args), self.kind(args)) {
@@ -429,6 +453,11 @@ impl G {
             if l != args {
                 return self.follows(tr.into(), l, env, depth + 1);
             }
+        }
+        if self.traits[tr].is(La::TRIVIAL)
+            && self.trivially_cloned(args, &|t| self.follows(tr.into(), t, env, depth + 1))
+        {
+            return true;
         }
         [self.head(self.trargs(tr, &args)[0]), ANY].into_iter().any(|h| {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
@@ -1031,6 +1060,7 @@ impl G {
             || self.traits[tr].is(La::UNSIZE) && self.unsizes(args)
             || self.traits[tr].is(La::TRANSMUTE) && self.transmutes(args)
             || self.traits[tr].is(La::STRUCTEQ) && mods(args) == 0 && self.adt(args).is_some_and(|a| a.der & 1 != 0)
+            || self.traits[tr].is(La::TRIVIAL) && self.trivially_cloned(args, &|t| self.holds(tr.into(), t, depth + 1))
         {
             r.im = ProofBits::ITSELF;
             return r;

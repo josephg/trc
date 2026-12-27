@@ -226,8 +226,9 @@ impl Fx<'_> {
             let r = self.raw(op::SIZEOF, 0, t::U8, intr::UB as u32, 0);
             return Some(E::new(ret, S(r)));
         }
-        // In a constant they are there also without the option.
-        if fun.intr == intr::OFLOW && !self.cmode && self.g.opt.has(crate::opt::WRAP) {
+        // In a constant they are there also without the option. Programs of a project share the body and may differ in
+        // it.
+        if fun.intr == intr::OFLOW && !self.cmode && (self.g.opt.has(crate::opt::WRAP) || crate::project::on()) {
             self.b.lib |= crate::pre::DEPENDS;
             let r = self.raw(op::SIZEOF, 0, t::U8, intr::OFLOW as u32, 0);
             return Some(E::new(ret, S(r)));
