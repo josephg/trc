@@ -5454,7 +5454,10 @@ impl<'g> Fx<'g> {
         fx.trial = true;
         if let Err(e) = crate::glob::guard(|| fx.func(f)) {
             let of_bounds = ["E0271", "E0277", "E0282", "E0283"].iter().any(|code| e.has_code(code));
-            if !of_bounds && e.code().is_some() {
+            // An associated type that is left as it is written may be what is wanted: only that bound tells which it
+            // is.
+            let of_open_type = e.texts().any(|text| text.contains("associated type"));
+            if !of_bounds && !of_open_type && e.code().is_some() {
                 std::panic::resume_unwind(Box::new(e));
             }
         }

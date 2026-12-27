@@ -61,7 +61,7 @@ impl Fx<'_> {
                     let told = crate::glob::guard(|| {
                         let lacks = mods(*arg) == 0 && *arg >= t::STR && self.has_no_size(*arg, l);
                         if lacks && !self.takes_any(b.tr, k) {
-                            self.no_size(last_of(g, *arg), tk);
+                            self.reject_unsized(last_of(g, *arg), l, tk);
                         }
                         self.sized_args(*arg, l, tk, false);
                     });
@@ -86,6 +86,12 @@ impl Fx<'_> {
         let last = last_of(self.g, t);
         last != t::UNIT && self.g.no_size(last) || self.may_lack_size(last, l)
     }
+    /// The error for `t`, or for the type that the bounds `l` say it is.
+    #[cold]
+    fn reject_unsized(&self, t: Ty, l: &[Bound], tk: u32) -> ! {
+        let told = l.iter().find_map(|b| self.g.bound_without_size(t, b));
+        self.no_size(told.unwrap_or(t), tk)
+    }
     /// Does trait `tr` say `?Sized` of its parameter `i`, `Self` counted?
     #[cold]
     fn takes_any(&self, tr: u32, i: usize) -> bool {
@@ -106,14 +112,14 @@ impl Fx<'_> {
         let open = |t: Ty| self.may_lack_size(t, l);
         // What a projection stands for is looked at where a value of it is used.
         if value && last_of(g, t).wrapping_sub(t::PARAM0) < t::NPARAM && open(t) {
-            self.no_size(t, tk);
+            self.reject_unsized(t, l, tk);
         }
         match g.tys[t as usize] {
             Tk::App(a, s, n) => {
                 for i in 0..n {
                     let x = g.tylist[(s + i) as usize];
                     if !self.relaxed(a, i) && open(x) {
-                        self.no_size(x, tk);
+                        self.reject_unsized(x, l, tk);
                     }
                     self.sized_args(x, l, tk, false);
                 }
@@ -122,14 +128,14 @@ impl Fx<'_> {
                 for i in 0..n {
                     let x = g.tylist[(s + i) as usize];
                     if i + 1 != n && open(x) {
-                        self.no_size(x, tk);
+                        self.reject_unsized(x, l, tk);
                     }
                     self.sized_args(x, l, tk, false);
                 }
             }
             Tk::Array(e, _) | Tk::Slice(e) => {
                 if open(e) {
-                    self.no_size(e, tk);
+                    self.reject_unsized(e, l, tk);
                 }
                 self.sized_args(e, l, tk, false)
             }
@@ -142,7 +148,7 @@ impl Fx<'_> {
             Tk::Proj(it, a) if !g.opaque(it) && g.atys[it as usize].np != 0 => {
                 for (i, x) in g.tuple_of(self.own_split(it, a).1.unwrap()).iter().enumerate() {
                     if open(*x) && self.own_open(&g.atys[it as usize]) >> i & 1 == 0 {
-                        self.no_size(*x, tk);
+                        self.reject_unsized(*x, l, tk);
                     }
                     self.sized_args(*x, l, tk, false);
                 }

@@ -790,7 +790,20 @@ impl G {
                     .map(|s| Bound { tr: s.tr, args: self.subst(s.args, self.trargs(tr, &args)) }),
             );
         }
-        self.asks_size(t, &l) || l.iter().any(|b| b.tr == BIND | it)
+        self.asks_size(t, &l) || l.iter().any(|b| b.tr == BIND | it && self.bound_without_size(t, b).is_none())
+    }
+    /// The type that bound `b` says the associated type `t` is, if that has no size: `str` for `T: Deref<Target =
+    /// str>`.
+    #[cold]
+    pub fn bound_without_size(&self, t: Ty, b: &Bound) -> Option<Ty> {
+        let Tk::Proj(it, of) = self.tys[t as usize] else {
+            return None;
+        };
+        if b.tr != BIND | it || b.args & LOCAL != 0 {
+            return None;
+        }
+        let args = self.tuple_of(b.args);
+        (args[0] == of && self.no_size(args[1])).then_some(args[1])
     }
     /// The trait that a coroutine of such a kind has of itself.
     pub fn flow_tr(kind: u8) -> La {
