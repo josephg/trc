@@ -275,11 +275,12 @@ def run_with(setup, name, command, environment):
         passed, output = done.returncode == 0 and not crashed, crashed + done.stdout
     except subprocess.TimeoutExpired:
         passed, output = False, f"no end after {STEP_SECONDS} s"
+    # One line that grows, for who looks on: agents read all of it at the end.
+    print(f"{name}{'' if passed else ' FAILED'} {time.time() - started:.0f}s, ", end="", flush=True)
     return name, passed, time.time() - started, output
 
 
 def report(commit, results):
-    print("passed:", ", ".join(f"{name} {seconds:.0f}s" for name, passed, seconds, _ in results if passed))
     failures = [r for r in results if not r[1]]
     shown = {}  # what a step said first -> its name
     for name, _, seconds, output in failures:
@@ -326,8 +327,10 @@ def run_all_steps(args):
     steps = [s for s in all_steps(setup, args.changed) if chosen(s[0], args.only)]
     if not steps:
         sys.exit(f"no step has any of {args.only!r} in its name")
+    print(f"{len(steps)} steps, as they end: ", end="", flush=True)
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda s: run_step(setup, s), steps))
+    print()
     failed = report(args.commit, results)
     print(f"\nquick: {len(steps) - failed} of {len(steps)} steps passed, {time.time() - started:.0f} s")
     return failed != 0

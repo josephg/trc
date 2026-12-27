@@ -450,6 +450,22 @@ const NO_CORO: Coro = Coro {
 /// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the
 /// type: another enum may begin there too.
 const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
+/// What a declaration leads to that is not read while it is read itself. If there is such a thing in it, it is given up
+/// (`Fx::deferred`) and read again later.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PutsOff {
+    Nothing,
+    /// Whatever has to be evaluated.
+    Constants,
+    ConstantsAndAliases,
+}
+impl PutsOff {
+    #[inline(always)]
+    pub fn constants(self) -> bool {
+        self != PutsOff::Nothing
+    }
+}
+
 pub struct Fx<'g> {
     /// `G::nsym` when this was made.
     names: usize,
@@ -621,8 +637,8 @@ pub struct Fx<'g> {
     /// Pointers that have been checked: for which alignment, and where.
     pub good: Vec<(Ref, u32, u32)>,
     rawp: u32, // here begins the operand of a `&raw`, which may be `*p` or a static
-    /// Parallel signature pass: give up (set `deferred`) instead of evaluating constants or resolving aliases.
-    pub nolazy: bool,
+    pub puts_off: PutsOff,
+    /// There was something in it that is put off.
     pub deferred: bool,
     /// Direct-mapped cache in front of the shared (locked) type table.
     tycache: Vec<std::cell::Cell<(Tk, Ty)>>,
@@ -1338,7 +1354,7 @@ impl<'g> Fx<'g> {
             wrong_move: Default::default(),
             others: vec![],
             parts: None,
-            nolazy: false,
+            puts_off: PutsOff::Nothing,
             deferred: false,
             tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 768],
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB],
@@ -2734,6 +2750,9 @@ impl<'g> Fx<'g> {
             fail(start, format!("cannot find trait `{}` in this scope", self.g.name(self.g.tok(self.p - 1).payload())));
         }
         let tr = di(cur) as u32;
+        if self.puts_off.constants() && self.g.traits[tr as usize].state != 2 {
+            self.trait_first(tr);
+        }
         let old = self.binds.len();
         let fns = tr.wrapping_sub(FNONCE) <= FN - FNONCE
             || matches!(self.t().kind(), k::LP | k::LT) && self.async_fns(tr)
@@ -2781,6 +2800,13 @@ impl<'g> Fx<'g> {
             fail(start, "unsupported: nested associated type constraints");
         }
         b
+    }
+    /// The header of an impl that is read early names trait `tr`: its bounds are read now. If they are just being read,
+    /// the header has to wait.
+    #[cold]
+    fn trait_first(&mut self, tr: u32) {
+        crate::decls::read_trait(self.g, tr as usize);
+        self.deferred |= self.g.traits[tr as usize].state != 2;
     }
     /// Trait `tr` is written as `Tr(A) -> B`, where its lifetimes cannot be given.
     fn no_lifetimes_here(&self, tr: u32, tk: u32) {
@@ -3795,7 +3821,7 @@ impl<'g> Fx<'g> {
     fn proj(&mut self, it: u32, args: Ty, tk: u32) -> Ty {
         let g = self.g;
         // A constant in it was not evaluated: all is read again.
-        if self.nolazy && self.deferred {
+        if self.puts_off.constants() && self.deferred {
             return t::UNIT;
         }
         let a = self.norm(args, false);
@@ -22731,7 +22757,7 @@ impl<'g> Fx<'g> {
             }
             return al.ty;
         }
-        if self.nolazy {
+        if self.puts_off == PutsOff::ConstantsAndAliases {
             self.deferred = true;
             return t::UNIT;
         }
@@ -22757,7 +22783,14 @@ impl<'g> Fx<'g> {
         // What is not there for its trait is an error only where the alias is used.
         let (missed, bad) = (std::mem::replace(&mut self.missed, 1), std::mem::take(&mut self.bad));
         let dyns = std::mem::take(&mut self.aldyn);
-        let ty = self.read_alias(a);
+        let ty = if self.puts_off.constants() {
+            guard(|| self.read_alias(a)).unwrap_or_else(|e| {
+                (al.state, self.deferred) = (0, true);
+                e.raise()
+            })
+        } else {
+            self.read_alias(a)
+        };
         let dyns = std::mem::replace(&mut self.aldyn, dyns);
         if !dyns.is_empty() {
             al.dy = true;
@@ -22774,6 +22807,11 @@ impl<'g> Fx<'g> {
             self.psc,
         ) = save;
         (self.half, self.halfo, self.eqp) = half;
+        if self.puts_off.constants() && self.deferred {
+            // As if nobody had asked: whoever needs it reads it again.
+            al.state = 0;
+            return t::UNIT;
+        }
         al.ty = ty;
         al.state = 2;
         if al.bad != 0 {

@@ -1023,6 +1023,7 @@ pub struct G {
     pub odds: Mutex<Vec<(u32, Ty, Ty)>>,
     /// Items of impls for a type with an associated type in it, which is not known yet.
     pub selfj: Mutex<Vec<Def>>,
+    pub headers: Mutex<crate::decls::HeadersOfImpls>,
     /// Traits and the aliases that stand for them.
     pub stands: Phase<Vec<(u32, u32)>>,
     /// The attributes about lints: name and end.

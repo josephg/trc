@@ -222,12 +222,12 @@ impl Fx<'_> {
             match guard(|| f(self)) {
                 Ok(r) => return Some(r),
                 Err(e) => {
-                    let (nolazy, deferred) = (self.nolazy, self.deferred);
+                    let (puts_off, deferred) = (self.puts_off, self.deferred);
                     // The bounds of fns that were read before this one.
                     let (sigb, sigf) = (std::mem::take(&mut self.sigb), std::mem::take(&mut self.sigf));
                     let mut parts = self.parts.take().unwrap_or_default();
                     self.anew();
-                    (self.nolazy, self.sigb, self.sigf) = (nolazy, sigb, sigf);
+                    (self.puts_off, self.sigb, self.sigf) = (puts_off, sigb, sigf);
                     // It is read again later, when more is known.
                     if deferred {
                         self.deferred = true;

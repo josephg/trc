@@ -102,7 +102,8 @@ impl Fx<'_> {
     pub(super) fn note_taken_fields(&mut self, def: Def, ty: Ty, fields: u32, n: usize) {
         let g = self.g;
         g.lenient.called.lock().unwrap().insert(self.p, Called::Item(def));
-        let is_generic = g.adt(self.norm(ty, false) & BASE).is_some_and(|a| a.np != 0) || self.sh(ty) & LOCAL != 0;
+        // A type of the body is not in the table of `g`.
+        let is_generic = self.sh(ty) & LOCAL != 0 || g.adt(self.sh(ty) & BASE).is_some_and(|a| a.np != 0);
         let gv = if is_generic { self.app_args(self.sh(ty)) } else { 0 };
         let fields = g.fields.slice(fields as usize, n);
         let params = fields
