@@ -186,7 +186,7 @@ impl<'g> Fx<'g> {
         let b = self.sh(r.ty());
         if mods(b) == 0
             && !matches!(self.lk_any(b), Lt::FnDef(..))
-            && !(!b.is_local() && matches!(self.g.tys[b], Tk::Closure(..)))
+            && !(!b.is_local() && matches!(self.g.itself(b), Some(Tk::Closure(..))))
             || self.is_var(l)
         {
             return r;

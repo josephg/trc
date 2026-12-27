@@ -191,7 +191,7 @@ fn negative(g: &'static G, fx: &mut Fx, i: TImplId) {
 /// What is said of impls `a` and `b` for the same type, with `_` for what both leave open.
 #[cold]
 pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
-    let open = |ty: Ty| mods(ty) == 0 && matches!(g.tys[ty], Tk::Param(_));
+    let open = |ty: Ty| mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Param(_)));
     let types: Vec<Ty> = g
         .trargs(a.tr, &a.args)
         .iter()

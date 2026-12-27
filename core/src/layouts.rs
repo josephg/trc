@@ -232,7 +232,7 @@ impl G {
                     t
                 } else if t == t::STR {
                     t::U8
-                } else if let Tk::Slice(e) = self.tys[t] {
+                } else if let Some(Tk::Slice(e)) = self.itself(t) {
                     e
                 } else {
                     t
@@ -283,7 +283,7 @@ impl G {
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             _ => {
-                if mods(t) == 0 && matches!(self.tys[t], Tk::Array(..)) {
+                if mods(t) == 0 && matches!(self.itself(t), Some(Tk::Array(..))) {
                     self.big_size(t) as i64
                 } else {
                     self.layout(t).size as i64
@@ -297,7 +297,7 @@ impl G {
         let a = self
             .adt(t)
             .filter(|a| a.repr & attr::SIMD != 0 && !a.is_enum() && a.nfields != 0)?;
-        let l = if let Tk::App(_, s) = self.tys[t] {
+        let l = if let Some(Tk::App(_, s)) = self.itself(t) {
             self.list(s)
         } else {
             &[]
@@ -397,11 +397,11 @@ impl G {
         }
     }
     fn is_open(&self, ty: Ty) -> bool {
-        !is_ptr(ty) && matches!(self.tys[ty], Tk::Param(_) | Tk::Proj(..))
+        !is_ptr(ty) && matches!(self.itself(ty), Some(Tk::Param(_) | Tk::Proj(..)))
     }
     /// The type that `ty` ends in, through structs.
     fn tail_end(&self, mut ty: Ty) -> Ty {
-        while !is_ptr(ty) && matches!(self.tys[ty], Tk::App(..) | Tk::Struct(_)) {
+        while !is_ptr(ty) && matches!(self.itself(ty), Some(Tk::App(..) | Tk::Struct(_))) {
             match self.tail_type(ty) {
                 t::UNIT => break,
                 end => ty = end,
@@ -564,7 +564,9 @@ impl G {
                 Tk::Proj(it, args) if self.opaque(it) && self.may_lack_opaque(it) => {
                     match self.behind_opaque(it, args) {
                         Some(x) if mods(x) != 0 => break SIZED,
-                        Some(x) if matches!(self.tys[x], Tk::Param(_)) || self.open_proj(x) => break OPEN_TAIL,
+                        Some(x) if matches!(self.itself(x), Some(Tk::Param(_))) || self.open_proj(x) => {
+                            break OPEN_TAIL
+                        }
                         Some(x) => u = x,
                         None => return SIZED,
                     }
@@ -583,7 +585,7 @@ impl G {
                 _ => match self.tail_type(u) {
                     t::UNIT => break SIZED,
                     x if mods(x) != 0 => break SIZED,
-                    x if matches!(self.tys[x], Tk::Param(_)) || self.open_proj(x) => break OPEN_TAIL,
+                    x if matches!(self.itself(x), Some(Tk::Param(_))) || self.open_proj(x) => break OPEN_TAIL,
                     x => u = x,
                 },
             }
@@ -703,7 +705,7 @@ impl G {
     /// The str or slice that `t`, which has no size, ends in.
     pub fn end_of(&self, mut t: Ty) -> Ty {
         t = self.unveiled(t);
-        while !(t == t::STR || matches!(self.tys[t], Tk::Slice(_) | Tk::Dyn(..))) {
+        while !(t == t::STR || matches!(self.itself(t), Some(Tk::Slice(_) | Tk::Dyn(..)))) {
             t = self.unveiled(self.tail_type(t));
         }
         t
@@ -742,7 +744,7 @@ impl G {
     pub fn inner(&self, t: Ty) -> Ty {
         if t.is_prim()
             || mods(t) != 0
-            || !matches!(self.tys[t], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)
+            || !matches!(self.itself(t), Some(Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..))
                 if self.adts[a].thin != Thin::No)
         {
             t
@@ -797,7 +799,7 @@ impl G {
                         || if self.plain(f) {
                             self.layout(f).size != 0
                         } else {
-                            !matches!(self.tys[f], Tk::App(i, ..) if self.is_lang(i, La::PHANTOM))
+                            !matches!(self.itself(f), Some(Tk::App(i, ..)) if self.is_lang(i, La::PHANTOM))
                         }
                 };
                 Some((a.f0..a.f0 + a.nf).map(f).find(|x| sized(*x)).unwrap_or_else(|| {
@@ -895,7 +897,7 @@ impl G {
         if t.is_prim() {
             return PLAIN;
         }
-        if let Tk::FnPtr(_, _) = self.tys[t] {
+        if let Some(Tk::FnPtr(_, _)) = self.itself(t) {
             return Lx { niche: self.nonnull(0), ..PLAIN };
         }
         self.layout(t);
@@ -1156,7 +1158,7 @@ impl G {
     /// Is `t` an enum without fields, held in a register? May be asked before its layout can be computed.
     #[inline]
     pub fn is_cenum(&self, t: Ty) -> bool {
-        let Tk::Enum(a) = self.tys[t] else {
+        let Some(Tk::Enum(a)) = self.itself(t) else {
             return false;
         };
         // The body that is read may be the one that tells what is in the opaque type of a field.
@@ -1205,12 +1207,12 @@ impl G {
     /// Where the offsets of the fields of `t` begin in `offs`: of an `App`, a tuple or a closure that has a layout.
     #[inline]
     fn first_offset(&self, t: Ty) -> u32 {
-        debug_assert!(matches!(self.tys[t], Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..)));
+        debug_assert!(matches!(self.itself(t), Some(Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..))));
         self.found.row(t).get()
     }
     #[inline]
     fn keep_offsets(&self, t: Ty, offsets: &[u32]) {
-        debug_assert!(matches!(self.tys[t], Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..)));
+        debug_assert!(matches!(self.itself(t), Some(Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..))));
         self.found.row(t).set(self.offs.extend(offsets));
     }
     /// Byte offset of a tuple element, or of a field (global index) of an applied generic type.
@@ -1330,7 +1332,9 @@ impl G {
             // `pattern_type!`: the arguments behind the type say from where to where, both as numbers without a sign. A
             // fat pointer has it in its address.
             else if a.row() != 0 && self.is_lang(a, La::PATTERN) {
-                let Tk::App(_, s) = self.tys[ty] else { unreachable!() };
+                let Some(Tk::App(_, s)) = self.itself(ty) else {
+                    unreachable!()
+                };
                 let at = |i| crate::ceval::wide_of(self, self.list(s)[i as usize]);
                 x.niche = Niche::within(
                     if mods(self.list(s)[0]) != 0 {

@@ -1912,7 +1912,7 @@ impl Fx<'_> {
 impl G {
     /// Is the result `t` of a fn an `impl Trait` as a whole?
     fn opaque_result(&self, t: Ty) -> bool {
-        mods(t) == 0 && t.is_row() && matches!(self.tys[t], Tk::Proj(it, _) if self.is_hidden(it))
+        mods(t) == 0 && t.is_row() && matches!(self.itself(t), Some(Tk::Proj(it, _)) if self.is_hidden(it))
     }
 }
 fn is_region(x: &u32) -> bool {

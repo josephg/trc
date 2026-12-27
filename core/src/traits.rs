@@ -132,7 +132,7 @@ impl Above {
                 || l.iter()
                     .filter(|x| {
                         mods(x.1) != 0
-                            || g.coro(x.1).is_none() && !matches!(g.tys[x.1], Tk::Proj(it, _) if g.opaque(it))
+                            || g.coro(x.1).is_none() && !matches!(g.itself(x.1), Some(Tk::Proj(it, _)) if g.opaque(it))
                     })
                     .count()
                     > g.limits() as usize
@@ -164,14 +164,14 @@ impl G {
             let ((kp, ip), (kt, it)) = (self.deref(p), self.deref(t));
             return kp == kt && self.matr(ip, it, b, rlx);
         }
-        if let Tk::Param(i) = self.tys[p] {
+        if let Some(Tk::Param(i)) = self.itself(p) {
             let x = &mut b[i as usize];
             if *x == Ty::NONE {
                 *x = t;
             }
             return *x == t && !(mods(t) == 0 && (i > 63 || rlx >> i & 1 == 0) && self.lacking(t));
         }
-        if let Tk::Proj(..) = self.tys[p] {
+        if let Some(Tk::Proj(..)) = self.itself(p) {
             return true;
         } // compared when all parameters are bound
         if mods(t) != 0 {
@@ -262,17 +262,17 @@ impl G {
     /// Has `t` an argument without a size? `derive` says nothing of such a type, so an impl may.
     #[cold]
     pub fn odd_arg(&self, t: Ty) -> bool {
-        let Tk::App(_, a) = self.tys[t] else {
+        let Some(Tk::App(_, a)) = self.itself(t) else {
             return false;
         };
         self.list(a)
             .iter()
-            .any(|x| *x == t::STR || mods(*x) == 0 && matches!(self.tys[*x], Tk::Slice(_) | Tk::Dyn(..)))
+            .any(|x| *x == t::STR || mods(*x) == 0 && matches!(self.itself(*x), Some(Tk::Slice(_) | Tk::Dyn(..))))
     }
     /// Does concrete type `t`, a struct or enum, have `tr` by `derive`?
     fn derived(&self, tr: TraitId, t: Ty) -> bool {
         self.adt(t).unwrap().derive >> tr.bits() & 1 != 0
-            && if let Tk::App(_, a) = self.tys[t] {
+            && if let Some(Tk::App(_, a)) = self.itself(t) {
                 self.list(a).iter().all(|x| self.builtin(tr, *x)) && self.asked_held(tr, t, &[], 0)
             } else {
                 true
@@ -477,7 +477,7 @@ impl G {
             return if t.is_local() {
                 Answer::Maybe
             } else if env.iter().any(|b| (b.tr, b.args) == (tr.into(), t))
-                || self.is_dyn(t) && matches!(self.tys[t], Tk::Dyn(d, _, _) if self.shape(d).1.is_empty())
+                || self.is_dyn(t) && matches!(self.itself(t), Some(Tk::Dyn(d, _, _)) if self.shape(d).1.is_empty())
             {
                 Answer::Yes
             } else {
@@ -486,7 +486,7 @@ impl G {
         }
         if let Some(l) = self.innate(tr) {
             return if l != La::TUPLE
-                || !t.is_local() && mods(t) == 0 && (t == t::UNIT || matches!(self.tys[t], Tk::Tuple(..)))
+                || !t.is_local() && mods(t) == 0 && (t == t::UNIT || matches!(self.itself(t), Some(Tk::Tuple(..))))
                 || env.iter().any(|b| (b.tr, b.args) == (tr.into(), t))
             {
                 Answer::Yes
@@ -1179,7 +1179,9 @@ impl G {
     }
     /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
     pub fn resolved(&self, f: FnId, args: Ty) -> (CallableBits, Ty) {
-        let Tk::Tuple(a) = self.tys[args] else { unreachable!() };
+        let Some(Tk::Tuple(a)) = self.itself(args) else {
+            unreachable!()
+        };
         let l = self.list(a);
         let tr = self.fns[f].home.expect_trait();
         let t = self.traits[tr];
@@ -1221,7 +1223,9 @@ impl G {
         if m.is_none() {
             return (f.into(), args);
         }
-        let Tk::Tuple(a) = self.tys[iargs] else { unreachable!() };
+        let Some(Tk::Tuple(a)) = self.itself(iargs) else {
+            unreachable!()
+        };
         if a.is_empty() && rest.is_empty() {
             return (FnId::of(m.def()).into(), Ty::NONE);
         }
@@ -1241,7 +1245,9 @@ impl G {
             return (c, args);
         }
         let tr = k.home.expect_trait();
-        let Tk::Tuple(a) = self.tys[args] else { unreachable!() };
+        let Some(Tk::Tuple(a)) = self.itself(args) else {
+            unreachable!()
+        };
         let ta = if k.np == 1 { self.list(a)[0] } else { args };
         let Some(s) = self.select(tr, ta, 0) else {
             self.unmet(Written::NOWHERE, tr, ta).raise()

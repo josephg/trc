@@ -580,7 +580,7 @@ fn forget_opaques(g: &G) {
     }
     // Where `reveal` keeps what it found.
     for t in (if below { 0 } else { b.tys }..g.tys.len() as u32).map(Ty::at) {
-        if let Tk::Proj(it, _) = g.tys[t] {
+        if let Some(Tk::Proj(it, _)) = g.itself(t) {
             if g.opaque(it) && g.atys[it].hid.get().is_none() {
                 g.found.row(t).put(0);
             }

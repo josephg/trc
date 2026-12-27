@@ -120,7 +120,7 @@ impl Impls {
 impl G {
     /// `head`; an associated type may be any type.
     fn crowd_key(&self, t: Ty) -> u32 {
-        if mods(t) == 0 && matches!(self.tys[t], Tk::Proj(..)) {
+        if mods(t) == 0 && matches!(self.itself(t), Some(Tk::Proj(..))) {
             ANY
         } else {
             self.head(t)

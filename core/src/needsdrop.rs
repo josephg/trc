@@ -34,7 +34,7 @@ impl G {
     fn find_nd(&self, t: Ty) -> Answer {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         if DEPTH.get() > 200 {
-            if let Tk::Closure(..) = self.tys[t] {
+            if let Some(Tk::Closure(..)) = self.itself(t) {
                 endless_closure(self, &[t]);
             }
             fail(
@@ -140,7 +140,7 @@ impl G {
     /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the
     /// runs between them, last first.
     pub fn open_fields(&self, t: Ty, kid: impl Fn(u32) -> bool) -> Vec<(u32, u32, Ty)> {
-        let Tk::Array(e, n) = self.tys[t] else {
+        let Some(Tk::Array(e, n)) = self.itself(t) else {
             return self.drop_fields(t);
         };
         let (n, mut l, mut a) = (n.or_many(), vec![], 0);
@@ -259,11 +259,13 @@ impl G {
     pub fn is_box(&self, t: Ty) -> bool {
         mods(t) == 0
             && self.lang[La::BOX as usize] != 0
-            && matches!(self.tys[t], Tk::App(a, ..) if self.is_lang(a, La::BOX))
+            && matches!(self.itself(t), Some(Tk::App(a, ..)) if self.is_lang(a, La::BOX))
     }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty {
-        let Tk::App(_, s) = self.tys[t] else { unreachable!() };
+        let Some(Tk::App(_, s)) = self.itself(t) else {
+            unreachable!()
+        };
         self.list(s)[0]
     }
     /// The allocator of a box of type `t`, if it must be dropped once the memory is freed: where it is and its type.
@@ -294,7 +296,7 @@ impl G {
             if self.coro(u).is_some() {
                 break self.instance_code(FCORO.into(), self.intern_tuple(&[u]), depth);
             }
-            if let Tk::Array(e, n) = self.tys[u] {
+            if let Some(Tk::Array(e, n)) = self.itself(u) {
                 if n == Len::of(1) {
                     u = e;
                     continue;

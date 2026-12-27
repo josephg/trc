@@ -35,7 +35,7 @@ impl G {
         if is_ptr(t) {
             let (k, i) = self.deref(t);
             let bound = k <= MUTREF && life.next();
-            let object = mods(i) == 0 && matches!(self.tys[i], Tk::Dyn(..)) && life.bound();
+            let object = mods(i) == 0 && matches!(self.itself(i), Some(Tk::Dyn(..))) && life.bound();
             let s = self.long(i, life);
             let s = if object { format!("({s})") } else { s };
             return format!(
@@ -116,7 +116,7 @@ impl G {
                         if matches!(tr, FN | FNMUT | FNONCE)
                             && a.len() == 1
                             && mods(a[0]) == 0
-                            && (a[0] == t::UNIT || matches!(self.tys[a[0]], Tk::Tuple(..)))
+                            && (a[0] == t::UNIT || matches!(self.itself(a[0]), Some(Tk::Tuple(..))))
                         {
                             {
                                 let p: Vec<String> = self

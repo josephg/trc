@@ -165,7 +165,7 @@ impl G {
             return false;
         }
         let me = self.trargs(tr.expect_trait(), &args)[0];
-        mods(me) == 0 && matches!(self.tys[me], Tk::App(..))
+        mods(me) == 0 && matches!(self.itself(me), Some(Tk::App(..)))
     }
     /// Rejects an impl with a bound on an associated type that is known only if the bound holds, and one with a bound
     /// that asks for ever larger types.

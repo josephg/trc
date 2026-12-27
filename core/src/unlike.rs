@@ -112,7 +112,7 @@ impl G {
     /// Is it the type of what an `async fn` gives?
     fn is_future(&self, ty: Ty) -> bool {
         !is_ptr(ty) && !ty.is_local() && ty != Ty::NONE && {
-            let Tk::Proj(item, _) = self.tys[ty] else {
+            let Some(Tk::Proj(item, _)) = self.itself(ty) else {
                 return false;
             };
             self.opaque(item) && self.kind_of_type(ty) == "future"

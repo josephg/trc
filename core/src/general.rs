@@ -266,7 +266,7 @@ impl Maker<'_, '_> {
                 continue;
             }
             if calls {
-                if mods(types[0]) != 0 || !matches!(g.tys[types[0]], Tk::Tuple(..)) {
+                if mods(types[0]) != 0 || !matches!(g.itself(types[0]), Some(Tk::Tuple(..))) {
                     continue;
                 }
                 types = g.tuple_of(types[0]).to_vec();

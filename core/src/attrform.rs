@@ -1299,7 +1299,7 @@ pub fn later(g: &G, lib: bool) {
                     (CPTR | MPTR, _) if mods(c.ty) != 0 => true,
                     _ => {
                         mods(c.ty) == 0
-                            && matches!(g.tys[c.ty], Tk::App(a, s) if s.len() == 1 && g.is_lang(a, La::OPTION)
+                            && matches!(g.itself(c.ty), Some(Tk::App(a, s)) if s.len() == 1 && g.is_lang(a, La::OPTION)
                                 && { let t = g.list(s)[0]; mods(t) == 0
                                     && matches!(g.tys[t], Tk::FnPtr(_, _)) })
                     }

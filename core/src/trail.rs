@@ -846,7 +846,7 @@ impl Fx<'_> {
     pub(super) fn tl_type(&mut self, ty: Ty, f: u32) -> Ty {
         let (ty, t) = (self.sh(ty), self.g.fields[f as usize].ty);
         if !ty.is_local() {
-            if !matches!(self.g.tys[ty], Tk::App(..)) {
+            if !matches!(self.g.itself(ty), Some(Tk::App(..))) {
                 return self.plain_ty(t);
             }
             if self.g.canon(ty) && !self.g.plain(ty) {
@@ -1018,7 +1018,7 @@ impl Fx<'_> {
             return;
         }
         // But no closure is in a struct or an enum without parameters.
-        if ty.is_row() && matches!(self.g.tys[ty], Tk::Struct(_) | Tk::Enum(_)) && !self.valueless(ty) {
+        if ty.is_row() && matches!(self.g.itself(ty), Some(Tk::Struct(_) | Tk::Enum(_))) && !self.valueless(ty) {
             return;
         }
         let at = self.last_token();

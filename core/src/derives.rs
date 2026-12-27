@@ -209,7 +209,7 @@ impl G {
     /// Has all that a derived impl of `tr` for `t` asks for beside the type parameters? See `Adt::asks`.
     #[cold]
     pub fn asked_held(&self, tr: TraitId, t: Ty, env: &[Bound], depth: u32) -> bool {
-        let Tk::App(d, a) = self.tys[t] else {
+        let Some(Tk::App(d, a)) = self.itself(t) else {
             return true;
         };
         let (x, args) = (&self.adts[d], self.list(a));
@@ -303,7 +303,11 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
             if a.is_enum() && im.tr == g.lang_tr(La::DEFAULT) {
                 return;
             }
-            let l = if let Tk::App(_, s) = g.tys[ty] { g.list(s) } else { &[] };
+            let l = if let Some(Tk::App(_, s)) = g.itself(ty) {
+                g.list(s)
+            } else {
+                &[]
+            };
             fx.enter_wf(im.b0, im.nb, None, im.tok);
             // Traits that it stands on may be written by hand, with other bounds.
             let bit = DERIVES.iter().position(|d| g.lang_tr(d.1) == im.tr).unwrap();
@@ -387,7 +391,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
             if a.drop.is_some() {
                 fail(im.tok, "the trait `Copy` cannot be implemented for this type; the type has a destructor");
             }
-            let l = if let Tk::App(_, s) = g.tys[im.args] {
+            let l = if let Some(Tk::App(_, s)) = g.itself(im.args) {
                 g.list(s)
             } else {
                 &[]
@@ -411,7 +415,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             g.deref(t).0 != MUTREF
         } else {
             t.is_prim()
-                || matches!(g.tys[t], Tk::Struct(a) | Tk::Enum(a)
+                || matches!(g.itself(t), Some(Tk::Struct(a) | Tk::Enum(a))
                     if g.adts[a].derive & (d | 3 << HAND) == d)
         }
     };

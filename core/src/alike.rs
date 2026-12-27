@@ -158,7 +158,7 @@ impl Fx<'_> {
         let known = self.norm(ty, false);
         let is_pointer = mods(known) == 0
             && (matches!(self.lk_any(known), Lt::FnPtr(..))
-                || !known.is_local() && matches!(g.tys[known], Tk::FnPtr(..)));
+                || !known.is_local() && matches!(g.itself(known), Some(Tk::FnPtr(..))));
         let of_trait = |tr: TraitId| g.all(&g.timpls).map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
         of_trait(tr).any(|im| {
             if im.args.is_local() {
@@ -167,7 +167,7 @@ impl Fx<'_> {
             let of = g.trargs(tr, &im.args)[0];
             let mut bounds = g.bounds.slice(im.b0 as usize, im.nb as usize).iter();
             mods(of) == 0
-                && matches!(g.tys[of], Tk::Param(_))
+                && matches!(g.itself(of), Some(Tk::Param(_)))
                 && bounds.all(|bound| {
                     let is_asked = bound.tr.is_trait() && !bound.args.is_local();
                     // Fn pointers have this trait without an impl.

@@ -79,7 +79,7 @@ impl G {
     /// The traits that `dyn` type `t` names, each as a `dyn` type of its own; last those that are auto traits.
     #[cold]
     pub fn dyn_parts(&self, t: Ty) -> Vec<(Ty, bool)> {
-        let Tk::Dyn(d, l, m) = self.tys[t] else {
+        let Some(Tk::Dyn(d, l, m)) = self.itself(t) else {
             return vec![];
         };
         let (tr, items, autos) = self.shape(d);
@@ -99,7 +99,9 @@ impl G {
             return None;
         }
         let (_, items, autos) = {
-            let Tk::Dyn(d, _, _) = self.tys[d] else { unreachable!() };
+            let Some(Tk::Dyn(d, _, _)) = self.itself(d) else {
+                unreachable!()
+            };
             self.shape(d)
         };
         if !items.is_empty() || !autos.is_empty() {
@@ -125,7 +127,7 @@ impl G {
             if mods(args) != 0 || args.is_prim() {
                 return true;
             }
-            let Tk::App(_, a) = self.tys[args] else {
+            let Some(Tk::App(_, a)) = self.itself(args) else {
                 return self.adt(args).is_some();
             };
             return self

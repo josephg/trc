@@ -358,7 +358,11 @@ impl Types<'_> {
             Tk::FnPtr(_, _) | Tk::Param(_) => true,
             Tk::Proj(it, _) => !g.opaque(it),
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
-                let args = if let Tk::App(_, s) = g.tys[x] { g.list(s) } else { &[] };
+                let args = if let Some(Tk::App(_, s)) = g.itself(x) {
+                    g.list(s)
+                } else {
+                    &[]
+                };
                 let ad = &g.adts[a];
                 if g.is_box(x) || g.is_lang(a, La::NON_NULL) || non_zero(g, a) || promised(g, ad) {
                     return true;

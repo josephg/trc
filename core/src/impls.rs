@@ -466,7 +466,7 @@ fn default_marks(g: &G, items: &[Def]) -> Option<Vec<ImplItem>> {
 pub fn for_proj(g: &G, im: &Impl) -> bool {
     let x = &g.timpls[im.id];
     let t = g.trargs(x.tr, &x.args)[0];
-    mods(t) == 0 && matches!(g.tys[t], Tk::Proj(..))
+    mods(t) == 0 && matches!(g.itself(t), Some(Tk::Proj(..)))
 }
 
 /// `plain_head` for all of them. What is in one may depend on others, as in `impl A<<X as B<Self>>::T> for S`, where
@@ -630,7 +630,9 @@ fn drop_impl(g: &G, ty: Ty, id: TImplId, np: u32, im: &Impl) {
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
 fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
     // Core has impls for what is `Copy` by itself; they say the same.
-    if g.in_core(im.module) && (mods(ty) != 0 || !matches!(g.tys[ty], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))) {
+    if g.in_core(im.module)
+        && (mods(ty) != 0 || !matches!(g.itself(ty), Some(Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))))
+    {
         return;
     }
     let name = g.name(g.traits[tr].name);
@@ -914,7 +916,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     } else {
         fx.ty()
     };
-    let object = mods(ty) == 0 && matches!(g.tys[ty], Tk::Dyn(..));
+    let object = mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Dyn(..)));
     if own && g.core.0 != *g.root && mods(ty) == 0 {
         if let Some((n, q)) = match g.tys[ty] {
             Tk::Dyn(d, _, _) => g.shape(d).0.map(|tr| {
@@ -926,7 +928,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
             own = open_to(g, n, q);
         }
     }
-    if object && matches!(g.tys[ty], Tk::Dyn(d, _, _) if g.shape(d).0.is_none()) {
+    if object && matches!(g.itself(ty), Some(Tk::Dyn(d, _, _)) if g.shape(d).0.is_none()) {
         fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait");
     }
     if let Tk::Dyn(d, _, _) = g.kind(ty) {
@@ -954,8 +956,12 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     };
     if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF)
         || mods(ty) == 0
-            && !matches!(g.tys[ty], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))
-            && !(own && matches!(g.tys[ty], Tk::Prim | Tk::Slice(_) | Tk::Array(..) | Tk::Tuple(..) | Tk::FnPtr(..)))
+            && !matches!(g.itself(ty), Some(Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)))
+            && !(own
+                && matches!(
+                    g.itself(ty),
+                    Some(Tk::Prim | Tk::Slice(_) | Tk::Array(..) | Tk::Tuple(..) | Tk::FnPtr(..))
+                ))
             && !object
     {
         let named = matches!(g.kind(ty), Tk::Param(_) | Tk::Proj(..));

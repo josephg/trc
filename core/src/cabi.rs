@@ -89,7 +89,14 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
             }
         }
         _ => {
-            let (a, args) = (g.adt(t).unwrap(), if let Tk::App(_, s) = g.tys[t] { g.list(s) } else { &[] });
+            let (a, args) = (
+                g.adt(t).unwrap(),
+                if let Some(Tk::App(_, s)) = g.itself(t) {
+                    g.list(s)
+                } else {
+                    &[]
+                },
+            );
             // Around a niche: that is in the largest variant.
             if a.repr & attr::SIMD != 0 {
                 return f(off, VEC | l.size.trailing_zeros() as u8);

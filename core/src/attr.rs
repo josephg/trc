@@ -2143,7 +2143,7 @@ impl G {
                     return true;
                 }
                 let a = &self.adts[i];
-                let l = if let Tk::App(_, s) = self.tys[t] {
+                let l = if let Some(Tk::App(_, s)) = self.itself(t) {
                     self.list(s)
                 } else {
                     &[]
@@ -2168,7 +2168,7 @@ impl G {
             Tk::Tuple(a) => self.list(a).iter().any(|i| self.inside(*i, what)),
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 let a = self.adt(t).unwrap();
-                let l = if let Tk::App(_, s) = self.tys[t] {
+                let l = if let Some(Tk::App(_, s)) = self.itself(t) {
                     self.list(s)
                 } else {
                     &[]

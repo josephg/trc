@@ -186,7 +186,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
         let l = g.list(mf.params);
         let fits = l.iter().chain([&mf.ret]).all(|t| {
             let t = fx.nz(*t);
-            t == ts || matches!(g.tys[t], Tk::Param(..))
+            t == ts || matches!(g.itself(t), Some(Tk::Param(..)))
         });
         if mf.unsaf || mf.cabi || mf.asyn || l.len() != 1 + (m.kind == 2) as usize || !fits {
             fail(

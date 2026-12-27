@@ -480,7 +480,7 @@ impl G {
         self.tuple_of(m)
             .iter()
             .map(|x| {
-                let Tk::Val(_, at, by) = self.tys[*x] else {
+                let Some(Tk::Val(_, at, by)) = self.itself(*x) else {
                     unreachable!()
                 };
                 (at >> 24, at & 0xff_ffff, by)
@@ -501,7 +501,7 @@ impl G {
         if mods(t) != 0 {
             return self.marked(self.deref(t).1);
         }
-        matches!(self.tys[t], Tk::FnPtr(_, m) | Tk::Dyn(_, _, m) if m != t::UNMARKED)
+        matches!(self.itself(t), Some(Tk::FnPtr(_, m) | Tk::Dyn(_, _, m)) if m != t::UNMARKED)
             || self.opened(t).parts.iter().any(|t| self.marked(*t))
     }
     /// Are two known types that are not the same equal but for their marks?
@@ -812,7 +812,7 @@ impl<'g> Fx<'g> {
         if !t.is_row() || mods(t) != 0 {
             return None;
         }
-        let Tk::Proj(it, _) = self.g.tys[t] else {
+        let Some(Tk::Proj(it, _)) = self.g.itself(t) else {
             return None;
         };
         (self.g.own_life_count(it) != 0).then_some(it)

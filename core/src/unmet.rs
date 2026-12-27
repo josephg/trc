@@ -172,7 +172,7 @@ impl G {
                 }
             }
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if tr > CLONE => {
-                let args = if let Tk::App(_, from) = self.tys[ty] {
+                let args = if let Some(Tk::App(_, from)) = self.itself(ty) {
                     list(from)
                 } else {
                     vec![]

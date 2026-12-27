@@ -2014,7 +2014,7 @@ impl Fx<'_> {
         if to == t::STR {
             return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl);
         }
-        let Tk::Slice(el) = g.tys[to] else {
+        let Some(Tk::Slice(el)) = g.itself(to) else {
             fail(tk, format!("cannot use unsized non-slice type `{}` in constant patterns", g.tyname(to)))
         };
         let F(p, len) = self.deref(e).v() else { unreachable!() };

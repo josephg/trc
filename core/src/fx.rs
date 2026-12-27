@@ -2376,7 +2376,7 @@ impl<'g> Fx<'g> {
     fn is_param(&self, t: Ty) -> bool {
         let t = self.sh(t);
         t.is_param()
-            || t.is_row() && self.g.hasj(t) && matches!(self.g.tys[t], Tk::Proj(..))
+            || t.is_row() && self.g.hasj(t) && matches!(self.g.itself(t), Some(Tk::Proj(..)))
             || t.is_local()
                 && mods(t) == 0
                 && t != Ty::NONE
@@ -2553,7 +2553,7 @@ impl<'g> Fx<'g> {
                 Lt::App(d, s) if t.is_local() => match self.g.adts[d].tail {
                     t::UNIT => return t::UNIT,
                     x if x.is_param() => t = self.sh(self.telem(s, x.param_number())),
-                    x if x == t::STR || matches!(self.g.tys[x], Tk::Slice(_)) => return t::STR,
+                    x if x == t::STR || matches!(self.g.itself(x), Some(Tk::Slice(_))) => return t::STR,
                     // An associated type of what is not known.
                     _ => return t::UNIT,
                 },
@@ -4097,7 +4097,7 @@ impl<'g> Fx<'g> {
             return None;
         }
         let me = self.pair(a).0;
-        if me.is_local() || mods(me) != 0 || !matches!(self.g.tys[me], Tk::Param(_) | Tk::Proj(..)) {
+        if me.is_local() || mods(me) != 0 || !matches!(self.g.itself(me), Some(Tk::Param(_) | Tk::Proj(..))) {
             return None;
         }
         let mut r = None;
@@ -4381,7 +4381,7 @@ impl<'g> Fx<'g> {
         let head = |t: Ty| g.adt(t).map_or(t, |a| a.ty);
         let own = self.adt_of(ty).map_or(ty, |a| g.adts[a].ty);
         let number = matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar) && mods(ty) == 0;
-        let list = |t: Ty| mods(t) == 0 && !t.is_local() && matches!(g.tys[t], Tk::Array(..) | Tk::Slice(_));
+        let list = |t: Ty| mods(t) == 0 && !t.is_local() && matches!(g.itself(t), Some(Tk::Array(..) | Tk::Slice(_)));
         number
             || self.says(tr.into(), ty)
             || g.impls_of(tr).into_iter().map(|i| &g.timpls[i]).any(|im| {
@@ -5446,7 +5446,7 @@ impl<'g> Fx<'g> {
         let mut l = g.trargs(a.tr, &args).to_vec();
         while let Some(t) = l.pop() {
             let t = t.base();
-            if let Tk::App(d, ..) = g.tys[t] {
+            if let Some(Tk::App(d, ..)) = g.itself(t) {
                 let x = &g.adts[d];
                 for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
                     has.push(Bound { tr: b.tr, args: g.subst(b.args, g.app_list(t)) });
@@ -5785,7 +5785,7 @@ impl<'g> Fx<'g> {
             }
             Lt::Array(e, _) | Lt::Slice(e) => self.wf_items(e, tk),
             _ => {
-                if let Tk::Proj(it, a) = self.g.tys[t] {
+                if let Some(Tk::Proj(it, a)) = self.g.itself(t) {
                     if !self.g.opaque(it) {
                         let args = self.g.own_split(it, a).0;
                         self.oblige(self.g.trait_of(it).into(), args, Written::at(tk));
@@ -5899,7 +5899,7 @@ impl<'g> Fx<'g> {
         })
     }
     fn never_sized(&self, t: Ty) -> bool {
-        mods(t) == 0 && matches!(self.g.tys[t], Tk::Dyn(..) | Tk::Slice(_)) || t == t::STR
+        mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::Dyn(..) | Tk::Slice(_))) || t == t::STR
     }
     /// The body of fn `f`, that nobody can call, is of no use, but its types have to fit and its names to exist. With
     /// what it asks for beyond that a wrong error could come: the bound that never holds is taken for granted.
@@ -6517,7 +6517,7 @@ impl<'g> Fx<'g> {
         let parts = |t: Ty| {
             if self.pclos.is_empty() {
                 None
-            } else if let Tk::Closure(c, _) = self.g.tys[t] {
+            } else if let Some(Tk::Closure(c, _)) = self.g.itself(t) {
                 self.pclos
                     .binary_search_by_key(&c, |x| x.id)
                     .ok()
@@ -6642,8 +6642,8 @@ impl<'g> Fx<'g> {
             // A future is neither, whatever it holds.
             Lt::Link(_) if self.g.coro(t).is_some() => Answer::No,
             // The body is done, see `finish_closures`.
-            Lt::Link(_) if self.pclos.is_empty() && matches!(self.g.tys[t], Tk::Closure(..)) => {
-                let Tk::Closure(c, a) = self.g.tys[t] else {
+            Lt::Link(_) if self.pclos.is_empty() && matches!(self.g.itself(t), Some(Tk::Closure(..))) => {
+                let Some(Tk::Closure(c, a)) = self.g.itself(t) else {
                     unreachable!()
                 };
                 let (c, a) = (&self.g.clos[c], self.g.tuple_of(a));
@@ -6654,7 +6654,7 @@ impl<'g> Fx<'g> {
                     .min()
                     .unwrap_or(Answer::Yes)
             }
-            Lt::Link(_) if matches!(self.g.tys[t], Tk::Closure(..)) => self
+            Lt::Link(_) if matches!(self.g.itself(t), Some(Tk::Closure(..))) => self
                 .clo_of(t)
                 .caps
                 .iter()
@@ -7945,7 +7945,7 @@ impl<'g> Fx<'g> {
             let ((kp, ip), (kt, it)) = (self.der(p), self.der(t));
             return if kp == kt { self.mat(ip, it, gv) } else { Answer::No };
         }
-        if let Tk::Param(i) = self.g.tys[p] {
+        if let Some(Tk::Param(i)) = self.g.itself(p) {
             let s = (gv + i) as usize;
             if (self.lacking(t) || self.inbody && t.is_param() && self.may_open(t) && !self.env_asks_size(t))
                 && self.mrlx.is_none_or(|r| i > 63 || r >> i & 1 == 0)
@@ -7963,7 +7963,7 @@ impl<'g> Fx<'g> {
             }
             return r;
         }
-        if let Tk::Proj(..) = self.g.tys[p] {
+        if let Some(Tk::Proj(..)) = self.g.itself(p) {
             return Answer::Maybe;
         }
         if mods(t) != 0 {
@@ -8277,7 +8277,7 @@ impl<'g> Fx<'g> {
         }
         if f.nib == 0 && mods(f.self_ty) == 0 {
             // What a slice or an array holds has a size.
-            if matches!(self.g.tys[f.self_ty], Tk::Slice(_) | Tk::Array(..)) {
+            if matches!(self.g.itself(f.self_ty), Some(Tk::Slice(_) | Tk::Array(..))) {
                 return true;
             }
             if self.g.canon(f.self_ty) {
@@ -8606,7 +8606,7 @@ impl<'g> Fx<'g> {
             self.note_field((p, off), ty, fi, r.0, (r.1, r.2));
             return r;
         }
-        if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.tys[ty], Tk::App(..)) {
+        if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
             return (self.plain_ty(f.ty), p, off + f.off);
         }
         self.fplace1(ty, p, off, fi)
@@ -8620,14 +8620,14 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(crate) fn fplace1(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
         let f = self.g.fields[fi as usize];
-        if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.tys[ty], Tk::App(..)) {
+        if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
             return (self.plain_ty(f.ty), p, off + f.off);
         }
         if !ty.is_local() && self.g.canon(ty) {
             let q = self.addr(p, off);
             return (self.nz(f.ty), self.e1(op::FIELD, ty, q, fi), 0);
         }
-        if !ty.is_local() && !matches!(self.g.tys[ty], Tk::App(..)) {
+        if !ty.is_local() && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
             return self.unlaid(ty, p, off, fi);
         }
         let gv = self.app_args(ty);
@@ -8642,7 +8642,7 @@ impl<'g> Fx<'g> {
     /// Definition to look names up in for type `t`; applied types also set `pty`.
     fn tdef(&mut self, t: Ty) -> Def {
         if mods(t) == 0 && !t.is_local() {
-            if let Tk::App(a, ..) = self.g.tys[t] {
+            if let Some(Tk::App(a, ..)) = self.g.itself(t) {
                 self.pty = t;
                 return self.g.adts[a].ty.def();
             }
@@ -8653,7 +8653,7 @@ impl<'g> Fx<'g> {
     fn nominal(&mut self, t: Ty) -> Option<Def> {
         if !t.is_local()
             && mods(t) == 0
-            && (t.is_prim() || matches!(self.g.tys[t], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)))
+            && (t.is_prim() || matches!(self.g.itself(t), Some(Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))))
         {
             return Some(self.tdef(t));
         }
@@ -9463,7 +9463,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn is_closure(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        mods(t) == 0 && !t.is_local() && matches!(self.g.tys[t], Tk::Closure(..)) && self.g.coro(t).is_none()
+        mods(t) == 0 && !t.is_local() && matches!(self.g.itself(t), Some(Tk::Closure(..))) && self.g.coro(t).is_none()
     }
     /// Where a branch at the cursor is told to have another type than those before it: an `else if` as a whole, a block
     /// without a value at its last statement.
@@ -13540,7 +13540,7 @@ impl<'g> Fx<'g> {
     #[inline]
     fn sub1(&mut self, p: Ref, off: u32, agg: Ty, i: u32, ty: Ty) -> E {
         let n = self.norm(agg, false);
-        if self.conc(n) && matches!(self.g.tys[n], Tk::Tuple(..)) {
+        if self.conc(n) && matches!(self.g.itself(n), Some(Tk::Tuple(..))) {
             return E::new(ty, L(p, off + self.g.field_off(n, i) as u32));
         }
         let q = self.addr(p, off);
@@ -14497,7 +14497,8 @@ impl<'g> Fx<'g> {
         let is = self.sh(pt);
         if mods(is) != 0
             || is.is_prim() && is != t::UNIT
-            || !is.is_local() && matches!(self.g.tys[is], Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Array(..))
+            || !is.is_local()
+                && matches!(self.g.itself(is), Some(Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::Array(..)))
         {
             fail(
                 fun.sig,
@@ -15147,7 +15148,8 @@ impl<'g> Fx<'g> {
     /// the feature.
     pub(super) fn c_vectors(&self, l: &[Ty], ret: Ty, tok: u32, call: bool) {
         let g = self.g;
-        let near = |t: &Ty| mods(*t) == 0 && !t.is_prim() && !t.is_local() && matches!(g.tys[*t], Tk::Struct(_));
+        let near =
+            |t: &Ty| mods(*t) == 0 && !t.is_prim() && !t.is_local() && matches!(g.itself(*t), Some(Tk::Struct(_)));
         if g.target.arch != crate::target::Arch::X64
             || !(near(&ret) || l.iter().any(near))
             || self.cur.is_none()
@@ -16682,7 +16684,7 @@ impl<'g> Fx<'g> {
                     fail(start, "expected value");
                 }
                 let ty = self.tdef(ty).ty();
-                let c = if let Tk::Struct(a) = self.g.tys[ty] {
+                let c = if let Some(Tk::Struct(a)) = self.g.itself(ty) {
                     if self.g.adts[a].kind != Form::Named {
                         if self.g.adts[a].module != self.module {
                             self.self_ctor(a, start);
@@ -16728,7 +16730,7 @@ impl<'g> Fx<'g> {
                 || matches!(self.peek(2).kind(), k::LC | k::PATH) && self.lit_of_assoc()
                 || self.hides && self.t() == k::PATH && self.peek(2).kind() != k::LC
                 || mods(self.self_ty) != 0
-                || !matches!(self.g.tys[self.self_ty], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)))
+                || !matches!(self.g.itself(self.self_ty), Some(Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))))
         {
             return self.tyrel(self.self_ty, true);
         }
@@ -19074,7 +19076,7 @@ impl<'g> Fx<'g> {
                 && !w.is_local()
                 && self.conc(w)
                 && mods(w) == 0
-                && matches!(self.g.tys[w], Tk::Tuple(..));
+                && matches!(self.g.itself(w), Some(Tk::Tuple(..)));
             // Without a layout yet (parameters, inference variables) elements still coerce.
             let part = if known || w == Ty::NONE || mods(w) != 0 {
                 None
@@ -19103,7 +19105,9 @@ impl<'g> Fx<'g> {
                 let i = tys.len() as u32;
                 let mut et = Ty::NONE;
                 if known {
-                    let Tk::Tuple(a) = self.g.tys[w] else { unreachable!() };
+                    let Some(Tk::Tuple(a)) = self.g.itself(w) else {
+                        unreachable!()
+                    };
                     if i >= a.len() {
                         self.err("tuple has too many elements");
                     }
@@ -19151,7 +19155,9 @@ impl<'g> Fx<'g> {
                 }
             }
             let ty = if known {
-                let Tk::Tuple(l) = self.g.tys[w] else { unreachable!() };
+                let Some(Tk::Tuple(l)) = self.g.itself(w) else {
+                    unreachable!()
+                };
                 if tys.len() as u32 != l.len() {
                     self.err("tuple has too few elements");
                 }
@@ -23430,7 +23436,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub fn no_size(&self, mut t: Ty, tk: u32) -> ! {
         // Of a struct whose last field has no size that is the culprit.
-        while !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::App(..) | Tk::Struct(_)) {
+        while !t.is_local() && mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::App(..) | Tk::Struct(_))) {
             match self.g.tail_type(t) {
                 t::UNIT => break,
                 end => t = end,
@@ -24126,7 +24132,7 @@ impl<'g> Fx<'g> {
                 let t = out[out.len() - 1];
                 t == t::UNIT
                     || t.is_local()
-                    || mods(t) == 0 && matches!(g.tys[t], Tk::Tuple(..) | Tk::Param(_) | Tk::Proj(..))
+                    || mods(t) == 0 && matches!(g.itself(t), Some(Tk::Tuple(..) | Tk::Param(_) | Tk::Proj(..)))
             })
         {
             fail(fun.sig, "functions with the \"rust-call\" ABI must take a single non-self tuple argument");
@@ -24141,7 +24147,7 @@ impl<'g> Fx<'g> {
                     let t = out[base + i as usize];
                     t == t::UNIT
                         || t.is_local()
-                        || mods(t) == 0 && matches!(g.tys[t], Tk::Tuple(..) | Tk::Param(_) | Tk::Proj(..))
+                        || mods(t) == 0 && matches!(g.itself(t), Some(Tk::Tuple(..) | Tk::Param(_) | Tk::Proj(..)))
                 }
             {
                 fail(fun.sig, "cannot use `rustc_splat` attribute; the splatted argument type must be a tuple or unit");
@@ -24875,7 +24881,7 @@ impl<'g> Fx<'g> {
         }
         mods(t) == 0
             && !t.is_local()
-            && !matches!(self.g.tys[t], Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..))
+            && !matches!(self.g.itself(t), Some(Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..)))
             && self.adt_of(t).is_none_or(|a| {
                 let a = &self.g.adts[a];
                 a.drop.get().is_none_or(|im| {
@@ -24894,7 +24900,7 @@ impl<'g> Fx<'g> {
             return true;
         }
         let g = self.g;
-        if let Tk::Array(of, n) = g.tys[t] {
+        if let Some(Tk::Array(of, n)) = g.itself(t) {
             return !n.is_zero() && self.sure_drop(of);
         }
         if let Some(a) = self.adt_of(t) {
@@ -24909,7 +24915,7 @@ impl<'g> Fx<'g> {
                 return false;
             }
         }
-        matches!(g.tys[t], Tk::App(..) | Tk::Struct(_) | Tk::Tuple(..) | Tk::Closure(..))
+        matches!(g.itself(t), Some(Tk::App(..) | Tk::Struct(_) | Tk::Tuple(..) | Tk::Closure(..)))
             && g.drop_fields(t).iter().any(|x| self.sure_drop(x.2))
     }
     /// Rejects a constant or `const fn` that drops a parameter, or only what is left of it, as rustc knows of no parts,

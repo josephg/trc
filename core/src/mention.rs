@@ -220,7 +220,7 @@ impl Walk {
                         self.todo.push(Item::Fn(f.into(), s.iargs));
                     }
                 }
-                if let Tk::Array(e, _) | Tk::Slice(e) = g.tys[t] {
+                if let Some(Tk::Array(e, _) | Tk::Slice(e)) = g.itself(t) {
                     self.todo.push(Item::Drop(e));
                 }
                 if g.is_box(t) {

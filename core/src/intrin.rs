@@ -755,8 +755,10 @@ impl Fx<'_> {
                     && !ty.is_local()
                     && !self.is_param(ty)
                     && matches!(
-                        self.g.tys[ty],
-                        Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..)
+                        self.g.itself(ty),
+                        Some(
+                            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..)
+                        )
                     ))
         {
             self.not_atomic(ty);

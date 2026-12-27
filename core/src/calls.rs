@@ -299,7 +299,7 @@ impl G {
         while mods(t) != 0 {
             t = self.deref(t).1;
         }
-        matches!(self.tys[t], Tk::FnDef(f, _) if self.fns[f].track)
+        matches!(self.itself(t), Some(Tk::FnDef(f, _)) if self.fns[f].track)
     }
     /// Does a call of a value of type `t` also drop it?
     pub fn consumed(&self, t: Ty) -> bool {

@@ -1436,7 +1436,7 @@ impl Fx<'_> {
                 || mods(ty) == 0
                     && (fx.adt_of(ty).is_some_and(|a| g.own(g.adts[a].tok))
                         || !ty.is_local()
-                            && matches!(g.tys[ty], Tk::Dyn(d, ..)
+                            && matches!(g.itself(ty), Some(Tk::Dyn(d, ..))
                                 if g.shape(d).0.is_some_and(|tr| g.own(g.traits[tr].tok))))
         };
         let is_local = if missing.is_method {

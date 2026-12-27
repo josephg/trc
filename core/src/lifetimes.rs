@@ -689,7 +689,7 @@ impl Fx<'_> {
             self.record_defaults(t, at);
         }
         // Of an alias, as `Result<<&'a T as Tr>::Item, E>`; one that stands alone is asked for below.
-        let alone = t.is_row() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Proj(..));
+        let alone = t.is_row() && mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::Proj(..)));
         if alias.is_some() && !alone && self.g.hasp(t) {
             self.items_within(t);
         }
@@ -768,8 +768,9 @@ impl Fx<'_> {
                     self.unknown(t, &mut l, &mut tys);
                     self.object_of_alias(t, &mut l[at..], &said);
                     // Those of an `impl Trait` are asked for where the fn is called.
-                    let hidden =
-                        t.is_row() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Proj(it, _) if self.g.is_hidden(it));
+                    let hidden = t.is_row()
+                        && mods(t) == 0
+                        && matches!(self.g.itself(t), Some(Tk::Proj(it, _)) if self.g.is_hidden(it));
                     if !hidden && !self.fill_around(t, start, &mut l[at..]) && l[at..].contains(&UNKNOWN) {
                         self.not_read(t);
                     }
@@ -863,7 +864,7 @@ impl Fx<'_> {
     fn object_of_alias(&self, t: Ty, l: &mut [u32], said: &[u32]) {
         let calls = !t.is_local()
             && mods(t) == 0
-            && matches!(self.g.tys[t], Tk::Dyn(d, ..) if self.g.shape(d).0.is_some_and(is_fn_trait));
+            && matches!(self.g.itself(t), Some(Tk::Dyn(d, ..)) if self.g.shape(d).0.is_some_and(is_fn_trait));
         if let (true, [own], [first, rest @ ..]) = (calls, said, l) {
             *first = *own;
             rest.fill(BOUND);
@@ -1051,7 +1052,7 @@ impl Fx<'_> {
             let Lt::Dyn(d, ..) = self.lk(t) else { return None };
             d
         } else {
-            let Tk::Dyn(d, ..) = self.g.tys[t] else {
+            let Some(Tk::Dyn(d, ..)) = self.g.itself(t) else {
                 return None;
             };
             d
@@ -1361,7 +1362,7 @@ impl Fx<'_> {
                 }
             }
             let l = self.said_here(&p);
-            if t != r && t.is_row() && mods(t) == 0 && matches!(g.tys[t], Tk::Proj(..)) {
+            if t != r && t.is_row() && mods(t) == 0 && matches!(g.itself(t), Some(Tk::Proj(..))) {
                 self.slo.rec.as_mut().unwrap().items.push((t, r));
             }
             return Some(l);
@@ -1711,7 +1712,7 @@ impl Fx<'_> {
     }
     /// `Self::Item` for a `&'a T` is a type without any lifetimes there, as in `type Item = T::Item`.
     fn said_by_none(&mut self, t: Ty, it: ATyId, a: Ty) -> Option<Vec<u32>> {
-        if !t.is_row() || mods(t) != 0 || !matches!(self.g.tys[t], Tk::Proj(..)) || self.life_slots(t) == 0 {
+        if !t.is_row() || mods(t) != 0 || !matches!(self.g.itself(t), Some(Tk::Proj(..))) || self.life_slots(t) == 0 {
             return None;
         }
         // Or the type it is of is such an item: `<<&'a T as Tr>::Item as Other>::Of`.
@@ -1781,7 +1782,11 @@ impl Fx<'_> {
     fn keep_said(&mut self, t: Ty, it: ATyId, a: Ty, start: u32, said: &[u32]) {
         let g = self.g;
         let tr = g.trait_of(it);
-        if !matches!(g.tok(start), k::LT | k::SHL) || mods(t) != 0 || !t.is_row() || !matches!(g.tys[t], Tk::Proj(..)) {
+        if !matches!(g.tok(start), k::LT | k::SHL)
+            || mods(t) != 0
+            || !t.is_row()
+            || !matches!(g.itself(t), Some(Tk::Proj(..)))
+        {
             return;
         }
         let (a, more) = self.item_args(it, a);
@@ -1911,7 +1916,7 @@ impl Fx<'_> {
             self.not_read(t);
         }
         // With parameters in it the type itself may still be the projection, with the slots of what it is.
-        if t.is_row() && mods(t) == 0 && matches!(g.tys[t], Tk::Proj(..)) {
+        if t.is_row() && mods(t) == 0 && matches!(g.itself(t), Some(Tk::Proj(..))) {
             let is = self.item_of_impl(it, a)?;
             self.slo.rec.as_mut().unwrap().items.push((t, is));
         }
@@ -3465,7 +3470,7 @@ impl Fx<'_> {
         }
         // For another type than a parameter an impl has to prove what its trait asks.
         if let Some(tr) = fun.of_trait().filter(|_| fun.self_ty.is_row() && mods(fun.self_ty) == 0) {
-            if matches!(g.tys[fun.self_ty], Tk::Param(_)) {
+            if matches!(g.itself(fun.self_ty), Some(Tk::Param(_))) {
                 self.lives_by(fun.self_ty, tr, types);
             }
         }

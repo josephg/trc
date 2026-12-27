@@ -725,7 +725,7 @@ impl crate::fx::Fx<'_> {
                 l.retain(|b| {
                     b.tr.is_trait() && {
                         let me = g.trargs(b.tr.expect_trait(), &b.args)[0];
-                        mods(me) == 0 && !matches!(g.tys[me], Tk::Proj(other, _) if other != it)
+                        mods(me) == 0 && !matches!(g.itself(me), Some(Tk::Proj(other, _)) if other != it)
                     }
                 });
                 self.trait_to_use(&l).map(|n| format!("implementer{s} of `{n}`"))
@@ -751,7 +751,9 @@ impl crate::fx::Fx<'_> {
     }
     fn no_value(&self, t: Ty) -> bool {
         t == t::NEVER
-            || !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
+            || !t.is_local()
+                && mods(t) == 0
+                && matches!(self.g.itself(t), Some(Tk::Enum(a)) if self.g.adts[a].nvariants == 0)
     }
     /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
     #[cold]

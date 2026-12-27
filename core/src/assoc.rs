@@ -56,12 +56,12 @@ impl G {
     /// What `try_proj` or `reveal` has found `p` to be, a `Tk::Proj`.
     #[inline]
     fn projected(&self, p: Ty) -> Option<Ty> {
-        debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
+        debug_assert!(matches!(self.itself(p), Some(Tk::Proj(..))));
         Maybe::of_bits(self.found.row(p).get()).get()
     }
     #[inline]
     fn keep_projected(&self, p: Ty, is: Ty) {
-        debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
+        debug_assert!(matches!(self.itself(p), Some(Tk::Proj(..))));
         self.found.row(p).set(Maybe::from(Some(is)).bits());
     }
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
@@ -123,7 +123,9 @@ impl G {
             self.no_type(it, &self.timpls[s.im])
         }
         let level = Nest::on(&DEPTH);
-        let Tk::Tuple(a) = self.tys[iargs] else { unreachable!() };
+        let Some(Tk::Tuple(a)) = self.itself(iargs) else {
+            unreachable!()
+        };
         let l = self.list(a);
         let r = if whole == args {
             self.subst(v.ty(), l)
@@ -793,7 +795,7 @@ impl G {
     /// The same for the associated type `t`, also by what is above the traits in `l`, or do they say which type it is?
     #[cold]
     pub fn proj_size(&self, t: Ty, l: &[Bound]) -> bool {
-        let Tk::Proj(it, _) = self.tys[t] else {
+        let Some(Tk::Proj(it, _)) = self.itself(t) else {
             return false;
         };
         let mut l = l.to_vec();
@@ -820,7 +822,7 @@ impl G {
     /// str>`.
     #[cold]
     pub fn bound_without_size(&self, t: Ty, b: &Bound) -> Option<Ty> {
-        let Tk::Proj(it, of) = self.tys[t] else {
+        let Some(Tk::Proj(it, of)) = self.itself(t) else {
             return None;
         };
         if b.tr != Asks::item(it) || b.args.is_local() {
@@ -880,6 +882,9 @@ impl G {
     /// Is it an associated type that may have no size?
     #[inline]
     pub fn open_proj(&self, t: Ty) -> bool {
-        mods(t) == 0 && !t.is_local() && self.hasj(t) && matches!(self.tys[t], Tk::Proj(it, _) if self.atys[it].rlx)
+        mods(t) == 0
+            && !t.is_local()
+            && self.hasj(t)
+            && matches!(self.itself(t), Some(Tk::Proj(it, _)) if self.atys[it].rlx)
     }
 }

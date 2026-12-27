@@ -367,7 +367,7 @@ impl Fx<'_> {
     /// The closure that future `t` may have to keep, see `G::room`.
     #[cold]
     fn lender(&self, t: Ty, closure: CloId) -> Ty {
-        let Tk::Closure(_, a) = self.g.tys[t] else {
+        let Some(Tk::Closure(_, a)) = self.g.itself(t) else {
             unreachable!()
         };
         self.g.intern(Tk::Closure(closure, a))
@@ -400,7 +400,7 @@ impl Fx<'_> {
                     _ => true,
                 }
             }
-            Lt::Link(_) if !t.is_local() && matches!(self.g.tys[t], Tk::Closure(..)) => {
+            Lt::Link(_) if !t.is_local() && matches!(self.g.itself(t), Some(Tk::Closure(..))) => {
                 if self.pclos.is_empty() {
                     self.g.needs_drop(t)
                 } else {

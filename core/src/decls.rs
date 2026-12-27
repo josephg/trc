@@ -394,7 +394,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     // What is asked of an associated type of a trait of its own may lead back to where it is asked.
     let knot = |b: &Bound| {
         let t = g.bself(b);
-        mods(t) == 0 && matches!(g.tys[t], Tk::Proj(i, _) if i >= g.base.atys)
+        mods(t) == 0 && matches!(g.itself(t), Some(Tk::Proj(i, _)) if i >= g.base.atys)
     };
     let more = full
         || g.traits.slice(g.base.traits, g.own_traits().len()).iter().any(ask)

@@ -24,7 +24,7 @@ impl G {
     }
     #[inline]
     pub fn is_dyn(&self, t: Ty) -> bool {
-        mods(t) == 0 && !t.is_local() && matches!(self.tys[t], Tk::Dyn(..))
+        mods(t) == 0 && !t.is_local() && matches!(self.itself(t), Some(Tk::Dyn(..)))
     }
     /// The trait, the associated types given, the auto traits; these two in the order of their numbers.
     pub fn shape(&self, d: u32) -> (Option<TraitId>, &[ATyId], &[TraitId]) {
@@ -67,7 +67,9 @@ impl G {
     }
     /// The trait of `dyn` type `t`, about `me`.
     pub fn dyn_ref(&self, t: Ty, me: Ty) -> Option<Bound> {
-        let Tk::Dyn(d, l, _) = self.tys[t] else { unreachable!() };
+        let Some(Tk::Dyn(d, l, _)) = self.itself(t) else {
+            unreachable!()
+        };
         let (Some(tr), items, _) = self.shape(d) else {
             return None;
         };
@@ -85,7 +87,9 @@ impl G {
             fail(0, "unsupported: a supertrait whose arguments depend on an associated type of the object");
         }
         let level = Nest::on(&DEPTH);
-        let Tk::Dyn(d, l, _) = self.tys[t] else { unreachable!() };
+        let Some(Tk::Dyn(d, l, _)) = self.itself(t) else {
+            unreachable!()
+        };
         let (_, items, autos) = self.shape(d);
         let mut out: Vec<Bound> = self.dyn_ref(t, t).into_iter().collect();
         self.supers(&mut out);
@@ -120,7 +124,7 @@ impl G {
             let x = self.traits[b.tr.expect_trait()];
             let object = || {
                 let me = self.trargs(b.tr.expect_trait(), &b.args)[0];
-                mods(me) == 0 && matches!(self.tys[me], Tk::Dyn(..))
+                mods(me) == 0 && matches!(self.itself(me), Some(Tk::Dyn(..)))
             };
             for s in self.bounds.slice(x.b0 as usize, x.ns as usize) {
                 // A type told by means of `Self` is written in the type of the object, see `check_shape`.
@@ -443,7 +447,7 @@ impl G {
         }
     }
     fn has_hidden(&self, t: Ty) -> bool {
-        self.walk(t, &mut |t| matches!(self.tys[t], Tk::Proj(it, _) if self.atys[it].name == s::IMPL))
+        self.walk(t, &mut |t| matches!(self.itself(t), Some(Tk::Proj(it, _)) if self.atys[it].name == s::IMPL))
     }
     /// Does `t` have `Self` in it, other than as `Self::Type` of `tr` or a supertrait, if that is allowed?
     fn names_self(&self, tr: TraitId, t: Ty, projs: bool) -> bool {
@@ -456,7 +460,7 @@ impl G {
         if !self.hasp(t) {
             return false;
         }
-        if let Tk::Proj(it, a) = self.tys[t] {
+        if let Some(Tk::Proj(it, a)) = self.itself(t) {
             // Of an opaque type only what it is applied to can be `Self`.
             if let (true, Some(of)) = (projs, self.atys[it].of.as_trait()) {
                 let np = self.traits[tr].np;
@@ -488,7 +492,7 @@ impl G {
             out.push(t.param_number());
             return;
         }
-        if let Tk::Array(_, n) = self.tys[t] {
+        if let Some(Tk::Array(_, n)) = self.itself(t) {
             if let Some(n) = n.ty() {
                 self.params_in(n, out);
             }
@@ -499,7 +503,7 @@ impl G {
     }
     /// The type arguments of the applied struct or enum `t`.
     pub fn app_list(&self, t: Ty) -> &[Ty] {
-        let Tk::App(_, s) = self.tys[t] else {
+        let Some(Tk::App(_, s)) = self.itself(t) else {
             return &[];
         };
         self.list(s)
@@ -582,7 +586,7 @@ impl G {
     /// Does struct `d` end in a parameter, or in an associated type of some?
     pub fn ends_open(&self, d: AdtId) -> bool {
         let x = self.adts[d].tail;
-        x.is_param() || matches!(self.tys[x], Tk::Proj(..))
+        x.is_param() || matches!(self.itself(x), Some(Tk::Proj(..)))
     }
     /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
     #[inline]
@@ -607,7 +611,7 @@ impl G {
     /// them?
     #[cold]
     pub fn dyn_types(&self, tr: TraitId, args: Ty, depth: u32) -> bool {
-        let Tk::Dyn(d, _, _) = self.tys[self.trargs(tr, &args)[0]] else {
+        let Some(Tk::Dyn(d, _, _)) = self.itself(self.trargs(tr, &args)[0]) else {
             unreachable!()
         };
         self.dyn_asks(tr, d)
@@ -776,7 +780,7 @@ impl G {
             return self.instance_code(if once { FONCE.into() } else { FSHIM.into() }, args, depth);
         }
         let direct = mods(t) == 0
-            && matches!(self.tys[t], Tk::Closure(c, _)
+            && matches!(self.itself(t), Some(Tk::Closure(c, _))
                 if { let c = &self.clos[c]; c.caps.len() != 0
                     && (!once || c.kind == CloKind::FnOnce || !self.needs_drop(t) && !c.is_lending()) });
         if direct {
@@ -937,7 +941,7 @@ impl G {
     /// The names in `Fn(A, B) -> C`: `args` has a tuple with the parameters, and `result` the type behind the arrow.
     fn parameters_and_result(&self, args: &[Ty], result: &[Ty]) -> Option<(Vec<String>, String)> {
         let [of] = *args else { return None };
-        if of != t::UNIT && (mods(of) != 0 || !matches!(self.tys[of], Tk::Tuple(..))) {
+        if of != t::UNIT && (mods(of) != 0 || !matches!(self.itself(of), Some(Tk::Tuple(..)))) {
             return None;
         }
         let of = self.tuple_of(of).iter().map(|t| self.tyname(*t)).collect();
@@ -946,7 +950,9 @@ impl G {
     }
     /// The name of `dyn` type `t`.
     pub fn dyn_name(&self, t: Ty) -> String {
-        let Tk::Dyn(d, l, _) = self.tys[t] else { unreachable!() };
+        let Some(Tk::Dyn(d, l, _)) = self.itself(t) else {
+            unreachable!()
+        };
         let (tr, items, autos) = self.shape(d);
         let l = self.tuple_of(l);
         let mut p = vec![];
@@ -1880,7 +1886,7 @@ impl Fx<'_> {
         }
         if g.is_c(u) {
             // Its arguments and result are as C has them.
-            let ptr = matches!(g.tys[u], Tk::FnPtr(..));
+            let ptr = matches!(g.itself(u), Some(Tk::FnPtr(..)));
             if ptr {
                 let e = self.rv(at);
                 self.push_arg(e);
@@ -1961,7 +1967,9 @@ impl Fx<'_> {
     fn drop_eaten(&mut self, t: Ty, u: Ty, me: Ref) {
         let g = self.g;
         let i = g.intern_app(g.lang_adt(La::MANUALLY), &[u]);
-        let Tk::App(_, s) = g.tys[t] else { unreachable!() };
+        let Some(Tk::App(_, s)) = g.itself(t) else {
+            unreachable!()
+        };
         let mut l = g.list(s).to_vec();
         l[0] = i;
         let b = g.intern_app(g.lang_adt(La::BOX), &l);
@@ -2313,7 +2321,7 @@ impl Fx<'_> {
             self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), t::UNIT, base, ND, 1);
             return self.bind(end);
         }
-        if let Tk::Slice(e) = g.tys[t] {
+        if let Some(Tk::Slice(e)) = g.itself(t) {
             let (i, end) = (self.newlocal(t::USIZE, 0), self.label());
             let z = self.imm(0);
             self.set(i, z);
@@ -2373,7 +2381,7 @@ impl Fx<'_> {
             self.forget(0);
         }
         if g.adt(t)
-            .is_some_and(|_| matches!(g.tys[t], Tk::App(a, ..) if g.is_lang(a, La::MANUALLY)))
+            .is_some_and(|_| matches!(g.itself(t), Some(Tk::App(a, ..)) if g.is_lang(a, La::MANUALLY)))
         {
             return;
         }

@@ -10,7 +10,7 @@ fn last_of(g: &G, mut t: Ty) -> Ty {
         if t.is_prim() {
             return t;
         }
-        if let Tk::Tuple(first) = g.tys[t] {
+        if let Some(Tk::Tuple(first)) = g.itself(t) {
             if first.len() == 0 {
                 return t::UNIT;
             }
@@ -116,7 +116,7 @@ impl Fx<'_> {
         let mut t = last_of(g, t);
         // An impl may say what a projection is, for all parameters (zerocopy names the fields of a struct so).
         while is_open(t) {
-            let Tk::Proj(it, args) = g.tys[t] else {
+            let Some(Tk::Proj(it, args)) = g.itself(t) else {
                 return true;
             };
             match g.type_by_impl(it, args, l, 0) {

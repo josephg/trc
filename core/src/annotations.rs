@@ -46,7 +46,7 @@ impl Fx<'_> {
                 .adt(fun.self_ty)
                 .filter(|_| fun.home.is_own() && fun.self_ty != Ty::NONE)
                 .and_then(|a| {
-                    let Tk::App(adt, from) = g.tys[fun.self_ty] else {
+                    let Some(Tk::App(adt, from)) = g.itself(fun.self_ty) else {
                         return None;
                     };
                     let at = g.list(from).iter().position(|t| *t == Ty::param(i))?;

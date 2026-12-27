@@ -480,7 +480,7 @@ impl Flat {
         let mut thin = |t: Ty| {
             if mods(t) == 0
                 && !t.is_prim()
-                && !matches!(g.tys[t], Tk::Param(_))
+                && !matches!(g.itself(t), Some(Tk::Param(_)))
                 && (g.tail(t) == OPEN_TAIL || g.open_proj(t))
             {
                 let o = self.b.open.get_mut();

@@ -114,7 +114,7 @@ impl Fx<'_> {
             No::Generic
         };
         if let Some(n) = n.ty() {
-            return Err(if matches!(g.tys[n], Tk::Param(_)) {
+            return Err(if matches!(g.itself(n), Some(Tk::Param(_))) {
                 generic
             } else {
                 No::Unsure

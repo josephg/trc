@@ -439,7 +439,7 @@ impl Fx<'_> {
     pub(super) fn relaxed_opaque(&mut self, me: Ty) {
         if me.is_row()
             && mods(me) == 0
-            && matches!(self.g.tys[me], Tk::Proj(it, _) if self.g.opaque(it)
+            && matches!(self.g.itself(me), Some(Tk::Proj(it, _)) if self.g.opaque(it)
                 || self.g.atys[it].name == s::IMPL)
         {
             self.impls |= UNSIZED;
@@ -798,7 +798,7 @@ impl Fx<'_> {
                 self.names_opaque(e, it)
             }
             // The `impl` in the result of a trait's fn, before an impl is known.
-            _ => !t.is_local() && matches!(self.g.tys[t], Tk::Proj(i, _) if self.g.defined(i) == it),
+            _ => !t.is_local() && matches!(self.g.itself(t), Some(Tk::Proj(i, _)) if self.g.defined(i) == it),
         }
     }
     /// Are the arguments `a` the parameters of the fn itself?
@@ -883,7 +883,8 @@ impl Fx<'_> {
                 if !self.divs.iter().any(|d| self.sh(*d) == me)
                     && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me)) || {
                         let r = self.g.fns[self.cur.unwrap()].ret;
-                        mods(r) != 0 || !matches!(self.g.tys[r], Tk::Proj(it, _) if self.g.defined(it) == self.hid[i].0)
+                        mods(r) != 0
+                            || !matches!(self.g.itself(r), Some(Tk::Proj(it, _)) if self.g.defined(it) == self.hid[i].0)
                     })
                 {
                     fail(self.g.atys[self.hid[i].0].tok, "type annotations needed");
@@ -985,7 +986,7 @@ impl Fx<'_> {
         if self
             .defs
             .iter()
-            .any(|d| *d != it && mods(t) == 0 && matches!(g.tys[t], Tk::Proj(o, _) if o == *d))
+            .any(|d| *d != it && mods(t) == 0 && matches!(g.itself(t), Some(Tk::Proj(o, _)) if o == *d))
         {
             fail(tk, "opaque type's hidden type cannot be another opaque type from the same scope");
         }
@@ -1314,7 +1315,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 d::TYPE
                     if di(cur) as u32 >= t::NPRIM
                         && di(cur) < g.tys.len()
-                        && matches!(g.tys[cur.ty()], Tk::Struct(_) | Tk::Enum(_)) =>
+                        && matches!(g.itself(cur.ty()), Some(Tk::Struct(_) | Tk::Enum(_))) =>
                 {
                     g.all_fields(cur.ty()).iter().map(|x| x.2).collect()
                 }
@@ -1617,7 +1618,7 @@ impl Fx<'_> {
                 self.publish();
                 fail(g.fns[f].sig, AGAIN);
             };
-            let is_open = || matches!(g.tys[found], Tk::Param(_)) || g.open_proj(found);
+            let is_open = || matches!(g.itself(found), Some(Tk::Param(_))) || g.open_proj(found);
             let lacks_size = mods(found) == 0 && (g.tail(found) != SIZED || is_open());
             let is_told = OWN_OPAQUE.with_borrow(|own| own.contains(&(it, found)));
             if lacks_size && !is_told {

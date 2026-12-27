@@ -36,6 +36,11 @@ impl List {
     }
 }
 impl G {
+    /// What `t` itself is: nothing for a pointer, for a local type or none.
+    #[inline(always)]
+    pub fn itself(&self, t: Ty) -> Option<Tk> {
+        t.is_row().then(|| self.tys[t])
+    }
     /// What `t` is behind its pointers. It is not a local one.
     #[inline(always)]
     #[cfg_attr(debug_assertions, track_caller)]

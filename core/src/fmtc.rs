@@ -1036,7 +1036,7 @@ impl Fx<'_> {
             // The list of values, or the last of them.
             let dynd = *g.list(g.fns[d].params).last().unwrap();
             let (dynt, arr) = if nf > 5 {
-                let Tk::Slice(e) = g.tys[g.deref(dynd).1] else {
+                let Some(Tk::Slice(e)) = g.itself(g.deref(dynd).1) else {
                     unreachable!()
                 };
                 (g.deref(e).1, self.memlocal(g.intern(Tk::Array(e, Len::of(nf)))))

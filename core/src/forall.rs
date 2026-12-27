@@ -283,7 +283,7 @@ impl<'g> Fx<'g> {
         params
             .iter()
             .zip(g.tuple_of(wanted))
-            .any(|(is, want)| by_ref(*want) && mods(*is) == 0 && matches!(g.tys[*is], Tk::Param(_)))
+            .any(|(is, want)| by_ref(*want) && mods(*is) == 0 && matches!(g.itself(*is), Some(Tk::Param(_))))
     }
     /// `b` is a bound of `im`, which is for `args`. Its trait is named at `at`, with some of the lifetimes `names`,
     /// which may be any. Does no impl prove that?

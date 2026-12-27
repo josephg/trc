@@ -14,7 +14,7 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     }
     // From the parameters of the impl to those of the type.
     let mut to = vec![Ty::NONE; im.np as usize];
-    if let Tk::App(_, s) = g.tys[im.args] {
+    if let Some(Tk::App(_, s)) = g.itself(im.args) {
         for (i, t) in g.list(s).iter().enumerate() {
             to[t.param_number() as usize] = Ty::param(i as u32);
         }
@@ -415,14 +415,14 @@ pub fn packed_tail(g: &G, a: &Adt) {
     let mut t = g.fields[(a.f0 + a.nf) as usize - 1].ty;
     let mut drops = g.nd(t) != Answer::No;
     // What ends in a parameter may have to be dropped, also if this program has no `Drop`.
-    while let Tk::App(d, s) = g.tys[t] {
+    while let Some(Tk::App(d, s)) = g.itself(t) {
         if g.is_lang(d, La::MANUALLY) {
             return;
         }
         let d = &g.adts[d];
         t = g.subst(g.fields[(d.f0 + d.nf) as usize - 1].ty, g.list(s));
     }
-    drops |= matches!(g.tys[t], Tk::Param(_) | Tk::Proj(..));
+    drops |= matches!(g.itself(t), Some(Tk::Param(_) | Tk::Proj(..)));
     if drops {
         fail(
             attr::field_at(g, a, a.nf - 1).0,
