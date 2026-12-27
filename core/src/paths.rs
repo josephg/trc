@@ -1783,6 +1783,11 @@ impl<'g> Fx<'g> {
                         self.unify(ty, w);
                     }
                 }
+                if kind == Form::Unit {
+                    // `None::<&'static T>` is a constant, but its type is written.
+                    let whole = self.tl_whole(tk, ty);
+                    self.tl_ctor(whole, self.p);
+                }
                 if kind == Form::Tuple && nx == k::LP {
                     let end = self.p + self.t().payload() + 1;
                     // `*Wrapper(1) = 2` writes to what `deref_mut` gives.

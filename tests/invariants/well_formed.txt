@@ -18,7 +18,7 @@ ok: struct R<'a,T>(&'a T); fn f<'a,T:Debug>(r:R<'a,T>,x:T)->Box<dyn Debug+'a> { 
 E0310 BUT ok: struct St<T:'static>(T); fn f<T>() { let _=None::<St<T>>; }
 ok: struct St<T:'static>(T); fn f<T:'static>() { let _=None::<St<T>>; }
 lifetime-may-not-live-long-enough: fn f<'a>() { let x:Option<&'static &'a u8>=None; }
-lifetime-may-not-live-long-enough BUT ok: fn f<'a>() { None::<&'static &'a u8>; }
+lifetime-may-not-live-long-enough: fn f<'a>() { None::<&'static &'a u8>; }
 lifetime-may-not-live-long-enough: fn g<'a,'b:'a>(){} fn f<'x,'y>() { g::<'x,'y>(); }
 E0794: fn g<'a,'b>(_:Cell<&'a &'b u8>){} fn f<'x,'y>() { let h=g::<'x,'y>; }
 ok: fn f<'a>(x:&'a u8)->&'a u8 { let y:&'a u8=x; y }
