@@ -527,6 +527,12 @@ impl Maker<'_, '_> {
                 continue;
             }
             let e = &l[x.node as usize];
+            if e.k == K::Use {
+                if self.pointed(e.node) {
+                    self.copied(s, w, log, e.node, at, true);
+                }
+                continue;
+            }
             if e.k == K::Set {
                 if w.holds[e.node as usize] {
                     self.mentioned(s, gr, w, log, e.node, at, true);
@@ -706,7 +712,7 @@ impl Maker<'_, '_> {
     fn made_in(&self, e: &Ev) -> u32 {
         match e.k {
             K::Call => self.fx.tl.calls[e.node as usize].to,
-            K::Told => NONE,
+            K::Told | K::Use => NONE,
             _ => e.node,
         }
     }

@@ -1084,7 +1084,7 @@ impl Maker<'_, '_> {
                     }
                 }
             }
-            K::Set => {}
+            K::Set | K::Use => {}
             K::Told => {
                 if self.living(e.node) {
                     k.out.extend([self.root(e.node), self.outer(e.node)]);

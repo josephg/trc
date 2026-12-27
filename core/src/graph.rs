@@ -782,7 +782,13 @@ impl<'a, 'g> Maker<'a, 'g> {
     fn event(&mut self, i: u32, e: Ev) {
         let (tk, n) = (e.tk, e.node);
         match e.k {
-            K::Use => self.take(tk, n),
+            K::Use => {
+                self.take(tk, n);
+                // Behind an own `Deref` that is a use of what this is called on. The copy is noted, too.
+                if self.notes && self.nodes[n as usize].over && self.nodes[n as usize].way & LIVING != 0 {
+                    self.push(tk, Do::Note, i);
+                }
+            }
             K::Look => self.act(tk, Do::Copy, n),
             K::Test => {
                 if !self.again(n) {
