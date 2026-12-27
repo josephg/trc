@@ -203,13 +203,15 @@ pub enum Pure {
     Convert(Convert, Type, Value),
     SlotAddress(Slot, i32),
     SymbolAddress(Symbol, i32),
+    /// Of the copy that this thread has. A thread runs a body to its end, so it is the same all the time.
+    ThreadAddress(Symbol),
     /// Its operands: the one that is named in the prefix, the one at the end, and a third one.
     Vector(VectorOp, [Option<Value>; 3]),
 }
 impl Pure {
     pub fn operands(&self) -> impl Iterator<Item = Value> {
         let l = match *self {
-            Pure::Const(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..) => [None; 3],
+            Pure::Const(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..) | Pure::ThreadAddress(_) => [None; 3],
             Pure::Unary(_, a) | Pure::Convert(_, _, a) => [Some(a), None, None],
             Pure::Binary(_, a, b) | Pure::Compare(_, a, b) => [Some(a), Some(b), None],
             Pure::Select(a, b, c) => [Some(a), Some(b), Some(c)],
@@ -220,7 +222,7 @@ impl Pure {
     #[must_use]
     pub fn map(self, mut f: impl FnMut(Value) -> Value) -> Pure {
         match self {
-            Pure::Const(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..) => self,
+            Pure::Const(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..) | Pure::ThreadAddress(_) => self,
             Pure::Unary(o, a) => Pure::Unary(o, f(a)),
             Pure::Convert(o, t, a) => Pure::Convert(o, t, f(a)),
             Pure::Binary(o, a, b) => Pure::Binary(o, f(a), f(b)),
@@ -427,7 +429,7 @@ impl Func {
             Pure::Unary(_, a) | Pure::Binary(_, a, _) | Pure::Select(_, a, _) => self.type_of(a),
             Pure::Compare(..) => Type::BOOL,
             Pure::Vector(o, _) => o.gives,
-            Pure::SlotAddress(..) | Pure::SymbolAddress(..) => Type::PTR,
+            Pure::SlotAddress(..) | Pure::SymbolAddress(..) | Pure::ThreadAddress(_) => Type::PTR,
         }
     }
     /// The value that `p` is, the same for the same `p`. As it stands: `values::Rewriter` looks for something simpler first.

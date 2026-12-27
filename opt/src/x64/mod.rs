@@ -335,6 +335,10 @@ pub enum Instruction {
         to: Virtual,
         from: Virtual,
     },
+    ThreadAddress {
+        to: Virtual,
+        of: Symbol,
+    },
     Zero {
         to: Virtual,
     },
@@ -453,7 +457,9 @@ impl Machine for Code {
                     .chain(c.filter(|_| !op.keeps).map(|v| o(v, Read, Register)))
                     .collect()
             }
-            Zero { to } | Constant { to, .. } | SetIf { to, .. } => vec![o(*to, Write, Register)],
+            Zero { to } | ThreadAddress { to, .. } | Constant { to, .. } | SetIf { to, .. } => {
+                vec![o(*to, Write, Register)]
+            }
             Address { to, at } | Load { to, at, .. } | LoadFloat { to, at, .. } => {
                 [o(*to, Write, Register)].into_iter().chain(at.operands()).collect()
             }

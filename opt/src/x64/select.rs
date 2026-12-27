@@ -475,6 +475,7 @@ impl Selector<'_> {
             Pure::SlotAddress(s, offset) => {
                 self.emit(Instruction::Address { to, at: Memory { base: Base::Slot(s), index: None, offset } })
             }
+            Pure::ThreadAddress(of) => self.emit(Instruction::ThreadAddress { to, of }),
             Pure::SymbolAddress(s, 0) => {
                 self.emit(Instruction::Address { to, at: Memory { base: Base::Symbol(s), index: None, offset: 0 } })
             }

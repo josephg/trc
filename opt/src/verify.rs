@@ -48,7 +48,7 @@ impl Check<'_> {
             Pure::Binary(o, a, b) => t(a) == t(b) && t(a).is_float() == o.is_float(),
             Pure::Compare(o, a, b) => t(a) == t(b) && t(a).is_float() == o.is_float(),
             Pure::Select(c, a, b) => t(c) == Type::BOOL && t(a) == t(b),
-            Pure::SlotAddress(..) | Pure::SymbolAddress(..) => true,
+            Pure::SlotAddress(..) | Pure::SymbolAddress(..) | Pure::ThreadAddress(_) => true,
             Pure::Vector(o, [_, b, c]) => {
                 let has_place = (o.digit.is_some() as u8 + o.reversed as u8 + o.keeps as u8) < 2;
                 b.is_some() && has_place && (c.is_none() || o.keeps || o.number.is_none())

@@ -764,6 +764,19 @@ impl<'a> Encoder<'a> {
                 let (to, from) = (self.register(i, 0), self.register(i, 1));
                 self.vex(scalar(!to_double), false, 0x5a, to, from, Rm::Register(from), 0);
             }
+            I::ThreadAddress { of, .. } => {
+                let to = self.register(i, 0);
+                // mov to, fs:[0]; lea to, [to + distance]
+                self.out.push(0x64);
+                self.rex(true, to, 0, 0, false);
+                self.out.extend([0x8b, (to & 7) << 3 | 4, 0x25, 0, 0, 0, 0]);
+                self.rex(true, to, 0, to, false);
+                self.out.extend([0x8d, 0x80 | (to & 7) << 3 | to & 7]);
+                if to & 7 == 4 {
+                    self.out.push(0x24);
+                }
+                self.relocate(Goes::Symbol(*of), 0, 0);
+            }
             I::Zero { .. } => {
                 let to = self.register(i, 0);
                 self.vex(No, false, 0x57, to, to, Rm::Register(to), 0);

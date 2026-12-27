@@ -124,6 +124,10 @@ impl Opt {
             if x.starts_with('-') {
                 self.on &= !m;
             } else {
+                if m == PIPELINE {
+                    // It tidies up behind the inliner, and has registers for larger bodies.
+                    self.limit = self.limit.max(64);
+                }
                 self.on |= m;
             }
         }

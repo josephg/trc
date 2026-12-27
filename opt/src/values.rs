@@ -24,7 +24,12 @@ fn simpler(f: &mut Func, p: Pure) -> Simpler {
     // Of numbers alone. Not a NaN: its bits differ between machines.
     let known: Option<Vec<u64>> = p.operands().map(c).collect();
     let is_apart = match p {
-        Pure::Const(..) | Pure::Select(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..) | Pure::Vector(..) => true,
+        Pure::Const(..)
+        | Pure::Select(..)
+        | Pure::SlotAddress(..)
+        | Pure::SymbolAddress(..)
+        | Pure::ThreadAddress(_)
+        | Pure::Vector(..) => true,
         Pure::Convert(o, ..) => matches!(o, Convert::Low | Convert::Widen),
         _ => false,
     };

@@ -1408,7 +1408,11 @@ where
                 let v = self.value(if own { ins.b } else { ins.a }, Type::I64);
                 self.set(i, Held::Value(v));
             }
-            op::THREAD if ins.uses != 0 => return Err(NotYet("a `#[thread_local]`")),
+            op::THREAD if ins.uses != 0 => {
+                let s = self.symbol(ROBJ | ri(ins.a) as u32);
+                let v = self.pure(Pure::ThreadAddress(s));
+                self.set(i, Held::Value(v));
+            }
             op::CALL | op::CALLG => self.call(i)?,
             op::RET2 => {
                 if ins.uses != 0 {

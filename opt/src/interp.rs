@@ -284,7 +284,11 @@ pub fn compute(p: &Pure, t: Type, l: &[u64]) -> u64 {
                 Convert::FloatToUnsigned => (real(a) as u128).min(to.mask() as u128) as u64,
             }) & to.mask()
         }
-        Pure::Select(..) | Pure::SlotAddress(..) | Pure::SymbolAddress(..) | Pure::Vector(..) => {
+        Pure::Select(..)
+        | Pure::SlotAddress(..)
+        | Pure::SymbolAddress(..)
+        | Pure::ThreadAddress(_)
+        | Pure::Vector(..) => {
             unreachable!("not made of numbers alone")
         }
     }

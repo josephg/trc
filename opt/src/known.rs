@@ -37,7 +37,7 @@ impl Memory<'_> {
     fn root(&self, v: Value) -> Root {
         match self.f.values[v].def {
             Def::Pure(Pure::SlotAddress(s, _)) => Root::Slot(s),
-            Def::Pure(Pure::SymbolAddress(s, _)) => Root::Symbol(s),
+            Def::Pure(Pure::SymbolAddress(s, _) | Pure::ThreadAddress(s)) => Root::Symbol(s),
             // An address with something added; which of the two is the address nobody says.
             Def::Pure(Pure::Binary(Binary::Add, a, b)) => match self.root(a) {
                 Root::Unknown => self.root(b),
