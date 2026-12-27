@@ -113,11 +113,13 @@ def judge(cc, tmp, number, programs):
         return at
 
     left = list(range(len(programs)))
-    rustc = ["rustc", "+" + VERSION, "--edition=2024", "--emit=metadata", "-o", path + ".m"]
+    rustc = ["rustc", "--edition=2024", "--emit=metadata", "-o", path + ".m"]
     # An error of another kind may hide what is said of the others.
     for _ in range(12):
         at = write(left)
-        found, _ = errors(rustc, path)
+        found, other = errors(rustc, path)
+        if other:
+            raise SystemExit(f"rustc judges nothing: {other[0]}")
         bad = {at[n] for n, l in found.items() if n in at and not all(mine for _, mine in l)}
         if not bad:
             break
@@ -148,6 +150,10 @@ def main():
     parser.add_argument("--all", action="store_true")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
+    os.environ["RUSTUP_TOOLCHAIN"] = VERSION
+    version = subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout
+    if f" {VERSION} " not in version:
+        raise SystemExit(f"needs rustc {VERSION}, not {version.strip()}")
     rng = random.Random(args.s)
     all_seeds = list(seeds(args.names, args.all))
     programs = []

@@ -3,8 +3,8 @@
 //! rustc gives nearly every error of the same text the same code, so the text decides. It is looked for in `codes.txt`,
 //! which `tools/codes.py` makes from rustc's tests. Where a text has several codes, the place that finds the error says
 //! which: `Diagnostic::code`.
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, OnceLock};
 
 /// A line for each: the code, and the text with `*` for what is between backquotes and `0` for a number.
 const TABLE: &str = include_str!("codes.txt");
@@ -20,9 +20,38 @@ pub fn of(text: &str) -> Option<&'static str> {
         return Some("E0080");
     }
     let wanted = pattern(first);
-    TABLE
-        .lines()
-        .find_map(|line| line.split_once(' ').filter(|x| x.1 == wanted).map(|x| x.0))
+    static CODES: ByText = ByText::new();
+    CODES
+        .get(&wanted, TABLE, |line| line.split_once(' ').map(|(code, text)| (text, code)))
+        .first()
+        .copied()
+}
+
+/// The lines of a table by the text that they are for. The tables have more than a thousand lines each, which is too
+/// much to go through for each of thousands of warnings.
+pub struct ByText(OnceLock<HashMap<&'static str, Vec<&'static str>>>);
+
+impl ByText {
+    pub const fn new() -> ByText {
+        ByText(OnceLock::new())
+    }
+
+    /// What `table` says for `text`, in its order. `split` makes a line into its text and what is said for that.
+    pub fn get(
+        &self,
+        text: &str,
+        table: &'static str,
+        split: fn(&'static str) -> Option<(&'static str, &'static str)>,
+    ) -> &[&'static str] {
+        let map = self.0.get_or_init(|| {
+            let mut map: HashMap<_, Vec<_>> = HashMap::new();
+            for (text, said) in table.lines().filter_map(split) {
+                map.entry(text).or_default().push(said);
+            }
+            map
+        });
+        map.get(text).map_or(&[], |said| said)
+    }
 }
 
 /// `text` as it is in the table.

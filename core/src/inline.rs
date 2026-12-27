@@ -529,6 +529,28 @@ struct Run {
     up: u32,
     end: u32,
     mem: u32,
+    /// How many are above it, and one of those further up, see `meet`.
+    depth: u32,
+    far: u32,
+}
+/// So many instructions with the same hash are looked at. Loads from data all have the same one: a `match` with
+/// thousands of strings would look at all of them for each arm. The other ones in the slot do not count, as which these
+/// are depends on the numbers of the operands.
+const ALIKE: u32 = 64;
+/// The last place that both `x` and `y` are behind, each a stretch and an instruction in it.
+fn meet(runs: &[Run], mut x: (u32, u32), mut y: (u32, u32)) -> (u32, u32) {
+    while x.0 != y.0 {
+        // A stretch has a higher number than those above it.
+        let (low, high) = if x.0 > y.0 { (&mut x, y.0) } else { (&mut y, x.0) };
+        let run = runs[low.0 as usize];
+        // Not as far as the other one, where it counts at which instruction one comes in.
+        *low = if run.far > high {
+            (run.far, 0)
+        } else {
+            (run.up, run.end)
+        };
+    }
+    (x.0, x.1.min(y.1))
 }
 /// Something computed before: instruction `at`, whose value is `v`; `a` and `b`: how often its operands had changed.
 #[derive(Clone, Copy, Default)]
@@ -4334,13 +4356,7 @@ impl Inl {
         } else {
             j.n += 1;
             // What all jumps are behind.
-            let (mut x, mut y) = ((j.run, j.end), (run, end));
-            while x.0 != y.0 {
-                let z = if x.0 > y.0 { &mut x } else { &mut y };
-                let q = self.s.runs[z.0 as usize];
-                *z = (q.up, q.end);
-            }
-            (j.run, j.end) = (x.0, x.1.min(y.1));
+            (j.run, j.end) = meet(&self.s.runs, (j.run, j.end), (run, end));
         }
     }
     /// Label `l`, which is reached: what holds here is what holds at all jumps to it. After a single one, and nothing
@@ -4359,17 +4375,21 @@ impl Inl {
         let mut j = j;
         if j.n > 1 || !self.s.dead {
             if !self.s.dead {
-                let (mut x, mut y) = ((j.run, j.end), (cur, n));
-                while x.0 != y.0 {
-                    let z = if x.0 > y.0 { &mut x } else { &mut y };
-                    let q = self.s.runs[z.0 as usize];
-                    *z = (q.up, q.end);
-                }
-                (j.run, j.end) = (x.0, x.1.min(y.1));
+                (j.run, j.end) = meet(&self.s.runs, (j.run, j.end), (cur, n));
             }
             j.mem = self.s.memory;
         }
-        self.s.runs.push(Run { start: n, up: j.run, end: j.end, mem: j.mem });
+        let (up, depth) = (self.s.runs[j.run as usize], |k: u32| self.s.runs[k as usize].depth);
+        // Two stretches as long as each other make one: so the way up takes few steps, however deep it is.
+        let next = self.s.runs[up.far as usize];
+        let far = if up.depth - next.depth == next.depth - depth(next.far) {
+            next.far
+        } else {
+            j.run
+        };
+        self.s
+            .runs
+            .push(Run { start: n, up: j.run, end: j.end, mem: j.mem, depth: up.depth + 1, far });
         self.s.mem = 0;
         let g0 = self.s.grave.len();
         if j.n == 1 && self.s.dead {
@@ -4575,10 +4595,15 @@ impl Inl {
         }
         let x = Self::hash(o, a, b);
         let mut k = self.last(x);
+        let mut left = ALIKE;
         while let Some(&h) = self.s.had.get(k as usize) {
             if h.hash == x {
                 if let Some(v) = self.is_same(h, o, t, a, b) {
                     return Some(v);
+                }
+                left -= 1;
+                if left == 0 {
+                    return None;
                 }
             }
             k = h.next;

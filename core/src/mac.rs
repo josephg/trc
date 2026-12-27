@@ -6077,7 +6077,8 @@ impl G {
         }
         e.spot = e.tok;
         let mut q = q;
-        let known = crate::mistakes::known_mistake(self, &e.msg, q);
+        // The text is wrong: who reads on in it to guess what was meant may run into an error of its own.
+        let known = crate::fail::guard(|| crate::mistakes::known_mistake(self, &e.msg, q)).unwrap_or(None);
         if let Some((_, at)) = known {
             q = at;
             e.tok = self.srcpos(at);

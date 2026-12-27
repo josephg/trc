@@ -1339,7 +1339,7 @@ impl<'g> Fx<'g> {
         if !self.tl_on {
             return self.question0(e);
         }
-        let value = self.tl.pend.is_none() && self.tl.val != NONE && self.tl.is_temp(self.tl.val);
+        let value = self.tl.pend.is_none();
         self.tl.flush();
         let (n, tk, ty) = (self.tl.val, self.tl.val_tk, self.sh(e.ty()));
         // A value is read here, even if nothing takes what is in it.
@@ -1359,8 +1359,8 @@ impl<'g> Fx<'g> {
                     self.tl_error_out(n, tk, ty);
                 }
                 let v = self.g.variants[(self.g.adts[a as usize].variants + opt as u32) as usize];
-                let n = self.tl.step(n, trail::El::Field(v.fields), r.ty());
-                self.tl.made(n, tk);
+                let part = self.tl.step(n, trail::El::Field(v.fields), r.ty());
+                self.tl_taken_out(part, tk, r.ty());
             }
         }
         if let Some(i) = self.cx.iter().rposition(|c| c.label >= TRYBIKE) {
