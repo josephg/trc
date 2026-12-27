@@ -224,6 +224,10 @@ impl From<u32> for Owner {
         Owner(module)
     }
 }
+crate::plain! {
+    NameSlot { key ty tvis val vvis }
+    Entry { words }
+}
 impl NameSlot {
     pub const NONE: NameSlot = NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 };
     #[inline(always)]
