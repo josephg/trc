@@ -643,7 +643,15 @@ fn close(g: &G) {
             && (b.consts.row()..g.consts.len()).contains(&(i.a as usize))
             && matches!(g.consts[ConstId::at(i.a)].name, s::UNDERSCORE | s::REF)
     };
-    g.cbodies.lock().unwrap().retain(|_, k| !k.insts.iter().any(forgotten));
+    // Nor do closures, see above: a body that has some names them by their numbers.
+    let with_closures: std::collections::HashSet<CallableBits> = (b.clos.row()..g.clos.len())
+        .filter_map(|i| g.clos[CloId::new(i)].within.as_fn())
+        .map(CallableBits::from)
+        .collect();
+    g.cbodies
+        .lock()
+        .unwrap()
+        .retain(|(f, _), k| !with_closures.contains(f) && !k.insts.iter().any(forgotten));
     let hides = |t: Ty| {
         if t == Ty::NONE || !t.base().is_row() {
             false
