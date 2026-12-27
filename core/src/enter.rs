@@ -114,7 +114,7 @@ fn intrinsics(g: &G) {
         }
         let mut t = with_body(m, x.name);
         // The other module of ours, lib/simd.rs.
-        if g.names.get(m, x.name).val == 0 && g.name(x.name).starts_with("simd_") {
+        if g.names.get(m, x.name).val.is_none() && g.name(x.name).starts_with("simd_") {
             let m = module_of(g, *g.root, "simd_");
             if m != NONE {
                 t = with_body(m, x.name);
@@ -579,7 +579,8 @@ impl Placed<'_> {
             g.atys.set(b.atys as usize + i, AType { of: b.giver(x.of), ..*x });
         }
         for (i, x) in p.titems.iter().enumerate() {
-            let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, b.trait_at(x.tr.bits()));
+            let (def, tr) =
+                (b.item(x.def).nth(if dk(x.def) == d::ATYPE { b.atys } else { 0 }), b.trait_at(x.tr.bits()));
             g.titems.set(b.titems as usize + i, TItem { def, tr, name: x.name, n: 0 });
             if !g
                 .names
@@ -623,7 +624,7 @@ impl Placed<'_> {
             } else {
                 n.vis
             };
-            if (n.ty != 0 && !e.define(0, n.ty, n.vis)) | (n.val != 0 && !e.define(1, n.val, vis)) {
+            if (n.ty.is_some() && !e.define(0, n.ty, n.vis)) | (n.val.is_some() && !e.define(1, n.val, vis)) {
                 self.bad.push((n.m, n.sym));
             }
             if dk(n.ty) == d::TRAIT {
@@ -654,7 +655,7 @@ impl Placed<'_> {
                     shadows(g, x);
                 }
                 let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.krate(m, x.sym) };
-                if t != 0 {
+                if t.is_some() {
                     g.names.set(m, EXT | x.name, 0, t);
                 }
             }
@@ -731,29 +732,27 @@ impl Base {
         x.as_trait().map_or(x, |tr| Giver::Trait(self.trait_at(tr.bits())).into())
     }
     fn item(&self, x: Def) -> Def {
-        x + match dk(x) {
+        x.nth(match dk(x) {
             d::FN => self.fns,
             d::CONST => self.consts,
             _ => 0,
-        }
+        })
     }
     fn name(&self, g: &G, mods: &Mods, x: &Name) -> Name {
         let m = mods.get(g, x.m, 0);
-        let ty = x.ty
-            + match dk(x.ty) {
-                d::MOD => mods.base,
-                d::TYPE => self.ty,
-                d::ALIAS => self.aliases,
-                d::TRAIT => self.traits,
-                _ => 0,
-            };
-        let val = x.val
-            + match dk(x.val) {
-                d::FN => self.fns,
-                d::CONST => self.consts,
-                d::CTOR => self.adts,
-                _ => 0,
-            };
+        let ty = x.ty.nth(match dk(x.ty) {
+            d::MOD => mods.base,
+            d::TYPE => self.ty,
+            d::ALIAS => self.aliases,
+            d::TRAIT => self.traits,
+            _ => 0,
+        });
+        let val = x.val.nth(match dk(x.val) {
+            d::FN => self.fns,
+            d::CONST => self.consts,
+            d::CTOR => self.adts,
+            _ => 0,
+        });
         Name { m, ty, val, vis: mods.get(g, x.vis, m), ..*x }
     }
 }
@@ -766,7 +765,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         for x in &p.names {
             let n = b.name(g, &mods[*c], x);
             for (ns, x) in [n.ty, n.val].into_iter().enumerate() {
-                if x != 0 {
+                if x.is_some() {
                     all.push(((n.m, n.sym, ns), x, n.tok));
                 }
             }
@@ -786,7 +785,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             all.push(((TYOWN | a.ty, v.name, 1), mkdef(d::VARIANT, b.variants + i), at));
         }
         for x in &p.titems {
-            let y = b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 };
+            let y = b.item(x.def).nth(if dk(x.def) == d::ATYPE { b.atys } else { 0 });
             all.push((
                 (TROWN | x.tr.bits() + b.traits, x.name, (dk(y) != d::ATYPE) as usize),
                 y,

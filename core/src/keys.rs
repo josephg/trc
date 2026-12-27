@@ -1,7 +1,10 @@
 //! What the numbers in the tables of `G` stand for, as types. One that may be a row of several tables is an enum; where
 //! it lies in a table it has a packed form, which nobody sees outside of here.
 
-use crate::glob::{d, di, dk, mkdef, Def};
+use crate::{
+    glob::{d, di, dk, mkdef, Def},
+    types::Ty,
+};
 
 /// What a table is indexed by: its own type of key, so that no table is read with the number of something else, or
 /// `usize` for those that have none yet. For fns that are about rows of any table, such as `shared::crate_of_row`.
@@ -396,6 +399,50 @@ impl From<Home> for HomeBits {
         HomeBits(bits)
     }
 }
+
+/// What an impl has for an item of its trait, an element of `G::iitems`: a definition or a type. Its place says which:
+/// the types stand behind the fns and constants.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(transparent)]
+pub struct ImplItem(u32);
+impl ImplItem {
+    /// It has none, or the one of the trait, or has not said yet what the type is.
+    pub const NONE: ImplItem = ImplItem(0);
+    /// No item, but in the list behind all of them, see `impls::default_marks`: this one is `default`.
+    pub const DEFAULT: ImplItem = ImplItem(1);
+    #[inline(always)]
+    pub fn of_ty(t: Ty) -> ImplItem {
+        ImplItem(t + 1)
+    }
+    #[inline(always)]
+    pub fn is_none(self) -> bool {
+        self.0 == 0
+    }
+    #[inline(always)]
+    pub fn is_some(self) -> bool {
+        self.0 != 0
+    }
+    /// The fn or constant, or `Def::NONE`.
+    #[inline(always)]
+    pub fn def(self) -> Def {
+        debug_assert!(matches!(self.0 >> 28, 0 | d::FN | d::CONST));
+        Def::of_bits(self.0)
+    }
+    /// What the associated type is, where there is something.
+    #[inline(always)]
+    pub fn ty(self) -> Ty {
+        debug_assert!(self.0 != 0);
+        self.0 - 1
+    }
+}
+impl From<Def> for ImplItem {
+    #[inline(always)]
+    fn from(x: Def) -> Self {
+        ImplItem(x.bits())
+    }
+}
+// SAFETY: `NONE`.
+unsafe impl crate::zeroed::Zeroed for ImplItem {}
 // SAFETY: trait 0, and `Own`.
 unsafe impl crate::zeroed::Zeroed for GiverBits {}
 unsafe impl crate::zeroed::Zeroed for HomeBits {}

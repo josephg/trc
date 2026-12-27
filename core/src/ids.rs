@@ -432,7 +432,7 @@ impl Names {
     /// entering another name there.
     #[inline]
     pub fn get(&self, owner: u32, sym: u32) -> &NameSlot {
-        static NONE: NameSlot = NameSlot { key: 0, ty: 0, tvis: 0, val: 0, vvis: 0 };
+        static NONE: NameSlot = NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 };
         let i = self.find(owner, sym);
         if self.key(i).load(Relaxed) == (owner as u64) << 32 | (sym as u64 + 1) {
             return unsafe { &*self.slots.add(i) };
@@ -450,7 +450,7 @@ impl Names {
         let e = std::ptr::from_ref(self.get(owner, sym)) as *const [AtomicU64; 3];
         // SAFETY: a `NameSlot` is three such words. Nobody writes to `get`'s own slot for what is not there.
         let e = Entry(unsafe { &*e });
-        (e.get(0), e.0[2].load(Acquire) as u32)
+        (e.0[1].load(Relaxed) as u32, e.0[2].load(Acquire) as u32)
     }
     /// The entry of a name, to change it. Adds the name if it is new.
     #[inline]
@@ -463,18 +463,29 @@ impl Names {
             }
         }
     }
+    /// The two numbers that `listed` gives, in serial code.
+    pub fn list(&self, owner: u32, sym: u32, n: u32, first: u32) {
+        let e = self.at(owner, sym);
+        e.0[1].store(n as u64, Relaxed);
+        e.0[2].store(first as u64, Relaxed);
+    }
     pub fn set(&self, owner: u32, sym: u32, ns: usize, x: Def) {
-        self.at(owner, sym).0[1 + ns].store(x as u64, Relaxed);
+        self.at(owner, sym).0[1 + ns].store(x.bits() as u64, Relaxed);
     }
 }
 /// A `NameSlot` that several threads may write: key, then what the name stands for as type (`ns` 0) and value (1).
 /// These are a definition, and above it its visibility or, for `IMPORT`, how many imports may still define the name.
 #[derive(Clone, Copy)]
 pub struct Entry<'a>(&'a [AtomicU64; 3]);
+/// The definition in a word of an `Entry`.
+#[inline(always)]
+fn def_of(w: u64) -> Def {
+    Def::of_bits(w as u32)
+}
 impl Entry<'_> {
     #[inline]
     pub fn get(self, ns: usize) -> Def {
-        self.0[1 + ns].load(Relaxed) as Def
+        def_of(self.0[1 + ns].load(Relaxed))
     }
     pub fn put(self, ns: usize, x: u32) {
         self.0[1 + ns].store(x as u64, Release);
@@ -496,8 +507,8 @@ impl Entry<'_> {
     #[inline]
     pub fn define(self, ns: usize, x: Def, vis: u32) -> bool {
         self.update(ns, |w| {
-            if w == 0 || dk(w as u32) == d::IMPORT {
-                Some(x as u64 | (vis as u64) << 32)
+            if w == 0 || dk(def_of(w)) == d::IMPORT {
+                Some(x.bits() as u64 | (vis as u64) << 32)
             } else {
                 None
             }
@@ -507,7 +518,7 @@ impl Entry<'_> {
     pub fn widen(self, g: &G, ns: usize, x: Def, vis: u32) {
         self.update(ns, |w| {
             if w == 0 || g.is_visible(vis, (w >> 32) as u32) {
-                Some(x as u64 | (vis as u64) << 32)
+                Some(x.bits() as u64 | (vis as u64) << 32)
             } else {
                 None
             }
@@ -515,14 +526,14 @@ impl Entry<'_> {
     }
     /// Another definition for the same name.
     pub fn mean(self, ns: usize, x: Def) {
-        self.update(ns, |w| Some(w >> 32 << 32 | x as u64));
+        self.update(ns, |w| Some(w >> 32 << 32 | x.bits() as u64));
     }
     /// Notes that an import may define the name.
     #[inline]
     pub fn hold(self, ns: usize) {
         self.update(ns, |w| {
-            if w == 0 || dk(w as u32) == d::IMPORT {
-                Some((w | mkdef(d::IMPORT, 0) as u64) + (1 << 32))
+            if w == 0 || dk(def_of(w)) == d::IMPORT {
+                Some((w | mkdef(d::IMPORT, 0).bits() as u64) + (1 << 32))
             } else {
                 None
             }
@@ -532,7 +543,7 @@ impl Entry<'_> {
     #[inline]
     pub fn release(self, ns: usize) {
         self.update(ns, |w| {
-            if dk(w as u32) != d::IMPORT {
+            if dk(def_of(w)) != d::IMPORT {
                 None
             } else if w >> 32 == 1 {
                 Some(0)

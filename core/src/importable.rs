@@ -256,7 +256,7 @@ fn candidates(g: &G, name: u32, ns: usize, from: u32, tok: u32, fits: impl Fn(De
                 _ => (variant_of(g, place.def, name), from),
             };
             let is_accessible = is_reachable && g.is_visible(seen_in, from);
-            if def == 0 || dk(def) == d::IMPORT || !fits(def) || !is_accessible && m < *g.root {
+            if def.is_none() || dk(def) == d::IMPORT || !fits(def) || !is_accessible && m < *g.root {
                 continue;
             }
             let is_own = of_module(g, def).is_none_or(|of| of >= *g.root);
@@ -298,7 +298,7 @@ fn variant_of(g: &G, of: Def, name: u32) -> Def {
     if dk(e.val) == d::VARIANT {
         e.val
     } else {
-        0
+        Def::NONE
     }
 }
 
@@ -336,8 +336,8 @@ fn all_places(g: &G) -> &[Vec<Place>] {
         // Until 2018 paths begin there by themselves.
         let has_crate = g.edition_of(attr_token(g)) >= "2018";
         let named = |name: &str| {
-            let root = g.syms.find(name).map_or(0, |name| g.names.get(0, name).ty);
-            (dk(root) == d::MOD && root != 0).then(|| (di(root) as u32, name.to_string()))
+            let root = g.syms.find(name).map_or(Def::NONE, |name| g.names.get(0, name).ty);
+            (dk(root) == d::MOD).then(|| (di(root) as u32, name.to_string()))
         };
         if !has_crate {
             // The `extern crate std` that is in each crate then, and what comes from there by a shorter way.
@@ -364,7 +364,7 @@ fn children(g: &G) -> HashMap<u32, Vec<Child>> {
         let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
         let is_enum = || dk(e.ty) == d::TYPE && g.adt(di(e.ty) as Ty).is_some_and(|adt| adt.is_enum());
         // Those for a crate itself are written otherwise.
-        if owner != 0 && owner < HEAD && name < SCOPE && e.ty != 0 && (dk(e.ty) == d::MOD || is_enum()) {
+        if owner != 0 && owner < HEAD && name < SCOPE && e.ty.is_some() && (dk(e.ty) == d::MOD || is_enum()) {
             all.entry(owner).or_default().push((e.ty, name, e.tvis));
         }
     });

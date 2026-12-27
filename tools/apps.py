@@ -45,6 +45,7 @@ import hashlib
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -77,12 +78,14 @@ JOBS = "8"
 TRIES = 3  # builds by the engine: it has many threads, and what depends on which is first shows only sometimes
 CALL = '"$DERUST" $DERUST_FLAGS "$@"'
 WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
+LOOK = 2  # seconds between two looks of `Watch`
+ROOM = 500  # seconds of processor time until the kernel stops a compiler; before that `Watch` does so, once it has seen what the threads do
 # Writes down the processor time of each call, by package and crate. A compiler that a signal ended must look so to cargo.
 TIMED = WRAPPER.replace(f"exec {CALL}", f"""crate="$CARGO_PKG_NAME $CARGO_PKG_VERSION $CARGO_CRATE_NAME"
 case " $* " in *" --test "*) crate="$crate (tests)";; esac
 TIMEFORMAT="%U $crate"
 while IFS=$'\t' read -r seconds name; do
-    [ "$name" != "$crate" ] || ulimit -S -t "$seconds"
+    [ "$name" != "$crate" ] || ulimit -S -t $((seconds + {ROOM}))
 done < "$DERUST_TIMES.limits"
 {{ time {CALL} 2>&3; }} 3>&2 2>> "$DERUST_TIMES"
 code=$?
@@ -168,6 +171,63 @@ def add(names):
 # ---- one program ----
 
 
+def stacks_of(pid, program):
+    """`program`: its file, as gdb does not find it in the sandbox by itself. What each thread of a process does, twice, 5 s apart: one that waits stays where it is, one that goes round in a circle is elsewhere in it."""
+    said = ""
+    for again in (False, True):
+        if again:
+            time.sleep(5)
+        try:
+            seen = subprocess.run(["gdb", "-nx", "-batch", "-ex", "set pagination off", "-iex", "set sysroot /", "-ex", "thread apply all bt 45", "-p", str(pid), *([program] if os.path.isfile(program) else [])],
+                                  capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=120)
+            text = "\n".join(line[:300] for line in seen.stdout.splitlines() if line.startswith(("Thread ", "#")))
+            said += f"-- {time.strftime('%H:%M:%S')}\n{text or seen.stderr[-600:]}\n"
+        except (OSError, subprocess.TimeoutExpired) as error:
+            said += f"-- no stacks: {error}\n"
+    return said
+
+
+def note_hang(name, pid, why):
+    """Writes the stacks of a compiler that is about to be stopped into a file of its own, and returns its path."""
+    os.makedirs(f"{APPS}/hangs", exist_ok=True)
+    path = f"{APPS}/hangs/{name}-{time.strftime('%m%d-%H%M%S')}-{pid}.txt"
+    threads = subprocess.run(["ps", "-L", "-p", str(pid), "-o", "lwp,stat,etime,time,wchan:28"], capture_output=True, text=True).stdout
+    command = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "args="], capture_output=True, text=True, errors="replace").stdout
+    with open(path, "w") as f:
+        f.write(f"{why}; load {os.getloadavg()[0]:.0f}\n{command}\n{threads}\n{stacks_of(pid, command.split(" ")[0].strip())}")
+    print(f"HANGS? {name}: {why}, stacks in {path}", flush=True)
+    return path
+
+
+class Watch(threading.Thread):
+    """Stops each compiler of a session that is over its limit of processor time, after `note_hang`. The wrapper has given it as its own limit, with ROOM more."""
+
+    def __init__(self, name, session):
+        super().__init__(daemon=True)
+        self.app, self.session, self.over, self.paths = name, session, threading.Event(), []
+
+    def run(self):
+        while not self.over.wait(LOOK):
+            seen = subprocess.run(["ps", "-s", str(self.session), "-o", "pid=,times="], capture_output=True, text=True).stdout
+            for pid, seconds in (map(int, line.split()) for line in seen.splitlines()):
+                try:
+                    limit = resource.prlimit(pid, resource.RLIMIT_CPU)[0] - ROOM
+                    if 0 < limit < seconds:
+                        path = note_hang(self.app, pid, f"{seconds} s of processor time, {limit} allowed")
+                        os.kill(pid, signal.SIGXCPU)  # not there any more: it has ended by itself, just in time
+                        self.paths.append(path)
+                except (ProcessLookupError, PermissionError):
+                    pass  # it has ended
+
+
+def busiest(session):
+    """The process of a session with most processor time, without the ones that only wait for others."""
+    seen = subprocess.run(["ps", "-s", str(session), "-o", "pid=,times=,comm="], capture_output=True, text=True).stdout
+    found = [line.split(None, 2) for line in seen.splitlines()]
+    found = [(int(seconds), int(pid)) for pid, seconds, name in found if name.strip() not in ("cargo", "bwrap", "bash", "wrapper")]
+    return max(found)[1] if found else None
+
+
 def note_what_runs(session, path):
     """Adds to `path` what all threads of a session do. One compile never ended (tantivy, 2026-12-27) and could not be made to do it again:
     a thread without processor time waits for another one, one with much of it goes round in a circle."""
@@ -190,7 +250,8 @@ class Built(cratetests.Project):
         self.environment["RUSTC"] = f"{directory}/wrapper"
         self.asked = [f"--features={x[9:]}" if x.startswith("features=") else "--no-default-features" for x in app.features]
         self.flags = ""
-        self.built, self.errors = set(), {}
+        self.built, self.errors, self.crashes = set(), {}, []
+        self.hangs = []  # files with the stacks of the compilers that were stopped
         self.done = {}  # what `build` gave, by the flags
         self.time = collections.Counter()  # seconds, by what they were for
         self.crates = {}  # processor time of the compiler for each crate, of the first build
@@ -243,13 +304,22 @@ class Built(cratetests.Project):
         """Runs it for `limit` seconds at most: its exit code, output and messages."""
         cargo = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                                  cwd=self.sources, env=environment, stdin=subprocess.DEVNULL, start_new_session=True)
+        watch = Watch(self.crate, cargo.pid)
+        watch.start()
         try:
             out, said = cargo.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             note_what_runs(cargo.pid, f"{APPS}/hangs.txt")
+            pid = busiest(cargo.pid)
+            if pid and self.compiler != "rustc":
+                self.hangs.append(note_hang(self.crate, pid, f"the build took more than {limit} s"))
             os.killpg(cargo.pid, signal.SIGKILL)
             out, _ = cargo.communicate()
             return 1, out, f"error: more than {limit} s"
+        finally:
+            watch.over.set()
+            watch.join()
+            self.hangs += watch.paths
         return cargo.returncode, out, said
 
     def build(self):
@@ -277,6 +347,9 @@ class Built(cratetests.Project):
             elif message["reason"] == "compiler-message" and message["message"]["level"].startswith("error"):
                 self.errors.setdefault(name, "\n".join(message["message"]["rendered"].splitlines()[:8]))
         self.said = said
+        # Each crash of our compiler, also one that it had while it looked for other errors.
+        everything = said + "\n".join(json.loads(line)["message"].get("rendered") or "" for line in out.splitlines() if line.startswith('{"reason":"compiler-message"'))
+        self.crashes += [line[:400] for line in dict.fromkeys(re.findall(r"^error: (?:internal compiler error|the compiler crashed)[^\n]*", everything, re.M))]
         # A compiler that dies has no message of its own.
         # 70: a panic that it catches, see DERUST_STRICT.
         for crash in re.findall(r"error: could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\((signal[^)]*|exit status: 70)\)", said):
@@ -330,13 +403,15 @@ def first_error(project):
     return (list(project.errors.values()) or ["\n".join(lines[:3])])[0]
 
 
-def compare_runs(app, theirs, ours):
-    """What the commands of the list say differently. A command that is not the same twice with rustc says nothing."""
+def compare_runs(app, theirs, ours, idle):
+    """What the commands of the list say differently. A command that is not the same twice with rustc says nothing: it goes into `idle`."""
     different = []
     for command in app.commands:
         wanted = theirs.runs(command)
         found = ours.runs(command)
-        if found[:2] != wanted[:2] and theirs.runs(command)[:2] == wanted[:2]:
+        if found[:2] != wanted[:2] and theirs.runs(command)[:2] != wanted[:2]:
+            idle.append(command)
+        elif found[:2] != wanted[:2]:
             different.append({"command": command, "rustc": [str(x)[:1500] for x in wanted], "derust": [str(x)[:1500] for x in found]})
     return different
 
@@ -352,12 +427,12 @@ class AgainstKept(cratetests.Comparison):
     """Our side of an app against what is kept of rustc's."""
 
     def __init__(self, theirs, ours, kept):
-        self.theirs, self.ours, self.wanted = theirs, ours, kept["wanted"]
-        self.programs, self.errors, self.failures = {}, {}, []
+        self.theirs, self.ours, self.wanted, self.seconds, self.too_long = theirs, ours, kept["wanted"], kept.get("seconds", {}), kept.get("too long", [])
+        self.programs, self.errors, self.failures, self.unsteady, self.slow = {}, {}, [], [], []
         self.count = self.good = sum(map(len, self.wanted.values()))
 
     def look_again(self, target, program, test, how):
-        raise Doubt
+        raise Doubt([[target, test, how or "it did not run"]])
 
 
 def kept_file(app, args):
@@ -388,7 +463,7 @@ def read_manifests(project):
     return texts
 
 
-def keep(app, args, theirs, wanted):
+def keep(app, args, theirs, both):
     """Writes down what rustc gave. Each command runs twice: what is not the same then is kept as null."""
     commands = {}
     for command in app.commands:
@@ -396,7 +471,7 @@ def keep(app, args, theirs, wanted):
         commands[command] = first if first == second else None
     write_json(kept_file(app, args), {
         "for": kept_for(app, args), "at": time.strftime("%Y-%m-%d %H:%M"), "manifests": read_manifests(theirs), "built": sorted(theirs.built),
-        "errors": theirs.errors, "wanted": wanted, "commands": commands, "time": theirs.time, "crates": theirs.crates})
+        "errors": theirs.errors, "wanted": both.wanted, "seconds": both.seconds, "too long": both.too_long, "commands": commands, "time": theirs.time, "crates": theirs.crates})
 
 
 def is_slow(theirs, ours):
@@ -413,9 +488,12 @@ def compare_with_kept(app, theirs, ours, kept):
     if set(kept["built"]) - ours.built:
         raise Doubt
     both.run_ours()
-    if both.failures or any(wanted and list(ours.runs(command)[:2]) != wanted for command, wanted in kept["commands"].items()):
+    if both.failures:
+        raise Doubt([[target, test, said[-300:]] for target, test, said in both.failures])
+    if any(wanted and list(ours.runs(command)[:2]) != wanted for command, wanted in kept["commands"].items()):
         raise Doubt
-    return {"verdict": "ok", "targets": len(kept["built"]), "missing": [], "errors": {}, "tests": both.count, "good": both.good, "failures": [], "runs": []}
+    return {"verdict": "ok", "targets": len(kept["built"]), "missing": [], "errors": {}, "tests": both.count, "good": both.good, "failures": [], "runs": [], "slow tests": both.slow, "dropped": theirs.dropped, "too long": both.too_long,
+            "not compared": [command for command, wanted in kept["commands"].items() if not wanted]}
 
 
 def write_json(path, value):
@@ -449,6 +527,7 @@ class Engine(Built):
         use_images_of(args.engine_key)
         super().__init__(app, ours.directory, args.engine, args)
         self.ours, self.target = ours, f"{ours.directory}/engine"
+        self.doubtful, self.commands = [], app.commands
 
     def build_now(self):
         old = self.ours
@@ -459,6 +538,9 @@ class Engine(Built):
             code, out, said = self.ends(self.sandboxed([self.compiler, "x.rs", f"-j{JOBS}"]), {**self.outside(), "DERUST_WORLD": f"{self.directory}/plan"}, limit)
         self.said = said + out
         self.why = None if code == 0 and "panicked at" not in self.said else self.said if code != 0 and self.said.startswith("error: more than") else oneprocess.cause(self.said)
+        with_c = oneprocess.with_c_libraries(calls)
+        # What is tested has shown that it is linked right; of the others nobody would know.
+        self.doubtful = [call.name for call in with_c if not ("--test" in call.words or self.commands and "bin" in call.kinds)] if len(with_c) > 1 else []
         oneprocess.link_programs(calls, old.target, self.target)
         moved = {target: program.replace(f"{old.target}/", f"{self.target}/") for target, program in old.build()[0].items()}
         planned = {call.file().replace(f"{old.target}/", f"{self.target}/") for call in calls if not call.runs}
@@ -466,18 +548,24 @@ class Engine(Built):
 
 
 def failing_tests(engine, target, program):
-    """What the engine's program gives for the tests that pass with the program of the wrapper, each looked at again by itself."""
+    """What the engine's program gives for the tests that pass with the program of the wrapper, each looked at again by itself: their number, failures, and those that fail only now and then."""
     ours = engine.ours
     wanted = cratetests.passed(ours.tests(ours.build()[0][target])[0])
+    engine.allowed[program] = ours.allowed.get(ours.build()[0][target], cratetests.RUN_SECONDS)
     found, code, output = engine.tests(program)
-    failures = []
-    for test in [test for test in wanted if found.get(test) != "ok"][: cratetests.MANY]:
+    failures, unsteady = [], []
+    bad = [test for test in wanted if found.get(test) != "ok"]
+    for test in bad[: cratetests.MANY]:
         good, said = engine.one_test(program, test)
         if not good and ours.one_test(ours.build()[0][target], test)[0]:
             failures.append([target, test, said[-1500:]])
-    if code not in (0, 101) and not failures and ours.tests(ours.build()[0][target])[1] in (0, 101):
-        failures.append([target, "(the whole program)", f"exit {code}\n{output[-1500:]}"])
-    return len(wanted), failures
+        elif found.get(test):
+            unsteady.append([target, test, f"{found[test]}; by itself {'ok' if good else 'it fails, with the wrapper too'}"])
+    if len(bad) > cratetests.MANY:
+        failures.append([target, f"{len(bad) - cratetests.MANY} more tests", "not looked at one by one"])
+    if code not in (0, 101) and ours.tests(ours.build()[0][target])[1] in (0, 101):
+        failures.append([target, cratetests.WHOLE, f"{cratetests.how_it_ended(code)}\n{output[-1500:]}"])
+    return len(wanted), failures, unsteady
 
 
 def engine_builds(app, args, ours):
@@ -494,7 +582,7 @@ def try_engine(app, args, ours):
     result = {"compiler": args.engine_key}
     if args.O:
         return {**result, "verdict": "not tried", "why": "-O"}
-    tried, tests, failures, runs = [], None, [], []
+    tried, tests, failures, runs, unsteady, idle = [], None, [], [], [], []
     try:
         for _ in range(TRIES):
             engine, programs, wrong = engine_builds(app, args, ours)
@@ -502,10 +590,10 @@ def try_engine(app, args, ours):
             if not wrong and tests is None:
                 tests = 0
                 for target, program in programs.items():
-                    count, failed = failing_tests(engine, target, program)
-                    tests, failures = tests + count, failures + failed
+                    count, failed, sometimes = failing_tests(engine, target, program)
+                    tests, failures, unsteady = tests + count, failures + failed, unsteady + sometimes
                 # A program that the wrapper has not built is not there on either side.
-                runs = compare_runs(app, ours, engine)
+                runs = compare_runs(app, ours, engine, idle)
     except oneprocess.NotTried as reason:
         return {**result, "verdict": "not tried", "why": str(reason)}
     except Exception as problem:  # of these scripts: it must not cost the result of the wrapper
@@ -513,9 +601,11 @@ def try_engine(app, args, ours):
     engine, wrong = next((x for x in tried if x[1]), tried[0])
     good = sum(not wrong for _, wrong in tried)
     result.update(calls=engine.count, left_out=engine.dropped, tries=[good, TRIES], seconds=[round(ours.time["build"], 1), round(min(engine.time["build"] for engine, _ in tried), 1)])
-    result.update(tests=tests or 0, failures=failures, runs=runs, said=engine.said[-3000:] if wrong else "")
+    result.update({"tests": tests or 0, "failures": failures, "runs": runs, "unsteady": unsteady, "not compared": idle, "said": engine.said[-3000:] if wrong else "", "hangs": [path for engine, _ in tried for path in engine.hangs]})
     why = "a test fails" if failures else "a command says something else" if runs else wrong
     verdict = "wrong" if failures or runs or not good else "now and then" if wrong else "right"
+    if verdict == "right" and engine.doubtful:
+        verdict, why = "may be wrong", "several programs with C libraries, not run: " + " ".join(engine.doubtful)[:200]
     return {**result, "verdict": verdict, "why": why}
 
 
@@ -543,14 +633,19 @@ def compare(app, args, directory):
             raise Doubt
         result = compare_with_kept(app, theirs, ours, kept)
         before, crates = kept["time"], kept["crates"]
-    except Doubt:
+    except Doubt as doubt:
         result = compare_both(app, args, theirs, ours)
+        # What went wrong a moment ago and not now is a finding, too.
+        if doubt.args and result.get("verdict") == "ok":
+            result["unsteady"] = result.get("unsteady", []) + doubt.args[0]
         crates = theirs.crates
     result["slow crates"] = {name: [crates[name], seconds] for name, seconds in ours.crates.items() if name in crates and is_slow(crates[name], seconds)}
     result["crates"] = {name: time_to_keep(seconds, known.get(name), result.get("missing")) for name, seconds in ours.crates.items()}
     # `seconds`: the two builds, for the table. That of rustc may be an old one.
     result["seconds"] = [round(before.get("build", theirs.time["build"])), round(ours.time["build"])]
     result["kept"] = bool(before)
+    result["crashes"] = ours.crashes
+    result["hangs"] = ours.hangs
     result["time"] = {f"{name}, {what}": round(seconds, 1) for name, project in (("rustc", theirs), ("derust", ours)) for what, seconds in project.time.items()}
     if args.engine:
         ours.flags = UNCHECKED if args.unchecked else ""  # `compare_both` may have built without borrowck last
@@ -563,12 +658,15 @@ def compare_both(app, args, theirs, ours):
     both = cratetests.Comparison(theirs, ours)
     if not theirs.built:
         return {"verdict": "out", "why": first_error(theirs)}
-    keep(app, args, theirs, both.wanted)
+    keep(app, args, theirs, both)
     both.run_ours()
     missing = sorted(theirs.built - ours.built)
     result = {"targets": len(theirs.built), "missing": missing, "errors": own_errors(theirs, ours), "tests": both.count, "good": both.good,
               "failures": [[target, test, said[-2500:] or "(it says nothing)"] for target, test, said in both.failures]}
-    result["runs"] = compare_runs(app, theirs, ours) if builds_itself(app, missing) else []
+    ends, with_rustc = both.bad_ends()
+    result.update({"bad ends": ends, "bad ends with rustc too": with_rustc, "unsteady": both.unsteady, "slow tests": both.slow, "too long": both.too_long, "dropped": theirs.dropped, "rejected by both": sorted(set(ours.errors) & set(theirs.errors))})
+    result["not compared"] = [] if builds_itself(app, missing) else list(app.commands)
+    result["runs"] = compare_runs(app, theirs, ours, result["not compared"]) if builds_itself(app, missing) else []
     if missing:
         ours.flags = UNCHECKED
         ours.build()
@@ -576,7 +674,7 @@ def compare_both(app, args, theirs, ours):
         result["errors without borrowck"] = own_errors(theirs, ours)
         if not ours.errors and result["missing without borrowck"]:
             result["said"] = ours.said[-3000:]
-    result["verdict"] = "fails" if missing or result["runs"] or both.good < both.count else "ok"
+    result["verdict"] = "fails" if missing or ends or result["runs"] or both.good < both.count else "ok"
     return result
 
 
@@ -660,7 +758,7 @@ def why(args):
     for part in errors:
         print(part[: args.length], end="\n\n")
     if code and not errors:
-        # What runs cargo has failed, or it was too slow.
+        # What runs cargo has failed, for example because the sandbox could not mount a folder (`cargo` in $APPS must not be a link), or it was too slow.
         sys.exit(f"apps.py: cargo ended with {code} and named no error:\n{said[-args.length:]}")
     if not code:
         print(f"built, in {directory}")
@@ -880,8 +978,16 @@ def summary(app, result):
     checked = len(result["missing"]) - len(result.get("missing without borrowck", []))
     more = f", {checked} only without borrowck" if checked else ""
     more += f", {len(result['runs'])} commands differ" if result["runs"] else ""
+    more += f", {len(result['bad ends'])} test programs crash or have no end" if result.get("bad ends") else ""
+    more += f", {len(result['unsteady'])} tests fail only now and then" if result.get("unsteady") else ""
+    more += "".join(f", {'right, but ' if result['verdict'] == 'ok' else ''}slow: {target} {ours / max(theirs, 0.1):.1f} times rustc's {theirs:.0f} s" for target, theirs, ours in result.get("slow tests", []))
+    more += "".join(f", stopped, stacks in {path}" for path in [*result.get("hangs", []), *result.get("engine", {}).get("hangs", [])])
+    more += f", {len(result['too long'])} test programs not run: too long with rustc, too" if result.get("too long") else ""
+    more += f", {len(result['not compared'])} commands not compared" if result.get("not compared") else ""
+    more += f", without {len(result['dropped'])} dependencies" if result.get("dropped") else ""
     if "engine" in result:
         more += f", engine: {result['engine']['verdict']}" + (f" ({result['engine']['seconds'][1]} s)" if "seconds" in result["engine"] else "")
+        more += f", {len(result['engine']['unsteady'])} of its tests fail only now and then" if result["engine"].get("unsteady") else ""
     return f"{result['verdict']:6}{app.name:24}{app.version:12}{built:4} of {result['targets']:4} targets {result['good']:5} of {result['tests']:5} tests {result['seconds'][0]:5} s {result['seconds'][1]:5} s{more}"
 
 
@@ -918,6 +1024,19 @@ def print_blockers(failing, count):
     print("\nprograms  only this  crate with an error")
     for crate, programs in blocked.most_common(count):
         print(f"{programs:8} {alone[crate]:10}  {crate}")
+
+
+def print_crashes(results):
+    """The places in our compiler where it crashed, each with the programs that show it."""
+    places = collections.defaultdict(set)
+    for result in results:
+        for text in [*result.get("crashes", []), *re.findall(r"error: (?:internal compiler error|the compiler crashed)[^\n]*", result.get("engine", {}).get("said", ""))]:
+            place = re.search(r"src/[\w/]+\.rs:\d+", text)
+            places[(place[0] if place else "?") + "  " + cause(text)].add(read_app(result["app"]).name)
+    if places:
+        print(f"\n{len(places)} places where the compiler crashes")
+    for place, names in sorted(places.items(), key=lambda x: -len(x[1])):
+        print(f"{len(names):4}  {place}\n        {' '.join(sorted(names)[:12])}")
 
 
 def print_engine(results):
@@ -1038,7 +1157,16 @@ def show_results(args):
         print(f"\n{len(places)}: {what}")
         for place in places[: None if args.verbose else 6]:
             print(f"      {place[:150]}")
+    unsteady = [f"{read_app(result['app']).name}{side}: {target}: {test}: {str(how).strip()[-100:]}" for result in results for side, part in (("", result), (" (engine)", result.get("engine", {}))) for target, test, how in part.get("unsteady", [])]
+    count = lambda key: sum(bool(result.get(key)) for result in results)
+    print(f"\nnot everything was looked at: {count('not compared')} programs with commands that say something else each time with rustc, or that need what is not built; "
+          f"{count('too long')} with test programs that take rustc's more than {cratetests.MOST} s; {count('dropped')} without a dependency that is not here; {count('bad ends with rustc too')} with test programs that end badly with rustc too; {count('rejected by both')} with targets that both reject")
+    if unsteady:
+        print(f"\n{len(unsteady)} tests failed only now and then, and are not counted above")
+        for line in unsteady[: None if args.verbose else 20]:
+            print(f"      {' / '.join(line.splitlines())[:200]}")
     print_blockers(failing, None if args.verbose else 40)
+    print_crashes(results)
     print_engine(results)
     print_times(results)
     print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.most_common()))

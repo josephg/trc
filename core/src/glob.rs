@@ -29,7 +29,7 @@
 //! Many numbers have something in their upper bits:
 //! - `Ty`: the lower 23 bits are the index, `LOCAL` marks one of the body that is being checked, and above are two
 //!   levels of pointers, see types.rs. `G::tys[t]` is only right without these: `mods(t) == 0`, or `t & BASE`;
-//! - `Def`: the kind in the upper 4 bits (`d`, `dk`), the index below (`di`);
+//! - `Def`: the kind in the upper 4 bits (`d`, `dk`), the index below (`di`). It is a type of its own;
 //! - `CodeRef`, what a call or a pointer to a fn refers to: a fn or an instance, for example. It is a type of its own.
 //!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
 //! - `Instance::f`: a fn or a closure, see `keys::Callable`; below `NBF` a fn that the compiler makes, as `FDROP`;
@@ -57,8 +57,52 @@ pub const GC: u32 = 1 << 31;
 /// No number, whatever the table. Of types: nothing is expected.
 pub const NONE: u32 = u32::MAX;
 
-/// Definition reference: kind in the top 4 bits.
-pub type Def = u32;
+/// What a name may stand for: the kind (`d`) in the top 4 bits, below it the number in the table of that kind, or 0 for
+/// nothing. A type of its own, so that it is not taken for such a number, nor for a `Ty`.
+#[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[repr(transparent)]
+pub struct Def(u32);
+impl Def {
+    /// There is no such definition. Its kind is none of `d`.
+    pub const NONE: Def = Def(0);
+    #[inline(always)]
+    pub const fn new(kind: u32, number: u32) -> Def {
+        Def(kind << 28 | number)
+    }
+    #[inline(always)]
+    pub const fn kind(self) -> u32 {
+        self.0 >> 28
+    }
+    #[inline(always)]
+    pub const fn number(self) -> u32 {
+        self.0 & 0xfff_ffff
+    }
+    #[inline(always)]
+    pub const fn is_none(self) -> bool {
+        self.0 == 0
+    }
+    #[inline(always)]
+    pub const fn is_some(self) -> bool {
+        self.0 != 0
+    }
+    /// The definition that lies `n` rows behind this one in its table.
+    #[inline(always)]
+    pub const fn nth(self, n: u32) -> Def {
+        Def(self.0 + n)
+    }
+    /// For images, hashes, and where it lies in a word with something else.
+    #[inline(always)]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+    /// The way back from `bits`.
+    #[inline(always)]
+    pub const fn of_bits(bits: u32) -> Def {
+        Def(bits)
+    }
+}
+// SAFETY: `NONE`.
+unsafe impl crate::zeroed::Zeroed for Def {}
 pub mod d {
     pub const MOD: u32 = 1;
     pub const TYPE: u32 = 2;
@@ -76,22 +120,26 @@ pub mod d {
     /// Index in `mac::Shared::list`.
     pub const MACRO: u32 = 12;
 }
-pub fn mkdef(k: u32, i: u32) -> Def {
-    k << 28 | i
+/// `Def::new`, `Def::kind` and `Def::number` in short: they are asked everywhere.
+#[inline(always)]
+pub const fn mkdef(k: u32, i: u32) -> Def {
+    Def::new(k, i)
 }
-pub fn dk(x: Def) -> u32 {
-    x >> 28
+#[inline(always)]
+pub const fn dk(x: Def) -> u32 {
+    x.kind()
 }
 /// What `Name {` means where `Name` is type `td` and value `vd`: types count, and variants are both.
 pub fn braced(td: Def, vd: Def) -> Def {
-    if dk(td) == d::VARIANT || dk(vd) == d::VARIANT && td != 0 {
+    if dk(td) == d::VARIANT || dk(vd) == d::VARIANT && td.is_some() {
         td
     } else {
         vd
     }
 }
-pub fn di(x: Def) -> usize {
-    (x & 0xfff_ffff) as usize
+#[inline(always)]
+pub const fn di(x: Def) -> usize {
+    x.number() as usize
 }
 
 #[derive(Clone, Copy)]
@@ -318,6 +366,13 @@ impl Func {
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
     pub fn derived(&self) -> bool {
         self.body != 0 && self.import != 0
+    }
+    /// The struct or variant whose constructor this is, for one with `import == 2`: it has no generics of its own, and
+    /// `igt` says that.
+    #[inline]
+    pub fn constructs(&self) -> Def {
+        debug_assert!(self.import == 2);
+        Def::of_bits(self.igt)
     }
     /// The trait that declares this fn.
     #[inline]
@@ -729,7 +784,7 @@ pub struct G {
     /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to:
     /// instances, and objects with `OBJECT`; by object, the bits of the code that it stands for, + 1.
     pub codes: crate::shared::One<crate::shared::Codes>,
-    pub made: VArr<crate::shared::Made>,
+    pub made: crate::shared::Stages,
     pub calls: VArr<u32>,
     pub objcode: VArr<u32>,
     /// Who has read whose body to make code, see `shared::Taken`; calls of `line!()` and `column!()`.
@@ -786,7 +841,7 @@ pub struct G {
     /// By impl of a trait the next one in its list, + 1. A column of its own: in a project other crates enter theirs
     /// while a row is read. Only `G::list_impl` writes it, and `G::next_impl` reads it.
     pub impl_links: VArr<u32>,
-    pub iitems: VArr<Def>,
+    pub iitems: VArr<ImplItem>,
     /// Where the value of an associated type in an impl is, a token: such a `Def` has its number here, as positions
     /// have more bits than there is room for.
     pub type_at: VArr<u32>,

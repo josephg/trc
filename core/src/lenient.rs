@@ -26,8 +26,10 @@ use std::sync::Mutex;
 /// The name of the type that stands for a wrong one. No error that names it is told.
 pub const WRONG: &str = "__type_error__";
 
-/// The error that ended the first go.
-static FIRST: Mutex<Option<Told>> = Mutex::new(None);
+thread_local!(
+    /// The error that ended the first go of the crate that this thread compiles.
+    static FIRST: std::cell::RefCell<Option<Told>> = const { std::cell::RefCell::new(None) }
+);
 
 /// What this go knows beside the tables of the crate.
 #[derive(Default)]
@@ -154,14 +156,14 @@ pub fn worthwhile(g: &G, e: &CompileError) -> bool {
         &first.below(),
         &first.parts,
     ));
-    *FIRST.lock().unwrap() = Some(first);
+    FIRST.set(Some(first));
     true
 }
 
 /// The error that ended the first go.
 #[cold]
 pub fn take_first() -> Option<Told> {
-    FIRST.lock().unwrap().take()
+    FIRST.take()
 }
 
 impl Fx<'_> {
@@ -610,7 +612,7 @@ impl G {
         for &(name, def, _) in self.items(im) {
             if dk(def) == d::ATYPE {
                 let item = self.iitem(self.names.get(TROWN | ti.tr.bits(), name).ty, ti.tr);
-                self.iitems.set((ti.items + item) as usize, self.wrong_type() + 1);
+                self.iitems.set((ti.items + item) as usize, ImplItem::of_ty(self.wrong_type()));
             }
         }
     }

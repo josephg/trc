@@ -344,6 +344,8 @@ struct State {
     nots: bool,
     /// The branches that `values` made, in order.
     brs: Vec<u32>,
+    /// The last branch that `values` made.
+    behind: Behind,
     /// See `select.rs`: arithmetic has no checks.
     wraps: bool,
     snaps: Vec<(u32, Ref)>,
@@ -598,6 +600,12 @@ struct Fact {
     v: i64,
     not: bool,
     at: u32,
+}
+/// `facts` of them were there before the branch at `branch`, and hold on both of its ways.
+#[derive(Clone, Copy, Default)]
+struct Behind {
+    branch: u32,
+    facts: usize,
 }
 impl Default for Fact {
     fn default() -> Self {
@@ -2953,10 +2961,10 @@ impl Inl {
         let g = self.g;
         if g.is_box(t) {
             let s = g.select(g.lang_tr(La::BOXDROP), t, 0)?;
-            return Some((FnId::of(g.iitems[g.timpls[s.im as usize].items as usize]), s.iargs));
+            return Some((FnId::of(g.iitems[g.timpls[s.im as usize].items as usize].def()), s.iargs));
         }
         let a = g.adt(t)?;
-        let f = FnId::of(g.iitems[g.timpls[a.drop as usize - 1].items as usize]);
+        let f = FnId::of(g.iitems[g.timpls[a.drop as usize - 1].items as usize].def());
         if g.fns[f].np == 0 {
             return Some((f, t::UNIT));
         }
@@ -4943,7 +4951,14 @@ impl Inl {
                 return None;
             }
             let i = self.s.old[k];
-            macro_rules! val {
+            // Is it the opposite of what `tv` has for it?
+            macro_rules! turned {
+                ($r:expr) => {
+                    rk($r) == TMP && tv[..nt].iter().position(|x| x.0 == ri($r)).is_some_and(|x| not >> x & 1 != 0)
+                };
+            }
+            // For those that ask `turned` themselves.
+            macro_rules! val_or_not {
                 ($r:expr) => {{
                     let r = $r;
                     match rk(r) {
@@ -4963,6 +4978,17 @@ impl Inl {
                         },
                         LOC => self.held(ri(r) as u32, sets),
                         _ => r,
+                    }
+                }};
+            }
+            macro_rules! val {
+                ($r:expr) => {{
+                    let r = $r;
+                    let v = val_or_not!(r);
+                    if turned!(r) {
+                        NOREF
+                    } else {
+                        v
                     }
                 }};
             }
@@ -5029,7 +5055,7 @@ impl Inl {
                     continue;
                 }
                 op::BRT | op::BRF => {
-                    let c = val!(i.a);
+                    let c = val_or_not!(i.a);
                     if c == NOREF {
                         return None;
                     }
@@ -5044,9 +5070,8 @@ impl Inl {
                             if tv[..nt].iter().any(|x| self.s.left[x.0] != x.2) {
                                 return None;
                             }
-                            let turned = rk(i.a) == TMP
-                                && tv[..nt].iter().position(|x| x.0 == ri(i.a)).is_some_and(|x| not >> x & 1 != 0);
-                            return Some(Way { to: i.b, behind: k as u32, test: c, yes: (i.op == op::BRT) != turned });
+                            let yes = (i.op == op::BRT) != turned!(i.a);
+                            return Some(Way { to: i.b, behind: k as u32, test: c, yes });
                         }
                         _ => return None,
                     };
@@ -5073,15 +5098,13 @@ impl Inl {
                     }
                 }
                 op::NOT if i.ty == t::BOOL => {
-                    let v = val!(i.a);
+                    let v = val_or_not!(i.a);
                     if v == NOREF {
                         v
                     } else {
                         match self.cval(v) {
                             Some(c) => mk(IMM, c as u32 ^ 1),
-                            _ if !(rk(i.a) == TMP
-                                && tv[..nt].iter().position(|x| x.0 == ri(i.a)).is_some_and(|x| not >> x & 1 != 0)) =>
-                            {
+                            _ if !turned!(i.a) => {
                                 not |= 1 << nt;
                                 v
                             }
@@ -5208,6 +5231,7 @@ impl Inl {
     fn branch(&mut self, c: Ref, yes: bool, l: u32) {
         self.jump_to(l);
         self.u(c);
+        self.s.behind = Behind { branch: self.s.ins.len() as u32, facts: self.s.facts.len() };
         self.s.brs.push(self.s.ins.len() as u32);
         self.put(if yes { op::BRT } else { op::BRF }, 0, 0, c, l);
         // Nobody else gets here, so memory is as it was.
@@ -5262,10 +5286,14 @@ impl Inl {
         self.s.jumps[l as usize].n -= 1;
         self.s.dead = false;
         let (t, f) = (self.fact(x.a, x.op == op::BRT), self.fact(x.a, x.op == op::BRF));
-        // What was known behind the branch is so at the other label now.
-        if self.s.facts.last().is_some_and(|q| q.r == f.r && q.not == f.not && q.v == f.v) {
-            self.s.facts.pop();
-        }
+        // What was known behind the branch, from its test or of what came there, is so at the other label now.
+        let before = if self.s.behind.branch == at[1] as u32 {
+            self.s.behind.facts
+        } else {
+            0
+        };
+        self.s.facts.truncate(before);
+        self.s.behind = Behind { branch: at[0] as u32, facts: before };
         if t.r != NOREF {
             self.s.facts.push(t);
             let j = &mut self.s.jumps[y.a as usize];
@@ -5961,6 +5989,7 @@ impl Inl {
         s.after.clear();
         s.aft = NONE;
         s.facts.clear();
+        s.behind = Behind::default();
         s.snaps.clear();
         s.jumps.clear();
         s.jumps.resize(s.refs.len(), Jump::default());

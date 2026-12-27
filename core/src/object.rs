@@ -1013,7 +1013,7 @@ impl Fx<'_> {
         let g = self.g;
         if t.kind() != k::IDENT
             || g.traits[tr].np as usize != self.tq.len() + 1
-            || g.names.get(TROWN | tr.bits(), t.payload()).val != 0
+            || g.names.get(TROWN | tr.bits(), t.payload()).val.is_some()
             || g.edition_of(start) >= "2021"
         {
             return None;
@@ -2361,7 +2361,7 @@ impl Fx<'_> {
             return;
         }
         if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
-            let f = FnId::of(g.iitems[g.timpls[a.drop as usize - 1].items as usize]);
+            let f = FnId::of(g.iitems[g.timpls[a.drop as usize - 1].items as usize].def());
             let base = self.args.len();
             let s = self.ptr_to(t, MUTREF);
             self.push_arg(E::new(s, F(p, m)));

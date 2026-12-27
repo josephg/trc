@@ -361,9 +361,13 @@ impl Fx<'_> {
             self.sized_bounds(of_trait, 0, t.tok - 1);
             for x in types.iter().filter(|x| x.nb != 0) {
                 let own = if x.gt == 0 { 0 } else { self.own_open(x) };
-                self.rlx = of_params | own.checked_shl(t.np).unwrap_or(0) | (of_self & !x.sized as u64);
-                let all = [of_trait, g.bounds.slice(x.b0 as usize, x.nb as usize)].concat();
-                self.sized_bounds(&all, of_trait.len(), x.tok - 1);
+                // An `impl Trait` in the result of a fn: what that says in its `where` holds, too.
+                let of_fn = (x.name == s::IMPL).then(|| g.fn_around(t, x)).flatten().map(|f| &g.fns[f]);
+                let is_sized = x.sized || of_fn.is_some_and(|f| f.sized);
+                self.rlx = of_params | own.checked_shl(t.np).unwrap_or(0) | (of_self & !is_sized as u64);
+                let of_fn = of_fn.map_or(&[][..], |f| g.bounds.slice(f.b0 as usize, f.nb as usize));
+                let all = [of_trait, of_fn, g.bounds.slice(x.b0 as usize, x.nb as usize)].concat();
+                self.sized_bounds(&all, of_trait.len() + of_fn.len(), x.tok - 1);
             }
         }
         for i in g.own_fns() {
