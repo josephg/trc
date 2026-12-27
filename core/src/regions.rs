@@ -3941,7 +3941,9 @@ impl Maker<'_, '_> {
                     y => own.get(y as usize - 1).copied().unwrap_or(UNKNOWN),
                 };
             }
-            any = (BOUND + 1..).zip(gat.iter().copied()).collect();
+            let named = |i: usize| named.is_some_and(|x| x.1.get(i).is_some_and(|y| *y < BOUND));
+            let fresh = gat.iter().enumerate().filter(|x| !named(x.0));
+            any = fresh.map(|(i, x)| (BOUND + 1 + i as u32, *x)).collect();
         }
         let Some(mut l) = of
             .and_then(|of| self.project(s, it, &lifes, &gat, &of))
@@ -3951,10 +3953,17 @@ impl Maker<'_, '_> {
         };
         let mut to = is.l.to_vec();
         for (x, y) in l.iter_mut().zip(&mut to) {
-            if any.iter().any(|a| a.1 == *x && a.0 == *y) {
+            let for_any = any.iter().find(|a| a.1 == *x).map(|a| a.0);
+            if for_any == Some(*y) {
                 (*x, *y) = (STATIC, STATIC);
-            } else if *y > BOUND && *y != UNKNOWN && x != y {
-                s.lose([b.args, is.ty]);
+            } else if *x == UNKNOWN || *y == BOUND {
+                if x != y {
+                    s.lose([b.args, is.ty]);
+                }
+            } else if for_any.is_some() || *y > BOUND && *y != UNKNOWN && x != y {
+                // No single lifetime is as long as any.
+                s.narrow.push((NONE, tk));
+                (*x, *y) = (STATIC, STATIC);
             }
         }
         is.l = to.into();

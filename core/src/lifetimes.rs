@@ -1137,7 +1137,7 @@ impl Fx<'_> {
         }
         let mut stay = None;
         if l.contains(&LATER) && !self.slo.rec.as_ref().unwrap().items.is_empty() {
-            stay = self.put_items(&mut l, &a.0, &life, parts)?;
+            stay = self.put_items(alias?, &mut l, &a.0, &life, parts)?;
         }
         // `<A as Tr>::Item` of arguments without lifetimes can have none but `'static` in it.
         let any = |x: &u32| matches!(slot(*x), Slot::Region(x) if x >= BOUND);
@@ -1252,6 +1252,7 @@ impl Fx<'_> {
     /// `p`, which are `LATER` in `l`. If there are any: the others, as the alias names them and for its arguments.
     fn put_items(
         &mut self,
+        alias: usize,
         l: &mut Vec<u32>,
         p: &Pat,
         life: &impl Fn(u32) -> u32,
@@ -1261,6 +1262,7 @@ impl Fx<'_> {
         if given.len() != parts.len() {
             return Some(None);
         }
+        let (given, parts) = self.with_default_parts(alias, given, parts.to_vec(), life)?;
         let (mut at, mut stay, mut any) = (0, vec![], false);
         for x in &p.l {
             let Slot::Proj(i) = slot(*x) else { continue };
@@ -1276,7 +1278,7 @@ impl Fx<'_> {
                     vec![]
                 } else {
                     let one = Pat { l: vec![PROJ], tys: vec![ty], of: p.of.clone() };
-                    self.said_in_alias(&one, life, parts, &given)?
+                    self.said_in_alias(&one, life, &parts, &given)?
                 };
                 let n = is.len();
                 l.splice(at..at + 1, is);
@@ -1317,16 +1319,27 @@ impl Fx<'_> {
         parts: &[Vec<u32>],
     ) -> Option<Vec<u32>> {
         let given = std::mem::take(&mut self.slo.rec.as_mut().unwrap().alias_args);
-        let mut parts = parts.to_vec();
         if parts.len() > given.len() {
             return None;
         }
+        let (given, parts) = self.with_default_parts(alias, given, parts.to_vec(), life)?;
+        self.said_in_alias(p, life, &parts, &given)
+    }
+    /// The types `given` to an alias and their lists `parts`, and behind them what the alias has by itself for the
+    /// rest.
+    fn with_default_parts(
+        &mut self,
+        alias: usize,
+        given: Vec<Ty>,
+        mut parts: Vec<Vec<u32>>,
+        life: &impl Fn(u32) -> u32,
+    ) -> Option<(Vec<Ty>, Vec<Vec<u32>>)> {
         let given = self.with_default_types(alias, given)?;
         while let Some(x) = self.alias_default(alias, parts.len() as u32) {
             let l = self.said_in_alias(&x, life, &parts, &given)?;
             parts.push(l);
         }
-        self.said_in_alias(p, life, &parts, &given)
+        Some((given, parts))
     }
     /// The list of `p`, a type in the text of an alias, for the arguments `given`, which have the lists `parts`.
     fn said_in_alias(
@@ -2033,6 +2046,10 @@ impl Fx<'_> {
     pub(super) fn heard<R>(&mut self, r: Result<R, CompileError>) -> Option<R> {
         let by = std::panic::Location::caller();
         r.map_err(|e| {
+            // A panic of the compiler itself is no error in what was read.
+            if e.msg.starts_with("internal compiler error") {
+                e.raise();
+            }
             let at = self.g.srcpos(e.tok);
             self.tl.known.unread.push((
                 by,
@@ -3168,7 +3185,10 @@ impl Fx<'_> {
         let t = t.filter(|t| g.tok(end) == k::COLON && *t & LOCAL == 0)?;
         if self.life_slots(t) == 0 {
             let is = guard(|| self.nz(t)).unwrap_or(t);
-            return Some((is, end, vec![], Some(pat).filter(|p| is == t && !p.of.is_empty())));
+            // `<Ph<&'a T> as Tr>::Item` may be read as what it is.
+            let region = |x: &u32| matches!(slot(*x), Slot::Region(x) if x != UNKNOWN);
+            let told = |p: &Pat| !p.of.is_empty() || p.l.iter().any(region);
+            return Some((is, end, vec![], Some(pat).filter(|p| is == t && told(p))));
         }
         // Only if all of them are known, and it is not itself an associated type.
         let own: Vec<u32> = said.iter().copied().filter(|x| matches!(slot(*x), Slot::Region(_))).collect();
