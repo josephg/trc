@@ -387,29 +387,29 @@ impl G {
         i
     }
     /// For the image: see `WCLO`.
-    pub fn note_wide(&self, f: Option<FnId>, n: u32, c: u32) {
+    pub fn note_wide(&self, f: Option<FnId>, n: u32, c: CloId) {
         if self.old.making {
-            self.old.made.lock().unwrap().insert([WCLO, f.unwrap().bits(), n, 0], c);
+            self.old.made.lock().unwrap().insert([WCLO, f.unwrap().bits(), n, 0], c.bits());
         }
     }
-    pub fn new_clo(&self, c: Clo) -> u32 {
+    pub fn new_clo(&self, c: Clo) -> CloId {
         if READ.get().0 == 0 {
             return self.clos.extend(&[c]);
         }
         let k = loop {
             let k = next(CLO);
-            let Some(i) = self.made(k).or_else(|| self.made_now(k)) else {
+            let Some(i) = self.made(k).or_else(|| self.made_now(k)).map(CloId::at) else {
                 break k;
             };
             // One that is in the message of a panic is not read if there are none.
-            if !self.loud && self.clos[i as usize].tok != c.tok {
+            if !self.loud && self.clos[i].tok != c.tok {
                 continue;
             }
             return i;
         };
         let i = self.clos.extend(&[c]);
         if self.old.making {
-            self.old.made.lock().unwrap().insert(k, i);
+            self.old.made.lock().unwrap().insert(k, i.bits());
         }
         i
     }
@@ -691,7 +691,7 @@ impl G {
     pub fn old_flat(&self, f: CallableBits, wide: bool) -> Option<Option<&'static crate::ir::Kept>> {
         let o = &*self.old;
         let (kind, i) = match f.get() {
-            Callable::Closure(c) => (CLOIR, c),
+            Callable::Closure(c) => (CLOIR, c.bits()),
             Callable::Fn(f) => (FNIR, f.bits()),
         };
         let p = o.parts.iter().rfind(|p| p.from[1 + kind] <= i)?;
@@ -872,7 +872,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
             match &*g.module_path(x.module) {
                 "std::backtrace_rs::symbolize::gimli" => g.name(x.name) != "fmt",
                 "std::backtrace_rs::symbolize" => {
-                    x.home.is_impl() && g.name(g.traits[g.timpls[x.home.expect_impl() as usize].tr].name) == "Display"
+                    x.home.is_impl() && g.name(g.traits[g.timpls[x.home.expect_impl()].tr].name) == "Display"
                 }
                 _ => false,
             }
@@ -920,7 +920,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
         .map(|f| FnId::at(f as u32))
         .filter(|f| {
             let x = &g.fns[*f];
-            x.body != 0 && (x.np != 0 || x.opaques != 0)
+            x.body != 0 && (x.np != 0 || x.opaques.is_some())
         })
         .collect();
     let each = |l: &[FnId], f: &(dyn Fn(FnId, &mut crate::fx::Fx<'static>) + Sync)| {
@@ -1027,7 +1027,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
             if i < nf {
                 g.body(FnId::at(from[1] + i as u32))
             } else if i < nf + nc {
-                g.clos[from[2] as usize + i - nf].kept
+                g.clos[CloId::at(from[2]).nth((i - nf) as u32)].kept
             } else {
                 second(i - nf - nc)
             }
@@ -1055,7 +1055,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
                     } else if wide {
                         FnId::at(from[1] + (i - nf - nc) as u32).into()
                     } else {
-                        CallableBits::closure((from[2] as usize + i - nf) as u32)
+                        CallableBits::closure(CloId::at(from[2]).nth((i - nf) as u32))
                     };
                     guard(|| inl.flat(f, body, wide)).unwrap_or(None)
                 },

@@ -68,7 +68,7 @@ pub const FNMUT: TraitId = TraitId::at(3);
 pub const FN: TraitId = TraitId::at(4);
 pub const DROP: TraitId = TraitId::at(5);
 pub const NBT: TraitId = TraitId::at(6);
-pub const OUTPUT: u32 = 0;
+pub const OUTPUT: ATyId = ATyId::at(0);
 /// `FnOnce`, `FnMut` and `Fn`; a value is callable by one of them and those before it.
 pub const FN_TRAITS: [TraitId; 3] = [FNONCE, FNMUT, FN];
 /// Is it `FnOnce`, `FnMut` or `Fn`?

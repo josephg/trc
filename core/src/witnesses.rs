@@ -405,9 +405,9 @@ impl Cx<'_> {
 }
 
 /// `S { a: 1, .. }`, `S(1, _)` or `S`.
-fn written_fields(g: &G, name: String, kind: u8, first: u32, parts: &[Witness]) -> String {
+fn written_fields(g: &G, name: String, kind: Form, first: u32, parts: &[Witness]) -> String {
     match kind {
-        0 => {
+        Form::Named => {
             let known = parts.iter().enumerate().filter(|(_, part)| !part.is_wild);
             let mut list: Vec<String> = known
                 .map(|(i, part)| format!("{}: {}", g.name(g.fields[first as usize + i].name), part.text))
@@ -417,7 +417,7 @@ fn written_fields(g: &G, name: String, kind: u8, first: u32, parts: &[Witness]) 
             }
             format!("{name} {{ {} }}", list.join(", "))
         }
-        1 if !parts.is_empty() => {
+        Form::Tuple if !parts.is_empty() => {
             let list: Vec<&str> = parts.iter().map(|x| &x.text[..]).collect();
             format!("{name}({})", list.join(", "))
         }

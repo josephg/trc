@@ -98,7 +98,8 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
         });
         left.put_back();
         let Err(mut e) = read else { break };
-        if e.msg.starts_with("internal compiler error") {
+        if e.is_internal() {
+            crate::internal::remember(e.msg);
             break;
         }
         if e.tok == 0 {

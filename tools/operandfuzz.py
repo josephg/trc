@@ -2,7 +2,7 @@
 """operandfuzz.py --cc COMPILER [-n N] [-s SEED] [-j JOBS] [--flags FLAGS] [--keep DIR]: expressions with an operand whose type is known only later, against rustc.
 Program number i is one of the forms below with one of the types, without a generic fn around it or in one with one or two bounds that could tell the type. All of
 them: -s 0 -n 3300. What rustc does not take is `rejected`."""
-import argparse, os, random, re, subprocess, tempfile
+import argparse, os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 import rustversion  # rustc of the version that we follow
 ap = argparse.ArgumentParser(description=__doc__); ap.add_argument('--cc', required=True); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=0); ap.add_argument('-j', type=int, default=4)
@@ -138,3 +138,4 @@ with tempfile.TemporaryDirectory() as T, ThreadPoolExecutor(a.j) as p:
         d[k] = d.get(k, 0) + 1
         if m: print(m)
     print(d)
+sys.exit(bool(d.keys() - {'ok', 'rejected'}) or not d.get('ok'))

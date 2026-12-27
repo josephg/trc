@@ -24,11 +24,11 @@ fn trait_head(g: &G, tr: TraitId) -> (u32, u32) {
     }
 }
 /// Of the impl that an alias is, the alias; one from a `derive` has none.
-fn impl_head(g: &G, im: u32) -> (u32, u32) {
+fn impl_head(g: &G, im: TImplId) -> (u32, u32) {
     if im < g.base.timpls {
         return (0, 0);
     }
-    let x = &g.timpls[im as usize];
+    let x = &g.timpls[im];
     if g.traits[x.tr].is_alias() {
         return trait_head(g, x.tr);
     }
@@ -42,13 +42,15 @@ fn impl_head(g: &G, im: u32) -> (u32, u32) {
     (q, end(g, q))
 }
 fn fn_head(g: &G, f: &Func) -> (u32, u32) {
-    if f.sig == 0 || f.module < *g.root {
+    // The `main` that calls the tests has no header: it is said to be where the crate begins.
+    let is_made = f.import == 3 && !f.derived();
+    if f.sig == 0 || is_made || f.module < *g.root {
         return (0, 0);
     }
     (if f.gt != 0 { f.gt & !GC } else { f.sig }, if f.body > f.sig { f.body } else { end(g, f.sig) })
 }
-fn item_head(g: &G, it: u32) -> (u32, u32) {
-    let x = &g.atys[it as usize];
+fn item_head(g: &G, it: ATyId) -> (u32, u32) {
+    let x = &g.atys[it];
     if it < g.base.atys || x.of.is_opaque() {
         (0, 0)
     } else {
@@ -75,7 +77,7 @@ pub fn places(g: &G) {
         }
         let by = match f.home.get() {
             Home::Own => false,
-            Home::Impl(im) => g.timpls[im as usize].konst,
+            Home::Impl(im) => g.timpls[im].konst,
             Home::Trait(tr) => g.traits[tr].konst,
         };
         if !f.konst && !by {
@@ -86,7 +88,7 @@ pub fn places(g: &G) {
         let t = &g.traits[i];
         if !t.konst {
             bad(trait_head(g, i));
-            for a in t.t0..t.t0 + t.nt {
+            for a in t.t0.run(t.nt) {
                 bad(item_head(g, a));
             }
         }
@@ -174,7 +176,7 @@ impl Fx<'_> {
         self.fuel = FUEL;
         let r = match self.select(tr.expect_trait(), args, 0) {
             Pick::Impl(i, gv) => {
-                let konst = g.timpls[i as usize].konst;
+                let konst = g.timpls[i].konst;
                 konst
                     && self.cmarks(impl_head(g, i)).into_iter().all(|(a, b)| {
                         let t = self.inst(b.args, gv);
@@ -213,7 +215,7 @@ impl Fx<'_> {
         let (Tk::Proj(it, a), 0) = (g.tys[(me & BASE) as usize], mods(me)) else {
             return false;
         };
-        let x = g.atys[it as usize];
+        let x = g.atys[it];
         if it < g.base.atys || x.of.is_opaque() {
             return true;
         }
@@ -298,7 +300,7 @@ impl Fx<'_> {
     }
     /// A `const` impl needs `const` ones of the supertraits and for its associated types, where the trait says so.
     #[cold]
-    pub(super) fn cimpl(&mut self, id: u32, im: &TImpl) {
+    pub(super) fn cimpl(&mut self, id: TImplId, im: &TImpl) {
         let g = self.g;
         let t = g.traits[im.tr];
         self.cheads = vec![impl_head(g, id)];
@@ -308,8 +310,8 @@ impl Fx<'_> {
                 self.cunmet(a, b.tr.expect_trait(), x, im.tok);
             }
         }
-        for it in t.t0..t.t0 + t.nt {
-            if g.atys[it as usize].np == 0 && g.atys[it as usize].name != s::IMPL {
+        for it in t.t0.run(t.nt) {
+            if g.atys[it].np == 0 && g.atys[it].name != s::IMPL {
                 for (a, b) in self.cmarks(item_head(g, it)) {
                     let x = self.nz(g.subst(b.args, g.trargs(im.tr, &im.args)));
                     if !self.cholds(a, b.tr, x, 0) {

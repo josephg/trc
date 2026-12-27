@@ -22,7 +22,10 @@ const MANY: usize = 1 << 16;
 /// Does the own crate have constants with parameters whose value may panic?
 pub fn strict(g: &G) -> bool {
     g.own_consts().any(|c| {
-        g.consts[c].np != 0 && g.consts[c].kind == 0 && !g.in_lib(g.consts[c].module) && may_fail(g, g.consts[c].tok)
+        g.consts[c].np != 0
+            && !g.consts[c].kind.is_static()
+            && !g.in_lib(g.consts[c].module)
+            && may_fail(g, g.consts[c].tok)
     })
 }
 /// Is there a macro or arithmetic in the value of the constant with its type at `p`?
@@ -209,8 +212,8 @@ impl Walk {
                 if !g.needs_drop(t) {
                     return;
                 }
-                if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
-                    let f = FnId::of(g.iitems[g.timpls[a.drop as usize - 1].items as usize]);
+                if let Some(im) = g.adt(t).and_then(|a| a.drop.get()) {
+                    let f = FnId::of(g.iitems[g.timpls[im].items as usize].def());
                     if g.fns[f].np == 0 {
                         self.todo.push(Item::Fn(f.into(), t::UNIT));
                     } else if let Some(s) = g.select(DROP, t, 0) {

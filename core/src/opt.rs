@@ -83,7 +83,7 @@ const _: () = assert!(crate::attr::apart(&[
     WRAP, SMALL, PIPELINE
 ]));
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Opt {
     pub on: u32,
     /// How many instructions a fn may have to be taken in.

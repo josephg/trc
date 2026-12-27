@@ -3622,7 +3622,7 @@ impl<'g> X<'g> {
             return false;
         }
         let sym = g.tok(q).payload();
-        g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0 && self.by_use(sym) == 0
+        g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0).is_none() && self.by_use(sym).is_none()
     }
     /// The macro called at `p`.
     pub fn find(&self, p: u32) -> Call {
@@ -3791,12 +3791,12 @@ impl<'g> X<'g> {
             {
                 let own = || {
                     let x = g.names.get(0, g.tok(a).payload()).ty;
-                    x == 0 || x == mkdef(d::MOD, g.core.0)
+                    x.is_none() || x == mkdef(d::MOD, g.core.0)
                 };
                 if a + 2 == q
                     && (a != p && own() || {
                         let x = g.first(self.module, g.tok(a).payload(), 0);
-                        x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0)
+                        x.is_none() && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0)
                     })
                 {
                     let m = core();
@@ -3810,7 +3810,7 @@ impl<'g> X<'g> {
                 self.apart_first(from, a);
             }
             let mut x = if a == q {
-                g.root15(from).map_or(0, |r| mkdef(d::MOD, r))
+                g.root15(from).map_or(Def::NONE, |r| mkdef(d::MOD, r))
             } else if a != p {
                 g.colons(from, a, g.tok(a).payload(), 0)
             } else {
@@ -3819,8 +3819,8 @@ impl<'g> X<'g> {
             a += 2;
             while a < q {
                 let t = g.tok(a);
-                x = if x == 0 {
-                    0
+                x = if x.is_none() {
+                    Def::NONE
                 } else if t == kw(s::SUPER) {
                     g.up(x)
                 } else {
@@ -3907,10 +3907,10 @@ impl<'g> X<'g> {
         loop {
             let k = &g.modules[at as usize];
             let mut x = g.names.get(at, MACSYM | sym).ty;
-            if x == 0 && k.globs != 0 {
+            if x.is_none() && k.globs != 0 {
                 x = g.lookup_globs::<false, false>(at, MACSYM | sym, 0, at).0;
             }
-            if x != 0
+            if x.is_some()
                 && dk(x) == d::MACRO
                 && m.open < X0
                 && !std::ptr::eq(g.mac_of(di(x)), m)
@@ -3936,13 +3936,13 @@ impl<'g> X<'g> {
     fn around(&self, sym: u32) -> Def {
         let g = self.g;
         let mut x = g.names.get(*g.root, EXT | MACSYM | sym).ty;
-        if x == 0 {
+        if x.is_none() {
             let p = g.prel_in(self.module);
             if p != 0 && p != NONE {
                 x = g.lookup(p, MACSYM | sym, 0);
             }
         }
-        if x == 0 {
+        if x.is_none() {
             x = g.names.get(CORE, MACSYM | sym).ty;
         }
         x
@@ -3966,12 +3966,12 @@ impl<'g> X<'g> {
     /// A macro from a glob import must not hide another one.
     #[cold]
     fn sure(&self, sym: u32, q: u32) {
-        let (g, mut m, mut found) = (self.g, self.module, 0);
+        let (g, mut m, mut found) = (self.g, self.module, Def::NONE);
         loop {
             let own = g.names.get(m, MACSYM | sym).ty;
             // One that a macro has made, by an import or as it is, counts as little as one from a glob.
-            if own != 0
-                && found == 0
+            if own.is_some()
+                && found.is_none()
                 && (dk(own) != d::MACRO
                     || q >= X0
                     || match (0..g.imports.len()).find(|i| g.imports[*i].module == m && g.imports[*i].name == sym) {
@@ -3981,18 +3981,22 @@ impl<'g> X<'g> {
             {
                 return;
             }
-            if own != 0 && found == 0 && g.modules[m as usize].globs != 0 {
+            if own.is_some() && found.is_none() && g.modules[m as usize].globs != 0 {
                 let y = g.lookup_globs::<false, false>(m, MACSYM | sym, 0, m).0;
-                if y != 0 && y != own {
+                if y.is_some() && y != own {
                     fail(q, format!("`{}` is ambiguous", g.name(sym)));
                 }
             }
-            let x = if own != 0 { own } else { g.lookup(m, MACSYM | sym, 0) };
-            if own == 0 && x != 0 && g.modules[m as usize].globs != 0 && g.clash_of(m, MACSYM | sym, 0) {
+            let x = if own.is_some() {
+                own
+            } else {
+                g.lookup(m, MACSYM | sym, 0)
+            };
+            if own.is_none() && x.is_some() && g.modules[m as usize].globs != 0 && g.clash_of(m, MACSYM | sym, 0) {
                 fail(q, format!("`{}` is ambiguous", g.name(sym)));
             }
             if dk(x) == d::MACRO {
-                if found == 0 {
+                if found.is_none() {
                     found = x;
                 } else if x != found {
                     fail(q, format!("`{}` is ambiguous", g.name(sym)));
@@ -4004,7 +4008,7 @@ impl<'g> X<'g> {
             m = g.modules[m as usize].parent;
         }
         // The library has some of its macros more than once.
-        if found == 0 {
+        if found.is_none() {
             return;
         }
         let x = self.around(sym);
@@ -4056,12 +4060,12 @@ impl<'g> X<'g> {
             }
             for x in self.uses.iter().filter(|x| x.0 == m && x.1 == NONE) {
                 let (r, v) = g.lookup_vis(di(x.2) as u32, MACSYM | sym, 0, m);
-                if r != 0 && g.sees(v, m) {
+                if r.is_some() && g.sees(v, m) {
                     return r;
                 }
             }
             if !g.modules[m as usize].block {
-                return 0;
+                return Def::NONE;
             }
             m = g.modules[m as usize].parent;
         }
@@ -4070,7 +4074,7 @@ impl<'g> X<'g> {
     /// cannot be found yet is left out.
     pub fn note_use(&mut self, m: u32, mut q: u32, mut x: Def) -> u32 {
         let g = self.g;
-        let mut any = x != 0;
+        let mut any = x.is_some();
         if g.tok(q) == k::PATH && !any {
             q += 1;
             if g.tok(q).kind() == k::IDENT {
@@ -4106,7 +4110,11 @@ impl<'g> X<'g> {
                                 x,
                             );
                         }
-                        let n = if any && x == 0 { end } else { self.note_use(m, q, x) };
+                        let n = if any && x.is_none() {
+                            end
+                        } else {
+                            self.note_use(m, q, x)
+                        };
                         q = if n > q { n + 1 } else { end };
                     }
                     return end + 1;
@@ -4114,8 +4122,8 @@ impl<'g> X<'g> {
                 k::IDENT | k::KW if g.tok(q + 1) == k::PATH => {
                     x = if !any {
                         self.first(m, t.payload())
-                    } else if x == 0 {
-                        0
+                    } else if x.is_none() {
+                        Def::NONE
                     } else if t == kw(s::SUPER) {
                         g.up(x)
                     } else {
@@ -4133,15 +4141,15 @@ impl<'g> X<'g> {
                     if dk(x) == d::MOD {
                         self.note_mod(m, name, g.member(x, t.payload(), 0, m));
                         let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t.payload(), 0, m);
-                        if r != 0 && g.sees(v, m) {
+                        if r.is_some() && g.sees(v, m) {
                             self.uses.push((m, name, r));
                         }
                     } else if !any && name != t.payload() {
                         // `use dep as other;`, then `other::mac!()`.
                         self.note_mod(m, name, self.first(m, t.payload()));
-                        if !g.bare(m) && g.lexical(m, MACSYM | t.payload(), 0) == 0 {
+                        if !g.bare(m) && g.lexical(m, MACSYM | t.payload(), 0).is_none() {
                             let r = g.global_mac(m, t.payload());
-                            if r != 0 {
+                            if r.is_some() {
                                 self.uses.push((m, name, r));
                             }
                         }
@@ -4162,11 +4170,11 @@ impl<'g> X<'g> {
     /// names of that block yet while its items are being found.
     fn first(&self, m: u32, sym: u32) -> Def {
         let noted = if self.uses.is_empty() {
-            0
+            Def::NONE
         } else {
             self.noted_mod(m, sym)
         };
-        if noted != 0 {
+        if noted.is_some() {
             noted
         } else {
             self.g.first(m, sym, 0)
@@ -4178,7 +4186,7 @@ impl<'g> X<'g> {
                 return x.2;
             }
             if !self.g.modules[m as usize].block {
-                return 0;
+                return Def::NONE;
             }
             m = self.g.modules[m as usize].parent;
         }
@@ -4208,7 +4216,7 @@ impl<'g> X<'g> {
             )
             .ty
         {
-            0 => {
+            Def::NONE => {
                 if self.g.name(name) == "quote" {
                     crate::realstd::want("<quote>");
                 }
@@ -5565,15 +5573,15 @@ impl X<'_> {
     pub fn named(&self, p: u32, q: u32) -> Option<&'static Macro> {
         let (g, m) = (self.g, self.module);
         let sym = g.tok(q).payload();
-        let mut r = 0;
+        let mut r = Def::NONE;
         if p == q {
             if !self.uses.is_empty() {
                 r = self.by_use(sym);
             }
-            if r == 0 {
+            if r.is_none() {
                 r = g.lexical(m, MACSYM | sym, 0);
             }
-            if r == 0 && *g.mac.uses {
+            if r.is_none() && *g.mac.uses {
                 r = g.names.get(g.crate_of(m), EXT | MACSYM | sym).ty;
             }
         } else {
@@ -5586,8 +5594,8 @@ impl X<'_> {
             a += 2;
             while a < q {
                 let t = g.tok(a);
-                x = if x == 0 {
-                    0
+                x = if x.is_none() {
+                    Def::NONE
                 } else if t == kw(s::SUPER) {
                     g.up(x)
                 } else {
@@ -5926,7 +5934,7 @@ impl G {
     fn global_mac(&self, m: u32, sym: u32) -> Def {
         if *self.mac.uses {
             let x = self.names.get(*self.root, EXT | MACSYM | sym).ty;
-            if x != 0 {
+            if x.is_some() {
                 return x;
             }
         }
@@ -5934,9 +5942,9 @@ impl G {
         let x = if p != 0 && p != NONE {
             self.lookup(p, MACSYM | sym, 0)
         } else {
-            0
+            Def::NONE
         };
-        if x != 0 {
+        if x.is_some() {
             x
         } else {
             self.names.get(CORE, MACSYM | sym).ty
@@ -5949,14 +5957,14 @@ impl G {
         if !self.sees(v, m)
             && [0, 1].iter().any(|n| {
                 let (d, v) = self.lookup_vis(x, sym, *n, m);
-                d != 0 && self.sees(v, m)
+                d.is_some() && self.sees(v, m)
             })
         {
-            return (0, v);
+            return (Def::NONE, v);
         }
         // An item that waits for its derives may have the name, too.
         if !self.sees(v, m) && *self.mac.procs && !self.mac.last.load(Relaxed) {
-            return (0, v);
+            return (Def::NONE, v);
         }
         if !self.sees(v, m) {
             fail(q, format!("macro import `{}` is private", self.name(sym)));
@@ -5978,9 +5986,12 @@ impl G {
     fn near1(&self, q: u32, m: u32, sym: u32) -> u32 {
         if let Some(w) = self.scribe(q) {
             let h = self.names.get(0, crate::glob::BLOCK | w & !CTX).ty;
-            if h != 0 {
+            if h.is_some() {
                 let h = di(h) as u32;
-                if self.lookup(h, sym, 0) | self.lookup(h, sym, 1) | self.lookup(h, MACSYM | sym, 0) != 0 {
+                if [(sym, 0), (sym, 1), (MACSYM | sym, 0)]
+                    .into_iter()
+                    .any(|(sym, ns)| self.lookup(h, sym, ns).is_some())
+                {
                     return h;
                 }
             }
@@ -5988,9 +5999,9 @@ impl G {
         let s = self.site(q, m);
         if s == m
             || matches!(sym, s::CRATE | s::SELF | s::SUPER)
-            || self.first(s, sym, 0) != 0
-            || self.scoped(s, sym, 1) != 0
-            || self.scoped(s, MACSYM | sym, 0) != 0
+            || self.first(s, sym, 0).is_some()
+            || self.scoped(s, sym, 1).is_some()
+            || self.scoped(s, MACSYM | sym, 0).is_some()
         {
             return s;
         }
@@ -7329,8 +7340,8 @@ fn imports_of(g: &G, prel: bool) -> bool {
         let x = if im.up == 0 {
             let mut x;
             (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
-            new = x != 0;
-            if x == 0 {
+            new = x.is_some();
+            if x.is_none() {
                 let mut h = macs
                     .log
                     .iter()
@@ -7347,7 +7358,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
                 }
             }
             // One that a block sees, and one that every module has.
-            if x == 0
+            if x.is_none()
                 && prel
                 && g.root15(im.module).is_none()
                 && (*macs.uses || macs.paths.read(sym) != 0)
@@ -7355,12 +7366,12 @@ fn imports_of(g: &G, prel: bool) -> bool {
                 && !g.bare(im.module)
             {
                 x = g.lexical(im.module, MACSYM | sym, 0);
-                if x == 0 {
+                if x.is_none() {
                     x = g.global_mac(im.module, sym);
                 } else if !g.modules[im.module as usize].block {
-                    x = 0;
+                    x = Def::NONE;
                 }
-                if x != 0 {
+                if x.is_some() {
                     (v, new) = (0, true);
                 }
             }
@@ -7370,15 +7381,19 @@ fn imports_of(g: &G, prel: bool) -> bool {
             if dk(cur) == d::MOD {
                 let mut x;
                 (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk);
-                if x == 0 && g.core.0 != 0 && di(cur) as u32 == g.core.0 && !(crate::inside() && g.core.0 == *g.root) {
+                if x.is_none()
+                    && g.core.0 != 0
+                    && di(cur) as u32 == g.core.0
+                    && !(crate::inside() && g.core.0 == *g.root)
+                {
                     x = g.names.get(CORE, MACSYM | sym).ty;
                 }
                 x
             } else {
-                0
+                Def::NONE
             }
         };
-        if x == 0 {
+        if x.is_none() {
             continue;
         }
         let old = g.names.get(im.module, MACSYM | im.name).ty;
@@ -7392,7 +7407,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
             }
             continue;
         }
-        if old != 0 {
+        if old.is_some() {
             let q = g.mac_of(di(old)).open;
             fail(
                 if g.own(q) { tk.max(q) } else { tk },

@@ -12,7 +12,7 @@
 //! A compilation alone is number 0, which owns all, and pays a comparison here and there.
 use crate::{glob::*, util::*};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
 /// One value for all crates of a process that need it.
@@ -62,7 +62,7 @@ static PIECES: [AtomicU16; 1 << (30 - PIECE)] = [const { AtomicU16::new(0) }; 1 
 fn ends() -> &'static [AtomicUsize] {
     static ENDS: std::sync::OnceLock<&'static [AtomicUsize]> = std::sync::OnceLock::new();
     ENDS.get_or_init(|| unsafe {
-        std::slice::from_raw_parts(reserve(CRATES * TABLES * 8) as *const AtomicUsize, CRATES * TABLES)
+        std::slice::from_raw_parts(reserve_kept(CRATES * TABLES * 8) as *const AtomicUsize, CRATES * TABLES)
     })
 }
 /// The table of names of a crate that is done: slots and mask.
@@ -74,18 +74,13 @@ static NAMES: [(AtomicPtr<NameSlot>, AtomicUsize); CRATES] =
 pub struct Window {
     pub no: u16,
     pub rows: (u32, u32),
+    /// The number of the first go of this crate.
+    pub first: u16,
 }
 impl Window {
     /// The first row that is not the library's: all below were there before the project.
     pub fn first_row(&self) -> u32 {
         crate_window(1).rows.0
-    }
-    /// The number of the first go of this crate.
-    pub fn first(&self) -> usize {
-        match self.no as usize {
-            0 => 0,
-            n => n - (n - 1) % crate::project::GOES,
-        }
     }
     /// Takes possession of the rows.
     pub fn claim(&self) {
@@ -225,18 +220,19 @@ impl G {
         let n = self.base.macs as usize;
         self.all(&self.mac.defs).filter(move |i| *i < n)
     }
-    /// `c` (number + 1), or the first impl behind it in its list that this crate sees, or 0.
+    /// What a link leads to: that impl, or the first one behind it in its list that this crate sees.
     #[inline(always)]
-    pub fn seen_impl(&self, mut c: u32) -> u32 {
-        while c != 0 && !self.sees_item(c - 1) {
-            c = self.impl_links.read(c - 1);
+    pub fn seen_impl(&self, link: u32) -> Option<TImplId> {
+        let mut c = Maybe::<TImplId>::of_bits(link).get()?;
+        while !self.sees_item(c.bits()) {
+            c = Maybe::of_bits(self.impl_links.read(c)).get()?;
         }
-        c
+        Some(c)
     }
-    /// The one behind impl `c` (number + 1) in its list that this crate sees, or 0.
+    /// The one behind impl `c` in its list that this crate sees.
     #[inline(always)]
-    pub fn next_impl(&self, c: u32) -> u32 {
-        self.seen_impl(self.impl_links.read(c - 1))
+    pub fn next_impl(&self, c: TImplId) -> Option<TImplId> {
+        self.seen_impl(self.impl_links.read(c))
     }
     /// The same for a list of trait items.
     #[inline(always)]
@@ -255,9 +251,9 @@ impl G {
     pub fn first_item(&self, name: u32) -> u32 {
         self.seen_item(self.tsym.read(name))
     }
-    /// The first impl of `tr` for kind of type `h` (without `HEAD`), + 1, or 0.
+    /// The first impl of `tr` for kind of type `h` (without `HEAD`).
     #[inline]
-    pub fn first_impl(&self, tr: TraitId, h: u32) -> u32 {
+    pub fn first_impl(&self, tr: TraitId, h: u32) -> Option<TImplId> {
         self.seen_impl(self.names.listed(TROWN | tr.bits(), HEAD | h).1)
     }
     /// The crate that has the token at `q`, by its number here; only in a project.
@@ -265,16 +261,14 @@ impl G {
         crate_of_piece(q)
     }
     /// All impls of trait `tr`, by number.
-    pub fn impls_of(&self, tr: TraitId) -> Vec<u32> {
-        let own = (self.base.timpls as usize..self.timpls.len())
-            .filter(|i| self.timpls[*i].tr == tr)
-            .map(|i| i as u32);
+    pub fn impls_of(&self, tr: TraitId) -> Vec<TImplId> {
+        let own = self.own_timpls().filter(|i| self.timpls[*i].tr == tr);
         let mut l = vec![];
         if self.win.no == 0 {
-            l.extend((0..self.base.timpls).filter(|i| self.timpls[*i as usize].tr == tr));
+            l.extend(TImplId::at(0).run(self.base.timpls.bits()).filter(|i| self.timpls[*i].tr == tr));
         } else {
-            static LIBRARY: std::sync::OnceLock<Vec<(TraitId, u32)>> = std::sync::OnceLock::new();
-            let of = |x: &[(TraitId, u32)]| {
+            static LIBRARY: std::sync::OnceLock<Vec<(TraitId, TImplId)>> = std::sync::OnceLock::new();
+            let of = |x: &[(TraitId, TImplId)]| {
                 let s = x.partition_point(|y| y.0 < tr);
                 x[s..].iter().take_while(|y| y.0 == tr).map(|y| y.1).collect::<Vec<_>>()
             };
@@ -288,8 +282,8 @@ impl G {
     }
 }
 /// The impls from `a` up to `b`, each with its trait, in the order of these.
-pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(TraitId, u32)> {
-    let mut l: Vec<_> = (a..b).map(|i| (g.timpls[i].tr, i as u32)).collect();
+pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(TraitId, TImplId)> {
+    let mut l: Vec<_> = (a..b).map(TImplId::new).map(|i| (g.timpls[i].tr, i)).collect();
     l.sort_unstable();
     l
 }
@@ -320,7 +314,7 @@ pub fn take_text(n: usize) -> usize {
 /// The windows of all crates, by number; that of number 0 is the library. Memory that is not written is 0.
 fn windows() -> *mut Window {
     static LIST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *LIST.get_or_init(|| reserve(CRATES * std::mem::size_of::<Window>()) as usize) as *mut Window
+    *LIST.get_or_init(|| reserve_kept(CRATES * std::mem::size_of::<Window>()) as usize) as *mut Window
 }
 /// Adds the window number `w.no`, which nobody has asked for yet.
 pub fn add_window(w: Window) {
@@ -340,6 +334,15 @@ pub fn rows_used(no: u16) -> usize {
         (0..TABLES).map(of).max().unwrap()
     }
 }
+/// Has crate `no` come to the end of its rows in some table? Then what it has found is of no use. `spare`: so many have
+/// to be left, for what is made while its bodies are read.
+pub fn is_full(no: u16, spare: usize) -> bool {
+    if no == 0 {
+        return false;
+    }
+    let end = crate_window(no).rows.1 as usize;
+    (0..TABLES).any(|t| ends()[no as usize * TABLES + t].load(Relaxed) + spare >= end)
+}
 /// How many rows the library has in a table.
 pub fn ground_len(table: u8) -> usize {
     ends()[table as usize].load(Relaxed)
@@ -355,6 +358,8 @@ pub struct Codes {
     list: AtomicUsize,
     n: AtomicUsize,
     sealed: Vec<std::sync::atomic::AtomicBool>,
+    /// Is the code of the image there, which is the first?
+    begun: std::sync::Once,
 }
 const BUFFERS: usize = 1 << 16;
 impl Default for Codes {
@@ -363,6 +368,7 @@ impl Default for Codes {
             list: AtomicUsize::new(0),
             n: AtomicUsize::new(0),
             sealed: (0..BUFFERS).map(|_| Default::default()).collect(),
+            begun: std::sync::Once::new(),
         }
     }
 }
@@ -377,6 +383,10 @@ impl Codes {
             Ok(_) => new as *mut C,
             Err(p) => p as *mut C,
         }
+    }
+    /// `first` puts the code of the image there, once, before anybody asks for a place.
+    pub fn begin(&self, first: impl FnOnce()) {
+        self.begun.call_once(first);
     }
     /// The place of a buffer that is begun now.
     pub fn place(&self) -> usize {
@@ -399,15 +409,76 @@ impl Codes {
         unsafe { std::slice::from_raw_parts(self.list::<C>(), self.n.load(Acquire)) }
     }
 }
-/// What is known of the code of an instance: its state, and once it is made what it refers to.
-#[derive(Clone, Copy)]
-pub struct Made {
-    /// 0: nobody has begun, 1: it is being made, 2: its batch and `calls` are there.
-    pub state: u32,
-    pub first: u32,
-    pub n: u32,
+/// How far the code of an instance is.
+pub enum Stage {
+    Nobody,
+    Making,
+    /// Its batch is there, and what it refers to: this part of `G::calls`.
+    Made(std::ops::Range<usize>),
 }
-crate::zeroed! { Made { state first n } }
+/// The stage of each instance. Many threads ask and tell: each is one word, so that nobody sees half of what is told.
+pub struct Stages(VArr<u64>);
+impl Stages {
+    const MAKING: u64 = 1;
+    const MADE: u64 = 2;
+    /// `rows`: all 0.
+    pub fn over(rows: VArr<u64>) -> Stages {
+        Stages(rows)
+    }
+    /// The same stages, for another program.
+    pub fn shared(&self) -> Stages {
+        Stages(self.0.shared())
+    }
+    /// The stages of as many instances, with nothing begun.
+    pub fn another(&self) -> Stages {
+        Stages(VArr::new(self.0.cap()))
+    }
+    fn at(&self, i: u32) -> &AtomicU64 {
+        assert!((i as usize) < self.0.cap(), "an instance without a stage");
+        // SAFETY: there is room for it, which was 0 before, and nobody but the fns here reads or writes it.
+        unsafe { AtomicU64::from_ptr(self.0.spot(i as usize)) }
+    }
+    fn read(word: u64) -> Stage {
+        match word {
+            0 => Stage::Nobody,
+            Self::MAKING => Stage::Making,
+            _ => {
+                let first = (word >> 34) as usize;
+                Stage::Made(first..first + (word >> 2) as u32 as usize)
+            }
+        }
+    }
+    pub fn of(&self, i: u32) -> Stage {
+        Self::read(self.at(i).load(SeqCst))
+    }
+    /// The stage that it had. If that is `Nobody` the caller makes it now.
+    pub fn begin(&self, i: u32) -> Stage {
+        let was = self.at(i).compare_exchange(0, Self::MAKING, SeqCst, SeqCst);
+        Self::read(was.unwrap_or_else(|word| word))
+    }
+    /// `calls`: where `G::calls` has what the code refers to.
+    pub fn end(&self, i: u32, calls: std::ops::Range<usize>) {
+        assert!(calls.end <= 1 << 30);
+        let word = (calls.start as u64) << 34 | (calls.len() as u64) << 2 | Self::MADE;
+        self.at(i).store(word, SeqCst);
+    }
+    /// The code is not right any more.
+    pub fn forget(&self, i: u32) {
+        self.at(i).store(0, SeqCst);
+    }
+}
+#[test]
+fn a_stage_is_told_as_a_whole() {
+    let l = Stages::over(VArr::new(8));
+    assert!(matches!(l.of(3), Stage::Nobody) && matches!(l.begin(3), Stage::Nobody));
+    assert!(matches!(l.begin(3), Stage::Making) && matches!(l.of(4), Stage::Nobody));
+    for r in [0..0, 7..7, 5..9, (1 << 30) - 1..1 << 30, 0..1 << 30] {
+        l.shared().end(3, r.clone());
+        assert!(matches!(l.of(3), Stage::Made(x) if x == r) && matches!(l.begin(3), Stage::Made(x) if x == r));
+    }
+    l.forget(3);
+    assert!(matches!(l.of(3), Stage::Nobody) && matches!(l.another().of(3), Stage::Nobody));
+}
 
 /// Which fns and closures have taken in the body of which others, or have looked at it to say that they do not.
 pub struct Taken {

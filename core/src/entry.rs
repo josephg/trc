@@ -17,8 +17,10 @@ pub fn check(g: &'static G, fx: &mut Fx, lib: bool) -> bool {
         start(g, None, true);
     } else if *g.testing {
         tests(g);
-        // Only native programs get the arguments that way.
-        start(g, None, g.pw == 8);
+        if !g.feat(mac::NOMAIN) {
+            // Only native programs get the arguments that way.
+            start(g, None, g.pw == 8);
+        }
     } else if !lib && g.start.is_none() && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
         fail(0, "unsupported: code that runs before `main`, in a program without that of Rust");
     } else if !lib && g.main.is_some() && !g.feat(mac::NOMAIN) {
@@ -67,7 +69,7 @@ fn main_fn(g: &G) -> bool {
     if real {
         let tr = termination(g);
         // An opaque type is looked at in the call.
-        if tr.is_none_or(|tr| f.opaques == 0 && f.ret != t::UNIT && !g.holds(tr.into(), f.ret, 0)) {
+        if tr.is_none_or(|tr| f.opaques.is_none() && f.ret != t::UNIT && !g.holds(tr.into(), f.ret, 0)) {
             fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
         }
     }
@@ -114,7 +116,7 @@ fn tests(g: &G) {
         if t.flags & (BENCH | SHOULD_PANIC) == SHOULD_PANIC && g.tok(arrow) == lex::k::ARROW {
             fail(head(), "functions using `#[should_panic]` must return `()`");
         }
-        if f.opaques == 0
+        if f.opaques.is_none()
             && f.ret != t::UNIT
             && f.ret != t::NEVER
             && !termination(g).is_some_and(|tr| g.holds(tr.into(), f.ret, 0))
@@ -145,7 +147,7 @@ fn macro_crate(g: &'static G, fx: &mut Fx) {
             .map(|(_, f)| f.sig - 1);
         let adts = g
             .adts
-            .slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize)
+            .slice(g.base.adts, g.own_adts().len())
             .iter()
             .filter(|a| a.module == *g.root && a.vis == 0)
             .map(|a| a.tok);

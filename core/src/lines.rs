@@ -257,13 +257,13 @@ impl Known {
                     r.calls[j] = g.spot(g.fn_start(f));
                 } else if f.home.is_impl()
                     && module == "impls"
-                    && g.timpls[f.home.expect_impl() as usize].tr == tr
+                    && g.timpls[f.home.expect_impl()].tr == tr
                     && mods(f.self_ty) != 0
                 {
                     r.refs[(g.deref(f.self_ty).0 == MUTREF) as usize][j] = calls(f, &METHODS);
                 } else if f.home.is_impl()
                     && module == "boxed"
-                    && g.timpls[f.home.expect_impl() as usize].tr == tr
+                    && g.timpls[f.home.expect_impl()].tr == tr
                     && f.body != 0
                 {
                     r.boxes[j] = g.spot(f.body + 1);
@@ -649,7 +649,7 @@ impl G {
                 continue;
             }
             let l = self.drop_fields(u);
-            if self.adt(u).is_some_and(|a| a.drop != 0) {
+            if self.adt(u).is_some_and(|a| a.drop.is_some()) {
                 if l.is_empty() {
                     r.push(u);
                 }
@@ -746,7 +746,7 @@ impl G {
             return true;
         }
         match f.get() {
-            Callable::Closure(c) => self.of_ours(self.clos[c as usize].tok),
+            Callable::Closure(c) => self.of_ours(self.clos[c].tok),
             Callable::Fn(f) => f >= NBF && self.of_ours(self.fns[f].sig),
         }
     }
@@ -787,7 +787,11 @@ impl Fx<'_> {
     pub fn drop_line(&mut self, i: usize) {
         let q = match self.ends.iter().rev().find(|x| x.0 as usize <= i).or(self.ends.first()) {
             Some(&(m, s0, close)) if i < s0 as usize || i < m as usize => close,
-            _ => self.p - 1,
+            _ => match self.p.checked_sub(1) {
+                Some(q) => q,
+                // A body that nobody wrote has no lines.
+                None => return,
+            },
         };
         let at = self.pos();
         self.line(q, at);

@@ -348,7 +348,7 @@ impl Fx<'_> {
                     let nx = self.g.tok(std::mem::replace(&mut self.p, p)).kind();
                     match r {
                         P::Def(td, vd) => match if nx == k::LC { braced(td, vd) } else { vd } {
-                            x if dk(x) == d::VARIANT => (3, x),
+                            x if dk(x) == d::VARIANT => (3, x.bits()),
                             _ => return false,
                         },
                         _ => return false,
@@ -402,7 +402,7 @@ impl Fx<'_> {
                 P::Par(..) => fail(q, "const parameters cannot be referenced in patterns"),
                 P::Def(_, v) if dk(v) == d::CONST => {
                     let own = self.pty;
-                    if self.g.consts[ConstId::of(v)].kind != 0 {
+                    if self.g.consts[ConstId::of(v)].kind.is_static() {
                         fail(q, "statics cannot be referenced in patterns");
                     }
                     self.learn(ty);
@@ -552,8 +552,8 @@ impl Fx<'_> {
             t = self.sh(t);
         }
         let Some(a) = self.adt_of(t) else { return };
-        let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
-        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && !self.g.old.making {
+        let x = self.g.names.get(TYOWN | self.g.adts[a].ty, n).val;
+        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == Form::Unit && !self.g.old.making {
             let m = format!(
                 "pattern binding `{}` is named the same as one of the variants of the type `{}`",
                 self.g.name(n),
@@ -796,19 +796,19 @@ impl Fx<'_> {
                 self.tl.path = start;
                 let (td, mut vd) = match self.path() {
                     P::Def(a, b) => (a, b),
-                    P::MinMax(..) => (0, 0),
+                    P::MinMax(..) => (Def::NONE, Def::NONE),
                     P::Mac => return self.mac_pat(e, mode, fl),
                     P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"),
                     _ => self.not_pat(start),
                 };
                 let nx = self.t().kind();
-                if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) {
+                if vd.is_none() && td.is_none() || matches!(nx, k::DOT2 | k::DOT2EQ) {
                     let (e, _) = self.strip(e, mode);
                     self.p = start;
                     return self.range_or_lit(e, fl);
                 }
-                if dk(vd) == d::CONST && nx == k::LC && td != 0 {
-                    vd = 0;
+                if dk(vd) == d::CONST && nx == k::LC && td.is_some() {
+                    vd = Def::NONE;
                 }
                 if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) {
                     fail(start, "expected struct, or tuple struct or variant, found a constant");
@@ -821,7 +821,7 @@ impl Fx<'_> {
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT {
                     match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) {
-                        Some(Tk::Struct(a)) => mkdef(d::CTOR, a),
+                        Some(Tk::Struct(a)) => a.def(),
                         _ => fail(start, "expected struct pattern"),
                     }
                 } else {
@@ -850,7 +850,7 @@ impl Fx<'_> {
                 if self.incl && dk(x) == d::VARIANT && !scalar {
                     self.open_read(di(x), pl, ty);
                 }
-                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
+                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
                     if self.tl_on {
                         self.tl_look();
                     }
@@ -882,16 +882,21 @@ impl Fx<'_> {
                     self.open_ctor(x);
                 }
                 if nx != k::LP && nx != k::LC {
-                    if kind != 2 {
+                    if kind != Form::Unit {
                         self.bare_pattern(start, self.p, x);
                     }
                     return;
                 }
                 let end = self.p + self.t().payload();
                 self.p += 1;
-                let uni = kind == 0 && dk(x) != d::VARIANT && self.g.adts[di(x)].repr & crate::attr::UNION != 0;
-                if nx == k::LP && kind != 1
-                    || nx == k::LC && kind == 1 && !matches!(self.t().kind(), k::INT | k::RC) && self.t() != k::DOT2
+                let uni = kind == Form::Named
+                    && dk(x) != d::VARIANT
+                    && self.g.adts[AdtId::of(x)].repr & crate::attr::UNION != 0;
+                if nx == k::LP && kind != Form::Tuple
+                    || nx == k::LC
+                        && kind == Form::Tuple
+                        && !matches!(self.t().kind(), k::INT | k::RC)
+                        && self.t() != k::DOT2
                 {
                     self.wrong_kind_of_pattern(self.p - 1, x);
                 }
@@ -1657,7 +1662,7 @@ impl Fx<'_> {
             self.tl_look();
         }
         let (own, tk) = (self.pty, self.p - 1);
-        if self.g.consts[c].kind != 0 {
+        if self.g.consts[c].kind.is_static() {
             self.cannot_shadow(tk, c.def());
         }
         if self.lnt.is_some() {
@@ -1750,7 +1755,7 @@ impl Fx<'_> {
     fn other_eq(&self, ty: Ty, tok: u32) -> bool {
         let g = self.g;
         g.select(self.lang_tr(La::EQ), g.intern_tuple(&[ty, ty]), 0)
-            .is_some_and(|x| g.timpls[x.im as usize].tok != tok)
+            .is_some_and(|x| g.timpls[x.im].tok != tok)
     }
     /// Is `e`, of the concrete type `ty`, the value `c`?
     fn cpat(&mut self, e: E, ty: Ty, c: Cv, fl: u32, tk: u32) {
@@ -1809,7 +1814,7 @@ impl Fx<'_> {
                 if g.consts[of].import != 0 {
                     fail(tk, "constant cannot be used as pattern: it refers to memory of another library");
                 }
-                if g.consts[of].kind == 2 {
+                if g.consts[of].kind == ConstKind::StaticMut {
                     fail(tk, "constant cannot be used as pattern: it refers to mutable memory");
                 }
                 crate::ceval::need(g, of);
@@ -1871,11 +1876,11 @@ impl Fx<'_> {
             }
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 let ai = self.adt_of(ty).unwrap();
-                let a = g.adts[ai as usize];
+                let a = g.adts[ai];
                 // A `==` by hand may do anything.
                 if (a.der & 1 == 0 && !g.holds(self.lang_tr(La::STRUCTEQ).into(), ty, 0)
                     || a.der & 1 != 0 && a.np != 0 && ty & LOCAL == 0 && self.other_eq(ty, a.tok))
-                    && (ai == 0 || ai != g.lang[La::PATTERN as usize])
+                    && (ai.row() == 0 || !g.is_lang(ai, La::PATTERN))
                 {
                     fail(tk, format!("constant of non-structural type `{}` in a pattern", g.tyname(ty)));
                 }
@@ -1983,7 +1988,7 @@ impl Fx<'_> {
     /// In a closure: that it is this variant is read also if there is no other yet, see `#[non_exhaustive]`.
     #[cold]
     fn open_read(&mut self, x: usize, pl: (Ref, u32), ty: Ty) {
-        let a = &self.g.adts[self.g.variants[x].adt as usize];
+        let a = &self.g.adts[self.g.variants[x].adt];
         if a.nvariants == 1 && a.der & crate::attr::OPEN != 0 {
             self.note_all(pl.0, pl.1, ty);
         }
@@ -1993,7 +1998,7 @@ impl Fx<'_> {
         let scalar = self.is_cenum(ty);
         let pl = if scalar { (NOREF, 0) } else { self.place(e) };
         let v = self.g.variants[x as usize];
-        if self.g.adts[v.adt as usize].nvariants > 1 {
+        if self.g.adts[v.adt].nvariants > 1 {
             let c = self.imm(self.g.disc(x as usize));
             if scalar {
                 let e = if self.incl { self.leaf(e) } else { e };

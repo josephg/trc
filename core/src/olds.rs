@@ -86,13 +86,15 @@ fn is_variant(g: &G, x: Def, name: u32) -> bool {
 }
 /// Item `x` is named at `q`.
 fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
-    if x == 0 || dk(x) == d::IMPORT || dk(x) == d::FN && matches!(g.tok(q + 1), t if t == k::PATH || t.kind() == k::LP)
+    if x.is_none()
+        || dk(x) == d::IMPORT
+        || dk(x) == d::FN && matches!(g.tok(q + 1), t if t == k::PATH || t.kind() == k::LP)
     {
         return;
     }
     // A constructor is named with its struct.
     let x = if dk(x) == d::CTOR {
-        let a = &g.adts[di(x)];
+        let a = &g.adts[AdtId::of(x)];
         if a.ty == 0 {
             return;
         }
@@ -104,24 +106,24 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
     let what = match dk(x) {
         d::MOD => "module",
         d::VARIANT => match g.variants[di(x)].kind {
-            0 => "variant",
-            1 => "tuple variant",
+            Form::Named => "variant",
+            Form::Tuple => "tuple variant",
             _ => "unit variant",
         },
         d::ALIAS => "type alias",
         d::FN => "function",
         d::TRAIT => "trait",
         d::CONST => {
-            if g.consts[ConstId::of(x)].kind == 0 {
+            if !g.consts[ConstId::of(x)].kind.is_static() {
                 "constant"
             } else {
                 "static"
             }
         }
         _ => match g.adt(di(x) as crate::Ty).map(|a| a.kind) {
-            Some(3) => "enum",
-            Some(2) => "unit struct",
-            Some(1) => "tuple struct",
+            Some(Form::Enum) => "enum",
+            Some(Form::Unit) => "unit struct",
+            Some(Form::Tuple) => "tuple struct",
             _ => "struct",
         },
     };
@@ -158,27 +160,27 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
         g.outside(m, first.payload())
     } else {
         match g.lookup(m, first.payload(), 0) {
-            0 => g.outside(m, first.payload()),
+            Def::NONE => g.outside(m, first.payload()),
             x => x,
         }
     };
     a += 2;
-    while a < q && cur != 0 {
+    while a < q && cur.is_some() {
         cur = if g.tok(a) == kw(s::SUPER) {
             g.up(cur)
         } else if dk(cur) == d::MOD {
             g.lookup(di(cur) as u32, g.tok(a).payload(), 0)
         } else {
-            0
+            Def::NONE
         };
         a += 2;
     }
     let name = g.tok(q).payload();
     match dk(cur) {
-        d::MOD if cur != 0 => (0..2).map(|ns| g.lookup(di(cur) as u32, name, ns)).collect(),
+        d::MOD if cur.is_some() => (0..2).map(|ns| g.lookup(di(cur) as u32, name, ns)).collect(),
         d::TYPE => {
             let e = g.names.get(crate::glob::TYOWN | di(cur) as u32, name);
-            vec![if e.val != 0 { e.val } else { e.ty }]
+            vec![if e.val.is_some() { e.val } else { e.ty }]
         }
         _ => vec![],
     }

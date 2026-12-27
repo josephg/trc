@@ -387,4 +387,4 @@ if __name__ == '__main__':
     if a.v: print('\n'.join(f'{v:5} {k}' for k, v in sorted(whys.items(), key=lambda x: -x[1])[:25]))
     print(n)
     if own and not a.keep and not n.get('FAIL'): shutil.rmtree(a.tmp, ignore_errors=True)
-    sys.exit(1 if n.get('FAIL') else 0)
+    sys.exit(1 if n.get('FAIL') or not n.get('ok') else 0)

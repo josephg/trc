@@ -334,7 +334,7 @@ fn bare_aty(tr: TraitId, tok: u32) -> AType {
         nw: 0,
         rlx: false,
         sized: false,
-        al: 0,
+        stands: StandsBits::RESULT,
     }
 }
 /// Lists the items in the chunk at `p..end`.
@@ -796,7 +796,7 @@ impl<'g> Collect<'g> {
                 }
                 let (n, c) = self.konst(0);
                 if n != s::UNDERSCORE {
-                    self.define(n, 0, c, h.vis, h.at);
+                    self.define(n, Def::NONE, c, h.vis, h.at);
                 }
             }
             s::STATIC => self.static_item(&h),
@@ -964,7 +964,7 @@ impl<'g> Collect<'g> {
         }
         let id =
             self.new_module(Module { name, parent: self.m, bare: flags & BARE != 0, tok: h.at, ..Default::default() });
-        self.define(name, mkdef(d::MOD, id), 0, h.vis, h.at);
+        self.define(name, mkdef(d::MOD, id), Def::NONE, h.vis, h.at);
         self.m = id;
         if path != NONE {
             if self.x.is_none() {
@@ -1049,7 +1049,7 @@ impl<'g> Collect<'g> {
         if h.flags & attr::SYMBOL != 0 {
             self.symbol(h.first, h.start, f, false);
         }
-        self.define(n, 0, f, h.vis, at);
+        self.define(n, Def::NONE, f, h.vis, at);
     }
     /// A struct, an enum or a union.
     fn adt(&mut self, h: &Head) {
@@ -1066,9 +1066,9 @@ impl<'g> Collect<'g> {
             0
         };
         self.skip_where();
-        let id = self.o.adts.len() as u32;
+        let id = AdtId::new(self.o.adts.len());
         let mut a = Adt {
-            kind: 3,
+            kind: Form::Enum,
             lang: (h.flags >> 16) as u8,
             der: (h.flags >> 8) as u8,
             derive: (h.flags & 3) as u8,
@@ -1088,7 +1088,7 @@ impl<'g> Collect<'g> {
         } else if a.is_enum()
             && a.nvariants == 2
             && a.repr == 0
-            && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != 2)
+            && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != Form::Unit)
         {
             2
         } else if a.is(La::BOX) {
@@ -1097,8 +1097,12 @@ impl<'g> Collect<'g> {
             0
         };
         // The name of a tuple or unit struct is also a value.
-        let ctor = if matches!(a.kind, 1 | 2) { mkdef(d::CTOR, id) } else { 0 };
-        self.define(name, mkdef(d::TYPE, id), ctor, h.vis, h.at);
+        let ctor = if matches!(a.kind, Form::Tuple | Form::Unit) {
+            id.def()
+        } else {
+            Def::NONE
+        };
+        self.define(name, mkdef(d::TYPE, id.bits()), ctor, h.vis, h.at);
         self.o.hc |= h.flags & 3 == 1 << COPY.bits();
         self.o.adts.push(a);
     }
@@ -1113,7 +1117,7 @@ impl<'g> Collect<'g> {
         }
     }
     /// The variants of enum `id`, which is `a`, with the cursor at the `{`.
-    fn variants(&mut self, h: &Head, id: u32, a: &mut Adt) {
+    fn variants(&mut self, h: &Head, id: AdtId, a: &mut Adt) {
         let g = self.g;
         if self.t().kind() != k::LC {
             fail(self.p, "expected `{`");
@@ -1148,11 +1152,11 @@ impl<'g> Collect<'g> {
             }
             let name = self.ident();
             let kind = match self.t().kind() {
-                k::LP => 1,
-                k::LC => 0,
-                _ => 2,
+                k::LP => Form::Tuple,
+                k::LC => Form::Named,
+                _ => Form::Unit,
             };
-            if kind != 2 {
+            if kind != Form::Unit {
                 let q = self.p;
                 self.skip_group();
                 self.heads(q);
@@ -1167,7 +1171,7 @@ impl<'g> Collect<'g> {
             if self.p != end && self.t() != k::COMMA {
                 fail(self.p, "expected one of `,` or `}`");
             }
-            if dflt && kind != 2 {
+            if dflt && kind != Form::Unit {
                 fail(at, "the `#[default]` attribute may only be used on unit enum variants");
             }
             self.o.variants.push(Variant {
@@ -1193,7 +1197,7 @@ impl<'g> Collect<'g> {
             a.repr = attr::repr(g, h.first, h.start, a);
         }
         let l = &self.o.variants[a.variants as usize..];
-        if a.repr >> attr::INT == 0 && l.iter().any(|v| v.kind != 2) && l.iter().any(|v| v.tok != 0) {
+        if a.repr >> attr::INT == 0 && l.iter().any(|v| v.kind != Form::Unit) && l.iter().any(|v| v.tok != 0) {
             fail(
                 a.tok - 1,
                 "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants",
@@ -1215,15 +1219,15 @@ impl<'g> Collect<'g> {
             }
         }
         a.kind = match self.t().kind() {
-            k::LC => 0,
-            k::LP => 1,
-            _ => 2,
+            k::LC => Form::Named,
+            k::LP => Form::Tuple,
+            _ => Form::Unit,
         };
-        if a.kind != 2 {
+        if a.kind != Form::Unit {
             self.skip_group();
         }
         self.skip_where();
-        if a.kind != 0 {
+        if a.kind != Form::Named {
             self.want(k::SEMI, "`;`");
         }
         self.heads(h.start);
@@ -1280,7 +1284,7 @@ impl<'g> Collect<'g> {
             }
         }
         let n = self.o.assoc.len() as u32 - items;
-        let id = self.o.ntimpls;
+        let id = TImplId::at(self.o.ntimpls);
         if for_tok != 0 {
             self.o.ntimpls += 1;
         } else {
@@ -1347,7 +1351,7 @@ impl<'g> Collect<'g> {
             nf: 0,
             c0: ConstId::new(self.o.consts.len()),
             nc: 0,
-            t0: self.o.atys.len() as u32,
+            t0: ATyId::new(self.o.atys.len()),
             nt: 0,
             b0: 0,
             ns: 0,
@@ -1380,7 +1384,7 @@ impl<'g> Collect<'g> {
             self.skip_to_semi();
             self.heads(h.start);
             self.o.traits.push(a);
-            return self.define(name, mkdef(d::TRAIT, id), 0, h.vis, at);
+            return self.define(name, mkdef(d::TRAIT, id), Def::NONE, h.vis, at);
         }
         while !self.at_body() {
             if self.t() == k::EOF {
@@ -1408,19 +1412,19 @@ impl<'g> Collect<'g> {
         }
         a.nf = self.o.fns.len() as u32 - a.f0.bits();
         a.nc = self.o.consts.len() as u32 - a.c0.bits();
-        a.nt = self.o.atys.len() as u32 - a.t0;
+        a.nt = self.o.atys.len() as u32 - a.t0.bits();
         if a.nf + a.nc + a.nt != 0 {
             self.no_items(h, &a);
         }
         self.o.traits.push(a);
-        self.define(name, mkdef(d::TRAIT, id), 0, h.vis, at);
+        self.define(name, mkdef(d::TRAIT, id), Def::NONE, h.vis, at);
     }
     /// Trait `a` has items: rejects those that must not.
     fn no_items(&self, h: &Head, a: &Trait) {
         if h.auto {
             let f = self.o.fns.get(a.f0.row()).map(|f| f.sig - 1);
             let c = self.o.consts.get(a.c0.row()).map(|c| c.tok);
-            let t = self.o.atys.get(a.t0 as usize).map(|t| t.tok);
+            let t = self.o.atys.get(a.t0.row()).map(|t| t.tok);
             let first = [f, c, t].into_iter().flatten().min().unwrap();
             fail(first, "auto traits cannot have associated items");
         }
@@ -1440,7 +1444,7 @@ impl<'g> Collect<'g> {
         if h.flags & (attr::GALLOC | attr::EARLY) != 0 {
             self.special(h.first, h.start, c, h.flags);
         }
-        self.define(n, 0, c, h.vis, at);
+        self.define(n, Def::NONE, c, h.vis, at);
     }
     /// `type name = ..;`, with the cursor at the name.
     fn alias(&mut self, h: &Head) {
@@ -1453,7 +1457,7 @@ impl<'g> Collect<'g> {
         self.o
             .aliases
             .push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np, bad: 0, dy: false });
-        self.define(name, mkdef(d::ALIAS, id), 0, h.vis, h.at);
+        self.define(name, mkdef(d::ALIAS, id), Def::NONE, h.vis, h.at);
         let q = self.p;
         self.skip_to_semi();
         self.heads(h.start);
@@ -1489,7 +1493,7 @@ impl<'g> Collect<'g> {
             g.mac.feats.fetch_or(WITHSTD, Relaxed);
         }
         // What there is of the library needs no crate yet.
-        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(*g.root, sym) == 0 {
+        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(*g.root, sym).is_none() {
             if name != sym && name != s::UNDERSCORE {
                 fail(tk, "unsupported: another name for a crate of the library");
             }
@@ -1656,7 +1660,7 @@ impl<'g> Collect<'g> {
         let used = flags & USED != 0;
         if self.x.is_none() {
             let id = self.new_module(new);
-            self.define(name, mkdef(d::MOD, id), 0, vis, at);
+            self.define(name, mkdef(d::MOD, id), Def::NONE, vis, at);
             // `real` is wanted for what follows in the bodies around it.
             let (mut b, mut n) = (self.m, 0);
             while b & UP == 0 && self.mods[b as usize].block {
@@ -1712,7 +1716,7 @@ impl<'g> Collect<'g> {
         if r & BARE != 0 {
             g.modules.at(id as usize).bare = true;
         }
-        self.define(name, mkdef(d::MOD, id), 0, vis, at);
+        self.define(name, mkdef(d::MOD, id), Def::NONE, vis, at);
         self.sc.enter(used || r & USED != 0);
         self.sc.log(s);
         let depth = std::mem::take(&mut self.x.as_mut().unwrap().depth);
@@ -1863,7 +1867,7 @@ impl<'g> Collect<'g> {
                 if flags & attr::SYMBOL != 0 {
                     self.symbol(first, start, c, true);
                 }
-                self.define(n, 0, c, vis, at);
+                self.define(n, Def::NONE, c, vis, at);
                 continue;
             }
             if self.t() == kw(s::TYPE) {
@@ -1891,7 +1895,7 @@ impl<'g> Collect<'g> {
             if let Some(m) = self.from {
                 self.import_from(m, f, n);
             }
-            self.define(n, 0, f, vis, at);
+            self.define(n, Def::NONE, f, vis, at);
         }
         true
     }
@@ -1911,8 +1915,8 @@ impl<'g> Collect<'g> {
             _ if self.t() == kw(s::WHERE) => fail(self.p, "`type`s inside `extern` blocks cannot have `where` clauses"),
             _ => {}
         }
-        let id = self.o.adts.len() as u32;
-        self.define(name, mkdef(d::TYPE, id), 0, vis, at);
+        let id = AdtId::new(self.o.adts.len());
+        self.define(name, mkdef(d::TYPE, id.bits()), Def::NONE, vis, at);
         let a = Adt { repr: attr::FOREIGN, ..self.bare_adt(name, vis) };
         self.o.adts.push(a);
         self.want(k::SEMI, "`;`");

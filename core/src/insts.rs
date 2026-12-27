@@ -221,14 +221,14 @@ impl G {
     pub fn fn_of(&self, f: CallableBits) -> Option<FnId> {
         match f.get() {
             Callable::Fn(f) => Some(f),
-            Callable::Closure(c) => self.clos[c as usize].own.get(),
+            Callable::Closure(c) => self.clos[c].own.get(),
         }
     }
     /// Where fn or closure `f` of an instance is defined.
     pub fn ftok(&self, f: CallableBits) -> u32 {
         match f.get() {
             Callable::Fn(f) => self.fns[f].sig,
-            Callable::Closure(c) => self.clos[c as usize].tok,
+            Callable::Closure(c) => self.clos[c].tok,
         }
     }
     /// The code of a fn item or closure type without captures.
@@ -304,9 +304,9 @@ impl G {
                 let ai = if dk(x) == d::VARIANT {
                     self.variants[di(x)].adt
                 } else {
-                    di(x) as u32
+                    AdtId::of(x)
                 };
-                let a = self.adts[ai as usize];
+                let a = self.adts[ai];
                 let (fields, n, name) = if dk(x) == d::VARIANT {
                     let v = &self.variants[di(x)];
                     (v.fields, v.nfields, v.name)
@@ -331,7 +331,7 @@ impl G {
                     nparams: n,
                     ret,
                     import: 2,
-                    igt: x,
+                    igt: x.bits(),
                     gt: 0,
                     home: HomeBits::OWN,
                     b0: a.b0,
@@ -351,7 +351,7 @@ impl G {
                     konst: true,
                     track: false,
                     anon: false,
-                    opaques: 0,
+                    opaques: Maybe::NONE,
                     imp: 0,
                     forever: false,
                     still: false,
@@ -410,7 +410,7 @@ impl G {
         self.short != 0
             && x.body != 0
             && x.np == 0
-            && x.opaques == 0
+            && x.opaques.is_none()
             && !x.cabi
             && f >= self.base.fns.into()
             && f < *self.dfn0

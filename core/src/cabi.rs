@@ -83,7 +83,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
             }
         }
         Tk::Closure(c, a) => {
-            let c = &g.clos[c as usize];
+            let c = &g.clos[c];
             for i in 0..c.ncaps {
                 leaves(g, g.subst(g.tylist[(c.caps + i) as usize], g.tuple_of(a)), off + g.field_off(t, i) as u32, f);
             }
@@ -178,9 +178,7 @@ pub fn lacking(g: &G, l: &[Ty], ret: Ty, f: FnId) -> Option<(Ty, &'static str)> 
 }
 /// In C it is an array there, which goes as its address.
 fn valist(g: &G, t: Ty) -> bool {
-    mods(t) == 0
-        && g.adt(t)
-            .is_some_and(|a| a.ty == g.adts[g.lang[La::VALIST as usize] as usize].ty)
+    mods(t) == 0 && g.adt(t).is_some_and(|a| a.ty == g.adts[g.lang_adt(La::VALIST)].ty)
 }
 pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
     classify_v(g, params, ret, NONE)
@@ -500,8 +498,10 @@ pub fn check(g: &G) {
         }
     }
     // Those with parameters of their own are found by `connect`.
-    let generic = |f: &FnId| *f >= g.base.fns && g.fns[*f].np != 0 && g.own(g.fns[*f].sig);
-    if let Some(f) = g.exports.lock().unwrap().iter().filter_map(|x| x.0.as_fn()).find(generic) {
+    let is_generic = |f: &FnId| *f >= g.base.fns && g.fns[*f].np != 0 && g.own(g.fns[*f].sig);
+    // An error must not be raised while the list is locked: whoever asks for it next would crash.
+    let generic = g.exports.lock().unwrap().iter().filter_map(|x| x.0.as_fn()).find(is_generic);
+    if let Some(f) = generic {
         fail(g.fns[f].sig - 1, "functions generic over types or consts must be mangled");
     }
     if g.customs.load(std::sync::atomic::Ordering::Relaxed) {

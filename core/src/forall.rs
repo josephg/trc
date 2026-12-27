@@ -97,9 +97,9 @@ impl<'g> Fx<'g> {
     /// The one impl for `<A as Tr>::X` with its arguments, if it leaves the type to its own bounds: `impl<T: Tr<X = U>,
     /// U> Tr for W<T> { type X = U; }`.
     #[cold]
-    pub(super) fn left_to_bounds(&mut self, it: u32, a: Ty) -> Option<(TImpl, u32, Ty)> {
+    pub(super) fn left_to_bounds(&mut self, it: ATyId, a: Ty) -> Option<(TImpl, u32, Ty)> {
         let g = self.g;
-        if g.opaque(it) || g.atys[it as usize].np != 0 {
+        if g.opaque(it) || g.atys[it].np != 0 {
             return None;
         }
         let tr = g.trait_of(it);
@@ -109,18 +109,18 @@ impl<'g> Fx<'g> {
         if !self.knowable(tr, a) {
             return None;
         }
-        let im = g.timpls[i as usize];
-        let v = g.iitems[(im.items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
+        let im = g.timpls[i];
+        let v = g.iitems[(im.items + g.iitem(it.def(), tr)) as usize];
         if im.dfl
-            || im.par != 0
-            || v == 0
-            || !matches!(g.tys[((v - 1) & BASE) as usize], Tk::Param(_))
-            || mods(v - 1) != 0
+            || im.par.is_some()
+            || v.is_none()
+            || !matches!(g.tys[(v.ty() & BASE) as usize], Tk::Param(_))
+            || mods(v.ty()) != 0
         {
             return None;
         }
         let head = self.inst(im.args, gv);
-        let x = self.inst(v - 1, gv);
+        let x = self.inst(v.ty(), gv);
         (self.unify(head, a) && self.is_var(x)).then_some((im, gv, x))
     }
     /// Two traits have a method that is called on an `x`. Is there an impl of this one, `tr`, once all that it and the
@@ -374,7 +374,7 @@ impl<'g> Fx<'g> {
             if self.by_same(it, args, tk) {
                 return true;
             }
-            let x = self.g.atys[it as usize];
+            let x = self.g.atys[it];
             let whole = self.pair(args).0;
             if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.of.expect_trait().into(), whole) {
                 return true;
@@ -383,7 +383,7 @@ impl<'g> Fx<'g> {
         false
     }
     /// `<A as Tr>::X` is to be some type: another `<B as Tr>::X` that nobody knows, or what the only bound on it says.
-    fn by_same(&mut self, it: u32, args: Ty, asked: Written) -> bool {
+    fn by_same(&mut self, it: ATyId, args: Ty, asked: Written) -> bool {
         let (a, t) = self.pair(args);
         let t = self.norm(t, false);
         let other = match self.lk_any(t) {
@@ -402,7 +402,7 @@ impl<'g> Fx<'g> {
             return self.solves(x, a);
         }
         let own: Vec<Ty> = self.env.iter().filter(|b| b.tr == Asks::item(it)).map(|b| b.args).collect();
-        if self.g.atys[it as usize].np == 0 {
+        if self.g.atys[it].np == 0 {
             return false;
         }
         let mut fit = own
@@ -470,7 +470,7 @@ impl<'g> Fx<'g> {
         if !g.opaque(it) {
             return true;
         }
-        let x = &g.atys[it as usize];
+        let x = &g.atys[it];
         g.never_relaxed(x.tok + 1)
             || g.bounds
                 .slice(x.b0 as usize, x.nb as usize)
@@ -660,8 +660,8 @@ impl G {
             })
     }
     /// Has associated type `it` or its trait parameters for lifetimes?
-    fn with_lifetimes(&self, it: u32) -> bool {
-        let x = &self.atys[it as usize];
+    fn with_lifetimes(&self, it: ATyId) -> bool {
+        let x = &self.atys[it];
         if self.opaque(it) {
             return false;
         }

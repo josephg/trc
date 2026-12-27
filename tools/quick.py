@@ -272,8 +272,8 @@ def all_steps(setup, changed):
 
 
 def only_ok(command):
-    """For scripts that print a line for each file: fails if one does not begin with `ok`."""
-    return f"! {command} | grep -v '^ok'"
+    """For scripts that print a line for each file: fails if one does not begin with `ok`, and if there is none at all, as when the script did not begin."""
+    return f"out=$({command}); grep -v '^ok' <<< \"$out\" && exit 1; n=$(grep -c '^ok' <<< \"$out\"); echo \"$n ok\"; [ $n != 0 ]"
 
 
 def run_step(setup, step):
@@ -370,6 +370,7 @@ def run_all_steps(args):
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda s: run_step(setup, s), steps))
     print()
+    check.report_not_run([(name, output) for name, _, _, output in results])
     failed = report(args.commit, results)
     print(f"\nquick: {len(steps) - failed} of {len(steps)} steps passed, {time.time() - started:.0f} s")
     return failed != 0

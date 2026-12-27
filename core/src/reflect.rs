@@ -46,7 +46,7 @@ impl G {
                         Tk::Dyn(..) => 3,
                         Tk::FnPtr(_, _) => 14,
                         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => {
-                            let a = &self.adts[a as usize];
+                            let a = &self.adts[a];
                             if a.is_enum() {
                                 5
                             } else if a.repr & crate::attr::UNION != 0 {
@@ -139,7 +139,7 @@ impl G {
         let Some(s) = self.select(tr.expect_trait(), args, depth) else {
             return false;
         };
-        let im = self.timpls[s.im as usize];
+        let im = self.timpls[s.im];
         let l = self.tuple_of(s.iargs);
         self.no_lifes(&im)
             && self

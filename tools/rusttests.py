@@ -4,6 +4,7 @@
 VERSION is a tag or commit in the checkout of rustc (default: the version that derust follows,
 tools/rustversion.py). The checkout is only read: `git archive` takes the files out of its history. The folder is
 target/rustc-tests/VERSION of the main checkout of derust; if it is there nothing is done.
+A copy of derust without git, as on the test machines, takes those that tools/upstream_leaf.sh has sent there: target/upstream/rust-VERSION of ~/src/derust.
 The checkout is $RUSTC_CHECKOUT, ~/3rdparty/rust, or target/rust-VERSION.git, a clone of that version alone, which
 tools/newrust.py makes: the first of these that has VERSION."""
 
@@ -85,6 +86,10 @@ def extract(version, folder):
 
 def main():
     version = sys.argv[1] if len(sys.argv) > 1 else VERSION
+    sent = os.path.expanduser(f"~/src/derust/target/upstream/rust-{version}")
+    if not os.path.exists(os.path.join(ROOT, ".git")):
+        print(sent if os.path.isdir(sent) else sys.exit(f"rusttests.py: this is no git checkout, and there is no {sent}: tools/upstream_leaf.sh sends it"))
+        return
     folder = os.path.join(main_checkout(), "target/rustc-tests", version)
     if not os.path.isdir(folder):
         extract(version, folder)

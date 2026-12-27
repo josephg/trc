@@ -172,6 +172,10 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         if job.win.no == 0 {
             crate::instances::first_codes::<C>(g);
         }
+        // Bodies and other crates add some rows, and from now on it cannot be read again.
+        if shared::is_full(g.win.no, shared::rows_used(g.win.no) / 4) {
+            return Err(Stop::Room);
+        }
         project::finish(g, job.win.no as u64);
         return Ok(());
     }
@@ -352,6 +356,8 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     let errs = Errors::default();
     let places: VArr<FnPlace, FnId> = VArr::new(g.fns.len() + 1);
     places.set_len(g.fns.len());
+    // This may be the first program that makes code in its way.
+    crate::instances::first_codes::<C>(g);
     // What any program has, and what is called from outside.
     if g.unwind {
         g.ask_unwind();
@@ -426,6 +432,9 @@ pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) ->
 /// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
 #[cold]
 fn stopped(g: &G, e: CompileError) -> Stop {
+    if shared::is_full(g.win.no, 0) {
+        return Stop::Room;
+    }
     if lenient::worthwhile(g, &e) {
         return Stop::Lenient;
     }
@@ -473,6 +482,9 @@ fn makes_image(job: &Job) -> bool {
 /// Is all there that was asked for so far? Else this go is in vain, also if it has found errors: they may be for want
 /// of that.
 fn all_there(g: &G) -> Result<(), Stop> {
+    if shared::is_full(g.win.no, 0) {
+        return Err(Stop::Room);
+    }
     if lacking() {
         subt("lacks a crate: again");
         return Err(Stop::More);
@@ -556,7 +568,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         orders: o.given.clone(),
         only_lib: job.only_lib,
         codes: Default::default(),
-        made: fresh(job, if project::on() { 1 << 26 } else { 1 }),
+        made: shared::Stages::over(fresh(job, if project::on() { 1 << 26 } else { 1 })),
         calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),
@@ -834,6 +846,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     }
     if job.lenient {
         g.make_wrong_type();
+        crate::internal::try_out("lenient");
     }
     *g.base.get_mut() = first_own(g, job, at);
     if g.objs.len() == 0 {
@@ -983,18 +996,18 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
     let base = image::Base {
         fns: FnId::at(n(g.fns.len())),
         consts: ConstId::at(n(g.consts.len())),
-        adts: n(g.adts.len()),
-        aliases: n(g.aliases.len()),
+        adts: AdtId::at(n(g.adts.len())),
+        aliases: AliasId::at(n(g.aliases.len())),
         traits: TraitId::at(n(g.traits.len())),
-        timpls: n(g.timpls.len()),
+        timpls: TImplId::at(n(g.timpls.len())),
         impls: n(g.lib_impls.len()),
         tys: n(g.tys.len()),
-        atys: n(g.atys.len()),
+        atys: ATyId::at(n(g.atys.len())),
         bounds: n(g.bounds.len()),
         macs: n(g.mac.list.len()),
         objs: n(g.objs.len()).max(1),
         insts: n(g.insts.len()),
-        clos: n(g.clos.len()),
+        clos: CloId::at(n(g.clos.len())),
         kinsts: n(g.kinsts.len()),
         tok: at.toks as u32,
         // In a project the pieces of a crate lie between those of others: `G::mine` knows which are its own.
@@ -1105,8 +1118,8 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
 /// Outside of core, `#[lang = ".."]` needs a feature, with which a crate may be what core is for others.
 fn own_lang_items(g: &G) {
     let traits = g.own_traits().map(|i| (i.bits(), g.traits[i].lang, g.traits[i].tok));
-    let adts = g.base.adts as usize..g.adts.len();
-    let adts = adts.map(|i| (i as u32, g.adts[i].lang, g.adts[i].tok));
+    let adts = g.own_adts();
+    let adts = adts.map(|i| (i.bits(), g.adts[i].lang, g.adts[i].tok));
     for (i, lang, tok) in traits.chain(adts).filter(|x| x.1 != 0) {
         if !g.feat(mac::LANGI) {
             fail(tok, "the attribute `lang` is for the library only");
@@ -1529,7 +1542,7 @@ fn builtin(g: &G) {
         nf: 0,
         c0: ConstId::at(0),
         nc: 0,
-        t0: 0,
+        t0: ATyId::at(0),
         nt: 0,
         b0: g.bounds.push(Bound { tr: CLONE.into(), args: t::PARAM0 }),
         ns: 1,
@@ -1554,9 +1567,9 @@ fn builtin(g: &G) {
     // `trait Drop { fn drop(&mut self); }`
     g.traits
         .push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
-    let x = mkdef(
-        d::ATYPE,
-        g.atys.push(AType {
+    let x = g
+        .atys
+        .push(AType {
             name: lex::s::OUTPUT,
             of: Giver::Trait(FNONCE).into(),
             tok: 0,
@@ -1570,9 +1583,9 @@ fn builtin(g: &G) {
             nw: 0,
             rlx: false,
             sized: false,
-            al: 0,
-        }),
-    );
+            stands: StandsBits::RESULT,
+        })
+        .def();
     g.names.set(TROWN | FNONCE.bits(), lex::s::OUTPUT, 0, x);
     let x = g
         .fns
@@ -1606,7 +1619,7 @@ fn builtin(g: &G) {
             konst: false,
             track: false,
             anon: false,
-            opaques: 0,
+            opaques: Maybe::NONE,
             imp: 0,
             forever: false,
             still: false,

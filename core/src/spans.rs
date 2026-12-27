@@ -667,7 +667,7 @@ pub fn value_behind_pointer(g: &G, q: u32) -> Option<u32> {
 /// The only struct or enum of this program with a struct or variant `name`, and its fields: from which one on, and how
 /// many.
 fn fields_named(g: &G, name: u32) -> Option<(&Adt, (u32, u32))> {
-    let own = g.base.adts as usize..g.adts.len();
+    let own = g.own_adts();
     let fields_of = |a: &Adt| {
         let variants = g.variants.slice(a.variants as usize, a.nvariants as usize);
         let variant = variants.iter().find(|v| v.name == name);
