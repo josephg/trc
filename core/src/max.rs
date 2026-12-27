@@ -62,7 +62,7 @@ where
 {
     use crate::features::isa;
     // It is of this body only: whoever does not say what comes next would leave the name of the one before.
-    let me = std::mem::replace(&mut cg.me, crate::insts::CodeRef::NONE);
+    let me = cg.me.take();
     // Its code is for x86-64-v3 at least. What is made for any processor may be asked for by one that has less.
     let needed = isa::AVX | isa::BMI1 | isa::BMI2 | isa::LZCNT | isa::POPCNT;
     if g.target.arch != crate::target::Arch::X64 || g.isa & needed != needed || cg.any {

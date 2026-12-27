@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 pub type Res<T> = Result<T, NotYet>;
 
-pub fn body<I: Send + Sync>(cg: &mut Cg<I>, g: &G, b: &Ir, is_main: bool, me: CodeRef) -> Res<(Func, Named)>
+pub fn body<I: Send + Sync>(cg: &mut Cg<I>, g: &G, b: &Ir, is_main: bool, me: Option<CodeRef>) -> Res<(Func, Named)>
 where
     Cg<I>: Emit,
 {
@@ -53,7 +53,7 @@ where
         due: 0,
         seen: vec![],
     };
-    if me != CodeRef::NONE {
+    if let Some(me) = me {
         t.to.f.own = Some(t.symbol(me.bits()));
     }
     t.all()?;

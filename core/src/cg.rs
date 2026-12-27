@@ -520,7 +520,7 @@ pub struct Cg<I> {
     /// See `Gen::for_any`.
     pub any: bool,
     /// See `Gen::named`.
-    pub me: CodeRef,
+    pub me: Option<CodeRef>,
     /// Of a body that `max` has made: locals in memory that are not in the frame, but at the address that is in their
     /// place there.
     elsewhere: Vec<usize>,
@@ -607,7 +607,7 @@ where
             icache: vec![(FCLONE.into(), 0, CodeRef::NONE); 1024],
             isa_bits: 0,
             any: false,
-            me: CodeRef::NONE,
+            me: None,
             elsewhere: vec![],
             quiet: false,
             busy: 0,
@@ -677,7 +677,7 @@ where
         &self.stats
     }
     fn named(&mut self, me: CodeRef) {
-        self.me = me;
+        self.me = Some(me);
     }
     fn for_any(&mut self, any: bool) {
         self.any = any;
