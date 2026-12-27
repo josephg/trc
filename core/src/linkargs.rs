@@ -2,7 +2,7 @@
 //! nothing for a finished program, or say that we cannot. Cargo passes the `cargo:rustc-link-arg` of build scripts in
 //! the same way.
 use crate::{
-    link::{ARCHIVE, FRAMEWORK, LIB, STATIC},
+    link::{ARCHIVE, FRAMEWORK, LIB, SHARED, STATIC},
     undefined::Unresolved,
 };
 
@@ -137,6 +137,10 @@ fn read(given: &[(bool, &str)]) -> Args {
             o.libs.push((x.into(), ARCHIVE));
             continue;
         }
+        if !x.starts_with('-') && (x.ends_with(".so") || x.ends_with(".dylib") || x.contains(".so.")) {
+            o.libs.push((x.into(), SHARED));
+            continue;
+        }
         // `--name=value`, `--name value`, `-nvalue`.
         let (name, value) = match x.split_once('=') {
             Some((n, v)) if listed(VALUED, n) => (n, Some(v)),
@@ -230,9 +234,19 @@ mod tests {
     #[test]
     fn carried_out() {
         let o = of("-lz -l ssl -Wl,-Bstatic,-lx,-Bdynamic -Wl,-rpath,$ORIGIN/lib -Wl,-rpath=/b -L/c -L /d -framework \
-            Metal ./libk.a -Wl,-z,stack-size=65536 --export=f --export-if-defined=g -Xlinker -rpath -Xlinker /e");
+            Metal ./libk.a /l/libm.so.1 -Wl,-z,stack-size=65536 --export=f --export-if-defined=g -Xlinker -rpath -Xlinker /e");
         let libs: Vec<_> = o.libs.iter().map(|x| (&x.0[..], x.1)).collect();
-        assert_eq!(libs, [("z", LIB), ("ssl", LIB), ("x", STATIC), ("Metal", FRAMEWORK), ("./libk.a", ARCHIVE)]);
+        assert_eq!(
+            libs,
+            [
+                ("z", LIB),
+                ("ssl", LIB),
+                ("x", STATIC),
+                ("Metal", FRAMEWORK),
+                ("./libk.a", ARCHIVE),
+                ("/l/libm.so.1", SHARED)
+            ]
+        );
         assert_eq!(
             (o.rpath.join(" "), o.dirs.join(" "), o.stack),
             ("$ORIGIN/lib /b /e".into(), "/c /d".into(), Some(65536))

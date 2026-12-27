@@ -2129,6 +2129,9 @@ impl Fx<'_> {
             // What is bound in it comes first.
             let own = if self.tl_on { self.tl.l.split_off(n0) } else { vec![] };
             self.pat1(e, mode, fl);
+            if let Some(i) = own.iter().rposition(|e| e.k == trail::K::Bind) {
+                self.tl.at_pats.push((n0 as u32, (self.tl.l.len() + i) as u32));
+            }
             self.tl.l.extend(own);
         }
     }

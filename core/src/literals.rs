@@ -1631,13 +1631,20 @@ impl<'g> Fx<'g> {
                 let anew = self.made_anew(e0, self.p - 1);
                 let shut = self.p - 1;
                 let e = self.rv(e);
+                let before = self.tl.l.len();
                 self.tl_part(whole, trail::El::Index);
+                let given = before..self.tl.l.len();
                 let holes = std::mem::replace(&mut self.holes, true);
                 // rustc has always allowed a generic `Self` here, and tells whoever asks that it is no good.
                 self.repeats = true;
                 let cnt = self.const_usize();
                 self.repeats = false;
                 self.holes = holes;
+                if cnt.is_zero() {
+                    // `[x; 0]` has no element that `x` would become.
+                    let gives = self.tl.l[given].iter_mut().filter(|e| e.k == trail::K::Give);
+                    gives.for_each(|e| e.k = trail::K::Nothing);
+                }
                 if self.p != end {
                     self.err("expected `]`");
                 }

@@ -99,7 +99,7 @@ def one(seed):
         left = [l for l in left.splitlines() if l.split()[0] == str(p.pid)]
         if left: os.killpg(p.pid, 9)
         out.seek(0); e = out.read().decode('utf8', 'replace')
-        if r not in (0, 1) or 'internal' in e or r == 1 and not e.startswith('error'): return seed, f'ends with {r}: {e[:300]}'
+        if r not in (0, 1) or 'error: internal' in e or r == 1 and not e.startswith('error'): return seed, f'ends with {r}: {e[:300]}'
         if left: return seed, f'leaves processes: {left}'
         return seed, None, r, re.sub(r'`[^`]*`|\d+', '_', e.split('\n')[0])[:110], t
 with tempfile.TemporaryDirectory(prefix='pmfuzz') as T:

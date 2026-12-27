@@ -951,16 +951,10 @@ impl Fx<'_> {
         let cmp = (op::EQ..=op::GE).contains(&o);
         self.narrow_(l.ty());
         let shift = o == op::SHL || o == op::SHR;
-        if self.wide(r.ty()) && !shift {
-            self.unify(l.ty(), r.ty());
-        }
         let ty = if cmp {
             t::BOOL
         } else {
             let v = self.newvar(false);
-            if self.wide(v) {
-                self.unify(l.ty(), v);
-            }
             self.narrow_(v);
             v
         };
@@ -976,6 +970,10 @@ impl Fx<'_> {
                         crate::places::pn::SHR
                     },
                 )
+            } else if self.wide(r.ty()) {
+                // Once the left one is known, the body is read again in any case: then with two halves, or with an
+                // impl.
+                self.imm(0)
             } else {
                 self.s(r)
             },
@@ -988,6 +986,10 @@ impl Fx<'_> {
             if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) {
                 return E::new(ty, S(self.frem(x.1, a, b)));
             }
+        }
+        if self.wide(ty) {
+            let v = self.poison(ty);
+            return E::new(ty, v);
         }
         E::new(ty, S(self.e2(o, l.ty(), a, b)))
     }
@@ -2386,6 +2388,7 @@ impl Fx<'_> {
     ) -> E {
         use std::mem::{replace, take};
         let g = self.g;
+        let briefs = self.tl.brief.len() as u32;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
         if self.tl_on {
             self.tl.flush();
@@ -2530,6 +2533,8 @@ impl Fx<'_> {
             e = self.rv(e);
         }
         if !self.dead {
+            // What the body leaves without a name ends before the parameters.
+            self.tl.rest = briefs;
             self.ret_(e);
         } else {
             let e = self.coerce(e, ret);

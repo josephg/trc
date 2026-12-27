@@ -622,7 +622,6 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         libopt: o.libopt,
         bck: if plan.making { 0 } else { o.bck },
         nll: o.nll,
-        full: o.full,
         ub: if plan.making { !o.bare } else { o.asserts && !o.routines },
         opt: if plan.making {
             opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt }

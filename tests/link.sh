@@ -20,6 +20,8 @@ $D z.rs -o libz.rlib && $D two.rs --edition 2021 --extern a=liba.rlib --extern z
 sed 's/#\[link(name = "dy")\]//' a.rs > b.rs
 $D b.rs --crate-name a -l dylib=dy -o liba.rlib && $D m.rs --extern a=liba.rlib -L $T -o m; ok "-l for a library" "$(./m)" "12 6 3"
 $D b.rs --crate-name a -o liba.rlib && $D m.rs --extern a=liba.rlib -L $T -ldy -o m; ok "-l for the program" "$(./m)" "12 6 3"
+so=$(ls libdy.dylib libdy.so 2> /dev/null); $D m.rs --extern a=liba.rlib -C link-arg=$T/$so -o m; ok "by its file" "$(./m)" "12 6 3"
+case $(uname) in Linux) cc -shared -fPIC dy.c -o plain.so; $D m.rs --extern a=liba.rlib -C link-arg=$T/plain.so -o m; ok "by its file, which does not say its name" "$(cd / && $T/m)" "12 6 3";; esac
 echo 'fn main() {}' > e.rs
 says() { local e=$1; shift; ok "$*" "$($D e.rs "$@" -o e 2>&1 | grep -c "$e")" 1; }
 says 'cannot find the library `nope`' -l nope; says 'could not find native static library `x`' -l static=x; says 'unknown library kind `odd`' -l odd=x

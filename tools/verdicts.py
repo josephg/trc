@@ -4,6 +4,9 @@
 It is on (`-C borrowck=nll`, the rules of the stable rustc). Kinds of programs, all by default:
   invariants, loans   the small programs of tests/
   ui                  of rustc's tests/ui what is about borrows, lifetimes and moves, in one file and without options
+  ui-rest             all other folders of it: whatever is compiled meets the borrow checker
+  must_hold           tests/invariants/must_hold.txt: does each place ask for what must hold there? Behind the sum and not in
+                      it, as `ui-rest`: these programs were written to find such places, most of which are wrong before they are done
 The real programs, which rustc takes, are judged by tools/borrows.py.
 What rustc rejects for another reason is left out, as its borrow checker did not look at it, and counted as `other`.
   right      the same verdict; `exact`: so are the codes and lines of the errors
@@ -34,6 +37,7 @@ RUSTC = ["rustc", f"+{rustversion.VERSION}"]
 CODES = (mutfuzz.BORROWS | {"E0276", "E0312", "E0477", "E0490", "E0508", "E0509", "E0510", "E0524", "E0623", "E0759", "E0195"}) - {"E0106", "E0261", "E0726"}
 UNDECIDED = re.compile("undecided|could not decide|internal compiler error|the compiler crashed")
 UI = "borrowck nll lifetimes regions dropck moves variance closures higher-ranked impl-header-lifetime-elision implied-bounds late-bound-lifetimes object-lifetime reborrow self underscore-lifetime wf generic-associated-types associated-types unboxed-closures span drop static statics".split()
+BEHIND = ("ui-rest", "must_hold")
 Program = collections.namedtuple("Program", "kind name edition text")
 
 
@@ -46,13 +50,15 @@ def module(path):
     return found
 
 
-def invariants():
+def invariants(kind="invariants"):
     tests = module(f"{ROOT}/tests/invariants.py")
     for path in sorted(glob.glob(f"{ROOT}/tests/invariants/*.txt")):
         name = os.path.basename(path)[:-4]
+        if (name == "must_hold") != (kind == "must_hold"):
+            continue
         for i, edition, head, _, _, text in tests.programs(name)[1]:
             text = f"{head}\n{text}\n"
-            yield Program("invariants", f"{name}:{i + 1}", edition, text if "fn main" in text else text + "fn main() {}\n")
+            yield Program(kind, f"{name}:{i + 1}", edition, text if "fn main" in text else text + "fn main() {}\n")
 
 
 def loans():
@@ -70,17 +76,21 @@ def edition_of(text, usual):
     return found[1] if found else usual
 
 
-def ui():
+def ui(rest=False):
     asked = subprocess.run([sys.executable, f"{ROOT}/tools/rusttests.py"], capture_output=True, text=True)
     top = asked.stdout.strip()
     if asked.returncode or not os.path.isdir(f"{top}/tests/ui"):
         print(f"NOT RUN: ui, no tests of rustc here: {asked.stderr.strip()[-200:]}")
         return
-    for folder in UI:
+    folders = sorted(set(os.listdir(f"{top}/tests/ui")) - set(UI)) if rest else UI
+    for folder in folders:
         for path in sorted(glob.glob(f"{top}/tests/ui/{folder}/**/*.rs", recursive=True)):
             text = open(path, errors="replace").read()
+            # The solver that is stable is `current`.
+            if re.search(r"^ *//@ *revisions: *current next *$", text, re.M):
+                text = re.sub(r"^ *//@ *(revisions:|\[next\]).*$", "//", text, flags=re.M)
             if not re.search(r"^ *//@ *(\[|(aux|compile-flags|revisions|proc-macro|needs|only|ignore-auxiliary))|^mod \w+;", text, re.M) and "/auxiliary/" not in path:
-                yield Program("ui", os.path.relpath(path, top), edition_of(text, "2015"), text)
+                yield Program("ui-rest" if rest else "ui", os.path.relpath(path, top), edition_of(text, "2015"), text)
 
 
 # ---- answers ----
@@ -153,7 +163,7 @@ def main():
     parser.add_argument("--answers", default=f"{ROOT}/target/verdicts/{rustversion.VERSION}.json", help="where the answers of rustc are kept")
     args = parser.parse_args()
     compiler, judge = os.path.abspath(args.compiler), Judge(args.answers)
-    sources = {"invariants": invariants, "loans": loans, "ui": ui}
+    sources = {"invariants": invariants, "loans": loans, "ui": ui, "ui-rest": lambda: ui(True), "must_hold": lambda: invariants("must_hold")}
 
     def look(program):
         with tempfile.TemporaryDirectory(prefix="verdict") as folder:
@@ -199,8 +209,9 @@ def report(counts, found, args):
     columns = ("exact", "right", "accepted", "refused", "undecided", "strange", "other")
     print(f"{'':12}{'judged':>8}" + "".join(f"{c:>11}" for c in columns) + f"{'rustc says so, too':>21}")
     total = collections.Counter()
-    for kind, c in [*counts.items(), ("all", total)]:
-        if kind != "all":
+    behind = [(kind, c) for kind, c in counts.items() if kind in BEHIND]
+    for kind, c in [*(x for x in counts.items() if x not in behind), ("all", total), *behind]:
+        if kind not in ("all", *BEHIND):
             total.update(c)
         judged = sum(c.values()) - c["other"] - c["strange"]
         print(f"{kind:12}{judged:>8}" + "".join(f"{c[x]:>11}" for x in columns) + f"{100 * (c['exact'] + c['right']) / max(judged, 1):>20.2f}%")
