@@ -234,6 +234,9 @@ enum Lt {
 struct LinkNote {
     noted: usize,
     types: usize,
+    /// How much there was for lints, see `Fx::sures` and `Facts::risks`.
+    sures: usize,
+    risks: usize,
     /// All local types, only with DERUST_STRICT.
     copy: Vec<Lt>,
 }
@@ -889,6 +892,8 @@ pub struct Fx<'g> {
     pub given_types: Vec<(u32, Ty)>,
     /// And the variables with their types, and where the type parameters come from that may stay open.
     let_types: Vec<(u32, Ty)>,
+    /// The `;` behind the last expression of a block, which would be its value without that, and the type of it.
+    given_up: Vec<(u32, Ty)>,
     origins: Vec<annotations::Origin>,
     /// Is the body read again for what `unsafe` code does with a type that nothing tells? See fallen.rs.
     watching: bool,
@@ -1010,6 +1015,8 @@ pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) ->
         fx.anew();
     }
     let r = f(&mut fx);
+    // It may lie here until the end, and what macros have made for it is looked at before that.
+    fx.x.reset();
     let old = KEPT.with(|k| {
         let mut l = k[body as usize].borrow_mut();
         l.push(fx);
@@ -1243,6 +1250,7 @@ impl<'g> Fx<'g> {
             results: vec![],
             given_types: vec![],
             let_types: vec![],
+            given_up: vec![],
             origins: vec![],
             watching: false,
             within: None,
@@ -1807,6 +1815,7 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.clear();
         }
+        self.sures.clear();
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
         self.cur = u32::MAX;
         self.head_rlx = 0;
@@ -4463,7 +4472,13 @@ impl<'g> Fx<'g> {
     /// Begins to note which variables get a type, for `undo_links` or `end_note`.
     fn note_links(&mut self) -> LinkNote {
         self.noting += 1;
-        LinkNote { noted: self.noted.len(), types: self.lt.len(), copy: vec![] }
+        LinkNote {
+            noted: self.noted.len(),
+            types: self.lt.len(),
+            sures: self.sures.len(),
+            risks: self.lnt.as_ref().map_or(0, |facts| facts.risks.len()),
+            copy: vec![],
+        }
     }
     /// The same, to undo them. With DERUST_STRICT it is seen whether that brings all back; where there are many types
     /// only now and then, as each time costs a copy of them.
@@ -4496,6 +4511,11 @@ impl<'g> Fx<'g> {
             }
         }
         self.noting -= 1;
+        // What the trial has noted for lints is about its types.
+        self.sures.truncate(note.sures);
+        if let Some(facts) = &mut self.lnt {
+            facts.risks.truncate(note.risks);
+        }
         // Something that writes to `lt` without `link` would show here.
         assert!(note.copy.is_empty() || *self.lt == note.copy, "a trial left something in the local types");
     }
@@ -4506,6 +4526,10 @@ impl<'g> Fx<'g> {
         while self.moving.last().is_some_and(|x| (x.0 & (LOCAL - 1)) as usize >= n) {
             self.moving.pop();
         }
+        let is_gone = |ty: Ty| ty & LOCAL != 0 && (ty & (LOCAL - 1)) as usize >= n;
+        while self.sures.last().is_some_and(|x| is_gone(x.2)) {
+            self.sures.pop();
+        }
         if !self.numeq.is_empty() {
             self.numeq.retain(|x| (x.0 & (LOCAL - 1)).max(x.1 & (LOCAL - 1)) < n as u32);
         }
@@ -4515,7 +4539,7 @@ impl<'g> Fx<'g> {
         if !self.wides.is_empty() {
             self.first_wide();
         }
-        if !self.origins.is_empty() || !self.let_types.is_empty() {
+        if self.telling {
             self.cut_told(n as u32);
         }
     }
@@ -4525,6 +4549,7 @@ impl<'g> Fx<'g> {
         let is_there = |ty: Ty| ty & LOCAL == 0 || ty & (LOCAL - 1) < n;
         self.origins.retain(|x| is_there(x.var));
         self.let_types.retain(|x| is_there(x.1 & BASE));
+        self.given_up.retain(|x| is_there(x.1 & BASE));
     }
     #[cold]
     #[inline(never)]
@@ -21638,6 +21663,9 @@ impl<'g> Fx<'g> {
                 }
             } else {
                 self.want(k::SEMI, "`;` or `}`");
+                if self.telling && self.p == end {
+                    self.given_up.push((self.p - 1, e.ty()));
+                }
             }
             self.discard::<DR>(e);
         }
@@ -23927,6 +23955,7 @@ impl<'g> Fx<'g> {
         };
         crate::glob::GENERIC.set(self.g.fns[f].np != 0);
         let _asked = opaque::Asked::none();
+        let noted = crate::lint::OfBody::begin();
         self.retry(|s| {
             if s.g.fns[f].opaques == 0 {
                 s.func_(f);
@@ -23939,6 +23968,7 @@ impl<'g> Fx<'g> {
                 }
             }
         });
+        noted.keep(self.g);
     }
     pub(super) fn func_(&mut self, f: usize) {
         self.strict = false;
@@ -24148,6 +24178,7 @@ impl<'g> Fx<'g> {
     }
     fn func1(&mut self, f: usize) {
         self.reset();
+        crate::lint::OfBody::again();
         if self.g.lines {
             self.first_line(f as u32);
         }

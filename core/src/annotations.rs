@@ -198,10 +198,97 @@ impl Fx<'_> {
         Spot { name: last, start, end, is_method, is_generic }
     }
 
+    /// `|x| x * 2`: the parameter of a closure of which an operator needs to know the type.
+    fn of_operator(&self, e: &CompileError) -> Option<CompileError> {
+        let g = self.g;
+        if e.tok >= crate::X0 {
+            return None;
+        }
+        let of_name = |q: u32| {
+            self.let_types
+                .iter()
+                .rev()
+                .find(|x| g.tok(x.0) == g.tok(q))
+                .map(|x| self.sh(x.1))
+        };
+        // Which one has no type, where the operator is, how far that is marked, and what it needs.
+        let (var, sign, extent, code, notes) = match g.tok(e.tok - 1) {
+            kw_as if kw_as == kw(s::AS) => (of_name(e.tok - 2)?, e.tok - 2, Extent::Token, 282, vec![]),
+            k::MINUS | k::BANG if !crate::spans::ends_operand(g.tok(e.tok - 2)) => {
+                let sign = e.tok - 1;
+                let operand = of_name(e.tok)?;
+                let name = if g.tok(sign) == k::MINUS { "Neg" } else { "Not" };
+                let notes = vec![
+                    format!("cannot satisfy `<_ as {name}>::Output == _`"),
+                    format!("the type must also implement `{name}`"),
+                ];
+                (operand, sign, Extent::UpTo(sign + 2), 284, notes)
+            }
+            _ => {
+                let ob = self
+                    .pending
+                    .iter()
+                    .find(|ob| ob.tk == e.tok && ob.tr & BIND != 0 && ob.tr >= OPQ)?;
+                // None is noted for `x += y`.
+                let sign = self.binops.iter().rev().find(|x| x.0 == e.tok)?.1;
+                let assigns = sign == 0;
+                let sign = if assigns {
+                    crate::spans::primary_start(g, e.tok + 1) - 1
+                } else {
+                    sign
+                };
+                let o = (ob.tr - OPQ) as u8;
+                let operands = self.elems(ob.args);
+                let right = match self.lk(self.sh(operands[1])) {
+                    Lt::IntVar => "i32".to_string(),
+                    Lt::FloatVar => "f64".to_string(),
+                    _ => self.tn(operands[1]),
+                };
+                let is_comparison = (op::EQ..=op::GE).contains(&o);
+                let notes = if is_comparison {
+                    let name = if o <= op::NE { "PartialEq" } else { "PartialOrd" };
+                    vec![format!("the type must implement `{name}<{right}>`")]
+                } else {
+                    let names = ["Mul", "Div", "Rem", "Add", "Sub", "Shl", "Shr", "BitAnd", "BitXor", "BitOr"];
+                    let name = names.get(o as usize)?;
+                    if assigns {
+                        vec![format!("the type must implement `{name}Assign<{right}>`")]
+                    } else {
+                        vec![
+                            format!("cannot satisfy `<_ as {name}<{right}>>::Output == _`"),
+                            format!("the type must also implement `{name}<{right}>`"),
+                        ]
+                    }
+                };
+                (self.sh(operands[0]), sign, Extent::Token, 283 + !(is_comparison || assigns) as u16, notes)
+            }
+        };
+        let is_parameter =
+            |at: u32| matches!(g.tok(at - 1), k::OR | k::COMMA) && matches!(g.tok(at + 1), k::OR | k::COMMA);
+        let same = self.let_types.iter().find(|x| self.is_unsolved(var) && self.sh(x.1) == var);
+        let at = same.map(|x| x.0).filter(|at| *at < crate::X0 && is_parameter(*at))?;
+        let mut told = CompileError::new(at, "type annotations needed")
+            .with_code(code)
+            .beside(sign, extent, KNOWN);
+        for text in notes {
+            told = told.remark(Remark { level: "note", text, ..Remark::default() });
+        }
+        Some(told.remark(Remark {
+            level: "help",
+            text: "consider giving this closure parameter an explicit type".into(),
+            ways: vec![vec![Edit::behind(at, format!(": {TYPE}"))]],
+            applicability: Applicability::HasPlaceholders,
+            ..Remark::default()
+        }))
+    }
+
     /// `e`, which says only that a type is not known, in the words of rustc.
     #[cold]
     pub fn annotate(&self, e: CompileError) -> CompileError {
         let g = self.g;
+        if let Some(told) = self.of_operator(&e) {
+            return told;
+        }
         let mut asked = self.pending.iter().find(|ob| ob.tk == e.tok).copied();
         let of_bound = asked.and_then(|ob| {
             let args = self.norm(ob.args, false);
@@ -614,9 +701,18 @@ impl Fx<'_> {
             let e = match self.p {
                 // Where it is used as a type that has methods or fields.
                 p if p > at && p < crate::X0 => {
-                    let used = (at + 2..p).rev().find(|q| g.tok(*q) == g.tok(at) && g.tok(q + 1) == k::DOT);
+                    // How far that is marked, from where on.
+                    let marked = |q: u32| {
+                        let is_read = g.tok(q - 1) == k::STAR && !crate::spans::ends_operand(g.tok(q - 2));
+                        match g.tok(q + 1) {
+                            next if next == k::DOT || next.kind() == k::LB => Some((q, Extent::Token)),
+                            _ if is_read => Some((q - 1, Extent::UpTo(q + 1))),
+                            _ => None,
+                        }
+                    };
+                    let used = (at + 2..p).rev().filter(|q| g.tok(*q) == g.tok(at)).find_map(marked);
                     let used = used.filter(|_| e.more.is_none());
-                    used.map_or_else(|| e.clone(), |q| e.clone().beside(q, Extent::Token, KNOWN))
+                    used.map_or_else(|| e.clone(), |(q, extent)| e.clone().beside(q, extent, KNOWN))
                 }
                 _ => e,
             };

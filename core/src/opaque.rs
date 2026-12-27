@@ -1119,7 +1119,7 @@ fn lifetimes(g: &G, f: &Func, name: u32) {
     }
 }
 /// Where the last value of the block at `body` begins, or its last statement.
-fn last_value(g: &G, body: u32) -> u32 {
+pub fn last_value(g: &G, body: u32) -> u32 {
     let end = body + g.tok(body).payload();
     let (mut q, mut last) = (body + 1, body + 1);
     while q < end {

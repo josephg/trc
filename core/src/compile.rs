@@ -1129,6 +1129,7 @@ fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'stat
     }
     // What opaque types are is forgotten: these bodies are read again.
     *g.reading.lock().unwrap() = Default::default();
+    g.lint.forget_bodies();
     g.lates.lock().unwrap().clear();
     lib
 }
