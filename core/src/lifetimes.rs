@@ -205,6 +205,8 @@ pub struct Fields {
     /// As in `Sig`.
     pub outlives: Vec<(u32, u32)>,
     pub types: Vec<(Ty, u32)>,
+    /// What the struct or enum asks of traits, as a fn does: `asks` and `whole`.
+    pub sig: Rc<Sig>,
 }
 
 /// The header of an impl of a trait, in terms of its own parameters: the type, the arguments of the trait, and the

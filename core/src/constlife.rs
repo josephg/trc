@@ -96,11 +96,7 @@ impl Maker<'_, '_> {
         let own: Vec<u32> = (1..sig.n).map(|_| s.fresh()).collect();
         let of: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();
         let parts: Vec<&[u32]> = of.iter().map(|p| &*p.l).collect();
-        for a in &of {
-            if a.l.len() > 1 && self.has_bounds(a.ty) {
-                self.formed(s, a, tk);
-            }
-        }
+        s.entered.extend(of.iter().map(|a| (a.clone(), tk)));
         let me = if k.home.as_trait().is_some() {
             self.of_trait(s, here, &u, &sig, &own, &of, tk);
             of.first().cloned()
@@ -112,9 +108,7 @@ impl Maker<'_, '_> {
                 let a = s.written(a);
                 self.relate(s, &a, &me, INV, tk, Why::Told);
             }
-            if me.l.len() > 1 && self.has_bounds(me.ty) {
-                self.formed(s, &me, tk);
-            }
+            s.entered.push((me, tk));
         }
         let at = |x: u32| {
             if x == STATIC || x >= BOUND {

@@ -1384,6 +1384,8 @@ impl Fx<'_> {
             self.fill_by_bounds(&mut p, &known);
             r.l.push(p);
         }
+        let (asks, whole) = said.asks.into_iter().partition(|a| a.own.is_empty());
+        r.sig = Rc::new(Sig { n: r.n, asks, whole, ..Default::default() });
         (r.outlives, r.types) = (said.outlives, said.types);
         r.outlives.append(&mut w.among);
         Ok(self.finish_fields(id, r))
