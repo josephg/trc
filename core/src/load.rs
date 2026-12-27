@@ -197,10 +197,10 @@ pub struct Files {
     /// Are bodies read by now? What earlier goes found.
     fixed: std::sync::atomic::AtomicBool,
     /// An image is made, which must have all files that bodies ask for.
-    pub kept: Phase<bool>,
+    pub kept: Told<bool>,
     pub known: Phase<Vec<String>>,
     /// Once this much text is taken, the crate is a large one.
-    large: Phase<usize>,
+    large: Told<usize>,
 }
 
 /// Is this an image that all programs read? As few pieces as can be, since each is a mapping of its own: so one thread
@@ -241,7 +241,7 @@ impl Room {
             return n.max(64 << 10).next_multiple_of(4096);
         }
         let taken = g.files.text.load(Relaxed);
-        let least = if taken > *g.files.large && taken < X0 as usize / 2 {
+        let least = if taken > g.files.large.peek() && taken < X0 as usize / 2 {
             BIG
         } else if taken > X0 as usize / 4 {
             SMALL
@@ -520,7 +520,10 @@ fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'
 }
 /// The same, with its first token at `base`.
 fn lex_at(g: &G, file: &'static File, p: usize, base: usize) -> Result<&'static Cut, CompileError> {
-    let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None)
+    // SAFETY: `lex_whole`, or who has cut the file, has made so much room there, and nobody else reads or writes it
+    // yet.
+    let out = unsafe { std::slice::from_raw_parts_mut((g.toks as *mut u32).add(base), file.e - p + 2) };
+    let n = lex::lex(&g.src[..file.e + PAD], p, file.e, out, &g.syms, None, None)
         .and_then(|n| text(g, p, file.e).map(|_| n))
         .map_err(|e| lex_err(g, file, p, e))?;
     Ok(Box::leak(Box::new(Cut::new(p, file.e, base as u32, n as u32, file))))
@@ -551,16 +554,10 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
         i = j;
     }
     if (cr != 0 || bad) && t.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') {
-        let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
-        if let Err(x) = lex::lex(
-            &g.src[..e + PAD],
-            s,
-            e,
-            buf.as_mut_ptr(),
-            &g.syms,
-            Some(&mut vec![]),
-            Some(&mut Default::default()),
-        ) {
+        let mut buf = vec![0; e - s + 130];
+        if let Err(x) =
+            lex::lex(&g.src[..e + PAD], s, e, &mut buf, &g.syms, Some(&mut vec![]), Some(&mut Default::default()))
+        {
             if x.1.starts_with("bare CR") {
                 return Err(x);
             }
@@ -631,8 +628,8 @@ pub fn turned(g: &G) -> Vec<(u32, u8, (&'static File, usize))> {
 }
 /// The error with its place, which for some takes another go.
 fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
-    let mut buf: Vec<u32> = Vec::with_capacity(file.e - p + 2);
-    let e = lex::lex(&g.src[..file.e + PAD], p, file.e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), None)
+    let mut buf = vec![0; file.e - p + 130];
+    let e = lex::lex(&g.src[..file.e + PAD], p, file.e, &mut buf, &g.syms, Some(&mut vec![]), None)
         .err()
         .unwrap_or(e);
     let is_of_brackets = e.1.ends_with(" bracket") || e.1 == "unexpected closing delimiter";
@@ -857,9 +854,9 @@ impl Files {
             reused: Default::default(),
             dirs: Default::default(),
             fixed: false.into(),
-            kept: Phase::new(false),
+            kept: Told::new(false),
             known: Phase::new(vec![]),
-            large: Phase::new(usize::MAX),
+            large: Told::new(usize::MAX),
         }
     }
     /// For files, each by where its text begins: its path and a token of it.
@@ -1009,7 +1006,7 @@ pub fn load(
     let all = g.files.cuts.get_mut();
     all.push(own); // before the walk, for the line of an error in it
     let mut chunks = guard(|| collect::walk(g, own.base, own.base + own.n, collect::CRATE))?;
-    g.files.dirs.lock().unwrap().insert(*g.root, Dir::File(root));
+    g.files.dirs.lock().unwrap().insert(g.root.peek(), Dir::File(root));
     if chunks.iter().any(|c| c.kid.is_some()) {
         let w = Work {
             g,
@@ -1021,11 +1018,11 @@ pub fn load(
             cuts: Default::default(),
         };
         w.kids(root, &chunks);
-        *g.files.large.get_mut() = if lone {
+        g.files.large.put(if lone {
             usize::MAX
         } else {
             g.files.text.load(Relaxed) + *threads * BIG
-        };
+        });
         // A small crate is read before the others have woken up.
         loop {
             w.run(|q| {
@@ -1186,7 +1183,7 @@ impl G {
         let (file, p) = read(self, &Task { id: 0, tok, name, path, at, up: file.unwrap() }, &mut room);
         let c = lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
         self.files.late.lock().unwrap().push(c);
-        if *self.mac.procs {
+        if self.mac.procs.peek() {
             self.files.named.lock().unwrap().push((m, c));
         }
         self.files.dirs.lock().unwrap().insert(m, Dir::File(file));
@@ -1255,7 +1252,7 @@ impl G {
         // An earlier go would have had it, but for an error that comes now.
         // The names in one with tokens need their numbers before any body is read. Another one may come late, unless
         // the image is there by now, which must have it.
-        let needed = into == NONE && (toks || *self.files.kept);
+        let needed = into == NONE && (toks || self.files.kept.peek());
         if needed && self.files.fixed.load(Relaxed) && !self.files.known.iter().any(|x| x == name) {
             self.files.wanted.lock().unwrap().push(name.into());
             if toks {

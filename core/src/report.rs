@@ -613,7 +613,7 @@ pub fn without_main(g: &G) -> CompileError {
     };
     let imported = (0..g.imports.len())
         .map(|i| &g.imports[i])
-        .find(|import| import.module == *g.root && import.name == lex::s::MAIN);
+        .find(|import| import.module == g.root.peek() && import.name == lex::s::MAIN);
     if let Some(import) = imported {
         let mut start = import.tok;
         while g.tok(start - 1) == lex::k::PATH && g.tok(start - 2).kind() != lex::k::GT {
@@ -642,7 +642,7 @@ pub fn without_main(g: &G) -> CompileError {
 pub fn end_of_root(g: &G) -> u32 {
     let named = (0..g.imports.len())
         .map(|i| &g.imports[i])
-        .find(|i| i.module == *g.root && i.name == lex::s::MAIN);
+        .find(|i| i.module == g.root.peek() && i.name == lex::s::MAIN);
     if let Some(i) = named {
         return i.tok;
     }

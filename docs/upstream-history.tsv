@@ -1555,3 +1555,13 @@ time	commit	commit_time	branch	source	system	suite	options	files	tests	relevant	
 2026-12-27T17:05:47+11:00	3a7382f69e67	2026-12-22T11:00:00+11:00	main	run	linux	ui	std-real,helpers,rules10,tests-1.101.0	20639	22896	18712	17552	93.80	244	9	26	412	141	-
 2026-12-27T17:22:18+11:00	09e7a7357ef2	2026-12-27T17:02:48+11:00	merge-next125	run	linux	ui	std-real,helpers,rules10,tests-1.101.0	20639	22896	18712	17522	93.64	258	9	21	410	141	-
 2026-12-27T18:05:59+11:00	5730f80f6b4d	2026-12-27T17:48:18+11:00	merge-next128	run	linux	ui	std-real,helpers,rules10,tests-1.101.0	20639	22896	18712	17522	93.64	258	9	21	410	141	-
+2026-12-27T21:12:43+11:00	b376bf5d4ccd	2026-12-27T20:33:55+11:00	merge-next142	run	linux	ui	std-real,helpers,rules10,tests-1.101.0	20639	22896	18712	17554	93.81	239	9	38	403	145	-
+2026-12-27T21:33:59+11:00	536b14d55829+	2026-12-27T21:25:47+11:00	json1	run	darwin	ui	std-real,helpers,rules10,tests-r101	20639	22896	18651	17484	93.74	245	10	43	409	138	-
+2026-12-27T21:35:58+11:00	536b14d55829+	2026-12-27T21:25:47+11:00	json1	run	darwin	ui	std-real,helpers,rules10,tests-r101	5	5	5	5	100.00	0	0	0	0	0	argument-suggestions/extra_arguments,argument-suggestions/issue-109425,suggestions/issue-109396,suggest-turbofish-parsed
+2026-12-27T21:36:19+11:00	536b14d55829+	2026-12-27T21:25:47+11:00	json1	run	darwin	ui	std-real,helpers,rules10,tests-r101	29	29	28	28	100.00	0	0	0	0	0	argument-suggestions/
+2026-12-27T21:39:53+11:00	536b14d55829+	2026-12-27T21:25:47+11:00	json1	run	darwin	ui	std-real,helpers,rules10,tests-r101	5	5	5	5	100.00	0	0	0	0	0	argument-suggestions/extra_a,argument-suggestions/issue-109425,suggestions/issue-109396,suggest-turbofish-parsed
+2026-12-27T21:56:16+11:00	9729dd3401f9+	2026-12-27T21:51:21+11:00	json1	run	darwin	ui	std-real,helpers,rules10,tests-r101	115	118	118	115	97.46	1	0	0	2	0	associated-type-bounds/nested-associated-type-bound,mismatched_types/,traits/bound
+2026-12-27T22:07:09+11:00	bc3a5f3a62ee	2026-12-27T21:17:25+11:00	merge-next147	run	linux	ui	std-real,helpers,rules10,tests-1.101.0	20639	22896	18712	17554	93.81	239	9	38	403	145	-
+2026-12-28T01:07:35+11:00	f7c63941e369	2026-12-28T00:20:55+11:00	merge-next157	run	linux	ui	std-real,helpers,rules10,tests-1.101.0	20639	22896	18712	17562	93.85	239	9	34	402	145	-
+2026-12-28T04:20:00+11:00	1af902d0af1d	2026-12-28T03:02:26+11:00	merge-next167	run	linux	ui	std-real,helpers,rules10,tests-1.101.0	20639	22896	18728	17567	93.80	227	9	59	403	145	-
+2026-12-28T06:30:50+11:00	5c7b41d80bb0	2026-12-28T06:03:45+11:00	merge-next184	run	linux	ui	std-real,helpers,rules10,tests-1.101.0	20639	22896	18720	17584	93.93	226	9	44	400	140	-

@@ -66,12 +66,12 @@ impl Fx<'_> {
         if self.dead || Ty::any_local([a, f, h]) || g.hasp(a) || g.hasc(a) || self.nd(a) {
             return None;
         }
-        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[f.base()], g.tys[h.base()]) else {
+        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.kind(f), g.kind(h)) else {
             return None;
         };
-        let (s, n) = match g.tys[a.base()] {
-            Tk::Tuple(s, n) => (s, n),
-            _ if g.is_unit(a) => (0, 0),
+        let parts = match g.kind(a) {
+            Tk::Tuple(parts) => g.list(parts),
+            _ if g.is_unit(a) => &[],
             _ => return None,
         };
         let plain = |f: FnId| {
@@ -92,8 +92,7 @@ impl Fx<'_> {
         let p = self.args[base].0;
         self.args.truncate(base);
         if some {
-            for i in 0..n {
-                let t = g.tylist[(s + i) as usize];
+            for (i, &t) in (0..).zip(parts) {
                 let e = E::new(t, L(p, g.field_off(a, i) as u32));
                 match self.cls(t) {
                     Cls::Unit => {}
@@ -195,9 +194,9 @@ impl Fx<'_> {
             return None;
         }
         if fun.intr > intr::TRANSMUTE
-            && fun.module == *self.g.intrm
+            && fun.module == self.g.intrm.peek()
             && !self.g.in_lib(self.module)
-            && self.module >= *self.g.root
+            && self.module >= self.g.root.peek()
             && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes")
             && !self.g.feature("core_intrinsics")
             && self.g.wrote(fun.name)
@@ -207,7 +206,7 @@ impl Fx<'_> {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
         if fun.intr == intr::OTHER
-            && fun.nparams == 4
+            && fun.params.len() == 4
             && self.g.name(fun.name) == "carrying_mul_add"
             && self.sh(self.ltl[gv as usize]) == t::U128
         {
@@ -261,7 +260,7 @@ impl Fx<'_> {
             intr::AXCHG.. => (2, 2),
             _ => (1, 1),
         };
-        if fun.np < tys || fun.nparams != args {
+        if fun.np < tys || fun.params.len() != args {
             return None;
         }
         let ty = self.sh(self.ltl[gv as usize]);
@@ -530,11 +529,11 @@ impl Fx<'_> {
         if mods(t) != 0 {
             return None;
         }
-        let Lt::App(a, l, _) = self.lk(t) else { return None };
+        let Lt::App(a, l) = self.lk(t) else { return None };
         if !self.g.is_lang(a, La::NON_NULL) {
             return None;
         }
-        let x = self.sh(self.telem(t, l, 0));
+        let x = self.sh(self.telem(l, 0));
         let ptr = self.ptr_to(x, CPTR);
         (!self.is_var(x) && self.cls(ptr) == Cls::Scalar).then_some(ptr)
     }
@@ -593,7 +592,7 @@ impl Fx<'_> {
     /// Arithmetic that wraps, also where rustc says it may not, that of pointers, and reading a value.
     fn simple(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
         let what = fun.intr;
-        if fun.np != 1 + (what == intr::OFFSET) as u16 || fun.nparams != 1 + (what != intr::READ) as u32 {
+        if fun.np != 1 + (what == intr::OFFSET) as u16 || fun.params.len() != 1 + (what != intr::READ) as u32 {
             return None;
         }
         let ty = self.sh(self.ltl[gv as usize]);
@@ -757,8 +756,10 @@ impl Fx<'_> {
                     && !ty.is_local()
                     && !self.is_param(ty)
                     && matches!(
-                        self.g.tys[ty],
-                        Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..)
+                        self.g.itself(ty),
+                        Some(
+                            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..)
+                        )
                     ))
         {
             self.not_atomic(ty);

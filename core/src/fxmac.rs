@@ -56,7 +56,7 @@ impl<'g> Fx<'g> {
         loop {
             let id = if w == 0 {
                 // One that only a format string names is new here, and there is no variable of that name.
-                Some(sym).filter(|sym| (*sym as usize) < *g.nsym)
+                Some(sym).filter(|sym| (*sym as usize) < g.nsym.peek())
             } else {
                 self.hy.get(&(sym, w)).copied()
             };
@@ -69,7 +69,7 @@ impl<'g> Fx<'g> {
                     return v;
                 }
             }
-            if w == 0 || sym as usize >= *g.nsym && g.sidew(w & !CTX) & CTX == 0 {
+            if w == 0 || sym as usize >= g.nsym.peek() && g.sidew(w & !CTX) & CTX == 0 {
                 return 0;
             }
             let l = self.x.def_of(w & !CTX);
@@ -125,7 +125,7 @@ impl<'g> Fx<'g> {
         self.x.reset();
         if self.hy.len() > 1 << 12 {
             self.hy.clear();
-            self.scope.truncate(*self.g.nsym + 1);
+            self.scope.truncate(self.g.nsym.peek() + 1);
         }
     }
 
@@ -138,7 +138,7 @@ impl<'g> Fx<'g> {
             }
         }
         self.x.module = self.module;
-        self.x.live = self.scope[*self.g.nsym];
+        self.x.live = self.scope[self.g.nsym.peek()];
         let r = self.x.call(self.p);
         r
     }
@@ -560,7 +560,7 @@ impl<'g> Fx<'g> {
     /// last macro.
     #[inline(never)]
     pub(super) fn local_mac(&mut self) {
-        let slot = *self.g.nsym;
+        let slot = self.g.nsym.peek();
         self.x.live = self.scope[slot];
         let (l, after) = self.x.local(self.p, self.undo.len() as u32 + 1, self.cx.len() as u32);
         self.undo.push((slot as u32, self.scope[slot]));

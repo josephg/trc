@@ -111,12 +111,7 @@ impl<'g> Fx<'g> {
         }
         let im = g.timpls[i];
         let v = g.iitems[(im.items + g.iitem(it.def(), tr)) as usize];
-        if im.dfl
-            || im.par.is_some()
-            || v.is_none()
-            || !matches!(g.tys[v.ty().base()], Tk::Param(_))
-            || mods(v.ty()) != 0
-        {
+        if im.dfl || im.par.is_some() || v.is_none() || !matches!(g.kind(v.ty()), Tk::Param(_)) || mods(v.ty()) != 0 {
             return None;
         }
         let head = self.inst(im.args, gv);
@@ -283,12 +278,12 @@ impl<'g> Fx<'g> {
             return false;
         };
         let f = &g.fns[f];
-        let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+        let params = g.list(f.params);
         let by_ref = |t: Ty| mods(t) != 0 && g.deref(t).0 <= MUTREF;
         params
             .iter()
             .zip(g.tuple_of(wanted))
-            .any(|(is, want)| by_ref(*want) && mods(*is) == 0 && matches!(g.tys[*is], Tk::Param(_)))
+            .any(|(is, want)| by_ref(*want) && mods(*is) == 0 && matches!(g.itself(*is), Some(Tk::Param(_))))
     }
     /// `b` is a bound of `im`, which is for `args`. Its trait is named at `at`, with some of the lifetimes `names`,
     /// which may be any. Does no impl prove that?
@@ -427,8 +422,8 @@ impl<'g> Fx<'g> {
         let gv = self.ltl.len() as u32;
         let args = self.sh(args);
         for i in 0..t.np {
-            let Lt::Tuple(s, _) = self.lk(args) else { return false };
-            let a = self.telem(args, s, i);
+            let Lt::Tuple(s) = self.lk(args) else { return false };
+            let a = self.telem(s, i);
             self.ltl.push(a);
         }
         for b in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {

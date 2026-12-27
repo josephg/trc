@@ -125,7 +125,7 @@ impl<'g> Walk<'g> {
             let mut own = g.files.cuts.iter().filter(|c| g.own(c.base) && c.base < crate::load::X0);
             self.idle = !own.any(|c| self.used(c));
             if !self.idle {
-                self.file(&mut c, *g.root);
+                self.file(&mut c, g.root.peek());
             }
         }
         let some = !named.is_empty();
@@ -599,7 +599,7 @@ impl<'g> Walk<'g> {
         t == k::PATH
             || t == kw(s::CRATE)
             || dollar(t)
-            || t.kind() == k::IDENT && g.outside(*g.root, t.payload()).is_some()
+            || t.kind() == k::IDENT && g.outside(g.root.peek(), t.payload()).is_some()
     }
     fn wait(&mut self, c: &Collect<'g>, p: u32, start: u32, items: bool) {
         self.todo.push(Todo {
@@ -632,7 +632,7 @@ impl<'g> Walk<'g> {
                 !self.unsure.contains(&name)
                     && (self.place.new.is_empty()
                         || g.names.get(CORE, MACSYM | name).ty.is_some()
-                        || *g.mac.uses && g.names.get(g.crate_of(self.place.m), EXT | MACSYM | name).ty.is_some())
+                        || g.mac.uses.peek() && g.names.get(g.crate_of(self.place.m), EXT | MACSYM | name).ty.is_some())
             } else {
                 self.place.new.is_empty() || self.outside(p)
             };

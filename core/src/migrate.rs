@@ -80,7 +80,7 @@ impl Fx<'_> {
             return None;
         }
         match g.tys[t] {
-            Tk::App(_, s, n) => Some(g.tylist.slice(s as usize, n as usize)),
+            Tk::App(_, s) => Some(g.list(s)),
             _ => Some(&[]),
         }
     }

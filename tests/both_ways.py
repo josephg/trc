@@ -107,6 +107,9 @@ def tried(compiler, file, library, target):
 def differs(compiler, file, library, target):
     alone, project = tried(compiler, file, library, target)
     what = [name for name, a, b in zip(("exit", "messages", "program"), alone, project) if a != b]
+    # Also if both do: the code of a crash of the compiler, see core/src/internal.rs.
+    if 70 in (alone[0], project[0]):
+        what.append("a crash of the compiler")
     return what and (file, library, what, alone, project)
 
 

@@ -16,10 +16,12 @@ use crate::{
 use std::sync::atomic::Ordering::*;
 
 /// Resolves some signatures and publishes their parameter lists. Returns the deferred ones.
-pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId> + Clone, lazy: bool) -> Vec<FnId> {
+pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, lazy: bool) -> Vec<FnId> {
     let mut out = Vec::with_capacity(1024);
+    // Of each fn, where its parameters are there.
+    let mut lists = vec![];
     let mut late = vec![];
-    for f in fs.clone() {
+    for f in fs {
         let before = (out.len(), fx.sigb.len(), fx.sigf.len());
         let read = fx.reading(|fx| {
             out.truncate(before.0);
@@ -38,6 +40,7 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId> + Cl
                 g.lose_fn(f);
             }
         }
+        lists.push((f, before.0, out.len() - before.0));
         // It is read again, from the bounds that it had, and finds out again whether it is `LEAK`.
         if fx.deferred {
             late.push(f);
@@ -48,10 +51,9 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId> + Cl
         }
     }
     fx.puts_off = PutsOff::Nothing;
-    let base = g.tylist.extend(&out);
-    for f in fs {
-        let f = g.fns.at(f);
-        f.params += base;
+    let all = g.add_list(&out);
+    for (f, from, n) in lists {
+        g.fns.at(f).params = all.part(from as u32, n as u32);
     }
     if !fx.sigf.is_empty() {
         let base = g.bounds.extend(&fx.sigb);
@@ -68,7 +70,7 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId> + Cl
 /// Reads the signatures of all fns. Aliases come first; whatever needs a constant evaluated comes last, as that may ask
 /// for signatures.
 fn fn_signatures(g: &'static G, fx: &mut Fx) {
-    let own = g.own_fns().filter(|f| *f < *g.dfn0);
+    let own = g.own_fns().filter(|f| *f < g.dfn0.peek());
     fx.resolve_aliases();
     subt(" aliases");
     let late = sig_batch(g, fx, own, true);
@@ -85,7 +87,7 @@ fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<FnId>) {
 
 /// Resolves supertraits and other bounds of trait `i`, and those on its associated types.
 pub fn trait_bounds(g: &G, i: TraitId) {
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let t = *g.traits.at(i);
     if t.state != BoundsAre::Unread {
         return;
@@ -107,7 +109,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     // So is what is said of an associated type of one of its own: `<Self::A as B>::C: D`.
     let inner = |b: &Bound| {
         let (mut t, mut n) = (g.bself(b), 0);
-        while let Tk::Proj(a, x) = g.tys[t.base()] {
+        while let Tk::Proj(a, x) = g.kind(t) {
             if mods(t) != 0 || t.is_local() {
                 return false;
             }
@@ -243,7 +245,7 @@ pub fn read_trait(g: &G, i: TraitId) {
 }
 
 fn traits(g: &'static G) {
-    if g.core.0 == *g.root {
+    if g.core.0 == g.root.peek() {
         for i in 0..NBT.bits() {
             trait_bounds(g, TraitId::at(i));
         }
@@ -258,7 +260,7 @@ fn traits(g: &'static G) {
         t.np > 1 && sup.iter().any(|b| !b.tr.is_trait() && g.hasj(b.args))
     };
     if own.iter().any(names_item) {
-        *g.adtb.get_mut() = true;
+        g.adtb.put(true);
         g.wfs.store(true, Relaxed);
     }
     fn all(g: &G, i: TraitId, at: TraitId, l: &mut Vec<(TraitId, TraitId)>) {
@@ -312,7 +314,7 @@ fn self_by_value(g: &G) {
             }
             let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
             for f in g.fns.slice(t.f0, t.nf as usize).iter().filter(|f| !f.sized) {
-                let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+                let params = g.list(f.params);
                 let as_values = f.has_body() && !g.feat(mac::UNSZ);
                 for (i, ty) in params.iter().chain([&f.ret]).enumerate() {
                     if g.holds_self(*ty, as_values) {
@@ -340,14 +342,10 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
         if t == old {
             return new;
         }
-        match g.tys[t.base()] {
-            Tk::Tuple(a, n) if mods(t) == 0 => g.intern_tuple(
-                &g.tylist
-                    .slice(a as usize, n as usize)
-                    .iter()
-                    .map(|t| put(g, *t, old, new))
-                    .collect::<Vec<_>>(),
-            ),
+        match g.kind(t) {
+            Tk::Tuple(a) if mods(t) == 0 => {
+                g.intern_tuple(&g.list(a).iter().map(|t| put(g, *t, old, new)).collect::<Vec<_>>())
+            }
             _ => t,
         }
     }
@@ -391,14 +389,17 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     // What is asked of an associated type of a trait of its own may lead back to where it is asked.
     let knot = |b: &Bound| {
         let t = g.bself(b);
-        mods(t) == 0 && matches!(g.tys[t], Tk::Proj(i, _) if i >= g.base.atys)
+        mods(t) == 0 && matches!(g.itself(t), Some(Tk::Proj(i, _)) if i >= g.base.atys)
     };
     let more = full
         || g.traits.slice(g.base.traits, g.own_traits().len()).iter().any(ask)
         || g.bounds
             .slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize)
             .iter()
-            .any(|b| b.tr.is_trait() && (ask(&g.traits[b.tr.expect_trait()]) || knot(b) || g.hasj(b.args)));
+            .any(|b| match b.tr.as_trait() {
+                Some(tr) => ask(&g.traits[tr]) || knot(b) || g.hasj(b.args),
+                None => b.tr.as_item().is_some_and(|it| g.atys[it].asks_of_own()),
+            });
     let j = |t: &Ty| *t != Ty::NONE && g.hasj(*t);
     let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
     for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {
@@ -421,7 +422,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     for i in g.own_fns() {
         fx.alone(|fx| {
             let f = &g.fns[i];
-            let l = g.tylist.slice(f.params as usize, f.nparams as usize);
+            let l = g.list(f.params);
             // A body looks at the types itself, but not at what associated types ask for.
             let a = if full {
                 l.iter()
@@ -655,7 +656,7 @@ fn big_signatures(g: &G, lib: bool) {
         if !(exports.contains(&i.into()) || if lib { public(f.sig) } else { named() }) {
             continue;
         }
-        for t in g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]) {
+        for t in g.list(f.params).iter().chain([&f.ret]) {
             if mods(*t) == 0 && !g.hasj(*t) && !g.no_size(*t) {
                 glob::moved(0, || f.sig - 1, || g.layout(*t));
             }
@@ -702,13 +703,13 @@ pub fn signatures(g: &'static G, lib: bool) {
     }
     what_drops(g);
     // Without any of these nothing depends on an impl, and most of what follows has nothing to do.
-    let traits = own_traits || *g.mayd || *g.hc;
+    let traits = own_traits || g.mayd.peek() || g.hc.peek();
 
-    *g.ready.get_mut() = 1;
+    g.ready.put(1);
     if traits {
         associated_types(g, &mut fx, impls);
     }
-    *g.ready.get_mut() = 2;
+    g.ready.put(2);
     if traits {
         fx.alone(|fx| plain_heads(g, fx, impls));
     }
@@ -723,7 +724,7 @@ pub fn signatures(g: &'static G, lib: bool) {
 
     fields(g, first_derived);
     layouts(g);
-    *g.ready.get_mut() = 3;
+    g.ready.put(3);
     for a in own_adts(g) {
         g.alone(|| {
             if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 && !a.is_enum() {
@@ -741,7 +742,7 @@ pub fn signatures(g: &'static G, lib: bool) {
     if g.bigs.load(Relaxed) {
         g.alone(|| big_signatures(g, lib));
     }
-    *g.sigs.get_mut() = true;
+    g.sigs.put(true);
     if traits {
         for i in g.own_timpls().take_while(|i| *i < first_derived) {
             fx.alone(|fx| fx.opaque_rets(&g.timpls[i]));
@@ -768,22 +769,22 @@ pub fn signatures(g: &'static G, lib: bool) {
     check_impls(g, &mut fx, first_derived, traits);
     check_types(g, &mut fx, traits);
     fx.alone(|fx| check_flat_bounds(g, fx));
-    if !inside() && g.main.is_some() && g.mac.limit.load(Relaxed) == 0 {
+    if !inside() && g.main.peek().is_some() && g.mac.limit.load(Relaxed) == 0 {
         fail(0, "queries overflow the depth limit!");
     }
 
     let needs_std = fx.alone(|fx| entry::check(g, fx, lib)).unwrap_or(false);
-    *g.nstr0.get_mut() = g.objs.len() as u32;
+    g.nstr0.put(g.objs.len() as u32);
     constants(g, &mut fx, lib, needs_std, traits);
     subt("consts");
     g.alone(|| life::check(g));
     subt("lifetimes");
     // In a project objects of all crates lie side by side. A program has those that it reaches.
-    *g.nstr1.get_mut() = if g.win.no == 0 {
+    g.nstr1.put(if g.win.no == 0 {
         g.objs.len() as u32
     } else {
         g.base.objs
-    };
+    });
 }
 
 /// The structs, enums and unions of this crate.
@@ -930,10 +931,10 @@ fn what_drops(g: &G) {
     // What core has to drop only matters to those who use it. What macros that are programs will write is not known.
     // The future of an `async fn` counts as one that has something to drop, which tells if it is kept until its scope
     // ends.
-    if *g.mac.procs || g.syms.drops.lock().unwrap().iter().any(|s| g.leads(*s)) || g.syms.occurs("await") {
-        *g.mayd.get_mut() = true;
+    if g.mac.procs.peek() || g.syms.drops.lock().unwrap().iter().any(|s| g.leads(*s)) || g.syms.occurs("await") {
+        g.mayd.put(true);
     }
-    if *g.dr && !g.base.dr {
+    if g.dr.peek() && !g.base.dr {
         let drop = TItem { def: g.traits[DROP].f0.def(), tr: DROP, name: lex::s::FDROP, n: 0 };
         g.list_item(lex::s::FDROP, g.titems.push(drop));
     }
@@ -1004,7 +1005,7 @@ fn adt_bounds(g: &'static G, fx: &mut Fx) {
         (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
         // One without parameters that names a lifetime counts within the type, also if it never holds, and is asked
         // where the type is used.
-        *g.adtb.get_mut() = true;
+        g.adtb.put(true);
         g.wfs.store(true, Relaxed);
     }
 }
@@ -1115,9 +1116,9 @@ fn check_types(g: &'static G, fx: &mut Fx, traits: bool) {
         fx.alone(|fx| fx.open_decls());
     }
     if traits {
-        well_formed(g, fx, *g.adtb && (g.wfs.load(Relaxed) || !g.only_std()));
+        well_formed(g, fx, g.adtb.peek() && (g.wfs.load(Relaxed) || !g.only_std()));
     }
-    if *g.mayd {
+    if g.mayd.peek() {
         drop_bounds(g, fx);
     }
     if traits && !inside() {
@@ -1135,7 +1136,7 @@ fn check_types(g: &'static G, fx: &mut Fx, traits: bool) {
     if g.unions.load(Relaxed) {
         unions(g, fx);
     }
-    if *g.hc || g.packed.load(Relaxed) {
+    if g.hc.peek() || g.packed.load(Relaxed) {
         copies(g, fx);
     }
 }

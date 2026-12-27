@@ -104,8 +104,7 @@ pub fn derives(g: &'static G) {
                     self_ty: ty,
                     sig: a.tok,
                     code: FnCode::Derived.into(),
-                    params: g.tylist.extend(&ps),
-                    nparams: ps.len() as u32,
+                    params: g.add_list(&ps),
                     ret,
                     igt: a.gt,
                     gt: 0,
@@ -163,7 +162,7 @@ pub fn derives(g: &'static G) {
 
 /// Calls `f` for the projections of parameters in `t`.
 fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
-    match g.tys[t.base()] {
+    match g.kind(t) {
         Tk::Proj(_, e) => {
             if g.hasp(t) {
                 f(t.base());
@@ -171,8 +170,8 @@ fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
             projs(g, e, f)
         }
         Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) => projs(g, e, f),
-        Tk::Tuple(a, n) | Tk::App(_, a, n) => {
-            for e in g.tylist.slice(a as usize, n as usize) {
+        Tk::Tuple(a) | Tk::App(_, a) => {
+            for e in g.list(a) {
                 projs(g, *e, f);
             }
         }
@@ -200,7 +199,7 @@ pub fn asks(g: &'static G) {
             }
             if !l.is_empty() {
                 let x = g.adts.at(i);
-                (x.asks, x.nasks) = (g.tylist.extend(&l), l.len() as u32);
+                x.asks = g.add_list(&l);
             }
         });
     }
@@ -210,10 +209,10 @@ impl G {
     /// Has all that a derived impl of `tr` for `t` asks for beside the type parameters? See `Adt::asks`.
     #[cold]
     pub fn asked_held(&self, tr: TraitId, t: Ty, env: &[Bound], depth: u32) -> bool {
-        let Tk::App(d, a, n) = self.tys[t] else {
+        let Some(Tk::App(d, a)) = self.itself(t) else {
             return true;
         };
-        let (x, args) = (&self.adts[d], self.tylist.slice(a as usize, n as usize));
+        let (x, args) = (&self.adts[d], self.list(a));
         // A type may come back to itself this way.
         if DEEP.get() > 64 {
             return true;
@@ -226,7 +225,7 @@ impl G {
         }
         DEEP.set(DEEP.get() + 1);
         let _back = Back;
-        let l = self.tylist.slice(x.asks as usize, x.nasks as usize);
+        let l = self.list(x.asks);
         l.iter().all(|t| self.follows(tr.into(), self.subst(*t, args), env, depth + 1))
     }
 }
@@ -304,8 +303,8 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
             if a.is_enum() && im.tr == g.lang_tr(La::DEFAULT) {
                 return;
             }
-            let l = if let Tk::App(_, s, n) = g.tys[ty] {
-                g.tylist.slice(s as usize, n as usize)
+            let l = if let Some(Tk::App(_, s)) = g.itself(ty) {
+                g.list(s)
             } else {
                 &[]
             };
@@ -327,7 +326,7 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
                     attr::name_at(g, a),
                 );
             }
-            let konst = g.feat(mac::DERIVEC) && !g.in_lib(*g.root) && derived_const(g, a, DERIVES[bit].0);
+            let konst = g.feat(mac::DERIVEC) && !g.in_lib(g.root.peek()) && derived_const(g, a, DERIVES[bit].0);
             attr::each_field(g, a, false, |f| {
                 let t = fx.nz(g.subst(f.ty, l));
                 if konst
@@ -392,8 +391,8 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
             if a.drop.is_some() {
                 fail(im.tok, "the trait `Copy` cannot be implemented for this type; the type has a destructor");
             }
-            let l = if let Tk::App(_, s, n) = g.tys[im.args] {
-                g.tylist.slice(s as usize, n as usize)
+            let l = if let Some(Tk::App(_, s)) = g.itself(im.args) {
+                g.list(s)
             } else {
                 &[]
             };
@@ -416,7 +415,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             g.deref(t).0 != MUTREF
         } else {
             t.is_prim()
-                || matches!(g.tys[t], Tk::Struct(a) | Tk::Enum(a)
+                || matches!(g.itself(t), Some(Tk::Struct(a) | Tk::Enum(a))
                     if g.adts[a].derive & (d | 3 << HAND) == d)
         }
     };

@@ -77,8 +77,8 @@ fn intrinsics(g: &G) {
         let x = g.fns.at(f);
         let core = g.in_core(x.module);
         // A program may give a body, for a compiler that does not know the intrinsic. Ours does.
-        if x.has_body() && !core && !crate::inside() && *g.intrm != NONE {
-            if let Some(t) = with_body(*g.intrm, x.name).filter(|_| is_known(g, x)) {
+        if x.has_body() && !core && !crate::inside() && g.intrm.peek() != NONE {
+            if let Some(t) = with_body(g.intrm.peek(), x.name).filter(|_| is_known(g, x)) {
                 g.names.at(x.module, x.name).mean(1, t);
             }
             continue;
@@ -108,14 +108,14 @@ fn intrinsics(g: &G) {
                 _ => intr::OTHER,
             };
         }
-        let m = if !core && !crate::inside() { *g.intrm } else { own };
+        let m = if !core && !crate::inside() { g.intrm.peek() } else { own };
         if m == NONE {
             continue;
         }
         let mut t = with_body(m, x.name);
         // The other module of ours, lib/simd.rs.
         if g.names.get(m, x.name).val.is_none() && g.name(x.name).starts_with("simd_") {
-            let m = module_of(g, *g.root, "simd_");
+            let m = module_of(g, g.root.peek(), "simd_");
             if m != NONE {
                 t = with_body(m, x.name);
             }
@@ -224,7 +224,7 @@ pub fn decls(g: &G, p: &Piece, mods: &Mods) {
         let vis = mods.get(g, vis, at);
         if m.at.load(Relaxed) != GLOBAL {
             m.at.store(HYGIENIC + at, Relaxed);
-            *g.mac.decls.get_mut() = true;
+            g.mac.decls.put(true);
         }
         g.names.get_mut().reserve(1);
         g.mac.paths.row(m.name as usize).set(1);
@@ -251,7 +251,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
         .iter()
         .map(|(_, p)| {
             if p.hc {
-                *g.hc.get_mut() = true;
+                g.hc.put(true);
             }
             names += p.entries();
             let r = b;
@@ -264,7 +264,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     // Those of the chunks are known since `scopes`.
     for (_, p) in list.iter().filter(|p| p.0 == expansions) {
         decls(g, p, &mods[expansions]);
-        if *g.mac.decls {
+        if g.mac.decls.peek() {
             note_own(g, p, &mods[expansions]);
         }
     }
@@ -281,7 +281,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     if !bad.is_empty() {
         twice(g, list, &bases, mods, &bad);
     }
-    if g.core.0 == *g.root {
+    if g.core.0 == g.root.peek() {
         adopt(g, i0, t0);
     }
     intrinsics(g);
@@ -444,8 +444,7 @@ impl Placed<'_> {
                         FnCode::None
                     }
                     .into(),
-                    params: 0,
-                    nparams: 0,
+                    params: List::EMPTY,
                     ret: t::UNIT,
                     has_self: false,
                     sized: false,
@@ -675,7 +674,7 @@ impl Placed<'_> {
                 },
             );
             // In the root, it is a name for all of the crate.
-            if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE {
+            if x.flags & XCRATE != 0 && m == g.root.peek() && x.name != s::UNDERSCORE {
                 if x.tok >= crate::load::X0 {
                     shadows(g, x);
                 }

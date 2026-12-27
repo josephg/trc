@@ -243,7 +243,7 @@ impl G {
             .map(|b| 1 << b)
             .or_else(|| crate::attr::TESTS.iter().find(|x| x.0 == self.name(name)).map(|x| x.1));
         if let Some(b) = bit {
-            if *self.mac.shadow & b == 0 {
+            if self.mac.shadow.peek() & b == 0 {
                 HIDDEN[self.win.first as usize].fetch_or(b, Relaxed);
                 crate::fail(0, "a renamed macro");
             }
@@ -252,12 +252,14 @@ impl G {
     /// Did `renames` find one? Then all is done once more, and `note_foreign` knows.
     #[cold]
     pub fn renamed(&self) -> bool {
-        *self.mac.procs && HIDDEN[self.win.first as usize].load(Relaxed) & !*self.mac.shadow != 0
+        self.mac.procs.peek() && HIDDEN[self.win.first as usize].load(Relaxed) & !self.mac.shadow.peek() != 0
     }
     /// Once all crates are known: the names that matter where attributes are read.
     #[cold]
     pub fn note_foreign(&self) {
-        *self.mac.shadow.get_mut() |= HIDDEN[self.win.first as usize].load(Relaxed);
+        self.mac
+            .shadow
+            .put(self.mac.shadow.peek() | (HIDDEN[self.win.first as usize].load(Relaxed)));
         for i in self.all(&self.mac.defs) {
             let d = self.mac.defs[i];
             if !d.native.foreign() {
@@ -266,11 +268,13 @@ impl G {
             let m = self.mac_of(i);
             if d.native == Native::Attribute {
                 self.mac.attrs.get_mut().push(self.name(d.name).into());
-                *self.mac.shadow.get_mut() |=
-                    crate::attr::TESTS.iter().find(|x| x.0 == self.name(d.name)).map_or(0, |x| x.1);
+                let known = crate::attr::TESTS.iter().find(|x| x.0 == self.name(d.name)).map_or(0, |x| x.1);
+                self.mac.shadow.put(self.mac.shadow.peek() | known);
             }
             if d.native == Native::Derive {
-                *self.mac.shadow.get_mut() |= crate::collect::derive_bit(self, d.name).map_or(0, |b| 1 << b);
+                self.mac
+                    .shadow
+                    .put(self.mac.shadow.peek() | (crate::collect::derive_bit(self, d.name).map_or(0, |b| 1 << b)));
             }
             self.mac
                 .helpers
@@ -1090,7 +1094,7 @@ fn literal(g: &G, t: &str) -> Result<Vec<u32>, String> {
 fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> {
     // Nobody writes behind it, where the lexer may look.
     let at = g.new_room(t);
-    let (mut b, mut pos) = (Vec::with_capacity(2 * t.len() + 130), vec![]);
+    let (mut b, mut pos) = (vec![0; 2 * t.len() + 130], vec![]);
     let mut loose = Loose {
         strict: (!edition.is_empty()).then_some(edition >= "2021"),
         docs: true,
@@ -1100,7 +1104,7 @@ fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> 
         &g.src[..(at + t.len() + 128).min(g.src.len())],
         at,
         at + t.len(),
-        b.as_mut_ptr(),
+        &mut b,
         &g.syms,
         Some(&mut pos),
         Some(&mut loose),
@@ -1112,9 +1116,7 @@ fn lexed(g: &G, t: &str, edition: &str) -> Result<(Vec<u32>, Vec<u32>), String> 
             e.1.into()
         }
     })?;
-    unsafe {
-        b.set_len(n);
-    }
+    b.truncate(n);
     let guarded = |i: usize| b[i] == k::HASH && matches!(g.src[pos[i] as usize + 1], b'"' | b'#');
     if edition >= "2024" && (0..n).any(guarded) {
         return Err("invalid string literal: reserved since edition 2024".into());

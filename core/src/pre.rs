@@ -805,9 +805,9 @@ pub fn make<C: crate::cg::Gen + 'static>(
     run: impl Fn(C, usize) -> (C, Vec<CompileError>),
 ) -> Vec<CompileError> {
     // What is read now is read as in a program: as if this crate were done.
-    let (base, direct) = (*g.base, *g.direct);
+    let (base, direct) = (*g.base, g.direct.peek());
     g.base.get_mut().fns = FnId::at(g.fns.len() as u32);
-    *g.direct.get_mut() = FnId::at(u32::MAX);
+    g.direct.put(FnId::at(u32::MAX));
     // What could not be made before is left to the program.
     g.old.mask.store(0, Relaxed);
     let (from, i0) = (g.old.parts.last().map_or([0; 4], |p| p.end()), g.base.insts as usize);
@@ -1109,7 +1109,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
     let (sigs, isigs) = c.raw_sigs();
     let ready = crate::lines::Ready::make(g, c, i0, threads);
     g.old.get_mut().new = Some(Raw {
-        code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) },
+        code: c.code().part(0, c.code().n),
         relocs: bytes::<Reloc>(c.relocs()),
         parts,
         rec,
@@ -1128,6 +1128,6 @@ pub fn make<C: crate::cg::Gen + 'static>(
         ],
     });
     *g.base.get_mut() = base;
-    *g.direct.get_mut() = direct;
+    g.direct.put(direct);
     errs
 }

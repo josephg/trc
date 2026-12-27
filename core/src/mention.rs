@@ -161,7 +161,7 @@ pub fn walk(g: &'static G, lib: bool) -> Vec<CompileError> {
     let _shown = Shown(show(true));
     let r = from(g, l);
     // Does the program need the fn where that is?
-    match *g.main {
+    match g.main.peek() {
         Some(main) if !r.is_empty() && !lib => from(g, vec![Item::Fn(main.into(), t::UNIT)]),
         _ => r,
     }
@@ -179,7 +179,7 @@ pub fn main(g: &'static G) -> Option<CompileError> {
         .filter(|f| *f >= g.base.fns && g.fns[*f].has_body())
         .map(|f| Item::Fn(f.into(), t::UNIT))
         .collect();
-    l.extend(g.main.map(|f| Item::Fn(f.into(), t::UNIT)));
+    l.extend(g.main.peek().map(|f| Item::Fn(f.into(), t::UNIT)));
     from(g, l).into_iter().next()
 }
 fn from(g: &'static G, todo: Vec<Item>) -> Vec<CompileError> {
@@ -220,7 +220,7 @@ impl Walk {
                         self.todo.push(Item::Fn(f.into(), s.iargs));
                     }
                 }
-                if let Tk::Array(e, _) | Tk::Slice(e) = g.tys[t] {
+                if let Some(Tk::Array(e, _) | Tk::Slice(e)) = g.itself(t) {
                     self.todo.push(Item::Drop(e));
                 }
                 if g.is_box(t) {
@@ -290,10 +290,10 @@ impl Walk {
     /// Is something of the program in this type, so that a fn of a library with it may name constants of the program?
     fn own(&self, t: Ty) -> bool {
         let g = self.g;
-        match g.tys[t.base()] {
+        match g.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) => a >= g.base.adts,
-            Tk::App(a, s, n) => a >= g.base.adts || g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
-            Tk::Tuple(s, n) => g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
+            Tk::App(a, s) => a >= g.base.adts || g.list(s).iter().any(|t| self.own(*t)),
+            Tk::Tuple(s) => g.list(s).iter().any(|t| self.own(*t)),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.own(e),
             Tk::FnDef(f, a) => f >= g.base.fns || self.own(a),
             Tk::Closure(c, a) => c >= g.base.clos || self.own(a),

@@ -521,8 +521,8 @@ impl Maker<'_, '_> {
         }
         let fun = &self.g.fns[self.fx.cur.unwrap()];
         let mut l = vec![];
-        if i < fun.nparams as u32 {
-            self.opaques_in(self.g.tylist[(fun.params + i) as usize], &mut 0, &mut l);
+        if i < fun.params.len() as u32 {
+            self.opaques_in(self.g.list(fun.params)[i as usize], &mut 0, &mut l);
         }
         !l.is_empty()
     }
@@ -877,7 +877,7 @@ impl Maker<'_, '_> {
         self.relate(s, &a, &b, CO, tk, Why::Return);
     }
     fn is_opaque(&self, t: Ty) -> bool {
-        t.is_row() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Proj(it, _) if self.g.is_hidden(it))
+        t.is_row() && mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::Proj(it, _)) if self.g.is_hidden(it))
     }
     /// Where the slots of each `impl Trait` in `t` are, from `at` on, how many it has with those of its arguments, and
     /// its number.
@@ -886,7 +886,7 @@ impl Maker<'_, '_> {
             return;
         }
         let o = self.g.opened(t);
-        if let (true, Tk::Proj(it, _)) = (t.is_row() && mods(t) == 0, self.g.tys[t.base()]) {
+        if let (true, Tk::Proj(it, _)) = (t.is_row() && mods(t) == 0, self.g.kind(t)) {
             if self.g.is_hidden(it) {
                 out.push((*at, self.slots(t) as usize, it));
             }
@@ -1011,7 +1011,7 @@ impl Maker<'_, '_> {
         {
             return Some(b.l.to_vec());
         }
-        let object = |t: Ty| mods(t) == 0 && matches!(self.g.tys[t], Tk::Dyn(..));
+        let object = |t: Ty| mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::Dyn(..)));
         if object(b.ty) && !object(a.ty) {
             objects.push((a.clone(), b.clone()));
             return Some(a.l.to_vec());
@@ -1038,7 +1038,7 @@ impl Maker<'_, '_> {
     /// that this hides.
     fn keeps_word(&mut self, s: &mut Lives, sig: &Sig, hidden: Ty, a: &Full, tk: u32) {
         let g = self.g;
-        let Tk::Proj(me, _) = g.tys[hidden.base()] else {
+        let Tk::Proj(me, _) = g.kind(hidden) else {
             return;
         };
         let Some(by) = g.fn_that_hides(me) else { return };
@@ -1101,7 +1101,7 @@ impl Maker<'_, '_> {
         if who == ITSELF {
             return Some(a.clone());
         }
-        let Tk::Proj(it, of) = self.g.tys[who.base()] else {
+        let Tk::Proj(it, of) = self.g.kind(who) else {
             return None;
         };
         let of = self.behind_itself(s, ask, of, a)?;
@@ -1140,7 +1140,7 @@ impl Maker<'_, '_> {
     fn beside_items(&mut self, s: &mut Lives, a: &Full, b: &Full, parts: &mut Vec<(Full, Ty)>, tk: u32) {
         let Some(life) = b.l.first() else { return };
         self.all_outlive(s, a.ty, &a.l, *life, tk, Why::Return);
-        let Tk::Dyn(_, types, _) = self.g.tys[b.ty] else {
+        let Some(Tk::Dyn(_, types, _)) = self.g.itself(b.ty) else {
             return;
         };
         let items = self.object_items(b);
@@ -1166,7 +1166,8 @@ impl Maker<'_, '_> {
     }
     /// Are the lifetimes in `t` all those of an `impl Trait`?
     fn only_hidden(&self, t: Ty) -> bool {
-        let own = t.is_row() && mods(t) == 0 && matches!(self.g.tys[t], Tk::Proj(it, _) if self.g.is_hidden(it));
+        let own =
+            t.is_row() && mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::Proj(it, _)) if self.g.is_hidden(it));
         let o = self.g.opened(t);
         own || o.n == 0 && o.parts.iter().all(|t| self.only_hidden(*t))
     }
@@ -1257,7 +1258,7 @@ impl Maker<'_, '_> {
     }
     /// The associated type `it` of an `impl Trait`.
     fn hidden_item(&mut self, s: &mut Lives, it: ATyId, of: &Full) -> Option<Vec<u32>> {
-        let Tk::Proj(me, args) = self.g.tys[of.ty] else {
+        let Some(Tk::Proj(me, args)) = self.g.itself(of.ty) else {
             return None;
         };
         if !self.g.is_hidden(me) {
@@ -1439,7 +1440,7 @@ impl Maker<'_, '_> {
     }
     /// The same of `impl Fn(&u8) -> &u8` for a fn or a pointer to one.
     fn fn_keeps_word(&mut self, s: &mut Lives, ask: &Ask, a: &Full, tk: u32) {
-        let item = mods(a.ty) == 0 && matches!(self.g.tys[a.ty.base()], Tk::FnDef(..));
+        let item = mods(a.ty) == 0 && matches!(self.g.kind(a.ty), Tk::FnDef(..));
         if !item && self.fn_type(a).is_none() {
             return;
         }
@@ -1642,12 +1643,12 @@ impl Maker<'_, '_> {
         }
         let none = Some(vec![UNKNOWN; n as usize]);
         // What the `impl Trait` in the result of a fn of a trait has is told by the fn: see `captured_by`.
-        if mods(t) == 0 && matches!(self.g.tys[t], Tk::Proj(it, _) if self.g.atys[it].name == s::IMPL) {
+        if mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::Proj(it, _)) if self.g.atys[it].name == s::IMPL) {
             return none;
         }
         let at = s.lost.len();
         s.lose([t, whole]);
-        let Tk::Proj(it, a) = (if mods(t) == 0 { self.g.tys[t] } else { Tk::Prim }) else {
+        let Some(Tk::Proj(it, a)) = self.g.itself(t) else {
             return none;
         };
         if self.deep > ITEMS_DEEP || self.g.is_hidden(it) {
@@ -1747,7 +1748,7 @@ impl Maker<'_, '_> {
         }
         // It is still not known what it is. An impl may say that `<&&T as Tr>::Of` is `<&T as Tr>::Of`.
         let still = mods(whole) == 0
-            && matches!(self.g.tys[whole], Tk::Proj(x, a) if x == it
+            && matches!(self.g.itself(whole), Some(Tk::Proj(x, a)) if x == it
                 && self.types_given(it, a).eq(l.iter().map(|x| x.ty)));
         let mut r = if still {
             // As `G::opened` counts them.
@@ -1849,7 +1850,7 @@ impl Maker<'_, '_> {
             return Some(l);
         }
         // The future of an `async` block gives what that gives, and a `gen` block what it yields. A coroutine has both.
-        let gives = match g.tys[of[0].ty.base()] {
+        let gives = match g.kind(of[0].ty) {
             Tk::Closure(i, _) if mods(of[0].ty) == 0 => match g.clos.at(i).kind {
                 CloKind::Async => Some(La::FUTURE),
                 CloKind::Gen => Some(La::ITERATOR),
@@ -1960,14 +1961,14 @@ impl Maker<'_, '_> {
     /// `<T as Pointee>::Metadata`: that of an object, which may be the last field, names the object.
     fn metadata(&mut self, s: &mut Lives, of: Full) -> Option<Vec<u32>> {
         let tail = self.tail(s, of)?;
-        let object = mods(tail.ty) == 0 && matches!(self.g.tys[tail.ty], Tk::Dyn(..));
+        let object = mods(tail.ty) == 0 && matches!(self.g.itself(tail.ty), Some(Tk::Dyn(..)));
         Some(if object { tail.l.to_vec() } else { vec![] })
     }
     /// The last field of the last field .. of a value of this type.
     fn tail(&mut self, s: &mut Lives, mut of: Full) -> Option<Full> {
         let g = self.g;
         while mods(of.ty) == 0 {
-            let (el, ty) = match g.tys[of.ty.base()] {
+            let (el, ty) = match g.kind(of.ty) {
                 Tk::Tuple(..) => {
                     let l = g.tuple_of(of.ty);
                     (El::Field(PART | (l.len() as u32 - 1)), *l.last()?)
@@ -1986,7 +1987,7 @@ impl Maker<'_, '_> {
     }
     /// `F::Output`: what a closure, a fn, a pointer to one or a parameter gives for this tuple of arguments.
     fn gives(&mut self, s: &mut Lives, f: &Full, tuple: &Full) -> Option<Vec<u32>> {
-        let types = match (mods(tuple.ty), self.g.tys[tuple.ty.base()]) {
+        let types = match (mods(tuple.ty), self.g.kind(tuple.ty)) {
             _ if tuple.ty == t::UNIT => vec![],
             (0, Tk::Tuple(..)) => self.g.tuple_of(tuple.ty).to_vec(),
             _ => return None,
@@ -2029,7 +2030,7 @@ impl Maker<'_, '_> {
     /// The lifetimes that the text of the associated type `of` may name: those of its trait, then its own.
     fn around_item(&mut self, s: &Lives, of: &Full) -> Vec<u32> {
         let g = self.g;
-        let Tk::Proj(me, args) = g.tys[of.ty.base()] else {
+        let Tk::Proj(me, args) = g.kind(of.ty) else {
             return vec![];
         };
         let tr = g.trait_of(me);
@@ -2056,11 +2057,7 @@ impl Maker<'_, '_> {
     /// What its trait says of the associated type `of`, as `type Node<'a>: Tr<'a>`, if that is only said once.
     fn declared_ask(&mut self, s: &Lives, of: &Full, tr: TraitId) -> Option<Ask> {
         let g = self.g;
-        let Tk::Proj(me, _) = (if mods(of.ty) == 0 {
-            g.tys[of.ty.base()]
-        } else {
-            Tk::Prim
-        }) else {
+        let Tk::Proj(me, _) = (if mods(of.ty) == 0 { g.kind(of.ty) } else { Tk::Prim }) else {
             return None;
         };
         if g.is_hidden(me) || g.traits[tr].np > 1 || g.traits[tr].lt == 0 {
@@ -2082,7 +2079,7 @@ impl Maker<'_, '_> {
     /// Iterator<Item = Self::Item>`.
     fn declared_item(&mut self, s: &mut Lives, it: ATyId, lifes: &[u32], of: &Full) -> Option<Vec<u32>> {
         let g = self.g;
-        let (0, Tk::Proj(me, args)) = (mods(of.ty), g.tys[of.ty.base()]) else {
+        let (0, Tk::Proj(me, args)) = (mods(of.ty), g.kind(of.ty)) else {
             return None;
         };
         let x = &g.atys[me];
@@ -2170,12 +2167,12 @@ impl Maker<'_, '_> {
         for i in 0..p.l.len() {
             let Slot::Proj(j) = slot(p.l[i]) else { continue };
             // `Self::Part` has the lifetimes of `Self`, if none of its own.
-            let is_of_who = match g.tys[p.tys[j as usize].base()] {
+            let is_of_who = match g.kind(p.tys[j as usize]) {
                 Tk::Proj(x, args) => g.own_life_count(x) == 0 && g.trargs(g.trait_of(x), &args) == [who],
                 _ => false,
             };
             if is_of_who || p.tys[j as usize] == who {
-                let at = match g.tys[p.tys[j as usize].base()] {
+                let at = match g.kind(p.tys[j as usize]) {
                     Tk::Proj(x, _) if is_of_who => i + 1 + g.trait_life_count(x) as usize,
                     _ => i + 1,
                 };
@@ -2220,7 +2217,7 @@ impl Maker<'_, '_> {
     }
     /// If it is an object: the associated types that are written in its type, and their slots.
     fn object_items(&self, x: &Full) -> Vec<(ATyId, Vec<u32>)> {
-        let Tk::Dyn(d, l, _) = (if mods(x.ty) == 0 { self.g.tys[x.ty] } else { Tk::Prim }) else {
+        let Some(Tk::Dyn(d, l, _)) = self.g.itself(x.ty) else {
             return vec![];
         };
         let (items, types) = (self.g.shape(d).1, self.g.tuple_of(l));
@@ -2248,7 +2245,7 @@ impl Maker<'_, '_> {
         // `impl Iterator<Item: Iterator<Item: Tr<'a>>>`
         let (mut of, mut items) = (x.ty, vec![]);
         while !self.is_opaque(of) {
-            let Tk::Proj(it, a) = (if mods(of) == 0 { g.tys[of] } else { Tk::Prim }) else {
+            let Some(Tk::Proj(it, a)) = g.itself(of) else {
                 return None;
             };
             if g.atys[it].np != 0 || g.traits[g.trait_of(it)].np != 1 {
@@ -2263,7 +2260,7 @@ impl Maker<'_, '_> {
         let who = items.iter().rfold(ITSELF, |t, it| g.intern(Tk::Proj(*it, t)));
         let x = Full { ty: of, l: x.l.clone() };
         let x = &x;
-        let Tk::Proj(me, args) = g.tys[x.ty] else {
+        let Some(Tk::Proj(me, args)) = g.itself(x.ty) else {
             return None;
         };
         let by = g.fn_that_hides(me)?;
@@ -2297,7 +2294,7 @@ impl Maker<'_, '_> {
     }
     /// The trait of an object as a bound on it.
     fn object_ask(&mut self, x: &Full) -> Option<Ask> {
-        if mods(x.ty) != 0 || !matches!(self.g.tys[x.ty], Tk::Dyn(..)) {
+        if mods(x.ty) != 0 || !matches!(self.g.itself(x.ty), Some(Tk::Dyn(..))) {
             return None;
         }
         let tr = self.g.dyn_ref(x.ty, x.ty)?;
@@ -2659,7 +2656,7 @@ impl Maker<'_, '_> {
         if mods(t) != 0 || t.is_local() {
             return None;
         }
-        let Tk::FnDef(f, a) = self.g.tys[t] else {
+        let Some(Tk::FnDef(f, a)) = self.g.itself(t) else {
             return None;
         };
         let fun = &self.g.fns[f];
@@ -2825,8 +2822,8 @@ impl Maker<'_, '_> {
         let known = self.held(s, self.nodes[n as usize].par).and_then(|up| {
             // A range of a slice or an array is a slice of the same.
             if mods(up.ty) == 0 && mods(ty) == 0 {
-                if let Tk::Slice(of) = self.g.tys[ty] {
-                    if up.ty == ty || matches!(self.g.tys[up.ty], Tk::Array(x, _) if x == of) {
+                if let Some(Tk::Slice(of)) = self.g.itself(ty) {
+                    if up.ty == ty || matches!(self.g.itself(up.ty), Some(Tk::Array(x, _)) if x == of) {
                         return Some(Full { ty, l: up.l });
                     }
                 }
@@ -2981,7 +2978,7 @@ impl Maker<'_, '_> {
     }
     /// Is `t` a struct, a reference or the like, which only an impl gives a trait?
     fn has_impls(&self, t: Ty) -> bool {
-        mods(t) != 0 || !matches!(self.g.tys[t], Tk::Param(_) | Tk::Proj(..))
+        mods(t) != 0 || !matches!(self.g.itself(t), Some(Tk::Param(_) | Tk::Proj(..)))
     }
     /// What the impl for the types `args` of its trait says that the associated type `it` is.
     fn item_by_impl(&mut self, it: ATyId, args: Ty) -> Option<Ty> {
@@ -3061,7 +3058,7 @@ impl Maker<'_, '_> {
     fn by_marks(&mut self, s: &mut Lives, a: &Full, b: &Full, var: u8, tk: u32, why: Why) -> bool {
         let g = self.g;
         if let (Some((x, to)), Some((y, from))) = (self.fn_type(a), self.fn_type(b)) {
-            let object = matches!(g.tys[b.ty.base()], Tk::Dyn(..));
+            let object = matches!(g.kind(b.ty), Tk::Dyn(..));
             if let (true, Some(x), Some(y)) = (object, a.l.first(), b.l.first()) {
                 if var & CO != 0 {
                     s.edge(*x, *y, tk, why);
@@ -3080,14 +3077,14 @@ impl Maker<'_, '_> {
             return true;
         }
         let (at, bt) = (g.opened(a.ty).parts, g.opened(b.ty).parts);
-        if at.is_empty() || at.len() != bt.len() || matches!(g.tys[b.ty.base()], Tk::Dyn(..) if mods(b.ty) == 0) {
+        if at.is_empty() || at.len() != bt.len() || matches!(g.kind(b.ty), Tk::Dyn(..) if mods(b.ty) == 0) {
             return false;
         }
         // The variance of its own lifetimes, and of each type in it.
         let (own, parts) = if mods(b.ty) != 0 {
             let changes = matches!(g.deref(b.ty).0, MUTREF | MPTR);
             (vec![var], vec![if changes { within(var, INV) } else { var }])
-        } else if let Tk::App(x, ..) = g.tys[b.ty] {
+        } else if let Some(Tk::App(x, ..)) = g.itself(b.ty) {
             let v = self.variance_of(x);
             (v.0.iter().map(|x| within(var, *x)).collect(), v.1.iter().map(|x| within(var, *x)).collect())
         } else {
@@ -3111,7 +3108,7 @@ impl Maker<'_, '_> {
     }
     /// `fn(&u8)` as `unsafe fn(&u8)`: what these take and give is the same.
     fn same_pointer(&self, a: &Full, b: &Full) -> bool {
-        let of = |t: Ty| if mods(t) == 0 { self.g.tys[t] } else { Tk::Prim };
+        let of = |t: Ty| self.g.itself(t).unwrap_or(Tk::Prim);
         match (of(a.ty), of(b.ty)) {
             (Tk::FnPtr(x, _), Tk::FnPtr(y, _)) => {
                 let ((p, r, _), (q, t, _)) = (self.g.ptr_sig(x), self.g.ptr_sig(y));
@@ -3139,7 +3136,7 @@ impl Maker<'_, '_> {
         if self.slots(b.ty) == 0 || a.ty == t::NEVER {
             return;
         }
-        if mods(b.ty) == 0 && matches!(self.g.tys[b.ty], Tk::FnPtr(..)) {
+        if mods(b.ty) == 0 && matches!(self.g.itself(b.ty), Some(Tk::FnPtr(..))) {
             return self.closure_to(s, a.ty, b, tk);
         }
         let ((x, xs), (y, ys)) = (self.segments(a), self.segments(b));
@@ -3152,7 +3149,7 @@ impl Maker<'_, '_> {
                     s.edge(x, *by, tk, Why::Boring);
                 }
                 // An object is coerced once more, to one that lives shorter.
-                let object = mods(to.ty) == 0 && matches!(self.g.tys[to.ty], Tk::Dyn(..));
+                let object = mods(to.ty) == 0 && matches!(self.g.itself(to.ty), Some(Tk::Dyn(..)));
                 return self.relate(
                     s,
                     &l.0,
@@ -3183,7 +3180,7 @@ impl Maker<'_, '_> {
             let inner = if self.g.deref(b.ty).0 == MUTREF { INV } else { CO };
             return self.pointee(s, &sub(at[0], xs[0]), &sub(bt[0], ys[0]), within(var, inner), tk);
         }
-        let tuples = matches!((self.g.tys[a.ty.base()], self.g.tys[b.ty.base()]), (Tk::Tuple(..), Tk::Tuple(..)));
+        let tuples = matches!((self.g.kind(a.ty), self.g.kind(b.ty)), (Tk::Tuple(..), Tk::Tuple(..)));
         let same = tuples || matches!((self.kind_of(a.ty), self.kind_of(b.ty)), (Some(x), Some(y)) if x == y);
         if !same || at.is_empty() || at.len() != bt.len() {
             // The value that defines `type A<'a> = impl Tr`: it may hold nothing that ends before the lifetimes of `A`.
@@ -3193,7 +3190,7 @@ impl Maker<'_, '_> {
                     self.all_outlive(s, a.ty, &a.l, *y, tk, Why::Return);
                 }
                 // A type that `A` is given may be in it, however long that lives, if `A` does not say how long it does.
-                if let Tk::Proj(it, _) = self.g.tys[b.ty.base()] {
+                if let Tk::Proj(it, _) = self.g.kind(b.ty) {
                     if self.fx.opaque_bounds(it) == 0 {
                         s.types.truncate(types);
                     }
@@ -3236,7 +3233,7 @@ impl Maker<'_, '_> {
     /// What a bound here says that the associated type `a` is, as `T: Tr<'a, Item = &'a u8>`.
     fn item_by_bound(&mut self, s: &mut Lives, a: &Full) -> Option<Full> {
         let g = self.g;
-        let (0, Tk::Proj(it, args)) = (mods(a.ty), g.tys[a.ty.base()]) else {
+        let (0, Tk::Proj(it, args)) = (mods(a.ty), g.kind(a.ty)) else {
             return None;
         };
         let sig = s.sig.clone().filter(|_| !g.is_hidden(it))?;
@@ -3256,7 +3253,7 @@ impl Maker<'_, '_> {
     /// What the impl says that an associated type is.
     fn behind_item(&mut self, s: &mut Lives, a: &Full) -> Option<Full> {
         let g = self.g;
-        let (0, Tk::Proj(it, args)) = (mods(a.ty), g.tys[a.ty.base()]) else {
+        let (0, Tk::Proj(it, args)) = (mods(a.ty), g.kind(a.ty)) else {
             return None;
         };
         let tr = g.trait_of(it);
@@ -3307,7 +3304,7 @@ impl Maker<'_, '_> {
             return;
         }
         let (from, to) = (self.g.deref(a.ty), self.g.deref(b.ty));
-        let object = |t: Ty| mods(t) == 0 && matches!(self.g.tys[t], Tk::Dyn(..));
+        let object = |t: Ty| mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::Dyn(..)));
         let (objects, by_ref) = (object(from.1) && object(to.1), from.0 <= MUTREF);
         let kept = by_ref || lent;
         if !objects && !kept {
@@ -3326,7 +3323,7 @@ impl Maker<'_, '_> {
         }
         let (mut a, b) = (Full { ty: from.1, l: a.l[by_ref as usize..].into() }, Full { ty: to.1, l: b.l.clone() });
         // `&[T; 3]` as `*const T`.
-        if let (true, Tk::Array(t, _)) = (kept && mods(a.ty) == 0 && a.ty != b.ty, self.g.tys[a.ty.base()]) {
+        if let (true, Tk::Array(t, _)) = (kept && mods(a.ty) == 0 && a.ty != b.ty, self.g.kind(a.ty)) {
             if t == b.ty || self.g.but_marks(t, b.ty) {
                 a.ty = t;
             }
@@ -3352,7 +3349,7 @@ impl Maker<'_, '_> {
             } else {
                 // An object has no impl, `dyn Deref<Target = T>` says it itself. An associated type and a parameter
                 // have bounds, perhaps of a trait below `Deref`.
-                let says = matches!(self.g.tys[a.ty], Tk::Dyn(..) | Tk::Proj(..) | Tk::Param(_));
+                let says = matches!(self.g.itself(a.ty), Some(Tk::Dyn(..) | Tk::Proj(..) | Tk::Param(_)));
                 if !says && self.fx.chosen(self.fx.lang_tr(La::DEREF), a.ty).is_none() {
                     return None;
                 }
@@ -3380,14 +3377,16 @@ impl Maker<'_, '_> {
             return None;
         }
         let t = to.ok()?;
-        (t != Ty::NONE && !t.is_local() && (mods(t) != 0 || !matches!(self.g.tys[t], Tk::Proj(x, _) if x == it)))
-            .then_some(t)
+        (t != Ty::NONE
+            && !t.is_local()
+            && (mods(t) != 0 || !matches!(self.g.itself(t), Some(Tk::Proj(x, _)) if x == it)))
+        .then_some(t)
     }
     /// Is `t` a struct with an impl of `CoerceUnsized`? All that have one coerce by their first type: true if that is
     /// the pointer, held by value as in a `Cell`, and false if it is what they point to, as in an `Rc`.
     fn coerces_by_first(&self, t: Ty) -> Option<bool> {
         let g = self.g;
-        let coerces = |t: Ty| match if mods(t) == 0 { g.tys[t] } else { Tk::Prim } {
+        let coerces = |t: Ty| match g.itself(t).unwrap_or(Tk::Prim) {
             Tk::App(d, ..) if g.adts[d].repr & crate::attr::COERCE != 0 => Some(&g.adts[d]),
             _ => None,
         };
@@ -3419,7 +3418,7 @@ impl Maker<'_, '_> {
     }
     /// Can a value of type `b` not be one of type `a` that has lost its size?
     fn other_thing(&self, a: Ty, b: Ty) -> bool {
-        let sized = |t: Ty| mods(t) != 0 || matches!(self.g.tys[t], Tk::Prim | Tk::Struct(_) | Tk::Enum(_));
+        let sized = |t: Ty| mods(t) != 0 || matches!(self.g.itself(t), Some(Tk::Prim | Tk::Struct(_) | Tk::Enum(_)));
         let kinds = (self.kind_of(a), self.kind_of(b));
         a != b
             && !self.g.but_marks(a, b)
@@ -3429,7 +3428,7 @@ impl Maker<'_, '_> {
         if a.ty == b.ty || self.g.but_marks(a.ty, b.ty) {
             return self.relate(s, a, b, var, tk, Why::Cast);
         }
-        let object = mods(b.ty) == 0 && matches!(self.g.tys[b.ty], Tk::Dyn(..));
+        let object = mods(b.ty) == 0 && matches!(self.g.itself(b.ty), Some(Tk::Dyn(..)));
         if !object && a.l.is_empty() && b.l.is_empty() {
             return;
         }
@@ -3520,7 +3519,7 @@ impl Maker<'_, '_> {
     /// The lifetimes and the open types in `ty`, but not those that an `impl Tr + 'a` captures: it says itself how long
     /// it lives.
     fn not_told(&mut self, ty: Ty, l: &[u32], lifes: &mut Vec<u32>, types: &mut Vec<Ty>) {
-        if let (0, Tk::Proj(it, _)) = (mods(ty), self.g.tys[ty.base()]) {
+        if let (0, Tk::Proj(it, _)) = (mods(ty), self.g.kind(ty)) {
             if self.g.is_hidden(it) && self.fx.opaque_lives(it) {
                 return lifes.extend(l.first());
             }
@@ -3582,7 +3581,7 @@ impl Maker<'_, '_> {
         if let Some(c) = s.clos.get(&t) {
             return l.push(c.clone());
         }
-        if let (0, Tk::Proj(it, _)) = (mods(t), self.g.tys[t.base()]) {
+        if let (0, Tk::Proj(it, _)) = (mods(t), self.g.kind(t)) {
             if self.g.is_hidden(it) && (self.fx.opaque_lives(it) || self.fx.opaque_for_ever(it)) {
                 return;
             }
@@ -3605,11 +3604,11 @@ impl Maker<'_, '_> {
     /// The parameters of types in `t`.
     pub(super) fn all_params(&self, t: Ty, f: &mut impl FnMut(u32)) {
         if mods(t) == 0 {
-            if let Tk::Param(i) = self.g.tys[t] {
+            if let Some(Tk::Param(i)) = self.g.itself(t) {
                 return f(i);
             }
         }
-        if let (0, Tk::Proj(_, a)) = (mods(t), self.g.tys[t.base()]) {
+        if let (0, Tk::Proj(_, a)) = (mods(t), self.g.kind(t)) {
             return self.all_params(a, f);
         }
         for t in self.g.opened(t).parts {
@@ -3833,7 +3832,7 @@ impl Maker<'_, '_> {
         // `&mut Cx<'a, 'b>` with a field `&'a mut Of<'b>`. Who calls the pointer sees to that.
         let mut granted = vec![];
         if self.fx.tl.pointed.binary_search(&(s.call.0 as u32)).is_ok() {
-            let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+            let types = self.g.list(fun.params);
             for (p, t) in sig.params.iter().zip(types) {
                 self.fx.implied(*t, &p.l, &p.tys, &mut granted, &mut vec![]);
             }
@@ -3847,7 +3846,7 @@ impl Maker<'_, '_> {
             let Some(l) = parts.get(i as usize) else { continue };
             self.all_outlive(s, args[i as usize], l, at(*b), tk, Why::Predicate);
         }
-        let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let types = self.g.list(fun.params);
         let around = self.given.replace(sig.clone());
         for (i, n) in given.iter().enumerate() {
             if s.dead {
@@ -3871,7 +3870,7 @@ impl Maker<'_, '_> {
         }
         let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         // Is something given that can be called?
-        let code = |t: &Ty| mods(*t) == 0 && matches!(self.g.tys[*t], Tk::FnDef(..) | Tk::FnPtr(..));
+        let code = |t: &Ty| mods(*t) == 0 && matches!(self.g.itself(*t), Some(Tk::FnDef(..) | Tk::FnPtr(..)));
         let some = !s.clos.is_empty() || args.iter().any(code) || self.fx.takes_fn(f, c.gv);
         for b in bounds {
             if some && !self.called_as(s, b, bounds, &sig, &own, &parts, &args, tk) {
@@ -3901,7 +3900,10 @@ impl Maker<'_, '_> {
             while is_fn_trait(ask.tr) && mods(who) != 0 && self.g.deref(who).0 <= MUTREF {
                 who = self.g.deref(who).1;
             }
-            if mods(who) != 0 || !matches!(self.g.tys[who], Tk::Param(_)) || self.known_otherwise(who, ask.tr.into()) {
+            if mods(who) != 0
+                || !matches!(self.g.itself(who), Some(Tk::Param(_)))
+                || self.known_otherwise(who, ask.tr.into())
+            {
                 continue;
             }
             let mut l = here.asks.iter().filter(|a| a.who == who && a.tr == ask.tr).peekable();
@@ -3916,10 +3918,7 @@ impl Maker<'_, '_> {
                 continue;
             }
             // It is said of the argument that has the type.
-            let types = self
-                .g
-                .tylist
-                .slice(self.g.fns[c.f.unwrap()].params as usize, self.g.fns[c.f.unwrap()].nparams as usize);
+            let types = self.g.list(self.g.fns[c.f.unwrap()].params);
             let at = types.iter().position(|t| {
                 let mut has = false;
                 self.all_params(*t, &mut |i| has |= Ty::param(i) == ask.who);
@@ -3965,7 +3964,7 @@ impl Maker<'_, '_> {
             }
         }
         // `impl<F: Fn> Fn for &F` is only for references.
-        let all = |t: Ty| mods(t) == 0 && matches!(g.tys[t], Tk::Param(_));
+        let all = |t: Ty| mods(t) == 0 && matches!(g.itself(t), Some(Tk::Param(_)));
         g.impls_of(tr)
             .into_iter()
             .map(|i| &g.timpls[i])
@@ -4132,7 +4131,7 @@ impl Maker<'_, '_> {
             let l = g.trargs(b.tr.expect_trait(), &b.args);
             (l[0], l[1])
         };
-        if mods(takes) != 0 || !matches!(g.tys[takes.base()], Tk::Tuple(..)) {
+        if mods(takes) != 0 || !matches!(g.kind(takes), Tk::Tuple(..)) {
             return;
         }
         let part = |me: &mut Self, s: &mut Lives, t: Ty, said: Option<&Pat>| {
@@ -4494,7 +4493,7 @@ impl Maker<'_, '_> {
         }
         // `F: Files<'f, Id = I>` where `I` stands for `<F as Files<'f>>::Id` itself, which no impl tells: its slots are
         // these.
-        let still = matches!(g.tys[is.ty.base()], Tk::Proj(x, _) if mods(is.ty) == 0 && x == it);
+        let still = matches!(g.kind(is.ty), Tk::Proj(x, _) if mods(is.ty) == 0 && x == it);
         let held = |of: &[Full]| {
             [&gat[..], &lifes]
                 .into_iter()
@@ -4566,13 +4565,13 @@ impl Maker<'_, '_> {
         if !out && !is_fn_trait(b.tr) {
             return;
         }
-        let list = |t: Ty| match g.tys[t.base()] {
+        let list = |t: Ty| match g.kind(t) {
             Tk::Tuple(..) if mods(t) == 0 => g.tuple_of(t).to_vec(),
             _ => vec![],
         };
         let l = list(b.args);
         let (who, what) = if out { (list(l[0])[0], l[1]) } else { (l[0], l[1]) };
-        let Tk::Param(i) = (if mods(who) == 0 { g.tys[who] } else { Tk::Prim }) else {
+        let Some(Tk::Param(i)) = g.itself(who) else {
             return;
         };
         let Some(&is) = args.get(i as usize) else { return };
@@ -4582,7 +4581,7 @@ impl Maker<'_, '_> {
             me.asked(s, &p, t, own, parts, args)
         };
         let Some(c) = s.clos.get(&is).cloned() else {
-            if !out || mods(is) != 0 || !matches!(g.tys[is], Tk::FnDef(..)) {
+            if !out || mods(is) != 0 || !matches!(g.itself(is), Some(Tk::FnDef(..))) {
                 return;
             }
             let given: Vec<_> = list(list(l[0])[1]).into_iter().map(|t| part(self, s, t)).collect();
@@ -4689,7 +4688,7 @@ impl Maker<'_, '_> {
         let Some(to) = self.callee(s, is, of) else {
             return true;
         };
-        if l[1] != t::UNIT && (mods(l[1]) != 0 || !matches!(g.tys[l[1]], Tk::Tuple(..))) {
+        if l[1] != t::UNIT && (mods(l[1]) != 0 || !matches!(g.itself(l[1]), Some(Tk::Tuple(..)))) {
             return true;
         }
         // `F: Fn(&mut A::Item)` with `A: Tr<'a>`: the lifetimes of the item are those of that bound.
@@ -4765,7 +4764,7 @@ impl Maker<'_, '_> {
     }
     /// Is there something in the type that can be called and says which lifetimes it takes?
     pub(super) fn holds_code(&self, s: &Lives, t: Ty) -> bool {
-        mods(t) == 0 && (matches!(self.g.tys[t.base()], Tk::FnDef(..) | Tk::FnPtr(..)) || s.clos.contains_key(&t))
+        mods(t) == 0 && (matches!(self.g.kind(t), Tk::FnDef(..) | Tk::FnPtr(..)) || s.clos.contains_key(&t))
             || self.g.opened(t).parts.into_iter().any(|t| self.holds_code(s, t))
     }
     /// What is called if one calls a value of the type `ty` with the lifetimes `l`, behind references and a `Box`: a
@@ -4782,7 +4781,7 @@ impl Maker<'_, '_> {
             };
             to = Full { ty, l };
         }
-        let item = mods(to.ty) == 0 && matches!(self.g.tys[to.ty.base()], Tk::FnDef(..));
+        let item = mods(to.ty) == 0 && matches!(self.g.kind(to.ty), Tk::FnDef(..));
         (item || s.clos.contains_key(&to.ty) || self.fn_type(&to).is_some()).then_some(to)
     }
     /// `to` is called with values of the types `params`, and what it gives is taken for a `ret`.
@@ -4823,7 +4822,7 @@ impl Maker<'_, '_> {
     }
     /// The same for a fn item, whose type is `t`.
     fn item_as(&mut self, s: &mut Lives, t: Ty, params: Vec<Option<Full>>, ret: Option<Full>, tk: u32) {
-        let Tk::FnDef(i, a) = self.g.tys[t] else {
+        let Some(Tk::FnDef(i, a)) = self.g.itself(t) else {
             return;
         };
         let fun = &self.g.fns[i];
@@ -4846,7 +4845,7 @@ impl Maker<'_, '_> {
         let parts: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();
         let parts: Vec<&[u32]> = parts.iter().map(|x| &*x.l).collect();
         let around = self.given.replace(sig.clone());
-        let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let types = self.g.list(fun.params);
         let own_types = types.iter().copied().zip(&sig.params);
         // Without a word on the result it may be anything.
         let none = Pat::default();
@@ -5098,7 +5097,7 @@ impl Maker<'_, '_> {
     /// The same of an `impl Fn(..)` in the result of a fn, by the text of that.
     fn opaque_fn(&mut self, s: &mut Lives, f: &Full) -> Option<(Vec<Option<Full>>, Option<Full>)> {
         let g = self.g;
-        let Tk::Proj(it, args) = (if mods(f.ty) == 0 { g.tys[f.ty] } else { Tk::Prim }) else {
+        let Some(Tk::Proj(it, args)) = g.itself(f.ty) else {
             return None;
         };
         let x = &g.atys[it];
@@ -5170,7 +5169,7 @@ impl Maker<'_, '_> {
     /// A closure becomes a pointer or an object of `Fn(..)`.
     fn closure_to(&mut self, s: &mut Lives, a: Ty, b: &Full, tk: u32) {
         let c = s.clos.get(&a).cloned();
-        let item = mods(a) == 0 && matches!(self.g.tys[a.base()], Tk::FnDef(..));
+        let item = mods(a) == 0 && matches!(self.g.kind(a), Tk::FnDef(..));
         match (self.fn_type(b), c) {
             (Some((l, ret)), Some(c)) => self.closure_as(s, &c, (l, ret), tk),
             (Some((l, ret)), None) if item => self.item_as(s, a, l, ret, tk),
@@ -5179,7 +5178,7 @@ impl Maker<'_, '_> {
     }
     /// Is it `impl AsyncFn()` in a result?
     fn is_async_fn(&self, t: Ty) -> bool {
-        let Tk::Proj(it, _) = self.g.tys[t.base()] else {
+        let Tk::Proj(it, _) = self.g.kind(t) else {
             return false;
         };
         let x = &self.g.atys[it];
@@ -5211,7 +5210,7 @@ impl Maker<'_, '_> {
         if let Some(a) = sig.asks.iter().find(|a| calls(self, a)) {
             return Some(a.clone());
         }
-        if !matches!(self.g.tys[f.ty.base()], Tk::Param(_) | Tk::Proj(..) | Tk::Dyn(..)) {
+        if !matches!(self.g.kind(f.ty), Tk::Param(_) | Tk::Proj(..) | Tk::Dyn(..)) {
             return None;
         }
         let mut below: Vec<Ask> = sig.asks.iter().filter(|a| a.who == f.ty).cloned().collect();
@@ -5257,7 +5256,7 @@ impl Maker<'_, '_> {
     /// What a trait asks of its associated type `t`, as `type Make: Fn(&u8) -> &'a u8`, in the terms of the bound by
     /// which the type has the trait.
     fn declared_asks(&mut self, sig: &Sig, t: Ty) -> Vec<Ask> {
-        let (0, Tk::Proj(it, args)) = (mods(t), self.g.tys[t.base()]) else {
+        let (0, Tk::Proj(it, args)) = (mods(t), self.g.kind(t)) else {
             return vec![];
         };
         if self.g.atys[it].np != 0 || self.g.is_hidden(it) {
@@ -5294,7 +5293,7 @@ impl Maker<'_, '_> {
                 continue;
             }
             let l = g.trargs(FNONCE, &of);
-            if l[0] == t && mods(l[1]) == 0 && matches!(g.tys[l[1]], Tk::Tuple(..)) {
+            if l[0] == t && mods(l[1]) == 0 && matches!(g.itself(l[1]), Some(Tk::Tuple(..))) {
                 return g.tuple_of(l[1]).iter().map(|t| self.fx.nz_or(*t)).collect();
             }
         }
@@ -5372,7 +5371,7 @@ impl Maker<'_, '_> {
             };
             f = x;
         }
-        if let (0, Tk::FnDef(f, args)) = (mods(f.ty), self.g.tys[f.ty.base()]) {
+        if let (0, Tk::FnDef(f, args)) = (mods(f.ty), self.g.kind(f.ty)) {
             return self.called_item(s, sig, c, (f, args), tk);
         }
         let (tuple, ret) = if let Some(x) = s.clos.get(&f.ty).cloned() {
@@ -5567,7 +5566,7 @@ impl Maker<'_, '_> {
         {
             return;
         }
-        let Tk::Closure(id, _) = self.g.tys[ty] else {
+        let Some(Tk::Closure(id, _)) = self.g.itself(ty) else {
             return;
         };
         let kind = self.g.clos.at(id).kind;
@@ -5705,7 +5704,7 @@ impl Maker<'_, '_> {
                 return Some(r);
             }
             // `<T as Id>::This` is `T` by the impl for any `T`, but an `impl Id<This = &'a u8>` says itself what it is.
-            if mods(t) == 0 && matches!(self.g.tys[t], Tk::Proj(..)) {
+            if mods(t) == 0 && matches!(self.g.itself(t), Some(Tk::Proj(..))) {
                 let l = self.projected(s, t, &[], None, own, parts, args)?;
                 return Some(Full { ty, l: l.into() });
             }
@@ -5804,7 +5803,7 @@ impl Maker<'_, '_> {
                 (1..sig.n).any(|c| me.lives(sig, &known, t, c) && s.reach(c)[b as usize] != NONE)
             };
             let bad = (0..sig.n).any(|b| asked(b) && !self.lives(sig, &known, t, b) && !through(self, b));
-            let kind = if matches!(self.g.tys[t.base()], Tk::Param(_)) {
+            let kind = if matches!(self.g.kind(t), Tk::Param(_)) {
                 "parameter"
             } else {
                 "associated"
@@ -5828,7 +5827,7 @@ impl Maker<'_, '_> {
             .map(|x| x.0)
             .filter(|x| *x == r || by[*x as usize] != NONE)
             .collect();
-        if asked.is_empty() || !matches!(self.g.tys[t.base()], Tk::Param(_)) || self.lives(sig, known, t, STATIC) {
+        if asked.is_empty() || !matches!(self.g.kind(t), Tk::Param(_)) || self.lives(sig, known, t, STATIC) {
             return false;
         }
         // It outlives all that is only of this body, such as `'env` in `for<'s> FnOnce(&'s Scope<'s, 'env>)`, and what
@@ -5879,7 +5878,7 @@ impl Maker<'_, '_> {
         if said(t) || said(Ty::NONE) || self.by_env(t) {
             return true;
         }
-        let Tk::Proj(it, a) = self.g.tys[t.base()] else {
+        let Tk::Proj(it, a) = self.g.kind(t) else {
             return false;
         };
         // As long as all that it is made of. What the lifetimes in that are is not known.
@@ -6035,7 +6034,7 @@ pub(super) fn outlived(sig: &Sig) -> Vec<Vec<bool>> {
 /// The structs and enums in a type.
 fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(AdtId)) {
     if mods(t) == 0 {
-        if let Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a) = g.tys[t] {
+        if let Some(Tk::App(a, ..) | Tk::Struct(a) | Tk::Enum(a)) = g.itself(t) {
             f(a);
         }
     }
@@ -6066,7 +6065,7 @@ fn names_life(a: &Ask, x: u32) -> bool {
 }
 /// The arguments of each `impl Trait` in `t` that is number `it`.
 fn types_of_opaque(g: &G, t: Ty, it: ATyId, out: &mut Vec<Ty>) {
-    match g.tys[t.base()] {
+    match g.kind(t) {
         Tk::Proj(x, a) if x == it && t.is_row() && mods(t) == 0 => out.push(a),
         _ => g.opened(t).parts.into_iter().for_each(|t| types_of_opaque(g, t, it, out)),
     }
@@ -6129,7 +6128,7 @@ fn variances(g: &G, t: Ty, var: u8, params: bool, of: &mut dyn FnMut(AdtId) -> R
         // What `impl Trait` captures, which is not known to vary.
         _ => {
             out.extend((0..o.n).map(|_| within(var, INV)));
-            let hidden = matches!(g.tys[t], Tk::Proj(..));
+            let hidden = matches!(g.itself(t), Some(Tk::Proj(..)));
             for t in o.parts {
                 variances(g, t, if hidden { within(var, INV) } else { var }, params, of, out);
             }

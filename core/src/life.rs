@@ -208,7 +208,7 @@ impl W<'_> {
         }
         let mut x = match self.t(p).payload() {
             s::SELFTY => return None,
-            s::CRATE => mkdef(d::MOD, *g.root),
+            s::CRATE => mkdef(d::MOD, g.root.peek()),
             n if self.t(p - 1) == k::PATH => g.colons(self.module, p, n, 0),
             s::SELF => mkdef(d::MOD, g.real(self.module)),
             s::SUPER => mkdef(d::MOD, g.real(g.modules[g.real(self.module) as usize].parent)),
@@ -429,6 +429,18 @@ impl W<'_> {
             wrong(self.g, q, &format!("`impl Trait` cannot capture higher-ranked lifetime from {outer}"));
         }
     }
+    /// The lifetime at `q` in a `use<..>` has to be a parameter, or with `'_` the only one that it can be.
+    #[cold]
+    fn captured(&mut self, q: u32, m: M) {
+        match self.t(q).payload() {
+            s::UNDERSCORE => self.left(q, m, 0),
+            s::STATIC => {
+                wrong(self.g, q, "expected lifetime parameter in `use<...>` precise captures list, found `'static`")
+            }
+            n if !self.lax && !self.names.contains(&n) => undeclared(self.g, q),
+            _ => {}
+        }
+    }
     /// Checks the types and bounds in `a..b`.
     fn scan(&mut self, a: u32, b: u32, m: M) {
         let g = self.g;
@@ -555,7 +567,13 @@ impl W<'_> {
                     continue;
                 }
                 k::KW if t == kw(s::USE) && self.t(q + 1) == k::LT => {
-                    q = g.skip_angles(q + 1);
+                    let end = g.skip_angles(q + 1);
+                    for q in q + 2..end {
+                        if self.t(q).kind() == k::LIFE {
+                            self.captured(q, m);
+                        }
+                    }
+                    q = end;
                     continue;
                 }
                 k::IDENT => {

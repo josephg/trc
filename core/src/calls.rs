@@ -152,7 +152,7 @@ impl G {
     }
     /// For a call of `f`. Only one without parameters may be of this kind.
     pub fn no_custom(&self, f: &Func, p: u32) {
-        if f.nparams == 0 && f.unsaf && f.ret == t::UNIT && Self::custom(self.fn_marks(f)) {
+        if f.params.len() == 0 && f.unsaf && f.ret == t::UNIT && Self::custom(self.fn_marks(f)) {
             fail(p, NOCALL);
         }
     }
@@ -267,12 +267,7 @@ impl G {
                     return None;
                 }
                 let a = self.tuple_of(a);
-                let l: Vec<Ty> = self
-                    .tylist
-                    .slice(f.params as usize, f.nparams as usize)
-                    .iter()
-                    .map(|t| self.subst(*t, a))
-                    .collect();
+                let l: Vec<Ty> = self.list(f.params).iter().map(|t| self.subst(*t, a)).collect();
                 Some((CallBy::Fn, self.plist(&l), self.subst(f.ret, a)))
             }
             Tk::Closure(c, _) if self.clos[c].kind.is_block() => None,
@@ -304,7 +299,7 @@ impl G {
         while mods(t) != 0 {
             t = self.deref(t).1;
         }
-        matches!(self.tys[t], Tk::FnDef(f, _) if self.fns[f].track)
+        matches!(self.itself(t), Some(Tk::FnDef(f, _)) if self.fns[f].track)
     }
     /// Does a call of a value of type `t` also drop it?
     pub fn consumed(&self, t: Ty) -> bool {
@@ -337,10 +332,17 @@ impl G {
         let t = self.intern(Tk::Closure(self.clos[c].lent.get()?, a));
         Some((t, up(self.pw as u64, self.layout(t).lg) as u32))
     }
+    /// The type of the first parameter of `f`, which has one, `self` for example. A fn whose signature cannot be read
+    /// has
+    /// none: it is taken to have `&Self`, so that a call of it is found and says no more than what is wrong there.
+    #[inline]
+    pub fn first_param(&self, f: &Func) -> Ty {
+        self.list(f.params).first().copied().unwrap_or(t::PARAM0.with_pointer(REF))
+    }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 {
-        let t = self.tylist[f.params as usize];
+        let t = self.first_param(f);
         if mods(t) == 0 || t == f.self_ty {
             0
         } else {
@@ -349,7 +351,7 @@ impl G {
     }
     /// Is the type of `self` other than `Self`, `&Self` and `&mut Self`?
     pub fn odd_self(&self, f: &Func) -> bool {
-        let t = self.tylist[f.params as usize];
+        let t = self.first_param(f);
         t != f.self_ty
             && (mods(t) == 0 || {
                 let (k, i) = self.deref(t);

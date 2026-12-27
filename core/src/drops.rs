@@ -367,7 +367,7 @@ impl Fx<'_> {
     /// The closure that future `t` may have to keep, see `G::room`.
     #[cold]
     fn lender(&self, t: Ty, closure: CloId) -> Ty {
-        let Tk::Closure(_, a) = self.g.tys[t] else {
+        let Some(Tk::Closure(_, a)) = self.g.itself(t) else {
             unreachable!()
         };
         self.g.intern(Tk::Closure(closure, a))
@@ -386,21 +386,21 @@ impl Fx<'_> {
                 _ => true,
             };
         }
-        let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
+        let any = |l: Elems| self.telems(l).any(|x| self.nd(x));
         match self.lk(t) {
             Lt::Var => true,
             Lt::Opq(..) => self.builtin(COPY, t) != Answer::Yes,
             Lt::Array(e, n) => !n.is_zero() && self.nd(e),
-            Lt::Tuple(s, n) => any(s, n),
-            Lt::App(d, s, n) => {
-                let t = self.intern_app(d, Few::new().fill(0, n, |i| Ty::param(i)));
+            Lt::Tuple(s) => any(s),
+            Lt::App(d, s) => {
+                let t = self.intern_app(d, Few::new().fill((0..s.len()).map(Ty::param)));
                 match self.g.nd(t) {
                     Answer::No => false,
-                    Answer::Maybe => any(s, n) || self.g.nd_items(t, &mut vec![]),
+                    Answer::Maybe => any(s) || self.g.nd_items(t, &mut vec![]),
                     _ => true,
                 }
             }
-            Lt::Link(_) if !t.is_local() && matches!(self.g.tys[t], Tk::Closure(..)) => {
+            Lt::Link(_) if !t.is_local() && matches!(self.g.itself(t), Some(Tk::Closure(..))) => {
                 if self.pclos.is_empty() {
                     self.g.needs_drop(t)
                 } else {
@@ -2013,7 +2013,7 @@ impl Fx<'_> {
                 }
             })
             .collect();
-        let (strict, mut ghost, mut ghosts) = (*self.g.strict, false, Vec::<u32>::new());
+        let (strict, mut ghost, mut ghosts) = (self.g.strict.peek(), false, Vec::<u32>::new());
         let b = &mut self.b;
         let mut inner = vec![false; np];
         for q in 0..np {

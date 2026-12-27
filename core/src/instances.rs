@@ -370,7 +370,7 @@ impl<C: Gen> Worker<C> {
             // It read bodies when it failed.
             self.fx = None;
             // A constant that ran and failed is an error only if the program needs this instance: see `G::unsure`.
-            let unsure = ceval::ran() && !g.old.making && g.main.is_some() && ins.f >= NBF.into();
+            let unsure = ceval::ran() && !g.old.making && g.main.peek().is_some() && ins.f >= NBF.into();
             if unsure && stub(g, ins, &mut self.c, &mut batch) {
                 g.blame(&mut e);
                 g.unsure.lock().unwrap().push((CodeRef::of_instance(i as u32), e));
@@ -511,7 +511,7 @@ impl<C: Gen> Worker<C> {
                 k.dump(g, "better");
             }
         }
-        c.func(g, better.as_ref().unwrap_or(&b), ins.f.as_fn().is_some_and(|f| Some(f) == *g.main));
+        c.func(g, better.as_ref().unwrap_or(&b), ins.f.as_fn().is_some_and(|f| Some(f) == g.main.peek()));
     }
 }
 
@@ -524,7 +524,7 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'st
             return (wide_body(g, f.into(), None, fx.get_or_insert_with(|| Fx::new(g))), false);
         }
         Callable::Closure(c) => g.clo_ir(c, fx).expect("a closure that is called has IR"),
-        Callable::Fn(f) if g.win.no == 0 && f >= g.base.fns && f < *g.dfn0 => {
+        Callable::Fn(f) if g.win.no == 0 && f >= g.base.fns && f < g.dfn0.peek() => {
             g.body(f.into()).expect("the bodies of this crate have been read")
         }
         // Also one without parameters: read a second time for the pass, its closures and constants would be there
@@ -564,14 +564,14 @@ fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'
             let l = g.layout(g.subst(*t, l));
             (l.size, l.lg)
         };
-        let types = g.tylist.slice(c.caps as usize, c.ncaps as usize);
+        let types = g.list(c.caps);
         types.iter().map(size).collect::<Vec<_>>()
     };
     // Fields that share their room, too.
     let whole = |c: CloId| {
         let t = g.intern(Tk::Closure(c, args));
         let l = g.layout(t);
-        let places: Vec<_> = (0..g.clos[c].ncaps).map(|i| g.field_off(t, i)).collect();
+        let places: Vec<_> = (0..g.clos[c].caps.len()).map(|i| g.field_off(t, i)).collect();
         (l.size, l.lg, places)
     };
     if x.kind != y.kind || captures(&x) != captures(&y) || x.at != y.at && whole(c) != whole(wide) {
@@ -757,7 +757,7 @@ pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept
         }
         // One with hidden types is read as its own crate does, so that these are the same for all.
         if g.fns[f].opaques.is_some() {
-            let g: &'static G = unsafe { &*(g as *const G) };
+            let g: &'static G = g.forever();
             let fx: &mut fx::Fx<'static> = unsafe { std::mem::transmute(&mut *fx) };
             if let Err(e) = own_body(g, f, fx) {
                 fx.anew();
@@ -779,7 +779,7 @@ impl G {
     #[cold]
     #[inline(never)]
     fn wide_clo(&self, f: FnId, n: u32, fx: &mut Option<fx::Fx<'static>>) -> (CloId, &'static ir::Kept) {
-        let g: &'static G = unsafe { &*(self as *const G) };
+        let g: &'static G = self.forever();
         let now = || g.wclos.lock().unwrap().get(&(f, n)).copied();
         if let Some(c) = now().or_else(|| g.made([pre::WCLO, f.bits(), n, 0]).map(CloId::at)) {
             if let Some(k) = g.clo_kept(c).or_else(|| g.old_ir(pre::CLOIR, c.bits())) {
@@ -837,7 +837,7 @@ impl G {
         if let Some(k) = self.old_ir(pre::CLOIR, c.bits()) {
             return Some(k);
         }
-        let g: &'static G = unsafe { &*(self as *const G) };
+        let g: &'static G = self.forever();
         if let CloIn::Const(within) = x.within.get() {
             ceval::closure(self, within, c);
             return self.clo_kept(c);
@@ -876,7 +876,7 @@ pub fn seen(g: &G) -> bool {
 }
 
 pub fn ask_body(g: &G, f: FnId) {
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     fx::with_kept(g, true, |fx| {
         dep_body(g, f, fx);
     });
@@ -935,13 +935,13 @@ pub fn own_body(g: &'static G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileEr
 /// Sees to it that `AType::hid` is there for opaque type `it` of this crate, for a constant or the size of a type.
 #[cold]
 pub fn ask_own(g: &G, it: ATyId) {
-    let g: &'static G = unsafe { &*(g as *const G) };
+    let g: &'static G = g.forever();
     let x = g.atys[it].clone();
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
     if g.atys[it].hid.get().is_some() || it < g.base.atys && x.of.get() != Giver::Alias {
         return;
     }
-    if !*g.sigs && x.of.get() == Giver::Alias {
+    if !g.sigs.peek() && x.of.get() == Giver::Alias {
         return;
     }
     let _none = pre::Reading::none();
@@ -950,7 +950,7 @@ pub fn ask_own(g: &G, it: ATyId) {
     let r = if let Some(f) = f {
         // One that was made before: each new one takes room for expansions of macros.
         fx::with_kept(g, true, |fx| {
-            let r = crate::layouts::apart(|| image::within(g, *g.root, || own_body(g, f, fx)));
+            let r = crate::layouts::apart(|| image::within(g, g.root.peek(), || own_body(g, f, fx)));
             if r.is_err() {
                 fx.anew();
             }

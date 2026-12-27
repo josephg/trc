@@ -326,8 +326,8 @@ impl Fx<'_> {
                     }
                     continue;
                 }
-                let list = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize);
-                match (g.tys[p], if mods(v) == 0 { g.tys[v] } else { Tk::Prim }) {
+                let list = |s: List| g.list(s);
+                match (g.tys[p], g.itself(v).unwrap_or(Tk::Prim)) {
                     (Tk::Proj(it, _), _) if g.atys[it].name == s::IMPL && !g.opaque(it) => {
                         g.iitems.set(slot(it), ImplItem::of_ty(v));
                         let y = g.atys[it].clone();
@@ -344,11 +344,11 @@ impl Fx<'_> {
                             }
                         }
                     }
-                    (Tk::Tuple(a, n), Tk::Tuple(b, m)) if n == m => {
-                        todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied()))
+                    (Tk::Tuple(a), Tk::Tuple(b)) if a.len() == b.len() => {
+                        todo.extend(list(a).iter().copied().zip(list(b).iter().copied()))
                     }
-                    (Tk::App(d, a, n), Tk::App(e, b, _)) if d == e => {
-                        todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied()))
+                    (Tk::App(d, a), Tk::App(e, b)) if d == e => {
+                        todo.extend(list(a).iter().copied().zip(list(b).iter().copied()))
                     }
                     (Tk::Array(a, _), Tk::Array(b, _))
                     | (Tk::Slice(a), Tk::Slice(b))
@@ -402,6 +402,7 @@ impl Fx<'_> {
                 if !lts {
                     self.err("lifetime parameter must be listed before non-lifetime parameters");
                 }
+                self.lf |= 1;
                 self.p += 1;
             } else {
                 lts = false;
@@ -439,7 +440,7 @@ impl Fx<'_> {
     pub(super) fn relaxed_opaque(&mut self, me: Ty) {
         if me.is_row()
             && mods(me) == 0
-            && matches!(self.g.tys[me], Tk::Proj(it, _) if self.g.opaque(it)
+            && matches!(self.g.itself(me), Some(Tk::Proj(it, _)) if self.g.opaque(it)
                 || self.g.atys[it].name == s::IMPL)
         {
             self.impls |= UNSIZED;
@@ -781,7 +782,7 @@ impl Fx<'_> {
         }
         match self.lk_any(t) {
             Lt::FnDef(f, a) => Some(f) == self.cur || self.names_fn(a),
-            Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_fn(self.telem(t, s, i))),
+            Lt::Tuple(s) | Lt::App(_, s) => (0..s.len()).any(|i| self.names_fn(self.telem(s, i))),
             _ => false,
         }
     }
@@ -793,12 +794,12 @@ impl Fx<'_> {
         }
         match self.lk_any(t) {
             Lt::Opq(i, a) => self.g.defined(i) == it || self.names_opaque(a, it),
-            Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_opaque(self.telem(t, s, i), it)),
+            Lt::Tuple(s) | Lt::App(_, s) => (0..s.len()).any(|i| self.names_opaque(self.telem(s, i), it)),
             Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) | Lt::FnDef(_, e) | Lt::Dyn(_, e, _) => {
                 self.names_opaque(e, it)
             }
             // The `impl` in the result of a trait's fn, before an impl is known.
-            _ => !t.is_local() && matches!(self.g.tys[t], Tk::Proj(i, _) if self.g.defined(i) == it),
+            _ => !t.is_local() && matches!(self.g.itself(t), Some(Tk::Proj(i, _)) if self.g.defined(i) == it),
         }
     }
     /// Are the arguments `a` the parameters of the fn itself?
@@ -883,7 +884,8 @@ impl Fx<'_> {
                 if !self.divs.iter().any(|d| self.sh(*d) == me)
                     && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me)) || {
                         let r = self.g.fns[self.cur.unwrap()].ret;
-                        mods(r) != 0 || !matches!(self.g.tys[r], Tk::Proj(it, _) if self.g.defined(it) == self.hid[i].0)
+                        mods(r) != 0
+                            || !matches!(self.g.itself(r), Some(Tk::Proj(it, _)) if self.g.defined(it) == self.hid[i].0)
                     })
                 {
                     fail(self.g.atys[self.hid[i].0].tok, "type annotations needed");
@@ -969,7 +971,7 @@ impl Fx<'_> {
         for (i, x) in l.iter().enumerate() {
             let p = x.param_number();
             if p >= to.len() as u32 {
-                let kind = if matches!(g.tys[x.base()], Tk::Val(..)) {
+                let kind = if matches!(g.kind(*x), Tk::Val(..)) {
                     "constant"
                 } else {
                     "type"
@@ -985,7 +987,7 @@ impl Fx<'_> {
         if self
             .defs
             .iter()
-            .any(|d| *d != it && mods(t) == 0 && matches!(g.tys[t], Tk::Proj(o, _) if o == *d))
+            .any(|d| *d != it && mods(t) == 0 && matches!(g.itself(t), Some(Tk::Proj(o, _)) if o == *d))
         {
             fail(tk, "opaque type's hidden type cannot be another opaque type from the same scope");
         }
@@ -1314,7 +1316,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 d::TYPE
                     if di(cur) as u32 >= t::NPRIM
                         && di(cur) < g.tys.len()
-                        && matches!(g.tys[cur.ty()], Tk::Struct(_) | Tk::Enum(_)) =>
+                        && matches!(g.itself(cur.ty()), Some(Tk::Struct(_) | Tk::Enum(_))) =>
                 {
                     g.all_fields(cur.ty()).iter().map(|x| x.2).collect()
                 }
@@ -1426,13 +1428,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             let y = g.fns[f];
             fx.enter_wf(0, 0, Some(&y), y.sig);
             let mut l = vec![];
-            for t in g
-                .tylist
-                .slice(y.params as usize, y.nparams as usize)
-                .iter()
-                .copied()
-                .chain([y.ret])
-            {
+            for t in g.list(y.params).iter().copied().chain([y.ret]) {
                 let t = fx.nz(t);
                 let t = fx.norm(t, false);
                 if !t.is_local() {
@@ -1454,18 +1450,13 @@ pub fn link(g: &G, fx: &mut Fx) {
         let x = g.fns[f];
         if x.np != 0
             || x.opaques.is_some()
-            || !g
-                .tylist
-                .slice(x.params as usize, x.nparams as usize)
-                .iter()
-                .chain([&x.ret])
-                .any(|t| {
-                    *t != Ty::NONE && !t.is_local() && g.hasj(*t) && {
-                        let mut l = vec![];
-                        g.opaques_in(*t, 0, &mut |o| g.atys[o].stands != StandsBits::RESULT, &mut l);
-                        !l.is_empty()
-                    }
-                })
+            || !g.list(x.params).iter().chain([&x.ret]).any(|t| {
+                *t != Ty::NONE && !t.is_local() && g.hasj(*t) && {
+                    let mut l = vec![];
+                    g.opaques_in(*t, 0, &mut |o| g.atys[o].stands != StandsBits::RESULT, &mut l);
+                    !l.is_empty()
+                }
+            })
         {
             continue;
         }
@@ -1499,7 +1490,7 @@ impl G {
         if t == Ty::NONE || t.is_local() || depth > 40 || !self.hasp(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[t.base()] {
+        let l: Vec<Ty> = match self.kind(t) {
             Tk::Proj(it, a) => {
                 if self.opaque(it) && !out.contains(&it) && yes(it) {
                     out.push(it);
@@ -1510,7 +1501,7 @@ impl G {
                 }
                 vec![a]
             }
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| self.tylist[i as usize]).collect(),
+            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().map(|i| *i).collect(),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
                 vec![e]
             }
@@ -1525,12 +1516,12 @@ impl G {
         if t == Ty::NONE || !self.hasc(t) {
             return;
         }
-        let l: Vec<Ty> = match self.tys[t.base()] {
+        let l: Vec<Ty> = match self.kind(t) {
             Tk::Closure(c, a) => {
                 out.push((c, a));
                 return;
             }
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| self.tylist[i as usize]).collect(),
+            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().map(|i| *i).collect(),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => vec![e],
             _ => return,
         };
@@ -1543,10 +1534,10 @@ impl G {
         if t == Ty::NONE {
             return false;
         }
-        let list = |a: u32, n: u32| (a..a + n).any(|i| self.clo_in(self.tylist[i as usize], from));
-        match self.tys[t.base()] {
+        let list = |a: List| self.list(a).iter().any(|i| self.clo_in(*i, from));
+        match self.kind(t) {
             Tk::Closure(c, a) => c >= from || self.clo_in(a, from),
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n),
+            Tk::Tuple(a) | Tk::App(_, a) => list(a),
             Tk::Array(e, _)
             | Tk::Slice(e)
             | Tk::Ptr(e)
@@ -1628,7 +1619,7 @@ impl Fx<'_> {
                 self.publish();
                 fail(g.fns[f].sig, AGAIN);
             };
-            let is_open = || matches!(g.tys[found], Tk::Param(_)) || g.open_proj(found);
+            let is_open = || matches!(g.itself(found), Some(Tk::Param(_))) || g.open_proj(found);
             let lacks_size = mods(found) == 0 && (g.tail(found) != SIZED || is_open());
             let is_told = OWN_OPAQUE.with_borrow(|own| own.contains(&(it, found)));
             if lacks_size && !is_told {

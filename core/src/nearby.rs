@@ -25,7 +25,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let root = g.crate_of(self.module);
         // The crate being compiled sees all of them.
-        if root == *g.root {
+        if root == g.root.peek() {
             return false;
         }
         let mut seen = None;
@@ -61,7 +61,7 @@ impl<'g> Fx<'g> {
     pub(super) fn sees_any(&self, impls: &[TImpl]) -> bool {
         let g = self.g;
         let root = g.crate_of(self.module);
-        if root == *g.root {
+        if root == g.root.peek() {
             return true;
         }
         let seen = g.crates_seen_by(root);

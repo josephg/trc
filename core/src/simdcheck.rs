@@ -135,7 +135,7 @@ fn mask_types(g: &G, n: u32, ty: Ty) -> (bool, String) {
     let number = [(8, t::U8), (16, t::U16), (32, t::U32), (64, t::U64), (128, t::U128)]
         .iter()
         .any(|x| x.0 == bits && x.1 == ty);
-    let array = mods(ty) == 0 && matches!(g.tys[ty], Tk::Array(t::U8, n) if g.count(n) == bytes as u64);
+    let array = mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Array(t::U8, n)) if g.count(n) == bytes as u64);
     (number || array, format!("`u{bits}` or `[u8; {bytes}]`"))
 }
 fn bitmask(g: &G, from: Ty, to: Ty) -> Check {
