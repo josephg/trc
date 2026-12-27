@@ -486,3 +486,27 @@ trait T { fn f(&self); } struct S; impl T for S { fn f(&self) { std::fs::read("a
 const C: u8 = { let x: Option<u8> = Some(1); x? };
 fn none() {} fn f() { none(1, 2); }
 fn one(_: &str) {} fn f() { one(1, 2, "a", 3, 4); }
+fn f(v: Vec<u8>) { v.len(1); }
+fn f() -> Option<u8> { Some("a") }
+fn f(s: String) { let _ = s.repeat("a"); }
+fn f() { std::thread::sleep(5); }
+fn f(x: u8) { let c = |a: u8| a; c("a"); let _ = x; }
+fn f() { std::process::exit("a"); }
+struct A; struct B; impl A { fn go(&self, _: u8) {} } impl B { fn go(&self, _: &str) {} } fn f(a: A, b: B) { a.go("x"); b.go(1); }
+fn f(x: &mut u8, y: &mut u16) { std::mem::swap(x, y); }
+fn f() { let v: Vec<u8> = Vec::with_capacity("a"); let _ = v; }
+fn f(mut v: Vec<u8>) { v.push("a"); }
+fn f() { let _: *const u8 = &1u16; }
+fn f() { drop::<u8>("a"); }
+fn f(mut v: Vec<String>) { v.insert("a", String::new()); }
+fn f() -> Box<u8> { Box::<u8>::new("a") }
+struct W<T>(T); fn f() { let _: W<u8> = W("a"); }
+enum E { A(u8), B } fn f() -> E { let _ = E::B; E::A("x") }
+fn f(x: std::rc::Rc<u8>) { std::thread::spawn(move || { let _ = x; }); }
+fn f() { let _ = std::fs::read(5); }
+struct K; fn f() { println!("{}", K); }
+struct K; fn f() { println!("{:?}", K); }
+struct K; fn f(r: Result<u8, K>) { r.unwrap(); }
+struct K; fn f(k: K) { for _ in k {} }
+struct K; fn f(v: &mut Vec<K>) { v.sort(); }
+struct K; fn f(v: &[K]) { let _ = v.to_vec(); }

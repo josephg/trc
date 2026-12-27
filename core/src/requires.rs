@@ -95,7 +95,7 @@ fn users(g: &G, at: u32) -> Vec<User> {
             let which = Which::Argument(spans::list(g, open + 1, at + 1).len().max(1) - 1);
             let is_method = g.tok(name - 1) == k::DOT;
             let start = if is_method { name } else { spans::path_start(g, name) };
-            users.push(User { name, start, which, item: None });
+            users.push(User { name, start, which, item: Item::called_at(g, open) });
         }
     }
     users.extend(around_generic(g, at));
@@ -104,7 +104,12 @@ fn users(g: &G, at: u32) -> Vec<User> {
         while g.tok(name + 1) == k::PATH && g.tok(name + 2).kind() == k::IDENT {
             name += 2;
         }
-        users.push(User { name, start: at, which: Which::Any, item: None });
+        let open = if g.tok(name + 1) == k::PATH && g.tok(name + 2) == k::LT {
+            g.skip_angles(name + 2)
+        } else {
+            name + 1
+        };
+        users.push(User { name, start: at, which: Which::Any, item: Item::called_at(g, open) });
     }
     users.extend(given_type(g, at));
     if g.tok(at - 1) == kw(s::FOR) && g.tok(at - 2).kind() != k::LC {
@@ -254,6 +259,17 @@ fn names(g: &G, module: u32, tok: u32, name: u32) -> (String, String) {
 }
 
 impl Item {
+    /// The fn of the library that is called at `open`.
+    fn called_at(g: &G, open: u32) -> Option<Item> {
+        let crate::around::Called::Item(def) = *g.lenient.called.lock().unwrap().get(&open)? else {
+            return None;
+        };
+        let f = (dk(def) == d::FN).then(|| &g.fns[di(def)])?;
+        if di(def) >= g.base.fns as usize || g.srcpos(f.sig) != f.sig {
+            return None;
+        }
+        Item::of_fn(g, f)
+    }
     fn of_trait(g: &G, t: &Trait) -> Item {
         let mut name = t.tok - 1;
         while g.tok(name - 1) != kw(s::TRAIT) {
@@ -265,6 +281,9 @@ impl Item {
     fn of_fn(g: &G, f: &Func) -> Option<Item> {
         let name = crate::around::name_of(g, f)?;
         let own = g.name(f.name);
+        if !g.own(f.sig) {
+            return Item::of_library_fn(g, f, name);
+        }
         if !f.home.is_own() {
             let of = Item::of_trait(g, &g.traits[f.home.expect_trait() as usize]);
             let (path, short) = (format!("{}::{own}", of.path), format!("{}::{own}", of.short));
@@ -291,6 +310,26 @@ impl Item {
         };
         let short = format!("{}::{own}", as_value(g, ty, g.skip_ty(ty)));
         Some(Item { name, path: module + &short, short, owner: Some(head), params: Some(f.sig) })
+    }
+    fn of_library_fn(g: &G, f: &Func, name: u32) -> Option<Item> {
+        let mut head = crate::around::opener(g, name);
+        let is_free = f.self_ty == NONE && f.home.is_own();
+        while !is_free && ![kw(s::IMPL), kw(s::TRAIT)].contains(&g.tok(head)) {
+            head = head.checked_sub(1)?;
+        }
+        let mut ty = head + 1;
+        if g.tok(ty) == k::LT {
+            ty = g.skip_angles(ty);
+        }
+        let me = if f.self_ty == NONE {
+            String::new()
+        } else {
+            as_value(g, ty, g.skip_ty(ty))
+        };
+        let (path, short) = g.names_of_library_fn(f, &me);
+        // Its bounds stand behind `impl`, or behind the name of a trait.
+        let owner = (!is_free).then(|| if f.self_ty == NONE { head + 1 } else { head });
+        Some(Item { name, path, short, owner, params: Some(f.sig) })
     }
     /// The only bound with trait `tr` that can be meant.
     fn bound(&self, g: &G, tr: u32, which: &Which) -> Option<Asking> {
