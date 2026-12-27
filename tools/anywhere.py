@@ -5,8 +5,8 @@
     tools/anywhere.py [--bench|--first] [--on NAME [--wait SECONDS]] CMD..        runs CMD here with DERUST_HOST=NAME, for scripts that send their work to that machine
 
 A benchmark (--bench) goes to simbox as long as that answers, so that leaf is there for tests. Its processor is slower and another one: only times
-from one machine can be compared, so a comparison is one job, and results name the machine. Tests go to where it is their turn sooner; not to
-simbox while a benchmark is there. What lands (--first) goes to leaf, but not into a round of benchmarks.
+from one machine can be compared, so a comparison is one job, and results name the machine. Tests, builds and landings go to leaf: it is faster, and has
+more cores and memory. Only if jobs wait longer than 15 minutes there, and simbox has no benchmark, one goes to simbox.
 simbox belongs to somebody who may need it at any time: a job that is lost with it ends with exit code 75 (`LOST`).
 ON=NAME (or --on NAME) gives it to one machine: there and nowhere else. If that does not answer, this waits, for ever or --wait SECONDS, and says so.
 Whoever goes on with older numbers must name their machine. DERUST_HOST=NAME is the same for scripts; `auto` or nothing asks."""
@@ -21,6 +21,7 @@ import time
 PORTS = {"leaf": 8123, "simbox": 8124}  # of tools/queueview.py there
 SSH = ["ssh", "-o", "ConnectTimeout=3", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]  # one that is gone is noticed after a minute
 LOST = 75
+LONG = 15  # minutes in the line of leaf, after which simbox may take a test
 
 
 def ask(host):
@@ -32,10 +33,12 @@ def ask(host):
         return None
 
 
-def length(state):
-    """How many jobs there are for each core, those at work and those in line."""
-    asked = sum(job["cores"] for job in state["running"] + state["waiting"] if job["kind"] != "timing alone")
-    return asked / state["cores"]
+def wait(state):
+    """Minutes that a job has to wait there, as the last ones did that have begun, or as those in line do already."""
+    middle = lambda times: sorted(times)[len(times) // 2] / 60 if times else 0
+    tests = lambda jobs: [job for job in jobs if job["kind"] in ("busy", "build")]
+    begun = sorted(tests(state["running"] + state["done"]), key=lambda job: -job["start"])[:12]
+    return max(middle([job["start"] - job["arrived"] for job in begun]), middle([state["now"] - job["arrived"] for job in tests(state["waiting"])]))
 
 
 def benchmarks(state):
@@ -53,14 +56,14 @@ def choose(kind="test"):
     if leaf is None:
         return "simbox", "leaf does not answer"
     if not leaf or not simbox:
-        return "leaf", "the queues do not say how long they are"
-    if benchmarks(simbox):
-        return "leaf", f"simbox has {benchmarks(simbox)} benchmarks"
+        return "leaf", "tests belong there; the queues do not say how long they are"
     if kind == "first":
-        blocked = leaf["title"] in ("Running benchmarks", "Draining for benchmarks")
-        return ("simbox", "leaf is at benchmarks") if blocked else ("leaf", "a landing goes first there")
-    here, there = length(leaf), length(simbox)
-    return ("simbox" if there < here else "leaf"), f"jobs for each core: leaf {here:.1f}, simbox {there:.1f}"
+        return "leaf", "a landing goes first in the line there"
+    if wait(leaf) <= LONG:
+        return "leaf", f"tests belong there; jobs wait {wait(leaf):.0f} min"
+    if benchmarks(simbox):
+        return "leaf", f"jobs wait {wait(leaf):.0f} min there, but simbox has {benchmarks(simbox)} benchmarks"
+    return "simbox", f"jobs wait {wait(leaf):.0f} min on leaf, and simbox has no benchmark"
 
 
 def wait_for(name, seconds=None):
