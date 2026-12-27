@@ -54,7 +54,7 @@ def send_and_run(commit, main):
         sys.exit(f"against.py: {commit} is on {main} already")
     ours, theirs = (built.from_repository(key, "iter") for key in (commit, base))
     place = f"{PLACE}/{commit}-{os.getpid()}"
-    archive = subprocess.Popen(["git", "archive", commit, "tools", "tests/upstream"], stdout=subprocess.PIPE)
+    archive = subprocess.Popen(["git", "archive", commit, "tools", "tests/upstream", "core/src/lib/std.patch"], stdout=subprocess.PIPE)
     subprocess.run(["ssh", built.HOST, f"mkdir -p {place} && tar x -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than this file.
     subprocess.run(["scp", "-q", os.path.abspath(__file__), f"{built.HOST}:{place}/tools/"], check=True)

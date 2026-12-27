@@ -22,6 +22,8 @@ use syntax::In;
 
 #[path = "misfit.rs"]
 mod misfit;
+#[path = "no_rule.rs"]
+mod no_rule;
 #[path = "rules.rs"]
 pub mod rules;
 #[path = "syntax.rs"]
@@ -3156,6 +3158,8 @@ pub struct X<'g> {
     marks: bool,
     /// Where the rule that got furthest did not match.
     far: u32,
+    /// After an error: which step of a rule was looked at last.
+    seen: Option<u32>,
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
     home_of: Vec<(u32, u32)>,
@@ -3259,6 +3263,7 @@ impl<'g> X<'g> {
             depth: 0,
             marks: false,
             far: 0,
+            seen: None,
             locals: vec![],
             home_of: vec![],
             module: 0,
@@ -4340,7 +4345,7 @@ impl<'g> X<'g> {
         let (s, e) = (open + 1, open + self.g.tok(open).payload());
         self.far = call;
         for arm in &m.arms {
-            if !self.run(arm, s, e, call) {
+            if !self.run::<false>(arm, s, e, call) {
                 continue;
             }
             if !arm.idle.is_empty() {
@@ -4353,16 +4358,19 @@ impl<'g> X<'g> {
             self.write(m, arm, 0, arm.out.len());
             return self.done(m.ctxs.len());
         }
-        if self.far >= s && self.far < e {
-            fail(self.far, format!("no rules expected {}", crate::wording::token(self.g, self.far)))
-        }
-        fail(if s < e { e } else { call }, "unexpected end of macro invocation")
+        let error = if self.far >= s && self.far < e {
+            CompileError::new(self.far, format!("no rules expected {}", no_rule::given(self.g, self.far)))
+        } else {
+            CompileError::new(if s < e { e } else { call }, "unexpected end of macro invocation")
+        };
+        let stuck = guard(|| self.stuck(m, s..e, call)).ok().flatten();
+        no_rule::explained(self.g, error, m, stuck).raise()
     }
     /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from as
     /// `side` word.
     #[cold]
     fn expand_marked(&mut self, m: &Macro, call: u32, (open, end): (u32, u32), ctxs: &[u32]) -> Option<(u32, u32)> {
-        let arm = m.arms.iter().find(|arm| self.run(arm, open + 1, end, call))?;
+        let arm = m.arms.iter().find(|arm| self.run::<false>(arm, open + 1, end, call))?;
         if !arm.idle.is_empty() {
             self.idle(arm);
         }
@@ -4387,7 +4395,8 @@ impl<'g> X<'g> {
         self.ev.len() as u32 - 1
     }
     /// Matches `s..e` against one rule, like rustc: all ways at once, but only one of them may meet a fragment.
-    fn run(&mut self, arm: &Arm, s: u32, e: u32, call: u32) -> bool {
+    /// `LOOKS`: after an error, to find in `seen` the step at which it ends.
+    fn run<const LOOKS: bool>(&mut self, arm: &Arm, s: u32, e: u32, call: u32) -> bool {
         let g = self.g;
         let mut sk = skim(g);
         let mut q = s;
@@ -4396,7 +4405,7 @@ impl<'g> X<'g> {
         self.cur.push(Th { ip: 0, ev: NONE });
         loop {
             // While there is only one way, it needs no lists.
-            if self.cur.len() == 1 && !sk.half {
+            if !LOOKS && self.cur.len() == 1 && !sk.half {
                 let mut th = self.cur[0];
                 loop {
                     let t = if q == e { k::EOF } else { g.rawed(norm(g.tok(q)), q) };
@@ -4439,6 +4448,9 @@ impl<'g> X<'g> {
             self.bb.clear();
             while let Some(mut th) = self.cur.pop() {
                 loop {
+                    if LOOKS {
+                        self.look(arm, th.ip);
+                    }
                     match arm.ops[th.ip as usize] {
                         Op::Tok(x) => {
                             if x == t || x & t.kind() == k::STR && g.same_doc(x, t) || same_word(x, t) {
@@ -4502,6 +4514,8 @@ impl<'g> X<'g> {
                 }
                 if ends == 1 {
                     self.matched(arm, end);
+                } else {
+                    self.far = e;
                 }
                 return ends == 1;
             }
@@ -4536,6 +4550,30 @@ impl<'g> X<'g> {
                 _ => fail(call, "local ambiguity when calling macro: multiple parsing options"),
             }
         }
+    }
+    /// Like rustc: the last way that is left at each token tells what is expected there, but not that the end is.
+    fn look(&mut self, arm: &Arm, step: u32) {
+        let is_last = self.cur.is_empty() && !matches!(arm.ops[step as usize], Op::End);
+        if self.seen.is_none() || is_last {
+            self.seen = Some(step);
+        }
+    }
+    /// The rule that takes most of `given`, and the step of it that does not fit, each by its number.
+    #[cold]
+    fn stuck(&mut self, m: &Macro, given: std::ops::Range<u32>, call: u32) -> Option<no_rule::Stuck> {
+        let mut best = None;
+        let mut farthest = None;
+        for (rule, arm) in m.arms.iter().enumerate() {
+            (self.seen, self.far) = (None, given.start);
+            if self.run::<true>(arm, given.start, given.end, call) {
+                return None;
+            }
+            if farthest.is_none_or(|farthest| self.far > farthest) {
+                farthest = Some(self.far);
+                best = self.seen.map(|step| no_rule::Stuck { rule, step: step as usize });
+            }
+        }
+        best
     }
     fn matched(&mut self, arm: &Arm, mut ev: u32) {
         while self.lv.len() < arm.nlv {
