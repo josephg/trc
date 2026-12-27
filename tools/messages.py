@@ -33,6 +33,8 @@ ARROW = re.compile(r"^ *--> (.*?):(\d+|LL):(\d+|COL)$", re.M)
 LINT = re.compile(r" \[[a-z_0-9]+\]$")
 END = re.compile(r"aborting due to |could not compile ")
 AGAIN = "= note: duplicate diagnostic emitted due to `-Z deduplicate-diagnostics=no`"
+# What is shown of a file of the library: rustc's tests run without its source.
+OF_LIBRARY = re.compile(r"^( *(?:-->|:::) \$SRC_DIR/.*)(?:\n *(?:LL|\.\.\.|\|).*)+", re.M)
 DIAGNOSTIC = re.compile(r"\n\n(?=(?:error|warning|note|help)(?:\[|:)|[A-Z])")
 
 
@@ -121,6 +123,7 @@ def without_numbers(diagnostic):
 def whole(test, text):
     """The changes to the whole text that compiletest makes, beside those of `normal`."""
     text = re.sub(r"(--> |::: )\S*/library/(\S+?):\d+:\d+", r"\1$SRC_DIR/\2:LL:COL", in_form_of_tests(text))
+    text = OF_LIBRARY.sub(r"\1", text)
     text = re.sub(r"\s*//(\[.*\])?~.*", "", text.replace("\t", "\\t"))
     text = re.sub(r"(compiler was built on )\d{4}-\d\d-\d\d", r"\1YYYY-MM-DD", text)
     text = re.sub(r"\b(alloc|ALLOC)\d+\b", "ALLOC$ID", text)

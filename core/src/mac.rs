@@ -6671,20 +6671,17 @@ impl G {
                 b.saturating_sub(step).max(a + 1)
             };
             step *= 2;
-            let Some(i) = (a + 1..=m).rev().find(is) else {
-                a = m;
-                continue;
-            };
-            if n(i) <= k {
+            let found = (a + 1..=m).rev().find(is);
+            let Some(i) = found.filter(|i| n(*i) > k) else {
                 a = m;
                 if !up {
                     step = 0;
                 }
-            } else {
-                b = i;
-                if up {
-                    step = 0;
-                }
+                continue;
+            };
+            b = i;
+            if up {
+                step = 0;
             }
         }
         near.set(a);

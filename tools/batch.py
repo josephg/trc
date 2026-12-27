@@ -286,7 +286,7 @@ def finish_merge(batch, commit, text, most_new_files=MAX_NEW_FILES):
     if not text:
         raise Failed("a text for the merge commit is missing")
     refuse_strange_files(tree, most_new_files)
-    refuse_old_forms(commit)
+    refuse_old_forms(tree, commit)
     settle_test_counts(tree)
     show_conflicts(tree)
     set_test_counts(tree)
@@ -296,9 +296,9 @@ def finish_merge(batch, commit, text, most_new_files=MAX_NEW_FILES):
     note(f"batch {batch.number}: + {commit} {text} = {batch.commit}")
 
 
-def refuse_old_forms(commit):
+def refuse_old_forms(tree, commit):
     """No branch brings more of what the refactoring takes out: numbers with a hidden meaning, raw pointers and so on."""
-    base = git("merge-base", "main", commit).strip()
+    base = git("merge-base", "HEAD", commit, cwd=tree).strip()  # what the batch has already was asked when it came
     grown = idiom.new(base, commit)
     if not grown or git("rev-parse", commit) == git("rev-parse", "main"):
         return

@@ -307,7 +307,7 @@ pub struct Known {
     /// See `calm.rs`: per type, and per fn.
     pub about: std::cell::RefCell<crate::util::Pages<u32>>,
     pub calm: HashMap<u32, bool>,
-    pub consts: HashMap<u32, Option<Rc<Sig>>>,
+    pub consts: HashMap<ConstId, Option<Rc<Sig>>>,
     /// Per fn: 1 if `Fx::asks_little`, 2 if not.
     pub little: crate::util::Pages<u8>,
     /// Per fn: `Maker::asks_ever`.
@@ -2174,6 +2174,10 @@ impl Fx<'_> {
     /// The type at `q` in the body of a fn with these lifetimes.
     /// `own`: one that is left out gets a number of its own, behind those of the fn.
     pub(super) fn known_at(&mut self, q: u32, sig: &Sig, own: bool) -> Option<Pat> {
+        self.known_type_at(q, sig, own).map(|x| x.1)
+    }
+    /// The same, and the type itself.
+    pub(super) fn known_type_at(&mut self, q: u32, sig: &Sig, own: bool) -> Option<(Ty, Pat)> {
         let (p, old, marking, module) = (self.p, std::mem::take(&mut self.slo), self.marking, self.module);
         // The last type may have ended within a `>>`.
         let half = std::mem::take(&mut self.half);
@@ -2193,10 +2197,9 @@ impl Fx<'_> {
         }
         self.slo.rec.as_mut().unwrap().body = true;
         self.p = q;
-        let r = guard(|| {
-            self.ty_unsized();
-            self.recorded()
-        });
+        // The type is to say which lifetimes it binds itself.
+        self.marking = true;
+        let r = guard(|| (self.ty_unsized(), self.recorded()));
         let r = self.heard(r);
         (self.p, self.slo, self.marking, self.module, self.half) = (p, old, marking, module, half);
         r
@@ -3507,6 +3510,10 @@ impl Fx<'_> {
         } else {
             q
         };
+        // `[const] Tr<'a>`
+        if g.tok(p).kind() == k::LB {
+            p += g.tok(p).payload() + 1;
+        }
         while matches!(g.tok(p).kind(), k::IDENT | k::KW | k::PATH) && g.tok(p) != kw(s::WHERE) {
             p += 1;
         }
@@ -3604,6 +3611,9 @@ impl Fx<'_> {
     fn ask(&mut self, who: Ty) -> Option<Ask> {
         let g = self.g;
         self.for_lifetimes();
+        if self.t().kind() == k::LB {
+            self.p += self.t().payload() + 1;
+        }
         self.p += 1;
         let tr = self.tpath(self.g.tok(self.p - 1));
         if dk(tr) != d::TRAIT {

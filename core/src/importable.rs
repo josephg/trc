@@ -312,7 +312,7 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
         d::ALIAS => g.aliases[i].module,
         d::TRAIT => g.traits[TraitId::new(i)].module,
         d::FN => g.fns[i].module,
-        d::CONST => g.consts[i].module,
+        d::CONST => g.consts[ConstId::new(i)].module,
         d::VARIANT => g.adts[g.variants[i].adt as usize].module,
         _ => return None,
     })
@@ -455,12 +455,15 @@ fn shortest_path(g: &G, name: u32, ns: usize, is_it: impl Fn(Def) -> bool) -> Op
         .min_by_key(|path| (path.starts_with("core::"), path.matches("::").count(), path.clone()))
 }
 
-/// Calls `add` with the name and the definition of each type, trait, module and fn that another crate shows.
+/// Calls `add` with the name and the definition of each type, trait, module and fn that another crate shows, and of
+/// what is in those traits and enums.
 pub fn each_foreign_name(g: &G, add: &mut dyn FnMut(Kind, u32, Def)) {
     let direct: Vec<u32> = all_places(g)
         .iter()
         .flatten()
         .filter(|place| dk(place.def) == d::MOD && (di(place.def) as u32) < *g.root)
+        // What only core shows does not count: that is a crate behind the library that is named.
+        .filter(|place| place.path != "core" && !place.path.starts_with("core::"))
         .map(|place| di(place.def) as u32)
         .collect();
     let direct: HashSet<u32> = direct.into_iter().collect();
@@ -471,11 +474,34 @@ pub fn each_foreign_name(g: &G, add: &mut dyn FnMut(Kind, u32, Def)) {
         }
         if g.is_visible(e.tvis, *g.root) && matches!(dk(e.ty), d::TYPE | d::TRAIT | d::MOD) {
             add(Kind::Type, name, e.ty);
+            each_name_in(g, e.ty, add);
         }
         if g.is_visible(e.vvis, *g.root) && matches!(dk(e.val), d::FN | d::CONST) {
             add(Kind::Value, name, e.val);
         }
     });
+}
+
+/// The same for what the trait or enum `of` holds.
+fn each_name_in(g: &G, of: Def, add: &mut dyn FnMut(Kind, u32, Def)) {
+    if dk(of) == d::TRAIT {
+        let of = &g.traits[TraitId::at(di(of) as u32)];
+        for i in of.f0..of.f0 + of.nf {
+            add(Kind::Value, g.fns[i as usize].name, mkdef(d::FN, i));
+        }
+        for c in of.c0.run(of.nc) {
+            add(Kind::Value, g.consts[c].name, c.def());
+        }
+        for i in of.t0..of.t0 + of.nt {
+            add(Kind::Type, g.atys[i as usize].name, mkdef(d::ATYPE, i));
+        }
+    } else if let Some(adt) = g.adt(di(of) as Ty).filter(|adt| dk(of) == d::TYPE && adt.is_enum()) {
+        for i in adt.variants..adt.variants + adt.nvariants {
+            let name = g.variants[i as usize].name;
+            add(Kind::Type, name, mkdef(d::VARIANT, i));
+            add(Kind::Value, name, mkdef(d::VARIANT, i));
+        }
+    }
 }
 
 /// The path by which this crate can name fn `f` of another one.

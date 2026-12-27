@@ -436,6 +436,9 @@ impl Syms {
     }
     /// The symbol of a name, if it occurs.
     pub fn find(&self, n: &str) -> Option<u32> {
+        if n.is_empty() {
+            return None;
+        }
         let key = Self::key(n);
         self.here(key).or_else(|| self.older(key))
     }
@@ -498,6 +501,7 @@ fn rd8(b: &[u8], p: usize) -> u64 {
 }
 #[inline]
 pub fn key_of(b: &[u8], p: usize, n: usize) -> u64 {
+    debug_assert!(n != 0, "an empty text has no key");
     if n <= 8 {
         return rd8(b, p) & (u64::MAX >> (64 - 8 * n as u32));
     }

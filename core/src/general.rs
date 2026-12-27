@@ -296,15 +296,7 @@ impl Maker<'_, '_> {
                     let ret = ask.and_then(|a| Some((&a.items.first()?.1, *a.sugar.last()?)));
                     let ret = ret.map(|(p, t)| (p, self.fx.nz_or(t)));
                     let ret = ret.and_then(|(p, t)| self.asked(s, p, t, own, parts, args));
-                    self.takes_these(
-                        s,
-                        &to,
-                        of.split_off(1).into_iter().map(Some).collect(),
-                        ret,
-                        false,
-                        depth > 0,
-                        tk,
-                    );
+                    self.takes_these(s, &to, of.split_off(1).into_iter().map(Some).collect(), ret, false, tk);
                 }
                 continue;
             }

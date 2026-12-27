@@ -432,6 +432,11 @@ pub struct Stats {
     pub reglocals: usize,
 }
 
+/// A comparison with 0 that was left out: the call `taker` gets the vector at `of` in place of what it would have made.
+pub struct Signs {
+    pub taker: usize,
+    pub of: Ref,
+}
 pub struct Cg<I> {
     pub code: Code,
     pub relocs: Vec<Reloc>,
@@ -439,9 +444,8 @@ pub struct Cg<I> {
     /// The last call with `SIMDC` that left a vector in the first register: which, the end of its code, and where it
     /// wrote it.
     pub vlast: (usize, usize, Ref),
-    /// x86-64: the call that takes the vector at this place, and not what the comparison before it would have made of
-    /// it. See `only_signs`.
-    pub signs: Option<(usize, Ref)>,
+    /// x86-64: see `only_signs`.
+    pub signs: Option<Signs>,
     /// x86-64: here AVX is certain and may be in use, so 16 bytes are done in its form too, see `x64::vexed`. Only
     /// while the code of an instruction is made.
     pub vex: bool,
@@ -1725,7 +1729,7 @@ where
                 }
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR => {
-                    let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b));
+                    let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, ins.b));
                     if g.kinsts[v as usize].over {
                         self.jump_cold();
                     }
@@ -1742,7 +1746,8 @@ where
                 }
                 op::PICK => {
                     let k = b.insts[ri(ins.a)];
-                    let own = g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].holds != 0;
+                    let own =
+                        g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)) as usize].holds != 0;
                     let (x, y) = (self.reg(b, ins.a, Self::A), self.reg(b, ins.b, Self::B));
                     let d = self.dst(b, i);
                     self.mov(d, if own { y } else { x });
@@ -1947,7 +1952,7 @@ where
                     let v = b.extra[ins.a as usize + 2];
                     if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && {
                         let k = b.insts[ri(v)];
-                        let o = crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)));
+                        let o = crate::ceval::obj(g, crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, k.b)));
                         let o = g.ob(o as usize);
                         o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32))
                     } {

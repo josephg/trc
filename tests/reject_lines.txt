@@ -4,6 +4,8 @@ tests/reject_core/31_deref_limit.rs:14 recursion limit: reached the recursion li
 tests/reject_open/object_of_unmet_supertrait_in_body.rs:7 bounds of objects: E0277 the trait bound `T: Has` is not satisfied
 tests/reject_open/transmute_opaque.rs:9 opaque types: E0512 cannot transmute between types of different sizes
 tests/reject_open/const_call_through_refs.rs:3 const: E0658 cannot call conditionally-const closure in constants
+tests/reject_open/valid_bound_by_impl_with_constant.rs:0 valid: we say E0433
+tests/reject_open/valid_bound_by_impl_with_item.rs:0 valid: we say E0599
 tests/reject_open/valid_two_signatures.rs:0 valid: we say E0308, only the first bound with `Fn` counts
 tests/reject_open/valid_glued_operators.rs:0 valid: we say E0369 and E0070
 tests/reject_open/valid_fn_giving_str.rs:0 valid: we say E0277, a type of a fn needs a result with a size here
