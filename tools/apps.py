@@ -45,6 +45,7 @@ import hashlib
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -77,12 +78,14 @@ JOBS = "8"
 TRIES = 3  # builds by the engine: it has many threads, and what depends on which is first shows only sometimes
 CALL = '"$DERUST" $DERUST_FLAGS "$@"'
 WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
+LOOK = 2  # seconds between two looks of `Watch`
+ROOM = 500  # seconds of processor time until the kernel stops a compiler; before that `Watch` does so, once it has seen what the threads do
 # Writes down the processor time of each call, by package and crate. A compiler that a signal ended must look so to cargo.
 TIMED = WRAPPER.replace(f"exec {CALL}", f"""crate="$CARGO_PKG_NAME $CARGO_PKG_VERSION $CARGO_CRATE_NAME"
 case " $* " in *" --test "*) crate="$crate (tests)";; esac
 TIMEFORMAT="%U $crate"
 while IFS=$'\t' read -r seconds name; do
-    [ "$name" != "$crate" ] || ulimit -S -t "$seconds"
+    [ "$name" != "$crate" ] || ulimit -S -t $((seconds + {ROOM}))
 done < "$DERUST_TIMES.limits"
 {{ time {CALL} 2>&3; }} 3>&2 2>> "$DERUST_TIMES"
 code=$?
@@ -168,6 +171,63 @@ def add(names):
 # ---- one program ----
 
 
+def stacks_of(pid, program):
+    """`program`: its file, as gdb does not find it in the sandbox by itself. What each thread of a process does, twice, 5 s apart: one that waits stays where it is, one that goes round in a circle is elsewhere in it."""
+    said = ""
+    for again in (False, True):
+        if again:
+            time.sleep(5)
+        try:
+            seen = subprocess.run(["gdb", "-nx", "-batch", "-ex", "set pagination off", "-iex", "set sysroot /", "-ex", "thread apply all bt 45", "-p", str(pid), *([program] if os.path.isfile(program) else [])],
+                                  capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=120)
+            text = "\n".join(line[:300] for line in seen.stdout.splitlines() if line.startswith(("Thread ", "#")))
+            said += f"-- {time.strftime('%H:%M:%S')}\n{text or seen.stderr[-600:]}\n"
+        except (OSError, subprocess.TimeoutExpired) as error:
+            said += f"-- no stacks: {error}\n"
+    return said
+
+
+def note_hang(name, pid, why):
+    """Writes the stacks of a compiler that is about to be stopped into a file of its own, and returns its path."""
+    os.makedirs(f"{APPS}/hangs", exist_ok=True)
+    path = f"{APPS}/hangs/{name}-{time.strftime('%m%d-%H%M%S')}-{pid}.txt"
+    threads = subprocess.run(["ps", "-L", "-p", str(pid), "-o", "lwp,stat,etime,time,wchan:28"], capture_output=True, text=True).stdout
+    command = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "args="], capture_output=True, text=True, errors="replace").stdout
+    with open(path, "w") as f:
+        f.write(f"{why}; load {os.getloadavg()[0]:.0f}\n{command}\n{threads}\n{stacks_of(pid, command.split(" ")[0].strip())}")
+    print(f"HANGS? {name}: {why}, stacks in {path}", flush=True)
+    return path
+
+
+class Watch(threading.Thread):
+    """Stops each compiler of a session that is over its limit of processor time, after `note_hang`. The wrapper has given it as its own limit, with ROOM more."""
+
+    def __init__(self, name, session):
+        super().__init__(daemon=True)
+        self.app, self.session, self.over, self.paths = name, session, threading.Event(), []
+
+    def run(self):
+        while not self.over.wait(LOOK):
+            seen = subprocess.run(["ps", "-s", str(self.session), "-o", "pid=,times="], capture_output=True, text=True).stdout
+            for pid, seconds in (map(int, line.split()) for line in seen.splitlines()):
+                try:
+                    limit = resource.prlimit(pid, resource.RLIMIT_CPU)[0] - ROOM
+                    if 0 < limit < seconds:
+                        path = note_hang(self.app, pid, f"{seconds} s of processor time, {limit} allowed")
+                        os.kill(pid, signal.SIGXCPU)  # not there any more: it has ended by itself, just in time
+                        self.paths.append(path)
+                except (ProcessLookupError, PermissionError):
+                    pass  # it has ended
+
+
+def busiest(session):
+    """The process of a session with most processor time, without the ones that only wait for others."""
+    seen = subprocess.run(["ps", "-s", str(session), "-o", "pid=,times=,comm="], capture_output=True, text=True).stdout
+    found = [line.split(None, 2) for line in seen.splitlines()]
+    found = [(int(seconds), int(pid)) for pid, seconds, name in found if name.strip() not in ("cargo", "bwrap", "bash", "wrapper")]
+    return max(found)[1] if found else None
+
+
 def note_what_runs(session, path):
     """Adds to `path` what all threads of a session do. One compile never ended (tantivy, 2026-12-27) and could not be made to do it again:
     a thread without processor time waits for another one, one with much of it goes round in a circle."""
@@ -191,6 +251,7 @@ class Built(cratetests.Project):
         self.asked = [f"--features={x[9:]}" if x.startswith("features=") else "--no-default-features" for x in app.features]
         self.flags = ""
         self.built, self.errors, self.crashes = set(), {}, []
+        self.hangs = []  # files with the stacks of the compilers that were stopped
         self.done = {}  # what `build` gave, by the flags
         self.time = collections.Counter()  # seconds, by what they were for
         self.crates = {}  # processor time of the compiler for each crate, of the first build
@@ -243,13 +304,22 @@ class Built(cratetests.Project):
         """Runs it for `limit` seconds at most: its exit code, output and messages."""
         cargo = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                                  cwd=self.sources, env=environment, stdin=subprocess.DEVNULL, start_new_session=True)
+        watch = Watch(self.crate, cargo.pid)
+        watch.start()
         try:
             out, said = cargo.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             note_what_runs(cargo.pid, f"{APPS}/hangs.txt")
+            pid = busiest(cargo.pid)
+            if pid and self.compiler != "rustc":
+                self.hangs.append(note_hang(self.crate, pid, f"the build took more than {limit} s"))
             os.killpg(cargo.pid, signal.SIGKILL)
             out, _ = cargo.communicate()
             return 1, out, f"error: more than {limit} s"
+        finally:
+            watch.over.set()
+            watch.join()
+            self.hangs += watch.paths
         return cargo.returncode, out, said
 
     def build(self):
@@ -457,6 +527,7 @@ class Engine(Built):
         use_images_of(args.engine_key)
         super().__init__(app, ours.directory, args.engine, args)
         self.ours, self.target = ours, f"{ours.directory}/engine"
+        self.doubtful, self.commands = [], app.commands
 
     def build_now(self):
         old = self.ours
@@ -467,6 +538,9 @@ class Engine(Built):
             code, out, said = self.ends(self.sandboxed([self.compiler, "x.rs", f"-j{JOBS}"]), {**self.outside(), "DERUST_WORLD": f"{self.directory}/plan"}, limit)
         self.said = said + out
         self.why = None if code == 0 and "panicked at" not in self.said else self.said if code != 0 and self.said.startswith("error: more than") else oneprocess.cause(self.said)
+        with_c = oneprocess.with_c_libraries(calls)
+        # What is tested has shown that it is linked right; of the others nobody would know.
+        self.doubtful = [call.name for call in with_c if not ("--test" in call.words or self.commands and "bin" in call.kinds)] if len(with_c) > 1 else []
         oneprocess.link_programs(calls, old.target, self.target)
         moved = {target: program.replace(f"{old.target}/", f"{self.target}/") for target, program in old.build()[0].items()}
         planned = {call.file().replace(f"{old.target}/", f"{self.target}/") for call in calls if not call.runs}
@@ -527,9 +601,11 @@ def try_engine(app, args, ours):
     engine, wrong = next((x for x in tried if x[1]), tried[0])
     good = sum(not wrong for _, wrong in tried)
     result.update(calls=engine.count, left_out=engine.dropped, tries=[good, TRIES], seconds=[round(ours.time["build"], 1), round(min(engine.time["build"] for engine, _ in tried), 1)])
-    result.update({"tests": tests or 0, "failures": failures, "runs": runs, "unsteady": unsteady, "not compared": idle, "said": engine.said[-3000:] if wrong else ""})
+    result.update({"tests": tests or 0, "failures": failures, "runs": runs, "unsteady": unsteady, "not compared": idle, "said": engine.said[-3000:] if wrong else "", "hangs": [path for engine, _ in tried for path in engine.hangs]})
     why = "a test fails" if failures else "a command says something else" if runs else wrong
     verdict = "wrong" if failures or runs or not good else "now and then" if wrong else "right"
+    if verdict == "right" and engine.doubtful:
+        verdict, why = "may be wrong", "several programs with C libraries, not run: " + " ".join(engine.doubtful)[:200]
     return {**result, "verdict": verdict, "why": why}
 
 
@@ -569,6 +645,7 @@ def compare(app, args, directory):
     result["seconds"] = [round(before.get("build", theirs.time["build"])), round(ours.time["build"])]
     result["kept"] = bool(before)
     result["crashes"] = ours.crashes
+    result["hangs"] = ours.hangs
     result["time"] = {f"{name}, {what}": round(seconds, 1) for name, project in (("rustc", theirs), ("derust", ours)) for what, seconds in project.time.items()}
     if args.engine:
         ours.flags = UNCHECKED if args.unchecked else ""  # `compare_both` may have built without borrowck last
@@ -904,6 +981,7 @@ def summary(app, result):
     more += f", {len(result['bad ends'])} test programs crash or have no end" if result.get("bad ends") else ""
     more += f", {len(result['unsteady'])} tests fail only now and then" if result.get("unsteady") else ""
     more += "".join(f", {'right, but ' if result['verdict'] == 'ok' else ''}slow: {target} {ours / max(theirs, 0.1):.1f} times rustc's {theirs:.0f} s" for target, theirs, ours in result.get("slow tests", []))
+    more += "".join(f", stopped, stacks in {path}" for path in [*result.get("hangs", []), *result.get("engine", {}).get("hangs", [])])
     more += f", {len(result['too long'])} test programs not run: too long with rustc, too" if result.get("too long") else ""
     more += f", {len(result['not compared'])} commands not compared" if result.get("not compared") else ""
     more += f", without {len(result['dropped'])} dependencies" if result.get("dropped") else ""

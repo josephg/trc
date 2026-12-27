@@ -143,6 +143,20 @@ def make_plan(folder, outer, old, new, plan, more=()):
     return [call for call, _ in order], dropped
 
 
+def with_c_libraries(calls):
+    """The programs among the calls that are linked with static libraries of C. An engine up to main 158 may mix up the object files of two of them, and say nothing."""
+    makers = {call.file(): call for call in calls if not call.runs}
+    has = {}
+
+    def links(call):
+        if call.file() not in has:
+            has[call.file()] = any(word == "-l" and following.startswith("static") or word.startswith("-lstatic") for word, following in zip(call.words, [*call.words[1:], ""]))
+            has[call.file()] |= any([links(makers[file]) for file in call.externs() if file in makers and "proc-macro" not in makers[file].kinds])
+        return has[call.file()]
+
+    return [call for call in makers.values() if not call.library and "proc-macro" not in call.kinds and links(call)]
+
+
 def link_programs(calls, old, new):
     """Gives programs and examples the second names that cargo has given them on its side, `debug/NAME`: tests and commands call these."""
     for call in calls:
