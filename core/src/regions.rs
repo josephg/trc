@@ -344,7 +344,8 @@ impl Maker<'_, '_> {
             return vec![];
         };
         // `'static` alone outlives all; a type may not.
-        if sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 && !self.asks_any_here() {
+        if !self.g.full && sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 && !self.asks_any_here()
+        {
             return vec![];
         }
         let s = match self.w.lives.take() {

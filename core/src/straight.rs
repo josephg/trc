@@ -172,7 +172,7 @@ impl Maker<'_, '_> {
         self.quiet = quiet;
         self.w.look = Some(k);
         self.fx.tl.l = l;
-        r
+        r && !self.g.full
     }
     fn steps(&mut self, e: &Ev) -> bool {
         let n = e.node;

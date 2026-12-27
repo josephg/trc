@@ -314,6 +314,9 @@ impl Maker<'_, '_> {
     /// Can it be that something conflicts with a borrow while that is in use? If not, there is nothing more to do.
     /// Without a graph the trail itself is looked at. `Look::danger` then says which borrows.
     pub fn risky(&mut self, gr: Option<&Graph>) -> bool {
+        if self.g.full {
+            return self.all_risky();
+        }
         let l = std::mem::take(&mut self.fx.tl.l);
         let mut k = self.w.look.take().unwrap_or_default();
         k.danger.clear();
@@ -348,6 +351,19 @@ impl Maker<'_, '_> {
         self.w.look = Some(k);
         self.fx.tl.l = l;
         r
+    }
+    /// Each borrow is looked at.
+    #[cold]
+    fn all_risky(&mut self) -> bool {
+        let mut k = self.w.look.take().unwrap_or_default();
+        k.cause.clear();
+        k.danger.clear();
+        let l = self.fx.tl.l.iter().zip(0..);
+        k.danger
+            .extend(l.filter(|(e, _)| matches!(e.k, K::Lend | K::Bind | K::ClosureEnd)).map(|x| x.1));
+        self.w.look = Some(k);
+        self.short = false;
+        true
     }
     /// Is `n` behind an own `Deref` or `Index` that this pattern has called for already? That is `met`.
     pub(super) fn met(&self, met: &mut u32, mut n: u32) -> bool {
