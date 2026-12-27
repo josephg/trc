@@ -1045,7 +1045,8 @@ impl Fx<'_> {
             // An argument of a call is not a part, a field of a tuple struct is.
             let by = g.tok(p - 1);
             let calls = || match by & 63 {
-                k::GT => true,
+                k::GT | k::SHR => crate::attr::start_of_arguments(g, p - 1, g.tok(p))
+                    .is_none_or(|open| !names_tuple(g, open - 2, open - 1)),
                 k::IDENT => !names_tuple(g, p - 1, p),
                 k::RP => !names_tuple(g, crate::lint::open(g, p - 1) + 1, p - 1),
                 _ => false,
