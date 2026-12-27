@@ -212,7 +212,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                     });
                     let p = *place.get_or_insert_with(|| g.codes.place());
                     let b = x.batch(i as usize, p - g.old.parts.len(), errs);
-                    g.pbatch.set(i as usize, b);
+                    g.pbatch.put(i as usize, b);
                     let calls = if b.end_fn == u32::MAX {
                         vec![]
                     } else {

@@ -759,6 +759,12 @@ impl<T: Copy> VArr<T> {
         }
     }
     #[inline]
+    /// `set` for a table that is filled in any order, a row for each of another one. It is as long as its last row.
+    #[inline]
+    pub fn put(&self, i: usize, v: T) {
+        self.set(i, v);
+        self.count().fetch_max(i + 1, AcqRel);
+    }
     pub fn read(&self, i: u32) -> T {
         debug_assert!((i as usize) < self.cap);
         let p = unsafe { self.ptr.add(i as usize) };
