@@ -498,10 +498,12 @@ pub fn check(g: &G) {
         }
     }
     // Those with parameters of their own are found by `connect`.
-    if let Some(x) = g.exports.lock().unwrap().iter().find(|x| {
-        x.0 & attr::OWN == 0 && x.0 >= g.base.fns && g.fns[x.0 as usize].np != 0 && g.own(g.fns[x.0 as usize].sig)
-    }) {
-        fail(g.fns[x.0 as usize].sig - 1, "functions generic over types or consts must be mangled");
+    let is_generic =
+        |f: u32| f & attr::OWN == 0 && f >= g.base.fns && g.fns[f as usize].np != 0 && g.own(g.fns[f as usize].sig);
+    // An error must not be raised while the list is locked: whoever asks for it next would crash.
+    let generic = g.exports.lock().unwrap().iter().map(|x| x.0).find(|f| is_generic(*f));
+    if let Some(f) = generic {
+        fail(g.fns[f as usize].sig - 1, "functions generic over types or consts must be mangled");
     }
     if g.customs.load(std::sync::atomic::Ordering::Relaxed) {
         for f in g.fns.slice(g.base.fns as usize, g.fns.len() - g.base.fns as usize) {

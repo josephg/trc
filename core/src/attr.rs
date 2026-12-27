@@ -2489,6 +2489,7 @@ impl G {
         if let Some(x) = l.iter().find(|x| generic(x)) {
             let q = self.fns[x.0 as usize].sig;
             if self.own(q) {
+                drop(l);
                 fail(q - 1, "functions generic over types or consts must be mangled");
             }
             l.retain(|x| !generic(x));

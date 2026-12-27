@@ -1183,7 +1183,9 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
             .unwrap()
             .push(CompileError::new(0, "using `fn main` requires the standard library"));
     }
-    for &(c, n) in g.exports.lock().unwrap().iter() {
+    // Not with the list locked: an error may be raised here.
+    let exports = g.exports.lock().unwrap().clone();
+    for (c, n) in exports {
         if n == attr::ALLOCATOR && ConstId::at(c & !attr::OWN) >= g.base.consts {
             let c = &g.consts[ConstId::at(c & !attr::OWN)];
             let tr = g.galloc_fn(0).map_or(COPY, |x| x.0);
