@@ -50,6 +50,28 @@ Shared code must be right for every program:
 - **A call of what is only declared stays that**, through a slot. The linker of each program knows whether there is a definition, and makes it a direct call (`G::dep_fn`, `elf.rs`).
 - Lines for `-g` are noted if any program of the build wants them, and written by those that do (`G::debug`).
 
+**Shared code must be a function of the project alone**, not of who asks first. Three things broke this and showed only as other bytes with other numbers of threads: a hint table shared by all crates (`patsym`, see `no_const`), limits of the inliner that differed for own fns, and lists of all programs that the linker went over. Test with `tests/engine/w.py` at several `-j` and compare the programs.
+
+## Edits
+
+`DERUST_STAY=1`: after the build the process reads lines from its input. `build` builds what has changed and answers `built EXIT MS`.
+
+A file has changed if its time or length has, and then its text. For each crate with such files there are two ways:
+
+**By crate** (always right): it and all that need it get new windows and are compiled again. The old rows stay as garbage. When the tables are full the exit code is 75, and a new process has to begin from nothing.
+
+**By body** (`edits.rs`), for a library that no macro or build script uses, if the tokens outside of bodies of plain fns are the same:
+1. The changed fns get the new tokens, of their heads too. All others keep the old ones.
+2. An old stretch of source knows where its tokens are now (`Cut::is_now`, `G::newest`), so that lines are right.
+3. Only the changed bodies are checked. One that was wrong is checked each time until it is right.
+4. Their IR is forgotten, and the code of all that had taken it in: `shared::Taken` has who read whose body.
+5. Code knows its lines. If a fn has moved, its code is made again, also that of its closures, and that of fns which macros of the file have made.
+6. The programs are linked again.
+
+Not plain are: `const fn`, `async fn`, those with `impl Trait` in the result, with items in the body, and what macros or derives make.
+
+**The oracle** is a clean build of the same sources: `tests/engine/ed.py` and `rnd.py` want the same bytes. It has found each mistake here so far, most of them as seven stale line numbers among tens of thousands. `DERUST_BY_CRATE=1` switches the second way off, to find out which one is wrong.
+
 ## When something is found too late
 
 A file that a body names, or an error in a declaration, makes a crate be read again. Each crate has windows for `GOES` goes. The rows of an earlier go stay as garbage that nobody sees.
@@ -61,3 +83,8 @@ A file that a body names, or an error in a declaration, makes a crate be read ag
 - Crates with very many impls or trait items of one name: the sorted lists of `crowd.rs` are switched off.
 - If the *check* of a library asks for a file, the build fails instead of reading it again.
 - `extern crate test` and tests; a project on macOS and Windows was not tried.
+- One row of the line table of `-g` differs with the number of threads: for a fn with a hidden type (`clap_builder`, `styled_str.rs`).
+- Warnings of libraries are not told.
+- An edit that adds or changes an item compiles all crates above again, even if none of them uses it. For that rows need keys, and front ends a read log.
+- Memory grows with each edit, by 18 MB for a body in a library of bigtree and 38 MB for one in the program [M].
+- A new file that takes precedence over one that was read (`a.rs` beside `a/mod.rs`) is not noticed, nor are changed variables of the environment.
