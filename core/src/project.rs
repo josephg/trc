@@ -348,7 +348,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { impl_links item_links tys tylist natures lay found offs lxi lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
+    same! { impl_links item_links tys tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
     arena objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
@@ -475,11 +475,11 @@ pub fn finish(g: &'static G, id: u64) {
         declared: g.own_declared(),
         aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
         long: crate::life::long_names(g, true),
-        foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, e)).collect(),
+        foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, &e)).collect(),
         by_trait: shared::by_trait(g, g.base.timpls.row(), g.timpls.len()),
         flags: flags(g),
     };
-    shared::publish_names(no, g.names.memory());
+    shared::publish_names(no, g.names.own());
     begun(g);
     let _ = LEFT[no as usize].set(l);
 }

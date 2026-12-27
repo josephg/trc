@@ -309,7 +309,7 @@ pub fn forget(g: &'static G, edit: &Edit) {
     for code in crate::project::Code::all() {
         let stale = code.taken.with(changed.iter().copied());
         for i in g.base.insts..g.insts.len() as u32 {
-            if stale.contains(&g.insts[i as usize].f) {
+            if stale.contains(&g.inst(i as usize).f) {
                 code.made.forget(i);
             }
         }

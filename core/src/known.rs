@@ -7,6 +7,8 @@ use crate::glob::{t, Ty, G};
 use crate::ir::{fold, op, ri, rk, Ref, ADDR, BIG, IMM, LOC, MEM, NOREF, TMP};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
+use crate::load::X0;
+use crate::mac::CTX;
 
 /// Such an operation: instruction `at`, written at token `q`, of `a` and `b`, which hold `x` and `y`; `a` is `NOREF` if
 /// it does not matter.
@@ -273,6 +275,18 @@ fn told(g: &G, z: u32, vars: usize, right: bool) -> bool {
     } else {
         crate::lint::begins(g, z)
     };
+    // The arguments before it are nothing to it.
+    let mut q = z;
+    while q > from {
+        q = match g.tok(q).kind() {
+            k::RP | k::RB | k::RC => crate::lint::open(g, q),
+            k::COMMA => {
+                from = q + 1;
+                break;
+            }
+            _ => q,
+        } - 1;
+    }
     let divides = |q: &u32| {
         matches!(g.tok(*q).kind(), k::SLASH | k::PCT | k::SHL | k::SHR | k::DIVEQ | k::REMEQ | k::SHLEQ | k::SHREQ)
     };
@@ -282,12 +296,15 @@ fn told(g: &G, z: u32, vars: usize, right: bool) -> bool {
     if (from..z).any(|q| g.tok(q + 1).kind() == k::LP && matches!(g.tok(q).kind(), k::IDENT | k::GT | k::BANG)) {
         return false;
     }
-    let mut names: Vec<u32> = (from..=z).map(|q| g.tok(q)).filter(|t| t.kind() == k::IDENT).collect();
+    let mut names: Vec<(u32, u32)> = (from..=z)
+        .map(|q| (g.tok(q), q))
+        .filter(|(t, _)| t.kind() == k::IDENT)
+        .collect();
     names.sort_unstable();
-    names.dedup();
+    names.dedup_by_key(|x| x.0);
     let mut found = 0;
-    for n in names {
-        let Some(q) = declared(g, from, n) else { continue };
+    for (n, at) in names {
+        let Some(q) = declared(g, at, n) else { continue };
         if calls(g, q) {
             return false;
         }
@@ -296,12 +313,19 @@ fn told(g: &G, z: u32, vars: usize, right: bool) -> bool {
     found >= vars
 }
 /// Behind the name in the last `let n` or `let mut n` before `q` in the same fn.
-fn declared(g: &G, mut q: u32, n: u32) -> Option<u32> {
+fn declared(g: &G, from: u32, n: u32) -> Option<u32> {
+    let mut q = from;
     loop {
         q -= 1;
         let t = g.tok(q);
         if t == kw(s::FN) || matches!(t.kind(), k::EOF) {
-            return None;
+            // An argument of a macro, as of `println!`, is a copy in its expansion: the `let` is where it is written.
+            let written = if from < X0 { CTX } else { g.sidew(from) };
+            return if written & CTX == 0 {
+                declared(g, written, n)
+            } else {
+                None
+            };
         }
         if t == n && (g.tok(q - 1) == kw(s::LET) || g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) == kw(s::LET)) {
             return Some(q + 1);

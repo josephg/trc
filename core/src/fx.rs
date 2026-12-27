@@ -5965,7 +5965,7 @@ impl<'g> Fx<'g> {
     /// Checks the type of a const of a trait impl.
     pub fn check_const(&mut self, c: ConstId) {
         let g = self.g;
-        let k = g.consts[c];
+        let k = g.consts[c].clone();
         if !k.home.is_impl() {
             return;
         }
@@ -6884,7 +6884,7 @@ impl<'g> Fx<'g> {
             let t = g.traits[b.tr.expect_trait()];
             let args = g.trargs(b.tr.expect_trait(), &b.args);
             for it in t.t0.run(t.nt) {
-                let x = g.atys[it];
+                let x = g.atys[it].clone();
                 if x.np != 0 || x.sized || x.name == s::IMPL {
                     continue;
                 }
@@ -7022,7 +7022,7 @@ impl<'g> Fx<'g> {
     /// The same for inherent constant `c`, whose name is before the cursor.
     #[inline(never)]
     fn oblige_const(&mut self, c: ConstId, gv: u32) {
-        let k = self.g.consts[c];
+        let k = self.g.consts[c].clone();
         self.asker = Some((c.bits() | unsatisfied::IN_CONST, gv));
         let site = Written::before(self.p);
         for b in self.g.bounds.slice(k.b0 as usize, k.nb as usize) {
@@ -7455,6 +7455,16 @@ impl<'g> Fx<'g> {
                 self.prove(tr, args, Written::at(at));
             }
         }
+        // `T: Tr` is known by a trait below, so that `T::X` is not taken for what this impl gives. But that is meant.
+        if g.atys[it].np == 0 && self.env.contains(&Bound { tr: im.tr.into(), args: im.args }) {
+            let t = &g.traits[im.tr];
+            let v = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
+            if v.is_some() {
+                let v = self.nz(v.ty());
+                self.prove(tr, g.swap(args, g.intern(Tk::Proj(it, im.args)), v), Written::at(at));
+                return;
+            }
+        }
         self.prove(tr, args, Written::at(at));
     }
     /// An impl must also satisfy its trait's supertraits and other bounds.
@@ -7571,7 +7581,7 @@ impl<'g> Fx<'g> {
         // Is there a `where` at a type of this impl?
         let says = t.nt != 0 && g.wheres.lock().unwrap().iter().any(|w| w.0 == id);
         for it in t.t0.run(t.nt) {
-            let x = g.atys[it];
+            let x = g.atys[it].clone();
             self.given_item = Some(it);
             let (e, s) = (self.env.len(), self.seenp.len());
             if g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize].is_none()
@@ -10569,6 +10579,12 @@ impl<'g> Fx<'g> {
             }
         }
         if self.dynamic(iw) {
+            if kf >= CPTR && self.is_var(i_f) {
+                if let Some(of) = self.pointee_before_cast(i_f) {
+                    self.unify(i_f, of);
+                    return self.to_dyn(e, w, iw, of);
+                }
+            }
             self.guess_dyn(i_f);
         }
         if self.unify(iw, i_f) {
@@ -11342,6 +11358,15 @@ impl<'g> Fx<'g> {
             mods(ptr) != 0 && self.sh(self.der(ptr).1) == pointee
         };
         self.anys.iter().any(|(_, to, _)| leads_there(*to)) || self.casts.iter().any(|(to, ..)| leads_there(*to))
+    }
+    /// What `p` of a cast `p as *mut _` points to, if `pointee` is this `_` and `p` is thin: where a `*mut dyn Trait`
+    /// is wanted, the first may already be one or not, the value is the same.
+    #[cold]
+    fn pointee_before_cast(&self, pointee: Ty) -> Option<Ty> {
+        let leads_there = |ptr: Ty| mods(ptr) != 0 && self.sh(self.der(ptr).1) == pointee;
+        let from = self.anys.iter().find(|x| leads_there(self.sh(x.1))).map(|x| self.sh(x.0))?;
+        let of = self.sh(self.der(from).1);
+        (!self.is_var(of) && !self.is_open_ptr(from) && self.cls(from) == Cls::Scalar).then_some(of)
     }
     /// The raw pointer `e` as `*mut _`: what comes later may say what `_` is, and else it is what `e` points to.
     #[cold]
@@ -15846,7 +15871,7 @@ impl<'g> Fx<'g> {
     /// Has a trait that this code could name an item `name`?
     #[inline]
     fn in_traits(&self, name: u32) -> bool {
-        self.g.in_traits(name) || self.g.tsym.read(name) != 0 && self.of_lib()
+        self.g.in_traits(name) || self.g.tsym.row(name as usize).get() != 0 && self.of_lib()
     }
     /// Method lookup when a trait has a method of this name: SPEC 6.6 with 11.3.
     #[inline(never)]
@@ -17193,7 +17218,7 @@ impl<'g> Fx<'g> {
             if x.scalar {
                 return E::new(ty, S(self.imm(x.val)));
             }
-            return self.const_use(E::new(ty, L(mk(OBJ, x.obj), 0)), x.holds);
+            return self.const_use(E::new(ty, L(mk(OBJ, x.obj.get()), 0)), x.holds);
         }
         self.const_late(c, a, ty)
     }
@@ -17238,7 +17263,7 @@ impl<'g> Fx<'g> {
     fn const_args(&mut self, c: ConstId, own: Ty, tk: u32) -> (Ty, Ty) {
         let g = self.g;
         crate::ceval::need(g, c);
-        let k = g.consts[c];
+        let k = g.consts[c].clone();
         let gv = self.fresh(k.np);
         if k.home.as_trait().is_some() {
             if own != Ty::NONE {
@@ -17275,7 +17300,7 @@ impl<'g> Fx<'g> {
     /// Const or static `c`, named by a closure in its own value: it is there before the closure is called.
     #[cold]
     fn const_own(&mut self, c: ConstId) -> E {
-        let k = self.g.consts[c];
+        let k = self.g.consts[c].clone();
         if k.kind.is_static() {
             return E::new(k.ty, L(mk(OBJ, k.obj), 0));
         }
@@ -21700,8 +21725,12 @@ impl<'g> Fx<'g> {
             or
         }
     }
+    /// Where the name of local `i` is.
+    pub(crate) fn name_of_local(&self, i: usize) -> Option<u32> {
+        self.named.iter().rev().find(|n| n.0 as usize == i).map(|n| n.1)
+    }
     fn push_var(&mut self, sym: u32, ty: Ty, v: V) {
-        if self.cmode | self.kctx {
+        if self.cmode | self.kctx || *self.g.growing {
             self.name_local(v);
         }
         if let Some(l) = &mut self.lnt {
@@ -24854,6 +24883,9 @@ impl<'g> Fx<'g> {
         }
         if self.kctx {
             self.const_drops(fun.body());
+        }
+        if *self.g.growing && !self.of_lib() {
+            self.endless_drops(fun.body());
         }
     }
     /// May what the `let` at `at` declares, an array of very many elements, be as big as it is?

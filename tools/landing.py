@@ -108,7 +108,9 @@ def after_landing(landed, before, on_mac):
 
 def follow(landed, before, on_mac, report=()):
     report = list(report)
-    jobs = {"compile time": compile_time, "fuzzers": fuzz, "tidying up": tidy}
+    # No times: they need the machine for themselves, and the big single files that they measure are no yardstick any more (user, 28
+    # December 2026). Each landing's release build is counted by itself; `compile_time` comes back with the crate of many files.
+    jobs = {"fuzzers": fuzz, "tidying up": tidy}
     if on_mac:
         jobs["main folder, FreeBSD"] = main_folder_and_freebsd
     with ThreadPoolExecutor() as pool:
@@ -136,7 +138,7 @@ def quick(args):
     if not batch.is_ancestor("main", target.branch):
         batch.merge_commit(target, "main", "Merge main")
     commit = target.commit
-    passed, lines = logged(target, "quick", ["python3", "-u", "tools/quick.py", commit, "--only", BEST], target.tree, FIRST="1", DERUST_BORROWCK="no")
+    passed, lines = logged(target, "quick", ["python3", "-u", "tools/quick.py", commit, "--only", BEST], target.tree, FIRST="1", LANDING="1", DERUST_BORROWCK="no")
     print("\n".join(x[:300] for x in lines[-60:]), flush=True)
     if not passed:
         raise Failed(f"batch {target.number} does not land")
