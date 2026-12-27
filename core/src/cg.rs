@@ -1639,9 +1639,12 @@ where
                 next = at(nd).min(new(nl));
             }
             self.cur = i as u32;
-            self.vex = self.vecs.safe(i);
-            if self.vecs.clean(i) {
-                self.vec_end();
+            // Few fns have it, and only those are to pay for it.
+            if self.vecs.avx {
+                self.vex = self.vecs.safe(i);
+                if self.vecs.clean(i) {
+                    self.vec_end();
+                }
             }
             let step = if vecs { self.vecs.step(i) } else { None };
             if let Some(s) = step {

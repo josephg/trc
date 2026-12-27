@@ -357,7 +357,7 @@ impl Vecs {
             }
             is_op(b, i) && {
                 let (params, ret, ..) = crate::cabi::callee(g, b, i.a);
-                params.iter().chain([&ret]).any(|t| g.layout(*t).size >= 32)
+                params.into_iter().chain([ret]).any(|t| g.layout(t).size >= 32)
             }
         };
         self.avx = is_x86 && ops().any(|i| needs(i) || certain && takes(i));
