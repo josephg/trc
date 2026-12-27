@@ -23,4 +23,8 @@ fn a42<'a, T>(o: &'a T) -> &'a [u8] { unsafe { std::slice::from_raw_parts(o as *
 fn a43<'a>(o: &'a mut [&'a u8]) -> *mut &'a u8 { o as *mut [&'a u8] as *mut &'a u8 }
 fn a44<'a>(o: &'a mut In<'a>) -> *mut std::ffi::c_void { o as *mut _ as *mut std::ffi::c_void }
 fn a45<'a>(o: &'a In<'a>) -> usize { o as *const In<'a> as usize + o as *const _ as usize }
+fn a46(mut v: Vec<&u8>) { let p = &raw mut v; v.len(); unsafe { (*p).clear(); } let q = &raw const v; v.push(&1); unsafe { (*q).len(); } }
+fn a47<'a>(mut v: &'a [u8]) -> *mut &'a [u8] { let p = &raw mut v; v = &[]; p }
+fn a49<'a>(v: &mut &'a [u8]) -> *mut &'a [u8] { let p = &raw mut *v; *v = &[]; p }
+fn a52() -> *const &'static u8 { let p; { let x = 1u8; let r = &x; p = &raw const r as *const u8; } p as *const &'static u8 }
 fn main() {}

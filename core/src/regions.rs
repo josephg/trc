@@ -485,7 +485,8 @@ impl Maker<'_, '_> {
         }
         // All stand for themselves.
         const MOST: u32 = 64;
-        let last = p.l.iter().filter_map(|x| match slot(*x) {
+        let of = p.of.iter().flat_map(|x| x.args.iter().flat_map(|p| &p.l).chain(&x.lifes));
+        let last = p.l.iter().chain(of).filter_map(|x| match slot(*x) {
             Slot::Region(x) if x < BOUND => Some(x),
             _ => None,
         });
