@@ -1311,6 +1311,10 @@ impl Fx<'_> {
             let gv = self.ltl.len() as u32;
             let l = self.elems(a);
             self.ltl.extend(l);
+            // Nothing has said yet where this call begins, as the path of a fn does.
+            if self.g.loud && self.g.fns[f].track {
+                self.st = self.g.callee_start(tk);
+            }
             return self.call(f, base, 0, ND, gv, want);
         }
         if let (true, Some((_, params, _))) = (self.telling, self.callable(ty)) {
