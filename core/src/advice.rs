@@ -228,8 +228,8 @@ impl Fx<'_> {
             return false;
         };
         match self.lk_any(t) {
-            Lt::App(d, a, _) if self.g.is_lang(d, La::PIN) => {
-                let x = self.telem(t, a, 0);
+            Lt::App(d, a) if self.g.is_lang(d, La::PIN) => {
+                let x = self.telem(a, 0);
                 mods(self.sh(x)) == MUTREF
             }
             _ => false,

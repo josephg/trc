@@ -403,8 +403,8 @@ impl Fx<'_> {
                 let Some(mut a) = self.adt_of(ty) else { return };
                 let whole = !g.is_lang(a, La::RESULT);
                 if !whole {
-                    let Lt::App(_, s, _) = self.lk_any(ty) else { return };
-                    let Some(x) = self.adt_of(self.telem(ty, s, 0)) else {
+                    let Lt::App(_, s) = self.lk_any(ty) else { return };
+                    let Some(x) = self.adt_of(self.telem(s, 0)) else {
                         return;
                     };
                     a = x;

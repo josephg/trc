@@ -391,8 +391,8 @@ impl Fx<'_> {
         if mods(ty) != 0 {
             return None;
         }
-        if let Lt::Tuple(s, n) = self.lk(ty) {
-            return Some((0..n).map(|i| (i.to_string(), self.telem(ty, s, i))).collect());
+        if let Lt::Tuple(s) = self.lk(ty) {
+            return Some((0..s.len()).map(|i| (i.to_string(), self.telem(s, i))).collect());
         }
         let of = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| !of.is_enum())?;
         let is_open = |i: &u32| g.sees(g.fields[(of.fields + i) as usize].vis & !LEAK, self.module);
@@ -518,10 +518,10 @@ impl Fx<'_> {
         if !["Option", "Result"].contains(&name) || self.g.own(self.g.adts[of].tok) {
             return None;
         }
-        let Lt::App(_, arguments, _) = self.lk(ty) else {
+        let Lt::App(_, arguments) = self.lk(ty) else {
             return None;
         };
-        Some(self.telem(ty, arguments, 0))
+        Some(self.telem(arguments, 0))
     }
     /// `error`: `ty::owner` in `owner { name: .. }`, whose fields are the `n` from `fields` on, has none with the name
     /// at `tok`.

@@ -181,10 +181,10 @@ impl Fx<'_> {
         if t == t::UNIT {
             return vec![];
         }
-        let Lt::Tuple(s, n) = self.lk(t) else {
+        let Lt::Tuple(s) = self.lk(t) else {
             self.err("the parameters of `Fn` traits must be a tuple")
         };
-        (0..n).map(|i| self.telem(t, s, i)).collect()
+        (0..s.len()).map(|i| self.telem(s, i)).collect()
     }
     /// The parameters of something that can be called, as the `Fn` traits have them.
     pub(super) fn plist(&mut self, l: &[Ty]) -> Ty {
@@ -255,8 +255,8 @@ impl Fx<'_> {
             }
             // Alloc has impls for this, which need values without a known size.
             Lt::App(a, ..) if self.g.is_lang(a, La::BOX) => {
-                let Lt::App(_, s, _) = self.lk(t) else { unreachable!() };
-                let i = self.telem(t, s, 0);
+                let Lt::App(_, s) = self.lk(t) else { unreachable!() };
+                let i = self.telem(s, 0);
                 self.callable(i)
             }
             Lt::Link(_) if !t.is_local() && matches!(self.g.tys[t], Tk::Closure(..)) => {

@@ -1391,20 +1391,20 @@ impl Fx<'_> {
         }
         match (self.lk(f), self.lk(w)) {
             (Lt::Array(x, _), Lt::Slice(y)) => self.unify(x, y),
-            (Lt::App(d, s, n), Lt::App(e, z, _)) if d == e => {
+            (Lt::App(d, s), Lt::App(e, z)) if d == e => {
                 let i = self.g.adts[d].tail.param_number();
-                if i >= n || self.g.adts[d].is_enum() {
+                if i >= s.len() || self.g.adts[d].is_enum() {
                     return false;
                 }
-                for j in 0..n {
+                for j in 0..s.len() {
                     if j != i {
-                        let (x, y) = (self.telem(f, s, j), self.telem(w, z, j));
+                        let (x, y) = (self.telem(s, j), self.telem(z, j));
                         if !self.unify(x, y) {
                             return false;
                         }
                     }
                 }
-                let l = [self.telem(f, s, i), self.telem(w, z, i)];
+                let l = [self.telem(s, i), self.telem(z, i)];
                 let l = self.tuple(&l);
                 self.known_unsize(l)
             }
@@ -1517,17 +1517,17 @@ impl Fx<'_> {
     }
     /// Of a struct that may end in a type without a size, the last field's type.
     pub(super) fn last_ty(&mut self, t: Ty) -> Option<Ty> {
-        let (d, s, n) = match if mods(t) != 0 { return None } else { self.lk(t) } {
-            Lt::App(d, s, n) => (d, s, n),
-            _ => (self.adt_of(t)?, 0, 0),
+        let (d, args) = match if mods(t) != 0 { return None } else { self.lk(t) } {
+            Lt::App(d, args) => (d, args),
+            _ => (self.adt_of(t)?, Elems::NONE),
         };
         let x = self.g.adts[d].tail;
         if x == t::UNIT {
             return None;
         }
         let gv = self.ltl.len() as u32;
-        for i in 0..n {
-            let a = self.telem(t, s, i);
+        for i in 0..args.len() {
+            let a = self.telem(args, i);
             self.ltl.push(a);
         }
         let x = self.inst(x, gv);
@@ -1608,7 +1608,7 @@ impl Fx<'_> {
             return Some(self.sh(self.der(t).1));
         }
         match self.lk(t) {
-            Lt::App(_, s, n) if n != 0 => Some(self.sh(self.telem(t, s, 0))),
+            Lt::App(_, s) if s.len() != 0 => Some(self.sh(self.telem(s, 0))),
             _ => None,
         }
     }

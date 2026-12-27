@@ -952,8 +952,8 @@ impl Fx<'_> {
                 self.tl_deref(t);
                 t = self.deref_ty(t).1;
             } else {
-                let Lt::App(_, s, _) = self.lk(t) else { break };
-                t = self.telem(t, s, 0);
+                let Lt::App(_, s) = self.lk(t) else { break };
+                t = self.telem(s, 0);
                 self.tl.go(El::Deref, t);
             }
             t = self.sh(t);

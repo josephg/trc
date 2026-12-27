@@ -386,17 +386,17 @@ impl Fx<'_> {
                 _ => true,
             };
         }
-        let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
+        let any = |l: Elems| self.telems(l).any(|x| self.nd(x));
         match self.lk(t) {
             Lt::Var => true,
             Lt::Opq(..) => self.builtin(COPY, t) != Answer::Yes,
             Lt::Array(e, n) => !n.is_zero() && self.nd(e),
-            Lt::Tuple(s, n) => any(s, n),
-            Lt::App(d, s, n) => {
-                let t = self.intern_app(d, Few::new().fill((0..n).map(Ty::param)));
+            Lt::Tuple(s) => any(s),
+            Lt::App(d, s) => {
+                let t = self.intern_app(d, Few::new().fill((0..s.len()).map(Ty::param)));
                 match self.g.nd(t) {
                     Answer::No => false,
-                    Answer::Maybe => any(s, n) || self.g.nd_items(t, &mut vec![]),
+                    Answer::Maybe => any(s) || self.g.nd_items(t, &mut vec![]),
                     _ => true,
                 }
             }

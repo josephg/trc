@@ -798,8 +798,8 @@ impl<'g> Fx<'g> {
     }
     /// Has the box `t` the allocator that has no size?
     fn plain_box(&self, t: Ty) -> bool {
-        let Lt::App(_, a, _) = self.lk(t) else { unreachable!() };
-        let a = self.telem(t, a, 1);
+        let Lt::App(_, a) = self.lk(t) else { unreachable!() };
+        let a = self.telem(a, 1);
         let a = self.sh(a);
         self.adt_of(a).is_some_and(|a| self.g.is_lang(a, La::GLOBAL))
     }
@@ -808,8 +808,8 @@ impl<'g> Fx<'g> {
     pub(super) fn unbox(&mut self, e: E, t: Ty) -> E {
         let (p, off) = self.place(e);
         // The pointer is its first field, though not always at the beginning. As a reference, for the sake of closures.
-        let Lt::App(d, a, _) = self.lk(t) else { unreachable!() };
-        let i = self.telem(t, a, 0);
+        let Lt::App(d, a) = self.lk(t) else { unreachable!() };
+        let i = self.telem(a, 0);
         let (q, qo) = if self.plain_box(t) {
             (p, off)
         } else {
@@ -1131,8 +1131,8 @@ impl<'g> Fx<'g> {
         };
         let w = if want != Ty::NONE {
             let w = self.sh(want);
-            if let Lt::App(_, s, _) = self.lk_any(w) {
-                self.telem(w, s, 0)
+            if let Lt::App(_, s) = self.lk_any(w) {
+                self.telem(s, 0)
             } else {
                 Ty::NONE
             }

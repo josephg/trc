@@ -781,7 +781,7 @@ impl Fx<'_> {
         }
         match self.lk_any(t) {
             Lt::FnDef(f, a) => Some(f) == self.cur || self.names_fn(a),
-            Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_fn(self.telem(t, s, i))),
+            Lt::Tuple(s) | Lt::App(_, s) => (0..s.len()).any(|i| self.names_fn(self.telem(s, i))),
             _ => false,
         }
     }
@@ -793,7 +793,7 @@ impl Fx<'_> {
         }
         match self.lk_any(t) {
             Lt::Opq(i, a) => self.g.defined(i) == it || self.names_opaque(a, it),
-            Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.names_opaque(self.telem(t, s, i), it)),
+            Lt::Tuple(s) | Lt::App(_, s) => (0..s.len()).any(|i| self.names_opaque(self.telem(s, i), it)),
             Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) | Lt::FnDef(_, e) | Lt::Dyn(_, e, _) => {
                 self.names_opaque(e, it)
             }

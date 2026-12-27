@@ -185,8 +185,8 @@ impl Fx<'_> {
     fn arguments_text(&self, tr: TraitId, a: Ty) -> String {
         let (g, me) = (self.g, self.trself(tr, a));
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
-            Lt::Tuple(first, n) if g.traits[tr].np > 1 => {
-                (1..n).map(|i| self.norm(self.telem(self.sh(a), first, i), false)).collect()
+            Lt::Tuple(first) if g.traits[tr].np > 1 => {
+                (1..first.len()).map(|i| self.norm(self.telem(first, i), false)).collect()
             }
             _ => vec![],
         };
@@ -299,13 +299,13 @@ impl Fx<'_> {
         // What is derived of these two is in no list.
         let adt = self.adt_of(me).filter(|_| mods(me) == 0).map(|a| &g.adts[a]);
         if let Some(adt) = adt.filter(|adt| tr <= CLONE && adt.derive >> tr.bits() & 1 != 0) {
-            let Lt::App(_, arguments, count) = self.lk(me) else {
+            let Lt::App(_, arguments) = self.lk(me) else {
                 return;
             };
             let place = derived_at(g, adt, tr);
             let params = type_params(g, adt.gt & !GC);
-            for i in 0..count {
-                let argument = self.telem(me, arguments, i);
+            for i in 0..arguments.len() {
+                let argument = self.telem(arguments, i);
                 if self.applies(tr, argument, false) || self.applies(tr, argument, true) {
                     continue;
                 }

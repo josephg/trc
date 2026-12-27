@@ -169,10 +169,9 @@ impl Fx<'_> {
                 }
                 t = if mods(t) != 0 {
                     self.sh(self.der(t).1)
-                } else if let (Lt::App(_, s, _), true) =
-                    (self.lk_any(t), self.adt_of(t) == Some(self.g.lang_adt(La::BOX)))
+                } else if let (Lt::App(_, s), true) = (self.lk_any(t), self.adt_of(t) == Some(self.g.lang_adt(La::BOX)))
                 {
-                    self.sh(self.telem(t, s, 0))
+                    self.sh(self.telem(s, 0))
                 } else {
                     break;
                 };
@@ -208,8 +207,8 @@ impl Fx<'_> {
         match self.lk_any(t) {
             Lt::FnDef(..) => true,
             Lt::FnPtr(..) => self.life_slots(t) != 0,
-            Lt::App(_, s, n) => (0..n).any(|i| self.has_code(self.telem(t, s, i), depth + 1)),
-            Lt::Tuple(s, n) => (0..n).any(|i| self.has_code(self.telem(t, s, i), depth + 1)),
+            Lt::App(_, s) => (0..s.len()).any(|i| self.has_code(self.telem(s, i), depth + 1)),
+            Lt::Tuple(s) => (0..s.len()).any(|i| self.has_code(self.telem(s, i), depth + 1)),
             Lt::Array(t, _) | Lt::Slice(t) => self.has_code(t, depth + 1),
             _ => false,
         }

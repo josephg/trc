@@ -528,11 +528,11 @@ impl Fx<'_> {
         if mods(t) != 0 {
             return None;
         }
-        let Lt::App(a, l, _) = self.lk(t) else { return None };
+        let Lt::App(a, l) = self.lk(t) else { return None };
         if !self.g.is_lang(a, La::NON_NULL) {
             return None;
         }
-        let x = self.sh(self.telem(t, l, 0));
+        let x = self.sh(self.telem(l, 0));
         let ptr = self.ptr_to(x, CPTR);
         (!self.is_var(x) && self.cls(ptr) == Cls::Scalar).then_some(ptr)
     }

@@ -225,6 +225,39 @@ enum Cls {
     Fat,
     Agg,
 }
+/// The types that a tuple has or an `App` is applied to, for `Fx::telem`: of a type for all a `List`, of one of this
+/// body a run in `Fx::ltl`.
+#[derive(Clone, Copy, PartialEq)]
+struct Elems {
+    start: u32,
+    /// How many, and `OWN` if they are in `ltl`.
+    n: u32,
+}
+impl Elems {
+    const OWN: u32 = 1 << 31;
+    const NONE: Elems = Elems { start: 0, n: 0 };
+    #[inline(always)]
+    fn own(start: u32, n: u32) -> Elems {
+        Elems { start, n: n | Self::OWN }
+    }
+    #[inline(always)]
+    fn len(self) -> u32 {
+        self.n & !Self::OWN
+    }
+    #[inline(always)]
+    fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+    /// Where they begin in `ltl`, if they are there.
+    #[inline(always)]
+    fn as_own(self) -> Option<u32> {
+        (self.n >= Self::OWN).then_some(self.start)
+    }
+    #[inline(always)]
+    fn of(l: List) -> Elems {
+        Elems { start: l.start(), n: l.len() }
+    }
+}
 #[derive(Clone, Copy, PartialEq)]
 /// `Ptr`: what is below more pointers than fit into a `Ty`.
 enum Lt {
@@ -232,10 +265,10 @@ enum Lt {
     FloatVar,
     Var,
     Link(Ty),
-    Tuple(u32, u32),
+    Tuple(Elems),
     Array(Ty, Len),
     Slice(Ty),
-    App(AdtId, u32, u32),
+    App(AdtId, Elems),
     FnDef(FnId, Ty),
     FnPtr(Ty, Ty),
     Ptr(Ty),
@@ -2163,10 +2196,10 @@ impl<'g> Fx<'g> {
                 }
                 self.intern(Tk::Proj(i, e))
             }
-            Lt::App(d, a, n) => {
+            Lt::App(d, a) => {
                 let mut l = Few::new();
-                for i in a..a + n {
-                    let x = self.norm(self.ltl[i as usize], dflt);
+                for x in self.telems(a) {
+                    let x = self.norm(x, dflt);
                     if x.is_local() {
                         return t;
                     }
@@ -2174,10 +2207,10 @@ impl<'g> Fx<'g> {
                 }
                 self.intern_app(d, &l)
             }
-            Lt::Tuple(a, n) => {
+            Lt::Tuple(a) => {
                 let mut l = Few::new();
-                for i in a..a + n {
-                    let x = self.norm(self.ltl[i as usize], dflt);
+                for x in self.telems(a) {
+                    let x = self.norm(x, dflt);
                     if x.is_local() {
                         return t;
                     }
@@ -2263,17 +2296,17 @@ impl<'g> Fx<'g> {
             (Lt::FnDef(f, x), Lt::FnDef(g, y)) => f == g && self.unify(x, y),
             (Lt::Opq(f, x), Lt::Opq(g, y)) => f == g && self.unify(x, y),
             (Lt::Dyn(f, x, _), Lt::Dyn(g, y, _)) => f == g && self.unify(x, y),
-            (Lt::App(d, x, n), Lt::App(e, y, _)) => {
+            (Lt::App(d, x), Lt::App(e, y)) => {
                 d == e
-                    && (0..n).all(|i| {
-                        let (p, q) = (self.telem(a, x, i), self.telem(b, y, i));
+                    && (0..x.len()).all(|i| {
+                        let (p, q) = (self.telem(x, i), self.telem(y, i));
                         self.unify(p, q)
                     })
             }
-            (Lt::Tuple(x, n), Lt::Tuple(y, m)) => {
-                n == m
-                    && (0..n).all(|i| {
-                        let (p, q) = (self.telem(a, x, i), self.telem(b, y, i));
+            (Lt::Tuple(x), Lt::Tuple(y)) => {
+                x.len() == y.len()
+                    && (0..x.len()).all(|i| {
+                        let (p, q) = (self.telem(x, i), self.telem(y, i));
                         self.unify(p, q)
                     })
             }
@@ -2293,16 +2326,21 @@ impl<'g> Fx<'g> {
             Lt::Array(e, _) | Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e, _) | Lt::Opq(_, e) | Lt::Dyn(_, e, _) => {
                 self.occurs(v, e)
             }
-            Lt::App(_, s, n) | Lt::Tuple(s, n) => (s..s + n).any(|i| self.occurs(v, self.ltl[i as usize])),
+            Lt::App(_, s) | Lt::Tuple(s) => self.telems(s).any(|x| self.occurs(v, x)),
             _ => t == v,
         }
     }
-    fn telem(&self, t: Ty, s: u32, i: u32) -> Ty {
-        if t.is_local() {
-            self.ltl[(s + i) as usize]
-        } else {
-            self.g.tylist[(s + i) as usize]
+    #[inline]
+    fn telem(&self, l: Elems, i: u32) -> Ty {
+        debug_assert!(i < l.len());
+        match l.as_own() {
+            Some(start) => self.ltl[(start + i) as usize],
+            None => self.g.tylist[(l.start + i) as usize],
         }
+    }
+    /// All of them.
+    fn telems(&self, l: Elems) -> impl Iterator<Item = Ty> + '_ {
+        (0..l.len()).map(move |i| self.telem(l, i))
     }
     /// Structural view of a (head-resolved, non-pointer) type.
     fn lk(&self, t: Ty) -> Lt {
@@ -2314,9 +2352,9 @@ impl<'g> Fx<'g> {
         }
         match self.g.tys[t] {
             Tk::Array(e, n) => Lt::Array(e, n),
-            Tk::Tuple(a) => Lt::Tuple(a.start(), a.len()),
+            Tk::Tuple(a) => Lt::Tuple(Elems::of(a)),
             Tk::Slice(e) => Lt::Slice(e),
-            Tk::App(d, a) => Lt::App(d, a.start(), a.len()),
+            Tk::App(d, a) => Lt::App(d, Elems::of(a)),
             Tk::FnDef(f, e) => Lt::FnDef(f, e),
             Tk::FnPtr(e, m) => Lt::FnPtr(e, m),
             Tk::Dyn(d, e, m) => Lt::Dyn(d, e, m),
@@ -2512,9 +2550,9 @@ impl<'g> Fx<'g> {
                 return t::UNIT;
             }
             match self.lk(t) {
-                Lt::App(d, s, _) if t.is_local() => match self.g.adts[d].tail {
+                Lt::App(d, s) if t.is_local() => match self.g.adts[d].tail {
                     t::UNIT => return t::UNIT,
-                    x if x.is_param() => t = self.sh(self.ltl[(s + x.param_number()) as usize]),
+                    x if x.is_param() => t = self.sh(self.telem(s, x.param_number())),
                     x if x == t::STR || matches!(self.g.tys[x], Tk::Slice(_)) => return t::STR,
                     // An associated type of what is not known.
                     _ => return t::UNIT,
@@ -2726,7 +2764,7 @@ impl<'g> Fx<'g> {
         } else {
             let s = self.ltl.len() as u32;
             self.ltl.extend(l);
-            self.newlt(Lt::Tuple(s, l.len() as u32))
+            self.newlt(Lt::Tuple(Elems::own(s, l.len() as u32)))
         }
     }
     /// Is it one of `AsyncFnOnce`, `AsyncFnMut` and `AsyncFn`, which core declares in a row?
@@ -2740,8 +2778,8 @@ impl<'g> Fx<'g> {
             return self.sh(args);
         }
         let args = self.sh(args);
-        let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() };
-        self.sh(self.telem(args, s, 0))
+        let Lt::Tuple(s) = self.lk(args) else { unreachable!() };
+        self.sh(self.telem(s, 0))
     }
     /// `G::asks_size` of the bounds in scope, which may have types of this body.
     #[cold]
@@ -4139,8 +4177,8 @@ impl<'g> Fx<'g> {
                 g.unmet(site, tr, a).raise();
             }
             let others = match self.lk_any(self.sh(a)) {
-                Lt::Tuple(from, n) if g.traits[tr].np > 1 => {
-                    (1..n).map(|i| self.tn(self.telem(self.sh(a), from, i))).collect()
+                Lt::Tuple(from) if g.traits[tr].np > 1 => {
+                    (1..from.len()).map(|i| self.tn(self.telem(from, i))).collect()
                 }
                 _ => vec![],
             };
@@ -4162,7 +4200,7 @@ impl<'g> Fx<'g> {
             CompileError::new(tk, msg).with_code(369).raise();
         }
         let index = |i: usize| match self.lk_any(self.sh(a)) {
-            Lt::Tuple(from, n) if n == 2 => Some(self.telem(self.sh(a), from, i as u32)),
+            Lt::Tuple(from) if from.len() == 2 => Some(self.telem(from, i as u32)),
             _ => None,
         };
         let is_index = tr == self.lang_tr(La::INDEX) || g.name(g.traits[tr].name) == "SliceIndex";
@@ -4208,7 +4246,7 @@ impl<'g> Fx<'g> {
         }
         // The arguments of the trait, but not one that is `Self` by default.
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
-            Lt::Tuple(s, n) if g.traits[tr].np > 1 => (1..n).map(|i| self.telem(self.sh(a), s, i)).collect(),
+            Lt::Tuple(s) if g.traits[tr].np > 1 => (1..s.len()).map(|i| self.telem(s, i)).collect(),
             _ => vec![],
         };
         let others: Vec<String> = others.into_iter().map(|t| self.tn(t)).filter(|t| *t != self.tn(me)).collect();
@@ -4230,7 +4268,7 @@ impl<'g> Fx<'g> {
         if let (true, Some(_), [_]) = (compares, &sign, &others[..]) {
             if !is_lent(tk) && !self.tn(me).starts_with("Pin<") && compares_with_itself().is_some() {
                 let right = match self.lk_any(self.sh(a)) {
-                    Lt::Tuple(from, _) => self.telem(self.sh(a), from, 1),
+                    Lt::Tuple(from) => self.telem(from, 1),
                     _ => me,
                 };
                 let mut e = self.unlike(0, me, right);
@@ -4366,7 +4404,7 @@ impl<'g> Fx<'g> {
     /// Is `own` a tuple of as many as the type `of` of an impl is?
     fn is_tuple_like(&self, of: Ty, own: Ty) -> bool {
         match (self.g.tys[of.base()], self.lk_any(own)) {
-            (Tk::Tuple(of), Lt::Tuple(_, n)) => of.len() == n,
+            (Tk::Tuple(of), Lt::Tuple(own)) => of.len() == own.len(),
             _ => false,
         }
     }
@@ -4625,8 +4663,8 @@ impl<'g> Fx<'g> {
             return self.spell(x, o, top);
         }
         let (d, s, n) = match self.lk(t) {
-            Lt::App(d, s, n) => (d.bits(), s, n),
-            Lt::Tuple(s, n) => (NONE - 2, s, n),
+            Lt::App(d, s) => (d.bits(), s, s.len()),
+            Lt::Tuple(s) => (NONE - 2, s, s.len()),
             Lt::Slice(e) => {
                 o.push(NONE - 5);
                 return self.spell(e, o, top);
@@ -4642,7 +4680,7 @@ impl<'g> Fx<'g> {
             _ => return false,
         };
         o.extend([NONE - 3, d, n]);
-        (0..n).all(|i| self.spell(self.telem(t, s, i), o, top))
+        (0..n).all(|i| self.spell(self.telem(s, i), o, top))
     }
     /// Variable `v` is a `to`.
     #[inline]
@@ -4935,8 +4973,8 @@ impl<'g> Fx<'g> {
                 self.ltl.push(args);
             } else {
                 for i in 0..t.np {
-                    let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() };
-                    let a = self.telem(args, s, i);
+                    let Lt::Tuple(s) = self.lk(args) else { unreachable!() };
+                    let a = self.telem(s, i);
                     self.ltl.push(a);
                 }
             }
@@ -4954,8 +4992,8 @@ impl<'g> Fx<'g> {
     }
     fn pair(&self, args: Ty) -> (Ty, Ty) {
         let args = self.sh(args);
-        let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() };
-        (self.telem(args, s, 0), self.telem(args, s, 1))
+        let Lt::Tuple(s) = self.lk(args) else { unreachable!() };
+        (self.telem(s, 0), self.telem(s, 1))
     }
     /// Does a type contain itself? Nothing is of such a type.
     fn endless(&self, t: Ty, depth: u32) -> bool {
@@ -4977,7 +5015,7 @@ impl<'g> Fx<'g> {
             | Lt::Ptr(e)
             | Lt::Opq(_, e)
             | Lt::Dyn(_, e, _) => self.endless(e, depth + 1),
-            Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.endless(self.telem(t, s, i), depth + 1)),
+            Lt::Tuple(s) | Lt::App(_, s) => (0..s.len()).any(|i| self.endless(self.telem(s, i), depth + 1)),
             _ => false,
         }
     }
@@ -5571,16 +5609,16 @@ impl<'g> Fx<'g> {
             t
         };
         match self.lk(t) {
-            Lt::App(a, s, n) => {
+            Lt::App(a, s) => {
                 self.wf_app(a, t, tk);
-                for i in 0..n {
-                    let e = self.telem(t, s, i);
+                for i in 0..s.len() {
+                    let e = self.telem(s, i);
                     self.wf(e, tk);
                 }
             }
-            Lt::Tuple(s, n) => {
-                for i in 0..n {
-                    let e = self.telem(t, s, i);
+            Lt::Tuple(s) => {
+                for i in 0..s.len() {
+                    let e = self.telem(s, i);
                     self.wf(e, tk);
                 }
             }
@@ -5739,9 +5777,9 @@ impl<'g> Fx<'g> {
             return self.wf_items(to, tk);
         }
         match self.lk(t) {
-            Lt::App(_, s, n) | Lt::Tuple(s, n) => {
-                for i in 0..n {
-                    let e = self.telem(t, s, i);
+            Lt::App(_, s) | Lt::Tuple(s) => {
+                for i in 0..s.len() {
+                    let e = self.telem(s, i);
                     self.wf_items(e, tk);
                 }
             }
@@ -6018,19 +6056,19 @@ impl<'g> Fx<'g> {
         if (mods(a) | mods(b)) != 0 {
             return None;
         }
-        let (Lt::App(d, s, n), Lt::App(e, z, _)) = (self.lk_any(a), self.lk_any(b)) else {
+        let (Lt::App(d, s), Lt::App(e, z)) = (self.lk_any(a), self.lk_any(b)) else {
             return None;
         };
         let i = self.g.adts[d].tail.param_number();
-        if d != e || i >= n || self.g.adts[d].is_enum() {
+        if d != e || i >= s.len() || self.g.adts[d].is_enum() {
             return None;
         }
-        for j in 0..n {
-            if j != i && self.same(self.telem(a, s, j), self.telem(b, z, j)) != Answer::Yes {
+        for j in 0..s.len() {
+            if j != i && self.same(self.telem(s, j), self.telem(z, j)) != Answer::Yes {
                 return None;
             }
         }
-        let l = [self.telem(a, s, i), self.telem(b, z, i)];
+        let l = [self.telem(s, i), self.telem(z, i)];
         Some(self.tuple(&l))
     }
     /// May another crate not add an impl for `args: tr`? As in rustc, one that uses this crate could for a type of its
@@ -6044,7 +6082,7 @@ impl<'g> Fx<'g> {
             } else {
                 let u = self.sh(t);
                 match self.lk_any(u) {
-                    Lt::App(a, s, _) if self.g.funda(a) && a < self.g.base.adts => self.telem(u, s, 0),
+                    Lt::App(a, s) if self.g.funda(a) && a < self.g.base.adts => self.telem(s, 0),
                     _ => return u,
                 }
             };
@@ -6071,8 +6109,9 @@ impl<'g> Fx<'g> {
             return if old { own(args) } else { !self.is_var(peel(args)) };
         }
         let a = self.sh(args);
-        let Lt::Tuple(s, n) = self.lk(a) else { unreachable!() };
-        (0..n).all(|i| !self.is_var(peel(self.telem(a, s, i)))) && (!old || (0..n).any(|i| own(self.telem(a, s, i))))
+        let Lt::Tuple(s) = self.lk(a) else { unreachable!() };
+        (0..s.len()).all(|i| !self.is_var(peel(self.telem(s, i))))
+            && (!old || (0..s.len()).any(|i| own(self.telem(s, i))))
     }
     fn select_any(&mut self, tr: TraitId, args: Ty, depth: u32) -> Pick {
         let g = self.g;
@@ -6205,7 +6244,7 @@ impl<'g> Fx<'g> {
         if mods(a) | mods(b) != 0 {
             return false;
         }
-        let mut list = |s: u32, u: u32, n: u32| (0..n).all(|i| self.alike(self.telem(a, s, i), self.telem(b, u, i), m));
+        let mut list = |s: Elems, u: Elems| (0..s.len()).all(|i| self.alike(self.telem(s, i), self.telem(u, i), m));
         match (self.lk(a), self.lk(b)) {
             (Lt::Var, Lt::Var) | (Lt::IntVar, Lt::IntVar) | (Lt::FloatVar, Lt::FloatVar) => {
                 for x in m.iter() {
@@ -6223,8 +6262,8 @@ impl<'g> Fx<'g> {
             (Lt::FnDef(f, x), Lt::FnDef(h, y)) => f == h && self.alike(x, y, m),
             (Lt::Opq(f, x), Lt::Opq(h, y)) => f == h && self.alike(x, y, m),
             (Lt::Dyn(f, x, _), Lt::Dyn(h, y, _)) => f == h && self.alike(x, y, m),
-            (Lt::App(d, s, n), Lt::App(e, u, _)) => d == e && list(s, u, n),
-            (Lt::Tuple(s, n), Lt::Tuple(u, k)) => n == k && list(s, u, n),
+            (Lt::App(d, s), Lt::App(e, u)) => d == e && list(s, u),
+            (Lt::Tuple(s), Lt::Tuple(u)) => s.len() == u.len() && list(s, u),
             _ => false,
         }
     }
@@ -6238,7 +6277,7 @@ impl<'g> Fx<'g> {
         } else {
             match self.lk(t) {
                 Lt::App(a, ..) => g.adts[a].ty.bits(),
-                Lt::Tuple(_, n) => 1 << 24 | n,
+                Lt::Tuple(l) => 1 << 24 | l.len(),
                 Lt::Array(..) => 1 << 25,
                 Lt::Slice(_) => 1 << 25 | 1,
                 Lt::FnPtr(_, _) => 1 << 25 | 9,
@@ -6300,7 +6339,7 @@ impl<'g> Fx<'g> {
             self.pair(args).1
         } else {
             match self.lk(me) {
-                Lt::App(_, s, n) | Lt::Tuple(s, n) if n != 0 => self.telem(me, s, 0),
+                Lt::App(_, s) | Lt::Tuple(s) if s.len() != 0 => self.telem(s, 0),
                 Lt::Array(e, _) | Lt::Slice(e) => e,
                 _ => return Some(ANY),
             }
@@ -6545,9 +6584,9 @@ impl<'g> Fx<'g> {
         let d = self.g.adts[a].derive;
         d >> (HAND + tr.bits()) & 1 != 0
             && (d >> tr.bits() & 1 == 0 || {
-                let Lt::App(_, s, n) = self.lk(t) else { return false };
-                (0..n).any(|i| {
-                    let x = self.sh(self.telem(t, s, i));
+                let Lt::App(_, s) = self.lk(t) else { return false };
+                (0..s.len()).any(|i| {
+                    let x = self.sh(self.telem(s, i));
                     x == t::STR || mods(x) == 0 && matches!(self.lk_any(x), Lt::Slice(_) | Lt::Dyn(..))
                 })
             })
@@ -6572,30 +6611,25 @@ impl<'g> Fx<'g> {
             }
             // What a closure that is still being read makes items of is not known yet. Who looks for moves asks again.
         }
-        let list = |s: u32, n: u32| {
-            (0..n)
-                .map(|i| self.builtin(tr, self.telem(t, s, i)))
-                .min()
-                .unwrap_or(Answer::Yes)
-        };
+        let list = |s: Elems| self.telems(s).map(|x| self.builtin(tr, x)).min().unwrap_or(Answer::Yes);
         match self.lk(t) {
             Lt::Ptr(_) => unreachable!(),
             Lt::Var => Answer::Maybe,
             Lt::IntVar | Lt::FloatVar => Answer::Yes,
             Lt::Slice(_) | Lt::Dyn(..) => Answer::No,
             Lt::Array(e, _) => self.builtin(tr, e),
-            Lt::Tuple(s, n) => list(s, n),
-            Lt::App(d, s, n) => {
+            Lt::Tuple(s) => list(s),
+            Lt::App(d, s) => {
                 let a = &self.g.adts[d];
                 let r = if a.derive >> tr.bits() & 1 == 0 {
                     Answer::No
                 } else if a.repr & crate::attr::PACKED != 0 {
-                    (0..n)
-                        .map(|i| self.builtin(COPY, self.telem(t, s, i)))
+                    (0..s.len())
+                        .map(|i| self.builtin(COPY, self.telem(s, i)))
                         .min()
                         .unwrap_or(Answer::Yes)
                 } else {
-                    list(s, n)
+                    list(s)
                 };
                 if r != Answer::No {
                     r
@@ -6944,8 +6978,8 @@ impl<'g> Fx<'g> {
             Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e, _) | Lt::Ptr(e) | Lt::Opq(_, e) | Lt::Dyn(_, e, _) => {
                 self.open_var(e)
             }
-            Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n)
-                .map(|i| self.open_var(self.telem(t, s, i)))
+            Lt::Tuple(s) | Lt::App(_, s) => (0..s.len())
+                .map(|i| self.open_var(self.telem(s, i)))
                 .find(|v| *v != NONE)
                 .unwrap_or(NONE),
             _ => NONE,
@@ -7140,7 +7174,7 @@ impl<'g> Fx<'g> {
                 }
             }
             Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e, _) | Lt::Ptr(e) | Lt::Dyn(_, e, _) => self.open_after(e, h),
-            Lt::Tuple(s, n) | Lt::App(_, s, n) => (s..s + n).fold(h, |h, i| self.open_after(self.ltl[i as usize], h)),
+            Lt::Tuple(s) | Lt::App(_, s) => self.telems(s).fold(h, |h, x| self.open_after(x, h)),
             Lt::Opq(..) | Lt::Link(_) => 0,
         }
     }
@@ -7838,7 +7872,7 @@ impl<'g> Fx<'g> {
                 } else {
                     let s = self.ltl.len() as u32;
                     self.ltl.extend(l.iter());
-                    self.newlt(Lt::Tuple(s, a.len()))
+                    self.newlt(Lt::Tuple(Elems::own(s, a.len())))
                 }
             }
             Tk::App(d, a) => {
@@ -7847,7 +7881,7 @@ impl<'g> Fx<'g> {
                 } else {
                     let s = self.ltl.len() as u32;
                     self.ltl.extend(l.iter());
-                    self.newlt(Lt::App(d, s, a.len()))
+                    self.newlt(Lt::App(d, Elems::own(s, a.len())))
                 }
             }
             Tk::Proj(it, a) => {
@@ -7880,13 +7914,13 @@ impl<'g> Fx<'g> {
         if mods(f.self_ty) == 0 && self.g.canon(f.self_ty) {
             // `impl<A, B> X<A, B>`: the parameters are the type's own arguments.
             let own = self.sh(own);
-            if let (Tk::App(d, l), Lt::App(e, a, _)) = (self.g.tys[f.self_ty], self.lk(own)) {
+            if let (Tk::App(d, l), Lt::App(e, a)) = (self.g.tys[f.self_ty], self.lk(own)) {
                 if d != e {
                     return (0, false);
                 }
                 let gv = self.ltl.len() as u32;
                 for i in 0..l.len() {
-                    let t = self.telem(own, a, i);
+                    let t = self.telem(a, i);
                     self.ltl.push(t);
                 }
                 self.fresh_more(f.np as u32 - l.len());
@@ -7966,13 +8000,13 @@ impl<'g> Fx<'g> {
                     Answer::No
                 }
             }
-            (Lt::App(d, a, n), Lt::App(e, b, _)) if d == e => (a, b, n),
-            (Lt::Tuple(a, n), Lt::Tuple(b, m)) if n == m => (a, b, n),
+            (Lt::App(d, a), Lt::App(e, b)) if d == e => (a, b, a.len()),
+            (Lt::Tuple(a), Lt::Tuple(b)) if a.len() == b.len() => (a, b, a.len()),
             _ => return Answer::sure(p == t),
         };
         let mut r = Answer::Yes;
         for i in 0..n {
-            let (e, f) = (self.telem(p, a, i), self.telem(t, b, i));
+            let (e, f) = (self.telem(a, i), self.telem(b, i));
             r = r.min(self.mat(e, f, gv));
             if r == Answer::No {
                 break;
@@ -8034,12 +8068,12 @@ impl<'g> Fx<'g> {
             (Lt::FnDef(f, x), Lt::FnDef(h, y)) => return if f == h { self.same(x, y) } else { Answer::No },
             (Lt::Opq(f, x), Lt::Opq(h, y)) => return if f == h { self.same(x, y) } else { Answer::No },
             (Lt::Dyn(f, x, _), Lt::Dyn(h, y, _)) => return if f == h { self.same(x, y) } else { Answer::No },
-            (Lt::App(d, s, n), Lt::App(e, u, _)) if d == e => (s, u, n),
-            (Lt::Tuple(s, n), Lt::Tuple(u, m)) if n == m => (s, u, n),
+            (Lt::App(d, s), Lt::App(e, u)) if d == e => (s, u, s.len()),
+            (Lt::Tuple(s), Lt::Tuple(u)) if s.len() == u.len() => (s, u, s.len()),
             _ => return Answer::No,
         };
         (0..n)
-            .map(|i| self.same(self.telem(a, s, i), self.telem(b, u, i)))
+            .map(|i| self.same(self.telem(s, i), self.telem(u, i)))
             .min()
             .unwrap_or(Answer::Yes)
     }
@@ -8247,9 +8281,9 @@ impl<'g> Fx<'g> {
                 return true;
             }
             if self.g.canon(f.self_ty) {
-                let Lt::App(_, a, n) = self.lk(x) else { return true };
-                if !(0..n).any(|i| {
-                    let t = self.telem(x, a, i);
+                let Lt::App(_, a) = self.lk(x) else { return true };
+                if !(0..a.len()).any(|i| {
+                    let t = self.telem(a, i);
                     self.unsized_(t)
                 }) {
                     return true;
@@ -8441,14 +8475,13 @@ impl<'g> Fx<'g> {
     fn app_args(&mut self, t: Ty) -> u32 {
         let t = self.sh(t);
         match self.lk(t) {
-            Lt::App(_, a, _) if t.is_local() => a,
-            Lt::App(_, a, n) => {
+            Lt::App(_, a) => a.as_own().unwrap_or_else(|| {
                 let s = self.ltl.len() as u32;
-                for i in 0..n {
-                    self.ltl.push(self.telem(t, a, i));
+                for i in 0..a.len() {
+                    self.ltl.push(self.telem(a, i));
                 }
                 s
-            }
+            }),
             _ => 0,
         }
     }
@@ -9125,7 +9158,7 @@ impl<'g> Fx<'g> {
         } else {
             let s = self.ltl.len() as u32;
             self.ltl.extend(l);
-            self.newlt(Lt::App(a, s, np))
+            self.newlt(Lt::App(a, Elems::own(s, np)))
         };
         if *self.g.adtb {
             if self.inbody {
@@ -10579,7 +10612,7 @@ impl<'g> Fx<'g> {
     }
     /// The argument of the struct `t` that is its last field, or `NONE`.
     fn end_arg(&mut self, t: Ty) -> Ty {
-        let Lt::App(d, s, _) = self.lk(t) else { return Ty::NONE };
+        let Lt::App(d, s) = self.lk(t) else { return Ty::NONE };
         let x = self.g.adts[d].tail;
         if !x.is_param() {
             return if self.g.ends_open(d) {
@@ -10588,7 +10621,7 @@ impl<'g> Fx<'g> {
                 Ty::NONE
             };
         }
-        let t = self.telem(t, s, x.param_number());
+        let t = self.telem(s, x.param_number());
         self.sh(t)
     }
     /// Is the open type `f` that of a value that is never there, as in `Box::new(todo!())`? Then it is `!` from now on.
@@ -10639,13 +10672,13 @@ impl<'g> Fx<'g> {
                 let p = self.s(e);
                 Some(F(p, self.len_val(n)))
             }
-            (Lt::App(d, a, n), Lt::App(_, b, _)) => {
+            (Lt::App(d, a), Lt::App(_, b)) => {
                 if !self.g.ends_alone(d) {
                     return None;
                 }
-                for j in 0..n {
+                for j in 0..a.len() {
                     if !self.g.in_tail(d, j) {
-                        let (x, y) = (self.telem(w, a, j), self.telem(f, b, j));
+                        let (x, y) = (self.telem(a, j), self.telem(b, j));
                         if !self.unify(x, y) {
                             return None;
                         }
@@ -11319,9 +11352,9 @@ impl<'g> Fx<'g> {
             | Lt::Ptr(e)
             | Lt::Opq(_, e)
             | Lt::Dyn(_, e, _) => self.numbers_in(e, l),
-            Lt::Tuple(s, n) | Lt::App(_, s, n) => {
-                for i in 0..n {
-                    self.numbers_in(self.telem(t, s, i), l);
+            Lt::Tuple(s) | Lt::App(_, s) => {
+                for i in 0..s.len() {
+                    self.numbers_in(self.telem(s, i), l);
                 }
             }
             _ => {}
@@ -11590,8 +11623,9 @@ impl<'g> Fx<'g> {
     #[cold]
     fn open_box(&self, t: Ty, from: Ty) -> bool {
         self.same_adt(t, from)
-            && matches!(self.lk_any(t), Lt::App(_, l, 1..)
-                if { let x = self.telem(t, l, 0); self.is_var(x) || x.is_local() && self.is_var(self.end_var(x)) })
+            && matches!(self.lk_any(t), Lt::App(_, l)
+                if !l.is_empty()
+                    && { let x = self.telem(l, 0); self.is_var(x) || x.is_local() && self.is_var(self.end_var(x)) })
     }
     /// `e as _`, where only what comes later says what is wanted: a fn pointer, or a `Box<dyn Trait>`. The first
     /// reading of the body finds that out, see `late_fat`.
@@ -13703,12 +13737,12 @@ impl<'g> Fx<'g> {
                 }
             }
             if idx {
-                if let Lt::Tuple(s, n) = self.lk(ty) {
-                    if name < n {
+                if let Lt::Tuple(s) = self.lk(ty) {
+                    if name < s.len() {
                         if self.lnt.is_some() {
                             self.saw_field(NONE);
                         }
-                        let et = self.telem(ty, s, name);
+                        let et = self.telem(s, name);
                         if self.tl_on {
                             self.tl_field(ty, trail::PART | name, et);
                         }
@@ -14240,7 +14274,7 @@ impl<'g> Fx<'g> {
                     }
                     self.der(x).1
                 }
-                Lt::App(a, s, _) if self.g.is_lang(a, La::BOX) => self.telem(x, s, 0),
+                Lt::App(a, s) if self.g.is_lang(a, La::BOX) => self.telem(s, 0),
                 _ => return,
             };
             x = self.sh(x);
@@ -14611,8 +14645,8 @@ impl<'g> Fx<'g> {
                 continue;
             }
             let (a, b, n) = match (self.lk_any(r), self.lk_any(w)) {
-                (Lt::App(d, a, n), Lt::App(e, b, _)) if d == e => (a, b, n),
-                (Lt::Tuple(a, n), Lt::Tuple(b, m)) if n == m => (a, b, n),
+                (Lt::App(d, a), Lt::App(e, b)) if d == e => (a, b, a.len()),
+                (Lt::Tuple(a), Lt::Tuple(b)) if a.len() == b.len() => (a, b, a.len()),
                 (Lt::Array(x, _), Lt::Array(y, _))
                 | (Lt::Slice(x), Lt::Slice(y))
                 | (Lt::FnPtr(x, _), Lt::FnPtr(y, _)) => {
@@ -14631,7 +14665,7 @@ impl<'g> Fx<'g> {
                 _ => return vec![],
             };
             for i in 0..n {
-                l.push((self.telem(r, a, i), self.telem(w, b, i)));
+                l.push((self.telem(a, i), self.telem(b, i)));
             }
         }
         found
@@ -16074,9 +16108,9 @@ impl<'g> Fx<'g> {
         let ed = self.g.edition_of(tk);
         match self.lk_any(x) {
             Lt::Array(..) => ed < "2021",
-            Lt::App(a, s, _) => {
+            Lt::App(a, s) => {
                 self.g.is_lang(a, La::BOX) && ed < "2024" && {
-                    let t = self.telem(x, s, 0);
+                    let t = self.telem(s, 0);
                     mods(t) == 0 && matches!(self.lk_any(t), Lt::Slice(_))
                 }
             }
@@ -16925,7 +16959,7 @@ impl<'g> Fx<'g> {
                                 Some(a) if self.g.adts[a].np != 0 => {
                                     let n = self.g.adts[a].np;
                                     let s = self.fresh(n);
-                                    self.newlt(Lt::App(a, s, n))
+                                    self.newlt(Lt::App(a, Elems::own(s, n)))
                                 }
                                 _ => ty,
                             };
@@ -16943,7 +16977,7 @@ impl<'g> Fx<'g> {
                                 Some(a) if self.g.adts[a].np != 0 => {
                                     let n = self.g.adts[a].np;
                                     let s = self.fresh(n);
-                                    self.newlt(Lt::App(a, s, n))
+                                    self.newlt(Lt::App(a, Elems::own(s, n)))
                                 }
                                 _ => ty,
                             };
@@ -17018,10 +17052,10 @@ impl<'g> Fx<'g> {
             return self.tyrel(t, false);
         }
         self.pty = ty;
-        if let Lt::Tuple(s, n) = self.lk_any(b.args) {
+        if let Lt::Tuple(s) = self.lk_any(b.args) {
             if self.g.traits[b.tr.expect_trait()].np != 1 {
                 self.used = true;
-                self.tq = (1..n).map(|i| self.telem(self.sh(b.args), s, i)).collect();
+                self.tq = (1..s.len()).map(|i| self.telem(s, i)).collect();
             }
         }
         self.fn_member(b.tr.expect_trait());
@@ -18372,7 +18406,7 @@ impl<'g> Fx<'g> {
             own
         } else {
             let s = self.fresh(a.np);
-            let t = self.newlt(Lt::App(ai, s, a.np));
+            let t = self.newlt(Lt::App(ai, Elems::own(s, a.np)));
             if self.telling {
                 self.note_origins_of_type(ai, s, a.np);
             }
@@ -18715,10 +18749,10 @@ impl<'g> Fx<'g> {
                         (ty, p, off) = self.fplace1(ty, p, off, a.fields + i);
                     }
                     found || i.is_some()
-                } else if let Lt::Tuple(s, n) = self.lk(ty) {
-                    let ok = idx && name < n;
+                } else if let Lt::Tuple(s) = self.lk(ty) {
+                    let ok = idx && name < s.len();
                     if ok {
-                        let et = self.telem(ty, s, name);
+                        let et = self.telem(s, name);
                         let e = self.sub1(p, off, ty, name, et);
                         let L(q, o) = e.v() else { unreachable!() };
                         (ty, p, off) = (et, q, o);
@@ -19044,8 +19078,8 @@ impl<'g> Fx<'g> {
             // Without a layout yet (parameters, inference variables) elements still coerce.
             let part = if known || w == Ty::NONE || mods(w) != 0 {
                 None
-            } else if let Lt::Tuple(a, n) = self.lk(w) {
-                Some((a, n))
+            } else if let Lt::Tuple(a) = self.lk(w) {
+                Some((a, a.len()))
             } else {
                 None
             };
@@ -19086,7 +19120,7 @@ impl<'g> Fx<'g> {
                 } else {
                     if let Some((a, n)) = part {
                         if i < n {
-                            et = self.telem(w, a, i);
+                            et = self.telem(a, i);
                             if self.is_var(et) && !self.has_clo() {
                                 et = Ty::NONE;
                             }
@@ -19127,7 +19161,7 @@ impl<'g> Fx<'g> {
             } else {
                 let a = self.ltl.len() as u32;
                 self.ltl.extend(&tys);
-                self.lt.push(Lt::Tuple(a, tys.len() as u32));
+                self.lt.push(Lt::Tuple(Elems::own(a, tys.len() as u32)));
                 Ty::local(self.lt.len() as u32 - 1)
             };
             self.land(s0);
@@ -19552,8 +19586,8 @@ impl<'g> Fx<'g> {
             return false;
         }
         self.unsized_(t)
-            || if let Lt::App(_, s, n) = self.lk(t) {
-                (0..n).any(|i| self.of_unsized(self.telem(t, s, i)))
+            || if let Lt::App(_, s) = self.lk(t) {
+                (0..s.len()).any(|i| self.of_unsized(self.telem(s, i)))
             } else {
                 false
             }
@@ -19703,13 +19737,13 @@ impl<'g> Fx<'g> {
     fn pointees(&self, w: Ty, f: Ty) -> (Ty, Ty) {
         let (mut x, mut y) = (w, f);
         while let (0, 0, Some(a), Some(b)) = (mods(x), mods(y), self.adt_of(x), self.adt_of(y)) {
-            let (Lt::App(_, s, _), Lt::App(_, r, _)) = (self.lk(x), self.lk(y)) else {
+            let (Lt::App(_, s), Lt::App(_, r)) = (self.lk(x), self.lk(y)) else {
                 break;
             };
             if a != b {
                 break;
             }
-            (x, y) = (self.telem(x, s, 0), self.telem(y, r, 0));
+            (x, y) = (self.telem(s, 0), self.telem(r, 0));
             (x, y) = (self.sh(x), self.sh(y));
         }
         (x, y)

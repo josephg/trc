@@ -275,30 +275,26 @@ impl Fx<'_> {
             let (kind, below) = self.der(ty);
             return format!("{}{}", POINTERS[kind as usize], self.tn(below));
         }
-        let names = |first: u32, count: u32| {
-            let types = (first..first + count).map(|i| self.tn(self.ltl[i as usize]));
-            types.collect::<Vec<_>>().join(", ")
-        };
+        let names = |l: Elems| self.telems(l).map(|x| self.tn(x)).collect::<Vec<_>>().join(", ");
         if !crate::typenames::has_room() {
             return "_".into();
         }
         match self.lt[ty.local_number() as usize] {
             Lt::IntVar => "{integer}".into(),
             Lt::FloatVar => "{float}".into(),
-            Lt::Tuple(first, 1) => format!("({},)", names(first, 1)),
-            Lt::Tuple(first, count) => format!("({})", names(first, count)),
+            Lt::Tuple(l) if l.len() == 1 => format!("({},)", names(l)),
+            Lt::Tuple(first) => format!("({})", names(first)),
             Lt::Array(of, n) => {
                 let n = self.ln(n);
                 let size = n.said(|_| "_".into());
                 format!("[{}; {size}]", self.tn(of))
             }
             Lt::Slice(of) => format!("[{}]", self.tn(of)),
-            Lt::App(adt, first, count) => {
-                let args: Vec<Ty> = (first..first + count).map(|i| self.norm(self.ltl[i as usize], false)).collect();
+            Lt::App(adt, first) => {
+                let args: Vec<Ty> = self.telems(first).map(|x| self.norm(x, false)).collect();
                 let by_default = self.g.by_default(adt, &args) as u32;
-                let shown = first..first + count - by_default;
-                self.g
-                    .name_of_adt(adt, &shown.map(|i| self.tn(self.ltl[i as usize])).collect::<Vec<_>>())
+                let shown = self.telems(first).take((first.len() - by_default) as usize);
+                self.g.name_of_adt(adt, &shown.map(|x| self.tn(x)).collect::<Vec<_>>())
             }
             Lt::FnDef(f, args) => {
                 let args = match self.outline(args) {
@@ -410,11 +406,11 @@ impl Fx<'_> {
         if !ty.is_local() || ty == Ty::NONE {
             return self.g.outline(ty);
         }
-        let types = |first: u32, count: u32| (first..first + count).map(|i| self.ltl[i as usize]).collect();
+        let types = |l: Elems| self.telems(l).collect();
         match self.lt[ty.local_number() as usize] {
             Lt::IntVar | Lt::FloatVar => Shape::Prim,
-            Lt::Tuple(first, count) => Shape::Tuple(types(first, count)),
-            Lt::App(adt, first, count) => Shape::Adt(adt, types(first, count)),
+            Lt::Tuple(first) => Shape::Tuple(types(first)),
+            Lt::App(adt, first) => Shape::Adt(adt, types(first)),
             Lt::Array(of, _) | Lt::Slice(of) => Shape::List(of),
             _ => Shape::Other,
         }
@@ -428,7 +424,7 @@ impl Fx<'_> {
             return self.g.prefix(ty);
         }
         match self.lt[ty.local_number() as usize] {
-            Lt::Tuple(_, 0) => "unit type",
+            Lt::Tuple(l) if l.is_empty() => "unit type",
             Lt::Tuple(..) => "tuple",
             Lt::Array(..) => "array",
             Lt::Slice(..) => "slice",

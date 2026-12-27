@@ -537,7 +537,7 @@ impl Fx<'_> {
             q += 1;
         }
         let s = self.fresh(n);
-        let t = self.newlt(Lt::Tuple(s, n));
+        let t = self.newlt(Lt::Tuple(Elems::own(s, n)));
         self.unify(ty, t);
         if !self.pending.is_empty() {
             self.poll(true);
@@ -737,26 +737,26 @@ impl Fx<'_> {
                     } else {
                         e
                     };
-                    let Lt::Tuple(s0, n) = self.lk(e.ty()) else {
+                    let Lt::Tuple(s0) = self.lk(e.ty()) else {
                         self.uncover_for(e.ty(), e.ty());
                         self.no_tuple(q - 1, end, e.ty(), None)
                     };
                     let (p, o) = self.place(e);
                     let (mut i, mut rest) = (0, false);
-                    let nd = self.pnote(pn::REC, e.ty(), n as i128, 0);
+                    let nd = self.pnote(pn::REC, e.ty(), s0.len() as i128, 0);
                     while self.p < end {
                         let r = self.rest_at(self.p, false);
                         if r != 0 {
-                            i = self.skip_rest(r, i, n, end, &mut rest);
+                            i = self.skip_rest(r, i, s0.len(), end, &mut rest);
                             if i == NONE {
-                                self.no_tuple(q - 1, end, e.ty(), Some(n));
+                                self.no_tuple(q - 1, end, e.ty(), Some(s0.len()));
                             }
                             continue;
                         }
-                        if i >= n {
-                            self.no_tuple(q - 1, end, e.ty(), Some(n));
+                        if i >= s0.len() {
+                            self.no_tuple(q - 1, end, e.ty(), Some(s0.len()));
                         }
-                        let et = self.telem(e.ty(), s0, i);
+                        let et = self.telem(s0, i);
                         if self.t() == kw(s::UNDERSCORE) && self.peek(1).kind() != k::OR {
                             self.p += 1;
                         } else {
@@ -775,8 +775,8 @@ impl Fx<'_> {
                         }
                     }
                     self.noted(nd);
-                    if i != n {
-                        self.no_tuple(q - 1, end, e.ty(), Some(n));
+                    if i != s0.len() {
+                        self.no_tuple(q - 1, end, e.ty(), Some(s0.len()));
                     }
                 }
                 if self.p != end {
@@ -1694,9 +1694,7 @@ impl Fx<'_> {
         }
         match self.lk_any(ty) {
             Lt::FnDef(..) => true,
-            Lt::App(_, first, count) | Lt::Tuple(first, count) => {
-                (0..count).any(|i| self.holds_fn(self.telem(ty, first, i)))
-            }
+            Lt::App(_, first) | Lt::Tuple(first) => (0..first.len()).any(|i| self.holds_fn(self.telem(first, i))),
             _ if ty.is_local() => false,
             _ => match self.g.tys[ty] {
                 Tk::FnDef(..) => true,

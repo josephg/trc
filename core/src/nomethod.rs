@@ -1204,10 +1204,10 @@ impl Fx<'_> {
         if !["LocalKey", "MaybeUninit", "RefCell", "Mutex", "RwLock"].contains(&library) {
             return error;
         }
-        let Lt::App(_, arguments, _) = self.lk(missing.ty) else {
+        let Lt::App(_, arguments) = self.lk(missing.ty) else {
             return error;
         };
-        let ty = self.telem(missing.ty, arguments, 0);
+        let ty = self.telem(arguments, 0);
         let types = self.types_behind(ty);
         let Some(found) = self.method_of(&types, missing.name, Scope::Here) else {
             return error;
@@ -1612,8 +1612,8 @@ impl Fx<'_> {
                     _ => format!("call this {what}"),
                 };
                 let inputs: Vec<String> = match self.lk_any(of.1) {
-                    Lt::Tuple(first, count) => (0..count)
-                        .map(|i| format!("/* {} */", self.tn(self.telem(of.1, first, i))))
+                    Lt::Tuple(first) => (0..first.len())
+                        .map(|i| format!("/* {} */", self.tn(self.telem(first, i))))
                         .collect(),
                     _ => vec![],
                 };

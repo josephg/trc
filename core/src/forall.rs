@@ -427,8 +427,8 @@ impl<'g> Fx<'g> {
         let gv = self.ltl.len() as u32;
         let args = self.sh(args);
         for i in 0..t.np {
-            let Lt::Tuple(s, _) = self.lk(args) else { return false };
-            let a = self.telem(args, s, i);
+            let Lt::Tuple(s) = self.lk(args) else { return false };
+            let a = self.telem(s, i);
             self.ltl.push(a);
         }
         for b in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {

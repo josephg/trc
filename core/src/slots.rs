@@ -554,11 +554,11 @@ impl<'g> Fx<'g> {
             let (k, i) = self.der(t);
             return Open { n: (k <= MUTREF) as u32, parts: Parts::One([i]), open: false };
         }
-        let list = |s: u32, n: u32| Parts::Made((0..n).map(|i| self.telem(t, s, i)).collect());
+        let list = |l: Elems| Parts::Made(self.telems(l).collect());
         match self.lk(t) {
             Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e, _) => Open { n: 0, parts: Parts::One([e]), open: false },
-            Lt::App(a, s, n) => Open { n: self.g.adt_lifes(a), parts: list(s, n), open: false },
-            Lt::Tuple(s, n) => Open { n: 0, parts: list(s, n), open: false },
+            Lt::App(a, s) => Open { n: self.g.adt_lifes(a), parts: list(s), open: false },
+            Lt::Tuple(s) => Open { n: 0, parts: list(s), open: false },
             Lt::Dyn(d, e, _) => Open { n: 1 + self.g.object_lifes(d), parts: Parts::One([e]), open: false },
             _ => Open { n: 0, parts: Parts::NONE, open: true },
         }
