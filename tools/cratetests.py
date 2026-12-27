@@ -366,6 +366,7 @@ class Comparison:
             self.wanted[DOC] = passed(theirs.documentation()[0])
         self.count = self.good = sum(map(len, self.wanted.values()))
         self.failures = []
+        self.unsteady = []  # (target, test, how): it failed among the others and not by itself, or with rustc too. Not counted, but never kept quiet
 
     def run_ours(self):
         mine, self.errors = self.ours.build()
@@ -399,6 +400,7 @@ class Comparison:
         self.good -= 1
         if good or not theirs:
             self.count -= 1  # it fails now and then
+            self.unsteady.append((target, test, f"{how}; by itself {'ok' if good else 'it fails'}, with rustc {'ok' if theirs else 'it fails, too'}"))
         else:
             self.failures.append((target, test, said))
 
