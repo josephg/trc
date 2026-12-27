@@ -1010,16 +1010,18 @@ impl Fx<'_> {
             return Ok(());
         }
         let l = self.with_lists(out, |fx| fx.by_impl(it, &of, &regions, pats, &lent, lists, 0));
-        if l.is_none() {
+        let Some(l) = l else {
+            // `type Item = U` with an `F: Fn() -> U`: only the bound says what that is, and it has no lifetimes.
+            if g.life_slots(t) == 0 {
+                self.unknown(t, &mut out.l, &mut out.tys);
+                return Ok(());
+            }
             let types: Vec<String> = of.iter().map(|t| self.tn(*t)).collect();
-            eprintln!(
-                "BOTH while laying: no impl gives {} of {} for `{}`",
-                g.name(x.name),
-                types.join(", "),
-                self.tn(t)
-            );
-        }
-        out.l.extend(l.ok_or("item that no impl gives")?);
+            let (item, types, t) = (g.name(x.name), types.join(", "), self.tn(t));
+            eprintln!("BOTH while laying: no impl gives {item} of {types} for `{t}`");
+            return Err("item that no impl gives");
+        };
+        out.l.extend(l);
         Ok(())
     }
     /// The type `t` of the signature is `is` here, though it is still written as a projection.
