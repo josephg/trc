@@ -162,21 +162,21 @@ fn prefix(p: u32) -> Prefix {
 }
 
 /// The number behind the registers of an instruction in a table.
-enum Number {
+pub enum Number {
     None,
     /// `ii`: that of the call.
     Given,
     Is(u8),
 }
 /// An instruction of SSE between registers, as a table has it.
-struct OldForm {
-    opcode: Opcode,
-    operands: Operands,
-    number: Number,
+pub struct OldForm {
+    pub opcode: Opcode,
+    pub operands: Operands,
+    pub number: Number,
 }
 impl OldForm {
     /// The one that `code` begins with, and what is behind it.
-    fn first(code: &str) -> Option<(OldForm, &str)> {
+    pub fn first(code: &str) -> Option<(OldForm, &str)> {
         let mut rest = code;
         let mut next = || {
             let (byte, behind) = rest.split_at_checked(2)?;
@@ -220,6 +220,119 @@ impl OldForm {
         let operands = Operands::registers(registers >> 3 & 7 | (rex & 4) << 1, registers & 7 | (rex & 1) << 3);
         Some((OldForm { opcode, operands, number }, rest))
     }
+}
+
+/// A line of a table that fits a call: kinds of the operands and the result, the code, whether it needs `vzeroupper`, the number in it,
+/// and in how many pieces of 16 bytes it has to be done.
+pub struct Found {
+    pub kinds: &'static str,
+    pub code: &'static str,
+    y: bool,
+    pub num: Option<i64>,
+    pub parts: u32,
+}
+/// The line for call `i` of `fun`, an intrinsic, with these operands. `level`: see `Fx::level`.
+#[allow(clippy::too_many_arguments)]
+pub fn find(
+    g: &G,
+    b: &Ir,
+    i: usize,
+    fun: &Func,
+    args: &[(Ref, u8)],
+    ps: &[Ty],
+    ret: Ty,
+    sret: Ref,
+    level: u32,
+) -> Option<Found> {
+    let (n, name) = (args.len(), g.name(fun.name));
+    let number = |t: Ty| g.layout(g.inner(t)).kind;
+    let llvm = g.llvm_name(fun);
+    let key = if llvm.is_some() {
+        ".".to_string()
+    } else {
+        let t = match name {
+            "simd_splat" => types(g, ret),
+            "simd_cast" | "simd_as" => types(g, ret).and_then(|r| Some(r + &types(g, *ps.first()?)?)),
+            "simd_select_bitmask" => types(g, ret),
+            "simd_select" => ps
+                .first()
+                .filter(|p| g.layout(**p).size == g.layout(ret).size)
+                .and_then(|_| types(g, ret)),
+            _ => ps.first().and_then(|p| types(g, *p)),
+        };
+        let Some(t) = t else { return None };
+        t
+    };
+    let name = llvm.map_or(name, |n| n.strip_prefix("llvm.").unwrap_or(n));
+    // The first row whose numbers are there.
+    let look = |table, name: &str, key: &str| {
+        rows(table, name, key).find_map(|(kinds, need, code)| {
+            let y = need.ends_with('y');
+            let need: u32 = need.trim_end_matches('y').parse().unwrap();
+            if llvm.is_none() && !enough(level, need) {
+                return None;
+            }
+            let mut num = None;
+            let k = kinds.split_once('>').unwrap().0;
+            if k.len() != n {
+                return None;
+            }
+            for (j, c) in k.bytes().enumerate() {
+                match c {
+                    b'v' | b'x' | b'_' => {}
+                    b'u' => {
+                        splat(b, g, args[j].0, i)?;
+                    }
+                    b'k' => {
+                        let l = g.layout(g.vector(ps[j])?.0).size;
+                        num =
+                            Some(lanes(g, b, args[j].0, i, l as usize).filter(|v| (0..l as i64 * 8).contains(v))?);
+                    }
+                    b'i' => num = Some(constant(g, b, args[j].0)?),
+                    b'j' => num = Some(constant(g, b, args[j].0).filter(|v| (0..8).contains(v))?),
+                    c => {
+                        constant(g, b, args[j].0).filter(|v| *v == (c - b'0') as i64)?;
+                    }
+                }
+            }
+            Some((kinds, code, y, num))
+        })
+    };
+    // One that is too large for the features, or for any we know, in pieces of 16 bytes: lane by lane it is the
+    // same.
+    let mut parts = 1;
+    let most = ps.iter().map(|p| g.layout(*p).size).max().unwrap_or(0).max(g.layout(ret).size);
+    let first = if most == 64 && llvm.is_none() && enough(level, 7) {
+        &AVX512
+    } else {
+        table(name)
+    };
+    let found = look(first, name, &key).or_else(|| {
+        let lanes = llvm.and(by_lanes(name));
+        if llvm.is_some() && lanes.is_none() || !matches!(most, 32 | 64) || number(ret) != 0 || sret == NOREF {
+            return None;
+        }
+        parts = most / 16;
+        let mut small = if lanes.is_some() { key.clone() } else { String::new() };
+        for t in key.split(".v").skip(1) {
+            let at = t.find(|c: char| !c.is_ascii_digit())?;
+            let m: u32 = t[..at].parse().ok()?;
+            if m % parts != 0 {
+                return None;
+            }
+            small += &format!(".v{}{}", m / parts, &t[at..]);
+        }
+        look(&TABLE, lanes.unwrap_or(name), &small).filter(|r| {
+            // A pointer in a register would be the same for each piece.
+            let from_memory = r.0.contains('v') && r.0.contains('x') && !r.0.starts_with("x>");
+            r.0.ends_with(">v")
+                && !from_memory
+                && r.0.bytes().filter(|c| *c == b'v').count() < 5
+                && (rk(sret) == ADDR || r.0.bytes().filter(|c| matches!(c, b'v' | b'u' | b'x')).count() < 4)
+        })
+    });
+    let (kinds, code, y, num) = found?;
+    Some(Found { kinds, code, y, num, parts })
 }
 
 impl Cg<X64> {
@@ -330,92 +443,7 @@ impl Cg<X64> {
             }
             return done;
         }
-        let llvm = g.llvm_name(fun);
-        let key = if llvm.is_some() {
-            ".".to_string()
-        } else {
-            let t = match name {
-                "simd_splat" => types(g, ret),
-                "simd_cast" | "simd_as" => types(g, ret).and_then(|r| Some(r + &types(g, *ps.first()?)?)),
-                "simd_select_bitmask" => types(g, ret),
-                "simd_select" => ps
-                    .first()
-                    .filter(|p| g.layout(**p).size == g.layout(ret).size)
-                    .and_then(|_| types(g, ret)),
-                _ => ps.first().and_then(|p| types(g, *p)),
-            };
-            let Some(t) = t else { return false };
-            t
-        };
-        let name = llvm.map_or(name, |n| n.strip_prefix("llvm.").unwrap_or(n));
-        // The first row whose numbers are there.
-        let look = |table, name: &str, key: &str| {
-            rows(table, name, key).find_map(|(kinds, need, code)| {
-                let y = need.ends_with('y');
-                let need: u32 = need.trim_end_matches('y').parse().unwrap();
-                if llvm.is_none() && !enough(level, need) {
-                    return None;
-                }
-                let mut num = None;
-                let k = kinds.split_once('>').unwrap().0;
-                if k.len() != n {
-                    return None;
-                }
-                for (j, c) in k.bytes().enumerate() {
-                    match c {
-                        b'v' | b'x' | b'_' => {}
-                        b'u' => {
-                            splat(b, g, args[j].0, i)?;
-                        }
-                        b'k' => {
-                            let l = g.layout(g.vector(ps[j])?.0).size;
-                            num =
-                                Some(lanes(g, b, args[j].0, i, l as usize).filter(|v| (0..l as i64 * 8).contains(v))?);
-                        }
-                        b'i' => num = Some(constant(g, b, args[j].0)?),
-                        b'j' => num = Some(constant(g, b, args[j].0).filter(|v| (0..8).contains(v))?),
-                        c => {
-                            constant(g, b, args[j].0).filter(|v| *v == (c - b'0') as i64)?;
-                        }
-                    }
-                }
-                Some((kinds, code, y, num))
-            })
-        };
-        // One that is too large for the features, or for any we know, in pieces of 16 bytes: lane by lane it is the
-        // same.
-        let mut parts = 1;
-        let most = ps.iter().map(|p| g.layout(*p).size).max().unwrap_or(0).max(g.layout(ret).size);
-        let first = if most == 64 && llvm.is_none() && enough(level, 7) {
-            &AVX512
-        } else {
-            table(name)
-        };
-        let found = look(first, name, &key).or_else(|| {
-            let lanes = llvm.and(by_lanes(name));
-            if llvm.is_some() && lanes.is_none() || !matches!(most, 32 | 64) || number(ret) != 0 || sret == NOREF {
-                return None;
-            }
-            parts = most / 16;
-            let mut small = if lanes.is_some() { key.clone() } else { String::new() };
-            for t in key.split(".v").skip(1) {
-                let at = t.find(|c: char| !c.is_ascii_digit())?;
-                let m: u32 = t[..at].parse().ok()?;
-                if m % parts != 0 {
-                    return None;
-                }
-                small += &format!(".v{}{}", m / parts, &t[at..]);
-            }
-            look(&TABLE, lanes.unwrap_or(name), &small).filter(|r| {
-                // A pointer in a register would be the same for each piece.
-                let from_memory = r.0.contains('v') && r.0.contains('x') && !r.0.starts_with("x>");
-                r.0.ends_with(">v")
-                    && !from_memory
-                    && r.0.bytes().filter(|c| *c == b'v').count() < 5
-                    && (rk(sret) == ADDR || r.0.bytes().filter(|c| matches!(c, b'v' | b'u' | b'x')).count() < 4)
-            })
-        });
-        let Some((kinds, code, y, num)) = found else {
+        let Some(Found { kinds, code, y, num, parts }) = find(g, b, i, fun, &args, &ps, ret, sret, level) else {
             return false;
         };
         let (kinds, to) = kinds.split_once('>').unwrap();

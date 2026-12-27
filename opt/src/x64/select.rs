@@ -20,10 +20,8 @@ pub fn select(f: &Func, p: &Placed) -> Code {
         at: (f.entry(), 0),
         group: vec![],
     };
-    s.code.is_long = f
-        .values
-        .values()
-        .any(|v| v.ty == Type::V256 || matches!(v.def, Def::Pure(Pure::Vector(o, _)) if o.long));
+    let is_long = |v: &ValueData| v.ty == Type::V256 || matches!(v.def, Def::Pure(Pure::Vector(o, _)) if o.long);
+    s.code.is_long = f.values.iter().any(|v| is_long(v.1));
     for (b, items) in p.items.iter() {
         for (n, item) in items.iter().enumerate() {
             if let Item::Step(k) = item {

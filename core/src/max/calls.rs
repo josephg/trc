@@ -70,15 +70,6 @@ where
         let callee = Callee::Symbol(self.symbol(to));
         self.step(Effect::Call { callee, arguments: vec![v], room: None, results: vec![], note: None });
     }
-    /// Has the fn that is called a body in Rust?
-    fn has_body(&self, c: u32) -> bool {
-        let f = if c & GENF == 0 {
-            c
-        } else {
-            self.b.gcalls[(c & !GENF) as usize].0
-        };
-        self.g.fns[f as usize].body != 0 && self.g.name(self.g.fns[f as usize].name) != "asm_"
-    }
     /// Does the place of call `i` of `target` have to be told?
     fn tells(&self, i: usize, target: CodeRef) -> bool {
         let g = self.g;
@@ -203,9 +194,8 @@ where
         if self.short_routine(i) {
             return Ok(());
         }
-        // Those with a body do the same with other instructions: a call like others.
-        if b.extra[x] & SIMDC != 0 && !self.has_body(ins.a) {
-            return Err(NotYet("an instruction for vectors"));
+        if b.extra[x] & SIMDC != 0 && self.vector_call(i)? {
+            return Ok(());
         }
         self.flatten(i);
         let sret = b.extra[x + 1];

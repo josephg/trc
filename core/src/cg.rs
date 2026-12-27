@@ -516,7 +516,7 @@ pub struct Cg<I> {
     /// See `features::isa`.
     pub isa_bits: u32,
     /// See `Gen::for_any`.
-    any: bool,
+    pub any: bool,
     /// See `pre::quiet`.
     quiet: bool,
     pub insts: crate::neon::Rows,

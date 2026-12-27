@@ -15,6 +15,7 @@ use std::{
 mod calls;
 mod drops;
 mod translate;
+mod vectors;
 
 /// Why a body is handed back.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -55,7 +56,10 @@ pub fn func<I: Send + Sync>(cg: &mut Cg<I>, g: &G, b: &Ir, is_main: bool) -> Opt
 where
     Cg<I>: Emit,
 {
-    if g.target.arch != crate::target::Arch::X64 {
+    use crate::features::isa;
+    // Its code is for x86-64-v3 at least. What is made for any processor may be asked for by one that has less.
+    let needed = isa::AVX | isa::BMI1 | isa::BMI2 | isa::LZCNT | isa::POPCNT;
+    if g.target.arch != crate::target::Arch::X64 || g.isa & needed != needed || cg.any {
         return None;
     }
     if let Some(range) = &*RANGE {
