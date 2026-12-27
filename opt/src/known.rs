@@ -3,6 +3,7 @@ use crate::{
     entity::Table,
     func::*,
     graph::Graph,
+    place::first_blocks,
     values::{simplify, simplify_with},
 };
 use std::collections::{HashMap, HashSet};
@@ -146,6 +147,7 @@ pub fn shared(f: &Func, g: &Graph) -> Table<Slot, bool> {
 /// the block is given it. In a loop that is one load before it in place of one in each round.
 fn passed_on(f: &mut Func, at_end: &Table<Block, Vec<Fact>>, g: &Graph) -> bool {
     let mut changed = false;
+    let first = first_blocks(f, g);
     for &b in &g.order {
         if g.before[b].len() < 2 || b == f.entry() {
             continue;
@@ -161,7 +163,8 @@ fn passed_on(f: &mut Func, at_end: &Table<Block, Vec<Fact>>, g: &Graph) -> bool 
                 break;
             };
             let (t, p, v) = (*t, *p, *v);
-            if !is_before(f, g, p.base, b) {
+            // All that it needs has to be there before `b` begins.
+            if first[p.base] == b || !g.dominates(first[p.base], b) {
                 continue;
             }
             let known = |x: Block| {
@@ -197,14 +200,6 @@ fn passed_on(f: &mut Func, at_end: &Table<Block, Vec<Fact>>, g: &Graph) -> bool 
     }
     changed
 }
-/// Is all that `v` is made of there before `b` begins?
-fn is_before(f: &Func, g: &Graph, v: Value, b: Block) -> bool {
-    match f.values[v].def {
-        Def::Pure(p) => p.operands().all(|o| is_before(f, g, o, b)),
-        Def::Parameter(x) | Def::Result(x) => x != b && g.dominates(x, b),
-    }
-}
-
 /// The same body without loads of what is known.
 pub fn reuse(f: &Func) -> Func {
     let graph = Graph::of(f);

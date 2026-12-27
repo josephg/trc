@@ -60,7 +60,7 @@ fn one(f: &mut Func, g: &Graph, b: Block) -> bool {
     if differ.clone().count() > PICKS || differ.clone().any(|(x, _)| !f.type_of(*x).is_general()) {
         return false;
     }
-    let made = differ.flat_map(|(x, y)| [*x, *y]).map(|v| cost(f, v)).sum::<usize>();
+    let made = differ.flat_map(|(x, y)| [*x, *y]).map(|v| cost(f, v, SPARE + 1)).sum::<usize>();
     if made > SPARE {
         return false;
     }
@@ -72,9 +72,9 @@ fn one(f: &mut Func, g: &Graph, b: Block) -> bool {
     true
 }
 /// How many instructions it takes to have `v`. It may be that some of them are needed in any case; that is not asked here.
-fn cost(f: &Func, v: Value) -> usize {
+fn cost(f: &Func, v: Value, most: usize) -> usize {
     let Def::Pure(p) = f.values[v].def else { return 0 };
-    if is_free(&p) {
+    if is_free(&p) || most == 0 {
         return 0;
     }
     let own = match p {
@@ -82,5 +82,7 @@ fn cost(f: &Func, v: Value) -> usize {
         Pure::Binary(Binary::Mul | Binary::MulHighUnsigned, ..) => 2,
         _ => 1,
     };
-    own + p.operands().map(|o| cost(f, o)).sum::<usize>()
+    // Once it is too much, nobody asks how much more.
+    p.operands()
+        .fold(own, |sum, o| if sum >= most { sum } else { sum + cost(f, o, most - sum) })
 }

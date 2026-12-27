@@ -14,8 +14,8 @@ import tempfile
 
 COMMON = ["-O", "--edition", "2021", "-A", "warnings"]
 WAYS = {"quick": [], "max": ["-C", "opt=+pipeline"]}
-# What differs from run to run: addresses, thread ids, times, folders.
-CHANGES = re.compile(rb"0x[0-9a-f]+|\(\d+\)|[0-9.]+(?:ms|us|s)\b|/[^ ]*/")
+# What differs from run to run: addresses, thread ids, times, folders. And frames of a backtrace: more is taken in.
+CHANGES = re.compile(rb"(?m)^ +\d+: .*\n?|0x[0-9a-f]+|\(\d+\)|[0-9.]+(?:ms|us|s)\b|/[^ ]*/")
 SECONDS = 20
 
 

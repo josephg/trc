@@ -27,6 +27,19 @@ pub fn is_free(p: &Pure) -> bool {
     }
 }
 
+/// Before which block each value cannot be computed: that of what it needs that lies deepest.
+pub fn first_blocks(f: &Func, g: &Graph) -> Table<Value, Block> {
+    let mut first = Table::default();
+    // What a value is made of is older.
+    for (_, v) in f.values.iter() {
+        let b = match v.def {
+            Def::Pure(p) => p.operands().fold(f.entry(), |b, o| deeper(g, b, first[o])),
+            Def::Parameter(b) | Def::Result(b) => b,
+        };
+        let _: Value = first.push(b);
+    }
+    first
+}
 pub fn place(f: &Func) -> Placed {
     let graph = Graph::of(f);
     let depth = graph.depths();
@@ -34,6 +47,7 @@ pub fn place(f: &Func) -> Placed {
         f,
         below: Table::filled(f.values.len(), None),
         uses: Table::filled(f.values.len(), 0),
+        first: first_blocks(f, &graph),
         graph,
         depth,
     };
@@ -58,16 +72,24 @@ pub fn place(f: &Func) -> Placed {
         pure.operands().for_each(|o| p.read(o, at));
     }
     let mut items = Table::filled(f.blocks.len(), vec![]);
+    let mut at_home: Table<Block, Vec<Value>> = Table::filled(f.blocks.len(), vec![]);
+    for (v, b) in home.iter() {
+        if let Some(b) = b {
+            at_home[*b].push(v);
+        }
+    }
+    let mut done = Table::filled(f.values.len(), false);
     for &b in &p.graph.order {
-        items[b] = Order {
+        let o = Order {
             f,
             graph: &p.graph,
             home: &home,
+            own: &at_home[b],
             b,
-            done: Table::filled(f.values.len(), false),
+            done: &mut done,
             items: vec![],
-        }
-        .all();
+        };
+        items[b] = o.all();
     }
     Placed { graph: p.graph, depth: p.depth, items, uses: p.uses }
 }
@@ -78,6 +100,16 @@ struct Placer<'a> {
     /// The last block that all who read a value lie below, as far as they are known.
     below: Table<Value, Option<Block>>,
     uses: Table<Value, u32>,
+    /// Before which block each value cannot be computed: that of what it needs that lies deepest.
+    first: Table<Value, Block>,
+}
+/// Of two blocks on one way down the one that lies deeper.
+fn deeper(g: &Graph, a: Block, b: Block) -> Block {
+    if g.dominates(a, b) {
+        b
+    } else {
+        a
+    }
 }
 impl Placer<'_> {
     fn read(&mut self, v: Value, by: Block) {
@@ -87,22 +119,9 @@ impl Placer<'_> {
             None => by,
         });
     }
-    /// The block of what `v` needs that lies deepest: before that it cannot be computed.
-    fn earliest(&self, p: &Pure) -> Block {
-        let mut found = self.f.entry();
-        let mut todo: Vec<Value> = p.operands().collect();
-        while let Some(v) = todo.pop() {
-            match self.f.values[v].def {
-                Def::Pure(p) => todo.extend(p.operands()),
-                Def::Parameter(b) | Def::Result(b) if self.graph.dominates(found, b) => found = b,
-                Def::Parameter(_) | Def::Result(_) => {}
-            }
-        }
-        found
-    }
     /// From `below` up as far as it may be, the last of the blocks in the fewest loops.
     fn outwards(&self, below: Block, p: &Pure) -> Block {
-        let first = self.earliest(p);
+        let first = p.operands().fold(self.f.entry(), |b, o| deeper(&self.graph, b, self.first[o]));
         let (mut best, mut b) = (below, below);
         while b != first {
             let Some(up) = self.graph.above(b) else { break };
@@ -120,7 +139,9 @@ struct Order<'a> {
     graph: &'a Graph,
     home: &'a Table<Value, Option<Block>>,
     b: Block,
-    done: Table<Value, bool>,
+    /// The values whose home it is.
+    own: &'a [Value],
+    done: &'a mut Table<Value, bool>,
     items: Vec<Item>,
 }
 impl Order<'_> {
@@ -131,8 +152,8 @@ impl Order<'_> {
         }
         // What others read comes before what the end reads: a comparison should be the last before its branch.
         let next = self.next_round();
-        for (v, home) in self.home.iter() {
-            if *home == Some(self.b) && !self.is_for_the_end(v) && !next.contains(&v) {
+        for &v in self.own {
+            if !self.is_for_the_end(v) && !next.contains(&v) {
                 self.compute(v);
             }
         }
