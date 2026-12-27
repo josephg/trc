@@ -74,18 +74,51 @@ pub const FN_TRAITS: [TraitId; 3] = [FNONCE, FNMUT, FN];
 /// Is it `FnOnce`, `FnMut` or `Fn`?
 #[inline(always)]
 pub fn is_fn_trait(tr: impl Into<Asks>) -> bool {
-    fn_rank_of(tr).is_some()
+    CallBy::of(tr).is_some()
 }
-/// The place of such a trait among them.
-#[inline(always)]
-pub fn fn_rank_of(tr: impl Into<Asks>) -> Option<u32> {
-    let tr = tr.into().as_trait()?;
-    (FNONCE..=FN).contains(&tr).then(|| tr.bits() - FNONCE.bits())
+/// How a value can be called: by the trait of that name and those before it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(u8)]
+pub enum CallBy {
+    FnOnce,
+    FnMut,
+    Fn,
+}
+impl CallBy {
+    #[inline(always)]
+    pub fn of(tr: impl Into<Asks>) -> Option<CallBy> {
+        match tr.into().as_trait()? {
+            FNONCE => Some(CallBy::FnOnce),
+            FNMUT => Some(CallBy::FnMut),
+            FN => Some(CallBy::Fn),
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    pub fn trait_id(self) -> TraitId {
+        FN_TRAITS[self as usize]
+    }
+    pub fn name(self) -> &'static str {
+        ["FnOnce", "FnMut", "Fn"][self as usize]
+    }
+    /// What stands for it among type arguments: with the arguments' tuple it goes along with calls of a value whose
+    /// type only an instance knows.
+    pub fn tag(self) -> u32 {
+        [t::U8, t::U16, t::U32][self as usize]
+    }
+    pub fn of_tag(tag: u32) -> Option<CallBy> {
+        match tag {
+            t::U8 => Some(CallBy::FnOnce),
+            t::U16 => Some(CallBy::FnMut),
+            t::U32 => Some(CallBy::Fn),
+            _ => None,
+        }
+    }
 }
 /// The same for one that is known to be such a trait.
 #[inline(always)]
-pub fn fn_rank(tr: impl Into<Asks>) -> u32 {
-    fn_rank_of(tr).unwrap()
+pub fn fn_rank(tr: impl Into<Asks>) -> CallBy {
+    CallBy::of(tr).unwrap()
 }
 /// Calls of values, see `Fx::call_val`: the first argument is the address of the callee (`FCALL`), or this and its
 /// metadata (`FCALLM`), or a fn pointer (`FPTR`), and the only type argument its type.
@@ -110,11 +143,8 @@ pub const FDROPM: FnId = FnId::at(9);
 pub const FSHIM: FnId = FnId::at(10);
 pub const FONCE: FnId = FnId::at(11);
 /// The method of a `Fn` trait for what the compiler knows how to call: arguments are the type, that of the tuple, and
-/// `FKIND`. See `Fx::spread`.
+/// `CallBy::tag`. See `Fx::spread`.
 pub const FSPREAD: FnId = FnId::at(12);
-/// Stands for `FnOnce`, `FnMut` and `Fn` among type arguments: with the arguments' tuple it goes along with calls of a
-/// value whose type only an instance knows.
-pub const FKIND: [u32; 3] = [t::U8, t::U16, t::U32];
 /// Drops a future made of an async block, given its address. See `Fx::drop_coro`.
 pub const FCORO: FnId = FnId::at(13);
 /// Of the future of an `async move` closure, given its address: when it begins, and when it ends. See `Fx::lent_shim`.

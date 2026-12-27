@@ -846,6 +846,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     }
     if job.lenient {
         g.make_wrong_type();
+        crate::internal::try_out("lenient");
     }
     *g.base.get_mut() = first_own(g, job, at);
     if g.objs.len() == 0 {
@@ -1547,7 +1548,7 @@ fn builtin(g: &G) {
         ns: 1,
         na: 1,
         nb: 1,
-        state: 2,
+        state: BoundsAre::Read,
         sized: true,
         auto: false,
         uns: false,

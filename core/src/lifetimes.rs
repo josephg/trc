@@ -1107,7 +1107,7 @@ impl Fx<'_> {
             }
             q += 1;
         }
-        if x.state == 0 {
+        if x.state == BoundsAre::Unread {
             crate::decls::trait_bounds(g, tr);
         }
         let x = &g.traits[tr];
@@ -2264,7 +2264,7 @@ impl Fx<'_> {
         let by = std::panic::Location::caller();
         r.map_err(|e| {
             // A panic of the compiler itself is no error in what was read.
-            if e.msg.starts_with("internal compiler error") {
+            if e.is_internal() {
                 e.raise();
             }
             let at = self.g.srcpos(e.tok);

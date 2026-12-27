@@ -60,4 +60,19 @@ struct S; impl S { #[test] fn a() {} }
 #[cfg(test)] mod m { fn a() { nothing(); } }
 #[test] fn a() { let x: u8 = ""; }
 L
+# With `#![no_main]` the `main` of the program runs, not the tests; without a `main` it does not link. Not on wasm, where rustc's output for this machine says nothing.
+if [ ! "$run" ]; then
+  n=$((n + 2)); rm -f $d/or $d/om
+  rustc --edition 2021 -A warnings --test own_main.rs -o $d/or && $cc --edition 2021 ${target:+--target $target} --test own_main.rs -o $d/om || { echo "harness, own_main.rs: not compiled"; bad=1; }
+  for p in or om; do { $d/$p 2>&1; echo "exit $?"; } > $d/$p.out; done
+  grep -q '^exit 3$' $d/or.out && diff $d/or.out $d/om.out || { echo "harness, own_main.rs"; bad=1; }
+  printf '#![no_main]\n#[test] fn a() {}\n' > $d/e.rs
+  rustc -A warnings --test $d/e.rs -o $d/e 2> /dev/null && { echo "harness: rustc links a test without a main"; bad=1; }
+  e=$($cc ${target:+--target $target} --test $d/e.rs -o $d/e 2>&1); [[ $? = 1 && $e = "error: undefined symbol: \`main\`"* ]] || { echo "harness: a test without a main: $e"; bad=1; }
+fi
+# Crates of their own, each with its tests.
+for f in also_*.rs; do n=$((n + 1)); rm -f $d/ar $d/am
+  RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings --test $f -o $d/ar && RUSTC_BOOTSTRAP=1 $cc --edition 2021 ${target:+--target $target} --test $f -o $d/am 2> $d/x || { echo "harness, $f: not compiled: $(head -3 $d/x)"; bad=1; continue; }
+  { $d/ar 2>&1; echo "exit $?"; } | norm > $d/ro; { $run $d/am 2>&1; echo "exit $?"; } | norm > $d/go; diff $d/ro $d/go > $d/x || { echo "harness, $f:"; head -12 $d/x; bad=1; }
+done
 echo "harness ${target:-here}: $n cases, $bad bad"; exit $bad

@@ -734,4 +734,4 @@ if __name__ == '__main__':
     for x in bad[:30]: print(x)
     print(f'{sum(r[1] for r in res)} programs compared, {sum(r[2] for r in res)} rejected by rustc, {len(bad)} differences' + (f' (in {D})' if bad else ''))
     if not bad: shutil.rmtree(D)
-    sys.exit(bool(bad))
+    sys.exit(bool(bad) or not sum(r[1] for r in res))

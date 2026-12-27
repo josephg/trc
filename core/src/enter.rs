@@ -325,7 +325,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         }
         g.traits.set(to, Trait { lang: 0, ..t });
         g.traits
-            .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: 2, ..t });
+            .set(i, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: BoundsAre::Read, ..t });
         for f in t.f0.run(t.nf) {
             g.fns.at(f).home = Home::Trait(to).into();
         }
@@ -512,7 +512,7 @@ impl Placed<'_> {
                     tok: x.tok,
                     import: if x.kind & 4 != 0 { attr::EXT } else { 0 },
                     ty: NONE,
-                    state: 0,
+                    state: ValueIs::Unknown,
                     kind: match x.kind & 3 {
                         0 => ConstKind::Const,
                         1 => ConstKind::Static,

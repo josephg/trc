@@ -225,8 +225,8 @@ impl Fx<'_> {
         let Lent { times: of_left, inner: me } = self.behind_references(left);
         let Lent { times: of_right, inner: other } = self.behind_references(right);
         let is_number = |ty: Ty| self.kind_of_number(ty).is_some();
-        let are_alike =
-            self.same(me, other) != 0 || is_number(me) && self.kind_of_number(me) == self.kind_of_number(other);
+        let are_alike = self.same(me, other) != Answer::No
+            || is_number(me) && self.kind_of_number(me) == self.kind_of_number(other);
         if of_left <= of_right || !are_alike {
             return None;
         }

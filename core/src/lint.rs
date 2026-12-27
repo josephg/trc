@@ -943,6 +943,7 @@ impl Lints {
 /// Looks for the levels that attributes give, before bodies are read.
 /// `lib`: the crate is a library.
 pub fn start(g: &'static G, lib: bool) {
+    crate::internal::try_out("lints");
     let said = &g.orders.lints;
     let lint = g.lint.get_mut();
     // What was found before the bodies stays.
@@ -1910,7 +1911,7 @@ fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collec
     let mut open: Vec<u32> = names.iter().copied().collect();
     while let Some(n) = open.pop() {
         for i in g.all(&g.traits).filter(|i| g.traits[*i].name == n) {
-            if g.traits[i].state == 0 {
+            if g.traits[i].state == BoundsAre::Unread {
                 crate::decls::trait_bounds(g, i);
             }
             let t = &g.traits[i];

@@ -147,7 +147,7 @@ pub fn worthwhile(g: &G, e: &CompileError) -> bool {
         return false;
     }
     let syntax = e.code().is_none() && (e.msg.starts_with("expected ") || e.msg.starts_with("unexpected "));
-    if syntax || e.msg.starts_with("internal compiler error") {
+    if syntax || e.is_internal() {
         return false;
     }
     let first = told_as(g, e);
@@ -259,7 +259,7 @@ impl G {
         let id = AdtId::new(self.adts.len());
         let ty = self.new_ty(Tk::Struct(id), 0);
         let name = self.new_text(WRONG.as_bytes());
-        self.adts.push(Adt { ty, state: 2, ..Adt::unit(name) });
+        self.adts.push(Adt { ty, state: FieldsAre::Read, ..Adt::unit(name) });
         *self.lenient.wrong.get_mut() = ty;
     }
     pub fn wrong_type(&self) -> Ty {
@@ -289,21 +289,29 @@ impl G {
     fn unfinished(&self) {
         for i in self.own_traits() {
             let x = self.traits.at(i);
-            x.state = if x.state == 1 { 0 } else { x.state };
+            if x.state == BoundsAre::Reading {
+                x.state = BoundsAre::Unread;
+            }
         }
         for i in self.own_adts() {
             let x = self.adts.at(i);
-            x.state = if x.state == 1 { 0 } else { x.state };
+            if x.state == FieldsAre::Reading {
+                x.state = FieldsAre::Unread;
+            }
         }
         for a in self.adts.slice(self.base.adts, self.own_adts().len()) {
             for i in a.variants..a.variants + a.nvariants {
                 let x = self.variants.at(i as usize);
-                (x.disc, x.state) = if x.state == 1 { (0, 2) } else { (x.disc, x.state) };
+                if x.state == DiscIs::Evaluating {
+                    (x.disc, x.state) = (0, DiscIs::Known);
+                }
             }
         }
         for i in self.own_aliases() {
             let x = self.aliases.at(i);
-            x.state = if x.state == 1 { 0 } else { x.state };
+            if x.state == AliasIs::Reading {
+                x.state = AliasIs::Unread;
+            }
         }
     }
 
@@ -348,7 +356,10 @@ impl G {
     }
     #[cold]
     pub fn keep(&self, mut e: CompileError) {
-        if e.msg.starts_with("internal compiler error") || self.is_consequence(&e) {
+        if e.is_internal() {
+            return crate::internal::remember(e.msg);
+        }
+        if self.is_consequence(&e) {
             return;
         }
         let raised_at = e.tok;
@@ -594,7 +605,7 @@ impl G {
     #[cold]
     pub fn lose_trait(&self, i: TraitId) {
         let x = self.traits.at(i);
-        (x.state, x.b0, x.ns, x.na, x.nb) = (2, 0, 0, 0, 0);
+        (x.state, x.b0, x.ns, x.na, x.nb) = (BoundsAre::Read, 0, 0, 0, 0);
         self.lose(x.name);
     }
     /// Nothing is known of the associated types of `im`.
@@ -612,7 +623,7 @@ impl G {
     #[cold]
     pub fn lose_adt(&self, i: AdtId) {
         let a = self.adts.at(i);
-        (a.state, a.nf, a.nvariants) = (2, 0, 0);
+        (a.state, a.nf, a.nvariants) = (FieldsAre::Read, 0, 0);
         self.lose(a.name);
         self.lenient.vague.lock().unwrap().push(self.declaration(a.tok));
     }
@@ -629,7 +640,7 @@ impl G {
     #[cold]
     pub fn lose_alias(&self, i: AliasId) {
         let x = self.aliases.at(i);
-        (x.ty, x.state) = (self.wrong_type(), 2);
+        (x.ty, x.state) = (self.wrong_type(), AliasIs::Read);
         if let Some(keyword) = (0..x.tok).rev().find(|q| self.tok(*q) == kw(s::TYPE)) {
             self.lose(self.tok(keyword + 1).payload());
         }

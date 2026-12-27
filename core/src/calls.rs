@@ -275,15 +275,15 @@ impl G {
             _ => false,
         }
     }
-    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (kind
-    /// as in `Clo`, parameters, result).
-    pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
+    /// How a value of concrete type `t` can be called through the `Fn` traits, which safe fns without `...` have: (by
+    /// which of them, parameters, result).
+    pub fn callable(&self, t: Ty) -> Option<(CallBy, Ty, Ty)> {
         if mods(t) != 0 {
             let (k, i) = self.deref(t);
             let (c, p, r) = self.callable(i)?;
             return match k {
-                REF if c == 3 => Some((3, p, r)),
-                MUTREF if c >= 2 => Some((2, p, r)),
+                REF if c == CallBy::Fn => Some((c, p, r)),
+                MUTREF if c >= CallBy::FnMut => Some((CallBy::FnMut, p, r)),
                 _ => None,
             };
         }
@@ -293,7 +293,7 @@ impl G {
                 if m & 6 != 0 || self.no_size(r) {
                     return None;
                 }
-                Some((3, self.plist(p), r))
+                Some((CallBy::Fn, self.plist(p), r))
             }
             Tk::FnDef(f, a) => {
                 let f = &self.fns[f];
@@ -307,13 +307,13 @@ impl G {
                     .iter()
                     .map(|t| self.subst(*t, a))
                     .collect();
-                Some((3, self.plist(&l), self.subst(f.ret, a)))
+                Some((CallBy::Fn, self.plist(&l), self.subst(f.ret, a)))
             }
-            Tk::Closure(c, _) if self.clos[c].kind >= CORO => None,
+            Tk::Closure(c, _) if self.clos[c].kind.is_block() => None,
             Tk::Closure(c, a) => {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
-                Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a)))
+                Some((c.kind.call()?, self.subst(c.params, a), self.subst(c.ret, a)))
             }
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
@@ -328,8 +328,8 @@ impl G {
     pub fn eaten(&self, t: Ty) -> bool {
         mods(t) == 0
             && match self.tys[t as usize] {
-                Tk::Closure(c, _) => self.clos[c].kind == 1,
-                Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == 1),
+                Tk::Closure(c, _) => self.clos[c].kind == CloKind::FnOnce,
+                Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == CallBy::FnOnce),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
                 _ => false,
             }
@@ -376,7 +376,7 @@ impl G {
             return None;
         }
         match self.tys[t as usize] {
-            Tk::Closure(c, a) if self.clos[c].kind >= CORO => Some((c, a)),
+            Tk::Closure(c, a) if self.clos[c].kind.is_block() => Some((c, a)),
             _ => None,
         }
     }
