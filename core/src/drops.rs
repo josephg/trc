@@ -3,6 +3,7 @@
 //! happens, and `elab` works out from the finished IR what is left at each `DROP`: all, nothing, or what a flag says.
 //! See docs/design/drop.md. In a crate without an impl of `Drop` (`Fx::dr`), nothing of this ever happens.
 use super::*;
+use crate::util::Buckets;
 fn root_of(b: &Body, mut q: u32) -> u32 {
     while b.paths[q as usize].par != NONE {
         q = b.paths[q as usize].par;
@@ -204,6 +205,8 @@ pub struct Drops {
     /// Places that are not a whole local: (address, offset, type, path). Of the statement being read and those around
     /// it.
     recs: Vec<(Ref, u32, Ty, u32)>,
+    /// `recs` by address and offset.
+    rec_at: Buckets,
     /// Pointers of boxes that this body owns: what they lead to can be moved.
     pub boxes: Vec<Ref>,
     /// Pointers read from a place that `Deref` or `Index` gave, to go on to what they lead to: see `Fx::own`.
@@ -227,6 +230,7 @@ pub struct Drops {
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
     pub rel: bool,  // a path with an alias was read
+    pub wraps: u32, // the path to read is in parentheses that end before this
     pub unit: u32,  // a `None` in a constant ended here: no cell is in it, whatever its type says
     sup: bool,      // the next `let` is a `super let`
     pub lim: u32,
@@ -262,6 +266,8 @@ pub struct Drops {
     pub scr: usize,
     /// How high it was after the expression of the last `let` in a condition.
     pub temps: usize,
+    /// The type of what the last `let` in a condition looked at, if that was a value and no place.
+    pub scrutinee: Ty,
     /// Before a pattern is read: nothing after its last alternative can fail.
     pub top: bool,
     pub(super) roots: Vec<(u32, u32)>, // in a closure: variables of enclosing bodies and their paths
@@ -312,6 +318,7 @@ impl Fx<'_> {
         d.tops.clear();
         d.el.0 = NOREF;
         d.recs.clear();
+        d.rec_at.truncate(0);
         d.boxes.clear();
         d.through.clear();
         d.held.2 = NOREF;
@@ -330,6 +337,7 @@ impl Fx<'_> {
         d.moves = 0;
         d.open = false;
         (d.ext, d.under, d.extm, d.top) = (false, false, false, false);
+        d.wraps = 0;
         d.tail = u32::MAX;
         d.test = (0, 0, 0);
     }
@@ -465,14 +473,12 @@ impl Fx<'_> {
     }
     /// The path of a place, if its moves are tracked.
     fn path_of(&self, p: Ref, off: u32, ty: Ty) -> u32 {
-        if let Some(r) = self
-            .d
-            .recs
-            .iter()
-            .rev()
-            .find(|r| (r.0, r.1) == (p, off) && self.same(r.2, ty) != 0)
-        {
-            return r.3;
+        let is_it = |i: usize| {
+            let r = &self.d.recs[i];
+            (r.0, r.1) == (p, off) && self.same(r.2, ty) != 0
+        };
+        if let Some(i) = self.d.rec_at.find((p, off), is_it) {
+            return self.d.recs[i].3;
         }
         if off == 0 && matches!(rk(p), ADDR | LOC) {
             if let Some(&q) = self.b.lroot.get(ri(p)) {
@@ -512,14 +518,18 @@ impl Fx<'_> {
             return;
         }
         let q = self.child(q, fld, fty, n);
-        self.d.recs.push((n.0, n.1, fty, q));
+        self.push_rec(n.0, n.1, fty, q);
+    }
+    fn push_rec(&mut self, p: Ref, off: u32, ty: Ty, path: u32) {
+        self.d.recs.push((p, off, ty, path));
+        self.d.rec_at.push((p, off));
     }
     /// The same place, by another access.
     pub(super) fn note_same(&mut self, a: E, b: E) {
         let q = self.path_at(a);
         if let L(p, o) = b.v() {
             if q != NONE {
-                self.d.recs.push((p, o, b.ty(), q));
+                self.push_rec(p, o, b.ty(), q);
             }
         }
     }
@@ -530,6 +540,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn trim_recs(&mut self, n: usize) {
         self.d.recs.truncate(n);
+        self.d.rec_at.truncate(n);
     }
     /// Instructions from `n` on are gone.
     pub(super) fn trim_paths(&mut self, n: u32) {
@@ -1756,7 +1767,7 @@ impl Fx<'_> {
                 q
             }
         };
-        self.d.recs.push((p, o, e.ty(), q));
+        self.push_rec(p, o, e.ty(), q);
     }
     /// Paths of the body with a place each has been seen at.
     pub(super) fn path_places(&self) -> impl Iterator<Item = (u32, Path, (Ref, u32))> + '_ {

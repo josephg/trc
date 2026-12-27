@@ -6,6 +6,7 @@ use super::{
     migrate::Part,
     *,
 };
+use crate::util::Buckets;
 
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo {
@@ -82,6 +83,15 @@ struct Node {
     off: u32,
     step: Step,
 }
+impl Node {
+    fn key(&self) -> (u32, u32) {
+        let step = match self.step {
+            Step::Var(i) | Step::Field(i, _) => i,
+            Step::Deref(..) | Step::Elem => 0,
+        };
+        (self.par, self.off ^ step << 8)
+    }
+}
 /// `size` bytes at `off` from node `node`.
 #[derive(Clone, Copy, PartialEq)]
 struct Place {
@@ -100,6 +110,21 @@ struct Item {
     mode: u8,
     reborrow: bool,
     bx: Ty,
+}
+/// Paths by their place: node and offset.
+#[derive(Default)]
+struct PathsAt {
+    list: Vec<((u32, u32), u32)>,
+    index: Buckets,
+}
+/// The node of a captured variable, and the offset from there, that an address is at.
+fn node_of(im: &[Addr], lm: &[Addr], (r, off): (Ref, u32)) -> Option<(u32, u32)> {
+    let m = match rk(r) {
+        TMP => im[ri(r)],
+        LOC => lm[ri(r)],
+        _ => return None,
+    };
+    (m.0 != 0).then(|| (m.0 - 1, m.1.wrapping_add(off)))
 }
 struct Use {
     acc: u32,
@@ -2992,9 +3017,12 @@ impl Fx<'_> {
         let mut nodes: Vec<Node> = vec![];
         uses.clear();
         let mut kind = 3;
-        let add = |nodes: &mut Vec<Node>, x: Node| {
-            nodes.iter().position(|y| *y == x).unwrap_or_else(|| {
+        let mut node_at = Buckets::default();
+        let mut add = |nodes: &mut Vec<Node>, x: Node| {
+            let known = node_at.find(x.key(), |i| nodes[i] == x);
+            known.unwrap_or_else(|| {
                 nodes.push(x);
+                node_at.push(x.key());
                 nodes.len() - 1
             }) as u32
                 + 1
@@ -3307,27 +3335,37 @@ impl Fx<'_> {
         let mut items: Vec<Item> = vec![];
         blank(&mut of, notes.roots.len(), NONE);
         let mut vars: Vec<u32> = vec![];
+        let mut rank_of = Buckets::default();
+        let rank = |rank_of: &Buckets, vars: &[u32], v: u32| rank_of.find((v, 0), |i| vars[i] == v);
         if !notes.order.is_empty() {
+            let mut root_of = Buckets::default();
+            for r in &notes.roots {
+                root_of.push((r.1, 0));
+            }
             for u in &uses {
                 of[u.acc as usize] = 0;
             }
             for x in &notes.order {
-                if !vars.contains(&x.1) && notes.roots.binary_search(x).map_or(true, |k| of[k] == 0) {
+                if rank(&rank_of, &vars, x.1).is_none()
+                    && notes.roots.binary_search(x).map_or(true, |k| of[k] == 0)
+                    && root_of.find((x.1, 0), |i| notes.roots[i].1 == x.1).is_some()
+                {
                     vars.push(x.1);
+                    rank_of.push((x.1, 0));
                 }
             }
-            vars.retain(|v| notes.roots.iter().any(|r| r.1 == *v));
             of.fill(NONE);
         }
         for r in &notes.roots {
-            if !vars.contains(&r.1) {
+            if rank(&rank_of, &vars, r.1).is_none() {
                 vars.push(r.1);
+                rank_of.push((r.1, 0));
             }
         }
         let asks = old && self.g.lint.wants(crate::lint::l::rust_2021_incompatible_closure_captures);
         let twins = if self.dr { self.twins(&b, &im, &lm) } else { vec![] };
         if vars.len() > 1 {
-            uses.sort_by_key(|u| vars.iter().position(|v| *v == u.it.var));
+            uses.sort_by_key(|u| rank(&rank_of, &vars, u.it.var));
         }
         for us in uses.chunk_by(|x, y| x.it.var == y.it.var) {
             let v = us[0].it.var;
@@ -3442,16 +3480,25 @@ impl Fx<'_> {
                 l
             };
             let mut l: Vec<usize> = (0..items.len()).collect();
-            l.sort_by_key(|&i| (vars.iter().position(|v| *v == items[i].var), way(&items[i])));
+            l.sort_by_key(|&i| (rank(&rank_of, &vars, items[i].var), way(&items[i])));
+            let mut now = vec![0; l.len()];
+            for (k, &i) in l.iter().enumerate() {
+                now[i] = k as u32;
+            }
             for o in &mut of {
-                if let Some(k) = l.iter().position(|x| *x as u32 == *o) {
-                    *o = k as u32;
+                if let Some(k) = now.get(*o as usize) {
+                    *o = *k;
                 }
             }
             items = l.iter().map(|&i| items[i]).collect();
         }
+        let paths = if self.dr {
+            self.paths_at(&im, &lm)
+        } else {
+            PathsAt::default()
+        };
         let mut own: Vec<u32> = if self.dr {
-            items.iter().map(|it| self.path_near(&im, &lm, &nodes, it)).collect()
+            items.iter().map(|it| self.path_near(&paths, &nodes, it)).collect()
         } else {
             vec![]
         };
@@ -3466,14 +3513,17 @@ impl Fx<'_> {
             })
             .collect();
         for (q, it) in own.iter_mut().zip(&items) {
-            if !it.val || it.bx != NONE || *q != self.path_for(&im, &lm, it.at) {
+            if !it.val || it.bx != NONE || *q != self.path_among(&paths, it.at) {
                 *q = NONE;
             }
         }
         if own.iter().filter(|q| **q != NONE).count() > 1 {
             // The parts of one variable are dropped in the order of their fields.
-            for v in &vars {
-                let l: Vec<usize> = (0..items.len()).filter(|&i| items[i].var == *v && own[i] != NONE).collect();
+            let mut end = 0;
+            while end < items.len() {
+                let start = end;
+                end += items[start..].iter().take_while(|it| it.var == items[start].var).count();
+                let l: Vec<usize> = (start..end).filter(|&i| own[i] != NONE).collect();
                 let mut m = l.clone();
                 m.sort_by_key(|&i| self.chain(own[i]).iter().map(|x| x.0).collect::<Vec<_>>());
                 if m == l {
@@ -3615,14 +3665,14 @@ impl Fx<'_> {
     }
     /// The path of a captured place. A place in a box that only a closure in this body gets to has none, but the box
     /// has one.
-    fn path_near(&self, im: &[Addr], lm: &[Addr], nodes: &[Node], it: &Item) -> u32 {
+    fn path_near(&self, paths: &PathsAt, nodes: &[Node], it: &Item) -> u32 {
         let mut at = if it.bx != NONE {
             Place { ty: it.bx, ..it.at }
         } else {
             it.at
         };
         loop {
-            let q = self.path_for(im, lm, at);
+            let q = self.path_among(paths, at);
             let Node { par, off, step: Step::Deref(_, bx) } = nodes[at.node as usize] else {
                 return q;
             };
@@ -3632,21 +3682,37 @@ impl Fx<'_> {
             at = Place { node: par, off, size: self.g.pw as u64, ty: bx };
         }
     }
-    /// The path whose value is at a captured place.
+    /// The path whose value is at a captured place, of all.
     fn path_for(&self, im: &[Addr], lm: &[Addr], at: Place) -> u32 {
         self.path_places()
-            .find(|(_, x, (r, o))| {
-                let m = match rk(*r) {
-                    TMP => im[ri(*r)],
-                    LOC => lm[ri(*r)],
-                    _ => (0, 0, 0),
-                };
-                m.0 == at.node + 1
-                    && m.1 + o == at.off
-                    && x.ty != NONE
-                    && (at.ty == NONE || self.same(x.ty, at.ty) != 0)
-            })
+            .find(|(_, x, place)| node_of(im, lm, *place) == Some((at.node, at.off)) && self.is_of(x.ty, at))
             .map_or(NONE, |x| x.0)
+    }
+    /// The same for many places, once the addresses are known.
+    fn path_among(&self, paths: &PathsAt, at: Place) -> u32 {
+        let key = (at.node, at.off);
+        let is_it = |i: usize| {
+            let (place, path) = paths.list[i];
+            place == key && self.is_of(self.b.paths[path as usize].ty, at)
+        };
+        paths.index.find(key, is_it).map_or(NONE, |i| paths.list[i].1)
+    }
+    fn is_of(&self, ty: Ty, at: Place) -> bool {
+        ty != NONE && (at.ty == NONE || self.same(ty, at.ty) != 0)
+    }
+    /// All paths at captured places, the first one last: that is the one to be found.
+    fn paths_at(&self, im: &[Addr], lm: &[Addr]) -> PathsAt {
+        let mut all = PathsAt::default();
+        for (path, _, place) in self.path_places() {
+            if let Some(key) = node_of(im, lm, place) {
+                all.list.push((key, path));
+            }
+        }
+        all.list.reverse();
+        for x in &all.list {
+            all.index.push(x.0);
+        }
+        all
     }
     /// What a move from there captures: nothing can be moved out of a type with a `drop` of its own.
     #[cold]
@@ -3814,6 +3880,11 @@ impl Fx<'_> {
     }
     /// `holds`, which places cannot tell of a part without a size and its neighbour, that share an address.
     fn covers(&self, nodes: &[Node], a: Place, b: Place) -> u8 {
+        // Most parts of a variable lie apart, and each use is held against all of them.
+        let ends_before = |a: Place, b: Place| a.size != 0 && b.size != 0 && a.off as u64 + a.size <= b.off as u64;
+        if a.node == b.node && (ends_before(a, b) || ends_before(b, a)) {
+            return 0;
+        }
         let r = Self::holds(nodes, a, b);
         if r != 0
             && a.size.min(b.size) == 0

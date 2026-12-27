@@ -47,6 +47,8 @@ struct Item {
     root: bool,
     /// The names that occur in it. For a trait, also those of its parts are its names.
     uses: Vec<u32>,
+    /// What else it uses, by the places of its names: see `Scan::known`.
+    calls: Vec<u32>,
     parts: Vec<u32>,
     /// Of a field or variant: it is only the name of one if what it is a part of is used.
     live: bool,
@@ -88,6 +90,8 @@ struct Scan<'a> {
     /// Where the type is known: the same by name and `Adt::tok`; and of which structs the names at these places are.
     read_of: HashSet<(u32, u32)>,
     typed: HashMap<u32, Vec<u32>>,
+    /// Which fns the names at these places call: by where the names of those are declared.
+    known: HashMap<u32, Vec<u32>>,
     /// Structs of which something is taken over with `..`, or that a pattern looks at.
     places: HashSet<(u32, u32)>,
     numbers: HashSet<u32>,
@@ -109,12 +113,35 @@ struct Scan<'a> {
 /// What the lints of this file, public.rs and olds.rs look at, read once for all of them.
 pub struct Items<'a>(Scan<'a>);
 /// `fields`: names of fields in bodies, by their places, with the `Adt::tok` of the struct they are of. `paths`: also
-/// where paths are, for olds.rs.
-pub fn items<'a>(g: &'a G, fields: &[(u32, u32)], paths: bool) -> Items<'a> {
-    Items(scan(g, fields, paths))
+/// where paths are, for olds.rs. `called`: fns that are called, by the places of their names, and `NONE`
+/// for variables.
+pub fn items<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool) -> Items<'a> {
+    Items(scan(g, fields, called, paths))
+}
+/// The names of what the call of `f` uses, by where they are declared: that of the fn, and the trait it is of. `None`
+/// if the items are read elsewhere, as those of an included file: then what counts is the name.
+fn declared(g: &G, f: u32) -> Option<Vec<u32>> {
+    // A variable.
+    if f == NONE {
+        return Some(vec![]);
+    }
+    if crate::stability::def_at(g, mkdef(d::FN, f)).is_some_and(|q| q >= crate::X0) {
+        return None;
+    }
+    let fun = &g.fns[f as usize];
+    let at = |x: Def| crate::stability::def_at(g, x).filter(|q| g.mine(*q)).map(|q| q + 1);
+    if fun.tr & IMPLF != 0 && fun.tr != 0 {
+        let im = &g.timpls[(fun.tr & !IMPLF) as usize];
+        let of_trait = (g.traits[im.tr as usize].f0..g.fns.len() as u32)
+            .find(|i| g.fns[*i as usize].of_trait() == Some(im.tr) && g.fns[*i as usize].name == fun.name);
+        let used = [at(mkdef(d::TRAIT, im.tr)), of_trait.and_then(|f| at(mkdef(d::FN, f)))];
+        return Some(used.into_iter().flatten().collect());
+    }
+    let of = fun.of_trait().and_then(|t| at(mkdef(d::TRAIT, t)));
+    Some([at(mkdef(d::FN, f)), of].into_iter().flatten().collect())
 }
 /// All items of the program.
-fn scan<'a>(g: &'a G, fields: &[(u32, u32)], paths: bool) -> Scan<'a> {
+fn scan<'a>(g: &'a G, fields: &[(u32, u32)], called: &[(u32, u32)], paths: bool) -> Scan<'a> {
     let mut typed: HashMap<u32, Vec<u32>> = HashMap::new();
     for (q, adt) in fields {
         let l = typed.entry(*q).or_default();
@@ -122,8 +149,23 @@ fn scan<'a>(g: &'a G, fields: &[(u32, u32)], paths: bool) -> Scan<'a> {
             l.push(*adt);
         }
     }
+    let mut known: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut of_fn: HashMap<u32, Option<Vec<u32>>> = HashMap::new();
+    let mut open = vec![];
+    for (q, f) in called {
+        if let Some(q) = g.given(*q) {
+            match of_fn.entry(*f).or_insert_with(|| declared(g, *f)) {
+                Some(names) => known.entry(q).or_default().extend(&*names),
+                None => open.push(q),
+            }
+        }
+    }
+    for q in open {
+        known.remove(&q);
+    }
     let mut s = Scan {
         g,
+        known,
         items: vec![],
         groups: vec![],
         pattern: 0,
@@ -243,6 +285,7 @@ impl Scan<'_> {
             public: false,
             root: false,
             uses: vec![],
+            calls: vec![],
             parts: vec![],
             live: false,
             idle: false,
@@ -496,7 +539,16 @@ impl Scan<'_> {
     fn name(&mut self, n: u32, q: u32) {
         let g = self.g;
         let owner = self.group().owner as usize;
-        self.items[owner].uses.push(n);
+        // What a macro of the program does with a name nobody knows here.
+        let known = self
+            .known
+            .get(&q)
+            .filter(|_| self.group().what != In::Macro || self.in_plain_macro());
+        match known.cloned() {
+            Some(l) => self.items[owner].calls.extend(l),
+            None if self.of_field(q) => {}
+            None => self.items[owner].uses.push(n),
+        }
         if g.tok(q) & 63 == k::MACID && matches!(g.name(n), "write" | "writeln") {
             if let Some(f) = g.syms.find("write_fmt") {
                 self.items[owner].uses.push(f);
@@ -523,6 +575,15 @@ impl Scan<'_> {
             self.read.insert(n);
         }
         self.shape(n, q);
+    }
+    /// Is the name at `q` that of a field, `x.f` or `f: x`, and so of no item?
+    fn of_field(&self, q: u32) -> bool {
+        let g = self.g;
+        let (prev, next) = (g.tok(q - 1), g.tok(q + 1));
+        if prev == k::DOT {
+            return !matches!(next, k::PATH) && next & 63 != k::LP;
+        }
+        self.group().what != In::Macro && next == k::COLON && matches!(prev & 63, k::LC | k::COMMA)
     }
     /// The field `n` is read at `q`: that of a struct, or if a body does not say which, of any.
     fn reads(&mut self, n: u32, q: u32) {
@@ -656,6 +717,7 @@ impl Scan<'_> {
         // Parts of a trait or of the impl of one are used with it.
         if matches!(what, In::Members(_)) {
             self.items[up as usize].parts.push(g.tok(q + 1) >> 6);
+            self.member(q, q + 1, Kind::Fn);
             let module = self.group().module;
             self.push(extent(g, q, self.group().end), In::Else, up, module);
         } else {
@@ -673,6 +735,14 @@ impl Scan<'_> {
             }
         }
         q + 2
+    }
+    /// A fn or constant of a trait, or of an impl of one: what is in it is used with that.
+    fn member(&mut self, q: u32, at: u32, kind: Kind) {
+        let up = self.group().owner;
+        if self.items[up as usize].kind == Kind::Trait {
+            let i = self.item(q, at, kind);
+            self.items[i as usize].public = self.items[up as usize].public;
+        }
     }
     fn adt(&mut self, q: u32, kind: Kind) -> u32 {
         let g = self.g;
@@ -789,6 +859,9 @@ impl Scan<'_> {
         let up = self.group().owner;
         if matches!(self.group().what, In::Members(_)) {
             self.items[up as usize].parts.push(g.tok(at) >> 6);
+            if kind == Kind::Const {
+                self.member(q, at, kind);
+            }
             return at + 1;
         }
         let i = self.item(q, at, kind);
@@ -1017,7 +1090,7 @@ impl Scan<'_> {
     fn seen_outside(&self, i: usize) -> bool {
         let x = &self.items[i];
         if matches!(x.kind, Kind::Field | Kind::Place | Kind::Variant)
-            || x.up != 0 && self.items[x.up as usize].kind == Kind::Impl
+            || x.up != 0 && matches!(self.items[x.up as usize].kind, Kind::Impl | Kind::Trait)
         {
             if self.items[x.up as usize].kind != Kind::Impl {
                 return self.items[x.up as usize].public && self.seen_outside(x.up as usize);
@@ -1178,6 +1251,7 @@ impl Scan<'_> {
                 }
             }
         }
+        let at: HashMap<u32, u32> = self.items.iter().enumerate().map(|(i, x)| (x.tok, i as u32)).collect();
         let one = |s: &Self, i: u32| {
             let x = &s.items[i as usize];
             x.live
@@ -1208,7 +1282,9 @@ impl Scan<'_> {
                     continue;
                 }
                 let uses = std::mem::take(&mut self.items[i as usize].uses);
-                for j in uses.iter().filter_map(|n| by.get(n)).flatten() {
+                let calls = self.items[i as usize].calls.clone();
+                let called = calls.iter().filter_map(|q| at.get(q));
+                for j in uses.iter().filter_map(|n| by.get(n)).flatten().chain(called) {
                     let y = &mut self.items[*j as usize];
                     y.idle = false;
                     if !y.live {
@@ -1258,14 +1334,14 @@ impl Scan<'_> {
                 continue;
             }
             let what = match x.kind {
-                Kind::Fn if up.kind == Kind::Impl => {
+                Kind::Fn if matches!(up.kind, Kind::Impl | Kind::Trait) => {
                     if has_self(g, x.tok) {
                         "method"
                     } else {
                         "associated function"
                     }
                 }
-                Kind::Const if up.kind == Kind::Impl => "associated constant",
+                Kind::Const if matches!(up.kind, Kind::Impl | Kind::Trait) => "associated constant",
                 Kind::Fn => "function",
                 Kind::Const => "constant",
                 Kind::Static => "static",
@@ -1291,8 +1367,8 @@ impl Scan<'_> {
             if x.kind == Kind::Variant && !up.live {
                 continue;
             }
-            // A method of something dead.
-            if x.up != 0 && up.kind == Kind::Impl && !up.live {
+            // With a trait all that is in it is dead; the methods of a type that is never made are told.
+            if x.up != 0 && up.kind == Kind::Trait && !up.live {
                 continue;
             }
             let how = match x.kind {
@@ -1300,7 +1376,7 @@ impl Scan<'_> {
                 Kind::Field => "read",
                 _ => "used",
             };
-            let in_group = matches!(x.kind, Kind::Field | Kind::Variant) || up.kind == Kind::Impl;
+            let in_group = matches!(x.kind, Kind::Field | Kind::Variant) || matches!(up.kind, Kind::Impl | Kind::Trait);
             out.push(Dead { at: x.tok, what, name: n.into(), how, of: in_group.then_some(x.up) });
         }
         out

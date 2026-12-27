@@ -65,6 +65,8 @@ pub struct Slots {
     /// `&'a` stands before the token, where an object may begin, which then lives for `'a`: which binder, and which of
     /// its lifetimes.
     near: Option<(u32, usize, u32)>,
+    /// An object may begin at this token, as argument `.2` of the types of `.1`, which is given the lifetimes `.3`.
+    pub owner: Option<(u32, Def, u32, Vec<u32>)>,
     /// What lifetimes.rs reads.
     pub rec: Option<Box<Record>>,
     /// The alias that the path before the cursor names.

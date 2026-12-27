@@ -1,6 +1,8 @@
 //! The lint `rust_2021_incompatible_closure_captures`: before edition 2021 a closure captures all of each variable,
 //! since then only the parts that it uses. That may change when the rest is dropped, and whether the closure is `Send`,
 //! `Clone` and so on. See `compute_2229_migrations` of rustc. Also `if_let_rescope`.
+use std::collections::HashSet;
+
 use super::{
     clo::{MOVE_, WRITE},
     *,
@@ -38,9 +40,53 @@ pub struct Part {
 impl Fx<'_> {
     /// Does it matter when a value of type `t` is dropped?
     fn drop_matters(&self, t: Ty) -> bool {
-        let mut l = vec![];
-        self.drops_in(t, 0, &mut l);
-        !l.is_empty()
+        self.any_matters(t, false, &mut HashSet::new())
+    }
+    /// The same if none of the types in `seen` has a part that matters: a type may be in itself, as in `struct
+    /// Tree(Vec<Tree>)`, and big ones are in others in many places. `spared`: not that of `is_spared` either.
+    fn any_matters(&self, t: Ty, spared: bool, seen: &mut HashSet<Ty>) -> bool {
+        let g = self.g;
+        if !g.needs_drop(t) || !seen.insert(t) {
+            return false;
+        }
+        if let Some(args) = self.only_frees(t) {
+            return args.iter().any(|x| self.any_matters(*x, spared, seen));
+        }
+        let fields = g.drop_fields(t);
+        if self.is_dropped_itself(t, fields.is_empty()) {
+            return !(spared && self.is_spared(t));
+        }
+        fields.iter().any(|x| self.any_matters(x.2, spared, seen))
+    }
+    /// Is it a type of a well-known crate that the lints for edition 2024 leave out by its name? See
+    /// `true_significant_drop_ty` of rustc.
+    fn is_spared(&self, t: Ty) -> bool {
+        let g = self.g;
+        let Some(a) = g.adt(t) else { return false };
+        let path = format!("{}::{}", g.path_of(a.module), g.name(a.name));
+        let of_crate = path.split("::").next();
+        matches!(of_crate, Some("syn" | "proc_macro2"))
+            || matches!(&*path, "core::task::wake::Waker" | "core::task::wake::LocalWaker" | "bytes::Bytes")
+            || path == "tracing::instrument::Instrumented"
+    }
+    /// The type arguments of `t` if all that its own `drop` does is to drop values of these types and free memory.
+    fn only_frees(&self, t: Ty) -> Option<&[Ty]> {
+        let g = self.g;
+        let a = g.adt(t)?;
+        let marked = || {
+            g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH && g.feat(crate::mac::RUSTC)
+        };
+        if !(g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked()) {
+            return None;
+        }
+        match g.tys[t as usize] {
+            Tk::App(_, s, n) => Some(g.tylist.slice(s as usize, n as usize)),
+            _ => Some(&[]),
+        }
+    }
+    /// Has `t`, which needs drop, a `drop` of its own? What is no struct or enum has one if no field of it needs any.
+    fn is_dropped_itself(&self, t: Ty, no_fields: bool) -> bool {
+        self.g.adt(t).map_or(no_fields, |a| a.drop != 0)
     }
     /// The values in one of type `t` at `at`, itself or what can be moved out of it, that have a `drop` for which it
     /// matters when it is called: where they are and their types.
@@ -49,25 +95,14 @@ impl Fx<'_> {
         if !g.needs_drop(t) {
             return;
         }
-        let fields = g.drop_fields(t);
-        let own = if let Some(a) = g.adt(t) {
-            let marked = || {
-                g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH
-                    && g.feat(crate::mac::RUSTC)
-            };
-            if g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked() {
-                if matches!(g.tys[t as usize], Tk::App(_, s, n)
-                    if g.tylist.slice(s as usize, n as usize).iter().any(|x| self.drop_matters(*x)))
-                {
-                    l.push((at, t));
-                }
-                return;
+        if let Some(args) = self.only_frees(t) {
+            if args.iter().any(|x| self.drop_matters(*x)) {
+                l.push((at, t));
             }
-            a.drop != 0
-        } else {
-            fields.is_empty()
-        };
-        if own {
+            return;
+        }
+        let fields = g.drop_fields(t);
+        if self.is_dropped_itself(t, fields.is_empty()) {
             return l.push((at, t));
         }
         for (_, i, f) in fields {
@@ -154,6 +189,7 @@ impl Fx<'_> {
             _ => "drop order and which traits the closure implements",
         };
         self.g.lint.note(
+            self.g,
             tk,
             crate::lint::l::rust_2021_incompatible_closure_captures,
             format!("changes to closure capture in Rust 2021 will affect {what}"),
@@ -167,12 +203,14 @@ impl Fx<'_> {
         if !g.lint.wants(crate::lint::l::if_let_rescope) || self.y24(q) {
             return false;
         }
-        let matters = self.d.temporaries(due).any(|t| {
-            let t = self.norm(t, false);
-            self.conc(t) && !g.hasj(t) && self.drop_matters(t)
+        let value = Some(self.d.scrutinee).filter(|t| *t != NONE);
+        let matters = self.d.temporaries(due).chain(value).any(|t| {
+            let t = self.norm(t, true);
+            self.conc(t) && !g.hasj(t) && self.any_matters(t, true, &mut HashSet::new())
         });
         if matters {
             g.lint.note(
+                g,
                 q,
                 crate::lint::l::if_let_rescope,
                 "`if let` assigns a shorter lifetime since Edition 2024".into(),

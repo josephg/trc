@@ -1940,7 +1940,7 @@ impl<'g> Fx<'g> {
     }
     /// Follows variable links at the head of the type.
     #[inline]
-    fn sh(&self, mut t: Ty) -> Ty {
+    pub(crate) fn sh(&self, mut t: Ty) -> Ty {
         while t & LOCAL != 0 && t != NONE {
             match self.lt[(t & (LOCAL - 1)) as usize] {
                 Lt::Link(u) => t = if mods(t) == 0 { u } else { self.remod(u, mods(t)) },
@@ -8082,8 +8082,11 @@ impl<'g> Fx<'g> {
         let of = std::mem::take(&mut self.argof);
         let (at, nb) = (self.p, self.binds.len());
         self.open_lt();
-        let mut l = vec![];
+        let (mut l, mut types_at) = (vec![], None);
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
+            if self.marking && types_at.is_none() && self.t() & 63 != k::LIFE {
+                types_at = self.recorded_so_far().map(|x| x.0);
+            }
             if self.t() & 63 == k::LIFE {
                 if !l.is_empty() {
                     self.err("type provided when a lifetime was expected");
@@ -8123,6 +8126,9 @@ impl<'g> Fx<'g> {
                 l.push(t);
             } else {
                 (self.argat, self.argin) = (self.p, (of, l.len()));
+                if self.marking && (self.t() == kw(s::DYN) || self.t() & 63 == k::LP) {
+                    self.object_in_list(of, l.len() as u32, types_at);
+                }
                 let t = self.ty_unsized();
                 l.push(t);
             }
@@ -9824,7 +9830,7 @@ impl<'g> Fx<'g> {
                 let w = self.sh(want);
                 if mods(w) != 0 {
                     let m = self.der(w).0;
-                    self.tl_relent(m == MUTREF, m > MUTREF);
+                    self.tl_relent(m == MUTREF, if m > MUTREF { w } else { NONE });
                 }
             }
         }
@@ -10330,12 +10336,14 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl_clo_told();
         }
+        let from = self.sh(e.ty());
+        let lent = mods(from) != 0 && self.der(from).0 <= MUTREF;
         let r = if to >= t::NPRIM && e.ty() & LOCAL != 0 {
             self.cast_open(e, to)
         } else {
             self.cast(e, to)
         };
-        self.tl_cast(to, named);
+        self.tl_cast(to, named, lent);
         r
     }
     fn cast(&mut self, e: E, to: Ty) -> E {
@@ -11189,8 +11197,8 @@ impl<'g> Fx<'g> {
         }
         r = self.rv(r);
         if t == k::EQ {
-            // A reference of the same type is lent on here.
-            self.assigned_value = if r.ty() == lty { 0 } else { self.p };
+            // Of the same type, too: a reference is lent on there.
+            self.assigned_value = if r.ty() != lty { self.p } else { 0 };
             r = self.coerce(r, lty);
             self.assigned_value = 0;
         }
@@ -11363,7 +11371,12 @@ impl<'g> Fx<'g> {
                     continue;
                 }
                 l = if ty & LOCAL != 0 {
-                    self.open_cast(l, ty, want, min)
+                    let from = self.sh(l.ty());
+                    let l = self.open_cast(l, ty, want, min);
+                    if self.tl_on && mods(ty) != 0 && mods(from) != 0 && self.der(from).0 > MUTREF {
+                        self.tl_cast(ty, 0, false);
+                    }
+                    l
                 } else if self.tl_on {
                     self.cast_said(l, ty, at + 1)
                 } else if ty >= t::NPRIM && l.ty() & LOCAL != 0 {
@@ -12140,7 +12153,7 @@ impl<'g> Fx<'g> {
                 }
                 let (ext, under) = (std::mem::take(&mut self.d.ext), std::mem::take(&mut self.d.under));
                 if ext || under {
-                    let more = self.more();
+                    let more = !(ext && self.wrapped_path()) && self.more();
                     let t = self.t() & 63;
                     (self.d.ext, self.d.under) = (
                         ext && !more
@@ -12323,8 +12336,30 @@ impl<'g> Fx<'g> {
         } else {
             return self.reshaped(NONE);
         };
+        self.follows(q)
+    }
+    fn follows(&self, q: u32) -> bool {
         let u = self.g.tok(q);
         u == k::DOT || u == odd::QUEST || matches!(u & 63, k::LB | k::LP)
+    }
+    /// Is all that comes a call of a path in parentheses, `(Some)(&x)`? That extends what it borrows as `Some(&x)`
+    /// does. The path is then next, and `Drops::wraps` behind the parentheses.
+    fn wrapped_path(&mut self) -> bool {
+        let g = self.g;
+        if self.t() & 63 != k::LP {
+            return false;
+        }
+        let end = self.p + (self.t() >> 6);
+        let call = end + 1;
+        if g.tok(call) & 63 != k::LP
+            || self.follows(call + (g.tok(call) >> 6) + 1)
+            || !trail::names_tuple(g, self.p + 1, end)
+        {
+            return false;
+        }
+        self.p += 1;
+        self.d.wraps = call;
+        true
     }
     /// Is all that follows at `q` fields and indices, up to an operator?
     #[cold]
@@ -14497,6 +14532,7 @@ impl<'g> Fx<'g> {
         }
         if self.lnt.as_ref().is_some_and(|l| l.open) {
             self.g.lint.note(
+                self.g,
                 tk,
                 crate::lint::l::unsafe_op_in_unsafe_fn,
                 format!("{what} is unsafe and requires unsafe block"),
@@ -16973,7 +17009,11 @@ impl<'g> Fx<'g> {
         if ext {
             (self.d.ext, self.d.rel) = (false, false);
         }
-        let mut def = match self.path() {
+        let path = self.path();
+        if ext && self.d.wraps != 0 {
+            self.p = std::mem::take(&mut self.d.wraps);
+        }
+        let mut def = match path {
             P::Var(i) => {
                 if self.fast == 0 {
                     return self.slow_var(i);
@@ -19042,6 +19082,9 @@ impl<'g> Fx<'g> {
             self.tl.fails(self.p);
         }
         self.d.temps = self.due();
+        if self.lnt.is_some() {
+            self.d.scrutinee = if matches!(e.v(), M(..)) { e.ty() } else { NONE };
+        }
         let e = self.scrut(e);
         self.d.scr = self.due();
         self.d.tail = u32::MAX;

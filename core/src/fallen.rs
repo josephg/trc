@@ -53,7 +53,7 @@ impl Fx<'_> {
                 if open.iter().any(|var| self.occurs(self.sh(*var), risk.ty)) && !told.contains(&risk.tok) {
                     told.push(risk.tok);
                     g.lint
-                        .note(self.start_of_risk(risk), l::never_type_fallback_flowing_into_unsafe, text(g, risk));
+                        .note(g, self.start_of_risk(risk), l::never_type_fallback_flowing_into_unsafe, text(g, risk));
                 }
             }
             return;

@@ -289,14 +289,16 @@ def one(a, seed):
             for e in ('.rs', '.a', '.b'):
                 try: os.remove(f + e)
                 except OSError: pass
-    r = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-C', 'debug-assertions=on'] + a.t + [f + '.rs', '-o', f + '.a'], 60)
+    # What overflows for certain is refused otherwise; such programs are of use here.
+    allow = ['-A', 'arithmetic_overflow', '-A', 'unconditional_panic']
+    r = run(['rustc', '--edition', '2021', '-A', 'warnings', *allow, '-C', 'debug-assertions=on'] + a.t + [f + '.rs', '-o', f + '.a'], 60)
     if r[0] != 0:
         # Both should say no; borrows and the like are not checked by COMPILER, so that is not an error.
-        c = run([a.cc] + a.t + [f + '.rs', '-o', f + '.b'])
+        c = run([a.cc, *allow] + a.t + [f + '.rs', '-o', f + '.b'])
         bad = c[0] not in (0, 1) or b'internal' in c[2] or b'panicked' in c[2]
         if not bad: e = [l for l in r[2].decode().splitlines() if l.startswith('error')]; clean(); return ('rejected', e[0] if e else '?')
         return ('FAIL', f'{f}.rs: crash {c[2][:200]}')
-    want = run(a.ref + [f + '.a']); c = run([a.cc] + a.t + [f + '.rs', '-o', f + '.b', '-j', str(1 + seed % 8)])
+    want = run(a.ref + [f + '.a']); c = run([a.cc, *allow] + a.t + [f + '.rs', '-o', f + '.b', '-j', str(1 + seed % 8)])
     if c[0] != 0: return ('FAIL', f'{f}.rs: {c[0]} {c[2].decode(errors="replace")[:200].strip()}')
     got = run(a.run + [f + '.b'])
     if not same(a, want, got): return ('FAIL', f'{f}.rs: output differs ({want[0]}, {got[0]})')

@@ -304,7 +304,7 @@ pub struct Lints {
     labels: Mutex<Vec<(u32, u8, String)>>,
     /// The same in the middle of a token, and where that is.
     pub(crate) placed: Mutex<Vec<(u32, u8, String, Option<(&'static crate::load::File, usize)>)>>,
-    facts: Mutex<Facts>,
+    pub facts: Mutex<Facts>,
 }
 /// Those of words.rs.
 const WORDS: &[u8] = &[
@@ -391,6 +391,8 @@ pub struct Facts {
     names: Vec<u32>,
     /// By the place of the name of a variable: is it read, may it be changed?
     vars: HashMap<u32, u8>,
+    /// What the borrow checker knows, by the same place: does it have to be `mut`?
+    muts: HashMap<u32, bool>,
     /// The outermost `unsafe` block around, or 0. By place: whether it is needed.
     pub block: u32,
     /// In the body of an `unsafe fn`, what needs a block is told, see `Fx::risky`.
@@ -418,6 +420,8 @@ pub struct Facts {
     pub same: (u32, u32),
     /// Where a field is named, by `.` or in `offset_of!`, with the struct it is of: by its `Adt::tok`.
     pub fields: Vec<(u32, u32)>,
+    /// Where the name of a fn is that is called, and the fn; or that of a variable, and `NONE`.
+    called: Vec<(u32, u32)>,
     /// Where a method is named, and the trait it was found in, or `NONE`.
     pub methods: Vec<(u32, u32)>,
     /// A union is made by a field of this name, and has others.
@@ -443,6 +447,7 @@ impl Facts {
         let (q, n) = std::mem::take(&mut self.last);
         self.names[i] = if n == sym { q } else { 0 };
         if self.names[i] != 0 {
+            self.called.push((q, NONE));
             self.vars.entry(q).or_insert(0);
         }
     }
@@ -452,6 +457,7 @@ impl Facts {
         let Some(n) = self.names.get(i).filter(|n| **n != 0) else {
             return;
         };
+        self.called.push((q, NONE));
         let prev = |mut p: u32| {
             p -= 1;
             while g.tok(p) & 63 == k::NTO {
@@ -465,20 +471,24 @@ impl Facts {
         }
         let next = g.tok(z);
         let to = next & 63 == k::EQ && matches!(prev(q) & 63, k::SEMI | k::LC | k::RC | k::FATARROW);
-        // Which method takes `&mut self` is not looked at.
-        // Nor whether what is called is `FnMut`.
-        let changed = matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP)
-            || prev(q) == kw(s::MUT)
-            || matches!(prev(q) & 63, k::LP)
-            || written_to(g, q)
-            || lent(g, q)
-            || owner && g.tok(q - 1) == k::STAR && starred(g, q)
-            || g.tok(q) == kw(s::SELF);
+        // Without the borrow checker, which knows better: a guess that has too many.
+        let changed = g.bck == 0
+            && (matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP)
+                || prev(q) == kw(s::MUT)
+                || matches!(prev(q) & 63, k::LP)
+                || written_to(g, q)
+                || lent(g, q)
+                || owner && g.tok(q - 1) == k::STAR && starred(g, q)
+                || g.tok(q) == kw(s::SELF));
         // `*x = 1` changes what `x` refers to.
         let changed = changed
             && !(!owner && prev(q) == k::STAR && matches!(next & 63, k::EQ..=k::OREQ))
             && !(to && first_value(g, *n, q));
         *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ } | if changed { CHANGED } else { 0 };
+    }
+    /// The borrow checker has seen the variable whose name is at `q`; `changed`: it has to be `mut`.
+    pub fn checked(&mut self, q: u32, changed: bool) {
+        *self.muts.entry(q).or_insert(false) |= changed;
     }
     /// An `unsafe` block at `q` begins. Returns what is around it.
     fn enter(&mut self, q: u32) -> u32 {
@@ -499,6 +509,13 @@ impl Facts {
     /// Fn `f` is called, with arguments that end at `q`.
     pub fn call(&mut self, g: &G, f: usize, q: u32) {
         if g.tok(q) & 63 == k::RP {
+            let mut name = open(g, q) - 1;
+            if matches!(g.tok(name), k::GT | k::SHR) {
+                name = crate::spans::open_angle(g, name) - 2;
+            }
+            if g.mine(name) && g.tok(name) & 63 == k::IDENT && g.tok(name) >> 6 == g.fns[f].name {
+                self.called.push((name, f as u32));
+            }
             if g.fns[f].ret == t::NEVER {
                 self.leaves(g, q);
             }
@@ -555,6 +572,7 @@ impl Facts {
         all.paths.append(&mut self.paths);
         all.idle.append(&mut self.idle);
         all.fields.append(&mut self.fields);
+        all.called.append(&mut self.called);
         all.methods.append(&mut self.methods);
         all.filled.append(&mut self.filled);
         self.names.clear();
@@ -737,7 +755,7 @@ impl crate::fx::Fx<'_> {
         {
             return;
         }
-        g.lint.note(pat, l::unit_bindings, "binding has unit type `()`".into());
+        g.lint.note(g, pat, l::unit_bindings, "binding has unit type `()`".into());
     }
     /// The constant whose name is at `q` stands for a pattern, where a name of small letters looks like a variable.
     #[cold]
@@ -746,6 +764,7 @@ impl crate::fx::Fx<'_> {
         let Some(n) = g.name_at(q) else { return };
         if g.tok(q - 1) != k::PATH && g.tok(q + 1) != k::PATH && n.chars().any(char::is_lowercase) {
             g.lint.note(
+                g,
                 q,
                 l::non_upper_case_globals,
                 format!("constant in pattern `{n}` should have an upper case name"),
@@ -768,17 +787,22 @@ impl crate::fx::Fx<'_> {
 }
 impl Lints {
     /// Notes that lint `l` found something at `q`.
-    pub fn note(&self, q: u32, l: u8, m: String) {
+    pub fn note(&self, g: &G, q: u32, l: u8, m: String) {
         if q >= X0 {
+            // In a body of a library that is made for this program: nobody is told of it, and only the expansions in
+            // bodies of the program stay, so that later there would be something else at this place.
+            if !g.mine(g.srcpos(q)) {
+                return;
+            }
             self.hold.store(true, Relaxed);
         }
         self.found.lock().unwrap().push((q, l, m));
     }
     /// The same, with a label for the place.
     #[cold]
-    pub fn note_labelled(&self, q: u32, l: u8, m: String, label: String) {
+    pub fn note_labelled(&self, g: &G, q: u32, l: u8, m: String, label: String) {
         self.labels.lock().unwrap().push((q, l, label));
-        self.note(q, l, m);
+        self.note(g, q, l, m);
     }
     /// Are the expansions in bodies looked at once all are read?
     #[inline]
@@ -938,6 +962,7 @@ fn unused_crates(g: &G) {
     for (n, s) in asked {
         if s.is_none_or(|s| missing.contains(&s)) {
             g.lint.note(
+                g,
                 own.tok,
                 l::unused_crate_dependencies,
                 format!("extern crate `{n}` is unused in crate `{}`", own.name),
@@ -1505,7 +1530,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         t.read(a, b);
     }
     found.append(&mut t.found);
-    let [fields, filled, methods] = bodies(g, found);
+    let [fields, filled, methods, called] = bodies(g, found);
     if WORDS.iter().any(|x| lint.wants(*x)) {
         found.extend(crate::words::read(g));
     }
@@ -1545,7 +1570,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         lint.wants(l::deprecated),
         (lint.wants(l::dead_code) || lint.wants(l::dead_code_pub_in_binary)) && !*g.mac.procs,
     );
-    let mut items = (public || old || dead).then(|| crate::dead::items(g, &fields, old));
+    let mut items = (public || old || dead).then(|| crate::dead::items(g, &fields, &called, old));
     if let Some(items) = items.as_mut().filter(|_| public) {
         found.extend(crate::dead::public::read(g, items));
     }
@@ -1618,7 +1643,7 @@ impl crate::fx::Fx<'_> {
         if self.is_known_here(z) {
             let label = self.with_type_of_shift(crate::ir::unfolded128(o, x, y, signed), z);
             let (l, m) = Self::certain_failure(o);
-            self.g.lint.note_labelled(z, l, m.into(), label);
+            self.g.lint.note_labelled(self.g, z, l, m.into(), label);
         }
     }
     /// The lint and the text for operation `o`.
@@ -1675,7 +1700,7 @@ impl crate::fx::Fx<'_> {
                 let text = crate::ir::unfolded(o, x, y, kd, &self.tn(ty));
                 self.with_type_of_shift(text, q)
             };
-            self.g.lint.note_labelled(q, l, m.into(), label);
+            self.g.lint.note_labelled(self.g, q, l, m.into(), label);
         }
     }
 }
@@ -1695,7 +1720,9 @@ impl crate::fx::Fx<'_> {
         if self.conc(ty) && !self.g.hasj(ty) && !self.g.no_size(ty) && self.g.layout(ty).size == 0 {
             return;
         }
-        self.g.lint.note(q, l::deref_nullptr, "dereferencing a null pointer".into());
+        self.g
+            .lint
+            .note(self.g, q, l::deref_nullptr, "dereferencing a null pointer".into());
     }
     /// The same in a constant: an address is no number there. Of a constant that stands alone its value says so.
     #[cold]
@@ -1704,6 +1731,7 @@ impl crate::fx::Fx<'_> {
             return;
         }
         self.g.lint.note(
+            self.g,
             q,
             l::ptr_to_integer_transmute_in_consts,
             "pointers cannot be transmuted to integers during const eval".into(),
@@ -1722,7 +1750,7 @@ impl crate::fx::Fx<'_> {
         }
         let m = "transmuting &T to &mut T is undefined behavior, even if the reference is unused, consider instead \
             using an UnsafeCell";
-        self.g.lint.note(q, l::mutable_transmutes, m.into());
+        self.g.lint.note(self.g, q, l::mutable_transmutes, m.into());
     }
 }
 /// The names of the traits in `impl A + ?Sized + 'a` at `q`, but not `Sized`, which is always one.
@@ -1821,6 +1849,7 @@ impl crate::fx::Fx<'_> {
             l::refining_impl_trait_internal
         };
         g.lint.note(
+            g,
             result(f).unwrap_or(f.sig),
             lint,
             "impl trait in impl method signature does not match trait method signature".into(),
@@ -1828,7 +1857,7 @@ impl crate::fx::Fx<'_> {
     }
 }
 /// From the facts about bodies.
-fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 3] {
+fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
     let f = std::mem::take(&mut *g.lint.facts.lock().unwrap());
     let naked = g.nakeds.lock().unwrap().clone();
     // A naked fn has its parameters in registers, and cannot name them.
@@ -1837,16 +1866,8 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 3] {
             .iter()
             .any(|b| q < *b && (q..*b).all(|q| !matches!(g.tok(q) & 63, k::SEMI | k::LC | k::RC)))
     };
-    for (q, x) in f.vars {
+    for (&q, &x) in &f.vars {
         let t = g.tok(q);
-        if t == kw(s::SELF)
-            && x & CHANGED == 0
-            && g.tok(q - 1) == kw(s::MUT)
-            && g.tok(q - 2) & 63 != k::AND
-            && g.tok(q - 2) & 63 != k::LIFE
-        {
-            found.push((q - 1, l::unused_mut, "variable does not need to be mutable".into()));
-        }
         if t & 63 != k::IDENT {
             continue;
         }
@@ -1862,13 +1883,16 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 3] {
         if q < X0 && !short && !snake(n) {
             found.push((q, l::non_snake_case, format!("variable `{n}` should have a snake case name")));
         }
-        if x & CHANGED == 0
-            && g.tok(q - 1) == kw(s::MUT)
+    }
+    let guessed = f.vars.iter().filter(|_| g.bck == 0).map(|(q, x)| (*q, x & CHANGED != 0));
+    for (q, changed) in guessed.chain(f.muts) {
+        let named = g.tok(q) == kw(s::SELF) || g.name_at(q).is_some_and(|n| !n.starts_with('_'));
+        // `ref mut x`, `&mut x` and `&'a mut self` are something else.
+        let by_mut = g.tok(q - 1) == kw(s::MUT)
             && g.tok(q - 2) != kw(s::REF)
-            && !matches!(g.tok(q - 2) & 63, k::AND | k::ANDAND)
-            && !n.starts_with('_')
-        {
-            found.push((q - 1, l::unused_mut, "variable does not need to be mutable".into()));
+            && !matches!(g.tok(q - 2) & 63, k::AND | k::ANDAND | k::LIFE);
+        if !changed && named && by_mut {
+            found.push((q, l::unused_mut, "variable does not need to be mutable".into()));
         }
     }
     for (q, used) in f.blocks.into_inner() {
@@ -1906,7 +1930,7 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 3] {
             found.push((q, l::unreachable_code, m.into()));
         }
     }
-    [f.fields, f.filled, f.methods]
+    [f.fields, f.filled, f.methods, f.called]
 }
 /// Is the `return` at `q` an argument of a macro that prints or formats? The rest of that is not reached.
 fn in_format(g: &G, q: u32) -> bool {

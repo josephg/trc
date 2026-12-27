@@ -79,7 +79,8 @@ def one(name):
             want = [(i + 1, l.split('//~', 1)[1].strip()) for i, l in enumerate(t.splitlines()) if '//~' in l]
             if want:
                 if r == 0: return f'{name}, -j {mode}: {f} accepted'
-                if not rustc and not any(f'{f}:{i}:' in e and x in e for i, x in want): return f'{name}, -j {mode}: another error: {e[:600]}'
+                said = re.sub('//~.*', '', e)  # the message shows the line, with what is wanted
+                if not rustc and not any(f'{f}:{i}:' in e and x in said for i, x in want): return f'{name}, -j {mode}: another error: {e[:600]}'
                 if not rustc and r != 1: return f'{name}, -j {mode}: ended with {r}'
                 break
             if r: return f'{name}, -j {mode}: {f}: {r} {e[:600]}'

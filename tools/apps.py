@@ -9,7 +9,9 @@
         --fresh       all of them, and rustc's side too, with the newest versions of what they need
         --keep        leaves all folders of what is built
         --unchecked   with -C borrowck=no, results in files of their own: what the borrow checker rejects may be wrong code too
-    tools/apps.py show [-O] [--unchecked] [-v]         the table of the last results, the failures by their cause, and where the time went
+                      ends with an error if one of them could not be compared, for example because the disk is full
+    tools/apps.py show [COMPILER] [-O] [--unchecked] [-v]  the table of the last results, the failures by their cause, and where the
+                      time went; results that are not from COMPILER are named as such and counted apart
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
     tools/apps.py why COMPILER NAME [-O]  builds one app with COMPILER in work/why-NAME, which stays, and prints all that it says
     tools/apps.py again COMPILER NAME [CRATE..]  after `why`: only the crates that failed, each by itself
@@ -545,10 +547,19 @@ def start(app, args):
     return "" if done.returncode == 0 else f"apps.py ends with {done.returncode}: {(done.stdout + done.stderr)[-600:]}"
 
 
+def key_of(compiler):
+    with open(compiler, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:12]
+
+
+def is_old(result, args):
+    """Is the result from another compiler than the one asked about? What rustc does not build is out with all of them."""
+    return bool(args.key) and result["verdict"] != "out" and result["compiler"] != args.key
+
+
 def run(args):
     args.compiler = os.path.abspath(args.compiler)
-    with open(args.compiler, "rb") as f:
-        args.key = hashlib.sha256(f.read()).hexdigest()[:12]
+    args.key = key_of(args.compiler)
     for folder in ("work", "results", "rustc", "cargo"):
         os.makedirs(f"{APPS}/{folder}", exist_ok=True)
     lock = open(f"{APPS}/lock", "w")
@@ -560,11 +571,15 @@ def run(args):
     apps = [app for app in read_list() if not args.names or app.name in args.names]
     wanted = [app for app in apps if args.again or not is_done(app, args)]
     print(f"{len(wanted)} of {len(apps)} to do", flush=True)
+    problems = []
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         for app, problem in zip(wanted, pool.map(lambda app: start(app, args), wanted)):
-            known = read_result(app, args)
-            print(problem and f"{app.name}: {problem}" or summary(app, known), flush=True)
-    show(args)
+            if problem:
+                problems.append(f"{app.name}: {problem}")
+            print(problems[-1] if problem else summary(app, read_result(app, args)), flush=True)
+    show_results(args)
+    if problems:
+        sys.exit(f"\napps.py: {len(problems)} of {len(wanted)} were NOT compared:\n" + "\n".join(problems))
 
 
 def summary(app, result):
@@ -680,6 +695,12 @@ def print_slow(title, rows):
 
 
 def show(args):
+    args.key = args.compiler and key_of(args.compiler)
+    show_results(args)
+
+
+def show_results(args):
+    """The results of all programs. `args.key`: the compiler that they should be from, or None."""
     counts, groups, failing, results = collections.Counter(), collections.defaultdict(list), [], []
     for app in read_list():
         result = read_result(app, args)
@@ -687,9 +708,10 @@ def show(args):
             counts["to do"] += 1
             continue
         results.append(result)
-        counts[result["verdict"]] += 1
+        old = is_old(result, args)
+        counts[result["verdict"] + (" with another compiler" if old else "")] += 1
         if args.verbose or result["verdict"] == "fails":
-            print(summary(app, result))
+            print(summary(app, result) + (f", ANOTHER COMPILER, {result['at']}" if old else ""))
         if result["verdict"] == "fails":
             failing.append(result)
             for what, where in causes(app, result):
@@ -714,6 +736,7 @@ def parse():
     running.add_argument("--again", action="store_true")
     for name in ("compiler", "line", "key"):
         single.add_argument(name)
+    showing.add_argument("compiler", nargs="?")
     writing = actions.add_parser("table")
     asking = actions.add_parser("why")
     asking.add_argument("compiler")

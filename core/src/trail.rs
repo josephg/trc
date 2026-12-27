@@ -392,6 +392,12 @@ impl Trail {
     pub fn here(&self) -> u32 {
         self.pend.map_or(self.val, |p| p.node)
     }
+    /// The `&mut` that was made last does not wait for the call that it is made for.
+    fn at_once(&mut self) {
+        if let Some(e) = self.l.iter_mut().rev().take(3).find(|e| e.k == Mut) {
+            e.x = 0;
+        }
+    }
     /// The value read last, which is of type `ty` and written at `tk`, is `n`.
     pub fn made(&mut self, n: u32, tk: u32) {
         (self.val, self.val_tk) = (n, tk);
@@ -436,8 +442,8 @@ impl Trail {
             self.brief.push(self.nodes[n as usize].root);
         }
     }
-    /// Was `n`, a value without a name that was read just now, made of parts one of which is a variable or a pointer to
-    /// one? Then it is no constant.
+    /// Was `n`, a value without a name that was read just now, made of parts one of which is a variable, a pointer to
+    /// one or what a call gave? Then it is no constant.
     fn holds_local(&self, n: u32) -> bool {
         let named = |n: u32| matches!(self.nodes[self.nodes[n as usize].root as usize].el, El::Var(_));
         let begin = self
@@ -447,7 +453,9 @@ impl Trail {
             .unwrap_or(0);
         self.l[begin..].iter().any(|e| {
             let part = e.k == Give && e.node != NONE && e.node != n && self.nodes[e.node as usize].root == n;
-            part && (named(e.ty) || self.l[begin..].iter().any(|b| b.k == Lend && b.node == e.ty && named(b.ty)))
+            part && (named(e.ty)
+                || self.l[begin..].iter().any(|b| b.k == Lend && b.node == e.ty && named(b.ty))
+                || self.calls.iter().rev().any(|c| c.to == self.nodes[e.ty as usize].root))
         })
     }
     /// The same for one that the `let` being read keeps: it ends with the block of that.
@@ -965,7 +973,24 @@ impl Fx<'_> {
             x = self.deref_ty(x).1;
             x = self.sh(x);
         }
-        self.tl_relent(m, k > MUTREF);
+        self.tl_relent(m, if k > MUTREF { w } else { NONE });
+        if m && self.changes_kind(x, to) {
+            self.tl.at_once();
+        }
+    }
+    /// Does a pointer to an `x` become one to a `to` by a call of `deref_mut` or by losing a size? That changes what it
+    /// points to at once: `take(v, v.len())` is an error where a `&mut Vec` becomes a `&mut [T]`.
+    fn changes_kind(&mut self, x: Ty, to: Ty) -> bool {
+        if x == to || mods(to) != 0 || self.is_var(x) || self.is_var(to) {
+            return false;
+        }
+        let own = self.adt_of(x);
+        // What is in a box is behind it without a call.
+        if own == Some(self.lang(La::BOX)) && self.adt_of(to) != own {
+            let inner = self.app_args(x);
+            return self.changes_kind(self.sh(self.ltl[inner as usize]), to);
+        }
+        self.unsized_(to) && !self.unsized_(x) || (own.is_some() || self.is_param(x)) && self.adt_of(to) != own
     }
     /// Does the `let` that is being read keep the operand of the `&` at `amp`? That is its initialiser, or a part of
     /// one: a field, an element, the end of a block.
@@ -1016,10 +1041,13 @@ impl Fx<'_> {
             }
             // An argument of a call is not a part, a field of a tuple struct is.
             let by = g.tok(p - 1);
-            if g.tok(p) & 63 == k::LP
-                && p > start
-                && (by & 63 == k::GT || by & 63 == k::IDENT && !g.name(by >> 6).starts_with(char::is_uppercase))
-            {
+            let calls = || match by & 63 {
+                k::GT => true,
+                k::IDENT => !names_tuple(g, p - 1, p),
+                k::RP => !names_tuple(g, crate::lint::open(g, p - 1) + 1, p - 1),
+                _ => false,
+            };
+            if g.tok(p) & 63 == k::LP && p > start && calls() {
                 return false;
             }
             if way.get(depth).is_none_or(|w| w.open != p || w.at > amp) {
@@ -1079,7 +1107,7 @@ impl Fx<'_> {
             return;
         }
         self.tl_way(v, to);
-        self.tl_relent(m, false);
+        self.tl_relent(m, NONE);
     }
     /// The value read last gets a place, one of type `t`: it is that or a pointer to that.
     #[cold]
@@ -1101,7 +1129,8 @@ impl Fx<'_> {
         }
         let from = std::mem::replace(&mut self.tl.val, NONE);
         let (to, w) = (self.sh(self.der(ty).1), self.sh(w));
-        if to & LOCAL != 0 || w & LOCAL != 0 || self.g.life_slots(to) == 0 {
+        // `w` may be a `*const T` of a call that does not know its `T` yet.
+        if to & LOCAL != 0 || self.g.life_slots(to) == 0 {
             return;
         }
         let (n, tk) = (self.tl.root(El::Temp, w), self.tl.val_tk);
@@ -1146,8 +1175,9 @@ impl Fx<'_> {
             self.tl.val = NONE;
         }
     }
-    /// A pointer to the operand is made without a `&` that says so. `raw`: one without a lifetime.
-    pub(super) fn tl_relent(&mut self, m: bool, raw: bool) {
+    /// A pointer to the operand is made without a `&` that says so. `raw`: the type of one without a lifetime, else
+    /// `NONE`.
+    pub(super) fn tl_relent(&mut self, m: bool, raw: Ty) {
         let Some(p) = self.tl.pend else { return };
         self.tl.take_as(if m { Mut } else { Ref });
         // A call of `deref_mut` or `index_mut` comes first: that change begins at once.
@@ -1157,15 +1187,21 @@ impl Fx<'_> {
             }
         }
         // What is dropped with the statement holds its borrows until then.
-        if !raw && self.tl.passes(p.node) && self.nd(self.tl.nodes[self.tl.nodes[p.node as usize].root as usize].ty) {
+        if raw == NONE
+            && self.tl.passes(p.node)
+            && self.nd(self.tl.nodes[self.tl.nodes[p.node as usize].root as usize].ty)
+        {
             self.tl.passing(p.node);
         }
         let t = self.sh(p.ty);
-        if raw {
+        if raw != NONE && (t == NONE || t & LOCAL != 0 || self.g.life_slots(t) == 0) {
             self.tl.val = NONE;
-        } else {
-            let ty = self.ptr_to(t, if m { MUTREF } else { REF });
-            self.tl.point(p.node, p.tk, ty);
+            return;
+        }
+        let ty = self.ptr_to(t, if m { MUTREF } else { REF });
+        self.tl.point(p.node, p.tk, ty);
+        if raw != NONE {
+            self.tl_raw(raw);
         }
     }
     /// The place that is changed now lies behind a pointer, and that in what a value of type `of` led to by `Deref` or
@@ -1262,7 +1298,7 @@ impl Fx<'_> {
             self.fuel = FUEL;
             if matches!(self.select(b.tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
                 self.tl_deref(t);
-                return self.tl_relent(true, false);
+                return self.tl_relent(true, NONE);
             }
         }
     }
@@ -1330,7 +1366,14 @@ impl Fx<'_> {
             let recv = self.tl.recv;
             let (brief, came) = (recv != NONE && self.ends_soon(recv, was.ty(), by == MUTREF), self.tl_came());
             if brief || came || self.nd(was.ty()) && !self.lasts(by) {
-                let (n, tk) = (self.tl.root(El::Temp, was.ty()), if came { self.tl.came.1 } else { self.p });
+                let tk = if came && !(recv < self.tl.came.1 && self.g.tok(recv) & 63 == k::LP) {
+                    self.tl.came.1
+                } else if recv != NONE {
+                    recv
+                } else {
+                    self.p
+                };
+                let n = self.tl.root(El::Temp, was.ty());
                 self.tl.made(n, tk);
                 if brief {
                     self.tl.passing(n);
@@ -1342,7 +1385,17 @@ impl Fx<'_> {
         }
         let Some(p) = self.tl.pend else { return };
         if by != 0 {
-            return self.tl_relent(by == MUTREF, by > MUTREF);
+            let ends = matches!(by, REF | MUTREF) && self.tl_part_ends(p.node, by == MUTREF);
+            let raw = if by > MUTREF { self.ptr_to(e.ty(), by) } else { NONE };
+            self.tl_relent(by == MUTREF, raw);
+            if ends {
+                self.tl.passing(p.node);
+            }
+            let (from, to) = (self.sh(p.ty), self.sh(e.ty()));
+            if by == MUTREF && self.changes_kind(from, to) {
+                self.tl.at_once();
+            }
+            return;
         }
         // A pointer as it is: lent on, where it is a `&mut`. The method may have been looked for behind it.
         let w = self.sh(e.ty());
@@ -1360,7 +1413,24 @@ impl Fx<'_> {
         } else if mods(t) != 0 {
             return;
         }
-        self.tl_relent(m, false);
+        self.tl_relent(m, NONE);
+    }
+    /// Is the place `n`, of which a method is called, a part of a value without a name that ends with the statement, as
+    /// in `[x][0].f()`? That value is written where the receiver begins.
+    fn tl_part_ends(&mut self, n: u32, m: bool) -> bool {
+        let recv = self.tl.recv;
+        if recv == NONE || !self.tl.passes(n) {
+            return false;
+        }
+        let way = self.tl.chain(n);
+        if mods(self.sh(way[0].1)) != 0 {
+            return false;
+        }
+        if let Some(p) = &mut self.tl.pend {
+            p.tk = recv;
+        }
+        let direct = way.iter().all(|x| x.0 != El::Deref);
+        direct && way.len() > 1 && !self.cmode && !self.lasting(recv, m) && !self.unsure
     }
     /// The outer `&` of the `&&` at `amp`, of type `ty`: it borrows the pointer that was read last, which has no name.
     #[cold]
@@ -1390,7 +1460,8 @@ impl Fx<'_> {
     fn tl_value_lent(&mut self, by: u32, was: Ty, to: Ty) {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
-        let made = self.nd(was) && !self.lasts(by)
+        let made = by == MUTREF
+            || self.nd(was) && !self.lasts(by)
             || self.tl_came()
             || self.tl.calls.last().is_some_and(|c| {
                 c.to == n
@@ -1402,7 +1473,7 @@ impl Fx<'_> {
         // `[a, b].iter()` borrows the array, though the method is one of slices.
         let mut array = false;
         if self.tl.pend.is_some() {
-            self.tl_relent(by == MUTREF, false);
+            self.tl_relent(by == MUTREF, NONE);
         } else {
             let (is, t) = (self.sh(self.tl.nodes[n as usize].ty), self.sh(to));
             array = is != t && matches!(self.lk_any(is), Lt::Array(..)) && matches!(self.lk_any(t), Lt::Slice(_));
@@ -1621,7 +1692,7 @@ impl Fx<'_> {
             return true;
         }
         let round = !self.loopstack.is_empty();
-        let tl = &mut *self.tl;
+        let tl = &*self.tl;
         let given = |n: u32| n != NONE && tl.given[from..].contains(&n);
         // Back to the first of them. `since`: what is done after event `i`, and to which variables; `change`: where the
         // only pointer for a change is made.
@@ -1674,8 +1745,13 @@ impl Fx<'_> {
                     }
                 }
                 Use if e.ty >= t::NPRIM => {
-                    let pointer = mods(e.ty) != 0 || e.ty & LOCAL != 0 || e.ty == NONE;
-                    if !pointer {
+                    // The type may be known better by now, or still be that of any number: `let i = 0`.
+                    let ty = self.sh(e.ty);
+                    let number = ty < t::NPRIM || matches!(self.lk_any(ty), Lt::IntVar | Lt::FloatVar);
+                    let pointer = mods(ty) != 0 || ty & LOCAL != 0 || ty == NONE;
+                    if number {
+                        (tl.nodes[e.node as usize].root, Way::Read)
+                    } else if !pointer {
                         (tl.nodes[e.node as usize].root, Way::Move)
                     } else {
                         // One that is copied: it may be to anything.
@@ -1692,6 +1768,7 @@ impl Fx<'_> {
             };
             n += 1;
         }
+        let tl = &mut *self.tl;
         // They stand for numbers of events.
         if tl.within.last().is_some_and(|x| x.2 > i as u32) {
             return false;
@@ -1736,14 +1813,19 @@ impl Fx<'_> {
         }
     }
     /// The value read last becomes one of type `ty`, which is written at `q` if that names lifetimes.
-    pub(super) fn tl_cast(&mut self, ty: Ty, q: u32) {
+    pub(super) fn tl_cast(&mut self, ty: Ty, q: u32, lent: bool) {
         self.tl.flush();
         let (from, tk) = (self.tl.val, self.tl.val_tk);
-        if from == NONE || ty < t::NPRIM {
+        if from == NONE {
+            return;
+        }
+        if ty < t::NPRIM {
+            // The number is a new value, not the one that was cast.
+            self.tl.val = NONE;
             return;
         }
         let n = self.tl.root(El::Temp, ty);
-        self.tl.put(Give, 1, tk, n, from);
+        self.tl.put(Give, 1 + lent as u8, tk, n, from);
         self.tl.told(n, q);
         self.tl.made(n, tk);
     }
@@ -2044,6 +2126,14 @@ struct Group {
     end: u32,
     /// It is not an element but a statement.
     statement: bool,
+}
+/// Is `p..end` a path that by its name leads to a tuple struct or variant, as `Some`?
+pub(super) fn names_tuple(g: &G, p: u32, end: u32) -> bool {
+    let last = g.tok(end - 1);
+    p < end
+        && last & 63 == k::IDENT
+        && g.name(last >> 6).starts_with(char::is_uppercase)
+        && (p..end).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH))
 }
 /// The part of the group at `open` that `amp` is in. `p`: in it, before `amp` and in no other group.
 fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {

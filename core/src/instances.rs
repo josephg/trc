@@ -666,7 +666,7 @@ pub fn ask_own(g: &G, it: u32) {
     let gen = glob::GENERIC.replace(false);
     let f = x.tr & !OPAQUE;
     let r = if f != fx::opaque::NOFN {
-        image::within(g, *g.root, || own_body(g, f, &mut fx::Fx::new(g)))
+        crate::layouts::apart(|| image::within(g, *g.root, || own_body(g, f, &mut fx::Fx::new(g))))
     } else {
         let c = g.kdefs.lock().unwrap().iter().find(|x| x.1 == it).map(|x| x.0);
         guard(|| {
