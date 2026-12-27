@@ -10,7 +10,12 @@ turn_kind=-x; case $0 in *busy) turn_kind=-s; while :; do
   turn_n=$(cat "$turn_d/places" 2>> /dev/null || echo 3)
   if ((turn_n <= 3 || $(awk '/^MemAvailable/ { print int($2 / 1048576) }' /proc/meminfo) >= 12)); then for ((turn_i = 1; turn_i <= turn_n; turn_i++)); do exec 7>> "$turn_d/busy.$turn_i"; flock -n 7 && break 2; done; fi; sleep 0.5; done;; esac
 # The second flock does not keep the gate: if the caller is killed it stays behind, and would hold up all others.
-exec 8>> "$turn_d/gate.lock"; flock 8; exec 9>> "$turn_d/machine.lock"; flock $turn_kind 9 8>&-; exec 8>&-; rm -f "$turn_d/queue/$turn_t"
+# A timing has to wait for what is at work, and nobody else may begin while it does: only for a minute, or a long job would leave
+# the machine idle. Then it lets the others through and comes back two minutes later.
+exec 9>> "$turn_d/machine.lock"
+if [ $turn_kind = -s ]; then exec 8>> "$turn_d/gate.lock"; flock 8; flock -s 9 8>&-; exec 8>&-
+else until exec 8>> "$turn_d/gate.lock"; flock 8; flock -w ${QUIET_WAITS:-60} -x 9 8>&-; do exec 8>&-; rm -f "$turn_d/queue/$turn_t"; sleep 120; : > "$turn_d/queue/$turn_t"; until first; do sleep 0.5; done; done; exec 8>&-; fi
+rm -f "$turn_d/queue/$turn_t"
 export DERUST_CACHE=${DERUST_CACHE:-$HOME/src/derust/target/std}
 # No dumps of programs that crash. Where the system gives dumps to a program (systemd-coredump), a limit of 0 does not prevent them, one of a single byte does;
 # the filter makes them nearly empty where a script below sets 0 again.
