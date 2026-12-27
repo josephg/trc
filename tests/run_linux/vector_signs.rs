@@ -38,6 +38,10 @@ unsafe fn find(text: &[u8], byte: u8) -> Vec<usize> {
     }
     out
 }
+#[target_feature(enable = "avx512f,avx512bw,avx512dq")]
+unsafe fn large(x: __m512i) -> (u16, u8, u64, u32) { (_mm512_movepi32_mask(x), _mm512_movepi64_mask(x), _mm512_movepi8_mask(x), _mm512_movepi16_mask(x)) }
+#[target_feature(enable = "avx2")]
+unsafe fn middle(x: __m256i) -> (i32, i32, i32) { (_mm256_movemask_epi8(x), _mm256_movemask_ps(_mm256_castsi256_ps(x)), _mm256_movemask_pd(_mm256_castsi256_pd(x))) }
 fn show(x: i8s) -> [i8; 16] { unsafe { std::mem::transmute(x) } }
 fn main() {
     let x = b(i8s([1, -1, 0, -128, 127, 5, -7, 0, 0, 3, -3, 1, 1, -1, -1, 4]));
@@ -47,5 +51,8 @@ fn main() {
     println!("{:x} {:x}", floats(b(f32s([-0.0, -1.0, f32::NAN, -f32::NAN]))), wide(b(i32s([-5, 0, 5, i32::MIN]))));
     println!("{:x} {:?} {:?}", itself(x).0, show(itself(x).1), around(&[x, ZERO, x]));
     let text: Vec<u8> = (0..1000u32).map(|i| (i * i % 251) as u8).collect();
+    let l: [u32; 16] = b(std::array::from_fn(|i| (i as u32).wrapping_mul(0x9e37_79b9) >> (i % 3)));
+    if is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512dq") { println!("{:x?}", unsafe { large(std::mem::transmute(l)) }); }
+    if is_x86_feature_detected!("avx2") { println!("{:x?}", unsafe { middle(std::mem::transmute([l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7]])) }); }
     if is_x86_feature_detected!("avx2") { println!("{:?}", unsafe { find(&text, b(4)) }); }
 }

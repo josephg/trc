@@ -19,6 +19,8 @@ pub mod select;
 
 /// Marks where a loop starts and ends: `a` = 1 or 2.
 const MARK: u8 = op::NOP;
+/// How far `lanes_named` looks back.
+const NEAR_COPY: usize = 16;
 /// How many places `values` leaves before a loop without another in it, and how many of them it may use for what is
 /// computed there; `finish` takes all or none.
 const ROOM: usize = 8;
@@ -6492,7 +6494,11 @@ impl Inl {
 
             self.selects(wraps);
         }
-        if self.s.maybe {
+        if self.s.vecs {
+            self.lanes_named();
+        }
+        // Constants of the vector fns of core come as arguments, and most are only looked at by the generator.
+        if self.s.maybe || self.s.vecs {
             self.unread();
         }
         self.finish(b);
@@ -6638,6 +6644,48 @@ impl Inl {
         let m = module(g.core.0, "intrinsics_")?;
         let l = module(m, "loops")?;
         Some((func(module(m, "bytes")?, "memset")?, [func(l, "copy_up")?, func(l, "copy_up2")?, func(l, "fill_up")?]))
+    }
+    /// `simd_shuffle` gets the constant that says which lanes, and not a copy of it in memory: it is never read while
+    /// the program runs. The copy is the last thing that was written there, in the same block.
+    #[inline(never)]
+    fn lanes_named(&mut self) {
+        let (g, s) = (self.g, &mut *self.s);
+        for k in 0..s.ins.len() {
+            let i = s.ins[k];
+            if !matches!(i.op, op::CALL | op::CALLG)
+                || s.extra[i.b as usize] & SIMDC == 0
+                || s.extra[i.b as usize] & NARGS != 3
+            {
+                continue;
+            }
+            let f = if i.a & GENF == 0 {
+                i.a
+            } else {
+                s.gcalls[(i.a & !GENF) as usize].0
+            };
+            let at = i.b as usize + 4;
+            let from = s.extra[at];
+            if f & CLOF != 0 || g.name(g.fns[f as usize].name) != "simd_shuffle" || rk(from) != ADDR {
+                continue;
+            }
+            // Only over what surely writes elsewhere.
+            let copy = (0..k).rev().map(|j| s.ins[j]).take(NEAR_COPY).find_map(|c| match c.op {
+                op::COPY if s.extra[c.a as usize] == from => Some(Some(c)),
+                op::COPY if rk(s.extra[c.a as usize]) == ADDR => None,
+                op::ACADDR | op::NOP => None,
+                _ => Some(None),
+            });
+            let Some(Some(c)) = copy else { continue };
+            let e = &s.extra[c.a as usize..];
+            let (o, of, p) = (e[1], e[2], e[3]);
+            if (o, p) != (0, 0) || !(rk(of) == OBJ || rk(of) == TMP && s.ins[ri(of)].op == op::ACADDR) {
+                continue;
+            }
+            if rk(of) == TMP {
+                s.to[ri(of)] += 1;
+            }
+            s.extra[at] = of;
+        }
     }
     /// Writes to a local in memory that nobody reads go, and what they copied from may then be unread too. An address
     /// that is a value somewhere counts as a reader; `esc` does not tell, since it stays when that is gone.

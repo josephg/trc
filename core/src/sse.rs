@@ -116,12 +116,18 @@ impl Avx {
 }
 
 /// Is the comparison `i`, `x < 0` for each lane, only there for a `simd_bitmask` right behind it? That takes the
-/// highest bit of each lane, which of `x` is the same. So core_arch writes `_mm_movemask_epi8`. Returns the call that
-/// is behind it.
+/// highest bit of each lane, which of `x` is the same. So core_arch writes `_mm_movemask_epi8`. Not with 64 bytes:
+/// AVX-512 asks whether a lane is 0. Returns the call that is behind it.
 fn only_signs(g: &G, b: &Ir, i: usize, args: &[(Ref, u8)], ps: &[Ty], sret: Ref, ret: Ty) -> Option<usize> {
     const LONG: usize = 1 << 14;
     let of = types(g, *ps.first()?)?;
-    if !of.contains('i') || types(g, ret)? != of || rk(sret) != ADDR || rk(args[0].0) != ADDR || args[0].0 == sret {
+    if !of.contains('i')
+        || g.layout(ps[0]).size > 32
+        || types(g, ret)? != of
+        || rk(sret) != ADDR
+        || rk(args[0].0) != ADDR
+        || args[0].0 == sret
+    {
         return None;
     }
     let next = (i + 1..b.insts.len()).find(|j| b.insts[*j].op != op::NOP)?;
