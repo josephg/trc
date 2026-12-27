@@ -9973,8 +9973,21 @@ impl<'g> Fx<'g> {
             let p = self.tl.pend.take();
             self.tl.unsaid(p);
         }
-        // By which steps it became the other type is for regions.rs.
-        if none && self.tl.pend.is_none() {
+        // `&st` as a `&dyn Fn(&u8)`: neither the fn nor the pointer has lifetimes, but what it takes is asked for.
+        let (w, f) = (self.sh(want), self.sh(e.ty()));
+        if mods(w) != 0 && mods(f) != 0 {
+            let (to, of) = (self.sh(self.der(w).1), self.sh(self.der(f).1));
+            if let (Lt::FnDef(f, a), Lt::Dyn(..)) = (self.lk_any(of), self.lk_any(to)) {
+                if self.life_slots(to) > 1 {
+                    let (_, p, gives) = self.callable(of).unwrap();
+                    let types = self.elems(p);
+                    self.tl_reified(f, a, &types, gives, to);
+                    self.tl.val = NONE;
+                }
+            }
+        }
+        // By which steps it became the other type is for regions.rs. But a fn item had no value before.
+        if none && self.tl.pend.is_none() && !self.tl.is_reified() {
             (self.tl.val, self.tl.val_tk) = val;
         }
         r
@@ -17205,8 +17218,17 @@ impl<'g> Fx<'g> {
         }
         self.newvar(true)
     }
-    fn ret_(&mut self, e: E) {
+    fn ret_(&mut self, mut e: E) {
         if self.tl_on {
+            // A fn becomes a pointer before that is given back.
+            let (to, code) = (self.sh(self.ret), self.sh(e.ty()));
+            if self.is_code(code) && matches!(self.lk_any(to), Lt::FnPtr(..)) {
+                e = self.coerce(e, to);
+            } else if self.is_code(code) && self.tl.val == NONE && self.tl.pend.is_none() {
+                // Its type has no lifetimes, but `impl Fn(&u8)` asks which it takes.
+                let n = self.tl.root(trail::El::Temp, code);
+                self.tl.made(n, self.p - 1);
+            }
             let at = self.last_token();
             self.tl_coerce(self.ret);
             self.tl.give(NONE);

@@ -1124,7 +1124,11 @@ impl Maker<'_, '_> {
                     }
                     if e.k == K::Call
                         && *forever.get_or_insert_with(|| {
-                            f == NONE || said || self.asks_ever(f) || self.fx.by_named_bound(f as usize)
+                            f == NONE
+                                || said
+                                || self.asks_ever(f)
+                                || self.fx.by_named_bound(f as usize)
+                                || self.fx.takes_fn(f, self.fx.tl.calls[e.node as usize].gv)
                         })
                     {
                         k.out.extend([r, self.outer(n)]);

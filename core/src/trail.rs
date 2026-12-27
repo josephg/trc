@@ -129,6 +129,8 @@ pub enum El {
     /// The same in a slice: from which element to which from the end, in `Trail::ranges`.
     Tail(u32),
 }
+/// `Ev::x` of `K::Item`: the place `node` is a pointer to the fn of the call before, which gives `ty`.
+pub const REIFIED: u8 = 4;
 /// So many places in another one are looked at one by one.
 const FEW: u32 = 16;
 /// A field of a tuple.
@@ -278,6 +280,8 @@ pub struct Trail {
     /// with the call.
     pub begun: Vec<(u32, u32)>,
     pub calls: Vec<Called>,
+    /// Has a fn item become a pointer?
+    pub reified: bool,
     /// Uses of constants of impls and traits; what the last such constant was given for its parameters; where the path
     /// of the pattern at the cursor begins.
     pub named: Vec<super::constlife::Named>,
@@ -339,6 +343,7 @@ impl Trail {
         self.came = (0, 0);
         self.begun.clear();
         self.calls.clear();
+        self.reified = false;
         self.named.clear();
         self.args.clear();
         self.params.clear();
@@ -526,6 +531,12 @@ impl Trail {
                 self.kept.push(i);
             }
         }
+    }
+    /// Is the value that was read last a fn item that has just become a pointer?
+    pub fn is_reified(&self) -> bool {
+        self.l
+            .last()
+            .is_some_and(|e| e.k == Item && e.x == REIFIED && e.node == self.val)
     }
     /// Is `n` in a value without a name of which nobody has said yet when it ends?
     pub fn passes(&self, n: u32) -> bool {
@@ -1669,6 +1680,7 @@ impl Fx<'_> {
             && said == 0
             && (self.g.fns[f].still || self.holds_none(ret, false) && self.asks_little(f) && self.tl_lent_for(from, tk))
             && !self.by_named_bound(f)
+            && !self.takes_fn(f as u32, gv)
         {
             let none = self.tl.given.len() == from;
             self.tl.given.truncate(from);
@@ -1691,6 +1703,35 @@ impl Fx<'_> {
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
+    }
+    /// The fn item `f`, given the types `a`, becomes a pointer of type `ptr`: as if it was called with values of its
+    /// parameters, of types `params`, and gave one of type `ret`.
+    #[cold]
+    pub(super) fn tl_reified(&mut self, f: u32, a: Ty, params: &[Ty], ret: Ty, ptr: Ty) {
+        self.tl.flush();
+        self.tl.val = NONE;
+        if params
+            .iter()
+            .chain([&ret])
+            .all(|t| self.life_slots(*t) == 0 && !self.is_var(*t))
+        {
+            return;
+        }
+        let (gv, types) = (self.ltl.len() as u32, self.elems(a));
+        self.ltl.extend(types);
+        let (at, tk) = (self.tl.args.len() as u32, self.p - 1);
+        for t in params {
+            let n = self.tl.root(El::Temp, *t);
+            self.tl.args.push(n);
+        }
+        let to = self.tl.root(El::Temp, ret);
+        let args = (at, self.tl.args.len() as u32);
+        self.tl.calls.push(Called { f, gv, args, to, said: 0 });
+        self.tl.put(Call, 0, tk, self.tl.calls.len() as u32 - 1, 0);
+        let n = self.tl.root(El::Temp, ptr);
+        self.tl.put(Item, REIFIED, tk, n, to);
+        self.tl.reified = true;
+        self.tl.made(n, tk);
     }
     /// Of an argument of a format string, which is of type `ty`: the pointer that is kept until all arguments are
     /// there. `busy`: one that follows calls something, and could conflict with a pointer to a variable.

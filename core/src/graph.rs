@@ -248,6 +248,8 @@ pub struct Maker<'a, 'g> {
     pub asks: bool,
     /// No event asks anything of a lifetime, see `Maker::asks_not`.
     pub quiet: bool,
+    /// A value goes where the type binds other lifetimes, see `binds_others`.
+    pub binds: bool,
     /// How many associated types are being looked up, one in another.
     pub deep: u32,
     /// Is there a bound on a type that has an impl, as `where Vec<&'a T>: Tr`? See `Maker::by_impls`.
@@ -272,6 +274,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             nodes,
             w,
             quiet: false,
+            binds: false,
             parts: false,
             asks: false,
             given: None,

@@ -158,6 +158,23 @@ pub struct Ask {
     /// `Item<'a> = T` with an `'a` that is not of the bound: the name of the item and all its own lifetimes.
     pub of_items: Vec<(u32, Vec<u32>)>,
 }
+impl Ask {
+    /// `who: tr`, which says nothing of lifetimes.
+    pub(super) fn plain(who: Ty, tr: u32) -> Self {
+        Ask {
+            who,
+            tr,
+            lifes: vec![],
+            types: vec![],
+            args: vec![],
+            items: vec![],
+            sugar: vec![],
+            own: vec![],
+            said: None,
+            of_items: vec![],
+        }
+    }
+}
 /// The fields of a struct, or of all variants of an enum, one after the other.
 #[derive(Clone, Default, Debug)]
 pub struct Fields {
@@ -2655,9 +2672,11 @@ impl Fx<'_> {
         }
         // Now all bounds are there that say what a `T::Item` leaves out.
         let left_out = |p: &Pat| !p.tys.is_empty() && p.l.contains(&UNKNOWN);
-        let of_asks = |a: &Ask| a.args.iter().chain(a.items.iter().map(|x| &x.1)).any(left_out);
+        let of_asks =
+            |a: &Ask| a.own.contains(&UNKNOWN) || a.args.iter().chain(a.items.iter().map(|x| &x.1)).any(left_out);
         if r.params.iter().chain([&r.ret]).any(left_out) || r.asks.iter().chain(&r.whole).any(of_asks) {
             let asks = r.asks.clone();
+            self.fill_whole(&mut r.whole, &asks);
             let of_asks = r.asks.iter_mut().chain(&mut r.whole);
             let of_asks = of_asks.flat_map(|a| a.args.iter_mut().chain(a.items.iter_mut().map(|x| &mut x.1)));
             for p in r.params.iter_mut().chain([&mut r.ret]).chain(of_asks) {
@@ -3156,6 +3175,9 @@ impl Fx<'_> {
                     if let Some(a) = self.read_ask_for(fors, p, who) {
                         self.bounds_of_items(fors, &a, asks);
                         asks.push(Ask { own: lifes.clone(), said: said.clone(), ..a });
+                    } else if let (false, Some(tr)) = (lifes.is_empty(), self.trait_at(p)) {
+                        // `where &'a T: Tr`
+                        asks.push(Ask { own: lifes.clone(), ..Ask::plain(who, tr) });
                     }
                     let item = mods(who) == 0 && matches!(g.tys[(who & BASE) as usize], Tk::Proj(..));
                     if fors == 0 && !lifes.is_empty() && !item && self.lasting_trait(p) {
@@ -3248,16 +3270,20 @@ impl Fx<'_> {
             }
         }
     }
-    /// Is the bound at `q` a trait whose types live for ever, as `Any` is?
-    fn lasting_trait(&mut self, q: u32) -> bool {
+    /// The trait that the bound at `q` names.
+    fn trait_at(&mut self, q: u32) -> Option<u32> {
         if !matches!(self.g.tok(q) & 63, k::IDENT | k::PATH) {
-            return false;
+            return None;
         }
         let at = std::mem::replace(&mut self.p, q + 1);
         let tr = guard(|| self.tpath(self.g.tok(q)));
         let tr = self.heard(tr);
         self.p = at;
-        tr.is_some_and(|x| dk(x) == d::TRAIT && self.trait_lives(di(x) as u32, 0) == 1)
+        tr.filter(|x| dk(*x) == d::TRAIT).map(|x| di(x) as u32)
+    }
+    /// Is the bound at `q` a trait whose types live for ever, as `Any` is?
+    fn lasting_trait(&mut self, q: u32) -> bool {
+        self.trait_at(q).is_some_and(|tr| self.trait_lives(tr, 0) == 1)
     }
     /// The parameters and unknown types within the type `t`.
     fn held_by(&self, t: Ty, f: &mut impl FnMut(Ty)) {
@@ -3320,7 +3346,13 @@ impl Fx<'_> {
         // Of these only `T::Item<'a>` as such, and `<T::Item<'a> as Id>::Same: 'b`, see `Regions::lasting_items`.
         let lives = own.len() == 1 && g.tok(end + 1) & 63 == k::LIFE;
         let item = mods(t) == 0 && matches!(g.tys[(t & BASE) as usize], Tk::Proj(_, a) if lives || !g.hasj(a));
-        let whole = one && own.len() as u32 == self.life_slots(t) && !own.contains(&UNKNOWN) && (item || !g.hasj(t));
+        // What the text of an associated type leaves out is filled in later, see `fill_whole`.
+        let known = match g.tys[(t & BASE) as usize] {
+            Tk::Proj(it, _) if item => g.own_life_count(it) as usize,
+            _ => own.len(),
+        };
+        let known = !own.iter().take(known).any(|x| *x == UNKNOWN);
+        let whole = one && own.len() as u32 == self.life_slots(t) && known && (item || !g.hasj(t));
         whole.then_some((t, end, own, None))
     }
     /// `Self: 'to` in an impl.
@@ -4192,10 +4224,27 @@ impl Fx<'_> {
             for (_, p) in r.items.iter_mut().filter(|_| left_out) {
                 self.fill_by_bounds(p, asks);
             }
+            if asks.iter().any(|a| a.own.contains(&UNKNOWN)) {
+                let known = asks.clone();
+                self.fill_whole(asks, &known);
+            }
         }
         r.n = self.slo.binders[0].n + 1;
         self.end_record();
         Some(r)
+    }
+    /// The same for `T::Item` in `T::Item: Other`.
+    fn fill_whole(&mut self, whole: &mut [Ask], asks: &[Ask]) {
+        for a in whole.iter_mut().filter(|a| a.own.contains(&UNKNOWN)) {
+            let mut p = Pat::default();
+            self.unknown(a.who, &mut p.l, &mut p.tys);
+            let at: Vec<usize> = (0..p.l.len()).filter(|i| matches!(slot(p.l[*i]), Slot::Region(_))).collect();
+            if at.len() == a.own.len() {
+                at.iter().zip(&a.own).for_each(|(i, x)| p.l[*i] = *x);
+                self.fill_by_bounds(&mut p, asks);
+                a.own = at.iter().map(|i| p.l[*i]).collect();
+            }
+        }
     }
     /// What `T::Item` in `p` does not name, see `fill_around`, is what the bound `T: Tr<'a, X>` among `asks` says.
     fn fill_by_bounds(&mut self, p: &mut Pat, asks: &[Ask]) {

@@ -94,16 +94,17 @@ impl Maker<'_, '_> {
         }
         self.w.ways.clear();
         let l = std::mem::take(&mut self.fx.tl.l);
-        let (mut r, mut quiet, mut generic) = (!self.parts(), false, false);
+        let (mut r, mut quiet, mut generic, mut binds) = (!self.parts(), false, false, false);
         if self.fx.cur != NONE {
             let f = &self.g.fns[self.fx.cur as usize];
             (quiet, generic) = (f.opaques == 0 && !self.asks, f.np != 0);
         }
         for e in &l {
             r = r && self.steps(e);
+            binds = binds || self.binds_others(e);
             quiet = quiet && (!matches!(e.k, K::Give | K::Call | K::Told) || self.asks_not(e, generic));
         }
-        self.quiet = quiet;
+        (self.quiet, self.binds) = (quiet, binds);
         self.fx.tl.l = l;
         r && !self.g.full
     }
