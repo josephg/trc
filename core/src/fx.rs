@@ -5325,6 +5325,7 @@ impl<'g> Fx<'g> {
             }
             let a = self.nz(b.args);
             self.wf(a, tk);
+            self.wf_items(a, tk);
             if b.tr & BIND != 0 || a & LOCAL != 0 {
                 continue;
             }
@@ -5339,6 +5340,34 @@ impl<'g> Fx<'g> {
                 }
                 let x = g.subst(r.args, g.trargs(b.tr, &a));
                 self.oblige(r.tr, x, tk);
+            }
+        }
+    }
+    /// What is left of `<T as Tr>::Item` in the type `t` of a bound requires `T: Tr`.
+    fn wf_items(&mut self, t: Ty, tk: u32) {
+        let t = self.sh(t);
+        if t & LOCAL != 0 || !self.g.hasj(t) {
+            return;
+        }
+        if mods(t) != 0 {
+            let to = self.deref_ty(t).1;
+            return self.wf_items(to, tk);
+        }
+        match self.lk(t) {
+            Lt::App(_, s, n) | Lt::Tuple(s, n) => {
+                for i in 0..n {
+                    let e = self.telem(t, s, i);
+                    self.wf_items(e, tk);
+                }
+            }
+            Lt::Array(e, _) | Lt::Slice(e) => self.wf_items(e, tk),
+            _ => {
+                if let Tk::Proj(it, a) = self.g.tys[t as usize] {
+                    if !self.g.opaque(it) {
+                        let args = self.g.own_split(it, a).0;
+                        self.oblige(self.g.atys[it as usize].tr, args, tk);
+                    }
+                }
             }
         }
     }
