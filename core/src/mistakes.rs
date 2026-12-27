@@ -10,6 +10,11 @@ use crate::wording::token;
 #[cold]
 pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
     let expected = msg.strip_prefix("expected ").and_then(|what| what.split(", found ").next());
+    let is_of_object =
+        msg.starts_with("the size for values of type `dyn ") || msg.starts_with("the size for values of type `(dyn ");
+    if is_of_object && q > 3 && q < crate::X0 && crate::helps::returning(g, q).is_some() {
+        return Some(("return type cannot be a trait object without pointer indirection".into(), q));
+    }
     if q > 3 && q != NONE && msg == "argument must be a string literal" && in_format(g, q) {
         return Some(("format argument must be a string literal".into(), q));
     }

@@ -1160,7 +1160,7 @@ around|requires an `*` declaration due to `*` attribute|
 thing|requires at least a format string argument|
 thing|requires at least a template string argument|
 thing|return statement outside of function body|the return is part of this body...
-token|return type cannot be a trait object without pointer indirection|doesn't have a size known at compile-time
+type|return type cannot be a trait object without pointer indirection|doesn't have a size known at compile-time
 thing|return type references lifetime `*`, which is not constrained by the fn input types|
 token|return type should be specified after the function parameters|expected one of `(`, `+`, `,`, `::`, `<`, or `{`
 token|return value of `*` function too large to pass via registers|this type doesn't fit in the available registers

@@ -107,6 +107,7 @@ mod load;
 mod lookup;
 mod mac;
 mod macho;
+mod malformed;
 mod marks;
 mod mention;
 mod metavars;
