@@ -38,6 +38,10 @@ pub struct Batch {
     /// Where in a line of the cache the code may begin, see `Nudge::need`.
     pub fit: [u32; 2],
 }
+crate::zeroed! {
+    Batch { worker start end first_reloc end_reloc first_frame end_frame first_site end_site first_fn end_fn fit }
+    FnPlace { batch at }
+}
 
 impl Batch {
     /// From here on what `code` makes belongs to this batch, until `finish`.
