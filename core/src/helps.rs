@@ -26,6 +26,12 @@ pub struct Wrong<'a> {
 /// What helps against it.
 #[cold]
 pub fn proposals(g: &G, wrong: &Wrong) -> Vec<Remark> {
+    if wrong.code.is_none() {
+        let keyword = unless_wrong(|| crate::keywords::misspelled(g, wrong.msg, wrong.tok)).flatten();
+        if keyword.is_some() {
+            return keyword.into_iter().collect();
+        }
+    }
     let found = unless_wrong(|| match (wrong.unmet, wrong.wanted) {
         (Some(Unmet { borrowed: Some(sign), .. }), _) => vec![Remark {
             applicability: Applicability::MaybeIncorrect,

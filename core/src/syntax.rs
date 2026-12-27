@@ -1843,7 +1843,16 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 self.ty(q + 1, true)
             };
         } else if begins_type(self.t(q)) {
-            fail(q, "missing `for` in a trait impl");
+            // Told only if all else of the head is right.
+            let second = self.ty(q, true);
+            let end = self.wheres(second, false);
+            if self.t(end).kind() == k::LC {
+                fail(q, "missing `for` in a trait impl");
+            }
+            if end == second {
+                follow::missing(self.g, end, Ended::Type, &["`where`", "`{`"]).raise();
+            }
+            q = second;
         }
         q = self.wheres(q, false);
         if self.t(q).kind() != k::LC {
