@@ -28,12 +28,12 @@ impl Fx<'_> {
     pub(super) fn tl_constant(&mut self, c: ConstId, from: u32, args: Ty, ty: Ty, at: u32) {
         let g = self.g;
         let k = &g.consts[c];
-        if k.kind != 0 || k.home.is_own() && k.self_ty == NONE {
+        if k.kind.is_static() || k.home.is_own() && k.self_ty == NONE {
             return;
         }
         let of = match k.home.get() {
             Home::Own => None,
-            Home::Impl(im) => Some(g.timpls[im as usize].tr),
+            Home::Impl(im) => Some(g.timpls[im].tr),
             Home::Trait(tr) => Some(tr),
         };
         let lives = of.is_some_and(|t| g.traits[t].lt != 0) || k.self_ty != NONE && self.life_slots(k.self_ty) != 0;
@@ -326,7 +326,7 @@ impl Maker<'_, '_> {
         let g = self.g;
         let o = g.opened(ty);
         // Not that of an alias.
-        let (a, name) = (&g.adts[self.kind_of(ty)? as usize], g.tok(list - 2).payload());
+        let (a, name) = (&g.adts[self.kind_of(ty)?], g.tok(list - 2).payload());
         if a.name != name
             && !g
                 .variants

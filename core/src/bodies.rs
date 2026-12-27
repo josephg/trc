@@ -213,7 +213,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         while let Some(b) = self.batches.get(self.next_short.fetch_add(1, Relaxed)) {
             for f in b.fns() {
                 let x = &g.fns[f];
-                if x.body == 0 || x.np == 0 && !g.is_short(f) || x.opaques != 0 {
+                if x.body == 0 || x.np == 0 && !g.is_short(f) || x.opaques.is_some() {
                     continue;
                 }
                 self.keep(w, f, |_| ());
@@ -265,7 +265,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// The body of fn `f`, which is in batch `batch`.
     fn body(&self, w: &mut Worker<C>, f: FnId, batch: u32) {
         let (g, errs) = (self.g, self.errs);
-        let (generic, opaque) = (g.fns[f].np != 0, g.fns[f].opaques != 0);
+        let (generic, opaque) = (g.fns[f].np != 0, g.fns[f].opaques.is_some());
         let place = |place| self.places.set(f, place);
         if self.only_check && g.win.no != 0 {
             return self.for_all(w, f, opaque);
@@ -455,7 +455,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             errs.list().append(&mut g.lasts.lock().unwrap());
         }
         self.check_main(o);
-        if g.atys.len() > g.base.atys as usize && errs.none() {
+        if g.own_atys().len() != 0 && errs.none() {
             errs.check(g, || g.endless());
         }
         show(true);

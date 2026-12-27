@@ -2122,10 +2122,10 @@ impl G {
             Tk::Array(e, n) => n == 0 && self.plain(e) || self.empty(e),
             Tk::Tuple(a, n) => (a..a + n).all(|i| self.empty(self.tylist[i as usize])),
             Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => {
-                if i == self.lang[La::PHANTOM as usize] {
+                if self.is_lang(i, La::PHANTOM) {
                     return true;
                 }
-                let a = &self.adts[i as usize];
+                let a = &self.adts[i];
                 let l = if let Tk::App(_, s, n) = self.tys[t as usize] {
                     self.tylist.slice(s as usize, n as usize)
                 } else {

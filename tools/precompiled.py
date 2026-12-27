@@ -36,7 +36,7 @@ def one(f):
     if re.search(r'^// other bytes without images: ', text, re.M) and res[0][0] == res[1][0] == 0: res[1] = res[0]
     # Ours are right but for those in folders for wrong ones: the same error both ways would say nothing of the code. Some are for one system only,
     # and as tests some have others in them that do not compile.
-    elsewhere = target and re.search(r'/run_(linux|freebsd|libc)/|/08_mul_usize', f) or '--test' in extra
+    elsewhere = '--target' in extra and re.search(r'/run_(linux|freebsd|libc)/|/08_mul_usize', f) or '--test' in extra
     if res[0][0] and not elsewhere and re.search(r'(^|/)tests/(run|core|realstd|panic)', f): return 'REJECTED', f, res[0][1].decode(errors='replace')[:300]
     if res[0] == res[1] and res[-2 if len(res) == 4 else 0] == res[-1]: return 'same' if res[0][0] == 0 else 'same error', f, ''
     if res[1] != res[0]:

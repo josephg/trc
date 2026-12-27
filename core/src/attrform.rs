@@ -1308,7 +1308,7 @@ pub fn later(g: &G, lib: bool) {
                     (CPTR | MPTR, _) if mods(c.ty) != 0 => true,
                     _ => {
                         mods(c.ty) == 0
-                            && matches!(g.tys[c.ty as usize], Tk::App(a, s, 1) if a == g.lang[La::OPTION as usize]
+                            && matches!(g.tys[c.ty as usize], Tk::App(a, s, 1) if g.is_lang(a, La::OPTION)
                                 && { let t = g.tylist[s as usize]; mods(t) == 0
                                     && matches!(g.tys[t as usize], Tk::FnPtr(_, _)) })
                     }
@@ -1444,7 +1444,7 @@ fn one_of(g: &G, p: u32, end: u32) {
             k
         })
         .collect();
-    for i in g.base.timpls as usize..g.timpls.len() {
+    for i in g.own_timpls() {
         let im = &g.timpls[i];
         if im.tr != tr || im.neg || own.iter().any(|k| g.iitems[(im.items + k) as usize].is_some()) {
             continue;

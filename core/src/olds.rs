@@ -94,7 +94,7 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
     }
     // A constructor is named with its struct.
     let x = if dk(x) == d::CTOR {
-        let a = &g.adts[di(x)];
+        let a = &g.adts[AdtId::of(x)];
         if a.ty == 0 {
             return;
         }
@@ -106,24 +106,24 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
     let what = match dk(x) {
         d::MOD => "module",
         d::VARIANT => match g.variants[di(x)].kind {
-            0 => "variant",
-            1 => "tuple variant",
+            Form::Named => "variant",
+            Form::Tuple => "tuple variant",
             _ => "unit variant",
         },
         d::ALIAS => "type alias",
         d::FN => "function",
         d::TRAIT => "trait",
         d::CONST => {
-            if g.consts[ConstId::of(x)].kind == 0 {
+            if !g.consts[ConstId::of(x)].kind.is_static() {
                 "constant"
             } else {
                 "static"
             }
         }
         _ => match g.adt(di(x) as crate::Ty).map(|a| a.kind) {
-            Some(3) => "enum",
-            Some(2) => "unit struct",
-            Some(1) => "tuple struct",
+            Some(Form::Enum) => "enum",
+            Some(Form::Unit) => "unit struct",
+            Some(Form::Tuple) => "tuple struct",
             _ => "struct",
         },
     };

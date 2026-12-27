@@ -227,7 +227,7 @@ impl Route {
             1 if sym & HEAD != 0 && sym < 2 * HEAD => return self.lists.impls.here(owner, sym).map(Some).ok_or(()),
             1 => owner & !TROWN,
             _ => match self.tys[(owner & !TYOWN) as usize] {
-                Tk::Struct(a) | Tk::Enum(a) => a,
+                Tk::Struct(a) | Tk::Enum(a) => a.bits(),
                 // Items of `dyn Trait`, by the crate of the trait: few ask for these.
                 Tk::Dyn(..) => {
                     return self

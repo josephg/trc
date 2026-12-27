@@ -419,8 +419,8 @@ impl<'g> Fx<'g> {
     #[cold]
     fn pattern_type(&mut self) -> Ty {
         let g = self.g;
-        let a = g.lang[La::PATTERN as usize];
-        if a == 0 {
+        let a = g.lang_adt(La::PATTERN);
+        if a.row() == 0 {
             self.err("unsupported: pattern types");
         }
         self.p += 2;
@@ -460,7 +460,7 @@ impl<'g> Fx<'g> {
             l.remove(j);
         }
         let l = [ty, g.val128(t::U128, l[0].0), g.val128(t::U128, l[0].1)];
-        self.apply(start, g.adts[a as usize].ty, &l)
+        self.apply(start, g.adts[a].ty, &l)
     }
     /// The parts of the pattern of a pattern type, both ends inclusive.
     fn ranges(&mut self, ty: Ty, l: &mut Vec<(u128, u128)>) {

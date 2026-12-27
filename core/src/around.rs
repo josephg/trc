@@ -268,7 +268,7 @@ pub fn own_fns(g: &G) -> impl Iterator<Item = &Func> {
 
 /// The structs, enums and unions of this program that are written in it.
 pub fn own_adts(g: &G) -> impl Iterator<Item = &Adt> {
-    (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.tok != 0)
+    g.own_adts().map(|i| &g.adts[i]).filter(|a| a.tok != 0)
 }
 
 /// Those of the fns with a body, and the tokens of that.
@@ -349,7 +349,7 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
             ("type constructed contains", "type", variant.name)
         }
         _ => {
-            let adt = &g.adts[di(def)];
+            let adt = &g.adts[AdtId::of(def)];
             generic(g.fields[adt.fields as usize + position].ty)?;
             ("type constructed contains", "type", adt.name)
         }
@@ -523,11 +523,11 @@ impl Callee {
             d::FN => Callee::of_fn(g, &g.fns[FnId::of(def)]),
             d::VARIANT => {
                 let variant = &g.variants[di(def)];
-                let of = &g.adts[variant.adt as usize];
+                let of = &g.adts[variant.adt];
                 let name = attr::variant_at(g, of, di(def) as u32 - of.variants);
                 Some(Callee { kind: "enum variant", kind_defined: "tuple variant", name, params: None })
             }
-            _ => Callee::of_struct(g, &g.adts[di(def)]),
+            _ => Callee::of_struct(g, &g.adts[AdtId::of(def)]),
         }
     }
     fn of_fn(g: &G, f: &Func) -> Option<Callee> {

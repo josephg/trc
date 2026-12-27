@@ -878,10 +878,17 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_static(&mut self, c: ConstId, tk: u32, ty: Ty) {
         let c = &self.g.consts[c];
-        if c.kind == 0 {
+        if !c.kind.is_static() {
             return;
         }
-        let node = self.tl.root(if c.kind == 1 { El::Frozen(c.name) } else { El::Static }, ty);
+        let node = self.tl.root(
+            if c.kind == ConstKind::Static {
+                El::Frozen(c.name)
+            } else {
+                El::Static
+            },
+            ty,
+        );
         self.tl.pend = Some(Pend { tk, node, ty });
     }
     /// What is behind the brackets of `e[..]` at `lb`, where the operand `e` was `p`, of type `was`. The events since
@@ -938,7 +945,7 @@ impl Fx<'_> {
                 }
                 continue;
             }
-            if mods(t) == 0 && self.adt_of(t).is_none_or(|a| a != self.g.lang[La::BOX as usize]) {
+            if mods(t) == 0 && self.adt_of(t).is_none_or(|a| !self.g.is_lang(a, La::BOX)) {
                 break;
             }
             if mods(t) != 0 {
@@ -1066,7 +1073,7 @@ impl Fx<'_> {
         }
         let own = self.adt_of(x);
         // What is in a box is behind it without a call.
-        if own == Some(self.lang(La::BOX)) && self.adt_of(to) != own {
+        if own == Some(self.g.lang_adt(La::BOX)) && self.adt_of(to) != own {
             let inner = self.app_args(x);
             return self.changes_kind(self.sh(self.ltl[inner as usize]), to);
         }
@@ -1700,7 +1707,7 @@ impl Fx<'_> {
         }
         let from = self.tl.at();
         let array = self.tl.root(El::Temp, t::BOOL);
-        let ty = self.g.adts[self.lang(La::ARGUMENTS) as usize].ty;
+        let ty = self.g.adts[self.lang_adt(La::ARGUMENTS)].ty;
         let to = self.tl.root(El::Temp, ty);
         let mut how = HOLDS;
         for n in args.iter().copied().chain([array]) {
@@ -1786,7 +1793,7 @@ impl Fx<'_> {
         let Some(a) = self.adt_of(ty).filter(|a| self.adt_of(to) == Some(*a)) else {
             return;
         };
-        let field = El::Field(self.g.variants[self.g.adts[a as usize].variants as usize + 1].fields);
+        let field = El::Field(self.g.variants[self.g.adts[a].variants as usize + 1].fields);
         let into = {
             let gv = self.app_args(to);
             self.sh(self.ltl[gv as usize + 1])

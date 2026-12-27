@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// The struct or enum that type `t` is, not a pointer to one.
-pub fn adt_no(g: &G, t: Ty) -> Option<u32> {
+pub fn adt_no(g: &G, t: Ty) -> Option<AdtId> {
     match g.tys[(t & BASE) as usize] {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if mods(t) == 0 => Some(a),
         _ => None,
@@ -178,7 +178,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     // `impl_types` reads those associated types that are given; the others are the default.
     let given = items.iter().zip(0..).map(|(x, i)| match i {
         i if i < types => (*x).into(),
-        i if x.is_none() && !special && !im.neg => g.default_type(t.t0 + i - types, args, np),
+        i if x.is_none() && !special && !im.neg => g.default_type(t.t0.nth(i - types), args, np),
         _ => ImplItem::NONE,
     });
     let items: Vec<ImplItem> = given.chain(marks.iter().flatten().copied()).collect();
@@ -196,7 +196,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
     g.timpls.set(
-        im.id as usize,
+        im.id,
         TImpl {
             tr: tr,
             args,
@@ -211,7 +211,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
             konst: im.konst || g.in_core(im.module) && !inside(),
             rlx: fx.rlx,
             dfl: marks.is_some(),
-            par: 0,
+            par: Maybe::NONE,
         },
     );
 }
@@ -413,7 +413,7 @@ fn nothing_missing(g: &G, im: &Impl, tr: TraitId, t: &Trait, items: &[Def]) {
         }
     }
     for i in (0..t.nt).filter(|i| types[*i as usize].is_none()) {
-        let a = &g.atys[(t.t0 + i) as usize];
+        let a = &g.atys[t.t0.nth(i)];
         if a.name != lex::s::IMPL && a.hid == 0 && !may_lack(a.tok) {
             missing.push((a.tok, a.name));
         }
@@ -467,7 +467,7 @@ fn default_marks(g: &G, items: &[Def]) -> Option<Vec<ImplItem>> {
 
 /// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
 pub fn for_proj(g: &G, im: &Impl) -> bool {
-    let x = &g.timpls[im.id as usize];
+    let x = &g.timpls[im.id];
     let t = g.trargs(x.tr, &x.args)[0];
     mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..))
 }
@@ -478,13 +478,13 @@ pub fn plain_heads(g: &'static G, fx: &mut Fx, impls: &[Impl]) {
     let mut todo: Vec<(&Impl, Ty)> = impls
         .iter()
         .filter(|im| im.for_tok != 0)
-        .map(|im| (im, g.timpls[im.id as usize].args))
+        .map(|im| (im, g.timpls[im.id].args))
         .filter(|x| g.hasj(x.1))
         .collect();
     let asked = g.sels.len();
     // Until that is known nobody finds such an impl.
     for (im, args) in &todo {
-        let x = g.timpls.at(im.id as usize);
+        let x = g.timpls.at(im.id);
         let mut l = g.trargs(x.tr, args).to_vec();
         for t in l.iter_mut().skip(1) {
             if g.hasj(*t) && !g.hasp(*t) {
@@ -513,7 +513,7 @@ pub fn plain_heads(g: &'static G, fx: &mut Fx, impls: &[Impl]) {
 
 /// Puts in place of the associated types in the header of trait impl `im`, whose types are `args`, what they are.
 fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
-    let x = g.timpls.at(im.id as usize);
+    let x = g.timpls.at(im.id);
     fx.reset();
     fx.module = im.module;
     if im.gt != 0 {
@@ -551,11 +551,7 @@ fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
 /// An impl for the opaque type of an alias is one for the type behind it, too: instances know only that.
 pub fn reveal_impls(g: &'static G) {
     let others = g.oimpls.lock().unwrap().clone();
-    for i in others
-        .into_iter()
-        .map(|i| i as usize)
-        .chain(g.base.timpls as usize..g.timpls.len())
-    {
+    for i in others.into_iter().chain(g.own_timpls()) {
         let x = g.timpls[i];
         if !g.hasj(x.args) || x.neg || x.part {
             continue;
@@ -577,7 +573,7 @@ pub fn reveal_impls(g: &'static G) {
 /// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has
 /// left in `next`.
 pub fn link_impl(g: &G, im: &Impl) {
-    let x = g.timpls.at(im.id as usize);
+    let x = g.timpls.at(im.id);
     // Nothing implements a trait unless something says so, but for auto traits.
     if im.neg && !g.is_auto(x.tr) || im.part {
         return;
@@ -593,12 +589,12 @@ pub fn link_impl(g: &G, im: &Impl) {
     }
     if g.traits[x.tr].is(La::LEGACY) {
         if let Some(d) = adt_no(g, x.args) {
-            g.adts.at(d as usize).repr |= attr::RECV;
+            g.adts.at(d).repr |= attr::RECV;
         }
     }
     if g.traits[x.tr].is(La::COERCE) {
         if let Some(d) = adt_no(g, g.trargs(x.tr, &x.args)[0]) {
-            g.adts.at(d as usize).repr |= attr::COERCE;
+            g.adts.at(d).repr |= attr::COERCE;
         }
     }
     g.list_impl(x.tr, x.head, im.id);
@@ -620,17 +616,17 @@ fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
 }
 
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
-fn drop_impl(g: &G, ty: Ty, id: u32, np: u32, im: &Impl) {
+fn drop_impl(g: &G, ty: Ty, id: TImplId, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } {
         Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a,
         _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums"),
     };
-    let x = g.adts.at(a as usize);
+    let x = g.adts.at(a);
     whole(g, ty, np, im.ty_tok, "Drop");
     if x.derive >> COPY.bits() & 1 != 0 {
         fail(attr::name_at(g, x), "the trait `Copy` cannot be implemented for this type; the type has a destructor");
     }
-    x.drop = id + 1;
+    x.drop = Some(id).into();
     *g.dr.get_mut() = true;
     *g.mayd.get_mut() = true;
     if g.core.0 == *g.root {
@@ -654,7 +650,7 @@ fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
             .label("type is not a structure or enumeration")
             .raise()
     };
-    let (row, a) = (a as usize, &g.adts[a as usize]);
+    let (row, a) = (a, &g.adts[a]);
     if a.derive >> tr.bits() & 1 != 0 && !g.odd_arg(ty) {
         fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`", g.tyname(ty)));
     }
@@ -669,7 +665,7 @@ fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
 /// Impls of `CoerceUnsized` and `DispatchFromDyn` say that a struct can become another of its kind: one of its fields
 /// does, which must be able to.
 pub fn coercions(g: &'static G, fx: &mut Fx) {
-    for i in g.base.timpls as usize..g.timpls.len() {
+    for i in g.own_timpls() {
         let im = &g.timpls[i];
         let l = g.traits[im.tr].lang;
         let disp = l == La::DISPATCH as u8 + 1;
@@ -681,9 +677,9 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
         if mods(from) != 0 && g.core.0 == *g.root {
             continue;
         } // those of pointers are in core
-        let of = |t: Ty| adt_no(g, t).filter(|a| !g.adts[*a as usize].is_enum());
+        let of = |t: Ty| adt_no(g, t).filter(|a| !g.adts[*a].is_enum());
         let a = match (of(from), of(to)) {
-            (Some(a), Some(b)) if a == b => &g.adts[a as usize],
+            (Some(a), Some(b)) if a == b => &g.adts[a],
             _ => fail(im.tok, format!("the trait `{name}` may only be implemented for a coercion between structures")),
         };
         if disp && a.repr & (attr::C | attr::PACKED) != 0 {
@@ -696,7 +692,7 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
         let mut new = vec![];
         for f in g.fields.slice(a.fields as usize, a.nfields as usize) {
             let (x, y) = (fx.nz(g.subst(f.ty, args(from))), fx.nz(g.subst(f.ty, args(to))));
-            if adt_no(g, x) == Some(g.lang[La::PHANTOM as usize]) {
+            if adt_no(g, x).is_some_and(|a| g.is_lang(a, La::PHANTOM)) {
                 continue;
             }
             if x != y {
@@ -728,7 +724,7 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
 }
 
 /// Reads the associated types of impl `id`, once all impls are entered.
-pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
+pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: TImplId) {
     if !g.items(im).iter().any(|x| dk(x.1) == d::ATYPE) {
         return;
     }
@@ -749,21 +745,21 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
         if dk(of_trait) != d::ATYPE {
             continue;
         }
-        let it = di(of_trait) as u32;
+        let it = ATyId::of(of_trait);
         fx.same_lifetimes(it);
-        let plain = g.tok(fx.p) == lex::k::EQ && g.atys[it as usize].np == 0;
+        let plain = g.tok(fx.p) == lex::k::EQ && g.atys[it].np == 0;
         if plain {
             fx.p += 1;
         } else {
-            fx.gat_value(im, id as u32, it);
+            fx.gat_value(im, id, it);
         }
-        (fx.impls, fx.al) = (
+        (fx.impls, fx.stands) = (
             if fx.has_feat(mac::ITIAT) || inside() {
                 fx::opaque::RET | fx::opaque::ALI
             } else {
                 0
             },
-            fx::opaque::ALIAS + 1 + id as u32,
+            Stands::Impl(id),
         );
         let at = fx.p;
         let ty = fx.ty_unsized();
@@ -772,8 +768,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
         if g.mine(at) && (at..fx.p).any(|q| g.tok(q) == lex::kw(lex::s::AS)) {
             check_projected(g, fx, &ti, at);
         }
-        if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it as usize].rlx && !fx.granted(g.lang_tr(glob::La::TSIZED), ty)
-        {
+        if ty & LOCAL == 0 && g.lacking(ty) && !g.atys[it].rlx && !fx.granted(g.lang_tr(glob::La::TSIZED), ty) {
             let msg = format!("the size for values of type `{}` cannot be known at compilation time", g.tyname(ty));
             fail(at, msg);
         }
@@ -784,7 +779,7 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
                 .lock()
                 .unwrap()
                 .last()
-                .filter(|w| (w.0, w.1) == (id as u32, it) && w.3 != 0)
+                .filter(|w| (w.0, w.1) == (id, it) && w.3 != 0)
                 .map(|w| (w.3, w.2.clone()))
         };
         if ti.rlx != 0 && ti.rlx != !0 || own.is_some() {
@@ -793,12 +788,12 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
         }
         if plain && g.tok(fx.p) == lex::kw(lex::s::WHERE) {
             fx.p = g.type_at[di(x)];
-            fx.gat_value(im, id as u32, it);
+            fx.gat_value(im, id, it);
             fx.ty_unsized();
         } else if g.tok(fx.p) != lex::k::SEMI && plain {
             fail(fx.p, "expected `;`");
         }
-        if g.atys[it as usize].np != 0 {
+        if g.atys[it].np != 0 {
             fx.generics(im.gt, 0, false);
             fx.gat = 0;
         }

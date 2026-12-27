@@ -84,6 +84,7 @@ os.execv(os.environ["DERUST"], ["derust", *arguments])
 """
 BUILD_SECONDS = 900
 RUN_SECONDS = 120  # a test program of ours, or TIMES what rustc's took if that is more, but MOST at most
+CRASHES = 25  # so many tests that crash are looked behind in a program
 ALONE_SECONDS = 60  # one test by itself
 MOST = 300
 TIMES = 5
@@ -178,6 +179,7 @@ class Project:
         self.wasm = bool(args.target)
         self.documented = False
         self.allowed = {}  # {test program: seconds}, if other than usual
+        self.skips = {}  # {test program: tests that rustc's dies of or hangs in}, never run
         self.dropped = []  # dependencies that are not here
         self.sources = f"{directory}/source"
         self.target = f"{directory}/{'rustc' if compiler == 'rustc' else 'derust'}{'-release' if args.O else ''}"
@@ -322,7 +324,7 @@ class Project:
         self.documented = True
 
     def run(self, program, *arguments, seconds=None):
-        seconds = self.allowed.get(program, seconds or RUN_SECONDS)
+        seconds = seconds or self.allowed.get(program, RUN_SECONDS)
         with open(f"{self.sources}/Cargo.toml", "rb") as f:
             package = tomllib.load(f)["package"]
         scratch = f"{self.directory}/tmp"
@@ -344,7 +346,8 @@ class Project:
 
     def tests(self, program):
         """{test: "ok" or what it is else}, and the output."""
-        code, out, err = self.run(program, "--test-threads=4")
+        skips = self.skips.get(program, [])
+        code, out, err = self.run(program, "--test-threads=4", *(["--exact"] if skips else []), *(x for test in skips for x in ("--skip", test)))
         found = dict(OUTCOME.findall(out))
         if not re.search(r"(?m)^running \d+ tests?$", out):
             found = {"(main)": "ok" if code == 0 else f"exit {code}"}
@@ -353,7 +356,7 @@ class Project:
     def one_test(self, program, test):
         """Runs one test by itself: did it pass, and what did it say?"""
         arguments = [] if test == "(main)" else [test, "--exact"]
-        code, out, err = self.run(program, *arguments, seconds=ALONE_SECONDS)
+        code, out, err = self.run(program, *arguments, seconds=max(ALONE_SECONDS, self.allowed.get(program, 0)))
         passed = code == 0 and (test == "(main)" or re.search(r"(?m)^test .*\.\.\. ok", out))
         return bool(passed), f"{how_it_ended(code)}\n{out[-1500:]}{err[-1500:]}"
 
@@ -379,11 +382,19 @@ class Comparison:
     def __init__(self, theirs, ours):
         self.theirs, self.ours = theirs, ours
         self.programs, self.errors = theirs.build()
-        self.wanted, self.seconds, self.too_long = {}, {}, []
+        self.wanted, self.seconds, self.too_long, self.skipped = {}, {}, [], {}  # `skipped`: {target: tests that rustc's own program dies of or hangs in}
         for target, program in self.programs.items():
             theirs.allowed[program] = MOST
             started = time.time()
             found, code, _ = theirs.tests(program)
+            while code not in (0, 101):
+                # What lies behind counts, too, without the tests that rustc's own program dies of or hangs in.
+                more = self.culprits(theirs, program, code)
+                if not more or len(theirs.skips.get(program, [])) > CRASHES:
+                    break
+                theirs.skips[program] = self.skipped[target] = theirs.skips.get(program, []) + more
+                started = time.time()
+                found, code, _ = theirs.tests(program)
             self.wanted[target], self.seconds[target] = passed(found), round(time.time() - started, 1)
             if code == "no end":  # no test of it counts, for ours could not be held to anything
                 self.too_long.append(target)
@@ -405,6 +416,7 @@ class Comparison:
                 self.failures.append((target, f"{len(tests)} tests", "does not compile\n" + self.errors.pop(target, self.ours.without)))
                 continue
             if target != DOC:
+                self.ours.skips[mine[target]] = self.skipped.get(target, [])
                 self.ours.allowed[mine[target]] = min(MOST, max(RUN_SECONDS, round(TIMES * self.seconds.get(target, 0))))
             started = time.time()
             found, code, output = self.theirs.documentation(self.ours) if target == DOC else self.ours.tests(mine[target])
@@ -412,7 +424,7 @@ class Comparison:
             if target in self.seconds and seconds > max(SLOW_SECONDS, SLOW * self.seconds[target]):
                 self.slow.append((target, self.seconds[target], seconds))
             if target != DOC and isinstance(code, int) and code > 128:
-                found = {**self.behind_crashes(target, mine[target]), **found}
+                found = {**self.behind_crashes(self.ours, mine[target]), **found}
             bad = sorted((test for test in tests if found.get(test) != "ok"), key=lambda test: found.get(test) is None)
             for test in bad[:MANY]:
                 self.look_again(target, mine.get(target), test, found.get(test))
@@ -422,11 +434,19 @@ class Comparison:
             if code not in (0, 101):
                 self.failures.append((target, WHOLE, f"{how_it_ended(code)}\n{output[-1500:]}"))
 
-    def behind_crashes(self, target, program):
+    def culprits(self, project, program, code):
+        """The tests that a program was killed by, or hangs in."""
+        if code != "no end":
+            return [test for test, how in self.behind_crashes(project, program).items() if "had begun" in how]
+        _, out, _ = project.run(program, "--test-threads=4", *(["--exact"] if project.skips.get(program) else []), *(x for test in project.skips.get(program, []) for x in ("--skip", test)), seconds=80)
+        ended = dict(OUTCOME.findall(out))
+        return [test for test in re.findall(r"(?m)^test (.+?) has been running for over 60 seconds", out) if test not in ended]
+
+    def behind_crashes(self, project, program):
         """The tests of a program that is killed, in one thread: so the last that has begun is the one that did it. Without that one again, for what comes behind."""
-        found, killers = {}, []
-        for _ in range(8):
-            code, out, _ = self.ours.run(program, "--test-threads=1", *(["--exact"] if killers else []), *(x for test in killers for x in ("--skip", test)))
+        found, killers = {}, list(project.skips.get(program, []))
+        for _ in range(CRASHES):
+            code, out, _ = project.run(program, "--test-threads=1", *(["--exact"] if killers else []), *(x for test in killers for x in ("--skip", test)))
             found = {**dict(OUTCOME.findall(out)), **found}
             begun = re.findall(r"(?m)^test (.+?)(?: - should panic)? \.\.\.(?! ?(?:ok|FAILED|ignored|bench))", out)
             if not isinstance(code, int) or code < 129 or not begun or begun[-1] in killers:

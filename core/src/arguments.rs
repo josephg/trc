@@ -91,7 +91,7 @@ impl Fx<'_> {
         let Tk::Closure(closure, _) = g.tys[ty as usize] else {
             return;
         };
-        let start = g.clos[closure as usize].tok;
+        let start = g.clos[closure].tok;
         g.lenient.called.lock().unwrap().insert(self.p, Called::Closure { start });
         self.taken = Some(Taken { open: self.p, params: self.elems(params) });
     }

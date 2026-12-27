@@ -144,7 +144,7 @@ impl Fx<'_> {
             .all(&g.variants)
             .map(|i| &g.variants[i])
             .find(|v| inside(v.fields, v.nfields) && v.nfields != 0)
-            .map(|v| format!("variant `{}::{}`", g.name(g.adts[v.adt as usize].name), g.name(v.name)))
+            .map(|v| format!("variant `{}::{}`", g.name(g.adts[v.adt].name), g.name(v.name)))
             .or_else(|| {
                 let adt = g
                     .all(&g.adts)

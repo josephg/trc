@@ -97,7 +97,7 @@ impl Maker<'_, '_> {
         let (mut r, mut quiet, mut generic, mut binds) = (!self.parts(), false, false, false);
         if self.fx.cur.is_some() {
             let f = &self.g.fns[self.fx.cur.unwrap()];
-            (quiet, generic) = (f.opaques == 0 && !self.asks, f.np != 0);
+            (quiet, generic) = (f.opaques.is_none() && !self.asks, f.np != 0);
         }
         for e in &l {
             r = r && self.steps(e);

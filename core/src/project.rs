@@ -142,14 +142,14 @@ pub struct Left {
     exports: Vec<(LinkedBits, u32)>,
     firsts: Vec<(ConstId, u32)>,
     ctors: Vec<(Def, FnId)>,
-    oimpls: Vec<u32>,
-    kdefs: Vec<(ConstId, u32)>,
+    oimpls: Vec<TImplId>,
+    kdefs: Vec<(ConstId, ATyId)>,
     binders: Vec<(Bound, u32)>,
     pub log: (&'static [(u32, u32)], &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
     renamed: Vec<(u32, u32)>,
     pub files: Option<One<Libs>>,
-    pub by_trait: Vec<(TraitId, u32)>,
+    pub by_trait: Vec<(TraitId, TImplId)>,
     /// Names that this crate gives to macros that are programs.
     pub foreign: Vec<u32>,
     /// Can one be led to such macros from here?
@@ -442,7 +442,7 @@ pub fn finish(g: &'static G, id: u64) {
             .filter(|x| own(x.1.bits()))
             .map(|(a, b)| (*a, *b))
             .collect(),
-        oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(**x)).copied().collect(),
+        oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(x.bits())).copied().collect(),
         kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0.bits())).copied().collect(),
         binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
         log: g.mac.logs.last().copied().unwrap(),
@@ -454,7 +454,7 @@ pub fn finish(g: &'static G, id: u64) {
         aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
         long: crate::life::long_names(g, true),
         foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, e)).collect(),
-        by_trait: shared::by_trait(g, g.base.timpls as usize, g.timpls.len()),
+        by_trait: shared::by_trait(g, g.base.timpls.row(), g.timpls.len()),
         flags: flags(g),
     };
     shared::publish_names(no, g.names.memory());

@@ -157,13 +157,9 @@ fn type_of(g: &G, mut q: u32) -> Option<(Ty, bool)> {
             }
             q += 1;
         }
-        let a = (g.base.aliases as usize..g.aliases.len())
-            .map(|i| &g.aliases[i])
-            .find(|a| a.tok == q + 1)?;
+        let a = g.own_aliases().map(|i| &g.aliases[i]).find(|a| a.tok == q + 1)?;
         return Some((a.ty, a.np != 0));
     }
-    let a = (g.base.adts as usize..g.adts.len())
-        .map(|i| &g.adts[i])
-        .find(|a| a.tok == behind)?;
+    let a = g.own_adts().map(|i| &g.adts[i]).find(|a| a.tok == behind)?;
     Some((a.ty, a.np != 0))
 }

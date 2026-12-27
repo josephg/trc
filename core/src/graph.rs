@@ -407,7 +407,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                     } else {
                         0
                     })
-                    & if a.drop != 0 { !MINE } else { !0 };
+                    & if a.drop.is_some() { !MINE } else { !0 };
             }
             El::At(..) | El::Rest(_) | El::Tail(_) => !inside && matches!(self.g.tys[up as usize], Tk::Array(..)),
             _ => false,
@@ -1541,7 +1541,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                     self.g.adt(up.ty).is_some_and(|a| {
                         a.is_enum() && a.nvariants > 1
                             || a.repr & crate::attr::UNION != 0
-                            || a.drop != 0 && moves
+                            || a.drop.is_some() && moves
                             || a.repr & crate::attr::PACKED != 0
                     })
                 }

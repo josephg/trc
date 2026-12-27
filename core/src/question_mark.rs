@@ -229,7 +229,7 @@ impl Fx<'_> {
         let given = |close: u32| {
             let ty = self.results.iter().rev().find(|x| x.0 == close)?.1;
             let args = self.arguments_of(ty);
-            let is_result = self.adt_of(self.sh(ty)) == Some(self.lang(La::RESULT));
+            let is_result = self.adt_of(self.sh(ty)) == Some(self.g.lang_adt(La::RESULT));
             is_result.then(|| self.tn(args[1]))
         };
         let mut chain = vec![];
