@@ -1,5 +1,5 @@
 //! Which placeholder of a text like that of `println` is for a value that cannot be formatted.
-use crate::fail::{Applicability, Edit, InText, Remark};
+use crate::fail::{unless_wrong, Applicability, Edit, InText, Remark};
 use crate::glob::*;
 use crate::lex::Token;
 use crate::lex::{k, str_bytes};
@@ -149,7 +149,7 @@ fn plural(count: usize) -> &'static str {
 /// The text at `tk` asks for more arguments than those that begin at `starts`.
 #[cold]
 pub fn too_few(g: &G, tk: u32, starts: &[u32]) -> Option<CompileError> {
-    guard(|| too_few_in(&Text::new(g, g.srcpos(tk))?, starts)).ok().flatten()
+    unless_wrong(|| too_few_in(&Text::new(g, g.srcpos(tk))?, starts)).flatten()
 }
 
 fn too_few_in(text: &Text, starts: &[u32]) -> Option<CompileError> {
@@ -229,7 +229,7 @@ fn too_few_in(text: &Text, starts: &[u32]) -> Option<CompileError> {
 #[cold]
 pub fn at(g: &G, tk: u32, from: usize, to: usize, msg: String) -> CompileError {
     let place = |text: Text| text.error(msg.clone(), vec![text.stretch(from, to, true, "")?]);
-    let e = guard(|| Text::new(g, g.srcpos(tk)).and_then(place)).ok().flatten();
+    let e = unless_wrong(|| Text::new(g, g.srcpos(tk)).and_then(place)).flatten();
     let e = e.unwrap_or_else(|| CompileError::new(tk, msg));
     e.note(
         "the only appropriate formatting traits are:\n\
@@ -255,7 +255,7 @@ pub fn not_closed(g: &G, tk: u32, open: usize, end: usize) -> CompileError {
         let label = "expected `}` in format string".into();
         text.error(msg.into(), vec![InText { start, end: start + 1, primary: true, label }, brace])
     };
-    let found = guard(|| Text::new(g, g.srcpos(tk)).and_then(place)).ok().flatten();
+    let found = unless_wrong(|| Text::new(g, g.srcpos(tk)).and_then(place)).flatten();
     found.unwrap_or_else(|| CompileError::new(tk, msg))
 }
 
@@ -287,7 +287,7 @@ pub fn of_field(g: &G, tk: u32, open: usize, starts: &[u32]) {
         let e = e.note("consider moving this expression to a local variable and then using the local here instead");
         Some(e.remark(help))
     };
-    if let Ok(Some(e)) = guard(|| Text::new(g, g.srcpos(tk)).and_then(made)) {
+    if let Some(Some(e)) = unless_wrong(|| Text::new(g, g.srcpos(tk)).and_then(made)) {
         e.raise();
     }
 }
@@ -330,7 +330,7 @@ pub fn name_in_text(g: &G, token: u32, name: &str) -> Option<InText> {
         let from = this.from + 1 + space;
         text.stretch(from, from + name.chars().count(), true, "")
     };
-    guard(find).ok().flatten()
+    unless_wrong(find).flatten()
 }
 
 /// `%d` and the like in a text, as placeholders. None if there is none that is known.
@@ -377,9 +377,7 @@ fn of_printf(literal: &str) -> Option<String> {
 /// Some arguments of those that begin at `starts` are not used by the text at `tk`. `named`: which have a name.
 #[cold]
 pub fn unused(g: &G, tk: u32, starts: &[u32], used: &[bool], named: &[usize]) -> Option<CompileError> {
-    guard(|| unused_in(&Text::new(g, g.srcpos(tk))?, starts, used, named))
-        .ok()
-        .flatten()
+    unless_wrong(|| unused_in(&Text::new(g, g.srcpos(tk))?, starts, used, named)).flatten()
 }
 
 fn unused_in(text: &Text, starts: &[u32], used: &[bool], named: &[usize]) -> Option<CompileError> {
@@ -505,7 +503,7 @@ pub fn explain(g: &G, tok: u32, tr: TraitId, mut e: CompileError) -> CompileErro
     let found = if is_inline {
         Some((source, usize::MAX, Some(g.name(g.tok(tok).payload()).to_string())))
     } else {
-        guard(|| text_for(g, source)).ok().flatten()
+        unless_wrong(|| text_for(g, source)).flatten()
     };
     let Some((text, index, name)) = found else { return e };
     let Some(text) = Text::new(g, text) else { return e };

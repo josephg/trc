@@ -27,6 +27,8 @@ OTHER_JSON = {
     "operands.rs",
     "casts_of_pointers.rs",
     "asserted.rs",
+    "helps_in_the_line.rs",
+    "methods_and_bounds.rs",
 }
 sys.path.insert(0, str(HERE.parent / "tools"))
 import json_messages  # noqa: E402

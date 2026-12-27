@@ -50,6 +50,8 @@ use operands::{ASSIGNS, SIGNS};
 mod both;
 #[path = "lay.rs"]
 mod lay;
+#[path = "nomethod.rs"]
+mod nomethod;
 #[path = "resting.rs"]
 mod resting;
 #[path = "said.rs"]
@@ -67,7 +69,6 @@ mod unsatisfied;
 #[path = "wide.rs"]
 pub mod wide;
 use soft::is_soft;
-use unsatisfied::exists_but;
 use wide::{is_odd, is_wide};
 #[path = "advice.rs"]
 pub mod advice;
@@ -916,6 +917,8 @@ pub struct Fx<'g> {
     base_of: (u32, E),
     /// This body is read again because of an error in it, see recover.rs.
     pub telling: bool,
+    /// While `telling`: what each method was called on, by the token of its name.
+    calls_told: Vec<nomethod::Called>,
     /// Then: by the token that ends a call or a `S { .. }`, the type that it has whatever is wrong in it.
     pub results: Vec<(u32, Ty)>,
     /// And the types of what is left out, by the token that stands there.
@@ -1279,6 +1282,7 @@ impl<'g> Fx<'g> {
             behind: 0,
             base_of: (0, E::new(NONE, Unit)),
             telling: false,
+            calls_told: vec![],
             results: vec![],
             given_types: vec![],
             let_types: vec![],
@@ -1588,15 +1592,7 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     fn private(&self, x: Def, sym: u32, tk: u32) -> ! {
-        let kind = crate::wording::kind_of_def(self.g, x);
-        let code = if matches!(dk(x), d::CTOR | d::VARIANT) {
-            603
-        } else {
-            624
-        };
-        CompileError::new(tk, format!("{kind} `{}` is private", self.g.name(sym)))
-            .with_code(code)
-            .raise()
+        crate::wording::private_item(self.g, x, sym, tk).raise()
     }
     /// The same for what `sym` is in module `m`.
     #[cold]
@@ -1860,6 +1856,7 @@ impl<'g> Fx<'g> {
         self.lents.clear();
         self.named.clear();
         self.temps.clear();
+        self.calls_told.clear();
         if self.tl_on {
             self.tl.clear();
         }
@@ -4331,20 +4328,28 @@ impl<'g> Fx<'g> {
         number
             || self.says(tr.into(), ty)
             || g.impls_of(tr).into_iter().map(|i| &g.timpls[i]).any(|im| {
-                im.args & LOCAL == 0 && {
+                !im.neg && im.args & LOCAL == 0 && {
                     let of = g.trargs(tr, &im.args)[0];
                     let (kind, inner) = if is_ptr(of) { g.deref(of) } else { (0, of) };
                     let (own_kind, own_inner) = if mods(ty) != 0 { self.der(ty) } else { (0, own) };
                     // `impl<T: ..> Tr for T` is for few, as fn pointers; `for &T` is for those whose `T` has it.
                     kind == own_kind
                         && if matches!(g.tys[(inner & BASE) as usize], Tk::Param(_)) {
-                            kind != 0 && self.implements_any(tr, own_inner)
+                            kind > MUTREF || kind != 0 && self.implements_any(tr, own_inner)
                         } else {
                             list(inner) && (list(own_inner) || matches!(self.lk_any(own_inner), Lt::Array(..)))
+                                || self.is_tuple_like(inner, own_inner)
                                 || head(inner) == self.adt_of(own_inner).map_or(own_inner, |a| g.adts[a].ty)
                         }
                 }
             })
+    }
+    /// Is `own` a tuple of as many as the type `of` of an impl is?
+    fn is_tuple_like(&self, of: Ty, own: Ty) -> bool {
+        match (self.g.tys[(of & BASE) as usize], self.lk_any(own)) {
+            (Tk::Tuple(_, count), Lt::Tuple(_, own)) => count == own,
+            _ => false,
+        }
     }
     /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
     #[cold]
@@ -15403,6 +15408,9 @@ impl<'g> Fx<'g> {
         let nt = self.p - 1;
         let mut e = e.typed(self.sh(e.ty()));
         let (e0, plain) = (e, std::mem::take(&mut self.plain));
+        if self.telling && !plain {
+            self.calls_told.push(nomethod::Called { name: nt, on: e0.ty() });
+        }
         if !plain && self.g.marks_of(name) & ODD != 0 {
             return self.probe(e0, name, nt);
         }
@@ -15468,7 +15476,7 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) {
                                 return self.method_behind(x, name, e0, nt);
                             }
-                            self.no_method(e, name, nt);
+                            self.no_method(e0, name, nt);
                         }
                         if f.inl & crate::collect::NEWFN != 0 {
                             self.using(x, nt);
@@ -15484,13 +15492,14 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) {
                                 return self.method_behind(x, name, e0, nt);
                             }
+                            self.no_method(e0, name, nt);
                         }
                         // Nor is it there if the impl's bounds do not hold.
-                        if f.nib != 0 && !self.reaches(f, ty) {
+                        if (f.nib != 0 || self.telling) && !self.reaches(f, ty) {
                             if let Some(x) = self.over_deref(e) {
                                 return self.method_behind(x, name, e0, nt);
                             }
-                            if self.bounds_hide(e, name) {
+                            if !self.lacks(&[ty], name).is_empty() {
                                 self.no_method(e0, name, nt);
                             }
                         }
@@ -15498,6 +15507,7 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) {
                                 return self.method_behind(x, name, e0, nt);
                             }
+                            self.no_method(e0, name, nt);
                         }
                         if self.ltat != 0 {
                             self.lifes_given(f, true);
@@ -15661,7 +15671,8 @@ impl<'g> Fx<'g> {
             return None;
         }
         let derefs = self.derefs(a);
-        (!derefs).then(|| format!("{}<{}>", g.name(a.name), crate::wording::param_names(g, a.gt | a.lt).join(", ")))
+        let path = g.trimmed_path(mkdef(d::TYPE, a.ty));
+        (!derefs).then(|| format!("{path}<{}>", crate::wording::param_names(g, a.gt | a.lt).join(", ")))
     }
     /// Method `name` of `x`, which `e` derefs to and which has none itself.
     #[inline(never)]
@@ -15671,36 +15682,10 @@ impl<'g> Fx<'g> {
     /// What `e` derefs to gave `error`: if that is that it has no method `name`, that is told of `e`.
     #[cold]
     fn none_behind(&mut self, e: E, name: u32, tk: u32, error: CompileError) -> ! {
-        if error.tok == tk && error.msg.starts_with("no method named") {
+        if error.tok == tk && (error.has_code("E0599") || error.has_code("E0689")) {
             self.no_method(e, name, tk);
         }
         error.raise()
-    }
-    #[cold]
-    fn no_method(&mut self, e: E, name: u32, tk: u32) -> ! {
-        let ty = self.sh(e.ty());
-        let of = self.tn(ty);
-        // What is not known may be what the type derefs to.
-        let is_open = |a| self.derefs(&self.g.adts[a]);
-        if of == "_" || crate::wording::names_unknown(&of) && self.adt_of(ty).is_some_and(is_open) {
-            fail(tk, "type annotations needed");
-        }
-        let kind = crate::wording::kind_of(self.g, if ty & LOCAL == 0 { ty } else { self.norm(ty, false) });
-        let kind = match self.adt_of(ty) {
-            Some(a) => crate::wording::adt_kind(&self.g.adts[a]),
-            None => kind,
-        };
-        if self.bounds_hide(e, name) {
-            exists_but(tk, "method", self.g.name(name), kind, &of).raise();
-        }
-        let unapplied = self.unapplied(ty, name);
-        let shown = unapplied.as_ref().unwrap_or(&of);
-        let msg = format!("no method named `{}` found for {kind} `{shown}` in the current scope", self.g.name(name));
-        let mut error = CompileError::new(tk, msg).with_code(599);
-        if unapplied.is_some() {
-            error = error.label(format!("method not found in `{of}`"));
-        }
-        self.with_similar_method(e, tk, error).raise()
     }
     /// The one candidate `x` of type `ty`, if no method of a trait can come before it when it is called for a value of
     /// type `t`: then `probe` need not look. Else 0. Its name is that of a method of a trait too, perhaps of one of
@@ -16228,7 +16213,12 @@ impl<'g> Fx<'g> {
                     }
                     let i = FnId::of(f);
                     let f = &self.g.fns[i];
-                    return f.has_self && self.g.by(f) == rm && !self.g.odd_self(f) && !self.unstable(i);
+                    let asks = f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret);
+                    return f.has_self
+                        && self.g.by(f) == rm
+                        && !self.g.odd_self(f)
+                        && !self.unstable(i)
+                        && (!asks || self.returns(f, x));
                 }
             }
         }
