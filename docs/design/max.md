@@ -77,7 +77,7 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles, so these two
 **A. Go on in the walk.** Blocks and versions as tables beside the list.
 **B. Turn the old form into one with values set once, for `max`, in place.** The same `Inst`, new rules, new passes, the same generator.
 **C. A form and a crate of its own**, from the finished body to the bytes, sharing the front end, the linker, tables for unwinding and the image of the library.
-Cranelift behind our inliner, as an experiment, was dropped (user, 27 December 2026): LLVM's output shows what these optimisations can reach. What it does not show, whether *our short list* gets most of it, LLVM can say too, with only the passes of that list.
+**(D) Cranelift** in place of our generators, behind our inliner. An experiment is under way (branch `cranelift`, 27 December 2026) and may change this whole document: if its code is good enough, C needs only stages 1 to 5, or nothing, and more targets come with it. Beside it, LLVM with only the passes of our list tells whether the list is right.
 
 The same three loops through each:
 
