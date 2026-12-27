@@ -215,7 +215,7 @@ impl Fx<'_> {
         let (Tk::Proj(it, a), 0) = (g.tys[me.base()], mods(me)) else {
             return false;
         };
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         if it < g.base.atys || x.of.is_opaque() {
             return true;
         }

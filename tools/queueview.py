@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A page to watch the queues of the machines for tests (tools/turn.py): what runs, what waits and why, what is done.
 Runs on that machine, for 127.0.0.1 alone; tools/queueview.sh starts it and opens the way to it. queueview.py [PORT]"""
-import functools, http.server, json, os, re, shutil, socket, sys, threading, time, urllib.parse
+import functools, glob, http.server, json, os, re, shutil, socket, sys, threading, time, urllib.parse
 
 DIR = os.path.realpath(os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target"))  # on simbox behind a link
 # As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row, and until short jobs start all the same.
@@ -121,7 +121,7 @@ def arrival(ticket):
 def logged():
     """The log: jobs that have ended, newest first, and those that have only started, by process."""
     started, done = {}, []
-    for line in read(DIR + "/queue.log").splitlines()[-1000:]:
+    for line in read(DIR + "/queue.log").splitlines()[-4000:]:
         part = line.split("\t")
         if len(part) in (8, 9, 10) and part[2].isdigit():
             ticket, kind, start, end, code, name, folder, command, cores, cpu = (part + ["", ""])[:10]
@@ -132,6 +132,41 @@ def logged():
             else:
                 started[ticket] = record
     return started, done
+
+
+def lane(now):
+    """The jobs of tools/dev.py, beside the line, and how many there were in the last hours."""
+    found = []
+    for path in sorted(glob.glob(DIR + "/lane/*.json")):
+        try:
+            note = json.loads(read(path))
+        except ValueError:
+            continue
+        if os.path.isdir(f"/proc/{note['pid']}"):
+            state = "waits for a benchmark" if not note["start"] else "stands still for a benchmark" if note.get("frozen") else "runs"
+            found.append(dict(who=note["name"], short=shorten(note["command"]), command=note["command"], state=state, seconds=now - (note["start"] or note["asked"]) - note.get("paused", 0)))
+    ended = [line.split("\t") for line in read(DIR + "/dev.log").splitlines()[-4000:]]
+    ended = [x for x in ended if len(x) > 6 and int(x[2]) > now - WHO_HOURS * 3600]
+    return dict(jobs=found, count=len(ended), ran=sum(int(x[2]) - int(x[1]) - int(x[4]) for x in ended), waited=sum(int(x[1]) - int(x[0]) for x in ended))
+
+
+WHO_HOURS = 6
+
+
+def who_waited(now, done, waiting):
+    """For each name, how long its jobs of the last hours stood in line and ran, longest wait first: who is held up, and by whom."""
+    names = {}
+    for record in [r for r in done if r["end"] and r["end"] > now - WHO_HOURS * 3600] + waiting:
+        begun = record.get("start") or now
+        waits, ran, left = names.setdefault(record["who"], ([], [], []))
+        waits.append(max(0, begun - record["arrived"]))
+        if record.get("end"):
+            ran.append(record["end"] - begun)
+        else:
+            left.append(record)
+    middle = lambda numbers: sorted(numbers)[len(numbers) // 2]
+    rows = [dict(who=who, jobs=len(waits), line=len(left), waited=sum(waits), middle=middle(waits), most=max(waits), ran=sum(ran)) for who, (waits, ran, left) in names.items()]
+    return sorted(rows, key=lambda row: -row["waited"])
 
 
 def runs_seen():
@@ -334,6 +369,7 @@ def state():
     done.sort(key=lambda r: r["end"] or r["start"], reverse=True)
     title, lines = phase(now, running, timings, done)
     runs, ended = many(running + timings + waiting)
+    whos, since = who_waited(now, done, timings + waiting), min((r["start"] for r in done), default=now)
     done = sorted(done[:40] + ended, key=lambda r: r["end"] or r["start"], reverse=True)
     old = pausing + [w for w in waiting if w["kind"] == "timing alone"]
     if old:  # begun with the turn.sh from before 27 December 2026
@@ -345,13 +381,13 @@ def state():
     why = ""
     if title in ("Running tests", "Idle") and waiting + timings:
         if first and first["cores"] > cores - used:
-            why = f"{used} cores are given out, the first in line asks for {first['cores']} more. Up to {cores * 3 // 2} are given out while no more than {max(cores * 26 // 32, cores - first['cores'])} are really at work, and up to {cores * 2} while no more than {cores * 20 // 32} are; one job after the other. "
+            why = f"{used} cores are given out, the first in line asks for {first['cores']} more. More than {cores - cores * 8 // 32} are given out while no more than {max(cores * 26 // 32, cores - first['cores']) - cores * 8 // 32} are really at work (landings: {cores * 8 // 32} more); jobs of half a minute start at once. "
             why += "Others that fit go ahead until it has waited for 5 minutes." if now - first["arrived"] < FILL else f"All wait for that; the longest running is {running[0]['who']}, {running[0]['short'][:60]}." if running else ""
         elif running and memory["MemAvailable"] < 12:
             why = "Less than 12 GB of memory are free. Nothing new starts until there are."
     disks = {d: shutil.disk_usage(d).free / 2**30 for d in ("/scratch", "/home") if os.path.isdir(d)}
     return dict(now=now, host=os.uname().nodename, processor=processor(), many=runs, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used, asked=sum(w["cores"] or 0 for w in waiting), busy=at_work(),
-                load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done)
+                load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done, lane=lane(now), whos=whos, who_since=max(now - WHO_HOURS * 3600, since))
 
 
 PAGE = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Queue</title><style>
@@ -363,15 +399,17 @@ body { font: 15px/1.45 system-ui, sans-serif; max-width: 1000px; margin: 0 auto;
 .dim, .job small { color: var(--dim) } .bad { color: var(--bad) } .why { font-weight: 600; margin: .3em 0 }
 .job { display: grid; grid-template-columns: 11em 1fr 18em; gap: 0 1em; padding: .4em 0; border-top: 1px solid var(--line); cursor: pointer }
 .job small { display: block } .job small.bad { color: var(--bad) } .job code { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .job.open code { white-space: pre-wrap; overflow-wrap: anywhere }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums } td, th { text-align: right; padding: .3em .6em; border-top: 1px solid var(--line); font-weight: 400 } th { color: var(--dim); border: 0 } td:first-child, th:first-child { text-align: left; padding-left: 0 } .scroll { overflow-x: auto }
 .many .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: .3em 0; grid-column: 1 / 4 } .bar i { display: block; height: 100%; background: var(--good) }
 dialog { width: min(1100px, 96vw); height: 92vh; max-width: none; max-height: none; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 0 } dialog[open] { display: flex; flex-direction: column } dialog::backdrop { background: #0008 }
 #top { padding: .7em 1em; border-bottom: 1px solid var(--line); overflow-wrap: anywhere } #top button { float: right; font: inherit; margin-left: 1em } #what { max-height: 6em; overflow: auto; font: 12px/1.4 ui-monospace, monospace; color: var(--dim) }
 #info { padding: .5em 1em; border-bottom: 1px solid var(--line); font-size: 14px; max-height: 40%; overflow: auto } #info:empty { display: none } #info a { text-decoration: underline; cursor: pointer }
 #text { outline: none; flex: 1; overflow: auto; margin: 0; padding: .7em 1em; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+.lane { font-size: 13px; margin-top: 1.2em; overflow-wrap: anywhere }
 .time a { font-size: 13px; text-decoration: underline }
 .time { text-align: right; font-variant-numeric: tabular-nums } @container (max-width: 700px) { .job { grid-template-columns: 1fr auto } .job code { grid-column: 1 / 3; grid-row: 2 } }
 </style><div id="all"></div><div id="machines"></div>
-<template id="new"><div class="host dim"></div><h1 class="title"></h1><div class="lines"></div><div class="state dim"></div><h2 class="m"></h2><div class="many"></div><h2 class="r"></h2><div class="running"></div><h2 class="w"></h2><div class="why"></div><div class="waiting"></div><h2>Last finished</h2><div class="done"></div></template>
+<template id="new"><div class="host dim"></div><h1 class="title"></h1><div class="lines"></div><div class="state dim"></div><h2 class="m"></h2><div class="many"></div><h2 class="r"></h2><div class="running"></div><h2 class="w"></h2><div class="why"></div><div class="waiting"></div><div class="lane dim"></div><h2 class="s"></h2><div class="whos scroll"></div><h2>Last finished</h2><div class="done"></div></template>
 <dialog id="one"><div id="top"><button onclick="$('one').close()">Close</button><b id="name"></b> <span id="how" class="dim"></span><div id="what"></div></div><div id="info"></div><pre id="text" tabindex="0"></pre></dialog><script>
 const $ = id => document.getElementById(id)
 const span = s => (s = Math.max(0, Math.round(s)), s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min " + s % 60 + " s" : Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min")
@@ -425,6 +463,14 @@ function draw() {
   part("m").textContent = s.many.length ? "Runs over many programs" : ""
   show("many", s.many, j => [doing(j), `${j.done} of ${j.total || "?"} done` + (j.done ? ": " + Object.entries(j.counts).map(([k, n]) => n + " " + k).join(", ") : "") + (left(j) && ", " + left(j)) + ", begun at " + at(j.start)])
   if (!s.many.length) part("many").textContent = ""
+  part("lane").textContent = ""
+  if (s.lane.jobs.length + s.lane.count) add(part("lane"), "div", `Beside the line (dev): ${s.lane.jobs.length} now, ${s.lane.count} in the last 6 hours, ran ${span(s.lane.ran)} in all, waited ${span(s.lane.waited)}`)
+  for (const j of s.lane.jobs) add(part("lane"), "div", `${j.who}: ${j.short.slice(0, 90)}, ${j.state}, ${span(j.seconds)}`).title = j.command
+  part("s").textContent = "Who stood in line, since " + at(s.who_since)
+  const table = document.createElement("table"), line = (cells, tag) => { const row = add(table, "tr", ""); cells.forEach(c => add(row, tag, c)) }
+  line(["", "jobs", "waited in all", "middle", "longest", "ran in all"], "th")
+  for (const w of s.whos) line([w.who, w.jobs + (w.line ? `, ${w.line} still in line` : ""), span(w.waited), span(w.middle), span(w.most), span(w.ran)], "td")
+  part("whos").replaceChildren(table)
   show("running", s.running, j => ["runs " + span(s.now - j.start), waited(j)])
   show("waiting", s.waiting, j => ["waits " + span(s.now - j.arrived), ""])
   show("done", s.done, j => [j.end ? "ran " + span(j.end - j.start) : "end not known", (j.how ? j.how : j.code == "killed" ? "killed, " : j.code != "0" ? "exit code " + j.code + ", " : "") + (j.how ? "" : waited(j)) + (j.cpu ? ", used " + (j.cpu / Math.max(1, j.end - j.start)).toFixed(1) + " cores" : "") + (j.end ? ", ended " + new Date(j.end * 1000).toTimeString().slice(0, 5) : ""), j.code != "0"])

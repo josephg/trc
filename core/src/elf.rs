@@ -11,7 +11,7 @@
 //!   data of C libraries; what each thread gets a copy of; all other data. Behind that, only in memory, large zeros.
 //! - Can be read: tables for the loader and for the unwinder.
 //! - Not loaded, and only with a table of symbols: that, the names of the sections, what `-g` adds, section headers.
-use crate::{cg::*, glob::*, link::*, objs::*, unwind::*, util::*};
+use crate::{cg::*, glob::*, link::*, objs::*, undefined, unwind::*, util::*};
 use std::sync::atomic::Ordering::*;
 
 const PAGE: usize = 0x1000;
@@ -53,15 +53,23 @@ static FREEBSD: Os = Os {
 };
 
 /// Libraries of FreeBSD that std and the crate libc name in any case: a program needs one only if it imports something
-/// that begins so, or from the last what no other has.
-pub const BSD: [(&str, &str, &str); 6] = [
-    ("execinfo", "libexecinfo.so.1", "backtrace"),
-    ("kvm", "libkvm.so.7", "kvm_"),
-    ("memstat", "libmemstat.so.3", "memstat_"),
-    ("procstat", "libprocstat.so.1", "procstat_"),
-    ("devstat", "libdevstat.so.7", "devstat_"),
-    ("util", "libutil.so.9", ""),
+/// that this one has.
+pub const BSD: [(&str, &str); 6] = [
+    ("execinfo", "libexecinfo.so.1"),
+    ("kvm", "libkvm.so.7"),
+    ("memstat", "libmemstat.so.3"),
+    ("procstat", "libprocstat.so.1"),
+    ("devstat", "libdevstat.so.7"),
+    ("util", "libutil.so.9"),
 ];
+
+/// The library of FreeBSD that has `name` without being in the table with versions: one of `BSD`, or one of the others
+/// with a private name.
+fn more_of_freebsd(name: &str) -> Option<&'static str> {
+    // For each library a line that begins with it.
+    let mut lines = include_str!("fbsd_more.txt").lines().filter_map(|l| l.split_once(' '));
+    lines.find(|l| l.1.split(' ').any(|n| n == name)).map(|l| l.0)
+}
 
 /// What makes a file one of FreeBSD's for the kernel and the loader, as in `crt1.o`: for which release it was made
 /// (`__FreeBSD_version`). It switches old behaviour on; 12.0 is the first without any that concerns a program. An
@@ -512,19 +520,15 @@ impl<'a> Versions<'a> {
 
 /// Leaves only those of the libraries of `BSD` that the program imports something from.
 fn libraries_for_freebsd(os: &Os, names: &[&str], libs: &mut Vec<String>) {
-    let of = |n: &str| {
-        if n.contains('@') || n.starts_with("_Unwind_") || version(os.libs, n).is_some() {
-            None
-        } else {
-            BSD.iter().find(|x| n.starts_with(x.2))
-        }
-    };
-    libs.retain(|l| BSD.iter().all(|x| x.1 != l) || names.iter().any(|n| of(n).is_some_and(|x| x.1 == l)));
+    let without_version = names.iter().filter(|n| !n.contains('@') && version(os.libs, n).is_none());
+    let more: Vec<&str> = without_version.filter_map(|n| more_of_freebsd(n)).collect();
+    libs.retain(|l| BSD.iter().all(|x| x.1 != l) || more.contains(&&l[..]));
 
-    // libc has this fn too, but there it always fails: it needs the library for threads.
-    let has_threads = |n: &&str| version(os.libs, n).is_some_and(|x| x.0 == "libthr.so.3");
-    if names.contains(&"pthread_key_create") && !names.iter().any(has_threads) {
-        libs.push("libthr.so.3".into());
+    // libc has `pthread_key_create` too, but there it always fails: it needs the library for threads.
+    let threads = "libthr.so.3";
+    let has_threads = |n: &&str| version(os.libs, n).is_some_and(|x| x.0 == threads);
+    if more.contains(&threads) || names.contains(&"pthread_key_create") && !names.iter().any(has_threads) {
+        libs.push(threads.into());
     }
 }
 
@@ -756,14 +760,18 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     let statics = extern_statics(g, cgs, &o, &mut names);
     let mut weak = weak_imports(g, &statics, strong);
 
-    let (mut libs, archives) = native_libs(g, &soname);
+    let mut native = native_libs(g, &soname);
     let (tries, core_panics, unwinds) = (o.tries, o.core_panics, o.unwinds);
     let has_frames = o.unwinds || o.walks;
     let copied = thread_statics(g, &o);
-    let mut c_objects =
-        Objects::load(g, &archives, std::mem::take(&mut o.c_files), &mut names, largest_align(g, &copied), &|n| {
-            version(os.libs, n).is_some()
-        });
+    let mut c_objects = Objects::load(
+        g,
+        &native.archives,
+        std::mem::take(&mut o.c_files),
+        &mut names,
+        largest_align(g, &copied),
+        &|n| version(os.libs, n).is_some(),
+    );
 
     let vars: Vec<usize> = os.vars.iter().map(|n| number_in(&mut names, n)).collect();
     let start_import = number_in(&mut names, os.start);
@@ -778,14 +786,27 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     }
 
     // Where the unwinder is, for a program that names it itself. Else it is opened when something panics.
-    if names.iter().any(|n| n.starts_with("_Unwind_")) && !libs.iter().any(|l| l == "libgcc_s.so.1") {
-        libs.push("libgcc_s.so.1".into());
+    if names.iter().any(|n| n.starts_with("_Unwind_")) && !native.dynamic.iter().any(|l| l == "libgcc_s.so.1") {
+        native.dynamic.push("libgcc_s.so.1".into());
     }
     if is_freebsd {
-        libraries_for_freebsd(os, &names, &mut libs);
+        libraries_for_freebsd(os, &names, &mut native.dynamic);
     }
     weak.extend((0..names.len()).filter(|i| names[*i].ends_with('@')));
     let versions = Versions::new(os, &mut names, &weak);
+    // A name without a version that nobody else has, either.
+    let is_there = |n: &str| {
+        os.vars.contains(&n) || os.parts.iter().any(|p| p.0 == n) || is_freebsd && more_of_freebsd(n).is_some()
+    };
+    let is_open = |i: &usize| {
+        versions.of[*i].is_none() && !weak.contains(i) && !c_objects.local.contains_key(i) && !is_there(names[*i])
+    };
+    let open: Vec<&str> = (0..names.len()).filter(is_open).map(|i| names[i]).collect();
+    if !open.is_empty() {
+        let whole = undefined::Code { cgs, order: &o, places: fnpos };
+        undefined::check(g, &whole, open, &mut native);
+    }
+    let libs = native.dynamic;
     let imports = names.len();
 
     // ---- Where everything is.

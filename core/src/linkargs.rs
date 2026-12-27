@@ -1,7 +1,10 @@
 //! What `-C link-arg` and `-C link-args` ask of a linker, which we have none of: we do it, or know that it changes
 //! nothing for a finished program, or say that we cannot. Cargo passes the `cargo:rustc-link-arg` of build scripts in
 //! the same way.
-use crate::link::{ARCHIVE, FRAMEWORK, LIB, STATIC};
+use crate::{
+    link::{ARCHIVE, FRAMEWORK, LIB, STATIC},
+    undefined::Unresolved,
+};
 
 /// What to do with an argument that is neither carried out nor in the lists below: `true` is an error, `false` a
 /// warning. This is the only place that decides it.
@@ -17,6 +20,7 @@ pub struct Args {
     /// For wasm: names, and whether each must be there.
     pub exports: Vec<(String, bool)>,
     pub stack: Option<u64>,
+    pub unresolved: Unresolved,
     unknown: Vec<String>,
     not_done: Vec<String>,
 }
@@ -33,10 +37,10 @@ const HARMLESS: &str = "-fuse-ld=* --ld-path=* -B* -O* -g* -s -S -x -w -v -m64 -
     --as-needed --no-as-needed --push-state --pop-state --gc-sections --no-gc-sections \
     --print-gc-sections --icf=* --threads* --thread-count=* --no-threads --hash-style=* --build-id* \
     --compress-debug-sections=* \
-    --gdb-index --no-gdb-index --debug-names --eh-frame-hdr --no-eh-frame-hdr --no-undefined --rosegment \
+    --gdb-index --no-gdb-index --debug-names --eh-frame-hdr --no-eh-frame-hdr --rosegment \
     --no-rosegment --enable-new-dtags --disable-new-dtags --rpath-link=* --exclude-libs=* \
     --allow-multiple-definition \
-    --no-allow-shlib-undefined --allow-shlib-undefined --unresolved-symbols=* --warn-* --no-warn-* \
+    --no-allow-shlib-undefined --allow-shlib-undefined --warn-* --no-warn-* \
     --fatal-warnings --no-fatal-warnings --color-diagnostics* --demangle --no-demangle --verbose --stats \
     --time-trace* --pack-dyn-relocs=* \
     --sort-section=* --sort-common --relax --no-relax --no-copy-dt-needed-entries --start-group \
@@ -48,10 +52,10 @@ const HARMLESS: &str = "-fuse-ld=* --ld-path=* -B* -O* -g* -s -S -x -w -v -m64 -
     --stack-first --export-memory --no-entry --no-check-features --no-merge-data-segments";
 /// The same, and the argument behind it belongs to it.
 const HARMLESS_VALUED: &str = "-target -arch -isysroot --sysroot -syslibroot -lto_library \
-    -object_path_lto -Map -undefined -m --build-id -rpath-link --rpath-link --exclude-libs -soname \
+    -object_path_lto -Map -m --build-id -rpath-link --rpath-link --exclude-libs -soname \
     --soname -install_name";
 /// What may stand behind `-z`, besides `stack-size=`.
-const HARMLESS_Z: &str = "now lazy relro norelro noexecstack text notext defs undefs muldefs origin \
+const HARMLESS_Z: &str = "now lazy relro norelro noexecstack text notext muldefs origin \
     separate-code noseparate-code separate-loadable-segments nostart-stop-gc start-stop-gc \
     pack-relative-relocs nopack-relative-relocs \
     combreloc nocombreloc keep-text-section-prefix max-page-size=* common-page-size=* rosegment norosegment";
@@ -97,6 +101,34 @@ fn read(given: &[(bool, &str)]) -> Args {
             }
             "-Bdynamic" => {
                 kind = LIB;
+                continue;
+            }
+            "--unresolved-symbols=ignore-all"
+            | "--unresolved-symbols=ignore-in-object-files"
+            | "--unresolved-symbols=import-dynamic"
+            | "--allow-undefined"
+            | "--import-undefined" => {
+                o.unresolved = Unresolved::Allowed;
+                continue;
+            }
+            "--unresolved-symbols=report-all" | "--unresolved-symbols=ignore-in-shared-libs" | "--no-undefined" => {
+                o.unresolved = Unresolved::Error;
+                continue;
+            }
+            "--warn-unresolved-symbols" => {
+                o.unresolved = Unresolved::Warning;
+                continue;
+            }
+            "-undefined" => {
+                o.unresolved = match l.next() {
+                    Some("dynamic_lookup" | "suppress") => Unresolved::Allowed,
+                    Some("warning") => Unresolved::Warning,
+                    _ => Unresolved::Error,
+                };
+                continue;
+            }
+            "--error-unresolved-symbols" => {
+                o.unresolved = Unresolved::Error;
                 continue;
             }
             _ => {}
@@ -151,6 +183,8 @@ fn read(given: &[(bool, &str)]) -> Args {
             },
             _ => match v.strip_prefix("stack-size=").map(|n| number(n, false)) {
                 Some(Some(n)) => o.stack = Some(n),
+                None if v == "undefs" => o.unresolved = Unresolved::Allowed,
+                None if v == "defs" => o.unresolved = Unresolved::Error,
                 None if listed(HARMLESS_Z, v) => {}
                 _ => o.unknown.push(format!("-z {v}")),
             },
@@ -208,6 +242,21 @@ mod tests {
         assert_eq!(of("-Wl,-stack_size,0x800000").stack, Some(0x800000));
         // One argument with a space in it.
         assert_eq!(read(&[(false, "-L/a b")]).dirs, ["/a b"]);
+    }
+    #[test]
+    fn unresolved() {
+        for (given, how) in [
+            ("-Wl,--no-undefined -Wl,-z,defs", Unresolved::Error),
+            ("-Wl,--unresolved-symbols=ignore-all", Unresolved::Allowed),
+            ("-Wl,-z,undefs", Unresolved::Allowed),
+            ("-Wl,--warn-unresolved-symbols", Unresolved::Warning),
+            ("-Wl,-z,undefs,-z,defs", Unresolved::Error),
+            ("-Wl,-undefined,dynamic_lookup", Unresolved::Allowed),
+            ("-undefined error", Unresolved::Error),
+        ] {
+            let o = of(given);
+            assert_eq!((o.unresolved, o.unknown), (how, vec![]), "{given}");
+        }
     }
     #[test]
     fn harmless() {

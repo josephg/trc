@@ -32,7 +32,7 @@ impl Fx<'_> {
     #[inline(never)]
     fn own_args1(&mut self, it: ATyId, a: Ty, tk: u32, turbo: bool, marking: bool) -> Ty {
         let g = self.g;
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         if turbo {
             self.p += 1;
         }
@@ -170,7 +170,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub fn own_where(&mut self, it: ATyId, a: Ty, tk: u32) {
         let g = self.g;
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         let gv = self.gat_args(it, a);
         for b in g.bounds.slice(x.w0 as usize, x.nw as usize) {
             let args = self.inst(b.args, gv);
@@ -280,7 +280,7 @@ impl Fx<'_> {
             let name = self.g.name(self.g.atys[it].name);
             wrong_count(tk, "associated type", name, "generic", (np, np), l.len() as u32).raise();
         }
-        let x = self.g.atys[it];
+        let x = self.g.atys[it].clone();
         self.fit(x.gt, self.g.traits[x.of.expect_trait()].module, &mut l, tk);
         self.own_sized(&x, &l, tk, self.p);
         let own = self.tuple(&l);
@@ -413,7 +413,7 @@ impl Fx<'_> {
     #[cold]
     pub fn gat_decl(&mut self, i: TraitId, a: ATyId) {
         let g = self.g;
-        let (t, x) = (g.traits[i], g.atys[a]);
+        let (t, x) = (g.traits[i], g.atys[a].clone());
         self.enter_trait(i, &t);
         let (n, m) = self.generics(t.gt, x.gt, true);
         self.gat = x.gt;
@@ -457,7 +457,7 @@ impl Fx<'_> {
         self.g.gate(self.p, "associated_type_defaults");
         self.p += 1;
         let t = self.ty_unsized();
-        self.g.atys.at(a).hid = Some(t).into();
+        self.g.atys.at(a).hid.set(Some(t));
     }
     /// With the cursor behind the name of an associated type in impl `im`: reads its parameters and goes to the type.
     /// The bounds are kept for `check_impl`.
@@ -478,7 +478,7 @@ impl Fx<'_> {
             }
             self.p = end;
         }
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         let (n, m) = if gt | x.np != 0 {
             self.generics(im.gt, gt, false)
         } else {
@@ -540,7 +540,7 @@ impl Fx<'_> {
     #[cold]
     pub fn gat_impl(&mut self, id: TImplId, im: &TImpl, it: ATyId) -> Vec<Ty> {
         let g = self.g;
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((0..x.np).map(|i| Ty::param(im.np + i)));
         let w: Vec<Bound> = g

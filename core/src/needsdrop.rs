@@ -281,10 +281,9 @@ impl G {
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop`
     /// that is concerned if there is only one, else the drop glue of the type.
     pub fn drop_target(&self, t: Ty, depth: u32) -> (CodeRef, u32) {
-        let known = &self.dtarget[crate::pre::quiet() as usize];
-        let w = known.read(t);
-        if w != 0 {
-            return (CodeRef::from_bits((w >> 32) as u32), w as u32 - 1);
+        let known = self.dtarget[crate::pre::quiet() as usize].row(t);
+        if let Some(target) = known.get() {
+            return target;
         }
         if self.no_size(t) {
             fail(0, format!("unsupported: dropping a value of type `{}` in place", self.tyname(t)));
@@ -323,7 +322,7 @@ impl G {
         } else {
             r
         };
-        known.publish(t, (r.bits() as u64) << 32 | (off + 1) as u64);
+        known.set(Some((r, off)));
         (r, off)
     }
     /// `drop_target` for a value of which it is only known that it is aligned to `1 << al`.

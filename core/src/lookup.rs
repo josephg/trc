@@ -1,6 +1,6 @@
 //! What a name means in a module, and from where it is visible; globs, preludes, editions, and which crate is which.
 use crate::{glob::*, lex::*, util::*};
-use std::sync::atomic::{AtomicU8, Ordering::*};
+use std::sync::atomic::Ordering::*;
 
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
@@ -35,19 +35,15 @@ impl G {
     /// Patterns must look `sym` up from now on. Racing workers write the same.
     #[inline]
     pub fn mark(&self, sym: u32, bit: u8) {
-        unsafe {
-            AtomicU8::from_ptr(self.patsym.spot(sym as usize)).fetch_or(bit, Relaxed);
-        }
+        self.patsym.row(sym as usize).mark(bit);
     }
     /// Its bits in `G::patsym`.
     #[inline]
     pub fn marks_of(&self, sym: u32) -> u8 {
-        unsafe { AtomicU8::from_ptr(self.patsym.spot(sym as usize)).load(Relaxed) }
+        self.patsym.row(sym as usize).peek()
     }
     pub fn unmark(&self, sym: u32, bit: u8) {
-        unsafe {
-            AtomicU8::from_ptr(self.patsym.spot(sym as usize)).fetch_and(!bit, Relaxed);
-        }
+        self.patsym.row(sym as usize).unmark(bit);
     }
     /// The type under which the inherent items of `t`, which only core has if it is not nominal, are entered.
     pub fn owner(&self, t: Ty) -> Ty {

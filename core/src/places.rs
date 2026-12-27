@@ -419,12 +419,16 @@ pub fn follow(g: &G, is: impl Fn(u32) -> bool) {
     let put = |o: u32, q: u32| {
         // Pointer and length of the name stay, as the file does.
         let (new, _) = location(g, q);
-        let old = unsafe { &mut *(g.objs[o as usize] as *mut Obj) };
+        // Others may be looking at the old one.
+        let mut changed = g.ob(o as usize).clone();
         let (n, from) = (new.len(), 2 * g.pw as usize);
-        old.bytes[from..n].copy_from_slice(&new[from..]);
+        changed.bytes[from..n].copy_from_slice(&new[from..]);
         // Behind the text of the message, see `record`, there may be the same for another one.
-        if old.bytes.len() > 2 * n {
-            old.bytes[n + 8 + from..n + 8 + n].copy_from_slice(&new[from..]);
+        if changed.bytes.len() > 2 * n {
+            changed.bytes[n + 8 + from..n + 8 + n].copy_from_slice(&new[from..]);
+        }
+        if changed.bytes != g.ob(o as usize).bytes {
+            crate::ceval::fill(g, o, changed);
         }
     };
     for (o, q) in g.located.lock().unwrap().iter().filter(|x| is(x.1)) {

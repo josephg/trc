@@ -403,7 +403,7 @@ impl Ready {
         let mut share = w.share;
         // All instances have a name too, and these are put in order.
         for i in from..g.insts.len() {
-            let x = &g.insts[i];
+            let x = g.inst(i);
             if g.pbatch[i].start < g.pbatch[i].end {
                 share.fns.of((x.f, x.args));
             }

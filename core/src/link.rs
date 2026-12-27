@@ -188,10 +188,61 @@ pub fn own_libs(g: &G) -> Vec<(String, u64)> {
     libs
 }
 
-/// The names by which the loader finds the dynamic libraries of the program, without those of C, which are there
-/// anyway, and the files of the static ones. `soname`: what a file says that its name is, or `None` if it is no
-/// library.
-pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>, Vec<String>) {
+/// The libraries of the program, without those of C, which are there anyway.
+#[derive(Default)]
+pub struct Native {
+    /// The names by which the loader finds the dynamic ones.
+    pub dynamic: Vec<String>,
+    /// The files of these, as far as they are files here.
+    pub files: Vec<String>,
+    /// The files of the static ones.
+    pub archives: Vec<String>,
+}
+
+/// Where the system has its libraries, if it is one like that of the target, and there they are files.
+pub fn system_dirs(g: &G) -> &'static [&'static str] {
+    if g.target.name != crate::target::host().name {
+        return &[];
+    }
+    match g.target.os {
+        "linux" => &[
+            "/lib/x86_64-linux-gnu",
+            "/usr/lib/x86_64-linux-gnu",
+            "/lib64",
+            "/usr/lib64",
+            "/lib",
+            "/usr/lib",
+            "/usr/local/lib",
+        ],
+        "freebsd" => &["/lib", "/usr/lib", "/usr/local/lib"],
+        _ => &[],
+    }
+}
+
+/// Where a name from an `extern` block is declared, or 0, and what stands for it in code.
+pub struct ExternName {
+    pub declared: u32,
+    pub targets: Vec<RelocTarget>,
+}
+#[cold]
+pub fn extern_name_places(g: &G, name: &str) -> ExternName {
+    let mut found = ExternName { declared: 0, targets: vec![] };
+    // Those of this crate last: the last one tells the place.
+    for f in g.all(&g.fns).filter(|&f| is_extern(g, f) && g.link_name(&g.fns[f]) == name) {
+        found.declared = g.fns[f].sig - 1;
+        found.targets.push(RelocTarget::Code(CodeRef::of_fn(f)));
+    }
+    for (object, c) in g.cells_here().lock().unwrap().iter() {
+        if g.link_name_of(&g.consts[*c]) == name {
+            found.declared = g.consts[*c].tok - 1;
+            found.targets.push(RelocTarget::Object(*object as usize));
+        }
+    }
+    found
+}
+
+/// `soname`: what a file says that its name is, or `None` if it is no library.
+pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
     // Those of the crates that depend on others come first, as a linker wants them.
     let mut wanted: Vec<(String, u64)> = vec![];
     let of_others = g.crates.iter().rev().skip(1).flat_map(|c| c.libs.iter().cloned());
@@ -200,28 +251,14 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<Stri
             wanted.push(x);
         }
     }
-    let (mut dynamic, mut archives) = (vec![], vec![]);
+    let (mut dynamic, mut files, mut archives) = (vec![], vec![], vec![]);
     if wanted.is_empty() {
-        return (dynamic, archives);
+        return Native::default();
     }
 
     let mac = g.target.os == "macos";
     let dirs = crate::image::DIRS.lock().unwrap().clone();
-    // Where the system has its own: known on a Mac, where they are no files; else only to be found if this is such a
-    // system.
-    let system_dirs: &[&str] = if mac || g.target.name != crate::target::host().name {
-        &[]
-    } else {
-        &[
-            "/lib/x86_64-linux-gnu",
-            "/usr/lib/x86_64-linux-gnu",
-            "/lib64",
-            "/usr/lib64",
-            "/lib",
-            "/usr/lib",
-            "/usr/local/lib",
-        ]
-    };
+    let system_dirs = system_dirs(g);
     let in_dirs = |file: &str| {
         dirs.iter()
             .map(|d| &d[..])
@@ -279,6 +316,7 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<Stri
             }
         }
 
+        files.extend(path.clone());
         let its_name = match path {
             Some(p) => std::fs::read(&p)
                 .ok()
@@ -312,7 +350,7 @@ pub fn native_libs(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<Stri
             dynamic.push(its_name);
         }
     }
-    (dynamic, archives)
+    Native { dynamic, files, archives }
 }
 
 /// The file `file` in the directory of the newest gcc: what C++ needs is there.
@@ -545,6 +583,28 @@ const LIBC: [&str; 75] = [
     "strlen", "strncmp", "strtol", "time", "unlink", "usleep", "waitpid", "write", "printf",
 ];
 
+/// Is `name`, declared in `module`, sure to exist? That is what every libc has, what std declares, which is there
+/// wherever it runs, what need not be there (`name@`), and on a Mac the unwinder's, which are in the library that has
+/// all of `LIBC`.
+fn exists(g: &G, module: u32, name: &str) -> bool {
+    g.in_lib(module)
+        || LIBC.contains(&name)
+        || name.ends_with('@')
+        || g.target.os == "macos" && name.starts_with("_Unwind_")
+}
+pub fn fn_exists(g: &G, f: FnId) -> bool {
+    let f = &g.fns[f];
+    exists(g, f.module, g.link_name(f))
+}
+pub fn static_exists(g: &G, c: ConstId) -> bool {
+    let c = &g.consts[c];
+    exists(g, c.module, g.link_name_of(c))
+}
+/// Is it in every libc?
+pub fn is_common(name: &str) -> bool {
+    LIBC.contains(&name)
+}
+
 /// Leaves only those of the imported fns `externs` and of `G::cells` that something refers to that `main` gets to. A
 /// program does not start if an import does not exist, and to a linker that throws away what nothing uses the others
 /// would not matter. The search ends when all are found: mostly at once.
@@ -557,24 +617,9 @@ pub fn drop_dead_imports<C: Gen>(
     externs: &mut Vec<FnId>,
 ) {
     use std::collections::{HashMap, HashSet};
-    // Whether these are used does not matter, as they exist: what every libc has, what std declares, which is there
-    // wherever it runs, what need not be there (`name@`), and on a Mac the unwinder's, which are in the library that
-    // has all of `LIBC`.
-    let exists = |module: u32, name: &str| {
-        g.in_lib(module)
-            || LIBC.contains(&name)
-            || name.ends_with('@')
-            || g.target.os == "macos" && name.starts_with("_Unwind_")
-    };
-    let cell_exists = |x: &(u32, ConstId)| {
-        let c = &g.consts[x.1];
-        exists(c.module, g.link_name_of(c))
-    };
-    let fn_exists = |f: &FnId| {
-        let f = &g.fns[*f];
-        exists(f.module, g.link_name(f))
-    };
-    if g.cells_here().lock().unwrap().iter().all(cell_exists) && externs.iter().all(fn_exists) {
+    // Whether these are used does not matter, as they exist.
+    if g.cells_here().lock().unwrap().iter().all(|x| static_exists(g, x.1)) && externs.iter().all(|f| fn_exists(g, *f))
+    {
         return;
     }
 
@@ -941,8 +986,8 @@ pub fn order<C: Gen>(
             if exports.is_empty() {
                 break;
             }
-            let asked =
-                asked.get_or_insert_with(|| crate::objs::Asked::new(g, &native_libs(g, &|_| Some(String::new())).1));
+            let asked = asked
+                .get_or_insert_with(|| crate::objs::Asked::new(g, &native_libs(g, &|_| Some(String::new())).archives));
             for f in externs(g, &w.o, false) {
                 asked.add(g, g.link_name(&g.fns[f]));
             }
@@ -1304,7 +1349,7 @@ pub fn sections(g: &G) -> Vec<Section> {
 pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace, FnId>, own: usize) {
     let mut names = vec![String::from("the program"); o.batches.len()];
     for (i, k) in o.batch_of.iter().enumerate().filter(|x| *x.1 != u32::MAX) {
-        let x = &g.insts[i];
+        let x = g.inst(i);
         names[*k as usize] = match x.f.get() {
             Callable::Closure(c) => {
                 let t = g.clos[c].tok;
@@ -1385,7 +1430,7 @@ fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], f
     let show = |at: usize, name: String| eprintln!("MAP {at:x} {name}");
     for (i, b) in batch_of.iter().enumerate() {
         if *b != u32::MAX {
-            let x = g.insts[i];
+            let x = g.inst(i);
             show(bases[*b as usize], name(x.f, x.args));
         }
     }

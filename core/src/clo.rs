@@ -2521,7 +2521,7 @@ impl Fx<'_> {
             kind: if coro { self.coro.kind } else { CloKind::Unread },
             params: t::UNIT,
             ret: t::UNIT,
-            kept: None,
+            kept: ToldRef::new(None),
             within: CloInBits::OTHER,
             up: Maybe::NONE,
             asy: coro && self.coro.asy,
@@ -4304,9 +4304,7 @@ impl Fx<'_> {
             let x = g.clos.at(c.id);
             if c.kind.is_block() {
                 x.inner = (g.tylist.extend(&real[x.st as usize..]), real.len() as u32 - x.st);
-                // These are numbers, but the list of types is where they fit.
-                let at: Vec<Ty> = c.at.iter().map(|x| Ty::of_bits(*x)).collect();
-                x.at = g.tylist.extend(&at);
+                x.at = g.states.extend(&c.at);
             }
             x.lends = c.lends == Lends::Kept;
             if let Lends::Keeps(closure) = c.lends {

@@ -78,9 +78,8 @@ impl G {
     /// are, its auto traits.
     pub fn dyn_bounds(&self, t: Ty) -> &'static [Bound] {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        let p = self.dynb.read(t);
-        if p != 0 {
-            return unsafe { *(p as *const &'static [Bound]) };
+        if let Some(l) = self.dynb.row(t).get() {
+            return l;
         }
         if DEPTH.get() > 16 {
             fail(0, "unsupported: a supertrait whose arguments depend on an associated type of the object");
@@ -102,8 +101,8 @@ impl G {
         }
         out.extend(autos.iter().map(|a| Bound { tr: (*a).into(), args: t }));
         drop(level);
-        let l: &'static [Bound] = Box::leak(out.into_boxed_slice());
-        self.dynb.publish(t, Box::leak(Box::new(l)) as *const _ as u64);
+        let l: &'static Box<[Bound]> = Box::leak(Box::new(out.into_boxed_slice()));
+        self.dynb.row(t).set(l);
         l
     }
     /// Adds the supertraits of all in `out`, and what they say of associated types.
@@ -600,7 +599,7 @@ impl G {
         let x = self.traits[tr];
         let items = self.shape(d).1;
         x.t0.run(x.nt).filter(move |i| items.contains(i)).flat_map(move |i| {
-            let y = self.atys[i];
+            let y = self.atys[i].clone();
             let l: &'static [Bound] = unsafe { std::mem::transmute(self.bounds.slice(y.b0 as usize, y.nb as usize)) };
             l
         })
@@ -1296,6 +1295,25 @@ impl Fx<'_> {
             mods(t) == 0 && matches!(self.lk(t), Lt::Dyn(..))
         }
     }
+    /// Asks for `b`, so that the value before the cursor, a `from`, can become a `to`. If it does not hold the whole
+    /// value is marked, and what it was to become is said.
+    #[cold]
+    fn oblige_for_cast(&mut self, b: Bound, from: Ty, to: Ty) {
+        let last = self.p.saturating_sub(1);
+        let Err(mut error) = guard(|| self.oblige(b.tr, b.args, Written::at(last))) else {
+            return;
+        };
+        if !error.has_code("E0277") && !error.has_code("E0271") {
+            // That a closure is of another kind is told of the closure.
+            error.raise();
+        }
+        let more = error.more.get_or_insert_default();
+        more.begins = Some(crate::spans::value_before(self.g, self.p));
+        if let Some(unmet) = more.unmet.as_mut() {
+            unmet.cast = Some(crate::typenames::telling(|| (self.tn(from), self.tn(to))));
+        }
+        error.raise()
+    }
     /// The pointer `e` to `f` as one of type `w`, to `dyn` type `o`.
     #[cold]
     #[inline(never)]
@@ -1374,7 +1392,11 @@ impl Fx<'_> {
             self.no_size(f, crate::attr::start_of(g, self.p));
         }
         for b in self.dyn_parts(o, f) {
-            self.oblige(b.tr, b.args, Written::at(tk));
+            if self.telling {
+                self.oblige_for_cast(b, e.ty(), w);
+            } else {
+                self.oblige(b.tr, b.args, Written::at(tk));
+            }
         }
         let p = self.s(e);
         let l = self.tuple(&[f, o]);

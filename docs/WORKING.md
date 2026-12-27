@@ -4,7 +4,7 @@ What the user decided, and how the tools and machines work. Everything else is l
 
 ## What we build
 - All of stable Rust as rustc has it, in the version that `tools/rustversion.py` prints. `tools/newrust.py VERSION` moves to a new one.
-- The borrow checker never lets something through that it cannot answer. `-C borrowck=no` turns it off, `-C borrowck=nll` gives the verdicts of stable rustc, `-C borrowck=full` takes no quick path (`tools/fullcheck.py` compares).
+- The borrow checker is off by default since 28 December 2026, while it is written anew (user): so derust accepts programs that rustc rejects. `-C borrowck=yes` or `DERUST_BORROWCK=yes` turns it on; tests that need it say `NOT RUN` without that. It never lets something through that it cannot answer. `-C borrowck=nll` gives the verdicts of stable rustc, `-C borrowck=full` takes no quick path (`tools/fullcheck.py` compares).
 - Unstable features only with a reason, such as std or compiling rustc.
 - The real library, always optimised. One binary makes programs for all targets. Each optimisation has a switch.
 - Compile speed is the point: it should feel as fast as gcc or better.

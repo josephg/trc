@@ -8,8 +8,10 @@ busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `ca
   start meanwhile: 5 minutes at most by their own `timeout`, or as the same command took before. When that job ends, nothing new starts.
   One that will be through before a running job is, by what both took before, starts at any time. And one of more than 5 minutes does not begin shortly before a timing has waited for 20.
   CORES=N busy CMD: so many at most, by a quota. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 16 for quick.py, and 4 for what is not known; never more than 16 (`cores_of`). CMD finds the number in CORES, and the name of the machine in MACHINE.
-  LATER=1 busy CMD: behind all that is not `later` (fuzzers for long runs). FIRST=1 busy CMD: in front of all others, for what lands on main.
-  Who has waited for 10 minutes, LATER or not, stands among the builds, by the time it came: before those that came after it.
+  Who will be through in 30 seconds, by its last three times or its own `timeout`, starts at once, whatever stands in line, and who will in 100 waits for one minute at most:
+  behind most of these somebody waits. For them, and for tools/dev.py, 8 of 32 cores stay free of all others but the FIRST ones. (Not while the machine drains for a timing: then as below.)
+  LATER=1 busy CMD: behind all that is not `later` (fuzzers and rounds, which can wait), and among the others after 30 minutes. FIRST=1 busy CMD: in front of all others, for what lands on main.
+  Who has waited for 10 minutes stands among the builds, by the time it came: before those that came after it.
   Who has waited for 30 minutes stands among the FIRST ones, so before all of them that came later: with a landing after the other, nobody else had a turn (28 December 2026).
 quiet CMD: a timing, alone on the machine; its ticket is in target/timings until it has the machine, and only the first there tries for it. (LATER=1: behind the other timings.)
   It takes the machine when it is free, and holds nobody back for the first 20 minutes.
@@ -28,7 +30,7 @@ import _thread, fcntl, glob, os, resource, select, signal, stat as modes, sys, t
 
 ENV = dict(v.split(b"=", 1) for v in open("/proc/self/environ", "rb").read().split(b"\0") if b"=" in v)  # os.environ may have been changed by Python itself
 get = lambda name, default="": os.fsdecode(ENV.get(name.encode(), b"")) or default
-DRAIN, BACK, ROW, AGED, FILL, IDLE, OLD = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300"), ("IDLE", "300"), ("OLD", "1800")))  # the 20 minutes, two for others after 45, the 45, and for busy jobs the 10, the 5, the 5 without work and the 30; tools/queueview.py has them too
+DRAIN, BACK, ROW, AGED, FILL, IDLE, OLD, QUICK, SOON = (int(get("QUIET_" + n, d)) for n, d in (("DRAINS", "1200"), ("BACK", "120"), ("ROW", "2700"), ("AGED", "600"), ("FILL", "300"), ("IDLE", "300"), ("OLD", "1800"), ("QUICK", "30"), ("SOON", "100")))  # the 20 minutes, two for others after 45, the 45, and for busy jobs the 10, the 5, the 5 without work and the 30, and the seconds of those that do not wait; tools/queueview.py has them too
 HOME = get("HOME") + "/src/derust"
 DIR = get("DERUST_LOCKS", HOME + "/target")
 MACHINE = os.uname().nodename
@@ -137,8 +139,14 @@ def move_up():
     global TICKET
     name = os.path.basename(TICKET)
     waited = time.time() - came(name)
-    if waited >= AGED and not name.startswith("0") or waited >= OLD and KIND == "busy" and not name.startswith("00"):
-        new = f"{LINE}/{('000' if waited >= OLD else '0') if KIND == 'busy' else ''}{name.lstrip('z0')}"
+    if KIND == "busy" and get("LATER"):
+        rank = "" if waited >= OLD else None  # a round takes what is left: even then it is only one among all
+    elif waited >= AGED and not name.startswith("0") or waited >= OLD and KIND == "busy" and not name.startswith("00"):
+        rank = ("000" if waited >= OLD else "0") if KIND == "busy" else ""
+    else:
+        rank = None
+    if rank is not None:
+        new = f"{LINE}/{rank}{name.lstrip('z0')}"
         if new != TICKET:
             try:
                 os.rename(TICKET, new)
@@ -285,10 +293,10 @@ def is_calm(since, given):
     window = [x for x in seen if x[0] >= since + 2]  # the first two seconds of a job say little
     if len(window) < 2 or window[-1][0] - window[0][0] < 5:
         return False
-    return (window[-1][1] - window[0][1]) / (window[-1][0] - window[0][0]) <= (TOTAL * 20 / 32 if given > TOTAL * 3 / 2 else max(TOTAL * 26 / 32, TOTAL - CORES))
+    return (window[-1][1] - window[0][1]) / (window[-1][0] - window[0][0]) <= (TOTAL * 20 / 32 if given > TOTAL * 3 / 2 else max(TOTAL * 26 / 32, TOTAL - CORES) - KEEP)
 
 
-def take_cores(others, since, early=False):
+def take_cores(others, since, early=False, quick=False):
     """Locks as many cores as CMD takes, each a file in target/cores: their numbers and the open files, or None if there are too few. In the file is the time when they were taken.
     `others`: how many those want who are before it. If there are enough for one of them, that one is about to start.
     `since`: all hold back since then, so it may start only beside a job from before that. `early`: and only if it is through before that one is.
@@ -297,10 +305,12 @@ def take_cores(others, since, early=False):
     free = [(n, f) for n in range(slots) if (f := lock(f"cores/{n}", fcntl.LOCK_EX)) is not None]
     begun = [int(read(f"{DIR}/cores/{n}") or 0) for n in set(range(slots)) - {n for n, _ in free}]
     memory = int(read("/proc/meminfo").partition(b"MemAvailable:")[2].split()[0]) >> 20
-    left = len(free) - (slots - TOTAL)
+    left = len(free) - (slots - TOTAL) - KEEP
     if begun and left < CORES and is_calm(max(begun), slots - len(free) + CORES):
         left = len(free)
-    enough = not begun or CORES <= left < min(others, default=slots + 1) and memory >= 12
+    enough = not begun and not others or CORES <= left < min(others, default=slots + 1) and memory >= 12
+    if quick:  # whatever else has been given out: it is gone again before it matters
+        enough = CORES <= len(free) and (not begun or memory >= 8)
     if since and enough:
         enough = any(at < since for at in begun)
         if early:
@@ -333,8 +343,11 @@ def start_busy(held):
     """One try: may it start now? What it locks is put into held."""
     look()
     before, since, now = ahead(), 0, time.time()
+    quick = not get("LATER") and 0 < EXPECTED <= (SOON if now - came(os.path.basename(TICKET)) >= 60 else QUICK)
     if drains():
-        since = draining_since()
+        since, quick = draining_since(), False
+    elif quick:
+        pass
     elif any(t.lstrip("z").startswith("00") for t in before):
         return False
     elif before and now - came(before[0]) >= FILL:
@@ -342,12 +355,12 @@ def start_busy(held):
     early = since and (now - since < FILL or not SHORT)
     if early and not EXPECTED:
         return False
-    if not since and holds_back(now):
+    if not since and not quick and holds_back(now):
         return False
     held.append(lock("gate.lock", fcntl.LOCK_EX))
     if held[0] is None:
         return False
-    cores = take_cores([] if since else [wants(t) for t in before], since, early)
+    cores = take_cores([] if since else [wants(t) for t in before], since, early, quick)
     if cores is None:
         return False
     held += [f for _, f in cores]
@@ -416,6 +429,16 @@ def start_quiet(held):
     return True
 
 
+def hold_dev(how):
+    """The jobs of tools/dev.py stand still while a timing runs: how "1", and go on after it: "0"."""
+    for path in glob.glob(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/dev-*.scope/cgroup.freeze"):
+        try:
+            with open(path, "r+") as f:
+                f.write(how)
+        except OSError:  # it has ended
+            pass
+
+
 def log(code=""):
     """A line in target/queue.log when CMD starts, and the same with the time and the exit code when it ends (`killed` if this program was told to end; no second line after kill -9).
     Last are its cores and the seconds of processor time that it took: if that is far less than its time times its cores, it should ask for fewer."""
@@ -432,9 +455,9 @@ def log(code=""):
 def cut_log():
     """A timing is alone on the machine, so nobody else can write to the log while it is cut."""
     lines = read(DIR + "/queue.log").splitlines(True)
-    if len(lines) > 1000:
+    if len(lines) > 4000:
         with open(DIR + "/queue.log.new", "wb") as f:
-            f.writelines(lines[-1000:])
+            f.writelines(lines[-4000:])
         os.replace(f.name, DIR + "/queue.log")
 
 
@@ -643,8 +666,8 @@ def within():
     args = read(f"/proc/{pid}/cmdline").split(b"\0")
     if not pid or not any(os.path.basename(a) == held.encode() for a in args[1:3]):
         return
-    if KIND == "quiet" and held == "busy":
-        sys.exit("quiet: within a job of `busy` a timing is not alone, and it would wait for that job for ever")
+    if KIND == "quiet" and held != "quiet":
+        sys.exit(f"quiet: within a job of `{held}` a timing is not alone, and it would wait for that job for ever")
     restore()
     try:
         os.execvpe(CMD[0], CMD, ENV)
@@ -762,6 +785,7 @@ TOTAL = int(get("TURN_CORES", str(os.cpu_count())))  # another number is for tes
 CORES, MOST = (min(TOTAL, n) for n in cores_of(CMD)) if KIND == "busy" else (TOTAL, TOTAL)
 EXPECTED = expected(CMD) if KIND == "busy" else 0
 SHORT = 0 < EXPECTED <= FILL
+KEEP = 0 if get("FIRST") else TOTAL * 8 // 32
 FOLDER = folder()
 TICKET = LINE + "/" + ("z" if get("LATER") else "") + (("00" if get("FIRST") else "") + ("0" if is_build(CMD) else "") if KIND == "busy" else "") + f"{time.time_ns()}.{os.getpid()}"
 VERSION = (0, 0)
@@ -784,6 +808,8 @@ leave(TICKET)
 os.close(held[0])  # the gate; its cores and the machine stay taken until this program ends
 if KIND == "quiet":
     cut_log()
+    hold_dev("1")
+    time.sleep(0.2)
 log()
 forget_old()
 copy = Copy()
@@ -795,6 +821,7 @@ number = status & 127
 # After a signal it ends by that, as if it had not caught it; after INT only if CMD did.
 killed = got and (got != signal.SIGINT or number == got or status >> 8 == 130)
 if KIND == "quiet":
+    hold_dev("0")
     try:
         note(last()[0], int(time.time()))
     except OSError:  # a full disk must not change the exit code; then it is as after kill -9

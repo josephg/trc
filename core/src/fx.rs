@@ -3721,6 +3721,16 @@ impl<'g> Fx<'g> {
         }
         l.sort_unstable();
         l.dedup();
+        if l.len() > 1 && self.kb.1 != 0 {
+            // Known bounds have what `<A as Tr>::Item` in their arguments is, those from the text the item itself.
+            let mut seen = vec![];
+            l.retain(|(it, a)| {
+                let is = (*it, self.nz_or(*a));
+                let new = !seen.contains(&is);
+                seen.push(is);
+                new
+            });
+        }
         self.slo.own_args = marking;
         match l[..] {
             [(it, a)] => {
@@ -5974,7 +5984,7 @@ impl<'g> Fx<'g> {
     /// Checks the type of a const of a trait impl.
     pub fn check_const(&mut self, c: ConstId) {
         let g = self.g;
-        let k = g.consts[c];
+        let k = g.consts[c].clone();
         if !k.home.is_impl() {
             return;
         }
@@ -6929,7 +6939,7 @@ impl<'g> Fx<'g> {
             let t = g.traits[b.tr.expect_trait()];
             let args = g.trargs(b.tr.expect_trait(), &b.args);
             for it in t.t0.run(t.nt) {
-                let x = g.atys[it];
+                let x = g.atys[it].clone();
                 if x.np != 0 || x.sized || x.name == s::IMPL {
                     continue;
                 }
@@ -7067,7 +7077,7 @@ impl<'g> Fx<'g> {
     /// The same for inherent constant `c`, whose name is before the cursor.
     #[inline(never)]
     fn oblige_const(&mut self, c: ConstId, gv: u32) {
-        let k = self.g.consts[c];
+        let k = self.g.consts[c].clone();
         self.asker = Some((c.bits() | unsatisfied::IN_CONST, gv));
         let site = Written::before(self.p);
         for b in self.g.bounds.slice(k.b0 as usize, k.nb as usize) {
@@ -7650,7 +7660,7 @@ impl<'g> Fx<'g> {
         // Is there a `where` at a type of this impl?
         let says = t.nt != 0 && g.wheres.lock().unwrap().iter().any(|w| w.0 == id);
         for it in t.t0.run(t.nt) {
-            let x = g.atys[it];
+            let x = g.atys[it].clone();
             self.given_item = Some(it);
             let (e, s) = (self.env.len(), self.seenp.len());
             if g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize].is_none()
@@ -15924,7 +15934,7 @@ impl<'g> Fx<'g> {
     /// Has a trait that this code could name an item `name`?
     #[inline]
     fn in_traits(&self, name: u32) -> bool {
-        self.g.in_traits(name) || self.g.tsym.read(name) != 0 && self.of_lib()
+        self.g.in_traits(name) || self.g.tsym.row(name as usize).get() != 0 && self.of_lib()
     }
     /// Method lookup when a trait has a method of this name: SPEC 6.6 with 11.3.
     #[inline(never)]
@@ -17271,7 +17281,7 @@ impl<'g> Fx<'g> {
             if x.scalar {
                 return E::new(ty, S(self.imm(x.val)));
             }
-            return self.const_use(E::new(ty, L(mk(OBJ, x.obj), 0)), x.holds);
+            return self.const_use(E::new(ty, L(mk(OBJ, x.obj.get()), 0)), x.holds);
         }
         self.const_late(c, a, ty)
     }
@@ -17316,7 +17326,7 @@ impl<'g> Fx<'g> {
     fn const_args(&mut self, c: ConstId, own: Ty, tk: u32) -> (Ty, Ty) {
         let g = self.g;
         crate::ceval::need(g, c);
-        let k = g.consts[c];
+        let k = g.consts[c].clone();
         let gv = self.fresh(k.np);
         if k.home.as_trait().is_some() {
             if own != Ty::NONE {
@@ -17353,7 +17363,7 @@ impl<'g> Fx<'g> {
     /// Const or static `c`, named by a closure in its own value: it is there before the closure is called.
     #[cold]
     fn const_own(&mut self, c: ConstId) -> E {
-        let k = self.g.consts[c];
+        let k = self.g.consts[c].clone();
         if k.kind.is_static() {
             return E::new(k.ty, L(mk(OBJ, k.obj), 0));
         }
@@ -22213,13 +22223,15 @@ impl<'g> Fx<'g> {
             self.p = q;
             return end;
         }
-        // Before an empty statement they mean nothing. Only a macro can put them there.
+        // Before an empty statement they mean nothing, if that is all of a `$s:stmt`.
         if self.p >= crate::load::X0 {
             let mut q = self.p;
             while g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
                 q += 2 + g.tok(q + 1).payload();
             }
-            if g.tok(q) == k::SEMI || g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
+            // A single token has no group around it: that one was not written where the attributes were.
+            let is_given = g.ctx(q) == 0 || g.ctx(q) != g.ctx(self.p);
+            if g.tok(q) == k::SEMI && is_given || g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
                 self.p = q;
                 return end;
             }
@@ -23485,6 +23497,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub fn no_size(&self, mut t: Ty, tk: u32) -> ! {
         // Of a struct whose last field has no size that is the culprit.
+        let whole_type = t;
         while !t.is_local() && mods(t) == 0 && matches!(self.g.tys[t], Tk::App(..) | Tk::Struct(_)) {
             match self.g.tail_type(t) {
                 t::UNIT => break,
@@ -23497,7 +23510,25 @@ impl<'g> Fx<'g> {
             None
         };
         let tk = of_value.unwrap_or(tk);
-        fail(tk, format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t)))
+        let text = format!("the size for values of type `{}` cannot be known at compilation time", self.tn(t));
+        let error = CompileError::new(tk, text);
+        if whole_type == t {
+            error.raise();
+        }
+        let (whole, part) = crate::typenames::telling(|| (self.tn(whole_type), self.tn(t)));
+        let last_field = self
+            .adt_of(whole_type)
+            .and_then(|a| crate::fail::unless_wrong(|| crate::sizeless::last_field(self.g, &self.g.adts[a])).flatten());
+        let why = Remark {
+            level: "note",
+            text: format!("required because it appears within the type `{whole}`"),
+            places: last_field.into_iter().collect(),
+            ..Remark::default()
+        };
+        error
+            .help(format!("within `{whole}`, the trait `Sized` is not implemented for `{part}`"))
+            .remark(why)
+            .raise()
     }
     /// The same for a part of a type that is read: in an alias it is an error only where that is used.
     #[cold]

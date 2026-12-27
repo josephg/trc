@@ -734,7 +734,7 @@ impl G {
         let (tr, t) = (goal.tr, goal.args);
         let mut l = if t.is_local() { t::UNIT } else { self.trargs(tr, &t)[0] };
         if let (0, Tk::Proj(it, a)) = (mods(l), self.tys[l.base()]) {
-            if self.opaque(it) && shown() && !self.hasp(a) && self.hid_of(it).is_some() {
+            if self.opaque(it) && shown() && !self.hasp(a) && self.atys[it].hid.get().is_some() {
                 l = self.reveal(it, a);
             }
         }
@@ -1108,7 +1108,7 @@ impl G {
     fn two_impls(&self, c: TImplId, d: TImplId, tr: TraitId, args: Ty) -> ! {
         let (a, b) = (&self.timpls[c.min(d)], &self.timpls[c.max(d)]);
         if a.args == b.args && a.nb == 0 && b.nb == 0 && c.min(d) >= self.base.timpls {
-            fail(b.tok, crate::overlaps::conflict_text(self, a, b));
+            crate::overlaps::conflicting(self, a, b.tok, crate::overlaps::conflict_text(self, a, b)).raise();
         }
         fail(b.tok, format!("multiple impls satisfy `{}`", self.brname(tr.into(), args)))
     }

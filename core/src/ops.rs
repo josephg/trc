@@ -1491,7 +1491,7 @@ impl<'g> Fx<'g> {
                 .filter_map(|b| b.tr.as_trait())
                 .find(|t| *t != self.lang_tr(La::TSIZED))
         };
-        let r = self.g.atys[t.t0.nth(1)];
+        let r = self.g.atys[t.t0.nth(1)].clone();
         let (Some(from), Some(res)) = (on(t.b0, t.ns), on(r.b0, r.nb)) else {
             fail(self.p, "the traits of `?` are not those of the core of Rust")
         };
@@ -1509,6 +1509,8 @@ impl<'g> Fx<'g> {
         if self.lang_trait(La::TRY).is_none() || !self.may(tr.into(), ty, 0) {
             CompileError::new(tk, "the `?` operator can only be applied to values that implement `Try`")
                 .label(format!("the `?` operator cannot be applied to type `{}`", self.tn(ty)))
+                .marking(crate::marks::Extent::UpTo(tk + 1))
+                .help(format!("the nightly-only, unstable trait `Try` is not implemented for `{}`", self.tn(ty)))
                 .raise();
         }
         let (from, res) = self.residuals(tr);

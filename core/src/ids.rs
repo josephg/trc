@@ -220,6 +220,7 @@ impl From<u32> for Owner {
     }
 }
 impl NameSlot {
+    pub const NONE: NameSlot = NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 };
     #[inline(always)]
     pub fn owner(&self) -> Owner {
         Owner((self.key >> 32) as u32)
@@ -230,13 +231,54 @@ impl NameSlot {
     }
 }
 
+/// A `NameSlot` in a table, where several threads may write it: key, then what the name stands for as type (`ns` 0) and
+/// value (1). These are a definition, and above it its visibility or, for `IMPORT`, how many imports may still define
+/// the name.
+#[repr(transparent)]
+pub struct Entry {
+    words: [AtomicU64; 3],
+}
+crate::zeroed! {
+    Entry { words }
+}
+/// Slots for names, as many as a power of two. Where the key is 0 there is none. It is one that is filled, or one of an
+/// image, which nothing changes.
+#[derive(Clone, Copy)]
+pub struct Table(&'static [Entry]);
+impl Table {
+    pub fn over(slots: &'static [Entry]) -> Table {
+        assert!(slots.len().is_power_of_two());
+        Table(slots)
+    }
+    /// The entry of the name with `key`, or the free one where the search for it ends, and whether that is its own.
+    /// `home`: `Names::home` of it.
+    #[inline]
+    fn find(self, key: u64, home: usize) -> (&'static Entry, bool) {
+        let mut i = home;
+        loop {
+            let e = &self.0[i & (self.0.len() - 1)];
+            match e.words[0].load(Relaxed) {
+                0 => return (e, false),
+                k if k == key => return (e, true),
+                _ => i += 1,
+            }
+        }
+    }
+    #[inline]
+    fn seek(self, key: u64, home: usize) -> Option<&'static Entry> {
+        let (e, is_there) = self.find(key, home);
+        is_there.then_some(e)
+    }
+    fn all(self) -> impl Iterator<Item = NameSlot> {
+        self.0.iter().filter(|e| e.words[0].load(Relaxed) != 0).map(|e| e.read())
+    }
+}
 /// Open-addressed (owner, symbol) -> definitions table. Several threads may
 /// enter names at once, which are to be read when they are done; `reserve` has made room before, so the table never
 /// grows meanwhile. Below it may lie the tables of images, the last one first, which nothing changes. They are asked
 /// about names in modules, types and traits that their images know.
 pub struct Names {
-    slots: *mut NameSlot,
-    mask: usize,
+    table: Table,
     n: usize,
     old: Vec<OldNames>,
     /// In a project: where the names of other crates are.
@@ -255,64 +297,44 @@ pub struct Route {
 impl Route {
     /// The entry of a name that is not of this crate, or whether the library has to be asked.
     #[inline]
-    fn find(&self, of: Owner, sym: u32) -> Result<Option<&NameSlot>, ()> {
+    fn find(&self, of: Owner, sym: u32) -> Result<Option<NameSlot>, ()> {
         let owner = of.0;
+        let in_crate = |c: u16| {
+            Some(
+                crate::shared::names_of(c)?
+                    .seek(of.key(sym), Names::home(of.key(sym), sym))?
+                    .read(),
+            )
+        };
         let row = match owner >> 30 {
             // A block with items: whose it is says its token.
             0 if owner == 0 && sym & BLOCK != 0 => {
                 return match crate::shared::crate_of_piece(sym & !BLOCK) {
                     0 => Err(()),
                     c if c == self.own => Ok(None),
-                    c => {
-                        let (p, mask) = crate::shared::names_of(c);
-                        Ok(if p.is_null() {
-                            None
-                        } else {
-                            Names::seek(p, mask, of, sym)
-                        })
-                    }
+                    c => Ok(in_crate(c)),
                 };
             }
-            0 if owner == 0 => return self.roots.iter().find(|r| r.key as u32 == sym + 1).map(Some).ok_or(()),
+            0 if owner == 0 => return self.roots.iter().find(|r| r.key as u32 == sym + 1).map(|r| Some(*r)).ok_or(()),
             0 => owner,
             1 if sym & HEAD != 0 && sym < 2 * HEAD => return self.lists.impls.here(of, sym).map(Some).ok_or(()),
             1 => owner & !Owner::TRAIT,
             _ => match self.tys[Ty::at(owner & !Owner::TYPE)] {
                 Tk::Struct(a) | Tk::Enum(a) => a.bits(),
                 // Items of `dyn Trait`, by the crate of the trait: few ask for these.
-                Tk::Dyn(..) => {
-                    return self
-                        .sees
-                        .iter()
-                        .map(|c| crate::shared::names_of(*c))
-                        .find_map(|(p, mask)| {
-                            if p.is_null() {
-                                None
-                            } else {
-                                Names::seek(p, mask, of, sym)
-                            }
-                        })
-                        .map(Some)
-                        .ok_or(())
-                }
+                Tk::Dyn(..) => return self.sees.iter().find_map(|c| in_crate(*c)).map(Some).ok_or(()),
                 _ => return Err(()),
             },
         };
         match crate::shared::crate_of_row(row) {
             0 => Err(()),
             c if c == self.own => Ok(None),
-            c => {
-                let (p, mask) = crate::shared::names_of(c);
-                if p.is_null() {
-                    return Ok(None);
-                }
-                Ok(Names::seek(p, mask, of, sym))
-            }
+            c => Ok(in_crate(c)),
         }
     }
 }
-/// Table, mask, and the numbers of modules, traits and types.
-pub type OldNames = (*const NameSlot, usize, [u32; 3]);
+/// A table of an image, and the numbers of modules, traits and types that it knows.
+pub type OldNames = (Table, [u32; 3]);
 /// With a token `{` as names of owner 0: the module of this block.
 pub const BLOCK: u32 = 1 << 31;
 /// With `G::head`, as names of a trait: its impls for this kind of type.
@@ -334,57 +356,33 @@ pub const ANY: u32 = 1 << 25 | 8;
 impl Names {
     pub fn new() -> Self {
         let c = 1024;
-        Names {
-            slots: reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot,
-            mask: c - 1,
-            n: 0,
-            old: vec![],
-            route: None,
-        }
+        Names { table: Table::over(rows(c)), n: 0, old: vec![], route: None }
     }
     /// One that never grows, for `slots` names at most, a power of two: many crates write to it.
     pub fn fixed(slots: usize) -> Self {
-        Names {
-            slots: reserve(slots * std::mem::size_of::<NameSlot>()) as *mut NameSlot,
-            mask: slots - 1,
-            ..Names::new()
-        }
+        Names { table: Table::over(rows(slots)), ..Names::new() }
     }
     /// The first `old` are those of the library.
     pub fn stand_among(&mut self, library: &Names, route: Route) {
         self.old = library.old.clone();
         self.route = Some(route);
     }
-    pub fn memory(&self) -> (*const NameSlot, usize) {
-        (self.slots, self.mask + 1)
-    }
-    #[inline]
-    fn seek(t: *const NameSlot, mask: usize, owner: Owner, sym: u32) -> Option<&'static NameSlot> {
-        let key = owner.key(sym);
-        let mut i = Self::home(key, sym);
-        loop {
-            let e = unsafe { &*t.add(i & mask) };
-            if e.key == key {
-                return Some(e);
-            }
-            if e.key == 0 {
-                return None;
-            }
-            i += 1;
-        }
+    /// The names that are new here, for `shared::publish_names`.
+    pub fn own(&self) -> Table {
+        self.table
     }
     /// Only in this table.
     #[inline]
-    pub fn here(&self, owner: Owner, sym: u32) -> Option<&NameSlot> {
-        let i = self.find(owner, sym);
-        (self.key(i).load(Acquire) == owner.key(sym)).then(|| unsafe { &*self.slots.add(i) })
+    pub fn here(&self, owner: Owner, sym: u32) -> Option<NameSlot> {
+        let key = owner.key(sym);
+        self.table.seek(key, Self::home(key, sym)).map(|e| e.read())
     }
     pub fn stand_on(&mut self, l: Vec<OldNames>) {
         self.old = l;
     }
     /// The entries that are new here.
-    pub fn new_ones(&self) -> impl Iterator<Item = &NameSlot> {
-        (0..=self.mask).map(|i| unsafe { &*self.slots.add(i) }).filter(|e| e.key != 0)
+    pub fn new_ones(&self) -> impl Iterator<Item = NameSlot> {
+        self.table.all()
     }
     /// All entries; one that comes later replaces an earlier one with the same key.
     pub fn each(&self, f: impl FnMut(&NameSlot)) {
@@ -392,27 +390,18 @@ impl Names {
     }
     /// The same, but without tables that have only what is in modules before `root`.
     pub fn each_above(&self, root: u32, mut f: impl FnMut(&NameSlot)) {
-        for c in self.route.iter().flat_map(|r| &r.sees) {
-            let (p, mask) = crate::shared::names_of(*c);
-            for i in 0..if p.is_null() { 0 } else { mask + 1 } {
-                let e = unsafe { &*p.add(i) };
-                if e.key != 0 {
-                    f(e);
-                }
-            }
+        let of_others = self
+            .route
+            .iter()
+            .flat_map(|r| &r.sees)
+            .filter_map(|c| crate::shared::names_of(*c));
+        let of_images = self.old.iter().rev().filter(|o| o.1[0] > root).map(|o| o.0);
+        for t in of_others.chain(of_images).chain([self.table]) {
+            t.all().for_each(|e| f(&e));
         }
-        for o in self.old.iter().rev().filter(|o| o.2[0] > root) {
-            for i in 0..=o.1 {
-                let e = unsafe { &*o.0.add(i) };
-                if e.key != 0 {
-                    f(e);
-                }
-            }
-        }
-        self.new_ones().for_each(f);
     }
     #[cold]
-    fn older(&self, owner: Owner, sym: u32) -> Option<&NameSlot> {
+    fn older(&self, owner: Owner, sym: u32) -> Option<NameSlot> {
         if let Some(r) = &self.route {
             if let Ok(e) = r.find(owner, sym) {
                 return e;
@@ -420,131 +409,105 @@ impl Names {
         }
         let key = owner.key(sym);
         let home = Self::home(key, sym);
-        for (t, mask, bound) in &self.old {
-            if owner.0 & 0xfff_ffff >= bound[(owner.0 >> 30) as usize] {
-                break;
-            }
-            let mut i = home;
-            loop {
-                let e = unsafe { &*t.add(i & mask) };
-                if e.key == key {
-                    return Some(e);
-                }
-                if e.key == 0 {
-                    break;
-                }
-                i += 1;
-            }
-        }
-        None
+        self.old
+            .iter()
+            .take_while(|(_, bound)| owner.0 & 0xfff_ffff < bound[(owner.0 >> 30) as usize])
+            .find_map(|(t, _)| t.seek(key, home))
+            .map(|e| e.read())
     }
     /// Makes room for `more` names. A new table is at most half full: bodies look up names all the time, and at 70%
     /// that takes four probes more.
     pub fn reserve(&mut self, more: usize) {
         self.n += more;
-        let old = (self.slots, self.mask);
-        if self.n * 3 <= (self.mask + 1) * 2 {
+        let old = self.table;
+        let room = old.0.len();
+        if self.n * 3 <= room * 2 {
             return;
         }
-        let c = (self.n * 2).next_power_of_two();
-        (self.slots, self.mask) = (reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, c - 1);
-        for i in 0..=old.1 {
-            let e = unsafe { *old.0.add(i) };
-            if e.key != 0 {
-                unsafe {
-                    *self.slots.add(self.find(e.owner(), e.sym())) = e;
-                }
-            }
+        self.table = Table::over(rows((self.n * 2).next_power_of_two()));
+        for e in old.all() {
+            let (new, _) = self.table.find(e.key, Self::home(e.key, e.sym()));
+            new.write(e);
         }
     }
     #[inline]
     pub fn home(key: u64, sym: u32) -> usize {
         (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 24) as usize ^ sym as usize
     }
+    /// What the name stands for: nothing if it is not there.
     #[inline]
-    fn key(&self, i: usize) -> &AtomicU64 {
-        unsafe { AtomicU64::from_ptr(&raw mut (*self.slots.add(i)).key) }
-    }
-    #[inline]
-    fn find(&self, owner: Owner, sym: u32) -> usize {
-        let key = owner.key(sym);
-        let mut i = Self::home(key, sym);
-        loop {
-            let e = self.key(i & self.mask).load(Relaxed);
-            if e == key || e == 0 {
-                return i & self.mask;
-            }
-            i += 1;
-        }
-    }
-    /// What is not there has an entry of its own, not the free slot where the search ended: another thread may just be
-    /// entering another name there.
-    #[inline]
-    pub fn get(&self, owner: impl Into<Owner>, sym: u32) -> &NameSlot {
+    pub fn get(&self, owner: impl Into<Owner>, sym: u32) -> NameSlot {
         let owner = owner.into();
-        static NONE: NameSlot = NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 };
-        let i = self.find(owner, sym);
-        if self.key(i).load(Relaxed) == owner.key(sym) {
-            return unsafe { &*self.slots.add(i) };
-        }
-        if self.old.is_empty() && self.route.is_none() {
-            &NONE
-        } else {
-            self.older(owner, sym).unwrap_or(&NONE)
+        let key = owner.key(sym);
+        match self.table.seek(key, Self::home(key, sym)) {
+            Some(e) => e.read(),
+            None if self.old.is_empty() && self.route.is_none() => NameSlot::NONE,
+            None => self.older(owner, sym).unwrap_or(NameSlot::NONE),
         }
     }
     /// How many impls there are under this name, see `G::list_impl`, and the first one + 1. Others may be entering
     /// more.
     #[inline]
     pub fn listed(&self, of: TraitId, head: u32) -> (u32, u32) {
-        let e = std::ptr::from_ref(self.get(Owner::of_trait(of), head)) as *const [AtomicU64; 3];
-        // SAFETY: a `NameSlot` is three such words. Nobody writes to `get`'s own slot for what is not there.
-        let e = Entry(unsafe { &*e });
-        (e.0[1].load(Relaxed) as u32, e.0[2].load(Acquire) as u32)
+        let e = self.get(Owner::of_trait(of), head);
+        (e.ty.bits(), e.val.bits())
     }
     /// The entry of a name, to change it. Adds the name if it is new.
     #[inline]
-    pub fn at(&self, owner: impl Into<Owner>, sym: u32) -> Entry<'_> {
-        let owner = owner.into();
-        let key = owner.key(sym);
+    pub fn at(&self, owner: impl Into<Owner>, sym: u32) -> &'static Entry {
+        let key = owner.into().key(sym);
+        let home = Self::home(key, sym);
         loop {
-            let i = self.find(owner, sym);
-            if self.key(i).load(Relaxed) == key || self.key(i).compare_exchange(0, key, Relaxed, Relaxed).is_ok() {
-                return Entry(unsafe { &*(self.slots.add(i) as *const [AtomicU64; 3]) });
+            let (e, is_there) = self.table.find(key, home);
+            if is_there || e.words[0].compare_exchange(0, key, Relaxed, Relaxed).is_ok() {
+                return e;
             }
         }
     }
     /// The two numbers that `listed` gives, in serial code.
     pub fn list(&self, of: TraitId, head: u32, n: u32, first: u32) {
         let e = self.at(Owner::of_trait(of), head);
-        e.0[1].store(n as u64, Relaxed);
-        e.0[2].store(first as u64, Relaxed);
+        e.words[1].store(n as u64, Relaxed);
+        e.words[2].store(first as u64, Relaxed);
     }
     pub fn set(&self, owner: impl Into<Owner>, sym: u32, ns: usize, x: Def) {
-        self.at(owner, sym).0[1 + ns].store(x.bits() as u64, Relaxed);
+        self.at(owner, sym).words[1 + ns].store(x.bits() as u64, Relaxed);
     }
 }
-/// A `NameSlot` that several threads may write: key, then what the name stands for as type (`ns` 0) and value (1).
-/// These are a definition, and above it its visibility or, for `IMPORT`, how many imports may still define the name.
-#[derive(Clone, Copy)]
-pub struct Entry<'a>(&'a [AtomicU64; 3]);
 /// The definition in a word of an `Entry`.
 #[inline(always)]
 fn def_of(w: u64) -> Def {
     Def::of_bits(w as u32)
 }
-impl Entry<'_> {
-    #[inline]
-    pub fn get(self, ns: usize) -> Def {
-        def_of(self.0[1 + ns].load(Relaxed))
+impl Entry {
+    /// What is there now. What was `put` is seen with all that was written before it.
+    #[inline(always)]
+    fn read(&self) -> NameSlot {
+        let (ty, val) = (self.words[1].load(Acquire), self.words[2].load(Acquire));
+        NameSlot {
+            key: self.words[0].load(Relaxed),
+            ty: def_of(ty),
+            tvis: (ty >> 32) as u32,
+            val: def_of(val),
+            vvis: (val >> 32) as u32,
+        }
     }
-    pub fn put(self, ns: usize, x: u32) {
-        self.0[1 + ns].store(x as u64, Release);
+    fn write(&self, e: NameSlot) {
+        self.words[0].store(e.key, Relaxed);
+        self.words[1].store(e.ty.bits() as u64 | (e.tvis as u64) << 32, Relaxed);
+        self.words[2].store(e.val.bits() as u64 | (e.vvis as u64) << 32, Relaxed);
+    }
+    #[inline]
+    pub fn get(&self, ns: usize) -> Def {
+        def_of(self.words[1 + ns].load(Relaxed))
+    }
+    pub fn put(&self, ns: usize, x: u32) {
+        self.words[1 + ns].store(x as u64, Release);
     }
     /// Replaces the word `w` by `f(w)`, or leaves it: false.
     #[inline]
-    fn update(self, ns: usize, f: impl Fn(u64) -> Option<u64>) -> bool {
-        let e = &self.0[1 + ns];
+    fn update(&self, ns: usize, f: impl Fn(u64) -> Option<u64>) -> bool {
+        let e = &self.words[1 + ns];
         let mut w = e.load(Relaxed);
         loop {
             let Some(new) = f(w) else { return false };
@@ -556,7 +519,7 @@ impl Entry<'_> {
     }
     /// Enters a definition; false if there is one already.
     #[inline]
-    pub fn define(self, ns: usize, x: Def, vis: u32) -> bool {
+    pub fn define(&self, ns: usize, x: Def, vis: u32) -> bool {
         self.update(ns, |w| {
             if w == 0 || dk(def_of(w)) == d::IMPORT {
                 Some(x.bits() as u64 | (vis as u64) << 32)
@@ -566,7 +529,7 @@ impl Entry<'_> {
         })
     }
     /// Enters `x`, or makes it visible within `vis` too if it is there.
-    pub fn widen(self, g: &G, ns: usize, x: Def, vis: u32) {
+    pub fn widen(&self, g: &G, ns: usize, x: Def, vis: u32) {
         self.update(ns, |w| {
             if w == 0 || g.is_visible(vis, (w >> 32) as u32) {
                 Some(x.bits() as u64 | (vis as u64) << 32)
@@ -576,12 +539,12 @@ impl Entry<'_> {
         });
     }
     /// Another definition for the same name.
-    pub fn mean(self, ns: usize, x: Def) {
+    pub fn mean(&self, ns: usize, x: Def) {
         self.update(ns, |w| Some(w >> 32 << 32 | x.bits() as u64));
     }
     /// Notes that an import may define the name.
     #[inline]
-    pub fn hold(self, ns: usize) {
+    pub fn hold(&self, ns: usize) {
         self.update(ns, |w| {
             if w == 0 || dk(def_of(w)) == d::IMPORT {
                 Some((w | mkdef(d::IMPORT, 0).bits() as u64) + (1 << 32))
@@ -592,7 +555,7 @@ impl Entry<'_> {
     }
     /// One of them does not.
     #[inline]
-    pub fn release(self, ns: usize) {
+    pub fn release(&self, ns: usize) {
         self.update(ns, |w| {
             if dk(def_of(w)) != d::IMPORT {
                 None

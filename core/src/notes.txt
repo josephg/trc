@@ -56,6 +56,7 @@ SIMD types are experimental and possibly buggy|note: this compiler was built on 
 `*` expression is experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
 `*` fields are experimental|note: see issue #132922 <https://github.com/rust-lang/rust/issues/132922> for more information
 `*` fields are experimental|note: this compiler was built on YYYY-MM-DD; consider upgrading it if it is out of date
+`*` has invalid return type `*`|help: consider using `()`, or a `Result`
 `*` has lower precedence than method calls, which might be unexpected|note: e.g. `-4.abs()` equals `-4`; while `(-4).abs()` equals `4`
 `*` impl doesn't use the declared default field values|help: use the default values in the `impl` with `Struct { mandatory_field, .. }` to avoid them diverging over time
 `*` import is not supported in `*`s or `*`s|help: consider moving the `{0}` import out to a nearby module scope

@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+import borrowcheck  # noqa: E402
 import loanfuzz  # noqa: E402
 
 NLL = ["-C", "borrowck=nll"]
@@ -49,6 +50,7 @@ def main():
             bodies = list(dict.fromkeys(line.strip() for line in sys.stdin if line.strip()))
             Path(sys.argv[2]).write_text("\n".join(written(path, bodies)) + "\n")
             return 0
+        borrowcheck.or_not_run()
         failed = False
         for source in sorted(Path(__file__).with_name("loans").glob("*.txt")):
             fns = [parsed(line) for line in source.read_text().splitlines()]

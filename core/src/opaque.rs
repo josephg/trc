@@ -115,15 +115,15 @@ impl Fx<'_> {
         let (me, it) = if ret {
             let l: Vec<Ty> = (0..n).map(|i| Ty::param(i)).collect();
             let ali = at & ALI != 0;
-            let it = g.atys.extend(&[AType {
+            let it = g.atys.add(AType {
                 name: if ali { 0 } else { self.chain.1.bits() },
                 of: if ali { Giver::Alias } else { Giver::Fn(self.chain.0) }.into(),
                 tok: start,
                 b0: 0,
                 nb: 0,
-                hid: Maybe::NONE,
+                hid: Told::new(None),
                 defines: Maybe::NONE,
-                end: Maybe::NONE,
+                end: Told::new(None),
                 gt: 0,
                 np: 0,
                 w0: 0,
@@ -132,7 +132,7 @@ impl Fx<'_> {
                 sized: false,
                 stands: if ali { self.stands.into() } else { StandsBits::RESULT },
                 alias: Maybe::NONE,
-            }]);
+            });
             if ali {
                 g.atys.at(it).alias = self.alw.into();
             }
@@ -202,15 +202,15 @@ impl Fx<'_> {
             }
         }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| Ty::param(i)).collect();
-        let it = g.atys.extend(&[AType {
+        let it = g.atys.add(AType {
             name: self.chain.1.bits(),
             of: Giver::Fn(self.chain.0).into(),
             tok: tk,
             b0: 0,
             nb: 0,
-            hid: Maybe::NONE,
+            hid: Told::new(None),
             defines: Maybe::NONE,
-            end: Maybe::NONE,
+            end: Told::new(None),
             gt: 0,
             np: 0,
             w0: 0,
@@ -219,7 +219,7 @@ impl Fx<'_> {
             sized: false,
             stands: StandsBits::RESULT,
             alias: Maybe::NONE,
-        }]);
+        });
         self.chain.1 = Some(it).into();
         let me = g.intern(Tk::Proj(it, g.intern_tuple(&l)));
         fill(it, me, own);
@@ -330,7 +330,7 @@ impl Fx<'_> {
                 match (g.tys[p], if mods(v) == 0 { g.tys[v] } else { Tk::Prim }) {
                     (Tk::Proj(it, _), _) if g.atys[it].name == s::IMPL && !g.opaque(it) => {
                         g.iitems.set(slot(it), ImplItem::of_ty(v));
-                        let y = g.atys[it];
+                        let y = g.atys[it].clone();
                         // One within the bounds is what a type of that is.
                         for b in g.bounds.slice(y.b0 as usize, y.nb as usize) {
                             if b.tr.is_trait() {
@@ -659,7 +659,7 @@ impl Fx<'_> {
         let l = self.elems(a);
         let gv = self.ltl.len() as u32;
         self.ltl.extend_from_slice(&l);
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         let old = std::mem::replace(&mut self.hiding, true);
         let l: Vec<_> = g
             .bounds
@@ -707,7 +707,7 @@ impl Fx<'_> {
             let e = self.elems(a);
             let gv = self.ltl.len() as u32;
             self.ltl.extend_from_slice(&e);
-            let x = g.atys[it];
+            let x = g.atys[it].clone();
             // They are for this one of several with the same arguments: `alias_var` takes the first.
             self.hid.swap(0, i);
             let old = std::mem::replace(&mut self.hiding, true);
@@ -1035,15 +1035,15 @@ impl Fx<'_> {
             }
             if let Some(cur) = self
                 .cur
-                .filter(|_| x.stands != StandsBits::RESULT && (x.hid.is_none() || x.of.get() == Giver::Alias))
+                .filter(|_| x.stands != StandsBits::RESULT && (x.hid.get().is_none() || x.of.get() == Giver::Alias))
             {
                 x.of = Giver::Fn(cur).into();
             }
             // Before the type itself: who finds that finds this, too.
             if self.g.may_lack_opaque(it) {
-                self.g.set_end(it, Some(self.g.size_end(t)).into());
+                self.g.atys[it].end.set(Some(self.g.size_end(t)));
             }
-            self.g.set_hid(it, Some(t).into());
+            self.g.atys[it].hid.set(Some(t));
         }
     }
     /// Only `Sized` and lifetimes, of which nothing is kept?
@@ -1059,7 +1059,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         lifetimes(g, &g.fns[f], name);
     }
     for it in g.own_atys() {
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         let Some(hidden) = x.hid.get().filter(|_| x.of.is_opaque()) else {
             continue;
         };
@@ -1231,15 +1231,15 @@ pub fn link(g: &G, fx: &mut Fx) {
             }
             last = x.before();
         }
-        let i = g.atys.extend(&[AType {
+        let i = g.atys.add(AType {
             name: g.fns[f].opaques.bits(),
             of: Giver::Fn(f).into(),
             tok: g.atys[it].tok,
             b0: 0,
             nb: 0,
-            hid: Maybe::NONE,
+            hid: Told::new(None),
             defines: Maybe::NONE,
-            end: Maybe::NONE,
+            end: Told::new(None),
             gt: 0,
             np: 0,
             w0: 0,
@@ -1248,7 +1248,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             sized: false,
             stands: Stands::Defines(it).into(),
             alias: Maybe::NONE,
-        }]);
+        });
         g.fns.at(f).opaques = Some(i).into();
         let x = g.atys.at(it);
         if x.of.get() == Giver::Alias {
@@ -1345,7 +1345,7 @@ pub fn link(g: &G, fx: &mut Fx) {
         }
     }
     for it in types {
-        let x = g.atys[it];
+        let x = g.atys[it].clone();
         if !x.of.is_opaque() || !x.stands.is_open() {
             continue;
         }
@@ -1471,15 +1471,15 @@ pub fn link(g: &G, fx: &mut Fx) {
             continue;
         }
         if dummy.is_none() {
-            dummy = Some(g.atys.extend(&[AType {
+            dummy = Some(g.atys.add(AType {
                 name: 0,
                 of: Giver::Alias.into(),
                 tok: 0,
                 b0: 0,
                 nb: 0,
-                hid: Maybe::NONE,
+                hid: Told::new(None),
                 defines: Maybe::NONE,
-                end: Maybe::NONE,
+                end: Told::new(None),
                 gt: 0,
                 np: 0,
                 w0: 0,
@@ -1488,7 +1488,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 sized: false,
                 stands: StandsBits::DEFINES_NONE,
                 alias: Maybe::NONE,
-            }]))
+            }))
             .into();
         }
         g.fns.at(f).opaques = dummy;
@@ -1504,7 +1504,7 @@ impl G {
             Tk::Proj(it, a) => {
                 if self.opaque(it) && !out.contains(&it) && yes(it) {
                     out.push(it);
-                    let x = self.atys[it];
+                    let x = self.atys[it].clone();
                     for b in self.bounds.slice(x.b0 as usize, x.nb as usize) {
                         self.opaques_in(b.args, depth + 1, yes, out);
                     }
@@ -1566,7 +1566,7 @@ impl G {
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
     /// again, others are. Closures get other numbers then.
     pub fn told_by_const(&self, it: ATyId) -> bool {
-        let hidden = self.hid_of(it).get();
+        let hidden = self.atys[it].hid.get();
         hidden.is_some_and(|t| !self.clo_in(t, CloId::at(0))) && self.kdefs.lock().unwrap().iter().any(|x| x.1 == it)
     }
     /// Fails for an opaque type of an alias that nothing defines.
@@ -1586,7 +1586,7 @@ impl G {
         }
         for it in self.own_atys() {
             let x = &self.atys[it];
-            if x.of.is_opaque() && x.stands.is_open() && x.hid.is_none() {
+            if x.of.is_opaque() && x.stands.is_open() && x.hid.get().is_none() {
                 fail(x.tok, "unconstrained opaque type");
             }
         }
@@ -1654,7 +1654,7 @@ pub fn ends(g: &G) {
     // Of fns that call each other the first may have to wait for the others.
     for _ in 0..2 {
         for &it in &lacking {
-            if g.end_of_opaque(it).is_none() {
+            if g.atys[it].end.get().is_none() {
                 let _ = guard(|| crate::instances::ask_own(g, it));
             }
         }

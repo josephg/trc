@@ -718,7 +718,7 @@ impl crate::fx::Fx<'_> {
                     .map(|n| format!("implementer{s} of `{n}`"))
             }
             Tk::Proj(it, _) => {
-                let x = g.atys[it];
+                let x = g.atys[it].clone();
                 let mut l = g.bounds.slice(x.b0 as usize, x.nb as usize).to_vec();
                 g.supers(&mut l);
                 // Not what holds for the associated types of its trait.

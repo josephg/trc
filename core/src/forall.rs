@@ -374,7 +374,7 @@ impl<'g> Fx<'g> {
             if self.by_same(it, args, tk) {
                 return true;
             }
-            let x = self.g.atys[it];
+            let x = self.g.atys[it].clone();
             let whole = self.pair(args).0;
             if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.of.expect_trait().into(), whole) {
                 return true;
