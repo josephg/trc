@@ -676,7 +676,9 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         wbodies: Default::default(),
         arena: if job.prev.is_some() {
             VArr::new(1)
-        } else if plan.threads > 2 {
+        } else if plan.threads > 2 || plan.free {
+            // Many threads fill it, or may later, each a part of its own: with huge pages the system clears 2 MB for
+            // each, and looks for a place for them, which took 2 s in place of 0.5 where memory was in pieces.
             VArr::new(1 << 31)
         } else {
             VArr::large(1 << 31)
