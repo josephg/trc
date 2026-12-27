@@ -60,7 +60,7 @@ impl Fx<'_> {
         }
         // Nothing of this has been noted. That such a type stays open is rare, and `unsafe` in the same body more so.
         let body = g.fns[self.cur as usize].body;
-        let has_unsafe = |body: u32| (body..body + (g.tok(body) >> 6)).any(|q| g.tok(q) == kw(s::UNSAFE));
+        let has_unsafe = |body: u32| (body..body + g.tok(body).payload()).any(|q| g.tok(q) == kw(s::UNSAFE));
         if self.watching || body == 0 || !(g.fns[self.cur as usize].unsaf || has_unsafe(body)) {
             return;
         }

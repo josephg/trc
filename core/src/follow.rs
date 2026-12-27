@@ -2,6 +2,7 @@
 //! "expected one of ..", and that depends on how the thing before it ends.
 use crate::fail::{Applicability, CompileError, Edit, InText, Labelled, Remark};
 use crate::glob::G;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 
@@ -26,7 +27,7 @@ pub fn path_start(g: &G, q: u32) -> u32 {
     let mut p = q;
     loop {
         p -= 1;
-        if matches!(g.tok(p) & 63, k::GT | k::SHR) {
+        if matches!(g.tok(p).kind(), k::GT | k::SHR) {
             p = crate::spans::open_angle(g, p);
             if g.tok(p - 1) != k::PATH {
                 // `Vec<u8>` without `::`.
@@ -44,16 +45,16 @@ pub fn path_start(g: &G, q: u32) -> u32 {
 
 fn behind_type(g: &G, q: u32, is_bound: bool) -> Vec<&'static str> {
     let last = g.tok(q - 1);
-    if last & 63 == k::RP {
+    if last.kind() == k::RP {
         let before = g.tok(crate::attr::open_of(g, q - 1) - 1);
-        return match before & 63 {
+        return match before.kind() {
             k::IDENT => vec!["`+`", "`->`", "`::`"],
             _ if before == kw(s::FN) => vec!["`->`"],
             _ => vec![],
         };
     }
-    let is_name = last & 63 == k::IDENT || last == kw(s::SELFTY);
-    if !is_name && !matches!(last & 63, k::GT | k::SHR) {
+    let is_name = last.kind() == k::IDENT || last == kw(s::SELFTY);
+    if !is_name && !matches!(last.kind(), k::GT | k::SHR) {
         return vec![];
     }
     let start = path_start(g, q);
@@ -62,7 +63,7 @@ fn behind_type(g: &G, q: u32, is_bound: bool) -> Vec<&'static str> {
     let is_object = before == kw(s::DYN) || before == kw(s::IMPL) || before == k::PLUS;
     // `&A + B` and `fn() -> A + B` are no types.
     let is_part = is_result
-        || matches!(before & 63, k::AND | k::ANDAND | k::LIFE)
+        || matches!(before.kind(), k::AND | k::ANDAND | k::LIFE)
         || [s::MUT, s::CONST, s::AS].iter().any(|word| before == kw(*word));
     let mut may = vec!["`::`"];
     if !is_bound && !is_object {
@@ -79,7 +80,7 @@ fn behind_type(g: &G, q: u32, is_bound: bool) -> Vec<&'static str> {
 
 fn behind_value(g: &G, q: u32) -> Vec<&'static str> {
     let last = g.tok(q - 1);
-    let is_name = last & 63 == k::IDENT || last == kw(s::SELF);
+    let is_name = last.kind() == k::IDENT || last == kw(s::SELF);
     if is_name && g.tok(path_start(g, q) - 1) == kw(s::AS) {
         return [&["`.`", "`?`"], &behind_type(g, q, false)[..]].concat();
     }
@@ -96,7 +97,7 @@ fn behind_value(g: &G, q: u32) -> Vec<&'static str> {
 fn behind_pattern(g: &G, q: u32) -> Vec<&'static str> {
     let last = g.tok(q - 1);
     let mut may = vec!["`if`", "`|`"];
-    match last & 63 {
+    match last.kind() {
         k::IDENT if g.tok(q - 2) != k::PATH => may.push("`@`"),
         k::INT..=k::BSTR => may.extend(["`...`", "`..=`", "`..`"]),
         _ => {}
@@ -112,9 +113,9 @@ pub fn all(g: &G, q: u32, ended: Ended, ends: &[&'static str]) -> Vec<&'static s
         Ended::Value => behind_value(g, q),
         Ended::Pattern => behind_pattern(g, q),
         Ended::Variant if g.tok(q - 2) == k::EQ => behind_value(g, q),
-        Ended::Variant if g.tok(q - 1) & 63 == k::IDENT => vec!["`(`", "`=`", "`{`"],
+        Ended::Variant if g.tok(q - 1).kind() == k::IDENT => vec!["`(`", "`=`", "`{`"],
         Ended::Variant => vec!["`=`"],
-        Ended::Import if g.tok(q - 1) & 63 == k::IDENT && g.tok(q - 2) != kw(s::AS) => vec!["`::`", "`as`"],
+        Ended::Import if g.tok(q - 1).kind() == k::IDENT && g.tok(q - 2) != kw(s::AS) => vec!["`::`", "`as`"],
         Ended::Import | Ended::Whole => vec![],
     };
     may.extend(ends);
@@ -145,7 +146,7 @@ pub fn label(may: &[&str]) -> String {
 /// What stands at `q`, for a message.
 pub fn found(g: &G, q: u32) -> String {
     let t = g.tok(q);
-    if t & 63 == k::EOF {
+    if t.kind() == k::EOF {
         return "<eof>".into();
     }
     let (a, b) = (g.offset(q), g.offset(q + 1));
@@ -161,7 +162,7 @@ pub fn found(g: &G, q: u32) -> String {
     let text: String = text.chars().take(40).collect();
     if t == kw(s::UNDERSCORE) {
         "reserved identifier `_`".into()
-    } else if t & 63 == k::KW {
+    } else if t.kind() == k::KW {
         format!("keyword `{text}`")
     } else {
         format!("`{text}`")
@@ -190,7 +191,7 @@ pub fn missing(g: &G, q: u32, ended: Ended, ends: &[&'static str]) -> CompileErr
 /// `m!()` as an item, whose bracket is at `open`, has no `;`.
 #[cold]
 pub fn call_without_semicolon(g: &G, open: u32) -> CompileError {
-    let close = open + (g.tok(open) >> 6);
+    let close = open + g.tok(open).payload();
     let way = |text: &str, way| Remark { level: "help", text: text.into(), ways: vec![way], ..Remark::default() };
     let change = |at: u32, with: &str| Edit { from: at, to: at + 1, is_behind: false, with: with.into() };
     let msg = "macros that expand to items must be delimited with braces or followed by a semicolon";
@@ -206,12 +207,12 @@ pub fn call_without_semicolon(g: &G, open: u32) -> CompileError {
 pub fn no_block(g: &G, q: u32, end: Option<u32>) -> CompileError {
     let e = CompileError::new(q, "expected `{`");
     let way = |text: &str, way| Remark { level: "help", text: text.into(), ways: vec![way], ..Remark::default() };
-    if g.tok(q) & 63 == k::IDENT && g.tok(q + 1) & 63 == k::LC {
+    if g.tok(q).kind() == k::IDENT && g.tok(q + 1).kind() == k::LC {
         let dot = Edit { from: q, to: q, is_behind: true, with: ".".into() };
         return e.remark(way("you might have meant to write a field access", vec![dot]));
     }
     let Some(mut end) = end else { return e };
-    let is_known = matches!(g.tok(end) & 63, k::RC) || g.tok(end) == k::SEMI || g.tok(end) == kw(s::ELSE);
+    let is_known = matches!(g.tok(end).kind(), k::RC) || g.tok(end) == k::SEMI || g.tok(end) == kw(s::ELSE);
     if !is_known {
         return e;
     }
@@ -243,7 +244,7 @@ pub fn of_condition(mut e: CompileError, head: u32, q: u32) -> CompileError {
 pub fn after_closure_parameter(g: &G, q: u32, has_type: bool) -> CompileError {
     let e = if has_type {
         missing(g, q, Ended::Type, &["`,`", "`|`"])
-    } else if g.tok(q - 1) & 63 == k::IDENT {
+    } else if g.tok(q - 1).kind() == k::IDENT {
         missing(g, q, Ended::Whole, &["`,`", "`:`", "`@`", "`|`"])
     } else {
         missing(g, q, Ended::Whole, &["`,`", "`:`", "`|`"])

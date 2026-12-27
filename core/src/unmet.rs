@@ -1,6 +1,7 @@
 //! Why a trait does not hold for a type: rustc tells of the innermost type that lacks it, `Bar: Copy` where
 //! `Option<Bar>` has to be `Copy`. Looked up once the error is certain.
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 
 impl G {
@@ -85,10 +86,10 @@ impl G {
         while start > 1 && self.tok(start) != kw(s::IMPL) {
             start -= 1;
         }
-        while start > 1 && self.tok(start - 1) & 63 == k::RB {
+        while start > 1 && self.tok(start - 1).kind() == k::RB {
             let open = crate::attr::open_of(self, start - 1);
             let word = self.tok(start - 2);
-            if word & 63 == k::IDENT && self.name(word >> 6) == "do_not_recommend" {
+            if word.kind() == k::IDENT && self.name(word.payload()) == "do_not_recommend" {
                 return true;
             }
             start = open - 1;

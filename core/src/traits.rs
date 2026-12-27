@@ -944,7 +944,7 @@ impl G {
     #[cold]
     pub fn any_pointee(&self, f: &Func) -> bool {
         let said = |mut q: u32, end: u32| {
-            while q < end && !(end == u32::MAX && matches!(self.tok(q) & 63, k::LC | k::SEMI | k::EOF)) {
+            while q < end && !(end == u32::MAX && matches!(self.tok(q).kind(), k::LC | k::SEMI | k::EOF)) {
                 if self.tok(q) == tok(k::IDENT, crate::lex::s::POINTEE_SIZED) {
                     return true;
                 }
@@ -958,7 +958,7 @@ impl G {
                 let q = q & !GC;
                 said(q, self.skip_angles(q))
             }
-        }) || f.sig != 0 && said(f.sig + (self.tok(f.sig) >> 6) + 1, u32::MAX)
+        }) || f.sig != 0 && said(f.sig + self.tok(f.sig).payload() + 1, u32::MAX)
             || of != 0 && said(of, u32::MAX)
     }
     /// Does one of these bounds say that `t` is `Sized`?

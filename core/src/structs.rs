@@ -1,4 +1,5 @@
 //! Whether structs, enums and unions are allowed as they are declared: parameters, fields, discriminants and `Drop`.
+use crate::lex::Token;
 use crate::{
     attr, ceval, fx,
     glob::{self, *},
@@ -119,7 +120,7 @@ pub fn occur_lifetimes(g: &G) {
             }
             let head = a.lt..g.skip_angles(a.lt);
             let mut open = head.end;
-            while !matches!(g.tok(open) & 63, k::LC | k::LP | k::SEMI) {
+            while !matches!(g.tok(open).kind(), k::LC | k::LP | k::SEMI) {
                 open += if g.tok(open) == lex::kw(lex::s::WHERE) {
                     // Before a body in braces or, of a struct with none, before the `;`.
                     bounds_length(g, open)
@@ -127,13 +128,13 @@ pub fn occur_lifetimes(g: &G) {
                     1
                 };
             }
-            let end = if g.tok(open) & 63 == k::SEMI {
+            let end = if g.tok(open).kind() == k::SEMI {
                 open
             } else {
-                open + (g.tok(open) >> 6)
+                open + g.tok(open).payload()
             };
             // The `where` of a tuple struct is behind its fields.
-            let behind = if g.tok(open) & 63 == k::LP && g.tok(end + 1) == lex::kw(lex::s::WHERE) {
+            let behind = if g.tok(open).kind() == k::LP && g.tok(end + 1) == lex::kw(lex::s::WHERE) {
                 end + 1..end + 1 + bounds_length(g, end + 1)
             } else {
                 0..0
@@ -141,13 +142,13 @@ pub fn occur_lifetimes(g: &G) {
             let mut first = true;
             for q in head.start + 1..head.end {
                 let t = g.tok(q);
-                if t & 63 == k::LIFE && first {
-                    let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p) & 63 == k::MACID);
+                if t.kind() == k::LIFE && first {
+                    let in_body = (open..end).any(|p| g.tok(p) == t || g.tok(p).kind() == k::MACID);
                     // One that is not declared is told instead, by life.rs.
                     let other = || {
                         (open..end).any(|p| {
-                            g.tok(p) & 63 == k::LIFE
-                                && !matches!(g.tok(p) >> 6, lex::s::STATIC | lex::s::UNDERSCORE)
+                            g.tok(p).kind() == k::LIFE
+                                && !matches!(g.tok(p).payload(), lex::s::STATIC | lex::s::UNDERSCORE)
                                 && !(a.lt..open).any(|q| g.tok(q) == g.tok(p))
                         }) && !(open..end).any(|p| g.tok(p) == lex::kw(lex::s::FOR))
                     };
@@ -157,10 +158,10 @@ pub fn occur_lifetimes(g: &G) {
                         && !told_by_bounds(g, t, behind.clone(), projects)
                         && !other()
                     {
-                        fail(q, format!("lifetime parameter `'{}` is never used", g.name(t >> 6)));
+                        fail(q, format!("lifetime parameter `'{}` is never used", g.name(t.payload())));
                     }
                 }
-                first = t == k::COMMA || t & 63 == k::RB;
+                first = t == k::COMMA || t.kind() == k::RB;
             }
         });
     }
@@ -169,9 +170,9 @@ pub fn occur_lifetimes(g: &G) {
 fn bounds_length(g: &G, from: u32) -> u32 {
     use lex::k;
     let mut q = from + 1;
-    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
-        if matches!(g.tok(q) & 63, k::LP | k::LB) {
-            q += g.tok(q) >> 6;
+    while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) {
+        if matches!(g.tok(q).kind(), k::LP | k::LB) {
+            q += g.tok(q).payload();
         }
         q += 1;
     }
@@ -197,13 +198,13 @@ fn type_end(g: &G, mut q: u32, end: u32) -> u32 {
     let mut depth = 0;
     while q < end {
         let t = g.tok(q);
-        match t & 63 {
+        match t.kind() {
             k::LT => depth += 1,
             k::SHL => depth += 2,
             k::GT => depth -= 1,
             k::SHR => depth -= 2,
             k::COMMA | k::PLUS if depth == 0 => return q,
-            k::LP | k::LB | k::LC => q += t >> 6,
+            k::LP | k::LB | k::LC => q += t.payload(),
             _ => {}
         }
         if depth < 0 {

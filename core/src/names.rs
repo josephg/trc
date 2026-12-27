@@ -2,6 +2,7 @@
 use crate::fx::slots::{Life, RET};
 use crate::glob::*;
 use crate::lex::k;
+use crate::lex::Token;
 
 impl G {
     /// The object with the name of `t`, and its length.
@@ -192,14 +193,14 @@ impl G {
                 if self.tok(q + 1) == k::HASH {
                     q = self.generic_attrs(q + 1) - 1;
                 }
-                self.tok(q + 1) & 63 == k::LIFE
+                self.tok(q + 1).kind() == k::LIFE
             } {
                 n += 1;
                 q += 2;
-                while !matches!(self.tok(q) & 63, k::COMMA | k::GT | k::EOF) && self.tok(q) & 63 != k::SHR {
+                while !matches!(self.tok(q).kind(), k::COMMA | k::GT | k::EOF) && self.tok(q).kind() != k::SHR {
                     q += 1;
                 }
-                if self.tok(q) & 63 != k::COMMA {
+                if self.tok(q).kind() != k::COMMA {
                     break;
                 }
             }
@@ -287,7 +288,12 @@ impl G {
             .collect();
         let (mut l, mut seen): (Vec<u32>, Vec<u32>) = (vec![], vec![]);
         for p in at {
-            let Some(b) = bodies.keys().copied().filter(|b| *b <= p && p < b + (self.tok(*b) >> 6)).min() else {
+            let Some(b) = bodies
+                .keys()
+                .copied()
+                .filter(|b| *b <= p && p < b + self.tok(*b).payload())
+                .min()
+            else {
                 continue;
             };
             let mut q = b;
@@ -297,11 +303,11 @@ impl G {
                     q += 1;
                     continue;
                 }
-                if p > q + (t >> 6) {
-                    q += (t >> 6) + 1;
+                if p > q + t.payload() {
+                    q += t.payload() + 1;
                     continue;
                 }
-                if t & 63 == k::LC && !seen.contains(&q) {
+                if t.kind() == k::LC && !seen.contains(&q) {
                     if let Some(f) = bodies.get(&q) {
                         seen.push(q);
                         l.push(*f);
@@ -326,7 +332,7 @@ impl G {
             return true;
         }
         let mut p = q - 1;
-        while p > b && !matches!(self.tok(p) & 63, k::ARROW | k::SEMI | k::LC | k::RC | k::EQ | k::OR) {
+        while p > b && !matches!(self.tok(p).kind(), k::ARROW | k::SEMI | k::LC | k::RC | k::EQ | k::OR) {
             p -= 1;
         }
         self.tok(p) == k::ARROW && matches!(self.tok(p - 1), k::OR | k::OROR)

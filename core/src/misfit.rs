@@ -15,7 +15,7 @@ struct Around<'a> {
 impl Around<'_> {
     fn new(g: &G, q: u32) -> Around<'_> {
         let mut before = q - 1;
-        while g.tok(before) & 63 == k::LP && g.tok(before - 1) == odd::DOLLAR {
+        while g.tok(before).kind() == k::LP && g.tok(before - 1) == odd::DOLLAR {
             before -= 2;
         }
         Around { g, before, behind: q + 2 }
@@ -27,14 +27,14 @@ impl Around<'_> {
         self.is(self.before, word)
     }
     fn kind_before(&self) -> u32 {
-        self.g.tok(self.before) & 63
+        self.g.tok(self.before).kind()
     }
     fn kind_behind(&self) -> u32 {
-        self.g.tok(self.behind) & 63
+        self.g.tok(self.behind).kind()
     }
     /// The name that ends at `q`, also if it is a variable itself: where the token before it is.
     fn name(&self, q: u32) -> Option<u32> {
-        if self.g.tok(q) & 63 != k::IDENT {
+        if self.g.tok(q).kind() != k::IDENT {
             return None;
         }
         Some(if self.g.tok(q - 1) == odd::DOLLAR { q - 2 } else { q - 1 })
@@ -59,11 +59,11 @@ impl Around<'_> {
         }
         if self.is(q, s::CONST) {
             // Not in `*const T`, `&raw const x`, `T: const A`, `impl const A` and `const { .. }`.
-            let other = matches!(g.tok(q - 1) & 63, k::STAR | k::COLON | k::PLUS | k::ODD | k::LT)
+            let other = matches!(g.tok(q - 1).kind(), k::STAR | k::COLON | k::PLUS | k::ODD | k::LT)
                 || g.tok(q - 2) == odd::DOLLAR
                 || self.is(q - 1, s::IMPL)
                 || self.is(q - 1, s::DYN)
-                || g.tok(q - 1) & 63 == k::IDENT;
+                || g.tok(q - 1).kind() == k::IDENT;
             return kind != fr::BLOCK && !other;
         }
         self.is(q, s::CRATE) && self.is(q - 1, s::EXTERN) || g.tok(q) == k::PATH || self.renames()
@@ -74,7 +74,9 @@ impl Around<'_> {
             return false;
         }
         let mut p = self.before - 1;
-        while matches!(self.g.tok(p) & 63, k::IDENT | k::PATH) || path_kw(self.g.tok(p)) || self.g.tok(p) == odd::DOLLAR
+        while matches!(self.g.tok(p).kind(), k::IDENT | k::PATH)
+            || path_kw(self.g.tok(p))
+            || self.g.tok(p) == odd::DOLLAR
         {
             p -= 1;
         }
@@ -103,7 +105,7 @@ impl Around<'_> {
                 self.variable(q - 1)
                     || self
                         .name(q - 1)
-                        .is_some_and(|p| self.g.tok(p) & 63 == k::LP && self.named_by(p - 1, s::FN))
+                        .is_some_and(|p| self.g.tok(p).kind() == k::LP && self.named_by(p - 1, s::FN))
             }
             k::EQ => self.named_by(q - 1, s::TYPE),
             k::LP => self.named_by(q - 1, s::STRUCT),
@@ -116,7 +118,8 @@ impl Around<'_> {
     }
     /// Is it behind an operator, and not one that repeats something, as in `$(#[$m])* $p`?
     fn is_operand(&self) -> bool {
-        matches!(self.kind_before(), k::PLUS | k::STAR) && matches!(self.g.tok(self.before - 1) & 63, k::IDENT | k::INT)
+        matches!(self.kind_before(), k::PLUS | k::STAR)
+            && matches!(self.g.tok(self.before - 1).kind(), k::IDENT | k::INT)
     }
     /// Is it a statement, or the first part of one that no type begins?
     fn is_statement(&self) -> bool {
@@ -161,7 +164,7 @@ pub fn why(g: &G, q: u32, kind: u32) -> Option<String> {
 fn in_attribute(g: &G, q: u32, open: u32) -> bool {
     let (mut p, mut depth) = (q - 1, 0);
     while p > open {
-        match g.tok(p) & 63 {
+        match g.tok(p).kind() {
             k::RP | k::RB | k::RC => depth += 1,
             k::LP | k::LB | k::LC if depth > 0 => depth -= 1,
             k::LB if g.tok(p - 1) == k::HASH || g.tok(p - 1) == k::BANG && g.tok(p - 2) == k::HASH => return true,

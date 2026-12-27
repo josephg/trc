@@ -299,7 +299,7 @@ impl G {
         let mut wh = false;
         loop {
             let t = self.tok(q);
-            if matches!(t & 63, k::SEMI | k::EOF | k::RC) {
+            if matches!(t.kind(), k::SEMI | k::EOF | k::RC) {
                 return false;
             }
             wh |= t == kw(s::WHERE);
@@ -308,21 +308,21 @@ impl G {
                 loop {
                     let t = self.tok(q);
                     if t == tok(k::IDENT, s::SIZED)
-                        || t & 63 == k::IDENT && {
-                            let x = self.scoped(m, t >> 6, 0);
+                        || t.kind() == k::IDENT && {
+                            let x = self.scoped(m, t.payload(), 0);
                             dk(x) == d::TRAIT && self.traits[di(x)].sized
                         }
                     {
                         return true;
                     }
-                    if t & 63 != k::IDENT && t != k::PLUS && t != k::PATH {
+                    if t.kind() != k::IDENT && t != k::PLUS && t != k::PATH {
                         break;
                     }
                     q += 1;
                 }
             }
-            q = if matches!(t & 63, k::LP | k::LB | k::LC) {
-                q + (t >> 6) + 1
+            q = if matches!(t.kind(), k::LP | k::LB | k::LC) {
+                q + t.payload() + 1
             } else {
                 q + 1
             };
@@ -995,7 +995,7 @@ impl Fx<'_> {
         }
         self.p = start;
         let near = start > 0
-            && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT)
+            && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x.kind() == k::LIFE || x == kw(s::MUT)
                 || x == kw(s::CONST));
         let r = self.dyn_ty(near);
         // What its text says of lifetimes counts, as behind a `dyn`.
@@ -1006,9 +1006,9 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn bare_owner(&mut self, tr: u32, t: u32, start: u32) -> Option<Ty> {
         let g = self.g;
-        if t & 63 != k::IDENT
+        if t.kind() != k::IDENT
             || g.traits[tr as usize].np as usize != self.tq.len() + 1
-            || g.names.get(TROWN | tr, t >> 6).val != 0
+            || g.names.get(TROWN | tr, t.payload()).val != 0
             || g.edition_of(start) >= "2021"
         {
             return None;
@@ -1022,7 +1022,7 @@ impl Fx<'_> {
     #[inline(never)]
     /// Is the token at `q` a `dyn` of the edition 2015 that a macro put before a bound? By itself it was a name.
     pub(super) fn ident_dyn(&self, q: u32) -> bool {
-        self.g.tok(q) == tok(k::IDENT, s::DYN) && matches!(self.g.tok(q + 1) & 63, k::IDENT | k::LIFE | k::LP)
+        self.g.tok(q) == tok(k::IDENT, s::DYN) && matches!(self.g.tok(q + 1).kind(), k::IDENT | k::LIFE | k::LP)
     }
     pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
         let g = self.g;
@@ -1049,8 +1049,8 @@ impl Fx<'_> {
         if near {
             let mut q = start;
             while q < self.p {
-                match g.tok(q) & 63 {
-                    k::LP | k::LB | k::NTO => q += g.tok(q) >> 6,
+                match g.tok(q).kind() {
+                    k::LP | k::LB | k::NTO => q += g.tok(q).payload(),
                     k::LT | k::SHL => {
                         q = g.skip_angles(q);
                         continue;

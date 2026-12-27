@@ -220,17 +220,17 @@ fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>) {
 fn waiting_name(g: &G, p: u32) -> Option<u32> {
     let mut q = p;
     while g.tok(q) == k::HASH {
-        q += 2 + (g.tok(q + 1) >> 6);
+        q += 2 + g.tok(q + 1).payload();
     }
     if g.tok(q) == kw(s::PUB) {
         q += 1;
-        if g.tok(q) & 63 == k::LP {
-            q += (g.tok(q) >> 6) + 1;
+        if g.tok(q).kind() == k::LP {
+            q += g.tok(q).payload() + 1;
         }
     }
     let names = [s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::FN, s::CONST, s::STATIC, s::MOD];
-    let named = names.iter().any(|n| g.tok(q) == kw(*n)) && g.tok(q + 1) & 63 == k::IDENT;
-    named.then(|| g.tok(q + 1) >> 6)
+    let named = names.iter().any(|n| g.tok(q) == kw(*n)) && g.tok(q + 1).kind() == k::IDENT;
+    named.then(|| g.tok(q + 1).payload())
 }
 /// Expands the holes `late` as far as their macros are known by now, and enters the macros that this defines.
 fn expand_late(g: &G, late: &[Hole]) -> Vec<Piece> {
@@ -269,12 +269,12 @@ fn not_found(g: &G, h: &Hole) {
     (x.module, x.scope) = (h.m, Some(h.scope));
     let mut q = h.p;
     loop {
-        while g.tok(q) & 63 != k::MACID {
+        while g.tok(q).kind() != k::MACID {
             q += 1;
         }
         if at_mac(g, h.p)
-            || g.tok(q) & 63 == k::EOF
-            || g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null()
+            || g.tok(q).kind() == k::EOF
+            || g.tok(q).payload() != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null()
         {
             x.missing(q);
         }
@@ -369,10 +369,10 @@ pub fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
     let mut l = macros_of(g, di(x) as u32);
     // `#[macro_use(a, b)]` takes these only.
     if let Some(only) = attr::uses(g, first, start) {
-        if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q) >> 6)) {
+        if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q).payload())) {
             fail(*q, "imported macro not found");
         }
-        l.retain(|x| only.iter().any(|q| x.0 == MACSYM | g.tok(*q) >> 6));
+        l.retain(|x| only.iter().any(|q| x.0 == MACSYM | g.tok(*q).payload()));
     }
     g.names.get_mut().reserve(l.len());
     for (s, x, _) in l {

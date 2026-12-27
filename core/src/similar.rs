@@ -7,6 +7,7 @@ use crate::fail::{Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
 use crate::importable;
 use crate::labels::Derived;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 use std::collections::HashMap;
@@ -40,7 +41,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Derived {
     } else {
         Derived::default()
     };
-    let is_of_attribute = |open: u32| g.tok(open) & 63 == k::LB && matches!(g.tok(open - 1), k::HASH | k::BANG);
+    let is_of_attribute = |open: u32| g.tok(open).kind() == k::LB && matches!(g.tok(open - 1), k::HASH | k::BANG);
     if what == "module or crate" && msg.ends_with("` in this scope") {
         if is_of_attribute(crate::around::opener(g, tok)) {
             return said;
@@ -170,7 +171,7 @@ fn alike(g: &G, msg: &str, what: &str, name: &str, tok: u32) -> Option<(String, 
     }
     if g.tok(tok + 1) == k::PATH && start == tok {
         // `A::a`: not `a`.
-        found.remove(g.name(g.tok(tok + 2) >> 6));
+        found.remove(g.name(g.tok(tok + 2).payload()));
     }
     let mut names: Vec<&str> = found.keys().copied().filter(|x| *x != "_").collect();
     names.sort_unstable();
@@ -283,20 +284,20 @@ fn locals(g: &G, tok: u32) -> Vec<(u32, u32, &'static str)> {
     loop {
         p -= 1;
         let word = g.tok(p);
-        match word & 63 {
+        match word.kind() {
             k::EOF => return all,
             k::SEMI | k::COMMA => is_beside = true,
-            k::LP | k::LB | k::LC => (is_beside, is_below) = (false, word & 63 == k::LC),
+            k::LP | k::LB | k::LC => (is_beside, is_below) = (false, word.kind() == k::LC),
             k::RC | k::RB | k::RP | k::NTC => {
                 let open = open_of(g, p);
-                let is_params = word & 63 == k::RP && g.tok(crate::spans::generics_of(g, open) - 2) == kw(s::FN);
+                let is_params = word.kind() == k::RP && g.tok(crate::spans::generics_of(g, open) - 2) == kw(s::FN);
                 if !is_beside && is_params {
                     if !in_item {
                         parameters(g, open + 1, p, &mut all);
                     }
                     in_item = true;
                 }
-                is_beside |= word & 63 == k::RC;
+                is_beside |= word.kind() == k::RC;
                 p = open;
             }
             k::GT if !is_beside => {
@@ -340,7 +341,7 @@ fn locals(g: &G, tok: u32) -> Vec<(u32, u32, &'static str)> {
 /// Where the pattern that ends before `end` starts.
 fn arm_start(g: &G, end: u32) -> u32 {
     let mut p = end;
-    while !matches!(g.tok(p - 1) & 63, k::COMMA | k::LC | k::RC) {
+    while !matches!(g.tok(p - 1).kind(), k::COMMA | k::LC | k::RC) {
         p = if closes(g.tok(p - 1)) { open_of(g, p - 1) } else { p - 1 };
     }
     p
@@ -348,25 +349,25 @@ fn arm_start(g: &G, end: u32) -> u32 {
 
 /// Does the `if` at `p` stand between the pattern of an arm and its `=>`?
 fn is_guard(g: &G, mut p: u32) -> bool {
-    while !matches!(g.tok(p) & 63, k::LC | k::RC | k::SEMI | k::COMMA | k::EOF) {
+    while !matches!(g.tok(p).kind(), k::LC | k::RC | k::SEMI | k::COMMA | k::EOF) {
         if g.tok(p) == k::FATARROW {
             return true;
         }
-        let is_group = matches!(g.tok(p) & 63, k::LP | k::LB);
-        p += if is_group { (g.tok(p) >> 6) + 1 } else { 1 };
+        let is_group = matches!(g.tok(p).kind(), k::LP | k::LB);
+        p += if is_group { g.tok(p).payload() + 1 } else { 1 };
     }
     false
 }
 
 fn closes(word: u32) -> bool {
-    matches!(word & 63, k::RP | k::RB | k::RC)
+    matches!(word.kind(), k::RP | k::RB | k::RC)
 }
 
 /// The `<` of the parameters of an item that end with the `>` at `end`.
 fn generics_before(g: &G, end: u32) -> Option<u32> {
     let mut q = end;
     let mut depth = 0;
-    while !matches!(g.tok(q) & 63, k::LC | k::RC | k::SEMI | k::EOF) {
+    while !matches!(g.tok(q).kind(), k::LC | k::RC | k::SEMI | k::EOF) {
         match g.tok(q) {
             k::GT => depth += 1,
             k::SHR => depth += 2,
@@ -387,7 +388,7 @@ fn generics_before(g: &G, end: u32) -> Option<u32> {
 fn closure_before(g: &G, end: u32) -> Option<u32> {
     let mut q = end - 1;
     while g.tok(q) != k::OR {
-        if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::RC | k::SEMI | k::EOF) {
+        if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC | k::RC | k::SEMI | k::EOF) {
             return None;
         }
         q = if closes(g.tok(q)) { open_of(g, q) - 1 } else { q - 1 };
@@ -422,9 +423,9 @@ fn generics(g: &G, from: u32, to: u32, all: &mut Vec<(u32, u32, &'static str)>) 
     while q < to {
         let begins = depth == 0 && (q == from || g.tok(q - 1) == k::COMMA);
         if begins && g.tok(q) == kw(s::CONST) {
-            all.push((g.tok(q + 1) >> 6, q + 1, "const parameter"));
-        } else if begins && g.tok(q) & 63 == k::IDENT {
-            all.push((g.tok(q) >> 6, q, "type parameter"));
+            all.push((g.tok(q + 1).payload(), q + 1, "const parameter"));
+        } else if begins && g.tok(q).kind() == k::IDENT {
+            all.push((g.tok(q).payload(), q, "type parameter"));
         }
         match g.tok(q) {
             k::LT => depth += 1,
@@ -442,7 +443,7 @@ fn bindings(g: &G, from: u32, to: u32, all: &mut Vec<(u32, u32, &'static str)>) 
     let mut depth = 0;
     while q < to {
         let word = g.tok(q);
-        match word & 63 {
+        match word.kind() {
             k::LP | k::LB | k::LC => depth += 1,
             k::RP | k::RB | k::RC => depth -= 1,
             k::EQ | k::SEMI | k::FATARROW => return q,
@@ -450,11 +451,11 @@ fn bindings(g: &G, from: u32, to: u32, all: &mut Vec<(u32, u32, &'static str)>) 
             k::KW if word == kw(s::IN) || word == kw(s::IF) => return q,
             k::IDENT => {
                 let next = g.tok(q + 1);
-                let is_path = matches!(next & 63, k::PATH | k::LP | k::LC | k::BANG) || g.tok(q - 1) == k::PATH;
+                let is_path = matches!(next.kind(), k::PATH | k::LP | k::LC | k::BANG) || g.tok(q - 1) == k::PATH;
                 let is_field = next == k::COLON && depth > 0;
-                let is_constant = g.name(word >> 6).starts_with(char::is_uppercase);
+                let is_constant = g.name(word.payload()).starts_with(char::is_uppercase);
                 if !is_path && !is_field && !is_constant {
-                    all.push((word >> 6, q, "local variable"));
+                    all.push((word.payload(), q, "local variable"));
                 }
             }
             _ => {}
@@ -476,10 +477,10 @@ fn of_self(g: &G, what: &str, name: &str, tok: u32) -> Option<Derived> {
     // `S { a }`
     let open = opener(g, tok);
     let is_alone = matches!(g.tok(tok - 1), k::COMMA) || tok == open + 1;
-    if g.tok(open) & 63 == k::LC
+    if g.tok(open).kind() == k::LC
         && is_alone
-        && matches!(g.tok(tok + 1) & 63, k::COMMA | k::RC)
-        && g.tok(open - 1) & 63 == k::IDENT
+        && matches!(g.tok(tok + 1).kind(), k::COMMA | k::RC)
+        && g.tok(open - 1).kind() == k::IDENT
     {
         start = format!("{name}: ");
     }
@@ -492,7 +493,7 @@ fn of_self(g: &G, what: &str, name: &str, tok: u32) -> Option<Derived> {
         }
     };
     let field = is_value && around.has_field(g, name);
-    let item = around.item(g, name).filter(|item| match g.tok(item - 1) >> 6 {
+    let item = around.item(g, name).filter(|item| match g.tok(item - 1).payload() {
         s::TYPE => what == "type",
         _ => is_value,
     });
@@ -502,7 +503,7 @@ fn of_self(g: &G, what: &str, name: &str, tok: u32) -> Option<Derived> {
             return around.has_self.then(|| before(text, "self.", Applicability::MaybeIncorrect));
         }
         let item = item?;
-        let (text, with) = match g.tok(item - 1) >> 6 {
+        let (text, with) = match g.tok(item - 1).payload() {
             s::TYPE => ("use the associated type", "Self::"),
             s::CONST => ("use the associated `const`", "Self::"),
             _ => match (takes_self(g, item), is_call) {
@@ -518,7 +519,7 @@ fn of_self(g: &G, what: &str, name: &str, tok: u32) -> Option<Derived> {
     }
     let item = item.filter(|_| is_value)?;
     let maybe = Applicability::MaybeIncorrect;
-    let mut said = match g.tok(item - 1) >> 6 {
+    let mut said = match g.tok(item - 1).payload() {
         s::CONST => before("consider using the associated constant on `Self`", "Self::", maybe),
         _ if !is_call || takes_self(g, item) && !around.has_self => return None,
         _ if takes_self(g, item) => before("consider using the method on `Self`", "self.", maybe),
@@ -548,10 +549,10 @@ impl Around {
         // The body of the fn, then what the fn is in.
         let mut open = opener(g, tok);
         loop {
-            if matches!(g.tok(open) & 63, k::EOF) {
+            if matches!(g.tok(open).kind(), k::EOF) {
                 return None;
             }
-            if g.tok(open) & 63 == k::LC && head(g, open, &[s::FN]).is_some() {
+            if g.tok(open).kind() == k::LC && head(g, open, &[s::FN]).is_some() {
                 break;
             }
             open = opener(g, open);
@@ -582,8 +583,8 @@ impl Around {
         while g.tok(of) == k::AND || g.tok(of) == kw(s::MUT) {
             of += 1;
         }
-        let def = g.scoped(importable::module_around(g, self.of, true), g.tok(of) >> 6, 0);
-        if g.tok(of) & 63 != k::IDENT || g.tok(of + 1) == k::PATH || dk(def) != d::TYPE {
+        let def = g.scoped(importable::module_around(g, self.of, true), g.tok(of).payload(), 0);
+        if g.tok(of).kind() != k::IDENT || g.tok(of + 1) == k::PATH || dk(def) != d::TYPE {
             return false;
         }
         let Some(adt) = g.adt(di(def) as Ty).filter(|adt| !adt.is_enum()) else {
@@ -595,9 +596,9 @@ impl Around {
     /// The token with the name of this item.
     fn item(&self, g: &G, name: &str) -> Option<u32> {
         let mut q = self.open + 1;
-        while !matches!(g.tok(q) & 63, k::RC | k::EOF) {
+        while !matches!(g.tok(q).kind(), k::RC | k::EOF) {
             let is_item = [s::FN, s::CONST, s::TYPE].iter().any(|word| g.tok(q - 1) == kw(*word));
-            if is_item && g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == name {
+            if is_item && g.tok(q).kind() == k::IDENT && g.name(g.tok(q).payload()) == name {
                 return Some(q);
             }
             q = g.behind_tree(q);
@@ -611,7 +612,7 @@ fn head(g: &G, open: u32, words: &[u32]) -> Option<u32> {
     let mut q = open - 1;
     loop {
         let word = g.tok(q);
-        match word & 63 {
+        match word.kind() {
             k::EOF | k::SEMI | k::LC | k::RC | k::LP | k::LB | k::FATARROW | k::EQ => return None,
             k::RP | k::RB => q = open_of(g, q),
             // `-> impl A`

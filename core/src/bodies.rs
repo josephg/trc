@@ -3,6 +3,7 @@
 //! A fn without parameters becomes code at once. Of a generic one only the IR is kept (`G::gbodies`), and
 //! `instances.rs` makes the code for the types that are asked for. That way go some others, too: fns that define an
 //! opaque type, as others must know the type first, and short ones that are to be taken in by their callers.
+use crate::lex::Token;
 use crate::{
     attr, attrform, ceval,
     cg::Gen,
@@ -477,7 +478,7 @@ fn cut(g: &G, nf: usize) -> Vec<Batch> {
     for f in f..nf {
         let b = g.fns[f].body;
         if b != 0 {
-            cost += 40 + (g.tok(b) >> 6);
+            cost += 40 + g.tok(b).payload();
         }
         if cost > 6000 || f + 1 == nf || b != 0 && g.layout.is_some() {
             batches.push(link::Batch { first_fn: f0 as u32, end_fn: f as u32 + 1, ..Default::default() });

@@ -3,6 +3,7 @@
 //! command line. Only then are the tokens of the program read once more for the levels and for what can be seen in the
 //! text, and `Fx` notes facts about bodies, see `Facts`.
 use crate::ir::op;
+use crate::lex::Token;
 use crate::{
     glob::*,
     lex::{k, kw, s, tok},
@@ -467,29 +468,29 @@ impl Facts {
         self.called.push((q, NONE));
         let prev = |mut p: u32| {
             p -= 1;
-            while g.tok(p) & 63 == k::NTO {
+            while g.tok(p).kind() == k::NTO {
                 p -= 1;
             }
             g.tok(p)
         };
         let mut z = q + 1;
-        while g.tok(z) & 63 == k::NTC {
+        while g.tok(z).kind() == k::NTC {
             z += 1;
         }
         let next = g.tok(z);
-        let to = next & 63 == k::EQ && matches!(prev(q) & 63, k::SEMI | k::LC | k::RC | k::FATARROW);
+        let to = next.kind() == k::EQ && matches!(prev(q).kind(), k::SEMI | k::LC | k::RC | k::FATARROW);
         // Without the borrow checker, which knows better: a guess that has too many.
         let changed = g.bck == 0
-            && (matches!(next & 63, k::EQ..=k::OREQ | k::DOT | k::LB | k::LP)
+            && (matches!(next.kind(), k::EQ..=k::OREQ | k::DOT | k::LB | k::LP)
                 || prev(q) == kw(s::MUT)
-                || matches!(prev(q) & 63, k::LP)
+                || matches!(prev(q).kind(), k::LP)
                 || written_to(g, q)
                 || lent(g, q)
                 || owner && g.tok(q - 1) == k::STAR && starred(g, q)
                 || g.tok(q) == kw(s::SELF));
         // `*x = 1` changes what `x` refers to.
         let changed = changed
-            && !(!owner && prev(q) == k::STAR && matches!(next & 63, k::EQ..=k::OREQ))
+            && !(!owner && prev(q) == k::STAR && matches!(next.kind(), k::EQ..=k::OREQ))
             && !(to && first_value(g, *n, q));
         *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ } | if changed { CHANGED } else { 0 };
     }
@@ -515,12 +516,12 @@ impl Facts {
     }
     /// Fn `f` is called, with arguments that end at `q`.
     pub fn call(&mut self, g: &G, f: usize, q: u32) {
-        if g.tok(q) & 63 == k::RP {
+        if g.tok(q).kind() == k::RP {
             let mut name = open(g, q) - 1;
             if matches!(g.tok(name), k::GT | k::SHR) {
                 name = crate::spans::open_angle(g, name) - 2;
             }
-            if g.mine(name) && g.tok(name) & 63 == k::IDENT && g.tok(name) >> 6 == g.fns[f].name {
+            if g.mine(name) && g.tok(name).kind() == k::IDENT && g.tok(name).payload() == g.fns[f].name {
                 self.called.push((name, f as u32));
             }
             if g.fns[f].ret == t::NEVER {
@@ -628,7 +629,7 @@ impl crate::fx::Fx<'_> {
         }
         let a = begins(g, z);
         if g.tok(z + 1) == k::SEMI
-            && (a..=z).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::PATH) || g.tok(q) == kw(s::SELF))
+            && (a..=z).all(|q| matches!(g.tok(q).kind(), k::IDENT | k::PATH) || g.tok(q) == kw(s::SELF))
         {
             let drops = self.nd(t);
             self.lnt.as_mut().unwrap().paths.push((a, drops));
@@ -645,7 +646,7 @@ impl crate::fx::Fx<'_> {
             return;
         }
         let what = what.or_else(|| {
-            if matches!(g.tok(z) & 63, k::RC) {
+            if matches!(g.tok(z).kind(), k::RC) {
                 None
             } else {
                 operation(g, a, z)
@@ -753,7 +754,7 @@ impl crate::fx::Fx<'_> {
     #[cold]
     pub fn unit_let(&self, pat: u32, eq: u32, t: Ty) {
         let g = self.g;
-        let empty = |q: u32| g.tok(q) & 63 == k::LP && g.tok(q + 1) & 63 == k::RP;
+        let empty = |q: u32| g.tok(q).kind() == k::LP && g.tok(q + 1).kind() == k::RP;
         if !g.lint.wants(l::unit_bindings)
             || pat >= X0
             || empty(pat)
@@ -965,8 +966,8 @@ fn unused_crates(g: &G) {
             break;
         }
         let t = g.tok(q);
-        if t & 63 == k::IDENT && may[(t >> 6) as usize & 4095] {
-            missing.remove(&(t >> 6));
+        if t.kind() == k::IDENT && may[t.payload() as usize & 4095] {
+            missing.remove(&t.payload());
         }
     }
     for (n, s) in asked {
@@ -982,14 +983,14 @@ fn unused_crates(g: &G) {
 }
 /// The end of the group that opens at `q`, also of one that ends in another chunk.
 pub fn close(g: &G, q: u32) -> u32 {
-    if g.tok(q) >> 6 != 0 {
-        return q + (g.tok(q) >> 6);
+    if g.tok(q).payload() != 0 {
+        return q + g.tok(q).payload();
     }
     let (mut d, mut p) = (0, q);
     loop {
         let t = g.tok(p);
-        match t & 63 {
-            k::LP | k::LB | k::LC | k::NTO if t >> 6 != 0 => p += t >> 6,
+        match t.kind() {
+            k::LP | k::LB | k::LC | k::NTO if t.payload() != 0 => p += t.payload(),
             k::LP | k::LB | k::LC => d += 1,
             k::RP | k::RB | k::RC => {
                 d -= 1;
@@ -1028,12 +1029,12 @@ pub fn angles(g: &G, q: u32) -> u32 {
 /// Is there one of the pairs at `q` that an expansion begins with, see `X::begin`? They are no tokens. The tokens that
 /// are read end before `end`, and there is one behind each pair: what follows may be of another crate, still at work.
 pub fn context(g: &G, q: u32, end: u32) -> bool {
-    if q < X0 || q + 2 >= end || g.tok(q + 1) & 63 != 63 {
+    if q < X0 || q + 2 >= end || g.tok(q + 1).kind() != 63 {
         return false;
     }
     // The first of a pair is where the call is, a number that may end in 63 too: then the pair begins there. Pairs of
     // one expansion have the same number.
-    g.tok(q + 2) & 63 != 63 || g.tok(q + 2) == g.tok(q)
+    g.tok(q + 2).kind() != 63 || g.tok(q + 2) == g.tok(q)
 }
 /// Is there a `{` at `q` with `#![cfg(..)]` behind it that cuts out all of it?
 pub fn hollow(g: &G, q: u32) -> bool {
@@ -1041,8 +1042,8 @@ pub fn hollow(g: &G, q: u32) -> bool {
 }
 /// Is `#[test]` among the attributes at `q`? Without `--test` such a fn is not there.
 fn is_test(g: &G, mut q: u32) -> bool {
-    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
-        if g.tok(q + 3) & 63 == k::RB && matches!(g.name_at(q + 2), Some("test" | "bench")) {
+    while g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
+        if g.tok(q + 3).kind() == k::RB && matches!(g.name_at(q + 2), Some("test" | "bench")) {
             return true;
         }
         q = close(g, q + 1) + 1;
@@ -1064,12 +1065,12 @@ pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
         }
     };
     let mut z = q;
-    while g.tok(z) == k::HASH && g.tok(z + 1) & 63 == k::LB {
+    while g.tok(z) == k::HASH && g.tok(z + 1).kind() == k::LB {
         z = close(g, z + 1) + 1;
     }
-    if g.tok(z) & 63 == k::MACID && g.tok(z + 1) == k::BANG {
+    if g.tok(z).kind() == k::MACID && g.tok(z + 1) == k::BANG {
         let p = crate::collect::call_group(g, z);
-        if g.tok(p) & 63 == k::LC {
+        if g.tok(p).kind() == k::LC {
             return Some(close(g, p) + 1);
         }
     }
@@ -1077,13 +1078,13 @@ pub fn cut_out(g: &G, q: u32, end: u32) -> Option<u32> {
     let mut p = z;
     if g.tok(p) == kw(s::PUB) {
         p += 1;
-        if g.tok(p) & 63 == k::LP {
+        if g.tok(p).kind() == k::LP {
             p = close(g, p) + 1;
         }
     }
     if g.tok(p) == kw(s::PUB)
         || !g.item_at(p) && !matches!(g.tok(p), t if t == kw(s::UNSAFE) || t == kw(s::ASYNC))
-        || g.tok(p) == kw(s::UNSAFE) && g.tok(p + 1) & 63 == k::LC
+        || g.tok(p) == kw(s::UNSAFE) && g.tok(p + 1).kind() == k::LC
     {
         return e();
     }
@@ -1094,15 +1095,15 @@ pub fn extent(g: &G, q: u32, end: u32) -> u32 {
     let (mut a, mut d, item) = (q, 0, g.item_at(q));
     let semi = item && {
         let mut p = q;
-        while matches!(g.tok(p) & 63, k::KW | k::LP) && (g.tok(p) == kw(s::PUB) || g.tok(p) & 63 == k::LP) {
-            p = if g.tok(p) & 63 == k::LP { close(g, p) } else { p } + 1;
+        while matches!(g.tok(p).kind(), k::KW | k::LP) && (g.tok(p) == kw(s::PUB) || g.tok(p).kind() == k::LP) {
+            p = if g.tok(p).kind() == k::LP { close(g, p) } else { p } + 1;
         }
         let t = g.tok(p);
         t == kw(s::USE) || t == kw(s::STATIC) || t == kw(s::TYPE) || t == kw(s::CONST) && !g.const_fn(p)
     };
     while a < end {
         let t = g.tok(a);
-        match t & 63 {
+        match t.kind() {
             k::COMMA if d <= 0 && !item => return a,
             k::SEMI => return a + 1,
             k::RP | k::RB | k::RC => return a,
@@ -1111,7 +1112,10 @@ pub fn extent(g: &G, q: u32, end: u32) -> u32 {
                 let n = g.tok(a + 1);
                 if item && !semi && d <= 0
                     || !item
-                        && !matches!(n & 63, k::DOT | k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::ODD | k::FATARROW)
+                        && !matches!(
+                            n.kind(),
+                            k::DOT | k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::ODD | k::FATARROW
+                        )
                         && n != kw(s::ELSE)
                 {
                     return a + 1;
@@ -1131,7 +1135,7 @@ pub fn extent(g: &G, q: u32, end: u32) -> u32 {
 /// Where the item begins whose body opens at `q`, behind its attributes.
 pub fn head(g: &G, mut q: u32) -> u32 {
     loop {
-        match g.tok(q - 1) & 63 {
+        match g.tok(q - 1).kind() {
             k::SEMI | k::LC | k::RC | k::EOF => return q,
             k::RP | k::RB => {
                 let a = open(g, q - 1);
@@ -1163,7 +1167,7 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
             while up.len() > 1 && up.last().unwrap().1 <= q {
                 up.pop();
             }
-            match t & 63 {
+            match t.kind() {
                 k::LC if hollow(g, q) => {
                     q = close(g, q) + 1;
                     continue;
@@ -1172,24 +1176,24 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
                     let e = close(g, q);
                     up.push((q, e));
                 }
-                k::MACID if t >> 6 == s::MACRO_RULES && g.tok(q + 1) == k::BANG => {
+                k::MACID if t.payload() == s::MACRO_RULES && g.tok(q + 1) == k::BANG => {
                     q = close(g, crate::collect::call_group(g, q)) + 1;
                     continue;
                 }
-                k::HASH if g.tok(q + 1) & 63 == k::LB => {
+                k::HASH if g.tok(q + 1).kind() == k::LB => {
                     // An expression with attributes in the arguments of a macro may be anything.
                     if let Some(e) = cut_out(g, q, up.last().unwrap().1) {
                         q = e.max(q + 1);
                         continue;
                     }
                     let mut z = q;
-                    while g.tok(z) == k::HASH && g.tok(z + 1) & 63 == k::LB {
+                    while g.tok(z) == k::HASH && g.tok(z + 1).kind() == k::LB {
                         z = close(g, z + 1) + 1;
                     }
                     let mut e = 0;
                     let known = !up[1..]
                         .iter()
-                        .any(|x| g.tok(x.0 - 1) == k::BANG && g.tok(x.0 - 2) & 63 == k::MACID);
+                        .any(|x| g.tok(x.0 - 1) == k::BANG && g.tok(x.0 - 2).kind() == k::MACID);
                     while q < z {
                         let c = close(g, q + 1);
                         let n = l.len();
@@ -1206,7 +1210,7 @@ fn levels(g: &'static G, made: bool) -> Vec<Rule> {
                     }
                     continue;
                 }
-                k::HASH if g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB => {
+                k::HASH if g.tok(q + 1) == k::BANG && g.tok(q + 2).kind() == k::LB => {
                     let (c, n) = (close(g, q + 2), l.len());
                     let _ = guard(|| attr(g, q + 3, c, true, &mut l));
                     let x = *up.last().unwrap();
@@ -1230,10 +1234,10 @@ fn attr(g: &G, p: u32, end: u32, known: bool, l: &mut Vec<Rule>) {
     if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) {
         return crate::collect::each_cfg_attr(g, p, |a, e| attr(g, a, e, known, l));
     }
-    if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) & 63 != k::LP {
+    if g.tok(p).kind() != k::IDENT || g.tok(p + 1).kind() != k::LP {
         return;
     }
-    let lvl = match g.name(g.tok(p) >> 6) {
+    let lvl = match g.name(g.tok(p).payload()) {
         "allow" | "expect" => ALLOW,
         "warn" => WARN,
         "deny" => DENY,
@@ -1242,8 +1246,8 @@ fn attr(g: &G, p: u32, end: u32, known: bool, l: &mut Vec<Rule>) {
     };
     let mut q = p + 2;
     while q < end - 1 {
-        if g.tok(q) & 63 == k::IDENT && g.tok(q + 1) != k::PATH && g.tok(q + 1) != k::EQ {
-            let n = g.name(g.tok(q) >> 6);
+        if g.tok(q).kind() == k::IDENT && g.tok(q + 1) != k::PATH && g.tok(q + 1) != k::EQ {
+            let n = g.name(g.tok(q).payload());
             // To forbid a group forbids nothing that says otherwise further in.
             let m = members(n);
             let one = m.len() == 1 && NAMES[m[0] as usize].0 == n;
@@ -1283,7 +1287,7 @@ impl G {
             // With the place of the call, where another token is: only of brackets the rest of the word may differ.
             if w & CTX == 0 {
                 let (t, o) = (self.tok(q), self.tok(w));
-                if t & 63 != o & 63 || matches!(t & 63, k::IDENT | k::KW) && t != o {
+                if t.kind() != o.kind() || matches!(t.kind(), k::IDENT | k::KW) && t != o {
                     return true;
                 }
             }
@@ -1480,7 +1484,7 @@ fn overruled(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
             found.push((
                 r.at,
                 l::forbidden_lint_groups,
-                format!("{how}({}) incompatible with previous forbid", g.name(g.tok(r.at) >> 6)),
+                format!("{how}({}) incompatible with previous forbid", g.name(g.tok(r.at).payload())),
             ));
         }
     }
@@ -1511,7 +1515,7 @@ fn large_variant(g: &G, a: u32) -> Option<(u32, u8, String)> {
     }
     let name = g.variants[v as usize].name;
     let q = (ad.tok..extent(g, ad.tok, u32::MAX))
-        .find(|q| g.tok(*q) == tok(k::IDENT, name) && matches!(g.tok(q - 1) & 63, k::LC | k::COMMA | k::RB))?;
+        .find(|q| g.tok(*q) == tok(k::IDENT, name) && matches!(g.tok(q - 1).kind(), k::LC | k::COMMA | k::RB))?;
     Some((
         q,
         l::variant_size_differences,
@@ -1591,7 +1595,9 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         // Named by an attribute, or by an option.
         let q = (me.tok..me.tok + 200)
             .find(|q| {
-                g.tok(*q) == k::BANG && g.tok(q + 2) & 63 == k::IDENT && g.name(g.tok(q + 2) >> 6) == "crate_name"
+                g.tok(*q) == k::BANG
+                    && g.tok(q + 2).kind() == k::IDENT
+                    && g.name(g.tok(q + 2).payload()) == "crate_name"
             })
             .map_or(0, |q| q + 2);
         found.push((q, l::non_snake_case, format!("crate `{}` should have a snake case name", me.name)));
@@ -1658,7 +1664,7 @@ impl crate::fx::Fx<'_> {
     fn is_known_here(&self, z: u32) -> bool {
         let g = self.g;
         // What a call gives, as `size_of`, is not known to rustc here.
-        let called = |q: u32| g.tok(q) & 63 == k::LP && matches!(g.tok(q - 1) & 63, k::IDENT | k::GT);
+        let called = |q: u32| g.tok(q).kind() == k::LP && matches!(g.tok(q - 1).kind(), k::IDENT | k::GT);
         self.doubts_here(z) && !(begins(g, z)..z).any(called)
     }
     /// Are operations looked at that end at `z`? As in rustc not those of `async` blocks and other coroutines.
@@ -1668,7 +1674,7 @@ impl crate::fx::Fx<'_> {
     /// rustc writes how far is shifted with its type, as `8_i32`. Here that is known only of a literal, at `q`.
     fn with_type_of_shift(&self, text: String, q: u32) -> String {
         let g = self.g;
-        if !text.starts_with("attempt to shift") || g.tok(q) & 63 != k::INT {
+        if !text.starts_with("attempt to shift") || g.tok(q).kind() != k::INT {
             return text;
         }
         let literal = g.tok_text(g.tok(q));
@@ -1760,15 +1766,15 @@ fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {
         q += 1;
         let maybe = g.tok(q) == crate::lex::odd::QUEST;
         let mut name = NONE;
-        while !matches!(g.tok(q) & 63, k::PLUS | k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
+        while !matches!(g.tok(q).kind(), k::PLUS | k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
             if g.tok(q) == k::LT {
                 q = angles(g, q);
                 continue;
             }
-            if matches!(g.tok(q) & 63, k::LP | k::LB) {
+            if matches!(g.tok(q).kind(), k::LP | k::LB) {
                 q = close(g, q);
-            } else if g.tok(q) & 63 == k::IDENT {
-                name = g.tok(q) >> 6;
+            } else if g.tok(q).kind() == k::IDENT {
+                name = g.tok(q).payload();
             }
             q += 1;
         }
@@ -1818,8 +1824,8 @@ impl crate::fx::Fx<'_> {
             return;
         }
         let result = |f: &Func| {
-            let e = f.sig + (g.tok(f.sig) >> 6) + 1;
-            (g.tok(f.sig) & 63 == k::LP && g.tok(e) == k::ARROW).then_some(e + 1)
+            let e = f.sig + g.tok(f.sig).payload() + 1;
+            (g.tok(f.sig).kind() == k::LP && g.tok(e) == k::ARROW).then_some(e + 1)
         };
         let Some(of) = result(tf).filter(|q| g.tok(*q) == kw(s::IMPL)) else {
             return;
@@ -1863,21 +1869,21 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
     let of_naked = |q: u32| {
         naked
             .iter()
-            .any(|b| q < *b && (q..*b).all(|q| !matches!(g.tok(q) & 63, k::SEMI | k::LC | k::RC)))
+            .any(|b| q < *b && (q..*b).all(|q| !matches!(g.tok(q).kind(), k::SEMI | k::LC | k::RC)))
     };
     for (&q, &x) in &f.vars {
         let t = g.tok(q);
-        if t & 63 != k::IDENT {
+        if t.kind() != k::IDENT {
             continue;
         }
-        let n = g.name(t >> 6);
+        let n = g.name(t.payload());
         if x & READ == 0 && !n.starts_with('_') && !of_naked(q) {
             found.push((q, l::unused_variables, format!("unused variable: `{n}`")));
         }
         // The name of a field is not that of a variable.
-        let field = matches!(g.tok(q - 1) & 63, k::LC | k::COMMA)
+        let field = matches!(g.tok(q - 1).kind(), k::LC | k::COMMA)
             || matches!(g.tok(q - 1), x if x == kw(s::MUT) || x == kw(s::REF));
-        let short = field && matches!(g.tok(q + 1) & 63, k::COMMA | k::RC) && short(g, q);
+        let short = field && matches!(g.tok(q + 1).kind(), k::COMMA | k::RC) && short(g, q);
         // A name that a macro is given may be that of a type or a constant too.
         if q < X0 && !short && !snake(n) {
             found.push((q, l::non_snake_case, format!("variable `{n}` should have a snake case name")));
@@ -1889,7 +1895,7 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
         // `ref mut x`, `&mut x` and `&'a mut self` are something else.
         let by_mut = g.tok(q - 1) == kw(s::MUT)
             && g.tok(q - 2) != kw(s::REF)
-            && !matches!(g.tok(q - 2) & 63, k::AND | k::ANDAND | k::LIFE);
+            && !matches!(g.tok(q - 2).kind(), k::AND | k::ANDAND | k::LIFE);
         if !changed && named && by_mut {
             found.push((q, l::unused_mut, "variable does not need to be mutable".into()));
         }
@@ -1934,8 +1940,8 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
 /// Is the `return` at `q` an argument of a macro that prints or formats? The rest of that is not reached.
 fn in_format(g: &G, q: u32) -> bool {
     let mut o = q - 1;
-    while !matches!(g.tok(o) & 63, k::LP | k::LB | k::LC | k::EOF) {
-        o = if matches!(g.tok(o) & 63, k::RP | k::RB | k::RC) {
+    while !matches!(g.tok(o).kind(), k::LP | k::LB | k::LC | k::EOF) {
+        o = if matches!(g.tok(o).kind(), k::RP | k::RB | k::RC) {
             open(g, o)
         } else {
             o
@@ -1943,7 +1949,7 @@ fn in_format(g: &G, q: u32) -> bool {
     }
     g.tok(o - 1) == k::BANG
         && matches!(
-            g.name(g.tok(o - 2) >> 6),
+            g.name(g.tok(o - 2).payload()),
             "print" | "println" | "eprint" | "eprintln" | "format" | "write" | "writeln" | "format_args" | "panic"
         )
 }
@@ -1951,14 +1957,14 @@ fn in_format(g: &G, q: u32) -> bool {
 /// `return` begins or a call ends; only operands in a list are looked at, and only if nothing else is around them.
 fn after(g: &G, q: u32) -> Option<(u32, &'static str)> {
     let (mut a, mut e) = (q, q + 1);
-    if g.tok(q) & 63 == k::RP {
+    if g.tok(q).kind() == k::RP {
         a = open(g, q);
-        while matches!(g.tok(a - 1) & 63, k::IDENT | k::PATH) {
+        while matches!(g.tok(a - 1).kind(), k::IDENT | k::PATH) {
             a -= 1;
         }
     } else {
-        while !matches!(g.tok(e) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EOF) {
-            e = if matches!(g.tok(e) & 63, k::LP | k::LB | k::LC) {
+        while !matches!(g.tok(e).kind(), k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EOF) {
+            e = if matches!(g.tok(e).kind(), k::LP | k::LB | k::LC) {
                 close(g, e)
             } else {
                 e
@@ -1970,52 +1976,52 @@ fn after(g: &G, q: u32) -> Option<(u32, &'static str)> {
     }
     // `name: ` or `..` in a struct literal.
     let mut b = a - 1;
-    let named = g.tok(b) == k::COLON && g.tok(b - 1) & 63 == k::IDENT;
+    let named = g.tok(b) == k::COLON && g.tok(b - 1).kind() == k::IDENT;
     let rest = g.tok(b) == k::DOT2;
     if named {
         b -= 2;
     } else if rest {
         b -= 1;
     }
-    if !matches!(g.tok(b) & 63, k::COMMA | k::LP | k::LB | k::LC) {
+    if !matches!(g.tok(b).kind(), k::COMMA | k::LP | k::LB | k::LC) {
         return None;
     }
     // The bracket around.
     let mut o = b;
-    while !matches!(g.tok(o) & 63, k::LP | k::LB | k::LC | k::EOF) {
-        o = if matches!(g.tok(o) & 63, k::RP | k::RB | k::RC) {
+    while !matches!(g.tok(o).kind(), k::LP | k::LB | k::LC | k::EOF) {
+        o = if matches!(g.tok(o).kind(), k::RP | k::RB | k::RC) {
             open(g, o)
         } else {
             o
         } - 1;
     }
     let before = g.tok(o - 1);
-    let named_by = matches!(before & 63, k::IDENT | k::GT);
-    let literal = g.tok(o) & 63 == k::LC;
+    let named_by = matches!(before.kind(), k::IDENT | k::GT);
+    let literal = g.tok(o).kind() == k::LC;
     if literal != (named || rest) || literal && !named_by || before == k::BANG {
         return None;
     }
-    let (sep, next) = (g.tok(e), g.tok(e + 1) & 63);
-    if matches!(sep & 63, k::COMMA | k::SEMI) && !matches!(next, k::RP | k::RB | k::RC) {
-        if sep & 63 == k::SEMI && g.tok(o) & 63 != k::LB {
+    let (sep, next) = (g.tok(e), g.tok(e + 1).kind());
+    if matches!(sep.kind(), k::COMMA | k::SEMI) && !matches!(next, k::RP | k::RB | k::RC) {
+        if sep.kind() == k::SEMI && g.tok(o).kind() != k::LB {
             return None;
         }
         // The length of an array is no operand.
-        return if sep & 63 == k::SEMI {
+        return if sep.kind() == k::SEMI {
             Some((o, "unreachable expression"))
         } else {
             Some((e + 1, "unreachable expression"))
         };
     }
-    if g.tok(o) & 63 == k::LP && named_by {
+    if g.tok(o).kind() == k::LP && named_by {
         let mut c = o - 1;
-        while before & 63 == k::IDENT && g.tok(c - 1) == k::PATH {
+        while before.kind() == k::IDENT && g.tok(c - 1) == k::PATH {
             c -= 2;
         }
         return Some((c, "unreachable call"));
     }
     // `(return)` alone is no tuple.
-    if g.tok(o) & 63 == k::LP && sep & 63 != k::COMMA && b == o {
+    if g.tok(o).kind() == k::LP && sep.kind() != k::COMMA && b == o {
         return None;
     }
     Some((if literal { o - 1 } else { o }, "unreachable expression"))
@@ -2025,7 +2031,7 @@ fn after(g: &G, q: u32) -> Option<(u32, &'static str)> {
 fn around(g: &G, a: u32, e: u32) -> Option<(u32, &'static str)> {
     let before = g.tok(a - 1);
     let binary = matches!(
-        before & 63,
+        before.kind(),
         k::PLUS
             | k::MINUS
             | k::STAR
@@ -2044,15 +2050,15 @@ fn around(g: &G, a: u32, e: u32) -> Option<(u32, &'static str)> {
         return left_operand(g, a - 1).map(|q| (q, "unreachable expression"));
     }
     let end = if g.tok(e) == k::SEMI { e + 1 } else { e };
-    if g.tok(a - 1) & 63 != k::LC || g.tok(end) & 63 != k::RC || end != close(g, a - 1) {
+    if g.tok(a - 1).kind() != k::LC || g.tok(end).kind() != k::RC || end != close(g, a - 1) {
         return None;
     }
     let (what, next) = (g.tok(a - 2), g.tok(end + 1));
-    if (what == kw(s::WHILE) || what == kw(s::IF)) && next & 63 == k::LC {
+    if (what == kw(s::WHILE) || what == kw(s::IF)) && next.kind() == k::LC {
         return Some((end + 1, "unreachable block in `if` or `while` expression"));
     }
     // Of several `return {return ..}` the innermost is told.
-    (what == kw(s::RETURN) && g.tok(a + 1) & 63 != k::LC).then_some((a - 2, "unreachable expression"))
+    (what == kw(s::RETURN) && g.tok(a + 1).kind() != k::LC).then_some((a - 2, "unreachable expression"))
 }
 /// Where the only operand begins that the operator at `op` has on its left, in a statement, behind `=` or in a list.
 fn left_operand(g: &G, op: u32) -> Option<u32> {
@@ -2062,7 +2068,7 @@ fn left_operand(g: &G, op: u32) -> Option<u32> {
     }
     loop {
         let t = g.tok(q);
-        match t & 63 {
+        match t.kind() {
             k::RP | k::RB => q = open(g, q),
             k::SEMI | k::LC | k::LP | k::LB | k::COMMA | k::EQ | k::RC => return Some(q + 1),
             k::IDENT | k::INT | k::FLOAT | k::STR | k::DOT | k::PATH => {}
@@ -2072,19 +2078,19 @@ fn left_operand(g: &G, op: u32) -> Option<u32> {
     }
 }
 fn ends_operand(t: u32) -> bool {
-    matches!(t & 63, k::IDENT | k::INT | k::FLOAT | k::STR | k::RP | k::RB) || t == kw(s::SELF)
+    matches!(t.kind(), k::IDENT | k::INT | k::FLOAT | k::STR | k::RP | k::RB) || t == kw(s::SELF)
 }
 /// Where the expression begins that ends at `z` and is a statement.
 pub fn begins(g: &G, z: u32) -> u32 {
     let mut q = z;
     loop {
-        match g.tok(q) & 63 {
+        match g.tok(q).kind() {
             k::RP | k::RB | k::RC => {
-                let brace = g.tok(q) & 63 == k::RC;
+                let brace = g.tok(q).kind() == k::RC;
                 let next = g.tok(q + 1);
                 if brace
                     && q < z
-                    && !matches!(next & 63, k::DOT | k::COMMA | k::ODD | k::RP | k::RB)
+                    && !matches!(next.kind(), k::DOT | k::COMMA | k::ODD | k::RP | k::RB)
                     && next != kw(s::ELSE)
                     && next != kw(s::AS)
                 {
@@ -2106,11 +2112,11 @@ fn first_value(g: &G, n: u32, q: u32) -> bool {
     }
     let mut p = n + 1;
     // Its type, but no value.
-    while g.tok(p) & 63 != k::SEMI {
-        if g.tok(p) & 63 == k::EQ || matches!(g.tok(p) & 63, k::RC | k::EOF) {
+    while g.tok(p).kind() != k::SEMI {
+        if g.tok(p).kind() == k::EQ || matches!(g.tok(p).kind(), k::RC | k::EOF) {
             return false;
         }
-        p = if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
+        p = if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
             close(g, p)
         } else {
             p
@@ -2118,13 +2124,13 @@ fn first_value(g: &G, n: u32, q: u32) -> bool {
     }
     // In the same block, and not named before.
     while p < q {
-        if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
+        if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
             let e = close(g, p);
             if e > q || (p..e).any(|i| g.tok(i) == g.tok(n)) {
                 return false;
             }
             p = e;
-        } else if g.tok(p) == g.tok(n) || matches!(g.tok(p) & 63, k::RC | k::EOF) {
+        } else if g.tok(p) == g.tok(n) || matches!(g.tok(p).kind(), k::RC | k::EOF) {
             return false;
         }
         p += 1;
@@ -2136,20 +2142,20 @@ fn lent(g: &G, q: u32) -> bool {
     let borrows = |a: u32, b: u32| (a..b).any(|i| g.tok(i) == kw(s::REF) && g.tok(i + 1) == kw(s::MUT));
     if g.tok(q - 1) == kw(s::MATCH) {
         let mut a = q + 1;
-        while !matches!(g.tok(a) & 63, k::LC | k::SEMI | k::EOF | k::RC) {
-            a = if matches!(g.tok(a) & 63, k::LP | k::LB) {
+        while !matches!(g.tok(a).kind(), k::LC | k::SEMI | k::EOF | k::RC) {
+            a = if matches!(g.tok(a).kind(), k::LP | k::LB) {
                 close(g, a)
             } else {
                 a
             } + 1;
         }
-        return g.tok(a) & 63 == k::LC && borrows(a, close(g, a));
+        return g.tok(a).kind() == k::LC && borrows(a, close(g, a));
     }
     if g.tok(q - 1) != k::EQ {
         return false;
     }
     let mut a = q - 1;
-    while a > 0 && g.tok(a) != kw(s::LET) && !matches!(g.tok(a) & 63, k::SEMI | k::EOF) {
+    while a > 0 && g.tok(a) != kw(s::LET) && !matches!(g.tok(a).kind(), k::SEMI | k::EOF) {
         a -= 1;
     }
     borrows(a, q)
@@ -2161,30 +2167,30 @@ fn starred(g: &G, q: u32) -> bool {
         p -= 1;
     }
     g.tok(p) == kw(s::MUT)
-        || g.tok(p) & 63 == k::LP
-            && g.tok(q + 1) & 63 == k::RP
-            && matches!(g.tok(q + 2) & 63, k::EQ..=k::OREQ | k::DOT | k::LB)
+        || g.tok(p).kind() == k::LP
+            && g.tok(q + 1).kind() == k::RP
+            && matches!(g.tok(q + 2).kind(), k::EQ..=k::OREQ | k::DOT | k::LB)
         || lent(g, p + 1)
 }
 /// Is the variable at `q` an operand of `asm!` that is written, or one of several that are assigned: `(a, b) = ..`?
 fn written_to(g: &G, q: u32) -> bool {
-    if g.tok(q - 1) & 63 == k::RP {
+    if g.tok(q - 1).kind() == k::RP {
         let w = g.tok(open(g, q - 1) - 1);
-        if w & 63 == k::IDENT && matches!(g.name(w >> 6), "out" | "lateout" | "inout" | "inlateout") {
+        if w.kind() == k::IDENT && matches!(g.name(w.payload()), "out" | "lateout" | "inout" | "inlateout") {
             return true;
         }
     }
-    if g.tok(q - 1) == k::FATARROW && g.tok(q - 3) & 63 == k::RP {
+    if g.tok(q - 1) == k::FATARROW && g.tok(q - 3).kind() == k::RP {
         return true;
     }
     let mut e = q + 1;
     loop {
-        match g.tok(e) & 63 {
+        match g.tok(e).kind() {
             k::RP | k::RB | k::RC => {
                 if g.tok(e + 1) == k::EQ {
                     return true;
                 }
-                if !matches!(g.tok(e + 1) & 63, k::COMMA | k::RP | k::RB | k::RC) {
+                if !matches!(g.tok(e + 1).kind(), k::COMMA | k::RP | k::RB | k::RC) {
                     return false;
                 }
             }
@@ -2200,7 +2206,7 @@ fn written_to(g: &G, q: u32) -> bool {
 pub fn assigns(g: &G, a: u32, z: u32) -> bool {
     let mut q = a;
     while q <= z {
-        match g.tok(q) & 63 {
+        match g.tok(q).kind() {
             k::EQ..=k::OREQ => return true,
             k::LP | k::LB | k::LC => q = close(g, q),
             _ => {}
@@ -2213,7 +2219,7 @@ pub fn assigns(g: &G, a: u32, z: u32) -> bool {
 pub fn open(g: &G, mut q: u32) -> u32 {
     let mut d = 0;
     loop {
-        match g.tok(q) & 63 {
+        match g.tok(q).kind() {
             k::RP | k::RB | k::RC => d += 1,
             k::LP | k::LB | k::LC => {
                 d -= 1;
@@ -2229,26 +2235,26 @@ pub fn open(g: &G, mut q: u32) -> u32 {
 }
 /// The expression at `a..=z` only computes something.
 fn operation(g: &G, mut a: u32, z: u32) -> Option<&'static str> {
-    while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB {
+    while g.tok(a) == k::HASH && g.tok(a + 1).kind() == k::LB {
         a = close(g, a + 1) + 1;
     }
     let t = g.tok(a);
-    if t & 63 == k::KW && t >> 6 != s::SELF && t >> 6 != s::TRUE && t >> 6 != s::FALSE {
+    if t.kind() == k::KW && t.payload() != s::SELF && t.payload() != s::TRUE && t.payload() != s::FALSE {
         return None;
     }
     let (mut q, mut due, mut r) = (a, true, None);
-    let mut unary = match t & 63 {
+    let mut unary = match t.kind() {
         k::AND | k::ANDAND => Some("borrow"),
         k::BANG | k::MINUS => Some("unary operation"),
         _ => None,
     };
     while q <= z {
         let t = g.tok(q);
-        match t & 63 {
+        match t.kind() {
             k::EQ..=k::OREQ => return None,
-            k::KW if matches!(t >> 6, s::RETURN | s::BREAK | s::MOVE) && r.is_none() => return None,
+            k::KW if matches!(t.payload(), s::RETURN | s::BREAK | s::MOVE) && r.is_none() => return None,
             // A cast is not looked at.
-            k::KW if t >> 6 == s::AS => {
+            k::KW if t.payload() == s::AS => {
                 unary = None;
                 due = true;
                 q += 1;
@@ -2268,15 +2274,15 @@ fn operation(g: &G, mut a: u32, z: u32) -> Option<&'static str> {
                 due = false;
                 continue;
             }
-            k::LP | k::LB | k::LC | k::NTO if t >> 6 != 0 => {
-                q += (t >> 6) + 1;
+            k::LP | k::LB | k::LC | k::NTO if t.payload() != 0 => {
+                q += t.payload() + 1;
                 due = false;
                 continue;
             }
             _ => {}
         }
-        due = !matches!(t & 63, k::IDENT | k::INT | k::STR | k::RP | k::RB | k::RC | k::ODD | k::BSTR)
-            && !(t & 63 == k::KW);
+        due = !matches!(t.kind(), k::IDENT | k::INT | k::STR | k::RP | k::RB | k::RC | k::ODD | k::BSTR)
+            && !(t.kind() == k::KW);
         q += 1;
     }
     r.or(unary)
@@ -2331,15 +2337,15 @@ fn short(g: &G, q: u32) -> bool {
     let mut p = q;
     loop {
         p -= 1;
-        match g.tok(p) & 63 {
-            k::LC => return g.tok(p - 1) & 63 == k::IDENT || g.tok(p - 1) == kw(s::SELFTY) || closes(g.tok(p - 1)),
+        match g.tok(p).kind() {
+            k::LC => return g.tok(p - 1).kind() == k::IDENT || g.tok(p - 1) == kw(s::SELFTY) || closes(g.tok(p - 1)),
             k::LP | k::LB | k::SEMI | k::FATARROW | k::EOF | k::RC | k::EQ | k::OR => return false,
             _ => {}
         }
     }
 }
 fn closes(t: u32) -> bool {
-    matches!(t & 63, k::GT | k::SHR)
+    matches!(t.kind(), k::GT | k::SHR)
 }
 fn snake(n: &str) -> bool {
     let n = n.trim_start_matches('\'').trim_matches('_');
@@ -2375,7 +2381,7 @@ impl Text {
         self.found.push((q, l, m));
     }
     fn case(&mut self, q: u32, l: u8, what: &str) {
-        let n = self.g.name(self.g.tok(q) >> 6);
+        let n = self.g.name(self.g.tok(q).payload());
         let (ok, how) = match l {
             l::non_snake_case => (snake(n), "a snake case"),
             l::non_camel_case_types => (camel(n), "an upper camel case"),
@@ -2397,7 +2403,7 @@ impl Text {
             while g.tok(p) == k::HASH {
                 p = close(g, p + 1) + 1;
             }
-            match g.tok(p) & 63 {
+            match g.tok(p).kind() {
                 k::LIFE => self.case(p, l::non_snake_case, "lifetime"),
                 k::IDENT => self.case(p, l::non_camel_case_types, "type parameter"),
                 k::KW if g.tok(p) == kw(s::CONST) => self.case(p + 1, l::non_upper_case_globals, "const parameter"),
@@ -2425,16 +2431,16 @@ impl Text {
             // What a macro makes may be for the impl of a trait.
             let me = up.last().map_or(if q < X0 { In::Else } else { In::ImplOf }, |x| x.1);
             let n = g.tok(q + 1);
-            match t & 63 {
+            match t.kind() {
                 k::MACID if n == k::BANG => {
                     q = crate::collect::call_group(g, q);
-                    if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) {
+                    if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC) {
                         q = close(g, q);
                     }
                     q += 1;
                     continue;
                 }
-                k::HASH if n & 63 == k::LB || n == k::BANG => {
+                k::HASH if n.kind() == k::LB || n == k::BANG => {
                     if n != k::BANG {
                         if let Some(e) = cut_out(g, q, up.last().map_or(b, |x| x.0)) {
                             q = e.max(q + 1);
@@ -2442,14 +2448,14 @@ impl Text {
                         }
                     }
                     let o = q + 1 + (n == k::BANG) as u32;
-                    if g.tok(o) & 63 != k::LB {
+                    if g.tok(o).kind() != k::LB {
                         q += 1;
                         continue;
                     }
                     let c = close(g, o);
                     for p in o..c {
-                        if g.tok(p) & 63 == k::IDENT {
-                            match g.name(g.tok(p) >> 6) {
+                        if g.tok(p).kind() == k::IDENT {
+                            match g.name(g.tok(p).payload()) {
                                 "no_mangle" | "export_name" => mangle = true,
                                 "C" => reprc |= g.tok(o + 1) == tok(k::IDENT, s::REPR),
                                 _ => {}
@@ -2464,10 +2470,10 @@ impl Text {
                     continue;
                 }
                 k::LP | k::LB | k::LC => {
-                    if t & 63 == k::LP {
+                    if t.kind() == k::LP {
                         self.parens(q, me);
                     }
-                    let what = if t & 63 != k::LC {
+                    let what = if t.kind() != k::LC {
                         In::Else
                     } else if me == In::Enum {
                         In::Fields
@@ -2475,17 +2481,17 @@ impl Text {
                         std::mem::replace(&mut next, In::Else)
                     };
                     up.push((close(g, q), what));
-                    if t & 63 == k::LC && (body || !matches!(what, In::Else | In::Extern) && me != In::Enum) {
+                    if t.kind() == k::LC && (body || !matches!(what, In::Else | In::Extern) && me != In::Enum) {
                         (body, item) = (false, close(g, q));
                     }
                     if what != In::Else {
                         (mangle, reprc) = (false, false);
                     }
                 }
-                k::SEMI if g.tok(up.last().map_or(q, |x| x.0)) & 63 == k::RB => {}
+                k::SEMI if g.tok(up.last().map_or(q, |x| x.0)).kind() == k::RB => {}
                 k::SEMI => {
                     body = false;
-                    if q < X0 && (n == k::SEMI || g.tok(q - 1) & 63 == k::LC || q == item + 1) {
+                    if q < X0 && (n == k::SEMI || g.tok(q - 1).kind() == k::LC || q == item + 1) {
                         self.say(
                             if n == k::SEMI { q + 1 } else { q },
                             l::redundant_semicolons,
@@ -2499,10 +2505,10 @@ impl Text {
                 }
                 k::IDENT if me == In::Enum => {
                     let mut p = q - 1;
-                    while g.tok(p) & 63 == k::RB {
+                    while g.tok(p).kind() == k::RB {
                         let mut d = 0;
                         loop {
-                            match g.tok(p) & 63 {
+                            match g.tok(p).kind() {
                                 k::RB => d += 1,
                                 k::LB => {
                                     d -= 1;
@@ -2516,13 +2522,13 @@ impl Text {
                         }
                         p -= 2;
                     }
-                    if matches!(g.tok(p) & 63, k::LC | k::COMMA) {
+                    if matches!(g.tok(p).kind(), k::LC | k::COMMA) {
                         self.case(q, l::non_camel_case_types, "variant");
                     }
                     if g.tok(q + 1) == k::EQ {
-                        while q < b && g.tok(q + 1) != k::COMMA && g.tok(q + 1) & 63 != k::RC {
+                        while q < b && g.tok(q + 1) != k::COMMA && g.tok(q + 1).kind() != k::RC {
                             q += 1;
-                            if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) {
+                            if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC) {
                                 q = close(g, q);
                             }
                         }
@@ -2531,11 +2537,11 @@ impl Text {
                 k::IDENT
                     if me == In::Fields
                         && n == k::COLON
-                        && matches!(g.tok(q - 1) & 63, k::LC | k::COMMA | k::RB | k::RP | k::KW) =>
+                        && matches!(g.tok(q - 1).kind(), k::LC | k::COMMA | k::RB | k::RP | k::KW) =>
                 {
                     self.case(q, l::non_snake_case, "structure field")
                 }
-                k::IDENT if t == crate::lex::UNI && n & 63 == k::IDENT => {
+                k::IDENT if t == crate::lex::UNI && n.kind() == k::IDENT => {
                     if !reprc {
                         self.case(q + 1, l::non_camel_case_types, "type");
                     }
@@ -2543,11 +2549,11 @@ impl Text {
                     next = In::Fields;
                     q += 1;
                 }
-                k::KW => match t >> 6 {
-                    s::FN if n & 63 == k::IDENT => {
+                k::KW => match t.payload() {
+                    s::FN if n.kind() == k::IDENT => {
                         if me != In::ImplOf
                             && me != In::Extern
-                            && !(mangle && g.tok(q - 1) != kw(s::PUB) && matches!(g.tok(q - 1) & 63, k::STR | k::KW))
+                            && !(mangle && g.tok(q - 1) != kw(s::PUB) && matches!(g.tok(q - 1).kind(), k::STR | k::KW))
                         {
                             self.case(
                                 q + 1,
@@ -2567,33 +2573,33 @@ impl Text {
                         (mangle, reprc) = (false, false);
                         q += 1;
                         let mut p = q - 1;
-                        while matches!(g.tok(p) & 63, k::KW | k::STR) && g.tok(p) != kw(s::UNSAFE) && p > a {
+                        while matches!(g.tok(p).kind(), k::KW | k::STR) && g.tok(p) != kw(s::UNSAFE) && p > a {
                             p -= 1;
                         }
                         if g.tok(p) == kw(s::UNSAFE) && me != In::Extern {
                             self.say(q - 1, l::unsafe_code, "declaration of an `unsafe` function".into());
                         }
                     }
-                    s::STRUCT | s::ENUM | s::TRAIT if n & 63 == k::IDENT => {
+                    s::STRUCT | s::ENUM | s::TRAIT if n.kind() == k::IDENT => {
                         if !reprc {
                             self.case(
                                 q + 1,
                                 l::non_camel_case_types,
-                                if t >> 6 == s::TRAIT { "trait" } else { "type" },
+                                if t.payload() == s::TRAIT { "trait" } else { "type" },
                             );
                         }
-                        if t >> 6 == s::TRAIT && g.tok(q - 1) == kw(s::UNSAFE) {
+                        if t.payload() == s::TRAIT && g.tok(q - 1) == kw(s::UNSAFE) {
                             self.say(q - 1, l::unsafe_code, "declaration of an `unsafe` trait".into());
                         }
                         self.generics(q + 2);
-                        next = match t >> 6 {
+                        next = match t.payload() {
                             s::STRUCT => In::Fields,
                             s::ENUM => In::Enum,
                             _ => In::Trait,
                         };
                         q += 1;
                     }
-                    s::TYPE if n & 63 == k::IDENT => {
+                    s::TYPE if n.kind() == k::IDENT => {
                         if me != In::ImplOf {
                             self.case(
                                 q + 1,
@@ -2604,11 +2610,11 @@ impl Text {
                         self.generics(q + 2);
                         q += 1;
                     }
-                    s::MOD if n & 63 == k::IDENT => {
+                    s::MOD if n.kind() == k::IDENT => {
                         self.case(q + 1, l::non_snake_case, "module");
                         q += 1;
                     }
-                    s::CONST if n & 63 == k::IDENT && matches!(g.tok(q + 2), k::COLON) => {
+                    s::CONST if n.kind() == k::IDENT && matches!(g.tok(q + 2), k::COLON) => {
                         if me != In::ImplOf {
                             self.case(
                                 q + 1,
@@ -2622,14 +2628,14 @@ impl Text {
                         }
                         q += 1;
                     }
-                    s::STATIC if n & 63 == k::IDENT || n == kw(s::MUT) && g.tok(q + 2) & 63 == k::IDENT => {
+                    s::STATIC if n.kind() == k::IDENT || n == kw(s::MUT) && g.tok(q + 2).kind() == k::IDENT => {
                         q += 1 + (n == kw(s::MUT)) as u32;
                         if !mangle && me != In::Extern {
                             self.case(q, l::non_upper_case_globals, "static variable");
                         }
                         mangle = false;
                     }
-                    s::EXTERN if n & 63 == k::LC || n & 63 == k::STR && g.tok(q + 2) & 63 == k::LC => {
+                    s::EXTERN if n.kind() == k::LC || n.kind() == k::STR && g.tok(q + 2).kind() == k::LC => {
                         if g.tok(q - 1) == kw(s::UNSAFE) {
                             self.say(q - 1, l::unsafe_code, "usage of an `unsafe extern` block".into());
                         }
@@ -2637,8 +2643,8 @@ impl Text {
                     }
                     s::IMPL
                         if g.item_at(q)
-                            && matches!(g.tok(q - 1) & 63, k::RC | k::SEMI | k::LC | k::RB | k::EOF | 63)
-                            || t >> 6 == s::IMPL && g.tok(q - 1) == kw(s::UNSAFE)
+                            && matches!(g.tok(q - 1).kind(), k::RC | k::SEMI | k::LC | k::RB | k::EOF | 63)
+                            || t.payload() == s::IMPL && g.tok(q - 1) == kw(s::UNSAFE)
                             || q == a =>
                     {
                         if g.tok(q - 1) == kw(s::UNSAFE) {
@@ -2647,7 +2653,7 @@ impl Text {
                         self.generics(q + 1);
                         let mut p = if n == k::LT { angles(g, q + 1) } else { q + 1 };
                         next = In::Impl;
-                        while g.tok(p) & 63 != k::LC && p < b {
+                        while g.tok(p).kind() != k::LC && p < b {
                             if g.tok(p) == kw(s::FOR) && g.tok(p + 1) != k::LT {
                                 next = In::ImplOf;
                             }
@@ -2658,15 +2664,15 @@ impl Text {
                         }
                     }
                     s::WHILE
-                        if n == kw(s::TRUE) && g.tok(q + 2) & 63 == k::LC
-                            || n & 63 == k::LP
+                        if n == kw(s::TRUE) && g.tok(q + 2).kind() == k::LC
+                            || n.kind() == k::LP
                                 && g.tok(q + 2) == kw(s::TRUE)
-                                && g.tok(q + 3) & 63 == k::RP
-                                && g.tok(q + 4) & 63 == k::LC =>
+                                && g.tok(q + 3).kind() == k::RP
+                                && g.tok(q + 4).kind() == k::LC =>
                     {
                         self.say(q, l::while_true, "denote infinite loops with `loop { ... }`".into())
                     }
-                    s::UNSAFE if n & 63 == k::LC => self.say(q, l::unsafe_code, "usage of an `unsafe` block".into()),
+                    s::UNSAFE if n.kind() == k::LC => self.say(q, l::unsafe_code, "usage of an `unsafe` block".into()),
                     _ => {}
                 },
                 _ => {}
@@ -2678,12 +2684,12 @@ impl Text {
     fn names(&mut self, q: u32) {
         let g = self.g;
         let q = if g.tok(q) == k::LT { angles(g, q) } else { q };
-        if g.tok(q) & 63 != k::LP {
+        if g.tok(q).kind() != k::LP {
             return;
         }
         let e = close(g, q);
         let mut z = e;
-        while !matches!(g.tok(z) & 63, k::SEMI | k::LC | k::EOF) {
+        while !matches!(g.tok(z).kind(), k::SEMI | k::LC | k::EOF) {
             z += 1;
         }
         if g.tok(z) != k::SEMI {
@@ -2694,7 +2700,7 @@ impl Text {
             while g.tok(p) == k::HASH {
                 p = close(g, p + 1) + 1;
             }
-            if g.tok(p) & 63 == k::IDENT && g.tok(p + 1) == k::COLON {
+            if g.tok(p).kind() == k::IDENT && g.tok(p + 1) == k::COLON {
                 self.case(p, l::non_snake_case, "variable");
             }
             p = g.skip_field(p, e);
@@ -2717,7 +2723,7 @@ impl Text {
                 if g.tok(i) == t {
                     return true;
                 }
-                if matches!(g.tok(i) & 63, k::LP | k::LB | k::LC) {
+                if matches!(g.tok(i).kind(), k::LP | k::LB | k::LC) {
                     i = close(g, i);
                 }
                 i += 1;
@@ -2726,7 +2732,7 @@ impl Text {
         };
         if before == kw(s::DYN) || before == kw(s::IMPL) {
             let old = before == kw(s::DYN) && first == k::PATH && g.edition_of(q) == "2015";
-            return first & 63 != k::LIFE && !old && !(next == k::PLUS && has(k::ARROW));
+            return first.kind() != k::LIFE && !old && !(next == k::PLUS && has(k::ARROW));
         }
         let single = q + 1 < e && !has(k::COMMA) && !has(k::PLUS) && next != k::PLUS;
         if single && self.type_begins(q) {
@@ -2734,7 +2740,7 @@ impl Text {
         }
         // `Option<(for<'a> fn(&'a u8))>`; what a `where` is about may be written so.
         if single && first == kw(s::FOR) && g.tok(q + 2) == k::LT && has(kw(s::FN)) {
-            return before == k::GT || matches!(before & 63, k::LT | k::LP | k::COMMA) && next != k::COLON;
+            return before == k::GT || matches!(before.kind(), k::LT | k::LP | k::COMMA) && next != k::COLON;
         }
         if first != kw(s::DYN) && first != kw(s::IMPL) {
             return false;
@@ -2742,7 +2748,7 @@ impl Text {
         // `&(dyn A + B)` needs them, and so may what is before a `+`.
         let pointer = before == k::AND
             || before == kw(s::MUT)
-            || before & 63 == k::LIFE && g.tok(q - 2) == k::AND
+            || before.kind() == k::LIFE && g.tok(q - 2) == k::AND
             || before == kw(s::CONST) && g.tok(q - 2) == k::STAR;
         pointer && !has(k::PLUS) && next != k::PLUS
     }
@@ -2753,10 +2759,10 @@ impl Text {
         if before == k::ARROW {
             return true;
         }
-        if before & 63 == k::LP {
+        if before.kind() == k::LP {
             return self.type_begins(q - 1);
         }
-        let named = before == k::COLON && (g.tok(q - 2) & 63 == k::IDENT || g.tok(q - 2) == kw(s::UNDERSCORE));
+        let named = before == k::COLON && (g.tok(q - 2).kind() == k::IDENT || g.tok(q - 2) == kw(s::UNDERSCORE));
         named
             && [s::LET, s::CONST, s::STATIC]
                 .iter()
@@ -2766,14 +2772,14 @@ impl Text {
     fn length(&self, q: u32) -> bool {
         let g = self.g;
         let mut o = q - 1;
-        while !matches!(g.tok(o) & 63, k::LP | k::LB | k::LC | k::EOF) {
-            o = if matches!(g.tok(o) & 63, k::RP | k::RB | k::RC) {
+        while !matches!(g.tok(o).kind(), k::LP | k::LB | k::LC | k::EOF) {
+            o = if matches!(g.tok(o).kind(), k::RP | k::RB | k::RC) {
                 open(g, o)
             } else {
                 o
             } - 1;
         }
-        g.tok(o) & 63 == k::LB && self.type_begins(o)
+        g.tok(o).kind() == k::LB && self.type_begins(o)
     }
     /// Is the `(` at `q` needed?
     fn parens(&mut self, q: u32, me: In) {
@@ -2784,11 +2790,11 @@ impl Text {
         }
         let e = close(g, q);
         let (mut before, mut after) = (q - 1, e + 1);
-        while g.tok(before) & 63 == k::NTO && g.tok(after) & 63 == k::NTC {
+        while g.tok(before).kind() == k::NTO && g.tok(after).kind() == k::NTC {
             (before, after) = (before - 1, after + 1);
         }
         let (p, n) = (g.tok(before), g.tok(after));
-        let (end, block) = (matches!(n & 63, k::SEMI | k::RC | k::EOF), n & 63 == k::LC);
+        let (end, block) = (matches!(n.kind(), k::SEMI | k::RC | k::EOF), n.kind() == k::LC);
         // Something in it at its top that the parentheses may be there for.
         let has = |f: &dyn Fn(u32, u32) -> bool| {
             let mut i = q + 1;
@@ -2796,7 +2802,7 @@ impl Text {
                 if f(g.tok(i), g.tok(i - 1)) {
                     return true;
                 }
-                if matches!(g.tok(i) & 63, k::LP | k::LB | k::LC | k::NTO) {
+                if matches!(g.tok(i).kind(), k::LP | k::LB | k::LC | k::NTO) {
                     i = close(g, i);
                 }
                 i += 1;
@@ -2807,8 +2813,8 @@ impl Text {
             return self.say(q, l::unused_parens, "unnecessary parentheses around type".into());
         }
         let ty = |t: u32| t == kw(s::DYN) || t == kw(s::IMPL) || t == kw(s::FOR) || t == kw(s::FN);
-        let what = match p & 63 {
-            k::KW if block => match p >> 6 {
+        let what = match p.kind() {
+            k::KW if block => match p.payload() {
                 s::IF => "`if` condition",
                 s::WHILE => "`while` condition",
                 s::MATCH => "`match` scrutinee expression",
@@ -2818,51 +2824,51 @@ impl Text {
             k::KW
                 if p == kw(s::LET)
                     && matches!(n, k::EQ | k::COLON)
-                    && !has(&|t, _| matches!(t & 63, k::OR | k::DOT2 | k::DOT2EQ)) =>
+                    && !has(&|t, _| matches!(t.kind(), k::OR | k::DOT2 | k::DOT2EQ)) =>
             {
                 "pattern"
             }
-            k::KW if end || n == k::COMMA => match p >> 6 {
+            k::KW if end || n == k::COMMA => match p.payload() {
                 s::RETURN => "`return` value",
                 s::BREAK => "`break` value",
                 _ => return,
             },
-            k::EQ if n & 63 == k::SEMI || n == kw(s::ELSE) => "assigned value",
-            k::EQ if block && !has(&|t, _| matches!(t & 63, k::ANDAND | k::OROR | k::DOT2 | k::DOT2EQ)) => {
+            k::EQ if n.kind() == k::SEMI || n == kw(s::ELSE) => "assigned value",
+            k::EQ if block && !has(&|t, _| matches!(t.kind(), k::ANDAND | k::OROR | k::DOT2 | k::DOT2EQ)) => {
                 "`let` scrutinee expression"
             }
-            k::MULEQ..=k::OREQ if n & 63 == k::SEMI => "assigned value",
+            k::MULEQ..=k::OREQ if n.kind() == k::SEMI => "assigned value",
             k::FATARROW if end || n == k::COMMA => "match arm expression",
             // Behind a `}` it may be a call.
-            k::LC | k::SEMI if n & 63 == k::RC && !(p & 63 == k::LC && g.tok(before - 1) == kw(s::USE)) => {
+            k::LC | k::SEMI if n.kind() == k::RC && !(p.kind() == k::LC && g.tok(before - 1) == kw(s::USE)) => {
                 "block return value"
             }
-            k::LC | k::COMMA | k::RC if n == k::FATARROW && !has(&|t, _| matches!(t & 63, k::DOT2 | k::DOT2EQ)) => {
+            k::LC | k::COMMA | k::RC if n == k::FATARROW && !has(&|t, _| matches!(t.kind(), k::DOT2 | k::DOT2EQ)) => {
                 // The macro may ask for them.
                 if q >= X0 {
                     return;
                 }
                 "pattern"
             }
-            k::SEMI if n & 63 == k::RB && self.length(q) => "const expression",
-            k::LB if n & 63 == k::RB && matches!(g.tok(before - 1) & 63, k::IDENT | k::RP | k::RB) => {
+            k::SEMI if n.kind() == k::RB && self.length(q) => "const expression",
+            k::LB if n.kind() == k::RB && matches!(g.tok(before - 1).kind(), k::IDENT | k::RP | k::RB) => {
                 "index expression"
             }
-            k::LP | k::COMMA if n == k::COMMA || n & 63 == k::RP => {
+            k::LP | k::COMMA if n == k::COMMA || n.kind() == k::RP => {
                 // What a macro makes of what another passes on is let be.
                 if q >= X0 && g.head_of(q).is_none_or(|h| g.tok(h) >= X0) {
                     return;
                 }
                 let mut o = before;
-                while g.tok(o) & 63 != k::LP {
-                    if matches!(g.tok(o) & 63, k::EOF | k::SEMI | k::LC | k::LB | k::LT) {
+                while g.tok(o).kind() != k::LP {
+                    if matches!(g.tok(o).kind(), k::EOF | k::SEMI | k::LC | k::LB | k::LT) {
                         return;
                     }
                     o -= 1;
-                    if matches!(g.tok(o) & 63, k::RP | k::RB | k::RC) {
+                    if matches!(g.tok(o).kind(), k::RP | k::RB | k::RC) {
                         let mut d = 0;
                         loop {
-                            match g.tok(o) & 63 {
+                            match g.tok(o).kind() {
                                 k::RP | k::RB | k::RC => d += 1,
                                 k::LP | k::LB | k::LC => {
                                     d -= 1;
@@ -2877,7 +2883,7 @@ impl Text {
                         o -= 1;
                     }
                 }
-                if g.tok(o - 1) & 63 != k::IDENT || g.tok(o - 2) & 63 == k::KW {
+                if g.tok(o - 1).kind() != k::IDENT || g.tok(o - 2).kind() == k::KW {
                     return;
                 }
                 // `Some((A | B)) =>` in a macro.
@@ -2894,36 +2900,36 @@ impl Text {
             _ => return,
         };
         let i = g.tok(q + 1);
-        if e == q + 1 || has(&|t, _| t == k::COMMA || t & 63 == k::EQ || ty(t)) {
+        if e == q + 1 || has(&|t, _| t == k::COMMA || t.kind() == k::EQ || ty(t)) {
             return;
         }
-        if i == k::AND && g.name(g.tok(q + 2) >> 6) == "raw" && g.tok(q + 2) & 63 == k::IDENT {
+        if i == k::AND && g.name(g.tok(q + 2).payload()) == "raw" && g.tok(q + 2).kind() == k::IDENT {
             return;
         }
         // `(match x {..} + 1)` would end early.
-        if i & 63 == k::KW
+        if i.kind() == k::KW
             && matches!(
-                i >> 6,
+                i.payload(),
                 s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR | s::UNSAFE | s::CONST | s::ASYNC | s::TRY | s::LET
             )
-            || matches!(i & 63, k::LC | k::LIFE)
+            || matches!(i.kind(), k::LC | k::LIFE)
         {
             return;
         }
         // Braces at the end of what a block follows.
         if (block || n == kw(s::ELSE))
-            && g.tok(e - 1) & 63 == k::RC
+            && g.tok(e - 1).kind() == k::RC
             && !(p == kw(s::IN) && self.up_to_block(q, e))
-            && !(block && p == k::EQ && i & 63 == k::MACID)
+            && !(block && p == k::EQ && i.kind() == k::MACID)
         {
             return;
         }
         if block
             && has(&|t, p| {
-                t & 63 == k::LC && (p & 63 == k::IDENT || closes(p) || p == kw(s::SELFTY))
-                    || t & 63 == k::KW && matches!(t >> 6, s::RETURN | s::BREAK | s::CONTINUE | s::MOVE)
+                t.kind() == k::LC && (p.kind() == k::IDENT || closes(p) || p == kw(s::SELFTY))
+                    || t.kind() == k::KW && matches!(t.payload(), s::RETURN | s::BREAK | s::CONTINUE | s::MOVE)
                     || t == k::OR
-                    || t == k::OROR && p & 63 == k::LP
+                    || t == k::OROR && p.kind() == k::LP
             })
         {
             return;

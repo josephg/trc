@@ -1,6 +1,7 @@
 //! Lifetimes of the constants of impls and traits, where one is used: `A::<'a>::C`, `<T as Foo<'a>>::C`. Such a
 //! constant is read as a fn is that takes nothing but `Self` and returns the constant.
 use super::{graph::Maker, lifetimes::*, regions::*, trail::K, *};
+use crate::lex::Token;
 use std::rc::Rc;
 
 /// Constant `c` is named by the text from `from` to `to`. `args`: a tuple of what stands for its parameters. `node`:
@@ -130,10 +131,10 @@ impl G {
             .filter(|x| x.1.ty_tok < tok)
             .max_by_key(|x| x.1.ty_tok)?;
         let mut q = x.for_tok.max(x.ty_tok);
-        while q < tok && self.tok(q) & 63 != k::LC {
+        while q < tok && self.tok(q).kind() != k::LC {
             q += 1;
         }
-        (q < tok && tok < q + (self.tok(q) >> 6)).then_some(i)
+        (q < tok && tok < q + self.tok(q).payload()).then_some(i)
     }
 }
 impl Maker<'_, '_> {
@@ -238,7 +239,7 @@ impl Maker<'_, '_> {
         }
         // `Foo` alone says nothing.
         let list = (q + 1..)
-            .find(|q| !matches!(g.tok(*q) & 63, k::IDENT | k::KW | k::PATH))
+            .find(|q| !matches!(g.tok(*q).kind(), k::IDENT | k::KW | k::PATH))
             .unwrap();
         if g.tok(list) == k::LT {
             self.fx.known_ask(q + 1, here)
@@ -287,7 +288,7 @@ impl Maker<'_, '_> {
             return;
         }
         let mut q = tk;
-        while g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::PATH {
+        while g.tok(q).kind() == k::IDENT && g.tok(q + 1) == k::PATH {
             q += 2;
         }
         if g.tok(q) != k::LT || q > tk && g.tok(q - 1) != k::PATH {
@@ -296,7 +297,7 @@ impl Maker<'_, '_> {
         let end = g.skip_angles(q);
         if g.tok(end) != k::PATH
             || g.tok(end + 1) != fun.name << 6 | k::IDENT
-            || !(q..end).any(|i| g.tok(i) & 63 == k::LIFE)
+            || !(q..end).any(|i| g.tok(i).kind() == k::LIFE)
         {
             return;
         }
@@ -328,7 +329,7 @@ impl Maker<'_, '_> {
         let g = self.g;
         let o = g.opened(ty);
         // Not that of an alias.
-        let (a, name) = (&g.adts[self.kind_of(ty)? as usize], g.tok(list - 2) >> 6);
+        let (a, name) = (&g.adts[self.kind_of(ty)? as usize], g.tok(list - 2).payload());
         if a.name != name
             && !g
                 .variants
@@ -340,8 +341,8 @@ impl Maker<'_, '_> {
         }
         let (mut lifes, mut types, mut q, mut i) = (vec![], vec![], list + 1, 0);
         while !matches!(g.tok(q), k::GT | k::SHR) {
-            if g.tok(q) & 63 == k::LIFE {
-                let name = g.tok(q) >> 6;
+            if g.tok(q).kind() == k::LIFE {
+                let name = g.tok(q).payload();
                 lifes.push(if name == s::STATIC {
                     STATIC
                 } else {
