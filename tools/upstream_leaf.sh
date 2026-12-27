@@ -7,13 +7,14 @@ U=src/derust/target/upstream; tool=tool-$sha-$$; ssh $host "mkdir -p ~/$U/bin ~/
 tests=${RUST_TESTS:-$(python3 tools/rustversion.py)} # which version of rustc's tests: a tag or commit of its checkout
 folder=$(python3 tools/rusttests.py "$tests")
 rsync -a "$folder/" "$host:$U/rust-$tests/"
-rsync -a --relative ./tools/upstream* ./tools/messages.py ./tools/triage.py ./tests/upstream "$host:$U/$tool/"
+rsync -a --relative ./tools/*.py ./tools/upstream* ./tests/upstream "$host:$U/$tool/"
 ssh $host "test -x ~/$U/bin/derust-$sha" || git archive --prefix="src-${tool#tool-}/" "$sha" core | ssh $host "tar x -C ~/$U/bin"
 [ -z "$RESULTS" ] || set -- "$@" --json "tmp/$tool.json"
 info="$(git rev-parse "$sha" | cut -c1-12) $(git log -1 --format=%cI "$sha") $(git rev-parse --abbrev-ref HEAD)"
 ssh $host "bash -s -- $sha $tool $tests $(printf '%q ' "$info" "$@")" <<'R'
 set -e; cd ~/src/derust/target/upstream; sha=$1 tool=$2 tests=$3; export UPSTREAM_COMMIT=$4 UPSTREAM_LOG=~/src/derust/upstream-runs.tsv; shift 4
 ! ls -d ~/.rustup/toolchains/$tests-* > /dev/null 2>&1 || export RUSTUP_TOOLCHAIN=$tests # for --rustc
+export DERUST_BORROWCK=yes # tests/ui always counts it
 export RUSTUP_AUTO_INSTALL=0 PYTHONDONTWRITEBYTECODE=1 CARGO_HOME=$PWD/../cargo-home TMPDIR=$PWD/tmp; cores=$HOME/src/derust/busy
 src=bin/src-${tool#tool-} # of this run alone: two runs may build the same commit at once
 if [ -d "$src" ]; then

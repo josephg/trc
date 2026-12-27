@@ -1495,7 +1495,7 @@ impl<'g> Fx<'g> {
         true
     }
     /// Is there a `ref` in the pattern from `q` to `end` that is for a part of the value itself? One behind an `&` is
-    /// for what that leads to.
+    /// for what that leads to, and one behind `a @` does not count, as `a` takes the value.
     pub(crate) fn binds_by_ref(&self, mut q: u32, end: u32) -> bool {
         let g = self.g;
         while q < end {
@@ -1504,7 +1504,9 @@ impl<'g> Fx<'g> {
             if t == kw(s::REF) {
                 return true;
             }
-            if !matches!(t, k::AND | k::ANDAND) {
+            if t.kind() == k::IDENT && g.tok(q) == k::AT {
+                q += 1;
+            } else if !matches!(t, k::AND | k::ANDAND) {
                 continue;
             }
             while matches!(g.tok(q), k::AND | k::ANDAND) || g.tok(q) == kw(s::MUT) {

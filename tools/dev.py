@@ -5,10 +5,9 @@
 
 It starts at once, whatever stands in line. For that it is small: one job for each name at a time (the next one waits for it), 4 cores, 12 GB of memory, 20 minutes, and behind the jobs of the line where cores are short.
 What takes a machine goes into the line: quick.py, checks, rounds over programs, fuzzers are refused.
-Only a benchmark holds it back: none starts while the machine drains for one, and those that run are frozen while it runs. That time does not count."""
+Only a benchmark holds it back: none starts while one runs, and those that run are frozen then. That time does not count."""
 
 import fcntl
-import glob
 import json
 import os
 import re
@@ -19,7 +18,6 @@ import time
 
 DIR = os.environ.get("DERUST_LOCKS", os.path.expanduser("~/src/derust/target"))
 CORES, MEMORY, SECONDS = 4, "12G", int(os.environ.get("DEV_SECONDS", "1200"))
-DRAIN = int(os.environ.get("QUIET_DRAINS", "1200"))  # as in tools/turn.py
 REFUSED = re.compile(r"\b(quick|check|batch|landing|apps|borrows|cratetests|realcrates|realtrees|upstream|crowd|creep|creeprun|selfhost|slowcrates|all_errors)\.(py|sh)\b|\w*fuzz\w*\.py\b|\btests/ui\b|\bcheck-all\b")
 SCOPES = f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice"
 
@@ -43,33 +41,12 @@ def read(path):
 
 
 def benchmark():
-    """Does one run now, or does the next of a round begin in a moment? It has the machine alone."""
+    """Does one run now? It has the machine alone."""
     machine = lock(f"{DIR}/machine.lock", fcntl.LOCK_SH)
     if not machine:
         return True
     machine.close()
-    ended = (read(f"{DIR}/timings.last").split() + ["0", "0"])[1]
-    return bool(waiting()) and time.time() - int(ended) < 3
-
-
-def waiting():
-    """Since when each benchmark waits that may stop others: not those that could go to the other machine."""
-    try:
-        away = time.time() - os.path.getmtime(f"{DIR}/elsewhere") < 100
-    except OSError:
-        away = False
-    found = []
-    if os.path.exists(f"{DIR}/no-drain"):
-        return found
-    for path in glob.glob(f"{DIR}/timings/*"):
-        name = os.path.basename(path)
-        if os.path.exists(f"/proc/{name.rpartition('.')[2]}") and (not away or "given" in read(path)):
-            found.append(int(name.split(".")[0].lstrip("z0") or 0) / 1e9)
-    return found
-
-
-def drains():
-    return any(time.time() - at >= DRAIN for at in waiting())
+    return False
 
 
 def refuse(why):
@@ -155,7 +132,7 @@ def main():
     asked = time.time()
     while not (mine := lock(f"{path}.lock", fcntl.LOCK_EX)):
         time.sleep(0.2)
-    while benchmark() or drains():
+    while benchmark():
         write(f"{path}.json", dict(name=name, command=" ".join(command)[:2000], folder=os.getcwd(), pid=os.getpid(), start=0, asked=asked))
         time.sleep(0.5)
     job = Job(name, command)

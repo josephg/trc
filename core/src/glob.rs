@@ -1020,9 +1020,6 @@ pub struct G {
     pub bck: u8,
     /// `-C borrowck=nll`
     pub nll: bool,
-    /// `-C borrowck=full`: the borrow checker takes none of its quick paths, which must not change any answer: see
-    /// tools/fullcheck.py.
-    pub full: bool,
     /// `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`.
     pub ub: bool,
     /// The routines of the runtime are made, which may have no objects.

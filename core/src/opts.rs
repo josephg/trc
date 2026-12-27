@@ -112,8 +112,6 @@ pub struct Opts {
     pub bck: u8,
     /// With the verdicts of rustc 1.100 without `-Zpolonius`.
     pub nll: bool,
-    /// `-C borrowck=full`
-    pub full: bool,
     pub libopt: bool,
     /// May code that is in the image be used?
     pub pre: bool,
@@ -935,16 +933,15 @@ pub fn parse(args: &[String]) -> Opts {
         given: Default::default(),
         features,
         nll: borrowck == "nll",
-        full: borrowck == "full",
         bck: if has("--library") {
             0
         } else {
             match borrowck.as_str() {
-                "yes" | "on" | "nll" | "full" => crate::fx::borrowck::CHECK,
+                "yes" | "on" | "nll" => crate::fx::borrowck::CHECK,
                 "" | "no" | "off" => 0,
                 "show" => crate::fx::borrowck::SHOW,
                 "trail" => crate::fx::borrowck::TRAIL,
-                v => bad(format!("`-C borrowck={v}`: yes, no, nll, full, show or trail")),
+                v => bad(format!("`-C borrowck={v}`: yes, no, nll, show or trail")),
             }
         },
         pre: !has("--no-precompiled")

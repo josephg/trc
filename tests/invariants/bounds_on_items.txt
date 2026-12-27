@@ -15,5 +15,5 @@ ok: #2021 fn f(w:&mut Wd) { w.tr(E1); w.ti(E1); an(E1); wh(E1,&1); wn(E1); }
 ok: #2021 fn f(w:&mut Wd) { w.tr(E2); w.ti(E2); wh(E2,&1); }
 implementation-of-Default-is-not-general-enough: #2021 fn f() { an(E2); }
 implementation-of-Default-is-not-general-enough: #2021 fn f() { wn(E2); }
-E0597 BUT ok: #2021 fn f() { let v=1u8; wh(E2,&v); }
+E0597: #2021 fn f() { let v=1u8; wh(E2,&v); }
 ok: #2021 fn f<E:for<'a> Ev<Tr<'a>:Default>>(w:&mut Wd,e:E,g:E,h:E,x:&u8) { w.tr(e); wh(g,x); wn(h); }

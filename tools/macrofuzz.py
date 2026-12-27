@@ -5,6 +5,7 @@ precedence, repetitions, macros in macros and in fns, items made by macros, valu
 with that of COMPILER; programs that rustc rejects are only counted."""
 import argparse, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import borrowcheck
 import rustversion  # rustc of the version that we follow
 
 HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
@@ -293,11 +294,12 @@ def one(a, seed):
     allow = ['-A', 'arithmetic_overflow', '-A', 'unconditional_panic']
     r = run(['rustc', '--edition', '2021', '-A', 'warnings', *allow, '-C', 'debug-assertions=on'] + a.t + [f + '.rs', '-o', f + '.a'], 60)
     if r[0] != 0:
-        # Both should say no; borrows and the like are not checked by COMPILER, so that is not an error.
+        # Both should say no.
         c = run([a.cc, *allow] + a.t + [f + '.rs', '-o', f + '.b'])
-        bad = c[0] not in (0, 1) or b'internal' in c[2] or b'panicked' in c[2]
+        bad = c[0] not in (0, 1) or b'error: internal' in c[2] or b'panicked' in c[2]
+        if c[0] == 0 and not borrowcheck.alone_tells(r[2].decode()): return ('FAIL', f'{f}.rs: accepted, but rustc says {r[2].decode()[:200]}')
         if not bad: e = [l for l in r[2].decode().splitlines() if l.startswith('error')]; clean(); return ('rejected', e[0] if e else '?')
-        return ('FAIL', f'{f}.rs: crash {c[2][:200]}')
+        return ('FAIL', f'{f}.rs: crash, exit {c[0]}: {c[2][:200]}')
     want = run(a.ref + [f + '.a']); c = run([a.cc, *allow] + a.t + [f + '.rs', '-o', f + '.b', '-j', str(1 + seed % 8)])
     if c[0] != 0: return ('FAIL', f'{f}.rs: {c[0]} {c[2].decode(errors="replace")[:200].strip()}')
     got = run(a.run + [f + '.b'])

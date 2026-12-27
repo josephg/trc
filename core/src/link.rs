@@ -165,6 +165,8 @@ pub const FRAMEWORK: u64 = 1;
 pub const STATIC: u64 = 2;
 /// A static one, by its file.
 pub const ARCHIVE: u64 = 3;
+/// A dynamic one, by its file.
+pub const SHARED: u64 = 4;
 
 pub fn kind(s: &str) -> Option<u64> {
     match s {
@@ -289,11 +291,11 @@ fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
     let find = |file: &str| in_dirs(file).or_else(|| if system_dirs.is_empty() { None } else { of_gcc(file) });
 
     for (name, kind) in wanted {
+        if matches!(kind, ARCHIVE | SHARED) && !std::path::Path::new(&name).is_file() {
+            lacks(format!("cannot find the library `{name}`"));
+            continue;
+        }
         if kind == ARCHIVE {
-            if !std::path::Path::new(&name).is_file() {
-                lacks(format!("cannot find the library `{name}`"));
-                continue;
-            }
             archives.push(name);
             continue;
         }
@@ -318,6 +320,8 @@ fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
 
         let file = if kind == FRAMEWORK {
             format!("{name}.framework/{name}")
+        } else if kind == SHARED {
+            name.clone()
         } else if mac {
             format!("lib{name}.dylib")
         } else {
@@ -332,7 +336,11 @@ fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
             continue;
         }
         // As a linker, takes a static one if there is no other.
-        let path = find(&file);
+        let path = if kind == SHARED {
+            Some(name.clone())
+        } else {
+            find(&file)
+        };
         if path.is_none() {
             if let Some(p) = archive() {
                 archives.push(p);
@@ -1151,7 +1159,12 @@ impl Walk<'_> {
     fn add_named(&mut self, mut f: FnId) {
         let g = self.g;
         if !g.fns[f].has_body() {
-            f = g.meant(f).unwrap_or(f);
+            if let Some(own) = g.meant(f) {
+                if g.target.arch == crate::target::Arch::Wasm32 && g.fns[f].cabi {
+                    crate::wasm::same_types(g, f, own);
+                }
+                f = own;
+            }
         }
         if !g.fns[f].has_body() {
             return self.o.ext.note(g, f);

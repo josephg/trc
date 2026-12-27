@@ -4,6 +4,7 @@ Random programs about what is dropped when: moves of variables and their parts, 
 closures, and every way out of a scope; a third of them end in a fn that cannot return, only panic. All are accepted by rustc, whose output is compared with that of COMPILER."""
 import re, argparse, copy, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+import borrowcheck
 import rustversion  # rustc of the version that we follow
 
 HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
@@ -684,7 +685,11 @@ def one(a, seed):
     how = ['-C', 'panic=unwind'] if UNWIND else []
     open(b + '.rs', 'w').write((lambda p: unwinding(p, seed & 1) if UNWIND else p)(program(seed).replace('extern "C" {', 'unsafe extern "C" {') if a.edition >= '2024' else program(seed)))
     r = run(['rustc', '--edition', a.edition, '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0'] + how + a.t + [b + '.rs', '-o', b + '.ref'])
-    if r.returncode: res = 'rejected', r.stderr.decode()
+    if r.returncode:
+        said = r.stderr.decode(); m = run([a.cc, '--edition', a.edition] + getattr(a, 'real', []) + how + a.t + [b + '.rs', '-o', b + '.out'])
+        # What rustc refuses we should too.
+        wrong = m.returncode not in (0, 1) or m.returncode == 0 and not borrowcheck.alone_tells(said)
+        res = ('ACCEPTED' if m.returncode == 0 else 'COMPILE', f'exit {m.returncode} {m.stderr.decode()[:200]}; rustc: {said}') if wrong else ('rejected', said)
     else:
         m = run([a.cc, '--edition', a.edition] + getattr(a, 'real', []) + how + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()

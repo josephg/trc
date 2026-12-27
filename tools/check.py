@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4659, 'tests': 1864, 'wasm': 1845}
+COUNTS = {'rejects': 4662, 'tests': 1866, 'wasm': 1847}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -308,8 +308,8 @@ class Steps:
         self.add("realcrates-O", f"python3 tools/realcrates.py {self.compiler} -O -j {self.jobs}")
         # And with all that they need, as cargo builds them.
         self.add("trees", f"python3 tools/realcrates.py {self.compiler} --trees -j {self.jobs}", limit=False)
-        # No quick path of the borrow checker clears a body there: what these hide in valid code shows.
-        self.add("trees-full", f"python3 tools/realcrates.py {self.compiler} --trees --full -j {self.jobs}", limit=False)
+        # The same with the borrow checker.
+        self.add("trees-borrowck", f"python3 tools/realcrates.py {self.compiler} --trees --borrowck -j {self.jobs}", limit=False)
         # Their own tests, of a few crates.
         # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
         # Foreign code only runs shut in, for which Linux needs bwrap; simbox has none. tools/maccheck.py runs them too.
