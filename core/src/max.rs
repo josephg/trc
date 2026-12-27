@@ -106,6 +106,8 @@ pub struct Left {
     pub instructions: u32,
     /// Bytes in the frame.
     pub frame: u32,
+    /// See `derust_opt::known::is_quiet`.
+    pub is_quiet: bool,
 }
 /// Longer ones are not worth the time.
 const MEASURED: usize = 600;
@@ -128,7 +130,11 @@ impl Measure {
         (self.0.csig, self.0.vregs) = (None, None);
         let f = derust_opt::shorten(&made.ok()?.0);
         let frame = f.slots.iter().filter(|s| s.1.lies.is_none()).map(|s| s.1.bytes).sum();
-        Some(Left { instructions: derust_opt::lanes::warm_size(&f) as u32, frame })
+        Some(Left {
+            instructions: derust_opt::lanes::warm_size(&f) as u32,
+            frame,
+            is_quiet: derust_opt::known::is_quiet(&f),
+        })
     }
 }
 

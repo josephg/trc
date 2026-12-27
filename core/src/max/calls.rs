@@ -282,7 +282,8 @@ where
                 (Callee::Symbol(self.symbol(to)), small)
             }
         };
-        let r = self.step(Effect::Call { callee, arguments, room, results, note, seen });
+        let is_quiet = b.extra[x] & (QUIET | SIMDC) == QUIET;
+        let r = self.step(Effect::Call { callee, arguments, room, results, note, seen, is_quiet });
         let Some(&v) = r.first() else { return Ok(()) };
         let v = if small != 0 { self.extend(v, small) } else { v };
         if is_generic {
@@ -359,7 +360,7 @@ where
         // How many vector registers a call with `...` uses is in al, where our own convention has the address of a
         // result.
         let room = (*fixed != NONE).then(|| self.number(Type::I64, 0));
-        let r = self.step(Effect::Call { callee, arguments, room, results, note, seen });
+        let r = self.step(Effect::Call { callee, arguments, room, results, note, seen, is_quiet: false });
         let Some(&v) = r.first() else { return Ok(()) };
         let v = self.extend(v, kind);
         if b.extra[ins.b as usize] & GRET == 0 {

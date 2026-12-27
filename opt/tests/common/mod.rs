@@ -281,9 +281,19 @@ impl Maker {
                         } else {
                             self.r.of(&self.symbols)
                         });
+                        // Nobody who is called here writes anywhere.
+                        let is_quiet = self.r.below(3) == 0;
                         let v = self.b.f.step(
                             self.at,
-                            Effect::Call { callee, arguments, room: None, results: vec![Type::I32], note: None, seen },
+                            Effect::Call {
+                                callee,
+                                arguments,
+                                room: None,
+                                results: vec![Type::I32],
+                                note: None,
+                                seen,
+                                is_quiet,
+                            },
                         )[0];
                         self.set(v);
                     }

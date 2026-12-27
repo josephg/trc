@@ -497,7 +497,7 @@ where
     }
     pub fn call_of(&mut self, callee: Callee, arguments: Vec<Value>, note: Option<o::Note>) {
         let seen = self.seen_by(note);
-        self.step(Effect::Call { callee, arguments, room: None, results: vec![], note, seen });
+        self.step(Effect::Call { callee, arguments, room: None, results: vec![], note, seen, is_quiet: false });
     }
     /// A panic if `bad`. `x` and `y`: what the message may tell.
     fn check(&mut self, bad: Value, by_zero: bool, x: Value, y: Value) {

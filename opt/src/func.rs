@@ -281,6 +281,8 @@ pub enum Effect {
         note: Option<Note>,
         /// If it panics, somebody reads what is in these, in the frame. Nobody else gets their addresses by that.
         seen: Vec<Slot>,
+        /// It writes nothing that was there before it, but its result.
+        is_quiet: bool,
     },
 }
 impl Effect {

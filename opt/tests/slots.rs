@@ -50,7 +50,15 @@ impl Maker {
     }
     fn call(&mut self, arguments: Vec<Value>, seen: Vec<Slot>) -> Value {
         let callee = Callee::Symbol(Key::new(0));
-        let e = Effect::Call { callee, arguments, room: None, results: vec![Type::I64], note: None, seen };
+        let e = Effect::Call {
+            callee,
+            arguments,
+            room: None,
+            results: vec![Type::I64],
+            note: None,
+            seen,
+            is_quiet: false,
+        };
         self.f.step(self.at, e)[0]
     }
     /// One of two ways, as a call says.
@@ -188,7 +196,18 @@ fn what_somebody_knows_stays_apart() {
         let [p, w] = [part, whole].map(|s| f.pure(Pure::SlotAddress(s, 0)));
         let call = |f: &mut Func, arguments| {
             let callee = Callee::Symbol(Key::new(0));
-            f.step(b, Effect::Call { callee, arguments, room: None, results: vec![], note: None, seen: vec![] });
+            f.step(
+                b,
+                Effect::Call {
+                    callee,
+                    arguments,
+                    room: None,
+                    results: vec![],
+                    note: None,
+                    seen: vec![],
+                    is_quiet: false,
+                },
+            );
         };
         let at = |base, offset| Place { base, offset };
         if is_known {

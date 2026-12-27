@@ -14,6 +14,37 @@ struct Fact {
     place: Place,
     value: Value,
 }
+/// No result is larger.
+const ROOM: u32 = 1 << 30;
+/// Does `f` write nothing that was there before it, but its result?
+pub fn is_quiet(f: &Func) -> bool {
+    let g = Graph::of(f);
+    let room = f.blocks[f.entry()].parameters.last().copied().filter(|_| f.has_room);
+    let is_ours = |base: Value| {
+        let mut todo = vec![base];
+        while let Some(v) = todo.pop() {
+            match f.values[v].def {
+                Def::Pure(Pure::SlotAddress(..)) => return true,
+                Def::Pure(Pure::Binary(Binary::Add, a, b)) => todo.extend([a, b]),
+                _ if Some(v) == room => return true,
+                _ => {}
+            }
+        }
+        false
+    };
+    // What only comes before a panic nobody finds who goes on behind the call.
+    let goes_on = |b: &&Block| !matches!(f.blocks[**b].end, End::Trap(_) | End::Unreachable);
+    g.order
+        .iter()
+        .filter(goes_on)
+        .flat_map(|b| &f.blocks[*b].steps)
+        .all(|s| match &s.effect {
+            Effect::Load(..) | Effect::Divide(..) => true,
+            Effect::Store(p, _) | Effect::Copy { to: p, .. } => is_ours(p.base),
+            Effect::Call { is_quiet, room, .. } => *is_quiet && room.is_none_or(is_ours),
+            Effect::Atomic(..) | Effect::Hide(_) => false,
+        })
+}
 /// More than these are not kept: the oldest go.
 const FACTS: usize = 128;
 
@@ -127,6 +158,7 @@ impl<'a> Memory<'a> {
             Effect::Store(p, v) => Some(Writes::At(*p, self.f.type_of(*v).bytes())),
             Effect::Copy { to, bytes, .. } => Some(Writes::At(*to, *bytes)),
             Effect::Load(..) | Effect::Divide(..) => None,
+            Effect::Call { is_quiet: true, room, .. } => room.map(|base| Writes::At(Place { base, offset: 0 }, ROOM)),
             Effect::Atomic(..) | Effect::Hide(_) | Effect::Call { .. } => Some(Writes::Shared),
         }
     }

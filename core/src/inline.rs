@@ -1145,6 +1145,9 @@ impl Inl {
         if let Some(left) = m.of(g, &self.s.out.ir(), me + 1) {
             let out = &mut self.s.out;
             (out.cost, out.frame) = (out.cost.min(left.instructions), out.frame.min(left.frame));
+            if left.is_quiet {
+                out.info &= !WRITES;
+            }
         }
     }
     /// See `pre::BIG`.
@@ -2681,6 +2684,7 @@ impl Inl {
                 return (d, none);
             }
         }
+        let mut is_quiet = false;
         if let Some((f, t)) = to {
             if !self.s.stack.contains(&(f.bits(), t)) {
                 if let Some(k) = self.callee(f, t) {
@@ -2703,10 +2707,16 @@ impl Inl {
                         }
                         return r;
                     }
+                    is_quiet = k.info & WRITES == 0 && g.opt.has(crate::opt::PIPELINE);
                 }
             }
         }
-        self.as_it_was(b, w, n, ty, gc, told)
+        let e = self.s.extra.len();
+        let r = self.as_it_was(b, w, n, ty, gc, told);
+        if is_quiet && self.s.extra[e] & SIMDC == 0 {
+            self.s.extra[e] |= QUIET;
+        }
+        r
     }
     /// The image has code of its own of what is taken in, too: a program without `-O` calls the same.
     #[cold]

@@ -198,6 +198,8 @@ pub const CHOICE: u32 = 1 << 24;
 pub const NARGS: u32 = CHOICE - 1;
 /// There too: an intrinsic for which `Emit::simd` may have code.
 pub const SIMDC: u32 = 1 << 29;
+/// There too, without `SIMDC`, and only for `max`: the callee writes nothing that was there before it, but its result.
+pub const QUIET: u32 = 1 << 25;
 /// `x` of a `COPY` of 16 bytes: in one piece, either a vector or `memmove`.
 pub const WHOLE: u16 = 1;
 /// `b` of a `COPY` or `FILL`: a pointer of the program leads past the end of a local. `transmute_copy` and the like
