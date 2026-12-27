@@ -6,10 +6,10 @@ impl G {
     pub fn colon(&self, mut q: u32, end: u32) -> bool {
         while q < end {
             let t = self.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::COLON => return true,
                 k::COMMA => return false,
-                k::LP | k::LB | k::LC | k::NTO => q += t >> 6,
+                k::LP | k::LB | k::LC | k::NTO => q += t.payload(),
                 k::LT => {
                     q = self.skip_angles(q);
                     continue;
@@ -27,11 +27,11 @@ impl G {
             if t == kw(s::WHERE) {
                 return q;
             }
-            match t & 63 {
+            match t.kind() {
                 // a constant as an argument
-                k::LC if matches!(self.tok(q - 1), k::COMMA | k::LT | k::EQ) => q += t >> 6,
+                k::LC if matches!(self.tok(q - 1), k::COMMA | k::LT | k::EQ) => q += t.payload(),
                 k::LC | k::SEMI | k::EOF => return 0,
-                k::LP | k::LB => q += t >> 6,
+                k::LP | k::LB => q += t.payload(),
                 _ => {}
             }
             q += 1;
@@ -42,8 +42,8 @@ impl G {
     pub fn relaxing(&self, q: u32) -> bool {
         let t = self.tok(q);
         t == crate::lex::odd::QUEST
-            || t & 63 == k::IDENT
-                && matches!(t >> 6, crate::lex::s::POINTEE_SIZED | crate::lex::s::META_SIZED)
+            || t.kind() == k::IDENT
+                && matches!(t.payload(), crate::lex::s::POINTEE_SIZED | crate::lex::s::META_SIZED)
                 && (crate::inside() || !self.own(q) || self.writes("sized_hierarchy"))
     }
 
@@ -53,7 +53,7 @@ impl G {
         let mut d = 0;
         loop {
             let t = self.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::COMMA | k::GT if d == 0 => return q,
                 k::SHR | k::SHREQ if d < 2 => return q,
                 k::GE if d == 0 => return q,
@@ -64,7 +64,7 @@ impl G {
                 k::SHR => d -= 2,
                 k::GE => d -= 1,
                 k::SHREQ => d -= 2,
-                k::LP | k::LB | k::LC => q += t >> 6,
+                k::LP | k::LB | k::LC => q += t.payload(),
                 _ => {}
             }
             q += 1;
@@ -74,7 +74,7 @@ impl G {
         let (mut d, open) = (0, q);
         loop {
             let t = self.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::LT => d += 1,
                 k::GT => d -= 1,
                 k::SHR => d -= 2,
@@ -85,7 +85,7 @@ impl G {
                     }
                 }
                 k::SHL => d += 2,
-                k::LP | k::LB | k::LC => q += t >> 6,
+                k::LP | k::LB | k::LC => q += t.payload(),
                 k::EOF | k::SEMI | k::RC => {
                     crate::mac::syntax::unclosed_params(self, open);
                     fail(open, "expected `>`")
@@ -109,7 +109,7 @@ impl G {
                 p = self.generic_attrs(p);
             }
             let (n, e) = (self.tok(p + (self.tok(p) == kw(s::CONST)) as u32), self.skip_default(p));
-            if e >= to && n & 63 == k::IDENT {
+            if e >= to && n.kind() == k::IDENT {
                 if let Some(x) = (q..to).find(|&x| {
                     self.tok(x) == n && !matches!(self.tok(x - 1), k::DOT | k::PATH) && self.tok(x + 1) != k::COLON
                 }) {
@@ -122,8 +122,8 @@ impl G {
     /// The lifetime parameter at `q` of the list at `q0`.
     fn lifetime(&self, q0: u32, q: u32) {
         let t = self.tok(q);
-        if t >> 6 == s::STATIC || t >> 6 == s::UNDERSCORE {
-            fail(q, format!("invalid lifetime parameter name: `'{}`", self.name(t >> 6)));
+        if t.payload() == s::STATIC || t.payload() == s::UNDERSCORE {
+            fail(q, format!("invalid lifetime parameter name: `'{}`", self.name(t.payload())));
         }
         self.life(q);
         if self.tok(q + 1) == k::COLON {
@@ -132,12 +132,12 @@ impl G {
         let mut p = q;
         while p > q0 {
             p -= 1;
-            if self.tok(p) == t && self.tok(p - 1) & 63 != k::COLON && self.tok(p - 1) != k::PLUS {
+            if self.tok(p) == t && self.tok(p - 1).kind() != k::COLON && self.tok(p - 1) != k::PLUS {
                 fail(
                     q,
                     format!(
                         "the name `'{}` is already used for a generic parameter in this item's generic parameters",
-                        self.name(t >> 6)
+                        self.name(t.payload())
                     ),
                 );
             }
@@ -146,7 +146,7 @@ impl G {
     /// The bounds from `q` on of a lifetime parameter are lifetimes.
     #[cold]
     pub fn life_bounds(&self, mut q: u32) {
-        while self.tok(q) & 63 == k::LIFE {
+        while self.tok(q).kind() == k::LIFE {
             q += 1;
             if self.tok(q) != k::PLUS {
                 break;
@@ -164,12 +164,12 @@ impl G {
         let mut open = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::LT => open += 1,
                 k::SHL => open += 2,
                 k::GT => open -= 1,
                 k::SHR => open -= 2,
-                k::LP | k::LB | k::LC => q += t >> 6,
+                k::LP | k::LB | k::LC => q += t.payload(),
                 _ => {}
             }
             q += 1;
@@ -183,7 +183,7 @@ impl G {
     }
     /// The lifetime at `q` has a name that one can have.
     pub fn life(&self, q: u32) {
-        let n = self.tok(q) >> 6;
+        let n = self.tok(q).payload();
         if n < NKW && n != s::STATIC && n != s::UNDERSCORE
             || n == crate::lex::GENI >> 6 && self.own(q) && self.edition_of(q) == "2024"
         {
@@ -200,7 +200,7 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::HASH if head => {
                     q = self.generic_attrs(q);
                     continue;
@@ -210,7 +210,7 @@ impl G {
                         fail(q, "lifetime parameters must be declared prior to type and const parameters");
                     }
                     self.lifetime(q0, q);
-                    if matches!(self.tok(q + 1) & 63, k::IDENT | k::LIFE | k::HASH) {
+                    if matches!(self.tok(q + 1).kind(), k::IDENT | k::LIFE | k::HASH) {
                         fail(q + 1, "expected one of `,`, `:`, or `>`");
                     }
                 }
@@ -218,7 +218,7 @@ impl G {
                 k::GT | k::GE => d -= 1,
                 k::SHR | k::SHREQ => d -= 2,
                 k::SHL => d += 2,
-                k::LP | k::LB | k::LC => q += t >> 6,
+                k::LP | k::LB | k::LC => q += t.payload(),
                 k::COMMA if d == 1 => {
                     if head {
                         fail(q, "expected a generic parameter, found `,`");
@@ -234,7 +234,7 @@ impl G {
                     if dflt {
                         miss = q;
                     }
-                    f(t >> 6, q);
+                    f(t.payload(), q);
                     n += 1;
                     if !matches!(self.tok(q + 1), k::COLON | k::COMMA | k::EQ | k::GT | k::GE | k::SHR | k::SHREQ) {
                         fail(q + 1, "expected one of `,`, `:`, `=`, or `>`");
@@ -245,7 +245,7 @@ impl G {
             }
             match t {
                 k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => {
-                    if n == 0 && self.tok(q - 1) & 63 == k::LIFE {
+                    if n == 0 && self.tok(q - 1).kind() == k::LIFE {
                         fail(q, "unexpected default lifetime parameter");
                     }
                     if (self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN))

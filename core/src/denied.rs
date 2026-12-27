@@ -27,13 +27,13 @@ pub fn found(g: &G, q: u32, lint: u8, m: impl Into<String>) {
 
 /// The first cast of the operand in `a..e`, `x as T as U`: where its type ends.
 fn first_cast(g: &G, mut a: u32, mut e: u32) -> Option<u32> {
-    while g.tok(a) & 63 == k::LP && close(g, a) + 1 == e {
+    while g.tok(a).kind() == k::LP && close(g, a) + 1 == e {
         (a, e) = (a + 1, e - 1);
     }
     let (mut q, mut first, mut end) = (a, 0, 0);
     while q < e {
         let t = g.tok(q);
-        match t & 63 {
+        match t.kind() {
             _ if t == kw(s::AS) => {
                 if first == 0 {
                     first = q;
@@ -54,7 +54,7 @@ fn first_cast(g: &G, mut a: u32, mut e: u32) -> Option<u32> {
     if first == 0 {
         return None;
     }
-    if g.tok(a) & 63 == k::LP && close(g, a) + 1 == first {
+    if g.tok(a).kind() == k::LP && close(g, a) + 1 == first {
         if let Some(r) = first_cast(g, a, first) {
             return Some(r);
         }
@@ -63,7 +63,8 @@ fn first_cast(g: &G, mut a: u32, mut e: u32) -> Option<u32> {
 }
 /// Can an operand begin behind `t`, so that a `&` there is no operator with two?
 fn before_operand(t: u32) -> bool {
-    matches!(t & 63, k::LP | k::LB | k::LC | k::COMMA | k::EQ | k::SEMI | k::FATARROW | k::COLON) || t == kw(s::RETURN)
+    matches!(t.kind(), k::LP | k::LB | k::LC | k::COMMA | k::EQ | k::SEMI | k::FATARROW | k::COLON)
+        || t == kw(s::RETURN)
 }
 
 impl Fx<'_> {
@@ -75,7 +76,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn looked(&mut self, fun: &Func, base: usize, gv: u32) {
         let (g, end) = (self.g, self.p - 1);
-        if g.tok(end) & 63 != k::RP || !self.listens(end) {
+        if g.tok(end).kind() != k::RP || !self.listens(end) {
             return;
         }
         let from = open(g, end);
@@ -126,7 +127,7 @@ impl Fx<'_> {
         for _ in 0..ptrs {
             let mut z = a;
             while z < end && g.tok(z) != k::COMMA {
-                z = if matches!(g.tok(z) & 63, k::LP | k::LB | k::LC | k::NTO) {
+                z = if matches!(g.tok(z).kind(), k::LP | k::LB | k::LC | k::NTO) {
                     close(g, z)
                 } else {
                     z
@@ -147,15 +148,16 @@ impl Fx<'_> {
         if g.tok(q) == tok(k::INT, 0) {
             q += 1;
         } else {
-            while q < z && matches!(g.tok(q) & 63, k::IDENT | k::PATH | k::KW) {
+            while q < z && matches!(g.tok(q).kind(), k::IDENT | k::PATH | k::KW) {
                 q += 1;
             }
-            if q == a || g.tok(q) & 63 != k::LP || !self.nulls.contains(&(q + 1)) {
+            if q == a || g.tok(q).kind() != k::LP || !self.nulls.contains(&(q + 1)) {
                 return false;
             }
             q += 2;
         }
-        q == z || g.tok(q) == kw(s::AS) && (q..z).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH | k::STAR))
+        q == z
+            || g.tok(q) == kw(s::AS) && (q..z).all(|q| matches!(g.tok(q).kind(), k::IDENT | k::KW | k::PATH | k::STAR))
     }
     /// Is the slice that method `fun` is called for an array? Then its length is a constant, and rustc sees more than a
     /// reference being made.
@@ -172,20 +174,20 @@ impl Fx<'_> {
     /// `(*p).len()`.
     fn autoref(&self, from: u32) {
         let g = self.g;
-        if g.tok(from - 1) & 63 != k::IDENT || g.tok(from - 2) != k::DOT {
+        if g.tok(from - 1).kind() != k::IDENT || g.tok(from - 2) != k::DOT {
             return;
         }
         let mut q = from - 3;
-        while matches!(g.tok(q) & 63, k::IDENT | k::INT) && g.tok(q - 1) == k::DOT {
+        while matches!(g.tok(q).kind(), k::IDENT | k::INT) && g.tok(q - 1) == k::DOT {
             q -= 2;
         }
-        if g.tok(q) & 63 != k::RP {
+        if g.tok(q).kind() != k::RP {
             return;
         }
         let a = open(g, q);
         if !before_operand(g.tok(a - 1))
             || !self.stars.contains(&(a + 1))
-            || !(a + 2..q).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::INT | k::DOT) || g.tok(q) == kw(s::SELF))
+            || !(a + 2..q).all(|q| matches!(g.tok(q).kind(), k::IDENT | k::INT | k::DOT) || g.tok(q) == kw(s::SELF))
         {
             return;
         }
@@ -209,7 +211,7 @@ impl Fx<'_> {
             return;
         }
         let lent = g.tok(q - 1) == kw(s::MUT) && matches!(g.tok(q - 2), k::AND | k::ANDAND);
-        if !lent && !(matches!(self.t() & 63, k::EQ..=k::OREQ) && before_operand(g.tok(q - 1))) {
+        if !lent && !(matches!(self.t().kind(), k::EQ..=k::OREQ) && before_operand(g.tok(q - 1))) {
             return;
         }
         let Some(c) = first_cast(g, q + 1, self.p) else { return };
@@ -242,35 +244,35 @@ impl Fx<'_> {
             return;
         }
         let (mut a, mut z) = (q, self.p);
-        while g.tok(a - 1) == k::PATH && matches!(g.tok(a - 2) & 63, k::IDENT | k::KW) {
+        while g.tok(a - 1) == k::PATH && matches!(g.tok(a - 2).kind(), k::IDENT | k::KW) {
             a -= 2;
         }
         while g.tok(z) == k::DOT
-            && matches!(g.tok(z + 1) & 63, k::IDENT | k::INT)
-            && g.tok(z + 2) & 63 != k::LP
+            && matches!(g.tok(z + 1).kind(), k::IDENT | k::INT)
+            && g.tok(z + 2).kind() != k::LP
             && g.tok(z + 2) != k::PATH
         {
             z += 2;
         }
         if g.tok(z) == k::DOT {
-            if g.tok(z + 1) & 63 == k::IDENT {
+            if g.tok(z + 1).kind() == k::IDENT {
                 self.smut = z + 1;
             }
             return;
         }
-        while g.tok(a - 1) & 63 == k::LP
-            && g.tok(z) & 63 == k::RP
-            && !matches!(g.tok(a - 2) & 63, k::IDENT | k::MACID | k::GT | k::RP | k::RB | k::BANG)
+        while g.tok(a - 1).kind() == k::LP
+            && g.tok(z).kind() == k::RP
+            && !matches!(g.tok(a - 2).kind(), k::IDENT | k::MACID | k::GT | k::RP | k::RB | k::BANG)
         {
             (a, z) = (a - 1, z + 1);
         }
-        if matches!(g.tok(z) & 63, k::LB | k::LP | k::ODD | k::DOT) {
+        if matches!(g.tok(z).kind(), k::LB | k::LP | k::ODD | k::DOT) {
             return;
         }
         let m = g.tok(a - 1) == kw(s::MUT);
         let p = a - 1 - m as u32;
         let lent = matches!(g.tok(p), k::AND | k::ANDAND) && before_operand(g.tok(p - 1));
-        let named = !m && g.tok(p) == k::EQ && g.tok(p - 1) & 63 == k::IDENT && g.tok(z) == k::SEMI && {
+        let named = !m && g.tok(p) == k::EQ && g.tok(p - 1).kind() == k::IDENT && g.tok(z) == k::SEMI && {
             let r = p - 2 - (g.tok(p - 2) == kw(s::MUT)) as u32;
             g.tok(r) == kw(s::REF) && g.tok(r - 1) == kw(s::LET)
         };
@@ -284,7 +286,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn limits(&mut self, t: u32, st: u32, at: u32, ty: Ty) {
         let g = self.g;
-        let int = |q: u32| g.tok(q) & 63 == k::INT;
+        let int = |q: u32| g.tok(q).kind() == k::INT;
         let (v, t) = if self.p == at + 2 && int(at + 1) {
             (g.tok(at + 1), t)
         } else if st + 1 == at && int(st) {
@@ -301,7 +303,7 @@ impl Fx<'_> {
         } else {
             return;
         };
-        self.sures.push((at, USELESS, ty, (v >> 6) as i64, t as i64));
+        self.sures.push((at, USELESS, ty, v.payload() as i64, t as i64));
     }
     #[cold]
     pub(super) fn static_lent(&self, q: u32, m: bool) {

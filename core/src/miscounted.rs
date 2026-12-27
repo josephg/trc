@@ -15,7 +15,7 @@ fn definition(g: &G, fields: u32) -> Option<(u32, u32)> {
     {
         if !a.is_enum() {
             if a.fields == fields && a.nfields != 0 {
-                return Some((a.tok, a.tok - 1)).filter(|x| g.tok(x.0) & 63 == k::LP);
+                return Some((a.tok, a.tok - 1)).filter(|x| g.tok(x.0).kind() == k::LP);
             }
             continue;
         }
@@ -23,7 +23,7 @@ fn definition(g: &G, fields: u32) -> Option<(u32, u32)> {
             let v = &g.variants[(a.variants + i) as usize];
             if v.fields == fields && v.nfields != 0 {
                 let name = crate::attr::variant_at(g, a, i);
-                return Some((name + 1, name)).filter(|x| g.tok(x.0) & 63 == k::LP);
+                return Some((name + 1, name)).filter(|x| g.tok(x.0).kind() == k::LP);
             }
         }
     }
@@ -65,7 +65,7 @@ impl Fx<'_> {
             _ => e = e.label(label),
         }
         if let Some((list, name)) = definition(g, fields) {
-            let close = list + (g.tok(list) >> 6);
+            let close = list + g.tok(list).payload();
             let parts = crate::spans::list(g, list + 1, close);
             if g.place(name).0 != g.place(close).0 {
                 e = e.beside(name, Extent::Token, format!("{kind} defined here"));

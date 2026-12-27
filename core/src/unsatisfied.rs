@@ -35,7 +35,7 @@ fn name_before(g: &G, name: u32, tk: u32) -> Option<u32> {
             open = g.skip_angles(open + 1);
         }
         // Not a call within the arguments.
-        g.tok(open) & 63 == k::LP && open + (g.tok(open) >> 6) >= tk
+        g.tok(open).kind() == k::LP && open + g.tok(open).payload() >= tk
     };
     (tk.saturating_sub(MOST_BEFORE)..tk + 1)
         .rev()
@@ -79,8 +79,8 @@ impl Fx<'_> {
         // `Type::name` without arguments, and `Type` is no alias.
         let of = g.tok(at - 2);
         let is_bare = g.tok(at - 1) == k::PATH
-            && of & 63 == k::IDENT
-            && g.adt(asker.of).is_some_and(|adt| adt.name == of >> 6 && adt.gt != 0);
+            && of.kind() == k::IDENT
+            && g.adt(asker.of).is_some_and(|adt| adt.name == of.payload() && adt.gt != 0);
         is_bare || (0..asker.params).any(|i| self.was_open(self.arg_of(asker, i)))
     }
     fn arg_of(&self, asker: &Asker, i: usize) -> Ty {

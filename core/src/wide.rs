@@ -552,7 +552,7 @@ impl Fx<'_> {
                 }
             } else {
                 let m = self.imm(n as i64 & 63);
-                let top = if n & 63 == 0 { h } else { self.bin(op::SHR, ht, h, m) };
+                let top = if n.kind() == 0 { h } else { self.bin(op::SHR, ht, h, m) };
                 if n > 63 {
                     (
                         top,

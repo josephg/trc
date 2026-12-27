@@ -35,8 +35,8 @@ fn uses_behind(g: &G, q: u32, end: u32) -> Vec<(u32, u32)> {
         } else if t == k::SEMI {
             on = false;
         }
-        if on && t & 63 == k::IDENT {
-            l.push((t >> 6, q));
+        if on && t.kind() == k::IDENT {
+            l.push((t.payload(), q));
         }
     }
     l.sort_unstable_by_key(|u| (u.0, !u.1));
@@ -67,7 +67,7 @@ impl<'g> Collect<'g> {
     pub fn heads(&mut self, a: u32) {
         let t = unsafe { std::slice::from_raw_parts(self.g.toks.add(a as usize) as *const u32, (self.p - a) as usize) };
         const PRE: u64 = 1 << k::SEMI | 1 << k::EQ | 1 << k::LT | 1 << k::COMMA;
-        if t.windows(2).any(|w| w[1] & 63 == k::LC && PRE >> (w[0] & 63) & 1 != 0) {
+        if t.windows(2).any(|w| w[1].kind() == k::LC && PRE >> (w[0] & 63) & 1 != 0) {
             self.heads1(a);
         }
     }
@@ -79,11 +79,14 @@ impl<'g> Collect<'g> {
         while self.p < end {
             let q = self.p;
             // `where T: X, {` is no argument.
-            if self.t() & 63 == k::LC
-                && match self.g.tok(q - 1) & 63 {
+            if self.t().kind() == k::LC
+                && match self.g.tok(q - 1).kind() {
                     k::SEMI | k::EQ | k::LT => true,
                     k::COMMA => {
-                        matches!(self.g.tok(q + (self.t() >> 6) + 1) & 63, k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ)
+                        matches!(
+                            self.g.tok(q + self.t().payload() + 1).kind(),
+                            k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ
+                        )
                     }
                     _ => false,
                 }
@@ -110,14 +113,14 @@ impl<'g> Collect<'g> {
     #[inline(never)]
     pub fn must_wait(&mut self, start: u32) -> bool {
         let g = self.g;
-        if !g.item_at(start) || matches!(g.tok(start) & 63, k::MACID | k::PATH) {
+        if !g.item_at(start) || matches!(g.tok(start).kind(), k::MACID | k::PATH) {
             return false;
         }
         let mut q = start;
         if g.tok(q) == kw(s::PUB) {
             q += 1;
-            if g.tok(q) & 63 == k::LP {
-                q += (g.tok(q) >> 6) + 1;
+            if g.tok(q).kind() == k::LP {
+                q += g.tok(q).payload() + 1;
             }
         }
         if g.tok(q) == kw(s::MOD) || g.tok(q) == kw(s::MACRO) {
@@ -155,20 +158,20 @@ impl<'g> Collect<'g> {
                 }
             }
             if q >= args && hollow(g, q) {
-                q += g.tok(q) >> 6;
+                q += g.tok(q).payload();
                 continue;
             }
-            if g.tok(q) & 63 != k::MACID {
+            if g.tok(q).kind() != k::MACID {
                 q += 1;
                 continue;
             }
-            let sym = g.tok(q) >> 6;
+            let sym = g.tok(q).payload();
             // Is it called by its mere name?
             let bare = g.tok(q - 1) != k::PATH;
             let open = call_group(g, q);
             let group = opens(g.tok(open));
             if sym == s::MACRO_RULES {
-                b.local.push(g.tok(q + 2) >> 6);
+                b.local.push(g.tok(q + 2).payload());
             } else if hot(g, q) && !(bare && self.settled(sym, &b)) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
@@ -192,18 +195,18 @@ impl<'g> Collect<'g> {
             }
             // It may define macros by the names that it is given.
             else if group && bare && b.local.contains(&sym) {
-                for q in open..open + (g.tok(open) >> 6) {
-                    if g.tok(q) & 63 == k::IDENT {
-                        b.local.push(g.tok(q) >> 6);
+                for q in open..open + g.tok(open).payload() {
+                    if g.tok(q).kind() == k::IDENT {
+                        b.local.push(g.tok(q).payload());
                     }
                 }
             }
             // There may be more of them in the arguments.
             q = open;
             if group {
-                args = args.max(open + (g.tok(open) >> 6));
+                args = args.max(open + g.tok(open).payload());
                 if sym == s::MACRO_RULES {
-                    q += g.tok(open) >> 6;
+                    q += g.tok(open).payload();
                 }
             }
         }
@@ -225,7 +228,7 @@ impl<'g> Collect<'g> {
                 }
             }
             if hollow(g, q) {
-                q += g.tok(q) >> 6;
+                q += g.tok(q).payload();
                 continue;
             }
             // Imports in the body, also those behind a call, are not resolved before the items there are known. As if
@@ -245,8 +248,8 @@ impl<'g> Collect<'g> {
                 let any = globs.clone().any(|x| di(x.2) >= *g.root as usize) || g.mac.last.load(Relaxed);
                 b.globs |= any;
                 while q < end && g.tok(q) != k::SEMI {
-                    if g.tok(q) & 63 == k::IDENT {
-                        let s = g.tok(q) >> 6;
+                    if g.tok(q).kind() == k::IDENT {
+                        let s = g.tok(q).payload();
                         if any || new.iter().any(|x| x.1 == s) {
                             b.local.push(s);
                         } else {
@@ -257,8 +260,8 @@ impl<'g> Collect<'g> {
                 }
                 b.local.extend(new.iter().map(|x| x.1));
             }
-            if g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT {
-                b.local.push(g.tok(q + 1) >> 6);
+            if g.tok(q) == kw(s::MACRO) && g.tok(q + 1).kind() == k::IDENT {
+                b.local.push(g.tok(q + 1).payload());
             }
             q += 1;
         }
@@ -336,9 +339,10 @@ impl<'g> Collect<'g> {
         let file = unsafe { &*f.0 }.native == Native::Include;
         // Macros in the name of the file: those that are not known yet, by an import, are when the body is read, which
         // takes an expression.
-        let own =
-            |q: u32| self.g.tok(q) & 63 == k::MACID && !(s::STRINGIFY..=s::OPTION_ENV).contains(&(self.g.tok(q) >> 6));
-        if file && (f.2..f.2 + (self.g.tok(f.2) >> 6)).any(|q| own(q) && x.find(q).0.is_null()) {
+        let own = |q: u32| {
+            self.g.tok(q).kind() == k::MACID && !(s::STRINGIFY..=s::OPTION_ENV).contains(&self.g.tok(q).payload())
+        };
+        if file && (f.2..f.2 + self.g.tok(f.2).payload()).any(|q| own(q) && x.find(q).0.is_null()) {
             return;
         }
         x.expr = file;
@@ -414,7 +418,7 @@ impl<'g> Collect<'g> {
                 self.o
                     .names
                     .push(Name { m: AT, sym: BLOCK | at, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: at });
-                open.push((at + (g.tok(at) >> 6), self.m));
+                open.push((at + g.tok(at).payload(), self.m));
                 self.m = id;
                 if self.x.is_some() {
                     self.note_uses(at, &all);
@@ -448,7 +452,7 @@ impl<'g> Collect<'g> {
         // Behind the `#![..]` of a block.
         let mut inner = NONE;
         while q < end {
-            while open.last().is_some_and(|o| o + (g.tok(*o) >> 6) <= q) {
+            while open.last().is_some_and(|o| o + g.tok(*o).payload() <= q) {
                 open.pop();
             }
             let t = g.tok(q);
@@ -456,12 +460,12 @@ impl<'g> Collect<'g> {
             let starts = if q == b {
                 exp
             } else {
-                matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) || q == inner
+                matches!(g.tok(q - 1).kind(), k::LC | k::RC | k::SEMI) || q == inner
             };
             if starts && (exp || block != NONE) {
                 let mut a = q;
-                while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB {
-                    a += (g.tok(a + 1) >> 6) + 2;
+                while g.tok(a) == k::HASH && g.tok(a + 1).kind() == k::LB {
+                    a += g.tok(a + 1).payload() + 2;
                 }
                 if g.item_at(a) && !(q == b && fn_type(g, a)) {
                     l.push((block, q, ITEM));
@@ -478,8 +482,8 @@ impl<'g> Collect<'g> {
                     continue;
                 }
             }
-            if t & 63 == k::MACID && g.tok(q + 1) == k::BANG {
-                if t >> 6 != s::MACRO_RULES && hot(g, q) {
+            if t.kind() == k::MACID && g.tok(q + 1) == k::BANG {
+                if t.payload() != s::MACRO_RULES && hot(g, q) {
                     if self.x.is_none() {
                         self.calls.push(q);
                     } else {
@@ -488,15 +492,15 @@ impl<'g> Collect<'g> {
                 }
                 q = call_group(g, q);
                 if opens(g.tok(q)) {
-                    q += g.tok(q) >> 6;
+                    q += g.tok(q).payload();
                 }
                 q += 1;
                 continue;
             }
-            if t & 63 == k::LC {
+            if t.kind() == k::LC {
                 open.push(q);
-                while g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && g.tok(q + 3) & 63 == k::LB {
-                    q += (g.tok(q + 3) >> 6) + 3;
+                while g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && g.tok(q + 3).kind() == k::LB {
+                    q += g.tok(q + 3).payload() + 3;
                     inner = q + 1;
                 }
             }
@@ -541,7 +545,7 @@ impl<'g> Collect<'g> {
         for x in l.iter().filter(|x| x.0 == b && x.2 == ITEM) {
             let mut q = x.1;
             while self.g.tok(q) == k::HASH {
-                q += (self.g.tok(q + 1) >> 6) + 2;
+                q += self.g.tok(q + 1).payload() + 2;
             }
             if self.g.tok(q) == kw(s::USE) {
                 self.x.as_mut().unwrap().note_use(self.m, q + 1, 0);
@@ -560,63 +564,63 @@ impl<'g> Collect<'g> {
 /// Is `name!` at `q` a call? Among the arguments of a macro it may be a mere word, before a fragment for instance:
 /// `fill!(slice! $t)`.
 pub fn called(g: &G, q: u32) -> bool {
-    matches!(g.tok(call_group(g, q)) & 63, k::LP | k::LB | k::LC)
+    matches!(g.tok(call_group(g, q)).kind(), k::LP | k::LB | k::LC)
 }
 /// May the call of the macro named at `q` make items, going by its name or its arguments?
 fn hot(g: &G, q: u32) -> bool {
     // All at once: every call in every body is read here.
     let tells = |q: u32| {
         let t = g.tok(q);
-        g.item_kw(q) || matches!(t & 63, k::MACID | k::IDENT) && g.mac.makes(t >> 6)
+        g.item_kw(q) || matches!(t.kind(), k::MACID | k::IDENT) && g.mac.makes(t.payload())
     };
     let o = call_group(g, q);
-    called(g, q) && (named(g, q) || (o..o + (g.tok(o) >> 6)).any(tells))
+    called(g, q) && (named(g, q) || (o..o + g.tok(o).payload()).any(tells))
 }
 /// Is the name of a macro that makes items an argument of the call at `q`? In `each_code!(kinds)` it is `each_code`
 /// that calls `kinds`.
 fn given_maker(g: &G, q: u32) -> bool {
     let open = call_group(g, q);
-    (open..open + (g.tok(open) >> 6)).any(|q| g.tok(q) & 63 == k::IDENT && g.mac.makes(g.tok(q) >> 6))
+    (open..open + g.tok(open).payload()).any(|q| g.tok(q).kind() == k::IDENT && g.mac.makes(g.tok(q).payload()))
 }
 fn named(g: &G, q: u32) -> bool {
     let t = g.tok(q);
-    t & 63 == k::MACID && g.mac.makes(t >> 6)
+    t.kind() == k::MACID && g.mac.makes(t.payload())
 }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
 pub fn call_group(g: &G, q: u32) -> u32 {
-    q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32
+    q + 2 + (g.tok(q + 2).kind() == k::IDENT) as u32
 }
 /// Where the call `m!(..)` of a macro at `q` ends.
 pub fn past_call(g: &G, q: u32) -> u32 {
     let o = call_group(g, q);
     o + 1
-        + if matches!(g.tok(o) & 63, k::LP | k::LB | k::LC) {
-            g.tok(o) >> 6
+        + if matches!(g.tok(o).kind(), k::LP | k::LB | k::LC) {
+            g.tok(o).payload()
         } else {
             0
         }
 }
 /// Is `unsafe extern "C" fn(..)` at `q`, a type?
 fn fn_type(g: &G, mut q: u32) -> bool {
-    while matches!(g.tok(q), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN) || x & 63 == k::STR) {
+    while matches!(g.tok(q), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN) || x.kind() == k::STR) {
         q += 1;
     }
-    g.tok(q) == kw(s::FN) && g.tok(q + 1) & 63 == k::LP
+    g.tok(q) == kw(s::FN) && g.tok(q + 1).kind() == k::LP
 }
 /// Which macros of the file at `p..end`, that another one has asked for, make items?
 #[cold]
 pub fn late_macros(g: &G, p: u32, end: u32) {
     let mut l: Vec<u32> = (p..end)
-        .filter(|q| g.tok(*q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) & 63 == k::IDENT)
+        .filter(|q| g.tok(*q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2).kind() == k::IDENT)
         .collect();
     loop {
         let n = l.len();
         l.retain(|q| {
-            let (sym, o) = (g.tok(q + 2) >> 6, call_group(g, *q));
+            let (sym, o) = (g.tok(q + 2).payload(), call_group(g, *q));
             if g.mac.makes(sym) {
                 return false;
             }
-            let yes = opens(g.tok(o)) && (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q));
+            let yes = opens(g.tok(o)) && (o..o + g.tok(o).payload()).any(|q| g.item_kw(q) || named(g, q));
             if yes {
                 g.mac.more.lock().unwrap().push(sym);
                 g.mac.grown.store(true, Relaxed);
@@ -631,7 +635,7 @@ pub fn late_macros(g: &G, p: u32, end: u32) {
 /// Is there a `$name` in the rules `a..b` that they do not declare?
 #[cold]
 fn lends(g: &G, a: u32, b: u32) -> bool {
-    let dollar = |q: u32| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1) & 63 == k::IDENT;
+    let dollar = |q: u32| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1).kind() == k::IDENT;
     let own: Vec<u32> = (a..b)
         .filter(|q| dollar(*q) && g.tok(q + 2) == k::COLON)
         .map(|q| g.tok(q + 1))
@@ -645,8 +649,8 @@ fn in_brackets(g: &G, chunks: &[Chunk], mut f: impl FnMut(u32)) {
     for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) {
         while p < a.0 {
             if opens(g.tok(p)) {
-                (p + 1..p + (g.tok(p) >> 6)).for_each(&mut f);
-                p += g.tok(p) >> 6;
+                (p + 1..p + g.tok(p).payload()).for_each(&mut f);
+                p += g.tok(p).payload();
             }
             p += 1;
         }
@@ -711,15 +715,15 @@ impl Makers {
         if g.syms.rules.load(Relaxed) {
             for q in rules_at(g, chunks) {
                 let o = call_group(g, q);
-                if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) {
-                    self.local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6)));
+                if g.tok(q + 2).kind() == k::IDENT && opens(g.tok(o)) {
+                    self.local.push((g.tok(q + 2).payload(), o, o + g.tok(o).payload()));
                 }
             }
         }
         if g.mac.feats.load(Relaxed) & DECL != 0 {
             in_brackets(g, chunks, |q| {
-                if g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT {
-                    self.local.push((g.tok(q + 1) >> 6, q + 2, g.skip_item(q)));
+                if g.tok(q) == kw(s::MACRO) && g.tok(q + 1).kind() == k::IDENT {
+                    self.local.push((g.tok(q + 1).payload(), q + 2, g.skip_item(q)));
                 }
             });
         }
@@ -746,14 +750,14 @@ impl Makers {
         let callers = self.callers_of_given(g, chunks);
         for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() {
             let t = g.tok(q);
-            if t & 63 != k::MACID {
+            if t.kind() != k::MACID {
                 continue;
             }
-            may_be(self, t >> 6);
+            may_be(self, t.payload());
             let o = call_group(g, q);
-            if callers.contains(&(t >> 6)) && opens(g.tok(o)) {
-                for q in (o + 1..o + (g.tok(o) >> 6)).filter(|q| g.tok(*q) & 63 == k::IDENT) {
-                    may_be(self, g.tok(q) >> 6);
+            if callers.contains(&t.payload()) && opens(g.tok(o)) {
+                for q in (o + 1..o + g.tok(o).payload()).filter(|q| g.tok(*q).kind() == k::IDENT) {
+                    may_be(self, g.tok(q).payload());
                 }
             }
         }
@@ -763,7 +767,7 @@ impl Makers {
     /// macro that makes items.
     fn callers_of_given(&self, g: &G, chunks: &[Chunk]) -> Vec<u32> {
         let calls_named =
-            |a: u32, b: u32| (a..b).any(|q| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1) & 63 == k::MACID);
+            |a: u32, b: u32| (a..b).any(|q| g.tok(q) == crate::lex::odd::DOLLAR && g.tok(q + 1).kind() == k::MACID);
         let local = self.local.iter().filter(|l| calls_named(l.1, l.2)).map(|l| l.0);
         local.chain(macros(chunks).filter(|m| m.calls_named).map(|m| m.name)).collect()
     }
@@ -779,7 +783,7 @@ impl Makers {
                 }
             }
             for l in &self.local {
-                let makes = |q| g.item_kw(q) || g.tok(q) & 63 == k::MACID && self.names[(g.tok(q) >> 6) as usize];
+                let makes = |q| g.item_kw(q) || g.tok(q).kind() == k::MACID && self.names[g.tok(q).payload() as usize];
                 if !self.names[l.0 as usize] && ((l.1..l.2).any(makes) || self.any && lends(g, l.1, l.2)) {
                     self.names[l.0 as usize] = true;
                     more = true;
@@ -808,7 +812,7 @@ impl Makers {
     /// `macro_rules! $name` in the rules of a macro: what its calls name may be a macro that makes items.
     fn given(&mut self, g: &G, chunks: &[Chunk]) {
         let namer = |o: u32| {
-            (o..o + (g.tok(o) >> 6))
+            (o..o + g.tok(o).payload())
                 .any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR)
         };
         let local = self.local.iter().filter(|l| namer(l.1)).map(|l| l.0);
@@ -819,16 +823,16 @@ impl Makers {
         }
         for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() {
             let t = g.tok(q);
-            if t & 63 != k::MACID || !made.contains(&(t >> 6)) || !self.names[(t >> 6) as usize] {
+            if t.kind() != k::MACID || !made.contains(&t.payload()) || !self.names[t.payload() as usize] {
                 continue;
             }
             let o = call_group(g, q);
             if !opens(g.tok(o)) {
                 continue;
             }
-            for q in o..o + (g.tok(o) >> 6) {
-                if g.tok(q) & 63 == k::IDENT {
-                    self.names[(g.tok(q) >> 6) as usize] = true;
+            for q in o..o + g.tok(o).payload() {
+                if g.tok(q).kind() == k::IDENT {
+                    self.names[g.tok(q).payload() as usize] = true;
                 }
             }
         }
@@ -852,14 +856,14 @@ fn waiting(g: &G, chunks: &[Chunk]) -> Vec<(u32, u32)> {
     for h in chunks.iter().flat_map(|c| &c.pieces).filter_map(|p| p.hole.as_ref()) {
         let mut q = h.p;
         while g.tok(q) == k::HASH {
-            q += (g.tok(q + 1) >> 6) + 2;
+            q += g.tok(q + 1).payload() + 2;
         }
         let end = if at_mac(g, q) {
-            while g.tok(q) & 63 != k::MACID {
+            while g.tok(q).kind() != k::MACID {
                 q += 1;
             }
             let o = call_group(g, q);
-            o + (g.tok(o) >> 6)
+            o + g.tok(o).payload()
         } else {
             g.skip_item(q)
         };
@@ -875,9 +879,10 @@ fn calls_in(g: &G, p: u32, end: u32) -> Vec<u32> {
     const N: u32 = 32;
     while q < end {
         let e = (q + N).min(end);
-        if g.toks_at(q, e).iter().fold(false, |r, t| r | (t & 63 == k::MACID)) {
+        if g.toks_at(q, e).iter().fold(false, |r, t| r | (t.kind() == k::MACID)) {
             l.extend(
-                (q..e).filter(|q| g.tok(*q) & 63 == k::MACID && called(g, *q) && (named(g, *q) || given_maker(g, *q))),
+                (q..e)
+                    .filter(|q| g.tok(*q).kind() == k::MACID && called(g, *q) && (named(g, *q) || given_maker(g, *q))),
             );
         }
         q = e;
@@ -893,7 +898,7 @@ pub fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let holes = waiting(g, chunks);
     // The arguments of one may have `mod a;`.
     let file = |h: &(u32, u32)| {
-        (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)
+        (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1).kind() == k::IDENT && g.tok(q + 2) == k::SEMI)
     };
     if *g.mac.procs && !holes.is_empty() || holes.iter().any(file) {
         makers.guess(g, chunks);
@@ -944,17 +949,17 @@ pub fn in_bodies(g: &G, chunks: &mut [Chunk]) {
 #[cold]
 fn scribe_of(g: &G, mut q: u32) -> Option<u32> {
     while g.tok(q) == k::HASH {
-        q += (g.tok(q + 1) >> 6) + 2;
+        q += g.tok(q + 1).payload() + 2;
     }
     if g.tok(q) == kw(s::PUB) {
         q += 1;
-        if g.tok(q) & 63 == k::LP {
-            q += (g.tok(q) >> 6) + 1;
+        if g.tok(q).kind() == k::LP {
+            q += g.tok(q).payload() + 1;
         }
     }
     loop {
         let t = g.tok(q);
-        if t & 63 == k::IDENT && t != tok(k::IDENT, s::AUTO) && t != UNI {
+        if t.kind() == k::IDENT && t != tok(k::IDENT, s::AUTO) && t != UNI {
             return g.scribe(q);
         }
         if t == kw(s::USE) {
@@ -970,8 +975,8 @@ fn scribe_of(g: &G, mut q: u32) -> Option<u32> {
         if t == kw(s::UNDERSCORE)
             || t != UNI
                 && t != tok(k::IDENT, s::AUTO)
-                && t & 63 != k::STR
-                && (t & 63 != k::KW || matches!(t >> 6, s::IMPL | s::MACRO | s::CRATE))
+                && t.kind() != k::STR
+                && (t.kind() != k::KW || matches!(t.payload(), s::IMPL | s::MACRO | s::CRATE))
         {
             return None;
         }

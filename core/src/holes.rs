@@ -51,7 +51,7 @@ impl<'g> Collect<'g> {
     pub fn mac(&mut self, flags: u32, late: bool, f: &mut dyn FnMut(&mut Self, u32)) {
         let g = self.g;
         let p = self.p;
-        if g.tok(p) == tok(k::MACID, s::MACRO_RULES) && g.tok(p + 2) & 63 == k::IDENT {
+        if g.tok(p) == tok(k::MACID, s::MACRO_RULES) && g.tok(p + 2).kind() == k::IDENT {
             if !late {
                 fail(p, "macro definition is not supported in `trait`s or `impl`s");
             }
@@ -63,10 +63,10 @@ impl<'g> Collect<'g> {
                 && g.names.get(CORE, MACSYM | name).ty == 0
             {
                 let mut q = p;
-                while g.tok(q) & 63 != k::IDENT || g.name(g.tok(q) >> 6) != "rustc_builtin_macro" {
+                while g.tok(q).kind() != k::IDENT || g.name(g.tok(q).payload()) != "rustc_builtin_macro" {
                     q -= 1;
                 }
-                if g.tok(q + 1) & 63 != k::LP {
+                if g.tok(q + 1).kind() != k::LP {
                     fail(p, format!("cannot find a built-in macro with name `{}`", g.name(name)));
                 }
             }
@@ -88,15 +88,15 @@ impl<'g> Collect<'g> {
             return self.sc.define(g, name, id, after);
         }
         let mut q = p;
-        while g.tok(q) & 63 != k::MACID {
+        while g.tok(q).kind() != k::MACID {
             q += 1;
         }
         let open = q + 2;
-        if !matches!(g.tok(open) & 63, k::LP | k::LB | k::LC) {
+        if !matches!(g.tok(open).kind(), k::LP | k::LB | k::LC) {
             fail(open, "expected one of `(`, `[`, or `{`");
         }
-        let after = open + (g.tok(open) >> 6) + 1;
-        let end = if g.tok(open) & 63 == k::LC {
+        let after = open + g.tok(open).payload() + 1;
+        let end = if g.tok(open).kind() == k::LC {
             after
         } else {
             if g.tok(after) != k::SEMI {
@@ -194,7 +194,7 @@ impl<'g> Collect<'g> {
             if !last {
                 return Foreign::Later;
             }
-            fail(q, format!("cannot find {what} `{}` in this scope", g.name(g.tok(q) >> 6)));
+            fail(q, format!("cannot find {what} `{}` in this scope", g.name(g.tok(q).payload())));
         }
         ds.run.retain(|d| d.0 < n);
         // Programs that are macros have an order, see order.rs: here only their answers are taken.
@@ -237,7 +237,7 @@ impl<'g> Collect<'g> {
         let args: Vec<u32> = if q + 1 == am.end {
             vec![]
         } else if opens(g.tok(q + 1)) {
-            (q + 2..q + 1 + (g.tok(q + 1) >> 6)).collect()
+            (q + 2..q + 1 + g.tok(q + 1).payload()).collect()
         } else {
             fail(am.path, "key-value macro attributes are not supported")
         };
@@ -266,7 +266,7 @@ impl<'g> Collect<'g> {
         let mut ds = Derives { run: vec![], bits: 0, lost: None };
         for (i, h) in l.iter().enumerate() {
             let (a, e) = (h.from, h.to);
-            if g.tok(a) != tok(k::IDENT, s::DERIVE) || g.tok(a + 1) & 63 != k::LP || no_plain_derive(g, a, e) {
+            if g.tok(a) != tok(k::IDENT, s::DERIVE) || g.tok(a + 1).kind() != k::LP || no_plain_derive(g, a, e) {
                 continue;
             }
             let mut next = a + 2;
@@ -281,10 +281,14 @@ impl<'g> Collect<'g> {
                     continue;
                 }
                 let at = path_end(g, q, n);
-                let bit = if at == q { derive_bit(g, g.tok(q) >> 6) } else { None };
+                let bit = if at == q {
+                    derive_bit(g, g.tok(q).payload())
+                } else {
+                    None
+                };
                 // That of the library, as nobody hides it.
                 if bit.is_some_and(|b| *g.mac.shadow >> b & 1 == 0)
-                    || at == q && g.name(g.tok(q) >> 6) == "ConstParamTy"
+                    || at == q && g.name(g.tok(q).payload()) == "ConstParamTy"
                 {
                     continue;
                 }
@@ -322,9 +326,9 @@ impl<'g> Collect<'g> {
                 ds.lost.get_or_insert((i, a, "attribute"));
                 return Ok(None);
             }
-            let ident = g.tok(a) & 63 == k::IDENT;
+            let ident = g.tok(a).kind() == k::IDENT;
             // Of a path that begins with `::` nothing here asks for it.
-            let name = if ident { g.name(g.tok(a) >> 6) } else { "" };
+            let name = if ident { g.name(g.tok(a).payload()) } else { "" };
             if ident && matches!(name, "derive" | "doc" | "link") {
                 continue;
             }
@@ -388,12 +392,12 @@ impl<'g> Collect<'g> {
         let g = self.g;
         let x = self.x.as_mut().unwrap();
         (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-        let end = self.p + (g.tok(self.p) >> 6);
+        let end = self.p + g.tok(self.p).payload();
         let mut q = self.p + 1;
         while q < end {
             let t = g.tok(q);
             // What `cfg` leaves out is not called.
-            if t == k::HASH && g.tok(q + 1) & 63 == k::LB {
+            if t == k::HASH && g.tok(q + 1).kind() == k::LB {
                 let (start, r) = item_attrs(g, q);
                 q = if r & OFF != 0 { g.skip_item(start) } else { start };
                 if r & OFF != 0 {
@@ -401,7 +405,7 @@ impl<'g> Collect<'g> {
                 }
             }
             let t = g.tok(q);
-            if matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::RB | k::SEMI)
+            if matches!(g.tok(q - 1).kind(), k::LC | k::RC | k::RB | k::SEMI)
                 && at_mac(g, q)
                 && t != tok(k::MACID, s::MACRO_RULES)
             {
@@ -412,7 +416,7 @@ impl<'g> Collect<'g> {
                 q = f.2;
                 continue;
             }
-            q += if opens(t) { t >> 6 } else { 0 } + 1;
+            q += if opens(t) { t.payload() } else { 0 } + 1;
         }
         false
     }
@@ -475,7 +479,7 @@ impl Held {
     fn write(&self, g: &G, o: &mut Vec<u32>) {
         let mut a = self.from;
         while g.tok(a - 1) == k::PATH {
-            a -= 1 + (g.tok(a - 2) & 63 == k::IDENT) as u32;
+            a -= 1 + (g.tok(a - 2).kind() == k::IDENT) as u32;
         }
         o.extend([self.hash, self.hash + 1]);
         o.extend(a..self.to);
@@ -483,7 +487,7 @@ impl Held {
     }
     /// The `]`.
     fn closing(&self, g: &G) -> u32 {
-        self.hash + 1 + (g.tok(self.hash + 1) >> 6)
+        self.hash + 1 + g.tok(self.hash + 1).payload()
     }
 }
 /// What is foreign among the derives of an item.
@@ -528,7 +532,7 @@ fn held(g: &G, first: u32, start: u32, docs: &[(u32, u32)]) -> Vec<Held> {
     let (mut l, mut p) = (vec![], first);
     while p < start {
         doc(p, &mut l);
-        let e = p + 1 + (g.tok(p + 1) >> 6);
+        let e = p + 1 + g.tok(p + 1).payload();
         one(g, p + 2, e, p, &mut l);
         p = e + 1;
     }
@@ -550,7 +554,7 @@ fn around_macro(g: &G, l: &[Held], ds: &Derives, i: usize) -> (Vec<u32>, Vec<u32
     let (mut front, mut item) = (vec![], vec![]);
     for (j, x) in l.iter().enumerate().filter(|x| x.0 != i) {
         let derive = g.tok(x.from) == tok(k::IDENT, s::DERIVE);
-        let test = x.from + 1 == x.to && g.tok(x.from) & 63 == k::IDENT && g.name(g.tok(x.from) >> 6) == "test";
+        let test = x.from + 1 == x.to && g.tok(x.from).kind() == k::IDENT && g.name(g.tok(x.from).payload()) == "test";
         if j > i || !derive && !test {
             x.write(g, &mut item);
             continue;
@@ -562,8 +566,8 @@ fn around_macro(g: &G, l: &[Held], ds: &Derives, i: usize) -> (Vec<u32>, Vec<u32
         // Without those that are macros.
         let own: Vec<u32> = (x.from + 2..x.to - 1)
             .filter(|q| {
-                derive_bit(g, g.tok(*q) >> 6).is_some()
-                    && g.tok(*q) & 63 == k::IDENT
+                derive_bit(g, g.tok(*q).payload()).is_some()
+                    && g.tok(*q).kind() == k::IDENT
                     && !ds.run.iter().any(|d| d.1 == *q)
             })
             .collect();
@@ -593,7 +597,7 @@ fn strip(g: &G, mut q: u32, end: u32, docs: &[(u32, u32)], o: &mut Vec<u32>) {
         }
         o.extend([h, h + 1]);
         o.extend(a..e);
-        o.push(h + 1 + (g.tok(h + 1) >> 6));
+        o.push(h + 1 + g.tok(h + 1).payload());
     }
     let doc = |q: u32, o: &mut Vec<u32>| {
         for d in docs.iter().filter(|d| d.0 == q) {
@@ -602,13 +606,13 @@ fn strip(g: &G, mut q: u32, end: u32, docs: &[(u32, u32)], o: &mut Vec<u32>) {
     };
     while q < end {
         let t = g.tok(q);
-        if t == k::HASH && g.tok(q + 1) & 63 == k::LB {
+        if t == k::HASH && g.tok(q + 1).kind() == k::LB {
             let n = o.len();
             let mut on = true;
-            while q < end && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
+            while q < end && g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
                 doc(q, o);
-                let e = q + 1 + (g.tok(q + 1) >> 6);
-                if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP {
+                let e = q + 1 + g.tok(q + 1).payload();
+                if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3).kind() == k::LP {
                     on = on && g.cfg(&mut (q + 4));
                 }
                 one(g, q + 2, e, q, o);
@@ -623,7 +627,7 @@ fn strip(g: &G, mut q: u32, end: u32, docs: &[(u32, u32)], o: &mut Vec<u32>) {
         doc(q, o);
         o.push(q);
         if opens(t) {
-            let e = q + (t >> 6);
+            let e = q + t.payload();
             strip(g, q + 1, e, docs, o);
             o.push(e);
             q = e;
@@ -725,10 +729,10 @@ fn in_order(g: &G, chunks: &[Chunk], mods: &[Mods], ids: &[u32], serial: bool) -
                     let mut h = Hole { m: md.get(g, h.m, 0), scope: sc.head, order, ..*h };
                     let mut q = h.p;
                     let at = at_mac(g, q);
-                    while at && g.tok(q) & 63 != k::MACID {
+                    while at && g.tok(q).kind() != k::MACID {
                         q += 1;
                     }
-                    let sym = g.tok(q) >> 6;
+                    let sym = g.tok(q).payload();
                     if at && (serial || h.rules || makes[sym as usize]) {
                         let r = c.fill(&h);
                         for &(name, id, at) in &r.exports {

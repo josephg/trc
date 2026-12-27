@@ -82,13 +82,13 @@ impl G {
     pub fn abi(&self, p: u32) -> (u32, bool) {
         let t = self.tok(p);
         // `$abi:literal`, `$abi:expr`.
-        if t & 63 == k::NTO && self.tok(p + 1) & 63 == k::STR && t >> 6 == 2 {
+        if t.kind() == k::NTO && self.tok(p + 1).kind() == k::STR && t.payload() == 2 {
             return (p + 3, self.abi(p + 1).1);
         }
-        if t & 63 != k::STR {
+        if t.kind() != k::STR {
             return (p, true);
         }
-        let s = str_bytes(self.lit(t >> 6), 0);
+        let s = str_bytes(self.lit(t.payload()), 0);
         let (s, un) = match s.strip_suffix(b"-unwind") {
             Some(s) => (s, true),
             _ => (&s[..], false),
@@ -115,7 +115,7 @@ impl G {
     /// There is none for this target with the name at `p`.
     #[cold]
     fn no_abi(&self, p: u32) -> ! {
-        let s = str_bytes(self.lit(self.tok(p) >> 6), 0);
+        let s = str_bytes(self.lit(self.tok(p).payload()), 0);
         let s = String::from_utf8_lossy(&s);
         let x64 = self.target.arch == crate::target::Arch::X64;
         let feature = match &s[..] {
@@ -160,7 +160,7 @@ impl G {
     #[inline]
     pub fn is_win(&self, p: u32) -> bool {
         self.target.arch == crate::target::Arch::X64
-            && matches!(self.tok(p) & 63, k::STR | k::NTO)
+            && matches!(self.tok(p).kind(), k::STR | k::NTO)
             && self.win_abi(self.abi_no(p))
     }
     /// Is it an `extern "C-unwind"`?
@@ -168,19 +168,19 @@ impl G {
     pub fn lets_out(&self, f: &Func) -> bool {
         self.fn_word(f).is_some_and(|word| {
             let t = self.tok(word - 1);
-            t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0).ends_with(b"-unwind")
+            t.kind() == k::STR && str_bytes(self.lit(t.payload()), 0).ends_with(b"-unwind")
         })
     }
     /// 8 times the number in `ABIS` of the one at `p`, behind `extern`.
     #[cold]
     pub fn abi_no(&self, mut p: u32) -> usize {
-        if self.tok(p) & 63 == k::NTO {
+        if self.tok(p).kind() == k::NTO {
             p += 1;
         }
-        if self.tok(p) & 63 != k::STR {
+        if self.tok(p).kind() != k::STR {
             return 0;
         }
-        let s = str_bytes(self.lit(self.tok(p) >> 6), 0);
+        let s = str_bytes(self.lit(self.tok(p).payload()), 0);
         8 * ABIS.iter().position(|x| x.as_bytes() == &s[..]).unwrap_or(0)
     }
     /// What `marks` has for a pointer to `f`.
@@ -197,17 +197,17 @@ impl G {
             return 0;
         }
         let mut p = q - 1;
-        if self.tok(p) & 63 == k::NTC {
+        if self.tok(p).kind() == k::NTC {
             p -= 1;
         }
-        if self.tok(p) == kw(s::EXTERN) || body != 0 && self.tok(p) & 63 != k::STR {
+        if self.tok(p) == kw(s::EXTERN) || body != 0 && self.tok(p).kind() != k::STR {
             return 0;
         }
         // In a block: that has it.
-        if self.tok(p) & 63 != k::STR {
+        if self.tok(p).kind() != k::STR {
             let mut n = 0;
             loop {
-                match self.tok(p) & 63 {
+                match self.tok(p).kind() {
                     k::RC => n += 1,
                     k::LC if n == 0 => break,
                     k::LC => n -= 1,
@@ -233,7 +233,7 @@ impl G {
                 }
             }
             p -= 1;
-            if self.tok(p) & 63 == k::NTC {
+            if self.tok(p).kind() == k::NTC {
                 p -= 1;
             }
         }
@@ -245,19 +245,19 @@ impl G {
     pub fn rust_call(&self, f: &Func) -> bool {
         self.fn_word(f).is_some_and(|word| {
             let t = self.tok(word - 1);
-            t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0) == b"rust-call"[..]
+            t.kind() == k::STR && str_bytes(self.lit(t.payload()), 0) == b"rust-call"[..]
         })
     }
     /// `#[rustc_legacy_const_generics(..)]` of the fn with signature `q`: which arguments of a call are its constants.
     #[cold]
     #[inline(never)]
     pub fn legacy(&self, mut q: u32) -> Option<Vec<usize>> {
-        while !matches!(self.tok(q) & 63, k::RC | k::SEMI) && q > 0 {
-            if self.tok(q) & 63 == k::IDENT && self.name(self.tok(q) >> 6) == "rustc_legacy_const_generics" {
+        while !matches!(self.tok(q).kind(), k::RC | k::SEMI) && q > 0 {
+            if self.tok(q).kind() == k::IDENT && self.name(self.tok(q).payload()) == "rustc_legacy_const_generics" {
                 let mut l = vec![];
-                for q in q + 2..q + 1 + (self.tok(q + 1) >> 6) {
+                for q in q + 2..q + 1 + self.tok(q + 1).payload() {
                     if self.tok(q) != k::COMMA {
-                        l.push((self.tok(q) >> 6) as usize);
+                        l.push(self.tok(q).payload() as usize);
                     }
                 }
                 return Some(l);

@@ -3,6 +3,7 @@
 //! Apache-2.0). Only for errors.
 use crate::fail::{Applicability, Edit, Remark};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::{attr, spans};
 
@@ -66,7 +67,7 @@ pub fn converted(g: &G, from: u32, wanted: &str, found: &str) -> Option<Remark> 
             ..Remark::default()
         })
     };
-    if to == from + 1 && matches!(g.tok(from) & 63, k::INT | k::INTBIG | k::FLOAT) {
+    if to == from + 1 && matches!(g.tok(from).kind(), k::INT | k::INTBIG | k::FLOAT) {
         let literal = source(g, from, to);
         if let Some(digits) = literal.strip_suffix(found.name) {
             let is_cut = found.kind == b'f' && wanted.kind != b'f';
@@ -144,24 +145,25 @@ fn compared_with(g: &G, from: u32) -> Option<(u32, u32)> {
 fn is_shorthand(g: &G, from: u32, to: u32) -> bool {
     let open = crate::around::opener(g, from);
     to == from + 1
-        && g.tok(from) & 63 == k::IDENT
-        && matches!(g.tok(from - 1) & 63, k::LC | k::COMMA)
-        && matches!(g.tok(to) & 63, k::RC | k::COMMA)
-        && g.tok(open) & 63 == k::LC
-        && matches!(g.tok(open - 1) & 63, k::IDENT | k::GT)
+        && g.tok(from).kind() == k::IDENT
+        && matches!(g.tok(from - 1).kind(), k::LC | k::COMMA)
+        && matches!(g.tok(to).kind(), k::RC | k::COMMA)
+        && g.tok(open).kind() == k::LC
+        && matches!(g.tok(open - 1).kind(), k::IDENT | k::GT)
 }
 
 /// Is a method called on the expression only if it stands in brackets?
 fn needs_parens(g: &G, from: u32, to: u32) -> bool {
     let is_prefixed = matches!(g.tok(from), k::MINUS | k::STAR | k::BANG | k::AND | k::ANDAND | k::OR | k::OROR);
-    let is_word = g.tok(from) & 63 == k::KW && ![s::SELF, s::SUPER, s::CRATE, s::SELFTY].contains(&(g.tok(from) >> 6));
+    let is_word =
+        g.tok(from).kind() == k::KW && ![s::SELF, s::SUPER, s::CRATE, s::SELFTY].contains(&g.tok(from).payload());
     is_prefixed || !is_word && g.skip_operand(from) < to
 }
 
 /// `u32::from(a)`, of which rustc proposes nothing.
 fn is_conversion(g: &G, from: u32) -> bool {
-    let is_from = g.tok(from + 2) & 63 == k::IDENT && g.name(g.tok(from + 2) >> 6) == "from";
-    let is_call = g.tok(from + 1) == k::PATH && is_from && g.tok(from + 3) & 63 == k::LP;
+    let is_from = g.tok(from + 2).kind() == k::IDENT && g.name(g.tok(from + 2).payload()) == "from";
+    let is_call = g.tok(from + 1) == k::PATH && is_from && g.tok(from + 3).kind() == k::LP;
     is_call && Number::named(&g.tok_text(g.tok(from))).is_some()
 }
 
@@ -171,10 +173,10 @@ fn in_constant(g: &G, from: u32) -> bool {
     loop {
         q -= 1;
         match g.tok(q) {
-            t if matches!(t & 63, k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
+            t if matches!(t.kind(), k::RP | k::RB | k::RC) => q = attr::open_of(g, q),
             t if t == kw(s::CONST) || t == kw(s::STATIC) => return true,
-            t if t & 63 == k::LC && g.tok(q - 2) == kw(s::ENUM) => return true,
-            t if matches!(t & 63, k::SEMI | k::EOF) || t == kw(s::LET) => return false,
+            t if t.kind() == k::LC && g.tok(q - 2) == kw(s::ENUM) => return true,
+            t if matches!(t.kind(), k::SEMI | k::EOF) || t == kw(s::LET) => return false,
             _ => {}
         }
     }

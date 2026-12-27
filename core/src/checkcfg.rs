@@ -1,6 +1,7 @@
 //! The lint `unexpected_cfgs`: names and values in a `cfg` that nobody expects, by the options `--check-cfg` and by
 //! what rustc knows itself. Without such an option all is expected, as in rustc, and nothing is done; cargo always
 //! gives some.
+use crate::lex::Token;
 use crate::{
     glob::G,
     lex::{str_bytes, NKW, PRE},
@@ -209,7 +210,7 @@ impl G {
     #[inline]
     pub fn expects(&self, q: u32, v: u32) {
         let Some(x) = EXPECTED.get() else { return };
-        let pair = ((self.tok(q) >> 6) as u64) << 32 | v as u64;
+        let pair = (self.tok(q).payload() as u64) << 32 | v as u64;
         let at = &self.cfg.seen.good[(pair.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 59) as usize];
         if at[0].load(Relaxed) != pair && at[1].load(Relaxed) != pair {
             self.look_up(x, q, v, pair, at);
@@ -218,7 +219,7 @@ impl G {
     #[cold]
     #[inline(never)]
     fn look_up(&self, x: &Expected, q: u32, v: u32, pair: u64, at: &[AtomicU64; 2]) {
-        let name = self.name(self.tok(q) >> 6);
+        let name = self.name(self.tok(q).payload());
         let value = (v != 0).then(|| String::from_utf8_lossy(&str_bytes(self.lit(v), 0)).into_owned());
         let what = match x.names.get(name) {
             None if x.any => None,
@@ -228,7 +229,7 @@ impl G {
                 if matches!(name, "async" | "await" | "dyn" | "try") && self.edition_of(q) < "2018" {
                     name.into()
                 } else {
-                    self.raw(self.tok(q) >> 6)
+                    self.raw(self.tok(q).payload())
                 }
             )),
             Some(Values::Any) => None,

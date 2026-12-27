@@ -1,5 +1,6 @@
 //! What is declared, once names are known: types in signatures, fields, bounds and impls, and whether all of that is
 //! allowed. `signatures` does it in order; bodies come after that, in `instances.rs` and `fx.rs`.
+use crate::lex::Token;
 use crate::{
     attr, attrform, cabi, ceval, collect,
     derives::{copies, copy_fields, derived_bounds, derived_fields, derives},
@@ -281,10 +282,10 @@ fn traits(g: &'static G) {
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
 pub fn has_init(g: &G, mut q: u32) -> bool {
     loop {
-        match g.tok(q) & 63 {
+        match g.tok(q).kind() {
             lex::k::EQ | lex::k::GE | lex::k::SHREQ => return true,
             lex::k::SEMI => return false,
-            lex::k::LP | lex::k::LB => q += g.tok(q) >> 6,
+            lex::k::LP | lex::k::LB => q += g.tok(q).payload(),
             _ => {}
         }
         q += 1;
@@ -632,7 +633,8 @@ fn each<R>(
 fn big_signatures(g: &G, lib: bool) {
     use lex::{k, kw, s};
     let exports: Vec<u32> = g.exports.lock().unwrap().iter().map(|e| e.0).collect();
-    let public = |sig: u32| (sig.saturating_sub(7)..sig).any(|q| g.tok(q) == kw(s::PUB) && g.tok(q + 1) & 63 != k::LP);
+    let public =
+        |sig: u32| (sig.saturating_sub(7)..sig).any(|q| g.tok(q) == kw(s::PUB) && g.tok(q + 1).kind() != k::LP);
     let last = g.crates.last().map_or(0, |c| c.tok);
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
@@ -797,8 +799,8 @@ fn own_consts(g: &G) -> &[Konst] {
 fn is_plain(g: &G, im: &Impl) -> bool {
     im.for_tok == 0
         && (im.gt, im.lt) == (0, 0)
-        && g.tok(im.ty_tok) & 63 == lex::k::IDENT
-        && g.tok(im.ty_tok + 1) & 63 == lex::k::LC
+        && g.tok(im.ty_tok).kind() == lex::k::IDENT
+        && g.tok(im.ty_tok + 1).kind() == lex::k::LC
 }
 /// Reads the headers of these; what they have goes to `known`.
 fn plain_impls(g: &'static G, fx: &mut Fx, impls: &[Impl], known: &mut Vec<(Ty, u32, Def)>) {
