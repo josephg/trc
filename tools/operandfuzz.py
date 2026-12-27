@@ -120,7 +120,9 @@ F = a.flags.split()
 def run(i):
     k, e, t, v = all_[i % len(all_)]; n = os.path.join(T, f'o{i}'); src = pre + wrap(k, e, t, v)
     open(n + '.rs', 'w').write(src)
-    if subprocess.run(['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'overflow-checks=on', '-C', 'debuginfo=0', n + '.rs', '-o', n + '.r'], capture_output=True, timeout=100).returncode: return 'rejected', ''
+    if subprocess.run(['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'overflow-checks=on', '-C', 'debuginfo=0', n + '.rs', '-o', n + '.r'], capture_output=True, timeout=100).returncode:
+        if subprocess.run([a.cc, *F, '--edition', '2021', n + '.rs', '-o', n + '.d'], capture_output=True, timeout=100).returncode == 1: return 'rejected', ''
+        return 'ACCEPTED', f'{i} {t}: {wrap(k, e, t, v)}'
     def out(f):
         try: r = subprocess.run([f], capture_output=True, timeout=10)
         except subprocess.TimeoutExpired: return 'HANG', 0

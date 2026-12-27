@@ -39,7 +39,7 @@ def sources(words):
 def rx(pat, f):
     def g(o, n): m = re.findall(pat, o)[-1]; r = f(n, *map(int, [m] if isinstance(m, str) else m)); return (*r, {}) if len(r) == 3 else r
     return g
-DROP, FILE, LATE = counts(['ok', 'endless'], ['DIFF', 'COMPILE', 'HANG']), counts(['ok', 'both accept', 'both reject'], ['FAIL']), counts(['same'], ['DIFFERENT', 'rejected'])
+DROP, FILE, LATE = counts(['ok', 'endless'], ['DIFF', 'COMPILE', 'HANG', 'ACCEPTED']), counts(['ok', 'both accept', 'both reject'], ['FAIL']), counts(['same'], ['DIFFERENT', 'rejected'])
 def lay(o, n): bad = n - int(re.findall(r'(\d+) of \d+ programs agree', o)[-1]); inv = len(re.findall(r'^\d+: rustc: ', o, re.M)); return n, n - inv, bad - inv, {}
 def pat(o, n): l = re.findall(r'^seed \d+ fns (\d+) accepted (\d+) bad (\d+)', o, re.M); bad = int(re.findall(r'programs, (\d+) bad', o)[-1]); f = sum(int(x[0]) for x in l); return max(n * 150, f), f, bad, {'exhaustive': sum(int(x[1]) for x in l)}
 lit = lambda o, n: (n, n, n - int(re.findall(r'(\d+) literals ok', o)[-1]) // 2000, {})
@@ -142,7 +142,9 @@ def main():
     a.cc = os.path.abspath(a.cc); end = time.time() + a.t; lock = threading.Lock(); busy = set(); gone = []; tmp = os.path.join(os.environ.get('TMPDIR', '/tmp'), f'fuzzall-{a.run}-{os.getpid()}'); procs = set()
     binary = a.cc
     a.cc = with_images(binary, tmp)
-    todo = [m for m in MODES if not missing(m[0]) and (not a.only or any(w in m[0] for w in a.only.split(',')))]
+    without = [x for x, file in (('MINIGEN', a.gen), ('DIFFTEST', a.difftest)) if not os.path.exists(file)]
+    if without: print(f'NOT BUILT, and all that needs it does not run: {", ".join(without)}, see tools/fuzzall.sh')
+    todo = [m for m in MODES if not missing(m[0]) and not any(x in m[1] for x in without) and (not a.only or any(w in m[0] for w in a.only.split(',')))]
     hello = tempfile.mkdtemp(); open(hello + '/a.rs', 'w').write('fn main() {}\n'); has_o = subprocess.run([a.cc, '-O', hello + '/a.rs', '-o', hello + '/a'], capture_output=True).returncode == 0; shutil.rmtree(hello)
     if not has_o: print('no -O in this compiler')
     # `o`: with the checks, which find more; `r`: as a user has it, against a rustc without them too.
@@ -197,6 +199,8 @@ def main():
                     x['all'] += r[0]; x['good'] += r[1]; x['bad'] += r[2]; x['odd'] += odd; x['time'] += t; x['to'] = s + n
                     for k, v in [*r[3].items()] + ([(f'with {FL[opt]}:', r[0])] if opt else []): x['note'][k] = x['note'].get(k, 0) + v
                     x['next'] = n if odd else max(1, min(int(n * 12 / max(t, .1)), 4 * n, 1000 if m[0].startswith('simdfuzz') else 1 << 20)) # a fuzzer that ends at once with an error is not fast
+                    # Nothing more comes of it, and it would take the time of others.
+                    if x['odd'] >= 3 and not x['good'] and m in todo: todo.remove(m); print(f'{m[0]}: TESTS NOTHING, three portions are broken: no more of it', flush=True)
                 if r[2] or odd: print(f'{m[0]}, seeds {s}..{s + n - 1}: {f"{r[2]} differences" if r[2] else "broken"}{" with " + FL[opt] if opt else ""}', flush=True)
     os.makedirs(tmp, exist_ok=True); rustc = shutil.which('rustc') or 'rustc'; W_ = WASMCC.replace('$CC', a.cc); sh = {'wasmcc': W_, 'w/rustc': WASMCC.replace('$CC', rustc), 'r/rustc': f'#!/bin/sh\nexec "{rustc}" "$@" {OFF}\n', 'rw/rustc': WASMCC.replace('$CC', rustc).replace(' -o "$out.wasm"', f' {OFF} -o "$out.wasm"')}
     for v, x in FL.items(): sh[v + 'cc'] = f'#!/bin/sh\nexec "{a.cc}" {x} "$@"\n'; sh[v + 'wasmcc'] = W_.replace('--target', x + ' --target')
