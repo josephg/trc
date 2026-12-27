@@ -90,9 +90,6 @@ impl Fx<'_> {
                 return t::UNIT;
             }
         }
-        if self.slo.rec.is_some() {
-            return self.impl_known(start);
-        }
         let at = self.impls;
         if at == 0 {
             fail(start, format!("`impl Trait` is not allowed in {}", crate::spans::kind_of_place(self.g, start)));

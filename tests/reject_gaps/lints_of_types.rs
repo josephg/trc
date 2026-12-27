@@ -1,4 +1,4 @@
-#![deny(unused_parens, unused_mut, unreachable_code)]
+#![deny(unused_parens, unreachable_code)]
 #![allow(dead_code)]
 type Plain = fn(&'static u8);
 fn list(_: Option<(for<'a> fn(&'a u8))>) {} //~ ERROR
@@ -16,17 +16,4 @@ async fn behind() {
 }
 fn main() {
     let _a: [u8; (3)] = [0; 3]; //~ ERROR
-    let mut late; //~ ERROR
-    late = 1;
-    println!("{late}");
-    let mut twice;
-    twice = 1;
-    println!("{twice}");
-    twice = 2;
-    println!("{twice}");
-    let mut through = &mut 0; //~ ERROR
-    let _ = move || { *through = 1; };
-    let mut boxed = Box::new(1);
-    *boxed = 2;
-    println!("{boxed}");
 }

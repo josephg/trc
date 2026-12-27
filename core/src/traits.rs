@@ -401,15 +401,21 @@ impl G {
                 let captured = self.list(c.caps);
                 captured.iter().all(|t| part(self.subst(*t, a)))
             }
-            Tk::Struct(a) | Tk::Enum(a) => self.derives_a_copy(a),
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => self.derives_a_copy(a),
             _ => t == t::UNIT,
         }
     }
-    /// `#[derive(Clone, Copy)]` on a type without parameters: `clone` is written as a copy, and `TrivialClone` with it.
+    /// `#[derive(Clone, Copy)]` on a type whose parameters are lifetimes and constants, if it has any: `clone` is
+    /// written as a copy, and `TrivialClone` with it.
     pub fn derives_a_copy(&self, a: AdtId) -> bool {
         let both = 1 << COPY.bits() | 1 << CLONE.bits();
         let a = &self.adts[a];
-        a.np == 0 && a.derive & (both | both << HAND) == both
+        let takes_types = || {
+            let mut types = 0;
+            self.generics(a.gt, |_, q| types += (self.tok(q - 1) != crate::lex::kw(crate::lex::s::CONST)) as u32);
+            types != 0
+        };
+        a.derive & (both | both << HAND) == both && (a.np == 0 || !takes_types())
     }
     /// The last part of `follows`: what associated types say, `derive`, and the impls.
     fn follows_by_impl(&self, tr: TraitId, args: Ty, env: &[Bound], depth: u32) -> bool {

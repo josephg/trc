@@ -1320,7 +1320,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 s::LET => {
                     let chain = std::mem::take(&mut self.lets);
                     q = self.pat(q + 1, true);
-                    q = self.want(q, k::EQ, "`=`");
+                    q = if self.eats_eq(q) {
+                        q + 1
+                    } else {
+                        self.want(q, k::EQ, "`=`")
+                    };
                     if DEEP && self.is(q, s::LET) {
                         self.wrong(q, "expression");
                     }
