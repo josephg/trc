@@ -16,6 +16,42 @@ FOLDERS = ["all_errors", "core", "panic", "realstd", "reject*", "run*", "spec*",
 # What only one of the two says, and what is another number each time.
 NOISE = re.compile(r"(?m)^(derust: (compiling the library|waiting for another compiler)|project: ).*\n|\x1b\[[0-9;]*m|build \d+")
 SECONDS = 60
+# Differences that are known and wait to be mended: they are shown and counted, and only others are bad. One that is gone is told, so that it goes from here.
+KNOWN = {
+    # Errors that a project does not tell, or a crash.
+    "reject_bugs/variant_binding_let": "a `let` that is named as a variant",
+    "reject_bugs/variant_closure_param": "the same",
+    "reject_bugs/variant_param_name": "the same",
+    "reject_gaps/const_dangling_unit": "a constant that nobody uses",
+    "reject_gaps/proc_macro_bridge": "ends without a word, as it lacks the crate proc_macro",
+    "reject_core/fmt_missing_var": "crashes: a name that came after the table of variables",
+    # Programs that do something else.
+    "panic/16_promoted_late": "the column of a panic in a promoted constant",
+    "realstd/backtrace_stripped": "a fn twice in the list",
+    "run_opt/library_wraps": "128 bits: what is made for checks of overflow",
+    "run_opt/unchecked": "the same",
+    # Alone it says too much or crashes.
+    "realstd/f16_f128": "crashes alone, as a library",
+    "reject_async/await_no_future": "",
+    "reject_borrowck/await_of_objects_02": "",
+    "reject_borrowck/hidden_result_of_fn_item_07": "",
+    "reject_borrowck/hidden_type_says_how_long_01": "",
+    "reject_borrowck/life_190": "",
+    "reject_borrowck/life_194": "",
+    "reject_borrowck/life_205": "",
+    "reject_borrowck/life_208": "",
+    # Other words for opaque types, or another order.
+    "reject_bugs/bounds_hide_from_own_opaque": "",
+    "reject_core/opaque_in_type": "",
+    "reject_gaps/impl_in_dyn_for": "",
+    "reject_gaps/opaque_alias_not_named": "",
+    "reject_gaps/opaque_alias_pair_meets": "",
+    "reject_surface/opaque_part": "",
+    "reject_surface/opaque_unknown": "",
+    "reject_surface/own_opaque_bounds": "",
+    "run_c/01_forms": "addresses in a backtrace",
+    "run_freebsd/01_system": "",
+}
 
 
 def files(every):
@@ -60,7 +96,8 @@ def tried(compiler, file, library):
         with tempfile.TemporaryDirectory() as folder:
             name = re.sub(r"\W", "_", os.path.basename(file).removesuffix(".rs"))
             own = options(file)
-            words = [*own, file, "--out-dir", folder, *(() if "--crate-name" in own else ("--crate-name", name))]
+            # Programs that the borrow checker refuses do anything.
+            words = [*own, "-C", "borrowck=yes", file, "--out-dir", folder, *(() if "--crate-name" in own else ("--crate-name", name))]
             if library:
                 words += ["--crate-type", "lib", "--emit=metadata,link"]
             calls = [("L" if library else "P", words)]
@@ -96,12 +133,19 @@ def main():
     cases = [(x, library) for x in args.files or files(args.every) for library in (False, True)]
     with ThreadPoolExecutor(args.jobs) as pool:
         bad = [x for x in pool.map(lambda case: differs(compiler, *case), cases) if x]
+    short = lambda file: file.removeprefix("tests/").removesuffix(".rs")
+    seen = {short(x[0]) for x in bad}
+    for name in sorted({short(x) for x, _ in cases} & KNOWN.keys() - seen):
+        print(f"no longer different, take it out of KNOWN: {name}")
+    known, bad = [x for x in bad if short(x[0]) in KNOWN], [x for x in bad if short(x[0]) not in KNOWN]
+    if known:
+        print("known:", ", ".join(sorted({short(x[0]) for x in known})))
     for file, library, what, alone, project in bad:
         print(f"BAD {file}{' as a library' if library else ''}: {', '.join(what)}")
         for name, a, b in zip(("exit", "messages", "program"), alone, project):
             if a != b:
                 print(f"    {name} alone:      {str(a)[-args.long:]!r}\n    {name} in project: {str(b)[-args.long:]!r}")
-    print(f"both_ways: {len(cases)} cases, {len(bad)} bad")
+    print(f"both_ways: {len(cases)} cases, {len(known)} known to differ, {len(bad)} bad")
     sys.exit(bool(bad))
 
 

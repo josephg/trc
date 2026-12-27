@@ -291,6 +291,7 @@ class Steps:
         self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
         self.add("many-crates", f"python3 tests/many_crates.py {self.compiler}")
         self.add("makers", f"python3 tests/makers.py {self.compiler}")
+        self.add("both-ways", f"python3 tests/both_ways.py {self.compiler}")
 
     def libraries(self):
         """Programs of several crates, and every test once more as a library with a program on top."""
