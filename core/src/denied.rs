@@ -162,7 +162,7 @@ impl Fx<'_> {
     /// Is the slice that method `fun` is called for an array? Then its length is a constant, and rustc sees more than a
     /// reference being made.
     fn of_array(&self, fun: &Func, base: usize) -> bool {
-        let p = self.g.list(fun.params)[0];
+        let p = self.g.first_param(fun);
         mods(p) != 0
             && matches!(self.g.kind(p), Tk::Slice(_))
             && self

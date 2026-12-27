@@ -332,10 +332,17 @@ impl G {
         let t = self.intern(Tk::Closure(self.clos[c].lent.get()?, a));
         Some((t, up(self.pw as u64, self.layout(t).lg) as u32))
     }
+    /// The type of the first parameter of `f`, which has one, `self` for example. A fn whose signature cannot be read
+    /// has
+    /// none: it is taken to have `&Self`, so that a call of it is found and says no more than what is wrong there.
+    #[inline]
+    pub fn first_param(&self, f: &Func) -> Ty {
+        self.list(f.params).first().copied().unwrap_or(t::PARAM0.with_pointer(REF))
+    }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 {
-        let t = self.list(f.params)[0];
+        let t = self.first_param(f);
         if mods(t) == 0 || t == f.self_ty {
             0
         } else {
@@ -344,7 +351,7 @@ impl G {
     }
     /// Is the type of `self` other than `Self`, `&Self` and `&mut Self`?
     pub fn odd_self(&self, f: &Func) -> bool {
-        let t = self.list(f.params)[0];
+        let t = self.first_param(f);
         t != f.self_ty
             && (mods(t) == 0 || {
                 let (k, i) = self.deref(t);

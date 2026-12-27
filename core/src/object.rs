@@ -728,7 +728,7 @@ impl G {
         // The one place that says how a receiver travels: a pointer (also in a transparent struct) as its first word,
         // which is the thin pointer to the value; another struct around one by address, where the first word is that
         // pointer too. It changes if small structs ever travel in registers.
-        let me = match self.list(self.fns[f].params)[0] {
+        let me = match self.first_param(&self.fns[f]) {
             t::PARAM0 => t::PARAM0,
             t => self.inner(self.subst(t, all)),
         };
@@ -1620,7 +1620,7 @@ impl Fx<'_> {
     }
     /// Is `want` the type of `self` of method `f`, if `Self` is `x`?
     fn takes(&mut self, f: &Func, want: Ty, x: Ty) -> bool {
-        let (mut p, mut w) = (self.g.list(f.params)[0], want);
+        let (mut p, mut w) = (self.g.first_param(f), want);
         loop {
             w = self.sh(w);
             if p == f.self_ty {
@@ -1657,7 +1657,7 @@ impl Fx<'_> {
         if fun.np != 0 {
             self.bind_targs(nt, fun, gv);
         }
-        let pt = self.g.list(fun.params)[0];
+        let pt = self.g.first_param(fun);
         let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
         let e = self.coerce(e, pt);
         let base = self.args.len();

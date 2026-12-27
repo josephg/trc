@@ -15627,7 +15627,7 @@ impl<'g> Fx<'g> {
                         if self.ltat != 0 {
                             self.lifes_given(f, true);
                         }
-                        let mut pt = self.g.list(f.params)[0];
+                        let mut pt = self.g.first_param(f);
                         let gv = if f.np != 0 {
                             let (gv, ok) = self.callee_args(f, ty);
                             if !ok {
@@ -15850,7 +15850,7 @@ impl<'g> Fx<'g> {
             }
             let f = &g.fns[FnId::of(m)];
             if f.has_self {
-                let rm = mods(g.list(f.params)[0]);
+                let rm = mods(g.first_param(f));
                 if rm == 0 || rm != by && by == MUTREF {
                     return Def::NONE;
                 }
@@ -15968,7 +15968,7 @@ impl<'g> Fx<'g> {
                             }
                             let f = &self.g.fns[FnId::of(m)];
                             if !f.has_self
-                                || mods(self.g.list(f.params)[0]) != rm
+                                || mods(self.g.first_param(f)) != rm
                                 || odd && self.g.odd_self(f)
                                 || adj | rm == 0 && tr == self.lang_tr(La::INTO_ITER) && self.by_ref_before(x, nt)
                                 || !self.applies(tr, x, env)
@@ -25258,7 +25258,7 @@ impl<'g> Fx<'g> {
                 && callee >= NBF
                 && f.has_self
                 && self.g.has_dyn()
-                && self.g.list(f.params)[0] == t::PARAM0
+                && self.g.first_param(f) == t::PARAM0
                 && self.g.no_size(self.b.gargs[c.1 as usize])
             {
                 fail(
