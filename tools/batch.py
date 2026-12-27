@@ -34,6 +34,7 @@ import subprocess
 import sys
 import time
 
+import idiom
 import triage
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
@@ -285,6 +286,7 @@ def finish_merge(batch, commit, text, most_new_files=MAX_NEW_FILES):
     if not text:
         raise Failed("a text for the merge commit is missing")
     refuse_strange_files(tree, most_new_files)
+    refuse_old_forms(commit)
     settle_test_counts(tree)
     show_conflicts(tree)
     set_test_counts(tree)
@@ -292,6 +294,20 @@ def finish_merge(batch, commit, text, most_new_files=MAX_NEW_FILES):
     warn_without_tests(tree)
     git("commit", "-m", with_trailer(text), cwd=tree)
     note(f"batch {batch.number}: + {commit} {text} = {batch.commit}")
+
+
+def refuse_old_forms(commit):
+    """No branch brings more of what the refactoring takes out: numbers with a hidden meaning, raw pointers and so on."""
+    base = git("merge-base", "main", commit).strip()
+    grown = idiom.new(base, commit)
+    if not grown or git("rev-parse", commit) == git("rev-parse", "main"):
+        return
+    for kind, (n, lines) in grown.items():
+        print(f"{n} more of {kind}: {idiom.KINDS[kind][1]}", *lines[:6], sep="\n    ")
+    why = idiom.reason(base, commit)
+    if not why:
+        raise Failed(f"{commit} has more of the old forms than main; see tools/idiom.py --new")
+    print("allowed:", *why)
 
 
 def lacks_test(changed):
