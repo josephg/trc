@@ -181,7 +181,7 @@ impl G {
     }
     /// Is type `t` a struct or enum of another crate, or one that is built in? In a project types have no order.
     pub fn older_type(&self, t: Ty) -> bool {
-        match self.tys[t.base()] {
+        match self.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) if self.in_project() => a < self.base.adts,
             _ => t.bits() < self.base.tys,
         }

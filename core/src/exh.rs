@@ -435,8 +435,8 @@ impl Cx<'_> {
         // What is in a union need not be a value of its type.
         let col = |ty: Ty| Col { ty, valid: c.valid && !g.is_union(c.ty), top: false };
         let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty] {
-            Tk::Tuple(a, n) => return g.tylist.slice(a as usize, n as usize).iter().map(|t| col(*t)).collect(),
-            Tk::App(a, s, n) => (a, g.tylist.slice(s as usize, n as usize)),
+            Tk::Tuple(a) => return g.list(a).iter().map(|t| col(*t)).collect(),
+            Tk::App(a, s) => (a, g.list(s)),
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             _ => return vec![],
         };
@@ -505,8 +505,8 @@ impl Cx<'_> {
     fn fields_of(&self, c: Col, v: u32, depth: u32) -> bool {
         let g = self.g;
         let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty] {
-            Tk::Tuple(a, n) => return g.tylist.slice(a as usize, n as usize).iter().any(|t| self.empty(*t, depth + 1)),
-            Tk::App(a, s, n) => (a, g.tylist.slice(s as usize, n as usize)),
+            Tk::Tuple(a) => return g.list(a).iter().any(|t| self.empty(*t, depth + 1)),
+            Tk::App(a, s) => (a, g.list(s)),
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             _ => return false,
         };

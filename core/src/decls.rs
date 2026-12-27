@@ -16,10 +16,12 @@ use crate::{
 use std::sync::atomic::Ordering::*;
 
 /// Resolves some signatures and publishes their parameter lists. Returns the deferred ones.
-pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId> + Clone, lazy: bool) -> Vec<FnId> {
+pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, lazy: bool) -> Vec<FnId> {
     let mut out = Vec::with_capacity(1024);
+    // Of each fn, where its parameters are there.
+    let mut lists = vec![];
     let mut late = vec![];
-    for f in fs.clone() {
+    for f in fs {
         let before = (out.len(), fx.sigb.len(), fx.sigf.len());
         let read = fx.reading(|fx| {
             out.truncate(before.0);
@@ -38,6 +40,7 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId> + Cl
                 g.lose_fn(f);
             }
         }
+        lists.push((f, before.0, out.len() - before.0));
         // It is read again, from the bounds that it had, and finds out again whether it is `LEAK`.
         if fx.deferred {
             late.push(f);
@@ -48,10 +51,9 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId> + Cl
         }
     }
     fx.puts_off = PutsOff::Nothing;
-    let base = g.tylist.extend(&out);
-    for f in fs {
-        let f = g.fns.at(f);
-        f.params += base;
+    let all = g.add_list(&out);
+    for (f, from, n) in lists {
+        g.fns.at(f).params = all.part(from as u32, n as u32);
     }
     if !fx.sigf.is_empty() {
         let base = g.bounds.extend(&fx.sigb);
@@ -107,7 +109,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
     // So is what is said of an associated type of one of its own: `<Self::A as B>::C: D`.
     let inner = |b: &Bound| {
         let (mut t, mut n) = (g.bself(b), 0);
-        while let Tk::Proj(a, x) = g.tys[t.base()] {
+        while let Tk::Proj(a, x) = g.kind(t) {
             if mods(t) != 0 || t.is_local() {
                 return false;
             }
@@ -312,7 +314,7 @@ fn self_by_value(g: &G) {
             }
             let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
             for f in g.fns.slice(t.f0, t.nf as usize).iter().filter(|f| !f.sized) {
-                let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+                let params = g.list(f.params);
                 let as_values = f.has_body() && !g.feat(mac::UNSZ);
                 for (i, ty) in params.iter().chain([&f.ret]).enumerate() {
                     if g.holds_self(*ty, as_values) {
@@ -340,14 +342,10 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
         if t == old {
             return new;
         }
-        match g.tys[t.base()] {
-            Tk::Tuple(a, n) if mods(t) == 0 => g.intern_tuple(
-                &g.tylist
-                    .slice(a as usize, n as usize)
-                    .iter()
-                    .map(|t| put(g, *t, old, new))
-                    .collect::<Vec<_>>(),
-            ),
+        match g.kind(t) {
+            Tk::Tuple(a) if mods(t) == 0 => {
+                g.intern_tuple(&g.list(a).iter().map(|t| put(g, *t, old, new)).collect::<Vec<_>>())
+            }
             _ => t,
         }
     }
@@ -391,7 +389,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     // What is asked of an associated type of a trait of its own may lead back to where it is asked.
     let knot = |b: &Bound| {
         let t = g.bself(b);
-        mods(t) == 0 && matches!(g.tys[t], Tk::Proj(i, _) if i >= g.base.atys)
+        mods(t) == 0 && matches!(g.itself(t), Some(Tk::Proj(i, _)) if i >= g.base.atys)
     };
     let more = full
         || g.traits.slice(g.base.traits, g.own_traits().len()).iter().any(ask)
@@ -421,7 +419,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     for i in g.own_fns() {
         fx.alone(|fx| {
             let f = &g.fns[i];
-            let l = g.tylist.slice(f.params as usize, f.nparams as usize);
+            let l = g.list(f.params);
             // A body looks at the types itself, but not at what associated types ask for.
             let a = if full {
                 l.iter()
@@ -655,7 +653,7 @@ fn big_signatures(g: &G, lib: bool) {
         if !(exports.contains(&i.into()) || if lib { public(f.sig) } else { named() }) {
             continue;
         }
-        for t in g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]) {
+        for t in g.list(f.params).iter().chain([&f.ret]) {
             if mods(*t) == 0 && !g.hasj(*t) && !g.no_size(*t) {
                 glob::moved(0, || f.sig - 1, || g.layout(*t));
             }

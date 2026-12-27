@@ -471,7 +471,7 @@ impl<'a> Writer<'a> {
         }
         let l: Vec<Ty> = l
             .iter()
-            .map(|t| match g.tys[t.base()] {
+            .map(|t| match g.kind(*t) {
                 Tk::Param(i) if mods(*t) == 0 => env.args.get(i as usize).copied().unwrap_or(*t),
                 _ => *t,
             })
@@ -495,27 +495,27 @@ impl<'a> Writer<'a> {
                 let a = &g.adts[a];
                 self.item(a.module, a.name);
             }
-            Tk::App(d, l, n) => {
-                let l = g.tylist.slice(l as usize, n as usize);
+            Tk::App(d, l) => {
+                let l = g.list(l);
                 let a = &g.adts[d];
                 self.item(a.module, a.name);
                 self.put("<");
                 // The allocator that all have says nothing.
-                let last = |t: Ty| match g.tys[t.base()] {
+                let last = |t: Ty| match g.kind(t) {
                     Tk::Param(i) => env.args.get(i as usize).copied().unwrap_or(t),
                     _ => t,
                 };
                 let usual = l.len() > 1
-                    && matches!(g.tys[last(l[l.len() - 1]).base()], Tk::Struct(x)
+                    && matches!(g.kind(last(l[l.len() - 1])), Tk::Struct(x)
                         if g.is_lang(x, La::GLOBAL));
                 let usual = if self.blank { 0 } else { self.usual(d, l, env, usual) };
                 self.args(&l[..l.len() - usual], env);
                 self.put(">");
             }
-            Tk::Tuple(l, n) => {
+            Tk::Tuple(l) => {
                 self.put("(");
-                self.args(g.tylist.slice(l as usize, n as usize), env);
-                self.put(if n == 1 { ",)" } else { ")" });
+                self.args(g.list(l), env);
+                self.put(if l.len() == 1 { ",)" } else { ")" });
             }
             Tk::Array(e, n) => {
                 self.put("[");

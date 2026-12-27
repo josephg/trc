@@ -41,7 +41,7 @@ impl G {
     pub fn transmutes(&self, args: Ty) -> bool {
         let l = self.tuple_of(args);
         let [dst, src, how] = l[..] else { return false };
-        let Tk::Val(_, l, _) = self.tys[how] else {
+        let Some(Tk::Val(_, l, _)) = self.itself(how) else {
             return false;
         };
         let l = self.tuple_of(Ty::of_bits(l));

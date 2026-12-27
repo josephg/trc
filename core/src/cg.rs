@@ -736,7 +736,7 @@ where
         self.rows.clear();
         self.steps.clear();
         let (rows, own) = (g.unwind, Seat { r: me, off: vec![0] });
-        if let Tk::Array(e, n) = g.tys[t] {
+        if let Some(Tk::Array(e, n)) = g.itself(t) {
             let (target, o) = g.drop_target(e, self.depth + 1);
             self.movi(x, g.count(n) as i64);
             if rows {
@@ -897,7 +897,7 @@ where
         };
         let room = if al == u8::MAX {
             0
-        } else if let Tk::Array(e, _) = g.tys[t] {
+        } else if let Some(Tk::Array(e, _)) = g.itself(t) {
             copy(e)
         } else {
             g.clone_fields(t).iter().map(|f| copy(f.2)).max().unwrap_or(0)
@@ -941,7 +941,7 @@ where
                 s.mem(true, KPTR, Self::R1, Self::B, 8);
             }
         };
-        if let Tk::Array(e, n) = g.tys[t] {
+        if let Some(Tk::Array(e, n)) = g.itself(t) {
             self.movi(x, g.count(n) as i64);
             if g.unwind && g.needs_drop(e) {
                 let (f, o) = g.drop_target(e, self.depth + 1);
@@ -2580,7 +2580,7 @@ where
             _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => {
                 (self.callee(g, FSHIM.into(), g.intern_tuple(&[me])), (NOREF, 0), 0)
             }
-            Tk::Closure(c, args) if g.clos[c].ncaps != 0 => {
+            Tk::Closure(c, args) if g.clos[c].caps.len() != 0 => {
                 if d != 0 {
                     self.fl[0].2 = KPTR;
                 }

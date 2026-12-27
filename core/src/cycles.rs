@@ -30,8 +30,8 @@ impl G {
         if mods(t) != 0 {
             return self.projs_of(self.deref(t).1, l);
         }
-        let mut all = |a: u32, n: u32| {
-            for x in self.tylist.slice(a as usize, n as usize) {
+        let mut all = |a: List| {
+            for x in self.list(a) {
                 self.projs_of(*x, l);
             }
         };
@@ -42,7 +42,7 @@ impl G {
                 }
                 self.projs_of(a, l);
             }
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => all(a, n),
+            Tk::Tuple(a) | Tk::App(_, a) => all(a),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e, _) => self.projs_of(e, l),
             _ => {}
         }
@@ -96,16 +96,11 @@ impl G {
         if t.is_local() {
             return false;
         }
-        let any = |a: u32, n: u32| {
-            self.tylist
-                .slice(a as usize, n as usize)
-                .iter()
-                .any(|x| self.names_adt(*x, adt))
-        };
+        let any = |a: List| self.list(a).iter().any(|x| self.names_adt(*x, adt));
         match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => a == adt,
-            Tk::App(a, s, n) => a == adt || any(s, n),
-            Tk::Tuple(a, n) => any(a, n),
+            Tk::App(a, s) => a == adt || any(s),
+            Tk::Tuple(a) => any(a),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::FnPtr(e, _) => self.names_adt(e, adt),
             _ => false,
         }
@@ -170,7 +165,7 @@ impl G {
             return false;
         }
         let me = self.trargs(tr.expect_trait(), &args)[0];
-        mods(me) == 0 && matches!(self.tys[me], Tk::App(..))
+        mods(me) == 0 && matches!(self.itself(me), Some(Tk::App(..)))
     }
     /// Rejects an impl with a bound on an associated type that is known only if the bound holds, and one with a bound
     /// that asks for ever larger types.

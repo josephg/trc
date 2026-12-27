@@ -21,7 +21,7 @@
 //! | `kinsts` constants likewise        | `KInst`    | `kmap` |
 //! | `clos` closures                    | `Clo`      | `Tk::Closure`, `Instance::f` |
 //! | `objs` bytes in the program        | `Obj`      | `obj` (0: none), `Obj::relocs`, `Reloc::target` with `ROBJ` |
-//! | `tylist` lists of types            | `Ty`       | `Tk::Tuple` and `App`: start and length |
+//! | `tylist` lists of types            | `Ty`       | `Tk::Tuple` and `App`: a `List` |
 //!
 //! Two more are places and not rows: a token (`tok`, `sig`, `body`, `gt`: a position in `toks`, 0 is none), and a
 //! symbol (`name`, `sym`: a name in `syms`).
@@ -365,8 +365,7 @@ pub struct Adt {
     pub vis: u32,
     /// Where in `G::tylist` the types like `T::A` in its fields are, and how many: a derived `Copy` or `Clone` needs
     /// these to have it, too, see `derives::asks`.
-    pub asks: u32,
-    pub nasks: u32,
+    pub asks: List,
 }
 impl Adt {
     /// The type of the discriminant, if `#[repr(..)]` says one.
@@ -404,8 +403,7 @@ impl Adt {
             forever: false,
             drop: Maybe::NONE,
             vis: 0,
-            asks: 0,
-            nasks: 0,
+            asks: List::EMPTY,
         }
     }
     #[inline(always)]
@@ -455,8 +453,7 @@ pub struct Func {
     pub self_ty: Ty,
     pub sig: u32,
     pub code: FnCodeBits,
-    pub params: u32,
-    pub nparams: u32,
+    pub params: List,
     pub ret: Ty,
     pub igt: u32,
     pub gt: u32, // generics of the impl and of the fn: token of `<`, or 0
@@ -522,7 +519,7 @@ pub const DROPS: u8 = 128;
 impl Func {
     /// How many parameters it has behind the first `skip`. One whose signature is wrong has none, not even a `self`.
     pub fn params_behind(&self, skip: u32) -> u32 {
-        self.nparams.saturating_sub(skip)
+        self.params.len().saturating_sub(skip)
     }
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {
@@ -726,18 +723,17 @@ pub struct Sel {
     pub im: ProofBits,
     pub iargs: Ty,
 }
-/// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: `ncaps` types in `tylist`.
+/// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: those of its captures.
 /// `params` is a tuple. Complete once that fn has been checked.
 #[derive(Clone)]
 pub struct Clo {
     /// In the source: the memory of what macros make is used again for the next body.
     pub tok: u32,
     pub st: u32, // `CORO`: the field with its state, behind the captures
-    pub caps: u32,
-    pub inner: (u32, u32), // `CORO`: what is there at some `.await`, in `tylist`
-    pub at: u32, // and for each field behind the state the only state that needs it, or `NONE`: in `G::states`
-    pub real: u32, // the same with what a captured reference points to: `caps` has `&()` for it
-    pub ncaps: u32,
+    pub caps: List,
+    pub inner: List, // `CORO`: what is there at some `.await`
+    pub at: u32,     // and for each field behind the state the only state that needs it, or `NONE`: in `G::states`
+    pub real: List,  // the same with what a captured reference points to: `caps` has `&()` for it
     pub kind: CloKind,
     pub params: Ty,
     pub ret: Ty,
@@ -1451,12 +1447,12 @@ crate::zeroed! {
     Glob { target vis next }
     Field { name ty off vis }
     Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh
-        b0 nb forever drop vis asks nasks }
+        b0 nb forever drop vis asks }
     Variant { name adt disc fields nfields tok kind state dflt open }
-    Func { name module self_ty sig code params nparams ret igt gt home b0 nb nig nib np has_self sized cabi win vari
+    Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy within sibling lends lent }
+    Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }

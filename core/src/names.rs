@@ -35,7 +35,7 @@ impl G {
         if is_ptr(t) {
             let (k, i) = self.deref(t);
             let bound = k <= MUTREF && life.next();
-            let object = mods(i) == 0 && matches!(self.tys[i], Tk::Dyn(..)) && life.bound();
+            let object = mods(i) == 0 && matches!(self.itself(i), Some(Tk::Dyn(..))) && life.bound();
             let s = self.long(i, life);
             let s = if object { format!("({s})") } else { s };
             return format!(
@@ -54,9 +54,9 @@ impl G {
         let list = |l: &[Ty]| l.iter().map(|x| self.long(*x, life)).collect::<Vec<_>>().join(", ");
         match self.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => self.adt_path(a, &[], life),
-            Tk::App(a, l, n) => self.adt_path(a, self.tylist.slice(l as usize, n as usize), life),
-            Tk::Tuple(a, n) => {
-                format!("({}{})", list(self.tylist.slice(a as usize, n as usize)), if n == 1 { "," } else { "" })
+            Tk::App(a, l) => self.adt_path(a, self.list(l), life),
+            Tk::Tuple(a) => {
+                format!("({}{})", list(self.list(a)), if a.len() == 1 { "," } else { "" })
             }
             Tk::Array(e, n) => format!("[{}; {}]", self.long(e, life), n.said(|n| self.long(n, life))),
             Tk::Slice(e) => format!("[{}]", self.long(e, life)),
@@ -116,7 +116,7 @@ impl G {
                         if matches!(tr, FN | FNMUT | FNONCE)
                             && a.len() == 1
                             && mods(a[0]) == 0
-                            && (a[0] == t::UNIT || matches!(self.tys[a[0]], Tk::Tuple(..)))
+                            && (a[0] == t::UNIT || matches!(self.itself(a[0]), Some(Tk::Tuple(..))))
                         {
                             {
                                 let p: Vec<String> = self

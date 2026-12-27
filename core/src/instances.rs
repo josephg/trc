@@ -564,14 +564,14 @@ fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'
             let l = g.layout(g.subst(*t, l));
             (l.size, l.lg)
         };
-        let types = g.tylist.slice(c.caps as usize, c.ncaps as usize);
+        let types = g.list(c.caps);
         types.iter().map(size).collect::<Vec<_>>()
     };
     // Fields that share their room, too.
     let whole = |c: CloId| {
         let t = g.intern(Tk::Closure(c, args));
         let l = g.layout(t);
-        let places: Vec<_> = (0..g.clos[c].ncaps).map(|i| g.field_off(t, i)).collect();
+        let places: Vec<_> = (0..g.clos[c].caps.len()).map(|i| g.field_off(t, i)).collect();
         (l.size, l.lg, places)
     };
     if x.kind != y.kind || captures(&x) != captures(&y) || x.at != y.at && whole(c) != whole(wide) {

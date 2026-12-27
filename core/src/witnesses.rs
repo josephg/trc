@@ -359,7 +359,7 @@ impl Cx<'_> {
             Ctor::Seq(a, _, true) => {
                 let (mut start, mut end) = parts.split_at(a as usize);
                 // The length of an array is known: `[x, _, ..]` is `[x, ..]`.
-                if matches!(g.tys[col.ty], Tk::Array(..)) {
+                if matches!(g.itself(col.ty), Some(Tk::Array(..))) {
                     while let [others @ .., last] = start {
                         if !last.is_wild {
                             break;

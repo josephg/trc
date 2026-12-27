@@ -537,7 +537,7 @@ impl Fx<'_> {
             q += 1;
         }
         let s = self.fresh(n);
-        let t = self.newlt(Lt::Tuple(s, n));
+        let t = self.newlt(Lt::Tuple(Elems::own(s, n)));
         self.unify(ty, t);
         if !self.pending.is_empty() {
             self.poll(true);
@@ -737,26 +737,26 @@ impl Fx<'_> {
                     } else {
                         e
                     };
-                    let Lt::Tuple(s0, n) = self.lk(e.ty()) else {
+                    let Lt::Tuple(s0) = self.lk(e.ty()) else {
                         self.uncover_for(e.ty(), e.ty());
                         self.no_tuple(q - 1, end, e.ty(), None)
                     };
                     let (p, o) = self.place(e);
                     let (mut i, mut rest) = (0, false);
-                    let nd = self.pnote(pn::REC, e.ty(), n as i128, 0);
+                    let nd = self.pnote(pn::REC, e.ty(), s0.len() as i128, 0);
                     while self.p < end {
                         let r = self.rest_at(self.p, false);
                         if r != 0 {
-                            i = self.skip_rest(r, i, n, end, &mut rest);
+                            i = self.skip_rest(r, i, s0.len(), end, &mut rest);
                             if i == NONE {
-                                self.no_tuple(q - 1, end, e.ty(), Some(n));
+                                self.no_tuple(q - 1, end, e.ty(), Some(s0.len()));
                             }
                             continue;
                         }
-                        if i >= n {
-                            self.no_tuple(q - 1, end, e.ty(), Some(n));
+                        if i >= s0.len() {
+                            self.no_tuple(q - 1, end, e.ty(), Some(s0.len()));
                         }
-                        let et = self.telem(e.ty(), s0, i);
+                        let et = self.telem(s0, i);
                         if self.t() == kw(s::UNDERSCORE) && self.peek(1).kind() != k::OR {
                             self.p += 1;
                         } else {
@@ -775,8 +775,8 @@ impl Fx<'_> {
                         }
                     }
                     self.noted(nd);
-                    if i != n {
-                        self.no_tuple(q - 1, end, e.ty(), Some(n));
+                    if i != s0.len() {
+                        self.no_tuple(q - 1, end, e.ty(), Some(s0.len()));
                     }
                 }
                 if self.p != end {
@@ -1678,7 +1678,7 @@ impl Fx<'_> {
             let (from, args, at) = (self.tl.path, self.tl.of_const, self.tl.pp);
             self.tl_constant(c, from, args, ty, at);
         }
-        if self.g.hasj(ty) && !ty.is_local() && matches!(self.g.tys[ty.base()], Tk::Proj(it, _) if self.g.opaque(it)) {
+        if self.g.hasj(ty) && !ty.is_local() && matches!(self.g.kind(ty), Tk::Proj(it, _) if self.g.opaque(it)) {
             fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty)));
         }
         if !self.matchable(ty) {
@@ -1694,9 +1694,7 @@ impl Fx<'_> {
         }
         match self.lk_any(ty) {
             Lt::FnDef(..) => true,
-            Lt::App(_, first, count) | Lt::Tuple(first, count) => {
-                (0..count).any(|i| self.holds_fn(self.telem(ty, first, i)))
-            }
+            Lt::App(_, first) | Lt::Tuple(first) => (0..first.len()).any(|i| self.holds_fn(self.telem(first, i))),
             _ if ty.is_local() => false,
             _ => match self.g.tys[ty] {
                 Tk::FnDef(..) => true,
@@ -1805,8 +1803,7 @@ impl Fx<'_> {
                 );
             }
             // Which impl it is from is known if its type is more than a parameter. Of these `for_all` finds not all.
-            let has_impl =
-                g.consts[c].home.as_trait().is_some() && !matches!(g.tys[g.tuple_of(a)[0].base()], Tk::Param(_));
+            let has_impl = g.consts[c].home.as_trait().is_some() && !matches!(g.kind(g.tuple_of(a)[0]), Tk::Param(_));
             if open && has_impl && is_typed {
                 fail(tk, "unsupported: a constant from an impl for all types in a pattern");
             }
@@ -1922,11 +1919,11 @@ impl Fx<'_> {
         }
         let part = |c: Cv, o: u32| if let Cv::At(q, off) = c { Cv::At(q, off + o) } else { c };
         match g.tys[ty] {
-            Tk::Tuple(a, n) => {
+            Tk::Tuple(a) => {
                 let (p, o) = self.place(e);
-                let nd = self.pnote(pn::REC, ty, n as i128, 0);
-                for i in 0..n {
-                    let t = g.tylist[(a + i) as usize];
+                let nd = self.pnote(pn::REC, ty, a.len() as i128, 0);
+                for i in 0..a.len() {
+                    let t = g.list(a)[i as usize];
                     let x = self.sub(p, o, ty, i, t);
                     self.part_of(i);
                     self.cpat(x, t, part(c, g.field_off(ty, i) as u32), fl, tk);
@@ -2017,7 +2014,7 @@ impl Fx<'_> {
         if to == t::STR {
             return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl);
         }
-        let Tk::Slice(el) = g.tys[to] else {
+        let Some(Tk::Slice(el)) = g.itself(to) else {
             fail(tk, format!("cannot use unsized non-slice type `{}` in constant patterns", g.tyname(to)))
         };
         let F(p, len) = self.deref(e).v() else { unreachable!() };
@@ -2050,7 +2047,7 @@ impl Fx<'_> {
         }
         match g.tys[ty] {
             Tk::Array(e, _) | Tk::Slice(e) => self.matchable(e),
-            Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().all(|t| self.matchable(*t)),
+            Tk::Tuple(a) => g.list(a).iter().all(|t| self.matchable(*t)),
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self
                 .lang_trait(La::EQ)
                 .is_some_and(|eq| g.holds(eq.into(), self.intern_tuple(&[ty, ty]), 0)),

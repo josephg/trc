@@ -34,7 +34,7 @@ impl G {
     fn find_nd(&self, t: Ty) -> Answer {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         if DEPTH.get() > 200 {
-            if let Tk::Closure(..) = self.tys[t] {
+            if let Some(Tk::Closure(..)) = self.itself(t) {
                 endless_closure(self, &[t]);
             }
             fail(
@@ -140,7 +140,7 @@ impl G {
     /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the
     /// runs between them, last first.
     pub fn open_fields(&self, t: Ty, kid: impl Fn(u32) -> bool) -> Vec<(u32, u32, Ty)> {
-        let Tk::Array(e, n) = self.tys[t] else {
+        let Some(Tk::Array(e, n)) = self.itself(t) else {
             return self.drop_fields(t);
         };
         let (n, mut l, mut a) = (n.or_many(), vec![], 0);
@@ -160,10 +160,9 @@ impl G {
     }
     pub fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(u32, u32, Ty)> {
         let (a, args): (AdtId, &[Ty]) = match self.tys[t] {
-            Tk::Tuple(a, n) => {
+            Tk::Tuple(a) => {
                 return self
-                    .tylist
-                    .slice(a as usize, n as usize)
+                    .list(a)
                     .iter()
                     .enumerate()
                     .filter(|x| which(*x.1))
@@ -174,8 +173,7 @@ impl G {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
                 return self
-                    .tylist
-                    .slice(c.caps as usize, c.ncaps as usize)
+                    .list(c.caps)
                     .iter()
                     .map(|t| self.subst(*t, a))
                     .chain(if c.lent.is_some() {
@@ -189,7 +187,7 @@ impl G {
                     .collect();
             }
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
-            Tk::App(a, s, n) => (a, self.tylist.slice(s as usize, n as usize)),
+            Tk::App(a, s) => (a, self.list(s)),
             _ => return vec![],
         };
         crate::ceval::fields(self, a);
@@ -261,12 +259,14 @@ impl G {
     pub fn is_box(&self, t: Ty) -> bool {
         mods(t) == 0
             && self.lang[La::BOX as usize] != 0
-            && matches!(self.tys[t], Tk::App(a, ..) if self.is_lang(a, La::BOX))
+            && matches!(self.itself(t), Some(Tk::App(a, ..)) if self.is_lang(a, La::BOX))
     }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty {
-        let Tk::App(_, s, _) = self.tys[t] else { unreachable!() };
-        self.tylist[s as usize]
+        let Some(Tk::App(_, s)) = self.itself(t) else {
+            unreachable!()
+        };
+        self.list(s)[0]
     }
     /// The allocator of a box of type `t`, if it must be dropped once the memory is freed: where it is and its type.
     pub fn box_alloc(&self, t: Ty) -> Option<(i32, Ty)> {
@@ -296,7 +296,7 @@ impl G {
             if self.coro(u).is_some() {
                 break self.instance_code(FCORO.into(), self.intern_tuple(&[u]), depth);
             }
-            if let Tk::Array(e, n) = self.tys[u] {
+            if let Some(Tk::Array(e, n)) = self.itself(u) {
                 if n == Len::of(1) {
                     u = e;
                     continue;

@@ -72,7 +72,7 @@ impl Fx<'_> {
         let g = self.g;
         g.lenient.called.lock().unwrap().insert(self.p, Called::Item(f.def()));
         let fun = &g.fns[f];
-        let of_params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let of_params = g.list(fun.params);
         // If its signature is wrong none are known, not even `self`.
         let params = of_params
             .iter()
@@ -88,7 +88,7 @@ impl Fx<'_> {
         if ty.is_local() || mods(ty) != 0 {
             return;
         }
-        let Tk::Closure(closure, _) = g.tys[ty] else {
+        let Some(Tk::Closure(closure, _)) = g.itself(ty) else {
             return;
         };
         let start = g.clos[closure].tok;

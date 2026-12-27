@@ -580,7 +580,7 @@ fn forget_opaques(g: &G) {
     }
     // Where `reveal` keeps what it found.
     for t in (if below { 0 } else { b.tys }..g.tys.len() as u32).map(Ty::at) {
-        if let Tk::Proj(it, _) = g.tys[t] {
+        if let Some(Tk::Proj(it, _)) = g.itself(t) {
             if g.opaque(it) && g.atys[it].hid.get().is_none() {
                 g.found.row(t).put(0);
             }
@@ -594,7 +594,7 @@ fn opaque_impls(g: &G) -> Vec<(u32, u32)> {
     }
     let is_opaque = |i: &TImplId| {
         let x = &g.timpls[*i];
-        g.hasj(x.args) && matches!(g.tys[g.trargs(x.tr, &x.args)[0].base()], Tk::Proj(it, _) if g.opaque(it))
+        g.hasj(x.args) && matches!(g.kind(g.trargs(x.tr, &x.args)[0]), Tk::Proj(it, _) if g.opaque(it))
     };
     g.own_timpls().filter(is_opaque).map(|i| (i.bits(), 0)).collect()
 }
@@ -652,12 +652,12 @@ fn close(g: &G) {
         }
     };
     for t in (b.tys..g.tys.len() as u32).map(Ty::at) {
-        let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().any(|t| hides(*t));
+        let list = |a: List| g.list(a).iter().any(|t| hides(*t));
         let adt = |a: AdtId| g.adts[a].vis != 0;
         let h = match g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
-            Tk::App(a, s, n) => adt(a) || list(s, n),
-            Tk::Tuple(s, n) => list(s, n),
+            Tk::App(a, s) => adt(a) || list(s),
+            Tk::Tuple(s) => list(s),
             Tk::Array(e, n) => hides(e) || n.ty().is_some_and(hides),
             Tk::Slice(e)
             | Tk::Ptr(e)
@@ -673,13 +673,7 @@ fn close(g: &G) {
     }
     for i in b.fns.run((g.fns.len() - b.fns.row()) as u32) {
         let f = g.fns.at(i);
-        if !f.home.is_impl()
-            && g.tylist
-                .slice(f.params as usize, f.nparams as usize)
-                .iter()
-                .chain([&f.ret])
-                .any(|t| hides(*t))
-        {
+        if !f.home.is_impl() && g.list(f.params).iter().chain([&f.ret]).any(|t| hides(*t)) {
             f.vis |= LEAK;
         }
     }
@@ -790,13 +784,13 @@ fn no_holes(g: &G) {
     rows! {
         Module { block veiled bare name tok parent globs open }
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants
-        nvariants gt lt np f0 nf wh b0 nb forever drop vis asks nasks }
+        nvariants gt lt np f0 nf wh b0 nb forever drop vis asks }
         Variant { name adt disc fields nfields tok kind state dflt open }
-        Func { name module self_ty sig code params nparams ret igt gt home b0 nb nig nib np has_self
+        Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-        Clo { tok st caps inner at real ncaps kind params ret kept konst up asy within sibling lends lent }
+        Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }

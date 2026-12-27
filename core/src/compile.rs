@@ -1624,8 +1624,7 @@ fn builtin(g: &G) {
             self_ty: t::PARAM0,
             sig: 0,
             code: FnCodeBits::NONE,
-            params: g.tylist.push(t::PARAM0.with_pointer(REF)),
-            nparams: 1,
+            params: g.add_list(&[t::PARAM0.with_pointer(REF)]),
             ret: t::PARAM0,
             igt: 0,
             gt: 0,
@@ -1663,7 +1662,7 @@ fn builtin(g: &G) {
         g.fns.push(Func {
             name: 0,
             home: Home::Trait(FN).into(),
-            nparams: 0,
+            params: List::EMPTY,
             np: 1,
             sized: false,
             ..g.fns[FCLONE]
@@ -1672,13 +1671,14 @@ fn builtin(g: &G) {
     g.fns.push(Func {
         name: lex::s::FDROP,
         home: Home::Trait(DROP).into(),
-        params: g.tylist.push(t::PARAM0.with_pointer(MUTREF)),
+        params: g.add_list(&[t::PARAM0.with_pointer(MUTREF)]),
         ret: t::UNIT,
         ..g.fns[FCLONE]
     });
     g.names.set(Owner::of_trait(DROP), lex::s::FDROP, 1, FDROP.def());
     for _ in FMOVED.bits()..NBF.bits() {
-        g.fns.push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE] });
+        g.fns
+            .push(Func { name: 0, home: HomeBits::OWN, params: List::EMPTY, ..g.fns[FCLONE] });
     }
     g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, name: lex::s::FCLONE, n: 0 }));
 }

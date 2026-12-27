@@ -2061,7 +2061,7 @@ pub fn thin(g: &G, a: &Adt) {
                 },
             );
         }
-        if !matches!(g.tys[g.fields[a.f0 as usize].ty.base()], Tk::Array(..)) {
+        if !matches!(g.kind(g.fields[a.f0 as usize].ty), Tk::Array(..)) {
             fail(a.tok, "SIMD vector's only field must be an array");
         }
         return;
@@ -2137,14 +2137,14 @@ impl G {
         }
         match self.tys[t] {
             Tk::Array(e, n) => n.is_zero() && self.plain(e) || self.empty(e),
-            Tk::Tuple(a, n) => (a..a + n).all(|i| self.empty(self.tylist[i as usize])),
+            Tk::Tuple(a) => self.list(a).iter().all(|i| self.empty(*i)),
             Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => {
                 if self.is_lang(i, La::PHANTOM) {
                     return true;
                 }
                 let a = &self.adts[i];
-                let l = if let Tk::App(_, s, n) = self.tys[t] {
-                    self.tylist.slice(s as usize, n as usize)
+                let l = if let Some(Tk::App(_, s)) = self.itself(t) {
+                    self.list(s)
                 } else {
                     &[]
                 };
@@ -2165,11 +2165,11 @@ impl G {
         }
         match self.tys[t] {
             Tk::Array(e, _) => self.inside(e, what),
-            Tk::Tuple(a, n) => (a..a + n).any(|i| self.inside(self.tylist[i as usize], what)),
+            Tk::Tuple(a) => self.list(a).iter().any(|i| self.inside(*i, what)),
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 let a = self.adt(t).unwrap();
-                let l = if let Tk::App(_, s, n) = self.tys[t] {
-                    self.tylist.slice(s as usize, n as usize)
+                let l = if let Some(Tk::App(_, s)) = self.itself(t) {
+                    self.list(s)
                 } else {
                     &[]
                 };
