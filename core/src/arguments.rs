@@ -72,7 +72,7 @@ impl Fx<'_> {
         let g = self.g;
         g.lenient.called.lock().unwrap().insert(self.p, Called::Item(f.def()));
         let fun = &g.fns[f];
-        let of_params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let of_params = g.list(fun.params);
         // If its signature is wrong none are known, not even `self`.
         let params = of_params
             .iter()

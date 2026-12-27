@@ -990,9 +990,9 @@ impl Fx<'_> {
             return;
         }
         let mut x = ty;
-        if let Tk::App(a, l, _) = g.tys[x.base()] {
+        if let Tk::App(a, l) = g.tys[x.base()] {
             if mods(x) == 0 && g.is_lang(a, La::MAYBE_UNINIT) {
-                x = g.tylist[l as usize];
+                x = g.list(l)[0];
             }
         }
         let v = g.vector(x);

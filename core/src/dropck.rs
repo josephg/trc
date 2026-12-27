@@ -60,14 +60,13 @@ impl Fx<'_> {
             return true;
         }
         let c = g.clos.at(c).clone();
-        let list = |from: u32, n: u32| (from..from + n).map(|i| g.tylist[i as usize]);
+        let list = |from: List| g.list(from).iter().copied();
         let block = c.kind.is_block();
         // What a block has at some `.await` may be dropped with it, and that may refer to all.
-        if block && list(c.inner.0, c.inner.1).any(|t| t != Ty::NONE && (g.nd(t) != Answer::No || g.coro(t).is_some()))
-        {
+        if block && list(c.inner).any(|t| t != Ty::NONE && (g.nd(t) != Answer::No || g.coro(t).is_some())) {
             return true;
         }
-        let caps: Vec<Ty> = list(c.real, if block { c.st } else { c.ncaps })
+        let caps: Vec<Ty> = list(if block { c.real.part(0, c.st) } else { c.real })
             .filter(|t| g.life_slots(*t) != 0 || g.hasc(*t))
             .collect();
         // There is one lifetime for all of them: it counts only if none of them ends before.

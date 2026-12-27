@@ -170,9 +170,9 @@ impl Fx<'_> {
                 l.methods.push((from - 1, fun.of_trait()));
             }
         }
-        if fun.has_self && fun.nparams != 0 {
+        if fun.has_self && fun.params.len() != 0 {
             self.boxed_in_vain(fun, from, gv);
-            let receiver = g.tylist[fun.params as usize];
+            let receiver = g.list(fun.params)[0];
             if mods(receiver) != 0 {
                 let receiver = self.inst(receiver, gv);
                 self.advise_copied(from - 1, self.der(receiver).1);
@@ -267,7 +267,7 @@ impl Fx<'_> {
         if g.name_at(a - 1) != Some("new") || g.tok(a - 2) != k::PATH || g.name_at(a - 3) != Some("Box") {
             return;
         }
-        let me = g.tylist[fun.params as usize];
+        let me = g.list(fun.params)[0];
         let me = if fun.np != 0 { self.inst(me, gv) } else { me };
         let me = self.norm(me, true);
         if mods(me) == 0 {

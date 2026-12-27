@@ -270,11 +270,11 @@ impl Drops {
         if t.is_prim() {
             return false;
         }
-        let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.within(*t));
+        let any = |s: List| self.g.list(s).iter().any(|t| self.within(*t));
         match self.g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => self.own[a.row()],
-            Tk::App(a, s, n) => self.own[a.row()] || any(s, n),
-            Tk::Tuple(s, n) => any(s, n),
+            Tk::App(a, s) => self.own[a.row()] || any(s),
+            Tk::Tuple(s) => any(s),
             Tk::Proj(i, e) => self.items[i.row()] || self.within(e),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.within(e),
             _ => false,
@@ -286,10 +286,10 @@ impl Drops {
         if t == Ty::NONE || mods(t) != 0 || t.is_prim() {
             return false;
         }
-        let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.carries(*t));
+        let any = |s: List| self.g.list(s).iter().any(|t| self.carries(*t));
         match self.g.tys[t] {
-            Tk::App(a, s, n) => self.carry[a.row()] && any(s, n),
-            Tk::Tuple(s, n) => any(s, n),
+            Tk::App(a, s) => self.carry[a.row()] && any(s),
+            Tk::Tuple(s) => any(s),
             Tk::Array(e, _) | Tk::Slice(e) => self.carries(e),
             Tk::Param(_) | Tk::Proj(..) | Tk::Dyn(..) => true,
             _ => false,
@@ -301,11 +301,11 @@ impl Drops {
         if t == Ty::NONE || mods(t) != 0 || t.is_prim() {
             return false;
         }
-        let any = |s: u32, n: u32| self.g.tylist.slice(s as usize, n as usize).iter().any(|t| self.keeps(*t));
+        let any = |s: List| self.g.list(s).iter().any(|t| self.keeps(*t));
         match self.g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => self.own[a.row()],
-            Tk::App(a, s, n) => self.own[a.row()] || self.carry[a.row()] && any(s, n),
-            Tk::Tuple(s, n) => any(s, n),
+            Tk::App(a, s) => self.own[a.row()] || self.carry[a.row()] && any(s),
+            Tk::Tuple(s) => any(s),
             Tk::Array(e, _) | Tk::Slice(e) => self.keeps(e),
             Tk::Proj(..) | Tk::Dyn(..) => self.within(t),
             _ => false,
@@ -339,7 +339,7 @@ impl Drops {
                 continue;
             }
             // One that takes such a value may be how the type of `x.into()` is known.
-            let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+            let params = g.list(f.params);
             if !self.within(f.ret) && !params.iter().any(|t| self.keeps(*t)) {
                 continue;
             }

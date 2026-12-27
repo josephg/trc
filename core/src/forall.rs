@@ -283,7 +283,7 @@ impl<'g> Fx<'g> {
             return false;
         };
         let f = &g.fns[f];
-        let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+        let params = g.list(f.params);
         let by_ref = |t: Ty| mods(t) != 0 && g.deref(t).0 <= MUTREF;
         params
             .iter()

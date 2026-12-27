@@ -608,7 +608,7 @@ impl Fx<'_> {
         if missing.tok >= X0 || g.tok(open).kind() != k::LP {
             return None;
         }
-        let first = (f.nparams != 0).then(|| g.tylist[f.params as usize]);
+        let first = (f.params.len() != 0).then(|| g.list(f.params)[0]);
         let sign = first.and_then(|ty| {
             let (by, of) = if mods(ty) != 0 { g.deref(ty) } else { (0, ty) };
             let own = if f.home.as_trait().is_some() {
@@ -1501,11 +1501,11 @@ impl Fx<'_> {
             for def in named.map(|x| x.def).filter(|def| dk(*def) == d::FN) {
                 let f = &g.fns[FnId::of(def)];
                 let is_wrapped = f.has_self && g.odd_self(f) && f.home.as_trait().is_some();
-                let own = is_wrapped.then(|| g.tylist[f.params as usize]);
-                let Some(Tk::App(adt, first, _)) = own.filter(|ty| mods(*ty) == 0).map(|ty| g.tys[ty]) else {
+                let own = is_wrapped.then(|| g.list(f.params)[0]);
+                let Some(Tk::App(adt, first)) = own.filter(|ty| mods(*ty) == 0).map(|ty| g.tys[ty]) else {
                     continue;
                 };
-                let within = g.tylist[first as usize];
+                let within = g.list(first)[0];
                 let (kind, within) = if mods(within) != 0 {
                     g.deref(within)
                 } else {
@@ -1514,7 +1514,7 @@ impl Fx<'_> {
                 let of = g.name(g.adts[adt].name);
                 let is_known = ["Box", "Pin", "Arc", "Rc"].contains(&of) && g.in_lib(g.adts[adt].module);
                 let given = alike::arguments(g, missing.tok).map_or(0, |count| count + 1);
-                if !is_known || within != t::PARAM0 || kind != by || f.nparams as usize != given {
+                if !is_known || within != t::PARAM0 || kind != by || f.params.len() as usize != given {
                     continue;
                 }
                 if !self.has_member(missing.ty, def) || missing.tok >= X0 {
@@ -1725,7 +1725,7 @@ impl Fx<'_> {
                 && f.home.is_own()
                 && f.has_self
                 && g.adt(f.self_ty).is_some_and(|adt| adt.ty == g.adts[a].ty)
-                && f.nparams as usize == given + 1
+                && f.params.len() as usize == given + 1
         })?;
         Some(g.fns[FnId::of(found.def)].name)
     }
@@ -1882,9 +1882,9 @@ impl Fx<'_> {
             }
             let is_own = |of: Ty| mods(of) == 0 && g.adt(of).is_some_and(|adt| adt.ty == own);
             let within = match g.tys[f.ret.base()] {
-                Tk::App(adt, first, _) if mods(f.ret) == 0 && g.in_lib(g.adts[adt].module) => {
+                Tk::App(adt, first) if mods(f.ret) == 0 && g.in_lib(g.adts[adt].module) => {
                     let name = g.name(g.adts[adt].name);
-                    ["Option", "Result"].contains(&name).then(|| g.tylist[first as usize])
+                    ["Option", "Result"].contains(&name).then(|| g.list(first)[0])
                 }
                 _ => None,
             };

@@ -400,7 +400,7 @@ impl G {
             l[1]
         } else {
             match self.tys[l[0]] {
-                Tk::App(_, a, n) | Tk::Tuple(a, n) if n != 0 => self.tylist[a as usize],
+                Tk::App(_, a) | Tk::Tuple(a) if a.len() != 0 => self.list(a)[0],
                 Tk::Array(e, _) | Tk::Slice(e) => e,
                 _ => return ANY,
             }

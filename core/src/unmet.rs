@@ -151,14 +151,14 @@ impl G {
         if mods(ty) != 0 {
             return vec![];
         }
-        let list = |from: u32, n: u32| self.tylist.slice(from as usize, n as usize).to_vec();
+        let list = |from: List| self.list(from).to_vec();
         match self.tys[ty] {
-            Tk::Tuple(from, n) => list(from, n),
+            Tk::Tuple(from) => list(from),
             Tk::Array(part, _) | Tk::Slice(part) => vec![part],
             // What is derived asks it of the arguments.
-            Tk::App(a, from, n) if tr <= CLONE => {
+            Tk::App(a, from) if tr <= CLONE => {
                 let derives = self.adts[a].derive >> tr.bits() & 1 != 0;
-                let args = list(from, n);
+                let args = list(from);
                 // Where the fields have the trait anyway, only what is derived is to blame.
                 let adt = &self.adts[a];
                 let fields = self.fields.slice(adt.f0 as usize, adt.nf as usize);
@@ -172,8 +172,8 @@ impl G {
                 }
             }
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if tr > CLONE => {
-                let args = if let Tk::App(_, from, n) = self.tys[ty] {
-                    list(from, n)
+                let args = if let Tk::App(_, from) = self.tys[ty] {
+                    list(from)
                 } else {
                     vec![]
                 };
@@ -186,7 +186,7 @@ impl G {
             }
             Tk::Closure(c, args) if self.coro(ty).is_none() => {
                 let clo = &self.clos[c];
-                let captures = list(clo.caps, clo.ncaps);
+                let captures = list(clo.caps);
                 captures.into_iter().map(|part| self.subst(part, self.tuple_of(args))).collect()
             }
             _ => vec![],

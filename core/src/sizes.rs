@@ -10,11 +10,11 @@ fn last_of(g: &G, mut t: Ty) -> Ty {
         if t.is_prim() {
             return t;
         }
-        if let Tk::Tuple(first, n) = g.tys[t] {
-            if n == 0 {
+        if let Tk::Tuple(first) = g.tys[t] {
+            if first.len() == 0 {
                 return t::UNIT;
             }
-            t = g.tylist[(first + n - 1) as usize];
+            t = *g.list(first).last().unwrap();
             continue;
         }
         match g.tail_type(t) {
@@ -75,7 +75,7 @@ pub fn argument_with(g: &G, f: FnId, param: u32, close: u32) -> Option<u32> {
         return None;
     }
     let fun = &g.fns[f];
-    let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
+    let params = g.list(fun.params);
     let index = params.iter().position(|ty| g.occurs(*ty, param))?;
     let open = crate::attr::open_of(g, close);
     let is_method = fun.has_self && g.tok(open - 2) == k::DOT;
@@ -87,8 +87,8 @@ pub fn argument_with(g: &G, f: FnId, param: u32, close: u32) -> Option<u32> {
 #[cold]
 pub fn needs_self(g: &G, ty: Ty) -> Option<AdtId> {
     match g.tys[ty.base()] {
-        Tk::App(adt, first, n) => {
-            let args = g.tylist.slice(first as usize, n as usize);
+        Tk::App(adt, first) => {
+            let args = g.list(first);
             let is_own = |(i, arg): (usize, &Ty)| *arg == t::PARAM0 && !relaxed(g, adt, i as u32);
             if args.iter().enumerate().any(is_own) {
                 return Some(adt);
@@ -210,9 +210,9 @@ impl Fx<'_> {
             self.reject_unsized(t, l, tk);
         }
         match g.tys[t] {
-            Tk::App(a, s, n) => {
-                for i in 0..n {
-                    let x = g.tylist[(s + i) as usize];
+            Tk::App(a, s) => {
+                for i in 0..s.len() {
+                    let x = g.list(s)[i as usize];
                     if !self.relaxed(a, i) && open(x) {
                         let at = guard(|| application(g, tk, a, x)).ok().flatten();
                         self.reject_unsized(x, l, at.unwrap_or(tk));
@@ -220,10 +220,10 @@ impl Fx<'_> {
                     self.sized_args(x, l, tk, false);
                 }
             }
-            Tk::Tuple(s, n) => {
-                for i in 0..n {
-                    let x = g.tylist[(s + i) as usize];
-                    if i + 1 != n && open(x) {
+            Tk::Tuple(s) => {
+                for i in 0..s.len() {
+                    let x = g.list(s)[i as usize];
+                    if i + 1 != s.len() && open(x) {
                         let at = guard(|| in_head(g, tk, |q| is_tuple(g, q, &name_of(g, x, tk)))).ok().flatten();
                         self.reject_unsized(x, l, at.unwrap_or(tk));
                     }
@@ -324,7 +324,7 @@ impl Fx<'_> {
             let params = t.gt != 0 && self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) != 0;
             for i in t.f0.run(t.nf) {
                 let f = &g.fns[i];
-                let sig = || g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]);
+                let sig = || g.list(f.params).iter().chain([&f.ret]);
                 if !params && !sig().any(|t| g.hasj(*t)) {
                     continue;
                 }

@@ -177,8 +177,8 @@ impl G {
         if mods(t) != 0 {
             return false;
         }
-        let mut list = |a: u32, c: u32, n: u32| {
-            (0..n).all(|i| self.matr(self.tylist[(a + i) as usize], self.tylist[(c + i) as usize], b, rlx))
+        let mut list = |a: List, c: List| {
+            a.len() == c.len() && self.list(a).iter().zip(self.list(c)).all(|(x, y)| self.matr(*x, *y, b, rlx))
         };
         match (self.tys[p], self.tys[t]) {
             (Tk::Array(e, n), Tk::Array(f, m)) => {
@@ -187,8 +187,8 @@ impl G {
             (Tk::Slice(e), Tk::Slice(f)) => self.matr(e, f, b, rlx),
             (Tk::FnPtr(e, x), Tk::FnPtr(f, y)) => x == y && self.matr(e, f, b, rlx),
             (Tk::Dyn(x, e, m), Tk::Dyn(y, f, n)) => x == y && m == n && self.matr(e, f, b, rlx),
-            (Tk::App(d, a, n), Tk::App(e, c, _)) => d == e && list(a, c, n),
-            (Tk::Tuple(a, n), Tk::Tuple(c, m)) => n == m && list(a, c, n),
+            (Tk::App(d, a), Tk::App(e, c)) => d == e && list(a, c),
+            (Tk::Tuple(a), Tk::Tuple(c)) => list(a, c),
             _ => false,
         }
     }
@@ -202,9 +202,9 @@ impl G {
         if let Some(has) = nature.has_builtin(tr) {
             return has;
         }
-        let list = |a: u32, n: u32| {
+        let list = |a: List| {
             let (mut c, mut l) = (true, true);
-            for x in self.tylist.slice(a as usize, n as usize) {
+            for x in self.list(a) {
                 c &= self.builtin(COPY, *x);
                 l &= self.builtin(CLONE, *x);
             }
@@ -216,28 +216,23 @@ impl G {
             }
             Tk::Struct(a) | Tk::Enum(a) => self.adts[a].derive,
             // Of something packed, copies of the fields are cloned.
-            Tk::App(d, a, n) => {
-                let l = list(a, n);
+            Tk::App(d, a) => {
+                let l = list(a);
                 let x = &self.adts[d];
                 let r = x.derive & if x.repr & attr::PACKED != 0 { (l & 1) * 3 } else { l };
-                if x.nasks == 0 || r & 3 == 0 {
+                if x.asks.len() == 0 || r & 3 == 0 {
                     r
                 } else {
                     let lacks = |tr: TraitId| r >> tr.bits() & 1 != 0 && !self.asked_held(tr, t, &[], 0);
                     r & !(lacks(COPY) as u8 | (lacks(CLONE) as u8) << 1)
                 }
             }
-            Tk::Tuple(a, n) => list(a, n),
+            Tk::Tuple(a) => list(a),
             Tk::Closure(..) if self.coro(t).is_some() => 0,
             Tk::Closure(c, a) => {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
-                let l: Vec<Ty> = self
-                    .tylist
-                    .slice(c.caps as usize, c.ncaps as usize)
-                    .iter()
-                    .map(|t| self.subst(*t, a))
-                    .collect();
+                let l: Vec<Ty> = self.list(c.caps).iter().map(|t| self.subst(*t, a)).collect();
                 if l.iter().any(|t| self.hasp(*t)) {
                     return false;
                 }
@@ -267,20 +262,18 @@ impl G {
     /// Has `t` an argument without a size? `derive` says nothing of such a type, so an impl may.
     #[cold]
     pub fn odd_arg(&self, t: Ty) -> bool {
-        let Tk::App(_, a, n) = self.tys[t] else {
+        let Tk::App(_, a) = self.tys[t] else {
             return false;
         };
-        self.tylist
-            .slice(a as usize, n as usize)
+        self.list(a)
             .iter()
             .any(|x| *x == t::STR || mods(*x) == 0 && matches!(self.tys[*x], Tk::Slice(_) | Tk::Dyn(..)))
     }
     /// Does concrete type `t`, a struct or enum, have `tr` by `derive`?
     fn derived(&self, tr: TraitId, t: Ty) -> bool {
         self.adt(t).unwrap().derive >> tr.bits() & 1 != 0
-            && if let Tk::App(_, a, n) = self.tys[t] {
-                self.tylist.slice(a as usize, n as usize).iter().all(|x| self.builtin(tr, *x))
-                    && self.asked_held(tr, t, &[], 0)
+            && if let Tk::App(_, a) = self.tys[t] {
+                self.list(a).iter().all(|x| self.builtin(tr, *x)) && self.asked_held(tr, t, &[], 0)
             } else {
                 true
             }
@@ -405,31 +398,25 @@ impl G {
             }
         }
         if tr <= CLONE && !self.by_hand(tr, args) {
-            let all = |a: u32, n: u32| {
-                self.tylist
-                    .slice(a as usize, n as usize)
-                    .iter()
-                    .all(|x| self.follows(tr.into(), *x, env, depth + 1))
-            };
+            let all = |a: List| self.list(a).iter().all(|x| self.follows(tr.into(), *x, env, depth + 1));
             if mods(args) != 0 {
                 return self.deref(args).0 != MUTREF;
             }
             return match self.tys[args] {
-                Tk::App(d, a, n) => {
+                Tk::App(d, a) => {
                     let x = &self.adts[d];
                     x.derive >> tr.bits() & 1 != 0
-                        && all(a, n)
-                        && (x.nasks == 0 || self.asked_held(tr, args, env, depth))
+                        && all(a)
+                        && (x.asks.len() == 0 || self.asked_held(tr, args, env, depth))
                 }
-                Tk::Tuple(a, n) => all(a, n),
+                Tk::Tuple(a) => all(a),
                 Tk::Array(e, _) => self.follows(tr.into(), e, env, depth + 1),
                 Tk::FnDef(..) | Tk::FnPtr(_, _) => true,
                 // As what it captures; a coroutine never.
                 Tk::Closure(c, a) if self.coro(args).is_none() && !self.unread(args) => {
                     let c = &self.clos[c];
                     let a = self.tuple_of(a);
-                    self.tylist
-                        .slice(c.caps as usize, c.ncaps as usize)
+                    self.list(c.caps)
                         .iter()
                         .all(|x| self.follows(tr.into(), self.subst(*x, a), env, depth + 1))
                 }
@@ -662,8 +649,8 @@ impl G {
             Tk::Ptr(_) | Tk::Param(_) => Answer::No,
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),
             Tk::Dyn(..) => Answer::sure(self.dyn_bounds(t).contains(&Bound { tr: tr.into(), args: t })),
-            Tk::Tuple(a, n) => all(self.tylist.slice(a as usize, n as usize)),
-            Tk::App(d, a, n) if self.is_lang(d, La::PHANTOM) => all(self.tylist.slice(a as usize, n as usize)),
+            Tk::Tuple(a) => all(self.list(a)),
+            Tk::App(d, a) if self.is_lang(d, La::PHANTOM) => all(self.list(a)),
             Tk::Closure(c, _) if tr == self.lang_tr(La::UNPIN) && self.clos[c].kind.is_block() => {
                 Answer::sure(matches!(self.clos[c].kind, CloKind::Gen | CloKind::Coroutine))
             }
@@ -675,12 +662,16 @@ impl G {
                     None => {
                         let c = &self.clos[c];
                         let a = self.tuple_of(a);
-                        let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize);
-                        all(&l(c.real, if c.kind.is_block() { c.st } else { c.ncaps })
-                            .iter()
-                            .chain(l(c.inner.0, c.inner.1))
-                            .map(|t| self.subst(*t, a))
-                            .collect::<Vec<_>>())
+                        let l = |a: List| self.list(a);
+                        all(&l(if c.kind.is_block() {
+                            c.real.part(0, c.st)
+                        } else {
+                            c.real
+                        })
+                        .iter()
+                        .chain(l(c.inner))
+                        .map(|t| self.subst(*t, a))
+                        .collect::<Vec<_>>())
                     }
                 }
             }
@@ -1164,12 +1155,12 @@ impl G {
         match self.tys[t.base()] {
             Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true),
             Tk::Ptr(e) => self.holds_self(e, false),
-            Tk::App(d, a, n) => (0..n).any(|i| {
-                let x = self.tylist[(a + i) as usize];
+            Tk::App(d, a) => (0..a.len()).any(|i| {
+                let x = self.list(a)[i as usize];
                 self.holds_self(x, false) || self.holds_self(x, true) && !crate::fx::relaxed(self, d, i)
             }),
-            Tk::Tuple(a, n) => {
-                (0..n).any(|i| self.holds_self(self.tylist[(a + i) as usize], i + 1 != n || top && mods(t) == 0))
+            Tk::Tuple(a) => {
+                (0..a.len()).any(|i| self.holds_self(self.list(a)[i as usize], i + 1 != a.len() || top && mods(t) == 0))
             }
             Tk::Dyn(_, args, _) | Tk::FnPtr(args, _) => {
                 self.tuple_of(args).iter().any(|arg| self.holds_self(*arg, false))
@@ -1188,10 +1179,8 @@ impl G {
     }
     /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
     pub fn resolved(&self, f: FnId, args: Ty) -> (CallableBits, Ty) {
-        let Tk::Tuple(a, n) = self.tys[args] else {
-            unreachable!()
-        };
-        let l = self.tylist.slice(a as usize, n as usize);
+        let Tk::Tuple(a) = self.tys[args] else { unreachable!() };
+        let l = self.list(a);
         let tr = self.fns[f].home.expect_trait();
         let t = self.traits[tr];
         let f = if f == FCLONE { t.f0 } else { f };
@@ -1232,11 +1221,8 @@ impl G {
         if m.is_none() {
             return (f.into(), args);
         }
-        let Tk::Tuple(a, n) = self.tys[iargs] else {
-            unreachable!()
-        };
-        let k = n + rest.len() as u32;
-        if k == 0 {
+        let Tk::Tuple(a) = self.tys[iargs] else { unreachable!() };
+        if a.is_empty() && rest.is_empty() {
             return (FnId::of(m.def()).into(), Ty::NONE);
         }
         (
@@ -1244,13 +1230,7 @@ impl G {
             if rest.is_empty() {
                 iargs
             } else {
-                self.intern_tuple(Few::new().fill(0, k, |i| {
-                    if i < n {
-                        self.tylist[(a + i) as usize]
-                    } else {
-                        rest[(i - n) as usize]
-                    }
-                }))
+                self.intern_tuple(Few::new().fill(self.list(a).iter().chain(rest).copied()))
             },
         )
     }
@@ -1261,10 +1241,8 @@ impl G {
             return (c, args);
         }
         let tr = k.home.expect_trait();
-        let Tk::Tuple(a, _) = self.tys[args] else {
-            unreachable!()
-        };
-        let ta = if k.np == 1 { self.tylist[a as usize] } else { args };
+        let Tk::Tuple(a) = self.tys[args] else { unreachable!() };
+        let ta = if k.np == 1 { self.list(a)[0] } else { args };
         let Some(s) = self.select(tr, ta, 0) else {
             self.unmet(Written::NOWHERE, tr, ta).raise()
         };

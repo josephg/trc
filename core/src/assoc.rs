@@ -123,10 +123,8 @@ impl G {
             self.no_type(it, &self.timpls[s.im])
         }
         let level = Nest::on(&DEPTH);
-        let Tk::Tuple(a, n) = self.tys[iargs] else {
-            unreachable!()
-        };
-        let l = self.tylist.slice(a as usize, n as usize);
+        let Tk::Tuple(a) = self.tys[iargs] else { unreachable!() };
+        let l = self.list(a);
         let r = if whole == args {
             self.subst(v.ty(), l)
         } else {
@@ -242,10 +240,10 @@ impl G {
         if t == Ty::NONE || t == t::UNIT || mods(t) != 0 || depth > 60 {
             return false;
         }
-        let list = |a: u32, n: u32| (a..a + n).any(|i| self.has_opaque(self.tylist[i as usize], depth + 1));
+        let list = |a: List| self.list(a).iter().any(|i| self.has_opaque(*i, depth + 1));
         match self.tys[t] {
             Tk::Proj(it, _) => self.opaque(it) && it >= self.base.atys,
-            Tk::Tuple(a, n) => list(a, n),
+            Tk::Tuple(a) => list(a),
             Tk::Array(e, _) => self.has_opaque(e, depth + 1),
             Tk::App(a, ..) if self.is_lang(a, La::PHANTOM) => false,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
@@ -263,15 +261,15 @@ impl G {
                 return;
             }
             match g.tys[t] {
-                Tk::Tuple(a, n) => {
-                    for i in a..a + n {
-                        inside(g, g.tylist[i as usize], depth + 1, on, done);
+                Tk::Tuple(a) => {
+                    for part in g.list(a) {
+                        inside(g, *part, depth + 1, on, done);
                     }
                 }
                 Tk::Closure(c, _) => {
                     let c = &g.clos[c];
-                    for i in c.caps..c.caps + c.ncaps {
-                        inside(g, g.tylist[i as usize], depth + 1, on, done);
+                    for part in g.list(c.caps) {
+                        inside(g, *part, depth + 1, on, done);
                     }
                 }
                 Tk::Array(e, _) => inside(g, e, depth + 1, on, done),
@@ -286,16 +284,16 @@ impl G {
             }
         }
         fn walk(g: &G, t: Ty, on: &mut Vec<ATyId>, done: &mut Vec<bool>) {
-            let list = |a: u32, n: u32, on: &mut Vec<ATyId>, done: &mut Vec<bool>| {
-                for i in a..a + n {
-                    walk(g, g.tylist[i as usize], on, done);
+            let list = |a: List, on: &mut Vec<ATyId>, done: &mut Vec<bool>| {
+                for part in g.list(a) {
+                    walk(g, *part, on, done);
                 }
             };
             if t == Ty::NONE {
                 return;
             }
             match g.tys[t.base()] {
-                Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n, on, done),
+                Tk::Tuple(a) | Tk::App(_, a) => list(a, on, done),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
                     walk(g, e, on, done)
                 }
@@ -303,7 +301,7 @@ impl G {
                 Tk::Closure(c, _) if g.clos[c].kind.is_block() => inside(g, t, 0, on, done),
                 Tk::Closure(c, _) => {
                     let c = &g.clos[c];
-                    list(c.caps, c.ncaps, on, done);
+                    list(c.caps, on, done);
                 }
                 Tk::Proj(it, a) => {
                     walk(g, a, on, done);
@@ -426,10 +424,10 @@ impl G {
         if t.is_local() || !self.hasc(t) {
             return false;
         }
-        let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().any(|t| self.unread(*t));
+        let list = |a: List| self.list(a).iter().any(|t| self.unread(*t));
         match self.tys[t.base()] {
             Tk::Closure(c, a) => self.clos[c].kind == CloKind::Unread || self.unread(a),
-            Tk::App(_, a, n) | Tk::Tuple(a, n) => list(a, n),
+            Tk::App(_, a) | Tk::Tuple(a) => list(a),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
                 self.unread(e)
             }
@@ -555,11 +553,7 @@ impl G {
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnDef(_, e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => {
                 self.item_in(e, of)
             }
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => self
-                .tylist
-                .slice(a as usize, n as usize)
-                .iter()
-                .find_map(|x| self.item_in(*x, of)),
+            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().find_map(|x| self.item_in(*x, of)),
             _ => None,
         }
     }

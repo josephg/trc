@@ -46,7 +46,7 @@ impl G {
             let given = |i: usize| args.get(i).cloned().unwrap_or("_".into());
             crate::wording::replace_params(&self.tyname(ty), given)
         };
-        let params = self.tylist.slice(f.params as usize, f.nparams as usize);
+        let params = self.list(f.params);
         let params: Vec<String> = params.iter().map(|ty| named(*ty)).collect();
         let unsafety = if f.unsaf { "unsafe " } else { "" };
         let abi = if f.cabi {
@@ -100,8 +100,8 @@ impl G {
                     _ => {}
                 }
             }
-            Tk::App(_, first, count) | Tk::Tuple(first, count) => {
-                for of in self.tylist.slice(first as usize, count as usize) {
+            Tk::App(_, first) | Tk::Tuple(first) => {
+                for of in self.list(first) {
                     self.unnamed_types(*of, found);
                 }
             }
@@ -123,13 +123,13 @@ impl G {
         if ty == Ty::NONE {
             return Shape::Other;
         }
-        let types = |first: u32, count: u32| self.tylist.slice(first as usize, count as usize).to_vec();
+        let types = |first: List| self.list(first).to_vec();
         match self.tys[ty] {
             Tk::Prim if ty == t::UNIT => Shape::Tuple(vec![]),
             Tk::Prim => Shape::Prim,
-            Tk::Tuple(first, count) => Shape::Tuple(types(first, count)),
+            Tk::Tuple(first) => Shape::Tuple(types(first)),
             Tk::Struct(adt) | Tk::Enum(adt) => Shape::Adt(adt, vec![]),
-            Tk::App(adt, first, count) => Shape::Adt(adt, types(first, count)),
+            Tk::App(adt, first) => Shape::Adt(adt, types(first)),
             Tk::Array(of, _) | Tk::Slice(of) => Shape::List(of),
             _ => Shape::Other,
         }
@@ -245,16 +245,17 @@ impl G {
                     None
                 }
             }
-            (Tk::App(a, args, n), Tk::App(b, others, m)) if (a, n) == (b, m) => {
-                let args = self.tylist.slice(args as usize, n as usize);
-                let others = self.tylist.slice(others as usize, n as usize);
+            (Tk::App(a, args), Tk::App(b, others)) if (a, args.len()) == (b, others.len()) => {
+                let args = self.list(args);
+                let others = self.list(others);
                 let (want, is) = args.iter().zip(others).find(|(a, b)| a != b)?;
                 self.unlike_within(*want, *is)
             }
             (Tk::Val(a, ..), Tk::Val(b, ..)) if a == b => {
                 Some(format!("expected `{}`, found `{}`", self.tyname(want), self.tyname(is)))
             }
-            (Tk::Tuple(_, n), Tk::Tuple(_, m)) if n != m => {
+            (Tk::Tuple(a), Tk::Tuple(b)) if a.len() != b.len() => {
+                let (n, m) = (a.len(), b.len());
                 Some(format!("expected a tuple with {n} element{}, found one with {m} element{}", plural(n), plural(m)))
             }
             _ => None,

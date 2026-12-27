@@ -444,8 +444,7 @@ impl Placed<'_> {
                         FnCode::None
                     }
                     .into(),
-                    params: 0,
-                    nparams: 0,
+                    params: List::EMPTY,
                     ret: t::UNIT,
                     has_self: false,
                     sized: false,

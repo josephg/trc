@@ -292,8 +292,8 @@ impl Walk {
         let g = self.g;
         match g.tys[t.base()] {
             Tk::Struct(a) | Tk::Enum(a) => a >= g.base.adts,
-            Tk::App(a, s, n) => a >= g.base.adts || g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
-            Tk::Tuple(s, n) => g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
+            Tk::App(a, s) => a >= g.base.adts || g.list(s).iter().any(|t| self.own(*t)),
+            Tk::Tuple(s) => g.list(s).iter().any(|t| self.own(*t)),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.own(e),
             Tk::FnDef(f, a) => f >= g.base.fns || self.own(a),
             Tk::Closure(c, a) => c >= g.base.clos || self.own(a),

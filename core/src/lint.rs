@@ -675,8 +675,8 @@ impl crate::fx::Fx<'_> {
             if known && g.is_box(t) {
                 return self.needs_use(g.boxed(t), many).map(|n| format!("boxed {n}"));
             }
-            let args = if let Tk::App(_, p, n) = if known { g.tys[t] } else { Tk::Prim } {
-                g.tylist.slice(p as usize, n as usize)
+            let args = if let Tk::App(_, p) = if known { g.tys[t] } else { Tk::Prim } {
+                g.list(p)
             } else {
                 &[]
             };
@@ -706,8 +706,8 @@ impl crate::fx::Fx<'_> {
             return None;
         }
         match g.tys[t] {
-            Tk::Tuple(a, n) => (0..n).find_map(|i| {
-                self.needs_use(g.tylist[(a + i) as usize], many)
+            Tk::Tuple(a) => (0..a.len()).find_map(|i| {
+                self.needs_use(g.list(a)[i as usize], many)
                     .map(|x| format!("{x} in tuple element {i}"))
             }),
             Tk::Array(e, n) if !n.is_zero() => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),

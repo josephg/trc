@@ -69,9 +69,9 @@ impl Fx<'_> {
         let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[f.base()], g.tys[h.base()]) else {
             return None;
         };
-        let (s, n) = match g.tys[a.base()] {
-            Tk::Tuple(s, n) => (s, n),
-            _ if g.is_unit(a) => (0, 0),
+        let parts = match g.tys[a.base()] {
+            Tk::Tuple(parts) => g.list(parts),
+            _ if g.is_unit(a) => &[],
             _ => return None,
         };
         let plain = |f: FnId| {
@@ -92,8 +92,7 @@ impl Fx<'_> {
         let p = self.args[base].0;
         self.args.truncate(base);
         if some {
-            for i in 0..n {
-                let t = g.tylist[(s + i) as usize];
+            for (i, &t) in (0..).zip(parts) {
                 let e = E::new(t, L(p, g.field_off(a, i) as u32));
                 match self.cls(t) {
                     Cls::Unit => {}
@@ -207,7 +206,7 @@ impl Fx<'_> {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
         if fun.intr == intr::OTHER
-            && fun.nparams == 4
+            && fun.params.len() == 4
             && self.g.name(fun.name) == "carrying_mul_add"
             && self.sh(self.ltl[gv as usize]) == t::U128
         {
@@ -260,7 +259,7 @@ impl Fx<'_> {
             intr::AXCHG.. => (2, 2),
             _ => (1, 1),
         };
-        if fun.np < tys || fun.nparams != args {
+        if fun.np < tys || fun.params.len() != args {
             return None;
         }
         let ty = self.sh(self.ltl[gv as usize]);
@@ -592,7 +591,7 @@ impl Fx<'_> {
     /// Arithmetic that wraps, also where rustc says it may not, that of pointers, and reading a value.
     fn simple(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
         let what = fun.intr;
-        if fun.np != 1 + (what == intr::OFFSET) as u16 || fun.nparams != 1 + (what != intr::READ) as u32 {
+        if fun.np != 1 + (what == intr::OFFSET) as u16 || fun.params.len() != 1 + (what != intr::READ) as u32 {
             return None;
         }
         let ty = self.sh(self.ltl[gv as usize]);

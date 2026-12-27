@@ -3055,13 +3055,7 @@ impl Fx<'_> {
             }
         }
         r.late = self.late(&r, list, wh);
-        let types: Vec<Ty> = g
-            .tylist
-            .slice(fun.params as usize, fun.nparams as usize)
-            .iter()
-            .copied()
-            .chain([fun.ret])
-            .collect();
+        let types: Vec<Ty> = g.list(fun.params).iter().copied().chain([fun.ret]).collect();
         let l: Vec<Pat> = r.params.iter().chain([&r.ret]).cloned().collect();
         for (t, p) in types.iter().zip(&l) {
             self.implied(*t, &p.l, &p.tys, &mut r.outlives, &mut r.types);
@@ -4777,7 +4771,7 @@ impl Fx<'_> {
         } else {
             g.adts[id].fields
         } - g.adt(fun.ret)?.f0;
-        let params: Vec<Pat> = fields.l.get(first as usize..(first + fun.nparams) as usize)?.to_vec();
+        let params: Vec<Pat> = fields.l.get(first as usize..(first + fun.params.len()) as usize)?.to_vec();
         let n = g.lifes_of(g.adts[id].lt).len() as u32;
         let ret = Pat {
             l: (1..=n).chain((0..fun.np as u32).map(|i| PARAM | i)).collect(),

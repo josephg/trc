@@ -261,9 +261,9 @@ impl Fx<'_> {
         let arguments = arguments(g, tok);
         let (kind, takes) = match dk(def) {
             d::FN if g.fns[FnId::of(def)].has_self => {
-                ("a method", Some(g.fns[FnId::of(def)].nparams.saturating_sub(1) as usize))
+                ("a method", Some(g.fns[FnId::of(def)].params.len().saturating_sub(1) as usize))
             }
-            d::FN => ("an associated function", Some(g.fns[FnId::of(def)].nparams as usize)),
+            d::FN => ("an associated function", Some(g.fns[FnId::of(def)].params.len() as usize)),
             _ => ("an associated constant", None),
         };
         let text = format!("there is {kind} `{}` with a similar name", g.name(sym));
@@ -496,7 +496,7 @@ impl Fx<'_> {
         if is_assigned {
             error.help("methods are immutable and cannot be assigned to").raise();
         }
-        let list = vec!["_"; g.fns[FnId::of(def)].nparams.saturating_sub(1) as usize].join(", ");
+        let list = vec!["_"; g.fns[FnId::of(def)].params.len().saturating_sub(1) as usize].join(", ");
         let edit = Edit { from: at + 1, to: at + 1, is_behind: true, with: format!("({list})") };
         let help = Remark {
             level: "help",

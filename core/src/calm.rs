@@ -120,7 +120,7 @@ impl Fx<'_> {
         if list != 0 && self.head_forever(list) {
             return false;
         }
-        let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let params = g.list(fun.params);
         if params
             .iter()
             .chain([&fun.ret])
@@ -244,7 +244,7 @@ impl Fx<'_> {
         let Some(tr) = g.fns[f].of_trait().filter(|_| self.cur.is_some()) else {
             return false;
         };
-        let params = g.tylist.slice(g.fns[f].params as usize, g.fns[f].nparams as usize);
+        let params = g.list(g.fns[f].params);
         // `f.call((&x,))`: `F: Fn(&'a u8)` may name one.
         if is_fn_trait(tr) {
             return true;
@@ -327,7 +327,7 @@ impl Maker<'_, '_> {
         if self.fx.tl.clos != 0 || fun.opaques.is_some() || self.binds {
             return false;
         }
-        let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let params = g.list(fun.params);
         let some = params.iter().any(|t| self.about(*t) & LIVES != 0);
         // Without lifetimes of its own nothing outside can be asked for.
         let named = fun.gt != 0
@@ -431,11 +431,7 @@ impl Maker<'_, '_> {
                 _ => {}
             }
         }
-        for (p, t) in sig
-            .params
-            .iter()
-            .zip(self.g.tylist.slice(fun.params as usize, fun.nparams as usize))
-        {
+        for (p, t) in sig.params.iter().zip(self.g.list(fun.params)) {
             let mut l = vec![];
             self.variances(*t, CO, &mut l);
             let own: Vec<u32> =
@@ -487,7 +483,7 @@ impl Maker<'_, '_> {
             let args = &self.fx.tl.args[c.args.0 as usize..c.args.1 as usize];
             let takes = c.f.map(|f| {
                 let fun = &self.g.fns[f];
-                self.g.tylist.slice(fun.params as usize, fun.nparams as usize)
+                self.g.list(fun.params)
             });
             return args.iter().enumerate().any(|(i, n)| {
                 *n != NONE

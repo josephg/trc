@@ -1866,9 +1866,9 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         if g.consts[c].state.get() != ValueIs::Known {
             cycle(g, c);
         }
-        let Tk::Tuple(s, n) = g.tys[args] else { unreachable!() };
+        let Tk::Tuple(s) = g.tys[args] else { unreachable!() };
         let mut own = Own::default();
-        let l = g.tylist.slice(s as usize, n as usize);
+        let l = g.list(s);
         let Some(body) = g.kbodies.row(c).get() else {
             // One of a trait whose impl lacks it, which has been told: this only follows from that.
             fail(k2.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
@@ -2654,7 +2654,7 @@ impl Vm<'_> {
         let mut code = Code::new(g, ir);
         code.len = g.name(fun.name) == "len"
             && g.in_core(fun.module)
-            && fun.nparams == 1
+            && fun.params.len() == 1
             && fun.home.is_own()
             && (fun.self_ty == t::STR
                 || mods(fun.self_ty) == 0 && !fun.self_ty.is_local() && matches!(g.tys[fun.self_ty], Tk::Slice(_)));
@@ -3337,7 +3337,7 @@ impl Vm<'_> {
                     }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
-                    if f.is_closure() && g.clos[f.expect_closure()].ncaps != 0 {
+                    if f.is_closure() && g.clos[f.expect_closure()].caps.len() != 0 {
                         l.push(own);
                     }
                     for j in skip..n {
@@ -3499,7 +3499,7 @@ impl Vm<'_> {
         }
         let l: Vec<u128> = l
             .iter()
-            .zip(g.tylist.slice(x.params as usize, x.nparams as usize))
+            .zip(g.list(x.params))
             .map(|(v, t)| {
                 if wide::is_wide(*t) {
                     let word = |o| self.get(*v, o, 8, false).v as u64 as u128;

@@ -523,8 +523,8 @@ pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
         }
         if let Some(param) = bounded(g, f, tr) {
             let skip = (method && f.has_self) as usize;
-            let with: Vec<usize> = (0..f.nparams as usize)
-                .filter(|i| g.mentions(g.tylist[f.params as usize + i], &|p| p == param))
+            let with: Vec<usize> = (0..f.params.len() as usize)
+                .filter(|i| g.mentions(g.list(f.params)[*i], &|p| p == param))
                 .collect();
             let given = if turbofish {
                 list(g, angle + 1, open - 1)
@@ -571,7 +571,7 @@ pub fn extent_of_callee(g: &G, start: u32, tr: TraitId) -> Option<Extent> {
         return is_type.then_some(Extent::UpTo(name - 1));
     }
     let param = bounded(g, f, Some(tr.into()))?;
-    let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+    let params = g.list(f.params);
     let count = params.iter().filter(|ty| g.mentions(**ty, &|p| p == param)).count();
     (count > 1).then_some(Extent::Callee)
 }
@@ -596,7 +596,7 @@ pub fn arguments_with_bound(g: &G, open: u32, tr: TraitId) -> Vec<u32> {
         return vec![];
     };
     let is_method = f.has_self && g.tok(open - 1).kind() == k::IDENT && g.tok(open - 2) == k::DOT;
-    let params = g.tylist.slice(f.params as usize, f.nparams as usize);
+    let params = g.list(f.params);
     let args = list(g, open + 1, open + g.tok(open).payload());
     let is_it = |ty: Ty| bounded(g, f, Some(tr.into())).is_some_and(|param| ty == Ty::param(param));
     let taken = params.iter().skip(is_method as usize).zip(args);

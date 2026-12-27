@@ -152,7 +152,7 @@ impl G {
     }
     /// For a call of `f`. Only one without parameters may be of this kind.
     pub fn no_custom(&self, f: &Func, p: u32) {
-        if f.nparams == 0 && f.unsaf && f.ret == t::UNIT && Self::custom(self.fn_marks(f)) {
+        if f.params.len() == 0 && f.unsaf && f.ret == t::UNIT && Self::custom(self.fn_marks(f)) {
             fail(p, NOCALL);
         }
     }
@@ -267,12 +267,7 @@ impl G {
                     return None;
                 }
                 let a = self.tuple_of(a);
-                let l: Vec<Ty> = self
-                    .tylist
-                    .slice(f.params as usize, f.nparams as usize)
-                    .iter()
-                    .map(|t| self.subst(*t, a))
-                    .collect();
+                let l: Vec<Ty> = self.list(f.params).iter().map(|t| self.subst(*t, a)).collect();
                 Some((CallBy::Fn, self.plist(&l), self.subst(f.ret, a)))
             }
             Tk::Closure(c, _) if self.clos[c].kind.is_block() => None,
@@ -320,7 +315,7 @@ impl G {
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 {
-        let t = self.tylist[f.params as usize];
+        let t = self.list(f.params)[0];
         if mods(t) == 0 || t == f.self_ty {
             0
         } else {
@@ -329,7 +324,7 @@ impl G {
     }
     /// Is the type of `self` other than `Self`, `&Self` and `&mut Self`?
     pub fn odd_self(&self, f: &Func) -> bool {
-        let t = self.tylist[f.params as usize];
+        let t = self.list(f.params)[0];
         t != f.self_ty
             && (mods(t) == 0 || {
                 let (k, i) = self.deref(t);

@@ -420,13 +420,7 @@ fn start(g: &G, p: u32, f: FnId) {
             "`#[target_feature]` cannot be applied to a lang item function",
         );
     }
-    let has: Vec<String> = g
-        .tylist
-        .slice(x.params as usize, x.nparams as usize)
-        .iter()
-        .chain([&x.ret])
-        .map(|t| g.tyname(*t))
-        .collect();
+    let has: Vec<String> = g.list(x.params).iter().chain([&x.ret]).map(|t| g.tyname(*t)).collect();
     if has != ["fn() -> \u{E000}0\u{E001}", "isize", "*const *const u8", "u8", "isize"] {
         fail(x.sig, "lang item `start` function has wrong type");
     }
@@ -1308,8 +1302,8 @@ pub fn later(g: &G, lib: bool) {
                     (CPTR | MPTR, _) if mods(c.ty) != 0 => true,
                     _ => {
                         mods(c.ty) == 0
-                            && matches!(g.tys[c.ty], Tk::App(a, s, 1) if g.is_lang(a, La::OPTION)
-                                && { let t = g.tylist[s as usize]; mods(t) == 0
+                            && matches!(g.tys[c.ty], Tk::App(a, s) if s.len() == 1 && g.is_lang(a, La::OPTION)
+                                && { let t = g.list(s)[0]; mods(t) == 0
                                     && matches!(g.tys[t], Tk::FnPtr(_, _)) })
                     }
                 };
@@ -1338,7 +1332,7 @@ fn handler(g: &G, p: u32, end: u32, f: FnId) {
             "`#[target_feature]` cannot be applied to a `#[panic_handler]` function",
         );
     }
-    if x.nparams == 0 && coreless(g) {
+    if x.params.len() == 0 && coreless(g) {
         fail(x.sig, "requires `panic_info` lang_item");
     }
     let info = |t: Ty| {
@@ -1346,8 +1340,8 @@ fn handler(g: &G, p: u32, end: u32, f: FnId) {
             && matches!(g.deref(t), (REF, i)
                 if g.adt(i).is_some_and(|a| g.name(a.name) == "PanicInfo" && g.older_type(a.ty)))
     };
-    if x.nparams != 1
-        || !info(g.tylist[x.params as usize])
+    if x.params.len() != 1
+        || !info(g.list(x.params)[0])
         || x.ret != t::NEVER
         || x.cabi
         || (x.sig..x.sig + g.tok(x.sig).payload())

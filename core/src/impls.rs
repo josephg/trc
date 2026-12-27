@@ -64,7 +64,7 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
                 i
             } else {
                 match g.tys[t] {
-                    Tk::App(a, l, _) if g.funda(a) && a < g.base.adts => g.tylist[l as usize],
+                    Tk::App(a, l) if g.funda(a) && a < g.base.adts => g.list(l)[0],
                     _ => break,
                 }
             };
@@ -600,9 +600,9 @@ pub fn link_impl(g: &G, im: &Impl) {
 /// Fails if an impl of `tr` is for `ty` but not for all types of its kind. It may have more parameters, which its
 /// bounds settle: `T: Trait<Assoc = U>`.
 fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
-    if let (0, Tk::App(_, s, n)) = (mods(ty), g.tys[ty.base()]) {
-        let l = g.tylist.slice(s as usize, n as usize);
-        if n > np || l.iter().enumerate().any(|(i, t)| !t.is_param() || l[..i].contains(t)) {
+    if let (0, Tk::App(_, s)) = (mods(ty), g.tys[ty.base()]) {
+        let l = g.list(s);
+        if s.len() > np || l.iter().enumerate().any(|(i, t)| !t.is_param() || l[..i].contains(t)) {
             fail(tk, format!("`{tr}` impls cannot be specialized"));
         }
     }
@@ -677,7 +677,7 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
             fail(im.tok, "structs implementing `DispatchFromDyn` may not have `#[repr(packed)]` or `#[repr(C)]`");
         }
         let args = |t: Ty| match g.tys[t] {
-            Tk::App(_, s, n) => g.tylist.slice(s as usize, n as usize),
+            Tk::App(_, s) => g.list(s),
             _ => &[],
         };
         let mut new = vec![];

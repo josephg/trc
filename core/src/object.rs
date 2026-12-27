@@ -163,11 +163,11 @@ impl G {
                     i
                 } else {
                     match self.tys[x] {
-                        Tk::App(d, s, n) if n != 0 => {
+                        Tk::App(d, s) if s.len() != 0 => {
                             if self.adts[d].repr & crate::attr::RECV == 0 {
                                 self.no_recv(tk, t);
                             }
-                            let i = self.tylist[s as usize]; // It is what the pointer in it goes to.
+                            let i = self.list(s)[0]; // It is what the pointer in it goes to.
 
                             if i == me && self.is_lang(d, La::PIN) {
                                 fail(tk, format!("invalid `self` parameter type: `{}`", self.tyname(t)));
@@ -380,7 +380,7 @@ impl G {
             if !y.has_self {
                 return Some(format!("the associated function `{name}` has no `self` parameter"));
             }
-            let ps = self.tylist.slice(y.params as usize, y.nparams as usize);
+            let ps = self.list(y.params);
             // Its signature is wrong, which is told: nothing is known of it.
             if ps.is_empty() {
                 continue;
@@ -435,8 +435,8 @@ impl G {
             return self.deref(t).1 == t::PARAM0;
         }
         match self.tys[t] {
-            Tk::App(_, s, n) if n != 0 => {
-                let t = self.tylist[s as usize];
+            Tk::App(_, s) if s.len() != 0 => {
+                let t = self.list(s)[0];
                 t == t::PARAM0 || self.dispatches(t)
             }
             _ => false,
@@ -499,10 +499,10 @@ impl G {
     }
     /// The type arguments of the applied struct or enum `t`.
     pub fn app_list(&self, t: Ty) -> &[Ty] {
-        let Tk::App(_, s, n) = self.tys[t] else {
+        let Tk::App(_, s) = self.tys[t] else {
             return &[];
         };
-        self.tylist.slice(s as usize, n as usize)
+        self.list(s)
     }
     /// The types that `t` is made of.
     pub fn parts_of(&self, t: Ty) -> Vec<Ty> {
@@ -515,7 +515,7 @@ impl G {
             | Tk::Closure(_, e)
             | Tk::Proj(_, e)
             | Tk::Dyn(_, e, _) => vec![e],
-            Tk::App(_, s, n) | Tk::Tuple(s, n) => self.tylist.slice(s as usize, n as usize).to_vec(),
+            Tk::App(_, s) | Tk::Tuple(s) => self.list(s).to_vec(),
             _ => vec![],
         }
     }
@@ -555,12 +555,11 @@ impl G {
         }
         match (self.tys[t], self.tys[u]) {
             (Tk::Array(x, _), Tk::Slice(y)) => x == y,
-            (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && !self.adts[d].is_enum() => {
+            (Tk::App(d, a), Tk::App(x, b)) if d == x && !self.adts[d].is_enum() => {
                 // Only the last field may change, by parameters that it alone has.
                 self.ends_open(d)
                     && self.ends_alone(d)
-                    && (0..n)
-                        .all(|j| self.in_tail(d, j) || self.tylist[(a + j) as usize] == self.tylist[(b + j) as usize])
+                    && (0..a.len()).all(|j| self.in_tail(d, j) || self.list(a)[j as usize] == self.list(b)[j as usize])
                     && self.unsizes(self.intern_tuple(&[self.tail_type(t), self.tail_type(u)]))
             }
             _ => false,
@@ -725,7 +724,7 @@ impl G {
         // The one place that says how a receiver travels: a pointer (also in a transparent struct) as its first word,
         // which is the thin pointer to the value; another struct around one by address, where the first word is that
         // pointer too. It changes if small structs ever travel in registers.
-        let me = match self.tylist[self.fns[f].params as usize] {
+        let me = match self.list(self.fns[f].params)[0] {
             t::PARAM0 => t::PARAM0,
             t => self.inner(self.subst(t, all)),
         };
@@ -778,7 +777,7 @@ impl G {
         }
         let direct = mods(t) == 0
             && matches!(self.tys[t], Tk::Closure(c, _)
-                if { let c = &self.clos[c]; c.ncaps != 0
+                if { let c = &self.clos[c]; c.caps.len() != 0
                     && (!once || c.kind == CloKind::FnOnce || !self.needs_drop(t) && !c.is_lending()) });
         if direct {
             return self.code_of(t, depth);
@@ -1615,7 +1614,7 @@ impl Fx<'_> {
     }
     /// Is `want` the type of `self` of method `f`, if `Self` is `x`?
     fn takes(&mut self, f: &Func, want: Ty, x: Ty) -> bool {
-        let (mut p, mut w) = (self.g.tylist[f.params as usize], want);
+        let (mut p, mut w) = (self.g.list(f.params)[0], want);
         loop {
             w = self.sh(w);
             if p == f.self_ty {
@@ -1629,9 +1628,7 @@ impl Fx<'_> {
                 continue;
             }
             match (self.g.tys[p], if mods(w) == 0 { self.lk(w) } else { Lt::Var }) {
-                (Tk::App(d, s, _), Lt::App(e, ..)) if d == e => {
-                    (p, w) = (self.g.tylist[s as usize], self.within_ptr(w).unwrap())
-                }
+                (Tk::App(d, s), Lt::App(e, ..)) if d == e => (p, w) = (self.g.list(s)[0], self.within_ptr(w).unwrap()),
                 _ => return false,
             }
         }
@@ -1654,7 +1651,7 @@ impl Fx<'_> {
         if fun.np != 0 {
             self.bind_targs(nt, fun, gv);
         }
-        let pt = self.g.tylist[fun.params as usize];
+        let pt = self.g.list(fun.params)[0];
         let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
         let e = self.coerce(e, pt);
         let base = self.args.len();
@@ -1960,8 +1957,8 @@ impl Fx<'_> {
     fn drop_eaten(&mut self, t: Ty, u: Ty, me: Ref) {
         let g = self.g;
         let i = g.intern_app(g.lang_adt(La::MANUALLY), &[u]);
-        let Tk::App(_, s, n) = g.tys[t] else { unreachable!() };
-        let mut l = g.tylist.slice(s as usize, n as usize).to_vec();
+        let Tk::App(_, s) = g.tys[t] else { unreachable!() };
+        let mut l = g.list(s).to_vec();
         l[0] = i;
         let b = g.intern_app(g.lang_adt(La::BOX), &l);
         self.drop_at(b, me, 0, NONE, 0);

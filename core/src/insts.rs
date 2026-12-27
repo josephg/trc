@@ -172,9 +172,7 @@ impl G {
                 return *n;
             }
             let below = match g.tys[t] {
-                Tk::Tuple(a, n) | Tk::App(_, a, n) => {
-                    (a..a + n).map(|i| levels(g, g.tylist[i as usize], on, memo)).max().unwrap_or(0)
-                }
+                Tk::Tuple(a) | Tk::App(_, a) => g.list(a).iter().map(|i| levels(g, *i, on, memo)).max().unwrap_or(0),
                 Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Closure(_, e) | Tk::FnDef(_, e) | Tk::FnPtr(e, _) => {
                     levels(g, e, on, memo)
                 }
@@ -326,8 +324,7 @@ impl G {
                     self_ty: ret,
                     sig: a.tok,
                     code: FnCode::Constructor(x).into(),
-                    params: self.tylist.extend(&ps),
-                    nparams: n,
+                    params: self.add_list(&ps),
                     ret,
                     igt: 0,
                     gt: 0,

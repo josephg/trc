@@ -495,8 +495,8 @@ impl<'a> Writer<'a> {
                 let a = &g.adts[a];
                 self.item(a.module, a.name);
             }
-            Tk::App(d, l, n) => {
-                let l = g.tylist.slice(l as usize, n as usize);
+            Tk::App(d, l) => {
+                let l = g.list(l);
                 let a = &g.adts[d];
                 self.item(a.module, a.name);
                 self.put("<");
@@ -512,10 +512,10 @@ impl<'a> Writer<'a> {
                 self.args(&l[..l.len() - usual], env);
                 self.put(">");
             }
-            Tk::Tuple(l, n) => {
+            Tk::Tuple(l) => {
                 self.put("(");
-                self.args(g.tylist.slice(l as usize, n as usize), env);
-                self.put(if n == 1 { ",)" } else { ")" });
+                self.args(g.list(l), env);
+                self.put(if l.len() == 1 { ",)" } else { ")" });
             }
             Tk::Array(e, n) => {
                 self.put("[");

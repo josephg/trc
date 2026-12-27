@@ -1922,11 +1922,11 @@ impl Fx<'_> {
         }
         let part = |c: Cv, o: u32| if let Cv::At(q, off) = c { Cv::At(q, off + o) } else { c };
         match g.tys[ty] {
-            Tk::Tuple(a, n) => {
+            Tk::Tuple(a) => {
                 let (p, o) = self.place(e);
-                let nd = self.pnote(pn::REC, ty, n as i128, 0);
-                for i in 0..n {
-                    let t = g.tylist[(a + i) as usize];
+                let nd = self.pnote(pn::REC, ty, a.len() as i128, 0);
+                for i in 0..a.len() {
+                    let t = g.list(a)[i as usize];
                     let x = self.sub(p, o, ty, i, t);
                     self.part_of(i);
                     self.cpat(x, t, part(c, g.field_off(ty, i) as u32), fl, tk);
@@ -2050,7 +2050,7 @@ impl Fx<'_> {
         }
         match g.tys[ty] {
             Tk::Array(e, _) | Tk::Slice(e) => self.matchable(e),
-            Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().all(|t| self.matchable(*t)),
+            Tk::Tuple(a) => g.list(a).iter().all(|t| self.matchable(*t)),
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self
                 .lang_trait(La::EQ)
                 .is_some_and(|eq| g.holds(eq.into(), self.intern_tuple(&[ty, ty]), 0)),

@@ -3338,7 +3338,7 @@ impl Wasm {
             _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => {
                 (self.callee(g, FSHIM.into(), g.intern_tuple(&[me])), (NOREF, 0), 0)
             }
-            Tk::Closure(c, args) if g.clos[c].ncaps != 0 => {
+            Tk::Closure(c, args) if g.clos[c].caps.len() != 0 => {
                 if d != 0 {
                     self.fl[0].2 = g.pk;
                 }

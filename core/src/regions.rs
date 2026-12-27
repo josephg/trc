@@ -521,8 +521,8 @@ impl Maker<'_, '_> {
         }
         let fun = &self.g.fns[self.fx.cur.unwrap()];
         let mut l = vec![];
-        if i < fun.nparams as u32 {
-            self.opaques_in(self.g.tylist[(fun.params + i) as usize], &mut 0, &mut l);
+        if i < fun.params.len() as u32 {
+            self.opaques_in(self.g.list(fun.params)[i as usize], &mut 0, &mut l);
         }
         !l.is_empty()
     }
@@ -3825,7 +3825,7 @@ impl Maker<'_, '_> {
         // `&mut Cx<'a, 'b>` with a field `&'a mut Of<'b>`. Who calls the pointer sees to that.
         let mut granted = vec![];
         if self.fx.tl.pointed.binary_search(&(s.call.0 as u32)).is_ok() {
-            let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+            let types = self.g.list(fun.params);
             for (p, t) in sig.params.iter().zip(types) {
                 self.fx.implied(*t, &p.l, &p.tys, &mut granted, &mut vec![]);
             }
@@ -3839,7 +3839,7 @@ impl Maker<'_, '_> {
             let Some(l) = parts.get(i as usize) else { continue };
             self.all_outlive(s, args[i as usize], l, at(*b), tk, Why::Predicate);
         }
-        let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let types = self.g.list(fun.params);
         let around = self.given.replace(sig.clone());
         for (i, n) in given.iter().enumerate() {
             if s.dead {
@@ -3908,10 +3908,7 @@ impl Maker<'_, '_> {
                 continue;
             }
             // It is said of the argument that has the type.
-            let types = self
-                .g
-                .tylist
-                .slice(self.g.fns[c.f.unwrap()].params as usize, self.g.fns[c.f.unwrap()].nparams as usize);
+            let types = self.g.list(self.g.fns[c.f.unwrap()].params);
             let at = types.iter().position(|t| {
                 let mut has = false;
                 self.all_params(*t, &mut |i| has |= Ty::param(i) == ask.who);
@@ -4838,7 +4835,7 @@ impl Maker<'_, '_> {
         let parts: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();
         let parts: Vec<&[u32]> = parts.iter().map(|x| &*x.l).collect();
         let around = self.given.replace(sig.clone());
-        let types = self.g.tylist.slice(fun.params as usize, fun.nparams as usize);
+        let types = self.g.list(fun.params);
         let own_types = types.iter().copied().zip(&sig.params);
         // Without a word on the result it may be anything.
         let none = Pat::default();

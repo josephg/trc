@@ -77,26 +77,19 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
                 leaves(g, e, off + i * z, f);
             }
         }
-        Tk::Tuple(a, n) => {
-            for i in 0..n {
-                leaves(g, g.tylist[(a + i) as usize], off + g.field_off(t, i) as u32, f);
+        Tk::Tuple(a) => {
+            for i in 0..a.len() {
+                leaves(g, g.list(a)[i as usize], off + g.field_off(t, i) as u32, f);
             }
         }
         Tk::Closure(c, a) => {
             let c = &g.clos[c];
-            for i in 0..c.ncaps {
-                leaves(g, g.subst(g.tylist[(c.caps + i) as usize], g.tuple_of(a)), off + g.field_off(t, i) as u32, f);
+            for i in 0..c.caps.len() {
+                leaves(g, g.subst(g.list(c.caps)[i as usize], g.tuple_of(a)), off + g.field_off(t, i) as u32, f);
             }
         }
         _ => {
-            let (a, args) = (
-                g.adt(t).unwrap(),
-                if let Tk::App(_, s, n) = g.tys[t] {
-                    g.tylist.slice(s as usize, n as usize)
-                } else {
-                    &[]
-                },
-            );
+            let (a, args) = (g.adt(t).unwrap(), if let Tk::App(_, s) = g.tys[t] { g.list(s) } else { &[] });
             // Around a niche: that is in the largest variant.
             if a.repr & attr::SIMD != 0 {
                 return f(off, VEC | l.size.trailing_zeros() as u8);
@@ -420,14 +413,7 @@ pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
 /// A signature as `classify` takes it: of fn `f` with type arguments `args`.
 pub fn sig_of(g: &G, f: FnId, args: &[Ty]) -> (Vec<Ty>, Ty) {
     let f = &g.fns[f];
-    (
-        g.tylist
-            .slice(f.params as usize, f.nparams as usize)
-            .iter()
-            .map(|t| g.subst(*t, args))
-            .collect(),
-        g.subst(f.ret, args),
-    )
+    (g.list(f.params).iter().map(|t| g.subst(*t, args)).collect(), g.subst(f.ret, args))
 }
 /// The same for the fn `c` of a call in `b`.
 #[inline(never)]
@@ -486,7 +472,7 @@ pub fn check(g: &G) {
         if !f.cabi {
             continue;
         }
-        let l = g.tylist.slice(f.params as usize, f.nparams as usize);
+        let l = g.list(f.params);
         if !f.has_body() {
             if l.iter().chain([&f.ret]).any(|t| g.vector(*t).is_some()) && !g.writes("simd_ffi") {
                 fail(f.sig, "use of a SIMD type in FFI is highly experimental and may result in invalid code");

@@ -339,7 +339,7 @@ impl Fx<'_> {
         let mut types = g.trargs(tr, &g.timpls[im].args).to_vec();
         types.extend((mine.nig..mine.np).map(|i| Ty::param(i as u32)));
         let x = Renamed { lifes, types, mine: mine_own, theirs: theirs_own };
-        let list = |f: &Func| g.tylist.slice(f.params as usize, f.nparams as usize);
+        let list = |f: &Func| g.list(f.params);
         // A type in which no lifetime can stand says nothing, however it is written.
         let bare = |t: Ty| self.life_slots(t) == 0 && !g.hasj(t);
         let mut params = a.params.iter().zip(&b.params).zip(list(mine));
@@ -1217,7 +1217,7 @@ impl Fx<'_> {
         if fun.of_trait().is_some() {
             said.asks.extend(w.of.clone());
         }
-        let types = g.tylist.slice(fun.params as usize, fun.nparams as usize).to_vec();
+        let types = g.list(fun.params).to_vec();
         let (mut params, mut of_receiver) = (vec![], 0);
         for (t, tree) in types.iter().zip(&trees.params) {
             let mut p = Pat::default();

@@ -160,10 +160,9 @@ impl G {
     }
     pub fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(u32, u32, Ty)> {
         let (a, args): (AdtId, &[Ty]) = match self.tys[t] {
-            Tk::Tuple(a, n) => {
+            Tk::Tuple(a) => {
                 return self
-                    .tylist
-                    .slice(a as usize, n as usize)
+                    .list(a)
                     .iter()
                     .enumerate()
                     .filter(|x| which(*x.1))
@@ -174,8 +173,7 @@ impl G {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
                 return self
-                    .tylist
-                    .slice(c.caps as usize, c.ncaps as usize)
+                    .list(c.caps)
                     .iter()
                     .map(|t| self.subst(*t, a))
                     .chain(if c.lent.is_some() {
@@ -189,7 +187,7 @@ impl G {
                     .collect();
             }
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
-            Tk::App(a, s, n) => (a, self.tylist.slice(s as usize, n as usize)),
+            Tk::App(a, s) => (a, self.list(s)),
             _ => return vec![],
         };
         crate::ceval::fields(self, a);
@@ -265,8 +263,8 @@ impl G {
     }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty {
-        let Tk::App(_, s, _) = self.tys[t] else { unreachable!() };
-        self.tylist[s as usize]
+        let Tk::App(_, s) = self.tys[t] else { unreachable!() };
+        self.list(s)[0]
     }
     /// The allocator of a box of type `t`, if it must be dropped once the memory is freed: where it is and its type.
     pub fn box_alloc(&self, t: Ty) -> Option<(i32, Ty)> {

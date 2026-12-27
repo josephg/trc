@@ -326,7 +326,7 @@ impl Fx<'_> {
                     }
                     continue;
                 }
-                let list = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize);
+                let list = |s: List| g.list(s);
                 match (g.tys[p], if mods(v) == 0 { g.tys[v] } else { Tk::Prim }) {
                     (Tk::Proj(it, _), _) if g.atys[it].name == s::IMPL && !g.opaque(it) => {
                         g.iitems.set(slot(it), ImplItem::of_ty(v));
@@ -344,11 +344,11 @@ impl Fx<'_> {
                             }
                         }
                     }
-                    (Tk::Tuple(a, n), Tk::Tuple(b, m)) if n == m => {
-                        todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied()))
+                    (Tk::Tuple(a), Tk::Tuple(b)) if a.len() == b.len() => {
+                        todo.extend(list(a).iter().copied().zip(list(b).iter().copied()))
                     }
-                    (Tk::App(d, a, n), Tk::App(e, b, _)) if d == e => {
-                        todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied()))
+                    (Tk::App(d, a), Tk::App(e, b)) if d == e => {
+                        todo.extend(list(a).iter().copied().zip(list(b).iter().copied()))
                     }
                     (Tk::Array(a, _), Tk::Array(b, _))
                     | (Tk::Slice(a), Tk::Slice(b))
@@ -1426,13 +1426,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             let y = g.fns[f];
             fx.enter_wf(0, 0, Some(&y), y.sig);
             let mut l = vec![];
-            for t in g
-                .tylist
-                .slice(y.params as usize, y.nparams as usize)
-                .iter()
-                .copied()
-                .chain([y.ret])
-            {
+            for t in g.list(y.params).iter().copied().chain([y.ret]) {
                 let t = fx.nz(t);
                 let t = fx.norm(t, false);
                 if !t.is_local() {
@@ -1454,18 +1448,13 @@ pub fn link(g: &G, fx: &mut Fx) {
         let x = g.fns[f];
         if x.np != 0
             || x.opaques.is_some()
-            || !g
-                .tylist
-                .slice(x.params as usize, x.nparams as usize)
-                .iter()
-                .chain([&x.ret])
-                .any(|t| {
-                    *t != Ty::NONE && !t.is_local() && g.hasj(*t) && {
-                        let mut l = vec![];
-                        g.opaques_in(*t, 0, &mut |o| g.atys[o].stands != StandsBits::RESULT, &mut l);
-                        !l.is_empty()
-                    }
-                })
+            || !g.list(x.params).iter().chain([&x.ret]).any(|t| {
+                *t != Ty::NONE && !t.is_local() && g.hasj(*t) && {
+                    let mut l = vec![];
+                    g.opaques_in(*t, 0, &mut |o| g.atys[o].stands != StandsBits::RESULT, &mut l);
+                    !l.is_empty()
+                }
+            })
         {
             continue;
         }
@@ -1510,7 +1499,7 @@ impl G {
                 }
                 vec![a]
             }
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| self.tylist[i as usize]).collect(),
+            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().map(|i| *i).collect(),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Dyn(_, e, _) => {
                 vec![e]
             }
@@ -1530,7 +1519,7 @@ impl G {
                 out.push((c, a));
                 return;
             }
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| self.tylist[i as usize]).collect(),
+            Tk::Tuple(a) | Tk::App(_, a) => self.list(a).iter().map(|i| *i).collect(),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => vec![e],
             _ => return,
         };
@@ -1543,10 +1532,10 @@ impl G {
         if t == Ty::NONE {
             return false;
         }
-        let list = |a: u32, n: u32| (a..a + n).any(|i| self.clo_in(self.tylist[i as usize], from));
+        let list = |a: List| self.list(a).iter().any(|i| self.clo_in(*i, from));
         match self.tys[t.base()] {
             Tk::Closure(c, a) => c >= from || self.clo_in(a, from),
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => list(a, n),
+            Tk::Tuple(a) | Tk::App(_, a) => list(a),
             Tk::Array(e, _)
             | Tk::Slice(e)
             | Tk::Ptr(e)

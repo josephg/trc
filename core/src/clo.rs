@@ -200,9 +200,9 @@ impl Fx<'_> {
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
         let f = self.g.fns[f];
-        let l: Vec<Ty> = (0..f.nparams)
+        let l: Vec<Ty> = (0..f.params.len())
             .map(|i| {
-                let t = self.g.tylist[(f.params + i) as usize];
+                let t = self.g.list(f.params)[i as usize];
                 self.inst(t, gv)
             })
             .collect();
@@ -560,7 +560,7 @@ impl Fx<'_> {
     /// Whether they have one is asked when they are known, unless the crate allows parameters without a size.
     fn note_unsized_values(&mut self, f: FnId, args: &[Ty], tk: u32) {
         let fun = &self.g.fns[f];
-        for ty in self.g.tylist.slice(fun.params as usize, fun.nparams as usize) {
+        for ty in self.g.list(fun.params) {
             let number = ty.param_number();
             let Some(arg) = args.get(number as usize) else { continue };
             if number < 64 && self.relaxed_of(f) >> number & 1 != 0 && !self.has_feat(crate::mac::UNSZ) {
@@ -690,7 +690,7 @@ impl Fx<'_> {
                 .unwrap();
             let (base, x) = (self.args.len(), g.fns[f]);
             for (i, (_, v)) in ptys.iter().zip(pls).enumerate() {
-                let ty = g.tylist[x.params as usize + i];
+                let ty = g.list(x.params)[i];
                 let v = self.rv(E::new(ty, *v));
                 self.push_val(v);
             }
@@ -714,8 +714,7 @@ impl Fx<'_> {
             let ty = self.ptr_to(t::U8, MPTR);
             self.rv(E::new(ty, p.v()))
         });
-        let layout =
-            g.tylist.slice(g.fns[f].params as usize, g.fns[f].nparams as usize)[if ptr.is_some() { 2 } else { 1 }];
+        let layout = g.list(g.fns[f].params)[if ptr.is_some() { 2 } else { 1 }];
         let base = self.args.len();
         self.push_val(l[0]);
         self.push_val(l[1]);
@@ -1193,12 +1192,11 @@ impl Fx<'_> {
     /// Do arguments or the result of a C fn go where only its whole signature tells?
     #[inline(never)]
     pub(super) fn c_open(&self, f: &Func) -> bool {
-        f.nparams > 6
+        f.params.len() > 6
             || f.win
             || self
                 .g
-                .tylist
-                .slice(f.params as usize, f.nparams as usize)
+                .list(f.params)
                 .iter()
                 .chain([&f.ret])
                 .any(|t| is_float(*t) || !matches!(self.cls(*t), Cls::Unit | Cls::Scalar))
@@ -1626,9 +1624,9 @@ impl Fx<'_> {
         // What is asked of the closure says what its parameters are.
         self.oblige_call(f, gv);
         let fun = self.g.fns[f];
-        let mut ps: Vec<Ty> = (i..fun.nparams)
+        let mut ps: Vec<Ty> = (i..fun.params.len())
             .map(|i| {
-                let t = self.g.tylist[(fun.params + i) as usize];
+                let t = self.g.list(fun.params)[i as usize];
                 self.inst(t, gv)
             })
             .collect();
@@ -2504,11 +2502,10 @@ impl Fx<'_> {
             tok: g.srcpos(tk),
             konst: g.tok(tk) == kw(s::CONST),
             st: 0,
-            inner: (0, 0),
+            inner: List::EMPTY,
             at: 0,
-            caps: 0,
-            real: 0,
-            ncaps: 0,
+            caps: List::EMPTY,
+            real: List::EMPTY,
             kind: if coro { self.coro.kind } else { CloKind::Unread },
             params: t::UNIT,
             ret: t::UNIT,
@@ -4291,18 +4288,18 @@ impl Fx<'_> {
             {
                 fail(c.tok, "closure/coroutine type that references itself");
             }
-            let caps0 = g.tylist.extend(&caps);
+            let caps0 = g.add_list(&caps);
             let x = g.clos.at(c.id);
             if c.kind.is_block() {
-                x.inner = (g.tylist.extend(&real[x.st as usize..]), real.len() as u32 - x.st);
+                x.inner = g.add_list(&real[x.st as usize..]);
                 x.at = g.states.extend(&c.at);
             }
             x.lends = c.lends == Lends::Kept;
             if let Lends::Keeps(closure) = c.lends {
                 x.lent = Some(closure).into();
             }
-            (x.caps, x.ncaps, x.kind, x.params, x.ret) = (caps0, caps.len() as u32, c.kind, params, ret);
-            x.real = if real == caps { caps0 } else { g.tylist.extend(&real) };
+            (x.caps, x.kind, x.params, x.ret) = (caps0, c.kind, params, ret);
+            x.real = if real == caps { caps0 } else { g.add_list(&real) };
         }
         if let Some(cur) = self.cur.filter(|f| !self.wide && g.fns[*f].np != 0 && !l.is_empty()) {
             let of = l.iter().enumerate().map(|(n, c)| ((cur, n as u32), c.id));

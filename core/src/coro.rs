@@ -1934,7 +1934,7 @@ impl Fx<'_> {
         let (c, args) = g.coro(t).unwrap();
         let c = g.clos[c].clone();
         let n = c.st;
-        let sty = g.tylist.slice(c.caps as usize, c.ncaps as usize)[n as usize];
+        let sty = g.list(c.caps)[n as usize];
         let f = self.e1(op::FIELD, t, p, n);
         let st = self.load(sty, f, 0);
         let r = self.newlocal(sty, 0);
@@ -2057,7 +2057,7 @@ impl Fx<'_> {
     /// closure, and the closure's address.
     fn lent_room(&mut self, t: Ty, p: Ref) -> Option<(Ref, Ty, Ref)> {
         let (c, o) = self.g.room(t)?;
-        let n = self.g.clos[self.g.coro(t).unwrap().0].ncaps;
+        let n = self.g.clos[self.g.coro(t).unwrap().0].caps.len();
         let r = self.e1(op::FIELD, t, p, n);
         Some((r, c, self.e1(op::PADD, t::USIZE, r, o)))
     }
@@ -2111,7 +2111,7 @@ impl Fx<'_> {
             // All its references into where the closure was. That to a part is to where the variable would begin, so it
             // may lie outside.
             for i in 0..c.st {
-                let y = g.subst(g.tylist[(c.caps + i) as usize], g.tuple_of(a));
+                let y = g.subst(g.list(c.caps)[i as usize], g.tuple_of(a));
                 if y.base() != t::NEVER || mods(y) == 0 {
                     continue;
                 }

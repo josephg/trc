@@ -163,10 +163,10 @@ impl Fx<'_> {
     /// The type of the impl, for the arguments that are known by now.
     fn type_of(&self, asker: &Asker) -> String {
         let g = self.g;
-        let Tk::App(adt, first, count) = g.tys[asker.of.base()] else {
+        let Tk::App(adt, first) = g.tys[asker.of.base()] else {
             return crate::wording::replace_params(&g.tyname(asker.of), |i| self.tn(self.arg_of(asker, i)));
         };
-        let of_impl = g.tylist.slice(first as usize, count as usize);
+        let of_impl = g.list(first);
         let args: Vec<Ty> = of_impl
             .iter()
             .map(|ty| match ty.param_number() {
