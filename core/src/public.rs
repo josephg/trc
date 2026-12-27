@@ -241,6 +241,10 @@ impl Scan<'_> {
             if !self.exported(reach, i) || matches!(x.kind, Kind::Impl | Kind::Use | Kind::Place) || self.is_hidden(i) {
                 continue;
             }
+            // What is in a trait is told with that, below.
+            if self.items[x.up as usize].kind == Kind::Trait {
+                continue;
+            }
             if docs(g, x.tok) == Docs::None && !(matches!(x.kind, Kind::Mod | Kind::Fn) && self.documented_within(x)) {
                 tell(x.tok, self.kind_of(i));
             }
