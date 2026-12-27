@@ -220,18 +220,19 @@ impl G {
         let n = self.base.macs as usize;
         self.all(&self.mac.defs).filter(move |i| *i < n)
     }
-    /// `c` (number + 1), or the first impl behind it in its list that this crate sees, or 0.
+    /// What a link leads to: that impl, or the first one behind it in its list that this crate sees.
     #[inline(always)]
-    pub fn seen_impl(&self, mut c: u32) -> u32 {
-        while c != 0 && !self.sees_item(c - 1) {
-            c = self.impl_links.read(c - 1);
+    pub fn seen_impl(&self, link: u32) -> Option<TImplId> {
+        let mut c = Maybe::<TImplId>::of_bits(link).get()?;
+        while !self.sees_item(c.bits()) {
+            c = Maybe::of_bits(self.impl_links.read(c)).get()?;
         }
-        c
+        Some(c)
     }
-    /// The one behind impl `c` (number + 1) in its list that this crate sees, or 0.
+    /// The one behind impl `c` in its list that this crate sees.
     #[inline(always)]
-    pub fn next_impl(&self, c: u32) -> u32 {
-        self.seen_impl(self.impl_links.read(c - 1))
+    pub fn next_impl(&self, c: TImplId) -> Option<TImplId> {
+        self.seen_impl(self.impl_links.read(c))
     }
     /// The same for a list of trait items.
     #[inline(always)]
@@ -250,9 +251,9 @@ impl G {
     pub fn first_item(&self, name: u32) -> u32 {
         self.seen_item(self.tsym.read(name))
     }
-    /// The first impl of `tr` for kind of type `h` (without `HEAD`), + 1, or 0.
+    /// The first impl of `tr` for kind of type `h` (without `HEAD`).
     #[inline]
-    pub fn first_impl(&self, tr: TraitId, h: u32) -> u32 {
+    pub fn first_impl(&self, tr: TraitId, h: u32) -> Option<TImplId> {
         self.seen_impl(self.names.listed(TROWN | tr.bits(), HEAD | h).1)
     }
     /// The crate that has the token at `q`, by its number here; only in a project.
@@ -260,16 +261,14 @@ impl G {
         crate_of_piece(q)
     }
     /// All impls of trait `tr`, by number.
-    pub fn impls_of(&self, tr: TraitId) -> Vec<u32> {
-        let own = (self.base.timpls as usize..self.timpls.len())
-            .filter(|i| self.timpls[*i].tr == tr)
-            .map(|i| i as u32);
+    pub fn impls_of(&self, tr: TraitId) -> Vec<TImplId> {
+        let own = self.own_timpls().filter(|i| self.timpls[*i].tr == tr);
         let mut l = vec![];
         if self.win.no == 0 {
-            l.extend((0..self.base.timpls).filter(|i| self.timpls[*i as usize].tr == tr));
+            l.extend(TImplId::at(0).run(self.base.timpls.bits()).filter(|i| self.timpls[*i].tr == tr));
         } else {
-            static LIBRARY: std::sync::OnceLock<Vec<(TraitId, u32)>> = std::sync::OnceLock::new();
-            let of = |x: &[(TraitId, u32)]| {
+            static LIBRARY: std::sync::OnceLock<Vec<(TraitId, TImplId)>> = std::sync::OnceLock::new();
+            let of = |x: &[(TraitId, TImplId)]| {
                 let s = x.partition_point(|y| y.0 < tr);
                 x[s..].iter().take_while(|y| y.0 == tr).map(|y| y.1).collect::<Vec<_>>()
             };
@@ -283,8 +282,8 @@ impl G {
     }
 }
 /// The impls from `a` up to `b`, each with its trait, in the order of these.
-pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(TraitId, u32)> {
-    let mut l: Vec<_> = (a..b).map(|i| (g.timpls[i].tr, i as u32)).collect();
+pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(TraitId, TImplId)> {
+    let mut l: Vec<_> = (a..b).map(TImplId::new).map(|i| (g.timpls[i].tr, i)).collect();
     l.sort_unstable();
     l
 }

@@ -145,7 +145,7 @@ fn declared(g: &G, f: Option<FnId>) -> Option<Vec<u32>> {
     let fun = &g.fns[f];
     let at = |x: Def| crate::stability::def_at(g, x).filter(|q| g.mine(*q)).map(|q| q + 1);
     if fun.home.is_impl() {
-        let im = &g.timpls[fun.home.expect_impl() as usize];
+        let im = &g.timpls[fun.home.expect_impl()];
         let t = &g.traits[im.tr];
         let of_trait = (t.f0.run(t.nf)).find(|i| g.fns[*i].of_trait() == Some(im.tr) && g.fns[*i].name == fun.name);
         let used = [at(mkdef(d::TRAIT, im.tr.bits())), of_trait.and_then(|f| at(f.def()))];

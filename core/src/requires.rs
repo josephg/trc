@@ -196,7 +196,7 @@ fn given_type(g: &G, at: u32) -> Option<User> {
     let of = own_traits(g).find(|t| g.traits[*t].name == symbol)?;
     let list = &g.traits[of];
     let symbol = g.tok(name).payload();
-    let types = (list.t0..list.t0 + list.nt).map(|i| &g.atys[i as usize]);
+    let types = list.t0.run(list.nt).map(|i| &g.atys[i]);
     let ty = types.into_iter().find(|ty| ty.name == symbol && ty.tok != 0)?;
     let of_trait = Item::of_trait(g, list);
     let item = Item {
@@ -242,7 +242,7 @@ fn items_named(g: &G, symbol: u32) -> Vec<Item> {
         let variants = g.variants.slice(adt.variants as usize, adt.nvariants as usize);
         adt.name == symbol || variants.iter().any(|variant| variant.name == symbol)
     };
-    let adts = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]);
+    let adts = g.own_adts().map(|i| &g.adts[i]);
     items.extend(adts.filter(|adt| adt.tok != 0).filter(has_name).map(|adt| {
         let (path, short) = names(g, adt.module, adt.tok, adt.name);
         let mut name = adt.tok - 1;
@@ -262,7 +262,7 @@ fn names(g: &G, module: u32, tok: u32, name: u32) -> (String, String) {
     let fns = own_fns(g)
         .filter(|f| f.name == name && f.has_no_type() && f.home.is_own())
         .count();
-    let adts = (g.base.adts as usize..g.adts.len()).filter(|i| g.adts[*i].name == name).count();
+    let adts = g.own_adts().filter(|i| g.adts[*i].name == name).count();
     let traits = own_traits(g).filter(|i| g.traits[*i].name == name).count();
     if fns + adts + traits <= 1 {
         return (short.clone(), short);

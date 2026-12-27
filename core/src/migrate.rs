@@ -86,7 +86,7 @@ impl Fx<'_> {
     }
     /// Has `t`, which needs drop, a `drop` of its own? What is no struct or enum has one if no field of it needs any.
     fn is_dropped_itself(&self, t: Ty, no_fields: bool) -> bool {
-        self.g.adt(t).map_or(no_fields, |a| a.drop != 0)
+        self.g.adt(t).map_or(no_fields, |a| a.drop.is_some())
     }
     /// The values in one of type `t` at `at`, itself or what can be moved out of it, that have a `drop` for which it
     /// matters when it is called: where they are and their types.

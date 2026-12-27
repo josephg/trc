@@ -25,7 +25,7 @@ pub enum Goal {
     /// Do these arguments have this trait?
     Holds(TraitId, Ty),
     /// What is this associated type of these arguments, with these of its own?
-    Is(u32, Ty, Ty),
+    Is(ATyId, Ty, Ty),
 }
 /// The goals that this thread asks for, each needed by the one before, and the answers found on the way. Each goal
 /// needs several others, and these mostly the same ones in turn: without this a question can take for ever, as that for
@@ -77,7 +77,7 @@ impl Goals {
                 GOALS.with_borrow_mut(|x| x.n = 0);
                 g.too_deep(tr, args);
             }
-            return (Sel { tr, args, im: if yes { VIRT } else { 0 }, iargs: 0 }, false);
+            return (Sel { tr, args, im: if yes { ProofBits::ITSELF } else { ProofBits::NONE }, iargs: 0 }, false);
         }
         let out = Out;
         let r = f();
@@ -139,8 +139,6 @@ impl Drop for Above {
     }
 }
 
-/// `Sel::im`: it holds because of what the type is, as for a `dyn` type, and by no impl.
-const VIRT: u32 = u32::MAX;
 impl G {
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool {
@@ -205,14 +203,14 @@ impl G {
             c as u8 | (l as u8) << 1
         };
         let r = match self.tys[t as usize] {
-            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> HAND != 0 => {
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].derive >> HAND != 0 => {
                 self.holds(COPY.into(), t, 0) as u8 | (self.holds(CLONE.into(), t, 0) as u8) << 1
             }
-            Tk::Struct(a) | Tk::Enum(a) => self.adts[a as usize].derive,
+            Tk::Struct(a) | Tk::Enum(a) => self.adts[a].derive,
             // Of something packed, copies of the fields are cloned.
             Tk::App(d, a, n) => {
                 let l = list(a, n);
-                let x = &self.adts[d as usize];
+                let x = &self.adts[d];
                 let r = x.derive & if x.repr & attr::PACKED != 0 { (l & 1) * 3 } else { l };
                 if x.nasks == 0 || r & 3 == 0 {
                     r
@@ -224,7 +222,7 @@ impl G {
             Tk::Tuple(a, n) => list(a, n),
             Tk::Closure(..) if self.coro(t).is_some() => 0,
             Tk::Closure(c, a) => {
-                let c = &self.clos[c as usize];
+                let c = &self.clos[c];
                 let a = self.tuple_of(a);
                 let l: Vec<Ty> = self
                     .tylist
@@ -410,7 +408,7 @@ impl G {
             }
             return match self.tys[args as usize] {
                 Tk::App(d, a, n) => {
-                    let x = &self.adts[d as usize];
+                    let x = &self.adts[d];
                     x.derive >> tr.bits() & 1 != 0
                         && all(a, n)
                         && (x.nasks == 0 || self.asked_held(tr, args, env, depth))
@@ -420,7 +418,7 @@ impl G {
                 Tk::FnDef(..) | Tk::FnPtr(_, _) => true,
                 // As what it captures; a coroutine never.
                 Tk::Closure(c, a) if self.coro(args).is_none() && !self.unread(args) => {
-                    let c = &self.clos[c as usize];
+                    let c = &self.clos[c];
                     let a = self.tuple_of(a);
                     self.tylist
                         .slice(c.caps as usize, c.ncaps as usize)
@@ -535,15 +533,15 @@ impl G {
         }
         let h = self.head(t);
         for h in [h, ANY] {
-            let mut c = self.first_impl(tr, h);
-            let any = c != 0 && h != ANY;
+            let mut next = self.first_impl(tr, h);
+            let any = next.is_some() && h != ANY;
             let mut r = 0;
-            while c != 0 {
-                let im = self.timpls[c as usize - 1];
+            while let Some(c) = next {
+                let im = self.timpls[c];
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if !self.matr(im.args, t, &mut b, im.rlx) {
-                    c = self.next_impl(c);
+                    next = self.next_impl(c);
                     continue;
                 }
                 // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer
@@ -582,14 +580,14 @@ impl G {
                     }
                     r = r.max(x);
                 }
-                c = self.next_impl(c);
+                next = self.next_impl(c);
             }
             // For fn pointers core has one of `Unpin`, for `fn(*const T)`, and one for `*const T` with a pattern.
             if any
                 && !(mods(t) == 0
                     && match self.tys[t as usize] {
                         Tk::FnPtr(_, _) => true,
-                        Tk::App(a, ..) => a == self.lang[La::PATTERN as usize],
+                        Tk::App(a, ..) => self.is_lang(a, La::PATTERN),
                         _ => false,
                     })
                 || r != 0
@@ -657,9 +655,9 @@ impl G {
             Tk::Array(e, _) | Tk::Slice(e) => all(&[e]),
             Tk::Dyn(..) => self.dyn_bounds(t).contains(&Bound { tr: tr.into(), args: t }) as u8 * 2,
             Tk::Tuple(a, n) => all(self.tylist.slice(a as usize, n as usize)),
-            Tk::App(d, a, n) if d == self.lang[La::PHANTOM as usize] => all(self.tylist.slice(a as usize, n as usize)),
-            Tk::Closure(c, _) if tr == self.lang_tr(La::UNPIN) && self.clos[c as usize].kind >= CORO => {
-                matches!(self.clos[c as usize].kind, GENR | COR) as u8 * 2
+            Tk::App(d, a, n) if self.is_lang(d, La::PHANTOM) => all(self.tylist.slice(a as usize, n as usize)),
+            Tk::Closure(c, _) if tr == self.lang_tr(La::UNPIN) && self.clos[c].kind >= CORO => {
+                matches!(self.clos[c].kind, GENR | COR) as u8 * 2
             }
             // The captures are a tuple in rustc: one step more.
             Tk::Closure(c, a) => {
@@ -667,7 +665,7 @@ impl G {
                 match caps(t) {
                     Some(l) => all(&l),
                     None => {
-                        let c = &self.clos[c as usize];
+                        let c = &self.clos[c];
                         let a = self.tuple_of(a);
                         let l = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize);
                         all(&l(c.real, if c.kind >= CORO { c.st } else { c.ncaps })
@@ -678,7 +676,7 @@ impl G {
                     }
                 }
             }
-            Tk::Struct(a) if self.adts[a as usize].repr & crate::attr::FOREIGN != 0 => 0,
+            Tk::Struct(a) if self.adts[a].repr & crate::attr::FOREIGN != 0 => 0,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => match caps(t) {
                 Some(l) => all(&l),
                 None => all(&self.all_fields(t).iter().map(|x| x.2).collect::<Vec<_>>()),
@@ -702,7 +700,7 @@ impl G {
             }
         }
         let co = self.coro(l).map(|c| {
-            if self.clos[c.0 as usize].kind == CORO {
+            if self.clos[c.0].kind == CORO {
                 "future"
             } else {
                 "coroutine"
@@ -753,14 +751,16 @@ impl G {
         };
         let i = self.selmap.find(h, eq).unwrap_or_else(|| {
             let was = GRANTED.replace(false);
-            let im = (self.auto(tr, t, &[], &|_| None, &mut vec![]) == 2) as u32;
-            if im != 0 && GRANTED.get() {
+            let held = self.auto(tr, t, &[], &|_| None, &mut vec![]) == 2;
+            if held && GRANTED.get() {
                 self.leaks.lock().unwrap().push((0, tr.into(), t, vec![]));
             }
             GRANTED.set(was);
+            // That is all that is asked of it, not by which impl.
+            let im = if held { ProofBits::ITSELF } else { ProofBits::NONE };
             self.selmap.add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: 0 }))
         });
-        self.sels[i as usize].im != 0
+        self.sels[i as usize].im.is_some()
     }
     /// Is `args: tr` true for concrete types?
     pub fn holds(&self, tr: Asks, args: Ty, depth: u32) -> bool {
@@ -779,10 +779,10 @@ impl G {
             let (f, a) = self.pair(args);
             match self.callable(f) {
                 Some((k, p, _)) => k as u32 > fn_rank(tr) && p == a,
-                None => self.sel(tr.expect_trait(), args, depth).im != 0 || self.by_opaque(tr, args),
+                None => self.sel(tr.expect_trait(), args, depth).im.is_some() || self.by_opaque(tr, args),
             }
         } else {
-            self.sel(tr.expect_trait(), args, depth).im != 0 || self.by_opaque(tr, args)
+            self.sel(tr.expect_trait(), args, depth).im.is_some() || self.by_opaque(tr, args)
         }
     }
     /// Do the bounds of the opaque type that `args` is about say `args: tr`?
@@ -796,7 +796,7 @@ impl G {
         if mods(l) != 0 || !self.opaque(it) {
             return false;
         }
-        let (x, a) = (&self.atys[it as usize], self.tuple_of(a));
+        let (x, a) = (&self.atys[it], self.tuple_of(a));
         let mut l: Vec<Bound> = self
             .bounds
             .slice(x.b0 as usize, x.nb as usize)
@@ -827,6 +827,36 @@ impl G {
     pub fn own_fns(&self) -> impl DoubleEndedIterator<Item = FnId> + ExactSizeIterator + Clone + use<> {
         (self.base.fns.row()..self.fns.len()).map(FnId::new)
     }
+    /// The type aliases of this crate.
+    pub fn own_aliases(&self) -> impl DoubleEndedIterator<Item = AliasId> + ExactSizeIterator + Clone + use<> {
+        (self.base.aliases.row()..self.aliases.len()).map(AliasId::new)
+    }
+    /// The impls of traits of this crate.
+    pub fn own_timpls(&self) -> impl DoubleEndedIterator<Item = TImplId> + ExactSizeIterator + Clone + use<> {
+        (self.base.timpls.row()..self.timpls.len()).map(TImplId::new)
+    }
+    /// The closures of this crate that there are by now.
+    pub fn own_clos(&self) -> impl DoubleEndedIterator<Item = CloId> + ExactSizeIterator + Clone + use<> {
+        (self.base.clos.row()..self.clos.len()).map(CloId::new)
+    }
+    /// The associated types and `impl Trait`s of this crate that there are by now.
+    pub fn own_atys(&self) -> impl DoubleEndedIterator<Item = ATyId> + ExactSizeIterator + Clone + use<> {
+        (self.base.atys.row()..self.atys.len()).map(ATyId::new)
+    }
+    /// The structs, enums and unions of this crate.
+    pub fn own_adts(&self) -> impl DoubleEndedIterator<Item = AdtId> + ExactSizeIterator + Clone + use<> {
+        (self.base.adts.row()..self.adts.len()).map(AdtId::new)
+    }
+    /// The struct or enum that is `l`, where the core is known to have it.
+    #[inline]
+    pub fn lang_adt(&self, l: La) -> AdtId {
+        AdtId::at(self.lang[l as usize])
+    }
+    /// Is `a` the struct or enum `l`?
+    #[inline(always)]
+    pub fn is_lang(&self, a: AdtId, l: La) -> bool {
+        a.bits() == self.lang[l as usize]
+    }
     /// The constants of this crate.
     pub fn own_consts(&self) -> impl DoubleEndedIterator<Item = ConstId> + ExactSizeIterator + Clone + use<> {
         (self.base.consts.row()..self.consts.len()).map(ConstId::new)
@@ -848,10 +878,9 @@ impl G {
     }
     /// The impl that proves `args: tr` for concrete types, if any.
     pub fn select(&self, tr: TraitId, args: Ty, depth: u32) -> Option<Chosen> {
-        match self.sel(tr, args, depth) {
-            Sel { im: 0 | VIRT, .. } => None,
-            s => Some(Chosen { im: s.im - 1, iargs: self.known(s.iargs), args }),
-        }
+        let s = self.sel(tr, args, depth);
+        let Proof::Impl(im) = s.im.get() else { return None };
+        Some(Chosen { im, iargs: self.known(s.iargs), args })
     }
     #[inline]
     fn sel(&self, tr: TraitId, args: Ty, depth: u32) -> Sel {
@@ -865,7 +894,7 @@ impl G {
         }
         let (s, last) = Goals::with(self, tr, args, || self.find_impl(tr, args, depth));
         // Nor is it the last word that there is no impl for a closure, see `no_proj`.
-        if last && (s.im != 0 || shown() || !self.hasc(args)) {
+        if last && (s.im.is_some() || shown() || !self.hasc(args)) {
             self.selmap.add(h, eq, || self.sels.push(s));
         }
         s
@@ -878,11 +907,11 @@ impl G {
             let mut new = false;
             for i in from..self.sels.len() {
                 let x = self.sels[i];
-                if x.im != 0 {
+                if x.im.is_some() {
                     continue;
                 }
                 let (s, _) = Goals::with(self, x.tr, x.args, || self.find_impl(x.tr, x.args, 0));
-                if s.im != 0 {
+                if s.im.is_some() {
                     *self.sels.at(i) = s;
                     new = true;
                 }
@@ -915,58 +944,62 @@ impl G {
             && holds(&b, true))
         .then_some(b)
     }
-    /// Does impl `c` specialize impl `p` (numbers + 1)?
+    /// Does impl `c` specialize impl `p`?
     #[cold]
-    pub fn descends(&self, mut c: u32, p: u32) -> bool {
+    pub fn descends(&self, mut c: TImplId, p: TImplId) -> bool {
         // A constant in a type may ask before `inherit` has looked at the impls.
-        let fits = |a: u32, b: u32| {
-            let (a, b) = (&self.timpls[a as usize - 1], &self.timpls[b as usize - 1]);
+        let fits = |a: TImplId, b: TImplId| {
+            let (a, b) = (&self.timpls[a], &self.timpls[b]);
             self.matr(b.args, a.args, &mut vec![NONE; b.np as usize], b.rlx)
         };
         if self.feat(crate::mac::SPECIAL)
-            && self.timpls[c as usize - 1].par | self.timpls[p as usize - 1].par == 0
+            && self.timpls[c].par.get().is_none()
+            && self.timpls[p].par.get().is_none()
             && fits(c, p)
             && !fits(p, c)
         {
             return true;
         }
         loop {
-            c = self.timpls[c as usize - 1].par;
-            if c == p || c == 0 {
-                return c == p;
+            let Some(up) = self.timpls[c].par.get() else {
+                return false;
+            };
+            if up == p {
+                return true;
             }
+            c = up;
         }
     }
     /// What the impl selected by `s` has or inherits for item `k` of the trait, perhaps `NONE`, and the
     /// arguments of the impl that it is in.
     #[inline]
     pub fn slot(&self, s: &Chosen, k: u32) -> (ImplItem, Ty) {
-        let im = &self.timpls[s.im as usize];
+        let im = &self.timpls[s.im];
         let v = self.iitems[(im.items + k) as usize];
-        if v.is_some() || im.par == 0 {
-            return (v, s.iargs);
+        match im.par.get() {
+            Some(p) if v.is_none() => self.inherited(p, s, k),
+            _ => (v, s.iargs),
         }
-        self.inherited(im, s, k)
     }
     #[cold]
     #[inline(never)]
-    fn inherited(&self, im: &TImpl, s: &Chosen, k: u32) -> (ImplItem, Ty) {
-        let (p, v) = self.climb(im.par, k);
+    fn inherited(&self, p: TImplId, s: &Chosen, k: u32) -> (ImplItem, Ty) {
+        let (p, v) = self.climb(p, k);
         if v.is_none() {
             return (ImplItem::NONE, s.iargs);
         }
-        let b = self.fit(&self.timpls[p as usize - 1], s.args, 0).unwrap();
+        let b = self.fit(&self.timpls[p], s.args, 0).unwrap();
         (v, self.known(self.intern_tuple(&b)))
     }
-    /// The first impl with item `k` from impl `p` (its number + 1) upwards, and the item, if there is one.
-    pub fn climb(&self, mut p: u32, k: u32) -> (u32, ImplItem) {
+    /// The first impl with item `k` from impl `p` upwards, and the item, if there is one.
+    pub fn climb(&self, mut p: TImplId, k: u32) -> (TImplId, ImplItem) {
         loop {
-            let im = &self.timpls[p as usize - 1];
+            let im = &self.timpls[p];
             let v = self.iitems[(im.items + k) as usize];
-            if v.is_some() || im.par == 0 {
-                return (p, v);
+            match im.par.get() {
+                Some(up) if v.is_none() => p = up,
+                _ => return (p, v),
             }
-            p = im.par;
         }
     }
     /// Is item `k` of an impl `default`?
@@ -991,19 +1024,19 @@ impl G {
     #[inline(never)]
     fn find_impl(&self, tr: TraitId, args: Ty, depth: u32) -> Sel {
         if self.flows(tr, args).is_some() {
-            return Sel { tr, args, im: VIRT, iargs: NONE };
+            return Sel { tr, args, im: ProofBits::ITSELF, iargs: NONE };
         }
         if depth > self.deep() {
             self.too_deep(tr, args);
         }
         let h = self.head(self.trargs(tr, &args)[0]);
-        let mut r = Sel { tr, args, im: 0, iargs: 0 };
+        let mut r = Sel { tr, args, im: ProofBits::NONE, iargs: 0 };
         if self.virt(tr, args) && self.dyn_types(tr, args, depth)
             || self.traits[tr].is(La::UNSIZE) && self.unsizes(args)
             || self.traits[tr].is(La::TRANSMUTE) && self.transmutes(args)
             || self.traits[tr].is(La::STRUCTEQ) && mods(args) == 0 && self.adt(args).is_some_and(|a| a.der & 1 != 0)
         {
-            r.im = VIRT;
+            r.im = ProofBits::ITSELF;
             return r;
         }
         for h in [h, ANY] {
@@ -1011,20 +1044,19 @@ impl G {
             while let Some((c, im)) = l.next(self) {
                 if let Some(b) = self.fit(&im, args, depth) {
                     // Of several the one that specializes the others.
-                    if r.im != 0 && !self.traits[tr].may_overlap() && !self.descends(c, r.im) && !self.descends(r.im, c)
-                    {
-                        if self.leaks(&im, args, depth) {
+                    if let Proof::Impl(old) = r.im.get() {
+                        if !self.traits[tr].may_overlap() && !self.descends(c, old) && !self.descends(old, c) {
+                            if self.leaks(&im, args, depth) {
+                                continue;
+                            }
+                            if !self.leaks(&self.timpls[old], args, depth) {
+                                self.two_impls(c, old, tr, args);
+                            }
+                        } else if !self.descends(c, old) {
                             continue;
                         }
-                        if self.leaks(&self.timpls[r.im as usize - 1], args, depth) {
-                            (r.im, r.iargs) = (c, self.intern_tuple(&b));
-                            continue;
-                        }
-                        self.two_impls(c, r.im, tr, args);
                     }
-                    if r.im == 0 || self.descends(c, r.im) {
-                        (r.im, r.iargs) = (c, self.intern_tuple(&b));
-                    }
+                    (r.im, r.iargs) = (ProofBits::by(c), self.intern_tuple(&b));
                 }
             }
         }
@@ -1032,9 +1064,9 @@ impl G {
     }
     /// Fails because impls `c` and `d` both fit. Those for the same are an error of the later one.
     #[cold]
-    fn two_impls(&self, c: u32, d: u32, tr: TraitId, args: Ty) -> ! {
-        let (a, b) = (&self.timpls[c.min(d) as usize - 1], &self.timpls[c.max(d) as usize - 1]);
-        if a.args == b.args && a.nb == 0 && b.nb == 0 && c.min(d) > self.base.timpls {
+    fn two_impls(&self, c: TImplId, d: TImplId, tr: TraitId, args: Ty) -> ! {
+        let (a, b) = (&self.timpls[c.min(d)], &self.timpls[c.max(d)]);
+        if a.args == b.args && a.nb == 0 && b.nb == 0 && c.min(d) >= self.base.timpls {
             fail(b.tok, crate::overlaps::conflict_text(self, a, b));
         }
         fail(b.tok, format!("multiple impls satisfy `{}`", self.brname(tr.into(), args)))
@@ -1247,7 +1279,7 @@ impl G {
         } else if k < t.nf + t.nc {
             false
         } else {
-            self.atys[(t.t0 + k - t.nf - t.nc) as usize].sized
+            self.atys[t.t0.nth(k - t.nf - t.nc)].sized
         }) && self.no_size(self.trargs(im.tr, &im.args)[0])
     }
 

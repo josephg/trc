@@ -309,9 +309,9 @@ impl G {
                     .collect();
                 Some((3, self.plist(&l), self.subst(f.ret, a)))
             }
-            Tk::Closure(c, _) if self.clos[c as usize].kind >= CORO => None,
+            Tk::Closure(c, _) if self.clos[c].kind >= CORO => None,
             Tk::Closure(c, a) => {
-                let c = &self.clos[c as usize];
+                let c = &self.clos[c];
                 let a = self.tuple_of(a);
                 Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a)))
             }
@@ -328,7 +328,7 @@ impl G {
     pub fn eaten(&self, t: Ty) -> bool {
         mods(t) == 0
             && match self.tys[t as usize] {
-                Tk::Closure(c, _) => self.clos[c as usize].kind == 1,
+                Tk::Closure(c, _) => self.clos[c].kind == 1,
                 Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == 1),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
                 _ => false,
@@ -338,7 +338,7 @@ impl G {
     pub fn lends(&self, t: Ty) -> bool {
         mods(t) == 0
             && match self.tys[t as usize] {
-                Tk::Closure(c, _) => self.clos[c as usize].lends != 0,
+                Tk::Closure(c, _) => self.clos[c].is_lending(),
                 Tk::App(..) => self.is_box(t) && self.lends(self.boxed(t)),
                 _ => false,
             }
@@ -348,11 +348,7 @@ impl G {
         let (c, Tk::Closure(_, a)) = (self.coro(t)?.0, self.tys[t as usize]) else {
             unreachable!()
         };
-        let c = self.clos[c as usize].lends;
-        if c == 0 {
-            return None;
-        }
-        let t = self.intern(Tk::Closure(c - 1, a));
+        let t = self.intern(Tk::Closure(self.clos[c].lent.get()?, a));
         Some((t, up(self.pw as u64, self.layout(t).lg) as u32))
     }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
@@ -375,12 +371,12 @@ impl G {
             })
     }
     /// Is `t` the type of an async block? Its number and arguments.
-    pub fn coro(&self, t: Ty) -> Option<(u32, Ty)> {
+    pub fn coro(&self, t: Ty) -> Option<(CloId, Ty)> {
         if mods(t) != 0 {
             return None;
         }
         match self.tys[t as usize] {
-            Tk::Closure(c, a) if self.clos[c as usize].kind >= CORO => Some((c, a)),
+            Tk::Closure(c, a) if self.clos[c].kind >= CORO => Some((c, a)),
             _ => None,
         }
     }

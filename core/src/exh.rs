@@ -95,7 +95,7 @@ impl Fx<'_> {
                     continue;
                 }
                 pn::VAR => {
-                    let a = &self.g.adts[self.g.variants[x.a as usize].adt as usize];
+                    let a = &self.g.adts[self.g.variants[x.a as usize].adt];
                     if a.nvariants > 128 {
                         return false;
                     }
@@ -330,8 +330,8 @@ impl Cx<'_> {
                 let hold = |v: u32, l: &[String]| {
                     let x = &g.variants[v as usize];
                     match x.kind {
-                        0 => self::fields(g, show(v), x.fields, l),
-                        1 => format!("{}({})", show(v), l.join(", ")),
+                        Form::Named => self::fields(g, show(v), x.fields, l),
+                        Form::Tuple => format!("{}({})", show(v), l.join(", ")),
                         _ => show(v),
                     }
                 };
@@ -347,7 +347,7 @@ impl Cx<'_> {
                     return missing(
                         self,
                         match g.variants[v as usize].kind {
-                            0 if !fs.is_empty() => format!("{} {{ .. }}", show(v)),
+                            Form::Named if !fs.is_empty() => format!("{} {{ .. }}", show(v)),
                             _ => hold(v, &vec!["_".into(); fs.len()]),
                         },
                     );
@@ -383,7 +383,7 @@ impl Cx<'_> {
                         "{pre}{}",
                         match g.adt(c.ty) {
                             None => format!("({}{})", l.join(", "), if l.len() == 1 { "," } else { "" }),
-                            Some(a) if a.kind == 1 => format!("{}({})", g.name(a.name), l.join(", ")),
+                            Some(a) if a.kind == Form::Tuple => format!("{}({})", g.name(a.name), l.join(", ")),
                             Some(a) => self::fields(g, g.name(a.name).to_string(), a.fields, &l),
                         }
                     ),
@@ -434,15 +434,15 @@ impl Cx<'_> {
         let g = self.g;
         // What is in a union need not be a value of its type.
         let col = |ty: Ty| Col { ty, valid: c.valid && !g.is_union(c.ty), top: false };
-        let (a, args): (u32, &[Ty]) = match g.tys[c.ty as usize] {
+        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty as usize] {
             Tk::Tuple(a, n) => return g.tylist.slice(a as usize, n as usize).iter().map(|t| col(*t)).collect(),
             Tk::App(a, s, n) => (a, g.tylist.slice(s as usize, n as usize)),
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             _ => return vec![],
         };
-        crate::ceval::fields(g, a as usize);
+        crate::ceval::fields(g, a);
         let (f, n) = if v == NONE {
-            let a = &g.adts[a as usize];
+            let a = &g.adts[a];
             (a.fields, a.nfields)
         } else {
             let v = &g.variants[v as usize];
@@ -478,7 +478,7 @@ impl Cx<'_> {
             Tk::App(a, ..) | Tk::Enum(a) => a,
             _ => return false,
         };
-        i < g.base.adts && g.adts[i as usize].der & crate::attr::OPEN != 0 && g.own(self.tk)
+        i < g.base.adts && g.adts[i].der & crate::attr::OPEN != 0 && g.own(self.tk)
     }
     /// Is there no value of this type, as far as one can see here?
     fn empty(&self, ty: Ty, depth: u32) -> bool {
@@ -504,18 +504,18 @@ impl Cx<'_> {
     }
     fn fields_of(&self, c: Col, v: u32, depth: u32) -> bool {
         let g = self.g;
-        let (a, args): (u32, &[Ty]) = match g.tys[c.ty as usize] {
+        let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty as usize] {
             Tk::Tuple(a, n) => return g.tylist.slice(a as usize, n as usize).iter().any(|t| self.empty(*t, depth + 1)),
             Tk::App(a, s, n) => (a, g.tylist.slice(s as usize, n as usize)),
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             _ => return false,
         };
-        crate::ceval::fields(g, a as usize);
+        crate::ceval::fields(g, a);
         if g.is_union(c.ty) {
             return false;
         }
         let (f, n) = if v == NONE {
-            let a = &g.adts[a as usize];
+            let a = &g.adts[a];
             (a.fields, a.nfields)
         } else {
             let v = &g.variants[v as usize];

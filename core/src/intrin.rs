@@ -76,7 +76,7 @@ impl Fx<'_> {
         };
         let plain = |f: FnId| {
             let f = &g.fns[f];
-            !f.cabi && !f.vari && !f.unsaf && f.home.is_own() && f.intr == 0 && f.opaques == 0
+            !f.cabi && !f.vari && !f.unsaf && f.home.is_own() && f.intr == 0 && f.opaques.is_none()
         };
         if mods(a) != 0 || !plain(f) || !plain(h) {
             return None;
@@ -530,7 +530,7 @@ impl Fx<'_> {
             return None;
         }
         let Lt::App(a, l, _) = self.lk(t) else { return None };
-        if a != self.g.lang[La::NON_NULL as usize] {
+        if !self.g.is_lang(a, La::NON_NULL) {
             return None;
         }
         let x = self.sh(self.telem(t, l, 0));

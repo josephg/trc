@@ -680,7 +680,7 @@ impl crate::fx::Fx<'_> {
             } else {
                 &[]
             };
-            let a = &g.adts[a as usize];
+            let a = &g.adts[a];
             if g.name(a.name) == "Pin" && args.len() == 1 && !g.mine(a.tok) {
                 return self.needs_use(args[0], many).map(|n| format!("pinned {n}"));
             }
@@ -713,12 +713,12 @@ impl crate::fx::Fx<'_> {
             Tk::Array(e, n) if n != 0 => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
             Tk::Closure(..) if g.coro(t).is_none() => Some(format!("closure{s}")),
             Tk::Closure(c, _) => {
-                let tr = g.lang_tr(crate::glob::G::flow_tr(g.clos[c as usize].kind)).into();
+                let tr = g.lang_tr(crate::glob::G::flow_tr(g.clos[c].kind)).into();
                 self.trait_to_use(&[Bound { tr, args: t }])
                     .map(|n| format!("implementer{s} of `{n}`"))
             }
             Tk::Proj(it, _) => {
-                let x = g.atys[it as usize];
+                let x = g.atys[it];
                 let mut l = g.bounds.slice(x.b0 as usize, x.nb as usize).to_vec();
                 g.supers(&mut l);
                 // Not what holds for the associated types of its trait.
@@ -753,7 +753,7 @@ impl crate::fx::Fx<'_> {
         t == t::NEVER
             || t & LOCAL == 0
                 && mods(t) == 0
-                && matches!(self.g.tys[t as usize], Tk::Enum(a) if self.g.adts[a as usize].nvariants == 0)
+                && matches!(self.g.tys[t as usize], Tk::Enum(a) if self.g.adts[a].nvariants == 0)
     }
     /// `let` with the pattern `pat..eq` and without a type gets a value of type `t`.
     #[cold]
@@ -1609,8 +1609,8 @@ fn overruled(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     }
 }
 /// The variant of enum `a` that is more than three times as large as the next.
-fn large_variant(g: &G, a: u32) -> Option<(u32, u8, String)> {
-    let ad = &g.adts[a as usize];
+fn large_variant(g: &G, a: AdtId) -> Option<(u32, u8, String)> {
+    let ad = &g.adts[a];
     if !ad.is_enum() || ad.np != 0 || ad.nvariants < 2 {
         return None;
     }
@@ -1657,7 +1657,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         found.extend(crate::words::read(g));
     }
     if lint.wants(l::variant_size_differences) {
-        found.extend((g.base.adts as usize..g.adts.len()).filter_map(|a| guard(|| large_variant(g, a as u32)).ok()?));
+        found.extend(g.own_adts().filter_map(|a| guard(|| large_variant(g, a)).ok()?));
     }
     if lint.wants(l::elided_lifetimes_in_paths) {
         found.extend(
@@ -1961,7 +1961,7 @@ impl crate::fx::Fx<'_> {
         let of = &g.traits[im.tr];
         let lint = if public(of.module, of.name)
             && self.adt_of(g.trargs(im.tr, &im.args)[0]).is_none_or(|a| {
-                let a = &g.adts[a as usize];
+                let a = &g.adts[a];
                 public(a.module, a.name)
             }) {
             l::refining_impl_trait_reachable

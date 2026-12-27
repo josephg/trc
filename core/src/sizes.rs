@@ -26,7 +26,7 @@ fn last_of(g: &G, mut t: Ty) -> Ty {
 
 /// Where struct `adt` is applied to the parameter `arg` in the head of the item whose name, or `(`, is at `tk`.
 #[cold]
-fn application(g: &G, tk: u32, adt: u32, arg: Ty) -> Option<u32> {
+fn application(g: &G, tk: u32, adt: AdtId, arg: Ty) -> Option<u32> {
     let name = name_of(g, arg, tk);
     in_head(g, tk, |q| is_application(g, q, adt, &name))
 }
@@ -58,8 +58,8 @@ fn is_tuple(g: &G, q: u32, name: &str) -> bool {
 
 /// Is `S<.., name, ..>` of struct `adt` at `q`?
 #[cold]
-pub fn is_application(g: &G, q: u32, adt: u32, name: &str) -> bool {
-    let is_name = g.tok(q).kind() == k::IDENT && g.tok(q).payload() == g.adts[adt as usize].name;
+pub fn is_application(g: &G, q: u32, adt: AdtId, name: &str) -> bool {
+    let is_name = g.tok(q).kind() == k::IDENT && g.tok(q).payload() == g.adts[adt].name;
     if !is_name || g.tok(q + 1) != k::LT {
         return false;
     }
@@ -85,7 +85,7 @@ pub fn argument_with(g: &G, f: FnId, param: u32, close: u32) -> Option<u32> {
 
 /// Of which struct in `ty` is `Self` an argument that needs a size?
 #[cold]
-pub fn needs_self(g: &G, ty: Ty) -> Option<u32> {
+pub fn needs_self(g: &G, ty: Ty) -> Option<AdtId> {
     match g.tys[(ty & BASE) as usize] {
         Tk::App(adt, first, n) => {
             let args = g.tylist.slice(first as usize, n as usize);
@@ -242,9 +242,9 @@ impl Fx<'_> {
                     self.sized_args(*i, l, tk, false);
                 }
             }
-            Tk::Proj(it, a) if !g.opaque(it) && g.atys[it as usize].np != 0 => {
+            Tk::Proj(it, a) if !g.opaque(it) && g.atys[it].np != 0 => {
                 for (i, x) in g.tuple_of(self.own_split(it, a).1.unwrap()).iter().enumerate() {
-                    if open(*x) && self.own_open(&g.atys[it as usize]) >> i & 1 == 0 {
+                    if open(*x) && self.own_open(&g.atys[it]) >> i & 1 == 0 {
                         self.reject_unsized(*x, l, tk);
                     }
                     self.sized_args(*x, l, tk, false);
@@ -278,7 +278,7 @@ impl Fx<'_> {
     /// The type `ty` that an impl gives the associated type `it`, whose size must be known unless that is `?Sized`.
     /// `own`: which of its own parameters are.
     #[cold]
-    pub fn open_value(&mut self, im: &TImpl, it: u32, ty: Ty, own: u64, l: &[Bound]) {
+    pub fn open_value(&mut self, im: &TImpl, it: ATyId, ty: Ty, own: u64, l: &[Bound]) {
         let (g, was) = (self.g, self.rlx);
         let l = &[g.bounds.slice(im.b0 as usize, im.nb as usize), l].concat()[..];
         self.rlx = if im.rlx == !0 { 0 } else { im.rlx } | own.checked_shl(im.np).unwrap_or(0);
@@ -286,7 +286,7 @@ impl Fx<'_> {
         while mods(end) == 0 && g.tail_type(end) != t::UNIT {
             end = g.tail_type(end);
         }
-        if !g.atys[it as usize].rlx
+        if !g.atys[it].rlx
             && end.wrapping_sub(t::PARAM0) < 64
             && self.rlx >> (end - t::PARAM0) & 1 != 0
             && !g.asks_size(end, l)
@@ -314,7 +314,7 @@ impl Fx<'_> {
     pub fn open_decls(&mut self) {
         let g = self.g;
         let was = self.rlx;
-        for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+        for a in g.adts.slice(g.base.adts, g.own_adts().len()) {
             if a.np == 0 {
                 continue;
             }
@@ -350,7 +350,7 @@ impl Fx<'_> {
             let t = &g.traits[i];
             let of_self = !g.self_sized(i) as u64;
             let of_trait = g.bounds.slice(t.b0 as usize, t.nb as usize);
-            let types = g.atys.slice(t.t0 as usize, t.nt as usize);
+            let types = g.atys.slice(t.t0, t.nt as usize);
             if !of_trait.iter().any(|b| self.has_args(b) || self.of_bound(b).is_some())
                 && types.iter().all(|x| x.nb == 0)
             {
@@ -418,7 +418,7 @@ impl Fx<'_> {
             return 0;
         }
         if fun.home.is_impl() {
-            return g.timpls[fun.home.expect_impl() as usize].rlx_said();
+            return g.timpls[fun.home.expect_impl()].rlx_said();
         }
         // The fns of an impl come one after the other.
         if self.rlx_impl.0 != fun.igt {

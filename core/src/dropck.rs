@@ -59,7 +59,7 @@ impl Fx<'_> {
         if whole {
             return true;
         }
-        let c = *g.clos.at(c as usize);
+        let c = *g.clos.at(c);
         let list = |from: u32, n: u32| (from..from + n).map(|i| g.tylist[i as usize]);
         let block = c.kind >= CORO;
         // What a block has at some `.await` may be dropped with it, and that may refer to all.
@@ -76,24 +76,24 @@ impl Fx<'_> {
                 .all(|t| self.drop_reaches(*t).is_some() || self.drop_reaches_captured(*t))
     }
     /// Works out for an ADT, and those in it, how the drop of one reaches its lifetimes and its types.
-    fn reach_of(&mut self, a: u32) {
+    fn reach_of(&mut self, a: AdtId) {
         if self.tl.known.reach.contains_key(&a) {
             return;
         }
         let g = self.g;
         let mut all = vec![a];
-        let mut now: HashMap<u32, Rc<Vars>> = HashMap::default();
+        let mut now: HashMap<AdtId, Rc<Vars>> = HashMap::default();
         let mut i = 0;
         while let Some(&id) = all.get(i) {
             i += 1;
-            crate::ceval::fields(g, id as usize);
-            let x = &g.adts[id as usize];
+            crate::ceval::fields(g, id);
+            let x = &g.adts[id];
             let (n, np) = (g.lifes_of(x.lt).len(), x.np as usize);
-            let is = |l: La| g.lang[l as usize] == id;
+            let is = |l: La| g.is_lang(id, l);
             let first = if is(La::PHANTOM) {
                 (vec![], vec![DROPPED; np])
-            } else if x.drop != 0 {
-                own_drop(g, x.drop - 1, n, np)
+            } else if let Some(im) = x.drop.get() {
+                own_drop(g, im, n, np)
             } else {
                 (vec![0; n], vec![0; np])
             };
@@ -113,10 +113,10 @@ impl Fx<'_> {
         self.tl.known.reach.extend(now);
     }
     /// What the fields of `id` reach comes to what is known of it. Is there more now?
-    fn reach_more(&mut self, id: u32, now: &mut HashMap<u32, Rc<Vars>>) -> bool {
+    fn reach_more(&mut self, id: AdtId, now: &mut HashMap<AdtId, Rc<Vars>>) -> bool {
         let g = self.g;
-        let x = &g.adts[id as usize];
-        if [La::PHANTOM, La::MANUALLY].iter().any(|l| g.lang[*l as usize] == id) || x.repr & crate::attr::UNION != 0 {
+        let x = &g.adts[id];
+        if [La::PHANTOM, La::MANUALLY].iter().any(|l| g.is_lang(id, *l)) || x.repr & crate::attr::UNION != 0 {
             return false;
         }
         let Some(known) = self.known_fields(id) else {
@@ -156,13 +156,13 @@ impl Fx<'_> {
     }
 }
 /// What an own `Drop`, `G::timpls[i]`, reaches of `n` lifetimes and `np` types.
-fn own_drop(g: &G, i: u32, n: usize, np: usize) -> Vars {
-    let (lives, types) = dangling(g, i as usize);
+fn own_drop(g: &G, i: TImplId, n: usize, np: usize) -> Vars {
+    let (lives, types) = dangling(g, i);
     let of = |l: Vec<bool>, n: usize| (0..n).map(|i| if l.get(i) == Some(&true) { 0 } else { ALL }).collect();
     (of(lives, n), of(types, np))
 }
 /// Per lifetime and per type in the list of parameters of `G::timpls[i]`: is it `#[may_dangle]`?
-fn dangling(g: &G, i: usize) -> (Vec<bool>, Vec<bool>) {
+fn dangling(g: &G, i: TImplId) -> (Vec<bool>, Vec<bool>) {
     let (mut lives, mut types) = (vec![], vec![]);
     let Some(name) = g.syms.find("may_dangle") else {
         return (lives, types);
@@ -224,7 +224,7 @@ fn unknown_beside(g: &G, t: Ty, seen: &mut Vec<Ty>) -> bool {
     let Tk::App(a, ..) = g.tys[t as usize] else {
         return false;
     };
-    if [La::MANUALLY, La::MAYBE_UNINIT].iter().any(|l| g.lang[*l as usize] == a) {
+    if [La::MANUALLY, La::MAYBE_UNINIT].iter().any(|l| g.is_lang(a, *l)) {
         return false;
     }
     seen.push(t);
@@ -236,7 +236,7 @@ fn drops_nothing(g: &G, t: Ty) -> bool {
 }
 /// Which of its own lifetimes can be in a value of the associated type `it`? With bounds `: 'x` on it those that are
 /// known to outlive each `'x`, so none with `'static`.
-fn held_in(g: &G, it: u32) -> Vec<bool> {
+fn held_in(g: &G, it: ATyId) -> Vec<bool> {
     let list = g.own_life_list(it);
     if list == 0 {
         return vec![];
@@ -297,7 +297,7 @@ fn held_in(g: &G, it: u32) -> Vec<bool> {
         .collect()
 }
 /// The structs and enums in a type.
-fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(u32)) {
+fn adts_in(g: &G, t: Ty, f: &mut impl FnMut(AdtId)) {
     if t == NONE || t & LOCAL != 0 {
         return;
     }
@@ -317,7 +317,7 @@ fn reach(
     t: Ty,
     how: u8,
     params: bool,
-    of: &dyn Fn(u32) -> Option<Rc<Vars>>,
+    of: &dyn Fn(AdtId) -> Option<Rc<Vars>>,
     out: &mut Vec<u8>,
     inner: &mut Vec<(Ty, u8)>,
 ) {

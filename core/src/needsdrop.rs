@@ -55,9 +55,9 @@ impl G {
                     }
                 }
                 Tk::Slice(e) => self.nd(e),
-                Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] => 0,
-                Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].drop != 0 => 2,
-                Tk::App(a, ..) if a == self.lang[La::MAYBE_UNINIT as usize] => 0,
+                Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) => 0,
+                Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].drop.is_some() => 2,
+                Tk::App(a, ..) if self.is_lang(a, La::MAYBE_UNINIT) => 0,
                 _ => self.drop_fields(t).iter().map(|x| self.nd(x.2)).max().unwrap_or(0),
             }
         };
@@ -104,13 +104,9 @@ impl G {
             && t >= t::NPRIM
             && match self.tys[t as usize] {
                 Tk::Array(e, n) => n != 0 && self.has_glue(e),
-                Tk::App(a, ..)
-                    if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] =>
-                {
-                    false
-                }
+                Tk::App(a, ..) if self.is_lang(a, La::MANUALLY) || self.is_lang(a, La::MAYBE_UNINIT) => false,
                 _ => {
-                    self.adt(t).is_some_and(|a| a.drop != 0)
+                    self.adt(t).is_some_and(|a| a.drop.is_some())
                         || self.once(t, 2, || !self.parts(t, |t| self.has_glue(t)).is_empty())
                 }
             }
@@ -124,7 +120,7 @@ impl G {
         match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => true,
             Tk::Array(e, n) => n != 0 && self.cells(e),
-            Tk::App(a, ..) if a == self.lang[La::UNSAFE_CELL as usize] => true,
+            Tk::App(a, ..) if self.is_lang(a, La::UNSAFE_CELL) => true,
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => {
                 self.once(t, 4, || !self.parts(t, |t| self.cells(t)).is_empty())
             }
@@ -161,7 +157,7 @@ impl G {
         l
     }
     pub fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(u32, u32, Ty)> {
-        let (a, args): (u32, &[Ty]) = match self.tys[t as usize] {
+        let (a, args): (AdtId, &[Ty]) = match self.tys[t as usize] {
             Tk::Tuple(a, n) => {
                 return self
                     .tylist
@@ -173,14 +169,14 @@ impl G {
                     .collect()
             }
             Tk::Closure(c, a) => {
-                let c = &self.clos[c as usize];
+                let c = &self.clos[c];
                 let a = self.tuple_of(a);
                 return self
                     .tylist
                     .slice(c.caps as usize, c.ncaps as usize)
                     .iter()
                     .map(|t| self.subst(*t, a))
-                    .chain(if c.lends != 0 && c.kind >= CORO {
+                    .chain(if c.lent.is_some() {
                         self.room(t).map(|r| r.0)
                     } else {
                         None
@@ -194,8 +190,8 @@ impl G {
             Tk::App(a, s, n) => (a, self.tylist.slice(s as usize, n as usize)),
             _ => return vec![],
         };
-        crate::ceval::fields(self, a as usize);
-        let ad = &self.adts[a as usize];
+        crate::ceval::fields(self, a);
+        let ad = &self.adts[a];
         let mut l = vec![];
         let mut add = |v: u32, f: u32, n: u32| {
             for i in f..f + n {
@@ -222,10 +218,10 @@ impl G {
         }
         match self.tys[t as usize] {
             Tk::Array(e, n) => n == 0 || self.flat(e),
-            Tk::Struct(a) | Tk::Enum(a) if self.adts[a as usize].derive & 3 == 3 => true, // as rustc's `derive` does it
+            Tk::Struct(a) | Tk::Enum(a) if self.adts[a].derive & 3 == 3 => true, // as rustc's `derive` does it
             Tk::App(..) if self.by_hand(CLONE, t) => false,
-            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> CLONE.bits() & 1 == 0 => {
-                self.adts[a as usize].derive >> (HAND + CLONE.bits()) & 1 == 0
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a].derive >> CLONE.bits() & 1 == 0 => {
+                self.adts[a].derive >> (HAND + CLONE.bits()) & 1 == 0
             }
             _ => self.once(t, 6, || self.clone_fields(t).is_empty()),
         }
@@ -239,7 +235,8 @@ impl G {
     }
     /// The code of the `drop` that type `t` itself implements.
     pub fn own_drop(&self, a: &Adt, t: Ty, depth: u32) -> CodeRef {
-        let f = FnId::of(self.iitems[self.timpls[a.drop as usize - 1].items as usize].def());
+        let f =
+            FnId::of(self.iitems[self.timpls[a.drop.get().expect("its own `drop` is asked for")].items as usize].def());
         if self.fns[f].np == 0 {
             return self.plain_fn(f);
         }
@@ -250,19 +247,19 @@ impl G {
     }
     /// Where in a box of type `t` the pointer is.
     pub fn box_ptr(&self, t: Ty) -> i32 {
-        self.field_off(t, self.adts[self.lang[La::BOX as usize] as usize].fields) as i32
+        self.field_off(t, self.adts[self.lang_adt(La::BOX)].fields) as i32
     }
     /// Is struct `a` `#[fundamental]`, that is `Box<T>` or `Pin<T>`? It is as local as `T`.
-    pub fn funda(&self, a: u32) -> bool {
-        a != 0
-            && (a == self.lang[La::BOX as usize]
-                || a == self.lang[La::PIN as usize]
-                || !self.adts[a as usize].is_enum() && self.adts[a as usize].repr & crate::attr::LIKEREF != 0)
+    pub fn funda(&self, a: AdtId) -> bool {
+        a.row() != 0
+            && (self.is_lang(a, La::BOX)
+                || self.is_lang(a, La::PIN)
+                || !self.adts[a].is_enum() && self.adts[a].repr & crate::attr::LIKEREF != 0)
     }
     pub fn is_box(&self, t: Ty) -> bool {
         mods(t) == 0
             && self.lang[La::BOX as usize] != 0
-            && matches!(self.tys[t as usize], Tk::App(a, ..) if a == self.lang[La::BOX as usize])
+            && matches!(self.tys[t as usize], Tk::App(a, ..) if self.is_lang(a, La::BOX))
     }
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty {
@@ -278,7 +275,7 @@ impl G {
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
     pub fn box_drop(&self, t: Ty, depth: u32) -> CodeRef {
         let s = self.select(self.lang_tr(La::BOXDROP), t, 0).unwrap();
-        let f = FnId::of(self.iitems[self.timpls[s.im as usize].items as usize].def());
+        let f = FnId::of(self.iitems[self.timpls[s.im].items as usize].def());
         self.instance_code(f.into(), s.iargs, depth)
     }
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop`
@@ -308,7 +305,7 @@ impl G {
                 break CodeRef::NONE;
             }
             let l = self.drop_fields(u);
-            if let Some(a) = self.adt(u).filter(|a| a.drop != 0) {
+            if let Some(a) = self.adt(u).filter(|a| a.drop.is_some()) {
                 break if l.is_empty() {
                     self.own_drop(a, u, depth)
                 } else {
