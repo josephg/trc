@@ -16,8 +16,31 @@ use std::cell::Cell;
 
 /// The result, as the number of an argument.
 pub const RET: u32 = 255;
-/// The lifetime is free.
-const FREE: u32 = NONE;
+/// A lifetime in the parameters of a fn, which its result may leave out if it is the only one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Input {
+    /// That number of the binder itself.
+    Own(u32),
+    Static,
+    /// That number of a binder around it.
+    Around {
+        binder: usize,
+        number: u32,
+    },
+    /// Nothing that can be seen from here declares the name.
+    Name(u32),
+}
+impl Input {
+    /// `r`: what `Fx::bound_by` says of `name`, which stands in binder `k`.
+    pub fn new(r: Option<(usize, u32)>, name: u32, k: usize) -> Self {
+        match r {
+            Some((i, x)) if i == k => Input::Own(x),
+            Some((binder, number)) => Input::Around { binder, number },
+            None if name == s::STATIC => Input::Static,
+            None => Input::Name(name),
+        }
+    }
+}
 /// A type that binds lifetimes and is being read.
 #[derive(Default)]
 pub struct Binder {
@@ -27,8 +50,8 @@ pub struct Binder {
     /// Does `&T` or `'_` in it mean a lifetime that is bound here? In the parameters of a fn pointer or `Fn(..)`:
     /// `ARGS`. Or, in its result, the one that is in them: `OUT`.
     pub elides: u8,
-    /// The lifetimes in the parameters, each once: a number, or `FREE` and the name.
-    pub inputs: Vec<(u32, u32)>,
+    /// The lifetimes in the parameters, each once.
+    pub inputs: Vec<Input>,
     /// Where the next slot is.
     arg: u32,
     off: u32,
@@ -192,7 +215,7 @@ fn moved(old: Ty, new: Ty, of: Opens, at: &mut (u32, u32), out: &mut Vec<(u32, u
 }
 /// The parts of a pointer or, of trait `tr`, an object with the content `l`: what a mark calls each, its type, and how
 /// many slots come before that.
-fn mark_parts(l: &[Ty], tr: u32, lifes: u32, list: &dyn Fn(Ty) -> Vec<Ty>) -> Vec<(u32, Ty, u32)> {
+fn mark_parts(l: &[Ty], tr: Option<TraitId>, lifes: u32, list: &dyn Fn(Ty) -> Vec<Ty>) -> Vec<(u32, Ty, u32)> {
     let args = |l: &[Ty], r: Option<&Ty>| {
         l.iter()
             .enumerate()
@@ -200,11 +223,11 @@ fn mark_parts(l: &[Ty], tr: u32, lifes: u32, list: &dyn Fn(Ty) -> Vec<Ty>) -> Ve
             .chain(r.map(|t| (RET, *t, 0)))
             .collect()
     };
-    if tr == NONE {
+    if tr.is_none() {
         let n = marks(l).0;
         return args(&l[..n], l.get(n));
     }
-    if matches!(tr, FN | FNMUT | FNONCE) && !l.is_empty() {
+    if tr.is_some_and(is_fn_trait) && !l.is_empty() {
         return args(&list(l[0]), l.get(1));
     }
     // They stand one behind the other.
@@ -235,7 +258,7 @@ impl G {
             *types += (e != NONE) as u32;
             if m != 0 {
                 let (tr, lifes) = if d == NONE {
-                    (NONE, 0)
+                    (None, 0)
                 } else {
                     (self.shape(d).0, self.object_lifes(d))
                 };
@@ -245,7 +268,7 @@ impl G {
                 for (i, t, before) in mark_parts(self.tuple_of(e), tr, lifes, &|t| self.tuple_of(t).to_vec()) {
                     if !from.iter().any(|x: &(u32, u32)| x.0 == i) {
                         from.push((i, next));
-                        if i == 0 && tr != NONE {
+                        if i == 0 && tr.is_some() {
                             next += before;
                         }
                     }
@@ -339,7 +362,7 @@ impl G {
         let t = match x.of.get() {
             Giver::Fn(f) => return Some(f),
             Giver::Alias => return None,
-            Giver::Trait(tr) => &self.traits[tr as usize],
+            Giver::Trait(tr) => &self.traits[tr],
         };
         (t.f0..t.f0 + t.nf)
             .filter(|i| self.fns[*i as usize].sig < x.tok)
@@ -376,8 +399,8 @@ impl G {
         self.bounds
             .slice(x.b0 as usize, x.nb as usize)
             .iter()
-            .filter(|b| b.tr & BIND != 0)
-            .map(|b| (b.tr & !BIND, self.tuple_of(b.args)[1]))
+            .filter(|b| !b.tr.is_trait())
+            .map(|b| (b.tr.expect_item(), self.tuple_of(b.args)[1]))
     }
     /// How many lifetimes the associated type `it` has as parameters.
     pub fn own_life_count(&self, it: u32) -> u32 {
@@ -393,7 +416,7 @@ impl G {
         if self.is_hidden(it) {
             return 0;
         }
-        self.lifes_of(self.traits[self.trait_of(it) as usize].lt).len() as u32
+        self.lifes_of(self.traits[self.trait_of(it)].lt).len() as u32
     }
     /// Where the `<` of its list is, or 0: `AType::gt` tells only of one with types in it.
     pub fn own_life_list(&self, it: u32) -> u32 {
@@ -413,19 +436,14 @@ impl G {
         }
     }
     fn object_lifes(&self, d: u32) -> u32 {
-        let tr = self.shape(d).0;
-        if tr == NONE {
-            0
-        } else {
-            self.lifes_of(self.traits[tr as usize].lt).len() as u32
-        }
+        self.shape(d).0.map_or(0, |tr| self.lifes_of(self.traits[tr].lt).len() as u32)
     }
     /// The mark `m` of a pointer or an object with the content `old`, for `new` where types have come in for
     /// parameters: what is behind them has other places now. `tr`: the trait of the object, `list`: the types in a
     /// tuple.
     fn mark_moved(&self, m: Ty, old: Ty, new: Ty, d: u32, of: Opens, list: &dyn Fn(Ty) -> Vec<Ty>) -> Ty {
         let (tr, lifes) = if d == NONE {
-            (NONE, 0)
+            (None, 0)
         } else {
             (self.shape(d).0, self.object_lifes(d))
         };
@@ -691,7 +709,8 @@ impl<'g> Fx<'g> {
             let b = &mut l[i];
             if b.elides == OUT {
                 return match b.inputs[..] {
-                    [(x, _)] if x != FREE => Some((i, x)),
+                    [Input::Own(x)] => Some((i, x)),
+                    [Input::Around { binder, number }] => Some((binder, number)),
                     _ => None,
                 };
             }
@@ -711,11 +730,7 @@ impl<'g> Fx<'g> {
         };
         // One that a `for<..>` within the parameter binds is none that a result may have.
         if let Some(k) = near.filter(|k| l[*k].elides == ARGS && r.is_none_or(|r| r.0 <= *k)) {
-            let x = match r {
-                Some((i, x)) if i == k => (x, 0),
-                Some((i, x)) => (FREE, 1 << 31 | (i as u32) << 16 | x),
-                None => (FREE, name),
-            };
+            let x = Input::new(r, name, k);
             if !l[k].inputs.contains(&x) {
                 l[k].inputs.push(x);
             }
@@ -733,7 +748,7 @@ impl<'g> Fx<'g> {
             let near = || self.slo.binders.iter().rev().find(|b| b.elides != 0);
             let forever = r.is_none()
                 && name == s::UNDERSCORE
-                && near().is_some_and(|b| b.elides == OUT && b.inputs[..] == [(FREE, s::STATIC)]);
+                && near().is_some_and(|b| b.elides == OUT && b.inputs[..] == [Input::Static]);
             self.record(r, if forever { s::STATIC } else { name });
         }
         if let Some((k, i)) = r {
@@ -772,12 +787,12 @@ impl<'g> Fx<'g> {
     /// The object that ends at the cursor is of trait `tr`. What this asks of all its types comes before what is around
     /// the object: a `&'a dyn Any` is to one that lives for ever.
     #[cold]
-    pub(super) fn object_lives(&mut self, tr: u32) {
+    pub(super) fn object_lives(&mut self, tr: TraitId) {
         if !self.slo.binders.last().unwrap().near {
             return;
         }
-        if self.g.traits[tr as usize].state == 0 {
-            crate::decls::trait_bounds(self.g, tr as usize);
+        if self.g.traits[tr].state == 0 {
+            crate::decls::trait_bounds(self.g, tr);
         }
         if self.trait_lives(tr, 0) != 0 {
             self.mark_own(None);
@@ -953,11 +968,13 @@ impl<'g> Fx<'g> {
                 let named = amp && self.t().kind() == k::LIFE;
                 self.p += named as u32;
                 if amp {
-                    own = self.slot(if named {
+                    let name = if named {
                         g.tok(self.p - 1).payload()
                     } else {
                         s::UNDERSCORE
-                    });
+                    };
+                    let r = self.slot(name);
+                    own = Some(Input::new(r, name, self.slo.binders.len() - 1));
                 }
                 self.eat(kw(s::MUT));
                 if !self.eat(kw(s::SELF)) {
@@ -988,8 +1005,8 @@ impl<'g> Fx<'g> {
             self.p += 1;
             self.slot_out();
             // In a method it is the one of `&self`.
-            if let Some((_, i)) = own {
-                self.slo.binders.last_mut().unwrap().inputs = vec![(i, 0)];
+            if let Some(x) = own {
+                self.slo.binders.last_mut().unwrap().inputs = vec![x];
             }
             self.ty_unsized();
         }

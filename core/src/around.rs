@@ -259,6 +259,22 @@ pub fn own_fns(g: &G) -> impl Iterator<Item = &Func> {
     (g.base.fns as usize..g.fns.len()).map(|i| &g.fns[i])
 }
 
+/// The structs, enums and unions of this program that are written in it.
+pub fn own_adts(g: &G) -> impl Iterator<Item = &Adt> {
+    (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.tok != 0)
+}
+
+/// Those of the fns with a body, and the tokens of that.
+fn own_bodies(g: &G) -> impl Iterator<Item = (&Func, std::ops::Range<u32>)> {
+    own_fns(g).filter(|f| f.body != 0).map(|f| (f, f.body..g.behind_tree(f.body)))
+}
+
+/// The innermost fn in whose body `tok` is.
+pub fn fn_around(g: &G, tok: u32) -> Option<&Func> {
+    let around = own_bodies(g).filter(|(_, body)| body.contains(&tok));
+    around.max_by_key(|(_, body)| body.start).map(|(f, _)| f)
+}
+
 /// The token with the name of a fn, if that is written.
 pub fn name_of(g: &G, f: &Func) -> Option<u32> {
     Some(g.fn_word(f)? + 1)
@@ -315,21 +331,7 @@ fn argument_of_call(g: &G, value: &Value) -> Option<Reasons> {
         format!("arguments to this {} are incorrect", callee.kind.trim_start_matches("associated ")),
     );
     if callee.name != 0 {
-        let mut places = vec![Labelled { tok: callee.name, extent: Extent::Token, label: String::new() }];
-        if callee.kind != "function" && callee.params.is_some() {
-            // The impl or trait that it belongs to.
-            let head = attr::head_of(g, opener(g, callee.name) - 1);
-            places.push(Labelled { tok: head, extent: Extent::Line, label: String::new() });
-        }
-        if let Some(params) = callee.params {
-            let list = spans::list(g, params + 1, params + g.tok(params).payload());
-            let place = |tok: &u32| Labelled { tok: *tok, extent: Extent::Parameter, label: String::new() };
-            places.extend(list.get(position + is_method as usize).map(place));
-        }
-        let text = format!("{} defined here", callee.kind_defined);
-        reasons
-            .remarks
-            .push(Remark { level: "note", text, places, ..Remark::default() });
+        reasons.remarks.push(callee.defined_here(g, &[position]));
     }
     Some(reasons)
 }
@@ -361,7 +363,7 @@ pub fn around_argument(g: &G, value: &Value) -> Option<u32> {
 }
 
 /// What is called.
-struct Callee {
+pub struct Callee {
     kind: &'static str,
     /// The same where it is defined.
     kind_defined: &'static str,
@@ -372,6 +374,33 @@ struct Callee {
 }
 
 impl Callee {
+    /// What the call at `open` is of, if its name tells that and it is defined in this program.
+    pub fn of_call(g: &G, open: u32) -> Option<Callee> {
+        let mut name = open - 1;
+        if matches!(g.tok(name), k::GT | k::SHR) {
+            name = spans::open_angle(g, name) - 2;
+        }
+        let is_name = g.tok(name).kind() == k::IDENT;
+        let callee = is_name.then(|| Callee::named(g, name, g.tok(name - 1) == k::DOT)).flatten();
+        callee.filter(|callee| callee.name != 0)
+    }
+    /// Where that is defined, with the `marked` ones of its parameters, not counting `self`.
+    pub fn defined_here(&self, g: &G, marked: &[usize]) -> Remark {
+        let mut places = vec![Labelled { tok: self.name, extent: Extent::Token, label: String::new() }];
+        if self.kind != "function" && self.params.is_some() {
+            // The impl or trait that it belongs to.
+            let head = attr::head_of(g, opener(g, self.name) - 1);
+            places.push(Labelled { tok: head, extent: Extent::Line, label: String::new() });
+        }
+        if let Some(params) = self.params {
+            let list = spans::list(g, params + 1, params + g.tok(params).payload());
+            let of_self = (self.kind == "method") as usize;
+            let place = |tok: &u32| Labelled { tok: *tok, extent: Extent::Parameter, label: String::new() };
+            places.extend(marked.iter().filter_map(|i| list.get(i + of_self)).map(place));
+        }
+        let text = format!("{} defined here", self.kind_defined);
+        Remark { level: "note", text, places, ..Remark::default() }
+    }
     /// What the name at `name` stands for in a call. None in doubt: there may be several.
     fn named(g: &G, name: u32, is_method: bool) -> Option<Callee> {
         let symbol = g.tok(name).payload();
@@ -396,13 +425,16 @@ impl Callee {
         if is_method {
             return of_library("method");
         }
-        let mut structs = (g.base.adts as usize..g.adts.len())
-            .map(|i| &g.adts[i])
-            .filter(|a| a.name == symbol && a.tok != 0 && !a.is_enum());
+        let mut structs = own_adts(g).filter(|a| a.name == symbol && !a.is_enum());
         if let Some(adt) = structs.next().filter(|_| structs.next().is_none()) {
             return Some(Callee { kind: "struct", kind_defined: "tuple struct", name: adt.tok - 1, params: None });
         }
-        None
+        let mut variants = own_adts(g).filter(|a| a.is_enum()).flat_map(|a| {
+            let named = move |i: &u32| g.variants[(a.variants + i) as usize].name == symbol;
+            (0..a.nvariants).filter(named).map(move |i| attr::variant_at(g, a, i))
+        });
+        let name = variants.next().filter(|_| variants.next().is_none())?;
+        Some(Callee { kind: "enum variant", kind_defined: "tuple variant", name, params: None })
     }
 }
 
@@ -442,8 +474,7 @@ fn type_of_result(g: &G, from: u32) -> Option<u32> {
     let (mut from, mut to) = (from, crate::marks::behind(g, from, Extent::Expr, ""));
     loop {
         if g.tok(from - 1) == kw(s::RETURN) {
-            let is_around = |f: &&Func| f.body != 0 && (f.body..f.body + g.tok(f.body).payload()).contains(&from);
-            return result_of(own_fns(g).filter(is_around).max_by_key(|f| f.body)?);
+            return result_of(fn_around(g, from)?);
         }
         if g.tok(from - 1) == k::FATARROW {
             (from, to) = crate::recover::match_of_arm(g, from)?;

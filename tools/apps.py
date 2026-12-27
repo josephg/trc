@@ -192,7 +192,10 @@ class Built(cratetests.Project):
         self.limits = {}  # {crate: seconds of processor time that its compilation may take}
 
     @contextlib.contextmanager
-    def timed(self, what):
+    def timed(self, what, name=""):
+        """Also tells what is at work, for who looks at the job on the page of the queue."""
+        side = "engine" if isinstance(self, Engine) else "rustc" if self.compiler == "rustc" else "derust"
+        print(f"{time.strftime('%H:%M:%S')} {side}: {what} {name}", flush=True)
         started = time.time()
         try:
             yield
@@ -279,11 +282,11 @@ class Built(cratetests.Project):
         return programs, self.errors
 
     def tests(self, program):
-        with self.timed("tests"):
+        with self.timed("tests", os.path.basename(program)):
             return super().tests(program)
 
     def one_test(self, program, test):
-        with self.timed("tests"):
+        with self.timed("tests", f"{os.path.basename(program)} {test} by itself"):
             return super().one_test(program, test)
 
     def read_times(self):
@@ -307,7 +310,7 @@ class Built(cratetests.Project):
         folder = f"{self.target}/{'release' if '--release' in self.options else 'debug'}"
         environment = {"PATH": f"{folder}:{folder}/examples:/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch, "LANG": "C.UTF-8", "TERM": "dumb"}
         try:
-            with self.timed("commands"):
+            with self.timed("commands", command):
                 done = subprocess.run(cratetests.sandboxed(["bash", "-c", command], self.directory), capture_output=True, text=True, errors="replace",
                                       cwd=self.sources, env=environment, timeout=cratetests.RUN_SECONDS, stdin=subprocess.DEVNULL, preexec_fn=cratetests.limits)
         except subprocess.TimeoutExpired:
@@ -589,6 +592,7 @@ def one(args):
     result = {"app": args.line, "compiler": args.key, "at": time.strftime("%Y-%m-%d %H:%M"), **compare(app, args, directory)}
     result.setdefault("time", {})["waiting for busy"] = waited
     write_json(result_file(app, args), result)
+    print(summary(app, result), flush=True)
     if args.keep:
         return
     if result["verdict"] != "fails":

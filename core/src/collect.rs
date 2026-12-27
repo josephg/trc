@@ -274,7 +274,7 @@ fn not_found(g: &G, h: &Hole) {
         }
         if at_mac(g, h.p)
             || g.tok(q).kind() == k::EOF
-            || g.tok(q).payload() != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null()
+            || g.tok(q).payload() != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_none()
         {
             x.missing(q);
         }

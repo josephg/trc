@@ -131,16 +131,15 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn future_of(&mut self, out: Ty, tk: u32, kind: u8, tr: bool, own: Ty) -> Ty {
         let g = self.g;
-        let ft = self.lang(G::flow_tr(kind));
-        if ft == 0 {
+        let Some(ft) = self.lang_trait(G::flow_tr(kind)) else {
             fail(tk, "unsupported: async without the traits of core");
-        }
+        };
         let fill = |it: u32, me: Ty, out: Ty| {
             let x = g.atys.at(it as usize);
             (x.b0, x.nb) = (
                 g.bounds.extend(&[
-                    Bound { tr: ft, args: me },
-                    Bound { tr: BIND | g.traits[ft as usize].t0, args: g.intern_tuple(&[me, out]) },
+                    Bound { tr: ft.into(), args: me },
+                    Bound { tr: Asks::item(g.traits[ft].t0), args: g.intern_tuple(&[me, out]) },
                 ]),
                 2,
             );
@@ -179,12 +178,12 @@ impl Fx<'_> {
         me
     }
     /// The associated type that the `impl` at `start`, in the result of a fn of trait `t`, stands for.
-    pub(super) fn rets(&self, t: u32, start: u32) -> u32 {
+    pub(super) fn rets(&self, t: TraitId, start: u32) -> u32 {
         self.ret_at(t, start).unwrap()
     }
-    pub(super) fn ret_at(&self, t: u32, start: u32) -> Option<u32> {
+    pub(super) fn ret_at(&self, t: TraitId, start: u32) -> Option<u32> {
         let g = self.g;
-        let t = &g.traits[t as usize];
+        let t = &g.traits[t];
         (t.t0..t.t0 + t.nt).find(|i| {
             let x = &g.atys[*i as usize];
             x.name == s::IMPL && x.tok == start
@@ -234,7 +233,7 @@ impl Fx<'_> {
     /// all signatures are known.
     pub fn opaque_rets(&mut self, im: &TImpl) {
         let g = self.g;
-        let t = g.traits[im.tr as usize];
+        let t = g.traits[im.tr];
         if im.neg || !(t.t0..t.t0 + t.nt).any(|i| g.atys[i as usize].name == s::IMPL) {
             return;
         }
@@ -282,13 +281,13 @@ impl Fx<'_> {
                         let y = g.atys[it as usize];
                         // One within the bounds is what a type of that is.
                         for b in g.bounds.slice(y.b0 as usize, y.nb as usize) {
-                            if b.tr & BIND == 0 {
+                            if b.tr.is_trait() {
                                 continue;
                             }
                             let l2 = g.tuple_of(b.args);
                             if g.hasj(l2[1]) {
                                 let a = g.subst(l2[0], &l);
-                                let v = self.nz(g.intern(Tk::Proj(b.tr & !BIND, a)));
+                                let v = self.nz(g.intern(Tk::Proj(b.tr.expect_item(), a)));
                                 todo.push((l2[1], v));
                             }
                         }
@@ -461,7 +460,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn assume_more(&mut self, b: Bound) {
         let g = self.g;
-        let t = g.traits[b.tr as usize];
+        let t = g.traits[b.tr.expect_trait()];
         let l = if t.np == 1 { vec![b.args] } else { self.elems(b.args) };
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
@@ -512,7 +511,7 @@ impl Fx<'_> {
             self.aout = self.pair(l.last().unwrap().1).1;
         }
         for (tr, a, tk) in l {
-            self.oblige(tr, a, tk);
+            self.oblige(tr, a, Written::at(tk));
         }
         r
     }
@@ -611,7 +610,7 @@ impl Fx<'_> {
             .collect();
         self.hiding = old;
         for (tr, a) in l {
-            self.oblige(tr, a, self.p.saturating_sub(1));
+            self.oblige(tr, a, Written::before(self.p));
         }
         v
     }
@@ -642,7 +641,7 @@ impl Fx<'_> {
     }
     /// The bounds of what `any_alias` found.
     #[cold]
-    pub(super) fn alias_bounds(&mut self) -> Vec<(u32, Ty)> {
+    pub(super) fn alias_bounds(&mut self) -> Vec<(Asks, Ty)> {
         let g = self.g;
         let mut l = vec![];
         for i in 0..self.hid.len() {
@@ -693,7 +692,7 @@ impl Fx<'_> {
             return None;
         }
         let (of, own) = self.own_split(it, a);
-        let alone = self.g.traits[self.g.trait_of(it) as usize].np == 1;
+        let alone = self.g.traits[self.g.trait_of(it)].np == 1;
         if own.is_some()
             || !(if alone {
                 self.sh(of) == t::PARAM0
@@ -1021,14 +1020,14 @@ pub fn check(g: &G, fx: &mut Fx) {
                 continue;
             }
             let f = g.fns[f as usize];
-            let mut asked: Vec<(u32, Ty)> = g
+            let mut asked: Vec<(Asks, Ty)> = g
                 .bounds
                 .slice(f.b0 as usize, f.nb as usize)
                 .iter()
                 .map(|b| (b.tr, b.args))
                 .collect();
             if let Some(tr) = f.of_trait() {
-                asked.push((tr, fx.identity(tr)));
+                asked.push((tr.into(), fx.identity(tr)));
             }
             for (tr, args) in asked {
                 let args = fx.nz(g.subst(args, g.tuple_of(*a)));
@@ -1299,7 +1298,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             fx.p = g.skip_angles(fx.p);
             fx.where_bounds(&mut l);
             // What stands for a constant is `Copy`: nothing to ask.
-            l.retain(|b| b.tr > CLONE || !fx.psc.iter().any(|x| x.1 == b.args && x.2 != 0));
+            l.retain(|b| b.tr != COPY && b.tr != CLONE || !fx.psc.iter().any(|x| x.1 == b.args && x.2 != 0));
             (x.w0, x.nw) = (g.bounds.extend(&l), l.len() as u32);
             let y = g.atys.at(it as usize);
             (y.w0, y.nw) = (x.w0, x.nw);
@@ -1336,7 +1335,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             continue;
         }
         let im = g.timpls[(x.al - ALIAS - 1) as usize];
-        let t = g.traits[im.tr as usize];
+        let t = g.traits[im.tr];
         let mut some = im.items == 0;
         for i in 0..t.nf + t.nc {
             let y = g.iitems[(im.items + i) as usize];

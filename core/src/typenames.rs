@@ -1,7 +1,6 @@
 //! The names of types as rustc writes them in its messages: with a path where the name alone could mean another item,
 //! with `'_` for lifetimes, and an `impl Trait` with its bounds. All that is only looked for once an error is certain
 //! and what was wrong is read again for it (`telling`); before that a type is called by its plain name.
-use crate::fx::OPQ;
 use crate::glob::*;
 use crate::lex::k;
 use crate::lex::Token;
@@ -122,7 +121,7 @@ impl G {
     pub fn trimmed_path(&self, def: Def) -> String {
         let (name, module, tok) = match dk(def) {
             d::TRAIT => {
-                let of = &self.traits[di(def)];
+                let of = &self.traits[TraitId::at(di(def) as u32)];
                 (of.name, of.module, of.tok)
             }
             _ => {
@@ -157,8 +156,8 @@ impl G {
         crate::importable::visible_path(self, def, name).unwrap_or(plain)
     }
     /// `Tr<u8>`, with the arguments that `args` has behind `Self`.
-    pub fn name_of_trait(&self, tr: u32, args: &Ty) -> String {
-        let name = self.trimmed_path(mkdef(d::TRAIT, tr));
+    pub fn name_of_trait(&self, tr: TraitId, args: &Ty) -> String {
+        let name = self.trimmed_path(mkdef(d::TRAIT, tr.bits()));
         if self.style() == Style::Plain {
             return name;
         }
@@ -210,12 +209,12 @@ impl G {
                 Some((of.tr, self.trargs(of.tr, &of.args).iter().map(|arg| named(*arg)).collect::<Vec<_>>()))
             }
             Home::Trait(tr) => {
-                let count = (self.traits[tr as usize].np as usize).min(args.len());
+                let count = (self.traits[tr].np as usize).min(args.len());
                 Some((tr, args[..count].to_vec()))
             }
         };
         if let Some((tr, of)) = tr {
-            let path = with_list(self.trimmed_path(mkdef(d::TRAIT, tr)), of.get(1..).unwrap_or(&[]).to_vec());
+            let path = with_list(self.trimmed_path(mkdef(d::TRAIT, tr.bits())), of.get(1..).unwrap_or(&[]).to_vec());
             let me = of.first().map_or("_", |me| &me[..]);
             return format!("<{me} as {path}>::{}", turbofish(name, own));
         }
@@ -306,7 +305,7 @@ impl G {
         let item = &self.atys[it as usize];
         self.is_relaxed_opaque(item.tok) && {
             let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
-            let asks = |bound: &Bound| bound.tr & BIND == 0 && self.self_sized(bound.tr);
+            let asks = |bound: &Bound| bound.tr.is_trait() && self.self_sized(bound.tr.expect_trait());
             !bounds.iter().any(asks) && !self.says_sized(item.tok)
         }
     }
@@ -334,22 +333,22 @@ impl G {
         }
         let item = &self.atys[item as usize];
         let args = self.tuple_of(args).to_vec();
-        let mut names: Vec<(u32, String, Vec<String>)> = vec![];
+        let mut names: Vec<(TraitId, String, Vec<String>)> = vec![];
         let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
-        for bound in bounds.iter().filter(|bound| bound.tr < OPQ && bound.tr & BIND == 0) {
-            let all = self.trargs(bound.tr, &bound.args);
-            let written = self.written_args(bound.tr, all[0], &all[1..]);
+        for bound in bounds.iter().filter(|bound| bound.tr.is_trait()) {
+            let all = self.trargs(bound.tr.expect_trait(), &bound.args);
+            let written = self.written_args(bound.tr.expect_trait(), all[0], &all[1..]);
             let written = written.iter().map(|arg| self.tyname(self.subst(*arg, &args))).collect();
-            names.push((bound.tr, self.trimmed_path(mkdef(d::TRAIT, bound.tr)), written));
+            names.push((bound.tr.expect_trait(), self.trimmed_path(mkdef(d::TRAIT, bound.tr.bits())), written));
         }
-        for bound in bounds.iter().filter(|bound| bound.tr < OPQ && bound.tr & BIND != 0) {
-            let of = &self.atys[(bound.tr & !BIND) as usize];
+        for bound in bounds.iter().filter(|bound| bound.tr.as_item().is_some()) {
+            let of = &self.atys[bound.tr.expect_item() as usize];
             let value = self.tyname(self.subst(self.pair(bound.args).1, &args));
             if let Some(name) = names.iter_mut().find(|name| of.of.is_trait(name.0)) {
                 name.2.push(format!("{} = {value}", self.name(of.name)));
             }
         }
-        let one = |(tr, name, args): &(u32, String, Vec<String>)| match &args[..] {
+        let one = |(tr, name, args): &(TraitId, String, Vec<String>)| match &args[..] {
             [] => name.clone(),
             [of, result @ ..] if matches!(*tr, FN | FNMUT | FNONCE) && of.starts_with('(') => {
                 let of = of.strip_suffix(",)").map_or(of.clone(), |of| format!("{of})"));
@@ -363,7 +362,7 @@ impl G {
             args => format!("{name}<{}>", args.join(", ")),
         };
         let mut names: Vec<String> = names.iter().map(one).collect();
-        let is_sized = |bound: &Bound| bound.tr == self.lang[La::TSIZED as usize];
+        let is_sized = |bound: &Bound| bound.tr == self.lang_tr(La::TSIZED);
         if self.is_relaxed_opaque(item.tok) && !bounds.iter().any(is_sized) {
             names.push("?Sized".into());
         }
@@ -446,8 +445,8 @@ fn ambiguous(g: &G) -> Ambiguous {
             add(Kind::Type, g.tok(alias.tok - 1).payload(), mkdef(d::ALIAS, i as u32));
         }
     }
-    for i in g.base.traits as usize..g.traits.len() {
-        add(Kind::Type, g.traits[i].name, mkdef(d::TRAIT, i as u32));
+    for i in g.own_traits() {
+        add(Kind::Type, g.traits[i].name, mkdef(d::TRAIT, i.bits()));
     }
     for i in (*g.root as usize..g.modules.len()).filter(|i| !g.modules[*i].block) {
         add(Kind::Type, g.modules[i].name, mkdef(d::MOD, i as u32));

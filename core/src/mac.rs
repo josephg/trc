@@ -15,6 +15,8 @@ use crate::{
     util::{Alone, Phase, VArr},
 };
 use std::cell::Cell;
+use std::ops::Deref;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use syntax::In;
 
@@ -633,7 +635,7 @@ pub struct Shared {
     pub cut: std::sync::Mutex<Vec<(u32, syntax::Around)>>,
     /// All macros outside of fns. Any thread may add some, their numbers get nowhere.
     /// Those of an image are null until somebody asks for them: see `G::mac_of`.
-    pub list: VArr<*const Macro>,
+    pub list: VArr<Option<&'static Macro>>,
     pub defs: VArr<MDef>,
     /// Is there a `macro` that is not built in?
     pub decls: Phase<bool>,
@@ -755,7 +757,7 @@ impl Shared {
         self.items.is_empty() && !self.grown.load(Relaxed)
     }
     pub fn add(&self, m: &'static Macro) -> u32 {
-        self.list.extend(&[m as *const Macro])
+        self.list.extend(&[Some(m)])
     }
 }
 /// A macro as it is in an image.
@@ -824,11 +826,9 @@ impl G {
     /// Macro `i` outside of fns.
     #[inline]
     pub fn mac_of(&self, i: usize) -> &'static Macro {
-        let m = self.mac.list.read(i as u32);
-        if m.is_null() {
-            self.old_mac(i)
-        } else {
-            unsafe { &*m }
+        match self.mac.list.read(i as u32) {
+            Some(m) => m,
+            None => self.old_mac(i),
         }
     }
     #[cold]
@@ -842,7 +842,7 @@ impl G {
         (m.exported, m.inner) = (x.exported, x.inner);
         // Another thread may do the same.
         let m: &'static Macro = Box::leak(Box::new(m));
-        self.mac.list.publish(i, m);
+        self.mac.list.publish(i, Some(m));
         m
     }
 }
@@ -904,7 +904,7 @@ pub fn path_start(t: u32) -> bool {
 fn path_kw(t: u32) -> bool {
     t.kind() == k::KW && (matches!(t.payload(), s::SELF | s::SELFTY | s::SUPER | s::CRATE) || t.payload() >= s::NPRE)
 }
-fn literal(t: u32) -> bool {
+pub fn literal(t: u32) -> bool {
     matches!(t.kind(), k::INT..=k::BSTR) || t == kw(s::TRUE) || t == kw(s::FALSE)
 }
 fn begins_expr(t: u32) -> bool {
@@ -3081,10 +3081,30 @@ struct Ev {
 const ENTER: u32 = 1 << 30;
 const ITER: u32 = 1 << 31;
 
+/// A macro that is called.
+#[derive(Clone)]
+pub enum Found {
+    /// Of a crate: these stay.
+    Shared(&'static Macro),
+    /// One in `X::locals`, which may go while it is expanded.
+    Local(Rc<Macro>),
+}
+impl Deref for Found {
+    type Target = Macro;
+    #[inline]
+    fn deref(&self) -> &Macro {
+        match self {
+            Found::Shared(m) => m,
+            Found::Local(m) => m,
+        }
+    }
+}
+/// What `X::find` says of a call: the macro, if there is one, and the positions of its name and its opening bracket.
+pub type Call = (Option<Found>, u32, u32);
 /// A macro defined in a fn: visible while `Fx::scope` of `G::nsym` leads to it. `undo` and `loops`: what was in scope
 /// at its definition.
 pub struct LocalMac {
-    m: Box<Macro>,
+    m: Rc<Macro>,
     prev: u32,
     pub undo: u32,
     pub loops: u32,
@@ -3157,7 +3177,7 @@ pub struct X<'g> {
     /// module) for a glob, or (block, `IS_MOD | name`, module).
     pub uses: Vec<(u32, u32, Def)>,
     /// What names mean: (textual scope, name, module).
-    known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
+    known: Box<[Cell<((u32, u32, u32), Option<&'static Macro>)>]>,
 }
 impl Drop for X<'_> {
     /// Gives back what is left of the last piece, if nobody has taken one behind it. A program may stand on hundreds of
@@ -3248,7 +3268,7 @@ impl<'g> X<'g> {
             expr: false,
             home: Cell::new((NONE, false)),
             uses: vec![],
-            known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into(),
+            known: vec![Cell::new(((NONE, 0, 0), None)); KNOWN].into(),
         }
     }
     /// Lints look at the expansions in bodies of the program once all are read.
@@ -3578,29 +3598,29 @@ impl<'g> X<'g> {
     }
     /// Must the call at `p` wait? Its macro is not known, or one that has not been called there yet.
     pub fn waits(&self, p: u32) -> bool {
-        self.held(self.find(p))
+        self.held(&self.find(p))
     }
-    pub fn held(&self, (m, q, _): (*const Macro, u32, u32)) -> bool {
-        m.is_null()
-            || !self.first
-                && unsafe { (*m).native.foreign() }
+    pub fn held(&self, (m, q, _): &Call) -> bool {
+        m.as_deref().is_none_or(|m| {
+            !self.first
+                && m.native.foreign()
                 && !self.g.mac.last.load(Relaxed)
-                && !crate::pm::answered(unsafe { &*m }, self.place(q))
+                && !crate::pm::answered(m, self.place(*q))
+        })
     }
     /// Is `m`, called at `p`, one of the library, though an import that is not known yet has its name? One in the body
     /// that is being read is known, see `note_use`.
-    pub fn hides(&self, (m, q, _): (*const Macro, u32, u32), p: u32) -> bool {
+    pub fn hides(&self, m: &Macro, q: u32, p: u32) -> bool {
         let g = self.g;
-        let open = unsafe { (*m).open };
+        let open = m.open;
         if q != p || open != 0 && !in_prelude(open) && g.mine(open) {
             return false;
         }
         let sym = g.tok(q).payload();
         g.mac.covers.contains(&sym) && g.lexical(self.module, MACSYM | sym, 0) == 0 && self.by_use(sym) == 0
     }
-    /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is
-    /// none.
-    pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {
+    /// The macro called at `p`.
+    pub fn find(&self, p: u32) -> Call {
         let g = self.g;
         let macs = &g.mac;
         let mut q = p;
@@ -3615,12 +3635,12 @@ impl<'g> X<'g> {
             if dk(x) == d::MACRO {
                 let m = g.mac_of(di(x));
                 if di(x) < g.base.macs as usize || m.order.load(Relaxed) <= self.until {
-                    m as *const Macro
+                    Some(Found::Shared(m))
                 } else {
-                    std::ptr::null()
+                    None
                 }
             } else {
-                std::ptr::null()
+                None
             }
         };
         let core = || global(g.names.get(CORE, MACSYM | sym).ty);
@@ -3631,7 +3651,7 @@ impl<'g> X<'g> {
             let m = g.near(p, self.module, sym);
             if m != self.module && q == p {
                 let m = global(g.lexical(m, MACSYM | sym, 0));
-                if !m.is_null() {
+                if m.is_some() {
                     return self.real(m, q);
                 }
             }
@@ -3647,18 +3667,17 @@ impl<'g> X<'g> {
             // What another macro made must not hide anything from code outside of it.
             // One that an expansion in this fn defines may be on both lists. The first walk over a crate has read an
             // included file by itself, so that its macros are other ones than those of the crate.
-            let twice = |m: *const Macro, n: *const Macro| {
-                if !self.first && !m.is_null() && unsafe { (*m).open != (*n).open } {
+            let twice = |m: &Option<Found>, n: &Macro| {
+                if !self.first && m.as_deref().is_some_and(|m| m.open != n.open) {
                     fail(q, format!("`{}` is ambiguous", g.name(sym)));
                 }
             };
-            let or = |a: *const Macro, b| if a.is_null() { b } else { a };
-            let mut found: *const Macro = std::ptr::null();
+            let mut found: Option<Found> = None;
             while l != 0 {
                 let x = &self.locals[l as usize - 1];
                 if x.m.name == sym {
-                    twice(found, &*x.m);
-                    found = &*x.m;
+                    twice(&found, &x.m);
+                    found = Some(Found::Local(x.m.clone()));
                     if x.m.depth <= self.depth {
                         if q < X0 && self.module >= *g.root {
                             self.apart(sym, q, &x.m);
@@ -3682,8 +3701,8 @@ impl<'g> X<'g> {
             };
             let key = (h, sym, self.module);
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
-            if found.is_null() && c.get().0 == key {
-                return self.real(c.get().1, q);
+            if found.is_none() && c.get().0 == key {
+                return self.real(c.get().1.map(Found::Shared), q);
             }
             let (h0, mut passed) = (h, false);
             while h != 0 {
@@ -3691,8 +3710,8 @@ impl<'g> X<'g> {
                 passed |= x.0 == NONE;
                 if x.0 == sym {
                     let m = g.mac_of(x.1 as usize);
-                    twice(found, m);
-                    found = m;
+                    twice(&found, m);
+                    found = Some(Found::Shared(m));
                     if m.depth <= depth {
                         if q < X0 && self.module >= *g.root {
                             self.apart(sym, q, m);
@@ -3703,55 +3722,61 @@ impl<'g> X<'g> {
                 h = x.2;
             }
             // Only one that a macro has made: that must not hide anything.
-            if h == 0 && !found.is_null() && self.module >= *g.root {
+            if h == 0 && found.is_some() && self.module >= *g.root {
                 let mut m = self.module;
                 loop {
-                    twice(found, or(global(g.names.get(m, MACSYM | sym).ty), found));
+                    if let Some(n) = global(g.names.get(m, MACSYM | sym).ty) {
+                        twice(&found, &n);
+                    }
                     if !g.modules[m as usize].block {
                         break;
                     }
                     m = g.modules[m as usize].parent;
                 }
-                twice(found, or(global(self.around(sym)), found));
+                if let Some(n) = global(self.around(sym)) {
+                    twice(&found, &n);
+                }
             }
-            if found.is_null() && !self.uses.is_empty() {
+            if found.is_none() && !self.uses.is_empty() {
                 found = global(self.by_use(sym));
             }
-            if found.is_null() {
+            if found.is_none() {
                 found = global(g.lexical(self.module, MACSYM | sym, 0));
-                let near = !found.is_null();
+                let near = found.is_some();
                 if near && self.module >= *g.root {
                     self.sure(sym, q);
                 }
                 if *g.procmac {
                     self.own_proc(q);
                 }
-                if found.is_null() && (*macs.uses || self.module < *g.root) {
+                if found.is_none() && (*macs.uses || self.module < *g.root) {
                     found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty);
                 }
-                if found.is_null() {
+                if found.is_none() {
                     let p = g.prel_in(self.module);
                     if p != 0 && p != NONE {
                         found = global(g.lookup(p, MACSYM | sym, 0));
                     }
                 }
-                if found.is_null() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) {
+                if found.is_none() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) {
                     found = core();
                 }
-                if !found.is_null() && !near && g.feat(BARE) && !self.in_bare(q) {
-                    found = std::ptr::null();
+                if !near && g.feat(BARE) && !self.in_bare(q) {
+                    found = None;
                 }
             }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on
             // where.
-            if !found.is_null() {
-                self.steady(unsafe { &*found }, q);
-            }
-            if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 {
-                c.set((key, found));
-            }
-            if passed && self.scope.is_some() && !found.is_null() {
-                macs.passed.lock().unwrap().push((q, sym, h0, unsafe { &*found }.open));
+            if let Some(m) = &found {
+                self.steady(m, q);
+                match m {
+                    // One of the body is found again each time.
+                    Found::Shared(m) if self.scope.is_none() && m.depth == 0 => c.set((key, Some(*m))),
+                    _ => {}
+                }
+                if passed && self.scope.is_some() {
+                    macs.passed.lock().unwrap().push((q, sym, h0, m.open));
+                }
             }
             found
         } else {
@@ -3770,7 +3795,7 @@ impl<'g> X<'g> {
                     })
                 {
                     let m = core();
-                    if !m.is_null() {
+                    if m.is_some() {
                         return (m, q, q + 2);
                     }
                 }
@@ -3804,12 +3829,12 @@ impl<'g> X<'g> {
                     self.made_export(y, sym, q);
                 }
                 let m = global(y);
-                if !m.is_null() {
-                    self.steady(unsafe { &*m }, q);
+                if let Some(m) = &m {
+                    self.steady(m, q);
                 }
                 m
             } else {
-                std::ptr::null()
+                None
             }
         };
         self.real(m, q)
@@ -4153,19 +4178,15 @@ impl<'g> X<'g> {
             m = self.g.modules[m as usize].parent;
         }
     }
-    fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) {
-        (
-            if !m.is_null() && unsafe { &*m }.native == Native::Item && self.g.name(unsafe { &*m }.name) != "iter" {
-                self.builtin(q, unsafe { &*m }.name)
-            } else {
-                m
-            },
-            q,
-            q + 2,
-        )
+    fn real(&self, m: Option<Found>, q: u32) -> Call {
+        let m = m.map(|m| match m.native {
+            Native::Item if self.g.name(m.name) != "iter" => Found::Shared(self.builtin(q, m.name)),
+            _ => m,
+        });
+        (m, q, q + 2)
     }
     #[cold]
-    fn builtin(&self, q: u32, name: u32) -> *const Macro {
+    fn builtin(&self, q: u32, name: u32) -> &'static Macro {
         match self
             .g
             .names
@@ -4196,7 +4217,7 @@ impl<'g> X<'g> {
     /// bodies are compiled here, too.
     #[cold]
     #[inline(never)]
-    fn tucked(&self, p: u32, q: u32) -> *const Macro {
+    fn tucked(&self, p: u32, q: u32) -> &'static Macro {
         let g = self.g;
         let sym = g.tok(q).payload();
         let ours = p == q || p + 2 == q && g.tok(p) == kw(s::CRATE);
@@ -4224,10 +4245,8 @@ impl<'g> X<'g> {
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
     pub fn call(&mut self, p: u32) -> (u32, u32, u32) {
-        let (mut m, q, open) = self.find(p);
-        if m.is_null() {
-            m = self.tucked(p, q);
-        }
+        let (m, q, open) = self.find(p);
+        let m = m.unwrap_or_else(|| Found::Shared(self.tucked(p, q)));
         if self.depth >= self.g.limit() {
             fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q).payload())));
         }
@@ -4238,7 +4257,6 @@ impl<'g> X<'g> {
                 let x = made[i];
                 // It was made before the fns were read, so its contexts say `GLOBAL`. That is right for the items in
                 // it, whose bodies are read by others.
-                let m = unsafe { &*m };
                 let at = m.at.load(Relaxed);
                 if at < HYGIENIC {
                     for i in 1..=m.ctxs.len() as u32 {
@@ -4248,15 +4266,14 @@ impl<'g> X<'g> {
                 return (x.1, x.2, open + self.g.tok(open).payload() + 1);
             }
         }
-        // Neither the list of macros nor their boxes change while one is expanded.
-        let (a, b) = self.expand(unsafe { &*m }, q, open);
+        let (a, b) = self.expand(&m, q, open);
         (a, b, open + self.g.tok(open).payload() + 1)
     }
     /// Defines the `macro_rules!` at `p` in a fn; returns what `live` becomes, and the position after it.
     pub fn local(&mut self, p: u32, undo: u32, loops: u32) -> (u32, u32) {
         let (name, open, after) = rules(self.g, p);
         let m = define(self.g, name, open, self.locals.len() as u32, self.depth);
-        self.locals.push(LocalMac { m: Box::new(m), prev: self.live, undo, loops });
+        self.locals.push(LocalMac { m: Rc::new(m), prev: self.live, undo, loops });
         (self.locals.len() as u32, after)
     }
 

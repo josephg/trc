@@ -517,7 +517,7 @@ impl Fx<'_> {
                 fail(tk, "format argument must be a string literal");
             }
             if what != 0 {
-                self.oblige(self.lang(La::DISPLAY), a.0, tk);
+                self.oblige(self.lang_tr(La::DISPLAY).into(), a.0, Written::at(tk));
             }
             if text.is_empty() {
                 return Some((
@@ -715,7 +715,7 @@ impl Fx<'_> {
         }
         for x in &out {
             if let Piece::Arg { arg, kind, width, prec, .. } = x {
-                self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, starts[*arg]);
+                self.oblige(self.lang_tr(KINDS[*kind as usize]).into(), args[*arg].0, Written::at(starts[*arg]));
                 for c in [width, prec] {
                     if let Count::Arg(a) = c {
                         self.must(t::USIZE, args[*a].0);
@@ -933,7 +933,7 @@ impl Fx<'_> {
             // `ArgumentType::Placeholder`.
             let gv = self.ltl.len() as u32;
             self.ltl.push(at);
-            let f = g.traits[self.lang(KINDS[kind as usize]) as usize].f0;
+            let f = g.traits[self.lang_tr(KINDS[kind as usize])].f0;
             let l = self.tuple(&[self.ltl[gv as usize]]);
             let f = self.mkfndef(f, l);
             self.store(t::USIZE, d.p, off, r);

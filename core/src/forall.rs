@@ -10,7 +10,8 @@ const DEEP: u32 = 4;
 impl<'g> Fx<'g> {
     /// The impls that may be meant by `args: tr`, once all their bounds are asked together.
     #[cold]
-    pub(super) fn fitting(&mut self, tr: u32, args: Ty, tk: u32) -> Vec<TImpl> {
+    /// `call`: where that is asked, if a call does.
+    pub(super) fn fitting(&mut self, tr: TraitId, args: Ty, call: Option<Written>) -> Vec<TImpl> {
         let g = self.g;
         let me = self.trself(tr, args);
         let h = self.head(me);
@@ -24,7 +25,7 @@ impl<'g> Fx<'g> {
             }
         }
         if fit.len() > 1 {
-            self.without_leaks(tr, args, tk, &mut fit);
+            self.without_leaks(tr, args, call, &mut fit);
         }
         fit
     }
@@ -56,9 +57,9 @@ impl<'g> Fx<'g> {
             return None;
         }
         let t = self.sh(t);
-        let (it, a) = self.pending.iter().filter(|o| o.tr & BIND != 0 && o.tr < OPQ).find_map(|o| {
+        let (it, a) = self.pending.iter().filter(|o| o.tr.as_item().is_some()).find_map(|o| {
             let (a, r) = self.pair(o.args);
-            (self.sh(r) == t).then_some((o.tr & !BIND, a))
+            (self.sh(r) == t).then_some((o.tr.expect_item(), a))
         })?;
         if !self.g.with_lifetimes(it) {
             return None;
@@ -76,11 +77,18 @@ impl<'g> Fx<'g> {
     /// Is only one impl left for a bound with `for<..>`, `raw: tr`, here for `args`? Then its types are those of the
     /// impl.
     #[cold]
-    pub(super) fn only_one(&mut self, tr: u32, raw: Ty, args: Ty) -> bool {
-        if !self.g.binders.lock().unwrap().iter().any(|b| b.0 == Bound { tr, args: raw }) {
+    pub(super) fn only_one(&mut self, tr: TraitId, raw: Ty, args: Ty) -> bool {
+        if !self
+            .g
+            .binders
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|b| b.0 == Bound { tr: tr.into(), args: raw })
+        {
             return false;
         }
-        let fit = self.fitting(tr, args, NONE);
+        let fit = self.fitting(tr, args, None);
         let [im] = fit[..] else { return false };
         let gv = self.fresh(im.np);
         let head = self.inst(im.args, gv);
@@ -118,8 +126,8 @@ impl<'g> Fx<'g> {
     /// Two traits have a method that is called on an `x`. Is there an impl of this one, `tr`, once all that it and the
     /// impls below it ask for is taken together? The work is only worth it where there would be an error.
     #[cold]
-    pub(super) fn has_impl(&mut self, tr: u32, x: Ty) -> bool {
-        let n = self.g.traits[tr as usize].np;
+    pub(super) fn has_impl(&mut self, tr: TraitId, x: Ty) -> bool {
+        let n = self.g.traits[tr].np;
         self.tried(|s| {
             let gv = s.fresh_on(x, n);
             let args = s.trref(tr, gv);
@@ -127,13 +135,13 @@ impl<'g> Fx<'g> {
         })
     }
     /// `fitting`, asked anew for each bound of an impl, as deep as `DEEP`; none if not only impls count.
-    fn fitting_deep(&mut self, tr: u32, args: Ty, depth: u32) -> Option<Vec<TImpl>> {
+    fn fitting_deep(&mut self, tr: TraitId, args: Ty, depth: u32) -> Option<Vec<TImpl>> {
         let g = self.g;
         let me = self.trself(tr, args);
         if depth > DEEP
             || tr <= FN
             || g.is_auto(tr)
-            || g.traits[tr as usize].lang != 0
+            || g.traits[tr].lang != 0
             || self.is_var(me)
             || self.dynamic(me)
             || matches!(self.lk_any(me), Lt::Opq(..))
@@ -162,12 +170,12 @@ impl<'g> Fx<'g> {
             return false;
         }
         let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
-        for b in bounds.iter().filter(|b| b.tr & BIND == 0) {
+        for b in bounds.iter().filter(|b| b.tr.is_trait()) {
             let a = self.inst(b.args, gv);
             if self.norm(a, false) & LOCAL == 0 {
                 continue;
             }
-            let Some(fit) = self.fitting_deep(b.tr, a, depth + 1) else {
+            let Some(fit) = self.fitting_deep(b.tr.expect_trait(), a, depth + 1) else {
                 continue;
             };
             match fit[..] {
@@ -198,11 +206,11 @@ impl<'g> Fx<'g> {
         r
     }
     /// Leaves out the impls that do not hold for all lifetimes, if a bound with `for<..>` on `tr` asks for them.
-    fn without_leaks(&mut self, tr: u32, args: Ty, tk: u32, fit: &mut Vec<TImpl>) {
+    fn without_leaks(&mut self, tr: TraitId, args: Ty, call: Option<Written>, fit: &mut Vec<TImpl>) {
         let g = self.g;
         let asked: Vec<(Bound, u32)> = g.binders.lock().unwrap().iter().filter(|b| b.0.tr == tr).copied().collect();
         for (b, q) in asked {
-            if !g.asked_by(q, tk) {
+            if call.is_some_and(|call| !g.asked_by(q, call)) {
                 continue;
             }
             if self.tried(|s| {
@@ -210,7 +218,7 @@ impl<'g> Fx<'g> {
                 let a = s.inst(b.args, gv);
                 s.unify(a, args)
             }) {
-                let Some((at, names)) = g.for_names(q, tr) else {
+                let Some((at, names)) = g.for_names(q, tr.into()) else {
                     continue;
                 };
                 fit.retain(|im| !self.leaks(im, at, &names, args, 0));
@@ -225,7 +233,7 @@ impl<'g> Fx<'g> {
             let Some(q) = g.binders.lock().unwrap().iter().find(|x| x.0 == *b).map(|x| x.1) else {
                 continue;
             };
-            if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE {
+            if is_fn_trait(b.tr) {
                 if self.one_lifetime(im, args, b, q) {
                     return true;
                 }
@@ -297,11 +305,11 @@ impl<'g> Fx<'g> {
             leak = false;
         }
         if leak {
-            let me = self.trself(b.tr, a);
+            let me = self.trself(b.tr.expect_trait(), a);
             let h = self.head(me);
             let mut any = false;
             for h in std::iter::once(h).chain((h != ANY).then_some(ANY)) {
-                let mut l = g.impls_for(b.tr, h, || self.second(b.tr, a));
+                let mut l = g.impls_for(b.tr.expect_trait(), h, || self.second(b.tr.expect_trait(), a));
                 while let Some((_, other)) = l.next(g) {
                     if !self.tried(|s| s.told_by(&other, a)) {
                         continue;
@@ -329,10 +337,10 @@ impl<'g> Fx<'g> {
             return false;
         }
         for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
-            if b.tr & BIND != 0 {
+            if !b.tr.is_trait() {
                 continue;
             }
-            let name = tok(k::IDENT, g.traits[b.tr as usize].name);
+            let name = tok(k::IDENT, g.traits[b.tr.expect_trait()].name);
             let with_one = |q: &u32| {
                 g.tok(*q) == name
                     && g.tok(q + 1) == k::LT
@@ -353,29 +361,29 @@ impl<'g> Fx<'g> {
     pub(super) fn settle_last(&mut self) -> bool {
         for i in 0..self.pending.len() {
             let Ob { tr, args, tk, .. } = self.pending[i];
-            if tr & BIND == 0 {
+            if tr.is_trait() {
                 if self.by_trait(tr, args) {
                     return true;
                 }
                 continue;
             }
-            if tr >= OPQ {
+            if tr.as_operator().is_some() {
                 continue;
             }
-            let it = tr & !BIND;
+            let it = tr.expect_item();
             if self.by_same(it, args, tk) {
                 return true;
             }
             let x = self.g.atys[it as usize];
             let whole = self.pair(args).0;
-            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.of.expect_trait(), whole) {
+            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.of.expect_trait().into(), whole) {
                 return true;
             }
         }
         false
     }
     /// `<A as Tr>::X` is to be some type: another `<B as Tr>::X` that nobody knows, or what the only bound on it says.
-    fn by_same(&mut self, it: u32, args: Ty, tk: u32) -> bool {
+    fn by_same(&mut self, it: u32, args: Ty, asked: Written) -> bool {
         let (a, t) = self.pair(args);
         let t = self.norm(t, false);
         let other = match self.lk_any(t) {
@@ -388,10 +396,12 @@ impl<'g> Fx<'g> {
         };
         // Only within `for<'a> fn(..)` such a type stays as it is written; elsewhere it could be the same for other
         // types.
-        if let Some(x) = other.filter(|_| self.g.with_lifetimes(it) && self.g.near_fn_type(tk)) {
+        if let Some(x) =
+            other.filter(|_| self.g.with_lifetimes(it) && asked.token().is_some_and(|tok| self.g.near_fn_type(tok)))
+        {
             return self.solves(x, a);
         }
-        let own: Vec<Ty> = self.env.iter().filter(|b| b.tr == BIND | it).map(|b| b.args).collect();
+        let own: Vec<Ty> = self.env.iter().filter(|b| b.tr == Asks::item(it)).map(|b| b.args).collect();
         if self.g.atys[it as usize].np == 0 {
             return false;
         }
@@ -408,9 +418,9 @@ impl<'g> Fx<'g> {
         }
     }
     /// What the trait asks of its parameters tells `Self`: `trait Tr<U: Same<Ty = Self>>`.
-    fn by_trait(&mut self, tr: u32, args: Ty) -> bool {
+    fn by_trait(&mut self, tr: Asks, args: Ty) -> bool {
         let (g, tk) = (self.g, self.p);
-        let t = &g.traits[tr as usize];
+        let t = &g.traits[tr.expect_trait()];
         if t.np < 2 {
             return false;
         }
@@ -422,7 +432,7 @@ impl<'g> Fx<'g> {
             self.ltl.push(a);
         }
         for b in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {
-            if b.tr & BIND == 0 {
+            if b.tr.is_trait() {
                 continue;
             }
             let a = self.inst(b.args, gv);
@@ -431,7 +441,7 @@ impl<'g> Fx<'g> {
             if !self.is_var(want) {
                 continue;
             }
-            if let Some(x) = self.try_proj(b.tr & !BIND, a, tk) {
+            if let Some(x) = self.try_proj(b.tr.expect_item(), a, tk) {
                 if self.solves(want, x) {
                     return true;
                 }
@@ -465,7 +475,7 @@ impl<'g> Fx<'g> {
             || g.bounds
                 .slice(x.b0 as usize, x.nb as usize)
                 .iter()
-                .any(|b| b.tr & BIND == 0 && (b.tr == g.lang[La::TSIZED as usize] || g.self_sized(b.tr)))
+                .any(|b| b.tr.is_trait() && (b.tr == g.lang_tr(La::TSIZED) || g.self_sized(b.tr.expect_trait())))
     }
 }
 
@@ -475,18 +485,17 @@ fn ends(t: u32) -> bool {
 }
 
 impl G {
-    /// Is the bound at `q` one of the fn that is called at `tk`, or of something else than a fn? What such a bound
+    /// Is the bound at `q` one of the fn that is called at `call`, or of something else than a fn? What such a bound
     /// leads to is asked for later, and then not for all lifetimes.
-    fn asked_by(&self, mut q: u32, tk: u32) -> bool {
-        if tk == NONE {
-            return true;
-        }
+    fn asked_by(&self, mut q: u32, call: Written) -> bool {
         while !matches!(self.tok(q).kind(), k::SEMI | k::LC | k::RC | k::EOF) && self.tok(q) != kw(s::FN) {
             q -= 1;
         }
         self.tok(q) != kw(s::FN)
-            || (crate::lint::begins(self, tk)..=tk)
-                .any(|i| self.tok(i).payload() == self.tok(q + 1).payload() && self.tok(i).kind() == k::IDENT)
+            || call.token().is_some_and(|tk| {
+                (crate::lint::begins(self, tk)..=tk)
+                    .any(|i| self.tok(i).payload() == self.tok(q + 1).payload() && self.tok(i).kind() == k::IDENT)
+            })
     }
     /// Has impl `im`, which fits `args`, a bound with `for<..>` that no impl proves for all lifetimes?
     #[cold]
@@ -502,10 +511,10 @@ impl G {
                 return false;
             };
             let a = self.subst(b.args, &l);
-            let h = self.head(self.trargs(b.tr, &a)[0]);
+            let h = self.head(self.trargs(b.tr.expect_trait(), &a)[0]);
             let mut fit = vec![];
             for h in [h, ANY] {
-                let mut l = self.impls_for(b.tr, h, || Some(self.second(b.tr, a)));
+                let mut l = self.impls_for(b.tr.expect_trait(), h, || Some(self.second(b.tr.expect_trait(), a)));
                 while let Some((_, other)) = l.next(self) {
                     if self.fit(&other, a, depth + 1).is_some() {
                         fit.push(other);
@@ -521,12 +530,12 @@ impl G {
     }
     /// Of a bound with `for<..>` that begins at `q`: where trait `tr` is named, if it has arguments, and all lifetimes
     /// that are bound.
-    fn for_names(&self, mut q: u32, tr: u32) -> Option<(u32, Vec<u32>)> {
+    fn for_names(&self, mut q: u32, tr: Asks) -> Option<(u32, Vec<u32>)> {
         // Not a trait but an associated type: `-> U` of `for<'a> Fn(&'a T) -> U`.
-        if tr & BIND != 0 {
+        if !tr.is_trait() {
             return None;
         }
-        let name = tok(k::IDENT, self.traits[tr as usize].name);
+        let name = tok(k::IDENT, self.traits[tr.expect_trait()].name);
         let mut names = vec![];
         for _ in 0..1000 {
             let t = self.tok(q);
@@ -664,7 +673,7 @@ impl G {
             }
             self.tok(q + 2) == k::LT && self.tok(q + 3).kind() == k::LIFE && q + 3 < end
         };
-        first(x.tok, s::TYPE) || first(self.traits[x.of.expect_trait() as usize].tok, s::TRAIT)
+        first(x.tok, s::TYPE) || first(self.traits[x.of.expect_trait()].tok, s::TRAIT)
     }
     /// Is there no `?Sized` among the bounds that begin at `q`?
     fn never_relaxed(&self, mut q: u32) -> bool {

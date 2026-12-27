@@ -505,7 +505,7 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
 }
 
 /// A table with room for `cap` rows. In a project only the first crate has it: `project::tables` gives others that one.
-fn fresh<T: Copy + crate::zeroed::Zeroed>(job: &Job, cap: usize) -> VArr<T> {
+fn fresh<T: Copy + crate::zeroed::Zeroed, K>(job: &Job, cap: usize) -> VArr<T, K> {
     VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
@@ -678,6 +678,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         patsym: fresh(job, cap),
         odds: Default::default(),
         selfj: Default::default(),
+        headers: Default::default(),
         cands: fresh(job, cap),
         inners: Column::new(LOCAL as usize),
         traits: fresh(job, cap),
@@ -965,7 +966,7 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         consts: n(g.consts.len()),
         adts: n(g.adts.len()),
         aliases: n(g.aliases.len()),
-        traits: n(g.traits.len()),
+        traits: TraitId::at(n(g.traits.len())),
         timpls: n(g.timpls.len()),
         impls: n(g.lib_impls.len()),
         tys: n(g.tys.len()),
@@ -1084,8 +1085,7 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
 
 /// Outside of core, `#[lang = ".."]` needs a feature, with which a crate may be what core is for others.
 fn own_lang_items(g: &G) {
-    let traits = g.base.traits as usize..g.traits.len();
-    let traits = traits.map(|i| (i as u32, g.traits[i].lang, g.traits[i].tok));
+    let traits = g.own_traits().map(|i| (i.bits(), g.traits[i].lang, g.traits[i].tok));
     let adts = g.base.adts as usize..g.adts.len();
     let adts = adts.map(|i| (i as u32, g.adts[i].lang, g.adts[i].tok));
     for (i, lang, tok) in traits.chain(adts).filter(|x| x.1 != 0) {
@@ -1505,7 +1505,7 @@ fn builtin(g: &G) {
         nc: 0,
         t0: 0,
         nt: 0,
-        b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }),
+        b0: g.bounds.push(Bound { tr: CLONE.into(), args: t::PARAM0 }),
         ns: 1,
         na: 1,
         nb: 1,
@@ -1523,7 +1523,7 @@ fn builtin(g: &G) {
     g.traits.push(Trait { name: lex::s::FNONCE, np: 2, nt: 1, ns: 0, nb: 0, ..own });
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] {
         g.traits
-            .push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up, args: fa }), ..own });
+            .push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up.into(), args: fa }), ..own });
     }
     // `trait Drop { fn drop(&mut self); }`
     g.traits
@@ -1547,7 +1547,7 @@ fn builtin(g: &G) {
             al: 0,
         }),
     );
-    g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
+    g.names.set(TROWN | FNONCE.bits(), lex::s::OUTPUT, 0, x);
     let x = mkdef(
         d::FN,
         g.fns.push(Func {
@@ -1591,7 +1591,7 @@ fn builtin(g: &G) {
             vis: 0,
         }),
     );
-    g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
+    g.names.set(TROWN | CLONE.bits(), lex::s::FCLONE, 1, x);
     for _ in FCALL..FDROP {
         g.fns.push(Func {
             name: 0,
@@ -1609,7 +1609,7 @@ fn builtin(g: &G) {
         ret: t::UNIT,
         ..g.fns[FCLONE as usize]
     });
-    g.names.set(TROWN | DROP, lex::s::FDROP, 1, mkdef(d::FN, FDROP));
+    g.names.set(TROWN | DROP.bits(), lex::s::FDROP, 1, mkdef(d::FN, FDROP));
     for _ in FMOVED..NBF {
         g.fns
             .push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE as usize] });

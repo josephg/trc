@@ -32,14 +32,14 @@ impl<'g> Fx<'g> {
         for i in 0..self.pending.len() {
             let Ob { tr, args, tk, .. } = self.pending[i];
             // What the fn itself asks for goes before any impl.
-            if tr & BIND != 0 || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != 0) {
+            if !tr.is_trait() || self.env.iter().any(|b| b.tr == tr && self.same(b.args, args) != 0) {
                 continue;
             }
-            let me = self.trself(tr, args);
+            let me = self.trself(tr.expect_trait(), args);
             if self.is_var(me) || self.open_number(me) {
                 continue;
             }
-            let mut fit = self.fitting(tr, args, tk);
+            let mut fit = self.fitting(tr.expect_trait(), args, Some(tk));
             if fit.len() < 2 {
                 continue;
             }

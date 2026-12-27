@@ -180,7 +180,7 @@ impl Fx<'_> {
         let mut asked = vec![];
         if !self.pending.is_empty() {
             self.pending.retain(|o| {
-                let own = o.tk >= tk && o.tk < q;
+                let own = o.tk.token().is_some_and(|at| (tk..q).contains(&at));
                 if own {
                     asked.push(*o);
                 }

@@ -319,7 +319,7 @@ struct Head {
     konst: bool,
 }
 /// An associated type of trait `tr`, at `tok`: one that an `impl Trait` in the result of a fn stands for.
-fn bare_aty(tr: u32, tok: u32) -> AType {
+fn bare_aty(tr: TraitId, tok: u32) -> AType {
     AType {
         name: s::IMPL,
         of: Giver::Trait(tr).into(),
@@ -1099,7 +1099,7 @@ impl<'g> Collect<'g> {
         // The name of a tuple or unit struct is also a value.
         let ctor = if matches!(a.kind, 1 | 2) { mkdef(d::CTOR, id) } else { 0 };
         self.define(name, mkdef(d::TYPE, id), ctor, h.vis, h.at);
-        self.o.hc |= h.flags & 3 == 1 << COPY;
+        self.o.hc |= h.flags & 3 == 1 << COPY.bits();
         self.o.adts.push(a);
     }
     /// A type `name`, whose fields are at the cursor, as long as no more is known of it.
@@ -1394,7 +1394,7 @@ impl<'g> Collect<'g> {
         }
         self.heads(h.start);
         self.o.lang = 0;
-        if !self.block(h.first, |c, e| c.trait_items(e, id)) {
+        if !self.block(h.first, |c, e| c.trait_items(e, TraitId::at(id))) {
             return;
         }
         // Some are known by an attribute of one of their fns.
@@ -2016,7 +2016,7 @@ impl<'g> Collect<'g> {
         true
     }
     /// The items of trait `id`.
-    fn trait_items(&mut self, end: u32, id: u32) -> bool {
+    fn trait_items(&mut self, end: u32, id: TraitId) -> bool {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
@@ -2070,7 +2070,7 @@ impl<'g> Collect<'g> {
                 self.skip_to_semi();
             } else if self.eat(kw(s::CONST)) {
                 (nm, x) = self.assoc_const();
-                self.o.consts[di(x)].tr = id + 1;
+                self.o.consts[di(x)].tr = id.bits() + 1;
             } else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) {
                 if !self.mac_in(flags, &mut |c, e| c.trait_items(e, id)) {
                     return false;
@@ -2078,7 +2078,7 @@ impl<'g> Collect<'g> {
                 continue;
             } else {
                 (nm, x) = self.qualified(2);
-                self.o.fns[di(x)].tr |= id + 1 | fn_bits(flags);
+                self.o.fns[di(x)].tr |= id.bits() + 1 | fn_bits(flags);
                 let q = self.o.fns[di(x)].sig;
                 if self.o.fns[di(x)].tr & ASYNC != 0 {
                     self.o.atys.push(bare_aty(id, q));
@@ -2094,7 +2094,7 @@ impl<'g> Collect<'g> {
     }
     /// Each `impl` in the result at `q` of a fn of trait `id` stands for an associated type without a name
     /// (`Fx::opaque_ret`), and so does the future of an `async fn`, by the place of its parameters.
-    fn rets(&mut self, mut q: u32, id: u32) {
+    fn rets(&mut self, mut q: u32, id: TraitId) {
         loop {
             let t = self.g.tok(q);
             if matches!(t.kind(), k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) {

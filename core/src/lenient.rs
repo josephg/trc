@@ -56,7 +56,7 @@ pub struct Lenient {
     /// A `derive` is wrong: it may be the one that knows an attribute.
     derives: AtomicBool,
     /// Traits of which an impl cannot be.
-    incoherent: Mutex<HashSet<u32>>,
+    incoherent: Mutex<HashSet<TraitId>>,
     /// What has been said of errors that only follow from others.
     left_out: Mutex<HashSet<String>>,
     /// Of each impl that is lost its trait and the names in its type: who has the trait is not known.
@@ -220,12 +220,12 @@ impl Fx<'_> {
             match guard(|| f(self)) {
                 Ok(r) => return Some(r),
                 Err(e) => {
-                    let (nolazy, deferred) = (self.nolazy, self.deferred);
+                    let (puts_off, deferred) = (self.puts_off, self.deferred);
                     // The bounds of fns that were read before this one.
                     let (sigb, sigf) = (std::mem::take(&mut self.sigb), std::mem::take(&mut self.sigf));
                     let mut parts = self.parts.take().unwrap_or_default();
                     self.anew();
-                    (self.nolazy, self.sigb, self.sigf) = (nolazy, sigb, sigf);
+                    (self.puts_off, self.sigb, self.sigf) = (puts_off, sigb, sigf);
                     // It is read again later, when more is known.
                     if deferred {
                         self.deferred = true;
@@ -282,7 +282,7 @@ impl G {
     /// What was being read when an error came is as before.
     #[cold]
     fn unfinished(&self) {
-        for i in self.base.traits as usize..self.traits.len() {
+        for i in self.own_traits() {
             let x = self.traits.at(i);
             x.state = if x.state == 1 { 0 } else { x.state };
         }
@@ -407,7 +407,7 @@ impl G {
     }
     /// The trait of the impl that `e` is about, if it says that the impl cannot be.
     #[cold]
-    pub fn never_coherent(&self, e: &CompileError) -> Option<u32> {
+    pub fn never_coherent(&self, e: &CompileError) -> Option<TraitId> {
         OF_HEADS
             .iter()
             .any(|code| e.has_code(code))
@@ -416,7 +416,7 @@ impl G {
     }
     /// The trait of the impl around `q`.
     #[cold]
-    pub fn trait_of_impl(&self, q: u32) -> Option<u32> {
+    pub fn trait_of_impl(&self, q: u32) -> Option<TraitId> {
         let own = self
             .timpls
             .slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize);
@@ -427,7 +427,7 @@ impl G {
         own.iter().find(around).map(|im| im.tr)
     }
     #[inline(always)]
-    pub fn incoherent(&self, tr: u32) -> bool {
+    pub fn incoherent(&self, tr: TraitId) -> bool {
         self.lenient.on && self.lenient.incoherent.lock().unwrap().contains(&tr)
     }
     /// The errors that this go has kept, without those that rustc does not tell beside others of them.
@@ -516,7 +516,7 @@ impl G {
             if im.tr < self.base.traits {
                 continue;
             }
-            let of_trait = self.declaration(self.traits[im.tr as usize].tok);
+            let of_trait = self.declaration(self.traits[im.tr].tok);
             let of_impl = self.declaration(im.tok);
             let within = |x: &CompileError, place: (u32, u32)| (place.0..place.1).contains(&x.tok) && bound(x);
             self.leave_out(all, |e, all| within(e, of_impl) && all.iter().any(|x| within(x, of_trait)));
@@ -596,7 +596,7 @@ impl G {
     }
     /// Trait `i` could not be read: it asks for nothing.
     #[cold]
-    pub fn lose_trait(&self, i: usize) {
+    pub fn lose_trait(&self, i: TraitId) {
         let x = self.traits.at(i);
         (x.state, x.b0, x.ns, x.na, x.nb) = (2, 0, 0, 0, 0);
         self.lose(x.name);
@@ -607,7 +607,7 @@ impl G {
         let ti = &self.timpls[im.id as usize];
         for &(name, def, _) in self.items(im) {
             if dk(def) == d::ATYPE {
-                let item = self.iitem(self.names.get(TROWN | ti.tr, name).ty, ti.tr);
+                let item = self.iitem(self.names.get(TROWN | ti.tr.bits(), name).ty, ti.tr);
                 self.iitems.set((ti.items + item) as usize, self.wrong_type() + 1);
             }
         }

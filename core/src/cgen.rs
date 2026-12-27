@@ -348,7 +348,7 @@ impl Fx<'_> {
                 _ => return NONE,
             },
             d::TRAIT => {
-                let x = &g.traits[di(of)];
+                let x = &g.traits[TraitId::at(di(of) as u32)];
                 (x.gt, x.module)
             }
             d::ALIAS => {
@@ -376,7 +376,7 @@ impl Fx<'_> {
             self.p = end;
             return ty;
         }
-        if self.nolazy {
+        if self.puts_off.constants() {
             self.deferred = true;
             self.eat(k::MINUS);
             self.p += if matches!(self.t().kind(), k::LC | k::NTO) {
@@ -434,6 +434,9 @@ impl Fx<'_> {
     /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type)
     /// and value.
     pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i128) {
+        if *self.g.ready == 0 && !(crate::mac::literal(self.t()) && (one || self.peek(1) == k::RB)) {
+            crate::decls::impls_early(self.g);
+        }
         let old = (
             std::mem::replace(&mut self.cmode, true),
             std::mem::replace(&mut self.dr, false),
@@ -727,7 +730,7 @@ impl Fx<'_> {
             self.p += 1 + if t.kind() == k::LP { t.payload() } else { 0 };
             return LEN | self.newvar(false);
         }
-        if self.nolazy {
+        if self.puts_off.constants() {
             self.deferred = true;
             while self.t().kind() != k::RB {
                 if matches!(self.t().kind(), k::LP | k::LB | k::LC) {

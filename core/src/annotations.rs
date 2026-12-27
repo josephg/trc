@@ -228,7 +228,7 @@ impl Fx<'_> {
                 let ob = self
                     .pending
                     .iter()
-                    .find(|ob| ob.tk == e.tok && ob.tr & BIND != 0 && ob.tr >= OPQ)?;
+                    .find(|ob| ob.tk == Written::at(e.tok) && ob.tr.as_operator().is_some())?;
                 // None is noted for `x += y`.
                 let sign = self.binops.iter().rev().find(|x| x.0 == e.tok)?.1;
                 let assigns = sign == 0;
@@ -237,7 +237,7 @@ impl Fx<'_> {
                 } else {
                     sign
                 };
-                let o = (ob.tr - OPQ) as u8;
+                let o = ob.tr.as_operator()?;
                 let operands = self.elems(ob.args);
                 let right = match self.lk(self.sh(operands[1])) {
                     Lt::IntVar => "i32".to_string(),
@@ -289,11 +289,11 @@ impl Fx<'_> {
         if let Some(told) = self.of_operator(&e) {
             return told;
         }
-        let mut asked = self.pending.iter().find(|ob| ob.tk == e.tok).copied();
+        let mut asked = self.pending.iter().find(|ob| ob.tk == Written::at(e.tok)).copied();
         let of_bound = asked.and_then(|ob| {
             let args = self.norm(ob.args, false);
             // Not each question is one about a trait.
-            let me = (ob.tr & BIND == 0).then(|| self.trself(ob.tr, args));
+            let me = (ob.tr.is_trait()).then(|| self.trself(ob.tr.expect_trait(), args));
             me.and_then(|me| self.unsolved_in(me)).or_else(|| self.unsolved_in(args))
         });
         let is_open = |x: &&Origin| self.is_unsolved(x.var) && self.in_source(x).is_some();
@@ -334,7 +334,7 @@ impl Fx<'_> {
             let args = self.norm(ob.args, false);
             let mut found = false;
             self.each_unsolved(args, &mut |x| found |= x == var);
-            found && ob.tr & BIND == 0
+            found && ob.tr.is_trait()
         };
         asked = asked.or_else(|| self.pending.iter().find(asks_for).copied());
         let origin = self.origin_of(var);
@@ -360,12 +360,12 @@ impl Fx<'_> {
         let is_given = origin.is_some_and(|x| self.spot(x.tok).is_generic);
         // What else asks for a trait of that type, as a macro that prints it, is not said.
         let of_trait = origin.is_some_and(|x| dk(x.owner) == d::FN && g.fns[di(x.owner)].of_trait().is_some());
-        let asked_for = asked.map(|ob| ob.tr).filter(|tr| tr & BIND == 0 && self.tells_types(*tr));
+        let asked_for = asked.and_then(|ob| ob.tr.as_trait()).filter(|tr| self.tells_types(*tr));
         let tr = asked_for.filter(|tr| of_trait || of_param == Some(*tr)).or(of_param);
         let mut notes: Vec<Remark> = vec![];
         let mut code = 282;
         if let Some(tr) = tr {
-            let name = g.name(g.traits[tr as usize].name);
+            let name = g.name(g.traits[tr].name);
             let note = |text: String| Remark { level: "note", text, ..Remark::default() };
             if name == "FromStr" {
                 code = 284;
@@ -549,7 +549,7 @@ impl Fx<'_> {
         }
         let spot = self.spot(origin.tok);
         let of = g.fns[di(origin.owner)].of_trait()?;
-        if spot.is_method || spot.start == spot.name || g.tok(spot.name - 2).payload() != g.traits[of as usize].name {
+        if spot.is_method || spot.start == spot.name || g.tok(spot.name - 2).payload() != g.traits[of].name {
             return None;
         }
         let msg = "cannot call associated function on trait without specifying the corresponding `impl` type";
@@ -578,22 +578,22 @@ impl Fx<'_> {
     }
 
     /// Does rustc ask for an impl of trait `tr` before it says that a type is not known?
-    fn tells_types(&self, tr: u32) -> bool {
-        let name = self.g.name(self.g.traits[tr as usize].name);
+    fn tells_types(&self, tr: TraitId) -> bool {
+        let name = self.g.name(self.g.traits[tr].name);
         !matches!(name, "Sized" | "Fn" | "FnMut" | "FnOnce" | "Send" | "Sync" | "Future" | "IntoFuture")
     }
     /// The trait that a parameter has to implement.
-    fn bound_of(&self, x: &Origin) -> Option<u32> {
+    fn bound_of(&self, x: &Origin) -> Option<TraitId> {
         let g = self.g;
         let f = (dk(x.owner) == d::FN).then(|| &g.fns[di(x.owner)])?;
-        let is_of_param = |b: &&Bound| b.tr & BIND == 0 && b.args == t::PARAM0 + x.param;
-        let is_told = |b: &&Bound| self.tells_types(b.tr);
+        let is_of_param = |b: &&Bound| b.tr.is_trait() && b.args == t::PARAM0 + x.param;
+        let is_told = |b: &&Bound| self.tells_types(b.tr.expect_trait());
         g.bounds
             .slice(f.b0 as usize, f.nb as usize)
             .iter()
             .filter(is_of_param)
             .find(is_told)
-            .map(|b| b.tr)
+            .and_then(|b| b.tr.as_trait())
     }
     fn each_unsolved(&self, ty: Ty, f: &mut dyn FnMut(Ty)) {
         let ty = self.sh(ty);
@@ -613,8 +613,8 @@ impl Fx<'_> {
         }
     }
     /// `<A>` of the bound with these arguments, `Self` first.
-    fn trargs_text(&self, tr: u32, args: Ty) -> String {
-        if self.g.traits[tr as usize].np < 2 {
+    fn trargs_text(&self, tr: TraitId, args: Ty) -> String {
+        if self.g.traits[tr].np < 2 {
             return String::new();
         }
         let all: Vec<String> = match self.lk_any(args) {

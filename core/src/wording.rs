@@ -90,7 +90,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             continue;
         }
         let of = f.of_trait();
-        let outer = of.map_or(f.igt, |t| g.traits[t as usize].gt);
+        let outer = of.map_or(f.igt, |t| g.traits[t].gt);
         look(Scope {
             from: before(f.gt, f.sig),
             to: end(f.sig),
@@ -121,7 +121,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             head: 0,
         });
     }
-    for i in g.base.traits as usize..g.traits.len() {
+    for i in g.own_traits() {
         let t = &g.traits[i];
         if t.tok != 0 {
             let from = if t.gt == 0 { t.tok } else { t.gt & !GC };
@@ -160,8 +160,8 @@ impl G {
     /// The arguments `args` of trait `tr` behind `Self` that rustc writes: not the last ones if they are the default,
     /// which is `Self` for all traits of the library that have one, but for the allocator.
     #[cold]
-    pub fn written_args<'a>(&self, tr: u32, me: Ty, args: &'a [Ty]) -> &'a [Ty] {
-        let of = &self.traits[tr as usize];
+    pub fn written_args<'a>(&self, tr: TraitId, me: Ty, args: &'a [Ty]) -> &'a [Ty] {
+        let of = &self.traits[tr];
         let gt = of.gt & !GC;
         if args.is_empty() || gt == 0 || !(gt..self.skip_angles(gt)).any(|q| self.tok(q) == k::EQ) {
             return args;
@@ -190,7 +190,7 @@ pub fn operator(g: &G, t: u32) -> Option<String> {
 
 /// The error where type `me` has no impl at all of the trait of an operator.
 #[cold]
-pub fn no_operator(g: &G, tok: u32, tr: u32, sign: &str, me: &str, others: &[String]) -> CompileError {
+pub fn no_operator(g: &G, tok: u32, tr: TraitId, sign: &str, me: &str, others: &[String]) -> CompileError {
     let assigns = sign.ends_with('=') && !["==", "!=", "<=", ">="].contains(&sign);
     if assigns {
         let msg = format!("binary assignment operation `{sign}` cannot be applied to type `{me}`");
@@ -208,19 +208,23 @@ pub fn no_operator(g: &G, tok: u32, tr: u32, sign: &str, me: &str, others: &[Str
 impl G {
     /// The error where type `me` does not implement trait `tr`, see `unmet_text`.
     #[cold]
-    pub fn unmet_error(&self, tok: u32, tr: u32, me: &str, args: &[String]) -> CompileError {
+    pub fn unmet_error(&self, site: Written, tr: TraitId, me: &str, args: &[String]) -> CompileError {
+        let of = self.trimmed_path(mkdef(d::TRAIT, tr.bits()));
+        let bound = || format!("{me}: {of}{}", listed(args));
+        let text = crate::fx::question_mark::message(self, site, tr, me, &bound());
         let unmet = Unmet {
             tr,
-            me: NONE,
+            of,
+            me: None,
             name: me.into(),
             args: args.to_vec(),
             asked: tr,
             is_formatted: false,
         };
-        let e = CompileError::new(tok, self.unmet_text(tr, me, args))
+        let e = CompileError::on(site, text.unwrap_or_else(|| self.unmet_text(tr, me, args)))
             .with_code(277)
             .unmet(unmet);
-        crate::placeholders::explain(self, tok, tr, e)
+        crate::placeholders::explain(self, site.raised_at(), tr, e)
     }
 }
 

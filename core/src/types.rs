@@ -449,7 +449,7 @@ impl G {
     pub fn proj(&self, it: u32, args: Ty) -> Ty {
         self.try_proj(it, args).unwrap_or_else(|| self.no_proj(it, args))
     }
-    /// The two parts of the arguments of a `BIND`.
+    /// The two parts of the arguments of a bound on an associated type.
     pub fn pair(&self, t: Ty) -> (Ty, Ty) {
         let Tk::Tuple(a, _) = self.tys[t as usize] else {
             unreachable!()
@@ -458,12 +458,12 @@ impl G {
     }
     /// The type a bound is about.
     pub fn bself(&self, b: &Bound) -> Ty {
-        if b.tr & BIND != 0 {
-            let it = b.tr & !BIND;
+        if !b.tr.is_trait() {
+            let it = b.tr.expect_item();
             let a = self.own_split(it, self.pair(b.args).0).0;
             self.trargs(self.trait_of(it), &a)[0]
         } else {
-            self.trargs(b.tr, &b.args)[0]
+            self.trargs(b.tr.expect_trait(), &b.args)[0]
         }
     }
     /// Is it an associated or opaque type, itself?
@@ -490,8 +490,8 @@ impl G {
         }
     }
     /// The arguments of trait reference `args`, `Self` first.
-    pub fn trargs<'a>(&'a self, tr: u32, args: &'a Ty) -> &'a [Ty] {
-        if self.traits[tr as usize].np == 1 {
+    pub fn trargs<'a>(&'a self, tr: TraitId, args: &'a Ty) -> &'a [Ty] {
+        if self.traits[tr].np == 1 {
             return std::slice::from_ref(args);
         }
         let Tk::Tuple(a, n) = self.tys[*args as usize] else {

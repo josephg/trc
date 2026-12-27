@@ -249,23 +249,24 @@ const DERIVABLE: [&str; 9] = ["Copy", "Clone", "PartialEq", "PartialOrd", "Eq", 
 
 /// `#[derive(..)]` for a type of this program all fields of which have the trait.
 pub fn derived(g: &G, unmet: &Unmet) -> Option<Remark> {
-    let name = g.name(g.traits[unmet.tr as usize].name);
-    if unmet.me == NONE || !g.in_lib(g.traits[unmet.tr as usize].module) || !DERIVABLE.contains(&name) {
+    let name = g.name(g.traits[unmet.tr].name);
+    let me = unmet.me?;
+    if !g.in_lib(g.traits[unmet.tr].module) || !DERIVABLE.contains(&name) {
         return None;
     }
-    let adt = g.adt(unmet.me).filter(|adt| adt.tok != 0 && mods(unmet.me) == 0)?;
+    let adt = g.adt(me).filter(|adt| adt.tok != 0 && mods(me) == 0)?;
     let is_own = (g.base.adts as usize..g.adts.len()).any(|i| g.adts[i].tok == adt.tok);
     if !is_own || g.old_spot(adt.tok).is_some() || !unmet.args.is_empty() || name == "Default" && adt.is_enum() {
         return None;
     }
-    let of_fields = g.all_fields(unmet.me);
+    let of_fields = g.all_fields(me);
     let holds = |ty: Ty| {
-        let args = if g.traits[unmet.tr as usize].np == 1 {
+        let args = if g.traits[unmet.tr].np == 1 {
             ty
         } else {
             g.intern_tuple(&[ty, ty])
         };
-        ty & LOCAL == 0 && !g.hasp(ty) && g.holds(unmet.tr, args, 0)
+        ty & LOCAL == 0 && !g.hasp(ty) && g.holds(unmet.tr.into(), args, 0)
     };
     if !of_fields.iter().all(|field| holds(field.2)) {
         return None;
@@ -295,7 +296,7 @@ const PATHS: [(&str, &str); 9] = [
 
 /// The trait with its path, `std::clone::Clone`, and its arguments.
 fn whole_name(g: &G, unmet: &Unmet) -> Option<String> {
-    let of = &g.traits[unmet.tr as usize];
+    let of = &g.traits[unmet.tr];
     let name = g.name(of.name);
     let path = if g.in_lib(of.module) {
         let is_there = |list: &str| list.split(' ').any(|one| one == name);
@@ -319,7 +320,7 @@ fn restricted(g: &G, tok: u32, unmet: &Unmet) -> Option<Remark> {
     }
     let args = unmet.args.iter().map(|arg| with_names(g, arg, tok)).collect();
     let bound = whole_name(g, &Unmet { args, ..unmet.clone() })?;
-    let of = g.name(g.traits[unmet.tr as usize].name);
+    let of = g.name(g.traits[unmet.tr].name);
     if name == "Self" {
         return None;
     }
@@ -330,15 +331,27 @@ fn restricted(g: &G, tok: u32, unmet: &Unmet) -> Option<Remark> {
 }
 
 /// A bound for the type parameter `name` with the trait of an operator, of whose operands both are of this type.
-pub fn restricted_operand(g: &G, tok: u32, tr: u32, name: &str) -> Option<Remark> {
-    let gives_same = !matches!(g.name(g.traits[tr as usize].name), "PartialEq" | "PartialOrd")
-        && !g.name(g.traits[tr as usize].name).ends_with("Assign");
+pub fn restricted_operand(g: &G, tok: u32, tr: TraitId, name: &str) -> Option<Remark> {
+    let gives_same = !matches!(g.name(g.traits[tr].name), "PartialEq" | "PartialOrd")
+        && !g.name(g.traits[tr].name).ends_with("Assign");
     let args = if gives_same {
         vec![format!("Output = {name}")]
     } else {
         vec![]
     };
-    restricted(g, tok, &Unmet { tr, me: NONE, name: name.into(), args, asked: tr, is_formatted: false })
+    restricted(
+        g,
+        tok,
+        &Unmet {
+            tr,
+            of: g.name(g.traits[tr].name).into(),
+            me: None,
+            name: name.into(),
+            args,
+            asked: tr,
+            is_formatted: false,
+        },
+    )
 }
 
 /// `T: 'static`

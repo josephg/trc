@@ -1149,11 +1149,11 @@ pub fn type_of(g: &G, c: usize) -> Ty {
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item: `self_ty` is `Self`, and the trait of
 /// the impl with its arguments or `NONE`. Returns the position after it, too.
-pub fn anon(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool) -> (i64, u32) {
+pub fn anon(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), ty: Ty, one: bool) -> (i64, u32) {
     let (v, p) = anon128(g, p, module, self_ty, ty, one);
     (v as i64, p)
 }
-pub fn anon128(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool) -> (i128, u32) {
+pub fn anon128(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), ty: Ty, one: bool) -> (i128, u32) {
     let r = anon_obj(g, p, module, self_ty, ty, one, true);
     let v = r.0.map(|v| v as i128).unwrap_or_else(|| {
         let o = g.ob(r.2 as usize);
@@ -1172,7 +1172,7 @@ fn anon_obj(
     g: &G,
     p: u32,
     module: u32,
-    self_ty: (Ty, u32, Ty),
+    self_ty: (Ty, Option<TraitId>, Ty),
     ty: Ty,
     one: bool,
     num: bool,
@@ -1208,7 +1208,7 @@ fn anon_obj(
 }
 /// The constant argument at `p`, of a type that is no number: see `Fx::adt_const`.
 #[cold]
-pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool) -> Ty {
+pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: (Ty, Option<TraitId>, Ty), ty: Ty, one: bool) -> Ty {
     let o = anon_obj(g, p, module, self_ty, ty, one, false).2;
     tree(g, ty, g.ob(o as usize), 0, p, 0)
 }
@@ -1336,7 +1336,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon128(g, x.tok, a.module, (a.ty, NONE, NONE), ty, false);
+        let (d, p) = anon128(g, x.tok, a.module, (a.ty, None, NONE), ty, false);
         if g.tok(p) != k::COMMA && g.tok(p).kind() != k::RC {
             fail(p, "expected one of `,` or `}`");
         }

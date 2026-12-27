@@ -365,23 +365,10 @@ fn closes(word: u32) -> bool {
 
 /// The `<` of the parameters of an item that end with the `>` at `end`.
 fn generics_before(g: &G, end: u32) -> Option<u32> {
-    let mut q = end;
-    let mut depth = 0;
-    while !matches!(g.tok(q).kind(), k::LC | k::RC | k::SEMI | k::EOF) {
-        match g.tok(q) {
-            k::GT => depth += 1,
-            k::SHR => depth += 2,
-            k::LT => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            let heads = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE];
-            let is_item = g.tok(q - 1) == kw(s::IMPL) || heads.iter().any(|head| g.tok(q - 2) == kw(*head));
-            return is_item.then_some(q);
-        }
-        q -= 1;
-    }
-    None
+    let (open, _) = g.back(end + 1).angles()?;
+    let heads = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE];
+    let is_item = g.tok(open - 1) == kw(s::IMPL) || heads.iter().any(|head| g.tok(open - 2) == kw(*head));
+    is_item.then_some(open)
 }
 
 /// The `|` before the parameters of a closure that end with the one at `end`.
@@ -473,17 +460,8 @@ fn of_self(g: &G, what: &str, name: &str, tok: u32) -> Option<Derived> {
     let around = Around::of(g, tok)?;
     let is_call = what.starts_with("function");
     let is_value = is_call || what == "value";
-    let mut start = String::new();
     // `S { a }`
-    let open = opener(g, tok);
-    let is_alone = matches!(g.tok(tok - 1), k::COMMA) || tok == open + 1;
-    if g.tok(open).kind() == k::LC
-        && is_alone
-        && matches!(g.tok(tok + 1).kind(), k::COMMA | k::RC)
-        && g.tok(open - 1).kind() == k::IDENT
-    {
-        start = format!("{name}: ");
-    }
+    let start = crate::numbers::shorthand(g, tok, tok + 1).map_or(String::new(), |edit| edit.with);
     let before = |text: &str, with: &str, applicability| {
         let edit = Edit::before(tok, format!("{start}{with}"));
         Derived {

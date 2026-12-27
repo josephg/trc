@@ -122,7 +122,7 @@ fn one_of_each_declaration(g: &G, errs: &mut Vec<CompileError>, kept: &[CompileE
         .map(|e| (lacks(e), g.declaration(e.tok).0))
         .collect();
     // Nor are other impls of the trait looked at if one of them cannot be.
-    let incoherent: Vec<u32> = errs.iter().chain(kept).filter_map(|e| g.never_coherent(e)).collect();
+    let incoherent: Vec<TraitId> = errs.iter().chain(kept).filter_map(|e| g.never_coherent(e)).collect();
     errs.retain(|e| !lacks(e) || !g.trait_of_impl(e.tok).is_some_and(|tr| incoherent.contains(&tr)));
     errs.sort_by_key(|e| std::cmp::Reverse(if lacks(e) { e.msg.len() } else { 0 }));
     errs.retain(|e| {
@@ -762,11 +762,14 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         let around = guard(|| crate::invocation::beside(g, e.spot, crate::invocation::call_around(g, tok)));
         calls = around.unwrap_or_default();
     }
-    let of_size = msg
-        .starts_with("the size for values of type `")
-        .then(|| g.lang[La::TSIZED as usize]);
+    let of_size = msg.starts_with("the size for values of type `").then(|| g.lang_tr(La::TSIZED));
     let implementers = unmet.and_then(|unmet| guard(|| crate::implementers::remark(g, unmet)).ok().flatten());
     if let Some(tr) = unmet.map(|unmet| unmet.asked).or(of_size) {
+        let of_question = unmet
+            .map(|unmet| crate::fx::question_mark::reasons(g, start, unmet))
+            .unwrap_or_default();
+        beside.extend(of_question.0);
+        remarks.splice(0..0, of_question.1);
         let reasons = crate::requires::reasons(g, start, tr);
         beside.extend(reasons.beside);
         let at = remarks.iter().position(|remark| remark.once).unwrap_or(remarks.len());

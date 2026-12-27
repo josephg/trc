@@ -223,6 +223,20 @@ impl Fx<'_> {
                     } else {
                         of_types
                     };
+                let is_called = self.g.tok(q + 1).kind() == k::LP && q < crate::X0;
+                if of_types == 0 && is_called && crate::similar_macros::is_macro(self.g, q, name) {
+                    let e = CompileError::new(q, msg).with_code(423);
+                    let way = vec![crate::fail::Edit::behind(q, "!")];
+                    e.note(format!("a macro named `{name}` exists in another namespace"))
+                        .remark(crate::fail::Remark {
+                            level: "help",
+                            text: "use `!` to invoke the macro".into(),
+                            ways: vec![way],
+                            applicability: crate::fail::Applicability::MaybeIncorrect,
+                            ..crate::fail::Remark::default()
+                        })
+                        .raise()
+                }
                 let code = code_of(what, of_types != 0);
                 let e = CompileError::new(q, msg).with_code(code);
                 if code == 423 {
@@ -261,10 +275,10 @@ impl Fx<'_> {
                 e.raise()
             }
             d::TRAIT => {
-                let of = g.name(g.traits[di(parent)].name);
+                let of = g.name(g.traits[TraitId::at(di(parent) as u32)].name);
                 let start = self.path_begin(q);
                 if g.tok(start) != k::LT {
-                    self.trait_as_type(di(parent) as u32, start, what);
+                    self.trait_as_type(TraitId::at(di(parent) as u32), start, what);
                 }
                 let what = if what == "type" {
                     "associated type"
@@ -323,7 +337,7 @@ impl Fx<'_> {
         }
     }
     /// Fails: the path from `start` goes through a trait as if that were a type.
-    fn trait_as_type(&self, tr: u32, start: u32, what: &str) {
+    fn trait_as_type(&self, tr: TraitId, start: u32, what: &str) {
         let g = self.g;
         if what == "type" {
             CompileError::new(start, "ambiguous associated type").with_code(223).raise();
@@ -333,8 +347,8 @@ impl Fx<'_> {
                 .with_code(782)
                 .raise();
         }
-        if g.no_dyn(tr).is_some() {
-            let msg = format!("the trait `{}` is not dyn compatible", g.name(g.traits[tr as usize].name));
+        if g.no_dyn(tr.into()).is_some() {
+            let msg = format!("the trait `{}` is not dyn compatible", g.name(g.traits[tr].name));
             CompileError::new(start, msg).with_code(38).raise();
         }
     }

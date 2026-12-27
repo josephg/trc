@@ -167,7 +167,7 @@ impl Fx<'_> {
         let from = open(g, end);
         if fun.has_self && g.tok(from - 2) == k::DOT && !fun.home.is_impl() {
             if let Some(l) = &mut self.lnt {
-                l.methods.push((from - 1, fun.of_trait().unwrap_or(NONE)));
+                l.methods.push((from - 1, fun.of_trait()));
             }
         }
         if fun.has_self && fun.nparams != 0 {
@@ -245,7 +245,7 @@ impl Fx<'_> {
         }
         let of = fun
             .of_trait()
-            .map_or(String::new(), |t| format!("{}::", g.name(g.traits[t as usize].name)));
+            .map_or(String::new(), |t| format!("{}::", g.name(g.traits[t].name)));
         g.lint.note(
             g,
             end,
