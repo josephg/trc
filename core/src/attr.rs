@@ -378,7 +378,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             }
             return;
         }
-        if n == "lint" || registered(g, g.tok(first)) {
+        if n == "lint" || registered(g, g.tok(first), "register_attribute_tool") {
             return g.needs(p, crate::mac::TOOL);
         }
         // `core::prelude::v1::derive`: as if it were there without the path.
@@ -1442,8 +1442,7 @@ pub fn lints(g: &G, p: u32, end: u32) {
                 g.name(t.payload()),
                 "clippy" | "rustc" | "rustdoc" | "miri" | "rustfmt" | "diagnostic" | "rust_analyzer"
             )
-            && !g.writes("register_tool")
-            && !g.writes("register_lint_tool")
+            && !registered(g, t, "register_lint_tool")
         {
             return refuse(g, end, q, format!("unknown tool name `{}` found in scoped lint", g.name(t.payload())));
         }
@@ -1617,13 +1616,14 @@ pub fn of_param(g: &G, mut q: u32) {
         q = end + 1;
     }
 }
-/// Does the crate name `tool` in a `register_tool` whose attributes it may have?
+/// Does the crate name `tool` in a `register_tool`, or in the attribute `one` that is for its attributes or its lints
+/// alone?
 #[cold]
-pub(crate) fn registered(g: &G, tool: u32) -> bool {
+pub(crate) fn registered(g: &G, tool: u32, one: &str) -> bool {
     let mut found = false;
-    if g.writes("register_tool") || g.writes("register_attribute_tool") {
+    if g.writes("register_tool") || g.writes(one) {
         crate::attrform::each_top(g, g.mac.top.load(Relaxed), u32::MAX, &mut |q, e| {
-            if matches!(g.name(g.tok(q).payload()), "register_tool" | "register_attribute_tool") {
+            if matches!(g.name(g.tok(q).payload()), n if n == "register_tool" || n == one) {
                 found |= (q + 2..e).any(|i| g.tok(i) == tool);
             }
         });

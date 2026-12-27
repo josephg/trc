@@ -487,7 +487,7 @@ pub(crate) fn hidden_tool(g: &G, at: u32) {
     let tool = g.tok(at);
     if g.feat(crate::mac::TOOL)
         && !matches!(g.name(tool.payload()), "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer")
-        && !crate::attr::registered(g, tool)
+        && !crate::attr::registered(g, tool, "register_attribute_tool")
     {
         return;
     }
