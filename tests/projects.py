@@ -474,10 +474,17 @@ def edited(derust, name, crates, threads):
         (at / "plan").write_text(plan(crates, at))
         write_files(name, at)
         env = {**os.environ, "DERUST_WORLD": str(at / "plan"), "DERUST_STAY": "1"}
-        with subprocess.Popen([derust, "x.rs", threads], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+        said = open(at / "said", "w+")
+        with subprocess.Popen([derust, "x.rs", threads], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=said, text=True) as p:
             clock = threading.Timer(60, p.kill)
             clock.start()
-            bad = [] if p.stdout.readline().startswith("built 0 ") else [f"{name}, staying: the first build fails"]
+
+            def built(which):
+                """Why that build failed, if it did."""
+                answer = p.stdout.readline().strip()
+                return [] if answer.startswith("built 0 ") else [f"{name}, staying: {which} fails: {answer or 'no answer'}; {(at / 'said').read_text()[-500:]}"]
+
+            bad = built("the first build")
             file = at / (crate if "." in crate else f"{crate}.rs")
             text = file.read_text()
             assert old in text
@@ -486,8 +493,7 @@ def edited(derust, name, crates, threads):
             for _ in range(2):  # The second time there is nothing to do.
                 p.stdin.write("build\n")
                 p.stdin.flush()
-                if not bad and not p.stdout.readline().startswith("built 0 "):
-                    bad.append(f"{name}, staying: the build after an edit fails")
+                bad = bad or built("the build after an edit")
             p.stdin.close()
             p.wait()
             clock.cancel()
