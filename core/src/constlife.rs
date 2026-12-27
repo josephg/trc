@@ -52,7 +52,7 @@ impl Fx<'_> {
         }
     }
     /// The lifetimes of constant `c`: `Self` is the parameter if it is of an impl.
-    fn known_const(&mut self, c: ConstId) -> Option<Rc<Sig>> {
+    pub(super) fn known_const(&mut self, c: ConstId) -> Option<Rc<Sig>> {
         if let Some(x) = self.tl.known.consts.get(&c) {
             return x.clone();
         }
@@ -92,12 +92,21 @@ impl Fx<'_> {
         if let Some(i) = im {
             let p = self.own_header(i)?;
             self.implied(k.self_ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+            r.me = Some(p.clone());
             r.params.push(p);
+            let x = g.impl_at(i);
+            if x.for_tok != 0 {
+                r.of_impl = self.trait_of_header(x, k.self_ty);
+            }
         }
         self.p = k.tok + 1;
         self.marking = true;
+        // What is left out in the type of a constant is `'static`.
+        let b = &mut self.slo.binders[0];
+        (b.elides, b.inputs) = (slots::OUT, vec![slots::Input::Static]);
         self.ty_unsized();
         r.ret = self.recorded();
+        self.slo.binders[0].elides = 0;
         self.read_bounds(&[(list, None), (wheres, None)], &mut r.outlives, &mut r.types, None);
         r.n = self.number_names();
         r.names = self.names_read();

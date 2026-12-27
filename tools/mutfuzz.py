@@ -255,7 +255,7 @@ def main():
                 if text:
                     print(text, flush=True)
     print(", ".join(f"{n} {kind}" for kind, n in counts.most_common()))
-    sys.exit(any(kind.startswith(("MISSED", "ALARM", "CRASH")) for kind in counts))
+    sys.exit(any(kind.startswith(("MISSED", "ALARM", "CRASH")) for kind in counts) or not counts["rejected by both"] + counts["accepted by both"])
 
 
 main()

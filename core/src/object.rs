@@ -386,6 +386,10 @@ impl G {
                 return Some(format!("the associated function `{name}` has no `self` parameter"));
             }
             let ps = self.tylist.slice(y.params as usize, y.nparams as usize);
+            // Its signature is wrong, which is told: nothing is known of it.
+            if ps.is_empty() {
+                continue;
+            }
             if ps[1..].iter().any(|t| self.names_self(tr.expect_trait(), *t, true)) {
                 return Some(format!("method `{name}` references the `Self` type in its parameters"));
             }
@@ -1028,6 +1032,9 @@ impl Fx<'_> {
     }
     pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
         let g = self.g;
+        if self.trees.on {
+            self.trees.is(said::Of::Object);
+        }
         let start = self.p;
         if self.t() == kw(s::DYN) || self.ident_dyn(self.p) {
             self.p += 1;

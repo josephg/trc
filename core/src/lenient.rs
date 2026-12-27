@@ -147,7 +147,7 @@ pub fn worthwhile(g: &G, e: &CompileError) -> bool {
         return false;
     }
     let syntax = e.code().is_none() && (e.msg.starts_with("expected ") || e.msg.starts_with("unexpected "));
-    if syntax || e.msg.starts_with("internal compiler error") {
+    if syntax || e.is_internal() {
         return false;
     }
     let first = told_as(g, e);
@@ -348,7 +348,10 @@ impl G {
     }
     #[cold]
     pub fn keep(&self, mut e: CompileError) {
-        if e.msg.starts_with("internal compiler error") || self.is_consequence(&e) {
+        if e.is_internal() {
+            return crate::internal::remember(e.msg);
+        }
+        if self.is_consequence(&e) {
             return;
         }
         let raised_at = e.tok;

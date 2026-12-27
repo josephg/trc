@@ -30,10 +30,66 @@ const UNSIZED: u8 = 8;
 /// In `Fx::impls`, with `RET`: in what an alias or an associated type of an impl stands for. `Fx::al` tells which.
 pub const ALI: u8 = 64;
 impl Fx<'_> {
+    /// The parameter that an `impl A + B` at `start` is, whose bounds are only read for their trees.
+    fn impl_asked(&mut self, start: u32) -> Ty {
+        let me = t::PARAM0 + self.psc.len() as u32;
+        self.psc.push((NONAME, me, 0));
+        self.p = start + 1;
+        self.whose_param(me);
+        let binds = std::mem::take(&mut self.binds);
+        self.bound_list(me, &mut vec![]);
+        self.binds = binds;
+        me
+    }
+    /// An `impl A + B` at `start` in the result, whose bounds are only read for their trees.
+    fn impl_given(&mut self, start: u32) -> Ty {
+        let (end, half) = lifetimes::impl_end(self.g, start);
+        let g = self.g;
+        let uses = (start..end).find(|q| g.tok(*q) == kw(s::USE)).map(|u| {
+            let list = (u + 1..g.skip_angles(u + 1)).map(|q| g.tok(q));
+            list.filter(|t| t.kind() == k::LIFE)
+                .map(|t| said::Life::called(t.payload()))
+                .collect()
+        });
+        self.p = start + 1;
+        // One within another says something of that one.
+        let within = std::mem::replace(&mut self.trees.hiding, true);
+        let around = if within {
+            None
+        } else {
+            self.trees.demands.replace(vec![])
+        };
+        let impls = std::mem::replace(&mut self.impls, RET | NEST);
+        self.whose_param(if within { lifetimes::WITHIN } else { lifetimes::ITSELF });
+        let binds = std::mem::take(&mut self.binds);
+        self.bound_list(lifetimes::ITSELF, &mut vec![]);
+        (self.binds, self.impls) = (binds, impls);
+        if !within {
+            self.trees.hiding = false;
+            let demands = std::mem::replace(&mut self.trees.demands, around).unwrap_or_default();
+            self.trees.hidden.push(said::Hidden { start, demands, uses });
+        }
+        (self.p, self.half) = (end, half);
+        t::UNIT
+    }
     /// `impl A + B` at `start`.
     #[cold]
     #[inline(never)]
     pub(super) fn impl_ty(&mut self, start: u32) -> Ty {
+        if self.trees.on {
+            self.trees.is(said::Of::Hidden);
+            if self.trees.alone {
+                if self.trees.demands.is_some() {
+                    return if self.trees.gives {
+                        self.impl_given(start)
+                    } else {
+                        self.impl_asked(start)
+                    };
+                }
+                (self.p, self.half) = lifetimes::impl_end(self.g, start);
+                return t::UNIT;
+            }
+        }
         if self.slo.rec.is_some() {
             return self.impl_known(start);
         }
@@ -500,8 +556,9 @@ impl Fx<'_> {
             }
         }
         self.hiding = false;
-        if f.asyn {
-            self.aout = self.pair(l.last().unwrap().1).1;
+        // What its future gives is said last, unless its signature is wrong.
+        if let Some(gives) = l.last().filter(|_| f.asyn) {
+            self.aout = self.pair(gives.1).1;
         }
         for (tr, a, tk) in l {
             self.oblige(tr, a, Written::at(tk));

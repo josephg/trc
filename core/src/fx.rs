@@ -46,8 +46,14 @@ pub mod operands;
 #[path = "question_mark.rs"]
 pub mod question_mark;
 use operands::{ASSIGNS, SIGNS};
+#[path = "both.rs"]
+mod both;
+#[path = "lay.rs"]
+mod lay;
 #[path = "resting.rs"]
 mod resting;
+#[path = "said.rs"]
+pub mod said;
 #[path = "say.rs"]
 pub mod say;
 #[path = "shapes.rs"]
@@ -105,6 +111,8 @@ pub mod intrin;
 pub mod lifetimes;
 #[path = "loans.rs"]
 pub mod loans;
+#[path = "matching.rs"]
+pub mod matching;
 #[path = "migrate.rs"]
 mod migrate;
 #[path = "nearby.rs"]
@@ -518,6 +526,8 @@ pub struct Fx<'g> {
     nominal_ty: bool,
     exact: bool,
     slo: Box<slots::Slots>,
+    /// What the types that are read say of lifetimes.
+    pub trees: said::Writer,
     moving: Vec<(Ty, Ty, Ty)>, // see `marks_later`: the type, then the mark and the content of what it was made of
     pub tl: Box<trail::Trail>,
     /// For what the borrow checker reads elsewhere: see `Fx::read`.
@@ -1119,6 +1129,7 @@ impl<'g> Fx<'g> {
             nominal_ty: false,
             exact: false,
             slo: Default::default(),
+            trees: Default::default(),
             moving: vec![],
             tl: Default::default(),
             readers: vec![],
@@ -1859,6 +1870,7 @@ impl<'g> Fx<'g> {
         self.asked.get_mut().clear();
         self.casts.clear();
         self.unlike.clear();
+        self.trans.clear();
         self.binops.clear();
         self.pn.clear();
         self.chk.clear();
@@ -2773,9 +2785,13 @@ impl<'g> Fx<'g> {
         let fns = is_fn_trait(tr)
             || matches!(self.t().kind(), k::LP | k::LT) && self.async_fns(tr)
             || self.t().kind() == k::LP && self.has_feat(crate::mac::UNBOXED);
+        if self.trees.on && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
+            self.said_left_out(self.g.traits[tr].lt);
+        }
         if self.marking && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
             self.slots_left_out(self.g.traits[tr].lt);
         }
+        let mut calls = false;
         let l = if self.at_lt(0) {
             if fns && !value && !self.g.in_core(self.module) {
                 self.g.needs(start, crate::mac::UNBOXED);
@@ -2805,12 +2821,16 @@ impl<'g> Fx<'g> {
             self.impls = im;
             self.used = true;
             self.binds.push((s::OUTPUT, r, t::UNIT, 0));
+            calls = true;
             vec![self.plist(&a)]
         } else {
             vec![]
         };
+        self.trees.calls = calls;
         let mk = std::mem::take(&mut self.marking);
+        let saying = self.trees.hush();
         let b = self.applied(start, tr, me, l);
+        self.trees.go_on(saying);
         self.marking = mk;
         if self.binds.len() != old && old != 0 {
             fail(start, "unsupported: nested associated type constraints");
@@ -2842,6 +2862,9 @@ impl<'g> Fx<'g> {
     /// Reads a lifetime.
     #[inline(never)]
     fn life(&mut self) {
+        if self.trees.on {
+            self.said_life();
+        }
         self.lf |= 1;
         self.forever |= self.t().payload() == s::STATIC;
         self.g.life(self.p);
@@ -3009,6 +3032,7 @@ impl<'g> Fx<'g> {
     }
     /// Reads `A + B<C>`.
     fn bound_list(&mut self, me: Ty, out: &mut Vec<Bound>) {
+        let whose = self.trees.whose.take();
         loop {
             // `Sized` holds for everything a bound can be about; what is not sized is rejected where it matters.
             let (from, mut hr, n) = (self.p, self.for_lifetimes(), out.len());
@@ -3019,6 +3043,11 @@ impl<'g> Fx<'g> {
                         self.err("`for<...>` may only modify trait bounds, not lifetime bounds");
                     }
                     self.life();
+                    if let Some(whose) = &whose {
+                        self.demand_lasts(whose);
+                    } else if self.trees.on {
+                        self.trees.lasts();
+                    }
                     if self.marking {
                         self.slot_bound();
                     }
@@ -3057,12 +3086,14 @@ impl<'g> Fx<'g> {
                         }
                         q += 1;
                     }
+                    self.trees.whose = whose.clone();
                     self.bound_list(me, out);
                     if self.p != end || matches!(self.g.tok(end - 1).kind(), k::LP | k::PLUS | k::LIFE) {
                         self.err("expected a bound and `)`");
                     }
                     self.p += 1;
                 }
+                k::KW if self.t() == kw(s::USE) && self.trees.alone => self.p = self.g.skip_angles(self.p + 1),
                 k::KW if self.t() == kw(s::USE) => self.use_list(),
                 k::IDENT | k::KW | k::NTO | k::PATH if self.t() != kw(s::WHERE) => {
                     let tk = self.p;
@@ -3070,7 +3101,13 @@ impl<'g> Fx<'g> {
                     if part {
                         self.p += 1;
                     }
-                    let b = self.trait_ref(me);
+                    let (b, mut is) = match &whose {
+                        Some(whose) => {
+                            let (b, is) = self.demand_trait(whose, from);
+                            (b, Some(is))
+                        }
+                        None => (self.trait_ref(me), None),
+                    };
                     if cst {
                         self.g.cmarks.lock().unwrap().push((tk, self.g.tok(tk - 1) == kw(s::CONST), b));
                     }
@@ -3112,7 +3149,7 @@ impl<'g> Fx<'g> {
                     } else {
                         out.push(b);
                     }
-                    for (sym, ty, own, at) in std::mem::take(&mut self.binds) {
+                    for (i, (sym, ty, own, at)) in std::mem::take(&mut self.binds).into_iter().enumerate() {
                         let Some((it, a)) = self.sup_type(b, sym) else {
                             fail(
                                 tk,
@@ -3126,6 +3163,10 @@ impl<'g> Fx<'g> {
                         let a = self.bind_own(it, a, own, tk);
                         if at != 0 {
                             let n = out.len();
+                            if let Some(is) = &is {
+                                let of = self.proj(it, a, at);
+                                self.whose_item(is, i, it, a, of);
+                            }
                             self.item_bounds(it, a, at, out);
                             if me == t::PARAM0 {
                                 self.implied.extend_from_slice(&out[n..]);
@@ -3137,6 +3178,12 @@ impl<'g> Fx<'g> {
                         }
                         let args = self.tuple(&[a, ty]);
                         out.push(Bound { tr: Asks::item(it), args });
+                        if let Some(is) = &mut is {
+                            is.items.push((it, ty));
+                        }
+                    }
+                    if let (Some(is), Some(l)) = (is, &mut self.trees.demands) {
+                        l.push(said::Demand::Is(is));
                     }
                 }
                 _ => return,
@@ -3173,6 +3220,7 @@ impl<'g> Fx<'g> {
                     self.err("expected identifier")
                 };
                 out.extend([Bound { tr: COPY.into(), args: me }, Bound { tr: CLONE.into(), args: me }]);
+                self.demand_of_constant(me);
                 self.p += 2;
                 let of = self.ty();
                 if self.eat(k::EQ) {
@@ -3198,13 +3246,16 @@ impl<'g> Fx<'g> {
             }
             if self.eat(k::COLON) {
                 if t.kind() == k::LIFE {
+                    let from = self.p - 2;
                     while self.t().kind() == k::LIFE || self.t() == k::PLUS {
                         self.lf |= 1;
                         self.forever |= self.t() == tok(k::LIFE, s::STATIC);
                         self.p += 1;
                     }
+                    self.demands_of_life(from);
                 } else {
                     let me = self.psc.iter().rev().find(|x| x.0 == t.payload()).unwrap().1;
+                    self.whose_param(me);
                     self.bound_list(me, out);
                 }
             }
@@ -3291,14 +3342,16 @@ impl<'g> Fx<'g> {
                 if self.peek(1) != k::COLON {
                     fail(self.p + 1, "expected `:`");
                 }
+                let from = self.p;
                 while matches!(self.t().kind(), k::LIFE | k::COLON | k::PLUS) {
                     self.lf |= 1;
                     self.forever |= self.t() == tok(k::LIFE, s::STATIC);
                     self.p += 1;
                 }
+                self.demands_of_life(from);
             } else {
                 let (q, hr, n) = (self.p, self.for_lifetimes(), out.len());
-                let me = self.ty_unsized();
+                let me = self.whose_bounds(q);
                 self.want(k::COLON, "`:`");
                 if matches!(self.t().kind(), k::COMMA | k::LC | k::SEMI)
                     && self.own_adt.is_some_and(|a| self.g.names_adt(me, a))
@@ -3597,6 +3650,14 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn assoc_ty(&mut self, ty: Ty, sym: u32, kwself: bool, tk: u32) -> Ty {
         let ty = self.sh(ty);
+        // Bounds are read to find it, which are not of this type.
+        let saying = self.trees.hush();
+        self.trees.wanted = saying.on;
+        let r = self.assoc_ty1(ty, sym, kwself, tk);
+        self.trees.go_on(saying);
+        r
+    }
+    fn assoc_ty1(&mut self, ty: Ty, sym: u32, kwself: bool, tk: u32) -> Ty {
         let marking = std::mem::take(&mut self.slo.own_args);
         let mut l: Vec<(ATyId, Ty)> = vec![];
         if self.dfl.0 != 0 {
@@ -3645,6 +3706,9 @@ impl<'g> Fx<'g> {
                 let a = self.own_args(it, a, tk);
                 let r = self.proj(it, a, tk);
                 self.slo.projected = Some((it, a));
+                if self.trees.wanted {
+                    self.trees.is(said::Of::Item { it, args: a });
+                }
                 self.nominal_ty = false;
                 r
             }
@@ -5869,6 +5933,7 @@ impl<'g> Fx<'g> {
             .label(g.mismatch_label(want, k.ty))
             .raise();
         }
+        self.check_const_fits(c, ConstId::of(g.names.get(Owner::of_trait(im.tr), k.name).val));
     }
     /// What proves `args: tr`? Binds no inference variable; an impl's arguments are left in `ltl`.
     fn select(&mut self, tr: TraitId, args: Ty, depth: u32) -> Pick {
@@ -7474,8 +7539,10 @@ impl<'g> Fx<'g> {
                     fx.demand_supers(b.tr, args, im.tok);
                 });
             }
-            if x.np != 0 {
-                self.nz(g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize].ty());
+            // None: the impl does not give it, or it is wrong there, which is told.
+            let given = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
+            if x.np != 0 && given.is_some() {
+                self.nz(given.ty());
             }
             self.cut_env(e);
             self.seenp.truncate(s);
@@ -8535,10 +8602,15 @@ impl<'g> Fx<'g> {
             {
                 let n = self.ident();
                 self.eat(k::PATH);
+                let node = self.trees.on.then(|| self.trees.begin());
                 let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT };
                 self.p += 1;
                 self.used = true;
                 if self.g.tok(self.p - 1) == k::COLON {
+                    if let Some(node) = node {
+                        self.trees.is(said::Of::Bind(n));
+                        self.trees.end(node);
+                    }
                     self.binds.push((n, NONE, own, self.p));
                     self.skip_bounds();
                     if !self.eat(k::COMMA) {
@@ -8550,12 +8622,19 @@ impl<'g> Fx<'g> {
                 self.impls &= 3 | opaque::ALI;
                 let t = self.ty_unsized();
                 self.impls = im | self.impls & opaque::MET;
+                if let Some(node) = node {
+                    self.trees.is(said::Of::Bind(n));
+                    self.trees.end(node);
+                }
                 self.binds.push((n, t, own, 0));
             } else if self.binds.len() != nb {
                 self.err("generic arguments must come before the first constraint")
             } else if self.at_carg() {
                 let before = self.recorded_so_far();
+                let saying = self.trees.hush();
                 let t = self.carg(of, l.len());
+                self.trees.go_on(saying);
+                self.trees.constant();
                 self.record_constant(before);
                 l.push(t);
             } else {
@@ -9073,9 +9152,13 @@ impl<'g> Fx<'g> {
             .chain(names.iter().zip(l.iter()).map(|(n, t)| (n.0, *t, n.1 as Ty)))
             .collect();
         let psc = std::mem::replace(&mut self.psc, psc);
+        let saying = self.trees.hush();
         let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
         (self.module, self.self_ty, self.half, self.halfo) = (module, NONE, false, false);
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
+        // An `impl Trait` is not allowed there, whoever leaves the argument out.
+        let impls = self.impls;
+        self.impls = 0;
         // The lifetimes in them are read by `record_defaults`, where `T` stands for itself.
         let marks = (std::mem::take(&mut self.marking), std::mem::take(&mut self.slo.rec));
         while l.len() < names.len() && vals[l.len()] != 0 {
@@ -9091,7 +9174,8 @@ impl<'g> Fx<'g> {
             l.push(t);
         }
         (self.marking, self.slo.rec) = marks;
-        self.dfl = dfl;
+        self.trees.go_on(saying);
+        (self.dfl, self.impls) = (dfl, impls);
         (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
         self.psc = psc;
     }
@@ -14252,7 +14336,7 @@ impl<'g> Fx<'g> {
                 self.elem();
             }
             if self.t() == k::RP {
-                self.arity(fun.nparams - skip);
+                self.arity(fun.params_behind(skip));
             }
             let pt = self.g.tylist[(fun.params + i) as usize];
             let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
@@ -14554,7 +14638,7 @@ impl<'g> Fx<'g> {
             self.note_taken(f, skip, gv);
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
-        self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
+        self.counted = (self.p, fun.params_behind(skip) | (fun.vari as u32) << 31);
         let gt = |t: u32| matches!(t, k::GT | k::SHR);
         let said = if self.tl_on
             && (gt(g.tok(self.p - 1))
@@ -14616,7 +14700,7 @@ impl<'g> Fx<'g> {
                 break;
             }
             if self.t() == k::RP {
-                self.arity(fun.nparams - skip);
+                self.arity(fun.params_behind(skip));
             }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 {
@@ -14648,7 +14732,7 @@ impl<'g> Fx<'g> {
         }
         let rest = if fun.vari { self.c_rest() } else { vec![] };
         if !self.eat(k::RP) {
-            self.arity(fun.nparams - skip);
+            self.arity(fun.params_behind(skip));
         }
         // Where such a fn is declared nobody asks for it.
         if fun.cabi && fun.body == 0 && self.unsized_(ret) {
@@ -14900,7 +14984,8 @@ impl<'g> Fx<'g> {
             let i = self.last_call;
             self.tell_at(i, if fun.track { pn::CALL } else { pn::MAY });
         }
-        if fun.intr == intr::TRANSMUTE && (self.ub || self.cmode) {
+        // A program can declare one without its two types.
+        if fun.intr == intr::TRANSMUTE && fun.np > 1 && (self.ub || self.cmode) {
             return self.enum_ok(e, dst, gv);
         }
         e
@@ -16967,7 +17052,12 @@ impl<'g> Fx<'g> {
             );
         }
         let a = self.own_args(ATyId::of(e), b.args, tk);
+        let saying = self.trees.hush();
         let r = self.proj(ATyId::of(e), a, tk);
+        self.trees.go_on(saying);
+        if saying.on {
+            self.trees.is(said::Of::Item { it: ATyId::of(e), args: a });
+        }
         self.slo.projected = Some((ATyId::of(e), a));
         // A bound may have been read on the way.
         self.nominal_ty = false;
@@ -23221,7 +23311,9 @@ impl<'g> Fx<'g> {
     /// Any type, also a slice or `str`.
     #[inline]
     pub fn ty_unsized(&mut self) -> Ty {
-        if self.marking {
+        if self.trees.on {
+            self.ty_said()
+        } else if self.marking {
             self.ty_marked()
         } else {
             self.ty_unsized1()
@@ -23245,6 +23337,12 @@ impl<'g> Fx<'g> {
     }
     /// The object that a pointer leads to.
     fn dyn_behind(&mut self) -> Ty {
+        if self.trees.on {
+            return self.a_node(Self::dyn_behind1);
+        }
+        self.dyn_behind1()
+    }
+    fn dyn_behind1(&mut self) -> Ty {
         if !self.marking {
             return self.dyn_ty(true);
         }
@@ -23267,6 +23365,14 @@ impl<'g> Fx<'g> {
                     self.slot_ref(false);
                 }
                 let named = self.t().kind() == k::LIFE;
+                if self.trees.on {
+                    if t == k::ANDAND {
+                        self.trees.life(said::Life::LeftOut);
+                    }
+                    if !named {
+                        self.trees.life(said::Life::LeftOut);
+                    }
+                }
                 if named {
                     self.life();
                 } else {
@@ -23357,6 +23463,9 @@ impl<'g> Fx<'g> {
                 }
                 self.p += 1;
                 if l.len() == 1 && !comma {
+                    if self.trees.on {
+                        self.trees.same();
+                    }
                     l[0]
                 } else {
                     self.tuple(&l)
@@ -23409,6 +23518,9 @@ impl<'g> Fx<'g> {
                     && !matches!(self.t(), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN))
                 {
                     return self.bare_dyn(start);
+                }
+                if self.trees.on {
+                    self.trees.is(said::Of::Pointer);
                 }
                 let u = self.eat(kw(s::UNSAFE));
                 let mut c = self.eat(kw(s::EXTERN));
@@ -23488,10 +23600,17 @@ impl<'g> Fx<'g> {
                                 }
                                 self.cargs = true;
                             }
-                            return x.1;
+                            let r = x.1;
+                            if self.trees.on && self.trees.params {
+                                self.trees.is(said::Of::Param(r.wrapping_sub(t::PARAM0)));
+                            }
+                            return r;
                         }
                     }
                     if sym == s::SELFTY && self.self_ty != NONE {
+                        if self.trees.on {
+                            self.trees.is(said::Of::This);
+                        }
                         return self.self_ty;
                     }
                     if sym != s::SELFTY && !self.at_lt(0) {
@@ -23501,7 +23620,7 @@ impl<'g> Fx<'g> {
                             self.module
                         };
                         let cur = self.first(m, sym, 0);
-                        if dk(cur) == d::TYPE && !self.marking {
+                        if dk(cur) == d::TYPE && !self.marking && !self.trees.on {
                             return if di(cur) < t::NPRIM as usize {
                                 di(cur) as u32
                             } else {
@@ -23537,13 +23656,24 @@ impl<'g> Fx<'g> {
                 let cur = self.tpath(t);
                 if self.t() == k::BANG && self.g.tok(self.p - 1).kind() == k::MACID {
                     self.p = start;
-                    let r = self.mac_ty(); // what it stands for was read as a type of its own
+                    let r = self.mac_ty_said(); // what it stands for was read as a type of its own
 
                     self.nominal_ty = true;
                     return r;
                 }
                 if dk(cur) == d::TRAIT {
                     return self.bare_dyn(start);
+                }
+                if self.trees.on && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
+                    match dk(cur) {
+                        d::TYPE => {
+                            if let Some(a) = self.adt_of(di(cur) as u32) {
+                                self.said_left_out(self.g.adts[a].lt);
+                            }
+                        }
+                        d::ALIAS => self.said_left_out(self.g.aliases[AliasId::of(cur)].lt),
+                        _ => {}
+                    }
                 }
                 if self.marking && dk(cur) == d::TYPE && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
                     if let Some(a) = self.adt_of(di(cur) as u32) {
@@ -23586,7 +23716,10 @@ impl<'g> Fx<'g> {
                         if di(cur) < t::NPRIM as usize && l.is_empty() {
                             di(cur) as u32
                         } else {
+                            // The defaults that it reads say nothing here.
+                            let saying = self.trees.hush();
                             let r = self.apply(start, di(cur) as u32, &l);
+                            self.trees.go_on(saying);
                             // The type of a const parameter may have been read on the way.
                             self.nominal_ty = true;
                             r
@@ -23597,7 +23730,13 @@ impl<'g> Fx<'g> {
                             rec.alias_args = l.clone();
                         }
                         let types = if marking { l.clone() } else { vec![] };
+                        let saying = self.trees.hush();
+                        let args = if saying.on { self.tuple(&l) } else { t::UNIT };
                         let r = self.applied_alias(AliasId::of(cur), l, start, false);
+                        self.trees.go_on(saying);
+                        if saying.on {
+                            self.trees.is(said::Of::Alias { it: AliasId::of(cur), args });
+                        }
                         self.nominal_ty = false;
                         if marking {
                             (self.slo.alias, self.slo.alias_types) = (Some(AliasId::of(cur)), types);
@@ -23620,7 +23759,7 @@ impl<'g> Fx<'g> {
                 self.p += odd::wrongs(t);
                 self.g.wrong_type()
             }
-            _ => self.mac_ty(),
+            _ => self.mac_ty_said(),
         }
     }
 
@@ -24391,6 +24530,10 @@ impl<'g> Fx<'g> {
                 self.check_impl_fn(fun);
             }
             self.assume_fn(fun);
+            if fun.home.is_impl() && self.tl_on {
+                let tf = g.names.get(Owner::of_trait(g.timpls[fun.home.expect_impl()].tr), fun.name).val;
+                self.check_fits(f, FnId::of(tf));
+            }
         }
         let mut ptys = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let mut nptys: Vec<Ty>;

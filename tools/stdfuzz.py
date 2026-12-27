@@ -682,7 +682,7 @@ def main():
                 print(f'{status} seed {seed}: {message}', flush=True)
     bad = counts['BAD'] + counts['LAX']
     print(f'{options.n} programs, {counts["rejected"] + counts["later"]} rejected by rustc, {bad} bad')
-    sys.exit(bad != 0)
+    sys.exit(bad != 0 or not counts['ok'])
 
 
 if __name__ == '__main__':

@@ -943,6 +943,7 @@ impl Lints {
 /// Looks for the levels that attributes give, before bodies are read.
 /// `lib`: the crate is a library.
 pub fn start(g: &'static G, lib: bool) {
+    crate::internal::try_out("lints");
     let said = &g.orders.lints;
     let lint = g.lint.get_mut();
     // What was found before the bodies stays.

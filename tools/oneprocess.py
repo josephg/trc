@@ -124,9 +124,6 @@ def make_plan(folder, outer, old, new, plan, more=()):
     levels = {call.option("opt-level") or "0" for call in calls if not call.runs}
     if levels != {"0"}:
         raise NotTried("no plan: crates with an opt-level in the dev profile")
-    # In one process they share machine code, and what catches a panic may leave out a destructor: wrong code in 11 of 90 runs, being mended (28 December 2026).
-    if len({call.option("panic") or "unwind" for call in calls if not call.runs}) > 1:
-        raise NotTried("no plan: mixes panic strategies")
     order, dropped = in_order(calls)
     if not any(not call.runs and not call.library for call, _ in order):
         raise NotTried("no plan: " + (dropped or ["there is no program"])[0])
@@ -141,20 +138,6 @@ def make_plan(folder, outer, old, new, plan, more=()):
             if path:
                 os.makedirs(moved(path), exist_ok=True)
     return [call for call, _ in order], dropped
-
-
-def with_c_libraries(calls):
-    """The programs among the calls that are linked with static libraries of C. An engine up to main 158 may mix up the object files of two of them, and say nothing."""
-    makers = {call.file(): call for call in calls if not call.runs}
-    has = {}
-
-    def links(call):
-        if call.file() not in has:
-            has[call.file()] = any(word == "-l" and following.startswith("static") or word.startswith("-lstatic") for word, following in zip(call.words, [*call.words[1:], ""]))
-            has[call.file()] |= any([links(makers[file]) for file in call.externs() if file in makers and "proc-macro" not in makers[file].kinds])
-        return has[call.file()]
-
-    return [call for call in makers.values() if not call.library and "proc-macro" not in call.kinds and links(call)]
 
 
 def link_programs(calls, old, new):

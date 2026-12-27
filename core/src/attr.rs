@@ -2475,6 +2475,7 @@ impl G {
         if let Some(f) = l.iter().find_map(generic) {
             let q = self.fns[f].sig;
             if self.own(q) {
+                drop(l);
                 fail(q - 1, "functions generic over types or consts must be mangled");
             }
             l.retain(|x| generic(x).is_none());
