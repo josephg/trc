@@ -360,7 +360,7 @@ pub struct Known {
     pub drops: HashMap<Ty, Option<Rc<[bool]>>>,
     /// Per type: does its drop use what closures in it have captured?
     pub inner_drops: HashMap<Ty, bool>,
-    pub reach: HashMap<AdtId, Rc<(Vec<u8>, Vec<u8>)>>,
+    pub reach: HashMap<(AdtId, bool), Rc<(Vec<u8>, Vec<u8>)>>,
     /// See `calm.rs`: per type, and per fn.
     pub about: std::cell::RefCell<crate::util::Pages<u32>>,
     pub calm: HashMap<FnId, bool>,
