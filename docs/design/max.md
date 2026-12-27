@@ -44,6 +44,7 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles [simbox], so 
 | 1 Small fns taken in | has it | 1.66 for all | finished callees | nearly everything |
 | 2 Larger ones, `inline(always)`, closures, once-called | some | | cost *after* simplifying; an allocator that bears it | 4, 8, 12 |
 | 3 Drops and unwinding written out | some | | blocks for the way of a panic | 4 |
+| 3a A fn that ends by calling itself becomes a loop; what a fn does not do (write, read, panic), told to its callers | no | `recurse` 1.35, `grid` 1.12 in instructions | callees first | 6, 9 |
 | **B. Memory** | | | | |
 | 4 Structs and arrays into values | some | 1.07, `grid` 3.0 | all uses of an address; values set once | 6 to 14 |
 | 5 Copies that need not be | some | with 4 | lifetimes of places in the frame | 4 |
@@ -61,7 +62,7 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles [simbox], so 
 | 14 Loops, then straight code | no | 1.05, `matmul` 1.8 | 6, 7, 9, 10, 12; a cost per processor | |
 | **F. Machine** | | | | |
 | 15 Instructions by patterns: memory operands, index and scale, constants, `vpalignr` | some | 1.08 | trees of values, uses counted | 16 |
-| 16 Registers: lives split, moves gone, constants made again | no | 1.04 over its simple one | instructions with constraints, blocks | 2 |
+| 16 Registers: lives split, moves gone, constants made again; saved only on the ways that need them | no | 1.04 over its simple one | instructions with constraints, blocks | 2 |
 | 17 Order of blocks, cold code apart | no | 1.03 | how likely a way is | |
 | 18 What stalls: reads across writes (LLVM has a pass for it, `x86-avoid-sfb`), SSE beside AVX | some | not measured | finished code, docs/research/cpu-costs.md | |
 
@@ -77,7 +78,8 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles [simbox], so 
 | only what step 1 has: rows 1, 4, 6, 8, 9, 15, 16 | 1.22 (1.20 to 1.24) | 1.32 |
 | derust `quick`, today | 1.52 (1.48 to 1.55) | 1.86 |
 
-- The list is nearly complete. Most of the 5 % is one program, `recurse`, which takes twice as long without something that we left out; the other 22 lose 1.9 %.
+- **The list was nearly complete.** Most of the 5 % is one program, `recurse`; the other 22 lose 1.9 %. Given back one at a time, three passes explain the worst (instructions, LLVM, leaf):
+  `tailcallelim` brings `recurse` from 1.38 to 1.02, `function-attrs` brings `grid` from 1.14 to 1.02, `shrink-wrap` brings `recurse` to 1.13 and `list` from 1.17 to 1.09. They are rows 3a and 16 now.
 - Step 1 alone could take **a fifth** of the cycles of `quick` away, if it were as good as LLVM's. The bar of 10 % asks for half of that.
 - Vectors are worth 3 % here, what step 4 adds (loops, jumps, order of blocks) about 13 %. So loops come before vectors.
 - These are 23 small programs of ours. The 16 of others, and real applications, are still to come.
