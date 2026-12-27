@@ -40,6 +40,10 @@ pub enum Why {
     /// A type says so.
     Told,
     Predicate,
+    /// An impl for `(&'a u8, &'a u8)` or `&'static u8`: two have to be the same.
+    Same,
+    /// `impl<'x: 'y, 'y> Tr for (&'x u8, &'y u8)`.
+    Header,
     /// The value of one way of an `if` or `match`.
     Way,
     Boring,
@@ -50,7 +54,7 @@ impl Why {
         match self {
             Why::Return => 0,
             Why::Cast | Why::Argument | Why::Assign | Why::Told => 2,
-            Why::Predicate => 4,
+            Why::Predicate | Why::Same | Why::Header => 4,
             Why::Way | Why::Boring => 5,
         }
     }
@@ -1428,9 +1432,9 @@ impl Maker<'_, '_> {
         }
     }
     /// The traits that the structs and enums in `a` ask for.
-    fn bounds_hold(&mut self, s: &mut Lives, here: &Sig, a: &Full, tk: u32) {
+    pub(super) fn bounds_hold(&mut self, s: &mut Lives, here: &Sig, a: &Full, tk: u32) {
         let o = self.g.opened(a.ty);
-        if a.l.is_empty() || o.open {
+        if a.l.is_empty() && !self.g.hasp(a.ty) || o.open {
             return;
         }
         let (own, parts) = self.segments(a);
@@ -1609,7 +1613,7 @@ impl Maker<'_, '_> {
         }
     }
     /// The slots of the parts of a type, after its own ones.
-    fn segments<'a>(&self, x: &'a Full) -> (&'a [u32], Vec<&'a [u32]>) {
+    pub(super) fn segments<'a>(&self, x: &'a Full) -> (&'a [u32], Vec<&'a [u32]>) {
         let o = self.g.opened(x.ty);
         let mut at = o.n as usize;
         let l = o
@@ -2449,7 +2453,7 @@ impl Maker<'_, '_> {
     fn required(&mut self, s: &mut Lives, tr: TraitId, lifes: &[u32], of: &[Full], tk: u32) {
         // Those that a closure takes and gives are not in its type.
         let hold = |x: &Full| x.l.len() + s.clos.contains_key(&x.ty) as usize;
-        if lifes.len() + of.iter().map(hold).sum::<usize>() > 0 {
+        if lifes.len() + of.iter().map(hold).sum::<usize>() > 0 || of.iter().any(|x| self.g.hasp(x.ty)) {
             self.impl_asks(s, tr, lifes, of, tk);
         }
     }
@@ -2482,8 +2486,8 @@ impl Maker<'_, '_> {
         }
         // What is any lifetime is seen to by `general`.
         for (a, b) in same.into_iter().filter(|x| !is_own(x.0) && !is_own(x.1)) {
-            s.edge(a, b, tk, Why::Predicate);
-            s.edge(b, a, tk, Why::Predicate);
+            s.edge(a, b, tk, Why::Same);
+            s.edge(b, a, tk, Why::Same);
         }
         if self.deep > 4 {
             return;
@@ -4121,7 +4125,7 @@ impl Maker<'_, '_> {
         };
         for (a, b) in needs.outlives.iter().filter(|x| x.1 & PERHAPS == 0) {
             if at(*a) != UNKNOWN && at(*b) != UNKNOWN {
-                s.edge(at(*a), at(*b), tk, Why::Predicate);
+                s.edge(at(*a), at(*b), tk, Why::Header);
             }
         }
         for (t, b) in needs.types.iter().filter(|x| x.1 & PERHAPS == 0 && x.0 != Ty::NONE) {
@@ -4342,7 +4346,7 @@ impl Maker<'_, '_> {
         }
         Some(p)
     }
-    fn bound_asks(
+    pub(super) fn bound_asks(
         &mut self,
         s: &mut Lives,
         here: &Sig,

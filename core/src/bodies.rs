@@ -133,7 +133,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             Order::Back => order.reverse(),
             other => other.mix(&mut order),
         }
-        let (formed, next_item) = (fx::formed::Items::new(), AtomicUsize::new(0));
+        let (formed, next_item) = (fx::formed::Items::new(g), AtomicUsize::new(0));
         par(threads.min(bodies.batches.len()), |number| {
             if number != 0 {
                 crate::internal::try_out("a thread beside the first");
@@ -162,7 +162,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 errs.check(g, || g.check_cut(*x));
             }
             if g.bck != 0 && errs.none() {
-                formed.check(g, &mut w.fx);
+                formed.check(&mut w.fx);
             }
             bodies.workers.lock().unwrap().push((number, w.code));
         });

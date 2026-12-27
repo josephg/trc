@@ -1646,7 +1646,7 @@ impl Fx<'_> {
                     let to = if bound { STATIC } else { self.region_of(*life, scope, w) };
                     let own: Vec<u32> = regions_in(&p);
                     if item_of(self.g, whose.ty) {
-                        if !own.is_empty() {
+                        if !own.is_empty() || w.item.as_ref().is_some_and(|x| x.0 == whose.ty) {
                             r.lasting.push((whose.ty, own, to));
                         }
                         self.params_live(whose.ty, to, &mut r.types);
@@ -1918,6 +1918,45 @@ impl Fx<'_> {
         let supers = said.asks.iter().filter(|a| a.who == t::PARAM0 && a.own.is_empty());
         Ok(TraitLaid { supers: Rc::new(supers.cloned().collect()), said })
     }
+    /// The header of trait `tr` as a signature: its lifetimes have the first numbers, `Self` is its first parameter.
+    pub(super) fn sig_of_trait(&mut self, tr: TraitId) -> Rc<Sig> {
+        let g = self.g;
+        let said = self.trait_laid(tr).said.clone();
+        let lifes = match g.traits[tr].lt {
+            0 => vec![],
+            lt => own_lifes(g, lt),
+        };
+        let names: Vec<(u32, u32)> = lifes.into_iter().zip(1..).collect();
+        let (asks, whole) = said.asks.into_iter().partition(|a| a.own.is_empty());
+        let n = names.len() as u32 + 1;
+        Rc::new(Sig {
+            n,
+            names,
+            asks,
+            whole,
+            outlives: said.outlives,
+            types: said.types,
+            ..Default::default()
+        })
+    }
+    /// The header of impl number `i` as a signature, with what follows from its types, and what the trait is given.
+    pub(super) fn sig_of_impl(&mut self, i: usize) -> Option<Sig> {
+        let x = self.header_laid(i)?;
+        let mut said = x.said.clone();
+        said.add(x.implied.clone());
+        let (asks, whole) = said.asks.into_iter().partition(|a| a.own.is_empty());
+        Some(Sig {
+            n: x.n + 1,
+            names: names_of(&x.lifes),
+            me: Some(x.me.clone()),
+            of_impl: x.of.clone(),
+            asks,
+            whole,
+            outlives: said.outlives,
+            types: said.types,
+            ..Default::default()
+        })
+    }
     /// The demands that `f` reads.
     fn demands_by(&mut self, f: impl FnOnce(&mut Self)) -> Option<Vec<Demand>> {
         let mut demands = None;
@@ -1956,14 +1995,25 @@ impl Fx<'_> {
         self.tl.known.items.insert(it, None);
         let r = if g.tok(g.atys[it].tok) == k::COLON {
             let laid = self.read_in(g.traits[g.trait_of(it)].module, |fx| fx.lay_out_item(it));
-            self.or_gap(laid, String::new).map(Rc::new)
+            self.or_gap(laid, String::new).map(|said| Rc::new(said.asks))
         } else {
             None
         };
         self.tl.known.items.insert(it, r.clone());
         r
     }
-    fn lay_out_item(&mut self, it: ATyId) -> Result<Vec<Ask>, Gap> {
+    /// What the trait says that its associated type `it` outlives: `type Item<'a>: 'a`, in the terms of `known_item`.
+    pub(super) fn item_outlives(&mut self, it: ATyId) -> Vec<u32> {
+        let g = self.g;
+        if g.tok(g.atys[it].tok) != k::COLON {
+            return vec![];
+        }
+        let laid = self.read_in(g.traits[g.trait_of(it)].module, |fx| fx.lay_out_item(it));
+        let said = self.or_gap(laid, String::new).unwrap_or_default();
+        let itself = self.item_itself(it);
+        said.lasting.iter().filter(|x| x.0 == itself).map(|x| x.2).collect()
+    }
+    fn lay_out_item(&mut self, it: ATyId) -> Result<Said, Gap> {
         let g = self.g;
         let (a, tr) = (&g.atys[it], g.trait_of(it));
         self.enter_trait(tr, &g.traits[tr]);
@@ -1996,7 +2046,7 @@ impl Fx<'_> {
         let mut around = self.trait_laid(tr).said.asks.clone();
         around.extend(w.of.take());
         self.fill_said(&mut said, &around);
-        Ok(said.asks)
+        Ok(said)
     }
     /// The associated type whose bounds are laid out, which has no text in them.
     fn lay_item_itself(&mut self, w: &Laying, out: &mut Pat) {

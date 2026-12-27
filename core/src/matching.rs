@@ -73,7 +73,7 @@ impl Fx<'_> {
             incompatible("const", self.g.consts[c].tok - 2);
         }
     }
-    fn held_against<R>(&mut self, f: impl FnOnce(&mut Maker) -> R) -> R {
+    pub(super) fn held_against<R>(&mut self, f: impl FnOnce(&mut Maker) -> R) -> R {
         let at = self.p;
         let mut m = Maker::new(self);
         let r = guard(|| f(&mut m));
@@ -370,7 +370,7 @@ impl Maker<'_, '_> {
                 let mut x = b;
                 while x != a {
                     let e = &s.edges[by[x as usize] as usize];
-                    if e.why == Why::Predicate {
+                    if matches!(e.why, Why::Predicate | Why::Same | Why::Header) {
                         return Some(e.tk);
                     }
                     x = e.long;
