@@ -235,7 +235,6 @@ struct Pool {
     left: usize,
     /// Threads that have nothing to do.
     idle: usize,
-    over: bool,
 }
 static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 /// There may be something to do.
@@ -257,23 +256,22 @@ pub fn task(urgent: (u8, usize), run: impl FnOnce() + Send + 'static) {
     p.tasks.push(Task { urgent, nth: std::cmp::Reverse(p.asked), run: Box::new(run) });
     WORK.notify_one();
 }
-/// Does all tasks, and those that they add, with `n` threads, of which the caller is one.
+/// Does all tasks, and those that they add, with `n` threads, of which the caller is one. The others stay and wait for
+/// more: one that ended would still clean up when the process gives its memory back.
 pub fn pool(n: usize) {
+    static THERE: AtomicUsize = AtomicUsize::new(1);
     POOLED.store(true, Relaxed);
-    std::thread::scope(|s| {
-        for _ in 1..n.min(MAX) {
-            let r = Builder::new().stack_size(256 << 20).spawn_scoped(s, || {
-                low(256 << 20);
-                serve()
-            });
-            if let Err(e) = r {
-                eprintln!("error: cannot start a thread: {e}");
-                std::process::exit(1);
-            }
+    for _ in THERE.fetch_max(n.min(MAX), Relaxed)..n.min(MAX) {
+        let r = Builder::new().stack_size(256 << 20).spawn(|| {
+            low(256 << 20);
+            serve(true)
+        });
+        if let Err(e) = r {
+            eprintln!("error: cannot start a thread: {e}");
+            std::process::exit(1);
         }
-        serve();
-    });
-    *POOL.lock().unwrap() = None;
+    }
+    serve(false);
     POOLED.store(false, Relaxed);
 }
 /// Nothing that waits is begun any more.
@@ -290,13 +288,12 @@ fn fresh() {
     crate::glob::GENERIC.set(false);
     crate::image::come_back();
 }
-fn serve() {
+/// `stays`: for good, else until all is done.
+fn serve(stays: bool) {
     let mut lock = POOL.lock().unwrap();
     loop {
         let p = lock.get_or_insert_default();
-        if p.over || p.left == 0 {
-            p.over = true;
-            WORK.notify_all();
+        if !stays && p.left == 0 {
             return;
         }
         let first = p.tasks.peek().map(|t| t.urgent.0);
@@ -335,6 +332,9 @@ fn serve() {
             lock = POOL.lock().unwrap();
             let p = lock.as_mut().unwrap();
             p.left -= 1;
+            if p.left == 0 {
+                WORK.notify_all();
+            }
         } else {
             p.idle += 1;
             lock = WORK.wait(lock).unwrap();
