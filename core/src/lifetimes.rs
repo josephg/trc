@@ -283,7 +283,7 @@ pub struct Known {
     heads: HashMap<u32, Option<Rc<Head>>>,
     needs: HashMap<u32, Option<Rc<Needs>>>,
     /// Per fn: `Fx::asks_any`; 0: not looked at, 1: no, 2: yes.
-    pub ranks: Vec<u8>,
+    pub ranks: std::collections::HashMap<u32, bool, crate::ids::Bh>,
 }
 
 impl Record {

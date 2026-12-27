@@ -518,7 +518,7 @@ pub fn run(path: &str, o: &opts::Opts) -> i32 {
             let threads = if o.threads == 0 { par::cores() } else { o.threads };
             let r = p.libraries(threads);
             let libs = start.elapsed().as_secs_f64() * 1e3;
-            let r = r.and_then(|()| p.compile(n - 1, false).map_err(|e| (n - 1, e)));
+            let r = r.and_then(|()| p.compile(n - 1, p.all[n - 1].o.lib).map_err(|e| (n - 1, e)));
             pm::end();
             if let Err((i, e)) = r {
                 eprintln!("project: crate `{}` ({i}) failed: {e:?}", p.all[i].o.name);
