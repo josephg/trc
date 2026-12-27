@@ -937,33 +937,33 @@ impl G {
             }
         }
     }
-    /// The definition of item `k` of the trait that the impl selected by `s` has or inherits, 0 if none, and the
+    /// What the impl selected by `s` has or inherits for item `k` of the trait, perhaps `NONE`, and the
     /// arguments of the impl that it is in.
     #[inline]
-    pub fn slot(&self, s: &Chosen, k: u32) -> (Def, Ty) {
+    pub fn slot(&self, s: &Chosen, k: u32) -> (ImplItem, Ty) {
         let im = &self.timpls[s.im as usize];
         let v = self.iitems[(im.items + k) as usize];
-        if v != 0 || im.par == 0 {
+        if v.is_some() || im.par == 0 {
             return (v, s.iargs);
         }
         self.inherited(im, s, k)
     }
     #[cold]
     #[inline(never)]
-    fn inherited(&self, im: &TImpl, s: &Chosen, k: u32) -> (Def, Ty) {
+    fn inherited(&self, im: &TImpl, s: &Chosen, k: u32) -> (ImplItem, Ty) {
         let (p, v) = self.climb(im.par, k);
-        if v == 0 {
-            return (0, s.iargs);
+        if v.is_none() {
+            return (ImplItem::NONE, s.iargs);
         }
         let b = self.fit(&self.timpls[p as usize - 1], s.args, 0).unwrap();
         (v, self.known(self.intern_tuple(&b)))
     }
-    /// The first impl with item `k` from impl `p` (its number + 1) upwards, and the item, or 0.
-    pub fn climb(&self, mut p: u32, k: u32) -> (u32, Def) {
+    /// The first impl with item `k` from impl `p` (its number + 1) upwards, and the item, if there is one.
+    pub fn climb(&self, mut p: u32, k: u32) -> (u32, ImplItem) {
         loop {
             let im = &self.timpls[p as usize - 1];
             let v = self.iitems[(im.items + k) as usize];
-            if v != 0 || im.par == 0 {
+            if v.is_some() || im.par == 0 {
                 return (p, v);
             }
             p = im.par;
@@ -974,7 +974,7 @@ impl G {
         im.part
             || im.dfl && {
                 let t = &self.traits[im.tr];
-                self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0
+                self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize].is_some()
             }
     }
     /// Is this thread in the middle of a search for the impl for `args: tr`?
@@ -1192,7 +1192,7 @@ impl G {
             self.unmet(Written::NOWHERE, tr, ta).raise()
         };
         let (m, iargs) = self.slot(&s, f.behind(t.f0));
-        if m == 0 {
+        if m.is_none() {
             return (f.into(), args);
         }
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else {
@@ -1200,10 +1200,10 @@ impl G {
         };
         let k = n + rest.len() as u32;
         if k == 0 {
-            return (FnId::of(m).into(), NONE);
+            return (FnId::of(m.def()).into(), NONE);
         }
         (
-            FnId::of(m).into(),
+            FnId::of(m.def()).into(),
             if rest.is_empty() {
                 iargs
             } else {
@@ -1232,10 +1232,10 @@ impl G {
             self.unmet(Written::NOWHERE, tr, ta).raise()
         };
         let (m, iargs) = self.slot(&s, self.iitem(c.def(), tr));
-        if m == 0 {
+        if m.is_none() {
             (c, args)
         } else {
-            (ConstId::of(m), iargs)
+            (ConstId::of(m.def()), iargs)
         }
     }
     /// Does impl `im` not need item `k` of its trait, as that is `where Self: Sized` and its type has no size?

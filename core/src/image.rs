@@ -993,7 +993,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             .lock()
             .unwrap()
             .iter()
-            .map(|x| (*x.0, x.1.bits()))
+            .map(|x| (x.0.bits(), x.1.bits()))
             .filter(|x| x.1 >= g.base.fns.bits())
             .collect();
         ctors.sort_unstable();
@@ -1481,10 +1481,10 @@ fn names(n: &Names, over: &[&Image]) -> Vec<NameSlot> {
     let all = || {
         n.new_ones()
             .chain(over.iter().flat_map(|m| list::<NameSlot>(cut(m.map, m.head.names))))
-            .filter(|e| e.ty != 0 || e.val != 0)
+            .filter(|e| e.ty.is_some() || e.val.is_some())
     };
     let c = (all().count() * 2 + 2).next_power_of_two();
-    let mut v = vec![NameSlot { key: 0, ty: 0, tvis: 0, val: 0, vvis: 0 }; c];
+    let mut v = vec![NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 }; c];
     for e in all() {
         let mut i = Names::home(e.key, e.key as u32 - 1) & (c - 1);
         while v[i].key != 0 && v[i].key != e.key {
@@ -2051,7 +2051,7 @@ impl Image {
             if !i.leads.is_empty() {
                 g.old.get_mut().leads = i.leads.to_vec();
             }
-            ctors.extend(i.ctors.iter().map(|x| (x.0, FnId::at(x.1))));
+            ctors.extend(i.ctors.iter().map(|x| (Def::of_bits(x.0), FnId::at(x.1))));
             if !i.oimpls.is_empty() {
                 g.oimpls.lock().unwrap().extend(i.oimpls.iter().map(|x| x.0));
                 g.aliased.store(true, Relaxed);

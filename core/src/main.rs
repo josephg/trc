@@ -234,7 +234,7 @@ pub fn prelude_of(g: &G, edition: &str) {
     }
     // The real std is a crate of its own.
     let std = g.names.get(0, lex::s::STD).ty;
-    if std != 0 && di(std) as u32 != g.core.0 {
+    if std.is_some() && di(std) as u32 != g.core.0 {
         if let Some(l) = list(di(std) as u32) {
             *g.prels.get_mut() = l;
         }

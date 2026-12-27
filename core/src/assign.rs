@@ -386,11 +386,11 @@ impl Fx<'_> {
                     d::CTOR if !named => vd,
                     _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[di(td)] {
                         Tk::Struct(a) => mkdef(d::CTOR, a),
-                        _ => 0,
+                        _ => Def::NONE,
                     },
-                    _ => 0,
+                    _ => Def::NONE,
                 };
-                if x == 0 {
+                if x.is_none() {
                     self.err("invalid left-hand side of assignment");
                 }
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {

@@ -37,7 +37,7 @@ impl Fx<'_> {
         // Of `T::Item<'a>` only what is in its own list has slots.
         self.marking |= marking;
         let mut l = if self.at_lt(0) {
-            self.argof = 0;
+            self.argof = Def::NONE;
             self.targ_list()
         } else {
             vec![]

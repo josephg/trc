@@ -1168,7 +1168,7 @@ impl Fx<'_> {
                     && matches!(dk(vd), d::FN | d::CONST)
                     && matches!(dk(td), d::TYPE | d::ALIAS)
                 {
-                    0
+                    Def::NONE
                 } else {
                     vd
                 };
@@ -1197,7 +1197,7 @@ impl Fx<'_> {
                 let (td, vd) = if u.kind() == k::LC && !self.nostruct {
                     (self.unalias(td), braced(td, vd))
                 } else {
-                    (0, vd)
+                    (Def::NONE, vd)
                 };
                 let own = self.pty;
                 self.pt = t::NEVER;
@@ -1248,7 +1248,7 @@ impl Fx<'_> {
                         let _: Option<()> = self.no_path();
                         return (g.fns[FnId::of(vd)].opaques == 0).then_some(q);
                     }
-                    _ if td != 0 && dk(td) == d::TYPE => match g.tys[di(td)] {
+                    _ if td.is_some() && dk(td) == d::TYPE => match g.tys[di(td)] {
                         Tk::Struct(a) | Tk::App(a, ..) => a,
                         _ => return self.no_path(),
                     },
@@ -1282,7 +1282,7 @@ impl Fx<'_> {
                         }
                         r
                     }
-                    k::LC if td != 0 || dk(vd) == d::VARIANT && !self.nostruct => {
+                    k::LC if td.is_some() || dk(vd) == d::VARIANT && !self.nostruct => {
                         let mut q = q + 1;
                         while q < end {
                             if g.tok(q) == k::HASH {

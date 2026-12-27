@@ -370,7 +370,7 @@ pub fn enter(old: &G, new: &G, base: &Image) {
                     key: l.krate.dollar as u64 + 1,
                     ty: mkdef(d::MOD, l.krate.root),
                     tvis: 0,
-                    val: 0,
+                    val: Def::NONE,
                     vvis: 0,
                 })
                 .collect(),

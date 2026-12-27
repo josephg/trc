@@ -331,7 +331,7 @@ impl G {
                     nparams: n,
                     ret,
                     import: 2,
-                    igt: x,
+                    igt: x.bits(),
                     gt: 0,
                     home: HomeBits::OWN,
                     b0: a.b0,

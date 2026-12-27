@@ -244,17 +244,17 @@ impl Fx<'_> {
             let mut l = g.trargs(im.tr, &im.args).to_vec();
             l.extend((0..own as u32).map(|i| t::PARAM0 + im.np + i));
             let x = g.iitems[(im.items + k) as usize];
-            if x == 0 {
+            if x.is_none() {
                 let l = g.intern_tuple(&l);
                 for it in t.t0..t.t0 + t.nt {
                     let d = g.defined(it);
                     if d != it && g.atys[d as usize].of.get() == Giver::Fn(t.f0.nth(k)) {
-                        g.iitems.set(slot(it), g.intern(Tk::Proj(d, l)) + 1);
+                        g.iitems.set(slot(it), ImplItem::of_ty(g.intern(Tk::Proj(d, l))));
                     }
                 }
                 continue;
             }
-            let f = g.fns[FnId::of(x)];
+            let f = g.fns[FnId::of(x.def())];
             // Said elsewhere, in better words.
             if f.np - f.nig != own {
                 self.check_impl_fn(&f);
@@ -277,7 +277,7 @@ impl Fx<'_> {
                 let list = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize);
                 match (g.tys[p as usize], if mods(v) == 0 { g.tys[v as usize] } else { Tk::Prim }) {
                     (Tk::Proj(it, _), _) if g.atys[it as usize].name == s::IMPL && !g.opaque(it) => {
-                        g.iitems.set(slot(it), v + 1);
+                        g.iitems.set(slot(it), ImplItem::of_ty(v));
                         let y = g.atys[it as usize];
                         // One within the bounds is what a type of that is.
                         for b in g.bounds.slice(y.b0 as usize, y.nb as usize) {
@@ -311,7 +311,7 @@ impl Fx<'_> {
                     q = crate::collect::past_call(g, q);
                     continue;
                 }
-                if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))] == 0 {
+                if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))].is_none() {
                     let first = format!("method `{}` has an incompatible type for trait", g.name(f.name));
                     CompileError::new(f.sig - 1, first)
                         .label("there is no type where the result of the trait's fn has `impl Trait`")
@@ -1210,7 +1210,7 @@ pub fn link(g: &G, fx: &mut Fx) {
         fx.module = m;
         let mut p = q;
         while p < end {
-            let (start, mut cur) = (p, 0);
+            let (start, mut cur) = (p, Def::NONE);
             loop {
                 let t = g.tok(p);
                 if t == k::PATH {
@@ -1220,7 +1220,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 if t.kind() != k::IDENT && t.kind() != k::KW {
                     fail(p, "malformed `define_opaque` attribute input");
                 }
-                cur = if cur == 0 {
+                cur = if cur.is_none() {
                     fx.first(m, t.payload(), 0)
                 } else if t == kw(s::SUPER) {
                     g.up(cur)
@@ -1232,7 +1232,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                     break;
                 }
             }
-            if cur == 0 {
+            if cur.is_none() {
                 fail(
                     start,
                     format!(
@@ -1334,8 +1334,8 @@ pub fn link(g: &G, fx: &mut Fx) {
         let t = g.traits[im.tr];
         let mut some = im.items == 0;
         for i in 0..t.nf + t.nc {
-            let y = g.iitems[(im.items + i) as usize];
-            if y == 0 {
+            let y = g.iitems[(im.items + i) as usize].def();
+            if y.is_none() {
                 continue;
             }
             if i >= t.nf {

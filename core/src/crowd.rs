@@ -223,7 +223,7 @@ impl G {
             env.filter(|b| b.tr.is_trait())
                 .map(|b| b.tr.expect_trait())
                 .map(|tr| (tr, self.names.get(TROWN | tr.bits(), name).val))
-                .filter(|x| x.1 != 0),
+                .filter(|x| x.1.is_some()),
         );
         l.sort_unstable();
         l.dedup();
@@ -343,8 +343,7 @@ impl G {
         }
         let (n, first) = self.names.listed(TROWN | tr.bits(), head);
         self.impl_links.set(id as usize, first);
-        self.names.set(TROWN | tr.bits(), head, 0, n + 1);
-        self.names.set(TROWN | tr.bits(), head, 1, id + 1);
+        self.names.list(TROWN | tr.bits(), head, n + 1, id + 1);
     }
     /// The impls of `tr` for types of kind `h`; if they are very many, only those that fit `second`, which gives a kind
     /// (see there) if it is known.

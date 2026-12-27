@@ -1445,7 +1445,7 @@ fn one_of(g: &G, p: u32, end: u32) {
         .collect();
     for i in g.base.timpls as usize..g.timpls.len() {
         let im = &g.timpls[i];
-        if im.tr != tr || im.neg || own.iter().any(|k| g.iitems[(im.items + k) as usize] != 0) {
+        if im.tr != tr || im.neg || own.iter().any(|k| g.iitems[(im.items + k) as usize].is_some()) {
             continue;
         }
         fail(

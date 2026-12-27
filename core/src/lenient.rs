@@ -612,7 +612,7 @@ impl G {
         for &(name, def, _) in self.items(im) {
             if dk(def) == d::ATYPE {
                 let item = self.iitem(self.names.get(TROWN | ti.tr.bits(), name).ty, ti.tr);
-                self.iitems.set((ti.items + item) as usize, self.wrong_type() + 1);
+                self.iitems.set((ti.items + item) as usize, ImplItem::of_ty(self.wrong_type()));
             }
         }
     }
