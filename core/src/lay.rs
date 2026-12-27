@@ -46,6 +46,9 @@ struct Scope<'a> {
     /// Around a `for<..>` or a pointer to a fn.
     around: Option<&'a Scope<'a>>,
     binds: Binds,
+    /// The names are those of the signature itself, not of an alias or a header: only what stands there counts for the
+    /// lifetime that the result leaves out.
+    here: bool,
 }
 impl<'a> Scope<'a> {
     /// The one with parameters around it.
@@ -59,10 +62,10 @@ impl<'a> Scope<'a> {
         }
     }
     fn within(around: &'a Scope<'a>, lifes: Vec<Region>, binds: Binds) -> Self {
-        Scope { lifes, given: None, around: Some(around), binds }
+        Scope { lifes, given: None, around: Some(around), binds, here: around.here }
     }
     fn of(lifes: Vec<Region>) -> Self {
-        Scope { lifes, given: None, around: None, binds: Binds::No }
+        Scope { lifes, given: None, around: None, binds: Binds::No, here: false }
     }
 }
 /// What a signature is laid out with.
@@ -161,6 +164,8 @@ impl Said {
 }
 /// The signature of a fn as its trees say it.
 struct Laid {
+    /// Its lifetimes that have names, and those of the impl or trait around it.
+    names: Vec<(u32, u32)>,
     params: Vec<Pat>,
     ret: Pat,
     said: Said,
@@ -234,6 +239,7 @@ impl Fx<'_> {
                         fx.ty_unsized();
                     }
                     let nodes = fx.trees.nodes.len();
+                    fx.trees.gives = false;
                     fx.read_demands(&heads(g, fun, end));
                     fx.trees.nodes.truncate(nodes);
                     demands = fx.trees.demands.take()?;
@@ -481,7 +487,7 @@ impl Fx<'_> {
                 at = s.around;
             },
         };
-        if w.result.is_none() && counts && r < BOUND && !w.inputs.contains(&r) {
+        if w.result.is_none() && counts && scope.here && r < BOUND && !w.inputs.contains(&r) {
             w.inputs.push(r);
         }
         r
@@ -499,12 +505,14 @@ impl Fx<'_> {
     ) -> Result<(), Gap> {
         let g = self.g;
         let Some(Node::Type { of, .. }) = tree.node() else {
-            let from = out.l.len();
-            self.unknown(t, &mut out.l, &mut out.tys);
-            return if out.l[from..].contains(&UNKNOWN) {
-                Err("places without a word")
-            } else {
+            // Only its defaults may name one.
+            return if g.life_slots(t) == 0 {
+                self.unknown(t, &mut out.l, &mut out.tys);
                 Ok(())
+            } else if self.adt_of(t).is_some() && mods(t) == 0 && self.opened(t).n == 0 {
+                self.lay_parts(t, &[], &[], scope, STATIC, w, out)
+            } else {
+                Err("places without a word")
             };
         };
         let (lifes, types) = tree.parts();
@@ -520,6 +528,10 @@ impl Fx<'_> {
                 match (x.trees.get(i as usize), x.defaults.get(i as usize)) {
                     (Some((tree, scope)), _) => self.lay(t, tree, scope, object, w, out),
                     (None, Some(Some((_, tree)))) => self.lay(t, tree, of, object, w, out),
+                    _ if g.life_slots(t) == 0 => {
+                        self.unknown(t, &mut out.l, &mut out.tys);
+                        Ok(())
+                    }
                     _ => Err("parameter without a type"),
                 }
             }
@@ -550,46 +562,17 @@ impl Fx<'_> {
                     }
                 }
                 if types.len() > o.parts.len() {
-                    eprintln!("BOTH while reading: `{}` has {} of {} parts", self.tn(t), types.len(), o.parts.len());
+                    eprintln!(
+                        "BOTH while reading: `{}` has {} of {} parts: {:?}",
+                        self.tn(t),
+                        types.len(),
+                        o.parts.len(),
+                        &tree.nodes[tree.from..]
+                    );
                     return Err("number of types");
                 }
                 let own: Vec<u32> = out.l[out.l.len() - o.n as usize..].to_vec();
-                for (i, t) in o.parts.iter().enumerate() {
-                    if let Some(tree) = types.get(i) {
-                        let object = match self
-                            .adt_of(own_type)
-                            .filter(|_| mods(own_type) == 0 && self.object_of(*t).is_some())
-                        {
-                            Some(_) => self.object_of_part(mkdef(d::TYPE, own_type), i as u32, &own),
-                            None => within,
-                        };
-                        self.lay(*t, tree, scope, object, w, out)?;
-                        continue;
-                    }
-                    if g.life_slots(*t) == 0 && !g.hasp(*t) {
-                        self.unknown(*t, &mut out.l, &mut out.tys);
-                        continue;
-                    }
-                    // A default.
-                    let Some(a) = self.adt_of(own_type) else {
-                        return Err("default of no struct");
-                    };
-                    let x = &g.adts[a as usize];
-                    let names = if x.lt == 0 { vec![] } else { own_lifes(g, x.lt) };
-                    let lifes = names
-                        .into_iter()
-                        .zip(&own)
-                        .map(|(name, is)| Region { life: Life::Named(name), is: *is });
-                    let defaults = self.defaults_of(x.gt, x.module);
-                    let Some(Some((_, tree))) = defaults.get(i).cloned() else {
-                        return Err("default with places");
-                    };
-                    let trees = types.iter().map(|x| (x.clone(), scope)).collect();
-                    let given = Given { trees, types: o.parts.iter().copied().collect(), defaults, is_alias: false };
-                    let of = Scope { lifes: lifes.collect(), given: Some(given), around: None, binds: Binds::No };
-                    self.lay(*t, &tree, &of, within, w, out)?;
-                }
-                Ok(())
+                self.lay_parts(own_type, &own, &types, scope, within, w, out)
             }
             Of::Alias { it, args } => {
                 let Some(alias) = self.alias_tree(it) else {
@@ -609,7 +592,7 @@ impl Fx<'_> {
                     defaults: alias.defaults.clone(),
                     is_alias: true,
                 };
-                let of = Scope { lifes, given: Some(given), around: None, binds: Binds::No };
+                let of = Scope { lifes, given: Some(given), around: None, binds: Binds::No, here: false };
                 self.lay(t, &alias.tree, &of, STATIC, w, out)
             }
             Of::This => match w.this.clone() {
@@ -648,6 +631,54 @@ impl Fx<'_> {
                 Ok(())
             }
         }
+    }
+    /// The types in `t`, which has the lifetimes `own`: what the text says of them, `types`, and defaults.
+    /// `within`: how long an object there lives.
+    #[allow(clippy::too_many_arguments)]
+    fn lay_parts(
+        &mut self,
+        t: Ty,
+        own: &[u32],
+        types: &[Tree],
+        scope: &Scope,
+        within: u32,
+        w: &mut Laying,
+        out: &mut Pat,
+    ) -> Result<(), Gap> {
+        let g = self.g;
+        let parts = self.opened(t).parts;
+        let adt = self.adt_of(t).filter(|_| mods(t) == 0);
+        for (i, part) in parts.iter().enumerate() {
+            if let Some(tree) = types.get(i) {
+                let object = match adt.filter(|_| self.object_of(*part).is_some()) {
+                    Some(_) => self.object_of_part(mkdef(d::TYPE, t), i as u32, own),
+                    None => within,
+                };
+                self.lay(*part, tree, scope, object, w, out)?;
+                continue;
+            }
+            if g.life_slots(*part) == 0 {
+                self.unknown(*part, &mut out.l, &mut out.tys);
+                continue;
+            }
+            let x = &g.adts[adt.ok_or("default of no struct")? as usize];
+            let defaults = self.defaults_of(x.gt, x.module);
+            let names = if x.lt == 0 { vec![] } else { own_lifes(g, x.lt) };
+            let lifes = names.into_iter().zip(own);
+            let lifes = lifes.map(|(name, is)| Region { life: Life::Named(name), is: *is }).collect();
+            let trees = types.iter().map(|x| (x.clone(), scope)).collect();
+            let tree = defaults.get(i).cloned().flatten();
+            // Said by nobody: a default in one of its own arguments.
+            let Some((_, tree)) = tree else {
+                let none = Tree { nodes: Rc::new([Node::Nothing]), from: 0 };
+                self.lay(*part, &none, scope, STATIC, w, out)?;
+                continue;
+            };
+            let given = Given { trees, types: parts.iter().copied().collect(), defaults, is_alias: false };
+            let of = Scope { given: Some(given), ..Scope::of(lifes) };
+            self.lay(*part, &tree, &of, within, w, out)?;
+        }
+        Ok(())
     }
     /// The type `t` of a tree in terms of the item that is laid out.
     fn type_in(&self, t: Ty, scope: &Scope) -> Ty {
@@ -827,10 +858,9 @@ impl Fx<'_> {
         }
         if let Some((header, lifes)) = w.this.clone().filter(|_| more.is_empty() && lent.is_empty()) {
             if let Some(item) = self.item_of_own(&header, w.im, it, &of) {
-                let mut scope = Scope::of(lifes);
-                let own = header.items[item].names.iter().zip(&lent);
-                scope.lifes.extend(own.map(|(n, is)| Region { life: Life::Named(*n), is: *is }));
-                return self.lay(t, &header.items[item].tree, &scope, STATIC, w, out);
+                let item = &header.items[item];
+                let t = self.nz_or(item.ty);
+                return self.lay(t, &item.tree, &Scope::of(lifes), STATIC, w, out);
             }
         }
         let mut lists = vec![];
@@ -863,9 +893,8 @@ impl Fx<'_> {
         if x.for_tok == 0 || g.timpls[x.id as usize].tr != tr {
             return None;
         }
-        let (chosen, params) = self.chosen(tr, self.args_of_trait(of))?;
-        let own = |(i, t): (usize, &Ty)| *t == t::PARAM0 + i as u32;
-        if chosen != x.id || !params.iter().enumerate().all(own) {
+        // Often its bounds alone say what some of its parameters are, so nothing is chosen here.
+        if *g.trargs(tr, &g.timpls[x.id as usize].args) != *of {
             return None;
         }
         header.items.iter().position(|y| y.name == g.atys[it as usize].name)
@@ -908,7 +937,7 @@ impl Fx<'_> {
             let names = Sig { names: names.collect(), ..Default::default() };
             w.of = Some(self.own_trait(tr, &names));
         }
-        let scope = Scope::of(lifes);
+        let scope = Scope { here: true, ..Scope::of(lifes) };
         // What a `T::Item` leaves out other bounds say.
         said.add(self.lay_demands(&trees.demands, &scope, &mut w)?);
         w.inputs.clear();
@@ -948,7 +977,11 @@ impl Fx<'_> {
             self.fill_by_bounds(p, &known);
         }
         said.outlives.append(&mut w.among);
-        Ok(Laid { params, ret, said })
+        let names = scope.lifes.iter().filter_map(|r| match r.life {
+            Life::Named(name) => Some((name, r.is)),
+            _ => None,
+        });
+        Ok(Laid { names: names.collect(), params, ret, said })
     }
     /// What the demands leave out of a `T::Item` others among them say. Gives those about parameters.
     fn fill_said(&mut self, said: &mut Said) -> Vec<Ask> {
@@ -1210,11 +1243,33 @@ impl Fx<'_> {
         }
         Ok(Some(r))
     }
+    /// `read_in`, where what is known of impls comes from trees.
+    fn by_trees<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let was = std::mem::replace(&mut self.tl.known.by_trees, true);
+        let r = self.read_in(m, f);
+        self.tl.known.by_trees = was;
+        r
+    }
+    /// `known_needs` from trees.
+    pub(super) fn needs_by_trees(&mut self, im: u32) -> Option<Rc<Needs>> {
+        if let Some(x) = self.tl.known.laid.get(&im) {
+            return x.clone();
+        }
+        // One that is being laid out needs nothing of itself.
+        self.tl.known.laid.insert(im, None);
+        let r = match self.impl_of_trait(im) {
+            Some(i) => self.laid_needs_there(im, i).ok(),
+            None => Some(Needs { head: self.head_of(im), ..Default::default() }),
+        };
+        let r = r.map(Rc::new);
+        self.tl.known.laid.insert(im, r.clone());
+        r
+    }
     /// `laid_needs` where impl number `i` is.
     fn laid_needs_there(&mut self, im: u32, i: usize) -> Result<Needs, String> {
         let g = self.g;
         let x = g.impl_at(i);
-        let laid = self.read_in(x.module, |fx| {
+        let laid = self.by_trees(x.module, |fx| {
             let ti = &g.timpls[im as usize];
             fx.reset();
             (fx.module, fx.self_ty) = (x.module, g.trargs(ti.tr, &ti.args)[0]);
@@ -1284,7 +1339,7 @@ impl Fx<'_> {
         let name = self.g.name(fun.name).to_string();
         // What holds in that fn says what its associated types are.
         let new = guard(|| {
-            let laid = self.read_in(fun.module, |fx| {
+            let laid = self.by_trees(fun.module, |fx| {
                 fx.enter_fn(fun);
                 fx.assume_fn(fun);
                 fx.laid_sig(f)
@@ -1297,6 +1352,9 @@ impl Fx<'_> {
             Err(e) => return eprintln!("BOTH error {}: {name}", e.msg),
         };
         let mut same = Same::default();
+        for (name, x) in &new.names {
+            same.to.extend(old.names.iter().find(|y| y.0 == *name).map(|y| (*x, y.1)));
+        }
         let olds = old.params.iter().chain([&old.ret]);
         let news = new.params.iter().chain([&new.ret]);
         if new.params.len() == old.params.len() && news.zip(olds).all(|(a, b)| same.pat(a, b)) {

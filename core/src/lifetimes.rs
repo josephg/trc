@@ -197,7 +197,7 @@ pub struct Fields {
 
 /// The header of an impl of a trait, in terms of its own parameters: the type, the arguments of the trait, and the
 /// associated types by name. `n`: as in `Sig`.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Head {
     /// The lifetimes that the trait is given.
     pub lifes: Vec<u32>,
@@ -332,6 +332,9 @@ pub struct Known {
     fields: HashMap<u32, Option<Rc<Fields>>>,
     aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>,
     pub(super) alias_trees: HashMap<u32, Option<Rc<lay::AliasTree>>>,
+    /// The reader takes what impls say from trees, and what that is.
+    pub(super) by_trees: bool,
+    pub(super) laid: HashMap<u32, Option<Rc<Needs>>>,
     pub(super) header_trees: HashMap<usize, Option<Rc<lay::HeaderTrees>>>,
     /// What stands for a parameter of an ADT that is left out.
     defaults: HashMap<(u32, u32), Option<Rc<Pat>>>,
@@ -4056,6 +4059,9 @@ impl Fx<'_> {
     }
     /// The lifetimes in the impl number `im` of `G::timpls`.
     pub(super) fn known_head(&mut self, im: u32) -> Option<Rc<Head>> {
+        if self.tl.known.by_trees {
+            return Some(Rc::new(self.needs_by_trees(im)?.head.clone()));
+        }
         if let Some(x) = self.tl.known.heads.get(&im) {
             return x.clone();
         }
@@ -4076,6 +4082,9 @@ impl Fx<'_> {
     }
     /// The same, and what the impl asks for itself.
     pub(super) fn known_needs(&mut self, im: u32) -> Option<Rc<Needs>> {
+        if self.tl.known.by_trees {
+            return self.needs_by_trees(im);
+        }
         if let Some(x) = self.tl.known.needs.get(&im) {
             return x.clone();
         }
@@ -4354,7 +4363,7 @@ impl Fx<'_> {
     }
     /// The same for one that has no text, as `derive` makes it: each lifetime of its type is one of its own, and what
     /// the trait is given is that type.
-    fn head_of(&mut self, im: u32) -> Head {
+    pub(super) fn head_of(&mut self, im: u32) -> Head {
         let x = &self.g.timpls[im as usize];
         let types = self.g.trargs(x.tr, &x.args).to_vec();
         let mut r = Head { n: 1, ..Default::default() };
