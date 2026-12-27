@@ -521,7 +521,7 @@ impl<'g> Collect<'g> {
     /// The `=` of a `type` whose name ends at `name`. In `type A<T>= ..` the lexer has read `>=`.
     fn want_eq(&mut self, name: u32) {
         self.to_eq();
-        if self.p != name && matches!(self.t(), k::GE | k::SHREQ) {
+        if matches!(self.t(), k::GE | k::SHREQ) && self.g.ends_in_eq(name, self.p) {
             self.p += 1;
         } else {
             self.want(k::EQ, "`=`");
@@ -1970,7 +1970,7 @@ impl<'g> Collect<'g> {
                 self.want_eq(q);
                 self.skip_to_semi();
                 self.heads(q);
-                (n, mkdef(d::ATYPE, q))
+                (n, mkdef(d::ATYPE, self.g.type_at.extend(&[q])))
             } else if self.eat(kw(s::CONST)) {
                 self.assoc_const()
             } else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) {
@@ -1999,7 +1999,7 @@ impl<'g> Collect<'g> {
                 self.g.dflts.lock().unwrap().push(match dk(x.1) {
                     d::FN => self.o.fns[di(x.1)].sig,
                     d::CONST => self.o.consts[di(x.1)].tok,
-                    _ => di(x.1) as u32,
+                    _ => self.g.type_at[di(x.1)],
                 });
             }
             if flags & attr::SYMBOL != 0 && dk(x.1) == d::FN {
@@ -2057,7 +2057,7 @@ impl<'g> Collect<'g> {
                 let (gt, np) = self.skip_generics();
                 x = mkdef(d::ATYPE, self.o.atys.len() as u32);
                 self.o.atys.push(AType { name: nm, gt, np, ..bare_aty(id, self.p) });
-                let glued = self.p != end && matches!(self.t(), k::GE | k::SHREQ);
+                let glued = matches!(self.t(), k::GE | k::SHREQ) && self.g.ends_in_eq(end, self.p);
                 if !glued && !matches!(self.t(), k::COLON | k::SEMI | k::EQ) && self.t() != kw(s::WHERE) {
                     fail(self.p, "expected `:` or `;`");
                 }

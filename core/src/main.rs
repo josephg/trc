@@ -57,6 +57,7 @@ mod cycles;
 mod dead;
 mod distance;
 mod dump;
+mod edits;
 mod elf;
 mod enter;
 mod fail;
@@ -74,6 +75,7 @@ mod inline;
 mod insts;
 mod ir;
 mod itemattrs;
+mod jitter;
 mod json;
 mod known;
 mod labels;
@@ -117,7 +119,9 @@ mod types;
 mod vecs;
 #[rustfmt::skip] // generated
 mod routines;
+mod project;
 mod sha;
+mod shared;
 mod simdcheck;
 mod similar;
 mod similar_macros;
@@ -144,6 +148,7 @@ mod util;
 mod v128;
 mod verify;
 mod visible;
+mod waits;
 mod walk;
 mod wasm;
 mod wasmlink;
@@ -170,6 +175,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     util::no_page();
     util::strict();
+    // See project.rs. Not for the compilers that make the images of the library.
+    let tree = std::env::var("DERUST_TREE").ok();
+    std::env::remove_var("DERUST_TREE");
+    let world = std::env::var("DERUST_WORLD").ok();
+    std::env::remove_var("DERUST_WORLD");
     let args: &'static [String] = std::env::args().skip(1).collect::<Vec<_>>().leak();
     crash::explain(args);
     #[cfg(target_os = "linux")]
@@ -184,7 +194,11 @@ fn main() {
             par::low(64 << 20);
             let mut c = 0;
             for _ in 0..o.reps {
-                c = drive(&o);
+                c = match (&world, &tree) {
+                    (Some(p), _) => project::run(p, &o, true),
+                    (_, Some(p)) => project::run(p, &o, false),
+                    _ => drive(&o),
+                };
             }
             opts::end_of_report();
             util::end(c)

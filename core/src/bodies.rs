@@ -12,7 +12,7 @@ use crate::{
     glob::{self, *},
     impls::reveal_impls,
     inline::Inl,
-    instances::{instances, own_body, seen, DUMP},
+    instances::{body_slot, instances, own_body, seen, DUMP},
     lex, life,
     link::{self, Batch, FnPlace},
     mac, mention, opt, opts,
@@ -119,7 +119,12 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             let mut w = Worker {
                 fx: Fx::new(g),
                 inl: (g.opt.has(opt::INLINE) && !only_check).then(|| Inl::new(g)),
-                code: C::new(size.code(), size.bytes / 5 / threads),
+                // Nothing is made if this is only a check.
+                code: if only_check {
+                    C::new(1 << 16, 1 << 10)
+                } else {
+                    C::new(size.code(), size.bytes / 5 / threads)
+                },
             };
             if g.short != 0 {
                 bodies.read_short(&mut w);
@@ -190,7 +195,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             and(fx);
         });
         if read.is_some() {
-            g.gbodies.set(f as usize, w.fx.b.keep(g));
+            g.gbodies.publish(f as usize, w.fx.b.keep(g));
         }
     }
 
@@ -218,6 +223,9 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         let (g, errs) = (self.g, self.errs);
         let (generic, opaque) = (g.fns[f as usize].np != 0, g.fns[f as usize].opaques != 0);
         let place = |place| self.places.set(f as usize, place);
+        if self.only_check && g.win.no != 0 {
+            return self.for_all(w, f, opaque);
+        }
         if self.only_check {
             errs.in_body(&mut w.fx, f, |fx| {
                 fx.func(f as usize);
@@ -253,6 +261,30 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
     }
 
+    /// Checks fn `f` of a library of a project, unless a program that needs its code already has. If others may need
+    /// its IR they find it: it is not read again, as its closures and constants would be there twice.
+    fn for_all(&self, w: &mut Worker<C>, f: u32, opaque: bool) {
+        let (g, errs) = (self.g, self.errs);
+        if opaque {
+            if let Err(e) = own_body(g, f, &mut w.fx) {
+                errs.add_and_reset(&mut w.fx, e);
+            }
+            return;
+        }
+        let Some(claim) = body_slot(g, f).claim_again() else {
+            return;
+        };
+        // It stays, though most bodies of libraries are never needed: to read the others twice takes longer, a tenth of
+        // all in a program that uses most of its libraries. That costs memory, 110 MB for bigtree.
+        let read = errs.in_body(&mut w.fx, f, |fx| {
+            fx.func(f as usize);
+            fx.publish();
+        });
+        if read.is_some() {
+            claim.fill(w.fx.b.keep(g) as usize);
+        }
+    }
+
     /// Do the bounds of fn `f`, which has no parameters, hold? With `for<'a> u8: Tr` they need not: rustc leaves that
     /// to the caller, and derives use it. Then nobody can call the fn, and it has no code.
     fn callable(&self, f: u32) -> bool {
@@ -273,7 +305,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         // With opaque types it is compiled after all bodies are checked, as an instance.
         if fx.opqs {
             fx.publish();
-            g.gbodies.set(f as usize, fx.b.keep(g));
+            g.gbodies.publish(f as usize, fx.b.keep(g));
             g.lates.lock().unwrap().push(f);
             return self.instance_of(f);
         }

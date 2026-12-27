@@ -3,6 +3,9 @@
 
     tools/ready.py list                   what is waiting
     tools/landing.py merge [NAME..]       merges what is waiting (all, or these) into the newest batch
+    tools/landing.py quick                the usual way: two minutes of tests, then the newest batch is on main, and the next one is open
+    tools/landing.py --mac hourly         everything over what is on main: all tests, tests/ui, this Mac, compile time, fuzzers, FreeBSD.
+                                          Says what got worse since the last time; that is mended first
     tools/landing.py go                   checks the newest batch on Linux, lands it, and does what follows:
                                           next batch, compile time, fuzzers, tidying up
     tools/landing.py --mac go             the same with the checks on this Mac, its main folder and FreeBSD
@@ -56,7 +59,7 @@ def logged(target, name, command, cwd, **environment):
 
 def check_everywhere(target, on_mac):
     """tools/check.sh and tests/ui on Linux and, if asked for, tools/maccheck.py here at the same time. The first that fails ends the other."""
-    linux = together.Command("Linux", ["python3", "-u", "tools/batch.py", "--batch", str(target.number), "check"], target.file("linux.txt"), target.tree)
+    linux = together.Command("Linux", ["python3", "-u", "tools/batch.py", "--batch", str(target.number), "check", *(["--landed"] if batch.is_landed(target.number) else [])], target.file("linux.txt"), target.tree)
     if not on_mac:
         return together.run([linux], on_end=show_end) is None
     mac = together.Command("Mac", ["python3", "-u", "tools/maccheck.py"], target.file("mac.txt"), target.tree)
@@ -95,8 +98,12 @@ def after(args):
 
 def after_landing(landed, before, on_mac):
     tools = os.path.join(landed.tree, "tools")
-    report = [("next batch", *logged(landed, "new", ["python3", f"{tools}/batch.py", "next"], landed.tree)),
-              ("tests that do not pass", *logged(landed, "triage", ["python3", f"{tools}/triage.py", "--line"], landed.tree))]
+    follow(landed, before, on_mac, [("next batch", *logged(landed, "new", ["python3", f"{tools}/batch.py", "next"], landed.tree)),
+              ("tests that do not pass", *logged(landed, "triage", ["python3", f"{tools}/triage.py", "--line"], landed.tree))])
+
+
+def follow(landed, before, on_mac, report=()):
+    report = list(report)
     jobs = {"compile time": compile_time, "fuzzers": fuzz, "tidying up": tidy}
     if on_mac:
         jobs["main folder, FreeBSD"] = main_folder_and_freebsd
@@ -107,6 +114,48 @@ def after_landing(landed, before, on_mac):
     for name, passed, lines in report:
         print(f"  {'ok' if passed else 'FAILED'}: {name}")
         print("\n".join("      " + x[:220] for x in lines[-40 if name == "compile time" else -3:]))
+
+
+# ---- small merges, and everything once an hour ----
+
+# What finds most in two minutes: programs that must run for each target and with -O, wrong ones that must be rejected, a program in
+# two crates, real crates, and what is not slower than its length. A part of a name is enough.
+BEST = "linux,wasm-O,realtests,split,loans,invariants,rejected,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go"
+LAST_FULL = os.path.join(batch.STATE_DIR, "last-full.txt")
+
+
+def quick(args):
+    target = batch.chosen_batch(args)
+    target.need_clean()
+    if not batch.is_ancestor("main", target.branch):
+        batch.merge_commit(target, "main", "Merge main")
+    commit = target.commit
+    passed, lines = logged(target, "quick", ["python3", "-u", "tools/quick.py", commit, "--only", BEST], target.tree, FIRST="1")
+    print("\n".join(x[:300] for x in lines[-60:]), flush=True)
+    if not passed:
+        raise Failed(f"batch {target.number} does not land")
+    batch.merge_into_main(target)
+    note(f"batch {target.number}: LANDED as {commit}, with the short tests")
+    batch.next_batch(args)
+
+
+def hourly(args):
+    """The tree of the batch that landed last has what is on main, and nobody changes it any more."""
+    newest = batch.Batch(max(n for n in batch.batch_numbers() if batch.is_landed(n)))
+    before = ready.read(LAST_FULL).strip() or "main~1"
+    print(f"everything over {newest.commit}, batch {newest.number}; the last time it was {before}")
+    if newest.commit == before:
+        return print("nothing is new")
+    args.landed = True
+    passed = check_everywhere(newest, args.mac)
+    lost = batch.lost_tests(newest) if os.path.exists(newest.file(batch.UI)) else ["tests/ui gave no result"]
+    if not lost:
+        batch.renew_baselines(newest)
+    follow(newest, before, args.mac)
+    with open(LAST_FULL, "w") as f:
+        f.write(newest.commit)
+    if not passed or lost:
+        raise Failed(f"something got worse between {before} and {newest.commit}: {len(lost)} tests of tests/ui, and what is said above")
 
 
 def main_folder_and_freebsd(landed, _):
@@ -183,6 +232,8 @@ def main():
     going.add_argument("--anyway", metavar="REASON", help="land although the check failed or did not see the newest commits; what is broken gets mended next")
     going.add_argument("--skip-check", action="store_true", help="if exactly this commit has passed already")
     going.set_defaults(function=go)
+    commands.add_parser("quick").set_defaults(function=quick)
+    commands.add_parser("hourly").set_defaults(function=hourly)
     following = commands.add_parser("after")
     following.add_argument("before", metavar="BEFORE")
     following.set_defaults(function=after)

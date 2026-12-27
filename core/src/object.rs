@@ -1138,7 +1138,7 @@ impl Fx<'_> {
     }
     /// The trait of `dyn` type `t`, about `me`, and behind it what is asked of its associated types and its auto
     /// traits.
-    fn dyn_parts(&mut self, t: Ty, me: Ty) -> Vec<Bound> {
+    pub(super) fn dyn_parts(&mut self, t: Ty, me: Ty) -> Vec<Bound> {
         let g = self.g;
         let Lt::Dyn(d, l, _) = self.lk(t) else { unreachable!() };
         let (tr, items, autos) = g.shape(d);

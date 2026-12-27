@@ -332,8 +332,8 @@ impl Fx<'_> {
     pub(super) fn tuple_with_names(&self, owner: &str, tok: u32, fields: u32, e: CompileError) -> CompileError {
         let g = self.g;
         let is_it = |shape: &Shape| shape.kind == 1 && shape.fields == fields && shape.count != 0;
-        let variants = (0..g.variants.len() as u32).map(|v| mkdef(d::VARIANT, v));
-        let structs = (0..g.adts.len() as u32).map(|a| mkdef(d::CTOR, a));
+        let variants = g.all(&g.variants).map(|v| mkdef(d::VARIANT, v as u32));
+        let structs = g.all(&g.adts).map(|a| mkdef(d::CTOR, a as u32));
         let Some(shape) = variants.chain(structs).filter_map(|def| Shape::of(g, def)).find(is_it) else {
             return e;
         };

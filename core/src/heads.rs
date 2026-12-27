@@ -126,6 +126,9 @@ impl G {
             fail(q, format!("invalid lifetime parameter name: `'{}`", self.name(t >> 6)));
         }
         self.life(q);
+        if self.tok(q + 1) == k::COLON {
+            self.life_bounds(q + 2);
+        }
         let mut p = q;
         while p > q0 {
             p -= 1;
@@ -139,6 +142,39 @@ impl G {
                 );
             }
         }
+    }
+    /// The bounds from `q` on of a lifetime parameter are lifetimes.
+    #[cold]
+    pub fn life_bounds(&self, mut q: u32) {
+        while self.tok(q) & 63 == k::LIFE {
+            q += 1;
+            if self.tok(q) != k::PLUS {
+                break;
+            }
+            q += 1;
+        }
+        if !matches!(self.tok(q), k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ) {
+            fail(q, "expected one of `,`, `>`, or lifetime");
+        }
+    }
+    /// Behind the name of a `type`, whose last token is before `q`, the lexer has read `>=` or `>>=` at `end`. Are all
+    /// lists closed there, so that the `=` is that of the `type`?
+    #[cold]
+    pub fn ends_in_eq(&self, mut q: u32, end: u32) -> bool {
+        let mut open = 0;
+        while q < end {
+            let t = self.tok(q);
+            match t & 63 {
+                k::LT => open += 1,
+                k::SHL => open += 2,
+                k::GT => open -= 1,
+                k::SHR => open -= 2,
+                k::LP | k::LB | k::LC => q += t >> 6,
+                _ => {}
+            }
+            q += 1;
+        }
+        self.tok(end) == k::GE && open == 1 || self.tok(end) == k::SHREQ && open == 2
     }
     /// Notes that life.rs must look at the lifetimes in something, number `i` of its table.
     #[cold]

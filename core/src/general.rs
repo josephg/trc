@@ -34,12 +34,8 @@ impl Fx<'_> {
         if fun.nb == 0 {
             return false;
         }
-        let l = &mut self.tl.known.ranks;
-        if l.len() <= f as usize {
-            l.resize(g.fns.len().max(f as usize + 1), 0);
-        }
-        if l[f as usize] != 0 {
-            return l[f as usize] == 2;
+        if let Some(r) = self.tl.known.ranks.get(&f) {
+            return *r;
         }
         let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         let some = |b: &&Bound| b.tr & BIND == 0 && !(FNONCE..=FN).contains(&b.tr);
@@ -62,7 +58,7 @@ impl Fx<'_> {
                 ]
                 .into_iter()
                 .any(|q| q != 0 && self.binds_lives(q));
-        self.tl.known.ranks[f as usize] = 1 + r as u8;
+        self.tl.known.ranks.insert(f, r);
         r
     }
     /// Is there a `for<..>` from token `q` up to the body?

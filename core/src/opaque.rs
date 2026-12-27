@@ -332,6 +332,9 @@ impl Fx<'_> {
         }
         self.impls |= USES;
         self.p += 1;
+        if !self.at_lt(0) {
+            self.err("expected `<`");
+        }
         self.open_lt();
         let (mut l, mut lts) = (vec![], true);
         let within = self.impls & ALI == 0 && self.g.fns[self.chain.0 as usize].of_trait().is_some();
@@ -616,7 +619,10 @@ impl Fx<'_> {
     /// Two impls overlap also if an opaque type of an alias may be what the other one is for.
     #[cold]
     pub(super) fn any_alias(&mut self) {
-        self.defs = (0..self.g.atys.len() as u32)
+        self.defs = self
+            .g
+            .all(&self.g.atys)
+            .map(|i| i as u32)
             .filter(|i| {
                 let x = &self.g.atys[*i as usize];
                 x.tr & OPAQUE != 0 && x.al != 0 && x.al & DEF == 0
@@ -951,7 +957,7 @@ impl Fx<'_> {
             if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) {
                 x.tr = OPAQUE | self.cur;
             }
-            x.hid = t + 1;
+            self.g.set_hid(it, t + 1);
         }
     }
     /// Only `Sized` and lifetimes, of which nothing is kept?
@@ -1469,7 +1475,7 @@ impl G {
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
     /// again, others are. Closures get other numbers then.
     pub fn told_by_const(&self, it: u32) -> bool {
-        let hidden = self.atys[it as usize].hid;
+        let hidden = self.hid_of(it);
         hidden != 0 && !self.clo_in(hidden - 1, 0) && self.kdefs.lock().unwrap().iter().any(|x| x.1 == it)
     }
     /// Fails for an opaque type of an alias that nothing defines.

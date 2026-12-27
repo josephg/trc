@@ -1,3 +1,13 @@
-Lines marked `//~ ERROR` for which we have no error yet, read by tests/reject.sh: file, line, kind, what rustc says there.
+Known gaps, read by tests/reject.sh: file, line, kind, what rustc says there. Line 0: rustc accepts the program and we do not.
 tests/reject_bugs/temporary_under_star.rs:25 borrow checker: E0515 cannot return value referencing temporary value (a constant with a `Cell` behind an own `Deref`)
 tests/reject_core/31_deref_limit.rs:14 recursion limit: reached the recursion limit finding the struct tail for `Bottom`
+tests/reject_open/object_of_unmet_supertrait_in_body.rs:7 bounds of objects: E0277 the trait bound `T: Has` is not satisfied
+tests/reject_open/transmute_opaque.rs:9 opaque types: E0512 cannot transmute between types of different sizes
+tests/reject_open/const_call_through_refs.rs:3 const: E0658 cannot call conditionally-const closure in constants
+tests/reject_open/valid_two_signatures.rs:0 valid: we say E0308, only the first bound with `Fn` counts
+tests/reject_open/valid_glued_operators.rs:0 valid: we say E0369 and E0070
+tests/reject_open/valid_fn_giving_str.rs:0 valid: we say E0277, a type of a fn needs a result with a size here
+tests/reject_open/index_by_a_bound.rs:6 bounds: E0308 mismatched types; we index the slice as if there were no bound
+tests/reject_open/valid_index_by_a_bound.rs:0 valid: we say E0308
+tests/reject_open/valid_object_of_sized.rs:0 valid: we say E0038
+Not a program for reject.sh, as it is the linker that rejects it: on macOS a fn in an `extern` block that no library has is not told by us.

@@ -266,6 +266,9 @@ impl G {
             var: false,
             val: false,
         });
+        if self.win.no != 0 {
+            self.objcode.set(o as usize, target.bits().wrapping_add(1));
+        }
         l.push((o, target));
         m.insert(target, o);
         o
@@ -433,6 +436,14 @@ impl G {
             }
             return CodeRef::routine(crate::cg::ROUTINE_TRY);
         }
+        // Which definition a declaration leads to is for each program of a project to say, when it is linked.
+        if self.win.no != 0 {
+            return if x.body == 0 {
+                CodeRef::of_fn(f)
+            } else {
+                self.instance_code(f, t::UNIT, 0)
+            };
+        }
         let f = if x.body == 0 && x.import & attr::OWN != 0 {
             if x.cabi && f >= self.base.fns && self.target.arch == crate::target::Arch::Wasm32 {
                 crate::wasm::same_types(self, f, x.import & !attr::OWN);
@@ -446,6 +457,22 @@ impl G {
         } else {
             self.instance_code(f, t::UNIT, 0)
         }
+    }
+    /// Something may panic: that has to be told.
+    #[inline]
+    pub fn ask_report(&self) {
+        if self.loud && self.report.load(Relaxed) == NONE && self.has_core() {
+            self.ask_report1()
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn ask_report1(&self) {
+        if self.unwinds {
+            self.ask_unwind();
+        }
+        let i = self.instance(FRT + crate::routines::REPORT, self.intern_tuple(&[t::UNIT]), 0);
+        self.report.store(i, Relaxed);
     }
     /// There is something to do on the way of a panic.
     #[cold]

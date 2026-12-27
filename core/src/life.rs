@@ -1002,9 +1002,9 @@ impl W<'_> {
         let mut any = false;
         for (_, x, _) in g.items(im) {
             if dk(*x) == d::ATYPE {
-                self.assoc(di(*x) as u32);
+                self.assoc(g.type_at[di(*x)]);
                 if im.for_tok != 0 && !im.neg {
-                    crate::outlive::assoc(g, im, di(*x) as u32);
+                    crate::outlive::assoc(g, im, g.type_at[di(*x)]);
                 }
                 any = true;
             }
@@ -1051,7 +1051,7 @@ impl W<'_> {
         }
         for (_, x, _) in g.items(im) {
             if dk(*x) == d::ATYPE {
-                let q = di(*x) as u32;
+                let q = g.type_at[di(*x)];
                 for q in q..self.semi(q) {
                     if let Some(p) = l.iter().find(|p| self.t(**p) == self.t(q)) {
                         wrong(
@@ -1224,24 +1224,45 @@ fn wrong(g: &G, q: u32, msg: impl Into<String>) {
     g.fault(CompileError::new(q, msg.into()))
 }
 
+/// The names of all types, aliases and traits that have lifetimes; `own`: of this crate alone. In a project only those
+/// of this crate and of the library, as the others have noted theirs.
+pub fn long_names(g: &G, own: bool) -> Vec<u32> {
+    let part = |table: u8, base: u32, len: usize| {
+        let library = match g.win.no {
+            _ if own => 0,
+            0 => base as usize,
+            _ => crate::shared::ground_len(table),
+        };
+        (0..library).chain(base as usize..len)
+    };
+    let mut l = vec![];
+    l.extend(
+        part(3, g.base.adts, g.adts.len())
+            .map(|i| &g.adts[i])
+            .filter(|a| a.lt != 0)
+            .map(|a| a.name),
+    );
+    let alias = part(8, g.base.aliases, g.aliases.len()).map(|i| &g.aliases[i]);
+    l.extend(alias.filter(|a| a.lt != 0).map(|a| g.tok(a.lt - 1) >> 6));
+    l.extend(
+        part(9, g.base.traits, g.traits.len())
+            .map(|i| &g.traits[i])
+            .filter(|a| a.lt != 0)
+            .map(|a| a.name),
+    );
+    l
+}
 /// The names of what has lifetimes.
 fn long(g: &G) -> Vec<u64> {
     let mut long = vec![0u64; g.syms.count() as usize / 64 + 1];
-    let mut note = |n: u32| long[n as usize / 64] |= 1 << (n % 64);
-    for a in g.adts.slice(0, g.adts.len()) {
-        if a.lt != 0 {
-            note(a.name);
-        }
-    }
-    for a in g.aliases.slice(0, g.aliases.len()) {
-        if a.lt != 0 {
-            note(g.tok(a.lt - 1) >> 6);
-        }
-    }
-    for a in g.traits.slice(0, g.traits.len()) {
-        if a.lt != 0 {
-            note(a.name);
-        }
+    let below = g
+        .sees
+        .list
+        .iter()
+        .filter_map(|c| crate::project::left(*c))
+        .flat_map(|l| &l.long);
+    for n in long_names(g, false).iter().chain(below) {
+        long[*n as usize / 64] |= 1 << (n % 64);
     }
     // Other names for them.
     for i in g.imports.slice(0, g.imports.len()) {
@@ -1533,7 +1554,7 @@ pub fn bodies(g: &G) {
             }
         }
     }
-    for (i, t) in g.traits.slice(0, g.traits.len()).iter().enumerate() {
+    for (i, t) in g.all(&g.traits).map(|i| (i, &g.traits[i])) {
         if i >= g.base.traits as usize {
             for f in t.f0..t.f0 + t.nf {
                 of.insert(f as usize, t.lt);

@@ -561,7 +561,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
 
     // ------------------------------------------------------------ syntax that is not stable: another check tells of it
     pub fn after_dot(&self, q: u32) {
-        if !self.is(q, s::AWAIT) {
+        // Unstable ones, which this parser does not know.
+        if [s::YIELD, s::USE, s::MATCH].iter().any(|word| self.is(q, *word)) {
             give_up();
         }
     }
@@ -1066,12 +1067,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             .raise();
     }
     fn item_call(&mut self, q: u32) -> u32 {
+        let start = q;
         let mut q = self.path(q, false);
         if self.g.tok(q - 1) & 63 != k::MACID {
             self.wrong(q, "one of `!` or `::`");
         }
         q += 1;
-        if self.t(q) & 63 == k::IDENT {
+        if self.t(q) & 63 == k::IDENT && self.g.tok(start) == tok(k::MACID, s::MACRO_RULES) {
             q += 1;
         }
         if !matches!(self.t(q) & 63, k::LP | k::LB | k::LC) {

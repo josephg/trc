@@ -224,7 +224,7 @@ impl G {
     /// Is the name at `p` that of an alias of its crate with a lifetime in it? Where it is from is not looked at.
     fn hides_life(&self, p: u32, deep: u32) -> bool {
         let sym = self.tok(p);
-        (0..self.aliases.len()).any(|i| {
+        self.all(&self.aliases).any(|i| {
             let mut q = self.aliases[i].tok;
             if !std::ptr::eq(self.crate_at(q), self.crate_at(p)) {
                 return false;

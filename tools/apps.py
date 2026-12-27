@@ -190,7 +190,9 @@ class Built(cratetests.Project):
         """Its exit code, output and messages. `fetch` has the network, and all else the sandbox."""
         scratch = f"{self.directory}/tmp"
         os.makedirs(scratch, exist_ok=True)
-        environment = {**self.environment, "DERUST_FLAGS": self.flags, "DERUST_TIMES": f"{self.target}.times", "CARGO_HOME": cratetests.CARGO_HOME, "RUSTUP_HOME": cratetests.RUSTUP_HOME}
+        # With -O our compiler checks its intermediate code: a rule that is broken there is wrong code.
+        checked = {"VERIFY": "1"} if "--release" in self.options and self.compiler != "rustc" else {}
+        environment = {**self.environment, **checked, "DERUST_FLAGS": self.flags, "DERUST_TIMES": f"{self.target}.times", "CARGO_HOME": cratetests.CARGO_HOME, "RUSTUP_HOME": cratetests.RUSTUP_HOME}
         command = ["cargo", *arguments]
         if arguments[0] == "fetch":
             environment["CARGO_NET_OFFLINE"] = "false"

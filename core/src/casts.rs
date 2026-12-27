@@ -147,7 +147,7 @@ impl Fx<'_> {
         let adt = if from & LOCAL == 0 { g.adt(from) } else { None };
         let drops = |a: &Adt| {
             let is_impl = |i: usize| (g.timpls[i].tr, g.timpls[i].args) == (DROP, a.ty);
-            a.is_enum() && (0..g.timpls.len()).any(is_impl)
+            a.is_enum() && g.all(&g.timpls).any(is_impl)
         };
         if is_int(to) && adt.is_some_and(drops) {
             let text = format!("cannot cast enum `{a}` into integer `{b}` because it implements `Drop`");

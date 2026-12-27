@@ -1981,7 +1981,7 @@ impl Emit for Cg<X64> {
                 && matches!(g.name(g.modules[f.module as usize].name), "soft_" | "cmp_"))
         });
         if f.is_some_and(|f| {
-            if f.import & crate::attr::OWN == 0 {
+            if f.import & crate::attr::OWN == 0 || g.win.no != 0 {
                 f.cabi || !crate::inside()
             } else {
                 target.as_fn().is_some_and(|f| f < g.base.fns && g.slotted(f))

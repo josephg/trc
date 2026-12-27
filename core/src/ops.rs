@@ -673,7 +673,7 @@ impl<'g> Fx<'g> {
             return true;
         }
         if let Some(a) = self.adt_of(t) {
-            return self.g.names.get(TROWN | tr, HEAD | self.g.adts[a as usize].ty).val != 0;
+            return self.g.first_impl(tr, self.g.adts[a as usize].ty) != 0;
         }
         if matches!(self.lk_any(t), Lt::Opq(..)) {
             self.know(t);

@@ -288,6 +288,8 @@ pub struct Lints {
     pub on: bool,
     /// Has the text been searched for levels?
     looked: bool,
+    /// `Window::no` of the crate.
+    pub no: u16,
     /// Was something found in an expansion? Then they are kept from there on, for its place and its level.
     hold: AtomicBool,
     /// What: a bit per lint.
@@ -304,6 +306,12 @@ pub struct Lints {
     /// The same in the middle of a token, and where that is.
     pub(crate) placed: Mutex<Vec<(u32, u8, String, Option<(&'static crate::load::File, usize)>)>>,
     pub facts: Mutex<Facts>,
+}
+impl Lints {
+    /// Of crate `no` of a project, or 0.
+    pub fn of(no: u16) -> Self {
+        Lints { no, ..Default::default() }
+    }
 }
 /// Those of words.rs.
 const WORDS: &[u8] = &[
@@ -335,17 +343,17 @@ const WORDS: &[u8] = &[
     l::c_void_returns,
 ];
 /// Has an attribute with a level been read, 1, and has one been read in a body before anything was looked for, 2?
-static SEEN: AtomicU8 = AtomicU8::new(0);
-pub fn seen() {
-    SEEN.fetch_or(1, Relaxed);
+static SEEN: [AtomicU8; crate::shared::CRATES] = [const { AtomicU8::new(0) }; crate::shared::CRATES];
+pub fn seen(g: &G) {
+    SEEN[g.win.no as usize].fetch_or(1, Relaxed);
 }
 /// One that nobody had seen before the bodies: all begins again. Not if `start` has looked at them all, nor if none of
 /// them asks for a lint that there is, as with `--cap-lints=allow` and `#![deny(clippy::all)]`.
 pub fn late(g: &'static G) -> bool {
     !g.lint.on
         && !g.lint.looked
-        && SEEN.load(Relaxed) & 1 != 0
-        && SEEN.fetch_or(2, Relaxed) & 2 == 0
+        && SEEN[g.win.no as usize].load(Relaxed) & 1 != 0
+        && SEEN[g.win.no as usize].fetch_or(2, Relaxed) & 2 == 0
         && levels(g, false).iter().any(|r| r.lvl.min(g.lint.cap) >= WARN)
 }
 
@@ -818,7 +826,8 @@ impl Lints {
         self.wants(l)
             || !self.looked
                 && self.cap != ALLOW
-                && (SEEN.load(Relaxed) != 0 || SAID.get().is_some_and(|s| s.all || !s.levels.is_empty()))
+                && (SEEN[self.no as usize].load(Relaxed) != 0
+                    || SAID.get().is_some_and(|s| s.all || !s.levels.is_empty()))
     }
     fn wanted(&mut self, l: u8, lvl: u8) {
         if lvl < WARN {
@@ -899,7 +908,7 @@ pub fn start(g: &'static G, lib: bool) {
         .levels
         .iter()
         .any(|x| x.0 >= WARN && x.1.replace('-', "_") != "unused_crate_dependencies")
-        && SEEN.load(Relaxed) == 0
+        && SEEN[g.win.no as usize].load(Relaxed) == 0
         && !said.all
     {
         lint.want &= only;
@@ -1011,7 +1020,7 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
     // `#![cfg(..)]` at the start may cut out the whole file.
     l.retain(|x| guard(|| crate::collect::inner(g, x.0).1 & crate::attr::OFF == 0).unwrap_or(true));
     if made {
-        l.push((g.base.xtok, g.mac.xnext.0.load(Relaxed) as u32));
+        l.extend(g.expansions());
     }
     l
 }
@@ -1786,7 +1795,7 @@ fn bound_names(g: &G, mut q: u32) -> std::collections::BTreeSet<u32> {
 fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collections::BTreeSet<u32> {
     let mut open: Vec<u32> = names.iter().copied().collect();
     while let Some(n) = open.pop() {
-        for i in (0..g.traits.len()).filter(|i| g.traits[*i].name == n) {
+        for i in g.all(&g.traits).filter(|i| g.traits[*i].name == n) {
             if g.traits[i].state == 0 {
                 crate::decls::trait_bounds(g, i);
             }

@@ -46,7 +46,7 @@ impl G {
     /// there are several or it says no.
     fn failing_bound(&self, tr: u32, args: Ty) -> Option<Option<Bound>> {
         let mut found = None;
-        for i in 0..self.timpls.len() {
+        for i in self.all(&self.timpls) {
             let im = &self.timpls[i];
             if im.tr != tr || im.part {
                 continue;
