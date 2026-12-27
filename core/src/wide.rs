@@ -135,6 +135,12 @@ pub fn shape(r: u32) -> (u32, bool) {
     }
 }
 
+/// Which of two ways `Fx::both_ways` makes: with checks for overflow or without.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Checks {
+    With,
+    Without,
+}
 impl Fx<'_> {
     #[inline]
     pub(super) fn wide(&self, t: Ty) -> bool {
@@ -313,10 +319,63 @@ impl Fx<'_> {
     /// Without checks for overflow. The body of a constant always has them, unless it is promoted: that is code of the
     /// fn.
     pub(super) fn nochk(&self) -> bool {
+        if let Some(way) = self.one_way {
+            return way == Checks::Without;
+        }
         self.b.nochk(self.g) && (self.b.lib & crate::pre::NOCHK != 0 || !self.cmode || self.prom)
+    }
+    /// Does each program say whether this body has checks for overflow? So it is with some of the library, whose bodies
+    /// all programs of a project share. Smaller numbers have one instruction for both, which is settled when code is
+    /// made.
+    fn is_for_programs(&self) -> bool {
+        use crate::pre::{DEPENDS, NOCHK};
+        crate::project::on() && self.one_way.is_none() && !self.cmode && self.b.lib & (DEPENDS | NOCHK) == DEPENDS
+    }
+    /// `l o r` with checks and without, one behind the other, and a branch for the program to choose.
+    #[cold]
+    fn both_ways(&mut self, o: u8, l: E, r: E) -> E {
+        let ty = self.sh(l.ty());
+        // What both branches read has to be in variables.
+        let (l, r) = (self.in_variables(l), self.in_variables(r));
+        let result = [self.newlocal(W, 0), self.newlocal(W, 0)];
+        let (without, end) = (self.label(), self.label());
+        let checks = self.raw(op::SIZEOF, 0, t::U8, crate::builtin::intr::OFLOW as u32, 0);
+        self.br(false, checks, without);
+        for way in [Checks::With, Checks::Without] {
+            self.one_way = Some(way);
+            let e = self.warith(o, l, r);
+            let (low, high) = self.halves(e);
+            self.set(result[0], low);
+            self.set(result[1], high);
+            if way == Checks::With {
+                self.jmp(end);
+                self.bind(without);
+            }
+        }
+        self.one_way = None;
+        self.bind(end);
+        self.wjoin(ty, mk(LOC, result[0]), mk(LOC, result[1]))
+    }
+    fn in_variables(&mut self, e: E) -> E {
+        let ty = self.sh(e.ty());
+        if self.wide(ty) {
+            let (low, high) = self.halves(e);
+            let l = [self.newlocal(W, 0), self.newlocal(W, 0)];
+            self.set(l[0], low);
+            self.set(l[1], high);
+            return E::new(ty, F(mk(LOC, l[0]), mk(LOC, l[1])));
+        }
+        let v = self.s(e);
+        let l = self.newlocal(ty, 0);
+        self.set(l, v);
+        E::new(ty, S(mk(LOC, l)))
     }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
+        let is_checked = crate::cg::wraps(o) != o || matches!(o, op::SHL | op::SHR);
+        if is_checked && self.is_for_programs() && self.sh(l.ty()) != t::F128 {
+            return self.both_ways(o, l, r);
+        }
         // `0 - x`, whose panic says what it was.
         let (o, sub) = if o == op::NEG { (op::SUB, pn::NEG) } else { (o, pn::SUB) };
         let ty = self.sh(l.ty());
