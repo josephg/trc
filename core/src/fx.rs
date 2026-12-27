@@ -22842,9 +22842,12 @@ impl<'g> Fx<'g> {
     #[cold]
     fn alias_params(&mut self, al: &Alias, q: u32) {
         let mut l = vec![];
+        // `?Sized` is said of these, not of the parameters of whoever names the alias.
+        let around = (self.rlx, self.szd, self.sized, self.relaxes);
         self.param_bounds(al.gt, &mut l, true);
         self.p = q;
         self.where_bounds(&mut l);
+        (self.rlx, self.szd, self.sized, self.relaxes) = around;
         (self.p, self.half, self.halfo) = (al.tok, false, false);
     }
     fn read_alias1(&mut self, al: Alias) -> Ty {
