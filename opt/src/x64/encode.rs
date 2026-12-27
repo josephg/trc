@@ -608,9 +608,9 @@ impl<'a> Encoder<'a> {
                     self.out.extend(bits.to_le_bytes());
                 }
             }
-            I::Address { at, .. } => {
+            I::Address { wide, at, .. } => {
                 let (to, m) = (self.register(i, 0), self.memory(i, 1, at));
-                self.op(true, None, &[0x8d], to, m, 0);
+                self.op(*wide, None, &[0x8d], to, m, 0);
             }
             I::Load { at, width, signed, .. } => {
                 let (to, m) = (self.register(i, 0), self.memory(i, 1, at));

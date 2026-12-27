@@ -49,7 +49,9 @@ impl Maker {
                 self.b.pure(Pure::Const(t, bits))
             }
             0 => {
-                let n = self.r.of(&[0, 1, 2, 7, 8, 255, -1, 1 << 31, 12345678912345]);
+                let n = self
+                    .r
+                    .of(&[0, 1, 2, 3, 5, 7, 8, 9, 10, 48, 57, 255, -1, 1 << 31, 12345678912345]);
                 self.b.f.number(t, n)
             }
             _ => {

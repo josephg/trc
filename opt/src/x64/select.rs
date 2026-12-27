@@ -262,7 +262,11 @@ impl Selector<'_> {
     }
     fn symbol(&mut self, s: Symbol) -> Virtual {
         let to = self.general();
-        self.emit(Instruction::Address { to, at: Memory { base: Base::Symbol(s), index: None, offset: 0 } });
+        self.emit(Instruction::Address {
+            wide: true,
+            to,
+            at: Memory { base: Base::Symbol(s), index: None, offset: 0 },
+        });
         to
     }
     fn number(&mut self, bits: u64) -> Virtual {
@@ -473,16 +477,20 @@ impl Selector<'_> {
                 self.emit(Instruction::ToFloat { wide: is_wide(t), to, from });
             }
             Pure::Const(_, bits) => self.emit(Instruction::Constant { to, bits }),
-            Pure::SlotAddress(s, offset) => {
-                self.emit(Instruction::Address { to, at: Memory { base: Base::Slot(s), index: None, offset } })
-            }
+            Pure::SlotAddress(s, offset) => self.emit(Instruction::Address {
+                wide: true,
+                to,
+                at: Memory { base: Base::Slot(s), index: None, offset },
+            }),
             Pure::ThreadAddress(of) => self.emit(Instruction::ThreadAddress { to, of }),
-            Pure::SymbolAddress(s, 0) => {
-                self.emit(Instruction::Address { to, at: Memory { base: Base::Symbol(s), index: None, offset: 0 } })
-            }
+            Pure::SymbolAddress(s, 0) => self.emit(Instruction::Address {
+                wide: true,
+                to,
+                at: Memory { base: Base::Symbol(s), index: None, offset: 0 },
+            }),
             Pure::SymbolAddress(s, offset) => {
                 let base = Base::Value(self.symbol(s));
-                self.emit(Instruction::Address { to, at: Memory { base, index: None, offset } })
+                self.emit(Instruction::Address { wide: true, to, at: Memory { base, index: None, offset } })
             }
             Pure::Unary(o, a) => self.unary(to, t, o, a),
             Pure::Binary(o, a, b) => self.binary(to, t, v, o, a, b),
@@ -626,7 +634,7 @@ impl Selector<'_> {
                 let is_sum = |v| matches!(self.pure(v), Some(Pure::Binary(Binary::Add, ..)));
                 if t == Type::I64 && (self.scaled(a).is_some() || self.scaled(b).is_some() || is_sum(a)) {
                     let at = self.address(v, 0);
-                    return self.emit(Instruction::Address { to, at });
+                    return self.emit(Instruction::Address { wide: true, to, at });
                 }
                 two(self, Alu::Add);
             }
@@ -645,7 +653,7 @@ impl Selector<'_> {
                 let scale = self.f.constant(b).map_or(0, |n| (n - 1).trailing_zeros() as u8);
                 let base = self.get(a);
                 let at = Memory { base: Base::Value(base), index: Some((base, scale)), offset: 0 };
-                self.emit(Instruction::Address { to, at });
+                self.emit(Instruction::Address { wide, to, at });
             }
             Binary::Mul => {
                 let from = self.get(a);
@@ -925,8 +933,8 @@ impl Selector<'_> {
         let (to, from) = (self.memory(to), self.memory(from));
         if bytes > 256 || [to.offset, from.offset].iter().any(|o| o.checked_add(bytes as i32).is_none()) {
             let (d, s) = (self.general(), self.general());
-            self.emit(Instruction::Address { to: d, at: to });
-            self.emit(Instruction::Address { to: s, at: from });
+            self.emit(Instruction::Address { wide: true, to: d, at: to });
+            self.emit(Instruction::Address { wide: true, to: s, at: from });
             let count = self.number(bytes as u64);
             return self.emit(Instruction::CopyMany { to: d, from: s, count });
         }

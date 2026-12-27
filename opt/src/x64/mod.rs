@@ -169,6 +169,8 @@ pub enum Instruction {
         bits: u64,
     },
     Address {
+        /// Else of 32 bits, with nothing above.
+        wide: bool,
         to: Virtual,
         at: Memory,
     },
@@ -460,7 +462,7 @@ impl Machine for Code {
             Zero { to } | ThreadAddress { to, .. } | Constant { to, .. } | SetIf { to, .. } => {
                 vec![o(*to, Write, Register)]
             }
-            Address { to, at } | Load { to, at, .. } | LoadFloat { to, at, .. } => {
+            Address { to, at, .. } | Load { to, at, .. } | LoadFloat { to, at, .. } => {
                 [o(*to, Write, Register)].into_iter().chain(at.operands()).collect()
             }
             Store { at, from, .. } | StoreFloat { at, from, .. } => {
