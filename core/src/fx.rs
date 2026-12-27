@@ -10013,6 +10013,10 @@ impl<'g> Fx<'g> {
             _ => self.rv(e),
         };
         match e.v() {
+            // As another type than it has: that goes on being a pointer, see `ir::PAST`.
+            S(p) if rk(p) == ADDR && self.b.locals[ri(p)].ty != inner && self.der(self.sh(e.ty())).0 > MUTREF => {
+                E::new(inner, L(self.e1(op::PADD, 0, p, 0), 0))
+            }
             S(p) => E::new(inner, L(p, 0)),
             F(a, b) => E::new(inner, F(a, b)),
             _ if self.is_open_ptr(e.ty()) => {
