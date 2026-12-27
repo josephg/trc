@@ -66,7 +66,7 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles, so these two
 
 **Left out on purpose** (LLVM loses nothing without them here): a scheduler, constant propagation as a pass of its own, loop unswitching, strength reduction [M]; full equality saturation [P].
 
-**Is the list right?** LLVM can say: `-O3` with every pass switched off that no row stands for, 44 of them. 23 programs of bench/runtime, 3 seeds, alone on leaf (Zen 4), all for plain x86-64, 27 Dec 2026 [M]:
+**Is the list right?** LLVM can say: `-O3` with every pass switched off that no row stands for, 45 of them. 23 programs of bench/runtime, 3 seeds, alone on leaf (Zen 4), all for plain x86-64, 27 Dec 2026 [M]:
 
 | LLVM with | Cycles | Instructions |
 |---|---|---|
@@ -76,9 +76,9 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles, so these two
 | only what step 1 has: rows 1, 4, 6, 8, 9, 15, 16 | 1.22 (1.20 to 1.24) | 1.32 |
 | derust `quick`, today | 1.52 (1.48 to 1.55) | 1.86 |
 
-- The list is nearly complete. Much of the 5 % is one program, `recurse`, which takes twice as long without something that we left out.
+- The list is nearly complete. Most of the 5 % is one program, `recurse`, which takes twice as long without something that we left out; the other 22 lose 1.9 %.
 - Step 1 alone could take **a fifth** of the cycles of `quick` away, if it were as good as LLVM's. The bar of 10 % asks for half of that.
-- Vectors are worth 3 % here, the loops of step 4 about 13 %. So loops come before vectors.
+- Vectors are worth 3 % here, what step 4 adds (loops, jumps, order of blocks) about 13 %. So loops come before vectors.
 - These are 23 small programs of ours. The 16 of others, and real applications, are still to come.
 
 **What the table says about the design**
