@@ -1114,6 +1114,9 @@ def place_of(where):
 
 def write_table(args):
     """The results for the repository: the causes, most programs first, and the programs."""
+    compilers = {result["compiler"] for result in (read_result(app, args) for app in read_list()) if result and result["verdict"] != "out"}
+    if len(compilers) > 1:
+        sys.exit(f"apps.py: the results are of {len(compilers)} compilers, {' '.join(sorted(compilers))}: a table of them would say nothing")
     owners, programs, places, counts = read_owners(), [], collections.defaultdict(set), collections.Counter()
     for app in read_list():
         result = read_result(app, args)
@@ -1172,18 +1175,23 @@ def show(args):
 
 
 def show_results(args):
-    """The results of all programs. `args.key`: the compiler that they should be from, or None."""
+    """The results of all programs. `args.key`: the compiler that they are from, and `args.engine_key` the engine; what others have left there is `not yet`, and counts for nothing. None: all of them."""
+    engine_key = getattr(args, "engine_key", None)
     counts, groups, failing, results = collections.Counter(), collections.defaultdict(list), [], []
     for app in read_list():
         result = read_result(app, args)
         if not result:
             counts["to do"] += 1
             continue
+        if is_old(result, args):
+            counts["not yet"] += 1
+            continue
+        if result["verdict"] == "out" or engine_key and result.get("engine", {}).get("compiler") != engine_key:
+            result.pop("engine", None)
         results.append(result)
-        old = is_old(result, args)
-        counts[result["verdict"] + (" with another compiler" if old else "")] += 1
+        counts[result["verdict"]] += 1
         if args.verbose or result["verdict"] == "fails":
-            print(summary(app, result) + (f", ANOTHER COMPILER, {result['at']}" if old else ""))
+            print(summary(app, result))
         if result["verdict"] == "fails":
             failing.append(result)
             for what, where in causes(app, result):
@@ -1204,6 +1212,9 @@ def show_results(args):
     print_crashes(results)
     print_engine(results)
     print_times(results)
+    for what, keys in (("compilers", collections.Counter(result["compiler"] for result in results if result["verdict"] != "out")), ("engines", collections.Counter(result["engine"]["compiler"] for result in results if "engine" in result))):
+        if len(keys) > 1:
+            print(f"\nMIXED: these are results of {len(keys)} {what}: " + ", ".join(f"{count} of {key}" for key, count in keys.most_common()))
     print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.most_common()))
 
 
