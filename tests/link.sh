@@ -51,6 +51,12 @@ for o in "-O2" "-O0" "-Os -fcommon"; do
   cc -fPIC $o -c s1.c s2.c s3.c && rm -f libst.a && ar rcs libst.a s3.o s2.o s1.o 2> /dev/null || { echo "BAD link: cc $o"; bad=1; }
   $D s.rs -L native=$T -o s; ok "static, $o" "$(./s)" "three two"
 done
+# A fn that is never to be reached has no code, and its section is empty.
+echo 'void never(void) { __builtin_unreachable(); } static int one = 1; int first(int x) { if (x > 100) never(); return x + one; } void (*held)(void) = never;' > n1.c
+echo 'void never(void); int entry(int x) { extern int first(int); if (x == 77) never(); return first(x); }' > n2.c
+cc -O1 -fno-inline -ffunction-sections -fPIC -c n1.c n2.c && rm -f libnv.a && ar rcs libnv.a n1.o n2.o 2> /dev/null
+echo '#[link(name = "nv", kind = "static")] extern "C" { fn entry(x: i32) -> i32; } fn main() { println!("{}", unsafe { entry(4) }); }' > nv.rs
+$D nv.rs -L native=$T -o nv; ok "an empty section" "$(./nv)" 5
 # The global allocator of a program with a static library: its entry among the exports has no name. That it was looked up is only seen for sure by a compiler with assertions.
 echo '#include <stdlib.h>
 void *get(size_t n) { return malloc(n); } void drop_it(void *p) { free(p); }' > h.c; cc -c h.c && ar rcs libheap.a h.o 2> /dev/null
