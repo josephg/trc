@@ -303,6 +303,9 @@ fn program<C: Gen + 'static>(
     let only = opts::Opts { bin: String::new(), ..o.clone() };
     let bodies = Bodies::<C>::compile(g, &only, size, threads, false, &errs);
     bodies.check_rest(o);
+    if !errs.none() && superfluous(g, o, &errs.list()) {
+        return Err(Stop::More);
+    }
     all_there(g)?;
     let warnings = lints(g, &errs);
     let r = errs.tell(g);
