@@ -386,6 +386,19 @@ impl Fx<'_> {
             _ => false,
         }
     }
+    /// May all who borrow the constant `c` get the same one? Not if something in its value can change or is to be
+    /// dropped. Of a constant of a trait only its type is known.
+    fn can_be_shared(&mut self, c: ConstId) -> bool {
+        let g = self.g;
+        crate::ceval::need(g, c);
+        let k = &g.consts[c];
+        if k.np == 0 {
+            return k.scalar || k.holds == 0;
+        }
+        let of_trait = k.home.as_trait().is_some();
+        let drops = |a: &Adt| a.drop.is_some();
+        !(of_trait && (g.cells(k.ty) || self.nd(k.ty)) || g.adt(k.ty).is_some_and(drops))
+    }
     /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0`
     /// and `T::LIST[1..]`? Or one of a list, `([1, 2][i])`?
     fn in_const(&mut self, mut q: u32) -> bool {
@@ -394,8 +407,11 @@ impl Fx<'_> {
         while matches!(g.tok(q).kind(), k::LP | k::NTO) {
             (q, open) = (q + 1, open + 1);
         }
-        let end = self.tl.consts.iter().rev().find(|c| c.0 == q).map(|c| c.1);
-        q = match end {
+        let of = self.tl.consts.iter().rev().find(|c| c.0 == q).copied();
+        if of.is_some_and(|c| !self.can_be_shared(c.2)) {
+            return false;
+        }
+        q = match of.map(|c| c.1) {
             Some(end) => end,
             None if open > 0 && g.tok(q).kind() == k::LB => {
                 let p = self.p;

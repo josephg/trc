@@ -227,6 +227,10 @@ pub struct Trail {
     pub chained: Vec<(usize, u32)>,
     /// Places of an own `Index`, and from which event to which its index is read.
     pub within: Vec<(u32, u32, u32)>,
+    /// The same of elements of arrays and slices.
+    pub bounded: Vec<(u32, u32, u32)>,
+    /// Of each `a @ pattern` the first event of the pattern, and the `Bind` of `a`, which comes behind it.
+    pub at_pats: Vec<(u32, u32)>,
     /// Those that a `let` keeps until its block ends, and its `init`.
     pub longer: Vec<(u32, (u32, u32))>,
     /// The place that the argument of a format string read last is, if it is one.
@@ -237,6 +241,8 @@ pub struct Trail {
     pub rest: u32,
     /// Where the initialiser of the `let` begins that is being read, or 0, and how many names there are before it.
     pub init: (u32, u32),
+    /// The initialiser of the `let` whose pattern is read, if a `ref` in it is for something that is there for ever.
+    keeper: Option<(u32, u32)>,
     /// Per variable of the main pass its place.
     vars: Vec<u32>,
     pub pend: Option<Pend>,
@@ -246,6 +252,11 @@ pub struct Trail {
     /// The event of the `match` whose guard is read next. Per guard the pointers that it has, and to which places: see
     /// `Maker::fill_holds`.
     pub guard_of: u32,
+    /// How many there were in `brief` before the guard of the arm that is read, or `NONE`: what a `let` in it keeps
+    /// ends with the arm.
+    pub guard_from: u32,
+    /// How much there was of `chained` before it.
+    pub guard_chained: usize,
     pub holds: Vec<Vec<(u32, u32)>>,
     /// The part of it that the pattern at the cursor is for.
     pub pp: u32,
@@ -272,8 +283,8 @@ pub struct Trail {
     pub val_tk: u32,
     /// Where the operand begins of which a method is called.
     pub recv: u32,
-    /// The paths that led to constants, first token and end.
-    pub consts: Vec<(u32, u32)>,
+    /// The paths that led to constants: first token, end, and which constant.
+    pub consts: Vec<(u32, u32, ConstId)>,
     /// Behind the last call of which nothing was noted, and where that is written: its result ends with its statement
     /// as any does.
     pub came: (u32, u32),
@@ -339,7 +350,10 @@ impl Trail {
         self.longer.clear();
         self.formatted = (NONE, 0, 0);
         self.rest = NONE;
+        self.guard_from = NONE;
         self.within.clear();
+        self.bounded.clear();
+        self.at_pats.clear();
         self.init = (0, 0);
         self.vars.clear();
         self.consts.clear();
@@ -499,6 +513,17 @@ impl Trail {
             self.longer.push((root, self.init));
         }
     }
+    /// A `let`, whose initialiser was `init`, takes apart a value by a pattern that borrows it, and so keeps it.
+    pub fn kept_by_let(&mut self, init: (u32, u32)) {
+        let n = self.sc.node;
+        if self.forever.contains(&self.nodes[n as usize].root) {
+            self.keeper = Some(init);
+            return;
+        }
+        let around = std::mem::replace(&mut self.init, init);
+        self.lasts(n);
+        self.init = around;
+    }
     /// An operator follows: what its left operand borrows, from number `from` on, does not live on after all.
     #[cold]
     pub fn not_longer(&mut self, from: usize) {
@@ -636,9 +661,10 @@ impl Trail {
     /// The events from `n` on have not happened.
     pub fn cut(&mut self, n: u32) {
         self.l.truncate(n as usize);
-        while self.within.last().is_some_and(|x| x.2 > n) {
-            self.within.pop();
+        for l in [&mut self.within, &mut self.bounded] {
+            l.truncate(l.partition_point(|x| x.2 <= n));
         }
+        self.at_pats.truncate(self.at_pats.partition_point(|x| x.1 < n));
         self.pend = None;
     }
 
@@ -970,6 +996,12 @@ impl Fx<'_> {
             self.tl_guard_ends(ext);
         }
         self.tl.go(if one { El::Index } else { El::Over }, ty);
+        if let (true, Some(p)) = (one, self.tl.pend) {
+            if self.tl.l[n..].iter().any(|e| matches!(e.k, K::Mut | K::Set | K::Change)) {
+                let to = self.tl.l.len() as u32;
+                self.tl.bounded.push((p.node, n as u32, to));
+            }
+        }
         if let (false, Some(p)) = (one, self.tl.pend) {
             let by = std::mem::replace(&mut self.tl.by, Ty::NONE);
             if by != Ty::NONE {
@@ -1096,7 +1128,7 @@ impl Fx<'_> {
     /// `undo` and `Trail::brief` before the condition.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_condition_ends(&mut self, chained: usize, mark: usize, from: u32) {
+    pub(super) fn tl_condition_ends(&mut self, chained: usize, mark: usize, from: u32, all: bool) {
         let mut to = self.tl.brief.len() as u32;
         let further = self.tl.chained.split_off(chained);
         for (mark, from) in std::iter::once((mark, from)).chain(further).rev() {
@@ -1104,7 +1136,7 @@ impl Fx<'_> {
             if to > from {
                 self.tl.flush();
                 let at = self.last_token();
-                self.tl.over(from, to, at, false);
+                self.tl.over(from, to, at, all);
                 to = from;
             }
         }
@@ -1172,12 +1204,16 @@ impl Fx<'_> {
             return;
         }
         let t = self.sh(self.tl.nodes[v as usize].ty);
-        if t == Ty::NONE
-            || t.is_local()
-            || mods(t) != 0
-            || self.g.adt(t).is_none_or(|a| a.lt == 0)
-            || self.g.life_slots(t) < 2
-        {
+        if t == Ty::NONE || mods(t) != 0 {
+            return;
+        }
+        // Not all of the type may be known yet: then there may be some.
+        let slots = if t.is_local() { 1 } else { self.g.life_slots(t) };
+        // Its destructor may use what it borrows: `{ let a = 1; Guard(&a) };`.
+        if slots != 0 && self.nd(t) && self.tl.nodes[v as usize].root == v {
+            self.tl.passing(v);
+        }
+        if t.is_local() || slots < 2 || self.g.adt(t).is_none_or(|a| a.lt == 0) {
             return;
         }
         let n = self.tl.root(El::Temp, t);
@@ -1930,7 +1966,8 @@ impl Fx<'_> {
         }
         let tl = &mut *self.tl;
         // They stand for numbers of events.
-        if tl.within.last().is_some_and(|x| x.2 > i as u32) {
+        let last = [&tl.within, &tl.bounded].map(|l| l.last().map_or(0, |x| x.2));
+        if last.iter().any(|to| *to > i as u32) || tl.at_pats.last().is_some_and(|x| x.1 >= i as u32) {
             return false;
         }
         if change != NONE as usize && std::mem::take(&mut tl.l[change].x) != 0 {
@@ -2130,6 +2167,13 @@ impl Fx<'_> {
         if mode != 0 {
             let r = self.tl.nodes[pp as usize].root;
             self.tl.nodes[r as usize].lent = true;
+            // `&mut 1` is not there for ever, `&mut []` is.
+            if mode == MUTREF && self.tl.forever.contains(&r) && !self.is_empty_array(self.tl.nodes[r as usize].ty) {
+                self.tl.forever.retain(|x| *x != r);
+                if let Some(init) = self.tl.keeper.take() {
+                    self.tl.kept_by_let(init);
+                }
+            }
             // A value without a name that nothing keeps ends with the statement, and then this pointer to it is bad.
             if self.tl.nodes[r as usize].el == El::Value && !sc.param {
                 self.tl_scrut_ends_too(r);
@@ -2138,6 +2182,9 @@ impl Fx<'_> {
         let all = pp == sc.node && mode == 0 && !matches!(self.tl.nodes[pp as usize].el, El::Value);
         self.tl
             .put(Bind, mode as u8 | if sc.param { OF_PARAM } else { 0 }, if all { sc.tk } else { tk }, node, pp);
+    }
+    fn is_empty_array(&self, ty: Ty) -> bool {
+        matches!(self.lk_any(ty), Lt::Array(_, n) if n.number() == Some(0))
     }
     /// The name that a slice pattern has at the cursor is for these elements of an array, or for some of a slice.
     #[cold]
@@ -2156,6 +2203,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_scrut(&mut self, ty: Ty, st: u32, param: bool) {
         let p = self.tl.pend.take();
+        self.tl.keeper = None;
         // A value without a name that is taken apart is a place too.
         let (tk, node) = match p {
             Some(p) => (p.tk, p.node),

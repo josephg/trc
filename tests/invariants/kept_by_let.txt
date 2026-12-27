@@ -1,0 +1,84 @@
+#head
+#![allow(warnings)]
+use std::{cell::*, sync::*, rc::Rc};
+fn id<T>(t: T) -> T { t } fn use_<T>(_: T) {} fn t() -> String { String::new() }
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+impl<'a> D<'a> { fn get(&self) -> &'a u8 { self.0 } fn by(&self) -> &u8 { self.0 } fn on(&self) -> D<'_> { D(self.0) } fn n(&self) -> u8 { 0 } }
+struct N<'a>(&'a u8); impl<'a> N<'a> { fn by(&self) -> &u8 { self.0 } fn n(&self) -> u8 { 0 } }
+struct S { a: String, b: String } fn d(x: &u8) -> D<'_> { D(x) } fn c() -> bool { true }
+fn main() {}
+#end
+# What a `let` keeps until its block ends, and what is there for ever: a constant behind `&` or `ref`, not behind `ref mut`.
+ok: fn f() { let r=&d(&1); r.n(); }
+E0716: fn f() { let r=d(&1).by(); use_(r); }
+ok: fn f() { let r=&t(); use_(r); }
+E0716: fn f() { let r=t().as_str(); use_(r); }
+ok: fn f() { let r=(&t(),1); use_(r); }
+ok: fn f() { let r=[&t()]; use_(r); }
+ok: fn f() { let r=Some(&t()); use_(r); }
+E0716: fn f() { let r=id(&t()); use_(r); }
+ok: fn f() { let r=N(&(1+c() as u8)); use_(r); }
+ok: fn f() { struct T<'a>{x:&'a String} let r=T{x:&t()}; use_(r); }
+ok: fn f() { let r={ &t() }; use_(r); }
+ok: fn f() { let r={ 1; &t() }; use_(r); }
+ok: fn f() { let r=if c() { &t() } else { &t() }; use_(r); }
+ok: fn f() { let r=match c() { true=>&t(), _=>&t() }; use_(r); }
+ok: fn f() { let r=&t() as &str; use_(r); }
+ok: fn f() { let r=&*t(); use_(r); }
+ok: fn f() { let r=&t()[..]; use_(r); }
+ok: fn f() { let r=&S{a:t(),b:t()}.a; use_(r); }
+ok: fn f() { let r=&(t(),1).0; use_(r); }
+ok: fn f() { let r=&vec![1][0]; use_(r); }
+ok: fn f() { let r=&[t()][0]; use_(r); }
+ok: fn f() { let ref r=t(); use_(r); }
+ok: fn f() { let (ref r,_)=(t(),1); use_(r); }
+ok: fn f() { let Some(ref r)=Some(t()) else { return }; use_(r); }
+E0716: fn f() { let r; r=&t(); use_(r); }
+ok: fn f() { let r; r=&1; use_(r); }
+ok: fn f() { let (r,s)=(&t(),id(&t())); use_(r); }
+E0716: fn f() { let (r,s)=(&t(),id(&t())); use_(s); }
+ok: fn f() { let r=&id(&t()).len(); use_(r); }
+E0716: fn f() { let r=&id(&t()); use_(r); }
+E0716: fn f() { let r=(&t()).as_str(); use_(r); }
+ok: fn f() { let r=&mut t(); r.push('x'); }
+E0716: fn f() { let r=loop { break &t() }; use_(r); }
+E0716: fn f() { let r='x: { break 'x &t() }; use_(r); }
+E0515: fn f() { let r=(||&t())(); use_(r); }
+ok: fn f() { let r=&&t(); use_(r); }
+ok: fn f() { let r=&(&t(),); use_(r); }
+ok: fn f() { let r=&Some(&t()); use_(r); }
+ok: static X:&[u8]=Some(&[1u8]).unwrap(); fn f() {}
+E0277: static X:Option<&Cell<u8>> =None; fn f() {}
+ok: fn f()->&'static u8 { &1 }
+ok: fn f()->&'static u8 { let ref x=1; x }
+ok: fn f()->&'static u8 { let x=&1; x }
+E0515: fn f()->&'static mut u8 { let ref mut x=1; x }
+E0515: fn f()->&'static mut u8 { &mut 1 }
+ok: fn f()->&'static mut [u8] { &mut [] }
+ok: fn f()->&'static mut [u8] { let ref mut x=[]; x }
+ok: fn f()->&'static u8 { let (ref x,_)=(1,2); x }
+ok: fn f()->&'static u8 { let Some(ref x)=Some(1) else { loop{} }; x }
+ok: fn f()->&'static u8 { match 1 { ref x=>x } }
+ok: fn f()->&'static Option<u8> { match None { ref x=>x } }
+ok: fn f()->&'static u8 { if let ref x=1 { x } else { &2 } }
+ok: fn f()->&'static (u8,u8) { &(1,2) }
+ok: fn f()->&'static u8 { &(1,2).0 }
+ok: fn f()->&'static u8 { &[1,2][0] }
+ok: fn f(i:usize)->&'static u8 { &[1,2][i] }
+E0515: fn f(x:u8)->&'static u8 { &x }
+ok: fn f()->&'static u8 { &{1} }
+ok: fn f()->&'static u8 { &(1+1) }
+ok: fn f()->&'static u8 { &(1/1) }
+E0515: fn f()->&'static u8 { &id(1) }
+ok: fn f() { let ref mut a=1; *a=2; }
+ok: fn f() { let ref mut a=t(); a.push('x'); }
+ok: fn f() { let (ref mut a,_)=(1,2); *a=2; }
+ok: fn f() { let ref a=t(); let ref mut b=t(); use_((a,b)); }
+ok: fn f() { match 1 { ref mut a=>*a=2 } }
+E0716: fn f() { let r=match 1 { ref mut a=>a }; use_(r); }
+ok: fn f() { let r=match 1 { ref a=>a }; use_(r); }
+ok: fn f()->&'static mut [u8;0] { match [] { ref mut a=>a } }
+ok: fn f() { let r; let ref mut a=1; r=a; use_(r); }
+E0716: fn f() { let r; { let ref mut a=1; r=a; } use_(r); }
+ok: fn f() { let r; { let ref a=1; r=a; } use_(r); }
+E0716: fn f() { let r; { let &mut ref mut a=&mut 1; r=a; } use_(r); }

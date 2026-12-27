@@ -2344,6 +2344,7 @@ impl Fx<'_> {
     ) -> E {
         use std::mem::{replace, take};
         let g = self.g;
+        let briefs = self.tl.brief.len() as u32;
         let was = (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own);
         if self.tl_on {
             self.tl.flush();
@@ -2488,6 +2489,8 @@ impl Fx<'_> {
             e = self.rv(e);
         }
         if !self.dead {
+            // What the body leaves without a name ends before the parameters.
+            self.tl.rest = briefs;
             self.ret_(e);
         } else {
             let e = self.coerce(e, ret);

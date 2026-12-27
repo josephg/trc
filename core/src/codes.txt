@@ -884,6 +884,7 @@ E0508 cannot move out of type `*`, a non-copy slice
 E0509 cannot move out of type `*`, which implements the `*` trait
 E0510 cannot assign `*` in indexing expression
 E0510 cannot assign `*` in match guard
+E0510 cannot mutably borrow `*` in indexing expression
 E0510 cannot mutably borrow `*` in match guard
 E0511 invalid monomorphization of `*` intrinsic: SIMD index #0 is out of bounds (limit 0)
 E0511 invalid monomorphization of `*` intrinsic: cannot return `*`, expected `*` or `*`

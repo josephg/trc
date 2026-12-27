@@ -19,7 +19,7 @@ ok: const fn c()->u8 { 1 } fn f()->&'static u8 { const { &c() } }
 ok: fn f()->&'static Option<Cell<u8>> { &None }
 E0515: fn f()->&'static Option<Cell<u8>> { &Some(Cell::new(1)) }
 ok: const K:Option<Cell<u8>>=None; fn f()->&'static Option<Cell<u8>> { &K }
-E0515 BUT ok: const K:Option<Cell<u8>>={ let mut x=None; let mut i=0; while i<2 { x=Some(Cell::new(1)); i+=1; } x }; fn f()->&'static Option<Cell<u8>> { &K }
+E0515: const K:Option<Cell<u8>>={ let mut x=None; let mut i=0; while i<2 { x=Some(Cell::new(1)); i+=1; } x }; fn f()->&'static Option<Cell<u8>> { &K }
 E0515: struct Z; impl Drop for Z { fn drop(&mut self){} } fn f()->&'static Z { &Z }
 ok: struct Z; impl Drop for Z { fn drop(&mut self){} } fn f()->&'static [Z] { &[] }
 ok: fn f()->&'static usize { &std::mem::size_of::<u8>() }
