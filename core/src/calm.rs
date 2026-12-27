@@ -248,6 +248,9 @@ impl Maker<'_, '_> {
     /// Is there nothing to find in this body?
     pub fn calm(&mut self) -> bool {
         let g = self.g;
+        if g.full {
+            return false;
+        }
         let fun = &g.fns[self.fx.cur as usize];
         if self.fx.tl.clos != 0 || fun.opaques != 0 {
             return false;

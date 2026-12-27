@@ -203,19 +203,24 @@ impl G {
             fail(x.tok, "cannot resolve opaque type");
         }
         let f = x.tr & !OPAQUE;
-        // That of another crate is found when it is needed; `reveal` runs only after all bodies of this one were
-        // checked.
-        if f < self.base.fns {
-            crate::instances::ask_body(self, f);
-        }
-        if x.hid == 0 {
-            crate::instances::ask_own(self, it);
-        }
+        // That of another crate is found when it is needed. Of this one all bodies have been checked, unless
+        // `find_tail` asks while one is read: a body is always read as by one who does not know what is behind opaque
+        // types.
+        crate::glob::hiding(|| {
+            if f < self.base.fns {
+                crate::instances::ask_body(self, f);
+            }
+            if x.hid == 0 {
+                crate::instances::ask_own(self, it);
+            }
+        });
         if self.atys[it as usize].hid == 0 {
             fail(x.tok, "cannot resolve opaque type");
         }
         let level = Nest::on(&DEPTH);
-        let r = self.subst(self.atys[it as usize].hid - 1, self.tuple_of(a));
+        // It is kept for all, so with nothing opaque in it.
+        let hidden = self.atys[it as usize].hid - 1;
+        let r = crate::glob::showing(true, || self.subst(hidden, self.tuple_of(self.known(a))));
         drop(level);
         self.appoff.publish(p as usize, r + 1);
         r

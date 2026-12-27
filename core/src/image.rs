@@ -682,7 +682,7 @@ fn no_holes(g: &G) {
     rows! {
         Module { block veiled bare name tok parent globs open }
         Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants
-        nvariants gt lt np f0 nf wh b0 nb forever drop vis }
+        nvariants gt lt np f0 nf wh b0 nb forever drop vis asks nasks }
         Variant { name adt disc fields nfields tok kind state dflt open }
         Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig nib np has_self
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp forever still gives
@@ -692,7 +692,7 @@ fn no_holes(g: &G) {
         Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-        AType { name tr tok b0 nb hid gt np w0 nw rlx sized al }
+        AType { name tr tok b0 nb hid end gt np w0 nw rlx sized al }
         TImpl { tr args np b0 nb items next tok neg part konst rlx dfl par }
         KInst { c args scalar over holds val obj }
         MDef { name open at depth exported inner items path native }

@@ -20,12 +20,8 @@ impl Fx<'_> {
         let want = if self.unsized_(want) { NONE } else { want };
         let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
         // What its value borrows is there for ever, as that of a constant: its end is an initialiser.
-        if self.tl_on {
-            self.tl.texts.push(trail::Text::new(self.p, 0, self.x.depth));
-        }
         let e = self.apart(want, false);
         if self.tl_on {
-            self.tl.texts.pop();
             self.tl.lasting(longer, from);
         }
         if let L(..) = e.v() {
@@ -1362,7 +1358,7 @@ impl Fx<'_> {
             (self.cmode, self.kctx),
         ) = (0, 0, 0, false, false, one && flow.5, (true, true));
         (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) =
-            (NONE, ND, NOREF, NOTAG, false, 0, self.bdr);
+            (NONE, ND, NOREF, NOTAG, false, 0, self.bdr || self.tl_on && !one);
         self.whalf.0 = NOREF;
         self.d.el.0 = NOREF;
         if self.dr {
@@ -1393,7 +1389,7 @@ impl Fx<'_> {
         let plain = known.filter(|_| !self.gener && self.b.insts.iter().all(|i| i.op == op::NOP));
         if plain.is_none() {
             self.store_init(ty);
-            if self.dr {
+            if self.bdr {
                 self.elab();
             }
         }

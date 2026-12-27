@@ -1,0 +1,19 @@
+#head
+#![allow(warnings)]
+use std::{cell::{Cell, RefCell}, collections::*, fmt::Debug, marker::PhantomData, rc::Rc};
+fn use_<T>(_: T) {} fn id<T>(t: T) -> T { t } fn stat<T: 'static>(_: T) {}
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+struct S { a: String, b: String } struct P<'a>(&'a u8);
+enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
+fn main() {}
+#end
+ok: fn f(mut v:Vec<usize>) { v.push(v.len()); }
+E0502: fn f(mut v:Vec<usize>) { let r=&mut v; Vec::push(r, v.len()); }
+E0502: fn f(mut v:Vec<usize>) { Vec::push(&mut v, v.len()); }
+E0499: fn f(mut v:Vec<usize>) { v.push({ v.push(1); 1 }); }
+ok: fn f(mut v:Vec<usize>) { let s=&v; v.push(s.len()); }
+E0502: fn f(mut v:Vec<usize>) { let s=&v; v.push(1); use_(s); }
+ok: fn f(mut v:Vec<usize>) { let n=v.len(); v[n-1]=v.len(); }
+ok: fn f(mut v:Vec<usize>) { let r=&mut v; r.push(r.len()); }
+ok: struct W(u8); impl std::ops::AddAssign<u8> for W { fn add_assign(&mut self,_:u8){} } fn f(mut w:W) { w+=w.0; }
+E0505: struct M(String); impl M { fn m(&mut self,x:String){} } fn f(mut m:M) { m.m(m.0); }

@@ -157,6 +157,10 @@ pub struct Adt {
     pub forever: bool, // `'static` is in the text of its fields, or an alias with lifetimes: known with these
     pub drop: u32,     // its impl of `Drop` + 1, or 0
     pub vis: u32,
+    /// Where in `G::tylist` the types like `T::A` in its fields are, and how many: a derived `Copy` or `Clone` needs
+    /// these to have it, too, see `derives::asks`.
+    pub asks: u32,
+    pub nasks: u32,
 }
 impl Adt {
     /// `struct name;`, in the crate that is first of all.
@@ -189,6 +193,8 @@ impl Adt {
             forever: false,
             drop: 0,
             vis: 0,
+            asks: 0,
+            nasks: 0,
         }
     }
     #[inline(always)]
@@ -407,6 +413,9 @@ pub struct AType {
     pub b0: u32,
     pub nb: u32,
     pub hid: u32,
+    /// Of an `impl Trait + ?Sized`: what values of it end in, + 1, as `G::size_end` says it. Unlike `hid` it is kept
+    /// for other crates, so that nobody has to read the body to know what a pointer to it has.
+    pub end: u32,
 
     /// `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs
     pub gt: u32,
@@ -694,6 +703,9 @@ pub struct G {
     pub bck: u8,
     /// `-C borrowck=nll`
     pub nll: bool,
+    /// `-C borrowck=full`: the borrow checker takes none of its quick paths, which must not change any answer: see
+    /// tools/fullcheck.py.
+    pub full: bool,
     /// `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`.
     pub ub: bool,
     /// The routines of the runtime are made, which may have no objects.
@@ -931,6 +943,8 @@ pub struct G {
         std::collections::HashMap<u32, Option<std::thread::ThreadId>>,
         std::collections::HashMap<std::thread::ThreadId, u32>,
     )>,
+    /// Bodies to be read once more when all others are read, see `opaque::AGAIN`.
+    pub put_off: Mutex<Vec<u32>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.
     /// See `leaked`.
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,

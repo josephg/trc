@@ -66,14 +66,14 @@ impl Fx<'_> {
                 numeq raws good lent negs ptr_casts narrow dyns lits late pn chk unal pclos iconsts early roots cpin
                 marks later trans unsized_values simds divs psc apb targs binops casts env cparq goals proofs hid hidt
                 unlike defs aldyn held seenp unasked saids binds tried noted pending tq wrong_move moving
-                others
+                others need_size
             }
             other {
                 // Tables, room that is used again, and what is the same for the whole crate.
                 g macs theirs sited home up readers scope pls tycache ncache notes scratch npool pool reached low leaning
                 foreign fuel sigb sigf x hy
                 // Given before `reset` or set at the start of each body, or read only after something else says so.
-                p huge module self_ty b base_of telling results given_types let_types origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
+                pointed_at p huge module self_ty b base_of telling results given_types let_types origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
                 refcasts nulls nolazy deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst castv
                 rems movev fatv wide cread unsz trial thunk openp relaxes mrlx opent own owna wh spec missed projs
                 projp bare known al chain implied sized rlx rlx_read rlx_impl own_rlx szd lf forever risk loose ufld within

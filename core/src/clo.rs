@@ -2388,11 +2388,11 @@ impl Fx<'_> {
             Some(replace(&mut self.coro, NO_CORO))
         };
         let env = self.newlocal(t::USIZE, 0);
+        let dr = replace(&mut self.dr, self.bdr);
         let outer_d = if self.bdr {
             let d = take(&mut self.d);
-            let dr = replace(&mut self.dr, true);
             self.begin_env();
-            Some((d, dr))
+            Some(d)
         } else {
             None
         };
@@ -2553,11 +2553,11 @@ impl Fx<'_> {
         self.whalf.0 = NOREF;
         self.this_body(about);
         let body = replace(&mut self.b, outer);
+        self.dr = dr;
         let chains = match outer_d {
-            Some((d, dr)) => {
+            Some(d) => {
                 let c = take(&mut self.d.chains);
                 self.d = d;
-                self.dr = dr;
                 c
             }
             None => vec![],

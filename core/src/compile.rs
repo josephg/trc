@@ -372,6 +372,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         libopt: o.libopt,
         bck: if plan.making { 0 } else { o.bck },
         nll: o.nll,
+        full: o.full,
         ub: if plan.making { !o.bare } else { o.asserts && !o.routines },
         opt: if plan.making {
             opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt }
@@ -470,6 +471,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         testing: Phase::new(o.test),
         tests: Default::default(),
         lates: Mutex::new(vec![]),
+        put_off: Mutex::new(vec![]),
         seen: Default::default(),
         fnobjs: Default::default(),
         modules: VArr::new(cap),
@@ -900,6 +902,7 @@ fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'stat
             }
         }
     }
+    fx::opaque::ends(g);
     let base = job.base.as_ref();
     let mut lib = image::save(g, base, threads, job.trusted() || job.o.repro, job.trusted());
     subt("image");
@@ -1310,6 +1313,7 @@ fn builtin(g: &G) {
             b0: 0,
             nb: 0,
             hid: 0,
+            end: 0,
             gt: 0,
             np: 0,
             w0: 0,

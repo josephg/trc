@@ -344,7 +344,8 @@ impl Maker<'_, '_> {
             return vec![];
         };
         // `'static` alone outlives all; a type may not.
-        if sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 && !self.asks_any_here() {
+        if !self.g.full && sig.n < 2 && self.g.fns[f as usize].np == 0 && self.fx.tl.clos == 0 && !self.asks_any_here()
+        {
             return vec![];
         }
         let s = match self.w.lives.take() {
@@ -642,6 +643,12 @@ impl Maker<'_, '_> {
                     self.give(s, sig, e.node, e.ty, e.tk);
                 }
                 K::Lend => self.lend(s, e.node, e.ty, e.tk),
+                K::Guard => {
+                    for i in 0..self.fx.tl.holds[e.node as usize].len() {
+                        let (to, of) = self.fx.tl.holds[e.node as usize][i];
+                        self.lend(s, to, of, e.tk);
+                    }
+                }
                 K::Call => self.called(s, sig, e.node as usize, e.tk),
                 K::Bind => self.bound(s, e),
                 K::Told if e.x == constlife::CONSTANT => self.constant(s, sig, e.ty, e.tk),
@@ -1418,7 +1425,7 @@ impl Maker<'_, '_> {
     fn part(&mut self, s: &mut Lives, up: &Full, el: El, ty: Ty) -> Option<Full> {
         let (own, parts) = self.segments(up);
         let l: Rc<[u32]> = match el {
-            El::Deref | El::Index | El::At(_) | El::Rest(_) | El::Tail(_) => (*parts.first()?).into(),
+            El::Deref | El::Index | El::At(..) | El::Rest(_) | El::Tail(_) => (*parts.first()?).into(),
             El::Field(f) if f & PART != 0 => (*parts.get((f & !PART) as usize)?).into(),
             El::Field(f) => {
                 let a = self.g.adt(up.ty)?;
@@ -4830,7 +4837,8 @@ impl Maker<'_, '_> {
         if !matches!(self.nodes[root].el, El::Var(_)) {
             return;
         }
-        if e.k == K::Lend {
+        // `ref x` lends, too, also where that is not written.
+        if e.k == K::Lend || e.k == K::Bind && e.x & !OF_PARAM != 0 {
             if !self.shared(n) {
                 if let Some(r) = self.held(s, e.node).and_then(|p| p.l.first().copied()) {
                     for c in s.open.iter_mut().rev().filter(|c| self.nodes[root].own < c.own) {
@@ -4841,9 +4849,11 @@ impl Maker<'_, '_> {
                     }
                 }
             }
-            return;
+            if e.k == K::Lend {
+                return;
+            }
         }
-        if matches!(e.k, K::Mut | K::Set | K::Change) {
+        if matches!(e.k, K::Mut | K::Set | K::Change) || e.k == K::Bind && (e.x & !OF_PARAM) as u32 == MUTREF {
             for c in s.open.iter_mut().rev().filter(|c| self.nodes[root].own < c.own) {
                 c.changed.push(n);
                 // Those around a `move` closure only give it a copy, or the value itself.

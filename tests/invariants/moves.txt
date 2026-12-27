@@ -1,0 +1,27 @@
+#head
+#![allow(warnings)]
+use std::{cell::{Cell, RefCell}, collections::*, fmt::Debug, marker::PhantomData, rc::Rc};
+fn use_<T>(_: T) {} fn id<T>(t: T) -> T { t } fn stat<T: 'static>(_: T) {}
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+struct S { a: String, b: String } struct P<'a>(&'a u8);
+enum T3 { A(String), B(u8, u8), C { x: Box<T3> }, Z }
+fn main() {}
+#end
+E0382: fn f(x:String) { drop(x); drop(x); }
+ok: fn f(mut x:String) { drop(x); x=String::new(); drop(x); }
+ok: fn f(x:S) { drop(x.a); drop(x.b); }
+E0382: fn f(x:S) { drop(x.a); use_(&x); }
+ok: fn f(mut x:S) { drop(x.a); x.a=String::new(); drop(x); }
+E0382: fn f(c:bool,x:String) { if c { drop(x); } use_(x); }
+E0382: fn f(x:String) { loop { drop(x); } }
+ok: fn f(x:String) { loop { drop(x); break; } }
+E0381: fn f() { let x:u8; if true { x=1; } use_(x); }
+E0384: fn f() { let x:u8; x=1; x=2; }
+E0384: fn f() { let x:u8; loop { x=1; } }
+E0381: fn f() { let mut s:S; s.a=String::new(); }
+ok: fn f(x:Box<String>) { let y=*x; drop(y); }
+E0507: fn f(x:&String) { let y=*x; }
+ok: fn f(x:[String;2]) { let [a,_]=x; let [_,b]=x; }
+E0382: fn f(x:[String;2]) { let [a,_]=x; let [b,_]=x; }
+E0507: fn f(x:Vec<String>) { let a=x[0]; }
+E0509: struct Dr(String); impl Drop for Dr { fn drop(&mut self){} } fn f(x:Dr) { let a=x.0; }

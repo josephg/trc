@@ -580,7 +580,39 @@ fn the_fn(g: &G, name: u32) -> Option<&Func> {
 /// The value of the field that says what the parameter with a bound of trait `tr` is, in the struct expression that has
 /// its name at `q` and its fields at `open`. Only if there are not several.
 fn field_value(g: &G, q: u32, open: u32, tr: u32) -> Option<u32> {
-    let (name, own) = (g.tok(q) >> 6, g.base.adts as usize..g.adts.len());
+    let (adt, (from, n)) = fields_named(g, g.tok(q) >> 6)?;
+    let param = bounded_in(g, g.bounds.slice(adt.b0 as usize, adt.nb as usize), tr)?;
+    let mut with = g
+        .fields
+        .slice(from as usize, n as usize)
+        .iter()
+        .filter(|f| g.mentions(f.ty, &|p| p == param));
+    let field = with.next().filter(|_| with.next().is_none())?.name;
+    value_of_field(g, open, field)
+}
+
+/// In `S(x)` or `S { a: x }`, with that name at `q`: the first value whose type has a parameter behind a pointer. It
+/// tells what the struct is applied to, and that may have no size.
+#[cold]
+pub fn value_behind_pointer(g: &G, q: u32) -> Option<u32> {
+    let open = q + 1;
+    if g.tok(q) & 63 != k::IDENT || !matches!(g.tok(open) & 63, k::LP | k::LC) {
+        return None;
+    }
+    let (_, (from, n)) = fields_named(g, g.tok(q) >> 6)?;
+    let fields = g.fields.slice(from as usize, n as usize);
+    let is_behind = |field: &Field| g.hasp(field.ty) && field.ty.wrapping_sub(t::PARAM0) >= t::NPARAM;
+    let index = fields.iter().position(is_behind)?;
+    if g.tok(open) & 63 == k::LC {
+        return value_of_field(g, open, fields[index].name);
+    }
+    list(g, open + 1, open + (g.tok(open) >> 6)).get(index).copied()
+}
+
+/// The only struct or enum of this program with a struct or variant `name`, and its fields: from which one on, and how
+/// many.
+fn fields_named(g: &G, name: u32) -> Option<(&Adt, (u32, u32))> {
+    let own = g.base.adts as usize..g.adts.len();
     let fields_of = |a: &Adt| {
         let variants = g.variants.slice(a.variants as usize, a.nvariants as usize);
         let variant = variants.iter().find(|v| v.name == name);
@@ -592,14 +624,11 @@ fn field_value(g: &G, q: u32, open: u32, tr: u32) -> Option<u32> {
         fields.filter(|_| a.is_enum() || a.name == name)
     };
     let mut found = own.filter_map(|i| fields_of(&g.adts[i]).map(|fields| (&g.adts[i], fields)));
-    let (adt, (from, n)) = found.next().filter(|_| found.next().is_none())?;
-    let param = bounded_in(g, g.bounds.slice(adt.b0 as usize, adt.nb as usize), tr)?;
-    let mut with = g
-        .fields
-        .slice(from as usize, n as usize)
-        .iter()
-        .filter(|f| g.mentions(f.ty, &|p| p == param));
-    let field = with.next().filter(|_| with.next().is_none())?.name;
+    found.next().filter(|_| found.next().is_none())
+}
+
+/// What `field` is given in the braces at `open`.
+fn value_of_field(g: &G, open: u32, field: u32) -> Option<u32> {
     let close = open + (g.tok(open) >> 6);
     let at = list(g, open + 1, close)
         .into_iter()

@@ -699,7 +699,8 @@ impl Fx<'_> {
             lits.push(Lit::No);
         }
         self.p = end;
-        if held.len() > 1 || more {
+        // One that a call has just made needs no second look.
+        if held.len() > 1 || more || held.len() == 1 && !self.tl.just_made() {
             self.tl_format_read(&held, end - 1);
         }
         for x in &out {
