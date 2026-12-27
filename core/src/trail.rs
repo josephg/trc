@@ -293,6 +293,8 @@ pub struct Trail {
     /// The same of closures: which closure, the place, and the type that was written, or 0. `ALONE`: nothing says its
     /// type, neither the text nor what the closure is for.
     pub asked: Vec<(u32, u32, u32)>,
+    /// The value that each closure is, in this order, and which closure that is.
+    pub closed: Vec<(u32, u32)>,
     /// Blocks with items of their own that have been read, the inner ones first: from where, to where, and their
     /// module.
     pub mods: Vec<(u32, u32, u32)>,
@@ -348,6 +350,7 @@ impl Trail {
         self.args.clear();
         self.params.clear();
         self.asked.clear();
+        self.closed.clear();
         self.mods.clear();
         self.block = 0;
         self.written.clear();
@@ -2001,6 +2004,7 @@ impl Fx<'_> {
     pub(super) fn tl_closure(&mut self, end: usize, tk: u32, ty: Ty) {
         let n = self.tl.root(El::Temp, ty);
         if let Some(e) = self.tl.l.get_mut(end).filter(|e| e.k == ClosureEnd) {
+            self.tl.closed.push((n, e.node));
             (e.node, e.ty) = (n, ty);
         }
         self.tl.made(n, tk);
