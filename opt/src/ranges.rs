@@ -101,6 +101,13 @@ impl Ranges<'_> {
             .map(|e| e.arguments[n])
             .collect()
     }
+    /// The question at the end of `from`, and its answer on the way to `to`.
+    fn asked_on(&self, from: Block, to: Block) -> Option<(Value, bool)> {
+        match &self.f.blocks[from].end {
+            End::Branch(c, yes, no) if yes.to != no.to => Some((*c, yes.to == to)),
+            _ => None,
+        }
+    }
     /// A variable that starts somewhere and has something constant added in each round.
     fn parameter(&mut self, b: Block, n: usize, p: Value, backs: &[Block]) -> Option<Range> {
         let mut start: Option<Range> = None;
@@ -122,6 +129,15 @@ impl Ranges<'_> {
                     return None;
                 };
                 let by = self.f.constant(by).filter(|_| x == p)?;
+                // What is asked of the next one on the way back, if it never gets larger than there is room for.
+                if let (Some((c, is)), true) = (self.asked_on(from, b), by <= mask >> 1) {
+                    let next = self.learned(Range::all(self.f.type_of(p)), v, c, is, from, DEEP);
+                    let most = all.most.max(next.most);
+                    if most.checked_add(by).is_some_and(|n| n <= mask) {
+                        all.most = most;
+                        continue;
+                    }
+                }
                 // Where it goes on, it is at most this; if there is still room for what is added, it never starts again at 0.
                 let here = self.range(p, from, DEEP);
                 if by <= mask >> 1 {

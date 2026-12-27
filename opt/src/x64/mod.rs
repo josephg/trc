@@ -245,6 +245,21 @@ pub enum Instruction {
         to: Virtual,
         by: u8,
     },
+    /// Into another register, by any one: the forms of BMI2. Not to the right as a rotation.
+    ShiftFrom {
+        op: Shift,
+        wide: bool,
+        to: Virtual,
+        from: Virtual,
+        by: Virtual,
+    },
+    /// To the right, into another register.
+    RotateFrom {
+        wide: bool,
+        to: Virtual,
+        from: Virtual,
+        by: u8,
+    },
     /// By cl.
     ShiftVariable {
         op: Shift,
@@ -484,6 +499,10 @@ impl Machine for Code {
                 vec![o(*to, Write, Fixed(if *rest { RDX } else { RAX })), o(*left, Read, Fixed(RAX)), o(*by, Read, Any)]
             }
             ShiftBy { to, .. } | Negate { to, .. } | SwapBytes { to, .. } => vec![o(*to, Change, Register)],
+            ShiftFrom { to, from, by, .. } => {
+                vec![o(*to, Write, Register), o(*from, Read, Register), o(*by, Read, Register)]
+            }
+            RotateFrom { to, from, .. } => vec![o(*to, Write, Register), o(*from, Read, Register)],
             ShiftVariable { to, by, .. } => vec![o(*to, Change, Register), o(*by, Read, Fixed(RCX))],
             Extend { to, from, .. } | Count { to, from, .. } => vec![o(*to, Write, Register), o(*from, Read, Register)],
             MoveIf { to, from, .. } => vec![o(*to, Change, Register), o(*from, Read, Any)],

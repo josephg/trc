@@ -345,7 +345,13 @@ impl Selector<'_> {
         Memory { base: Base::Value(self.get(v)), index: None, offset }
     }
     fn indexed(&mut self, base: Value, index: Value, scale: u8, offset: i32) -> Memory {
-        let (mut base, mut offset) = (base, offset);
+        let (mut base, mut index, mut offset) = (base, index, offset);
+        if let Some(Pure::Binary(Binary::Add, a, b)) = self.pure(index) {
+            let more = self.small(b).and_then(|n| n.checked_mul(1 << scale));
+            if let Some(sum) = more.and_then(|n| n.checked_add(offset)) {
+                (index, offset) = (a, sum);
+            }
+        }
         if let Some(Pure::Binary(Binary::Add, a, b)) = self.pure(base) {
             if let Some(sum) = self.small(b).and_then(|n| n.checked_add(offset)) {
                 (base, offset) = (a, sum);
@@ -709,11 +715,30 @@ impl Selector<'_> {
         };
         if let Some(n) = self.f.constant(b) {
             let from = self.get(a);
-            self.emit(Instruction::Move { to, from });
             let by = (n & (t.bits() as u64 - 1)) as u8;
+            if op == Shift::RotateRight && t.bits() >= 32 {
+                return self.emit(Instruction::RotateFrom { wide: is_wide(t), to, from, by });
+            }
+            self.emit(Instruction::Move { to, from });
             return self.emit(Instruction::ShiftBy { op, width, to, by });
         }
+        // The processor takes only as many bits of it as there are.
+        let b = match self.pure(b) {
+            Some(Pure::Binary(Binary::And, x, mask)) if t.bits() >= 32 => {
+                let most = t.bits() as u64 - 1;
+                if self.f.constant(mask).is_some_and(|m| m & most == most) {
+                    x
+                } else {
+                    b
+                }
+            }
+            _ => b,
+        };
         let mut by = self.get(b);
+        if t.bits() >= 32 && op != Shift::RotateRight {
+            let from = self.get(a);
+            return self.emit(Instruction::ShiftFrom { op, wide: is_wide(t), to, from, by });
+        }
         if t.bits() < 32 {
             // The processor takes 5 bits of it.
             let less = self.general();

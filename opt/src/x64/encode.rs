@@ -692,6 +692,20 @@ impl<'a> Encoder<'a> {
                 self.width_op(*width, 0xc0, 0xc1, shift_number(*op), to, 1);
                 self.out.push(*by);
             }
+            I::ShiftFrom { op, wide, .. } => {
+                let (to, from, by) = (self.register(i, 0), self.register(i, 1), self.register(i, 2));
+                let prefix = match op {
+                    Shift::Left => P66,
+                    Shift::RightSigned => F3,
+                    _ => F2,
+                };
+                self.vex_map(2, prefix, *wide, 0xf7, to, by, Rm::Register(from), 0);
+            }
+            I::RotateFrom { wide, by, .. } => {
+                let (to, from) = (self.register(i, 0), self.register(i, 1));
+                self.vex_map(3, F2, *wide, 0xf0, to, 0, Rm::Register(from), 1);
+                self.out.push(*by);
+            }
             I::ShiftVariable { op, width, .. } => {
                 let to = Rm::Register(self.register(i, 0));
                 self.width_op(*width, 0xd2, 0xd3, shift_number(*op), to, 0);
