@@ -71,7 +71,7 @@ def send_and_run(commit, only, jobs, on=None, wait=None):
     subprocess.run([*anywhere.SSH, host, f"mkdir -p {place} && tar x -m -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than these.
     subprocess.run(["scp", "-q", __file__, check.__file__, rustversion.__file__, os.path.join(os.path.dirname(os.path.abspath(__file__)), "built.py"), anywhere.__file__, f"{host}:{place}/tools/"], check=True)
-    call = ["env", f"CORES={cores_for(only)}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
+    call = ["env", f"CORES={cores_for(only)}", *(f"{x}={os.environ[x]}" for x in ("FIRST", "LANDING", "DERUST_BORROWCK") if os.environ.get(x)), f"{ROOT_THERE}/busy", "timeout", str(max(900, 7200 // jobs)), "python3", "tools/quick.py", "--there", commit, "--only", only, "-j", str(jobs)]
     call += ["--changed", *changed]
     print(f"{commit} on {host}, {len(changed)} changed tests", flush=True)
     return anywhere.ended(subprocess.run([*anywhere.SSH, host, f"cd {place} && {shlex.join(call)}"]).returncode, host)
