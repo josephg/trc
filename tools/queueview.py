@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A page to watch the queues of the machines for tests (tools/turn.py): what runs, what waits and why, what is done.
 Runs on that machine, for 127.0.0.1 alone; tools/queueview.sh starts it and opens the way to it. queueview.py [PORT]"""
-import functools, http.server, json, os, re, shutil, socket, sys, threading, time, urllib.parse
+import functools, glob, http.server, json, os, re, shutil, socket, sys, threading, time, urllib.parse
 
 DIR = os.path.realpath(os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target"))  # on simbox behind a link
 # As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row, and until short jobs start all the same.
