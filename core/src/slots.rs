@@ -293,10 +293,10 @@ impl G {
                 };
                 Open { n: self.hidden_slots(it), parts, open: false }
             }
-            // `T::Item<'a>` holds what its own lifetimes say, whatever it is. That of an `impl Trait` may hold what
-            // this captures.
+            // `<T as Tr<'b>>::Item<'a>` holds what its own lifetimes say, whatever it is, and then what those of its
+            // trait do. That of an `impl Trait` may hold what this captures.
             Tk::Proj(it, a) => Open {
-                n: self.own_life_count(it) + self.captured_in(it, a),
+                n: self.own_life_count(it) + self.trait_life_count(it) + self.captured_in(it, a),
                 parts: Parts::NONE,
                 open: true,
             },
@@ -380,6 +380,15 @@ impl G {
     pub fn own_life_count(&self, it: u32) -> u32 {
         let lt = self.own_life_list(it);
         if lt == 0 {
+            0
+        } else {
+            self.lifes_of(lt).len() as u32
+        }
+    }
+    /// How many lifetimes the trait of the associated type `it` has as parameters.
+    pub fn trait_life_count(&self, it: u32) -> u32 {
+        let lt = self.traits[self.atys[it as usize].tr as usize].lt;
+        if lt == 0 || self.is_hidden(it) {
             0
         } else {
             self.lifes_of(lt).len() as u32

@@ -165,7 +165,8 @@ impl Look {
         self.begins(root, at);
         self.last[root as usize] = at;
     }
-    /// The variable `root` is there from event `at` on: what a loop behind that puts in it is there the next time round.
+    /// The variable `root` is there from event `at` on: what a loop behind that puts in it is there the next time
+    /// round.
     #[inline]
     fn begins(&mut self, root: u32, at: u32) {
         let first = &mut self.first[root as usize];

@@ -632,6 +632,13 @@ impl Fx<'_> {
             let l = if gat {
                 let region = |x: &&u32| matches!(slot(**x), Slot::Region(_));
                 let mut own = own;
+                // Those of the trait, which the text does not name, come next.
+                if let Tk::Proj(it, _) = self.g.tys[(t & BASE) as usize] {
+                    let (count, around) = (self.g.own_life_count(it) as usize, self.g.trait_life_count(it) as usize);
+                    if own.len() == count && around != 0 {
+                        own.resize(count + around, UNKNOWN);
+                    }
+                }
                 // `Self::Of<'_>` in an impl for `&'a T`: behind its own come those of `Self`.
                 let im = c.item.filter(|_| own.len() < n as usize && self.g.tok(start) == kw(s::SELFTY));
                 if let Some(p) = im.and_then(|im| self.own_header(im)) {
@@ -644,6 +651,10 @@ impl Fx<'_> {
                     .checked_sub(n as usize)
                     .map(|i| &own[i..])
                     .map(|own| [&[PROJ | (c.tys.len() - 1) as u32], own].concat())
+                    .map(|mut l| {
+                        self.fill_around(t, start, &mut l);
+                        l
+                    })
             } else {
                 l
             };
@@ -663,7 +674,7 @@ impl Fx<'_> {
                     let hidden = t < LOCAL
                         && mods(t) == 0
                         && matches!(self.g.tys[t as usize], Tk::Proj(it, _) if self.g.is_hidden(it));
-                    if !hidden && l[at..].contains(&UNKNOWN) {
+                    if !hidden && !self.fill_around(t, start, &mut l[at..]) && l[at..].contains(&UNKNOWN) {
                         self.not_read(t);
                     }
                     let c = self.slo.rec.as_mut().unwrap();
@@ -676,7 +687,7 @@ impl Fx<'_> {
         c.segs.push((deep, at, c.l.len()));
     }
     /// The lifetimes of `<&'a T as Tr<'b>>::Of<'w>`, which stays what it is, in the order of its slots: its own, here
-    /// `'w`, and then those in `Self` and the types of the trait. Those of the trait itself have none.
+    /// `'w`, then those of the trait, here `'b`, and then those in `Self` and the types of the trait.
     fn behind_its_own(&mut self, t: Ty, start: u32, said: &[u32]) -> Vec<u32> {
         let g = self.g;
         let regions = |l: &[u32]| {
@@ -698,9 +709,59 @@ impl Fx<'_> {
             return regions(said);
         };
         match self.split_said(tr, g.trargs(tr, &a), around) {
-            Some((_, args)) => [own, &regions(&args.concat())].concat(),
+            Some((lifes, args)) => [own, &lifes, &regions(&args.concat())].concat(),
             None => regions(said),
         }
+    }
+    /// `T::Item` of a `trait Tr<'a>`, which has the list `l` so far, does not name that `'a`. In the trait and its
+    /// impls it is the one there; else a bound says it, see `Maker::projected`. Is nothing else unknown?
+    fn fill_around(&mut self, t: Ty, start: u32, l: &mut [u32]) -> bool {
+        let g = self.g;
+        let Tk::Proj(it, _) = (if t < LOCAL && mods(t) == 0 {
+            g.tys[t as usize]
+        } else {
+            Tk::Prim
+        }) else {
+            return false;
+        };
+        let (at, n) = (1 + g.own_life_count(it) as usize, g.trait_life_count(it) as usize);
+        let tr = g.atys[it as usize].tr;
+        if n == 0 || l.len() < at + n || l[..at].contains(&UNKNOWN) {
+            return false;
+        }
+        let of_self = g.tok(start) == kw(s::SELFTY);
+        // Behind them are those of `Self`, which the header of the impl has.
+        if of_self && l[at + n..].contains(&UNKNOWN) {
+            let im = self.slo.rec.as_ref().unwrap().item;
+            if let Some(p) = im.and_then(|im| self.own_header(im)) {
+                let region = |x: &&u32| matches!(slot(**x), Slot::Region(_));
+                let of: Vec<u32> = self.said_here(&p).iter().filter(region).copied().collect();
+                if of.len() == l.len() - at - n {
+                    l[at + n..].copy_from_slice(&of);
+                }
+            }
+        }
+        if l[at + n..].contains(&UNKNOWN) {
+            return false;
+        }
+        if of_self {
+            let c = self.slo.rec.as_ref().unwrap();
+            let lifes = if c.item.is_some() {
+                self.above_impl(tr).unwrap_or_default()
+            } else {
+                own_lifes(g, g.traits[tr as usize].lt)
+                    .into_iter()
+                    .map(|name| {
+                        let r = self.bound_by(name);
+                        self.slo.rec.as_ref().unwrap().region(r, name)
+                    })
+                    .collect()
+            };
+            for (x, y) in l[at..at + n].iter_mut().zip(lifes) {
+                *x = y;
+            }
+        }
+        true
     }
     /// `dyn Call` of `trait Call = Fn(&u8) -> u8`: the text only says how long the object lives. What the alias leaves
     /// out is any lifetime at each call.
@@ -1050,7 +1111,7 @@ impl Fx<'_> {
         let Tk::Proj(it, a) = g.tys[(alias.tys[i as usize] & BASE) as usize] else {
             return None;
         };
-        if g.atys[it as usize].np != 0 || g.is_hidden(it) {
+        if g.atys[it as usize].np != 0 || g.is_hidden(it) || g.trait_life_count(it) != 0 {
             return None;
         }
         let mut own = vec![];
@@ -1427,7 +1488,10 @@ impl Fx<'_> {
         }
         if let (0, Tk::Proj(it, a)) = (mods(t), self.g.tys[(t & BASE) as usize]) {
             // One with lifetimes of its own has been read as it stands: `Self::Of<'_>`.
-            if !self.g.is_hidden(it) && self.g.own_life_count(it) == 0 && self.g.captured_in(it, a) != 0 {
+            if !self.g.is_hidden(it)
+                && self.g.own_life_count(it) == 0
+                && self.g.trait_life_count(it) + self.g.captured_in(it, a) != 0
+            {
                 if let Some(is) = self.item_of_impl(it, a).filter(|is| *is != t) {
                     self.slo.rec.as_mut().unwrap().items.push((t, is));
                 }
@@ -1494,9 +1558,8 @@ impl Fx<'_> {
         self.keep_said(t, it, a, start, said);
         let tr = self.g.atys[it as usize].tr;
         let types = self.g.trargs(tr, &a).to_vec();
-        // Those of the trait itself, as `'b` in `Tr<'b>`, have no slots.
         let own = match self.split_said(tr, &types, said) {
-            Some((_, args)) => args.concat(),
+            Some((lifes, args)) => [lifes, args.concat()].concat(),
             None => said.to_vec(),
         };
         let own: Vec<u32> = own.into_iter().filter(|x| matches!(slot(*x), Slot::Region(_))).collect();
