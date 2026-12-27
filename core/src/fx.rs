@@ -839,6 +839,9 @@ pub struct Fx<'g> {
     asker: Option<(u32, u32)>,
     /// The parameters with `?Sized` of the impl or type whose head is checked.
     head_rlx: u64,
+    /// The bounds of impls that this body has asked for, as numbers. Each `.map(..)` of a long chain asks for all that
+    /// is inside of it again.
+    proven: std::collections::HashSet<u64, Bh>,
     /// See `sized_behind`: per type.
     pointed_at: std::collections::HashMap<u32, u64, Bh>,
     /// See `sized_later`: types and places.
@@ -1173,6 +1176,7 @@ impl<'g> Fx<'g> {
             foreign: false,
             head_rlx: 0,
             asker: None,
+            proven: Default::default(),
             pointed_at: Default::default(),
             need_size: vec![],
             own_rlx: (NOWN, 0),
@@ -1668,6 +1672,9 @@ impl<'g> Fx<'g> {
         self.unscope();
         (self.used, self.spec, self.coh, self.missed, self.projd, self.scand) = (false, false, false, 0, 0, 0);
         self.env.clear();
+        if !self.proven.is_empty() {
+            self.proven.clear();
+        }
         if !self.projs.is_empty() {
             self.projs.clear();
             (self.projt, self.projp) = (0, false);
@@ -4592,6 +4599,10 @@ impl<'g> Fx<'g> {
     /// Can `args: tr` be ruled out? Used on bounds of impls that are only considered.
     fn may(&mut self, tr: u32, args: Ty, depth: u32) -> bool {
         if tr & BIND == 0 {
+            // Each method of a long chain asks for all that the chain is made of.
+            if depth > 0 && self.is_proven(tr, args) {
+                return true;
+            }
             // Deep down the same questions come again and again, as with the numbers of typenum: what is known is
             // remembered.
             if depth > 2 && !self.coh && *self.g.ready >= 2 {
@@ -5818,7 +5829,9 @@ impl<'g> Fx<'g> {
         if mods(a) | mods(b) != 0 {
             return false;
         }
-        let mut list = |s: u32, u: u32, n: u32| (0..n).all(|i| self.alike(self.telem(a, s, i), self.telem(b, u, i), m));
+        // The last first: `Map<Map<Map<.., F>, G>, H>` is like none of the types in it, which `H` tells at once.
+        let mut list =
+            |s: u32, u: u32, n: u32| (0..n).rev().all(|i| self.alike(self.telem(a, s, i), self.telem(b, u, i), m));
         match (self.lk(a), self.lk(b)) {
             (Lt::Var, Lt::Var) | (Lt::IntVar, Lt::IntVar) | (Lt::FloatVar, Lt::FloatVar) => {
                 for x in m.iter() {
@@ -6303,6 +6316,9 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let a = self.norm(args, false);
         let a = if a & LOCAL == 0 { self.nz(a) } else { a };
+        if !self.proofs.is_empty() && self.is_proven(tr, a) {
+            return true;
+        }
         if tr & BIND != 0 {
             if tr >= OPQ {
                 return self.prove_op((tr - OPQ) as u8, a, tk);
@@ -6420,6 +6436,12 @@ impl<'g> Fx<'g> {
                     return true;
                 }
                 self.used = true;
+                // An attempt may be undone, and what it proved with it.
+                if a & LOCAL != 0 && self.noting == 0 {
+                    if let Some(key) = self.asked_key(tr, a) {
+                        self.proven.insert(key);
+                    }
+                }
                 self.proofs.push((tr, a));
                 self.projd += 1;
                 if self.projd > 256 {
@@ -6451,6 +6473,22 @@ impl<'g> Fx<'g> {
             }
         }
         true
+    }
+    /// Has this body asked for the bound `a: tr` before?
+    #[inline]
+    fn is_proven(&self, tr: u32, a: Ty) -> bool {
+        a & LOCAL != 0
+            && tr & BIND == 0
+            && !self.proven.is_empty()
+            && !self.coh
+            && self.asked_key(tr, a).is_some_and(|key| self.proven.contains(&key))
+    }
+    /// What stands for the bound `a: tr` in `proven`.
+    fn asked_key(&self, tr: u32, a: Ty) -> Option<u64> {
+        let (mut words, mut top) = (vec![tr], 0);
+        // `mix` multiplies: neither side may be 0.
+        let add = |sum: u64, x: &u32| crate::util::mix(sum ^ 0x9e37_79b9_7f4a_7c15, *x as u64 ^ 0xd6e8_feb8_6659_fd93);
+        self.spell(a, &mut words, &mut top).then(|| words.iter().fold(1, add))
     }
     /// Most bounds are about a known type, or are literally one of those in scope. `tr >> 7` moves `BIND` to where
     /// `LOCAL` is: not for those either.
