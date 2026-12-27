@@ -104,7 +104,7 @@ class Tests:
 
     def directories_without_a_step(self):
         """Every directory of tests must be in a list, or be named here because a step of its own has it."""
-        own = {"bigtree", "creep", "crates", "crates_err", "procmac", "cargo", "cargo_macros", "harness", "unwind", "realstd", "upstream", "said_warnings", "polonius", "loans", "all_errors"}
+        own = {"bigtree", "creep", "crates", "crates_err", "procmac", "cargo", "cargo_macros", "harness", "unwind", "realstd", "upstream", "said_warnings", "polonius", "loans", "invariants", "all_errors"}
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
         # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.
@@ -281,6 +281,7 @@ class Steps:
         self.add("large-frames", f"python3 tests/large_frames.py {self.compiler}")
         self.add("one-go", f"python3 tests/one_go.py {self.compiler}")
         self.add("loans", f"python3 tests/loans.py {self.compiler}")
+        self.add("invariants", f"python3 tests/invariants.py {self.compiler}")
         self.add("polonius", f"python3 tests/polonius.py {self.compiler}")
         self.add("all-errors", f"python3 tests/all_errors.py {self.compiler}")
         self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
