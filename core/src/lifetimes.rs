@@ -50,7 +50,7 @@ impl Of {
     }
 }
 /// Puts `p` behind `l`, a list with the types `tys`.
-fn put_behind(l: &mut Vec<u32>, tys: &mut Vec<Ty>, p: &Pat) {
+pub(super) fn put_behind(l: &mut Vec<u32>, tys: &mut Vec<Ty>, p: &Pat) {
     let n = tys.len() as u32;
     l.extend(p.l.iter().map(|x| if matches!(slot(*x), Slot::Proj(_)) { x + n } else { *x }));
     tys.extend(&p.tys);
@@ -1085,7 +1085,7 @@ impl Fx<'_> {
     }
     /// Which of its lifetimes the types of the trait outlive, if that is only one: `trait Tr<'a>: 'a`, or one with
     /// `trait Sub<'a>: Tr<'a>`.
-    fn trait_region(&mut self, tr: TraitId, depth: u32) -> Option<u32> {
+    pub(super) fn trait_region(&mut self, tr: TraitId, depth: u32) -> Option<u32> {
         let g = self.g;
         let x = &g.traits[tr];
         let names = own_lifes(g, x.lt);
@@ -1668,7 +1668,7 @@ impl Fx<'_> {
         (is != 0).then(|| self.nz(g.subst(is - 1, &params)))
     }
     /// The types that a trait is given, `Self` first, as `G::trargs` takes them apart.
-    fn args_of_trait(&self, types: &[Ty]) -> Ty {
+    pub(super) fn args_of_trait(&self, types: &[Ty]) -> Ty {
         match types {
             [t] => *t,
             _ => self.g.intern_tuple(types),
@@ -1962,7 +1962,7 @@ impl Fx<'_> {
         }
     }
     /// The list of `p`, a type of an impl, with these lifetimes and types for its own.
-    fn put_types(
+    pub(super) fn put_types(
         &mut self,
         p: &Pat,
         own: &[u32],
@@ -4067,6 +4067,11 @@ impl Fx<'_> {
         }
         .map(Rc::new);
         self.tl.known.heads.insert(im, r.clone());
+        if said::BOTH.load(std::sync::atomic::Ordering::Relaxed) {
+            if let (Some(old), Some(i)) = (&r, self.impl_of_trait(im)) {
+                self.compare_head(im, i, old);
+            }
+        }
         r
     }
     /// The same, and what the impl asks for itself.
@@ -4092,6 +4097,11 @@ impl Fx<'_> {
             })
         });
         self.tl.known.needs.insert(im, r.clone());
+        if said::BOTH.load(std::sync::atomic::Ordering::Relaxed) {
+            if let (Some(old), Some(i)) = (&r, self.impl_of_trait(im)) {
+                self.compare_needs(im, i, old);
+            }
+        }
         r
     }
     /// The impl of `tr` for `args`, and what its parameters are.
