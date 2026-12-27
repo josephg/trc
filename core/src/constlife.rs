@@ -191,6 +191,7 @@ impl Maker<'_, '_> {
         if let Some(b) = b {
             let b = s.written(b);
             self.relate(s, &a, &b, INV, e.tk, Why::Told);
+            s.entered.push((b, e.tk));
         }
     }
     /// The type before the name of the fn `f` that is called at `tk`: `A::<'a>::new(..)`, `<A<'a>>::new(..)`.

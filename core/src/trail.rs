@@ -1847,16 +1847,19 @@ impl Fx<'_> {
     pub(super) fn tl_cast(&mut self, ty: Ty, q: u32, lent: bool) {
         self.tl.flush();
         let (from, tk) = (self.tl.val, self.tl.val_tk);
-        if from == NONE {
-            return;
-        }
         if ty.is_prim() {
             // The number is a new value, not the one that was cast.
             self.tl.val = NONE;
             return;
         }
+        // Also of a constant: `0 as *const &'a u8` names a type.
+        if from == NONE && q == 0 {
+            return;
+        }
         let n = self.tl.root(El::Temp, ty);
-        self.tl.put(Give, 1 + lent as u8, tk, n, from);
+        if from != NONE {
+            self.tl.put(Give, 1 + lent as u8, tk, n, from);
+        }
         self.tl.told(n, q);
         self.tl.made(n, tk);
     }

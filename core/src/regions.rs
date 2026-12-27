@@ -737,6 +737,12 @@ impl Maker<'_, '_> {
                     s.call = (e.node as usize, s.edges.len(), vec![]);
                     self.called(s, sig, e.node as usize, e.tk)
                 }
+                // What is copied has to be `Copy` for these lifetimes, too.
+                K::Use if !self.moves(e.node) => {
+                    if let Some(a) = self.held(s, e.node).filter(|a| self.has_adt(a.ty)) {
+                        self.required(s, COPY, &[], &[a], e.tk);
+                    }
+                }
                 K::Bind => self.bound(s, e),
                 K::Told if e.x == constlife::CONSTANT => self.constant(s, sig, e.ty, e.tk),
                 K::Told if e.x == constlife::WRITTEN => self.told_args(s, sig, e),
@@ -1426,6 +1432,10 @@ impl Maker<'_, '_> {
                 self.bounds_hold(s, here, &a, tk);
             }
         }
+    }
+    /// Is it a struct or enum, or a tuple or array with one, whose impl of `Copy` may ask something?
+    fn has_adt(&self, t: Ty) -> bool {
+        self.kind_of(t).is_some() || mods(t) == 0 && self.g.opened(t).parts.iter().any(|t| self.has_adt(*t))
     }
     /// The traits that the structs and enums in `a` ask for.
     fn bounds_hold(&mut self, s: &mut Lives, here: &Sig, a: &Full, tk: u32) {
@@ -2386,7 +2396,20 @@ impl Maker<'_, '_> {
             of_items: vec![],
         })
     }
-    /// A value of type `a` becomes the object `b`: the associated types that this names are those of `a`.
+    /// A value of type `a` becomes the object `b`: the associated types that this names are those of `a`. `a` becomes
+    /// the object `b`: it has to have its trait for these lifetimes. What binds one, as `dyn for<'a> Tr<'a>`, is left
+    /// to `items_become`.
+    fn has_trait_of(&mut self, s: &mut Lives, a: &Full, b: &Full, tk: u32) {
+        let Some(ask) = self.object_ask(b).filter(|x| !is_fn_trait(x.tr)) else {
+            return;
+        };
+        if ask.lifes.iter().chain(ask.args.iter().flat_map(|p| &p.l)).any(|x| *x >= BOUND) {
+            return;
+        }
+        let args = ask.types.iter().zip(&ask.args).map(|(t, p)| Full { ty: *t, l: p.l[..].into() });
+        let of: Vec<Full> = std::iter::once(a.clone()).chain(args).collect();
+        self.required(s, ask.tr, &ask.lifes, &of, tk);
+    }
     fn items_become(&mut self, s: &mut Lives, a: &Full, b: &Full, tk: u32) {
         let Some(tr) = self.g.dyn_ref(b.ty, b.ty) else { return };
         if is_fn_trait(tr.tr) || tr.args != b.ty || self.deep > 4 {
@@ -3528,6 +3551,7 @@ impl Maker<'_, '_> {
                     None => self.closure_to(s, a.ty, b, tk),
                 }
                 self.items_become(s, a, b, tk);
+                self.has_trait_of(s, a, b, tk);
             }
             // The last field of a struct has become unsized, and with it one parameter.
             (Tk::App(x, ..), Tk::App(y, ..)) if x == y => {
