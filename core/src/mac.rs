@@ -1113,6 +1113,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                         if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG | k::FLOAT)
                             && !self.is(q, s::AWAIT)
                             && !self.is(q, s::YIELD)
+                            && !(DEEP && path_kw(self.t(q)))
                         {
                             fail(q, "expected field or method name");
                         }
