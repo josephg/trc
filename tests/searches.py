@@ -20,6 +20,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KNOWN = f"{HERE}/searches.txt"
+LOCK = f"{HERE}/searches.lock"
 APPS = os.path.abspath(os.environ.get("APPS") or next((d for d in ("/scratch/derust/apps", "target/apps") if os.path.isdir(d)), "target/apps"))
 CARGO_HOME = f"{APPS}/cargo"
 PROCESSORS = {"x86-64": "-Ctarget-cpu=x86-64", "x86-64-v3": "-Ctarget-cpu=x86-64-v3"}
@@ -43,18 +44,14 @@ def text(path):
 
 
 def sources():
-    """A copy of ripgrep's sources with one Cargo.lock for all builds, and which versions that names."""
+    """A copy of ripgrep's sources with the versions of tests/searches.lock, whatever else tools/apps.py has fetched since, and a name for these."""
     found = glob.glob(f"{CARGO_HOME}/registry/src/*/ripgrep-16.0.0")
     if not found:
         return None, None
     folder = f"{FOLDER.name}/ripgrep"
     shutil.copytree(found[0], folder)
-    # That of the crate may name versions that are not there; cargo takes those that are.
-    lock = f"{folder}/Cargo.lock"
-    if os.path.exists(lock):
-        os.remove(lock)
-    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=folder, env={**os.environ, "CARGO_HOME": CARGO_HOME}, check=True, capture_output=True)
-    with open(lock, "rb") as f:
+    shutil.copyfile(LOCK, f"{folder}/Cargo.lock")
+    with open(LOCK, "rb") as f:
         return folder, hashlib.sha256(f.read()).hexdigest()[:12]
 
 
@@ -101,7 +98,7 @@ def main():
         with open(KNOWN) as f:
             head, *lines = f.read().splitlines()
         if head.split()[-2:] != [of_text, versions]:
-            sys.exit(f"searches.py: another text or other versions of crates than those of {KNOWN}, as after a new version of rustc: --write")
+            sys.exit(f"searches.py: another text or other versions of crates than those of {KNOWN} ({of_text} {versions}), as after a new version of rustc: --write")
         known = {tuple(line.split()[:2]): float(line.split()[2]) for line in lines}
     bad, rows = 0, []
     for p in PROCESSORS:
