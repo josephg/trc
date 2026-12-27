@@ -74,8 +74,8 @@ impl Fx<'_> {
             _ if g.is_unit(a) => (0, 0),
             _ => return None,
         };
-        let plain = |f: u32| {
-            let f = &g.fns[f as usize];
+        let plain = |f: FnId| {
+            let f = &g.fns[f];
             !f.cabi && !f.vari && !f.unsaf && f.home.is_own() && f.intr == 0 && f.opaques == 0
         };
         if mods(a) != 0 || !plain(f) || !plain(h) {
@@ -111,11 +111,11 @@ impl Fx<'_> {
         let c = self.b.gcalls.len() as u32;
         for (f, a) in [(h, ha), (f, fa)] {
             let l = g.tuple_of(a);
-            self.b.gcalls.push((f, self.b.gargs.len() as u32, l.len() as u32));
+            self.b.gcalls.push((f.into(), self.b.gargs.len() as u32, l.len() as u32));
             self.b.gargs.extend(l);
         }
         let e = self.emit_call(GENF | c, ret, base, ND, CHOICE);
-        if g.loud && g.fns[h as usize].track {
+        if g.loud && g.fns[h].track {
             let i = self.last_call;
             self.tell_at(i, pn::CALL);
         }
@@ -145,7 +145,7 @@ impl Fx<'_> {
                 let v = self.ltl[gv as usize];
                 let gv = self.ltl.len() as u32;
                 self.ltl.extend([ret, v]);
-                return Some(self.call_end((fun.import & !crate::attr::OWN) as usize, base, ND, gv, NONE));
+                return Some(self.call_end(FnId::at(fun.import & !crate::attr::OWN), base, ND, gv, NONE));
             }
             intr::CONSTS => {
                 let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0);

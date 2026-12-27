@@ -51,7 +51,7 @@ impl<'g> Fx<'g> {
             self.tl.flush();
             self.tl.val = NONE;
         }
-        let f = (self.g.traits[tr].f0 + k) as usize;
+        let f = self.g.traits[tr].f0.nth(k);
         let gv = self.ltl.len() as u32;
         self.ltl.extend(tys);
         self.fresh_more(self.g.fns[f].np as u32 - tys.len() as u32);
@@ -1078,7 +1078,7 @@ impl<'g> Fx<'g> {
                 let of = self.trself(b, args);
                 self.tl_changed_behind(of);
             }
-            self.b.gcalls[(x.a & !GENF) as usize].0 = self.g.traits[b].f0;
+            self.b.gcalls[(x.a & !GENF) as usize].0 = self.g.traits[b].f0.into();
             let r = self.b.extra[x.b as usize + 2];
             if self.incl {
                 self.note_changed(r);
@@ -1601,13 +1601,13 @@ impl<'g> Fx<'g> {
     }
     /// Is what is read the value of a constant, and no closure or `async` block in it?
     fn in_constant(&self) -> bool {
-        self.cur == u32::MAX && !self.incl && !self.is_async()
+        self.cur.is_none() && !self.incl && !self.is_async()
     }
     /// What body this is, as rustc calls it.
     #[cold]
     fn where_it_is(&self) -> &'static str {
         if self.is_async() {
-            return if self.cur != u32::MAX && self.g.fns[self.cur as usize].asyn && self.vbase == 0 {
+            return if self.cur.is_some_and(|f| self.g.fns[f].asyn) && self.vbase == 0 {
                 "an async function"
             } else {
                 "an async block"
@@ -1650,7 +1650,7 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ derives
     /// The body of a derived fn, straight as IR; the parameters are in place.
-    pub(super) fn derived(&mut self, f: usize, ptys: &[Ty], pls: &[V]) {
+    pub(super) fn derived(&mut self, f: FnId, ptys: &[Ty], pls: &[V]) {
         let g = self.g;
         let fun = g.fns[f];
         let ty = fun.self_ty;

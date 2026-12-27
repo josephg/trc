@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 pub struct Errors {
     all: Mutex<Vec<CompileError>>,
     /// The fns in whose bodies an error is, with that: there may be more, see recover.rs.
-    bodies: Mutex<Vec<(u32, CompileError)>>,
+    bodies: Mutex<Vec<(FnId, CompileError)>>,
 }
 
 impl Errors {
@@ -42,7 +42,7 @@ impl Errors {
         }
     }
     /// What `read` makes of the body of `f`, if there is no error in it.
-    pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: u32, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
+    pub fn in_body<'g, R>(&self, fx: &mut Fx<'g>, f: FnId, read: impl FnOnce(&mut Fx<'g>) -> R) -> Option<R> {
         match guard(|| read(fx)) {
             Ok(r) => Some(r),
             Err(mut e) => {
@@ -500,7 +500,7 @@ pub fn no_main(g: &G) -> &'static str {
         .lock()
         .unwrap()
         .iter()
-        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns)
+        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns.into())
     {
         return "`#[panic_handler]` function required, but not found";
     }
@@ -513,7 +513,7 @@ pub fn no_main(g: &G) -> &'static str {
 
 #[cold]
 pub fn foreign_main(g: &G) {
-    for f in g.base.fns as usize..g.fns.len() {
+    for f in g.own_fns() {
         let f = &g.fns[f];
         if f.name == lex::s::MAIN && f.body == 0 && f.home.is_own() && f.self_ty == NONE && g.own(f.sig) {
             fail(attr::head_of(g, f.sig - 1), "the `main` function cannot be declared in an `extern` block");
@@ -546,7 +546,8 @@ pub fn without_main(g: &G) -> CompileError {
     let place = behind_root(g);
     let mut error = CompileError::new(0, msg).with_code(601);
     error.at = place;
-    let mut elsewhere: Vec<u32> = (g.base.fns as usize..g.fns.len())
+    let mut elsewhere: Vec<u32> = g
+        .own_fns()
         .map(|f| &g.fns[f])
         .filter(|f| f.name == lex::s::MAIN && f.home.is_own() && f.self_ty == NONE && f.sig < crate::X0 && g.own(f.sig))
         .map(|f| attr::head_of(g, f.sig - 1))
