@@ -10,7 +10,8 @@ const DEEP: u32 = 4;
 impl<'g> Fx<'g> {
     /// The impls that may be meant by `args: tr`, once all their bounds are asked together.
     #[cold]
-    pub(super) fn fitting(&mut self, tr: u32, args: Ty, tk: u32) -> Vec<TImpl> {
+    /// `call`: where that is asked, if a call does.
+    pub(super) fn fitting(&mut self, tr: u32, args: Ty, call: Option<Written>) -> Vec<TImpl> {
         let g = self.g;
         let me = self.trself(tr, args);
         let h = self.head(me);
@@ -24,7 +25,7 @@ impl<'g> Fx<'g> {
             }
         }
         if fit.len() > 1 {
-            self.without_leaks(tr, args, tk, &mut fit);
+            self.without_leaks(tr, args, call, &mut fit);
         }
         fit
     }
@@ -80,7 +81,7 @@ impl<'g> Fx<'g> {
         if !self.g.binders.lock().unwrap().iter().any(|b| b.0 == Bound { tr, args: raw }) {
             return false;
         }
-        let fit = self.fitting(tr, args, NONE);
+        let fit = self.fitting(tr, args, None);
         let [im] = fit[..] else { return false };
         let gv = self.fresh(im.np);
         let head = self.inst(im.args, gv);
@@ -198,11 +199,11 @@ impl<'g> Fx<'g> {
         r
     }
     /// Leaves out the impls that do not hold for all lifetimes, if a bound with `for<..>` on `tr` asks for them.
-    fn without_leaks(&mut self, tr: u32, args: Ty, tk: u32, fit: &mut Vec<TImpl>) {
+    fn without_leaks(&mut self, tr: u32, args: Ty, call: Option<Written>, fit: &mut Vec<TImpl>) {
         let g = self.g;
         let asked: Vec<(Bound, u32)> = g.binders.lock().unwrap().iter().filter(|b| b.0.tr == tr).copied().collect();
         for (b, q) in asked {
-            if !g.asked_by(q, tk) {
+            if call.is_some_and(|call| !g.asked_by(q, call)) {
                 continue;
             }
             if self.tried(|s| {
@@ -375,7 +376,7 @@ impl<'g> Fx<'g> {
         false
     }
     /// `<A as Tr>::X` is to be some type: another `<B as Tr>::X` that nobody knows, or what the only bound on it says.
-    fn by_same(&mut self, it: u32, args: Ty, tk: u32) -> bool {
+    fn by_same(&mut self, it: u32, args: Ty, asked: Written) -> bool {
         let (a, t) = self.pair(args);
         let t = self.norm(t, false);
         let other = match self.lk_any(t) {
@@ -388,7 +389,9 @@ impl<'g> Fx<'g> {
         };
         // Only within `for<'a> fn(..)` such a type stays as it is written; elsewhere it could be the same for other
         // types.
-        if let Some(x) = other.filter(|_| self.g.with_lifetimes(it) && self.g.near_fn_type(tk)) {
+        if let Some(x) =
+            other.filter(|_| self.g.with_lifetimes(it) && asked.token().is_some_and(|tok| self.g.near_fn_type(tok)))
+        {
             return self.solves(x, a);
         }
         let own: Vec<Ty> = self.env.iter().filter(|b| b.tr == BIND | it).map(|b| b.args).collect();
@@ -475,18 +478,17 @@ fn ends(t: u32) -> bool {
 }
 
 impl G {
-    /// Is the bound at `q` one of the fn that is called at `tk`, or of something else than a fn? What such a bound
+    /// Is the bound at `q` one of the fn that is called at `call`, or of something else than a fn? What such a bound
     /// leads to is asked for later, and then not for all lifetimes.
-    fn asked_by(&self, mut q: u32, tk: u32) -> bool {
-        if tk == NONE {
-            return true;
-        }
+    fn asked_by(&self, mut q: u32, call: Written) -> bool {
         while !matches!(self.tok(q).kind(), k::SEMI | k::LC | k::RC | k::EOF) && self.tok(q) != kw(s::FN) {
             q -= 1;
         }
         self.tok(q) != kw(s::FN)
-            || (crate::lint::begins(self, tk)..=tk)
-                .any(|i| self.tok(i).payload() == self.tok(q + 1).payload() && self.tok(i).kind() == k::IDENT)
+            || call.token().is_some_and(|tk| {
+                (crate::lint::begins(self, tk)..=tk)
+                    .any(|i| self.tok(i).payload() == self.tok(q + 1).payload() && self.tok(i).kind() == k::IDENT)
+            })
     }
     /// Has impl `im`, which fits `args`, a bound with `for<..>` that no impl proves for all lifetimes?
     #[cold]

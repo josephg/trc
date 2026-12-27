@@ -39,7 +39,7 @@ impl<'g> Fx<'g> {
             if self.is_var(me) || self.open_number(me) {
                 continue;
             }
-            let mut fit = self.fitting(tr, args, tk);
+            let mut fit = self.fitting(tr, args, Some(tk));
             if fit.len() < 2 {
                 continue;
             }
